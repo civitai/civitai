@@ -31,6 +31,7 @@ export const createErnieInput = defineHandler<EcosystemData<'Ernie'>, [ImageGenS
       scheduler: 'simple',
       seed: data.seed,
       quantity: data.quantity ?? 1,
+      diffusionModel: data.model ? ctx.airs.getOrThrow(data.model.id) : undefined,
     };
 
     if (isTurbo) {

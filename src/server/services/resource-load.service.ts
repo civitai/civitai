@@ -28,7 +28,7 @@ import {
   STATE_FETCH_CONCURRENCY,
   type VersionForAir,
 } from '~/server/services/resource-residency.service';
-import { isLoadableWeightFile, isWeightFile } from '~/server/utils/loadable-weight-file';
+import { isLoadableWeightFile, isServableWeightFile } from '~/server/utils/loadable-weight-file';
 import { modelVersionToAir } from '~/server/utils/resource-air';
 import { versionIdFromAir } from '~/shared/utils/air';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
@@ -40,7 +40,7 @@ function checkLoadable(
   files: VersionForAir['files'],
   modelType: ModelType
 ): { loadable: true } | { loadable: false; unloadableReason: UnloadableReason } {
-  const weights = files.filter(isWeightFile);
+  const weights = files.filter(isServableWeightFile);
   if (!weights.length) return { loadable: false, unloadableReason: 'no-weights' };
   if (!weights.some((f) => isLoadableWeightFile(f, modelType)))
     return { loadable: false, unloadableReason: 'unsupported-format' };

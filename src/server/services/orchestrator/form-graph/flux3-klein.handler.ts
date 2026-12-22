@@ -47,6 +47,7 @@ export const createFlux3KleinInput = defineHandler<
         quantity: data.quantity ?? 1,
         seed: data.seed,
         loras: resourcesToLoras(data.resources, ctx.airs),
+        diffusionModel: data.model ? ctx.airs.getOrThrow(data.model.id) : undefined,
         images: data.images?.map((x) => x.url) ?? [],
       }),
     },

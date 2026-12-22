@@ -102,7 +102,6 @@ import {
   getAirEcosystem,
   getEcosystemByAirSegment,
   isRawAirResource,
-  parseAIRSafe,
   parseRawAirResourceUrn,
   rawAirGenerationResource,
   rawAirResourceId,
@@ -157,6 +156,7 @@ import { parsePromptSnippetReferences } from '~/utils/prompt-helpers';
 
 // Ecosystem handlers - unified router
 import { createFormGraphStepInput } from './form-graph';
+import { versionIdsInStepInputs } from './step-input-versions';
 import { createAvatarSteps, expandAvatarData } from './form-graph/avatar.handler';
 import { substitutionsFromNotes } from '~/shared/generation/model-substitution';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
@@ -505,19 +505,6 @@ function collectResourceIds(data: GenerationData): ResourceRef[] {
 
 export function refuseUnhonouredFilePicks(resources: { fileRefused?: boolean }[]) {
   if (resources.some((r) => r.fileRefused)) throw throwBadRequestError(PICKED_FILE_UNAVAILABLE);
-}
-
-/**
- * A pinned AIR the handler did not send would generate with the default file while the user was
- * quoted for, and shown, the one they picked.
- */
-export function assertPinnedFilesSent(steps: unknown[], airs: ReadonlyMap<number, string>) {
-  const pinned = [...airs.values()].filter((air) => parseAIRSafe(air)?.modelFileId);
-  if (!pinned.length) return;
-  // Quoted, so `@v+3` is not found inside `@v+33`: a step carries an AIR as a whole string value or key.
-  const sent = JSON.stringify(steps);
-  if (pinned.some((air) => !sent.includes(JSON.stringify(air))))
-    throw throwBadRequestError(PICKED_FILE_UNAVAILABLE);
 }
 
 /** Enriched resource with air string (always populated by getResourceData) */
@@ -1176,7 +1163,6 @@ async function createStepInputs(
   }
 
   const rawSteps = Array.isArray(rawResult) ? rawResult : [rawResult];
-  assertPinnedFilesSent(rawSteps, handlerCtx.airs);
   if (metadataCtx.isWhatIf) return rawSteps;
 
   // Apply imageMetadata + step-level metadata to each step
@@ -1389,6 +1375,8 @@ export async function createWorkflowStepsFromGraph({
   boostRequired: boolean;
   /** `capsGenerationOutput`: the output is held to PG-13. */
   capOutput: boolean;
+  /** The Civitai model versions the request names. */
+  requestedVersionIds: number[];
 }> {
   data = expandAvatarData(data);
 
@@ -1665,6 +1653,7 @@ export async function createWorkflowStepsFromGraph({
       hasTipEligibleResource,
       boostRequired,
       capOutput,
+      requestedVersionIds: enrichedResources.map((r) => r.id),
     };
   });
 }
@@ -2331,15 +2320,16 @@ export async function whatIfFromGraph({
   };
   const { data, computedKeys } = validateInput(whatIfInput, externalCtx);
   await assertGraphInputsUsable(data, userId, inputGate);
-  const { steps, boostRequired, hasTipEligibleResource } = await createWorkflowStepsFromGraph({
-    data,
-    computedKeys,
-    isWhatIf: true,
-    user: userId ? { id: userId, isModerator, tier: externalCtx.user.tier } : undefined,
-    orchestratorToken: token,
-    acceptBoostRequired,
-    canUseMusic: !!externalCtx.flags?.music,
-  });
+  const { steps, boostRequired, hasTipEligibleResource, requestedVersionIds } =
+    await createWorkflowStepsFromGraph({
+      data,
+      computedKeys,
+      isWhatIf: true,
+      user: userId ? { id: userId, isModerator, tier: externalCtx.user.tier } : undefined,
+      orchestratorToken: token,
+      acceptBoostRequired,
+      canUseMusic: !!externalCtx.flags?.music,
+    });
 
   // Submit what-if request to orchestrator
   const workflow = await submitWorkflow({
@@ -2379,6 +2369,7 @@ export async function whatIfFromGraph({
   // the only carrier; there is no metadata round-trip to fall back on.
   const modelSubstitutions = projectModelSubstitutions(externalCtx.modelSubstitutions);
   const warnings = collectStepWarnings(workflow.steps);
+  const usedVersionIds = versionIdsInStepInputs(workflow.steps ?? []);
 
   return {
     allowMatureContent: workflow.allowMatureContent,
@@ -2388,6 +2379,10 @@ export async function whatIfFromGraph({
     preparation,
     // Omitted unless set: the submit is refused without `downloadPriority: 'high'`.
     ...(boostRequired ? { boostRequired: true as const } : {}),
+    // Each requested resource, and whether the generation uses it.
+    ...(requestedVersionIds.length
+      ? { resources: requestedVersionIds.map((id) => ({ id, used: usedVersionIds.has(id) })) }
+      : {}),
     // Both additive and OMITTED when empty, matching the App Blocks snapshot contract.
     // 🔴 Consequence a client must know: an absent `modelSubstitutions` means "no
     // substitution" OR "a server that predates this field" — the two are

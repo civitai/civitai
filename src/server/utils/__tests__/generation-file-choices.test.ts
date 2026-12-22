@@ -5,9 +5,6 @@ import {
   modelVersionToAir,
   resolveGenerationFile,
 } from '~/server/utils/resource-air';
-import { canPinGenerationFile } from '~/shared/form-graph/generation/pinned-file';
-import { minimaxVersionIds } from '~/shared/form-graph/generation/video/minimax.graph';
-import { ECO, getEcosystemDefaults } from '~/shared/constants/basemodel.constants';
 import { ScanResultCode } from '~/shared/utils/prisma/enums';
 
 /**
@@ -42,7 +39,7 @@ const weights = (id: number, fp: string, overrides: Record<string, unknown> = {}
   ...overrides,
 });
 
-const multiPrecision = [weights(1, 'bf16'), weights(2, 'int4'), weights(3, 'int8')];
+const multiPrecision = [weights(1, 'fp8'), weights(2, 'int4'), weights(3, 'bf16')];
 
 const ids = (files: { id: number }[]) => files.map((f) => f.id).sort();
 
@@ -76,7 +73,7 @@ describe('getGenerationFileChoices', () => {
   });
 
   it('offers nothing when only one file qualifies', () => {
-    const files = [weights(1, 'bf16'), weights(2, 'int8', { scannedAt: null })];
+    const files = [weights(1, 'fp8'), weights(2, 'bf16', { scannedAt: null })];
     expect(getGenerationFileChoices(files, 'Checkpoint')).toEqual([]);
   });
 
@@ -102,7 +99,7 @@ describe('modelVersionToAir with a picked file', () => {
   });
 
   it('leaves a pick of the default unpinned, the AIR generation has always sent', () => {
-    // bf16 (1) is the default under the serving order.
+    // fp8 (1) is the default under the serving order.
     expect(modelVersionToAir(version, 1)).toBe(modelVersionToAir(version));
     expect(modelVersionToAir(version, 1)).toMatch(/@3373630$/);
   });
@@ -117,7 +114,7 @@ describe('resolveGenerationFile', () => {
     const r = resolve(3);
     expect(r.generationFile?.id).toBe(3);
     expect(r.pinnedFileId).toBe(3);
-    expect(r.file?.label).toBe('int8');
+    expect(r.file?.label).toBe('bf16');
     expect(r.refused).toBe(false);
   });
 
@@ -135,36 +132,5 @@ describe('resolveGenerationFile', () => {
   it('refuses every pick, and offers none, when the user may not pick', () => {
     expect(resolve(3, false)).toMatchObject({ refused: true, fileChoices: undefined });
     expect(resolve(undefined, false)).toMatchObject({ refused: false, fileChoices: undefined });
-  });
-});
-
-describe('canPinGenerationFile', () => {
-  it('allows a community Krea 2 checkpoint, whose AIR the handler sends', () => {
-    expect(canPinGenerationFile({ id: 3373630, baseModel: 'Krea 2' })).toBe(true);
-  });
-
-  it('refuses an official Krea 2 version, which whatIf prices the same whatever file is pinned', () => {
-    expect(canPinGenerationFile({ id: 3072332, baseModel: 'Krea 2 Turbo' })).toBe(false);
-  });
-
-  it('refuses an ecosystem whose handler names a fixed build', () => {
-    expect(canPinGenerationFile({ id: 1, baseModel: 'Seedream' })).toBe(false);
-  });
-
-  it('allows Wan 2.1, whose handler sends the checkpoint, and refuses later Wan and LTX builds', () => {
-    expect(canPinGenerationFile({ id: 1, baseModel: 'Wan Video 14B t2v' })).toBe(true);
-    expect(canPinGenerationFile({ id: 1, baseModel: 'Wan Video 2.2 T2V-A14B' })).toBe(false);
-    expect(canPinGenerationFile({ id: 1, baseModel: 'LTXV2' })).toBe(false);
-    expect(canPinGenerationFile({ id: 1, baseModel: 'LTXV 2.3' })).toBe(false);
-  });
-
-  it('refuses the Qwen 2.1 default and the built-in MiniMax H3 versions, which name a fixed build', () => {
-    const qwenDefault = getEcosystemDefaults(ECO.Qwen21)?.model?.id ?? -1;
-    expect(canPinGenerationFile({ id: qwenDefault, baseModel: 'Qwen 2.1' })).toBe(false);
-    expect(canPinGenerationFile({ id: 1, baseModel: 'Qwen 2.1' })).toBe(true);
-    expect(canPinGenerationFile({ id: minimaxVersionIds.max, baseModel: 'MiniMax H3' })).toBe(
-      false
-    );
-    expect(canPinGenerationFile({ id: 1, baseModel: 'MiniMax H3' })).toBe(true);
   });
 });

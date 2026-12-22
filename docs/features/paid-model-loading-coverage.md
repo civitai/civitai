@@ -441,7 +441,7 @@ equally covered and equally unusable, so a new base model would have fixed none 
 🔴 **`modelLocked` is a proxy, and it is not exact in either direction.**
 
 * **Misses one case.** Boogu is *not* locked, yet `boogu.handler.ts` resolves `data.model.id`
-  through a fixed id→variant map and ignores anything else, so its community checkpoints stay
+  through a fixed id→variant map and, without a picked file, ignores anything else, so its community checkpoints stay
   over-covered. Closing that needs a list of handlers that hardcode their model, which is not
   derivable from the constants. Open.
 * **Over-shoots harmlessly.** `ltx.handler.ts` *does* pass the selected version's AIR, but its
@@ -451,7 +451,8 @@ equally covered and equally unusable, so a new base model would have fixed none 
   non-official checkpoint to the comfy build, so its community checkpoints are judged by the same
   coverage rule as any unlocked ecosystem's, instead of being held to the live column.
   `qwen21DiffusionModel` is the shape that needs no exclusion at all: it
-  forwards the selected version's AIR as `diffusionModel` whenever it is not the ecosystem default,
+  forwards the selected version's AIR as `diffusionModel` whenever it is not the ecosystem default
+  (and for the default only when the user pinned one of its files),
   so unlocking Qwen 2.1 would work.
 
 ## The `covered` readers audit

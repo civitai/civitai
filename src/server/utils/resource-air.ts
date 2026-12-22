@@ -134,8 +134,7 @@ export const modelVersionAirSelect = {
  *  asking about different resources.
  *
  *  `fileId` (needs `files`, to know the default) pins a file other than the default
- *  (`+<fileId>`). The orchestrator caches `@v` and `@v+<default>` under separate AIR strings and
- *  generation has always sent the unpinned one, so the default's AIR stays unpinned. */
+ *  (`+<fileId>`); the default's AIR stays unpinned, matching what generation sends. */
 export function modelVersionToAir(
   { id, baseModel, model, files }: ModelVersionAirInput,
   fileId?: number

@@ -22,6 +22,7 @@ import { flux3VersionIds } from '~/shared/form-graph/generation/image/flux3.grap
 import { geminiOmniVersionIds } from '~/shared/form-graph/generation/video/gemini-omni.graph';
 import { createFlux3VideoInput } from '../flux3-video.handler';
 import { createFormGraphStepInput } from '../index';
+import { versionIdsInStepInputs } from '../../step-input-versions';
 
 /**
  * What each handler actually puts on the wire, asserted absolutely.
@@ -47,8 +48,11 @@ const BASE: GenerationCtx = {
   gateRules: [],
 };
 
+/** A fake of the resolved AIR map: every version resolves to `air(id)`. */
+const airMap = (air: (id: number) => string) => ({ get: air, getOrThrow: air });
+
 const ctx = {
-  airs: { getOrThrow: (id: number) => `urn:air:test:${id}` },
+  airs: airMap((id) => `urn:air:test:${id}`),
   user: { id: 1, isModerator: false, isMember: false },
   baseStepIndex: 0,
 } as unknown as GenerationHandlerCtx;
@@ -1139,7 +1143,7 @@ describe('moss-image.handler', () => {
       quantity: 2,
     });
     expect((firstInput(steps) as { loras?: unknown }).loras).toEqual({ 'urn:air:test:111': 0.8 });
-    expect(firstInput(steps)).not.toHaveProperty('diffusionModel');
+    expect(firstInput(steps)).toHaveProperty('diffusionModel', 'urn:air:test:3409867');
   });
 
   it('a creator checkpoint reaches the orchestrator as diffusionModel', async () => {
@@ -1182,7 +1186,7 @@ describe('moss-image.handler', () => {
       steps: 40,
       cfgScale: 3,
     });
-    expect(firstInput(steps)).not.toHaveProperty('diffusionModel');
+    expect(firstInput(steps)).toHaveProperty('diffusionModel', 'urn:air:test:3409868');
   });
 
   // The user picked another file of the official version (docs/features/paid-model-loading.md,
@@ -1194,7 +1198,7 @@ describe('moss-image.handler', () => {
       ecosystem: 'MossImage',
       model: { id: 3409868, baseModel: 'MOSS Image' },
       prompt: 'a cat',
-      airs: { getOrThrow: () => pinned },
+      airs: airMap(() => pinned),
     });
     expect(firstInput(steps)).toMatchObject({ model: 'base', diffusionModel: pinned });
   });
@@ -1686,7 +1690,7 @@ describe('qwen 2.1', () => {
     expect(firstInput(steps)).not.toHaveProperty('images');
     expect(firstInput(steps)).not.toHaveProperty('resolution');
     // The hosted default is what `model: '2.1'` already means to the orchestrator.
-    expect(firstInput(steps)).not.toHaveProperty('diffusionModel');
+    expect(firstInput(steps)).toHaveProperty('diffusionModel', 'urn:air:test:3352534');
   });
 
   it('sends ten references and resolution without read-only edit dimensions', async () => {
@@ -1716,7 +1720,7 @@ describe('qwen 2.1', () => {
     });
     expect(firstInput(steps)).not.toHaveProperty('width');
     expect(firstInput(steps)).not.toHaveProperty('height');
-    expect(firstInput(steps)).not.toHaveProperty('diffusionModel');
+    expect(firstInput(steps)).toHaveProperty('diffusionModel', 'urn:air:test:3352534');
   });
 
   // Fed straight to the dispatcher, bypassing `parse`: the picker is model-locked, so the
@@ -1759,6 +1763,100 @@ describe('wan v2.2', () => {
     } finally {
       wan22MultiStep = false;
     }
+  });
+});
+
+// A picked file (a pinned `+<fileId>` AIR) goes out as diffusionModel on handlers that otherwise
+// name a hosted build; with no pick they send none (docs/features/paid-model-loading.md, "The user's pick").
+describe('a picked file on a build-naming handler', () => {
+  const pinned = airMap((id) => `urn:air:test:checkpoint:civitai:1@${id}+77`);
+  const unpinned = airMap((id) => `urn:air:test:checkpoint:civitai:1@${id}`);
+  const ar = { value: '1:1', width: 1024, height: 1024 };
+
+  it.each([
+    [
+      'Krea 2 official',
+      {
+        workflow: 'txt2img',
+        ecosystem: 'Krea2',
+        prompt: 'a cat',
+        model: { id: 3072332, baseModel: 'Krea 2 Turbo' },
+      },
+    ],
+    [
+      'Qwen 2.1 default',
+      {
+        workflow: 'txt2img',
+        ecosystem: 'Qwen21',
+        prompt: 'a cat',
+        resolution: '1K',
+        aspectRatio: ar,
+      },
+    ],
+    ['Flux.3 Klein', { workflow: 'txt2img', ecosystem: 'Flux3Klein', prompt: 'a cat' }],
+    ['Boogu', { workflow: 'txt2img', ecosystem: 'Boogu', prompt: 'a cat' }],
+    ['Ernie', { workflow: 'txt2img', ecosystem: 'Ernie', prompt: 'a cat', aspectRatio: ar }],
+    ['Lens', { workflow: 'txt2img', ecosystem: 'Lens', prompt: 'a cat', aspectRatio: ar }],
+    ['LTXV 2.3', { workflow: 'txt2vid', ecosystem: 'LTXV23', prompt: 'a cat' }],
+    ['LTXV 2.5', { workflow: 'txt2vid', ecosystem: 'LTXV25', prompt: 'a cat' }],
+    [
+      'LTXV 2.5 first-last frame',
+      {
+        workflow: 'img2vid:first-last',
+        ecosystem: 'LTXV25',
+        prompt: 'a cat',
+        images: [IMAGE, IMAGE2],
+      },
+    ],
+  ])('%s sends the checkpoint, picked file or not', async (_, input) => {
+    const withPick = await dispatch({ ...input, airs: pinned });
+    expect(firstInput(withPick)).toMatchObject({ diffusionModel: expect.stringMatching(/\+77$/) });
+
+    const withoutPick = await dispatch({ ...input, airs: unpinned });
+    expect(firstInput(withoutPick)).toMatchObject({
+      diffusionModel: expect.stringMatching(/@\d+$/),
+    });
+  });
+});
+
+describe('versionIdsInStepInputs, on what each handler sends', () => {
+  // A pick applies only where a step input names the checkpoint; elsewhere the version names a
+  // build or a provider model, and nothing on the wire would carry the picked file.
+  async function usesCheckpoint(input: Record<string, unknown>) {
+    const parsed = generationHub.parse(input, BASE);
+    if (!parsed.success) throw new Error(`parse failed: ${JSON.stringify(parsed.errors)}`);
+    const data = parsed.data as GenerationData & { ecosystem?: string; model?: { id: number } };
+    expect(data.ecosystem).toBe(input.ecosystem);
+    if (input.model) expect(data.model?.id).toBe((input.model as { id: number }).id);
+    // Every version resolves to a civitai AIR, as the orchestrator echoes the step input back.
+    const air = (id: number) => `urn:air:sdxl:checkpoint:civitai:1@${id}`;
+    const steps = await createFormGraphStepInput(data, {
+      ...ctx,
+      airs: airMap(air),
+    } as unknown as GenerationHandlerCtx);
+    return versionIdsInStepInputs(steps).has(data.model?.id ?? 0);
+  }
+
+  it.each([
+    ['SDXL', { workflow: 'txt2img', ecosystem: 'SDXL' }],
+    ['Flux.1', { workflow: 'txt2img', ecosystem: 'Flux1' }],
+    ['Qwen 2.1', { workflow: 'txt2img', ecosystem: 'Qwen21' }],
+    ['Wan 2.1', { workflow: 'txt2vid', ecosystem: 'WanVideo14B_T2V' }],
+    ['MiniMax H3 comfy', { workflow: 'txt2vid', ecosystem: 'MiniMaxH3' }],
+  ])('applies on %s, whose job loads the checkpoint', async (_, input) => {
+    expect(await usesCheckpoint({ prompt: 'a cat', ...input })).toBe(true);
+  });
+
+  it.each([
+    ['Qwen', { workflow: 'txt2img', ecosystem: 'Qwen' }],
+    ['Flux.2 Klein 9B', { workflow: 'txt2img', ecosystem: 'Flux2Klein_9B' }],
+    ['LTXV2', { workflow: 'txt2vid', ecosystem: 'LTXV2' }],
+    ['Ideogram', { workflow: 'txt2img', ecosystem: 'Ideogram' }],
+    ['YuE2', { workflow: 'txt2music', ecosystem: 'YuE2' }],
+    ['MiniMax Music 3', { workflow: 'txt2music', ecosystem: 'MiniMaxMusic3' }],
+    ['MiniMax H3 api', { workflow: 'txt2vid', ecosystem: 'MiniMaxH3', model: { id: 3183239 } }],
+  ])('does not apply on %s, whose job never loads the checkpoint', async (_, input) => {
+    expect(await usesCheckpoint({ prompt: 'a cat', ...input })).toBe(false);
   });
 });
 

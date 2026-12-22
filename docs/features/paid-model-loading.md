@@ -378,30 +378,37 @@ names the file each run loaded while that file is still one of the version's cho
   `isLoadableWeightFile` accepts (scanned, SafeTensor, no failed scan). Public with no fallback,
   because the orchestrator reads the mini endpoint with no user. Same type, so a pick never changes the
   AIR's type segment.
-* **Where a pick can apply** — `canPinGenerationFile` (`src/shared/form-graph/generation/pinned-file.ts`):
-  an allow-list of ecosystems whose handler sends the checkpoint's own AIR (LTXV 2.3 only for its
-  Sulphur 2 versions, Wan only for 2.1, Qwen 2.1 for any version but its default, MiniMax H3 only on
-  its comfy build). An official Krea 2 version gets no picker: on 2026-12-10 a
-  whatIf pinning each of 3072332's four files quoted 15 Buzz, the same as no pin, while a community
-  Krea 2 Turbo version quoted 21 (fp8) and 27 (bf16), and official MOSS Base 3409868 quoted 24 (int8,
-  the default) and 48 (bf16). Official MOSS sends a pinned file as `diffusionModel`. Official Fibo 2.0
-  quoted 43 for both of its files, which shows only that Fibo 2.0 is not priced by precision.
+* **Where a pick can apply** — `versionIdsInStepInputs` (`src/server/services/orchestrator/step-input-versions.ts`):
+  wherever a step input in the orchestrator's whatIf reply names the resource's version.
+  The orchestrator uses every AIR a step input names; one it would ignore is an orchestrator bug.
+  Many engines take no checkpoint though their versions carry weight files (Ideogram, YuE2, LTXV2 and
+  MiniMax H3's hosted versions among them): their inputs carry no checkpoint AIR, so a picked file
+  would have nowhere to go.
+  The quote returns `resources`, each requested version with whether the generation `used` it, and
+  `ResourceSelectInput` shows the File picker only once the latest settled quote says its resource
+  is used. Handlers whose `model` names a build (Boogu, Ernie, Flux.3 Klein, Krea 2, Lens, LTXV,
+  MOSS, Qwen 2.1) still send the checkpoint's AIR as `diffusionModel`, picked file or not, so the
+  weights that run are always the selected version's. When that checkpoint's file is not loaded on
+  any worker, the job waits for its download, whereas sending no `diffusionModel` would have run the
+  build's own copy at once.
+  On 2026-12-10, whatIf queued the pinned file on each build-naming handler tried; only MOSS (int8 24,
+  bf16 48 Buzz) and official Krea 2 Turbo (fp8 15, bf16 21) quoted different prices by precision.
 * **Who may pick** — `canPickGenerationFile` (`src/server/services/generation/coverage-source.ts`):
   the version must be covered for the user, and once the coverage expansion is on, a non-member gets a
   picker only on a live-covered checkpoint. Picking starts that file's own download, which the members
   gate keeps for members.
-* **The AIR** — only a non-default pick is pinned (`@v+<fileId>`). The orchestrator caches `@v` and
-  `@v+<defaultFileId>` as separate resources and generation has always
-  sent the unpinned one, so picking the default sends today's AIR. The orchestrator plans to make the
+- **The AIR** — only a non-default pick is pinned (`@v+<fileId>`), so picking the default sends the
+  same AIR as no pick. Since 2026-12-18 the orchestrator resolves `@v` and `@v+<defaultFileId>` to
+  one resource (a stale cache entry can still split them until it is invalidated). It plans to make the
   pinned form canonical, with `@v` resolving to `@v+<defaultFileId>`: the AIR sent stays correct
   after that, but the webhook and the sync job would then need to read `@v+<defaultFileId>` as the
   version itself (`unpinnedVersionIdFromAir`).
 * **A pick that is no longer a choice** is cleared by the form once the version's choices load, and
   refused by whatIf and submit alike with one message — never replaced by the default, because the
-  quote the user saw named the file they picked. Submit also refuses a pinned AIR the built steps do
-  not carry, so an entry whose handler drops the AIR fails rather than generating with another file.
-  It cannot detect an orchestrator build that receives the pin and ignores it, which is why official
-  Krea 2 is excluded by hand.
+  quote the user saw named the file they picked. A pick on a checkpoint the job does not load is
+  cleared by the form once the quote says so.
+  When the picked file is not resident, whatIf's `preparation` lists the AIR it would download, which
+  shows whether the pin was taken.
 * **Residency** — a picked file has its own residency cache, keyed by file id (`getResidency` in
   `resource-residency.service.ts`), answered only for files that are one of their version's choices.
   The card badge and submit's download estimate read that cache; the queue's download poll asks about

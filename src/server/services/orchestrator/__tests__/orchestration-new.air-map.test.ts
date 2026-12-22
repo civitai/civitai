@@ -58,7 +58,6 @@ vi.mock('~/server/services/image.service', () => ({
 
 import {
   asRunResource,
-  assertPinnedFilesSent,
   refuseUnhonouredFilePicks,
   StrictAirMap,
 } from '~/server/services/orchestrator/orchestration-new.service';
@@ -70,7 +69,6 @@ describe('StrictAirMap.getOrThrow', () => {
     const map = new StrictAirMap([[123, 'urn:air:sdxl:model:civitai:123@456']]);
     expect(map.getOrThrow(123)).toBe('urn:air:sdxl:model:civitai:123@456');
   });
-
   it('throws a BAD_REQUEST TRPCError (client fault) for a missing resource id — NOT a plain Error / 500', () => {
     const map = new StrictAirMap();
 
@@ -91,35 +89,6 @@ describe('StrictAirMap.getOrThrow', () => {
       'AIR not found for resource ID 3005242. ' +
         'This indicates a mismatch between form data and enriched resources.'
     );
-  });
-});
-
-// A picked file the handler dropped would generate with the default while the user was quoted for
-// the pick (docs/features/paid-model-loading.md, "The user's pick").
-describe('assertPinnedFilesSent', () => {
-  const pinned = 'urn:air:krea2:diffusionmodel:civitai:2735032@3373630+3262057';
-  const airs = new StrictAirMap([[3373630, pinned]]);
-
-  it('refuses steps that do not carry a pinned AIR', () => {
-    const steps = [{ $type: 'imageGen', input: { model: 'turbo' } }];
-    expect(() => assertPinnedFilesSent(steps, airs)).toThrow(TRPCError);
-  });
-
-  it('accepts steps that carry it', () => {
-    const steps = [{ $type: 'imageGen', input: { diffusionModel: pinned } }];
-    expect(() => assertPinnedFilesSent(steps, airs)).not.toThrow();
-  });
-
-  it('does not take a different file of the version for the pinned one', () => {
-    const steps = [{ $type: 'imageGen', input: { diffusionModel: `${pinned}9` } }];
-    expect(() => assertPinnedFilesSent(steps, airs)).toThrow(TRPCError);
-  });
-
-  it('checks nothing when no AIR is pinned', () => {
-    const unpinned = new StrictAirMap([
-      [3373630, 'urn:air:krea2:diffusionmodel:civitai:2735032@3373630'],
-    ]);
-    expect(() => assertPinnedFilesSent([{ input: { model: 'turbo' } }], unpinned)).not.toThrow();
   });
 });
 

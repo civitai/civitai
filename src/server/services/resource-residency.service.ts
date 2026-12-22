@@ -12,7 +12,6 @@ import {
   modelVersionToAir,
   type GenerationFileCandidate,
 } from '~/server/utils/resource-air';
-import { canPinGenerationFile } from '~/shared/form-graph/generation/pinned-file';
 import { generatorReadiness } from '~/shared/generation/generator-readiness';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 
@@ -108,7 +107,6 @@ async function fetchFileResidency(fileIds: number[]) {
     // the same as for one that does not exist.
     const isChoice =
       !!version &&
-      canPinGenerationFile(version) &&
       getGenerationFileChoices(version.files, version.model.type).some((f) => f.id === file.id);
     if (!version || !isChoice) return;
     entries[file.id] = { ...(await fetchVersionResidency(version, file.id)), modelFileId: file.id };

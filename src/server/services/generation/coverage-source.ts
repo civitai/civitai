@@ -1,4 +1,3 @@
-import { canPinGenerationFile } from '~/shared/form-graph/generation/pinned-file';
 import { Prisma } from '@prisma/client';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import type { VersionReadiness } from '~/shared/generation/generator-readiness';
@@ -88,17 +87,16 @@ export function coveredForUser(
 }
 
 /**
- * Whether this user may pick which of the version's files the generator loads: the ecosystem must
- * pin (`canPinGenerationFile`) and the version be covered for them. Picking starts that file's own
- * download, so a non-member on an expansion checkpoint is held to live coverage, not to a ready
- * default or a boost: that is the download the members gate refuses.
+ * Whether this user may pick which of the version's files the generator loads: the version must be
+ * covered for them. Picking starts that file's own download, so a non-member on an expansion
+ * checkpoint is held to live coverage, not to a ready default or a boost: that is the download the
+ * members gate refuses.
  */
 export function canPickGenerationFile(
-  version: CoverageColumns & { id: number; baseModel: string },
+  version: CoverageColumns,
   next: boolean,
   audience: { member: boolean; isCheckpoint: boolean }
 ) {
-  if (!canPinGenerationFile(version)) return false;
   if (!next || audience.member || !audience.isCheckpoint) return !!pickCovered(version, next);
   return !!pickCovered(version, false);
 }

@@ -17,7 +17,6 @@ import type {
   ComfyQwen20bEditImageGenInput,
 } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
-import { qwen21DiffusionModel } from '~/shared/constants/qwen21.constants';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
 import type { EcosystemData } from './types';
@@ -60,7 +59,7 @@ export const createQwenInput = defineHandler<
       engine: 'comfy' as const,
       ecosystem: 'qwen' as const,
       model: '2.1' as const,
-      diffusionModel: qwen21DiffusionModel(data.model, ctx.airs),
+      diffusionModel: data.model ? ctx.airs.getOrThrow(data.model.id) : undefined,
       prompt: data.prompt,
       negativePrompt: data.negativePrompt,
       steps: data.steps,

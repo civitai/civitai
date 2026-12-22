@@ -29,7 +29,10 @@ import type {
 } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { useResourceDataContext, useResourceData } from './ResourceDataProvider';
-import { isFilePickOffered } from '~/components/generation_v2/inputs/file-pick';
+import {
+  isFilePickOffered,
+  useQuotedResourceUse,
+} from '~/components/generation_v2/inputs/file-pick';
 import {
   ResourceItemContent,
   getResourceStatus,
@@ -129,6 +132,8 @@ function ResourceCard({
   const status = getResourceStatus(resource, options);
   const statusClasses = getStatusClasses(status);
   const resourceIsDisabled = isResourceDisabled(status);
+  // The File picker shows only once the quote says the generation uses this resource.
+  const filePickApplies = useQuotedResourceUse(value.id);
   // Flush in the model card, its buttons sit on the card without a fill of their own.
   const buttonVariant = flush ? 'subtle' : 'light';
 
@@ -153,7 +158,9 @@ function ResourceCard({
         disabled={disabled}
         options={options}
         onFileChange={
-          onChange && !resourceIsDisabled ? (fileId) => onChange({ ...value, fileId }) : undefined
+          onChange && !resourceIsDisabled && filePickApplies
+            ? (fileId) => onChange({ ...value, fileId })
+            : undefined
         }
         actions={
           <>
@@ -249,17 +256,23 @@ export function ResourceSelectInput({
   // Fetch resource data for display (registration handled by form provider)
   // If value is already hydrated, use it directly; otherwise fetch via provider
   const { data: fetchedData, isLoading } = useResourceData(value?.id);
+  // False drops a pick; undefined (no quote for it yet) keeps it.
+  const filePickApplies = useQuotedResourceUse(value?.id);
 
   // Use fetched data for display info, but preserve form value's strength
   const resourceData =
     fetchedData ?? (value && !needsHydration(value) ? (value as ResourceData) : undefined);
 
-  // Drop a pick the version no longer offers: submit refuses it rather than swapping in another file.
+  // Drop a pick the generation would not use, or one the version no longer offers: submit refuses
+  // the latter rather than swapping in another file.
   useEffect(() => {
     if (!value || !fetchedData || isLoading) return;
-    if (!isFilePickOffered(value.fileId, fetchedData.fileChoices))
+    if (
+      value.fileId != null &&
+      (filePickApplies === false || !isFilePickOffered(value.fileId, fetchedData.fileChoices))
+    )
       onChange?.({ ...value, fileId: undefined });
-  }, [value, fetchedData, isLoading, onChange]);
+  }, [value, fetchedData, isLoading, onChange, filePickApplies]);
 
   // Build options from resourceType if provided
   const resolvedOptions = resolveResourceOptions(options, resourceType);

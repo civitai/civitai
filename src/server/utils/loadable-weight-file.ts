@@ -45,7 +45,7 @@ type WeightFileCandidate = ScannedFile & {
 };
 
 /** A scanned weight file whose scan does not uncover the version, in any format. */
-export function isWeightFile(file: WeightFileCandidate) {
+export function isServableWeightFile(file: WeightFileCandidate) {
   return !!file.scannedAt && LOADABLE_FILE_TYPES.includes(file.type) && !excludedFromCoverage(file);
 }
 
@@ -56,6 +56,7 @@ export function isWeightFile(file: WeightFileCandidate) {
  */
 export function isLoadableWeightFile(file: WeightFileCandidate, modelType: ModelType) {
   return (
-    isWeightFile(file) && !(modelType === 'Checkpoint' && file.metadata?.format !== LOADABLE_FORMAT)
+    isServableWeightFile(file) &&
+    !(modelType === 'Checkpoint' && file.metadata?.format !== LOADABLE_FORMAT)
   );
 }
