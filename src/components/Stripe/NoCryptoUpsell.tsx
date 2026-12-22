@@ -16,9 +16,9 @@ import { useSyncAccount } from '~/hooks/useSyncAccount';
 import { trpc } from '~/utils/trpc';
 
 /**
- * Shown on non-green buzz purchase flows (where crypto is the only option)
- * to redirect users uncomfortable with crypto to civitai.green where they can
- * pay with card — either for Green Buzz direct or a membership.
+ * Shown on non-green buzz purchase flows, where crypto is the only option, to send users who
+ * would rather pay by card to the green domain: for Green Buzz or a membership, or, on a Yellow
+ * purchase, for Green Buzz only.
  */
 export function NoCryptoUpsell({ yellowPurchase = false }: { yellowPurchase?: boolean }) {
   const currentUser = useCurrentUser();

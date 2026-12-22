@@ -1154,8 +1154,8 @@ function CanUpgradeBlock({
                 Members
               </Anchor>
             )}{' '}
-            can use Blue Buzz on future mature generations. This result still needs Yellow Buzz to
-            unlock.
+            can use Blue Buzz on future mature generations, but a membership won&apos;t unlock this
+            one.
           </>
         )}
       </Text>
