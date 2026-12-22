@@ -940,6 +940,7 @@ export default function UserProfileEditModal({
     <>
       <InputSimpleImageUpload
         name="coverImage"
+        recordAnimated
         label="Cover Image"
         description={`Suggested resolution: ${constants.profile.coverImageWidth}x${
           constants.profile.coverImageHeight
@@ -1061,6 +1062,7 @@ export default function UserProfileEditModal({
       </Text>
       <InputSimpleImageUpload
         name="sfwCoverImage"
+        recordAnimated
         label="Cover Image (civitai.com)"
         description="Leave empty to use the cover image above."
         aspectRatio={constants.profile.coverImageAspectRatio}
@@ -1069,6 +1071,7 @@ export default function UserProfileEditModal({
       {redesign && isPaidMember && (
         <InputSimpleImageUpload
           name="sfwBackgroundImage"
+          recordAnimated
           label="Page background (civitai.com)"
           description="Leave empty to use the page background above. Only a safe-for-work image shows on civitai.com."
           aspectRatio={previewRatio(sfwBackgroundImage)}
@@ -1402,6 +1405,7 @@ function PageCustomizationFields() {
       <Divider label="Members" labelPosition="left" />
       <InputSimpleImageUpload
         name="backgroundImage"
+        recordAnimated
         label="Page background"
         description="Shown behind your profile. A new upload appears once it has been scanned."
         aspectRatio={previewRatio(background)}

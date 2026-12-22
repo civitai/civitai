@@ -43,6 +43,7 @@ const backgroundImageSelect = {
   blockedFor: true,
   needsReview: true,
   modelRestricted: true,
+  metadata: true,
 } as const;
 
 /**

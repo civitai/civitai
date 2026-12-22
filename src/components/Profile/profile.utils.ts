@@ -175,3 +175,14 @@ export const shouldShowProfileMessage = ({
   userBanned?: boolean;
   announcementCount: number;
 }) => !!message && !userMuted && !userBanned && announcementCount === 0;
+
+/** Recorded at upload as `Image.metadata.animated`, the way a cosmetic records `data.animated`. */
+export const isAnimatedProfileImage = (image: { metadata?: unknown }) =>
+  (image.metadata as { animated?: unknown } | null | undefined)?.animated === true;
+
+/**
+ * An animated banner is served as uploaded: the CDN's resized variant re-encodes every frame
+ * lossily. A still one keeps the resized variant at `width`.
+ */
+export const profileBannerEdgeOptions = (image: { metadata?: unknown }, width: number) =>
+  isAnimatedProfileImage(image) ? { original: true } : { width };
