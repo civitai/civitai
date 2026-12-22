@@ -18,6 +18,7 @@ import {
   agentReviewApproveGate,
   agentReviewOverrideReasonValid,
 } from '~/shared/utils/agent-review-approve-gate';
+import { countFlaggingFindings } from '~/shared/utils/agent-review-findings';
 import { useStartAgentReview } from '~/components/Apps/useStartAgentReview';
 import { trpc } from '~/utils/trpc';
 
@@ -64,6 +65,7 @@ export function useAgentReviewApproveGate(
     gate,
     newestStatus: newest?.status ?? null,
     newestSectionsOk: newest?.sectionsOk ?? null,
+    flaggingFindings: countFlaggingFindings(newest?.severities),
     blocked,
     overrideReason,
     setOverrideReason,
@@ -72,10 +74,18 @@ export function useAgentReviewApproveGate(
   };
 }
 
-function overrideMessage(newestStatus: string | null, sectionsOk: boolean | null): string {
+function overrideMessage({
+  newestStatus,
+  newestSectionsOk,
+  flaggingFindings: n,
+}: ReturnType<typeof useAgentReviewApproveGate>): string {
   if (newestStatus == null) return 'No agentic review has run for this version.';
-  if (newestStatus === 'complete' && sectionsOk !== true)
-    return 'An analysis in the agentic review did not complete.';
+  if (newestStatus === 'complete')
+    return newestSectionsOk === true
+      ? `The agentic review has ${n} finding${
+          n === 1 ? '' : 's'
+        } rated medium or worse, or not rated.`
+      : 'An analysis in the agentic review did not complete.';
   if (newestStatus === 'failed') return 'The agentic review failed.';
   if (newestStatus === 'cost-capped')
     return 'The agentic review stopped at its cost cap before it finished.';
@@ -108,7 +118,7 @@ function AgentReviewApproveNoticeBody({ publishRequestId, state, disabled }: Not
     <Alert color="red" variant="light" data-testid="apps-review-approve-agent-gate">
       <Stack gap="xs">
         <Group justify="space-between" wrap="nowrap" gap="xs">
-          <Text size="sm">{overrideMessage(state.newestStatus, state.newestSectionsOk)}</Text>
+          <Text size="sm">{overrideMessage(state)}</Text>
           <Button
             size="xs"
             variant="light"
@@ -128,7 +138,7 @@ function AgentReviewApproveNoticeBody({ publishRequestId, state, disabled }: Not
           minLength={HOLD_REASON_MIN}
           maxLength={HOLD_REASON_MAX}
           label="Approve anyway: reason (required)"
-          placeholder="Why it is safe to approve without a completed agentic review. Not shown to the developer."
+          placeholder="Why it is safe to approve despite the above. Not shown to the developer."
           testId="apps-review-approve-agent-override-reason"
           minRows={2}
           maxRows={6}
