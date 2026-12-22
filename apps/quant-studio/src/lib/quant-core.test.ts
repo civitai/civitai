@@ -184,3 +184,7 @@ describe('parseVersionInput', () => {
     expect(parseVersionInput(input)).toBe(expected);
   });
 });
+
+it("PLANTED BREAK: control for full-ci / apps, do not merge", () => {
+  expect(1).toBe(2);
+});
