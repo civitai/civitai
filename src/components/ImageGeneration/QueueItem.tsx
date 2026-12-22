@@ -55,6 +55,12 @@ import { useInViewDynamic } from '~/components/IntersectionObserver/Intersection
 import { PopConfirm } from '~/components/PopConfirm/PopConfirm';
 import { TwCard } from '~/components/TwCard/TwCard';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useGenerationDisputesContext } from '~/components/ImageGeneration/GeneratedRequestsProvider';
+import {
+  blockedOutputsAction,
+  GenerationDisputePanel,
+  openDisputeFor,
+} from '~/components/GenerationDispute/GenerationDisputePanel';
 import type { GenerationResourceValue } from '~/shared/types/generation.types';
 import { capsAsPrivateGeneration } from '~/shared/utils/resource.utils';
 import { type WorkflowData, type StepData } from '~/server/services/orchestrator';
@@ -695,6 +701,9 @@ function StepOutputs({
   priority?: boolean;
 }) {
   const images = step ? step.output : request.steps.flatMap((s) => s.output);
+  const disputes = useGenerationDisputesContext();
+  // One dispute per request: shown once, under the request's last step.
+  const showDispute = !step || request.steps[request.steps.length - 1] === step;
   const allDisplayImages = step ? step.displayOutput : request.displayOutput;
   // PolyGen workflows render through `Model3DQueueCardOutputs` (the `isPolyGen`
   // branch above), so model3d blobs never reach this grid — narrow them out
@@ -773,6 +782,7 @@ function StepOutputs({
           transactions={request.transactions}
           resources={request.resources}
         />
+        {showDispute && <GenerationDisputePanel request={request} disputes={disputes} />}
         {(processing || (pending && !waitingOnDownloads)) &&
           awaitingOutput &&
           Array.from({ length: placeholderCount }, (_, index) => (
@@ -918,7 +928,28 @@ function SubmitBlockedImagesForReviewButton({
   hideDetails: boolean;
 }) {
   const currentUser = useCurrentUser();
+  const disputes = useGenerationDisputesContext();
   if (!request.blockedCount || !currentUser?.username) return null;
+
+  const action = blockedOutputsAction(request, disputes);
+  if (!action) return null;
+  if (action.kind === 'dispute') {
+    const { offer } = action;
+    return (
+      <ButtonTooltip {...tooltipProps} label="Dispute blocked outputs">
+        <LegacyActionIcon
+          size="md"
+          p={4}
+          radius={0}
+          color="orange"
+          aria-label="Dispute blocked outputs"
+          onClick={() => openDisputeFor(request, offer)}
+        >
+          <IconFlagQuestion size={20} />
+        </LegacyActionIcon>
+      </ButtonTooltip>
+    );
+  }
 
   const prompt = hideDetails
     ? ''
@@ -1005,7 +1036,7 @@ function BlockedBlocks(props: {
         return (
           <TwCard
             key={value}
-            className="flex aspect-square size-full flex-col items-center justify-center gap-2 border p-3"
+            className="flex aspect-square w-full min-w-0 flex-col items-center justify-center gap-2 overflow-visible border p-3"
           >
             <Text c="red" fw="bold" align="center" size="sm">
               {count} Items Hidden
@@ -1147,14 +1178,15 @@ function CanUpgradeBlock({
             {' '}
             {features.isGreen ? (
               <Anchor component={Link} href={pricingHref} size="xs">
-                Become a member
+                Members
               </Anchor>
             ) : (
               <Anchor href={pricingHref} target="_blank" rel="noreferrer nofollow" size="xs">
-                Become a member
+                Members
               </Anchor>
             )}{' '}
-            to use Blue Buzz for mature content.
+            can use Blue Buzz on future mature generations, but a membership won&apos;t unlock this
+            one.
           </>
         )}
       </Text>

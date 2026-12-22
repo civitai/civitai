@@ -284,7 +284,8 @@ export const writeMayHaveLanded = (error: unknown): boolean => {
   return !(status >= 400 && status < 500 && status !== 408 && status !== 409);
 };
 
-function buzzApiStatusOf(error: unknown): number | undefined {
+/** The status a `BuzzApiError` carries, directly or as a consumer's wrapped `cause`. */
+export function buzzApiStatusOf(error: unknown): number | undefined {
   if (error instanceof BuzzApiError) return error.status;
   const cause = (error as { cause?: unknown } | null)?.cause;
   return cause instanceof BuzzApiError ? cause.status : undefined;

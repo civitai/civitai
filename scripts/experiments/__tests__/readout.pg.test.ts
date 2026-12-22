@@ -6,6 +6,7 @@ const backend = vi.hoisted(() => ({
   session: {} as Record<string, string>,
   inTxn: false,
   failStickers: false,
+  subscriptionReads: 0,
   clients: [] as { ended: boolean }[],
 }));
 
@@ -25,6 +26,9 @@ vi.mock('pg', () => ({
         backend.inTxn = true;
       } else if (sql === 'COMMIT' || sql === 'ROLLBACK') {
         backend.inTxn = false;
+      } else if (sql.includes('"CustomerSubscriptionHistory"')) {
+        backend.subscriptionReads++;
+        if (!backend.inTxn) throw new Error('read outside the read-only transaction');
       } else if (sql.includes('"EventTurfSticker"')) {
         if (backend.failStickers) throw new Error('relation "EventTurfSticker" does not exist');
       } else {
@@ -74,6 +78,7 @@ describe('readout Postgres session', () => {
     backend.session = {};
     backend.inTxn = false;
     backend.failStickers = false;
+    backend.subscriptionReads = 0;
     backend.clients = [];
     process.argv = ['node', 'readout', '--exp', 'hatTurfFeedCard', '--json'];
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -88,6 +93,14 @@ describe('readout Postgres session', () => {
     expect(backend.clients).toHaveLength(1);
     expect(backend.session.default_transaction_read_only).toBeUndefined();
     expect(backend.inTxn).toBe(false);
+  });
+
+  it("reads the membership experiment's outcomes inside the read-only transaction", async () => {
+    process.argv = ['node', 'readout', '--exp', 'trainingCheckoutMembershipOffer', '--json'];
+    await main();
+    expect(backend.subscriptionReads).toBe(1);
+    expect(backend.clients[0]?.ended).toBe(true);
+    expect(backend.session.default_transaction_read_only).toBeUndefined();
   });
 
   it('closes the connection when a query fails, so the process can exit', async () => {

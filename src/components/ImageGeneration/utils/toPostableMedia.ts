@@ -46,6 +46,7 @@ export function toGeneratedSelection(
     type: output.type,
     meta,
     generationWorkflowId,
-    ...(mediaType && { mediaType, audioMetadata, generatedOutput }),
+    generatedOutput,
+    ...(mediaType && { mediaType, audioMetadata }),
   };
 }

@@ -862,6 +862,47 @@ export async function refundShopPurchases({
   return { dryRun, totals, results: outcome };
 }
 
+/**
+ * One buyer's purchase refunded by a moderator from the dashboard. An error is a refusal the moderator
+ * sees; `payoutFailures` counts payouts `clawback` could not reverse.
+ */
+export async function refundPurchaseForModerator({
+  userId,
+  buzzTransactionId,
+  clawback,
+  moderatorId,
+}: {
+  userId: number;
+  buzzTransactionId: string;
+  clawback: boolean;
+  moderatorId: number;
+}): Promise<
+  | { error: string }
+  | { error?: undefined; refunded: number; clawedBack: number; payoutFailures: number }
+> {
+  const [purchase] = await loadPurchases([buzzTransactionId]);
+  // The purchase id alone would refund whoever bought it.
+  if (purchase?.userId !== userId) return { error: 'That purchase does not belong to this user.' };
+
+  const {
+    results: [result],
+  } = await refundShopPurchases({
+    buzzTransactionIds: [buzzTransactionId],
+    clawback,
+    reason: 'Refunded from the moderator dashboard',
+    dryRun: false,
+    moderatorId,
+  });
+  if (result.status === 'skipped-already-refunded')
+    return { error: 'That purchase is already refunded.' };
+  if (result.status !== 'refunded') return { error: `Refund failed: ${result.error}` };
+  return {
+    refunded: result.refunded ?? 0,
+    clawedBack: result.clawedBack ?? 0,
+    payoutFailures: result.payoutFailures?.length ?? 0,
+  };
+}
+
 async function planItem(
   shopItemId: number,
   purchases: RefundablePurchase[],

@@ -2718,8 +2718,9 @@ export const REDIS_SYS_KEYS = {
     GENERATION_INPUT_EXTERNAL_HOST_USERS: 'system:generation-input-external-host-users',
     // Hash { sampleRate: '0'..'1', until?: ISO-8601 | epoch ms }; missing or 0 = off.
     FEED_REQUEST_CAPTURE: 'system:feed-request-capture',
-    // Hash { sampleRate: '0'..'1', until?: ISO-8601 | epoch ms }: the semanticSearchAudit
-    // ClickHouse rows. Missing or 0 = off.
+    // Hash { sampleRate: '0'..'1', until?: ISO-8601 | epoch ms, refusalsOff?: '1' }: the
+    // semanticSearchAudit ClickHouse rows. Missing or 0 = off, except refused searches, which are
+    // logged unless refusalsOff is '1'.
     SEMANTIC_SEARCH_AUDIT: 'system:semantic-search-audit',
     // Sorted set, score = prepared at (ms): each no-source search upload not yet decided, so the
     // sweep job decides and alerts it whether or not the uploader polls. See image-search-upload.service.ts.

@@ -67,6 +67,24 @@ describe('createImage for an owner', () => {
   });
 });
 
+describe('createImage with Hide Prompt', () => {
+  it('stores the row hidden from its first write when asked', async () => {
+    dbMock.dbWrite.user.findUnique.mockResolvedValue({ bannedAt: null } as never);
+
+    await create({ hideMeta: true });
+
+    expect(createdData().hideMeta).toBe(true);
+  });
+
+  it('leaves the column to its default otherwise', async () => {
+    dbMock.dbWrite.user.findUnique.mockResolvedValue({ bannedAt: null } as never);
+
+    await create();
+
+    expect(createdData()).not.toHaveProperty('hideMeta', true);
+  });
+});
+
 describe('createImage from a client', () => {
   it.each([
     ['case 0', 'https://example.test/picture.png'],
