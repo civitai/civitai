@@ -62,13 +62,12 @@ import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 
-/** A song's cover read asks the feature flags whether music is on; no read is answered here. The
- *  byline's avatar reads the session, which the app always has. */
+/** The byline's avatar reads the session, which the app always has. */
 const renderSongs = (ui: React.ReactElement, viewport?: Parameters<typeof renderAtViewport>[1]) =>
   renderAtViewport(
     <ScriptedTrpcNetwork answer={() => undefined}>
       <SignedOutSessionProvider>
-        <FeatureFlagsProvider flags={{ music: true } as FeatureAccess}>{ui}</FeatureFlagsProvider>
+        <FeatureFlagsProvider flags={{} as FeatureAccess}>{ui}</FeatureFlagsProvider>
       </SignedOutSessionProvider>
     </ScriptedTrpcNetwork>,
     viewport

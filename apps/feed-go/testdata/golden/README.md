@@ -289,8 +289,8 @@ on real Postgres over `seed.sql`.
 
 `comment-section-route/cases.json` holds the REAL `commentv3.getSection` handler
 (`getCommentSectionHandler`) on the image and model sections for signed-in sessions, over the
-`comment-section/` seed: per case the input, the viewer, their `music` flag, the masking state and
-hidden-preferences lists, every statement sent (the CommentV3 reads on PGlite, the image visibility
+`comment-section/` seed: per case the input, the viewer, the masking state and hidden-preferences
+lists, every statement sent (the CommentV3 reads on PGlite, the image visibility
 read with its recorded row), the Prisma reads, the cache entries feed-go reads (the hidden-preferences
 hash and the profile-picture, user-cosmetics and cosmetics entries, msgpackr-packed; an author with no
 record holds a notFound marker), and the answer as superjson and devalue, or Node's error.
@@ -445,7 +445,7 @@ TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golde
 ## votable-tags
 
 `votable-tags/*.json` hold `tag.getVotableTags` for an image (DESIGN.md §31), written by
-`gen-votable-tags.mjs`: per fixture the instant, the viewer and their music flag, the image-tags cache
+`gen-votable-tags.mjs`: per fixture the instant, the viewer, the image-tags cache
 entry (`packed:caches:image-tags:<id>`, as JSON with `$date` markers and as msgpackr-packed base64), the
 viewer's blocked-by field, the statements Node sends (the image's visibility statement, whose text is read
 from `comment-section-route/cases.json`; the image-tags lookup for a miss; the viewer's votes: text,

@@ -66,7 +66,7 @@ func TestInfiniteOAuthAuditWrite(t *testing.T) {
 	mediaRead := []any{91, 42, auth.ScopeMediaRead, nil, fresh, nil, "client-1", "Access", nil}
 	modelsRead := []any{94, 42, int64(4), nil, fresh, nil, "client-1", "Access", nil}
 	noClient := []any{96, 42, auth.ScopeMediaRead, nil, fresh, nil, nil, "Access", nil}
-	key42 := &feed.Viewer{ID: 42, IsModerator: false, CanSeeSongs: true}
+	key42 := &feed.Viewer{ID: 42, IsModerator: false}
 	failed := errors.New("permission denied for table block_scope_invocations")
 	handBack := fallback.New("input-something")
 	for _, c := range []struct {

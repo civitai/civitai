@@ -13219,7 +13219,7 @@ model CrucibleEntry {
   position          Int?
   buzzTransactionId String?
   createdAt         DateTime @default(now())
-  // Starting-image check: 'pass' | 'fail' | 'unscored' (CHECK in the migration); null until checked.
+  // Starting-image check: 'pass' | 'fail' | 'unscored' | 'disputed' (CHECK in the migration); null until checked.
   referenceVerdict   String?
   referenceAttempts  Int       @default(0)
   referenceCheckedAt DateTime?
