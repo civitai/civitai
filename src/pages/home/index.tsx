@@ -15,7 +15,7 @@ import { FeaturedModelVersionHomeBlock } from '~/components/HomeBlocks/FeaturedM
 import { HomeBlockSentinel } from '~/components/HomeBlocks/HomeBlockSentinel';
 import { HomeBlocksSkeleton } from '~/components/HomeBlocks/HomeBlockSkeleton';
 import { homeBlockContentId } from '~/components/HomeBlocks/homeBlockContentId';
-import { firstCardBlockIndex } from '~/components/HomeBlocks/homeBlockPriority';
+import { firstCardBlockIndex, homeBlocksToMount } from '~/components/HomeBlocks/homeBlockPriority';
 import { HomeBlockShuffleSeedProvider } from '~/components/HomeBlocks/homeBlockShuffle';
 import { FeedHomeBlock } from '~/components/HomeBlocks/FeedHomeBlock';
 import { LeaderboardsHomeBlock } from '~/components/HomeBlocks/LeaderboardsHomeBlock';
@@ -54,15 +54,12 @@ export function Home({ shuffleSeed }: { shuffleSeed?: number } = {}) {
   const isLoading = isLoadingHomeBlocks;
   const priorityBlockIndex = firstCardBlockIndex(homeBlocks);
 
-  // Blocks below the fold mount one at a time as the reader nears them: mounted at once, every
-  // block's cards and images load before the first scroll, which stalls a phone.
-  const eagerBlocks = Math.max(priorityBlockIndex + 1, 2);
   const [nearBlocks, setNearBlocks] = useState(0);
-  const mountedBlocks = Math.max(nearBlocks, eagerBlocks);
+  const mountedBlocks = homeBlocksToMount(nearBlocks, priorityBlockIndex);
   const allBlocksMounted = mountedBlocks >= homeBlocks.length;
   const mountNextBlock = useCallback(
-    () => setNearBlocks((n) => Math.max(n, eagerBlocks) + 1),
-    [eagerBlocks]
+    () => setNearBlocks((n) => homeBlocksToMount(n, priorityBlockIndex) + 1),
+    [priorityBlockIndex]
   );
 
   useEffect(() => {
@@ -154,7 +151,7 @@ export function Home({ shuffleSeed }: { shuffleSeed?: number } = {}) {
         {/* Gated behind !isLoading, and until every block has mounted, so the lazy feed's
             useInView ref does not mount during home-block load — otherwise it can fire inView early,
             start the infinite-feed queries concurrently, and shift when the
-            skeleton swaps to real blocks. Restores main's load sequencing. */}
+            skeleton swaps to real blocks. */}
         {!isLoading && allBlocksMounted && (
           <BrowsingLevelProvider browsingLevel={publicBrowsingLevelsFlag}>
             {env.NEXT_PUBLIC_UI_HOMEPAGE_IMAGES ? (

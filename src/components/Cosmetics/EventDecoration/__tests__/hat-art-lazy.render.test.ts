@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
 
 // Every card in a feed wears a hat during an event, so an eager hat image downloads one per card
-// before the cards themselves scroll into view (~170 on the signed-out home page).
+// before the cards themselves scroll into view.
 
 const act = (React as unknown as { act: (callback: () => void) => void }).act;
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
