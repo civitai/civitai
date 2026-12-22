@@ -10,6 +10,7 @@ import {
 } from '~/server/services/model.service';
 import { isPersonalHotLeadViewer } from '~/server/services/personal-hot-lead.service';
 import { fetchThroughCache } from '~/server/utils/cache-helpers';
+import { SHARED_CACHE_SLIM_IMAGES } from '~/server/utils/model-getall-images';
 import type { DomainColor } from '~/shared/utils/prisma/enums';
 import type { SessionUser } from '~/types/session';
 
@@ -43,6 +44,7 @@ export function getLandingHot(
         user: undefined,
         coverage: await coverageAudience(undefined),
         domain,
+        ...SHARED_CACHE_SLIM_IMAGES,
       });
       return items;
     },
