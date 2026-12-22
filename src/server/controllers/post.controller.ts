@@ -631,7 +631,6 @@ export const updatePostHandler = async ({
               csamReview: !!ctx.features?.csamReports,
               canAccessUserChallenges: ctx.features.userChallenges,
               impersonatedBy: ctx.impersonatedBy,
-              canUseMusic: ctx.features.music,
               ownerView: credentialViews(ctx).asOwner,
             },
             permissions,

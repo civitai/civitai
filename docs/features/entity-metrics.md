@@ -109,7 +109,7 @@ of the song was considered and rejected: it makes long songs need minutes of lis
   shorter than 30 s counts from about a second before its end, since the last `timeupdate` can
   fall short of it, and reports go out in order so a replay's start never overtakes the previous
   playback's complete.
-- **Counted only** with the `music` flag on, for a publicly visible audio image, by someone not on
+- **Counted only** for a publicly visible audio image, by someone not on
   the metric-excluded list; a start is refused on the same checks. A
   listener is the signed-in user, else the client's network address; an anonymous request whose
   address cannot be established is not counted.

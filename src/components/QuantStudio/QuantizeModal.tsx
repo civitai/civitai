@@ -1,4 +1,4 @@
-import { Checkbox, Group, Modal, Skeleton, Stack, Text, UnstyledButton } from '@mantine/core';
+import { Group, Modal, Radio, Skeleton, Stack, Text, UnstyledButton } from '@mantine/core';
 import clsx from 'clsx';
 import { useState } from 'react';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
@@ -21,57 +21,52 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
   const quotes = useQuantQuotes(versionId);
   const start = useStartQuants(versionId);
   const isSubmitHeld = useIsSubmitHeld();
-  const [picked, setPicked] = useState<string[]>([WINDOW_FORMATS[0].format]);
+  const [picked, setPicked] = useState<string>(WINDOW_FORMATS[0].format);
 
   const priced = WINDOW_FORMATS.map((f, i) => ({ ...f, quote: quotes[i] }));
   // A format whose quote failed, or whose last paid submit may still be landing, can't be bought.
-  const chosen = priced.filter(
-    (f) => picked.includes(f.format) && !f.quote.isError && !isSubmitHeld(versionId, f.format)
+  const chosen = priced.find(
+    (f) => f.format === picked && !f.quote.isError && !isSubmitHeld(versionId, f.format)
   );
-  const quotesReady = chosen.every((f) => typeof f.quote.data === 'number' && !f.quote.isFetching);
-  const total = chosen.reduce((sum, f) => sum + (f.quote.data ?? 0), 0);
+  const quoteReady = typeof chosen?.quote.data === 'number' && !chosen.quote.isFetching;
 
-  const toggle = (format: string) =>
-    setPicked((p) => (p.includes(format) ? p.filter((f) => f !== format) : [...p, format]));
-
-  const submit = () =>
-    start.mutate(
-      chosen.map((f) => f.format),
-      {
-        onSuccess: ({ started, failed, unconfirmed }) => {
-          // Unconfirmed may have been charged: close rather than leave the same submit armed.
-          if (unconfirmed && !started.length) dialog.onClose();
-          if (started.length) {
-            dialog.onClose();
-            showSuccessNotification({
-              title: started.length === 1 ? 'Quant started' : `${started.length} quants started`,
-              message: 'Progress shows here and in the header. You can leave this page.',
-            });
-          }
-          for (const error of failed)
-            showErrorNotification({
-              title: mayHaveCharged(error) ? 'Quant may have started' : 'Quant not started',
-              error,
-            });
-        },
-      }
-    );
+  const submit = () => {
+    if (!chosen) return;
+    start.mutate([chosen.format], {
+      onSuccess: ({ started, failed, unconfirmed }) => {
+        // Unconfirmed may have been charged: close rather than leave the same submit armed.
+        if (unconfirmed && !started.length) dialog.onClose();
+        if (started.length) {
+          dialog.onClose();
+          showSuccessNotification({
+            title: 'Quant started',
+            message: 'Progress shows here and in the header. You can leave this page.',
+          });
+        }
+        for (const error of failed)
+          showErrorNotification({
+            title: mayHaveCharged(error) ? 'Quant may have started' : 'Quant not started',
+            error,
+          });
+      },
+    });
+  };
 
   return (
     <Modal {...dialog} title="Make a quantized copy" size="md">
       <Stack gap="xs">
         <Text size="sm" c="dimmed">
-          Smaller copies of this version, made for you. Tick one or more. This is general advice;
-          the best fit depends on your GPU, VRAM and RAM.
+          A smaller copy of this version, made for you. Pick one format. This is general advice; the
+          best fit depends on your GPU, VRAM and RAM.
         </Text>
         {priced.map(({ format, advice, quote, ...rest }) => {
           const held = isSubmitHeld(versionId, format);
           const unavailable = quote.isError || held;
-          const on = picked.includes(format) && !unavailable;
+          const on = picked === format && !unavailable;
           return (
             <UnstyledButton
               key={format}
-              onClick={() => !unavailable && toggle(format)}
+              onClick={() => !unavailable && setPicked(format)}
               disabled={unavailable}
               aria-pressed={on}
               className={clsx(
@@ -83,7 +78,7 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
               )}
             >
               <Group wrap="nowrap" align="flex-start" gap="sm">
-                <Checkbox
+                <Radio
                   checked={on}
                   readOnly
                   tabIndex={-1}
@@ -124,21 +119,15 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
         })}
         <BuzzTransactionButton
           mt="xs"
-          buzzAmount={total}
+          buzzAmount={chosen?.quote.data ?? 0}
           accountTypes={['yellow', 'blue']}
-          label={
-            !chosen.length
-              ? 'Choose a format'
-              : chosen.length === 1
-              ? 'Make 1 copy'
-              : `Make ${chosen.length} copies`
-          }
+          label={chosen ? 'Make a copy' : 'Choose a format'}
           onPerformTransaction={submit}
           loading={start.isPending}
-          disabled={!chosen.length || !quotesReady}
+          disabled={!chosen || !quoteReady}
         />
         <Text size="xs" c="dimmed">
-          A few minutes each. You can leave this page: progress shows in the header. Available to
+          A few minutes. You can leave this page: progress shows in the header. Available to
           download for {QUANT_KEEP_DAYS} days.
         </Text>
       </Stack>

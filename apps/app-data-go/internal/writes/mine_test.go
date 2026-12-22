@@ -29,6 +29,12 @@ func TestTheViewersOwnDocumentRoutesAreForwarded(t *testing.T) {
 		{"delete @me/parent", "DELETE", "/v1/apps/mine-app-three/collections/votes/records/@me/rec-3?ifVersion=4", "/api/internal/blocks/storage/votes/@me/rec-3",
 			"from=mine-app-three&ifVersion=4", nil, `{"deleted":true,"seq":303,"key":"rec-3:cdefghijklmnopqrstuvwxyz23"}`,
 			"rec-3:cdefghijklmnopqrstuvwxyz23", 303, true},
+		{"put @me/key of an author-keyed collection", "PUT", "/v1/apps/mine-app-seven/collections/clips/records/@me/set:clip-7", "/api/internal/blocks/storage/clips/@me/set:clip-7",
+			"from=mine-app-seven", []byte(`{"data":{"v":7}}`), `{"key":"efghijklmnopqrstuvwxyz2345:set:clip-7","data":{"v":7},"version":1,"seq":306}`,
+			"efghijklmnopqrstuvwxyz2345:set:clip-7", 306, false},
+		{"delete @me/key of an author-keyed collection", "DELETE", "/v1/apps/mine-app-eight/collections/clips/records/@me/set:clip-8", "/api/internal/blocks/storage/clips/@me/set:clip-8",
+			"from=mine-app-eight", nil, `{"deleted":true,"seq":307,"key":"fghijklmnopqrstuvwxyz23456:set:clip-8"}`,
+			"fghijklmnopqrstuvwxyz23456:set:clip-8", 307, true},
 		{"delete @me answered without its key (a site before it named one)", "DELETE", "/v1/apps/mine-app-four/collections/likes/records/@me",
 			"/api/internal/blocks/storage/likes/@me", "from=mine-app-four", nil, `{"deleted":true,"seq":304}`, "", 0, false},
 	}
@@ -72,18 +78,18 @@ func TestTheViewersOwnDocumentRoutesAreForwarded(t *testing.T) {
 // A malformed parent is refused here, nothing sent; the `@me/{parent}` path has its preflight.
 func TestAMalformedParentIsRefusedHere(t *testing.T) {
 	r := newRig(t)
-	for _, parent := range []string{"a:b", "...", "x%2Fy", "p@q"} {
+	for _, parent := range []string{"...", "x%2Fy", "p@q"} {
 		rec := r.do(t, call{method: "PUT", path: "/v1/apps/mine-app-six/collections/votes/records/@me/" + parent, auth: "Bearer civitai_p", body: []byte(`{"data":{}}`)})
 		if e := decode(t, rec); rec.Code != http.StatusBadRequest || e.Code != "invalid_request" {
 			t.Errorf("parent %q: %d %s", parent, rec.Code, rec.Body)
 		}
 	}
-	long := make([]byte, 97)
+	long := make([]byte, 102)
 	for i := range long {
 		long[i] = 'a'
 	}
 	if rec := r.do(t, call{method: "DELETE", path: "/v1/apps/mine-app-six/collections/votes/records/@me/" + string(long), auth: "Bearer civitai_p"}); rec.Code != http.StatusBadRequest {
-		t.Errorf("a 97-character parent: %d", rec.Code)
+		t.Errorf("a 102-character parent: %d", rec.Code)
 	}
 	if n := len(r.site.requests()); n != 0 {
 		t.Fatalf("🔴 %d requests sent", n)

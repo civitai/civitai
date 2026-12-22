@@ -57,11 +57,12 @@ export type SampledRowBuffer<Row> = {
    * Samples, then builds and buffers one row. `build` gets the time and the active OTEL traceId.
    * `unsampled` rows skip the rate roll but not the switch, `until` or the cap. A `sampleKey`
    * replaces the roll with a hash of the key, so the rate decision is the same for every row sharing
-   * it (the cap still applies per row). Never throws.
+   * it (the cap still applies per row). `always` rows skip the config read too, so only the cap can
+   * shed them. Never throws.
    */
   push: (
     build: (at: number, traceId: string) => Row,
-    opts?: { unsampled?: boolean; sampleKey?: string }
+    opts?: { unsampled?: boolean; sampleKey?: string; always?: boolean }
   ) => Promise<void>;
   /** Whether a row with this `sampleKey` would pass the switch, `until` and the rate. Never throws. */
   keeps: (sampleKey: string) => Promise<boolean>;
@@ -133,15 +134,21 @@ export function createSampledRowBuffer<Row>(
 
   async function push(
     build: (at: number, traceId: string) => Row,
-    { unsampled = false, sampleKey }: { unsampled?: boolean; sampleKey?: string } = {}
+    {
+      unsampled = false,
+      sampleKey,
+      always = false,
+    }: { unsampled?: boolean; sampleKey?: string; always?: boolean } = {}
   ) {
     const traceId = trace.getActiveSpan()?.spanContext().traceId ?? '';
     const at = now();
     try {
-      const config = await deps.getConfig();
-      if (config.sampleRate <= 0 || at > config.until) return;
-      const draw = sampleKey === undefined ? random() : hashToUnit(sampleKey);
-      if (!unsampled && draw >= config.sampleRate) return;
+      if (!always) {
+        const config = await deps.getConfig();
+        if (config.sampleRate <= 0 || at > config.until) return;
+        const draw = sampleKey === undefined ? random() : hashToUnit(sampleKey);
+        if (!unsampled && draw >= config.sampleRate) return;
+      }
       if (buffer.length >= MAX_BUFFERED_ROWS) {
         dropped++;
         deps.counters.rows.inc({ outcome: 'dropped' });

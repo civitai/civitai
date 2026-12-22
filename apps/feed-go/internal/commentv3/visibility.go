@@ -13,10 +13,10 @@ import (
 // ownerOrModeratorViewer(ctx) is the session's user.
 
 // imageVisibleText is the statement assertImageVisibleToViewer (src/server/services/
-// image-visibility.service.ts) sends for `{ id, userId, isModerator: false, ownerSeesHeld: true,
-// music }`, as Kysely compiles it, without the songs clause and the trailing whitespace: Node's own
-// text, written down from the running code (testdata/golden/comment-section-route holds it, the music
-// flag on and off, and src/server/__tests__/feed-go-comment-section-route.test.ts recomputes it).
+// image-visibility.service.ts) sends for `{ id, userId, isModerator: false, ownerSeesHeld: true }`,
+// as Kysely compiles it, without the trailing whitespace: Node's own text, written down from the
+// running code (testdata/golden/comment-section-route holds it, and
+// src/server/__tests__/feed-go-comment-section-route.test.ts recomputes it).
 // imageVisibilityConditions' fragments: the report-listed rule, the review hold, the post gates
 // (published, the viewer's own, a postless image's article or bounty), Private posts, the poi-model
 // rule, the Blocked and unrated levels, acceptable minors, the review hold again (notHeldForReviewSql,
@@ -82,10 +82,10 @@ const imageVisibleText = `
   )) AND (i."nsfwLevel" != $19 OR i."userId" = $20) AND (i."nsfwLevel" != 0 OR i."userId" = $21) AND (i."acceptableMinor" = FALSE OR i."userId" = $22) AND (i."needsReview" IS NULL OR i."needsReview" NOT IN ($23,$24) OR (i."userId" = $25 AND i."needsReview" IS DISTINCT FROM 'csam')) AND (NOT ((COALESCE(i."minor", FALSE)) AND (i."nsfwLevel" IS NULL OR i."nsfwLevel" = 0 OR i."nsfwLevel" >= $26)) OR i."userId" = $27) AND (i."blockedFor" IS NULL OR i."userId" = $28) AND ((i."nsfwLevel" & $29) = 0 OR NOT i."modelRestricted" OR i."userId" = $30) AND NOT ((EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "Image" si WHERE si.id = "i"."id" AND (EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."scanKey" = si.url) OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."scanKey" = si.url)))) OR EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri WHERE ri."imageId" = "i"."id"))`
 
 // imageVisibleSignedOutText is the statement assertImageVisibleToViewer sends for `{ id, userId:
-// undefined, isModerator: false, ownerSeesHeld: false, music }`, as Kysely compiles it, without the songs
-// clause and the trailing whitespace: what getImageGenerationData sends for a viewer who reads with
-// neither the owner's nor the moderator's view (ownerOrModeratorViewer(ctx) undefined: an API key that
-// is not a full-scope personal key). imageVisibilityConditions takes each viewer fragment's signed-out
+// undefined, isModerator: false, ownerSeesHeld: false }`, as Kysely compiles it, without the trailing
+// whitespace: what getImageGenerationData sends for a viewer who reads with neither the owner's nor
+// the moderator's view (ownerOrModeratorViewer(ctx) undefined: an API key that is not a full-scope
+// personal key). imageVisibilityConditions takes each viewer fragment's signed-out
 // shape (no report-listed, review-hold, acceptable-minor, minor-mature, blockedFor or base-model
 // owner exception; the poi rule without a viewer), and every `userId` it still binds is undefined, sent
 // as NULL (nil here), as pg sends an undefined parameter. Node's own text: the generation-data golden
@@ -149,13 +149,9 @@ const imageVisibleSignedOutText = `
     WHERE pmv.id = "p"."modelVersionId" AND NOT ("pm".poi IS NOT TRUE)
   ) AND (i."nsfwLevel" != $16 OR i."userId" = $17) AND (i."nsfwLevel" != 0 OR i."userId" = $18) AND (i."acceptableMinor" = FALSE) AND (i."needsReview" IS NULL OR i."needsReview" NOT IN ($19,$20)) AND (NOT ((COALESCE(i."minor", FALSE)) AND (i."nsfwLevel" IS NULL OR i."nsfwLevel" = 0 OR i."nsfwLevel" >= $21))) AND (i."blockedFor" IS NULL) AND ((i."nsfwLevel" & $22) = 0 OR NOT i."modelRestricted") AND NOT ((EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "Image" si WHERE si.id = "i"."id" AND (EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."scanKey" = si.url) OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."scanKey" = si.url)))) OR EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri WHERE ri."imageId" = "i"."id"))`
 
-// imageSignedOutSongsClause is songsHiddenSql({ music: false, ownerId: undefined }): appended only when
-// the viewer's music flag is off.
-const imageSignedOutSongsClause = ` AND i."type" != 'audio'`
-
 // imageVisibleSignedOutStmt is imageVisibleSignedOutText's statement and arguments for the image: every
 // `userId` Node binds is nil.
-func imageVisibleSignedOutStmt(imageID int, music bool) (string, []any) {
+func imageVisibleSignedOutStmt(imageID int) (string, []any) {
 	args := []any{
 		imageID,
 		"Scanned", "Blocked", "NotFound", "Error", "Knights Vote", "permanent", "permanent",
@@ -165,20 +161,13 @@ func imageVisibleSignedOutStmt(imageID int, music bool) (string, []any) {
 		4,
 		60,
 	}
-	if music {
-		return imageVisibleSignedOutText + "\n  ", args
-	}
-	return imageVisibleSignedOutText + imageSignedOutSongsClause + "\n  ", args
+	return imageVisibleSignedOutText + "\n  ", args
 }
 
-// imageSongsClause is songsHiddenSql({ music: false, ownerId }): appended (as $31) only when the
-// viewer's music flag is off.
-const imageSongsClause = ` AND (i."type" != 'audio' OR i."userId" = $31)`
-
 // imageVisibleStmt is the statement and its arguments for the image and the viewer.
-func imageVisibleStmt(imageID, viewerID int, music bool) (string, []any) {
+func imageVisibleStmt(imageID, viewerID int) (string, []any) {
 	v := viewerID
-	args := make([]any, 0, 31)
+	args := make([]any, 0, 30)
 	args = append(args,
 		imageID, v,
 		"Scanned", "Blocked", "NotFound", "Error", "Knights Vote", "permanent", "permanent",
@@ -188,10 +177,7 @@ func imageVisibleStmt(imageID, viewerID int, music bool) (string, []any) {
 		4, v, v,
 		60, v,
 	)
-	if music {
-		return imageVisibleText + "\n  ", args
-	}
-	return imageVisibleText + imageSongsClause + "\n  ", append(args, v)
+	return imageVisibleText + "\n  ", args
 }
 
 // ModelVisibleSQL is getModelVisibleToViewer's read (`dbRead.model.findUnique({ where: { id },
@@ -256,12 +242,12 @@ func rawStmt(sql string, args []any) *stmt {
 }
 
 // ImageVisibleOwner runs assertImageVisibleToViewer's statement for `{ id: imageID, userId: viewerID,
-// isModerator: false, ownerSeesHeld: true, music }` (imageVisibleStmt) on db: visible false when it
+// isModerator: false, ownerSeesHeld: true }` (imageVisibleStmt) on db: visible false when it
 // returns no row (Node then answers NOT_FOUND), else the row's userId, the image's owner. Its owner
 // block check is the caller's. Shared by the section read here and tag.getVotableTags
 // (internal/votabletags), whose handler passes the same arguments for a session.
-func ImageVisibleOwner(ctx context.Context, db Querier, imageID, viewerID int, music bool) (ownerID int, visible bool, err error) {
-	sql, args := imageVisibleStmt(imageID, viewerID, music)
+func ImageVisibleOwner(ctx context.Context, db Querier, imageID, viewerID int) (ownerID int, visible bool, err error) {
+	sql, args := imageVisibleStmt(imageID, viewerID)
 	rows, err := queryMaps(ctx, db, rawStmt(sql, args))
 	if err != nil {
 		return 0, false, err
@@ -290,18 +276,17 @@ type ImageVisibleRow struct {
 // nil when it returns none (Node then answers NOT_FOUND). Its owner block check is the caller's. Read by
 // image.getGenerationData (internal/generationdata), whose media rule reads the rating, the scan state
 // and the block reason.
-func ImageVisible(ctx context.Context, db Querier, imageID, viewerID int, music bool) (*ImageVisibleRow, error) {
-	sql, args := imageVisibleStmt(imageID, viewerID, music)
+func ImageVisible(ctx context.Context, db Querier, imageID, viewerID int) (*ImageVisibleRow, error) {
+	sql, args := imageVisibleStmt(imageID, viewerID)
 	return imageVisibleRow(ctx, db, sql, args)
 }
 
 // ImageVisibleSignedOut is ImageVisible for a viewer whose request carries neither the owner's nor the
 // moderator's view (`userId: undefined, ownerSeesHeld: false`; imageVisibleSignedOutText): the row, or
-// nil when the statement returns none. music is the viewer's own flag (canSeeSongs(ctx.user)), which
-// Node still reads for such a viewer. No owner block check follows it in Node (amIBlockedByUser runs
+// nil when the statement returns none. No owner block check follows it in Node (amIBlockedByUser runs
 // only with a userId).
-func ImageVisibleSignedOut(ctx context.Context, db Querier, imageID int, music bool) (*ImageVisibleRow, error) {
-	sql, args := imageVisibleSignedOutStmt(imageID, music)
+func ImageVisibleSignedOut(ctx context.Context, db Querier, imageID int) (*ImageVisibleRow, error) {
+	sql, args := imageVisibleSignedOutStmt(imageID)
 	return imageVisibleRow(ctx, db, sql, args)
 }
 
@@ -344,7 +329,7 @@ func imageVisibleRow(ctx context.Context, db Querier, sql string, args []any) (*
 func assertReadable(ctx context.Context, db Querier, req Request) (ownerID int, err error) {
 	switch req.Input.Entity.Type {
 	case "image":
-		owner, visible, err := ImageVisibleOwner(ctx, db, req.Input.Entity.ID, req.ViewerID, req.Music)
+		owner, visible, err := ImageVisibleOwner(ctx, db, req.Input.Entity.ID, req.ViewerID)
 		if err != nil {
 			return 0, err
 		}

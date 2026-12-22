@@ -31,9 +31,8 @@
  * full-scope key) runs managesPostCollection: its `$queryRaw` is answered on the replica client from the
  * fixture's `collection-manager` statement after its text and arguments are checked, so the real
  * withoutMediaReferences decides the answer for a viewer who does not manage the post's collection.
- * The clock is the fixture's instant. The viewer's `music` flag is the test environment's: off, as
- * every fixture holds it. Each fixture
- * names its own image, so imageResourcesCache's per-pod L1 never answers one fixture from another.
+ * The clock is the fixture's instant. Each fixture names its own image, so imageResourcesCache's
+ * per-pod L1 never answers one fixture from another.
  */
 import { readdirSync, readFileSync } from 'fs';
 import path from 'path';
@@ -67,7 +66,6 @@ type Fixture = {
   credential: Credential | null;
   host: string;
   canViewNsfw: boolean;
-  music: boolean;
   request: { input: string };
   redis: {
     packed: Record<string, { value: unknown }>;
@@ -293,7 +291,7 @@ describe('feed-go generation-data golden: the procedure over each fixture', () =
     );
     expect(managers).toContain(true);
     expect(managers).toContain(false);
-    expect(fixtures.every((f) => f.music === false)).toBe(true);
+
     // Every credential kind the port decides: a full-scope personal key, a scoped key (answered, not
     // found, refused), an OAuth client's token.
     const subjects = fixtures.map((f) => f.credential?.subject.type ?? 'session');

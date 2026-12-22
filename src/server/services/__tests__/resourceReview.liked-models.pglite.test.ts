@@ -36,7 +36,7 @@ beforeAll(async () => {
       id serial PRIMARY KEY, "userId" int, "reportSentAt" timestamp(3), "archivedAt" timestamp(3),
       images jsonb NOT NULL DEFAULT '[]', details jsonb NOT NULL DEFAULT '{}'
     );
-    CREATE TYPE "CollectionType" AS ENUM ('Model', 'Article', 'Post', 'Image', 'Model3D');
+    CREATE TYPE "CollectionType" AS ENUM ('Model', 'Article', 'Post', 'Image', 'Model3D', 'Music');
     CREATE TYPE "CollectionMode" AS ENUM ('Contest', 'Bookmark');
     CREATE TABLE "Model" (
       id int PRIMARY KEY, "userId" int NOT NULL, status text DEFAULT 'Published', "deletedAt" timestamp,

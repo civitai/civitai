@@ -1290,7 +1290,7 @@ function EditDetail() {
         {isAudio && (
           <>
             <Divider />
-            <SongTags image={image} />
+            <SongTags image={image} isBlocked={isBlocked} />
           </>
         )}
         {!isAudio && (!!image.tags?.length || isScanned) && (

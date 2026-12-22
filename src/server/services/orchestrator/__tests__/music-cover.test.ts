@@ -14,7 +14,6 @@ const ctx = {
   airs: { getOrThrow: (id: number) => `air:${id}` },
   user: { id: 1, isModerator: true },
   baseStepIndex: 0,
-  canUseMusic: true,
 } as unknown as GenerationHandlerCtx;
 
 type Step = { $type: string; input: unknown; metadata?: Record<string, unknown> };
@@ -32,8 +31,8 @@ const cover = {
   height: 1024,
 };
 
-// ACE's own cases, muxing included, are in ace.handler.test.ts
 describe.each([
+  ['ACE Audio', 'aceStepAudio', { musicMode: 'simple', prompt: 'a jazz song about rain', seed: 7 }],
   [
     'MiniMax Music 3',
     'miniMaxMusic3',

@@ -54,7 +54,6 @@ func pathsServer(t *testing.T, reg *prometheus.Registry, cred, paths bool, up ht
 	s := malformedServer(reg, true, up)
 	s.Resolver = credentialResolver(t)
 	s.Resolver.APIKeys.OrchestratorToken = orchestratorTestToken
-	s.Music = &stubUserFlag{on: true}
 	s.InfiniteServeCredential = cred
 	s.InfiniteServeCredentialPaths = paths
 	s.InfiniteAnswerInputSort = true
@@ -123,12 +122,12 @@ func infiniteTarget(input string) string {
 // 401, a key the resolver does not decide keeps its own hand-back, whatever the switches. With the
 // paths switch off, or the credential switch off, a scoped key is the `bearer-scoped-key` hand-back.
 func TestInfiniteCredentialPathsOrigin(t *testing.T) {
-	key42 := &feed.Viewer{ID: 42, IsModerator: false, CanSeeSongs: true}
-	mod77 := &feed.Viewer{ID: 77, IsModerator: false, CanSeeSongs: true}
+	key42 := &feed.Viewer{ID: 42, IsModerator: false}
+	mod77 := &feed.Viewer{ID: 77, IsModerator: false}
 	full := pathsWant{status: 200, viewer: key42, username: "viewer-a"}
 	// The one key keeping the moderator's rights: withModeratorRightsFor keeps them for a full-scope
 	// personal key, and credentialViews gives it the owner's and moderator's views.
-	modFull := pathsWant{status: 200, viewer: &feed.Viewer{ID: 77, IsModerator: true, CanSeeSongs: true}, username: "mod-b"}
+	modFull := pathsWant{status: 200, viewer: &feed.Viewer{ID: 77, IsModerator: true}, username: "mod-b"}
 	asKey := pathsWant{status: 200, keyUser: key42}
 	forbidden := pathsWant{status: 403, body: infiniteForbiddenBody}
 	refused := pathsWant{status: 401, body: infiniteOriginBody}
@@ -302,7 +301,7 @@ func TestBearerOriginScopedKeyByEndpoint(t *testing.T) {
 // refused Origin is the hand-back-off 503 (never computed, never proxied), and with it on each key gets
 // exactly the answer it gets without the header.
 func TestInfiniteCredentialPathsNoHandback(t *testing.T) {
-	key42 := &feed.Viewer{ID: 42, IsModerator: false, CanSeeSongs: true}
+	key42 := &feed.Viewer{ID: 42, IsModerator: false}
 	for _, c := range []struct {
 		name, key string
 		paths     bool

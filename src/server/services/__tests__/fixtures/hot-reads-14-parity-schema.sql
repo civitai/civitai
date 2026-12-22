@@ -436,6 +436,31 @@ CREATE TABLE "hot_reads_14_parity"."ResourceReview" (
   "releasedAt" timestamp(3)
 );
 
+CREATE TABLE "hot_reads_14_parity"."UserProfile" (
+  "userId" integer,
+  "coverImageId" integer,
+  "bio" text,
+  "message" text,
+  "messageAddedAt" timestamp(3),
+  "sfwCoverImageId" integer,
+  "sfwBio" text,
+  "sfwMessage" text,
+  "sfwMessageAddedAt" timestamp(3),
+  "location" text,
+  "nsfw" boolean,
+  "privacySettings" jsonb,
+  "profileSectionsSettings" jsonb,
+  "showcaseItems" jsonb,
+  "showcaseSections" jsonb,
+  "folderRows" jsonb,
+  "backgroundImageId" integer,
+  "sfwBackgroundImageId" integer,
+  "pageTheme" jsonb,
+  "sfwPageTheme" jsonb,
+  "pinnedItems" jsonb,
+  "about" text
+);
+
 CREATE TABLE "hot_reads_14_parity"."UserCosmetic" (
   "userId" integer,
   "cosmeticId" integer,

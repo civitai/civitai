@@ -396,7 +396,7 @@ node .claude/skills/mod-actions/spotlight.mjs card delete <id> [--writable]
   names the saved card's id: `card update` it, do not create it again.
 - To take a card down fast, `card disable` it; signed-out pages can keep showing it for a few minutes
   (edge copy 180 s plus 30 s stale, then up to 60 s in a browser). The `models-landing` Flipt flag
-  hides the /models hero, the `music` flag the /music one.
+  hides the /models hero.
 
 ---
 

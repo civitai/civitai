@@ -6,6 +6,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { freshPglite } from '../../../test/pglite';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
+import { raceBeforeTagWrite } from './tag-write-race.harness';
 import {
   CSAM_LINK_TABLES_SQL,
   WITHHELD_TABLES_SQL,
@@ -21,7 +22,7 @@ vi.setConfig({ hookTimeout: 60_000 });
 
 const { dbHandle, race } = vi.hoisted(() => ({
   dbHandle: { current: null as unknown },
-  race: { armed: false },
+  race: { sql: null as string | null },
 }));
 
 vi.mock('../db', () => ({
@@ -59,6 +60,9 @@ const migration = (name: string) =>
 
 const IMAGE = 100;
 const TAG = 10;
+
+// Withholds image 100 (a CSAM block on a copy at its url).
+const WITHHOLD = `INSERT INTO "Image" (id, url, ingestion, "blockedFor", "nsfwLevel") VALUES (999, 'key-100', 'Blocked', 'CSAM', 32)`;
 
 let pg: PGlite;
 
@@ -99,21 +103,7 @@ beforeAll(async () => {
   `);
   await pg.exec(migration('20250303170613_tags_on_image_new'));
   await pg.exec(migration('20270105120000_update_nsfw_levels_new_judge_rating_floor'));
-  // Withholds the image (a CSAM block on its url) just before the tag write runs, once.
-  const racing = new Proxy(pg, {
-    get(target, key, receiver) {
-      if (key !== 'query') return Reflect.get(target, key, receiver);
-      return async (text: string, params?: unknown[]) => {
-        if (race.armed && /upsert_tag_on_image/.test(text)) {
-          race.armed = false;
-          await target.exec(
-            `INSERT INTO "Image" (id, url, ingestion, "blockedFor", "nsfwLevel") VALUES (999, 'key-100', 'Blocked', 'CSAM', 32)`
-          );
-        }
-        return target.query(text, params);
-      };
-    },
-  });
+  const racing = raceBeforeTagWrite(pg, race);
   dbHandle.current = new Kysely<DB>({ dialect: pgliteDialect(racing) });
 });
 
@@ -122,7 +112,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  race.armed = false;
+  race.sql = null;
   await pg.exec(`
     TRUNCATE "TagsOnImageNew", "Image", "Tag", "ModActivity", "ImageTagForReview";
     INSERT INTO "Tag" VALUES (${TAG}, 'flagged', 'Moderation', 16);
@@ -139,25 +129,40 @@ const tagRow = async () =>
     )
   ).rows[0];
 
+const heldTags = async () => (await pg.query(`SELECT * FROM "ImageTagForReview"`)).rows;
+
 const accept = (csamReview: boolean) => acceptImage({ imageId: IMAGE, userId: 2, csamReview });
 
 describe("acceptImage, disabling the image's tags held for review", () => {
-  it('leaves the tag flagged when the image is withheld before the tag write', async () => {
-    race.armed = true;
+  it('leaves the tag flagged and held for review when the image is withheld before the tag write', async () => {
+    race.sql = WITHHOLD;
     await accept(false);
-    expect(race.armed).toBe(false);
+    expect(race.sql).toBeNull();
+    expect(await heldTags()).toEqual([{ imageId: IMAGE, tagId: TAG }]);
     expect(await tagRow()).toEqual({ disabled: false, needsReview: true });
   });
 
+  it('puts the image back in review when the tag it keeps blocks it', async () => {
+    await pg.exec(`UPDATE "Tag" SET "nsfwLevel" = 32 WHERE id = ${TAG}`);
+    race.sql = WITHHOLD;
+    await accept(false);
+    expect(race.sql).toBeNull();
+    const { rows } = await pg.query(
+      `SELECT "nsfwLevel", "needsReview" FROM "Image" WHERE id = ${IMAGE}`
+    );
+    expect(rows).toEqual([{ nsfwLevel: 32, needsReview: 'tag' }]);
+  });
+
   it('disables it for a moderator with the grant, under the same race', async () => {
-    race.armed = true;
+    race.sql = WITHHOLD;
     await accept(true);
-    expect(race.armed).toBe(false);
+    expect(race.sql).toBeNull();
     expect(await tagRow()).toEqual({ disabled: true, needsReview: false });
   });
 
   it('disables it on an image that stays clean', async () => {
     await accept(false);
+    expect(await heldTags()).toEqual([]);
     expect(await tagRow()).toEqual({ disabled: true, needsReview: false });
   });
 });

@@ -39,10 +39,8 @@ export function GeneratedOutputRemixMenu({ output }: { output: BlobData }) {
   // `useRouter` and a mutation observer above the gate pays a router
   // subscription per accumulated output for a menu that is null for almost all
   // of them.
-  //
-  // A song can be posted only with the music flag; the Post button filters it the same way.
   if (!features.remixGalleryGenerator || !features.remixGallery) return null;
-  if (!output.remixOfId || (output.mediaType === 'audio' && !features.music)) return null;
+  if (!output.remixOfId) return null;
 
   return <GeneratedOutputRemixMenuContent output={output} remixOfId={output.remixOfId} />;
 }

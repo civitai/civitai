@@ -47,7 +47,6 @@ import type {
 import { generationStatusSchema } from '~/server/schema/generation.schema';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
-import { canSeeSongs } from '~/server/services/song-visibility-sql';
 import {
   actsAsModerator,
   type MediaViewer,
@@ -546,7 +545,6 @@ async function getMediaGenerationData({
     id,
     userId: ownerOrModeratorViewer(mediaViewer)?.id,
     isModerator: actsAsModerator(mediaViewer),
-    music: canSeeSongs(user),
   });
   const showMedia = await viewerCanSeeImageMedia(mediaViewer, visible);
 

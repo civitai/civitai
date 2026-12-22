@@ -34,7 +34,6 @@ type GoldenCase = {
   name: string;
   input: string;
   viewer: { id: number };
-  music: boolean;
   prefs: { hidden: number[]; blockedBy: number[]; blocked: number[] };
   error?: string;
   queries: Query[];
@@ -207,7 +206,6 @@ describe('feed-go comment-section route golden: the real handler over each case'
     const served = golden.cases.filter((c) => !c.error);
     expect(served.length).toBeGreaterThanOrEqual(7);
     expect(golden.cases.filter((c) => c.error === 'NOT_FOUND').length).toBeGreaterThanOrEqual(5);
-    expect(served.some((c) => !c.music)).toBe(true);
     expect(served.some((c) => c.superjsonBody?.includes('maskedContent'))).toBe(true);
     // Post and article sections, served and refused; every post read is the real rule's answer.
     const of = (type: string) =>
@@ -233,7 +231,7 @@ describe('feed-go comment-section route golden: the real handler over each case'
       };
       const ctx = {
         user: { id: c.viewer.id, username: `user${c.viewer.id}`, isModerator: false },
-        features: { music: c.music },
+        features: {},
       };
       let value: Awaited<ReturnType<typeof getCommentSectionHandler>> | undefined;
       let error: string | undefined;

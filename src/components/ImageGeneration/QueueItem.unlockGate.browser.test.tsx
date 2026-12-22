@@ -78,4 +78,9 @@ describe('the unlock gate on a hidden mature output', () => {
       .toBeVisible();
     expect(document.body.textContent).not.toContain('will be refunded');
   });
+
+  test("tells a non-member that a membership won't unlock this result", async () => {
+    renderQueueItem(lockedMatureRequest([{ accountType: 'blue', amount: 40 }]));
+    await expect.element(page.getByText(/but a membership won't unlock this one\./)).toBeVisible();
+  });
 });
