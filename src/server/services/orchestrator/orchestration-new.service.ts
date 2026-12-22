@@ -1482,8 +1482,8 @@ export async function createWorkflowStepsFromGraph({
             baseModel:
               enrichedResources.find((r) => r.id === data.model?.id)?.baseModel ??
               data.model.baseModel,
-            // Stored with the workflow, so the queue can name the file that loaded even when the
-            // user picked none.
+            // Stored with the workflow, so the queue can name the file that loaded on a version
+            // with a file choice, even when the user picked none.
             fileId: enrichedResources.find((r) => r.id === data.model?.id)?.file?.id,
           },
         }
