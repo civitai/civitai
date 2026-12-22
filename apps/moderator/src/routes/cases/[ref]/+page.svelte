@@ -19,6 +19,7 @@
   import { dateTime as when, LINK_CLASS } from '$lib/format';
   import { TAKEDOWN_RULING_CHOICES } from '$lib/ruling-choices';
   import type { ActionData, PageData } from './$types';
+  import RelatedCases from './RelatedCases.svelte';
   import TargetRemoval from './TargetRemoval.svelte';
   import ValidityRuling from './ValidityRuling.svelte';
 
@@ -44,6 +45,7 @@
   // A failure naming a target shows in its row; one that can't (an unreadable form) shows above the table.
   const VERDICT_SCOPES = ['verdict', 'retryLabel'];
   const REMOVAL_SCOPES = ['recordRemoval', 'clearRemoval'];
+  const LINK_SCOPES = ['linkCase', 'unlinkCase'];
   const VALIDITY_SCOPES = ['recordValidity', 'clearValidity'];
   const rowError = (targetId: number, scopes: string[]) =>
     form &&
@@ -134,6 +136,21 @@
               >{c.relatedCaseRef}</a
             >
             {#if c.pii}<span class="text-dark-2">(same email and item, email unverified)</span>{/if}
+          </dd>
+        {/if}
+        {#if c.linkedCases.length || data.grants['cases.act']}
+          <dt class="text-dark-2">Related cases</dt>
+          <dd class="space-y-2">
+            {#if form && 'error' in form && LINK_SCOPES.includes(String(form.scope))}
+              <ErrorAlert message={String(form.error)} />
+            {/if}
+            <RelatedCases
+              linked={c.linkedCases}
+              canAct={!!data.grants['cases.act']}
+              enhancer={submitFor('case')}
+              busy={busy === 'case'}
+              disabled={busy !== null}
+            />
           </dd>
         {/if}
       </dl>

@@ -1,6 +1,7 @@
 import { error, fail } from '@sveltejs/kit';
 import { z } from 'zod';
 import { loadCaseDetail } from '$lib/server/cases/case-detail';
+import { linkCase, unlinkCase } from '$lib/server/cases/case-link';
 import { caseActionFailure, withCaseData } from '$lib/server/cases/case-routes';
 import {
   loadTargetVerdicts,
@@ -85,6 +86,13 @@ const validitySchema = z.object({
   note: z.string().max(1000).default(''),
 });
 const reviewLateInfoSchema = z.object({ seen: z.coerce.number().int().positive() });
+const linkSchema = z.object({
+  otherRef: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(PUBLIC_REF_PATTERN, 'Enter a case reference like TD-26-XXXXXX.'),
+});
 const clearValiditySchema = z.object({ reason: z.string().max(1000).default('') });
 
 async function guarded(
@@ -108,7 +116,37 @@ async function guarded(
   }
 }
 
+const LINK_DENIED = 'Linking cases needs cases.act.';
+
 export const actions: Actions = {
+  linkCase: async (event) => {
+    const input = parseForm(linkSchema, await event.request.formData());
+    if (typeof input === 'string') return fail(400, { scope: 'linkCase', error: input });
+    return guarded(
+      'linkCase',
+      null,
+      event,
+      async () => {
+        await linkCase(event.params.ref, input.otherRef, { actorId: event.locals.user.id });
+        return {};
+      },
+      LINK_DENIED
+    );
+  },
+  unlinkCase: async (event) => {
+    const input = parseForm(linkSchema, await event.request.formData());
+    if (typeof input === 'string') return fail(400, { scope: 'unlinkCase', error: input });
+    return guarded(
+      'unlinkCase',
+      null,
+      event,
+      async () => {
+        await unlinkCase(event.params.ref, input.otherRef, { actorId: event.locals.user.id });
+        return {};
+      },
+      LINK_DENIED
+    );
+  },
   verdict: async (event) => {
     const input = parseForm(verdictSchema, await event.request.formData());
     if (typeof input === 'string') return fail(400, { scope: 'verdict', error: input });

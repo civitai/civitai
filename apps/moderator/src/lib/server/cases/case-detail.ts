@@ -5,6 +5,7 @@ import { canAccess, resolvePermissions } from '../access';
 import { namedModerator } from '../mod-actions/moderator';
 import { decisionAtSql, lateInfoSql } from './case-decide';
 import { isBackdated } from './case-time';
+import { linkedCases } from './case-link';
 import { withCaseData } from './case-routes';
 import { casesDb, type CasesDb } from './cases.db';
 import { IMPORTED_TEXT, shownEntity, showsStoredText } from './cases-tables';
@@ -104,7 +105,8 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
   const def = c.definition ? processDefinitionSchema.safeParse(c.definition) : null;
   const definition = def?.success ? def.data : null;
 
-  const [targets, notices, events] = await Promise.all([
+  const [linked, targets, notices, events] = await Promise.all([
+    linkedCases(caseId, db),
     db
       .selectFrom('case_target')
       .select([
@@ -192,6 +194,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
     lateInfoEventId: c.late_info === null ? null : Number(c.late_info),
     handledById: c.handled_by_id,
     relatedCaseRef: c.related_ref,
+    linkedCases: linked,
     pii,
     submitter: pii ? c.submitter : null,
     statements: statements.map((s) =>
