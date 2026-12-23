@@ -28,6 +28,7 @@ const state = vi.hoisted(() => ({
   features: {} as Record<string, boolean>,
   periodWrites: [] as unknown[],
   feedIds: [1, 2, 3],
+  feedExtra: {} as Record<string, unknown>,
 }));
 
 // The saved feed filters: a store the fake `useFiltersContext` reads and writes, so a write lands
@@ -120,7 +121,11 @@ vi.mock('~/components/Image/image.utils', async (importOriginal) => ({
   }),
   useQueryImages: (_filters: unknown, options: { enabled?: boolean }) => {
     state.feedEnabled.push(options.enabled);
-    return { ...result(state.feedIds), debugRetryActive: false, debugDelayMs: 0 };
+    return {
+      ...result(state.feedIds, state.feedExtra),
+      debugRetryActive: false,
+      debugDelayMs: 0,
+    };
   },
 }));
 vi.mock('~/utils/trpc', async (importOriginal) => ({
@@ -182,6 +187,7 @@ describe('ImagesInfinite with a search', () => {
     state.feedEnabled = [];
     state.features = {};
     state.periodWrites = [];
+    state.feedExtra = {};
     savedFilters.reset();
     localStorage.clear();
     useRouter().query = { query: 'red dragon' };
@@ -545,5 +551,36 @@ describe('ImagesInfinite with pinned images', () => {
     await expect.element(page.getByText('image 101')).toBeVisible();
     expect(page.getByText('image 9').query()).toBeNull();
     expect(page.getByText('pinned header').query()).toBeNull();
+  });
+});
+
+describe('ImagesInfinite before its first images', () => {
+  beforeEach(() => {
+    state.feedIds = [1, 2, 3];
+    state.feedExtra = {};
+    state.features = {};
+    useRouter().query = {};
+  });
+
+  // A first page that has landed while the hidden preferences are still loading has nothing to
+  // show yet. Drawing the grid then puts its load-more spinner on screen, where it fetches the
+  // next page and jumps away once the images arrive.
+  test('waits on a single spinner, not an empty grid, while hidden preferences load', async () => {
+    state.feedIds = [];
+    state.feedExtra = { hasNextPage: true, isFetching: false, isLoading: true };
+
+    renderWithProviders(<ImagesInfiniteContent />);
+
+    await expect.poll(() => document.querySelectorAll('.mantine-Loader-root').length).toBe(1);
+    expect(document.querySelector('ul')).toBeNull();
+  });
+
+  test('draws the grid with its load-more spinner once the images are in', async () => {
+    state.feedExtra = { hasNextPage: true };
+
+    renderWithProviders(<ImagesInfiniteContent />);
+
+    await expect.element(page.getByText('image 1', { exact: true })).toBeVisible();
+    expect(document.querySelectorAll('.mantine-Loader-root')).toHaveLength(1);
   });
 });
