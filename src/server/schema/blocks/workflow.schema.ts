@@ -178,16 +178,16 @@ const blockTextToImageBodySchema = z.object({
   // When present, the block bridge emits an img2img graph workflow whose VARIANT
   // is chosen from the checkpoint's ecosystem (buildImageWorkflowInput /
   // resolveBlockImageWorkflowType): SD-family ecosystems → `img2img` ("Image
-  // Variations"); edit-capable ecosystems (OpenAI/Qwen/Flux Kontext/… —
-  // EDIT_IMG_IDS) → `img2img:edit`; when absent, behavior is byte-identical to
+  // Variations"); edit-capable ecosystems (OpenAI/Qwen/Flux Kontext/…)
+  // → `img2img:edit`; when absent, behavior is byte-identical to
   // before (txt2img). Bounded to a Civitai-hosted image (see
   // blockSourceImageSchema) — never an arbitrary remote URL.
   //
   // Two scope limits are enforced downstream (NOT at the wire schema, which only
   // bounds shape): (1) blocks.router rejects `sourceImage` on a MODEL-bound token
   // — img2img is PAGE-only, mirroring `additionalResources`; (2)
-  // buildImageWorkflowInput rejects fail-closed a checkpoint whose ecosystem
-  // supports NEITHER img2img variant (deterministically via `isWorkflowAvailable`,
+  // buildImageWorkflowInput rejects fail-closed a checkpoint whose base model
+  // supports NEITHER img2img variant (deterministically via `isWorkflowAvailableFor`,
   // never relying on the graph's safeParse auto-correction).
   //
   // 🔴 DEPRECATED ALIAS — kept working indefinitely. The published developer

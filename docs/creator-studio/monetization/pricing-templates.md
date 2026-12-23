@@ -33,7 +33,7 @@ designed.
 | Value editors | `BulkActionDialog.svelte`, `PaidAccessEditor.svelte` | The fee and gate editors a template needs, already built for the bulk bar |
 | Retrospective apply | [`bulk-actions.ts`](../../../apps/creator-studio/src/lib/monetization/bulk-actions.ts) | `bulkSetFee` / `bulkSetPaidAccess` + select-all-across-filter |
 | Per-type memory | [`model-version-monetization-defaults.store.ts`](../../../src/store/model-version-monetization-defaults.store.ts) | localStorage, keyed by model type — the stopgap this replaces |
-| Ecosystem hierarchy | `@civitai/shared/basemodel.constants` | `getEcosystem()`, `getEcosystemFamily()`, `getBaseModelsByEcosystemId()` |
+| Base model hierarchy | `@civitai/shared/basemodel2` | `getSurfaceFor()`, `getSurfaceFamilies()`, `getSurfaceBaseModels()` (surfaces replaced ecosystems) |
 | The key shape, designed | `ModelVersion.licensingSourceVersionId` comment | Refers to a `(baseModel, modelType)` **`BaseModelLicensingFee`** rule table that **does not exist** — a system-level rule that was specced and never built. Not this feature (that one is Civitai's default, this one is the creator's), but the same key. |
 
 Scale the two axes span: **23** model types, **101** base models, **77** ecosystems, **24**

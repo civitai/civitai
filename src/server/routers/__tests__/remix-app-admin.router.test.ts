@@ -143,7 +143,7 @@ describe('remixApp.admin', () => {
       {
         engine: {
           safe: {
-            ecosystem: REMIX_ENGINES.edit.mature.ecosystemKey,
+            ecosystem: REMIX_ENGINES.edit.mature.baseModel,
             versionId: REMIX_ENGINES.edit.mature.modelVersionId,
           },
         },

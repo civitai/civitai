@@ -11,7 +11,6 @@ import {
   LORA_STRENGTH_BOUNDS,
   fluxKreaAir,
   fluxUltraAir,
-  getBaseModelFromResources,
   ponyV7Air,
 } from '~/shared/constants/generation.constants';
 import {
@@ -120,21 +119,26 @@ import {
 import { pickPreviewImage } from '~/shared/utils/resource-preview';
 import { isCreatorTipEligible } from '~/shared/utils/creator-tip';
 import { isDefined } from '~/utils/type-guards';
-import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
-import { isBaseModelGenerationDisabled } from '~/shared/constants/basemodel.constants';
-import { selfHostedBaseModels } from '@civitai/shared/basemodel2';
+import {
+  getAddonLevel,
+  getBaseModelFromResources,
+  getBaseModelMediaType,
+  isGenerationSwitchedOff,
+  isSupported,
+  selfHostedBaseModels,
+} from '@civitai/shared/basemodel2';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { getVisibleSystemWildcardSetIdsByVersionId } from '~/server/services/generation/version-generation-state.service';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { isFliptOnForTesters } from '~/server/flipt/tester-segment';
-import {
-  getBaseModelEngine,
-  getBaseModelMediaType,
-  getEcosystem,
-  hasGenerationSupport,
-  getResourceGenerationSupport,
-} from '~/shared/constants/basemodel.constants';
 import { mapDataToGraphInput } from '~/server/services/orchestrator/legacy-metadata-mapper';
 import { cleanPrompt } from '~/utils/metadata/audit';
+
+/** `MediaType` has no 3D, so a 3D base model answers image. */
+function generatorMediaType(baseModel: string): MediaType | undefined {
+  const type = getBaseModelMediaType(baseModel);
+  return type === 'model3d' ? 'image' : type;
+}
 
 type MetaCivitaiResource = { type?: string; weight?: number; modelVersionId: number };
 
@@ -159,9 +163,7 @@ function getMetaResources({
     })) ?? [];
 
   // add missing resource by baseModel
-  const modelVersionId = baseModel
-    ? wanBaseModelGroupIdMap[baseModel as BaseModelGroup]
-    : undefined;
+  const modelVersionId = baseModel ? wanBaseModelGroupIdMap[baseModel] : undefined;
   if (modelVersionId && !resources.find((x) => x.modelVersionId === modelVersionId)) {
     resources.push({ modelVersionId, strength: undefined });
   }
@@ -446,24 +448,22 @@ export async function swapGenerationAliases(
  * (`getMediaGenerationData` + `resolveImageMeta`):
  * - clean prompts (the mapper passes prompt/negativePrompt through raw)
  * - derive `process` from the legacy `type` field (the mapper keys workflow off `process`)
- * - resolve the ecosystem from baseModel, falling back to the checkpoint resource
- * - filter resources to the resolved ecosystem
+ * - resolve the base model from the resources, else the meta's own selection
+ * - keep the resources that generate on that base model
  * - map the result to generation-graph params
  *
  * The mapper + generation graph handle everything else (workflow, images,
- * aspectRatio, and per-ecosystem version resolution — incl. Wan).
+ * aspectRatio, and per-base-model version resolution — incl. Wan).
  */
 function resolveGraphParamsFromImageMeta({
   initialMeta,
   baseModel,
-  engine,
   allResources,
   width,
   height,
 }: {
   initialMeta: ImageMetaProps;
   baseModel: string | undefined;
-  engine: string | undefined;
   allResources: GenerationResourceValue[];
   width: number;
   height: number;
@@ -482,22 +482,12 @@ function resolveGraphParamsFromImageMeta({
   // ecosystem key beside it); the resources' answer wins, but an image with none keeps the meta's.
   const selected =
     baseModel ?? (typeof metaRecord.baseModel === 'string' ? metaRecord.baseModel : undefined);
-  // If the ecosystem is 'other' or missing, try to infer from the checkpoint resource
-  let ecosystem =
-    (metaRecord.ecosystem as string | undefined) ??
-    (selected ? getEcosystem(selected)?.key : undefined);
-  if (!ecosystem || ecosystem === 'Other') {
-    const checkpoint = allResources.find((x) => x.model.type === 'Checkpoint');
-    if (checkpoint) {
-      ecosystem = getEcosystem(checkpoint.baseModel)?.key;
-    }
-  }
+  const selectedKey = normalizeSelection({ baseModel: selected, ecosystem: metaRecord.ecosystem })
+    .baseModel as string | undefined;
 
-  const resources = !ecosystem
+  const resources = !selectedKey
     ? allResources
-    : allResources.filter(
-        (x) => !!getResourceGenerationSupport(ecosystem!, x.baseModel, x.model.type)
-      );
+    : allResources.filter((x) => !!getAddonLevel(selectedKey, x.baseModel, x.model.type));
 
   // Drop raw resource fields (handled separately via `resources`) and the legacy
   // `type` (consumed into `process`); the mapper strips the rest.
@@ -505,14 +495,12 @@ function resolveGraphParamsFromImageMeta({
   const meta = {
     ...restMeta,
     ...cleanedPrompts,
-    baseModel: selected,
-    engine,
-    ecosystem,
+    baseModel: selectedKey ?? selected,
     process,
   } as Record<string, unknown>;
   // Handle legacy 'Clip skip' field name (old image meta uses space-separated key)
   const clipSkip = meta.clipSkip ?? meta['Clip skip'] ?? undefined;
-  const params = mapDataToGraphInput({ ...meta, width, height, clipSkip, engine }, resources);
+  const params = mapDataToGraphInput({ ...meta, width, height, clipSkip }, resources);
 
   return { resources, params };
 }
@@ -639,15 +627,13 @@ async function getMediaGenerationData({
     allResources.map((x) => ({ modelType: x.model.type, baseModel: x.baseModel }))
   );
 
-  const type = baseModel ? getBaseModelMediaType(baseModel) ?? media.type : media.type;
-  const engine = initialMeta.engine ?? (baseModel ? getBaseModelEngine(baseModel) : undefined);
+  const type = (baseModel && generatorMediaType(baseModel)) || media.type;
 
   // A song's dimensions are its cover's, which the audio generator has no aspect ratio for.
   const isAudio = type === 'audio';
   const { resources, params } = resolveGraphParamsFromImageMeta({
     initialMeta,
     baseModel,
-    engine,
     allResources,
     width: isAudio ? 0 : width,
     height: isAudio ? 0 : height,
@@ -804,10 +790,8 @@ const getModelVersionGenerationData = async ({
   );
 
   // Return flat resources array - clients use splitResourcesByType() to route to graph nodes
-  // mapDataToGraphInput returns `ecosystem` (not `baseModel`), so resolve the
-  // media type from the ecosystem key — getBaseModelMediaType accepts both.
   return {
-    type: getBaseModelMediaType(params.ecosystem as string) ?? 'image',
+    type: (typeof params.baseModel === 'string' && generatorMediaType(params.baseModel)) || 'image',
     resources: deduped,
     params,
   };
@@ -1368,7 +1352,7 @@ export function getResourceCanGenerate({
 
   let canGenerate = !!(covered && hasValidStatus && canAccessGenerationResource(resource, user));
 
-  if (isBaseModelGenerationDisabled(resource.baseModel)) canGenerate = false;
+  if (isGenerationSwitchedOff(resource.baseModel)) canGenerate = false;
 
   if (canGenerate && isTargetedBy(resource, hiddenGates)) canGenerate = false;
 
@@ -1890,7 +1874,7 @@ export async function getResourceData(
   }
 
   // TODO - check if resource id is in "EcosystemCheckpoint" table
-  // Note: `hasGenerationSupport` returns false for Wildcards-type baseModels
+  // Note: `isSupported` returns false for Wildcards-type baseModels
   // (Wildcards aren't generation resources), so the `generation: true` filter
   // here strips them out unless the caller is asking for unfiltered data
   // (e.g. the model detail page wants to render a Wildcards model's
@@ -1903,7 +1887,7 @@ export async function getResourceData(
   // swap could happen.
   const filtered = generation
     ? resources.filter(
-        (resource) => hasGenerationSupport(resource.baseModel) || resource.aliasId != null
+        (resource) => isSupported(resource.baseModel, 'generation') || resource.aliasId != null
       )
     : resources;
 
@@ -2222,13 +2206,11 @@ export async function resolveImageMeta({
   const baseModel = getBaseModelFromResources(
     allResources.map((x) => ({ modelType: x.model.type, baseModel: x.baseModel }))
   );
-  const engine = initialMeta.engine ?? (baseModel ? getBaseModelEngine(baseModel) : undefined);
 
   const metaRecord = initialMeta as Record<string, unknown>;
   const { resources, params } = resolveGraphParamsFromImageMeta({
     initialMeta,
     baseModel,
-    engine,
     allResources,
     width: (metaRecord.width as number) ?? 0,
     height: (metaRecord.height as number) ?? 0,

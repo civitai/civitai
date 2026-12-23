@@ -75,10 +75,9 @@ func TestUnknownSchemaPanics(t *testing.T) {
 	Get("noSuchSchema")
 }
 
-// imagesEndpointSchema's `baseModels` is commaDelimitedEnumArray([...baseModels])
-// (src/server/schema/images-endpoint.schema.ts): its values are the base model record names
-// (packages/civitai-shared/src/basemodel.constants.ts `baseModels`), not the ecosystem keys, and a key
-// that parses to no enum array lists none.
+// imagesEndpointSchema's `baseModels` is an enum array of the base model keys
+// (src/server/schema/images-endpoint.schema.ts, `baseModelKeys` from packages/civitai-shared/src/
+// basemodel2), not the ecosystem keys, and a key that parses to no enum array lists none.
 func TestItemEnum(t *testing.T) {
 	bm := Get(ImagesEndpoint).ItemEnum("baseModels")
 	for _, name := range []string{"SDXL 1.0", "Pony", "Flux.1 D", "SD 1.5"} {

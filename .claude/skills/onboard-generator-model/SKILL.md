@@ -15,13 +15,13 @@ The reasoning behind the order is in [docs/features/generator-model-onboarding.m
 
 | Phase | Skill | Role |
 | --- | --- | --- |
-| 1 | `add-ecosystem` | Ecosystem and base-model records in the constants |
+| 1 | `add-ecosystem` | The base model (and its licence, surface and fit rows) in the catalogue's `data.ts` |
 | 2 | `write-model-description` | Draft or review the model description |
 | 2, 3 | `official-model-admin` | Create the Draft model and version, and write the description once the user approves it |
 | 3 | `generation-coverage` | `EcosystemCheckpoints` row, plus a cache bust |
 | 4 | `generation-gate-rules` | Hide it from everyone except moderators |
 | 5 | `add-generation-support` | Wire it into both generator lanes |
-| 6 | `add-prompt-enhancement-guide` | Prompt-enhancement guide for a new ecosystem |
+| 6 | `add-prompt-enhancement-guide` | Prompt-enhancement guide for a new AIR segment |
 | 6b | `covers.mjs` (this skill) | Launch covers made by the new version itself |
 | 7, 8 | `generator-launch` | Readiness check, then the post-deploy instructions |
 
@@ -37,21 +37,21 @@ Then work out the **case**:
 
 | Case | Phases | Deploys |
 | --- | --- | --- |
-| **A.** New ecosystem | 1 → deploy → 2–7 → deploy → 8 | 2 |
-| **B.** New base model in an existing ecosystem | 1 → deploy → 2–5, 6b, 7 → deploy → 8 | 2 |
+| **A.** New base model on a new surface (picker entry) | 1 → deploy → 2–7 → deploy → 8 | 2 |
+| **B.** New base model on an existing surface | 1 → deploy → 2–5, 6b, 7 → deploy → 8 | 2 |
 | **C.** New model, existing base model | 2–5, 6b, 7 → deploy → 8 | 1 |
 | **D.** New version of an existing official model | 2–5, 6b, 7 → deploy → 8 | 1 |
 
-### Choosing the case: new ecosystem, new base model, or neither
+### Choosing the case: new surface, new base model, or neither
 
-Adding a base model or an ecosystem costs a second deploy and is hard to undo once resources are published against it. So the default is **neither**. Go down this list and take the first rule that matches:
+Adding a base model costs a second deploy and is hard to undo once resources are published against it. So the default is **neither**. Go down this list and take the first rule that matches:
 
-1. **API-only, and the model's line already has an ecosystem → C or D.** Add a new version under the existing base model. Don't add a base model or an ecosystem: nobody trains resources against an API-only model, so there's nothing compatibility could apply to. For example, later Nano Banana releases stay under the one `Nano Banana` base model. **Exception → B:** when the existing base model is hosted weights and something keyed by its name must not reach the API release — its licence, a mature-content restriction, a base-model warning, or its LoRAs — add a hidden API-only base model inside the existing ecosystem and toggle between the versions in the generator. Example: `Ideogram 4.5` beside `Ideogram 4.0` in `ECO.Ideogram`.
-2. **API-only, and it's the first model from its line → A.** It still needs an ecosystem to generate under. Name it for the line, not the release (`MuseImage`, not `MuseImage1`), so later releases fit under rule 1.
-3. **Hosted weights, and existing resources work on it → B.** Existing resources (LoRAs, embeddings and other addons) in the ecosystem run on the new checkpoint, so add a base model inside the existing ecosystem. Example: `SDXL 0.9` → `SDXL 1.0` → `SDXL 1.0 LCM`, all in `ECO.SDXL`. If the new checkpoint is a drop-in release that creators won't need to tell apart, prefer C.
-4. **Hosted weights, and existing resources do not work on it → A.** Create a new versioned ecosystem. Example: `LTXV` → `LTXV2` → `LTXV 2.3` → `LTXV 2.5`, each its own ecosystem. Apply the compatibility test in `add-ecosystem` ("The test: does this need its own ecosystem?"). It judges compatibility by the weights actually shipped, not the vendor's family name, and when you're unsure it says to split.
+1. **API-only, and the model's line already has a base model → C or D.** Add a new version under the existing base model. Don't add a base model: nobody trains resources against an API-only model, so there's nothing compatibility could apply to. For example, later Nano Banana releases stay under the one `Nano Banana` base model. **Exception → B:** when the existing base model is hosted weights and something keyed by its name must not reach the API release — its licence, a mature-content restriction, a base-model warning, or its LoRAs — add a hidden API-only base model on the existing surface and toggle between the versions in the generator. Example: `Ideogram 4.5` beside `Ideogram 4.0` on the `Ideogram` surface.
+2. **API-only, and it's the first model from its line → A.** It still needs a base model and a surface to generate under. Name the surface for the line, not the release (`MuseImage`, not `MuseImage1`), so later releases fit under rule 1.
+3. **Hosted weights, a new checkpoint of a line already in the picker → B.** Add a base model on the existing surface. Whether existing resources run on it is its fit rows, which `add-ecosystem` writes ("The test: which add-ons cross"): `SDXL 0.9` → `SDXL 1.0` share add-ons fully, while `LTXV2` → `LTXV 2.3` → `LTXV 2.5` are each their own base model with their own AIR segment and no fit rows, listed on the one `LTXV` surface. The test judges by the weights actually shipped, not the vendor's family name, and when you're unsure it says to write no fit rows. If the new checkpoint is a drop-in release that creators won't need to tell apart, prefer C.
+4. **Hosted weights, a new line → A.**
 
-Show the user which rule matched and the evidence for it: the kind, whether the line already has an ecosystem, and for hosted weights, why existing resources do or don't work on it. The user confirms the case. Never guess it, just as you never guess the kind.
+Show the user which rule matched and the evidence for it: the kind, whether the line already has a base model and surface, and for hosted weights, which existing resources work on it. The user confirms the case. Never guess it, just as you never guess the kind.
 
 The kind also changes Phase 3. A hosted-weights version adds a stop for its files — a server-side Hugging Face import, or a browser upload by the user.
 
@@ -59,7 +59,7 @@ Show the user the case, the kind, the phases and where the run will stop, for de
 
 ## Phases
 
-1. **Base model (A, B).** Run `add-ecosystem`. For B, it adds only the base-model record.
+1. **Base model (A, B).** Run `add-ecosystem`. For B, it adds the base model to the existing surface; for A, a new surface too.
    - Decline its offer to chain `add-generation-support`: generation support needs the version ID, and that doesn't exist yet.
    - Put this in its own PR.
    - **Stop until it is deployed to production.** Check with `deploy-status`. Phase 3 can't create the version until the server knows the base model.
@@ -69,23 +69,24 @@ Show the user the case, the kind, the phases and where the run will stop, for de
 3. **Version and coverage.**
    1. `official-model-admin create-version --kind <kind>`, using the kind from Phase 0.
    2. **Hosted weights only:** get the files onto the version. If the weights are on Hugging Face, ask the user to queue the repo at `/moderator/huggingface-import`, then attach each transferred file with `official-model-admin attach-import` — see "From Hugging Face" in that skill's step 4; you choose the file type, so read the filenames rather than guessing. Otherwise give the user the upload link `create-version` prints and **stop until they say the upload is done**. Either way, then run `official-model-admin files --version <id>` until it reports READY. If it reports NOT READY, pass its reason on to the user.
-   3. `generation-coverage add`, labelled with the base model name. Required for the version you set as the ecosystem default unless it is `ExternalGeneration` (see "A generator default must not depend on its model's licence" in `add-generation-support`).
+   3. `generation-coverage add`, labelled with the base model name. Required for the version you set as the base model's default (`defaultVersionId`) unless it is `ExternalGeneration` (see "A generator default must not depend on its model's licence" in `add-generation-support`).
    4. **Partner disclosure.** If a partner, not Civitai, runs the model, mark it yourself:
       `official-model-admin partner --version <id> --writable`, adding `--trains` when that partner
       may use prompts and results to improve its models. The engine's orchestrator input (or a base
       class it inherits) says whether a partner runs it, and the line's earlier versions show which
       bits they carry. Whether a partner trains is a fact about its terms, so ask the user rather
-      than inferring it. A 3D ecosystem has no version to mark: add its key to
+      than inferring it. A generator with no version to mark (the 3D ones): add its surface key to
       `PARTNER_SERVICE_ECOSYSTEMS`
       (`src/shared/constants/partner-ecosystems.constants.ts`).
 
 4. **Gate, before the deploy.** `generation-gate-rules add`:
-   - case A: with `--ecosystem <key>` (re-render the catalogue first, so it knows the new base model);
+   - case A: with `--ecosystem <surface key>`, which gates every base model on the new surface (the
+     script reads the local `data.ts`, so the Phase 1 rows must be in your tree);
    - cases B, C and D: with `--version <id>`.
 
-5. **Generation support.** Run `add-generation-support` with the version ID from Phase 3. Both lanes, including its step 5g.
+5. **Generation support.** Run `add-generation-support` with the version ID from Phase 3.
 
-6. **Prompt enhancement (A only, image and video).** Run `add-prompt-enhancement-guide`.
+6. **Prompt enhancement (a new AIR segment, image and video).** Run `add-prompt-enhancement-guide` when the new base model's `air` has no guide yet: always in case A, and in case B when the base model took its own segment.
 
 6b. **Launch covers (every case).** Generate cover media with each new version itself, straight
    through the orchestrator, so it needs no deploy. `covers.mjs` reads `ORCHESTRATOR_*` from the root

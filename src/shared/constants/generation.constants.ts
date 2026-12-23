@@ -9,12 +9,6 @@ import { Scheduler } from '@civitai/orchestration-client';
 import type { MantineColor } from '@mantine/core';
 import type { Sampler } from '~/server/common/constants';
 import { maxUpscaleSize, minDownscaleSize, maxRandomSeed } from '~/server/common/constants';
-import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
-import {
-  getBaseModelGroup,
-  getBaseModelMediaType,
-  getResourceGenerationSupport,
-} from '~/shared/constants/basemodel.constants';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 import { MEGAPIXEL, type CustomDimensionLimits } from '~/utils/aspect-ratio-helpers';
 import { findClosest } from '~/utils/number-helpers';
@@ -324,117 +318,6 @@ export const samplersToSdCppSamplers: Record<
   undefined: { sampleMethod: 'dpm++2m', schedule: 'karras' },
 };
 
-// #region [utils]
-export function getBaseModelSetType(baseModel?: string, defaultType: BaseModelGroup = 'SD1') {
-  if (!baseModel) return defaultType;
-  return getBaseModelGroup(baseModel ?? defaultType);
-}
-
-export function getIsSdxl(baseModel?: string) {
-  return baseModel ? getBaseModelSetType(baseModel) === 'SDXL' : false;
-}
-
-export function getIsHiDream(baseModel?: string) {
-  const baseModelSetType = getBaseModelSetType(baseModel);
-  return baseModelSetType === 'HiDream';
-}
-
-export function getIsFlux(baseModel?: string) {
-  const baseModelSetType = getBaseModelSetType(baseModel);
-  return baseModelSetType === 'Flux1' || baseModelSetType === 'FluxKrea';
-}
-
-export function getIsFluxStandard(modelId: number) {
-  return modelId === fluxStandardModelId;
-}
-
-export function getIsSD3(baseModel?: string) {
-  const baseModelSetType = getBaseModelSetType(baseModel);
-  return baseModelSetType === 'SD3' || baseModelSetType === 'SD3_5M';
-}
-
-export function getIsQwen(baseModel?: string) {
-  const baseModelSetType = getBaseModelSetType(baseModel);
-  return baseModelSetType === 'Qwen';
-}
-
-export function getIsChroma(baseModel?: string) {
-  const baseModelSetType = getBaseModelSetType(baseModel);
-  return baseModelSetType === 'Chroma';
-}
-
-export function getIsFlux2(baseModel?: string) {
-  const baseModelSetType = getBaseModelSetType(baseModel);
-  return baseModelSetType === 'Flux2';
-}
-
-export function getIsZImageTurbo(baseModel?: string) {
-  const baseModelSetType = getBaseModelSetType(baseModel);
-  return baseModelSetType === 'ZImageTurbo';
-}
-
-export function getIsZImageBase(baseModel?: string) {
-  const baseModelSetType = getBaseModelSetType(baseModel);
-  return baseModelSetType === 'ZImageBase';
-}
-
-export function getBaseModelFromResources<T extends { modelType: ModelType; baseModel: string }>(
-  resources: T[]
-): BaseModelGroup | undefined {
-  const checkpoint = resources.find((x) => x.modelType === 'Checkpoint');
-  if (checkpoint) return getBaseModelGroup(checkpoint.baseModel);
-
-  if (resources.length === 0) return undefined;
-
-  // Get ecosystem groups for each resource, excluding 'Other' (unresolvable)
-  const resourceGroups = resources
-    .map((x) => getBaseModelGroup(x.baseModel))
-    .filter((g): g is string => g !== undefined && g !== 'Other');
-
-  if (resourceGroups.length === 0) return undefined;
-
-  // If all resources map to the same group, use it directly
-  const uniqueGroups = [...new Set(resourceGroups)];
-  if (uniqueGroups.length === 1) return uniqueGroups[0];
-
-  // Multiple groups: score each candidate by how many resources are compatible with it.
-  // On tie, the first group encountered wins (preserves resource order intent).
-  let bestGroup = uniqueGroups[0];
-  let bestScore = 0;
-
-  for (const candidateGroup of uniqueGroups) {
-    let score = 0;
-    for (const resource of resources) {
-      const support = getResourceGenerationSupport(
-        candidateGroup,
-        resource.baseModel,
-        resource.modelType
-      );
-      if (support !== null) score++;
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      bestGroup = candidateGroup;
-    }
-  }
-
-  return bestGroup;
-}
-
-export function getBaseModelFromResourcesWithDefault<
-  T extends { modelType: ModelType; baseModel: string }
->(resources: T[]) {
-  return getBaseModelFromResources(resources) ?? 'SD1';
-}
-
-export function getResourceGenerationType(
-  baseModel: ReturnType<typeof getBaseModelFromResourcesWithDefault>
-) {
-  return getBaseModelMediaType(baseModel);
-}
-
-// #endregion
-
 // #region [config]
 export const miscModelTypes: ModelType[] = [
   'AestheticGradient',
@@ -453,7 +336,6 @@ export const miscModelTypes: ModelType[] = [
   'Other',
 ] as const;
 
-const fluxStandardModelId = 618692;
 export const fluxStandardAir = 'urn:air:flux1:checkpoint:civitai:618692@691639';
 export const fluxUltraAir = 'urn:air:flux1:checkpoint:civitai:618692@1088507';
 export const fluxDraftAir = 'urn:air:flux1:checkpoint:civitai:618692@699279';

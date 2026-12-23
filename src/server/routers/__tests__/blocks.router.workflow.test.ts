@@ -4935,8 +4935,8 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
   //
   // A page token can carry `body.additionalResources: [{ modelVersionId,
   // strength }]` (LoRA stack). The server resolves each statelessly, enforces
-  // LoRA-only + platform generation-compatibility (getResourceGenerationSupport,
-  // GA — allows same-ecosystem AND platform-defined cross-ecosystem LoRAs, still
+  // LoRA-only + platform generation-compatibility (getAddonLevel,
+  // GA — allows same-base-model AND platform-defined cross-base-model LoRAs, still
   // fail-closed on null/unknown), then gates the checkpoint AND every LoRA
   // through resolveCanGenerateForVersions in ONE call — fail-closed if any
   // resource is non-LoRA / not platform-compatible / not entitled. This runs
@@ -5094,13 +5094,10 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
       expect(mockSysRedis.incrBy).not.toHaveBeenCalled();
     });
 
-    it('rejects a platform-INCOMPATIBLE cross-ecosystem LoRA (BAD_REQUEST), before the entitlement gate', async () => {
+    it('rejects a platform-INCOMPATIBLE cross-base-model LoRA (BAD_REQUEST), before the entitlement gate', async () => {
       mockVerifyBlockToken.mockResolvedValue(pageClaimsLocal({ buzzBudget: 1000 }));
-      // GA: the boundary is now getResourceGenerationSupport (platform
-      // compatibility), not exact-family equality. Checkpoint is SDXL; the LoRA
-      // is SD 1.5 — and there is NO cross-ecosystem generation rule for a SD1
-      // LORA into SDXL (the only SD1→SDXL rule covers TextualInversion, not
-      // LORA), so getResourceGenerationSupport returns null → still rejected.
+      // Checkpoint is SDXL, the LoRA is SD 1.5; the catalogue has no SD 1.5 -> SDXL
+      // fit row for LORA (only TextualInversion), so getAddonLevel is null.
       versionRows({ 201: sdxlLora(201, { baseModel: 'SD 1.5' }) });
       happyUser();
       const caller = blocksRouter.createCaller(fakeCtx() as never);
@@ -5338,17 +5335,13 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
 
     // ── FIX 2: an unrecognized base-model FAILS CLOSED under the GA check ──────
     //
-    // GA: the boundary is getResourceGenerationSupport, which does
-    // baseModelByName.get(...) for BOTH sides and returns null when either is
-    // unrecognized. So an unknown checkpoint baseModel OR an unknown LoRA
-    // baseModel → null → reject. This preserves the fail-closed-on-unknown
-    // posture the old 'Other'-sentinel guards provided, without those guards.
+    // An unknown base model on either side is refused before the fit check.
     it('FIX2: a checkpoint + LoRA with unknown baseModels → BAD_REQUEST (fail-closed on unknown)', async () => {
       mockVerifyBlockToken.mockResolvedValue(pageClaimsLocal({ buzzBudget: 1000 }));
       // Checkpoint body baseModel is an unrecognized string; the LoRA has a
       // DIFFERENT unrecognized string. The unknown CHECKPOINT alone makes
-      // getResourceGenerationSupport return null → reject (it never even looks
-      // up the LoRA's ecosystem once the primary is unresolved).
+      // getAddonLevel return null → reject (it never even looks
+      // up the LoRA's base model once the primary is unresolved).
       versionRows({
         99: {
           id: 99,
@@ -5376,9 +5369,7 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
     it('FIX2: a known checkpoint + an unknown-baseModel LoRA → BAD_REQUEST', async () => {
       mockVerifyBlockToken.mockResolvedValue(pageClaimsLocal({ buzzBudget: 1000 }));
       // Checkpoint is a recognized SDXL baseModel; the LoRA baseModel is unknown.
-      // getResourceGenerationSupport resolves the primary ecosystem but then
-      // baseModelByName.get(loraBaseModel) is undefined → null → reject. An
-      // unrecognized LoRA must be denied even against a known checkpoint.
+      // An unrecognized LoRA must be denied even against a known checkpoint.
       versionRows({ 201: sdxlLora(201, { baseModel: 'UnknownBaseModel-XYZ' }) });
       happyUser();
       const caller = blocksRouter.createCaller(fakeCtx() as never);
@@ -5391,20 +5382,13 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
 
     // ── LOW-1: the literal 'Other' base-model group FAILS CLOSED ──────────────
     //
-    // Regression guard for the GA swap. The null check alone does NOT catch the
-    // platform's RECOGNIZED baseModel record literally named 'Other' (BM.Other →
-    // ECO.Other): baseModelByName.get('Other') SUCCEEDS, so an ('Other','Other')
-    // pair resolves both sides to the SAME ECO.Other ecosystem and
-    // getGenerationSupport short-circuits to 'full' BEFORE any disabled/coverage
-    // check → non-null → ACCEPT — a fail-OPEN on a billing boundary. The re-added
-    // getBaseModelSetType(...) === 'Other' guard must reject it (the entitlement
-    // gate must NOT be reached and NO spend reserved).
+    // 'Other' is a known base model key, so the unknown-key check passes it; the
+    // explicit 'Other' refusal must reject the pair before the fit check (the
+    // entitlement gate must NOT be reached and NO spend reserved).
     it("LOW-1: a checkpoint + LoRA both with the literal 'Other' baseModel → BAD_REQUEST (fail-closed on 'Other' group)", async () => {
       mockVerifyBlockToken.mockResolvedValue(pageClaimsLocal({ buzzBudget: 1000 }));
       // Checkpoint body 99 is the recognized 'Other' baseModel record; the LoRA
-      // is also 'Other'. Without the explicit guard getResourceGenerationSupport
-      // would return 'full' (same ECO.Other ecosystem) and the pair would be
-      // accepted — the fail-open this test pins shut.
+      // is also 'Other'.
       versionRows({
         99: {
           id: 99,
@@ -5435,10 +5419,7 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
     it("LOW-1: a recognized checkpoint + a literal-'Other' LoRA → BAD_REQUEST", async () => {
       mockVerifyBlockToken.mockResolvedValue(pageClaimsLocal({ buzzBudget: 1000 }));
       // Checkpoint 99 is SDXL (versionRows default); the LoRA is the literal
-      // 'Other' baseModel record. getResourceGenerationSupport('SDXL 1.0',
-      // 'Other', LORA) is null here (different ecosystems, no rule) so this also
-      // passes via the null check — but the explicit guard rejects it FIRST,
-      // independent of the support call.
+      // 'Other' baseModel record; the explicit guard rejects it before the fit check.
       versionRows({ 201: sdxlLora(201, { baseModel: 'Other' }) });
       happyUser();
       const caller = blocksRouter.createCaller(fakeCtx() as never);
@@ -5449,16 +5430,8 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
       expect(mockSysRedis.incrBy).not.toHaveBeenCalled();
     });
 
-    // ── GA: platform-VALID cross-ecosystem LoRA is now ACCEPTED ────────────────
-    //
-    // This is the core proof of the GA swap. Before GA, the exact-family
-    // equality (getBaseModelSetType) collapsed Pony into its own family ('Pony')
-    // distinct from SDXL and REJECTED a Pony LoRA on an SDXL checkpoint. The
-    // platform, however, defines an explicit cross-ecosystem generation rule
-    // (crossEcosystemRules: Pony → SDXL for LORA/DoRA/LoCon/etc. = 'partial'), so
-    // getResourceGenerationSupport('SDXL 1.0', 'Pony', LORA) is non-null → the
-    // gate must now PROCEED to the entitlement gate (no family BAD_REQUEST).
-    it('GA: a platform-compatible cross-ecosystem LoRA (Pony on an SDXL checkpoint) is ACCEPTED', async () => {
+    // Pony → SDXL has a LORA fit row ('partial'), so getAddonLevel is non-null and the gate proceeds to entitlement.
+    it('GA: a platform-compatible cross-base-model LoRA (Pony on an SDXL checkpoint) is ACCEPTED', async () => {
       mockVerifyBlockToken.mockResolvedValue(pageClaimsLocal({ buzzBudget: 1000 }));
       // Checkpoint 99 is SDXL (versionRows default); the additional LoRA is Pony.
       versionRows({ 201: sdxlLora(201, { baseModel: 'Pony' }) });
@@ -5479,7 +5452,7 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
       });
       expect(result.snapshot.workflowId).toBe('wf_real');
       // It cleared the compatibility boundary and reached the entitlement gate
-      // (checkpoint + the cross-ecosystem LoRA in ONE call) — NOT a family
+      // (checkpoint + the cross-base-model LoRA in ONE call) — NOT a family
       // BAD_REQUEST.
       expect(mockResolveCanGenerateForVersions).toHaveBeenCalledTimes(1);
       const [versions] = mockResolveCanGenerateForVersions.mock.calls[0];
@@ -5488,14 +5461,8 @@ describe('blocks workflow — W10 page token (entityType:none)', () => {
       ).toEqual([99, 201]);
     });
 
-    // ── GA: a genuinely-incompatible cross-ecosystem LoRA is STILL rejected ────
-    //
-    // A Flux LoRA on an SDXL checkpoint: different ecosystems with NO
-    // cross-ecosystem generation rule between them, so
-    // getResourceGenerationSupport('SDXL 1.0', 'Flux.1 D', LORA) is null → reject.
-    // This proves the GA widening did NOT collapse into "accept any cross-
-    // ecosystem LoRA" — only the platform-permitted pairs pass.
-    it('GA: a genuinely-incompatible cross-ecosystem LoRA (Flux on an SDXL checkpoint) is STILL BAD_REQUEST', async () => {
+    // No Flux → SDXL fit row, so getAddonLevel('SDXL 1.0', 'Flux.1 D', LORA) is null and the LoRA is rejected.
+    it('GA: a genuinely-incompatible cross-base-model LoRA (Flux on an SDXL checkpoint) is STILL BAD_REQUEST', async () => {
       mockVerifyBlockToken.mockResolvedValue(pageClaimsLocal({ buzzBudget: 1000 }));
       versionRows({ 201: sdxlLora(201, { baseModel: 'Flux.1 D' }) });
       happyUser();

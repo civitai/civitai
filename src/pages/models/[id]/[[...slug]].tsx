@@ -189,7 +189,7 @@ import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon
 import { ModelDiscussion } from '~/components/Model/Discussion/ModelDiscussion';
 import { ModelVersionWrittenReviews } from '~/components/Model/ModelVersions/ModelVersionWrittenReviews';
 import { ModelGallery } from '~/components/Model/Gallery/ModelGallery';
-import { getBaseModelSeoName } from '~/shared/constants/basemodel.constants';
+import { getBaseModelSeoName } from '@civitai/shared/basemodel2';
 import { AdBanner } from '~/components/Ads/AdPlacements';
 import { AdRail } from '~/components/Ads/AdRail';
 import { Meta } from '~/components/Meta/Meta';

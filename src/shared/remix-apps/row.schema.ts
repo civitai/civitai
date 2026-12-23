@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { resolveBaseModel } from '@civitai/shared/basemodel2';
 import type { GenerationAspectRatio } from '~/shared/constants/generation.constants';
 import { REMIX_ENGINES } from '~/shared/constants/remix.constants';
 import { REMIX_UPSCALE_SCALES } from '~/shared/remix-apps/define';
@@ -171,11 +172,12 @@ export function remixEngineIssues(spec: RemixAppSpec | RemixStoredSpec) {
     const allowed = ENGINE_FOR_TIER[tier];
     if (
       named &&
-      (named.ecosystem !== allowed.ecosystemKey || named.versionId !== allowed.modelVersionId)
+      (resolveBaseModel(named.ecosystem) !== allowed.baseModel ||
+        named.versionId !== allowed.modelVersionId)
     )
       issues.push({
         path: ['engine', tier],
-        message: `Use the remix ${tier} engine: ${allowed.ecosystemKey} ${allowed.modelVersionId}`,
+        message: `Use the remix ${tier} engine: ${allowed.baseModel} ${allowed.modelVersionId}`,
       });
   }
   return issues;

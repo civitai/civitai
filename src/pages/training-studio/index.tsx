@@ -27,8 +27,8 @@ import {
   paidMemberHostFlag,
 } from '~/utils/training';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import { baseModels } from '~/shared/constants/basemodel.constants';
-import { getAirEcosystem, stringifyAIR } from '~/shared/utils/air';
+import { getBaseModelsByAir, getBaseModelsByTrainingAir } from '@civitai/shared/basemodel2';
+import { stringifyAIR } from '~/shared/utils/air';
 import { ModelType } from '~/shared/utils/prisma/enums';
 import { generationGraphPanel } from '~/store/generation-graph.store';
 import { trpc } from '~/utils/trpc';
@@ -273,10 +273,15 @@ function TrainingStudioEmbed({
         // shape the studio's paste input takes). Resolves null on cancel.
         pickModel: (req: { ecosystem?: string }) =>
           new Promise<{ air: string; name?: string } | null>((resolve) => {
-            // Pre-filter to the run's ecosystem where the AIR-ecosystem mapping knows it; an
-            // ecosystem we can't map (empty result) shows all checkpoints instead.
+            // Pre-filter to the base models the run's ecosystem name trains under or is the AIR
+            // of; a name matching none shows all checkpoints instead.
             const ecosystemBaseModels = req.ecosystem
-              ? baseModels.filter((bm) => getAirEcosystem(bm) === req.ecosystem)
+              ? [
+                  ...new Set([
+                    ...getBaseModelsByTrainingAir(req.ecosystem),
+                    ...getBaseModelsByAir(req.ecosystem),
+                  ]),
+                ]
               : [];
             let settled = false;
             openResourceSelectModal({
