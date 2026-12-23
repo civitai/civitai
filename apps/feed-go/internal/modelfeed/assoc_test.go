@@ -486,8 +486,9 @@ func coverEnv(level int, extra map[string]any, owner int, featured bool) *assocE
 	}
 	e.db.Routes = append(e.db.Routes,
 		testkit.Route{Match: `SELECT i.id, p."userId", p."modelVersionId"`, Rows: func(args []any) (*testkit.Rows, error) {
-			var out [][]any
-			for _, id := range args[0].([]int) {
+			ids := args[0].([]int)
+			out := make([][]any, 0, len(ids))
+			for _, id := range ids {
 				out = append(out, []any{id, owner, 6000, 5001})
 			}
 			return testkit.NewRows([]string{"id", "userId", "modelVersionId", "modelId"}, out...), nil
@@ -505,8 +506,9 @@ func coverEnv(level int, extra map[string]any, owner int, featured bool) *assocE
 // imageIDs is the image ids of model 5001's card, the second one.
 func imageIDs(t *testing.T, a *AssocAnswer) []int {
 	t.Helper()
-	var ids []int
-	for _, img := range cardField(t, a, 1, "images").([]any) {
+	images := cardField(t, a, 1, "images").([]any)
+	ids := make([]int, 0, len(images))
+	for _, img := range images {
 		id, _ := hydrate.Int(recField(img.(superjson.Object), "id"))
 		ids = append(ids, id)
 	}

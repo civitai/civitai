@@ -20,13 +20,19 @@ vi.hoisted(() => {
   vi.stubEnv('SERVER_DOMAIN_RED_ALIASES', '');
 });
 
-const { getModelsRaw, getImagesForModelVersion, getImagesForModelVersionCache, modelRow } =
-  vi.hoisted(() => ({
-    getModelsRaw: vi.fn(),
-    getImagesForModelVersion: vi.fn(),
-    getImagesForModelVersionCache: vi.fn(),
-    modelRow: { minor: false, sfwOnly: false },
-  }));
+const {
+  getModelsRaw,
+  getImagesForModelVersion,
+  getImagesForModelVersionCache,
+  communityCover,
+  modelRow,
+} = vi.hoisted(() => ({
+  communityCover: vi.fn(),
+  getModelsRaw: vi.fn(),
+  getImagesForModelVersion: vi.fn(),
+  getImagesForModelVersionCache: vi.fn(),
+  modelRow: { minor: false, sfwOnly: false },
+}));
 
 // The real holdShowcaseImages; only the model read is stubbed.
 vi.mock('~/server/services/model.service', async (importOriginal) => ({
@@ -37,6 +43,11 @@ vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getImagesForModelVersion,
   getImagesForModelVersionCache,
+}));
+vi.mock('~/server/services/version-showcase.service', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getShowcaseCommunityCovers: async () => new Map(),
+  isShowcaseCoverImage: communityCover,
 }));
 vi.mock('~/server/services/hot-reads-6.reads', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -283,6 +294,21 @@ describe('associated-resource card images', () => {
       modelRow.sfwOnly = true;
       covers({ nsfwLevel: NsfwLevel.X });
       expect(await cardImages(viewer, {}, picked)).toEqual([1]);
+    });
+
+    it('can be a featured community image, held to the same level and excluded tags', async () => {
+      covers();
+      dbMock.dbRead.image.findMany.mockResolvedValue([]);
+      communityCover.mockReturnValue({
+        ...image(COVER, NsfwLevel.R),
+        userId: 8,
+        modelVersionId: OLD_VERSION,
+        tags: [77],
+      });
+      expect(await cardImages(viewer, {}, picked)).toEqual([COVER, 1]);
+      expect(await cardImages(viewer, {}, { ...picked, browsingLevel: 3 })).toEqual([1]);
+      expect(await cardImages(viewer, { excludedTagIds: [77] }, picked)).toEqual([1]);
+      communityCover.mockReset();
     });
 
     it('is the .com cover at a safe browsing level', async () => {
