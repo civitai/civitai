@@ -4,8 +4,8 @@ import { afterEach, inject, TestRunner } from 'vitest';
 
 let template: Blob | null | undefined;
 
-// An open cluster holds ~200 MB that is not freed when the test drops it: 19 tests opening two each
-// peaked at 8 GB, and the CI runner has 16 GB for every worker.
+// Dropping an unclosed cluster does not free its memory in time: a file opening one per test grows
+// until the CI runner dies with a shutdown signal and no failed test.
 const openedInTest = new Map<string, PGlite[]>();
 afterEach(async ({ task }) => {
   const opened = openedInTest.get(task.id) ?? [];
