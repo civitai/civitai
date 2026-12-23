@@ -3,8 +3,8 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { voteLock, type VoteLimit } from '../queue/vote-rate';
 import type { Pause, VoteGate } from './gate';
 
-type LockoutDeps = {
-  gate: Pick<VoteGate, 'cooldown' | 'freeze' | 'trim'>;
+type LockoutDeps<G extends keyof VoteGate> = {
+  gate: Pick<VoteGate, G>;
   limits: { load: () => Promise<readonly VoteLimit[]> };
 };
 
@@ -21,7 +21,7 @@ export async function votePause(
   db: Kysely<DB>,
   userId: number,
   now: Date,
-  { gate, limits }: LockoutDeps,
+  { gate, limits }: LockoutDeps<'cooldown' | 'freeze'>,
   floor: Pause | null = null
 ): Promise<Pause | null> {
   const [cooldown, ledger] = await Promise.all([
@@ -43,7 +43,7 @@ export async function trippedPause(
   db: Kysely<DB>,
   userId: number,
   now: Date,
-  { gate, limits }: LockoutDeps,
+  { gate, limits }: LockoutDeps<'freeze' | 'trim'>,
   tripped: Pause
 ): Promise<Pause> {
   const ledger = await voteLock(db, userId, now, await limits.load());

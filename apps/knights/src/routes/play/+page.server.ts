@@ -1,4 +1,4 @@
-import { type ActionFailure, fail, isActionFailure } from '@sveltejs/kit';
+import { type ActionFailure, fail } from '@sveltejs/kit';
 import { isBlockReason } from '$lib/block-reasons';
 import { db } from '$lib/server/db';
 import { openItem } from '$lib/server/feed-token';
@@ -244,7 +244,7 @@ async function pauseEnd(userId: number, refused: Pause): Promise<Pause> {
 
 /** The vote left a ledger row: it was recorded, or a late judgment counted toward the Watch. */
 const wroteLedgerRow = (outcome: Awaited<ReturnType<typeof recordVote>>) =>
-  !isActionFailure(outcome) || outcome.data.watchCounted === true;
+  'success' in outcome || ('watchCounted' in outcome.data && outcome.data.watchCounted === true);
 
 /** The pause a refusal that tripped a Redis window answers; its own end when the ledger cannot be read. */
 async function trippedEnd(userId: number, tripped: Pause): Promise<Pause> {
