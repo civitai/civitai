@@ -17,9 +17,14 @@ import type { MediaUploadFile } from '~/hooks/useMediaUpload';
 import { useMediaUpload } from '~/hooks/useMediaUpload';
 import { IMAGE_MIME_TYPE, VIDEO_MIME_TYPE } from '~/shared/constants/mime-types';
 import { addPostImageSchema } from '~/server/schema/post.schema';
+import type { GeneratedOutputRef } from '~/server/schema/post.schema';
+import type { SongDetails } from '~/shared/form-graph/generation/audio/song-metadata';
+import type { PostEditMediaDetail } from '~/components/Post/EditV2/PostEditProvider';
+import { showErrorNotification } from '~/utils/notifications';
 import type { PostDetailEditable } from '~/server/services/post.service';
 import {
   orchestratorMediaTransmitter,
+  splitGeneratedSongs,
   useExternalMetaStore,
   useGeneratorMediaReceiver,
   useOrchestratorUrlStore,
@@ -29,6 +34,33 @@ import { downloadGeneratorImages, notifyGeneratorImportFailures } from '~/utils/
 import { trpc } from '~/utils/trpc';
 import { isDefined } from '~/utils/type-guards';
 import { isPickSnapshot } from '~/utils/unreadable-pick';
+
+type GeneratedSong = {
+  meta?: Record<string, unknown>;
+  generatedOutput: GeneratedOutputRef;
+  audioMetadata?: SongDetails;
+  /** Its position in what was handed over, so a mixed pick keeps its order. */
+  position: number;
+};
+type HandedOverFile = MediaUploadFile & { position?: number };
+
+/** A song's tile key until the server answers, since it has no upload key. */
+const songKey = (output: GeneratedOutputRef) => `song:${output.blobId}`;
+
+function songTile(song: GeneratedSong, index: number): PostEditMediaDetail {
+  return {
+    status: 'added',
+    type: 'audio',
+    name: song.audioMetadata?.title ?? 'Song',
+    mimeType: 'audio/mpeg',
+    url: songKey(song.generatedOutput),
+    objectUrl: '',
+    index,
+    meta: undefined,
+    metadata: { size: 0, duration: 0 },
+    generatedOutput: song.generatedOutput,
+  };
+}
 
 export function PostImageDropzone({
   showProgress = true,
@@ -71,6 +103,34 @@ export function PostImageDropzone({
       submittedUrlsRef.current.delete(payload.url);
     },
   });
+  const addSongMutation = trpc.post.addSong.useMutation({
+    onSuccess: (data, payload) => {
+      const key = songKey(payload.generatedOutput);
+      // Only an add in flight blocks another: a song removed from the post can be added again.
+      submittedUrlsRef.current.delete(key);
+      setImages((images) => {
+        const resolvingIndex = images.findIndex(
+          (x) => x.type === 'resolving' && x.data.url === key
+        );
+        if (resolvingIndex > -1) images.splice(resolvingIndex, 1);
+        if (!images.some((x) => x.type === 'added' && x.data.id === data.id))
+          images.push({ type: 'added', data: { ...data, index: data.index! } });
+        return images;
+      });
+      queryUtils.orchestrator.getPostedOutputs.invalidate();
+    },
+    onError: (error, payload) => {
+      const key = songKey(payload.generatedOutput);
+      submittedUrlsRef.current.delete(key);
+      setImages((images) => {
+        const index = images.findIndex((x) => x.type === 'resolving' && x.data.url === key);
+        const tile = images[index];
+        if (tile?.type === 'resolving') images[index] = { type: 'error', data: tile.data };
+        return images;
+      });
+      showErrorNotification({ title: 'Could not add the song', error: new Error(error.message) });
+    },
+  });
   // #endregion
 
   // Dedupe by S3 key across this component's lifetime. Each pre-sign call
@@ -83,56 +143,57 @@ export function PostImageDropzone({
   // picks: an import, or an in-memory copy taken at the pick, fails only on its own content.
   const pickedFilesRef = useRef(new WeakSet<File>());
   const [unreadablePicks, setUnreadablePicks] = useState(0);
-  const { files, canAdd, remaining, reserved, error, upload, progress, loading } = useMediaUpload<{
-    postId: number;
-  }>({
-    count: images.length,
-    onUnreadable: (file) => {
-      if (!pickedFilesRef.current.has(file)) return false;
-      setUnreadablePicks((n) => n + 1);
-      return true;
-    },
-    onComplete: (props, context) => {
-      const { postId = context?.postId, modelVersionId } = params;
-      if (!postId) throw new Error('missing post id');
+  const { files, canAdd, remaining, reserved, error, upload, reserveIndices, progress, loading } =
+    useMediaUpload<{
+      postId: number;
+    }>({
+      count: images.length,
+      onUnreadable: (file) => {
+        if (!pickedFilesRef.current.has(file)) return false;
+        setUnreadablePicks((n) => n + 1);
+        return true;
+      },
+      onComplete: (props, context) => {
+        const { postId = context?.postId, modelVersionId } = params;
+        if (!postId) throw new Error('missing post id');
 
-      switch (props.status) {
-        case 'added': {
-          if (submittedUrlsRef.current.has(props.url)) {
-            console.warn(`[upload] Skipping duplicate addImage for url=${props.url}`);
-            return;
+        switch (props.status) {
+          case 'added': {
+            if (submittedUrlsRef.current.has(props.url)) {
+              console.warn(`[upload] Skipping duplicate addImage for url=${props.url}`);
+              return;
+            }
+            submittedUrlsRef.current.add(props.url);
+
+            const externalDetailsUrl = useExternalMetaStore.getState().getUrl();
+            const payload = addPostImageSchema.parse({
+              ...props,
+              postId,
+              modelVersionId,
+              width: props.metadata.width,
+              height: props.metadata.height,
+              hash: props.metadata.hash,
+              generationWorkflowId: props.generationWorkflowId,
+              generatedOutput: props.generatedOutput,
+              externalDetailsUrl,
+            });
+
+            // Update state first, then fire the mutation. Keeping side-effects
+            // out of the zustand updater ensures the mutation can't be double-
+            // invoked if the updater is ever re-run.
+            setImages((images) => [...images, { type: 'resolving', data: { ...props } }]);
+            addImageMutation.mutate(payload);
+            break;
           }
-          submittedUrlsRef.current.add(props.url);
-
-          const externalDetailsUrl = useExternalMetaStore.getState().getUrl();
-          const payload = addPostImageSchema.parse({
-            ...props,
-            postId,
-            modelVersionId,
-            width: props.metadata.width,
-            height: props.metadata.height,
-            hash: props.metadata.hash,
-            generationWorkflowId: props.generationWorkflowId,
-            generatedOutput: props.generatedOutput,
-            externalDetailsUrl,
-          });
-
-          // Update state first, then fire the mutation. Keeping side-effects
-          // out of the zustand updater ensures the mutation can't be double-
-          // invoked if the updater is ever re-run.
-          setImages((images) => [...images, { type: 'resolving', data: { ...props } }]);
-          addImageMutation.mutate(payload);
-          break;
+          case 'blocked':
+            setImages((images) => [...images, { type: 'blocked', data: { ...props } }]);
+            break;
+          case 'error':
+            setImages((images) => [...images, { type: 'error', data: { ...props } }]);
+            break;
         }
-        case 'blocked':
-          setImages((images) => [...images, { type: 'blocked', data: { ...props } }]);
-          break;
-        case 'error':
-          setImages((images) => [...images, { type: 'error', data: { ...props } }]);
-          break;
-      }
-    },
-  });
+      },
+    });
   // #endregion
 
   // #region [preparing]
@@ -163,13 +224,67 @@ export function PostImageDropzone({
   // #endregion
 
   // #region [handlers]
+  function addSongs(songs: GeneratedSong[], postId: number, firstIndex: number) {
+    const fresh = songs.filter((song) => {
+      const key = songKey(song.generatedOutput);
+      if (submittedUrlsRef.current.has(key)) return false;
+      submittedUrlsRef.current.add(key);
+      return true;
+    });
+    if (!fresh.length) return;
+    setImages((images) => [
+      ...images,
+      ...fresh.map((song) => ({
+        type: 'resolving' as const,
+        data: songTile(song, firstIndex + song.position),
+      })),
+    ]);
+    for (const song of fresh) {
+      addSongMutation.mutate({
+        postId,
+        index: firstIndex + song.position,
+        generatedOutput: song.generatedOutput,
+        meta: song.meta,
+        metadata: song.audioMetadata,
+        modelVersionId,
+      });
+    }
+  }
+
+  function addToPost(
+    postId: number,
+    fileData: HandedOverFile[],
+    songs: GeneratedSong[],
+    context?: { postId: number }
+  ) {
+    if (!songs.length) return upload(fileData, context);
+    // The pick is cut at the post's room in its own order, songs and files alike.
+    const kept = new Set(
+      [...fileData, ...songs]
+        .map((item) => item.position ?? 0)
+        .sort((a, b) => a - b)
+        .slice(0, remaining)
+    );
+    if (!kept.size) return Promise.resolve();
+    const keptSongs = songs.filter((song) => kept.has(song.position));
+    const keptFiles = fileData.filter((item) => kept.has(item.position ?? 0));
+    const firstIndex = reserveIndices(Math.max(...kept) + 1);
+    addSongs(keptSongs, postId, firstIndex);
+    return upload(
+      keptFiles.map((item) =>
+        item.position === undefined ? item : { ...item, index: firstIndex + item.position }
+      ),
+      context
+    );
+  }
+
   /**
    * Settles once the files are queued for upload, or the post they need could not be made, or its
    * create will go unanswered (a newer create replaced it, or the dropzone unmounted).
    */
-  function handleUpload(fileData: MediaUploadFile[]): Promise<unknown> {
+  function handleUpload(fileData: HandedOverFile[], songs: GeneratedSong[] = []): Promise<unknown> {
     if (currentUser?.muted) return Promise.resolve();
-    if (post) return upload(fileData);
+    if (post) return addToPost(post.id, fileData, songs);
     return new Promise<void>((resolve) => {
       const unanswered = unansweredCreatesRef.current;
       for (const superseded of unanswered) superseded();
@@ -200,7 +315,7 @@ export function PostImageDropzone({
                 });
               }
               await onCreatePost?.(data);
-              await upload(fileData, { postId: data.id });
+              await addToPost(data.id, fileData, songs, { postId: data.id });
             } finally {
               settle();
             }
@@ -234,15 +349,25 @@ export function PostImageDropzone({
       } from generator...`,
     });
 
+    const split = splitGeneratedSongs(assets);
+    const songs: GeneratedSong[] = split.songs.map((song) => ({
+      ...song,
+      meta: song.meta ?? { prompt: song.label },
+    }));
+    const { media } = split;
     await whilePreparing(
-      assets.map((asset) => ({
+      media.map((asset) => ({
         url: getEdgeUrl(asset.url),
         type: asset.type === 'video' ? 'video' : 'image',
       })),
       async () => {
-        const { files: goodFiles, failedCount } = await downloadGeneratorImages(assets);
+        const { files: goodFiles, failedCount } = await downloadGeneratorImages(media);
         notifyGeneratorImportFailures(failedCount);
-        if (goodFiles.length > 0) await handleUpload(goodFiles);
+        const files = goodFiles.map((file) => ({
+          ...file,
+          position: media[file.position].position,
+        }));
+        if (files.length || songs.length) await handleUpload(files, songs);
       }
     );
 
@@ -280,11 +405,12 @@ export function PostImageDropzone({
       const sources = useOrchestratorUrlStore.getState().data[src] ?? [];
       let failedCount = 0;
       await whilePreparing(
-        sources.map(({ url }) => ({ url })),
+        sources.filter((source) => source.mediaType !== 'audio').map(({ url }) => ({ url })),
         async () => {
           const result = await orchestratorMediaTransmitter.getFiles(src);
           failedCount = result.failedCount;
-          if (result.files.length) await handleUpload([...result.files]);
+          if (result.files.length || result.songs.length)
+            await handleUpload(result.files, result.songs);
         }
       );
       notifyGeneratorImportFailures(failedCount, 'Add them with Import from Generator below.');

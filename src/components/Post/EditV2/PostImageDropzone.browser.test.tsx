@@ -26,6 +26,15 @@ const mocks = vi.hoisted(() => ({
   post: { id: 1 } as { id: number } | null,
   params: {} as Record<string, unknown>,
   createPost: vi.fn(),
+  addImage: vi.fn(),
+  addSong: vi.fn(),
+  addSongOptions: undefined as
+    | undefined
+    | {
+        onSuccess: (data: Record<string, unknown>, payload: Record<string, unknown>) => void;
+        onError: (error: Error, payload: Record<string, unknown>) => void;
+      },
+  tiles: [] as { type: string; data: Record<string, unknown> }[],
   files: [] as TrackedFile[],
 }));
 
@@ -37,6 +46,15 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
       'post.create': {
         useMutation: () => ({ isPending: false, mutate: mocks.createPost, reset: vi.fn() }),
       },
+      'post.addImage': {
+        useMutation: () => ({ isPending: false, mutate: mocks.addImage, reset: vi.fn() }),
+      },
+      'post.addSong': {
+        useMutation: (options: typeof mocks.addSongOptions) => {
+          mocks.addSongOptions = options;
+          return { isPending: false, mutate: mocks.addSong, reset: vi.fn() };
+        },
+      },
     }),
   };
 });
@@ -44,7 +62,13 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
 vi.mock('~/components/Post/EditV2/PostEditProvider', async (orig) => ({
   ...(await orig<typeof PostEditProviderMod>()),
   usePostEditStore: (selector: (state: unknown) => unknown) =>
-    selector({ post: mocks.post, images: mocks.images, setImages: vi.fn() }),
+    selector({
+      post: mocks.post,
+      images: mocks.images,
+      setImages: (update: (tiles: typeof mocks.tiles) => typeof mocks.tiles) => {
+        mocks.tiles = update([...mocks.tiles]);
+      },
+    }),
   usePostEditParams: () => mocks.params,
 }));
 
@@ -275,6 +299,130 @@ describe('PostImageDropzone — items on their way to the post', () => {
     await vi.waitFor(() => expect(mocks.uploadToS3).toHaveBeenCalledTimes(1));
     expect(preparingAtUpload).toBe(true);
     await vi.waitFor(() => expect(document.body.textContent).not.toContain('Preparing…'));
+  });
+
+  describe('a song from the generator', () => {
+    const SONG = {
+      url: 'https://orchestration.civitai.com/v2/consumer/blobs/blob-1.mp3',
+      mediaType: 'audio' as const,
+      generationWorkflowId: 'wf-1',
+      generatedOutput: { workflowId: 'wf-1', blobId: 'blob-1' },
+      meta: { prompt: 'synthwave' },
+      audioMetadata: { title: 'Night Drive' },
+    };
+    beforeEach(() => {
+      mocks.addImage.mockReset();
+      mocks.addSong.mockReset();
+      mocks.tiles = [];
+      mocks.params = { src: 'generator', postId: 1 };
+    });
+
+    test('is added by naming its output, never downloaded or uploaded', async () => {
+      orchestratorMediaTransmitter.setUrls('generator', [SONG]);
+      renderDropzone();
+
+      await vi.waitFor(() => expect(mocks.addSong).toHaveBeenCalledTimes(1));
+      expect(mocks.addSong.mock.calls[0][0]).toMatchObject({
+        postId: 1,
+        generatedOutput: SONG.generatedOutput,
+        meta: SONG.meta,
+        metadata: SONG.audioMetadata,
+      });
+      expect(mocks.preprocessFile).not.toHaveBeenCalled();
+      expect(mocks.uploadToS3).not.toHaveBeenCalled();
+      expect(mocks.tiles.map((tile) => tile.type)).toEqual(['resolving']);
+    });
+
+    test('keeps its place between the images it was picked with', async () => {
+      const png = await (await fetch(SOURCE_URL)).blob();
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(png));
+      let key = 0;
+      mocks.uploadToS3.mockImplementation(async () => ({
+        key: `00000000-0000-4000-8000-00000000000${++key}`,
+        url: 'https://uploaded',
+      }));
+      orchestratorMediaTransmitter.setUrls('generator', [
+        { url: `${SOURCE_URL}#first` },
+        SONG,
+        { url: `${SOURCE_URL}#last` },
+      ]);
+      renderDropzone();
+
+      await vi.waitFor(() => expect(mocks.addImage).toHaveBeenCalledTimes(2));
+      const songIndex = mocks.addSong.mock.calls[0][0].index;
+      const imageIndexes = mocks.addImage.mock.calls
+        .map(([payload]) => payload.index)
+        .sort((a, b) => a - b);
+      expect(imageIndexes).toEqual([songIndex - 1, songIndex + 1]);
+    });
+
+    test('its tile becomes the added song, and it can be added again once added', async () => {
+      orchestratorMediaTransmitter.setUrls('generator', [SONG, SONG]);
+      renderDropzone();
+
+      await vi.waitFor(() => expect(mocks.addSong).toHaveBeenCalledTimes(1));
+      expect(mocks.tiles.map((tile) => tile.type)).toEqual(['resolving']);
+      mocks.addSongOptions!.onSuccess({ id: 9, index: 1 }, mocks.addSong.mock.calls[0][0]);
+      expect(mocks.tiles.map((tile) => tile.type)).toEqual(['added']);
+
+      orchestratorMediaTransmitter.setUrls('generator', [SONG]);
+      await vi.waitFor(() => expect(mocks.addSong).toHaveBeenCalledTimes(2));
+    });
+
+    test("a pick past the post's room keeps its first items, songs and files alike", async () => {
+      const png = await (await fetch(SOURCE_URL)).blob();
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(png));
+      mocks.uploadToS3.mockImplementation(async () => ({
+        key: '00000000-0000-4000-8000-000000000001',
+        url: 'https://uploaded',
+      }));
+      mocks.images = Array.from({ length: POST_IMAGE_LIMIT - 2 }, (_, i) => ({
+        type: 'added',
+        data: { id: i, url: `u${i}` },
+      }));
+      const second = { ...SONG, generatedOutput: { workflowId: 'wf-1', blobId: 'blob-2' } };
+      orchestratorMediaTransmitter.setUrls('generator', [
+        { url: `${SOURCE_URL}#first` },
+        SONG,
+        { url: `${SOURCE_URL}#third` },
+        second,
+      ]);
+      renderDropzone();
+
+      await vi.waitFor(() => expect(mocks.addImage).toHaveBeenCalledTimes(1));
+      expect(mocks.addSong).toHaveBeenCalledTimes(1);
+      expect(mocks.addSong.mock.calls[0][0].generatedOutput).toEqual(SONG.generatedOutput);
+      // After the post's own items, in pick order.
+      const existing = POST_IMAGE_LIMIT - 2;
+      expect(mocks.addImage.mock.calls[0][0].index).toBe(existing + 1);
+      expect(mocks.addSong.mock.calls[0][0].index).toBe(existing + 2);
+      await sleep(100);
+      expect(mocks.uploadToS3).toHaveBeenCalledTimes(1);
+      expect(mocks.addSong).toHaveBeenCalledTimes(1);
+      mocks.images = [];
+    });
+
+    test('a full post takes nothing', async () => {
+      mocks.images = Array.from({ length: POST_IMAGE_LIMIT }, (_, i) => ({
+        type: 'added',
+        data: { id: i, url: `u${i}` },
+      }));
+      orchestratorMediaTransmitter.setUrls('generator', [SONG]);
+      renderDropzone();
+
+      await sleep(300);
+      expect(mocks.addSong).not.toHaveBeenCalled();
+      mocks.images = [];
+    });
+
+    test('the server refusing it shows an error, not a tile still loading', async () => {
+      orchestratorMediaTransmitter.setUrls('generator', [SONG]);
+      renderDropzone();
+
+      await vi.waitFor(() => expect(mocks.addSong).toHaveBeenCalledTimes(1));
+      mocks.addSongOptions!.onError(new Error('not available'), mocks.addSong.mock.calls[0][0]);
+      expect(mocks.tiles.map((tile) => tile.type)).toEqual(['error']);
+    });
   });
 
   test('an item whose download fails does not stay preparing', async () => {

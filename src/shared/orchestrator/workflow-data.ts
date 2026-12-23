@@ -1,6 +1,7 @@
 import type { NsfwLevel, WorkflowCost } from '@civitai/orchestration-client';
 import { normalizeSelection, surfaceOfParams } from '~/shared/form-graph/generation/base-model';
 import { isGlbFormat } from '~/shared/orchestrator/model3d-output';
+import { stepMediaType } from '~/shared/orchestrator/step-media-type';
 import { outputDimensionsFromParams } from '~/shared/orchestrator/output-dimensions';
 import type {
   NormalizedWorkflow,
@@ -302,6 +303,11 @@ export class WorkflowData {
     return this.steps.some((s) => s.awaitingOutput);
   }
 
+  /** Whether any step failed without listing an output. See `StepData.failedWithoutOutput`. */
+  get failedWithoutOutput(): boolean {
+    return this.steps.some((s) => s.failedWithoutOutput);
+  }
+
   /** Create a StepData bound to this workflow. */
   step(step: Record<string, any> & Pick<NormalizedStep, 'metadata'>) {
     return new StepData(step, this);
@@ -353,13 +359,6 @@ export class StepData {
   get params(): Partial<NormalizedWorkflowMetadata['params']> {
     return resolveStepParams(this.metadata, this.#workflow.metadata?.params);
   }
-  /**
-   * Step params over the workflow's, per field, as the server builds paramsForDimensions: a step
-   * without a size takes the workflow's.
-   */
-  expectedOutputAspectAt(index: number): number | undefined {
-    return aspectOf({ ...this.#workflow.params, ...this.params } as Record<string, unknown>, index);
-  }
   get resources(): NormalizedWorkflowMetadata['resources'] {
     if (this.metadata.resources?.length) return this.metadata.resources;
     return this.#workflow.metadata?.resources ?? [];
@@ -384,29 +383,8 @@ export class StepData {
     return isStepOutputSuppressed(steps, index);
   }
 
-  /**
-   * Logical media type of this step's output, independent of the blob container format.
-   * An audio step emits an AudioBlob, or a VideoBlob when a cover image is bundled in — both
-   * are semantically 'audio'.
-   */
   get mediaType(): 'image' | 'video' | 'audio' {
-    switch (this.$type) {
-      case 'videoGen':
-      case 'videoUpscaler':
-      case 'videoEnhancement':
-      case 'videoInterpolation':
-      // preprocessVideo emits a VideoBlob.
-      case 'preprocessVideo':
-        return 'video';
-      case 'aceStepAudio':
-      case 'miniMaxMusic3':
-      case 'yuE2':
-      case 'soniloAudioGen':
-      case 'seedAudioGen':
-        return 'audio';
-      default:
-        return 'image';
-    }
+    return stepMediaType(this.$type);
   }
 
   /** Outputs that have landed, not blocked, and not hidden. */
@@ -458,6 +436,15 @@ export class StepData {
   get awaitingOutput(): boolean {
     if (this.status && orchestratorCompletedStatuses.includes(this.status)) return false;
     return !this.output.length || this.processingCount > 0;
+  }
+
+  /**
+   * Seed Audio fails with an empty output list, where other steps list an output that never lands.
+   * Not a canceled step: the cancellation alert accounts for it.
+   */
+  get failedWithoutOutput(): boolean {
+    if (this.suppressOutput) return false;
+    return (this.status === 'failed' || this.status === 'expired') && !this.output.length;
   }
 }
 

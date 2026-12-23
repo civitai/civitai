@@ -2,10 +2,8 @@ import { createHash } from 'node:crypto';
 import { getOrchestratorSubmitFailure } from '~/server/services/orchestrator/submit-failure';
 import type { NsfwLevel, Workflow } from '@civitai/orchestration-client';
 import { TRPCError } from '@trpc/server';
-import {
-  bustQueriedWorkflowsCache,
-  normalizeStepOutput,
-} from '~/server/services/orchestrator/orchestration-new.service';
+import { bustQueriedWorkflowsCache } from '~/server/services/orchestrator/orchestration-new.service';
+import { normalizeStepOutput } from '~/server/services/orchestrator/step-output';
 import {
   submitPresetImageGen,
   whatIfPresetImageGen,
