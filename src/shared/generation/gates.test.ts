@@ -12,9 +12,7 @@ import {
   rulesToStates,
   targetBaseModels,
   unselectableVersionIds,
-  UNGATEABLE_BASE_MODELS,
 } from './gates';
-import { FEW_STEP_BUILDS } from '~/shared/form-graph/generation/few-step-builds';
 
 const rule = (overrides: Partial<GateRule>): GateRule => ({
   id: 'r1',
@@ -254,13 +252,5 @@ describe('disabledSelectionGates', () => {
     );
 
     expect(gates).toEqual([{ subject: 'baseModel', state: 'disabled', message: undefined }]);
-  });
-});
-
-describe('UNGATEABLE_BASE_MODELS', () => {
-  // A stale name would leave a build listed as a target that no submit selects.
-  it('names only few-step builds', () => {
-    const builds = new Set(FEW_STEP_BUILDS.map((b) => b.name));
-    expect([...UNGATEABLE_BASE_MODELS].filter((b) => !builds.has(b))).toEqual([]);
   });
 });

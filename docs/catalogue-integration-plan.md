@@ -2,7 +2,8 @@
 
 **Status:** in progress. The generator steps (1–3, 5, 7 and 9) shipped in v5.1.682. The step 6
 cutover (`feat/catalogue-cutover`) moved every caller to the catalogue and deleted
-`basemodel.constants.ts`. Left: step 4's relabel, the `AuctionBase` re-key and gate-rule target
+`basemodel.constants.ts`, and step 4's relabel ran on prod on 2026-12-23. Left: step 4's per-version
+sampling, the `AuctionBase` re-key and gate-rule target
 migration (closing condition 4), step 8a's decision, step 8 (the catalogue moves to Postgres),
 then the cleanup PR and the `basemodel/` rename.
 
@@ -266,12 +267,11 @@ mode (decided 2026-11-06).
   review queue.
 - Each base model carries its own sampling, which replaces the slider literals in the
   family graphs as each family moves.
-- **Pending SQL, not yet run (planning phase).** Once the app knows the few-step labels
-  (decision 6 in `docs/basemodel-catalogue-design.md`), the official versions the graphs give
-  their own sliders move to them. Two prerequisites: the Lookups group has moved (done in the
-  step 6 cutover: the filters, `FiltersProvider.tsx` and `image-query-params.ts`, validate against
-  `baseModelKeys`, which has these labels); and the labels have `GenerationBaseModel` rows,
-  inserted in the same transaction, or the coverage view stops covering the moved versions. Each statement moves only
+- **Ran on prod on 2026-12-23**, after the cutover and `feed-go-v0.0.141` (feed-go's embedded
+  base model tables must know a label before any version carries it). The official versions the
+  graphs give their own sliders moved to their few-step labels (decision 6 in
+  `docs/basemodel-catalogue-design.md`), with `GenerationBaseModel` rows for Anima, Ernie and Boogu
+  Turbo inserted in the same transaction (Lens and MageFlow have none). Each statement moved only
   versions still on the old label:
 
   ```sql
@@ -283,10 +283,6 @@ mode (decided 2026-11-06).
   ```
 
   Community turbo merges under these families need a review pass, not this statement.
-
-  Until it runs, these five builds are not gate targets (`UNGATEABLE_BASE_MODELS` in
-  `src/shared/generation/gates.ts`): a submit selects the label its checkpoint carries, so a rule
-  on a build would match nothing. After it, delete that list.
 
 - **Pending SQL, not written yet: per-version sampling.** The versions the graphs give their own
   sliders by id that are not few-step builds (Boogu Edit, HiDream-O1 Full and Dev, the Krea 2 API
@@ -829,11 +825,11 @@ Done when all of these hold, and the catalogue's data rules (`rules.test.ts`) pa
 1. `packages/civitai-shared/src/basemodel.constants.ts` and its shim
    `src/shared/constants/basemodel.constants.ts` are deleted (done in the cutover), and
    `basemodel2/` is renamed `basemodel/`.
-2. `git grep -nE "UNGATEABLE_BASE_MODELS|FEW_STEP_BUILDS|withLegacyEcosystem|legacyEcosystemsOf|settings\.turbo|getEcosystemTurboSettings|versions\.turbo|baseModelLicenses|baseLicenses|civitaiLicenseAgreements|getEcosystemByAirSegment|ecosystemGroups"`
+2. `git grep -nE "FEW_STEP_BUILDS|withLegacyEcosystem|legacyEcosystemsOf|settings\.turbo|getEcosystemTurboSettings|versions\.turbo|baseModelLicenses|baseLicenses|civitaiLicenseAgreements|getEcosystemByAirSegment|ecosystemGroups"`
    over `src apps packages .claude/skills` finds nothing. `withLegacyEcosystem` and
    `legacyEcosystemsOf` write old keys for a rollback to the pre-catalogue release, and go with
-   the cleanup PR once that rollback is off the table; `UNGATEABLE_BASE_MODELS` goes after step 4's
-   relabel. `FEW_STEP_BUILDS` goes with step 4's relabel, and `versions.turbo` (search-index
+   the cleanup PR once that rollback is off the table. `FEW_STEP_BUILDS` goes once those graphs read
+   their sliders from the catalogue (step 4), and `versions.turbo` (search-index
    documents indexed before `samplingMode`) goes once the index is rebuilt. `getLegacyEcosystemKey` and the rows' `legacyEcosystemKey` stay: stored data, the
    `eco:<key>` lineage preferences and the sampler API (8a) still read old keys.
 3. The step 1 and 4 SQL has run: on prod no `ModelVersion.settings` has a `turbo` key. Step 5's
