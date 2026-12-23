@@ -121,7 +121,8 @@ and be joined in every keyset branch). `spec.addons` replaces the system-redis a
 `gen-models.mjs` it runs the REAL Node functions for every pure step (the input schemas, the level
 middleware, the addons, the .com face, the viewer image filter, the minor content rule, metric
 privacy, `isGenerationEligible`, the gate rule schema and its helpers, `superjson`) and transcribes
-the orchestration that reads the database and the caches. Its own format: `request` (the raw input,
+the orchestration that reads the database and the caches, except the picked cover
+(`associatedCardCovers`), which `TestAssocCover` covers instead. Its own format: `request` (the raw input,
 the viewer, the domain cap, whether the host is green), `config` (the coverage and promotions mirrors,
 the viewer's `wildcards` flag: true, false or `unknown`), `world` (the source model, the association
 rows, the approved promotion count, the page-query rows and the image-query rows Node's queries

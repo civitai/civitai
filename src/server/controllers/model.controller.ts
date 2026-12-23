@@ -50,7 +50,7 @@ import { readModelMetaViaKysely } from '~/server/services/hot-reads-5.reads';
 import { canReadCollectionItems } from '~/server/services/collection-item-access';
 import { isCoverWithinBrowsingLevel } from '~/server/services/collection-cover-visibility';
 import { isCoverShownByBrowsingRules } from '~/server/services/blocked-browsing-tags.service';
-import { getComCoverState } from '~/server/services/model-cover.service';
+import { getComCoverState, getCoverImages } from '~/server/services/model-cover.service';
 import { readModelAssociationTargetsViaKysely } from '~/server/services/hot-reads-6.reads';
 import { findHashOwnership } from '~/server/services/model-file-hash-owner.service';
 import {
@@ -151,6 +151,7 @@ import {
 } from '~/shared/utils/model-version-download';
 import { getFilesByEntity } from '~/server/services/file.service';
 import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
+import type { ImagesForModelVersions } from '~/server/services/image.service';
 import { getImagesForModelVersion } from '~/server/services/image.service';
 import {
   bustMvCache,
@@ -231,9 +232,12 @@ import {
 import {
   apiModelFaceSite,
   hasCompleteSfwFace,
+  hoistCoverImage,
+  pickCoverImageId,
   resolveModelFace,
   servedModelFace,
   servedModelText,
+  showsSfwFace,
   type ServedModelFace,
   withServedModelNames,
 } from '~/shared/utils/model-sfw-face';
@@ -263,7 +267,9 @@ import {
   allBrowsingLevelsFlag,
   getIsSafeBrowsingLevel,
   modelBrowsingLevelLimit,
+  onlySelectableLevels,
 } from '~/shared/constants/browsingLevel.constants';
+import { siteForCoverId } from '~/shared/constants/version-showcase.constants';
 import {
   Availability,
   BountyType,
@@ -2262,6 +2268,94 @@ async function associatedCardImages<
   });
 }
 
+/**
+ * Each model's picked cover, by model id, where it passes every rule the card's own image does.
+ * `getCoverImages` reads for no viewer, so the level and excluded tags are applied here as
+ * `getImagesForModelVersion` applies them, and the rest by `associatedCardImages`.
+ */
+async function associatedCardCovers(
+  models: AsyncReturnType<typeof getModelsRaw>['items'],
+  shownImages: ImagesForModelVersions[],
+  {
+    imageRead,
+    ...opts
+  }: Parameters<typeof associatedCardImages>[2] & {
+    /** What the cards' own images were read with. */
+    imageRead: Omit<Parameters<typeof getImagesForModelVersion>[0], 'modelVersionIds'>;
+  }
+) {
+  const { browsingLevel, excludedTagIds } = imageRead;
+  const showSfwFace = showsSfwFace(browsingLevel);
+  const modelVersionImages: Record<number, { images: ImagesForModelVersions[] }> = {};
+  for (const image of shownImages)
+    (modelVersionImages[image.modelVersionId] ??= { images: [] }).images.push(image);
+  const picked = await getCoverImages({
+    covers: models.map((model) => {
+      const coverId = pickCoverImageId(model, showSfwFace);
+      return {
+        modelId: model.id,
+        ownerId: model.user.id,
+        shownVersionId: model.modelVersions[0]?.id,
+        coverId,
+        site: siteForCoverId(model, coverId),
+      };
+    }),
+    modelVersionImages,
+    sameVersionOnly: false,
+  });
+
+  // The cache behind an owner's cover can predate a re-rating, so the cover is read again as the
+  // card's own image is. A community cover's state is already read live.
+  const cached = models.flatMap((model) => {
+    const cover = picked.get(model.id);
+    return cover && cover.userId === model.user.id && !shownImages.includes(cover) ? [cover] : [];
+  });
+  const live = cached.length
+    ? await getImagesForModelVersion({
+        ...imageRead,
+        modelVersionIds: cached.map((cover) => cover.modelVersionId),
+        imageIds: cached.map((cover) => cover.id),
+      })
+    : [];
+  for (const [modelId, cover] of picked) {
+    if (!cached.includes(cover)) continue;
+    const row = live.find((image) => image.id === cover.id);
+    if (row) picked.set(modelId, { ...row, tags: cover.tags });
+    else picked.delete(modelId);
+  }
+
+  const level = onlySelectableLevels(browsingLevel ?? 0) || allBrowsingLevelsFlag;
+  const candidates = models.flatMap((model) => {
+    const cover = picked.get(model.id);
+    const version = model.modelVersions[0];
+    if (!cover || !version) return [];
+    if (!shownImages.includes(cover)) {
+      if (!Flags.intersects(cover.nsfwLevel, level)) return [];
+      if (
+        excludedTagIds?.length &&
+        cover.userId !== opts.viewer?.id &&
+        !cover.tags?.every((id) => !excludedTagIds.includes(id))
+      )
+        return [];
+    }
+    // Held as the shown version's, whichever version it was posted on.
+    return [{ ...cover, modelVersionId: version.id }];
+  });
+  const passed = new Set(
+    (await associatedCardImages(candidates, models, opts)).map((image) => image.modelVersionId)
+  );
+
+  const covers = new Map<number, ImagesForModelVersions>();
+  for (const model of models) {
+    const cover = picked.get(model.id);
+    if (!cover || !passed.has(model.modelVersions[0]?.id)) continue;
+    // The card's own images carry no tags.
+    const { tags, ...image } = cover;
+    covers.set(model.id, image);
+  }
+  return covers;
+}
+
 export const getAssociatedResourcesCardDataHandler = async ({
   input,
   ctx,
@@ -2355,24 +2449,29 @@ export const getAssociatedResourcesCardDataHandler = async ({
         : { items: [] };
 
     const modelVersionIds = models.flatMap((m) => m.modelVersions).map((m) => m.id);
+    const imageRead = {
+      excludedTagIds: modelInput.excludedTagIds,
+      excludedIds: input.excludedImageIds,
+      excludedUserIds: modelInput.excludedUserIds,
+      user,
+      pending: modelInput.pending,
+      ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      asModerator: actsAsModerator(ctx),
+      browsingLevel: modelInput.browsingLevel,
+    };
     const images = !!modelVersionIds.length
-      ? await getImagesForModelVersion({
-          modelVersionIds,
-          excludedTagIds: modelInput.excludedTagIds,
-          excludedIds: input.excludedImageIds,
-          excludedUserIds: modelInput.excludedUserIds,
-          user,
-          pending: modelInput.pending,
-          ownerSeesHeld: isSessionOrFullUserKey(ctx),
-          asModerator: actsAsModerator(ctx),
-          browsingLevel: modelInput.browsingLevel,
-        })
+      ? await getImagesForModelVersion({ ...imageRead, modelVersionIds })
       : [];
-    const shownImages = await associatedCardImages(images, models, {
+    const cardImageOpts = {
       viewer: user,
       exempt: isSessionOrFullUserKey(ctx),
       disablePoi: modelInput.disablePoi,
       disableMinor: modelInput.disableMinor,
+    };
+    const shownImages = await associatedCardImages(images, models, cardImageOpts);
+    const covers = await associatedCardCovers(models, shownImages, {
+      ...cardImageOpts,
+      imageRead,
     });
 
     const associatedSfwOnly = !!ctx.features.isGreen;
@@ -2432,7 +2531,10 @@ export const getAssociatedResourcesCardDataHandler = async ({
       .map(({ hashes, modelVersions, rank, tagsOnModels, metricPrivacy, ...model }) => {
         const [version] = modelVersions;
         if (!version) return null;
-        const versionImages = shownImages.filter((i) => i.modelVersionId === version.id);
+        const versionImages = hoistCoverImage(
+          shownImages.filter((i) => i.modelVersionId === version.id),
+          covers.get(model.id)
+        );
         const showImageless =
           (user?.isModerator || model.user.id === user?.id) &&
           (modelInput.user || modelInput.username);

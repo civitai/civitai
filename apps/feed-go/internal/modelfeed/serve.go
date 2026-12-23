@@ -1144,7 +1144,7 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 		}
 	}
 	// sameVersionOnly: `!!input.baseModels?.length || !!input.hidePaid`.
-	covers, err := coverImages(ctx, d, items, images, len(in.BaseModels) > 0 || in.HidePaid)
+	covers, err := coverImages(ctx, d, items, images, len(in.BaseModels) > 0 || in.HidePaid, pickCoverImageID)
 	if err != nil {
 		return nil, err
 	}
@@ -1335,8 +1335,8 @@ func holdCovers(covers map[int]superjson.Object, items []*feedItem, levels map[i
 // the replica (the model owner's image on one of the model's versions) and read from that version's
 // cached images. A dangling or foreign id is absent, unless Node's withCommunityCovers could find it
 // (communityCoverGuard).
-func coverImages(ctx context.Context, d *Deps, items []*feedItem, byVersion map[int][]superjson.Object, sameVersionOnly bool) (map[int]superjson.Object, error) {
-	found, pending, err := ownerCovers(ctx, d, items, byVersion, sameVersionOnly)
+func coverImages(ctx context.Context, d *Deps, items []*feedItem, byVersion map[int][]superjson.Object, sameVersionOnly bool, pick func(*feedItem) int) (map[int]superjson.Object, error) {
+	found, pending, err := ownerCovers(ctx, d, items, byVersion, sameVersionOnly, pick)
 	if err != nil {
 		return nil, err
 	}
@@ -1410,11 +1410,11 @@ func communityCoverGuard(ctx context.Context, db Querier, found map[int]superjso
 
 // ownerCovers is getCoverImages up to withCommunityCovers: the covers found on the shown version or
 // as the owner's image on another version, and every chosen cover not on the shown version.
-func ownerCovers(ctx context.Context, d *Deps, items []*feedItem, byVersion map[int][]superjson.Object, sameVersionOnly bool) (map[int]superjson.Object, []coverWant, error) {
+func ownerCovers(ctx context.Context, d *Deps, items []*feedItem, byVersion map[int][]superjson.Object, sameVersionOnly bool, pick func(*feedItem) int) (map[int]superjson.Object, []coverWant, error) {
 	found := map[int]superjson.Object{}
 	var pending []coverWant
 	for _, it := range items {
-		id := pickCoverImageID(it)
+		id := pick(it)
 		if id == 0 {
 			continue
 		}

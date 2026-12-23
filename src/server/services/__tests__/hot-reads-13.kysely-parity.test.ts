@@ -485,6 +485,16 @@ describe.skipIf(!parityUrl)('hot reads 13: Kysely returns exactly what Prisma re
     expect(viaKysely).toStrictEqual(viaPrisma);
   });
 
+  it('getImagesForModelVersion: held to the asked image ids', async () => {
+    const read = (imageIds: number[]) =>
+      queryPrismaSql<Row>(
+        kysely,
+        imagesForModelVersionStatement({ modelVersionIds: [MV_A], imageIds, kyselyOn: true })!
+      );
+    expect((await read([I_A])).map((row) => row.id)).toEqual([I_A]);
+    expect(await read([I_NONE])).toEqual([]);
+  });
+
   it('getImagesForModelVersion: a row, written out', async () => {
     const onShape = imagesForModelVersionStatement({
       modelVersionIds: [MV_A],
