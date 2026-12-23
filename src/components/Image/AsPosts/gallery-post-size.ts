@@ -1,8 +1,9 @@
 import {
   SONG_CARD_TEXT_HEIGHT,
+  SONG_COVER_RATIO,
   SONG_SLIDE_TEXT_HEIGHT,
 } from '~/components/Music/song-card.constants';
-import { SONG_CARD_COVER, songCardHeight } from '~/components/Music/song-masonry';
+import { songCardHeight } from '~/components/Music/song-masonry';
 import { MediaType } from '~/shared/utils/prisma/enums';
 
 type SizedPost = {
@@ -18,7 +19,7 @@ const isSong = ({ type }: SizedPost['images'][number]) => type === MediaType.aud
 function tallestImage({ images }: SizedPost) {
   // Sorting in place puts a post's tallest image on its first slide. Songs have no size, so with
   // one the order would change on every layout: those posts keep the order they were posted in.
-  return (images.some(isSong) ? [...images] : images).sort((a, b) => {
+  return (images.some(isSong) ? images.filter((image) => !isSong(image)) : images).sort((a, b) => {
     const aHeight = a.height ?? 0;
     const bHeight = b.height ?? 0;
     const aAspectRatio = aHeight > 0 ? (a.width ?? 0) / aHeight : 0;
@@ -30,15 +31,8 @@ function tallestImage({ images }: SizedPost) {
   })[0];
 }
 
-/** Whether a song, not an image, sets the card's height: none of the post's images is taller than a cover. */
-function sizedBySong(post: SizedPost) {
-  if (!post.images.some(isSong)) return false;
-  return post.images.every((image) => (image.height ?? 0) <= (image.width ?? 0));
-}
-
 export function galleryPostDimensions(post: SizedPost) {
   const tallest = tallestImage(post);
-  if (sizedBySong(post)) return SONG_CARD_COVER;
   return { width: tallest?.width ?? 450, height: tallest?.height ?? 450 };
 }
 
@@ -48,9 +42,12 @@ export function galleryPostHeight(
   feedWidth: number
 ) {
   // A song slide's text sits under its cover, inside the slide.
-  const mediaHeight = sizedBySong(post)
-    ? songCardHeight(args, feedWidth) - SONG_CARD_TEXT_HEIGHT + SONG_SLIDE_TEXT_HEIGHT
-    : args.height;
+  const songHeight = post.images.some(isSong)
+    ? songCardHeight({ width: args.width, height: args.width * SONG_COVER_RATIO }, feedWidth) -
+      SONG_CARD_TEXT_HEIGHT +
+      SONG_SLIDE_TEXT_HEIGHT
+    : 0;
+  const mediaHeight = Math.max(args.height, songHeight);
   return (
     Math.min(mediaHeight, 600) +
     (post.user.id !== -1 ? POST_HEADER_HEIGHT : 0) +

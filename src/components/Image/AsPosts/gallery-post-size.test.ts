@@ -52,5 +52,12 @@ describe('gallery card heights', () => {
 
   test('a portrait image sets the height of a post it shares with a song', () => {
     expect(cardHeight([image(1000, 1500), song])).toBe(480 + 58 + 8);
+    expect(cardHeight([song, image(1000, 1500)])).toBe(480 + 58 + 8);
+  });
+
+  test('an image only slightly taller than it is wide leaves the song its square cover and text', () => {
+    const songsOnly = cardHeight([song, song]);
+    expect(cardHeight([image(1000, 1100), song])).toBe(songsOnly);
+    expect(cardHeight([song, image(1000, 1100)])).toBe(songsOnly);
   });
 });
