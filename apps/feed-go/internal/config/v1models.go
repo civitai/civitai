@@ -138,6 +138,23 @@ type V1Models struct {
 	// FEED_GO_V1_MODELS_SERVE_FOLLOWED_SIGNED_OUT); instead of handed back (`v1-models-key-own-list`).
 	// The credential is read only with FEED_GO_V1_MODELS_SERVE_CREDENTIAL; without it this is inert.
 	AnswerKeyOwnListNoSession bool
+	// AnswerMalformedKey is FEED_GO_V1_MODELS_ANSWER_MALFORMED_KEY (default off): on the PUBLIC
+	// `GET /api/v1/models` route, an Authorization bearer still holding a tab or a non-ASCII byte once JS-trimmed (the app hashes
+	// `key.trim()`) is decided as
+	// a key with no ApiKey row (auth.ListOptions.MalformedKey; answered as signed out with
+	// FEED_GO_V1_ANSWER_UNKNOWN_KEY, an own list then as with no user under
+	// FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION) instead of handed back (`bearer-malformed`).
+	AnswerMalformedKey bool
+	// AnswerSearchBusy is FEED_GO_V1_MODELS_ANSWER_SEARCH_BUSY (default off): a text query whose search
+	// this service's guard refused is answered with the handler's transient-search 503
+	// (v1models.Config.AnswerSearchBusy) instead of handed back (`v1-models-query`).
+	AnswerSearchBusy bool
+	// ServeFavoritesMissing is FEED_GO_V1_MODELS_SERVE_FAVORITES_MISSING (default off): a `favorites`
+	// list whose bookmark collections the replica lacks is answered as the handler answered it after
+	// getUserBookmarkCollections, without its write (v1models.Config.ServeFavoritesMissing), instead of
+	// handed back (`v1-models-own-list-favorites-missing`). It reads the primary the miss computation
+	// opens; without one such a request still falls back.
+	ServeFavoritesMissing bool
 	// RestScopeEnforce is the app's REST_SCOPE_ENFORCE as its env schema reads it (`off`, `report` or
 	// `enforce`; unset, empty or any other value is `off`); RestScopeEnforceSet reports whether the
 	// variable is set at all, which ServeOwnList requires.
@@ -459,8 +476,12 @@ func LoadV1Models() V1Models {
 		ServeOwnListRecent: boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT", false),
 		// An own list from a credential that stands for no session: the handler's answer with no user.
 		AnswerKeyOwnListNoSession: boolEnv("FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION", false),
-		ImagesBearerAuth:          boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
-		ImagesServeBearer:         boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
+		// The list's remaining hand-backs past the Node deletion (civitai#11218), each its own.
+		AnswerMalformedKey:    boolEnv("FEED_GO_V1_MODELS_ANSWER_MALFORMED_KEY", false),
+		AnswerSearchBusy:      boolEnv("FEED_GO_V1_MODELS_ANSWER_SEARCH_BUSY", false),
+		ServeFavoritesMissing: boolEnv("FEED_GO_V1_MODELS_SERVE_FAVORITES_MISSING", false),
+		ImagesBearerAuth:      boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
+		ImagesServeBearer:     boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
 		// The images route's session cookies.
 		ImagesServeSession: boolEnv("FEED_GO_V1_IMAGES_SERVE_SESSION", false),
 		// The images route's `?token=` API keys (no Authorization header).

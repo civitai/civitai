@@ -132,7 +132,14 @@ func (d *Deps) favoritesCollection(ctx context.Context, userID int) (int, error)
 		}
 	}
 	if !article || model == 0 {
-		return 0, fallback.New(ErrFavoritesMissing)
+		if !d.Config.ServeFavoritesMissing || d.Primary == nil {
+			return 0, fallback.New(ErrFavoritesMissing)
+		}
+		if model == 0 {
+			return d.favoritesModelMissing(ctx, userID)
+		}
+		// Only the Article collection is missing: the app creates it and lists the Model one, which the
+		// replica holds. The list is the same without the write.
 	}
 	if model > 1 {
 		return 0, fallback.New("v1-models-own-list-favorites-multiple")
@@ -151,6 +158,29 @@ func (d *Deps) favoritesCollection(ctx context.Context, userID int) (int, error)
 		return 0, fallback.New("v1-models-own-list-favorites-permission")
 	}
 	return id, nil
+}
+
+// NoFavoritesCollection is the collection id favoritesModelMissing answers for a user with no Model
+// bookmark collection on the primary either: the one getUserBookmarkCollections would create holds no
+// item, so the list reads the items of a collection no row has (ids are positive), and every page is
+// computed exactly as for an empty collection (a text query still runs its search rounds).
+const NoFavoritesCollection = -1
+
+// favoritesModelMissing is ensureBookmarkCollection for the Model type when the replica holds none
+// (Config.ServeFavoritesMissing): the app reads the primary first (`dbWrite.collection.findFirst({
+// where: { userId, type, mode: 'Bookmark' } })`). One found there (the replica lags) is not answered
+// here: the app lists it, and the items' and permission reads would race the replica
+// (ErrFavoritesMissing). None found: the app creates it, empty, and answers the empty list, which is
+// answered here without the write (NoFavoritesCollection).
+func (d *Deps) favoritesModelMissing(ctx context.Context, userID int) (int, error) {
+	rows, err := queryRows(ctx, d.Primary, `SELECT "id" FROM "Collection" WHERE "userId" = $1 AND "type" = 'Model'::"CollectionType" AND "mode" = 'Bookmark'::"CollectionMode" LIMIT 1`, userID)
+	if err != nil {
+		return 0, fallback.Wrap(ErrFavoritesMissing, err)
+	}
+	if len(rows) > 0 {
+		return 0, fallback.New(ErrFavoritesMissing)
+	}
+	return NoFavoritesCollection, nil
 }
 
 // followedUserIDs is getModelsRaw's `dbRead.user.findUnique({ where: { id }, select: { engagingUsers:

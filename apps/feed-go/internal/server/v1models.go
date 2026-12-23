@@ -518,7 +518,7 @@ func (s *Server) v1ListCredential(ctx context.Context, r *http.Request) (context
 	ownNamed, ownErr := s.namesOwnList(r)
 	scopedOwn := s.V1ModelsServeOwnList && ownErr == nil && ownNamed
 	key, err := s.Resolver.ListCredentialKey(ctx, r, auth.ListOptions{SignedIn: s.V1ListSignedIn, Uncacheable: s.V1ModelsServeOAuthKey,
-		ScopedUser: scopedOwn, NoSessionToken: s.V1ModelsServeKeyProvider})
+		ScopedUser: scopedOwn, NoSessionToken: s.V1ModelsServeKeyProvider, MalformedKey: s.V1ModelsAnswerMalformedKey})
 	class, user = key.Class, key.User
 	s.Metrics.V1ModelsListKey.WithLabelValues(EndpointV1Models, class).Inc()
 	// A key with no ApiKey row (class miss): signed out with FEED_GO_V1_ANSWER_UNKNOWN_KEY, then decided
