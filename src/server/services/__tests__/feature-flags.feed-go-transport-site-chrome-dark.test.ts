@@ -86,11 +86,14 @@ describe('the page-chrome transport flags are dark until their own Flipt key tur
     for (const flag of Object.keys(CHROME) as FlagName[]) expect(flags[flag], flag).toBeFalsy();
   });
 
+  // A distinct viewer per flag: the flags are resolved per user, so one tester shared by the three
+  // cases would read the first case's answer.
+  let nextId = 9473;
   for (const [flag, key] of Object.entries(CHROME) as [keyof typeof CHROME, string][]) {
     it(`${flag} is on when its own key (${key}) says so, and turns no other transport flag on`, async () => {
       // Key-aware, so a typo in `fliptKey` (the key the rollout is created under) turns this red.
       mocks.isFliptSync.mockImplementation((k?: string) => k === key || null);
-      const tester = { id: 9473, isModerator: false, tier: 'free' } as SessionUser;
+      const tester = { id: nextId++, isModerator: false, tier: 'free' } as SessionUser;
       const flags = await getFeatureFlagsAsync({ user: tester });
       expect(flags[flag]).toBe(true);
       for (const other of [
