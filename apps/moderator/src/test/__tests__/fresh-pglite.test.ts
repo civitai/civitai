@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { PGlite } from '@electric-sql/pglite';
-import { afterEach, beforeEach, describe, expect, inject, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 import { freshPglite } from '../pglite';
 
 let db: PGlite;
@@ -32,6 +32,27 @@ describe.sequential('freshPglite', () => {
       `SELECT to_regclass('"Probe"')::text AS t`
     );
     expect(rows[0].t).toBeNull();
+  });
+});
+
+describe.sequential('a cluster its test leaves open', () => {
+  let left: PGlite;
+  let suites: PGlite;
+  beforeAll(async () => {
+    suites = await freshPglite();
+  });
+  afterAll(async () => {
+    await suites.close();
+  });
+
+  it('is open while the test runs', async () => {
+    left = await freshPglite();
+    expect(left.closed).toBe(false);
+  });
+
+  it('is closed by the next test, while one opened in beforeAll stays open', () => {
+    expect(left.closed).toBe(true);
+    expect(suites.closed).toBe(false);
   });
 });
 
