@@ -83,9 +83,8 @@ promoted) or `inquisitor` (two agreeing moderators).
   one drops its gold. Accuracy counts the check from then. The action returns the outcome (`check`: verdict, warning or smite,
   active smites, whether it reset the career), and the page reads its data again after the vote, so the notice shows at once.
   `settleHiddenChecks` (run by the tick) is now only the sweep for checks still pending after `settleDelayMinutes`, such as ones
-  answered before inline grading shipped. Grading on the spot shows which images were checks. With `skillCheckServeJudged` off, a
-  player is never served a check on an image they already judged. The pool is renewed while the probation share is above 0 or
-  the inquisitor queue is on.
+  answered before inline grading shipped. With `skillCheckServeJudged` off, a player is never served a check on an image they
+  already judged. The pool is renewed while the probation share is above 0 or the inquisitor queue is on.
 - `skillCheckServeJudged` treats active skill checks of both sources (`agreement` and `inquisitor`) alike. On, a Knight can be
   served, and answer, one on an image they voted on or answered as an Acolyte (`judgedImage` in `lib/server/judged-image.ts`),
   and the same check again as described in the draw; an answer is refused as `already-voted` unless the

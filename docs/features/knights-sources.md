@@ -100,7 +100,7 @@ built-in `default` while none is saved. Fields: `hiddenCheckRate` (0-1, default 
 `hiddenCheckProbationShare` (0-1, default 0: 0 serves no probation checks, takes in no agreement verdicts and pauses their
 promotion; checks already promoted keep serving), and the booleans `inquisitorQueue` (default off: the
 switch for the whole [in-game inquisitor](knights-inquisitor.md) feature and for mod-confirmed skill checks; agreement skill
-checks serve either way), `skillCheckServeJudged` (default off: a player may be
+checks serve either way), `skillCheckServeJudged` (default off: a Knight may be
 served a skill check on an image they already judged or answered as an Acolyte, and the same check again once a level has no
 new ones for them, see [hidden checks](knights-hidden-checks-and-smites.md)), `yesNoPlayerDefault` (default off:
 whether a player who never set the questions switch in Knights settings gets yes/no questions), `apprenticeSmites` (default on),

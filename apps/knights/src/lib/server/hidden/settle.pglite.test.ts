@@ -225,7 +225,7 @@ describe('grading hidden checks', () => {
     expect(await smites(1)).toEqual([
       { size: SMITES.size, givenById: SMITES.systemGiverId, reason: SMITE_REASON },
     ]);
-    // One notice per check, newest first.
+    // One notice per graded answer, newest first.
     expect(await readHiddenNotices(db, 1)).toMatchObject([SMITE_NOTICE, WARNING]);
     expect(SMITE_REASON).not.toMatch(/repeat|severe|another|24/i);
   });

@@ -34,7 +34,8 @@ export type CheckOutcome = {
 };
 
 /**
- * Why a skill check should stop serving, from each Knight's first graded answer since it entered the pool, or null to keep it.
+ * Why a skill check should stop serving, from Knights' first graded answers (one each, counted only if given since it entered
+ * the pool), or null to keep it.
  * `failures`: players split on it (too many answers two or more levels off). `misses`: too many answers miss it, one level off
  * included, so the image is borderline.
  */

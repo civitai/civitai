@@ -95,6 +95,9 @@ const knightChecks = (modConfirmed: boolean | undefined) => (eb: ExpressionBuild
 
 const repeatCutoff = (now: Date) => new Date(now.getTime() - REPEAT_FLOOR_MS);
 
+const canRepeat = (serveJudged: boolean | undefined, status: string, pools: readonly string[]) =>
+  !!serveJudged && status === REFERENCE_STATUS.active && pools.includes(REFERENCE_POOL.skillCheck);
+
 type Eligibility = {
   userId: number;
   questionKey: string;
@@ -169,8 +172,8 @@ type Refs = DB & { r: DB['KnightsReferenceImage'] };
  *
  * The player's fixed digest orders the level buckets (a reference's `answer`; any other answer is a group of its own),
  * and the first bucket, in that order, with an eligible reference gives the check: each bucket with one is equally
- * likely, whatever its size. Within it the pick is a seeded shuffle, so a reload cannot reroll it. With
- * `serveJudged`, a bucket with no new check left to serve falls back to `repeatReferences`.
+ * likely, whatever its size. Within it the pick is a seeded shuffle, so a reload cannot reroll it. With `serveJudged`, a
+ * bucket of active skill-pool checks with nothing new gives the one due a repeat that was answered longest ago.
  *
  * A share of 0 never serves probation, not even as a fallback.
  */
@@ -246,10 +249,7 @@ async function drawHiddenCheck(
       pools,
       modConfirmed: input.skillChecks,
     };
-    const repeats =
-      !!input.serveJudged &&
-      status === REFERENCE_STATUS.active &&
-      pools.includes(REFERENCE_POOL.skillCheck);
+    const repeats = canRepeat(input.serveJudged, status, pools);
     const unanswered = await newReferences(db, eligibility, repeats)
       .where((eb) => inAnswerGroup(eb, group))
       .select(columns)
@@ -391,7 +391,7 @@ export async function answerHiddenCheck(
     if (!probation && ref.status !== REFERENCE_STATUS.active) {
       return { status: 'rejected', reason: 'unavailable' };
     }
-    const repeatable = !!input.serveJudged && !probation && ref.pool === REFERENCE_POOL.skillCheck;
+    const repeatable = canRepeat(input.serveJudged, ref.status, [ref.pool]);
     // Not served on a judged image unless repeatable, so not accepted on one either.
     if (ref.judged && !repeatable) return { status: 'rejected', reason: 'already-voted' };
 

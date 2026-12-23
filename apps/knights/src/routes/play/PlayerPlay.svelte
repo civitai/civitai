@@ -658,7 +658,7 @@
 
   // A vote or a skip moves on at once to the item buffered ahead and posts in the background. While that item is still
   // loading, the press is held (its answer lit) until it is ready; with nothing on its way, after HEAD_WAIT_MS, or without
-  // JS, the form posts and the page reloads as before. An item the tracker still holds is not posted again, whatever token it
+  // JS, the form posts and the page reloads as before. An item `tracker.has` knows is not posted again, whatever token it
   // came back with: the notice says so, and the page is read again if nothing is left in flight to do it.
   const submitJudgment: SubmitFunction = async (input) => {
     const shown = view;

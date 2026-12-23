@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   BUFFER_TARGET,
+  SENT_KEPT_MS,
   createHeadWaiter,
   refillCount,
   MAX_EXCLUDED,
@@ -18,6 +19,7 @@ import {
   sendWithRetry,
 } from './optimistic';
 import type { PickedItem } from './optimistic';
+import { REPEAT_FLOOR_MS } from '$lib/server/hidden/config';
 
 describe('createVoteTracker', () => {
   it('lets an item be sent once and refuses a second send of the same key, whatever its token', () => {
@@ -51,9 +53,14 @@ describe('createVoteTracker', () => {
       tracker.settle('ka');
       vi.advanceTimersByTime(86_400_000);
       expect(tracker.has('ka')).toBe(false);
+      expect(tracker.excluded('now')).toEqual(['tb', 'now']);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('forgets a sent item before the server would serve it again', () => {
+    expect(SENT_KEPT_MS).toBeLessThan(REPEAT_FLOOR_MS);
   });
 
   it('lets an item be sent again once a vote that never reached the server is released', () => {

@@ -92,18 +92,19 @@ export const refusedNote = (message: string) =>
     : `${message} ${NOT_COUNTED}`;
 
 /** Shorter than the server's wait before a skill check repeats, or a page left open would refuse the repeat as already sent. */
-const SENT_KEPT_MS = 86_400_000;
+export const SENT_KEPT_MS = 86_400_000;
 
 /**
  * Bookkeeping for votes posted in the background: an item is sent at most once a day (by key, since its token changes each time it is
  * served), and the next stretch is asked for without the items whose votes may not have landed yet or that would not load.
  */
 export function createVoteTracker() {
-  const sent: { key: string; token: string; vote: boolean; live: boolean; at: number }[] = [];
+  type Sent = { key: string; token: string; vote: boolean; live: boolean; at: number };
+  const sent: Sent[] = [];
   let avoided: string[] = [];
   let inFlight = 0;
-  const has = (key: string): boolean =>
-    sent.some((it) => it.key === key && (it.live || Date.now() - it.at < SENT_KEPT_MS));
+  const kept = (entry: Sent) => entry.live || Date.now() - entry.at < SENT_KEPT_MS;
+  const has = (key: string): boolean => sent.some((it) => it.key === key && kept(it));
   const forget = (key: string) => {
     const at = sent.findIndex((entry) => entry.key === key);
     if (at >= 0) sent.splice(at, 1);
@@ -141,7 +142,7 @@ export function createVoteTracker() {
       return sent.filter((entry) => entry.vote && entry.live).map((entry) => entry.token);
     },
     excluded(current: string): string[] {
-      const tokens = [...avoided, ...sent.map((entry) => entry.token)];
+      const tokens = [...avoided, ...sent.filter(kept).map((entry) => entry.token)];
       return [...tokens.filter((token) => token !== current), current].slice(-MAX_EXCLUDED);
     },
   };
@@ -152,8 +153,8 @@ type Buffered = { item: PickedItem; decoded: boolean; claimed: boolean };
 /**
  * Items fetched ahead of the one on screen, in the order they were picked, in two layers: all of them are downloaded (their
  * image requested into the browser cache), and the first `ready` are also decoded and can be shown at once. Consuming one
- * promotes the next downloaded item into the decoded window. Only an item whose key is neither buffered nor already known
- * (sent, on screen) gets in, so a repeat, a re-sealed token or a stale reply cannot show an item twice.
+ * promotes the next downloaded item into the decoded window. Only an item whose key is neither buffered nor known (sent within
+ * `SENT_KEPT_MS`, or on screen) gets in, so a re-sealed token or a stale reply cannot show an item twice.
  */
 export function createItemBuffer({
   total = BUFFER_TARGET,

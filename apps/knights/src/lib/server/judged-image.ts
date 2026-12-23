@@ -11,6 +11,6 @@ export const votedOnImage = (playerId: number, imageId: Expression<number>) =>
 const answeredAsAcolyte = (playerId: number, imageId: Expression<number>) =>
   sql<SqlBool>`EXISTS (SELECT 1 FROM "KnightsApprenticeAnswer" ja WHERE ja."playerId" = ${playerId} AND ja."imageId" = ${imageId})`;
 
-/** The player already judged this image, as a Knight or, in any career, as an Acolyte. */
+/** The player already judged this image, as a Knight or as an Acolyte, in any career. */
 export const judgedImage = (playerId: number, imageId: Expression<number>) =>
   sql<SqlBool>`(${votedOnImage(playerId, imageId)} OR ${answeredAsAcolyte(playerId, imageId)})`;
