@@ -303,7 +303,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
         // A complete newest review, so the approve gate (lane on above) lets Approve through.
         'blocks.listAgentReviews': {
           useQuery: () => ({
-            data: [{ status: 'complete', sectionsOk: true }],
+            data: [{ status: 'complete', sectionsOk: true, impersonation: 'complete' }],
             isSuccess: true,
             isError: false,
           }),
