@@ -531,6 +531,12 @@ type Config struct {
 	// whatever its value (feed.InfinitePorts.ClientKeys). Off, such a request is the
 	// `input-unknown-key` fallback, as before the port.
 	InfiniteServeInputClientKeys bool
+	// InfiniteServeOwnMediaTab is FEED_GO_INFINITE_SERVE_OWN_MEDIA_TAB (default off): compute the
+	// session viewer's own media tab in Newest or Oldest order (isOwnMediaTabRead) on the Postgres path,
+	// with their held, acceptableMinor, unrated and still-scanning images, sortAt order and row cursor
+	// (feed.InfinitePorts.OwnMediaTab). Off, such a request is the `infinite-own-media-tab` fallback, as
+	// before the port.
+	InfiniteServeOwnMediaTab bool
 	// InfiniteNullParity is FEED_GO_INFINITE_NULL_PARITY (default off): read an `image.getInfinite`
 	// input's JSON nulls as getInfiniteImagesSchema does (feed.InfiniteNullRefused): a null the
 	// schema refuses is the app's 400 BAD_REQUEST, answered here with this service's message once the
@@ -1287,6 +1293,7 @@ func Load() (*Config, error) {
 		InfiniteServeInputNextCursor:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", false),
 		InfiniteServeInputWithTags:         boolEnv("FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", false),
 		InfiniteServeInputClientKeys:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS", false),
+		InfiniteServeOwnMediaTab:           boolEnv("FEED_GO_INFINITE_SERVE_OWN_MEDIA_TAB", false),
 		InfiniteNullParity:                 boolEnv("FEED_GO_INFINITE_NULL_PARITY", false),
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),

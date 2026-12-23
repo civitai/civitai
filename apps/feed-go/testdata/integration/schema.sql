@@ -99,7 +99,10 @@ CREATE TABLE "Image" (
   "acceptableMinor"   boolean NOT NULL DEFAULT false,
   "modelRestricted"   boolean NOT NULL DEFAULT false,
   "tosViolation"      boolean NOT NULL DEFAULT false,
-  "firstVisibleAt"    timestamp(3)
+  "firstVisibleAt"    timestamp(3),
+  -- source: the owner media tab's order and cursor (ImagesQuery.OwnTab, internal/feed/query.go). The
+  -- app's trigger (set_image_sort_at) writes it; tests set it themselves.
+  "sortAt"            timestamp(3) NOT NULL DEFAULT now()
 );
 
 -- source: packages/civitai-db-schema/prisma/programmability/image_post_triggers.sql

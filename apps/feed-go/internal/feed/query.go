@@ -180,6 +180,25 @@ type ImagesQuery struct {
 	// a Newest / Oldest sort (feedsvc.ResolveJumpTo), the page starts at the creator's edge image of
 	// the month, after the period clause.
 	JumpTo string
+	// OwnTab is getAllImagesUncaptured's owner media tab (`ownerTab` with `ownTabBySortAt`; the
+	// handler's `ownerSeesHeld`, isOwnMediaTabRead): the viewer's (ViewerID) own creator scope in Newest
+	// or Oldest order. The page is ordered `i."sortAt" <dir>, i."id" <dir>` (ownTabOrderBy), paged by a
+	// row cursor on both (getRowCursor; OwnTabCursor), its cursor column `CONCAT(i."sortAt", '|',
+	// i."id")` (RawImage.CursorText), a `jumpTo` month bounds sortAt instead of the id, and the
+	// visibility is ownerTabImageSql: the owner's held (but csam), acceptableMinor, unrated and still
+	// scanning (Pending, Rescan, Error) images too. The caller sets it only outside `pending`, a
+	// collection, `requiringMeta` and `prioritizedUserIds` (InfiniteInput.ownTabServed).
+	OwnTab bool
+	// OwnTabCursor is OwnTab's cursor (nil = the first page): `(i."sortAt", i."id") <= (<at>, <id>)`
+	// in Newest, `>=` in Oldest.
+	OwnTabCursor *OwnTabCursor
+}
+
+// OwnTabCursor is an owner media tab cursor as getRowCursor reads it: the sortAt instant (a UTC Date
+// in Node, millisecond precision) and the image id.
+type OwnTabCursor struct {
+	SortAt time.Time
+	ID     int
 }
 
 // sessionUser is getAllImages' `userId` (`user?.id`): SessionUserID where set, else the owner view
@@ -225,6 +244,8 @@ type Built struct {
 	PersonalizedViewerID int
 	// Collection: the SQL selects the collection item columns after "cursorId" (a CollectionID).
 	Collection bool
+	// TextCursor: the "cursorId" column is text (an OwnTab page's CONCAT), read into RawImage.CursorText.
+	TextCursor bool
 }
 
 type sqlArgs struct{ args []any }
@@ -427,6 +448,13 @@ func (q *ImagesQuery) Build() Built {
 
 	var orderBy, cursorCol, cursorOp string
 	switch {
+	case q.OwnTab:
+		// ownTabOrderBy, then getRowCursor's prop: the cursor column is `CONCAT(<fields>, '|')` of both.
+		dir, op := "DESC", "<="
+		if q.Sort == SortOldest {
+			dir, op = "ASC", ">="
+		}
+		orderBy, cursorCol, cursorOp = `i."sortAt" `+dir+`, i."id" `+dir, `CONCAT(i."sortAt", '|', i."id")`, op
 	case q.IndexOrder:
 		// getCursor('i."index"'): ascending, inclusive on its only field; the id tie-break is
 		// appended after the cursor clause, so the cursor stays the index.
@@ -459,13 +487,19 @@ func (q *ImagesQuery) Build() Built {
 	// The month resolved to the creator's edge image id (resolveJumpTo, on the creator the page filters
 	// by), after the period clause as there. The bound is bound as a UTC instant (Node binds a Date).
 	if jump := feedsvc.ResolveJumpTo(q.JumpTo, q.Sort, q.TargetUserID); jump != nil {
-		if jump.Before {
+		switch {
+		case q.OwnTab && jump.Before:
+			// `ownTabBySortAt && jump`: the month bounds sortAt itself.
+			and = append(and, `i."sortAt" < `+a.add(time.UnixMilli(jump.EndMs).UTC()))
+		case q.OwnTab:
+			and = append(and, `i."sortAt" >= `+a.add(time.UnixMilli(jump.StartMs).UTC()))
+		case jump.Before:
 			and = append(and, `i."id" <= (
       SELECT j.id FROM "Image" j
       WHERE j."userId" = `+a.add(q.TargetUserID)+` AND j."createdAt" < `+a.add(time.UnixMilli(jump.EndMs).UTC())+`
       ORDER BY j."createdAt" DESC LIMIT 1
     )`)
-		} else {
+		default:
 			and = append(and, `i."id" >= (
       SELECT j.id FROM "Image" j
       WHERE j."userId" = `+a.add(q.TargetUserID)+` AND j."createdAt" >= `+a.add(time.UnixMilli(jump.StartMs).UTC())+`
@@ -473,9 +507,15 @@ func (q *ImagesQuery) Build() Built {
     )`)
 		}
 	}
-	// getCursor: the last sort field is inclusive because the returned cursor is the look-ahead row.
-	// A falsy cursor (0) adds nothing.
-	if q.Cursor != 0 {
+	switch {
+	case q.OwnTab:
+		// getRowCursor: one row comparison over both fields, inclusive (the cursor is the look-ahead row).
+		if c := q.OwnTabCursor; c != nil {
+			and = append(and, `(i."sortAt", i."id") `+cursorOp+` (`+a.add(c.SortAt.UTC())+`, `+a.add(c.ID)+`)`)
+		}
+	case q.Cursor != 0:
+		// getCursor: the last sort field is inclusive because the returned cursor is the look-ahead row.
+		// A falsy cursor (0) adds nothing.
 		and = append(and, `((`+cursorCol+` `+cursorOp+` `+a.add(q.Cursor)+`))`)
 	}
 	if q.IndexOrder {
@@ -541,6 +581,10 @@ func (q *ImagesQuery) Build() Built {
 		} else {
 			and = append(and, pendingViewerSQL(a, q.ViewerID, browsingLevel))
 		}
+	} else if q.OwnTab && q.ViewerID != 0 {
+		// `ownerTab && ownerId`: the owner's own held images (isPersonalized there; TargetUserID already
+		// keeps this page out of the cache).
+		and = append(and, ownerTabSQL(a, q.ViewerID, browsingLevel))
 	} else {
 		and = append(and, `i."needsReview" IS NULL`)
 		switch {
@@ -679,7 +723,7 @@ func (q *ImagesQuery) Build() Built {
 		personalizedViewer = sessionUser
 	}
 	return Built{SQL: sql, Args: a.args, CacheTTL: cacheTTL, CacheTags: tags, ThrowOnStatementTimeout: q.ThrowOnStatementTimeout,
-		PersonalizedViewerID: personalizedViewer, Collection: collection}
+		PersonalizedViewerID: personalizedViewer, Collection: collection, TextCursor: q.OwnTab}
 }
 
 // collectionCTE is getAllImagesUncaptured's `ct` CTE for a collection page outside the Random sort
@@ -756,13 +800,39 @@ const nsfwLevelBlocked = 32
 func pendingViewerSQL(a *sqlArgs, viewerID, browsingLevel int) string {
 	own := func() string { return `i."userId" = ` + a.add(viewerID) }
 	// ownHeld is ownerSeesOwnHoldSql: the flag inlined, as Node inlines it.
-	ownHeld := func() string { return `(` + own() + ` AND i."needsReview" IS DISTINCT FROM 'csam')` }
+	ownHeld := func() string { return `(` + own() + ` AND i."needsReview" IS DISTINCT FROM '` + csamReviewFlag + `')` }
 	return `((i."needsReview" IS NULL OR i."needsReview" NOT IN (` + a.add("csam") + `, ` + a.add("minor") + `) OR ` + ownHeld() + `) AND (i."needsReview" IS NULL OR ` + own() + `) AND (i."acceptableMinor" = FALSE OR ` + own() + `) AND (` + own() +
 		` OR i."nsfwLevel" = 0 OR ` + hydrate.ImageReviewedSQL("i") + `)
     AND ((i."nsfwLevel" & ` + a.add(browsingLevel) + `) != 0 OR (i."nsfwLevel" = 0 AND ` + own() +
 		`) OR (p."collectionId" IS NOT NULL AND i."nsfwLevel" NOT IN (0, ` + a.add(nsfwLevelBlocked) + `) AND (i."acceptableMinor" = FALSE OR ` + own() +
 		`) AND EXISTS (SELECT 1 FROM "CollectionContributor" cc WHERE cc."permissions" && ARRAY['MANAGE']::"CollectionContributorPermission"[] AND cc."collectionId" = p."collectionId" AND cc."userId" = ` + a.add(viewerID) + `))))`
 }
+
+// ownerTabScanStates are OWNER_TAB_SCAN_STATES (src/server/common/image-visibility.ts): the scans an
+// owner's own unreviewed image may still be in and show on their media tab.
+var ownerTabScanStates = []string{"Pending", "Rescan", "Error"}
+
+// ownerTabSQL is ownerTabImageSql(ownerId, browsingLevel) (src/server/common/image-visibility.ts): the
+// review, level and acceptableMinor checks outside a collection, with the owner's own images let
+// through when under any review hold but csam (ownerSeesOwnHoldSql, the flag inlined as there),
+// acceptableMinor, unrated, or still scanning. NotFound and Blocked stay out, as does a level outside
+// browsingLevel. Bound in the order the text reads, as Node binds them: the level, the owner, the level
+// again, then each scan state as an enum value.
+func ownerTabSQL(a *sqlArgs, ownerID, browsingLevel int) string {
+	s := `((i."needsReview" IS NULL AND i."acceptableMinor" = FALSE
+      AND (i."nsfwLevel" & ` + a.add(browsingLevel) + `) != 0 AND i."nsfwLevel" != 0 AND ` + hydrate.ImageReviewedSQL("i") + `)
+    OR ((i."userId" = ` + a.add(ownerID) + ` AND i."needsReview" IS DISTINCT FROM '` + csamReviewFlag + `')
+      AND ((i."nsfwLevel" & ` + a.add(browsingLevel) + `) != 0 OR i."nsfwLevel" = 0)
+      AND (` + hydrate.ImageReviewedSQL("i") + ` OR i."ingestion" IN (`
+	states := make([]string, len(ownerTabScanStates))
+	for i, st := range ownerTabScanStates {
+		states[i] = a.add(st) + `::"ImageIngestionStatus"`
+	}
+	return s + strings.Join(states, ", ") + `))))`
+}
+
+// csamReviewFlag is CSAM_REVIEW_FLAG (packages/civitai-shared/src/image-review-types.ts).
+const csamReviewFlag = "csam"
 
 // imageOnSiteSQL is imageOnSiteSql('i.meta'), shared with the version showcase lookup.
 const imageOnSiteSQL = hydrate.ImageOnSiteSQL
