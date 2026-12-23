@@ -160,14 +160,18 @@ describe('resource-availability webhook', () => {
     expect(writtenWith(false)).toEqual([1]);
   });
 
-  // A pinned `+<fileId>` AIR is a file a user picked; the orchestrator holds it apart from the
-  // version's own unpinned resource, so it says nothing about the version (paid-model-loading.md).
-  it('moves a version on its unpinned AIR and ignores a pinned file of it', async () => {
+  // The orchestrator pins every file it reports, a version's default file included (paid-model-loading.md).
+  it('moves a version on its default file and ignores another file of it', async () => {
     versionsExist(1, 2);
+    dbMock.dbRead.modelFile.findMany.mockResolvedValue([
+      { id: 76, modelVersionId: 1, type: 'Model', metadata: {}, visibility: 'Public' },
+      { id: 77, modelVersionId: 1, type: 'Model', metadata: {}, visibility: 'Public' },
+      { id: 88, modelVersionId: 2, type: 'Model', metadata: {}, visibility: 'Public' },
+    ] as never);
 
     await call([
       { air: `${air(1)}+77`, workersAvailable: 3 },
-      { air: air(2), workersAvailable: 3 },
+      { air: `${air(2)}+88`, workersAvailable: 3 },
     ]);
 
     expect(writtenWith(true)).toEqual([2]);
