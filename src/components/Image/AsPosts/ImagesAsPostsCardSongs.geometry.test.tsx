@@ -110,7 +110,7 @@ describe('songs in a model gallery', () => {
     expect(upNext()).toEqual(['Palm Static']);
   });
 
-  test('the song card carries what the post header would say about the post', async () => {
+  test('a one-song post keeps the post header, with the song under it', async () => {
     await renderGallery([
       post(1, [item(1, 'audio', 'Midnight Arcade')], {
         user: { id: MODEL_OWNER, username: 'owner' },
@@ -126,6 +126,13 @@ describe('songs in a model gallery', () => {
     expect(hrefs).toContain('/posts/1/edit');
     expect(hrefs.some((href) => href.includes('77'))).toBe(true);
     expect(card.element().querySelector('.tabler-icon-automatic-gearbox')).not.toBeNull();
+    expect(card.getByText('owner', { exact: true }).elements()).toHaveLength(1);
+
+    const cover = card.getByRole('link', { name: 'Open Midnight Arcade' });
+    await expect.element(cover).toBeInTheDocument();
+    expect(cover.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      card.getByText('OP').element().getBoundingClientRect().bottom
+    );
   });
 
   test("a song above the viewer's blur level is covered and cannot be played until shown", async () => {

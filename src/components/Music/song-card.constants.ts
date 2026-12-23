@@ -8,7 +8,7 @@ export const SONG_COVER_RATIO = 1;
  */
 export const SONG_CARD_TEXT_HEIGHT = 95;
 
-/** The same text without the creator's row and its gap: a song in a gallery post's carousel. */
+/** The same text without the creator's row and its gap: a song in a model gallery post. */
 export const SONG_SLIDE_TEXT_HEIGHT = SONG_CARD_TEXT_HEIGHT - 30;
 
 /** A Song Card's height at `width`: its cover at the cover ratio, then the text. */

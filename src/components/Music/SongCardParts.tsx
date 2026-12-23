@@ -21,9 +21,7 @@ export function SongCardSurface({
   height,
   children,
 }: {
-  frame:
-    | (ContentDecorationCosmetic['data'] & { border?: string; borderWidth?: number })
-    | undefined;
+  frame: ContentDecorationCosmetic['data'] | undefined;
   eventDecoration?: EventDecorationData;
   eventDecorationOn?: { entityType: 'Image'; entityId: number };
   cardWidth?: number;

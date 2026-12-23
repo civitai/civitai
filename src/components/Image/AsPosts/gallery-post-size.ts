@@ -13,9 +13,6 @@ type SizedPost = {
 const POST_HEADER_HEIGHT = 58;
 const CAROUSEL_INDICATORS_HEIGHT = 8;
 
-export const isSinglePostSong = ({ images }: Pick<SizedPost, 'images'>) =>
-  images.length === 1 && images[0].type === MediaType.audio;
-
 function tallestImage({ images }: SizedPost) {
   return images.sort((a, b) => {
     const aHeight = a.height ?? 0;
@@ -46,7 +43,6 @@ export function galleryPostHeight(
   post: SizedPost,
   feedWidth: number
 ) {
-  if (isSinglePostSong(post)) return songCardHeight(args, feedWidth);
   // A song slide's text sits under its cover, inside the slide.
   const mediaHeight = sizedBySong(post)
     ? songCardHeight(args, feedWidth) - SONG_CARD_TEXT_HEIGHT + SONG_SLIDE_TEXT_HEIGHT

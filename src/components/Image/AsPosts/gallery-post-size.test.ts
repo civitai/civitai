@@ -3,7 +3,7 @@ import {
   galleryPostDimensions,
   galleryPostHeight,
 } from '~/components/Image/AsPosts/gallery-post-size';
-import { songCardHeightForWidth } from '~/components/Music/song-card.constants';
+import { SONG_SLIDE_TEXT_HEIGHT } from '~/components/Music/song-card.constants';
 
 const COLUMN = 320;
 const image = (width: number, height: number) => ({ type: 'image', width, height });
@@ -26,12 +26,12 @@ describe('gallery card heights', () => {
     expect(cardHeight([image(1600, 800), image(1600, 800)])).toBe(160 + 58 + 8);
   });
 
-  test('a one-song post is as tall as the Song Card in every other feed, with no post header', () => {
-    expect(cardHeight([song])).toBe(songCardHeightForWidth(COLUMN));
+  test('a one-song post has a square cover and its text under the post header', () => {
+    expect(cardHeight([song])).toBe(COLUMN + SONG_SLIDE_TEXT_HEIGHT + 58);
   });
 
   test('in one column the song is sized at the width it is drawn, not the column width', () => {
-    expect(cardHeight([song], 358)).toBe(songCardHeightForWidth(358));
+    expect(cardHeight([song], 358)).toBe(358 + SONG_SLIDE_TEXT_HEIGHT + 58);
   });
 
   test('a song beside only landscape images still gets a square cover plus its text', () => {

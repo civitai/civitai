@@ -1,16 +1,29 @@
 import dynamic from 'next/dynamic';
 import { imageStatsToReactionMetrics } from '~/components/Reaction/image-reaction-metrics';
 import { useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
+import type { ThemeIconProps } from '@mantine/core';
 import {
+  Badge,
   Center,
   getPrimaryShade,
   Loader,
   Paper,
   Text,
+  ThemeIcon,
   useComputedColorScheme,
   useMantineTheme,
 } from '@mantine/core';
-import { IconBrush, IconInfoCircle } from '@tabler/icons-react';
+import { HoverCard, Tooltip } from '~/components/MantineOverlays';
+import type { IconProps } from '@tabler/icons-react';
+import {
+  IconAutomaticGearbox,
+  IconBrush,
+  IconExclamationMark,
+  IconInfoCircle,
+  IconMessage,
+  IconPinFilled,
+  IconUserPlus,
+} from '@tabler/icons-react';
 import { memo, useCallback, useMemo, useState } from 'react';
 import HoverActionButton from '~/components/Cards/components/HoverActionButton';
 import { RemixedCardFlyout } from '~/components/RemixGallery/RemixedCardFlyout';
@@ -19,13 +32,6 @@ import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
 import { getSkipValue } from '~/components/EdgeMedia/EdgeMedia.util';
 import { useGallerySettings } from '~/components/Image/AsPosts/gallery.utils';
-import {
-  PinnedIndicator,
-  PostOPBadge,
-  PostResourceIndicators,
-  PostReviewBadge,
-  PostUnpublishedMarker,
-} from '~/components/Image/AsPosts/GalleryPostMarkers';
 import { useImagesAsPostsInfiniteContext } from '~/components/Image/AsPosts/ImagesAsPostsInfiniteProvider';
 import { OnsiteIndicator } from '~/components/Image/Indicators/OnsiteIndicator';
 import { SponsoredBadge } from '~/components/Promotion/SponsoredBadge';
@@ -33,7 +39,9 @@ import { ImageMetaPopover2 } from '~/components/Image/Meta/ImageMetaPopover';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { FeedSongListProvider } from '~/components/Music/FeedSongList';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
+import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { Reactions } from '~/components/Reaction/Reactions';
+import { ThumbsDownIcon, ThumbsUpIcon } from '~/components/ThumbsIcon/ThumbsIcon';
 import { TwCard } from '~/components/TwCard/TwCard';
 import { TwCosmeticWrapper } from '~/components/TwCosmeticWrapper/TwCosmeticWrapper';
 import {
@@ -57,14 +65,12 @@ import type { PostTailDescriptor } from '~/components/Image/AsPosts/usePostImage
 import { usePostImagesWithTail } from '~/components/Image/AsPosts/usePostImagesWithTail';
 import classes from './ImagesAsPostsCard.module.css';
 import clsx from 'clsx';
+import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { ImagesAsPostsContextMenu } from '~/components/Image/ContextMenu/ImagesAsPostsContextMenu';
 import { ImpressionSentinel } from '~/components/TrackView/ImpressionSentinel';
 import { useTrackImpression } from '~/components/TrackView/useTrackImpression';
 
-// Only galleries with songs load the Song Card and the player store it uses.
-const GallerySongCard = dynamic(() =>
-  import('~/components/Image/AsPosts/GallerySong').then((m) => m.GallerySongCard)
-);
+// Only galleries with songs load the song slide and the player store it uses.
 const GallerySongSlide = dynamic(() =>
   import('~/components/Image/AsPosts/GallerySong').then((m) => m.GallerySongSlide)
 );
@@ -117,22 +123,6 @@ function ImagesAsPostsCardNoMemo(props: ImagesAsPostsCardProps) {
     ...(image ? [{ entityType: 'Image' as const, entityId: image.id }] : []),
   ]);
 
-  if (data.images.length === 1 && image.type === MediaType.audio)
-    return (
-      <div ref={impressionRef as React.Ref<HTMLDivElement>} className="relative w-full">
-        {pinned && (
-          <PinnedIndicator radius="xl" color="orange" size="md" iconProps={pinnedIconProps} />
-        )}
-        <GallerySongCard
-          data={data}
-          height={height}
-          borderColor={
-            pinned ? theme.colors.orange[getPrimaryShade(theme, colorScheme)] : undefined
-          }
-        />
-      </div>
-    );
-
   const card = (
     <TwCosmeticWrapper
       className="w-full"
@@ -178,10 +168,59 @@ function ImagesAsPostsCardNoMemo(props: ImagesAsPostsCardProps) {
 }
 export const ImagesAsPostsCard = memo(ImagesAsPostsCardNoMemo);
 
+function PinnedIndicator({
+  iconProps,
+  className,
+  ...themeIconProps
+}: Omit<ThemeIconProps, 'children'> & { iconProps?: IconProps }) {
+  return (
+    <HoverCard width={300} withArrow withinPortal>
+      <HoverCard.Target>
+        <ThemeIcon {...themeIconProps} className="absolute -right-1.5 -top-1.5 z-10">
+          <IconPinFilled {...iconProps} />
+        </ThemeIcon>
+      </HoverCard.Target>
+      <HoverCard.Dropdown px="md" py={8}>
+        <Text size="sm" fw={600}>
+          Pinned Post
+        </Text>
+        <Text size="xs">
+          The creator of this post has pinned this because it is an excellent showcase of the
+          resource&apos;s ability
+        </Text>
+      </HoverCard.Dropdown>
+    </HoverCard>
+  );
+}
+
 function ImagesAsPostsCardHeader({
   data,
   cosmetic,
 }: ImagesAsPostsCardProps & { cosmetic?: ImagesAsPostModel['images'][number]['cosmetic'] }) {
+  const { modelVersions, source, filters } = useImagesAsPostsInfiniteContext();
+  const targetModelVersion = modelVersions?.find((x) => x.id === data.modelVersionId);
+  const currentModelVersionId = filters.modelVersionId as number;
+  // Single pass: find both auto-resource and manual-resource matches
+  let fromAutoResource = false;
+  let fromManualResource = false;
+  if (!targetModelVersion) {
+    for (const i of data.images) {
+      if (!fromAutoResource && i.modelVersionIds?.includes(currentModelVersionId)) {
+        fromAutoResource = true;
+      }
+      if (!fromManualResource && i.modelVersionIdsManual?.includes(currentModelVersionId)) {
+        fromManualResource = true;
+      }
+      if (fromAutoResource && fromManualResource) break;
+    }
+  }
+  const isThumbsUp = !!data.review?.recommended;
+  // The "OP" badge marks the post author as the entity's creator. Both
+  // Model and Model3D galleries surface this — the source union narrows
+  // to the right userId.
+  const creatorUserId = source.kind === 'model' ? source.model.user.id : source.creatorUserId;
+  const isOP = data.user.id === creatorUserId;
+
   return (
     <Paper
       py="xs"
@@ -201,19 +240,70 @@ function ImagesAsPostsCardHeader({
             ) : (
               <Text>Not published</Text>
             )}
-            <PostResourceIndicators data={data} className="ml-1.5" />
+            {(fromAutoResource || fromManualResource) && (
+              <div className="ml-1.5 flex items-center gap-1">
+                {fromAutoResource && (
+                  <Tooltip label="Auto-detected resource" withArrow>
+                    <ThemeIcon color="teal" variant="light" radius="xl" size={18}>
+                      <IconAutomaticGearbox size={16} />
+                    </ThemeIcon>
+                  </Tooltip>
+                )}
+                {fromManualResource && (
+                  <Tooltip label="Manually-added resource" withArrow>
+                    <ThemeIcon color="cyan" variant="light" radius="xl" size={18}>
+                      <IconUserPlus size={16} />
+                    </ThemeIcon>
+                  </Tooltip>
+                )}
+              </div>
+            )}
           </div>
         }
         subTextForce
         size="md"
         spacing="xs"
-        badge={<PostOPBadge data={data} />}
+        badge={
+          isOP ? (
+            <Badge size="xs" color="violet" radius="xl">
+              OP
+            </Badge>
+          ) : null
+        }
         withUsername
         linkToProfile
       />
       <div className="flex justify-end gap-2">
-        <PostUnpublishedMarker data={data} />
-        <PostReviewBadge data={data} />
+        {!data.publishedAt && (
+          <Tooltip label="Post not Published" withArrow>
+            <Link href={`/posts/${data.postId}/edit`}>
+              <LegacyActionIcon color="red" variant="outline">
+                <IconExclamationMark />
+              </LegacyActionIcon>
+            </Link>
+          </Tooltip>
+        )}
+        {data.review ? (
+          <RoutedDialogLink name="resourceReview" state={{ reviewId: data.review.id }}>
+            <Badge
+              variant="light"
+              radius="md"
+              size="lg"
+              style={{
+                userSelect: 'none',
+                padding: 4,
+                height: 'auto',
+                cursor: 'pointer',
+              }}
+              color={isThumbsUp ? 'success.5' : 'red'}
+            >
+              <div className="flex flex-nowrap items-center gap-1">
+                {isThumbsUp ? <ThumbsUpIcon filled /> : <ThumbsDownIcon filled />}
+                {data.review.details && <IconMessage size={18} strokeWidth={2.5} />}
+              </div>
+            </Badge>
+          </RoutedDialogLink>
+        ) : null}
       </div>
     </Paper>
   );
@@ -229,6 +319,21 @@ function ImagesAsPostsCardContent({ data }: { data: ImagesAsPostModel }) {
     e.preventDefault();
     e.stopPropagation();
   };
+
+  if (data.images.length === 1 && image.type === MediaType.audio)
+    return (
+      <>
+        <ImageMediaHat imageId={image.id} decoration={image.eventDecoration} />
+        <GallerySongSlide
+          image={image}
+          getDetailState={() => ({ imageId: image.id, images: [image] })}
+          style={imageMediaHatClearLeft(
+            showEventCosmetics ? image.eventDecoration : null,
+            inHatLayer
+          )}
+        />
+      </>
+    );
 
   return data.images.length === 1 ? (
     <ImageGuard2 image={image}>

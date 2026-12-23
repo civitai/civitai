@@ -48,9 +48,8 @@ export function SongStat({
 
 type SongCardData = ImagesInfiniteModel | ImagesAsPostImage;
 
-/** What opening the song hands its detail view, beyond the song's id. */
 type SongDetailState = {
-  detailState?: DialogState<'imageDetail'>;
+  /** What opening the song hands its detail view, beyond the song's id. */
   getDetailState?: () => DialogState<'imageDetail'>;
 };
 
@@ -60,15 +59,11 @@ const songTitle = (data: SongCardData) => songTrack(data).title || UNTITLED_SONG
 export function SongCardCover({
   data,
   guard,
-  coverBadges,
-  detailState = { imageId: data.id },
   getDetailState,
 }: {
   data: SongCardData;
   /** Blur the cover by the viewer's browsing levels, as the image cards beside it are. */
   guard?: ConnectProps;
-  /** Beside the rating, in the cover's top left corner. */
-  coverBadges?: React.ReactNode;
 } & SongDetailState) {
   const title = songTitle(data);
   const playing = useMusicPlayerStore((s) => s.current?.id === data.id && s.playing);
@@ -81,7 +76,7 @@ export function SongCardCover({
       <RoutedDialogLink
         underline="never"
         name="imageDetail"
-        state={detailState}
+        state={{ imageId: data.id }}
         getState={getDetailState}
         className="absolute inset-0"
         aria-label={`Open ${title}`}
@@ -128,11 +123,10 @@ export function SongCardCover({
           />
         </div>
       )}
-      {(guard || coverBadges || scanFailed) && (
+      {(guard || scanFailed) && (
         <div className="absolute left-[max(0.5rem,var(--event-decoration-clear-left,0px))] top-2 z-[4] flex items-center gap-1">
           {guard && <ImageGuard2.BlurToggle />}
           {scanFailed && <ScanFailedBadge image={data} />}
-          {coverBadges}
         </div>
       )}
     </>
@@ -155,7 +149,6 @@ export function SongCardCover({
 export function SongCardDetails({
   data,
   children,
-  detailState = { imageId: data.id },
   getDetailState,
 }: { data: SongCardData; children?: React.ReactNode } & SongDetailState) {
   const genre = useFeedSongGenre(data);
@@ -165,7 +158,7 @@ export function SongCardDetails({
       <RoutedDialogLink
         underline="never"
         name="imageDetail"
-        state={detailState}
+        state={{ imageId: data.id }}
         getState={getDetailState}
         className={clsx('shrink-0', SONG_CARD_TITLE, songTextBright)}
       >
@@ -197,48 +190,17 @@ export function SongCardDetails({
   );
 }
 
-export function SongCard({
-  data,
-  height,
-  guard,
-  coverBadges,
-  bylineEnd,
-  borderColor,
-  detailState,
-}: {
-  data: SongCardData;
-  height: number;
-  /** At the end of the creator's row. */
-  bylineEnd?: React.ReactNode;
-  /** Outlines the card, around any frame it wears. */
-  borderColor?: string;
-} & Pick<React.ComponentProps<typeof SongCardCover>, 'guard' | 'coverBadges' | 'detailState'>) {
-  const cosmetic = songFrame(data.cosmetic?.data);
-  const frame = borderColor ? { ...cosmetic, border: borderColor, borderWidth: 2 } : cosmetic;
+export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: number }) {
   return (
     <SongCardSurface
-      frame={frame}
+      frame={songFrame(data.cosmetic?.data)}
       eventDecoration={data.eventDecoration?.data}
       eventDecorationOn={{ entityType: 'Image', entityId: data.id }}
       height={height}
     >
-      <SongCardCover
-        data={data}
-        guard={guard}
-        coverBadges={coverBadges}
-        detailState={detailState}
-      />
-      <SongCardDetails data={data} detailState={detailState}>
-        {bylineEnd ? (
-          <div className="flex min-w-0 shrink-0 items-center gap-2">
-            <div className="min-w-0 flex-1">
-              <SongCardByline user={data.user} link />
-            </div>
-            <div className="flex h-6 shrink-0 items-center gap-1.5">{bylineEnd}</div>
-          </div>
-        ) : (
-          <SongCardByline user={data.user} link />
-        )}
+      <SongCardCover data={data} />
+      <SongCardDetails data={data}>
+        <SongCardByline user={data.user} link />
       </SongCardDetails>
     </SongCardSurface>
   );
