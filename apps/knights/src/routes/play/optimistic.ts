@@ -91,35 +91,40 @@ export const refusedNote = (message: string) =>
     ? message
     : `${message} ${NOT_COUNTED}`;
 
+/** Shorter than the server's wait before a skill check repeats, or a page left open would refuse the repeat as already sent. */
+const SENT_KEPT_MS = 86_400_000;
+
 /**
  * Bookkeeping for votes posted in the background: an item is sent once (by key, since its token changes each time it is
  * served), and the next stretch is asked for without the items whose votes may not have landed yet or that would not load.
  */
 export function createVoteTracker() {
-  const sent: { key: string; token: string; vote: boolean; live: boolean }[] = [];
+  const sent: { key: string; token: string; vote: boolean; live: boolean; at: number }[] = [];
   let avoided: string[] = [];
   let inFlight = 0;
+  const has = (key: string): boolean =>
+    sent.some((it) => it.key === key && (it.live || Date.now() - it.at < SENT_KEPT_MS));
+  const forget = (key: string) => {
+    const at = sent.findIndex((entry) => entry.key === key);
+    if (at >= 0) sent.splice(at, 1);
+  };
   return {
     /** False when this item was already sent; the caller must not post it again. */
     claim(key: string, token: string, vote = true): boolean {
-      if (sent.some((entry) => entry.key === key)) return false;
-      sent.push({ key, token, vote, live: true });
+      if (has(key)) return false;
+      forget(key);
+      sent.push({ key, token, vote, live: true, at: Date.now() });
       inFlight += 1;
       return true;
     },
-    has(key: string): boolean {
-      return sent.some((entry) => entry.key === key);
-    },
+    has,
     settle(key?: string) {
       inFlight = Math.max(0, inFlight - 1);
       const entry = sent.find((it) => it.key === key);
       if (entry) entry.live = false;
     },
     /** A vote that never reached the server: the item may be served again, and must be votable when it is. */
-    release(key: string) {
-      const at = sent.findIndex((entry) => entry.key === key);
-      if (at >= 0) sent.splice(at, 1);
-    },
+    release: forget,
     /** An item that could not be loaded: left out of the next stretches, though nothing was sent for it. */
     avoid(token: string) {
       if (avoided.includes(token)) return;

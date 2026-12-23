@@ -389,8 +389,7 @@ export async function answerHiddenCheck(
     if (!probation && ref.status !== REFERENCE_STATUS.active) {
       return { status: 'rejected', reason: 'unavailable' };
     }
-    const repeatable =
-      !!input.serveJudged && !probation && ref.pool === REFERENCE_POOL.skillCheck;
+    const repeatable = !!input.serveJudged && !probation && ref.pool === REFERENCE_POOL.skillCheck;
     // Never served to a player who judged its image, so never accepted from one either.
     if (ref.judged && !repeatable) return { status: 'rejected', reason: 'already-voted' };
 
@@ -434,6 +433,7 @@ export async function answerHiddenCheck(
             consequence: null,
             smites,
             source: ref.source,
+            repeat: false,
           },
           xp: [],
           reset: false,
@@ -471,7 +471,7 @@ export async function answerHiddenCheck(
     reset: boolean;
     retired: number[];
   };
-  if (!ungraded) metrics.hiddenCheckGraded(outcome.verdict, outcome.source);
+  if (!ungraded) metrics.hiddenCheckGraded(outcome.verdict, outcome.source, outcome.repeat);
   await mirrorXp(deps.mirrorXp, xp);
   // Pardon first: it may take the player back under the smite limit, and a reset cannot be undone.
   const pardoned = await pardonSmitesOf(db, retired, now);

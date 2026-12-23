@@ -73,7 +73,7 @@ export const TOGGLE_ROWS: Record<ToggleKey, { description: string }> = {
   },
   skillCheckServeJudged: {
     description:
-      'On, a player can be served a mod-confirmed skill check on an image they already judged in the queue or answered as an Acolyte. Never the same check twice.',
+      'On, a player can be served a skill check on an image they already judged in the queue or answered as an Acolyte, and one they answered over 2 days ago once a level has no new checks for them.',
   },
   signalsDisabled: {
     description:

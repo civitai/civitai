@@ -66,7 +66,9 @@ promoted) or `inquisitor` (two agreeing moderators).
   eligible checks (`md5(id || seed)`), uniform whatever the gaps between their ids. Whether a slot holds a check at all is the same rate roll as before
   (a rate saved on the moderator Config page, else the default, see [game settings](knights-sources.md#game-settings);
   the other values, except the probation share and the retire rates, are code constants in `hidden/config.ts`). The bucket order, shuffle seed and roll all come from one per-player seed (no random
-  numbers), so the same player and slot always get the same offer. A second digest from the same seed picks whether
+  numbers), so the same player and slot always get the same offer. With `skillCheckServeJudged` on, a bucket where the player
+  has answered every check gives them the active skill check they answered longest ago, if that was over 2 days ago
+  (`REPEAT_FLOOR_MS`); probation checks and the `hiddenCheck` pool never repeat. A second digest from the same seed picks whether
   probation or active checks are tried first ("Probation share" on the moderator Config page, default
   0: never probation), taking the other when the first has none for the player. Every draw reads the skill pool's
   safety gate under `failClosed`; when it cannot be read the draw is tried once more over the `hiddenCheck` pool alone.
@@ -82,11 +84,14 @@ promoted) or `inquisitor` (two agreeing moderators).
   active smites, whether it reset the career), and the page reads its data again after the vote, so the notice shows at once.
   `settleHiddenChecks` (run by the tick) is now only the sweep for checks still pending after `settleDelayMinutes`, such as ones
   answered before inline grading shipped. Grading on the spot shows which images were checks; that is accepted because a player is
-  never served a check on an image they already voted on (unless `skillCheckServeJudged` is on, for mod-confirmed checks
-  only; the same check is never served twice), and, while the probation share is above 0 or the inquisitor queue is on, those keep renewing the pool.
-  An agreement check is never served to, or accepted from, a Knight who voted on its image or answered it as an Acolyte
-  in any career, whatever `skillCheckServeJudged` says (`judgedImage` in `lib/server/judged-image.ts`). An Acolyte is
-  never dealt one on an image they voted on as a Knight (`votedOnImage`); one they answered as an Acolyte is excluded
+  only served a check on an image they already saw while `skillCheckServeJudged` is on, and the pool keeps being renewed while
+  the probation share is above 0 or the inquisitor queue is on.
+- `skillCheckServeJudged` treats active skill checks of both sources (`agreement` and `inquisitor`) alike. On, a Knight can be
+  served, and answer, one on an image they voted on or answered as an Acolyte (`judgedImage` in `lib/server/judged-image.ts`),
+  and the same check again as described in the draw; an answer within 2 days of their last one to it is refused as
+  `already-voted`. Off, neither happens. A probation check, or any in the `hiddenCheck` pool, is never served to or accepted
+  from a Knight who already saw its image. Each answer is its own ledger row, graded and paid like the first. An Acolyte is
+  never dealt a skill check on an image they voted on as a Knight (`votedOnImage`); one they answered as an Acolyte is excluded
   within the current career, as every apprenticeship item is. The draw reads
   the `hiddenCheck` and `skillCheck` pools together.
 - An exact match is correct. A rating one level from the known answer, on either side (`isCloseAnswer`, `levelDistance` = 1;
@@ -103,7 +108,7 @@ promoted) or `inquisitor` (two agreeing moderators).
   answers is retired in the same transaction: its known answer is more likely wrong or unclear than its players in bad faith.
   Agreement intake never takes a retired image again (`imageId` is unique).
   A skill check (mod-confirmed or agreement) skips that shared-counter rule, since Acolytes' exact-match misses land on
-  the same counters. It retires on Knights' answers in the ledger, counting only answers since the check was taken in (`harvestedAt`, kept on promotion; probation answers count for nothing) (`unreliableCheck`), when
+  the same counters. It retires on Knights' answers in the ledger, counting each player's first graded answer since the check was taken in (`harvestedAt`, kept on promotion; probation answers count for nothing) (`unreliableCheck`), when
   either holds: more than 15% (`skillCheckRetireFailureRate`) of at least 20 graded answers failed, so players split on it
   (`reason="failures"`); or more than half (`skillCheckRetireMissRate`) of at least 30 (`skillCheckRetireMissMinAnswers`)
   answers, close and high ones included, missed it, so it is borderline (`reason="misses"`). Both rates are set on the moderator

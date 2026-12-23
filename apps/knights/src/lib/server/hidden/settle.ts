@@ -29,6 +29,8 @@ export type CheckOutcome = {
   smites: number;
   /** The check's `source`; null when it no longer grades anyone. */
   source: string | null;
+  /** The player had answered this check before. */
+  repeat: boolean;
 };
 
 /**
@@ -108,6 +110,16 @@ export async function gradeHiddenVotes(
       )
     ).map((r) => [r.id, { answer: r.answer, source: r.source }])
   );
+  const firstAnswers = await trx
+    .selectFrom('KnightsVote')
+    .select((eb) => ['itemId', 'playerId', eb.fn.min('createdAt').as('at')])
+    .where('itemId', 'in', [...new Set(due.map((v) => v.itemId))])
+    .where('playerId', 'in', [...new Set(due.map((v) => v.playerId))])
+    .groupBy(['itemId', 'playerId'])
+    .execute();
+  const firstAt = new Map(
+    firstAnswers.map((first) => [`${first.itemId}:${first.playerId}`, first.at])
+  );
   const gradedVotes = due.map((v) => {
     const ref = known.get(-v.itemId);
     const answer = ref?.answer;
@@ -122,6 +134,7 @@ export async function gradeHiddenVotes(
       ...v,
       miss,
       source: ref?.source ?? null,
+      repeat: (firstAt.get(`${v.itemId}:${v.playerId}`) ?? v.createdAt) < v.createdAt,
       verdict: (answer === undefined || miss
         ? 'inconclusive'
         : v.answer === answer
@@ -266,6 +279,7 @@ export async function gradeHiddenVotes(
         consequence: v.miss,
         smites: await activeSmiteCount(trx, v.playerId),
         source: v.source,
+        repeat: v.repeat,
       });
       continue;
     }
@@ -278,6 +292,7 @@ export async function gradeHiddenVotes(
         consequence: null,
         smites: await activeSmiteCount(trx, v.playerId),
         source: v.source,
+        repeat: v.repeat,
       });
       continue;
     }
@@ -325,6 +340,7 @@ export async function gradeHiddenVotes(
       consequence,
       smites: active,
       source: v.source,
+      repeat: v.repeat,
     });
   }
 
@@ -507,7 +523,8 @@ export async function settleHiddenChecks(
     return gradeHiddenVotes(trx, due, { now, settings });
   });
 
-  for (const outcome of outcomes) metrics.hiddenCheckGraded(outcome.verdict, outcome.source);
+  for (const outcome of outcomes)
+    metrics.hiddenCheckGraded(outcome.verdict, outcome.source, outcome.repeat);
   await mirrorXp(deps.mirrorXp, xp);
   let resets = 0;
   // Pardon first: a smite lifted here may take a player back under the limit, and a reset cannot be undone.

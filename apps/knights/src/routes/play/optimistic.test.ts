@@ -35,6 +35,24 @@ describe('createVoteTracker', () => {
     expect(tracker.has('kb')).toBe(false);
   });
 
+  it('forgets a settled item after a day, so a page left open can take the same check again', () => {
+    vi.useFakeTimers();
+    try {
+      const tracker = createVoteTracker();
+      tracker.claim('ka', 'ta');
+      tracker.claim('kb', 'tb');
+      tracker.settle('ka');
+      vi.advanceTimersByTime(86_400_000 - 1);
+      expect(tracker.has('ka')).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(tracker.has('ka')).toBe(false);
+      expect(tracker.claim('ka', 'ta2')).toBe(true);
+      expect(tracker.has('kb')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('lets an item be sent again once a vote that never reached the server is released', () => {
     const tracker = createVoteTracker();
     expect(tracker.claim('ka', 'ta')).toBe(true);

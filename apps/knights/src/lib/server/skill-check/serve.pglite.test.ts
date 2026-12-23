@@ -348,7 +348,7 @@ const answeredAsAcolyte = (userId: number, referenceId: number, imageId: number)
 describe.each([
   ['agreement', agreementCheck],
   ['inquisitor', skillCheck],
-] as const)('a skill check of source %s for a Knight who saw its image', (_source, seedCheck) => {
+] as const)('a skill check of source %s for a Knight who saw its image', (source, seedCheck) => {
   const after = (ms: number) => new Date(NOW.getTime() + ms);
   const LATER = after(REPEAT_FLOOR_MS + 1);
   const seen = {
@@ -397,6 +397,13 @@ describe.each([
   it('refuses an answer inside the floor and a double post of the repeat, and grades the repeat', async () => {
     await seedPlayer(pg, 1);
     const id = await seedCheck(10);
+    const counted = () =>
+      Promise.all(
+        ['first', 'repeat'].map((answer) =>
+          counterValue('knights_hidden_checks_graded_total', { verdict: 'correct', source, answer })
+        )
+      );
+    const [firsts, repeats] = await counted();
     const refused = { status: 'rejected', reason: 'already-voted' };
     await answer(1, id, '4', true);
     expect(await answer(1, id, '4', true, true, after(REPEAT_FLOOR_MS))).toEqual(refused);
@@ -406,6 +413,7 @@ describe.each([
     });
     expect(await answer(1, id, '4', true, true, after(REPEAT_FLOOR_MS + 50))).toEqual(refused);
     expect(await ledger(1)).toHaveLength(2);
+    expect(await counted()).toEqual([firsts + 1, repeats + 1]);
   });
 
   it('never repeats with the setting off', async () => {
