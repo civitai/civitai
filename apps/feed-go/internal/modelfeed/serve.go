@@ -695,6 +695,15 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		Availability: in.Availability, SupportsGeneration: in.SupportsGeneration, FeaturedModelIDs: featuredIDs,
 		Pending: in.Pending, PoiOnly: in.PoiOnly, MinorOnly: in.MinorOnly,
 		PriceMin: in.PriceMin, PriceMax: in.PriceMax, Downloadable: in.Downloadable, NameQuery: in.NameQuery,
+		ModelVersionIDs: in.ModelVersionIDs,
+		// `needsReview && sessionUser?.isModerator`: anyone else's adds nothing.
+		NeedsReview: in.NeedsReview && isMod,
+		Statuses:    moderatorStatuses(in.Status, isMod),
+	}
+	// `hasDraftModels`: a status list naming Draft reads the page as `pending` (the level clause only;
+	// the image read stays on `input.pending`), whoever the viewer is, as getModelsRaw does.
+	if slices.Contains(in.Status, "Draft") {
+		q.Pending = true
 	}
 	q.Cursor, q.MergeCursor = parsePageCursor(cursor)
 	// getModelsRaw's `ownerView` (modelFeedQueryOptions' heldViewer): false for a key user.
@@ -768,7 +777,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	phase.SetInt(tracing.AttrItems, len(rows))
 	items := make([]*feedItem, 0, len(rows))
 	for i := range rows {
-		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, hidePrivateModels, face); it != nil {
+		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, hidePrivateModels, len(q.Statuses) > 0, face); it != nil {
 			items = append(items, it)
 		}
 	}
@@ -778,6 +787,20 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		return nil, err
 	}
 	return out, nil
+}
+
+// moderatorStatuses is getModelsRaw's status filter: a moderator's non-empty `status` list, with
+// UnpublishedViolation added beside Unpublished (`status.push(ModelStatus.UnpublishedViolation)`);
+// nil for anyone else or no list, which keeps the page on Published models.
+func moderatorStatuses(status []string, isMod bool) []string {
+	if !isMod || len(status) == 0 {
+		return nil
+	}
+	out := append([]string(nil), status...)
+	if slices.Contains(out, "Unpublished") {
+		out = append(out, "UnpublishedViolation")
+	}
+	return out
 }
 
 // resolveAddons is applyAddonExclusions over the level the request is served at: the poi and minor
@@ -868,8 +891,10 @@ func paidAccessGates(ctx context.Context, db Querier, modelIDs []int) (map[int]*
 // buildFeedItem is getModelsRaw's per-row transform: the face, the visible versions, the selection
 // filters and the excluded-tag drop. nil = the row is left out.
 //
-// face is the served face's options: red is the site (modelFaceSite of the board color).
-func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, gates map[int]*paidGate, showSfwFace, hidePrivate bool, face faceOptions) *feedItem {
+// face is the served face's options: red is the site (modelFaceSite of the board color). anyStatus is
+// isCardVisibleVersion's (`!!sessionUser?.isModerator && !!status?.length`): a version of any status
+// may be shown; otherwise only Published ones.
+func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, gates map[int]*paidGate, showSfwFace, hidePrivate, anyStatus bool, face faceOptions) *feedItem {
 	data, ok := hy.Data[r.ID]
 	if !ok {
 		return nil
@@ -885,8 +910,8 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 	}
 	var versions []superjson.Object
 	for _, v := range data.Versions {
-		// `!isModerator || !status?.length` (status is not ported): Published only.
-		if s, _ := recField(v, "status").(string); s != "Published" {
+		// `if (!anyStatus && version.status !== ModelStatus.Published) return false`.
+		if s, _ := recField(v, "status").(string); !anyStatus && s != "Published" {
 			continue
 		}
 		level, _ := hydrate.Int(recField(v, "nsfwLevel"))
@@ -925,6 +950,17 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 		for _, v := range versions {
 			bm, _ := recField(v, "baseModel").(string)
 			if contains(in.BaseModels, bm) {
+				kept = append(kept, v)
+			}
+		}
+		versions = kept
+	}
+	// `if (!!modelVersionIds?.length)`: the card shows only the named versions, after the visibility
+	// filters and the base-model list (so a named version the viewer may not see drops the card).
+	if len(in.ModelVersionIDs) > 0 {
+		kept := versions[:0:0]
+		for _, v := range versions {
+			if id, _ := hydrate.Int(recField(v, "id")); slices.Contains(in.ModelVersionIDs, id) {
 				kept = append(kept, v)
 			}
 		}
@@ -1203,8 +1239,10 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 				}
 			}
 		}
-		// includeDrafts needs `status` (not ported): false.
-		showImageless := (isMod || (viewer != nil && r.UserID == viewerID)) && (in.User != "" || in.Username != "")
+		// `(user?.isModerator || model.user.id === user?.id) && (input.user || input.username ||
+		// includeDrafts)`, includeDrafts being a status list naming Draft.
+		showImageless := (isMod || (viewer != nil && r.UserID == viewerID)) &&
+			(in.User != "" || in.Username != "" || slices.Contains(in.Status, "Draft"))
 		if len(filtered) == 0 && !showImageless {
 			continue
 		}

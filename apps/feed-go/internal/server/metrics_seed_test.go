@@ -280,7 +280,7 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// The last 3: model-associated's shadow hand-backs (AssociatedShadowReasons).
 	// The viewer-state 1 + 2 + 1: model.getAll's pending hold, model-associated's API key and session,
 	// image.getInfinite's own media tab.
-	const want = 24*5 + 7*3 + 4*3 + 425 + 2 + 1 + 2 + 1 + 8 + 3
+	const want = 24*5 + 7*3 + 4*3 + 423 + 2 + 1 + 2 + 1 + 8 + 3
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
@@ -373,10 +373,10 @@ var wantRequestFallbackReasons = map[string][]string{
 		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
 		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
 		"input-envelope", "input-invalid", "input-unknown-key", "input-ids",
-		"model-cursor", "model-sort-recently-added", "model-collection-id", "model-ids", "input-hidePaid",
-		"input-published-range",
-		"input-query", "input-hidden", "input-followed", "input-newCreators", "input-modelVersionIds",
-		"input-status", "input-needsReview", "input-pending", "input-supportsGeneration",
+		"model-cursor", "model-sort-recently-added", "model-collection-id", "model-ids", "model-version-ids",
+		"input-hidePaid", "input-published-range",
+		"input-query", "input-hidden", "input-followed", "input-newCreators",
+		"input-pending", "input-supportsGeneration",
 		"input-isFeatured", "input-availability", "input-publishedFrom", "input-publishedTo",
 		"input-poiOnly", "input-minorOnly", "input-page", "input-priceMin", "input-priceMax",
 		"input-downloadable",
@@ -528,8 +528,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 425 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 425", total)
+	if total != 423 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 423", total)
 	}
 
 	reg := prometheus.NewRegistry()

@@ -251,7 +251,9 @@ CREATE TABLE "ModelVersion" (
   "nsfwLevel"            integer NOT NULL DEFAULT 0,
   description            text,
   "trainedWords"         text[],
-  "usageControl"         "ModelUsageControl" NOT NULL DEFAULT 'Download'
+  "usageControl"         "ModelUsageControl" NOT NULL DEFAULT 'Download',
+  -- getModelsRaw's needsReview filter reads `meta->>'needsReview'`.
+  meta                   jsonb
 );
 
 -- dataForModelsCache's lookup: the hashes (a view in the app's database), generation coverage and

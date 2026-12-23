@@ -121,6 +121,18 @@ type PageQuery struct {
 	// NameQuery is getModelsRaw's `nameQuery` (Input.NameQuery): the creator's or the collection's models
 	// whose name contains it, case-insensitively (`m."name" ILIKE ilikeContains(nameQuery)`). "" = none.
 	NameQuery string
+	// Statuses is a moderator's `status` list (servePage builds it only for a moderator, with
+	// UnpublishedViolation beside Unpublished): the page holds the models of those statuses instead of
+	// Published ones. nil = Published only, as for everyone else.
+	Statuses []string
+	// NeedsReview is a moderator's `needsReview` (servePage sets it only for a moderator): the page is
+	// held to the models flagged for review that no Model rules takedown flagged, or with a version
+	// flagged for review.
+	NeedsReview bool
+	// ModelVersionIDs is `modelVersionIds`: a non-empty list holds the page to the models owning one of
+	// those versions, whatever the version's status, and the commercial-use clause's shown version to
+	// them.
+	ModelVersionIDs []int
 }
 
 // SQL is one statement and its arguments.
@@ -147,6 +159,12 @@ func (b *builder) viewer(id int) string {
 	}
 	return b.arg(id)
 }
+
+// modelNeedsReviewWithoutRulesSQL is MODEL_NEEDS_REVIEW_WITHOUT_RULES_SQL
+// (src/server/services/model.service.ts): a model flagged for review, unless a Model rules takedown
+// flagged it (a JSON-null `modelRules` is no takedown).
+const modelNeedsReviewWithoutRulesSQL = `(m."meta"->>'needsReview' = 'true'
+          AND (m."meta"->'modelRules' IS NULL OR m."meta"->'modelRules' = 'null'::jsonb))`
 
 // paidAccessLiveSQL is paidAccessLiveSql (src/server/services/paid-access-sql.ts).
 const paidAccessLiveSQL = `pa."entityType" = 'ModelVersion'
@@ -471,7 +489,8 @@ const maxMergeLegs = 50
 func (q *PageQuery) mergeLegs() []string {
 	if q.Sort != SortHot || q.CollectionID != 0 || q.HasPublishedGte || q.HasPublishedLt || len(q.IDs) > 0 ||
 		len(q.SearchIDs) > 0 || q.TargetUserID != 0 || q.Followed || q.NewCreators || len(q.TagIDs) > 0 ||
-		len(q.FileFormats) > 0 || !q.PeriodCutoff.IsZero() || q.Hidden || len(q.OnlyModelIDs) > 0 {
+		len(q.FileFormats) > 0 || !q.PeriodCutoff.IsZero() || q.Hidden || len(q.OnlyModelIDs) > 0 ||
+		len(q.ModelVersionIDs) > 0 || len(q.Statuses) > 0 || q.NeedsReview {
 		return nil
 	}
 	legs := make([]string, 0, len(q.BaseModels))
@@ -520,15 +539,22 @@ func (q *PageQuery) build(legs []string) (SQL, error) {
 			}
 		}
 	}
+	// `sessionUser?.isModerator && status?.length`: a moderator's status list replaces Published.
+	modStatuses := q.IsModerator && len(q.Statuses) > 0
 	// The `ranged` CTE leads the statement, so Prisma numbers its values first: bound before any
 	// clause. getModelsRaw builds it only with both bounds (publishedRangeError refuses one).
 	ranged := ""
 	if q.HasPublishedGte && q.HasPublishedLt {
-		// `!sessionUser?.isModerator || !status?.length`: status is not ported, so always Published.
+		// `!sessionUser?.isModerator || !status?.length`: Published, unless a moderator's status list
+		// (Statuses), which the CTE leaves to the page's own status clause.
+		published := `"status" = 'Published'::"ModelStatus" AND `
+		if modStatuses {
+			published = ""
+		}
 		ranged = `
     WITH ranged AS MATERIALIZED (
         SELECT "id" FROM "Model"
-        WHERE "status" = 'Published'::"ModelStatus" AND "publishedAt" >= ` + b.arg(q.PublishedGte) + ` AND "publishedAt" < ` + b.arg(q.PublishedLt)
+        WHERE ` + published + `"publishedAt" >= ` + b.arg(q.PublishedGte) + ` AND "publishedAt" < ` + b.arg(q.PublishedLt)
 		if len(q.Types) > 0 {
 			ranged += ` AND "type" = ANY(` + b.arg(q.Types) + `::text[]::"ModelType"[])`
 		}
@@ -596,6 +622,18 @@ func (q *PageQuery) build(legs []string) (SQL, error) {
 			gate(minor, minor)
 		}
 	}
+	// `if (needsReview && sessionUser?.isModerator)`: after the poi/minor filters, before the tags.
+	if q.NeedsReview && q.IsModerator {
+		and = append(and, `(
+        `+modelNeedsReviewWithoutRulesSQL+`
+        OR
+        EXISTS (
+          SELECT 1 FROM "ModelVersion" mv
+          WHERE mv."modelId" = m."id"
+            AND mv."meta"->>'needsReview' = 'true'
+        )
+      )`)
+	}
 	for _, tagID := range q.TagIDs {
 		and = append(and, `EXISTS (
             SELECT 1 FROM "TagsOnModels" tom
@@ -662,9 +700,16 @@ func (q *PageQuery) build(legs []string) (SQL, error) {
 	if q.HasPublishedLt {
 		and = append(and, `m."publishedAt" < `+b.arg(q.PublishedLt))
 	}
-	// `!sessionUser?.isModerator || !status?.length`: status is not ported, so always Published.
-	published := func(a string) string { return a + `."status" = 'Published'::"ModelStatus"` }
-	gate(published, published)
+	// `!sessionUser?.isModerator || !status?.length`: Published; else the moderator's statuses
+	// (`IN (…)`, bound once here as one array).
+	if modStatuses {
+		statuses := b.arg(q.Statuses)
+		in := func(a string) string { return a + `."status" = ANY(` + statuses + `::text[]::"ModelStatus"[])` }
+		gate(in, in)
+	} else {
+		published := func(a string) string { return a + `."status" = 'Published'::"ModelStatus"` }
+		gate(published, published)
+	}
 	if len(q.AllowCommercialUse) > 0 {
 		// Keep in sync with getModelsRaw (model.service.ts): a card version on a non-commercial base
 		// allows [None] whatever is stored. The card shows the first published version the feed's
@@ -676,6 +721,9 @@ func (q *PageQuery) build(legs []string) (SQL, error) {
 		}
 		if len(q.BaseModels) > 0 {
 			shown += ` AND lv."baseModel" = ANY(` + b.arg(q.BaseModels) + `::text[])`
+		}
+		if len(q.ModelVersionIDs) > 0 {
+			shown += ` AND lv.id = ANY(` + b.arg(q.ModelVersionIDs) + `::int[])`
 		}
 		nonCommercialBase := `COALESCE((SELECT lv."baseModel" FROM "ModelVersion" lv WHERE ` + shown +
 			` ORDER BY lv.index LIMIT 1) = ANY(` + b.arg(table.NonCommercial) + `::text[]), false)`
@@ -708,6 +756,14 @@ func (q *PageQuery) build(legs []string) (SQL, error) {
 		and = append(and, `mm."modelId" != ALL(`+excluded+`::int[])`)
 		// In the legs too: the pin's models are never walked.
 		legGates = append(legGates, `x."modelId" <> ALL(`+excluded+`::int[])`)
+	}
+	// `!!modelVersionIds?.length`: a model owning one of the versions, whatever its status.
+	if len(q.ModelVersionIDs) > 0 {
+		and = append(and, `EXISTS (
+      SELECT 1 FROM "ModelVersion" mv
+      WHERE mv."id" = ANY(`+b.arg(q.ModelVersionIDs)+`::int[])
+        AND mv."modelId" = mm."modelId"
+    )`)
 	}
 	if q.CheckpointType != "" && (len(q.Types) == 0 || contains(q.Types, "Checkpoint")) {
 		or := []string{`m."checkpointType" = ` + b.arg(q.CheckpointType) + `::text::"CheckpointType"`}
