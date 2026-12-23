@@ -1496,11 +1496,11 @@ func ownerCovers(ctx context.Context, d *Deps, items []*feedItem, byVersion map[
 	return found, pending, nil
 }
 
-// pickCoverImageID is pickCoverImageId: the .com cover with a complete face for a .com viewer,
-// otherwise the creator's pick; 0 = none.
+// pickCoverImageID is pickCoverImageId: the .com cover for a .com viewer when the model has a complete
+// face or is not mature, otherwise (or with no .com cover) the creator's pick; 0 = none.
 func pickCoverImageID(it *feedItem) int {
 	p := it.row.CoverImageID
-	if it.showSfwFace && it.hasSfwFace {
+	if it.showSfwFace && (it.hasSfwFace || !it.row.Nsfw) && it.row.SfwCoverImageID != nil {
 		p = it.row.SfwCoverImageID
 	}
 	if p == nil {
