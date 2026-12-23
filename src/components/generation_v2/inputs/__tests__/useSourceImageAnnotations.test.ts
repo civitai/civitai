@@ -20,6 +20,16 @@ vi.mock('~/env/client', () => ({ env: { NEXT_PUBLIC_IMAGE_LOCATION: 'https://ima
 vi.mock('~/hooks/useCurrentUser', () => ({
   useCurrentUser: () => ({ id: 1, isModerator: false }),
 }));
+const ORCH = 'https://orchestration-new.civitai.com/v2/consumer/blobs';
+const aiVerdicts: Record<string, boolean | undefined> = {
+  [`${ORCH}/partner.jpg`]: true,
+  [`${ORCH}/unscanned.jpg`]: undefined,
+};
+withMeta.add(`${ORCH}/unscanned.jpg`);
+
+vi.mock('~/components/ImageGeneration/utils/unratedOutputRefetch', () => ({
+  readBlobVerdict: async (url: string) => ({ nsfwLevel: 'pg', aiVerdict: aiVerdicts[url] }),
+}));
 vi.mock('~/utils/file-utils', () => ({
   fetchBlobAsFile: async (url: string) => new File([''], url),
 }));
@@ -59,6 +69,18 @@ describe('useSourceImageAnnotations', () => {
 
   it('reads an on-site image from its stored original, not the resized variant in the input', async () => {
     const result = await annotate([`${CDN}/${KEY}/width=1024/${KEY}.jpeg`]);
+
+    expect(result?.map((a) => a?.label)).toEqual(['AI Meta']);
+  });
+
+  it("shows the orchestrator's verdict for one of its blobs, whatever the file carries", async () => {
+    const result = await annotate([`${ORCH}/partner.jpg`]);
+
+    expect(result?.map((a) => a?.label)).toEqual(['AI Meta']);
+  });
+
+  it('reads the file of an orchestrator blob that has no verdict yet', async () => {
+    const result = await annotate([`${ORCH}/unscanned.jpg`]);
 
     expect(result?.map((a) => a?.label)).toEqual(['AI Meta']);
   });

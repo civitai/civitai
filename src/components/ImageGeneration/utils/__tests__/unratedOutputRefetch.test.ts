@@ -328,6 +328,13 @@ describe('readBlobVerdict', () => {
     });
   });
 
+  it('reads whether the orchestrator counts the blob as AI-generated', async () => {
+    respond(204, { 'X-NSFW-Level': 'PG', 'X-AI-Verdict': 'false' });
+    await expect(readBlobVerdict('https://orchestrator/blob')).resolves.toMatchObject({
+      aiVerdict: false,
+    });
+  });
+
   it('fails on a failed scan, and on an older orchestrator that answers before the verdict', async () => {
     respond(503);
     await expect(readBlobVerdict('https://orchestrator/blob')).rejects.toThrow();
