@@ -5,8 +5,8 @@ import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 /**
  * Download Available keeps a model when one of the Published versions the feed shows lets users
- * download it (usageControl Download). Download Disabled, moderators only, keeps one when a version has
- * any other usageControl. The feed query is captured as built and run against PGlite.
+ * download it (usageControl Download). Download Disabled, moderators only, keeps one when one of those
+ * versions has any other usageControl. The feed query is captured as built and run against PGlite.
  */
 
 redisMock.redis.packed.get.mockImplementation(async () => null);
@@ -123,7 +123,7 @@ describe('getModelsRaw with downloadable', () => {
   });
 });
 
-describe('getModelsRaw with downloadDisabled', () => {
+describe('getModelsRaw with downloadDisabled (civitai#12969)', () => {
   it('keeps, for a moderator, models with a Published version that is not downloadable', async () => {
     expect(await feedIds({ downloadDisabled: true }, undefined, moderator)).toEqual([
       GENERATION_ONLY,

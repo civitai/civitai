@@ -221,7 +221,7 @@ describe('/models filters and the address bar', () => {
     await expect.poll(() => lastRequest().downloadDisabled).toBeFalsy();
   });
 
-  test('Download Disabled is not offered to a viewer who is not a moderator', async () => {
+  test('Download Disabled is not offered to a viewer who is not a moderator (civitai#12969)', async () => {
     await mount({ user: { id: 5 } });
 
     await userEvent.click(page.getByRole('button', { name: 'Filters' }));
@@ -621,7 +621,7 @@ describe('model filters menu outside the /models toolbar', () => {
   });
 
   // These pages read their filters from the URL, which does not carry it.
-  test('a URL-driven page does not offer a moderator Download Disabled', async () => {
+  test('a URL-driven page does not offer a moderator Download Disabled (civitai#12969)', async () => {
     await mountMenu({}, moderator);
 
     await userEvent.click(page.getByRole('button', { name: 'Filters' }));

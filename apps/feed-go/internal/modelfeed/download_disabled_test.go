@@ -9,8 +9,6 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 )
 
-// `downloadDisabled` (DESIGN.md §15.2.30) has no switch: Node no longer answers model.getAll, so a
-// hand-back would be a 503.
 func TestDownloadDisabledParse(t *testing.T) {
 	for raw, want := range map[string]bool{
 		`{"json":{"downloadDisabled":true}}`:  true,
@@ -95,15 +93,17 @@ func TestServeDownloadDisabledReachesQuery(t *testing.T) {
 	}
 }
 
-// Node's getModelsRaw, which other procedures still run, holds the same clause behind the same gate.
+// Node's getModelsRaw, which other procedures still run, holds the clause TestBuildDownloadDisabled holds
+// Build to, behind the same gate.
 func TestDownloadDisabledNodeSourcePinned(t *testing.T) {
 	b, err := os.ReadFile("../../../../src/server/services/model.service.ts")
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "if (downloadDisabled && isModerator) { AND.push( Prisma.sql`EXISTS (" +
-		` SELECT 1 FROM "ModelVersion" ddmv WHERE ddmv."modelId" = m.id AND ddmv.status = 'Published'::"ModelStatus" AND ddmv."usageControl" != 'Download'::"ModelUsageControl" ` +
-		"${ hidePrivateModels || publicVersionsOnly ? Prisma.sql`AND ddmv.availability = 'Public'::\"Availability\"` : Prisma.empty } )` ); }"
+	head := strings.Replace(downloadDisabledHead, "(SELECT", "( SELECT", 1)
+	public := strings.TrimSuffix(strings.TrimPrefix(downloadDisabledPublic, downloadDisabledHead+" "), ")")
+	want := "if (downloadDisabled && isModerator) { AND.push( Prisma.sql`" + head +
+		" ${ hidePrivateModels || publicVersionsOnly ? Prisma.sql`" + public + "` : Prisma.empty } )` ); }"
 	if !strings.Contains(wsRun.ReplaceAllString(string(b), " "), want) {
 		t.Errorf("getModelsRaw no longer has\n%s", want)
 	}
