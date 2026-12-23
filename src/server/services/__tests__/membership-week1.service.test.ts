@@ -138,6 +138,7 @@ const run = (now: Date, overrides: Partial<MembershipWeek1Deps> = {}) =>
     write: db,
     now,
     getFlag: () => fake.flag,
+    isOptOutShown: async () => true,
     queryClickhouse: async <T extends object>(query: string) => {
       if (fake.failing && query.includes(fake.failing)) throw new Error('clickhouse down');
       const rows = query.includes('Membership bonus')
@@ -205,6 +206,16 @@ describe('week-1 membership nudge', () => {
     ]);
     expect(fake.notices).toMatchObject([{ url: '/generate', userIds: [1] }]);
     expect(fake.emails).toMatchObject([{ kind: 'idle', userId: 1 }]);
+  });
+
+  it('treats a returning member with no Postgres history as renewing, not new', async () => {
+    await member(1);
+    await member(2);
+    fake.earlier = [1];
+    fake.spenders = [1, 2];
+    await run(onDay(1), { enrolUntil: onDay(0) }); // a missed enrolment: 2 is too late on day 3
+    await run(onDay(3));
+    expect(await ledger()).toMatchObject([{ userId: 1, segment: 'idle' }]);
   });
 
   it('enrols nobody it could not check', async () => {
@@ -302,6 +313,26 @@ describe('week-1 membership nudge', () => {
     await run(onDay(2));
     expect(fake.notices).toHaveLength(1);
     expect(fake.emails).toEqual([]);
+  });
+
+  it('stops once the membership has ended', async () => {
+    await member(1);
+    await member(2);
+    await run(onDay(1));
+    await pg.exec(`UPDATE "CustomerSubscription" SET status = 'canceled' WHERE "userId" = 1`);
+    await run(onDay(3));
+    expect(fake.notices.filter((n) => n.sendId.includes('-d3-')).map((n) => n.userIds)).toEqual([
+      [2],
+    ]);
+  });
+
+  it.each([false, null])('sends nothing when the opt-out setting is hidden (%s)', async (shown) => {
+    await member(1);
+    await expect(run(onDay(1), { isOptOutShown: async () => shown })).rejects.toThrow(
+      'membership-tips'
+    );
+    expect(await enrolledIds()).toEqual([]);
+    expect(fake.notices).toEqual([]);
   });
 
   it('does nothing while the flag is off, and throws when it cannot be read', async () => {

@@ -1,3 +1,4 @@
+import { USER_ACTIVITY_SOURCES } from '~/server/clickhouse/activity-sources';
 import { clickhouse } from '~/server/clickhouse/client';
 import { createJob } from './job';
 
@@ -18,7 +19,7 @@ const LOOKBACK_HOURS = 3;
 
 // All four are ORDER BY time first (checked in `system.tables`, 2026-09-04), so every arm is a
 // primary-key range scan over a few hundred thousand rows rather than anything table-wide.
-const SOURCES = ['pageViews', 'views', 'reactions', 'userActivities'] as const;
+const SOURCES = USER_ACTIVITY_SOURCES;
 
 function insertSql(source: (typeof SOURCES)[number]) {
   // Only `pageViews` carries a country. The others stamp theirs at the epoch so it can never win the argMax.

@@ -1,7 +1,7 @@
 // Experiments on Flipt variant flags. Code owns each experiment's arms and default: a variant
 // key Flipt returns that is not listed here renders the default, so a typo in flag state can never
-// render an arm nobody built. (The week-1 nudge job skips such a user instead.) Arms change UI or
-// which tips are sent, never scoring, supply or eligibility.
+// render an arm nobody built. Arms change UI or which tips are sent, never scoring, supply or
+// eligibility.
 //
 // Keep a flag's distribution fixed for the life of an experiment: Flipt buckets on
 // hash(flagKey + userId), so editing the split moves users between arms. A new split is a new key.

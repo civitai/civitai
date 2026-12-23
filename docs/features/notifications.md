@@ -193,7 +193,8 @@ email-only checkbox (`systemEmailNotificationTypes`); its on-site notice is alwa
 - **Off until switched on:** the `KeyValue` row `notification-email-enabled` must hold JSON `true`.
   Delete it (or set `false`) to stop all per-notification email within a minute, no deploy needed.
   It does not stop the membership-tips email; turning the Flipt flag `exp-membership-week1-nudge` off
-  stops that at the next daily run.
+  stops that at the next daily run. The job also refuses to run while `membership-tips` is off, because
+  that flag shows the setting members opt out with.
 
 ### Weekly missed-notification digest
 

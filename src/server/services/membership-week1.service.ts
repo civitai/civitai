@@ -4,6 +4,7 @@ import type { FliptVariantDetail } from '@civitai/flipt';
 import type { SendSystemNoticesInput, SendSystemNoticesResult } from '@civitai/notifications';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
+import { USER_ACTIVITY_SOURCES } from '~/server/clickhouse/activity-sources';
 import { clickhouse } from '~/server/clickhouse/client';
 import { clickhouseTransactionTypeExclusionPredicate } from '~/server/clickhouse/transaction-type';
 import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
@@ -12,7 +13,7 @@ import {
   membershipWeek1Email,
   type MembershipWeek1EmailData,
 } from '~/server/email/templates/membershipWeek1.email';
-import { getFliptVariantDetailSync } from '~/server/flipt/client';
+import { getFliptVariantDetailSync, readFliptBoolean } from '~/server/flipt/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { notifications } from '~/server/notifications/client';
 import { getInfiniteImagesSchema } from '~/server/schema/image.schema';
@@ -155,9 +156,6 @@ async function getPriorSpenders(query: QueryClickhouse, grants: MembershipGrant[
   return new Set(rows.map((r) => Number(r.userId)));
 }
 
-// The sources of `user_activity_rollup` (user-activity-rollup.ts), which keeps only the last time.
-const ACTIVITY_SOURCES = ['pageViews', 'views', 'reactions', 'userActivities'] as const;
-
 /** Bitmask per user of the days (0-6 after their grant) they were active, over [from, to). */
 async function getActiveDays(
   query: QueryClickhouse,
@@ -167,7 +165,7 @@ async function getActiveDays(
   const bits = new Map<number, number>();
   if (!grants.length) return bits;
   // Serially: four concurrent scans of the busiest tables buy a daily job nothing.
-  for (const source of ACTIVITY_SOURCES) {
+  for (const source of USER_ACTIVITY_SOURCES) {
     const rows = await query<{ userId: number; day: number | string }>(`
       SELECT DISTINCT userId,
         intDiv(toInt64(toUnixTimestamp(time)) - ${grantSecondsSql(
@@ -248,6 +246,8 @@ export type MembershipWeek1Deps = {
   queryClickhouse: QueryClickhouse;
   /** The experiment flag for one user; `null` when it can't be read. */
   getFlag: (userId: number) => FliptVariantDetail | null;
+  /** Whether members can see the settings row that turns the tips off; `null` when it can't be read. */
+  isOptOutShown: () => Promise<boolean | null>;
   sendSystemNotices: (input: SendSystemNoticesInput) => Promise<SendSystemNoticesResult>;
   getThumbnails: (userId: number) => Promise<{ id: number; url: string }[]>;
   sendEmail: (data: MembershipWeek1EmailData, userId: number) => Promise<void>;
@@ -267,6 +267,7 @@ const defaultDeps = (): MembershipWeek1Deps => ({
   },
   getFlag: (userId) =>
     getFliptVariantDetailSync(fliptKey, String(userId), { userId: String(userId) }),
+  isOptOutShown: () => readFliptBoolean('membership-tips'),
   sendSystemNotices: notifications.sendSystemNotices,
   getThumbnails: getHeartedThumbnails,
   sendEmail: (data, userId) =>
@@ -354,13 +355,16 @@ async function enrol(deps: MembershipWeek1Deps, counts: Record<string, number>) 
   const candidates: (MembershipGrant & { segment: Segment })[] = [];
 
   // Each read fails closed: its members are skipped, never enrolled on a guess.
-  const maybeNew = grants.filter((g) => g.first && daysSince(g.grantAt, now) < IDLE_DAYS);
-  const renewed = grants.filter((g) => !g.first && daysSince(g.grantAt, now) === IDLE_DAYS);
+  const isIdleDay = (g: MembershipGrant) => daysSince(g.grantAt, now) === IDLE_DAYS;
+  const maybeNew = grants.filter((g) => g.first);
+  const renewed = grants.filter((g) => !g.first && isIdleDay(g));
   try {
     const earlier = await getEarlierMembers(queryClickhouse, maybeNew);
     for (const g of maybeNew) {
-      if (earlier.has(g.userId)) count('skipped:returning');
-      else candidates.push({ ...g, segment: 'new' });
+      if (!earlier.has(g.userId)) {
+        if (!isIdleDay(g)) candidates.push({ ...g, segment: 'new' });
+      } else if (isIdleDay(g)) renewed.push(g);
+      else count('waiting:returning');
     }
   } catch (e) {
     count('skipped:error', maybeNew.length);
@@ -446,6 +450,16 @@ async function sendDue(deps: MembershipWeek1Deps, counts: Record<string, number>
     .innerJoin('User as u', 'u.id', 'm.userId')
     .where('m.variant', '=', 'nudge')
     .where('m.grantAt', '>', utc(new Date(now.getTime() - TRACKED_DAYS * DAY_MS)))
+    // A membership refunded or ended since enrolment gets no more tips.
+    .where((eb) =>
+      eb.exists(
+        eb
+          .selectFrom('CustomerSubscription as cs')
+          .select('cs.userId')
+          .whereRef('cs.userId', '=', 'm.userId')
+          .where('cs.status', '=', 'active')
+      )
+    )
     .selectAll('m')
     .select((eb) => [
       'u.username',
@@ -542,6 +556,8 @@ export async function runMembershipWeek1Nudge(overrides: Partial<MembershipWeek1
   const gate = deps.getFlag(0);
   if (!gate) throw new Error(`${fliptKey} could not be read; nothing was enrolled or sent`);
   if (!gate.match) return { status: 'off' as const };
+  if (!(await deps.isOptOutShown()))
+    throw new Error('membership-tips is off or unreadable, so members could not turn the tips off');
 
   const counts: Record<string, number> = {};
   if (deps.now < deps.enrolUntil) await enrol(deps, counts);
