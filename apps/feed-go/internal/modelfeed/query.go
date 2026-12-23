@@ -118,6 +118,10 @@ type PageQuery struct {
 	// Downloadable is `downloadable` (Input.Downloadable): the page is held to the models with a
 	// Published version whose usageControl is Download, held to Public versions under HidePrivate.
 	Downloadable bool
+	// DownloadDisabled is `downloadDisabled` (Input.DownloadDisabled): with IsModerator the page is held
+	// to the models with a Published version whose usageControl is not Download, held to Public versions
+	// under HidePrivate; without it, it adds nothing.
+	DownloadDisabled bool
 	// NameQuery is getModelsRaw's `nameQuery` (Input.NameQuery): the creator's or the collection's models
 	// whose name contains it, case-insensitively (`m."name" ILIKE ilikeContains(nameQuery)`). "" = none.
 	NameQuery string
@@ -246,6 +250,23 @@ func downloadableSQL(publicOnly bool) string {
         WHERE dmv."modelId" = m.id
           AND dmv.status = 'Published'::"ModelStatus"
           AND dmv."usageControl" = 'Download'::"ModelUsageControl"` + public + `
+      )`
+}
+
+// downloadDisabledSQL is getModelsRaw's Download Disabled clause (`if (downloadDisabled && isModerator)`,
+// after downloadable): a Published version of the model whose usageControl is not Download, held to
+// Public versions when publicOnly, as downloadableSQL is. It binds nothing.
+func downloadDisabledSQL(publicOnly bool) string {
+	public := ""
+	if publicOnly {
+		public = `
+          AND ddmv.availability = 'Public'::"Availability"`
+	}
+	return `EXISTS (
+        SELECT 1 FROM "ModelVersion" ddmv
+        WHERE ddmv."modelId" = m.id
+          AND ddmv.status = 'Published'::"ModelStatus"
+          AND ddmv."usageControl" != 'Download'::"ModelUsageControl"` + public + `
       )`
 }
 
@@ -841,6 +862,9 @@ func (q *PageQuery) build(legs []string) (SQL, error) {
 	}
 	if q.Downloadable {
 		and = append(and, downloadableSQL(q.HidePrivate))
+	}
+	if q.DownloadDisabled && q.IsModerator {
+		and = append(and, downloadDisabledSQL(q.HidePrivate))
 	}
 	// `isFeatured`: `mm."modelId" IN (${Prisma.join(featured ids)})`. The `int8[]` cast keeps its text
 	// apart from the other id lists'.

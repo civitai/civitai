@@ -1309,6 +1309,7 @@
       "isFeatured",
       "poiOnly",
       "minorOnly",
+      "downloadDisabled",
       "nsfw",
       "primaryFileOnly"
     ],
@@ -2316,6 +2317,14 @@
         ],
         "message": "Invalid input: expected boolean, received array"
       },
+      "downloadDisabled": {
+        "expected": "boolean",
+        "code": "invalid_type",
+        "path": [
+          "downloadDisabled"
+        ],
+        "message": "Invalid input: expected boolean, received array"
+      },
       "nsfw": {
         "code": "invalid_union",
         "errors": [
@@ -2958,6 +2967,14 @@
         "code": "invalid_type",
         "path": [
           "minorOnly"
+        ],
+        "message": "Invalid input: expected boolean, received string"
+      },
+      "downloadDisabled": {
+        "expected": "boolean",
+        "code": "invalid_type",
+        "path": [
+          "downloadDisabled"
         ],
         "message": "Invalid input: expected boolean, received string"
       },
@@ -3865,6 +3882,7 @@
       "cursor",
       "disableMinor",
       "disablePoi",
+      "downloadDisabled",
       "downloadable",
       "earlyAccess",
       "excludedImageIds",

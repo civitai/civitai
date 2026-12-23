@@ -14,7 +14,7 @@ import (
 // The Download Available models live in 3_107_000..3_107_999. Each page below is held to them
 // (OnlyModelIDs), so no other test's rows reach it, and they are removed afterwards.
 const (
-	dlDownload        = 3107001 // one downloadable version
+	dlDownload        = 3107001 // one downloadable version; its generation-only ones are a Draft and a Private
 	dlGenerationOnly  = 3107002 // every version is generation-only
 	dlInternalOnly    = 3107003 // on-site generation only
 	dlMixed           = 3107004 // a generation-only version beside a downloadable one
@@ -40,7 +40,8 @@ func integSeedDownloadable(t *testing.T, pool *pgxpool.Pool) {
 		INSERT INTO "ModelMetric" ("modelId", "userId", "thumbsUpCount", "nsfwLevel", status, availability, "lastVersionAt")
 		  SELECT i, 3107901, 3108000 - i, 1, 'Published', 'Public', '2026-06-01 00:00:00' FROM generate_series(3107001, 3107007) i;
 		INSERT INTO "ModelVersion" (id, "modelId", status, availability, "usageControl") VALUES
-		  (3107101, 3107001, 'Published', 'Public', 'Download'),
+		  (3107101, 3107001, 'Published', 'Public', 'Download'), (3107111, 3107001, 'Draft', 'Public', 'Generation'),
+		  (3107121, 3107001, 'Published', 'Private', 'Generation'),
 		  (3107102, 3107002, 'Published', 'Public', 'Generation'),
 		  (3107103, 3107003, 'Published', 'Public', 'InternalGeneration'),
 		  (3107104, 3107004, 'Published', 'Public', 'Generation'), (3107114, 3107004, 'Published', 'Public', 'Download'),
@@ -66,4 +67,21 @@ func TestIntegrationModelDownloadable(t *testing.T) {
 	integWant(t, "no filter", page(false, true), downloadableModels)
 	integWant(t, "downloadable, private hidden", page(true, true), []int{dlDownload, dlMixed})
 	integWant(t, "downloadable, private shown", page(true, false), []int{dlDownload, dlMixed, dlPrivateDownload})
+}
+
+// Download Disabled over the same rows, for a moderator: any Published version that is not Download
+// keeps the model, a Private one only where private models are shown.
+func TestIntegrationModelDownloadDisabled(t *testing.T) {
+	pool := integtest.Postgres(t)
+	integSeedDownloadable(t, pool)
+	page := func(moderator, hidePrivate bool) []int {
+		ids := integIDs(integPage(t, pool, PageQuery{Take: 50, Sort: SortHighestRated, BrowsingLevel: 1, ViewerID: 3107902,
+			IsModerator: moderator, HidePrivate: hidePrivate, OnlyModelIDs: downloadableModels, DownloadDisabled: true}))
+		slices.Sort(ids)
+		return ids
+	}
+	integWant(t, "moderator, private hidden", page(true, true), []int{dlGenerationOnly, dlInternalOnly, dlMixed,
+		dlDraftDownload, dlPrivateDownload, dlExternalOnly})
+	integWant(t, "moderator, private shown", page(true, false), downloadableModels)
+	integWant(t, "not a moderator", page(false, true), downloadableModels)
 }
