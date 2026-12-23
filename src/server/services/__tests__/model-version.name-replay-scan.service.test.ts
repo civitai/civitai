@@ -200,7 +200,16 @@ describe('upsertModelVersion — a concurrent edit of the scanned fields', () =>
     expect(mockTx.modelVersion.update).not.toHaveBeenCalled();
   });
 
-  it('refuses when words were added to a NULL-words row meanwhile', async () => {
+  it('refuses when the words were cleared to NULL meanwhile', async () => {
+    const stored = { name: 'v1', trainedWords: ['alpha'] };
+    seed({ name: 'v1', trainedWords: null } as never);
+    dbMock.dbWrite.modelVersion.findUnique.mockResolvedValue(stored);
+
+    await expect(edit({ ...stored })).rejects.toThrow('changed while you were saving');
+    expect(mockTx.modelVersion.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses when words were added meanwhile to a row stored with none', async () => {
     const stored = { name: 'v1', trainedWords: [] as string[] };
     seed({ name: 'v1', trainedWords: ['added meanwhile'] } as never);
     dbMock.dbWrite.modelVersion.findUnique.mockResolvedValue(stored);
