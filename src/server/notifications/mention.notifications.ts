@@ -42,7 +42,7 @@ export const liveCommentCreatedOrEditedSince = (lastSent: string) =>
 export const modelDescriptionPublishedOrEditedSince = (lastSent: string) =>
   `(m."publishedAt" > ${since(lastSent)} OR m."updatedAt" > ${since(lastSent)})`;
 
-// Bounds how many people one article or post can notify, at about double the most one had named (51).
+// Bounds how many people one article or post can notify. civitai/civitai#12970 has the counts it was chosen from.
 export const MENTION_CAP = 100;
 
 /**
