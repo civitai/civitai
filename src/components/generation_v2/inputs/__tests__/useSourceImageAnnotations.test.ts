@@ -21,15 +21,16 @@ vi.mock('~/hooks/useCurrentUser', () => ({
   useCurrentUser: () => ({ id: 1, isModerator: false }),
 }));
 const ORCH = 'https://orchestration-new.civitai.com/v2/consumer/blobs';
-const aiVerdicts: Record<string, boolean | undefined> = {
-  [`${ORCH}/partner.jpg`]: true,
-  [`${ORCH}/unscanned.jpg`]: undefined,
+const verdictHeaders: Record<string, Record<string, string>> = {
+  [`${ORCH}/partner.jpg`]: { 'X-NSFW-Level': 'PG', 'X-AI-Verdict': 'true' },
+  [`${ORCH}/unscanned.jpg`]: { 'X-NSFW-Level': 'PG' },
 };
 withMeta.add(`${ORCH}/unscanned.jpg`);
+vi.stubGlobal(
+  'fetch',
+  async (url: string) => new Response(null, { status: 204, headers: verdictHeaders[url] })
+);
 
-vi.mock('~/components/ImageGeneration/utils/unratedOutputRefetch', () => ({
-  readBlobVerdict: async (url: string) => ({ nsfwLevel: 'pg', aiVerdict: aiVerdicts[url] }),
-}));
 vi.mock('~/utils/file-utils', () => ({
   fetchBlobAsFile: async (url: string) => new File([''], url),
 }));
