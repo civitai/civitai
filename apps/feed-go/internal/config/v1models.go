@@ -139,7 +139,8 @@ type V1Models struct {
 	// The credential is read only with FEED_GO_V1_MODELS_SERVE_CREDENTIAL; without it this is inert.
 	AnswerKeyOwnListNoSession bool
 	// AnswerMalformedKey is FEED_GO_V1_MODELS_ANSWER_MALFORMED_KEY (default off): on the PUBLIC
-	// `GET /api/v1/models` route, an Authorization bearer holding a tab or a non-ASCII byte is decided as
+	// `GET /api/v1/models` route, an Authorization bearer still holding a tab or a non-ASCII byte once JS-trimmed (the app hashes
+	// `key.trim()`) is decided as
 	// a key with no ApiKey row (auth.ListOptions.MalformedKey; answered as signed out with
 	// FEED_GO_V1_ANSWER_UNKNOWN_KEY, an own list then as with no user under
 	// FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION) instead of handed back (`bearer-malformed`).

@@ -5745,10 +5745,14 @@ switch, default off:
   `Retry-After: 2`, `nodeanswer.V1ModelsSearchOverloaded`). The app made its search and answered only a
   failed one so; this is the closest answer it gave, not the one it would have given here.
 - **`FEED_GO_V1_MODELS_ANSWER_MALFORMED_KEY`** (`bearer-malformed`). An Authorization bearer holding a
-  tab or a non-ASCII byte (the only bytes outside printable ASCII a header value delivers) is decided as a
+  tab or a non-ASCII byte (the only bytes outside printable ASCII a header value delivers) still there once
+  JS-trimmed is decided as a
   key with no ApiKey row (class `miss`, `auth.UnknownKey`): the app hashed it like any key and found no
   row (keys are generated printable ASCII), so no session. With `FEED_GO_V1_ANSWER_UNKNOWN_KEY` that is
-  the signed-out body, and an own list is `noSessionOwnList`'s answer. A `?token=` is not decided so.
+  the signed-out body, and an own list is `noSessionOwnList`'s answer. The app hashed `key.trim()`
+  (getSessionFromBearerToken), so a tab or NBSP (latin-1 0xa0) only AROUND a well-formed key was trimmed
+  away and the key authenticated: that stays the `bearer-malformed` hand-back (`auth.jsTrimLatin1`). A
+  `?token=` is not decided so.
 
 `v1-models-key-own-list` (an OAuth client's key or `Access` token, class `uncacheable`, naming an own
 list) is not answered: the handler searched as that key's user under its scope, which needs the user and

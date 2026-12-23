@@ -17,8 +17,10 @@ import (
 // getSessionFromBearerToken found no row: no session, so the signed-out body, and for `favorites` /
 // `hidden` the authedOnlyOptions 401. Here it is decided as the unknown key it is
 // (FEED_GO_V1_ANSWER_UNKNOWN_KEY, then FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION for an own
-// list). Off, or with the unknown-key answer off, it is the `bearer-malformed` hand-back it was; a
-// `?token=` is never decided so. Red at the base: `bearer-malformed` in every row.
+// list). Only a key still malformed once JS-trimmed: Node hashed `key.trim()`, so a tab or NBSP around
+// a well-formed key authenticated there and stays the `bearer-malformed` hand-back here. Off, or with
+// the unknown-key answer off, it is the `bearer-malformed` hand-back it was; a `?token=` is never
+// decided so. Red at the base: `bearer-malformed` in every row.
 func TestServeV1ModelsListMalformedKey(t *testing.T) {
 	const list = "/api/v1/models?limit=2"
 	cases := []struct {
@@ -31,6 +33,14 @@ func TestServeV1ModelsListMalformedKey(t *testing.T) {
 		{"a tab inside, on", list, "Bearer k-r\tad", true, true, http.StatusOK, `{"items":[{"id":1}],"metadata":{}}`, ""},
 		{"hidden, on: the 401", list + "&hidden=true", "Bearer k-r\xe9ad", true, true, http.StatusUnauthorized, nodeanswer.UnauthorizedBody, ""},
 		{"favorites, on: the 401", list + "&favorites=true", "Bearer k-r\xe9ad", true, true, http.StatusUnauthorized, nodeanswer.UnauthorizedBody, ""},
+		// getSessionFromBearerToken hashes key.trim(): a tab or NBSP around a well-formed key is trimmed
+		// away and the key authenticates in Node, so it is never answered signed out here.
+		{"leading tab around a valid-shaped key, on", list, "Bearer \tk-read", true, true, http.StatusTeapot, "", "bearer-malformed"},
+		{"trailing tab around a valid-shaped key, on", list, "Bearer k-read\t", true, true, http.StatusTeapot, "", "bearer-malformed"},
+		{"leading 0xa0 around a valid-shaped key, on", list, "Bearer \xa0k-read", true, true, http.StatusTeapot, "", "bearer-malformed"},
+		{"trailing 0xa0 around a valid-shaped key, on", list, "Bearer k-read\xa0", true, true, http.StatusTeapot, "", "bearer-malformed"},
+		{"0xa0 around a malformed key, on: still a miss", list, "Bearer \xa0k-r\xe9ad\t", true, true, http.StatusOK, `{"items":[{"id":1}],"metadata":{}}`, ""},
+		{"a UTF-8 NBSP after a valid-shaped key, on: 0xc2 stays", list, "Bearer k-read\xc2\xa0", true, true, http.StatusOK, `{"items":[{"id":1}],"metadata":{}}`, ""},
 		{"off", list, "Bearer k-r\xe9ad", false, true, http.StatusTeapot, "", "bearer-malformed"},
 		{"on, the unknown-key answer off", list, "Bearer k-r\xe9ad", true, false, http.StatusTeapot, "", "bearer-malformed"},
 		{"a ?token=, on", list + "&token=k-r%E9ad", "", true, true, http.StatusTeapot, "", "bearer-malformed"},

@@ -1982,7 +1982,7 @@ func run(log *slog.Logger) error {
 		V1ModelsServeOwnList: mc.ServeOwnList,
 		// FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION: an own list from a credential with no session.
 		V1ModelsAnswerKeyOwnListNoSession: mc.AnswerKeyOwnListNoSession,
-		// FEED_GO_V1_MODELS_ANSWER_MALFORMED_KEY: a tab or non-ASCII header bearer read as an unknown key.
+		// FEED_GO_V1_MODELS_ANSWER_MALFORMED_KEY: a header bearer still malformed once JS-trimmed read as an unknown key.
 		V1ModelsAnswerMalformedKey: mc.AnswerMalformedKey,
 		RestScopeEnforce:           mc.RestScopeEnforce,
 		// The images route's API keys: the shadow's and the public route's switches, apart.

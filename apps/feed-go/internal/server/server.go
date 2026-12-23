@@ -804,7 +804,8 @@ type Server struct {
 	// exactly as before it existed.
 	V1ModelsAnswerKeyOwnListNoSession bool
 	// V1ModelsAnswerMalformedKey is FEED_GO_V1_MODELS_ANSWER_MALFORMED_KEY (default off): on the PUBLIC
-	// `GET /api/v1/models` route, an Authorization bearer holding a tab or a non-ASCII byte is decided as
+	// `GET /api/v1/models` route, an Authorization bearer still holding a tab or a non-ASCII byte once JS-trimmed (the app hashes
+	// `key.trim()`) is decided as
 	// a key with no ApiKey row (auth.ListOptions.MalformedKey) instead of `bearer-malformed`. Off, the
 	// route behaves exactly as before it existed.
 	V1ModelsAnswerMalformedKey bool

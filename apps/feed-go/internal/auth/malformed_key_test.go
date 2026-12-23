@@ -14,3 +14,17 @@ func TestHeaderDeliveredToken(t *testing.T) {
 		}
 	}
 }
+
+// jsTrimLatin1 is JS's trim over latin-1 characters: tab, LF, VT, FF, CR, space and 0xa0 off both ends,
+// nothing inside, and 0x85 (no JS whitespace) kept.
+func TestJSTrimLatin1(t *testing.T) {
+	for in, want := range map[string]string{
+		"\tk-read": "k-read", "k-read\t": "k-read", "\xa0k-read": "k-read", "k-read\xa0": "k-read",
+		" \t\xa0\r\n\v\fk-read\xa0\t ": "k-read", "k-r\tad": "k-r\tad", "\x85k-read": "\x85k-read",
+		"k-read\xc2\xa0": "k-read\xc2", "\t\xa0": "",
+	} {
+		if got := jsTrimLatin1(in); got != want {
+			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
+	}
+}
