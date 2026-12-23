@@ -1,0 +1,43 @@
+{
+  "name": "null-data",
+  "request": {
+    "input": "{\"json\":{\"ids\":[61,62],\"authed\":true}}"
+  },
+  "redis": {
+    "packed:caches:cosmetics2:61": {
+      "value": {
+        "id": 61,
+        "name": "cosmetic 61",
+        "type": "Sticker",
+        "data": null,
+        "source": "Purchase",
+        "flags": 0,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAHomlkPaRuYW1lq2Nvc21ldGljIDYxpHR5cGWnU3RpY2tlcqRkYXRhwKZzb3VyY2WoUHVyY2hhc2WlZmxhZ3MAqGNhY2hlZEF01v9rK9Pg"
+    },
+    "packed:caches:cosmetics2:62": {
+      "value": {
+        "id": 62,
+        "name": "cosmetic 62",
+        "type": "Sticker",
+        "data": {
+          "slug": "kept",
+          "url": "https://images.example/kept.png"
+        },
+        "source": "Purchase",
+        "flags": 0,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAHomlkPqRuYW1lq2Nvc21ldGljIDYypHR5cGWnU3RpY2tlcqRkYXRh3gACpHNsdWeka2VwdKN1cmy/aHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS9rZXB0LnBuZ6Zzb3VyY2WoUHVyY2hhc2WlZmxhZ3MAqGNhY2hlZEF01v9rK9Pg"
+    }
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[{\"id\":62,\"name\":\"cosmetic 62\",\"slug\":\"kept\",\"url\":\"https://images.example/kept.png\",\"animated\":null,\"anchor\":null,\"contentScale\":1}],\"meta\":{\"values\":{\"0.animated\":[\"undefined\"],\"0.anchor\":[\"undefined\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[1],{\\\"id\\\":2,\\\"name\\\":3,\\\"slug\\\":4,\\\"url\\\":5,\\\"animated\\\":-1,\\\"anchor\\\":-1,\\\"contentScale\\\":6},62,\\\"cosmetic 62\\\",\\\"kept\\\",\\\"https://images.example/kept.png\\\",1]\"}}"
+  }
+}

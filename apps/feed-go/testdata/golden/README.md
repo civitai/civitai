@@ -480,6 +480,34 @@ same fixtures.
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-check-notifications.mjs   # from the repo root
 ```
 
+## site-chrome
+
+`site-chrome/*.json` hold the page-chrome procedures (DESIGN.md §39; `bug.getLatest` fixtures carry the
+findFirst arguments, the statement's arguments and the row instead of a cache value), written by
+`gen-site-chrome.mjs`: per fixture the procedure, the instant, the cache value it reads (`live-now` as its
+string; `site-status` as JSON and as msgpackr-packed base64) and Node's answer as superjson and devalue.
+getLiveNow's comparison and currentDot are transcriptions;
+`src/server/services/__tests__/site-chrome.feed-go-golden.test.ts` runs the real services over the same
+values at the same instant and requires the same bytes. `internal/server/sitechrome_golden_test.go` holds
+feed-go's public routes to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-site-chrome.mjs   # from the repo root
+```
+
+## sticker-cosmetics
+
+`sticker-cosmetics/*.json` hold `cosmetic.getSticker` (DESIGN.md §40), written by
+`gen-sticker-cosmetics.mjs`: per fixture the input, the cosmetic cache entries
+(`packed:caches:cosmetics2:<id>`, as JSON and as msgpackr-packed base64) and Node's answer as superjson and
+devalue. Every id is answered by the cache. `src/server/services/__tests__/sticker-cosmetics.feed-go-golden.test.ts`
+runs the real service over the same entries; `internal/server/stickercosmetics_golden_test.go` holds the
+route to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-sticker-cosmetics.mjs   # from the repo root
+```
+
 ## active-sales
 
 `active-sales/*.json` hold `model.getActiveSales` (DESIGN.md §28), written by `gen-active-sales.mjs`: per

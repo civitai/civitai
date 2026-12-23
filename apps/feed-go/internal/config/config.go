@@ -273,6 +273,20 @@ type Config struct {
 	// `user.checkNotifications` on the public route (DESIGN.md §35). Off, every request there is the
 	// `check-notifications-off` fallback, proxied to the Node app unchanged.
 	ServeCheckNotifications bool
+	// ServeLiveNow is FEED_GO_SERVE_LIVE_NOW (default off): compute `system.getLiveNow` on the public
+	// route (DESIGN.md §39). Off, every request there is the `live-now-off` fallback, proxied to the Node
+	// app unchanged.
+	ServeLiveNow bool
+	// ServeSiteStatus is FEED_GO_SERVE_SITE_STATUS (default off): compute `system.getSiteStatus` on the
+	// public route (DESIGN.md §39). Off, every request there is the `site-status-off` fallback.
+	ServeSiteStatus bool
+	// ServeBugLatest is FEED_GO_SERVE_BUG_LATEST (default off): compute `bug.getLatest` on the public route
+	// (DESIGN.md §39). Off, every request there is the `bug-latest-off` fallback.
+	ServeBugLatest bool
+	// ServeStickerCosmetics is FEED_GO_SERVE_STICKER_COSMETICS (default off): compute
+	// `cosmetic.getSticker` on the public route (DESIGN.md §40). Off, every request there is the
+	// `sticker-cosmetics-off` fallback.
+	ServeStickerCosmetics bool
 	// NotificationsEndpoint and NotificationsToken are NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN
 	// (the same vars as the Node app): the notification service user.checkNotifications reads its
 	// unread counts from, and its shared producer token. Only the count is ever called with them
@@ -1261,6 +1275,10 @@ func Load() (*Config, error) {
 		GenerationDataServeOAuthKey:      boolEnv("FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY", false),
 		ServePlacementSpace:              boolEnv("FEED_GO_SERVE_PLACEMENT_SPACE", false),
 		ServeCheckNotifications:          boolEnv("FEED_GO_SERVE_CHECK_NOTIFICATIONS", false),
+		ServeLiveNow:                     boolEnv("FEED_GO_SERVE_LIVE_NOW", false),
+		ServeSiteStatus:                  boolEnv("FEED_GO_SERVE_SITE_STATUS", false),
+		ServeBugLatest:                   boolEnv("FEED_GO_SERVE_BUG_LATEST", false),
+		ServeStickerCosmetics:            boolEnv("FEED_GO_SERVE_STICKER_COSMETICS", false),
 		NotificationsEndpoint:            os.Getenv("NOTIFICATIONS_ENDPOINT"),
 		NotificationsToken:               os.Getenv("NOTIFICATIONS_TOKEN"),
 		UserCreatorServeSSR:              boolEnv("FEED_GO_USER_CREATOR_SERVE_SSR", false),

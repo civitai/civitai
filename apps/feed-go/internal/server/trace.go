@@ -149,6 +149,14 @@ func PublicEndpoint(path string) string {
 		return EndpointPlacementSpace
 	case ProcedureCheckNotifications:
 		return EndpointCheckNotifications
+	case ProcedureLiveNow:
+		return EndpointLiveNow
+	case ProcedureSiteStatus:
+		return EndpointSiteStatus
+	case ProcedureBugLatest:
+		return EndpointBugLatest
+	case ProcedureStickerCosmetics:
+		return EndpointStickerCosmetics
 	case ProcedureGenerationData:
 		return EndpointGenerationData
 	case ProcedureAssociated:

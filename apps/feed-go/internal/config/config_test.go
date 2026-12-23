@@ -1028,6 +1028,67 @@ func TestLoadServeCheckNotificationsDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_SERVE_LIVE_NOW and FEED_GO_SERVE_SITE_STATUS are each off unless set to a true value, and
+// neither reads the other (DESIGN.md §39).
+func TestLoadServeSiteChromeDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_LIVE_NOW", in)
+		t.Setenv("FEED_GO_SERVE_SITE_STATUS", "")
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeLiveNow != want || c.ServeSiteStatus {
+			t.Errorf("FEED_GO_SERVE_LIVE_NOW=%q -> live %v status %v, want %v false", in, c.ServeLiveNow, c.ServeSiteStatus, want)
+		}
+		t.Setenv("FEED_GO_SERVE_LIVE_NOW", "")
+		t.Setenv("FEED_GO_SERVE_SITE_STATUS", in)
+		if c, err = Load(); err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeSiteStatus != want || c.ServeLiveNow {
+			t.Errorf("FEED_GO_SERVE_SITE_STATUS=%q -> status %v live %v, want %v false", in, c.ServeSiteStatus, c.ServeLiveNow, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_BUG_LATEST is off unless set to a true value (DESIGN.md §39).
+func TestLoadServeBugLatestDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_BUG_LATEST", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeBugLatest != want {
+			t.Errorf("FEED_GO_SERVE_BUG_LATEST=%q -> %v, want %v", in, c.ServeBugLatest, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_STICKER_COSMETICS is off unless set to a true value (DESIGN.md §40).
+func TestLoadServeStickerCosmeticsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_STICKER_COSMETICS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeStickerCosmetics != want {
+			t.Errorf("FEED_GO_SERVE_STICKER_COSMETICS=%q -> %v, want %v", in, c.ServeStickerCosmetics, want)
+		}
+	}
+}
+
 // NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN are read under the Node app's names, as they are; unset
 // they are empty (the route is then unconfigured, never a default endpoint).
 func TestLoadNotificationsEndpointAndToken(t *testing.T) {

@@ -1,0 +1,36 @@
+{
+  "name": "bug-latest-green-none",
+  "procedure": "bug.getLatest",
+  "now": "2026-12-23T15:00:00.000Z",
+  "domain": "green",
+  "redis": {},
+  "db": {
+    "findFirstArgs": {
+      "select": {
+        "updatedAt": true
+      },
+      "where": {
+        "disabled": false,
+        "publishedAt": {
+          "lte": {
+            "$date": "2026-12-23T15:00:00.000Z"
+          },
+          "not": null
+        },
+        "resolvedAt": null,
+        "domain": {
+          "hasSome": ["all", "green"]
+        }
+      },
+      "orderBy": {
+        "updatedAt": "desc"
+      }
+    },
+    "sqlArgs": ["2026-12-23T15:00:00.000Z", ["all", "green"]],
+    "row": null
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":0}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[0]\"}}"
+  }
+}

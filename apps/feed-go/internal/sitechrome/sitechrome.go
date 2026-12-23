@@ -1,0 +1,222 @@
+// Package sitechrome answers three of the page-chrome tRPC reads every page of the web app makes: the
+// header's live indicator (`system.getLiveNow`, getLiveNow in src/server/services/system-cache.ts),
+// the footer's status dot (`system.getSiteStatus`, getSiteStatus in
+// src/server/services/site-status.service.ts), each one GET of one key of the cache cluster, and the
+// footer's bug dot (`bug.getLatest`, getLatestBugUpdate in src/server/services/bug.service.ts), one
+// replica statement per domain per minute. Each is the same for every viewer. Nothing is written.
+// DESIGN.md §39.
+package sitechrome
+
+import (
+	"context"
+	"errors"
+	"math"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
+)
+
+// LiveNowKey is REDIS_KEYS.LIVE_NOW (packages/civitai-redis/src/client.ts): `'true'` or `'false'`, a
+// plain string written by setLiveNow.
+const LiveNowKey = "live-now"
+
+// SiteStatusKey is REDIS_KEYS.SITE_STATUS: a msgpack-packed SiteStatusState written by pollSiteStatus
+// (`redis.packed.set`, no compression).
+const SiteStatusKey = "site-status"
+
+// SiteStatusStaleMS is SITE_STATUS_STALE_MS (src/shared/utils/site-status.ts): past it since the last
+// read the poller recorded, the dot is no longer shown.
+const SiteStatusStaleMS = 10 * 60 * 1000
+
+// Hand-back reasons of this package.
+const (
+	// ReasonLiveNowRead: the live-now GET failed (not a missing key). Node's read rejects and the
+	// procedure answers a 500; the app answers it here too.
+	ReasonLiveNowRead = "live-now-read"
+	// ReasonSiteStatusRead: the site-status GET failed (not a missing key). Node's read rejects (500).
+	ReasonSiteStatusRead = "site-status-read"
+	// ReasonSiteStatusValue: a site-status value this port does not read as Node does: not msgpack
+	// (Node's safeUnpack reads it as null and EVICTS the key, a write this service never makes), not a
+	// map, a `checkedAt` that is not a finite number, or a `dot` that is absent or not one of the
+	// writer's values (`red`, `yellow`, null).
+	ReasonSiteStatusValue = "site-status-value"
+)
+
+// Reasons are every hand-back reason this package returns, for the route's seeded series.
+var Reasons = []string{ReasonLiveNowRead, ReasonSiteStatusRead, ReasonSiteStatusValue, ReasonBugLatestRead}
+
+// Deps reads the cache cluster. Prefix is CACHE_KEY_PREFIX (empty in production; the same prefix the
+// packed reader takes): REDIS_KEYS is prefixed as a whole (applyCacheKeyPrefix).
+type Deps struct {
+	Redis  redis.UniversalClient
+	Prefix string
+}
+
+// LiveNow is getLiveNow: the key's value is exactly `true`. A missing key is false; any other value
+// (`false`, empty, anything) is false too, as `cachedLiveNow === 'true'` reads it.
+//
+// Node memoizes the read per process for 5 s (LIVE_NOW_INPROC_TTL_MS); this reads it on every call, so
+// a flip shows here up to 5 s before a warm Node pod shows it.
+func LiveNow(ctx context.Context, d *Deps) (bool, error) {
+	v, err := d.Redis.Get(ctx, d.Prefix+LiveNowKey).Result()
+	if errors.Is(err, redis.Nil) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fallback.Wrap(ReasonLiveNowRead, err)
+	}
+	return v == "true", nil
+}
+
+// SiteStatus is getSiteStatus at nowMS (epoch milliseconds): `{ dot: currentDot(state, now) }`, where
+// state is the packed SiteStatusState (null when the key is missing). currentDot is null without a
+// state or once `now - checkedAt > SITE_STATUS_STALE_MS`, else the state's dot.
+func SiteStatus(ctx context.Context, d *Deps, nowMS int64) (superjson.Object, error) {
+	b, err := d.Redis.Get(ctx, d.Prefix+SiteStatusKey).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return dotAnswer(nil), nil
+	}
+	if err != nil {
+		return nil, fallback.Wrap(ReasonSiteStatusRead, err)
+	}
+	dot, err := CurrentDot(b, nowMS)
+	if err != nil {
+		return nil, err
+	}
+	return dotAnswer(dot), nil
+}
+
+// CurrentDot is currentDot over one packed SiteStatusState: nil (JS null) or "red" / "yellow".
+func CurrentDot(packed []byte, nowMS int64) (any, error) {
+	v, err := hydrate.Unpack(packed)
+	if err != nil {
+		return nil, fallback.Wrap(ReasonSiteStatusValue, err)
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, fallback.Newf(ReasonSiteStatusValue, "a %T, not a map", v)
+	}
+	checkedAt, ok := finite(m["checkedAt"])
+	if !ok {
+		return nil, fallback.New(ReasonSiteStatusValue)
+	}
+	raw, present := m["dot"]
+	if !present {
+		return nil, fallback.New(ReasonSiteStatusValue)
+	}
+	var dot any
+	switch raw {
+	case nil:
+	case "red", "yellow":
+		dot = raw
+	default:
+		return nil, fallback.New(ReasonSiteStatusValue)
+	}
+	// isStale: `now - state.checkedAt > SITE_STATUS_STALE_MS`, in doubles as JS computes it.
+	if float64(nowMS)-checkedAt > SiteStatusStaleMS {
+		return nil, nil
+	}
+	return dot, nil
+}
+
+// finite is a msgpack number as the JS number it unpacks to, ok only when it is finite.
+func finite(v any) (float64, bool) {
+	var f float64
+	switch n := v.(type) {
+	case int64:
+		f = float64(n)
+	case uint64:
+		f = float64(n)
+	case float64:
+		f = n
+	default:
+		return 0, false
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false
+	}
+	return f, true
+}
+
+// dotAnswer is the procedure's `{ dot }`.
+func dotAnswer(dot any) superjson.Object {
+	return superjson.Object{{Key: "dot", Val: dot}}
+}
+
+// ---- bug.getLatest ----------------------------------------------------------------------------------
+
+// Querier is the replica pool (a *pgxpool.Pool in production).
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// LatestBugSQL is getLatestBugUpdate's Prisma findFirst (src/server/services/bug.service.ts) as SQL:
+// the newest `updatedAt` of a bug that is not disabled, published at or before now, unresolved, and
+// whose `domain` overlaps the request's (`hasSome`: [all] with no domain, else [all, domain]). $1 is
+// the instant (UTC), $2 the domain list.
+const LatestBugSQL = `SELECT "updatedAt" FROM "Bug" WHERE "disabled" = false AND "publishedAt" <= $1 AND "publishedAt" IS NOT NULL AND "resolvedAt" IS NULL AND "domain" && $2::text[]::"DomainColor"[] ORDER BY "updatedAt" DESC LIMIT 1`
+
+// LatestBugTTL is LATEST_BUG_UPDATE_INPROC_TTL_MS (CacheTTL.xs, 60 s): Node memoizes each domain's
+// answer per process for this long; this service does the same.
+const LatestBugTTL = 60 * time.Second
+
+// ReasonBugLatestRead: the statement failed. Node's findFirst rejects (500); the app answers it.
+const ReasonBugLatestRead = "bug-latest-read"
+
+// BugDeps reads the replica, behind a per-process memo per domain.
+type BugDeps struct {
+	Replica Querier
+
+	mu   sync.Mutex
+	memo map[string]bugMemo
+}
+
+type bugMemo struct {
+	v     int64
+	until time.Time
+}
+
+// LatestBug is getLatestBugUpdate({ domain }) at now: the newest qualifying bug's `updatedAt` in epoch
+// milliseconds, 0 when there is none. domain is "" (no color: the statement matches `all` only) or a
+// DomainColor. A successful answer is memoized for LatestBugTTL per domain; a failure is not.
+func LatestBug(ctx context.Context, d *BugDeps, domain string, now time.Time) (int64, error) {
+	d.mu.Lock()
+	if m, ok := d.memo[domain]; ok && now.Before(m.until) {
+		d.mu.Unlock()
+		return m.v, nil
+	}
+	d.mu.Unlock()
+	domains := []string{"all"}
+	if domain != "" {
+		domains = append(domains, domain)
+	}
+	rows, err := d.Replica.Query(ctx, LatestBugSQL, now.UTC(), domains)
+	if err != nil {
+		return 0, fallback.Wrap(ReasonBugLatestRead, err)
+	}
+	defer rows.Close()
+	var v int64
+	if rows.Next() {
+		var at time.Time
+		if err := rows.Scan(&at); err != nil {
+			return 0, fallback.Wrap(ReasonBugLatestRead, err)
+		}
+		v = at.UnixMilli()
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fallback.Wrap(ReasonBugLatestRead, err)
+	}
+	d.mu.Lock()
+	if d.memo == nil {
+		d.memo = map[string]bugMemo{}
+	}
+	d.memo[domain] = bugMemo{v: v, until: now.Add(LatestBugTTL)}
+	d.mu.Unlock()
+	return v, nil
+}
