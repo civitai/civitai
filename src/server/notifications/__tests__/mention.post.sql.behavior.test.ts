@@ -2,7 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
-  POST_MENTION_CAP,
+  MENTION_CAP,
   mentionNotifications,
   postMentionsSql,
 } from '~/server/notifications/mention.notifications';
@@ -50,9 +50,15 @@ beforeEach(async () => {
   await db.exec(`
     TRUNCATE "User", "Post", "Model", "ModelVersion", "EntityModeration", "TextScanHold",
       "UserEngagement", "UserNotificationSettings";
-    INSERT INTO "User" (id, username) SELECT g, 'u' || g FROM generate_series(1, 20) g;
+    INSERT INTO "User" (id, username) SELECT g, 'u' || g FROM generate_series(1, ${
+      MENTION_CAP + 20
+    }) g;
   `);
 });
+
+/** Ids `from` to `to`, both included. */
+const range = (from: number, to: number) =>
+  Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
 const mention = (id: number) =>
   `<span data-type="mention" data-id="mention:${id}" data-label="u${id}">@u${id}</span>`;
@@ -236,16 +242,23 @@ describe('post @mentions', () => {
     expect(await recipients()).toEqual([]);
   });
 
-  it(`notifies at most the first ${POST_MENTION_CAP} people named, in document order`, async () => {
-    const named = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4];
-    await post([15, ...named]);
-    expect(await recipients()).toEqual(named.slice(0, POST_MENTION_CAP).sort((a, b) => a - b));
+  it('tells all 13 people named', async () => {
+    const named = range(2, 14);
+    await post(named);
+    expect(await recipients()).toEqual(named);
+  });
+
+  it(`notifies at most the first ${MENTION_CAP} people named, in document order`, async () => {
+    const named = range(4, MENTION_CAP + 5).reverse();
+    await post([named[0], ...named]);
+    expect(await recipients()).toEqual(range(6, MENTION_CAP + 5));
   });
 
   it('names that cannot be told do not use up the cap', async () => {
     await db.exec(`UPDATE "User" SET "bannedAt" = now() WHERE id = 2`);
-    await post([AUTHOR, 2, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6]);
-    expect(await recipients()).toEqual([6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    const eligible = range(3, MENTION_CAP + 3);
+    await post([AUTHOR, 2, ...eligible]);
+    expect(await recipients()).toEqual(range(3, MENTION_CAP + 2));
   });
 });
 

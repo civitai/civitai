@@ -795,6 +795,7 @@ export const getModelsRaw = async ({
     isFeatured,
     poiOnly,
     minorOnly,
+    downloadDisabled,
   } = input;
 
   // A creator's own list or a collection matches the name in SQL (below), not in the index: the index
@@ -1330,6 +1331,22 @@ export const getModelsRaw = async ({
           ${
             hidePrivateModels || publicVersionsOnly
               ? Prisma.sql`AND dmv.availability = 'Public'::"Availability"`
+              : Prisma.empty
+          }
+      )`
+    );
+  }
+
+  if (downloadDisabled && isModerator) {
+    AND.push(
+      Prisma.sql`EXISTS (
+        SELECT 1 FROM "ModelVersion" ddmv
+        WHERE ddmv."modelId" = m.id
+          AND ddmv.status = 'Published'::"ModelStatus"
+          AND ddmv."usageControl" != 'Download'::"ModelUsageControl"
+          ${
+            hidePrivateModels || publicVersionsOnly
+              ? Prisma.sql`AND ddmv.availability = 'Public'::"Availability"`
               : Prisma.empty
           }
       )`

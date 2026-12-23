@@ -76,6 +76,7 @@ const modelFilterSchema = z.object({
   isFeatured: z.boolean().optional(),
   poiOnly: z.boolean().optional(),
   minorOnly: z.boolean().optional(),
+  downloadDisabled: z.boolean().optional(),
   disablePoi: z.boolean().optional(),
   disableMinor: z.boolean().optional(),
 });

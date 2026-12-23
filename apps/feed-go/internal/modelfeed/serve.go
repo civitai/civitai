@@ -695,7 +695,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		Availability: in.Availability, SupportsGeneration: in.SupportsGeneration, FeaturedModelIDs: featuredIDs,
 		Pending: in.Pending, PoiOnly: in.PoiOnly, MinorOnly: in.MinorOnly,
 		PriceMin: in.PriceMin, PriceMax: in.PriceMax, Downloadable: in.Downloadable, NameQuery: in.NameQuery,
-		ModelVersionIDs: in.ModelVersionIDs,
+		DownloadDisabled: in.DownloadDisabled, ModelVersionIDs: in.ModelVersionIDs,
 		// `needsReview && sessionUser?.isModerator`: anyone else's adds nothing.
 		NeedsReview: in.NeedsReview && isMod,
 		Statuses:    moderatorStatuses(in.Status, isMod),
