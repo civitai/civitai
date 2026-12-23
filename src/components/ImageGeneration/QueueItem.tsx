@@ -37,6 +37,7 @@ import { GeneratedOutputActionsPlaceholder } from '~/components/ImageGeneration/
 import { openGeneratedOutputLightbox } from '~/components/Dialog/triggers/generated-output-lightbox';
 import { GenerationDetailsTable } from '~/components/ImageGeneration/GenerationDetails';
 import { songPromptOf } from '~/components/Music/song-prompt';
+import { GenerationFailedCard } from '~/components/ImageGeneration/GenerationFailedCard';
 import { PopoverOrSheet } from '~/components/generation_v2/PopoverOrSheet';
 import { useMobileGenerator } from '~/hooks/useMobileGenerator';
 import { useGenerationConfig } from '~/components/ImageGeneration/GenerationForm/generation.utils';
@@ -63,7 +64,7 @@ import {
 } from '~/components/GenerationDispute/GenerationDisputePanel';
 import type { GenerationResourceValue } from '~/shared/types/generation.types';
 import { capsAsPrivateGeneration } from '~/shared/utils/resource.utils';
-import { type WorkflowData, type StepData } from '~/server/services/orchestrator';
+import { type WorkflowData } from '~/server/services/orchestrator';
 import {
   orchestratorCompletedStatuses,
   orchestratorPendingStatuses,
@@ -317,7 +318,6 @@ export function QueueItem({
   const downloadsByVersion = new Map(
     waitingOnDownloads ? downloads.rows.map((x) => [x.resource.id, x.row]) : []
   );
-  const stepDisplay = workflowDefinition?.stepDisplay ?? 'inline';
 
   return (
     <Card ref={ref} withBorder padding="xs" pb={0} id={id}>
@@ -479,50 +479,19 @@ export function QueueItem({
 
             {waitingOnDownloads && <DownloadBoostPanel request={request} downloads={downloads} />}
 
-            {stepDisplay === 'inline' && (
-              <WorkflowStatusAlert status={status} failureReason={failureReason} />
-            )}
+            <WorkflowStatusAlert status={status} failureReason={failureReason} />
 
-            {stepDisplay === 'separate' ? (
-              request.steps
-                .filter((step) => !step.suppressOutput)
-                .map((step, stepIndex) => {
-                  const stepConfig =
-                    workflowConfigs[step.params.workflow as keyof typeof workflowConfigs];
-                  return (
-                    <div key={step.name} className="flex flex-col gap-2">
-                      <Text size="xs" c="dimmed" fw={500}>
-                        {stepConfig?.label ?? step.name}
-                      </Text>
-                      <StepOutputs
-                        step={step}
-                        request={request}
-                        features={features}
-                        pending={pending}
-                        processing={processing}
-                        queuePosition={queuePosition}
-                        waitingOnDownloads={waitingOnDownloads}
-                        markerTags={markerTags}
-                        outputActions={display?.outputActions}
-                        priority={priority && stepIndex === 0}
-                      />
-                    </div>
-                  );
-                })
-            ) : (
-              <StepOutputs
-                step={null}
-                request={request}
-                features={features}
-                pending={pending}
-                processing={processing}
-                queuePosition={queuePosition}
-                waitingOnDownloads={waitingOnDownloads}
-                markerTags={markerTags}
-                outputActions={display?.outputActions}
-                priority={priority}
-              />
-            )}
+            <QueueCardOutputs
+              request={request}
+              features={features}
+              pending={pending}
+              processing={processing}
+              queuePosition={queuePosition}
+              waitingOnDownloads={waitingOnDownloads}
+              markerTags={markerTags}
+              outputActions={display?.outputActions}
+              priority={priority}
+            />
           </div>
         </>
       )}
@@ -671,12 +640,7 @@ function ResourceRow({
   );
 }
 
-/**
- * Renders the image grid for a single step or all steps (inline mode).
- * When `step` is null, renders all workflow images flattened.
- */
-function StepOutputs({
-  step,
+function QueueCardOutputs({
   request,
   features,
   pending,
@@ -687,7 +651,6 @@ function StepOutputs({
   outputActions,
   priority,
 }: {
-  step: StepData | null;
   request: WorkflowData;
   features: ReturnType<typeof useFeatureFlags>;
   pending: boolean;
@@ -700,122 +663,108 @@ function StepOutputs({
   /** Load the first output ahead of everything else (the top queue card's). */
   priority?: boolean;
 }) {
-  const images = step ? step.output : request.steps.flatMap((s) => s.output);
   const disputes = useGenerationDisputesContext();
-  // One dispute per request: shown once, under the request's last step.
-  const showDispute = !step || request.steps[request.steps.length - 1] === step;
-  const allDisplayImages = step ? step.displayOutput : request.displayOutput;
   // PolyGen workflows render through `Model3DQueueCardOutputs` (the `isPolyGen`
   // branch above), so model3d blobs never reach this grid — narrow them out
   // here so `GeneratedOutput` keeps its image/video/audio-only contract.
-  const displayImages = allDisplayImages
+  const displayImages = request.displayOutput
     .filter((img): img is ImageBlob | VideoBlob | AudioBlob => img.type !== 'model3d')
     .filter((img) => matchesMarkerTags(img, markerTags));
-  const blockedReasons = step ? step.blockedReasons : request.blockedReasons;
-  const pendingRating = (step ? step.pendingRatingOutput : request.pendingRatingOutput).filter(
-    (img) => matchesMarkerTags(img, markerTags)
+  const pendingRating = request.pendingRatingOutput.filter((img) =>
+    matchesMarkerTags(img, markerTags)
   );
 
-  const stepFailure = step
-    ? step.errors?.join(',\n') ||
-      step.output.find((x) => !x.available && x.blockedReason)?.blockedReason
-    : undefined;
-
-  const awaitingOutput = step ? step.awaitingOutput : request.awaitingOutput;
+  const { awaitingOutputs } = request;
   // Reserve a tile per output still to come so the card doesn't grow as outputs land. With no
-  // outputs listed yet (all-steps view only), count the requested quantity.
-  const awaitingOutputs = step ? step.awaitingOutputs : request.awaitingOutputs;
-  const unlistedOutputs = step || request.outputCount ? 0 : request.expectedOutputCount;
+  // outputs listed yet, count the requested quantity.
+  const unlistedOutputs = request.outputCount ? 0 : request.expectedOutputCount;
   const placeholderCount = Math.max(1, awaitingOutputs.length + unlistedOutputs);
-  // With no output listed yet, the params' aspect ratio for that output, the one the server sizes it
-  // by once listed; a square tile would change height then, moving every card below it.
-  const unlistedAspect = (index: number) =>
-    (features.generatorPlaceholderAspect
-      ? (step ?? request).expectedOutputAspectAt(index)
-      : undefined) ?? 1;
+  const firstOutputAspect = request.steps.flatMap((s) => s.output)[0]?.aspect;
+  // A tile takes its output's aspect once listed, else the first output's, else the params' for that
+  // output (what the server sizes it by); a square tile would change height when it lands.
+  const tileAspect = (index: number) =>
+    awaitingOutputs[index]?.aspect ??
+    firstOutputAspect ??
+    (features.generatorPlaceholderAspect ? request.expectedOutputAspectAt(index) : undefined) ??
+    1;
 
   return (
-    <>
-      {step && <WorkflowStatusAlert status={request.status} failureReason={stepFailure} />}
-      <div
-        data-testid="output-grid"
-        className={clsx(classes.grid, {
-          [classes.asSidebar]: !features.largerGenerationImages,
-        })}
-      >
-        {displayImages.map((image, index) =>
-          image.blockedReason === 'siteRestricted' ? (
-            <SiteRestrictedBlock key={image.id} />
-          ) : outputActions && image.type === 'image' && image.available && !image.blockedReason ? (
-            <div key={image.id} className="flex flex-col gap-1.5">
-              <GeneratedOutput
-                image={image}
-                onOpen={() => openGeneratedOutputLightbox(image)}
-                priority={priority && index === 0}
-              />
-              <OutputActions output={image} actions={outputActions} />
-            </div>
-          ) : (
+    <div
+      data-testid="output-grid"
+      className={clsx(classes.grid, {
+        [classes.asSidebar]: !features.largerGenerationImages,
+      })}
+    >
+      {displayImages.map((image, index) =>
+        image.blockedReason === 'siteRestricted' ? (
+          <SiteRestrictedBlock key={image.id} />
+        ) : outputActions && image.type === 'image' && image.available && !image.blockedReason ? (
+          <div key={image.id} className="flex flex-col gap-1.5">
             <GeneratedOutput
-              key={image.id}
               image={image}
               onOpen={() => openGeneratedOutputLightbox(image)}
               priority={priority && index === 0}
             />
-          )
-        )}
-        {pendingRating.map((image) => (
-          <TwCard
+            <OutputActions output={image} actions={outputActions} />
+          </div>
+        ) : (
+          <GeneratedOutput
             key={image.id}
-            className="items-center justify-center border"
-            style={{ aspectRatio: image.aspect ?? 1 }}
+            image={image}
+            onOpen={() => openGeneratedOutputLightbox(image)}
+            priority={priority && index === 0}
+          />
+        )
+      )}
+      {pendingRating.map((image) => (
+        <TwCard
+          key={image.id}
+          className="items-center justify-center border"
+          style={{ aspectRatio: image.aspect ?? 1 }}
+        >
+          <Loader size={24} />
+          <Text c="dimmed" size="xs" align="center">
+            Rating
+          </Text>
+        </TwCard>
+      ))}
+      <BlockedBlocks
+        blockedReasons={request.blockedReasons.filter((r) => r !== 'siteRestricted')}
+        workflowId={request.id}
+        transactions={request.transactions}
+        resources={request.resources}
+      />
+      {request.failedWithoutOutput && <GenerationFailedCard aspectRatio={tileAspect(0)} />}
+      <GenerationDisputePanel request={request} disputes={disputes} />
+      {(processing || (pending && !waitingOnDownloads)) &&
+        request.awaitingOutput &&
+        Array.from({ length: placeholderCount }, (_, index) => (
+          // Laid out like a landed output's tile (GeneratedOutputWrapper): the media box, then the
+          // footer it gets once the output lands.
+          <TwCard
+            // Keyed by the output it stands for, so the others stay put when one lands.
+            key={awaitingOutputs[index]?.id ?? `placeholder-${index}`}
+            data-testid="output-placeholder"
+            className="w-full max-w-full self-start border"
           >
-            <Loader size={24} />
-            <Text c="dimmed" size="xs" align="center">
-              Rating
-            </Text>
+            <div
+              className="flex flex-col items-center justify-center"
+              style={{ aspectRatio: tileAspect(index) }}
+            >
+              {processing && (
+                <>
+                  <Loader size={24} />
+                  <Text c="dimmed" size="xs" align="center">
+                    Generating
+                  </Text>
+                </>
+              )}
+              {pending && index === 0 && <PendingPlaceholderText queuePosition={queuePosition} />}
+            </div>
+            <GeneratedOutputActionsPlaceholder />
           </TwCard>
         ))}
-        <BlockedBlocks
-          blockedReasons={blockedReasons.filter((r) => r !== 'siteRestricted')}
-          workflowId={request.id}
-          transactions={request.transactions}
-          resources={request.resources}
-        />
-        {showDispute && <GenerationDisputePanel request={request} disputes={disputes} />}
-        {(processing || (pending && !waitingOnDownloads)) &&
-          awaitingOutput &&
-          Array.from({ length: placeholderCount }, (_, index) => (
-            // Laid out like a landed output's tile (GeneratedOutputWrapper): the media box, then the
-            // footer it gets once the output lands.
-            <TwCard
-              // Keyed by the output it stands for, so the others stay put when one lands.
-              key={awaitingOutputs[index]?.id ?? `placeholder-${index}`}
-              data-testid="output-placeholder"
-              className="w-full max-w-full self-start border"
-            >
-              <div
-                className="flex flex-col items-center justify-center"
-                style={{
-                  aspectRatio:
-                    awaitingOutputs[index]?.aspect ?? images[0]?.aspect ?? unlistedAspect(index),
-                }}
-              >
-                {processing && (
-                  <>
-                    <Loader size={24} />
-                    <Text c="dimmed" size="xs" align="center">
-                      Generating
-                    </Text>
-                  </>
-                )}
-                {pending && index === 0 && <PendingPlaceholderText queuePosition={queuePosition} />}
-              </div>
-              <GeneratedOutputActionsPlaceholder />
-            </TwCard>
-          ))}
-      </div>
-    </>
+    </div>
   );
 }
 

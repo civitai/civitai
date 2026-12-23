@@ -976,7 +976,6 @@
   "src/hooks/__tests__/useCFImageUpload.video-meta.test.ts": 3,
   "src/hooks/__tests__/useEngagedModelMembership.test.ts": 2,
   "src/hooks/__tests__/useFormStorage.test.ts": 1,
-  "src/hooks/__tests__/useMediaUpload.audio.test.ts": 7,
   "src/hooks/__tests__/useMediaUpload.index.test.ts": 6,
   "src/hooks/__tests__/useMediaUpload.multi-video.test.ts": 6,
   "src/hooks/__tests__/useMediaUpload.pick-copies.test.ts": 7,
@@ -3269,7 +3268,6 @@
   "src/utils/__tests__/manual-image-resources.constants.test.ts": 1,
   "src/utils/__tests__/s3-utils.image-multipart.test.ts": 1,
   "src/utils/media-preprocessors/__tests__/image.preprocessor.test.ts": 3,
-  "src/utils/media-preprocessors/__tests__/preprocessFile.asAudio.test.ts": 3,
   "src/utils/media-preprocessors/__tests__/video.preprocessor.test.ts": 1,
   "src/utils/signals/__tests__/useSignalsWorker-token.test.ts": 2
 }

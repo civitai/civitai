@@ -29,7 +29,7 @@ import {
 import type { SessionUser } from '~/types/session';
 import { uploadImageBufferToStore } from '~/utils/s3-utils';
 import { readVideoLengths } from '~/server/utils/video-lengths';
-import { id3TagLength, isMpegFrameSync } from '~/shared/utils/mp3-magic-bytes';
+import { id3TagLength, isMpegFrameSync, readMp3Duration } from '~/shared/utils/mp3-magic-bytes';
 
 // The provenance keys live in a module with no env/S3 imports; re-exported for existing callers.
 export {
@@ -350,8 +350,8 @@ export async function stageGenerationOutputImage({
    */
   video?: boolean;
   /**
-   * Stage an MP3 instead of an image: no blurhash and no dimensions. The duration is the caller's
-   * to supply, as a song's metadata.
+   * Stage an MP3 instead of an image: no blurhash and no dimensions. The duration is read from its
+   * frames when it has any.
    */
   audio?: boolean;
 }) {
@@ -384,15 +384,18 @@ export async function stageGenerationOutputImage({
     throw error;
   }
 
-  if (audio)
+  if (audio) {
+    const duration = readMp3Duration(bytes);
     return {
       url: key,
       mimeType: contentType,
       hash: undefined,
       width: undefined,
       height: undefined,
-      metadata: { size: bytes.byteLength },
+      metadata:
+        duration === undefined ? { size: bytes.byteLength } : { size: bytes.byteLength, duration },
     };
+  }
 
   if (video) {
     // Length caps (a crucible's clip limit) read `metadata.duration`, and `createImage` only probes

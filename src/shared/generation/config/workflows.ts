@@ -300,7 +300,6 @@ export const workflowConfigs: WorkflowConfigs = {
     modeLabel: 'Text to Music',
     description: 'Generate music from text description and lyrics',
     category: 'audio',
-    stepDisplay: 'separate',
   },
 
   txt2speech: {

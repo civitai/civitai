@@ -1,7 +1,6 @@
-import { Badge, Checkbox, Loader, Text } from '@mantine/core';
+import { Badge, Checkbox, Loader } from '@mantine/core';
 import { Menu } from '~/components/MantineOverlays';
 import {
-  IconAlertTriangle,
   IconCheck,
   IconDotsVertical,
   IconDownload,
@@ -28,6 +27,7 @@ import { imageGenerationDrawerZIndex } from '~/shared/constants/app-layout.const
 import { TextToImageQualityFeedbackModal } from '~/components/Modals/GenerationQualityFeedbackModal';
 import { useTourContext } from '~/components/Tours/ToursProvider';
 import { TwCard } from '~/components/TwCard/TwCard';
+import { GenerationFailedCard } from '~/components/ImageGeneration/GenerationFailedCard';
 import { GeneratedItemWorkflowMenu } from '~/components/generation_v2/GeneratedItemWorkflowMenu';
 import type { AudioBlob, ImageBlob, VideoBlob } from '~/shared/orchestrator/workflow-data';
 
@@ -151,22 +151,7 @@ export function GeneratedOutputWrapper({
   if (!available && step.status === 'canceled') return <></>;
 
   // Step terminated but the blob never materialized — show an error card in the slot.
-  if (!image.available && image.errored) {
-    return (
-      <TwCard
-        className="flex flex-col items-center justify-center gap-2 border border-red-5 p-3"
-        style={{ aspectRatio }}
-      >
-        <IconAlertTriangle size={28} className="text-red-5" />
-        <Text c="red" fw="bold" align="center" size="sm">
-          Generation failed
-        </Text>
-        <Text c="dimmed" align="center" size="xs">
-          {`We couldn't complete your request at the moment, try again later`}
-        </Text>
-      </TwCard>
-    );
-  }
+  if (!image.available && image.errored) return <GenerationFailedCard aspectRatio={aspectRatio} />;
 
   // Still processing (no terminal state yet) — render nothing so the placeholder card above takes the slot.
   if (!image.available) return <></>;

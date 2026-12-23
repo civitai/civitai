@@ -166,17 +166,9 @@ describe('useMediaUpload with an on-site generated video', () => {
     expect(auditPostImageMeta).toHaveBeenCalledWith(workerTags, false);
   });
 
-  it('refuses audio with a notification and neither completes nor uploads it', async () => {
-    vi.mocked(preprocessFile).mockResolvedValue({
-      type: 'audio',
-      name: 'song.mp3',
-      mimeType: 'audio/mpeg',
-      objectUrl: 'blob:song',
-      metadata: { duration: 1, size: 1 },
-    } as never);
-    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+  it('shows a file the preparer refuses as an error, and neither completes nor uploads it', async () => {
+    vi.mocked(preprocessFile).mockRejectedValue(new Error('Audio uploads are not supported yet.'));
     const onComplete = await dropVideo();
-    expect(revoke).toHaveBeenCalledWith('blob:song');
     expect(showErrorNotification).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'Error: clip.mp4' })
     );

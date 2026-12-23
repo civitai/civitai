@@ -43,7 +43,7 @@ vi.mock('~/server/services/image.service', () => ({
 const VIDEO_BLOB = { id: 'blob-1', url: 'https://x/control.mp4', available: true };
 
 async function normalize(step: Record<string, unknown>) {
-  const { normalizeStepOutput } = await import('../orchestration-new.service');
+  const { normalizeStepOutput } = await import('../step-output');
   return normalizeStepOutput(step as never);
 }
 

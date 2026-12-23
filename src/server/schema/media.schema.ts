@@ -57,4 +57,12 @@ export const audioMetadataSchema = sharedMetadata.partial({ height: true, width:
   allowRemix: z.boolean().optional(),
 });
 
+/** What a song's poster sets; its length and size come from the file. */
+export const songDetailsSchema = audioMetadataSchema.pick({
+  title: true,
+  bpm: true,
+  key: true,
+  allowRemix: true,
+});
+
 export type MediaMetadata = ImageMetadata | VideoMetadata | AudioMetadata;

@@ -60,3 +60,56 @@ describe('a song in the generation queue', () => {
     await expect.element(page.getByText('a song about rain')).toBeVisible();
   });
 });
+
+/** A Seed Audio song whose step failed without listing an output, as Seed Audio fails. */
+function failedSeedAudioRequest(coverStep?: Record<string, unknown>) {
+  return new WorkflowData(
+    {
+      id: 'wf-song',
+      status: 'failed',
+      createdAt: '2026-12-22T22:40:41.474Z',
+      transactions: [],
+      tags: [],
+      metadata: { params: { workflow: 'txt2music', ecosystem: 'SeedAudio', prompt: 'neon' } },
+      steps: [
+        ...(coverStep ? [coverStep] : []),
+        { $type: 'seedAudioGen', name: '$1', status: 'failed', metadata: {}, output: [] },
+      ],
+    } as never,
+    { domain: { green: false } } as never
+  );
+}
+
+describe('a song whose generation failed', () => {
+  test('shows the failure where the song would be', async () => {
+    renderQueueItem(failedSeedAudioRequest());
+    await expect.element(page.getByText('Generation failed')).toBeVisible();
+  });
+
+  // The cover is shown once the song fails; it and the failure share one grid, side by side.
+  test('shows the failure in the same grid as the cover it made', async () => {
+    renderQueueItem(
+      failedSeedAudioRequest({
+        $type: 'imageGen',
+        name: '$0',
+        status: 'succeeded',
+        metadata: { suppressOutput: true },
+        output: [
+          {
+            type: 'image',
+            id: 'cover',
+            url: 'https://image.example/cover.jpeg',
+            available: true,
+            width: 1024,
+            height: 1024,
+            aspect: 1,
+          },
+        ],
+      })
+    );
+    await expect.element(page.getByText('Generation failed')).toBeVisible();
+    const grids = document.querySelectorAll('[data-testid="output-grid"]');
+    expect(grids).toHaveLength(1);
+    expect(grids[0].querySelector('img[src*="cover"]')).not.toBeNull();
+  });
+});

@@ -460,10 +460,7 @@ describe('exportWorkflows', () => {
      * silently drop those generations or their files from the export.
      */
     const generatorOutputs = () => {
-      const src = readFileSync(
-        resolve(__dirname, '../../orchestrator/orchestration-new.service.ts'),
-        'utf8'
-      );
+      const src = readFileSync(resolve(__dirname, '../../orchestrator/step-output.ts'), 'utf8');
       const start = src.indexOf('export function normalizeStepOutput');
       const end = src.indexOf('\n}\n', start);
       if (start < 0 || end < 0 || !src.slice(start, end).includes('switch (step.$type)'))
