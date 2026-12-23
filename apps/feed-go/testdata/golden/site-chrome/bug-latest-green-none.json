@@ -2,6 +2,21 @@
   "name": "bug-latest-green-none",
   "procedure": "bug.getLatest",
   "now": "2026-12-23T15:00:00.000Z",
+  "serverDomains": {
+    "green": {
+      "primary": "green.example",
+      "aliases": ["www.green.example"]
+    },
+    "blue": {
+      "primary": "civitai-red.example",
+      "aliases": ["blue-alias.example"]
+    },
+    "red": {
+      "primary": "civitai-red.example",
+      "aliases": ["red-alias.example"]
+    }
+  },
+  "host": "WWW.Green.example",
   "domain": "green",
   "redis": {},
   "db": {
@@ -29,6 +44,7 @@
     "sqlArgs": ["2026-12-23T15:00:00.000Z", ["all", "green"]],
     "row": null
   },
+  "cacheControl": "public, max-age=60, s-maxage=60, stale-while-revalidate=30",
   "expect": {
     "superjsonBody": "{\"result\":{\"data\":{\"json\":0}}}",
     "devalueBody": "{\"result\":{\"data\":\"[0]\"}}"

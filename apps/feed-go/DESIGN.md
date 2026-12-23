@@ -9977,12 +9977,18 @@ getRequestDomainColor(req), the walked color of the Host, not the board color), 
 → getLatestBugUpdate: a per-process memo per domain for 60 s over Prisma's `bug.findFirst` (not disabled,
 published at or before now, unresolved, `domain` hasSome `[all]` or `[all, domain]`, newest `updatedAt`),
 answering `updatedAt.getTime()` or 0. Served here (`sitechrome.LatestBug`) with the same 60 s memo per
-domain per process, `LatestBugSQL` on the replica, the same viewers and Cache-Control as the other two.
+domain per process as createKeyedTtlMemo: callers that find the memo expired while a read for the domain
+is in flight share that one read (single-flight), the answer is kept for 60 s from when the read finished,
+a failure reaches every caller sharing it and is never kept, and a read never replaces an entry a
+later-started read wrote, `LatestBugSQL` on the replica, the same viewers and Cache-Control as the other two.
 Handed back: a `domain` outside the enum (`input-invalid`, Node's 400), a Host with a port
 (`bug-latest-host-port`: Node matches the host as sent and has a localhost fallback), `bug-latest-banned`,
 `bug-latest-api-key`, a failed statement (`bug-latest-read`; never memoized). Other input keys are stripped,
-as zod strips them. The SQL is pinned against Postgres by `TestIntegrationLatestBug`; the findFirst
-arguments by the Node golden test.
+as zod strips them. The SQL is pinned against Postgres by `TestIntegrationLatestBug`. The Host-to-color step and the
+Cache-Control are pinned against the REAL route: bug-latest-route.feed-go-golden.test.ts sets each fixture's
+SERVER_DOMAIN_* values, asks getRequestDomainColor for the fixture's Host, runs `bugRouter.getLatest`
+through its middleware chain and builds the header with buildTrpcCacheHeaders; TestSiteChromeGolden loads
+the same values through config.Load and requires the same statement, bytes and Cache-Control.
 
 ### 39.4 Parity evidence and known divergences
 
