@@ -234,7 +234,16 @@ describe('ReviewActionBar — agentic review gate', () => {
     await expect
       .element(page.getByText('The impersonation check did not complete.'))
       .toBeInTheDocument();
-    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeDisabled();
+    const approve = page.getByRole('button', { name: 'Approve + build' });
+    await expect.element(approve).toBeDisabled();
+    await page
+      .getByTestId('apps-review-approve-agent-override-reason')
+      .fill('checked the listing by hand; it copies nobody');
+    await approve.click();
+    expect(mocks.mutate).toHaveBeenCalledWith('approve', {
+      publishRequestId: 'req-1',
+      agentReviewOverrideReason: 'checked the listing by hand; it copies nobody',
+    });
   });
 
   test('🔴 a complete review whose analysis errored: Approve disabled until a reason', async () => {

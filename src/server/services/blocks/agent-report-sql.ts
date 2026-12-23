@@ -40,6 +40,8 @@ export const agentReportImpersonationSql = Prisma.sql`(CASE
          >= to_char(r.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
       THEN (CASE WHEN r.security_audit->'impersonationCheck'->>'status' = 'complete'
                  THEN 'complete' ELSE 'failed' END)
-    WHEN r.completed_at > now() - make_interval(mins => ${IMPERSONATION_CHECK_WAIT_MINUTES}::int)
+    WHEN r.completed_at > now() - make_interval(mins => ${Prisma.raw(
+      String(IMPERSONATION_CHECK_WAIT_MINUTES)
+    )})
       THEN 'pending'
     ELSE 'missing' END)`;
