@@ -207,7 +207,7 @@ func siteChromeServerDB(t *testing.T, reg *prometheus.Registry, fx siteChromeFix
 		ServeBugLatest:  true,
 		WriteDevalue:    true,
 		SiteChrome:      &sitechrome.Deps{Redis: rdb},
-		BugLatest:       &sitechrome.BugDeps{Replica: &testkit.DB{Routes: []testkit.Route{db.route()}}},
+		BugLatest:       &sitechrome.BugDeps{Replica: &testkit.DB{Routes: []testkit.Route{db.route()}}, ReadTimeout: DefaultRequestBudget},
 	}
 	return s, rdb, up, db
 }
@@ -614,7 +614,7 @@ func TestBugLatestMemoAndFailure(t *testing.T) {
 			return nil, errors.New("replica down")
 		}
 		return inner.SQLRows(sql, args)
-	}}}}}
+	}}}}, ReadTimeout: DefaultRequestBudget}
 	do := func() *httptest.ResponseRecorder {
 		r := siteChromeRequest(ProcedureBugLatest, `{"json":{}}`, nil, nil)
 		r.Host = siteChromeHost(fx)

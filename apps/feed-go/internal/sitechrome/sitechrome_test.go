@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/vmihailenco/msgpack/v5"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
@@ -150,7 +151,7 @@ func TestSiteStatus(t *testing.T) {
 
 // Reasons is every reason the package returns.
 func TestReasons(t *testing.T) {
-	if len(Reasons) != 4 {
+	if len(Reasons) != 5 {
 		t.Errorf("Reasons %v", Reasons)
 	}
 }
@@ -183,7 +184,7 @@ func TestLatestBug(t *testing.T) {
 		}
 		return rows, nil
 	}}}}
-	d := &BugDeps{Replica: db}
+	d := &BugDeps{Replica: db, ReadTimeout: time.Minute}
 	ctx := context.Background()
 	if v, err := LatestBug(ctx, d, "red", now); err != nil || v != at.UnixMilli() {
 		t.Fatalf("red: %v, %v", v, err)
@@ -225,18 +226,30 @@ func newGatedDB(v time.Time) *gatedDB {
 	return &gatedDB{release: make(chan struct{}), entered: make(chan struct{}, 1024), value: v}
 }
 
-func (g *gatedDB) db() *testkit.DB {
-	return &testkit.DB{Routes: []testkit.Route{{Match: "", SQLRows: func(string, []any) (*testkit.Rows, error) {
-		g.count.Add(1)
-		g.entered <- struct{}{}
-		<-g.release
-		if g.fail {
-			return nil, errors.New("down")
-		}
+// db is the replica: a statement blocks until release, or fails with its context's error if that ends
+// first (as pgx does), then answers value.
+func (g *gatedDB) db() Querier { return gatedQuerier{g} }
+
+type gatedQuerier struct{ g *gatedDB }
+
+func (q gatedQuerier) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	g := q.g
+	g.count.Add(1)
+	g.entered <- struct{}{}
+	select {
+	case <-g.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if g.fail {
+		return nil, errors.New("down")
+	}
+	db := &testkit.DB{Routes: []testkit.Route{{Match: "", SQLRows: func(string, []any) (*testkit.Rows, error) {
 		rows := testkit.NewRows([]string{"updatedAt"})
 		rows.Data = append(rows.Data, []any{g.value})
 		return rows, nil
 	}}}}
+	return db.Query(ctx, sql, args...)
 }
 
 // On an expired (here: empty) memo, N concurrent callers for one domain send ONE statement and all get
@@ -247,7 +260,7 @@ func TestLatestBugSingleFlight(t *testing.T) {
 	clock.Freeze(now)
 	at := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
 	g := newGatedDB(at)
-	d := &BugDeps{Replica: g.db()}
+	d := &BugDeps{Replica: g.db(), ReadTimeout: time.Minute}
 	const n = 64
 	var wg sync.WaitGroup
 	results := make([]int64, n)
@@ -264,7 +277,7 @@ func TestLatestBugSingleFlight(t *testing.T) {
 	for i := 1; i < n; i++ {
 		start(i, "red")
 	}
-	waitFor(t, func() bool { return waiters(d, "red") }, "the flight to exist")
+	waitFor(t, func() bool { return hasFlight(d, "red") }, "a read for red to be in flight")
 	time.Sleep(50 * time.Millisecond) // let the other callers reach the flight
 	close(g.release)
 	wg.Wait()
@@ -285,8 +298,8 @@ func TestLatestBugSingleFlight(t *testing.T) {
 	}
 }
 
-// waiters reports whether a flight for domain is registered.
-func waiters(d *BugDeps, domain string) bool {
+// hasFlight reports whether a read for domain is in flight.
+func hasFlight(d *BugDeps, domain string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	_, ok := d.flights[domain]
@@ -312,7 +325,7 @@ func TestLatestBugSharedFailureAndCancel(t *testing.T) {
 	clock.Freeze(now)
 	g := newGatedDB(now)
 	g.fail = true
-	d := &BugDeps{Replica: g.db()}
+	d := &BugDeps{Replica: g.db(), ReadTimeout: time.Minute}
 	var wg sync.WaitGroup
 	errs := make([]error, 8)
 	for i := range errs {
@@ -348,6 +361,91 @@ func TestLatestBugSharedFailureAndCancel(t *testing.T) {
 	}
 }
 
+// The caller that started the shared read leaving does not fail the others: the read runs detached
+// from its context, so it completes, every sharer gets its answer and it is memoized. The leaving caller
+// itself returns its own context's error at once.
+func TestLatestBugLeaderCancelDoesNotFailSharers(t *testing.T) {
+	defer clock.Reset()
+	now := time.Date(2026, 12, 23, 15, 0, 0, 0, time.UTC)
+	clock.Freeze(now)
+	at := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	g := newGatedDB(at)
+	d := &BugDeps{Replica: g.db(), ReadTimeout: time.Minute}
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderErr := make(chan error, 1)
+	go func() {
+		_, err := LatestBug(leaderCtx, d, "red", now)
+		leaderErr <- err
+	}()
+	<-g.entered // the leader's read is in flight
+	const sharers = 8
+	var wg sync.WaitGroup
+	results := make([]int64, sharers)
+	errs := make([]error, sharers)
+	for i := 0; i < sharers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			results[i], errs[i] = LatestBug(context.Background(), d, "red", now)
+		}(i)
+	}
+	time.Sleep(50 * time.Millisecond) // the sharers reach the flight
+	cancelLeader()
+	if err := <-leaderErr; reason(err) != ReasonBugLatestRead || !strings.Contains(err.Error(), "context canceled") {
+		t.Errorf("the leaving caller: %v, want its own context error", err)
+	}
+	close(g.release)
+	wg.Wait()
+	for i := range errs {
+		if errs[i] != nil || results[i] != at.UnixMilli() {
+			t.Errorf("sharer %d: %v, %v; want the shared answer", i, results[i], errs[i])
+		}
+	}
+	if g.count.Load() != 1 {
+		t.Errorf("%d statements, want 1", g.count.Load())
+	}
+	if v, err := LatestBug(context.Background(), d, "red", now); err != nil || v != at.UnixMilli() || g.count.Load() != 1 {
+		t.Errorf("after: %v, %v, %d statements; want the memoized answer", v, err, g.count.Load())
+	}
+}
+
+// The shared read is bounded by ReadTimeout (it has no caller's deadline), and a BugDeps without one
+// is unconfigured rather than unbounded.
+func TestLatestBugReadTimeout(t *testing.T) {
+	defer clock.Reset()
+	now := time.Date(2026, 12, 23, 15, 0, 0, 0, time.UTC)
+	clock.Freeze(now)
+	var seen time.Duration
+	db := &testkit.DB{Routes: []testkit.Route{{Match: "", SQLRows: func(string, []any) (*testkit.Rows, error) {
+		return testkit.NewRows([]string{"updatedAt"}), nil
+	}}}}
+	d := &BugDeps{Replica: deadlineQuerier{db, &seen}, ReadTimeout: 1500 * time.Millisecond}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	if _, err := LatestBug(ctx, d, "", now); err != nil {
+		t.Fatal(err)
+	}
+	if seen <= 0 || seen > 1500*time.Millisecond {
+		t.Errorf("the read's deadline was %v away, want at most ReadTimeout (not the caller's hour)", seen)
+	}
+	if _, err := LatestBug(context.Background(), &BugDeps{Replica: db}, "", now); reason(err) != ReasonBugLatestUnconfigured {
+		t.Errorf("no ReadTimeout: %v", err)
+	}
+}
+
+// deadlineQuerier records how far away the read's context deadline is.
+type deadlineQuerier struct {
+	q    Querier
+	seen *time.Duration
+}
+
+func (d deadlineQuerier) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if dl, ok := ctx.Deadline(); ok {
+		*d.seen = time.Until(dl)
+	}
+	return d.q.Query(ctx, sql, args...)
+}
+
 // The memo lasts LatestBugTTL from when the read FINISHED (createTtlMemo's `now() + ttlMs` after the
 // fetch), not from when it started.
 func TestLatestBugTTLFromCompletion(t *testing.T) {
@@ -355,7 +453,7 @@ func TestLatestBugTTLFromCompletion(t *testing.T) {
 	t0 := time.Date(2026, 12, 23, 15, 0, 0, 0, time.UTC)
 	clock.Freeze(t0)
 	g := newGatedDB(t0)
-	d := &BugDeps{Replica: g.db()}
+	d := &BugDeps{Replica: g.db(), ReadTimeout: time.Minute}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -385,7 +483,7 @@ func TestLatestBugOlderReadNeverOverwrites(t *testing.T) {
 	older := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	newer := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
 	ga := newGatedDB(older)
-	d := &BugDeps{Replica: ga.db()}
+	d := &BugDeps{Replica: ga.db(), ReadTimeout: time.Minute}
 	aDone := make(chan struct{})
 	go func() {
 		defer close(aDone)

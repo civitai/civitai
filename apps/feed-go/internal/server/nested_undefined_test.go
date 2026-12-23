@@ -131,7 +131,7 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			CheckNotifications:  &checknotifications.Deps{Notifications: unusedCountClient(), Replica: &testkit.DB{}},
 			GenerationDataRoute: &generationdata.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}, Prefs: &modelfeed.PackedHiddenPrefs{Redis: testkit.NewRedis()}},
 			SiteChrome:          &sitechrome.Deps{Redis: testkit.NewRedis()},
-			BugLatest:           &sitechrome.BugDeps{Replica: &testkit.DB{}},
+			BugLatest:           &sitechrome.BugDeps{Replica: &testkit.DB{}, ReadTimeout: DefaultRequestBudget},
 			StickerCosmetics:    &stickercosmetics.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}},
 		}
 	}

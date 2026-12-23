@@ -50,7 +50,7 @@ const (
 )
 
 // Reasons are every hand-back reason this package returns, for the route's seeded series.
-var Reasons = []string{ReasonLiveNowRead, ReasonSiteStatusRead, ReasonSiteStatusValue, ReasonBugLatestRead}
+var Reasons = []string{ReasonLiveNowRead, ReasonSiteStatusRead, ReasonSiteStatusValue, ReasonBugLatestRead, ReasonBugLatestUnconfigured}
 
 // Deps reads the cache cluster. Prefix is CACHE_KEY_PREFIX (empty in production; the same prefix the
 // packed reader takes): REDIS_KEYS is prefixed as a whole (applyCacheKeyPrefix).
@@ -170,10 +170,18 @@ const LatestBugTTL = 60 * time.Second
 // ReasonBugLatestRead: the statement failed. Node's findFirst rejects (500); the app answers it.
 const ReasonBugLatestRead = "bug-latest-read"
 
+// ReasonBugLatestUnconfigured: a BugDeps without a ReadTimeout.
+const ReasonBugLatestUnconfigured = "bug-latest-unconfigured"
+
 // BugDeps reads the replica, behind a per-process memo per domain with one read in flight per domain
 // (createKeyedTtlMemo / createTtlMemo, src/server/utils/ttl-memoize.ts).
 type BugDeps struct {
 	Replica Querier
+	// ReadTimeout bounds the one shared read of an expiry: the request budget (FEED_GO_REQUEST_BUDGET_MS,
+	// config.Config.RequestBudget), the longest any caller waiting on it is allowed to take. The read runs
+	// detached from every caller's context (context.WithoutCancel), so this is its only bound. Zero: the
+	// route is unconfigured (ReasonBugLatestUnconfigured), never an unbounded read.
+	ReadTimeout time.Duration
 
 	mu      sync.Mutex
 	memo    map[string]bugMemo
@@ -204,9 +212,15 @@ type bugFlight struct {
 // arrive while a read for the domain is in flight share that one read (single-flight), so an expiry
 // under load is one statement, not one per caller. A successful read is memoized for LatestBugTTL from
 // when it finished (`expiresAt: now() + ttlMs` after the fetch); a failure is returned to every caller
-// sharing it and never memoized. The read runs under the first caller's context; a caller whose own
-// context ends while it waits returns its context's error, and the read goes on for the others.
+// sharing it and never memoized. The read runs detached from every caller's context
+// (context.WithoutCancel of the first caller's, so its values but not its cancellation or deadline)
+// and bounded by d.ReadTimeout: the caller that started it leaving does not fail the others sharing it.
+// A caller whose own context ends while it waits (the first caller included) returns its context's
+// error at once, and the read goes on for the others.
 func LatestBug(ctx context.Context, d *BugDeps, domain string, now time.Time) (int64, error) {
+	if d.ReadTimeout <= 0 {
+		return 0, fallback.New(ReasonBugLatestUnconfigured)
+	}
 	d.mu.Lock()
 	if m, ok := d.memo[domain]; ok && clock.Now().Before(m.until) {
 		d.mu.Unlock()
@@ -214,12 +228,7 @@ func LatestBug(ctx context.Context, d *BugDeps, domain string, now time.Time) (i
 	}
 	if f, ok := d.flights[domain]; ok {
 		d.mu.Unlock()
-		select {
-		case <-f.done:
-			return f.v, f.err
-		case <-ctx.Done():
-			return 0, fallback.Wrap(ReasonBugLatestRead, ctx.Err())
-		}
+		return waitFlight(ctx, f)
 	}
 	if d.flights == nil {
 		d.flights = map[string]*bugFlight{}
@@ -230,7 +239,26 @@ func LatestBug(ctx context.Context, d *BugDeps, domain string, now time.Time) (i
 	gen := d.gen
 	d.mu.Unlock()
 
-	f.v, f.err = readLatestBug(ctx, d.Replica, domain, now)
+	go d.runFlight(context.WithoutCancel(ctx), f, domain, now, gen)
+	return waitFlight(ctx, f)
+}
+
+// waitFlight is one caller's wait on a shared read: its answer, or the caller's own context error.
+func waitFlight(ctx context.Context, f *bugFlight) (int64, error) {
+	select {
+	case <-f.done:
+		return f.v, f.err
+	case <-ctx.Done():
+		return 0, fallback.Wrap(ReasonBugLatestRead, ctx.Err())
+	}
+}
+
+// runFlight sends the read under detached (no caller's cancellation) bounded by d.ReadTimeout, memoizes
+// a success unless a later-started read already wrote the domain, and releases every waiter.
+func (d *BugDeps) runFlight(detached context.Context, f *bugFlight, domain string, now time.Time, gen uint64) {
+	rctx, cancel := context.WithTimeout(detached, d.ReadTimeout)
+	defer cancel()
+	f.v, f.err = readLatestBug(rctx, d.Replica, domain, now)
 
 	d.mu.Lock()
 	if d.flights[domain] == f {
@@ -246,7 +274,6 @@ func LatestBug(ctx context.Context, d *BugDeps, domain string, now time.Time) (i
 	}
 	d.mu.Unlock()
 	close(f.done)
-	return f.v, f.err
 }
 
 // readLatestBug sends LatestBugSQL once.

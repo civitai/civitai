@@ -1858,7 +1858,7 @@ func run(log *slog.Logger) error {
 		ServeLiveNow:    cfg.ServeLiveNow,
 		ServeSiteStatus: cfg.ServeSiteStatus,
 		// bug.getLatest: one replica statement per domain per minute (the memo); nothing written.
-		BugLatest:      &sitechrome.BugDeps{Replica: pool},
+		BugLatest:      &sitechrome.BugDeps{Replica: pool, ReadTimeout: cfg.RequestBudget},
 		ServeBugLatest: cfg.ServeBugLatest,
 		// cosmetic.getSticker reads the cosmetic cache only; a miss is handed back. Nothing written.
 		StickerCosmetics:      &stickercosmetics.Deps{Cache: packed},
