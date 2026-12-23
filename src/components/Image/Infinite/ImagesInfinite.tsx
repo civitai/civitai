@@ -365,6 +365,8 @@ function ImagesFeed({
   const source = searchingUpload ? uploadSearch : searching ? search : feed;
   const { images, fetchNextPage, refetch, hasNextPage, isRefetching, isError } = source;
   const isFetching = source.isFetching || (searchingUpload && uploadPending);
+  // A page can land before the hidden preferences that filter it, leaving nothing to show yet.
+  const awaitingImages = isFetching || source.isLoading;
   const pinnedImages = !searching && pinned?.images.length ? pinned.images : undefined;
   const shownImages = useMemo(() => {
     if (!pinnedImages) return images;
@@ -566,7 +568,7 @@ function ImagesFeed({
           onRetry={() => search.refetch()}
         />
       )}
-      {!shownImages.length && isFetching && !isRetrying ? (
+      {!shownImages.length && awaitingImages && !isRetrying ? (
         <Center p="xl">
           <Loader />
         </Center>
