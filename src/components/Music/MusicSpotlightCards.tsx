@@ -16,7 +16,7 @@ export function MusicSpotlightCards() {
     () => [...new Set(cards?.flatMap((card) => card.songId ?? []) ?? [])],
     [cards]
   );
-  const { songs } = useSongsInOrder({ ids, max: ids.length, enabled: ids.length > 0 });
+  const { songs } = useSongsInOrder({ ids, max: ids.length });
   const songById = useMemo(() => new Map(songs.map((song) => [song.id, song])), [songs]);
 
   return (

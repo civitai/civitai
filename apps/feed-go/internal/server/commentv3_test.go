@@ -2,12 +2,10 @@ package server
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
-	"strconv"
 	"testing"
 	"time"
 
@@ -17,7 +15,6 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
-	"github.com/civitai/civitai/apps/feed-go/internal/fliptuser"
 )
 
 // commentRouteCaseNamed is the golden case called name.
@@ -36,7 +33,7 @@ func commentRouteCaseNamed(t *testing.T, name string) (commentRouteGolden, comme
 // Off (the default), every request is the `comment-section-off` fallback, proxied as it came, with
 // nothing read; on with no dependencies, `comment-section-unconfigured`.
 func TestCommentSectionOffAndUnconfigured(t *testing.T) {
-	g, c := commentRouteCaseNamed(t, "image-music-on")
+	g, c := commentRouteCaseNamed(t, "image-first-page")
 	for _, tc := range []struct {
 		name   string
 		mutate func(*Server)
@@ -65,10 +62,10 @@ func TestCommentSectionOffAndUnconfigured(t *testing.T) {
 }
 
 // Every request this route does not answer is handed back by name, before anything is read: the
-// viewers it does not model, a flag or filter it cannot read, an entity it does not port, the
+// viewers it does not model, a filter it cannot read, an entity it does not port, the
 // showcase window. X-Feed-Go-No-Handback changes none of it.
 func TestCommentSectionHandBacks(t *testing.T) {
-	g, c := commentRouteCaseNamed(t, "image-music-on")
+	g, c := commentRouteCaseNamed(t, "image-first-page")
 	session := &auth.SessionUser{ID: c.Viewer.ID, Username: "viewer"}
 	inside := time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -95,8 +92,6 @@ func TestCommentSectionHandBacks(t *testing.T) {
 		{name: "a post, its switch off", user: session, input: `{"json":{"entityType":"post","entityId":40}}`,
 			mutate: func(s *Server) { s.CommentSection.ServePost = false }, reason: commentv3.ReasonEntityOther},
 		{name: "an unknown key", user: session, input: `{"json":{"entityType":"image","entityId":12,"limit":1}}`, reason: "input-unknown-key"},
-		{name: "no music reader", user: session, mutate: func(s *Server) { s.Music = nil }, reason: ReasonCommentMusicUnknown},
-		{name: "music unreadable", user: session, mutate: func(s *Server) { s.Music = &stubUserFlag{err: errors.New("flipt down")} }, reason: ReasonCommentMusicUnknown},
 		{name: "no masking filter", user: session, mutate: func(s *Server) { s.CommentProfanity = nil }, reason: "comment-mask-unconfigured"},
 		{name: "inside the showcase window", user: session, now: &inside, reason: commentv3.ReasonShowcaseWindow},
 	} {
@@ -134,25 +129,6 @@ func TestCommentSectionHandBacks(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// The music flag is read as Node's feature flags read it: the user's id and buildFliptContext(user).
-func TestCommentSectionMusicFlagContext(t *testing.T) {
-	g, c := commentRouteCaseNamed(t, "image-music-on")
-	reg := prometheus.NewRegistry()
-	s, _, _, _ := commentRouteServer(t, reg, g, c)
-	flag := &stubUserFlag{on: true}
-	s.Music = flag
-	s.FliptDeploymentID = "dep-1"
-	r := commentRouteRequest(c.Input, c.Viewer.ID, nil)
-	if _, err := s.computeCommentSection(r.Context(), r); err != nil {
-		t.Fatal(err)
-	}
-	user := &auth.SessionUser{ID: c.Viewer.ID, Username: "viewer"}
-	want := []stubFlagCall{{strconv.Itoa(c.Viewer.ID), fliptuser.UserContext(personalHotLeadTarget(user), "dep-1")}}
-	if got := flag.asked(); !reflect.DeepEqual(got, want) {
-		t.Errorf("music reads %v, want %v", got, want)
 	}
 }
 

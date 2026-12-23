@@ -711,6 +711,8 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 		"feed_go_search_rejected_total": true,
 		// An API key's lastUsedAt write is made while resolving it, before any endpoint's compute.
 		"feed_go_bearer_last_used_total": true,
+		// An API key's principal-cache entry is checked for its key while resolving it, likewise.
+		"feed_go_bearer_key_hash_total": true,
 		// An API key's uncached user is read from the hub while resolving it, likewise.
 		"feed_go_apikey_session_hub_total": true,
 		// An API key's client signals are recorded while resolving it, likewise.

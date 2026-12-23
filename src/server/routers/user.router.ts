@@ -390,13 +390,7 @@ export const userRouter = router({
     .query(({ ctx }) => getUserBookmarkedModels({ userId: ctx.user.id })),
   getBookmarkedSongs: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
-    .query(({ ctx }) =>
-      getUserBookmarkedSongs({
-        userId: ctx.user.id,
-        isModerator: ctx.user.isModerator,
-        canUseMusic: ctx.features.music,
-      })
-    ),
+    .query(({ ctx }) => getUserBookmarkedSongs({ userId: ctx.user.id })),
   getBountyEngagement: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
     .query(({ ctx }) => getUserBountyEngagements({ userId: ctx.user.id })),
@@ -423,7 +417,6 @@ export const userRouter = router({
         setTo: input.setTo,
         userId: ctx.user.id,
         isModerator: ctx.user.isModerator,
-        canUseMusic: ctx.features.music,
         ownerView: credentialViews(ctx).asOwner,
       })
     ),

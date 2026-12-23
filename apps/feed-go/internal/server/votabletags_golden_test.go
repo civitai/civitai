@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -48,7 +47,6 @@ type votableFixture struct {
 	Viewer struct {
 		ID int `json:"id"`
 	} `json:"viewer"`
-	Music   bool `json:"music"`
 	Request struct {
 		Input string `json:"input"`
 	} `json:"request"`
@@ -190,7 +188,7 @@ func (d *votableDB) route() testkit.Route {
 }
 
 // votableServer is a server with the route on over the fixture's cache entries, blocked-by list and
-// replica rows, the viewer's music flag the fixture's.
+// replica rows.
 func votableServer(t *testing.T, reg *prometheus.Registry, fx votableFixture) (*Server, *testkit.Redis, *proxyRecorder, *votableDB) {
 	t.Helper()
 	rdb := testkit.NewRedis()
@@ -221,7 +219,6 @@ func votableServer(t *testing.T, reg *prometheus.Registry, fx votableFixture) (*
 		AllowedOrigins:   allowed,
 		Fallback:         up,
 		Resolver:         &auth.Resolver{},
-		Music:            &stubUserFlag{on: fx.Music},
 		ServeVotableTags: true,
 		WriteDevalue:     true,
 		VotableTags: &votabletags.Deps{
@@ -318,11 +315,6 @@ func TestVotableTagsGolden(t *testing.T) {
 				}
 				if after := homeBlockCacheState(rdb); after != before {
 					t.Errorf("%s: the cache changed:\n before %s\n after  %s", f.name, before, after)
-				}
-				// The music flag decides the visibility statement (the fixtures hold it on and off): read
-				// once, for this viewer.
-				if flag := s.Music.(*stubUserFlag); len(flag.calls) != 1 || flag.calls[0].entityID != strconv.Itoa(fx.Viewer.ID) {
-					t.Errorf("%s: music flag reads %+v, want one for %d", f.name, flag.calls, fx.Viewer.ID)
 				}
 				for _, st := range fx.Statements {
 					if db.used[st.Name] != 1 {

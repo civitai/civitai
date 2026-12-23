@@ -56,6 +56,7 @@ import { NEEDS_REVIEW_COUNT_KEYS, needsReviewTotal } from '$lib/minor-flags/need
 import { countInquisitorQueue } from './knights/inquisitor.service';
 import { countPendingLinkReviews } from './knights/link-review.service';
 import { getRestrictedVerdictCount } from './restricted-nsfw-verdicts';
+import { countGenerationDisputes } from './generation-disputes.service';
 
 export type SidebarCounts = Record<string, number>;
 
@@ -200,6 +201,7 @@ async function fetchCounts(): Promise<SidebarCountsResult> {
     songAppeals,
     heldSongs,
     songDisputes,
+    generationDisputes,
   ] = await Promise.all([
     getImageReviewCounts(),
     // Waited on for 3 seconds at most, and at most one scan runs across all servers: it can take
@@ -279,6 +281,8 @@ async function fetchCounts(): Promise<SidebarCountsResult> {
     // The Held tab's songs and covers decided there; lyrics holds are CSAM holds' badge.
     bounded(countHeldSongs),
     bounded(countSongDisputes),
+    // Pending and claimed overturns; the (status, createdAt) index serves it.
+    bounded(async () => (await countGenerationDisputes()).Pending),
   ]);
   // Null where a bounded count did not answer.
   const maybe: Record<string, number | null> = {
@@ -297,6 +301,7 @@ async function fetchCounts(): Promise<SidebarCountsResult> {
     bountyUnpaidAwards,
     imageTags,
     trainingDataReview,
+    generationDisputes,
     audioReview:
       reportedSongs && songAppeals != null && heldSongs && songDisputes != null
         ? reportedSongs.songs + songAppeals + heldSongs.actionable + songDisputes

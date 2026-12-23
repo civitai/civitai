@@ -60,7 +60,7 @@ const moveChecks: MoveChecks = {
  * cannot publish text from a section only some can see), and each live author must be able to see,
  * write to and post on the target, and not be in a block with its owner. Run as the author, never
  * as the moderator, whose role would excuse them. `signedOutFeatures` must be computed with no user:
- * the moderator's own flags include mod-only ones (`music`) that would pass a gated section.
+ * the moderator's own flags include mod-only ones that would pass a gated section.
  */
 export async function assertMoveAllowed(
   { from, to, rows }: { from: Section; to: Section; rows: MovedCommentV3[] },

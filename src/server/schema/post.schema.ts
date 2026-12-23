@@ -398,6 +398,8 @@ export const scheduleBatchSchema = z.object({
   techniques: z.array(z.number().int().positive()).default([]),
   /** Credited to every image as uploader-asserted (`detected: false`), like a hand-added resource. */
   resourceIds: z.array(z.number().int().positive()).max(MAX_MANUAL_RESOURCES_PER_IMAGE).default([]),
+  /** Hide Prompt on every image, as the post editor's per-image toggle sets it. */
+  hideMeta: z.boolean().default(false),
   posts: z
     .array(scheduleBatchPostSchema)
     .min(1)

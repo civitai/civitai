@@ -206,7 +206,6 @@ import {
   sanitizeProvenance,
   storedSourceImageIds,
 } from '~/server/services/orchestrator/remix-provenance';
-import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
 import { audioMetadataSchema, lyricLineSchema, type LyricLine } from '~/server/schema/media.schema';
 import {
   dropTitleVerdictWithoutLyrics,
@@ -221,7 +220,6 @@ import {
 import { alignTrackLyrics } from '~/server/services/audio-scan/lyrics-alignment';
 import { queueSongSearchUpdate } from '~/server/search-index/songs-search-queue';
 import {
-  SONGS_UNAVAILABLE_MESSAGE,
   buildSongDetails,
   readSongConcept,
   readWorkflowLyrics,
@@ -1206,13 +1204,8 @@ export async function getSongCoversForPlayer({
   const { user } = ctx;
   const visible = await getVisibleSongIds({
     ids,
-    viewer: {
-      user,
-      features: getFeatureFlagsLazy({ user }),
-      ownerView: credentialViews(ctx).asOwner,
-    },
+    viewer: { user, ownerView: credentialViews(ctx).asOwner },
   });
-  if (!visible) throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
   if (!visible.size) return [];
   const songs = await dbRead.image.findMany({
     where: { id: { in: [...visible] } },
@@ -2064,12 +2057,6 @@ const parseExternalMetadata = async (src: string | undefined, user: number) => {
 
 const UPLOAD_METADATA_READ_BYTES = 8 * 1024 * 1024;
 
-/** The one rule for who may store a song: the `music` flag. */
-export function assertCanStoreSongs(user: SessionUser) {
-  if (!getFeatureFlagsLazy({ user }).music)
-    throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
-}
-
 // Bounds the workflow read a song post depends on: a slow orchestrator fails the post, not hangs it.
 const SONG_WORKFLOW_READ_TIMEOUT_MS = 5_000;
 
@@ -2121,6 +2108,7 @@ export const addPostImage = async ({
   serverMintedUrl,
   asModerator = false,
   songSource,
+  hideMeta,
   ...props
 }: ImageSchema & {
   user: SessionUser;
@@ -2138,13 +2126,10 @@ export const addPostImage = async ({
    * workflow. Honoured only with `serverMintedUrl`.
    */
   songSource?: 'radio-import';
+  /** Create the image with Hide Prompt on. Not applied to an image the idempotency guard returns. */
+  hideMeta?: boolean;
 }) => {
-  // Checked first: nothing below may run for a user who can't post a song.
-  let allowAudio = false;
-  if (props.type === MediaType.audio) {
-    assertCanStoreSongs(user);
-    allowAudio = true;
-  }
+  const allowAudio = props.type === MediaType.audio;
 
   const externalData = await parseExternalMetadata(externalDetailsUrl, user.id);
   if (externalData) {
@@ -2291,6 +2276,7 @@ export const addPostImage = async ({
     metadata: song?.metadata ?? imageProps.metadata,
     allowAudio,
     meta,
+    hideMeta,
     verifiedSourceImageIds,
     assertPostOwnedBy,
     userId: user.id,
@@ -2646,7 +2632,6 @@ export async function setSongCover({
   /** The credential's moderator view (`actsAsModerator`), which decides what the cover row shows. */
   asModerator: boolean;
 }): Promise<SongCover> {
-  assertCanStoreSongs(user);
   if (cover.type !== MediaType.image || (cover.mimeType && !cover.mimeType.startsWith('image/')))
     throw throwBadRequestError('A cover must be an image.');
 
@@ -2795,7 +2780,6 @@ async function linkGeneratedSongCover({
 
 /** The song, when the caller owns it or moderates; refuses anything else. */
 async function readEditableSong(id: number, user: SessionUser) {
-  assertCanStoreSongs(user);
   // primary: guards the edit write
   const song = await dbWrite.image.findUnique({
     where: { id },
@@ -2832,11 +2816,7 @@ async function readOwnSongTags(songId: number, genre: SongGenre | undefined) {
 }
 
 /** Suggestions for a song's tag field: only tags an owner may attach. */
-export async function suggestSongTags({
-  query,
-  user,
-}: SearchSongTagsInput & { user: SessionUser }) {
-  assertCanStoreSongs(user);
+export async function suggestSongTags({ query }: SearchSongTagsInput) {
   return (await searchSongTags(query)).filter((tag) => !isSongGenreTagName(tag.name));
 }
 

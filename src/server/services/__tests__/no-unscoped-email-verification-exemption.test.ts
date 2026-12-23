@@ -112,6 +112,7 @@ const DERIVED_BASES: Record<string, string> = {
   csamProcedure: 'moderatorProcedure',
   creatorShopProcedure: 'protectedProcedure',
   experimentalProcedure: 'protectedProcedure',
+  generationDisputeProcedure: 'protectedProcedure',
   giftProcedure: 'protectedProcedure',
   guardedPromotionProcedure: 'guardedProcedure',
   // `image-search-upload.router.ts`: a private upload to search by, never shown or posted.

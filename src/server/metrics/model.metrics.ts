@@ -8,7 +8,12 @@ import { templateHandler } from '~/server/db/db-helpers';
 import { shouldFlushMetricSearchIndex } from '~/server/metrics/model-metric-search-flush';
 import type { MetricProcessorRunContext } from '~/server/metrics/base.metrics';
 import { createMetricProcessor } from '~/server/metrics/base.metrics';
-import { executeRefresh } from '~/server/metrics/metric-helpers';
+import type { MergeLineage } from '~/server/metrics/metric-helpers';
+import {
+  executeRefresh,
+  getMergeLineage,
+  withMergedSources,
+} from '~/server/metrics/metric-helpers';
 import { REDIS_KEYS, REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
 import { modelsSearchIndex } from '~/server/search-index/models.search-index';
 import { visibleReviewSql } from '~/server/services/resourceReview.visibility';
@@ -48,6 +53,7 @@ type ModelMetricKey = (typeof modelMetricKeys)[number];
 
 type ModelMetricContext = MetricProcessorRunContext & {
   queuedModelVersions: number[];
+  mergeLineage: MergeLineage;
   isBeginningOfDay: boolean;
   versionUpdates: Record<
     number,
@@ -76,6 +82,7 @@ export const modelMetrics = createMetricProcessor({
       `;
       ctx.queuedModelVersions = queuedModelVersions.map((x) => x.id);
     }
+    ctx.mergeLineage = await getMergeLineage(ctx);
 
     // Get the metric tasks
     //---------------------------------------
@@ -345,33 +352,37 @@ async function getModelMetrics(ctx: ModelMetricContext, sql: string, params: any
 }
 
 type VersionTimeframeRow = {
-  modelVersionId: number;
+  targetVersionId: number;
   all_time: number;
 };
 
-async function getDownloadTasks(ctx: ModelMetricContext) {
+export async function getDownloadTasks(ctx: ModelMetricContext) {
   const downloaded = await ctx.ch.$query<{ modelVersionId: number }>`
     SELECT DISTINCT modelVersionId
     FROM modelVersionEvents
     WHERE type = 'Download'
       AND time >= ${ctx.lastUpdate};
   `;
-  const affected = downloaded.map((x) => x.modelVersionId);
+  const affected = [
+    ...new Set([...downloaded.map((x) => x.modelVersionId), ...ctx.queuedModelVersions]),
+  ];
 
-  const tasks = chunk(affected, BATCH_SIZE).map((ids, i) => async () => {
+  const tasks = chunk(affected, BATCH_SIZE).map((targetIds, i) => async () => {
     ctx.jobContext.checkIfCanceled();
     log('getDownloadTasks', i + 1, 'of', tasks.length);
+    const { ids, from, to } = withMergedSources(targetIds, ctx.mergeLineage);
+    // uniqMerge across a target and its merged-away versions counts a user who downloaded both once.
     const downloads = await ctx.ch.$query<VersionTimeframeRow>`
-      SELECT modelVersionId,
+      SELECT transform(modelVersionId, [${from}], [${to}], modelVersionId) AS targetVersionId,
              uniqMerge(users_state) all_time
       FROM daily_downloads_unique
       WHERE modelVersionId IN (${ids})
-      GROUP BY modelVersionId;
+      GROUP BY targetVersionId;
     `;
 
     ctx.jobContext.checkIfCanceled();
     for (const row of downloads) {
-      const versionId = row.modelVersionId;
+      const versionId = Number(row.targetVersionId);
       ctx.versionUpdates[versionId] ??= { modelVersionId: versionId };
       ctx.versionUpdates[versionId].downloadCount = row.all_time;
     }
@@ -384,7 +395,7 @@ async function getDownloadTasks(ctx: ModelMetricContext) {
 
 const injectedVersionIds = allInjectableResourceIds;
 
-async function getGenerationTasks(ctx: ModelMetricContext) {
+export async function getGenerationTasks(ctx: ModelMetricContext) {
   // Flag every version generated since the start of the day containing
   // lastUpdate (createdDate >= toDate(lastUpdate)) — normally today, but wider
   // on the first run past UTC midnight or after an outage, which usefully
@@ -406,27 +417,28 @@ async function getGenerationTasks(ctx: ModelMetricContext) {
       AND modelVersionId > 0
       AND count <= ${PG_INT4_MAX}
   `;
-  const affected = generated
-    .map((x) => x.modelVersionId)
-    .filter((x) => !injectedVersionIds.includes(x));
+  const affected = [
+    ...new Set([...generated.map((x) => x.modelVersionId), ...ctx.queuedModelVersions]),
+  ].filter((x) => !injectedVersionIds.includes(x));
 
-  const tasks = chunk(affected, BATCH_SIZE).map((ids, i) => async () => {
+  const tasks = chunk(affected, BATCH_SIZE).map((targetIds, i) => async () => {
     ctx.jobContext.checkIfCanceled();
     log('getGenerationTasks', i + 1, 'of', tasks.length);
+    const { ids, from, to } = withMergedSources(targetIds, ctx.mergeLineage);
     const generations = await ctx.ch.$query<VersionTimeframeRow>`
       SELECT
-        modelVersionId,
+        transform(modelVersionId, [${from}], [${to}], modelVersionId) AS targetVersionId,
         SUM(count) AS all_time
       FROM orchestration.daily_resource_generation_counts
       WHERE modelVersionId IN (${ids})
         AND createdDate <= today()
         AND count <= ${PG_INT4_MAX}
-      GROUP BY modelVersionId;
+      GROUP BY targetVersionId;
     `;
 
     ctx.jobContext.checkIfCanceled();
     for (const row of generations) {
-      const versionId = row.modelVersionId;
+      const versionId = Number(row.targetVersionId);
       ctx.versionUpdates[versionId] ??= { modelVersionId: versionId };
       ctx.versionUpdates[versionId].generationCount = row.all_time;
     }
@@ -485,7 +497,7 @@ async function getGenerationTasks(ctx: ModelMetricContext) {
 // caps the hot score's generation term (migration 20261011120000). NOT routed through
 // ModelVersionMetric like generationCount: getVersionAggregationTasks SUMs version rows,
 // and summing per-version distinct counts double-counts anyone who used two versions.
-async function getUniqueGeneratorTasks(ctx: ModelMetricContext) {
+export async function getUniqueGeneratorTasks(ctx: ModelMetricContext) {
   const affected = await getAffected(ctx, 'Model')`
     SELECT DISTINCT mv."modelId" as id
     FROM "ModelVersionMetric" mvm
@@ -503,8 +515,9 @@ async function getUniqueGeneratorTasks(ctx: ModelMetricContext) {
     const usable = versions.filter((v) => !injectedVersionIds.includes(v.id));
     if (!usable.length) return;
 
-    const versionIds = usable.map((v) => v.id);
-    const modelIds = usable.map((v) => v.modelId);
+    const modelOf = new Map(usable.map((v) => [v.id, v.modelId]));
+    const { ids: versionIds, to } = withMergedSources([...modelOf.keys()], ctx.mergeLineage);
+    const modelIds = [...usable.map((v) => v.modelId), ...to.map((t) => modelOf.get(t) ?? 0)];
     const generators = await ctx.ch.$query<{ modelId: number; uniqueGenerators: number }>`
       SELECT
         transform(modelVersionId, [${versionIds}], [${modelIds}], 0) AS modelId,
@@ -592,26 +605,47 @@ async function getVersionBuzzTasks(ctx: ModelMetricContext) {
   return tasks;
 }
 
-async function getVersionBuzzEarnedTasks(ctx: ModelMetricContext) {
-  // Is ctx.lastUpdate from yesterday?
-  if (!ctx.isBeginningOfDay) {
+const inList = (column: string, ids: number[]) =>
+  ids.length ? `${column} IN (${ids.join(',')})` : '0';
+
+export async function getVersionBuzzEarnedTasks(ctx: ModelMetricContext) {
+  // The daily set is read only on the first run of a day. Off-day, only queued versions run:
+  // re-summing the daily set every run would rewrite every affected version.
+  const queued = ctx.queuedModelVersions;
+  if (!ctx.isBeginningOfDay && !queued.length) {
     log('Skipping buzz earned tasks');
     return [];
   }
 
-  const data = await ctx.ch.$query<{ modelVersionId: number; earned: number }>`
+  // One query, not batches: resourceCompensations is sorted by date first, so any
+  // modelVersionId filter reads the whole table.
+  const all = withMergedSources([...ctx.mergeLineage.keys()], ctx.mergeLineage);
+  const queuedIds = withMergedSources(queued, ctx.mergeLineage).ids;
+  const daily = 'modelVersionId IN (SELECT modelVersionId FROM affected)';
+  const where = ctx.isBeginningOfDay
+    ? `${daily} OR ${inList('modelVersionId', all.from)} OR ${inList('modelVersionId', queuedIds)}`
+    : inList('modelVersionId', queuedIds);
+  const having = ctx.isBeginningOfDay
+    ? `targetVersionId IN (SELECT modelVersionId FROM affected) OR ${inList(
+        'targetVersionId',
+        queued
+      )}`
+    : inList('targetVersionId', queued);
+
+  const data = await ctx.ch.$query<{ targetVersionId: number; earned: number }>`
       WITH affected AS (
         SELECT DISTINCT modelVersionId
         FROM orchestration.resourceCompensations
         WHERE date = toStartOfDay(${ctx.lastUpdate})
       )
       SELECT
-      modelVersionId,
+      transform(modelVersionId, [${all.from}], [${all.to}], modelVersionId) AS targetVersionId,
       floor(SUM(amount)) as earned
       FROM orchestration.resourceCompensations
-      WHERE modelVersionId IN (SELECT modelVersionId FROM affected)
+      WHERE (${where})
         AND source NOT IN (${PLATFORM_REVENUE_SOURCES_SQL})
-      GROUP BY modelVersionId;
+      GROUP BY targetVersionId
+      HAVING ${having};
   `;
 
   const tasks = chunk(data, BATCH_SIZE).map((batchData, i) => async () => {
@@ -619,7 +653,7 @@ async function getVersionBuzzEarnedTasks(ctx: ModelMetricContext) {
     log('getVersionBuzzEarnedTasks', i + 1, 'of', tasks.length);
 
     for (const row of batchData) {
-      const versionId = row.modelVersionId;
+      const versionId = Number(row.targetVersionId);
       ctx.versionUpdates[versionId] ??= { modelVersionId: versionId };
       ctx.versionUpdates[versionId].earnedAmount = row.earned;
     }

@@ -311,6 +311,8 @@ const SITE_LIMITS_BEFORE: Record<string, string> = {
   'feedback.platform-daily': '86400:40',
   'feedback.platform-hourly': '3600:10',
   'feedback.platform-status-reads': '60:60',
+  'generation-disputes.attempts-hourly': '3600:30',
+  'generation-disputes.daily': '86400:3',
   'generation.boost-cost-reads': '60:120',
   'generation.model-download-status-reads': '60:60',
   'generation.model-residency-reads': '60:120',

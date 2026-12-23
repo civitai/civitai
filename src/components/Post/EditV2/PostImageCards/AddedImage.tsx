@@ -735,6 +735,7 @@ function EditDetail() {
   // submits on the spot instead of collecting ticks.
   const postPublished = usePostEditStore((state) => !!state.post?.publishedAt);
   const updateImage = usePostEditStore((state) => state.updateImage);
+  const isOwner = usePostEditStore((state) => state.post?.user.id) === useCurrentUserRequired().id;
 
   const { meta, hideMeta, resourceHelper: resources, blockedFor } = image;
   const isAudio = image.type === MediaType.audio;
@@ -1299,7 +1300,7 @@ function EditDetail() {
         {isAudio && (
           <>
             <Divider />
-            <SongTags image={image} />
+            <SongTags image={image} isBlocked={isBlocked} isOwner={isOwner} />
           </>
         )}
         {!isAudio && (!!image.tags?.length || isScanned) && (
@@ -1526,7 +1527,9 @@ function PostImage() {
             browsingLevel={nsfwLevel}
             size="lg"
             onClick={
-              !isBlocked ? () => openSetBrowsingLevelModal({ imageId: id, nsfwLevel }) : undefined
+              !isBlocked
+                ? () => openSetBrowsingLevelModal({ imageId: id, nsfwLevel, isOwner })
+                : undefined
             }
             className={!isBlocked ? 'cursor-pointer' : ''}
           />

@@ -146,20 +146,15 @@ const (
 
 // hostVisibleSQL is the statement the router's host check sends before the service (assertImageMediaVisible
 // → assertImageVisibleToViewer, image-visibility.service.ts, through Kysely on the replica) for a viewer
-// who is not a moderator, with the songs clause of a viewer whose `music` flag is off: `{ id: hostID,
-// userId: viewerID, isModerator: false, music: false, ownerKeepsBlockedRow: true }`. imageVisibilityConditions'
-// fragments: the report-listed rule, the review hold, the post gates (published, the viewer's own, a
-// postless image's article or bounty), Private posts, the poi-model rule, the Blocked and unrated
-// levels, acceptable minors, the review hold again (notHeldForReviewSql), the minor-mature rule,
-// blockedFor (the owner keeps a blocked row), the base-model restriction, the service-deal copies and
-// songs.
+// who is not a moderator: `{ id: hostID, userId: viewerID, isModerator: false, ownerKeepsBlockedRow: true
+// }`. imageVisibilityConditions' fragments: the report-listed rule, the review hold, the post gates
+// (published, the viewer's own, a postless image's article or bounty), Private posts, the poi-model
+// rule, the Blocked and unrated levels, acceptable minors, the review hold again (notHeldForReviewSql),
+// the minor-mature rule, blockedFor (the owner keeps a blocked row), the base-model restriction and
+// the service-deal copies.
 //
 // Signed out (viewerID 0) `userId` is undefined: the viewer clauses take their signed-out shape, and every
 // `userId` value Node still binds is sent as NULL (nil here), as pg sends an undefined parameter.
-//
-// The songs clause is always the music-off one, whatever the viewer's flag: a song the flag would show is
-// refused here, and the call handed back to Node, which answers it. So any row this returns is one Node's
-// own statement returns too.
 func hostVisibleSQL(hostID, viewerID int) (string, []any) {
 	b := &builder{}
 	signedIn := viewerID != 0
@@ -238,9 +233,7 @@ func hostVisibleSQL(hostID, viewerID int) (string, []any) {
 		pick(func() string {
 			return `((i."nsfwLevel" & ` + b.arg(nsfwBrowsingLevelsFlag) + `) = 0 OR NOT i."modelRestricted" OR i."userId" = ` + you() + `)`
 		}, b.imageNotRestricted) +
-		` AND NOT ((EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "Image" si WHERE si.id = "i"."id" AND (EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."scanKey" = si.url) OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."scanKey" = si.url)))) OR EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri WHERE ri."imageId" = "i"."id")) AND ` +
-		pick(func() string { return `(i."type" != 'audio' OR i."userId" = ` + you() + `)` },
-			func() string { return `i."type" != 'audio'` }) + `
+		` AND NOT ((EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "Image" si WHERE si.id = "i"."id" AND (EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."scanKey" = si.url) OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."scanKey" = si.url)))) OR EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri WHERE ri."imageId" = "i"."id"))
   `
 	return sql, b.args
 }

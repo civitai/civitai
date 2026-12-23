@@ -63,7 +63,7 @@ import {
 import { isImageShownBlocked } from '~/shared/utils/image-blocked';
 import classes from './ImagesCard.module.scss';
 
-// Only feeds with songs, behind the music flag, load the Song Card and the player store it uses.
+// Only feeds with songs load the Song Card and the player store it uses.
 const SongCard = dynamic(() => import('~/components/Music/SongCard').then((m) => m.SongCard));
 
 function getDialogState<T extends { id?: number }>(imageId: number, images: T[] = []) {
@@ -85,9 +85,7 @@ export function ImagesCard({
   /** In the feed's first row: its image loads at once rather than lazily. See `EdgeMedia`. */
   priority?: boolean;
 }) {
-  const features = useFeatureFlags();
-  if (features.music && data.type === MediaType.audio)
-    return <SongCard data={data} height={height} />;
+  if (data.type === MediaType.audio) return <SongCard data={data} height={height} />;
   return (
     <HatTurfCardProvider>
       <ImagesCardContent data={data} height={height} width={width} priority={priority} />

@@ -37,7 +37,7 @@ import type { MediaType } from '~/shared/utils/prisma/enums';
 import type { ImageMetadata, VideoMetadata } from '~/server/schema/media.schema';
 import type { EmblaCarouselType } from 'embla-carousel';
 import { Embla } from '~/components/EmblaCarousel/EmblaCarousel';
-import { isSongDetail, SongDetailStage } from '~/components/Music/SongDetail/SongDetailStage';
+import { SongDetailStage } from '~/components/Music/SongDetail/SongDetailStage';
 import type { DetailText } from '~/components/Image/Detail/detail-items';
 import { TextSlide } from '~/components/Image/DetailV2/TextSlide';
 import { allowNativeDragStart, watchTouchDrag } from '~/components/EmblaCarousel/watchTouchDrag';
@@ -456,7 +456,7 @@ function ImageContent({
 
   // A song withheld from its owner has no url: it shows as withheld media below.
   const song =
-    isSongDetail(image, features) && image.user && image.url
+    image.type === 'audio' && image.user && image.url
       ? { ...image, user: image.user, url: image.url }
       : null;
   if (song)

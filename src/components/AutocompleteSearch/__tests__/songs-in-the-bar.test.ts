@@ -5,15 +5,9 @@ import { filterPreferences } from '~/components/HiddenPreferences/useApplyHidden
 
 // The header search's Songs target (docs/features/music.md, Top search bar).
 describe('the Songs target', () => {
-  const values = (music: boolean) =>
-    offeredSearchTargets({ music, comicSearch: true }, true).map((target) => target.value);
-
-  // The music flag alone gates it: a signed-out viewer has no flag, so gets no Songs.
-  it('is offered with the music flag, and not without it', () => {
-    expect(values(true)).toContain('songs');
-    expect(values(false)).not.toContain('songs');
-    // Control: the flag narrows Songs only.
-    expect(values(false)).toContain('comics');
+  it('is offered to a viewer with no feature flags', () => {
+    const values = offeredSearchTargets({}, true).map((target) => target.value);
+    expect(values).toContain('songs');
   });
 });
 

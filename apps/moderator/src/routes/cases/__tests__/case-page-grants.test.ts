@@ -10,6 +10,8 @@ const forms = {
   recordValidity: { validAt: '2026-12-01T10:00Z', note: 'n' },
   clearValidity: { reason: 'r' },
   reviewLateInfo: { seen: '1' },
+  linkCase: { otherRef: 'TD-26-BBBBBB' },
+  unlinkCase: { otherRef: 'TD-26-BBBBBB' },
 } as const;
 
 const run = (name: keyof typeof forms, grants: Record<string, boolean>, ref: string) =>
@@ -21,7 +23,7 @@ const run = (name: keyof typeof forms, grants: Record<string, boolean>, ref: str
     },
   } as never) as Promise<{ status: number; data: { error: string } }>;
 
-describe('/cases/[ref] removal and Valid grants', () => {
+describe('/cases/[ref] action grants', () => {
   it.each(Object.keys(forms) as (keyof typeof forms)[])('%s needs cases.act', async (name) => {
     const refused = await run(name, { 'cases.pii': true }, 'TD-26-AAAAAA');
     expect(refused.status).toBe(403);

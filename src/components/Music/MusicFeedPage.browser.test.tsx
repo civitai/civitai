@@ -4,7 +4,6 @@ import Router from 'next/router';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type * as Trpc from '~/utils/trpc';
 import type { SpotlightCardItem } from '~/server/schema/landing-spotlight-card.schema';
 
@@ -27,10 +26,6 @@ const landing = vi.hoisted(() => ({
   cards: [] as SpotlightCardItem[],
 }));
 
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({ music: true }),
-}));
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const actual = await importOriginal<typeof Trpc>();
   const { withSongCoversStub } = await import('../MusicPlayer/__tests__/song-covers-trpc-stub');
@@ -47,9 +42,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     searchSongs: {
       useInfiniteQuery: (
         input: { query: string; sort: string; tagIds?: number[] },
-        options: { enabled?: boolean }
+        options?: { enabled?: boolean }
       ) => {
-        if (options.enabled) landing.searchInputs.push(input);
+        if (options?.enabled !== false) landing.searchInputs.push(input);
         return {
           data: { pages: [{ ids: landing.searchIds }] },
           error: landing.searchError,
@@ -97,7 +92,13 @@ vi.mock('~/components/Image/Infinite/ImagesInfinite', () => ({
     songListName,
     emptyState,
   }: {
-    filters: { types?: string[]; tags?: number[]; period?: string; baseModels?: string[] };
+    filters: {
+      types?: string[];
+      tags?: number[];
+      period?: string;
+      baseModels?: string[];
+      sort?: string;
+    };
     filterType?: string;
     listItem?: unknown;
     songListName?: string;
@@ -107,6 +108,7 @@ vi.mock('~/components/Image/Infinite/ImagesInfinite', () => ({
       data-testid="feed"
       data-filter-type={filterType}
       data-period={filters.period}
+      data-sort={filters.sort}
       data-base-models={filters.baseModels?.join(',') ?? ''}
       data-types={filters.types?.join(',')}
       data-tags={filters.tags?.join(',') ?? ''}
@@ -160,7 +162,12 @@ vi.mock('~/components/Filters/useSortAvailability', () => ({
 
 import { MusicFeedPage } from '~/components/Music/MusicFeedPage';
 import { RecentlyPlayedTracking } from '~/components/Music/RecentlyPlayedTracking';
-import { FiltersProvider, getInitialLocalStorageValues } from '~/providers/FiltersProvider';
+import {
+  FiltersProvider,
+  getInitialLocalStorageValues,
+  MUSIC_FILTER_MIGRATION_KEY,
+  MUSIC_FILTER_MIGRATION_VERSION,
+} from '~/providers/FiltersProvider';
 import { useGenerationGraphStore } from '~/store/generation-graph.store';
 import { useGenerationPanelStore } from '~/store/generation-panel.store';
 import { useMusicPlayerStore } from '~/store/music-player.store';
@@ -238,6 +245,27 @@ describe('the /music page', () => {
 
   test('saves songs as its media type by default', () => {
     expect(getInitialLocalStorageValues({ isRed: false }).music.types).toEqual(['audio']);
+  });
+
+  // docs/features/music.md, `/music` row: the feed defaults to All time.
+  test('lists songs over all time by default', async () => {
+    expect(getInitialLocalStorageValues({ isRed: false }).music.period).toBe('AllTime');
+    await render();
+    await expect.element(page.getByTestId('feed')).toHaveAttribute('data-period', 'AllTime');
+  });
+
+  test('moves a Week saved under the old default to all time, once', async () => {
+    localStorage.setItem('music-filters', JSON.stringify({ period: 'Week', sort: 'Newest' }));
+    await render();
+    const feed = page.getByTestId('feed');
+    await expect.element(feed).toHaveAttribute('data-period', 'AllTime');
+    expect(JSON.parse(localStorage.getItem('music-filters') ?? '{}')).toMatchObject({
+      period: 'AllTime',
+      sort: 'Newest',
+    });
+
+    localStorage.setItem('music-filters', JSON.stringify({ period: 'Week' }));
+    expect(getInitialLocalStorageValues({ isRed: false }).music.period).toBe('Week');
   });
 
   test('names the page for screen readers only, then the genre chips and the audio feed named "All music"', async () => {
@@ -450,6 +478,8 @@ describe('the genre chips', () => {
 
   test('an empty genre asks for a song in it and opens the music generator', async () => {
     Router.query = { tags: '29' };
+    localStorage.setItem(MUSIC_FILTER_MIGRATION_KEY, MUSIC_FILTER_MIGRATION_VERSION);
+    localStorage.setItem('music-filters', JSON.stringify({ period: 'Week' }));
     await render();
     const empty = page.getByTestId('feed-empty');
     await expect
@@ -469,7 +499,6 @@ describe('the genre chips', () => {
 
   test('over all time, an empty genre says it has no songs yet', async () => {
     Router.query = { tags: '29' };
-    localStorage.setItem('music-filters', JSON.stringify({ period: 'AllTime' }));
     await render();
     await expect
       .element(page.getByTestId('feed-empty').getByText('No Synthwave songs yet'))
@@ -575,6 +604,19 @@ describe('the /music page searched', () => {
     await render();
     await expect.element(page.getByText(SEARCH_POLICY_MESSAGE.title)).toBeVisible();
     expect(page.getByText('Song 3').elements()).toHaveLength(0);
+  });
+});
+
+describe('the /music page sorted by Most Played', () => {
+  test('lists songs from the image feed in Most Played order, like every other sort', async () => {
+    localStorage.setItem('music-filters', JSON.stringify({ sort: 'Most Played', period: 'Month' }));
+    await render();
+
+    const feed = page.getByTestId('feed');
+    await expect.element(feed).toHaveAttribute('data-sort', 'Most Played');
+    await expect.element(feed).toHaveAttribute('data-types', 'audio');
+    await expect.element(feed).toHaveAttribute('data-period', 'Month');
+    expect(landing.searchInputs).toHaveLength(0);
   });
 });
 

@@ -608,7 +608,6 @@ describe.skipIf(!parityUrl)('hot reads 13: Kysely returns exactly what Prisma re
         userId: U_OWNER,
         ownerSeesHeld: true,
         shownReviewImageLevels: 1,
-        music: false,
         ownerReviewedBlocks: true,
         seesReportListed: true,
       },

@@ -23,6 +23,7 @@ export const MOD_ACTION = {
   casePartyView: 'case-party-view',
   casePartyAction: 'case-party-action',
   caseTick: 'case-tick',
+  caseAlertTest: 'case-alert-test',
   blocklistAdd: 'blocklist-add',
   blocklistRemove: 'blocklist-remove',
   v3LabHashPurge: 'v3-lab-hash-purge',
@@ -39,6 +40,7 @@ export const CASE_ACTIONS: ReadonlySet<ModActionName> = new Set([
   MOD_ACTION.casePartyView,
   MOD_ACTION.casePartyAction,
   MOD_ACTION.caseTick,
+  MOD_ACTION.caseAlertTest,
 ]);
 export type ModActionName = (typeof MOD_ACTION)[keyof typeof MOD_ACTION];
 
@@ -522,6 +524,9 @@ export type CaseDefinitionsInput = z.infer<typeof caseDefinitionsInput>;
 
 /** The scheduled clock evaluation; takes no input. */
 export const caseTickInput = z.object({});
+
+/** Sends one fixed test alert. Strict, so a caller can't believe a subject or address was used. */
+export const caseAlertTestInput = z.strictObject({});
 
 /** The daily clear of the V3 Lab's kept upload hashes past their year. No acting moderator. */
 export const v3LabHashPurgeInput = z.object({});

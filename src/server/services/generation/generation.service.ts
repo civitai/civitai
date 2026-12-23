@@ -48,7 +48,6 @@ import type {
 import { generationStatusSchema } from '~/server/schema/generation.schema';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
-import { canSeeSongs } from '~/server/services/song-visibility-sql';
 import {
   actsAsModerator,
   type MediaViewer,
@@ -558,7 +557,6 @@ async function getMediaGenerationData({
     id,
     userId: ownerOrModeratorViewer(mediaViewer)?.id,
     isModerator: actsAsModerator(mediaViewer),
-    music: canSeeSongs(user),
   });
   const showMedia = await viewerCanSeeImageMedia(mediaViewer, visible);
 
@@ -1015,8 +1013,9 @@ export function __resetGenerationConfigLastKnownForTests() {
 }
 
 /** A rolled-back release reads only `ecosystems`, so a rule saved with base models carries both. */
-const withRollbackEcosystems = <T extends { baseModels?: string[]; ecosystems: string[] }>(r: T): T =>
-  r.baseModels?.length ? { ...r, ecosystems: legacyEcosystemsOf(r.baseModels) } : r;
+const withRollbackEcosystems = <T extends { baseModels?: string[]; ecosystems: string[] }>(
+  r: T
+): T => (r.baseModels?.length ? { ...r, ecosystems: legacyEcosystemsOf(r.baseModels) } : r);
 
 export async function saveGateRule(rule: GateRule): Promise<GateRule> {
   const parsed = withRollbackEcosystems(gateRuleSchema.parse(rule));

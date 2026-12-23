@@ -49,7 +49,9 @@ const mocks = vi.hoisted(() => ({
   versionPreviewError: false,
   versionPreviewQuery: vi.fn(),
   flags: null as Record<string, boolean> | null,
-  agentRuns: undefined as { status: string; sectionsOk?: boolean }[] | undefined,
+  agentRuns: undefined as
+    | { status: string; sectionsOk?: boolean; severities?: string[] }[]
+    | undefined,
 }));
 
 const notified = vi.hoisted(() => [] as Record<string, unknown>[]);
@@ -218,9 +220,30 @@ describe('ReviewActionBar — agentic review gate', () => {
     await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeDisabled();
   });
 
+  test('🔴 a complete review with a medium+ finding: Approve disabled until a reason, which is sent', async () => {
+    laneOn();
+    mocks.agentRuns = [{ status: 'complete', sectionsOk: true, severities: ['high', 'low'] }];
+    render();
+    await expect
+      .element(
+        page.getByText('The agentic review has 1 finding rated medium or worse, or not rated.')
+      )
+      .toBeInTheDocument();
+    const approve = page.getByRole('button', { name: 'Approve + build' });
+    await expect.element(approve).toBeDisabled();
+    await page
+      .getByTestId('apps-review-approve-agent-override-reason')
+      .fill('checked the finding by hand; it does not apply');
+    await approve.click();
+    expect(mocks.mutate).toHaveBeenCalledWith('approve', {
+      publishRequestId: 'req-1',
+      agentReviewOverrideReason: 'checked the finding by hand; it does not apply',
+    });
+  });
+
   test('a complete review: Approve enabled, no notice, no override sent', async () => {
     laneOn();
-    mocks.agentRuns = [{ status: 'complete', sectionsOk: true }];
+    mocks.agentRuns = [{ status: 'complete', sectionsOk: true, severities: ['low'] }];
     render();
     const approve = page.getByRole('button', { name: 'Approve + build' });
     await expect.element(approve).toBeEnabled();

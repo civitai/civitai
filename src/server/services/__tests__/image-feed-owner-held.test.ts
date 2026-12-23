@@ -6,6 +6,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DbHelpers from '~/server/db/db-helpers';
 import type * as PromClient from '~/server/prom/client';
+import { ImageSort } from '~/server/common/enums';
+import { ownTabOrderBy } from '~/server/services/image-own-tab-order';
 
 const rows = vi.hoisted(() => ({ current: [] as Record<string, unknown>[] }));
 vi.mock('~/server/db/db-helpers', async (importOriginal) => ({
@@ -105,5 +107,86 @@ describe("getAllImages: the owner's pending feed", () => {
         metadata: { width: 10, ruleId: 12, ruleReason: 'rule-reason-text' },
       },
     ]);
+  });
+});
+
+describe("getAllImages: the owner's own media tab order", () => {
+  async function ownTabSql(input: Record<string, unknown>) {
+    const { queryWithTimeout } = await import('~/server/db/db-helpers');
+    vi.mocked(queryWithTimeout).mockClear();
+    await getAllImages({
+      asModerator: true,
+      asOwner: true,
+      limit: 20,
+      period: 'AllTime',
+      periodMode: 'published',
+      sort: 'Newest',
+      browsingLevel: 31,
+      include: [],
+      ownerSeesHeld: true,
+      user: { id: OWNER, isModerator: false },
+      userId: OWNER,
+      ...input,
+    } as unknown as Parameters<typeof getAllImages>[0]);
+    return vi.mocked(queryWithTimeout).mock.calls.at(-1)?.[2] as { sql: string; values: unknown[] };
+  }
+  const orderOf = async (input: Record<string, unknown>) =>
+    (await ownTabSql(input)).sql.match(/ORDER BY ([^\n]+)/)?.[1].trim();
+
+  it('lists the owner their own images by when each went live, newest or oldest first', async () => {
+    expect(await orderOf({})).toBe(ownTabOrderBy(ImageSort.Newest));
+    expect(await orderOf({ sort: 'Oldest' })).toBe(ownTabOrderBy(ImageSort.Oldest));
+  });
+
+  it("keeps upload order for another user's gallery and the owner's pending view", async () => {
+    expect(await orderOf({ user: { id: 5, isModerator: false } })).toBe('i."id" DESC');
+    expect(await orderOf({ pending: true })).toBe('i."id" DESC');
+  });
+
+  it("keeps a post's own order and the other sorts on the owner's tab", async () => {
+    expect(await orderOf({ postId: 1 })).toBe('i."index", i."id"');
+    expect(await orderOf({ sort: 'Most Reactions' })).not.toContain('sortAt');
+  });
+
+  it('hands out the next page cursor as the go-live time and id of the row after the page', async () => {
+    const next = { ...heldRow(null), id: 2, cursorId: '2026-12-14 08:00:00.12|2' };
+    rows.current = [heldRow(null), next];
+    const { queryWithTimeout } = await import('~/server/db/db-helpers');
+    const result = await getAllImages({
+      asModerator: true,
+      asOwner: true,
+      limit: 1,
+      period: 'AllTime',
+      periodMode: 'published',
+      sort: 'Newest',
+      browsingLevel: 31,
+      include: [],
+      ownerSeesHeld: true,
+      user: { id: OWNER, isModerator: false },
+      userId: OWNER,
+    } as unknown as Parameters<typeof getAllImages>[0]);
+    const { sql } = vi.mocked(queryWithTimeout).mock.calls.at(-1)?.[2] as { sql: string };
+    expect(sql).toContain(`CONCAT(i."sortAt", '|', i."id") "cursorId"`);
+    expect(result.nextCursor).toBe('2026-12-14 08:00:00.12|2');
+  });
+
+  it("pages the owner's tab from the cursor's go-live time and id", async () => {
+    const { sql, values } = await ownTabSql({ cursor: '2026-12-15 19:40:00.12|147865141' });
+    expect(sql).toContain('(i."sortAt", i."id") <= (?,?)');
+    expect(values).toContainEqual(new Date('2026-12-15T19:40:00.120Z'));
+    expect(values).toContain(147865141);
+  });
+
+  it("jumps the owner's tab to a month by go-live time, not upload", async () => {
+    const { sql, values } = await ownTabSql({ jumpTo: '2026-11' });
+    expect(sql).toContain('i."sortAt" < ?');
+    expect(sql).not.toContain('j."createdAt"');
+    expect(values).toContainEqual(new Date('2026-12-01T00:00:00.000Z'));
+  });
+
+  it("jumps the owner's Oldest tab to the start of the month by go-live time", async () => {
+    const { sql, values } = await ownTabSql({ sort: 'Oldest', jumpTo: '2026-11' });
+    expect(sql).toContain('i."sortAt" >= ?');
+    expect(values).toContainEqual(new Date('2026-11-01T00:00:00.000Z'));
   });
 });

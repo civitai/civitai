@@ -61,6 +61,7 @@ import {
 } from '~/server/services/hot-reads-8.reads';
 import { dbReadFallbackCounter } from '~/server/prom/client';
 import { logToAxiom } from '~/server/logging/client';
+import { modelMetrics } from '~/server/metrics/model.metrics';
 import {
   dataForModelsCache,
   modelVersionAccessCache,
@@ -3795,6 +3796,29 @@ export async function updateModelVersionTrainingStatus({
   return updatedVersion;
 }
 
+/**
+ * The appended text brings its blurb spans, and the fan-out only rewrites entities it has rows for.
+ * Always pending: the text was read before the transaction, so a blurb edited since may be stale in it.
+ */
+const carryBlurbReferences = ({
+  sourceVersionIds,
+  targetVersionId,
+  tx,
+}: {
+  sourceVersionIds: number[];
+  targetVersionId: number;
+  tx: Prisma.TransactionClient;
+}) => tx.$executeRaw`
+  INSERT INTO "BlurbReference" ("blurbId", "entityType", "entityId", "materializedHash", "materializedAt", "pendingSince")
+  SELECT DISTINCT ON (r."blurbId")
+    r."blurbId", r."entityType", ${targetVersionId}::int, r."materializedHash", r."materializedAt", ${new Date()}::timestamp
+  FROM "BlurbReference" r
+  WHERE r."entityType" = 'ModelVersion' AND r."entityId" = ANY(${sourceVersionIds}::int[])
+  ORDER BY r."blurbId", r."materializedAt"
+  ON CONFLICT ("blurbId", "entityType", "entityId") DO UPDATE
+    SET "pendingSince" = COALESCE("BlurbReference"."pendingSince", EXCLUDED."pendingSince")
+`;
+
 export const mergeVersions = async ({
   modelId,
   targetVersionId,
@@ -4219,8 +4243,24 @@ export const mergeVersions = async ({
             where: { id: targetVersionId },
             data: { description: combined },
           });
+          await carryBlurbReferences({ sourceVersionIds, targetVersionId, tx });
         }
       }
+
+      // 11b. A source's ClickHouse history stays keyed by its deleted id; the metrics jobs fold it
+      // into the target through these rows. Re-point rows that target a source (A→B, B→C is A→C),
+      // or the targetVersionId FK cascade drops them when step 12 deletes it.
+      await tx.modelVersionMerge.updateMany({
+        where: { targetVersionId: { in: sourceVersionIds } },
+        data: { targetVersionId },
+      });
+      await tx.modelVersionMerge.createMany({
+        data: [...new Set(sourceVersionIds)].map((sourceVersionId) => ({
+          sourceVersionId,
+          targetVersionId,
+        })),
+        skipDuplicates: true,
+      });
 
       // 12. Delete source versions (cascade handles remaining child records).
       // PaidAccess is polymorphic (no FK) so the cascade misses it — a permanent-gated source
@@ -4240,6 +4280,7 @@ export const mergeVersions = async ({
     { timeout: 60000 }
   );
 
+  await modelMetrics.queueUpdate(modelId).catch(handleLogError);
   const restricted = await flagImagesOnRestrictedVersions({ modelVersionIds: [targetVersionId] });
   if (restricted.postIds.length) await bustCachesForPosts(restricted.postIds).catch(handleLogError);
 

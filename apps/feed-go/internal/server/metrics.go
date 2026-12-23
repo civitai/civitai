@@ -170,6 +170,9 @@ type Metrics struct {
 	// auth.LastUsedResults) with FEED_GO_BEARER_LAST_USED_WRITE. Not per endpoint: a key is resolved
 	// before any endpoint's compute. Seeded only with the switch on (SeedBearerLastUsed).
 	BearerLastUsed *prometheus.CounterVec
+	// BearerKeyHash counts the principal-cache entries whose key-hash check did not find their own key
+	// (feed_go_bearer_key_hash_total: result, auth.KeyHashResults). Seeded at 0 (SeedBearerKeyHash).
+	BearerKeyHash *prometheus.CounterVec
 	// APIKeyClientSignal counts each public request's API-key client signals
 	// (feed_go_api_key_client_signal_total: result, auth.ClientSignalResults) and APIKeyClientSignalReports
 	// the reports they made (feed_go_api_key_client_signal_reports_total: signal,
@@ -434,6 +437,11 @@ func (m *Metrics) ObserveBearerLastUsed(result string) {
 	m.BearerLastUsed.WithLabelValues(result).Inc()
 }
 
+// ObserveBearerKeyHash is auth.APIKeys' OnKeyHash.
+func (m *Metrics) ObserveBearerKeyHash(result string) {
+	m.BearerKeyHash.WithLabelValues(result).Inc()
+}
+
 // ObserveAPIKeyClientSignal is auth.ClientSignals' Observe.
 func (m *Metrics) ObserveAPIKeyClientSignal(result string) {
 	m.APIKeyClientSignal.WithLabelValues(result).Inc()
@@ -537,6 +545,14 @@ func (m *Metrics) SeedAPIKeySessionHub() {
 func (m *Metrics) SeedBearerLastUsed() {
 	for _, r := range auth.LastUsedResults {
 		m.BearerLastUsed.WithLabelValues(r)
+	}
+}
+
+// SeedBearerKeyHash creates the key-hash check counter's series for every result, so a build that
+// checks reads 0 rather than an absent series.
+func (m *Metrics) SeedBearerKeyHash() {
+	for _, r := range auth.KeyHashResults {
+		m.BearerKeyHash.WithLabelValues(r)
 	}
 }
 
@@ -708,6 +724,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		BearerLastUsed: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_bearer_last_used_total",
 			Help: "Due API-key lastUsedAt writes (FEED_GO_BEARER_LAST_USED_WRITE), by result: written (the row updated), failed (the update failed or matched no row; the hour's claim released), nx_lost (another request, here or in the app, holds the hour's claim: no write) or busy (too many writes in flight: handed back unclaimed, bearer-last-used-busy).",
+		}, []string{"result"}),
+		BearerKeyHash: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_bearer_key_hash_total",
+			Help: "API-key principal-cache entries (read, or just filled) that did not name their own key, by result: mismatch (named another key: handed back, bearer-key-hash-mismatch), missing_accepted (named no key: used as before) or missing_refused (named no key with FEED_GO_BEARER_KEY_HASH_REQUIRED: handed back, bearer-key-hash-missing).",
 		}, []string{"result"}),
 		APIKeyClientSignal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_api_key_client_signal_total",
@@ -1016,7 +1036,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.ServeParitySigned, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
-		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.MultiBaseMerge, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.UserCreatorFill, m.UserCreatorFillDuration, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.TRPCCallerLimit, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
+		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.MultiBaseMerge, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.UserCreatorFill, m.UserCreatorFillDuration, m.CacheWrites, m.BearerLastUsed, m.BearerKeyHash, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.TRPCCallerLimit, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
 		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.CommentSectionEntityOther, m.V1ImagesUsernameMiss, m.V1ModelVersionsEtagChecks, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList, m.OAuthAuditWrites)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData, EndpointAssociated} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {

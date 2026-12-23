@@ -36,6 +36,7 @@ import {
   SCAN_ONLY_RESCAN_OP,
 } from '~/server/services/orchestrator/model-scan-ops';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
+import { stripNul } from '~/server/utils/jsonb-object';
 import { NotificationCategory, SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { constants } from '~/server/common/constants';
 import { ReportEntity } from '~/shared/utils/report-helpers';
@@ -177,19 +178,6 @@ export function examinePickleImports({
 // (orchestrator) call this after normalizing their payload into a ScanOutcome.
 // Keeping all DB writes here guarantees zero behavioral drift between paths.
 // -----------------------------------------------------------------------------
-
-// Postgres rejects U+0000 in both text and jsonb (22P05), and safetensors headers can carry it,
-// so one NUL in a trainer's metadata would fail the whole update and leave the file Pending.
-function stripNul<T>(value: T): T {
-  if (typeof value === 'string') return value.replace(/\u0000/g, '') as T;
-  if (Array.isArray(value)) return value.map(stripNul) as T;
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value).map(([k, v]) => [k.replace(/\u0000/g, ''), stripNul(v)])
-    ) as T;
-  }
-  return value;
-}
 
 export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
   const { fileId } = outcome;
