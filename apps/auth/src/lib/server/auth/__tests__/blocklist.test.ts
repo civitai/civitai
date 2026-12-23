@@ -215,6 +215,13 @@ describe('normalizeEmailAddress', () => {
   it('leaves an address with no @ alone beyond trim and case', () => {
     expect(normalizeEmailAddress(' NotAnEmail ')).toBe('notanemail');
   });
+
+  it('keeps an address of 320 characters and empties a longer one', () => {
+    const longest = `${'a'.repeat(308)}@example.com`;
+    expect(longest).toHaveLength(320);
+    expect(normalizeEmailAddress(longest)).toBe(longest);
+    expect(normalizeEmailAddress(`a${longest}`)).toBe('');
+  });
 });
 
 describe('EmailDomainSuffix', () => {
