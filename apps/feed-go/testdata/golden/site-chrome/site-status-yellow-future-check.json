@@ -1,0 +1,21 @@
+{
+  "name": "site-status-yellow-future-check",
+  "procedure": "system.getSiteStatus",
+  "now": "2026-12-23T15:00:00.000Z",
+  "redis": {
+    "site-status": {
+      "value": {
+        "dot": "yellow",
+        "overall": "maintenance",
+        "yellowStreak": 0,
+        "easeStreak": 0,
+        "checkedAt": 1798038030000
+      },
+      "packed": "3gAFo2RvdKZ5ZWxsb3enb3ZlcmFsbKttYWludGVuYW5jZax5ZWxsb3dTdHJlYWsAqmVhc2VTdHJlYWsAqWNoZWNrZWRBdMtCeio2sGsAAA=="
+    }
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"dot\":\"yellow\"}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"dot\\\":1},\\\"yellow\\\"]\"}}"
+  }
+}

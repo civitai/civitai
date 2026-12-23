@@ -50,6 +50,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
+	"github.com/civitai/civitai/apps/feed-go/internal/sitechrome"
 	"github.com/civitai/civitai/apps/feed-go/internal/stickerplacements"
 	"github.com/civitai/civitai/apps/feed-go/internal/storylineposts"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
@@ -594,6 +595,17 @@ type Server struct {
 	// `check-notifications-off` fallback (proxied to the Node app) before anything is computed or a serve
 	// slot taken.
 	ServeCheckNotifications bool
+	// SiteChrome serves the public `system.getLiveNow` and `system.getSiteStatus` routes with ServeLiveNow
+	// and ServeSiteStatus (sitechrome.go); nil (or no Redis) = every request there is the
+	// `site-chrome-unconfigured` fallback.
+	SiteChrome *sitechrome.Deps
+	// ServeLiveNow is FEED_GO_SERVE_LIVE_NOW (default off): compute `system.getLiveNow` on the public
+	// route. Off, every request there is the `live-now-off` fallback (proxied to the Node app) before
+	// anything is read or a serve slot taken.
+	ServeLiveNow bool
+	// ServeSiteStatus is FEED_GO_SERVE_SITE_STATUS (default off): compute `system.getSiteStatus` on the
+	// public route. Off, every request there is the `site-status-off` fallback, as ServeLiveNow's.
+	ServeSiteStatus bool
 	// MysteryBoxReader and UserMenuV2Reader read the `mystery-box` and `user-menu-v2` flags per viewer
 	// (user.checkNotifications' box and prize counts); nil = every request there is handed back.
 	MysteryBoxReader UserFlagReader
@@ -1122,6 +1134,9 @@ type Server struct {
 	computePlacementSpaceFn func(context.Context, *http.Request) (*computed, error)
 	// computeCheckNotificationsFn replaces computeCheckNotifications (tests only).
 	computeCheckNotificationsFn func(context.Context, *http.Request) (*computed, error)
+	// computeLiveNowFn and computeSiteStatusFn replace computeLiveNow and computeSiteStatus (tests only).
+	computeLiveNowFn    func(context.Context, *http.Request) (*computed, error)
+	computeSiteStatusFn func(context.Context, *http.Request) (*computed, error)
 	// computeGenerationDataFn replaces computeGenerationData (tests only).
 	computeGenerationDataFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).

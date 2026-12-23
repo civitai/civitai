@@ -123,6 +123,10 @@ func regionServer(t *testing.T, reg *prometheus.Registry, answer bool) (*Server,
 		computeGenerationDataFn:     compute,
 		ServeAssociated:             true,
 		computeAssociatedFn:         compute,
+		ServeLiveNow:                true,
+		computeLiveNowFn:            compute,
+		ServeSiteStatus:             true,
+		computeSiteStatusFn:         compute,
 	}
 	return s, computes, up
 }

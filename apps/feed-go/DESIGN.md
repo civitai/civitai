@@ -9894,3 +9894,86 @@ hand-back), `feed_go_trpc_batch_partial_calls_total{feed_endpoint,reason}`,
 
 Tests: `trpc_batch_test.go`, `config/trpcbatch_test.go`. Rollback: the switch off (every batch handed
 back whole), or the client flag off (no batch is sent).
+
+## 39. Page chrome: `system.getLiveNow` and `system.getSiteStatus` (tRPC; served only behind `FEED_GO_SERVE_LIVE_NOW` and `FEED_GO_SERVE_SITE_STATUS`, each default off)
+
+The header's live indicator and the footer's status dot. Every page of the web app asks for both, so
+their cost is almost all per-request overhead (HTTP handling, the tRPC pipeline, serialization), not
+procedure logic: each is one GET of one cache key. That makes them the cheapest page-chrome reads to move
+off the Node tRPC pool. They are the first slice of moving the page-chrome calls off Node; a call moves
+only when the request never reaches Node, so these routes matter only together with the web client's
+Go transport and an exact-path edge route, neither of which this change adds. Nothing is written. No
+shadow: parity is pinned by fixtures the running Node services are checked against (§39.4).
+
+### 39.1 What the Node path does
+
+- `system.getLiveNow` (`publicProcedure`, `.meta({ requiredScope: Full })`,
+  `edgeCacheIt({ ttl: CacheTTL.xs })`, no input) → `getLiveNow()` (src/server/services/system-cache.ts):
+  `redis.get(REDIS_KEYS.LIVE_NOW)` (`live-now`, a plain string set by `setLiveNow`) `=== 'true'`, through
+  a per-process memo of 5 s (`LIVE_NOW_INPROC_TTL_MS`). A failed read rejects (500).
+- `system.getSiteStatus` (the same procedure chain) → `getSiteStatus()` (src/server/services/
+  site-status.service.ts): `redis.packed.get(REDIS_KEYS.SITE_STATUS)` (`site-status`, the
+  `SiteStatusState` the site-status-poll job writes with `redis.packed.set`, no compression), then
+  `{ dot: currentDot(state, Date.now()) }` (src/shared/utils/site-status.ts): null without a state or
+  once `now - checkedAt > SITE_STATUS_STALE_MS` (10 min), else the state's dot (`red`, `yellow` or
+  null). An unreadable packed value is read as null and the key is EVICTED (safeUnpack); a failed read
+  rejects (500).
+
+Neither reads the viewer. edgeCacheIt gives every answer that is not a batch's and not a verified
+crawler's the public `max-age=60, s-maxage=60, stale-while-revalidate=30`, signed in or not; a batch is
+never edge-cached.
+
+### 39.2 What is served, and what is handed back
+
+Served (`internal/sitechrome`, `computeLiveNow` / `computeSiteStatus`): an unbatched GET, signed out or
+from a signed-in session that is not banned or an API key's user (a moderator gets the answer everyone
+gets), with no `input` or any envelope `trpc.ParseInput` reads (the client sends `{"json":{}}`, or
+`{"json":{"authed":true}}` from a signed-in browser; the procedures have no input schema, so the keys
+are not read). Each reads its one key (under `CACHE_KEY_PREFIX`) on every call, and answers with
+edgeCacheIt's Cache-Control (superjson, as an edge-cacheable answer is pinned), or the private default
+for a verified crawler served with `FEED_GO_SERVE_CRAWLERS`. In a batch (§38) each call is the app's
+batch element (devalue for a web client that reads it) under the batch's private Cache-Control. The
+status dot is computed at the request's instant (`clock.Now`).
+
+| Reason                                                              | Why                                                                                                                                                                                                               |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `live-now-off`, `site-status-off`                                   | the route's switch is off (nothing is read)                                                                                                                                                                       |
+| `site-chrome-unconfigured`                                          | no cache client or resolver wired                                                                                                                                                                                 |
+| `method`, `input-envelope`                                          | not a GET; a batch on the single route, or an envelope the app reads differently (the superjson `undefined` envelope included: a shape the web client never sends to these procedures)                            |
+| `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares                                                                                                                                                                          |
+| `live-now-banned`, `site-status-banned`                             | a banned session's context is not modelled                                                                                                                                                                        |
+| `live-now-api-key`, `site-status-api-key`                           | the procedures' `Full` scope check is not modelled                                                                                                                                                                |
+| `live-now-read`, `site-status-read`                                 | the GET failed (not a missing key): Node's read rejects too, and the app answers it                                                                                                                               |
+| `site-status-value`                                                 | a value this port does not read as Node does: not msgpack (Node evicts it, a write this service never makes), not a map, a `checkedAt` that is not a finite number, a `dot` absent or not `red`, `yellow` or null |
+
+### 39.3 Flags and settings
+
+`FEED_GO_SERVE_LIVE_NOW` and `FEED_GO_SERVE_SITE_STATUS` (each default off; independent). Every env name
+of these routes is one of those two (the deletion clock's `live-now` and `site-status` labels). The routes
+share the serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, are
+`FEED_GO_HANDBACK_OFF` labels and batch-served procedures (§38). Traffic reaches them only once the web
+client's Go transport (a per-procedure flag in `src/utils/trpc-go-transport.ts`) and an exact-path edge
+route send `/api/trpc-go/system.getLiveNow` and `/api/trpc-go/system.getSiteStatus` here; nothing in this
+change does either.
+
+### 39.4 Parity evidence and known divergences
+
+`testdata/golden/site-chrome/` (written by `gen-site-chrome.mjs`) holds per fixture the procedure, the
+instant, the cache value and Node's answer as superjson and devalue: live-now `true`, `false`, missing, a
+different case, empty; site-status missing, red and yellow fresh, a null dot, exactly at the stale edge,
+one millisecond past it, a stamp in the future, a fractional stamp past it.
+`src/server/services/__tests__/site-chrome.feed-go-golden.test.ts` runs the real services over the same
+values at the same instant (each fixture on a fresh module, so getLiveNow's memo never carries over) and
+requires the same key reads and bytes; `TestSiteChromeGolden` requires the same of these routes for every
+viewer served, and `TestSiteChromeBatchGolden` of a two-call batch.
+
+Known divergences, each accepted:
+
+- **No memo.** Node's getLiveNow answers from a 5 s per-process memo; this reads the key on every call, so
+  for up to 5 s after a flip a warm Node pod can still show the old value where this shows the new one.
+  The edge caches both for 60 s anyway;
+- the status dot's edge: computed at this service's instant, Node's at its own, so a request within clock
+  skew of the 10-minute mark can differ;
+- an unreadable status value is handed back where Node answers null and evicts it; a bare msgpack nil is
+  handed back where Node answers null;
+- superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks (§9).

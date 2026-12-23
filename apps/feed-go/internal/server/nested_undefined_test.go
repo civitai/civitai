@@ -29,6 +29,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/placementspace"
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
+	"github.com/civitai/civitai/apps/feed-go/internal/sitechrome"
 	"github.com/civitai/civitai/apps/feed-go/internal/stickerplacements"
 	"github.com/civitai/civitai/apps/feed-go/internal/storylineposts"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
@@ -95,6 +96,11 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			"x", "verified-bot", "other"},
 		{ProcedureGenerationData, func(s *Server, r *http.Request) error { _, err := s.computeGenerationData(ctx, r); return err },
 			"x", "input-unknown-key", "other"},
+		// No input schema either: any key is read past, to the request's next gate.
+		{ProcedureLiveNow, func(s *Server, r *http.Request) error { _, err := s.computeLiveNow(ctx, r); return err },
+			"x", "verified-bot", "other"},
+		{ProcedureSiteStatus, func(s *Server, r *http.Request) error { _, err := s.computeSiteStatus(ctx, r); return err },
+			"x", "verified-bot", "other"},
 	}
 	request := func(procedure, input string) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/trpc/"+procedure+"?input="+url.QueryEscape(input), nil)
@@ -118,6 +124,7 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			AllowedOrigins:    allowed, TRPCAnswerMalformed: true, TRPCHandBackNestedUndefined: on,
 			CheckNotifications:  &checknotifications.Deps{Notifications: unusedCountClient(), Replica: &testkit.DB{}},
 			GenerationDataRoute: &generationdata.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}, Prefs: &modelfeed.PackedHiddenPrefs{Redis: testkit.NewRedis()}},
+			SiteChrome:          &sitechrome.Deps{Redis: testkit.NewRedis()},
 		}
 	}
 	for _, rt := range routes {
@@ -222,6 +229,7 @@ func TestTRPCInputReadersLedger(t *testing.T) {
 		"internal/server/empty_hydrate.go":      1, // requestFilterKeys (the empty-hydrate note's keys)
 		"internal/server/checknotifications.go": 1,
 		"internal/server/generationdata.go":     1,
+		"internal/server/sitechrome.go":         1, // siteChromeGates (system.getLiveNow, system.getSiteStatus)
 	}
 	if !reflect.DeepEqual(vias, want) {
 		t.Errorf("parseTRPCInput callers: %v, want %v", vias, want)
