@@ -74,8 +74,8 @@ const voteKind = (subject: VoteSubject): VoteKind =>
  * Validates a player's answer and writes the pending ledger row. Credit follows with `creditVote`.
  *
  * A player judges an image once per question key, across items, stages and re-queues: a second row is refused as
- * `already-voted`, except a skill check with `repeatAfter`. The check runs under the player's advisory lock, because the partitioned ledger cannot carry a unique key
- * on (player, image, question) (a unique index must include the partition column `createdAt`).
+ * `already-voted`, unless `repeatAfter` allows it. The check runs under the player's advisory lock, because the partitioned
+ * ledger cannot carry a unique key on (player, image, question) (a unique index must include the partition column `createdAt`).
  */
 export async function insertVote(
   trx: Transaction<DB>,

@@ -1193,10 +1193,9 @@ describe('a check answered more than once', () => {
     ).rows;
   const statusOf = async (id: number) =>
     (
-      await pg.query<{ status: string }>(
-        `SELECT status FROM "KnightsReferenceImage" WHERE id=$1`,
-        [id]
-      )
+      await pg.query<{ status: string }>(`SELECT status FROM "KnightsReferenceImage" WHERE id=$1`, [
+        id,
+      ])
     ).rows[0].status;
   const skillRef = async () => {
     const ref = await reference(10);
@@ -1254,6 +1253,28 @@ describe('a check answered more than once', () => {
     ]);
     await settle(minutes(31));
     expect(await statusOf(ref)).toBe('active');
+  });
+
+  it('leaves out a player whose first graded answer is from before the check was taken in again', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await skillRef();
+    await pg.query(`UPDATE "KnightsReferenceImage" SET "harvestedAt"=$2 WHERE id=$1`, [
+      ref,
+      minutes(-DAY).toISOString(),
+    ]);
+    const returning = Array.from({ length: 10 }, (_, i) => 300 + i);
+    await castVotes(ref, [
+      ...returning.map((player) => ({ player, at: minutes(-3 * DAY), verdict: 'correct' })),
+      ...returning.map((player) => ({ player, at: minutes(-60), verdict: 'correct' })),
+      ...Array.from({ length: 19 }, (_, i) => ({
+        player: 100 + i,
+        at: minutes(-60),
+        verdict: i < 4 ? 'failed' : 'correct',
+      })),
+      { player: 1, at: NOW },
+    ]);
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('retired');
   });
 
   it('keeps counting a first failure once the player gets the repeats right', async () => {

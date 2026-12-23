@@ -169,8 +169,8 @@ type Refs = DB & { r: DB['KnightsReferenceImage'] };
  *
  * The player's fixed digest orders the level buckets (a reference's `answer`; any other answer is a group of its own),
  * and the first bucket, in that order, with an eligible reference gives the check: each bucket with one is equally
- * likely, whatever its size. Within it the pick is a seeded shuffle, so a reload cannot reroll it. A bucket with no check
- * the player never answered gives the skill check they answered longest ago instead (`repeatReferences`).
+ * likely, whatever its size. Within it the pick is a seeded shuffle, so a reload cannot reroll it. With
+ * `serveJudged`, a bucket with no new check left to serve falls back to `repeatReferences`.
  *
  * A share of 0 never serves probation, not even as a fallback.
  */
@@ -341,6 +341,8 @@ export async function answerHiddenCheck(
     answer: string;
     blockReason?: string | null;
     isModerator?: boolean;
+    /** When the item was served. A repeat must have been due by then, so a kept token cannot be sent again later. */
+    servedAt?: Date | null;
     /** `skillCheckServeJudged`: a skill check may be answered on an image the player already saw, and again. */
     serveJudged?: boolean;
     /** The inquisitor queue is on: a mod-confirmed check may be answered. Off by default. */
@@ -390,7 +392,7 @@ export async function answerHiddenCheck(
       return { status: 'rejected', reason: 'unavailable' };
     }
     const repeatable = !!input.serveJudged && !probation && ref.pool === REFERENCE_POOL.skillCheck;
-    // Never served to a player who judged its image, so never accepted from one either.
+    // Not served on a judged image unless repeatable, so not accepted on one either.
     if (ref.judged && !repeatable) return { status: 'rejected', reason: 'already-voted' };
 
     const itemId = hiddenItemId(ref.id);
@@ -410,7 +412,7 @@ export async function answerHiddenCheck(
         stage: 'Knight',
         options: ref.options as QuestionOption[],
         labelled: true,
-        repeatAfter: repeatable ? repeatCutoff(now) : undefined,
+        repeatAfter: repeatable ? repeatCutoff(input.servedAt ?? new Date(0)) : undefined,
       }
     );
     if (vote.status === 'rejected') return { status: 'rejected', reason: vote.reason };
@@ -509,7 +511,7 @@ async function settleUngraded(
 
 /** A warning or smite the player has not dismissed, naming the check that caused it. */
 export type CheckNotice = Notice & {
-  /** Unique per check: the vote's item id and time. */
+  /** Unique per answer: the vote's item id and time. */
   key: string;
   consequence: 'warning' | 'smite' | 'shielded' | 'close' | 'high';
   /** Null when the image is no longer one the public feeds would show. */
@@ -521,7 +523,7 @@ export type CheckNotice = Notice & {
 const NOTICES_SHOWN = 5;
 
 /**
- * What graded checks cost the player in this career that they have not dismissed yet, newest first, one per check so each
+ * What graded checks cost the player in this career that they have not dismissed yet, newest first, one per answer so each
  * names its image and the answer it wanted. A career reset moves `startAt`, and a notice from before it belongs to the old
  * career. Reading changes nothing, so a preload cannot lose it.
  */

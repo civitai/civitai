@@ -375,6 +375,7 @@ async function recordVote(
               answer,
               blockReason,
               isModerator: locals.user.isModerator,
+              servedAt: ref.sealedAt,
               serveJudged: (await skillChecks()).serveJudged,
               skillChecks: (await skillChecks()).enabled,
             },

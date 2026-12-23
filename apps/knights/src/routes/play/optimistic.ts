@@ -95,7 +95,7 @@ export const refusedNote = (message: string) =>
 const SENT_KEPT_MS = 86_400_000;
 
 /**
- * Bookkeeping for votes posted in the background: an item is sent once (by key, since its token changes each time it is
+ * Bookkeeping for votes posted in the background: an item is sent at most once a day (by key, since its token changes each time it is
  * served), and the next stretch is asked for without the items whose votes may not have landed yet or that would not load.
  */
 export function createVoteTracker() {
@@ -109,7 +109,7 @@ export function createVoteTracker() {
     if (at >= 0) sent.splice(at, 1);
   };
   return {
-    /** False when this item was already sent; the caller must not post it again. */
+    /** False when this item is in flight or was sent within `SENT_KEPT_MS`; the caller must not post it again. */
     claim(key: string, token: string, vote = true): boolean {
       if (has(key)) return false;
       forget(key);

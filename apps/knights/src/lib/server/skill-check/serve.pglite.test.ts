@@ -93,11 +93,12 @@ const answer = (
   value: string,
   serveJudged = false,
   skillChecks = true,
-  now = NOW
+  now = NOW,
+  servedAt: Date | null = now
 ) =>
   answerHiddenCheck(
     db,
-    { userId, referenceId, answer: value, serveJudged, skillChecks },
+    { userId, referenceId, answer: value, serveJudged, skillChecks, servedAt },
     { now: () => now, grade: { settings, resetPlayer } }
   );
 /** The player judged the image in the queue: a ledger vote on a real queue item. */
@@ -414,6 +415,20 @@ describe.each([
     expect(await answer(1, id, '4', true, true, after(REPEAT_FLOOR_MS + 50))).toEqual(refused);
     expect(await ledger(1)).toHaveLength(2);
     expect(await counted()).toEqual([firsts + 1, repeats + 1]);
+  });
+
+  it('refuses a repeat sent with a token from before it was due, or one that names no time', async () => {
+    await seedPlayer(pg, 1);
+    const id = await seedCheck(10);
+    const refused = { status: 'rejected', reason: 'already-voted' };
+    await answer(1, id, '4', true, true, NOW, null);
+    for (const servedAt of [null, NOW, after(REPEAT_FLOOR_MS)])
+      expect(await answer(1, id, '4', true, true, after(5 * REPEAT_FLOOR_MS), servedAt)).toEqual(
+        refused
+      );
+    expect(await answer(1, id, '4', true, true, after(5 * REPEAT_FLOOR_MS), LATER)).toMatchObject({
+      status: 'recorded',
+    });
   });
 
   it('never repeats with the setting off', async () => {

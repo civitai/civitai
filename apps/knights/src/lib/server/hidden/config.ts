@@ -11,20 +11,17 @@ export type HiddenCheckSettings = {
   retireMinAnswers: number;
   /** A check failed by more than this share of its answers is retired: its known answer is likely wrong or unclear. */
   retireFailureRate: number;
-  /** A mod-confirmed check hard-failed by more than this share of its graded answers is retired: players split on it. */
+  /** A skill check hard-failed by more than this share of its graded answers is retired: players split on it. */
   skillCheckRetireFailureRate: number;
-  /** Answers, close ones included, a mod-confirmed check needs before its miss rate can retire it. */
+  /** Answers, close ones included, a skill check needs before its miss rate can retire it. */
   skillCheckRetireMissMinAnswers: number;
-  /** A mod-confirmed check missed (failed or one level off) by more than this share of its answers is retired: it is borderline. */
+  /** A skill check missed (failed or one level off) by more than this share of its answers is retired: it is borderline. */
   skillCheckRetireMissRate: number;
   /** Share (0 to 1) of served checks drawn from the probation pool; 0 serves none. */
   probationShare: number;
 };
 
-/**
- * How long after a player's last answer to a skill check they can get it again. At the default rate the smallest
- * player pool lasts about three days, so a longer wait would leave some players with none.
- */
+/** Least time between a player's answers to the same skill check. Keep it longer than `SENT_KEPT_MS` in `routes/play/optimistic.ts`. */
 export const REPEAT_FLOOR_MS = 2 * 86_400_000;
 
 /** `rate`, `probationShare` and the two skill-check retire rates apply while the moderator Config page stores none; the rest are fixed. */

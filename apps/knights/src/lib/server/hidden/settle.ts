@@ -34,7 +34,7 @@ export type CheckOutcome = {
 };
 
 /**
- * Why a mod-confirmed check should stop serving, from Knights' answers since it entered the pool, or null to keep it.
+ * Why a skill check should stop serving, from each Knight's first graded answer since it entered the pool, or null to keep it.
  * `failures`: players split on it (too many answers two or more levels off). `misses`: too many answers miss it, one level off
  * included, so the image is borderline.
  */
@@ -63,7 +63,7 @@ type GradeResult = {
   outcomes: CheckOutcome[];
   xp: XpDelta[];
   resetFor: number[];
-  /** Mod-confirmed checks this grading retired as unreliable; the caller pardons their smites once committed (`pardonSmitesOf`). */
+  /** Skill checks this grading retired as unreliable; the caller pardons their smites once committed (`pardonSmitesOf`). */
   retired: number[];
 };
 
@@ -186,11 +186,8 @@ export async function gradeHiddenVotes(
       .where('answers', '>=', settings.retireMinAnswers)
       .where(sql<SqlBool>`"failures" > "answers" * ${settings.retireFailureRate}::float8`)
       .execute();
-    // Acolytes answer skill checks too, by exact match, so the shared counters would let them retire one. Skill checks
-    // (mod-confirmed and agreement alike) retire on Knights' own answers in the ledger instead, counted from `harvestedAt`
-    // (set when the row was added, kept on promotion: probation answers are inconclusive, so they count for nothing here),
-    // so votes on an earlier life do not count (`unreliableCheck`). Only each player's first graded answer counts: a repeat
-    // would let one player retire a check, or keep a bad one by answering it right once told its level.
+    // Skill checks retire on Knights' ledger answers, not the shared counters, which Acolytes' exact-match misses also move.
+    // Only a player's first graded answer counts, and only if given since `harvestedAt`: repeats must not decide it.
     const tallies = await trx
       .selectFrom('KnightsReferenceImage as r')
       .innerJoinLateral(
@@ -200,8 +197,8 @@ export async function gradeHiddenVotes(
               eb
                 .selectFrom('KnightsVote as a')
                 .distinctOn('a.playerId')
-                .select('a.verdict')
-                .where(sql<SqlBool>`a."itemId" = -"r"."id" AND a."createdAt" >= "r"."harvestedAt"`)
+                .select(['a.verdict', 'a.createdAt'])
+                .where(sql<SqlBool>`a."itemId" = -"r"."id"`)
                 .where(
                   sql<SqlBool>`(a."verdict" IN ('correct', 'failed') OR (a."verdict" = 'inconclusive' AND a."consequence" IN ('close', 'high')))`
                 )
@@ -216,6 +213,7 @@ export async function gradeHiddenVotes(
               sql<number>`count(*) FILTER (WHERE v."verdict" = 'failed')::int`.as('failed'),
               sql<number>`count(*) FILTER (WHERE v."verdict" = 'inconclusive')::int`.as('close'),
             ])
+            .where(sql<SqlBool>`v."createdAt" >= "r"."harvestedAt"`)
             .as('t'),
         (join) => join.onTrue()
       )

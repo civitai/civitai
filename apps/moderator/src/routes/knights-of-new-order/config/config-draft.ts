@@ -32,11 +32,11 @@ export const NUMBER_ROWS: Record<NumberKey, { description: string }> = {
   },
   skillCheckRetireFailureRate: {
     description:
-      'A mod-confirmed skill check retires once more than this share of its graded Knight answers are two or more levels off, after 20 graded answers. Players split on it.',
+      'A skill check retires once more than this share of its graded Knight answers are two or more levels off, after 20 graded answers. Only the first graded answer from each player counts. Players split on it.',
   },
   skillCheckRetireMissRate: {
     description:
-      'A mod-confirmed skill check retires once more than this share of its Knight answers miss it, one level off included, after 30 answers. The image is borderline.',
+      'A skill check retires once more than this share of its Knight answers miss it, one level off included, after 30 answers. Only the first graded answer from each player counts. The image is borderline.',
   },
 };
 

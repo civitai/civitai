@@ -68,7 +68,8 @@ const refusedRows = () =>
   }));
 
 const queueItem = (id: number) => sealItem('secret', 7, { kind: 'queue', id });
-const hiddenItem = (id: number) => sealItem('secret', 7, { kind: 'hidden', id });
+const SERVED_AT = new Date('2026-12-15T12:00:00Z');
+const hiddenItem = (id: number) => sealItem('secret', 7, { kind: 'hidden', id }, SERVED_AT);
 
 const submit = (fields: Record<string, string>, user: Record<string, unknown> = {}) => {
   const body = new FormData();
@@ -222,7 +223,7 @@ describe('vote action', () => {
     expect(asCheck).toEqual({ success: true });
     expect(answerHiddenCheck).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ userId: 7, referenceId: 5, answer: '8' }),
+      expect.objectContaining({ userId: 7, referenceId: 5, answer: '8', servedAt: SERVED_AT }),
       expect.anything()
     );
     expect(castVote).toHaveBeenCalledTimes(1);
