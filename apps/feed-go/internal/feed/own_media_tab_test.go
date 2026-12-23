@@ -126,7 +126,6 @@ func ownTabRow(id int, cursor string) RawImage {
 
 // On, the owner's own tab is read from Postgres (never the feed) in sortAt order with
 // ownerTabImageSql's visibility, and its next cursor is the look-ahead row's text cursor as returned.
-// Red at the base: the shape fell back (infinite-own-media-tab) whatever the switch.
 func TestServeOwnMediaTabNewest(t *testing.T) {
 	f := newOwnTabFixture(t)
 	f.rows = []RawImage{
