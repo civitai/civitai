@@ -22,7 +22,6 @@ import type {
 import { trainingStatusFields } from '~/shared/constants/training.constants';
 import useIsClient from '~/hooks/useIsClient';
 import { useIsMobile } from '~/hooks/useIsMobile';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import { constants } from '~/server/common/constants';
 import type { TrainingDetailsObj } from '~/server/schema/model-version.schema';
 import { MediaType, TrainingStatus } from '~/shared/utils/prisma/enums';
@@ -188,7 +187,7 @@ export function ImageSelectFiltersTrainingDropdown({
         <Divider label="Base model" classNames={{ label: 'font-bold text-sm' }} />
         <Chip.Group
           value={selectFilters.baseModels}
-          onChange={(bms) => setSelectFilters((f) => ({ ...f, baseModels: bms as BaseModel[] }))}
+          onChange={(bms) => setSelectFilters((f) => ({ ...f, baseModels: bms }))}
           multiple
         >
           <Group gap={8} my={4}>

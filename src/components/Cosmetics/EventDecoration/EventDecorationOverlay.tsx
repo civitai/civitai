@@ -204,6 +204,7 @@ function CardHat({
         original={false}
         className={styles.art}
         optimized
+        loading="lazy"
       />
       {/* Takes the clicks in the hat's shape; clipping the button would cut its shadow and ring. */}
       <span

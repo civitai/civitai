@@ -1,4 +1,5 @@
 import type { PGlite } from '@electric-sql/pglite';
+import { Prisma } from '@prisma/client';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -120,6 +121,7 @@ vi.mock('~/server/services/restricted-images.service', async (importOriginal) =>
   flagImagesOnRestrictedVersions,
 }));
 
+import { runBlurbFanout } from '~/server/services/blurb-fanout.service';
 import { deleteVersionById, mergeVersions } from '~/server/services/model-version.service';
 
 let db: PGlite;
@@ -383,6 +385,86 @@ describe('mergeVersions', () => {
     });
   });
 
+  describe('blurbs in appended descriptions', () => {
+    const span = (id: number, text: string) =>
+      `<div data-type="blurb" data-id="${id}">${text}</div>`;
+    const descriptionOf = async (id: number) =>
+      (
+        await db.query<{ description: string }>(
+          `SELECT description FROM "ModelVersion" WHERE id = $1`,
+          [id]
+        )
+      ).rows[0].description;
+
+    // Prisma calls this stand-in does not run, sent to the database as the statements they issue.
+    beforeEach(async () => {
+      vi.mocked(dbMock.dbWrite.modelVersion.update).mockImplementation((async ({
+        where,
+        data,
+      }: {
+        where: { id: number };
+        data: { description?: string };
+      }) => {
+        if (data.description !== undefined)
+          await db.query(`UPDATE "ModelVersion" SET description = $1 WHERE id = $2`, [
+            data.description,
+            where.id,
+          ]);
+        return {};
+      }) as never);
+      vi.mocked(dbMock.dbRead.$queryRaw).mockImplementation((async (
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ) => {
+        const sql = Prisma.sql(strings, ...(values as never[]));
+        return (await db.query(sql.text, sql.values)).rows;
+      }) as never);
+      const findVersion = (async ({ where }: { where: { id: number } }) => {
+        const { rows } = await db.query<{ description: string; modelId: number }>(
+          `SELECT description, "modelId" FROM "ModelVersion" WHERE id = $1`,
+          [where.id]
+        );
+        return rows[0] ? { ...rows[0], model: { userId: OWNER } } : null;
+      }) as never;
+      vi.mocked(dbMock.dbRead.modelVersion.findUnique).mockImplementation(findVersion);
+      vi.mocked(dbMock.dbWrite.modelVersion.findUnique).mockImplementation(findVersion);
+      await db.exec(`INSERT INTO "Blurb" VALUES (7, 'new seven', 'h2'), (8, 'eight', 'h1')`);
+    });
+
+    const reference = (blurbId: number, versionId: number) =>
+      db.query(
+        `INSERT INTO "BlurbReference" VALUES ($1, 'ModelVersion', $2, 'h1', '2026-01-01', NULL)`,
+        [blurbId, versionId]
+      );
+
+    it('brings the merged copy up to date with the blurb, wherever it was appended from', async () => {
+      const ids = stubModel(OWNER, [
+        { description: `<p>target</p>${span(8, 'eight')}` },
+        { description: span(7, 'old seven') },
+        { description: `${span(7, 'old seven')}${span(8, 'old eight')}` },
+      ]);
+      const [a, b] = ids.sourceVersionIds;
+      await reference(8, ids.targetVersionId);
+      await reference(7, a);
+      await reference(7, b);
+      await reference(8, b);
+
+      await mergeVersions({
+        ...ids,
+        fileTypeMappings: [],
+        appendDescriptions: true,
+        userId: OWNER,
+      });
+      expect(await descriptionOf(ids.targetVersionId)).toContain('old seven');
+      await runBlurbFanout();
+
+      const description = await descriptionOf(ids.targetVersionId);
+      expect(description).toContain('<p>target</p>');
+      expect(description.match(/new seven/g)).toHaveLength(2);
+      expect(description).not.toMatch(/old (seven|eight)/);
+    });
+  });
+
   describe('merge lineage', () => {
     // The lineage writes go through Prisma, which this stand-in does not run, so they are sent to
     // the database as the statements Prisma issues for them.
@@ -406,10 +488,10 @@ describe('mergeVersions', () => {
         data: { sourceVersionId: number; targetVersionId: number }[];
       }) => {
         for (const row of data)
-          await db.query(
-            `INSERT INTO "ModelVersionMerge" VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-            [row.sourceVersionId, row.targetVersionId]
-          );
+          await db.query(`INSERT INTO "ModelVersionMerge" VALUES ($1, $2) ON CONFLICT DO NOTHING`, [
+            row.sourceVersionId,
+            row.targetVersionId,
+          ]);
         return { count: data.length };
       }) as never);
     });

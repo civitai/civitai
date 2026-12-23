@@ -26,9 +26,9 @@ import {
   baseModelsOfEcosystem,
   getSurfaceBaseModels,
   getSurfaceGeneratingBaseModels,
+  getLegacyEcosystemKey,
   getSurfaceKeyFor,
 } from '@civitai/shared/basemodel2';
-import { getEcosystem } from '~/shared/constants/basemodel.constants';
 
 // WHO keeps access — everyone else is gated. Positive ("available to") framing,
 // matching the legacy allow-list model ("testers have it; others hidden"):
@@ -257,11 +257,9 @@ export function targetBaseModels(rule: Pick<GateRuleView, 'baseModels' | 'ecosys
 /**
  * The `ecosystems` a rule saved with `baseModels` carries for a rollback: a release that reads only
  * `ecosystems` gates each base model's ecosystem, siblings included, so the rule fails closed there.
- * A base model only the catalogue knows (the Turbo builds) takes its surface's key, which is its
- * ecosystem's.
  */
 export function legacyEcosystemsOf(baseModels: string[]): string[] {
-  return [...new Set(baseModels.flatMap((b) => getEcosystem(b)?.key ?? getSurfaceKeyFor(b) ?? []))];
+  return [...new Set(baseModels.flatMap((b) => getLegacyEcosystemKey(b) ?? []))];
 }
 
 /**

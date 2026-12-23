@@ -28,7 +28,6 @@ import {
   allowsDifferentLicenseOnMerges,
   CacheTTL,
   constants,
-  isNonCommercialBaseModel,
   notCommerciallyAvailableMessage,
 } from '~/server/common/constants';
 import type { ModelFileType } from '~/server/common/constants';
@@ -235,13 +234,15 @@ import { deleteModelFileObjects } from '~/utils/s3-utils';
 import { deregisterFileLocations } from '~/utils/storage-resolver';
 import { purgeCache } from '~/server/cloudflare/client';
 import { getBaseUrl } from '~/server/utils/url-helpers';
-import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
 import {
-  getBaseModelsByGroup,
+  getAddonOptions,
+  getSamplingModes,
+  getSurfaceBaseModels,
+  getSurfaceKeyFor,
   isMatureRestricted,
   matureRestrictedBaseModels,
-} from '~/shared/constants/basemodel.constants';
-import { getAddonOptions, getSamplingModes } from '@civitai/shared/basemodel2';
+  isNonCommercialBaseModel,
+} from '@civitai/shared/basemodel2';
 import {
   samplingModeLoraLabel,
   getLoraSamplingMode,
@@ -2697,7 +2698,7 @@ export const getModelVersionsByModelType = async ({
 }: GetModelVersionByModelTypeProps) => {
   const sqlAnd = [Prisma.sql`mv.status = 'Published' AND m.type = ${type}::"ModelType"`];
   if (baseModel) {
-    const baseModels = getBaseModelsByGroup(baseModel as BaseModelGroup);
+    const baseModels = getSurfaceBaseModels(getSurfaceKeyFor(baseModel) ?? '');
     if (baseModels.length)
       sqlAnd.push(Prisma.sql`mv."baseModel" IN (${Prisma.join(baseModels, ',')})`);
   }
@@ -3796,6 +3797,29 @@ export async function updateModelVersionTrainingStatus({
   return updatedVersion;
 }
 
+/**
+ * The appended text brings its blurb spans, and the fan-out only rewrites entities it has rows for.
+ * Always pending: the text was read before the transaction, so a blurb edited since may be stale in it.
+ */
+const carryBlurbReferences = ({
+  sourceVersionIds,
+  targetVersionId,
+  tx,
+}: {
+  sourceVersionIds: number[];
+  targetVersionId: number;
+  tx: Prisma.TransactionClient;
+}) => tx.$executeRaw`
+  INSERT INTO "BlurbReference" ("blurbId", "entityType", "entityId", "materializedHash", "materializedAt", "pendingSince")
+  SELECT DISTINCT ON (r."blurbId")
+    r."blurbId", r."entityType", ${targetVersionId}::int, r."materializedHash", r."materializedAt", ${new Date()}::timestamp
+  FROM "BlurbReference" r
+  WHERE r."entityType" = 'ModelVersion' AND r."entityId" = ANY(${sourceVersionIds}::int[])
+  ORDER BY r."blurbId", r."materializedAt"
+  ON CONFLICT ("blurbId", "entityType", "entityId") DO UPDATE
+    SET "pendingSince" = COALESCE("BlurbReference"."pendingSince", EXCLUDED."pendingSince")
+`;
+
 export const mergeVersions = async ({
   modelId,
   targetVersionId,
@@ -4220,6 +4244,7 @@ export const mergeVersions = async ({
             where: { id: targetVersionId },
             data: { description: combined },
           });
+          await carryBlurbReferences({ sourceVersionIds, targetVersionId, tx });
         }
       }
 

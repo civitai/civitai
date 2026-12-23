@@ -14,7 +14,7 @@ import {
   pendingTrainingLicenseEcosystems,
 } from '~/server/services/generation-license.service';
 import { setUserSettingsInput } from '~/server/schema/user.schema';
-import { getEcosystem } from '~/shared/constants/basemodel.constants';
+import { getLegacyEcosystemKey } from '@civitai/shared/basemodel2';
 import { getGenerationLicenseTerms } from '~/shared/constants/generation-license.constants';
 import { trainingModelInfo } from '~/utils/training';
 
@@ -133,7 +133,7 @@ describe('training licence acceptance', () => {
 
   // A catalog entry missing from its licence's training ecosystems would train unasked.
   const licensedEntries = Object.entries(trainingModelInfo).filter(([, info]) =>
-    getGenerationLicenseTerms(getEcosystem(info.baseModel)?.key)
+    getGenerationLicenseTerms(getLegacyEcosystemKey(info.baseModel))
   );
   // Without this the rows below can filter down to none and pass.
   it('finds the licensed catalog entries', () => {
@@ -141,7 +141,7 @@ describe('training licence acceptance', () => {
   });
   it.each(licensedEntries)('%s trains under its base model licence', (_, info) => {
     expect(
-      getGenerationLicenseTerms(getEcosystem(info.baseModel)?.key)!.trainingEcosystems
+      getGenerationLicenseTerms(getLegacyEcosystemKey(info.baseModel))!.trainingEcosystems
     ).toContain(info.aiToolkit?.ecosystem);
   });
 });

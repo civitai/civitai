@@ -1,6 +1,6 @@
 import { accessPrice, resolveModelVersionPricing, type ModelVersionTerms } from '@civitai/buzz';
 import { sfwBrowsingLevelsFlag } from '@civitai/shared';
-import { ecosystemByKey, getBaseModelGroup } from '@civitai/shared/basemodel.constants';
+import { getSurface, getSurfaceKeyFor } from '@civitai/shared/basemodel2';
 
 // A cell's figures are shown only when this many distinct sellers are in it. Aggregate prices over a thin
 // bucket would otherwise read as one creator's price list.
@@ -10,6 +10,9 @@ export const MIN_SELLERS_PER_CELL = 5;
 export const PRICE_BANDS = [0, 100, 250, 500, 1000, 2500] as const;
 
 export const OTHER_ECOSYSTEM = 'Other';
+
+// A base model's cell: its surface, for any key `getSurfaceKeyFor` reads; Other when it reads none.
+const surfaceOf = (baseModel: string | null) => getSurfaceKeyFor(baseModel) ?? OTHER_ECOSYSTEM;
 
 // Model types with a bucket of their own; every other type is 'Other'.
 export const NAMED_TYPES = ['LORA', 'Checkpoint'] as const;
@@ -103,7 +106,7 @@ export function gatedFreeModelIds(rows: GatedRow[]): number[] {
 export function namedEcosystems(rows: GatedRow[]): Set<string> {
   const sellers = new Map<string, Set<number>>();
   for (const r of rows.filter(isPaid)) {
-    const eco = getBaseModelGroup(r.baseModel ?? '');
+    const eco = surfaceOf(r.baseModel);
     sellers.set(eco, (sellers.get(eco) ?? new Set<number>()).add(r.ownerId));
   }
   return new Set(
@@ -114,7 +117,7 @@ export function namedEcosystems(rows: GatedRow[]): Set<string> {
 }
 
 export const displayEcosystem = (baseModel: string | null, named: Set<string>) => {
-  const eco = getBaseModelGroup(baseModel ?? '');
+  const eco = surfaceOf(baseModel);
   return named.has(eco) ? eco : OTHER_ECOSYSTEM;
 };
 
@@ -201,7 +204,7 @@ export type MarketView = {
 };
 
 const ecosystemLabel = (key: string) =>
-  key === OTHER_ECOSYSTEM ? 'Other ecosystems' : (ecosystemByKey.get(key)?.displayName ?? key);
+  key === OTHER_ECOSYSTEM ? 'Other ecosystems' : (getSurface(key)?.name ?? key);
 
 export function marketView(s: MarketSnapshot, f: MarketFilters): MarketView {
   const matches = (e: CellKey) =>

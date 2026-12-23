@@ -1,204 +1,237 @@
 ---
 name: add-ecosystem
-description: Add a new ecosystem and base model to basemodel.constants.ts. Use when onboarding a new model family from providers like Baidu, ByteDance, Google, etc. Handles ECO constants, BM constants, ecosystem record, family (creates new if needed), license (creates new if needed), and base model record. Optionally triggers add-generation-support at the end.
+description: Add a new base model to the catalogue (packages/civitai-shared/src/catalogue/explicit/data.ts) — its row and id, its licence (an existing one, a new one, or none), the picker entry (surface) and family it is listed under, and the fit rows that say which add-ons cross to and from it. Use when onboarding a new model line (Baidu's Ernie, a new Flux release) or a new base model of an existing line. Generation, training and auction rows belong to add-generation-support and add-training-support. Optionally triggers add-generation-support at the end.
 ---
 
-# Add Ecosystem
+# Add Ecosystem (a base model in the catalogue)
 
-Adds a new ecosystem and base model entry to [basemodel.constants.ts](src/shared/constants/basemodel.constants.ts). Everything else downstream (generation support, graph, handler, workflow wiring) is handled by the **add-generation-support** skill.
+The skill keeps its old name; the catalogue has no ecosystems. It is
+`packages/civitai-shared/src/catalogue/explicit/`: row shapes and the rules the rows are held to in
+`model.ts`, the rows in `data.ts`, authoring helpers in `authoring.ts`, read everywhere through
+`@civitai/shared/basemodel2`. `data.ts` is edited by hand; `__tests__/rules.test.ts` holds it to the
+rules. Design: `docs/basemodel-catalogue-design.md`.
+
+What a base model needs, and who adds it:
+
+| Row | Where | Skill |
+| --- | --- | --- |
+| `BM.<Name>` id and the `baseModel` row | `data.ts` | this one |
+| `licence` row, if no existing one fits | `data.ts` | this one |
+| `surface` row (picker entry) and its family, if new | `data.ts` | this one |
+| `fit` rows (which add-ons cross, each direction) | `data.ts` | this one |
+| `baseModelSupport` generation and auction rows, `baseModelSamplingMode` rows, `settings.sampling` | `data.ts` | `add-generation-support` |
+| the workflow lists | `src/shared/generation/config/workflow-base-models.ts` | `add-generation-support` |
+| `baseModelSupport` training row | `data.ts` | `add-training-support` |
+| `GenerationBaseModel` and `EcosystemCheckpoints` rows (until the catalogue is in Postgres) | the database, by hand | `add-generation-support`, `generation-coverage` |
 
 ## When to use
 
-Use when a new model provider or variant is being added to Civitai — e.g., new provider (Baidu's Ernie), new architecture (Flux's Kontext), or a variant of an existing family whose resources aren't interchangeable with its siblings.
+- **New line**: a new provider or model line (Baidu's Ernie, Flux.3). A new base model, usually a
+  new surface, sometimes a new family and licence.
+- **Base model on an existing surface**: a checkpoint of a line that already has a picker entry
+  (`SDXL 0.9` → `SDXL 1.0`, `Ideogram 4.5` beside `Ideogram 4.0`). A new `baseModel` row whose
+  `surfaceId` is the existing surface.
 
-This skill has two modes, and you should only be here if one of them applies:
+**A new release of an API-only model whose line already has a base model needs neither.** It is a new
+model version under the existing base model, with no catalogue change. Stop and say so, unless the
+existing base model is hosted weights whose licence, restrictions or LoRAs must not apply to the API
+release; then add a hidden base model on the same surface (`Ideogram 4.5` beside `Ideogram 4.0`).
+`onboard-generator-model` Phase 0 has the full decision.
 
-- **New ecosystem**: a new line, or a checkpoint that existing resources in its ecosystem won't run on (for example `LTXV` → `LTXV2`).
-- **Base model only**: a hosted-weights checkpoint that existing resources in its ecosystem *do* run on (for example `SDXL 0.9` → `SDXL 1.0`). Skip the `ECO`, family and ecosystem steps. Add only the `BM` constant and the `baseModelRecords` entry, pointing at the existing ecosystem. Also used for the API-only exception below.
+## The test: which add-ons cross
 
-**A new release of an API-only model that already has an ecosystem usually needs neither.** It becomes a new model version under the existing base model, with no constants change. Stop and say so — unless the existing base model is hosted weights whose licence, restrictions or LoRAs must not apply to the API release; then use **Base model only** with `hidden: true` (`Ideogram 4.5` beside `Ideogram 4.0`). `onboard-generator-model` Phase 0 has the full decision.
+A base model's add-ons work on itself. **Every other pair is a `fit` row**: from one base model, to
+another, for one model type, at `full`, `partial` or `none`. Nothing is inferred: no shared ecosystem,
+parent or family fallback. A new base model with no fit rows takes only its own add-ons, and its
+add-ons go nowhere else.
 
-## The test: does this need its own ecosystem?
+- **Same weights family** (add-ons cross fully, both ways, for every type both generate with, as SDXL
+  1.0 and SDXL Lightning do): write the rows with `addLike(data, newId, likeId)` from `authoring.ts`.
+  It copies `likeId`'s rows to everyone outside the family and adds full rows both ways inside it. The
+  family-drift rule (`familyDrift`, run by `rules.test.ts`) fails if a member's rows differ from a
+  sibling's.
+- **Different weights**: no rows, except pairs known to work. `partial` where an add-on works with
+  some loss (a source's LoRAs on its few-step build; nothing is offered back).
 
-Answer this **before** picking IDs. The ecosystem is the **compatibility** key, not a UI grouping and not a media label:
+**Architecture is not weights.** Vendors routinely ship one announced "unified model" as separate
+weight releases, and a LoRA is trained against weights. Check what actually ships (distinct releases,
+sizes, endpoints), not what the announcement calls the family.
 
-> **A variant needs its own ecosystem when a LoRA (or other addon) trained for it would NOT work on every model carrying the sibling's baseModel.**
+**Do not split on output media.** One checkpoint that makes both images and video is one base model
+with `mediaTypes: ['image', 'video']` (Grok). Separate checkpoints that differ in output media are
+separate base models, with no fit rows between them (Wan Image 2.7 and Wan Video 2.7).
 
-That is the whole test. [getGenerationSupport](src/shared/constants/basemodel.constants.ts) returns `'full'` unconditionally for same-ecosystem pairs — there is no media dimension and no per-model nuance in it. Putting two things in one ecosystem asserts "resources cross freely between these," so only do it when that's true.
-
-**Architecture is not weights.** The most common way to get this wrong is reading a vendor's "one unified model" marketing as "one checkpoint." Providers routinely ship a shared architecture as separate weight releases, and a LoRA is trained against *weights*. Check what actually ships — distinct releases, distinct sizes, distinct endpoints — not what the announcement calls the family.
-
-**Do not split on output media.** "Image vs video" is not the question; "do resources cross" is. If one checkpoint does both, that's one ecosystem with a `type: ['image', 'video']` base model (Grok). If they're separate checkpoints that happen to differ in output media, that's two ecosystems (Wan Image 2.7 / Wan Video 2.7 — note there are deliberately no `crossEcosystemRules` between them).
-
-**When genuinely unsure, split.** The two mistakes are not symmetric:
+**When unsure, write no fit row, and give the base model its own key.** The mistakes are not
+symmetric:
 
 | Choice | If wrong | Cost to fix |
 | --- | --- | --- |
-| Split, but they're compatible | Resources don't cross | Add `crossEcosystemRules` entries — additive, that's what the mechanism is for |
-| Merged, but they're incompatible | Incompatible resources offered as compatible | Change the ecosystem key → **changes the AIR URN namespace on already-published resources** |
+| No fit row, but add-ons do cross | They aren't offered | Add the row: additive |
+| A fit row, but they don't cross | Incompatible add-ons offered | Delete the row |
+| One key for two weight releases | Resources can't be told apart | Relabel every published version (`ModelVersion.baseModel`) and its AIR |
 
-Splitting is reversible; merging is not. This is doubly true when you're creating the first ecosystem for an API-only line: no community resources exist yet, so the split costs nothing today and keeps the option open. This doesn't apply to a later release in that line, which gets no new records at all (see "When to use").
-
-Media-specific *labelling* for creators is a `BaseModelRecord` concern, not an ecosystem one — several base models can share one ecosystem, each with its own `name` and `type`.
+The MOSS Image merge shows the last row's cost: Base and SFT shipped as two releases, were split, then
+merged three days after launch once their LoRAs proved interchangeable. By then dozens of community
+versions were filed under `MOSS Image Base`, so the merge was a prod relabel of each (base model,
+coverage row, generation presets, cache busts) and an AIR rename. When the weights are a base and
+fine-tune of one model, ask the provider before splitting.
 
 ## Workflow (interactive after research)
 
-Do research first, then ask the user only for what can't be inferred.
+Research first, then ask only for what can't be inferred.
 
 ### 1. Gather model info
 
-Ask the user for the model name and a reference link (HuggingFace page, official repo, announcement). Then research before asking anything else:
+Ask for the model name and a reference link (Hugging Face page, official repo, announcement). Then:
 
-- **WebFetch** the reference link to extract:
-  - Provider/company (drives family selection)
-  - License (match against existing `licenses` array or flag as new)
-  - Model type (`image` vs `video` — sometimes both)
-  - **How it actually ships** — one checkpoint or several separate weight releases? This decides the ecosystem split (see "The test" above), so read for distinct releases/sizes/endpoints rather than trusting the family name.
-  - Short description for the base model record
-- Search the codebase for prior patterns: `Grep` for the provider name to see if a family already exists
+- **WebFetch** the reference link for:
+  - provider (drives the family surface);
+  - licence (match it against the `licence` rows in `data.ts`, or flag it as new);
+  - media types (`image`, `video`, `audio`, `model3d`; sometimes two);
+  - **how it actually ships**: one checkpoint or several weight releases (see "The test");
+  - a short description.
+- Grep `data.ts` for the provider and line name for an existing family surface and base models.
 
-### 2. Pick IDs
+### 2. Pick keys and ids
 
-Read the current state of [basemodel.constants.ts](src/shared/constants/basemodel.constants.ts) to determine the next available IDs. Use Read with offsets — don't load the whole file.
+Read the parts of `data.ts` you need with offsets; it is too long to load whole.
 
-- **`ECO.<Name>`**: ECO IDs are one global namespace; the media-type comments in the block are not
-  ranges. Take the next unused number above the highest root ID (the `Root ecosystems` blocks), and
-  never enter a child range: 100-199 is SDXL children, 200+ AuraFlow children. When the next root
-  number would be 100 or above, ask the user to pick a new root block.
-  - Child ecosystems (`parentEcosystemId` set): 100+ for SDXL children, 200+ for AuraFlow children
-- **`BM.<Name>`**: next available base model ID. Read the `BM` constant block, find the next unused number.
-- **Family ID**: try to match an existing family in `ecosystemFamilies`. If none match, propose creating a new one (confirm with user).
-- **License ID**: try to match an existing license in `licenses` by name/URL. If none match, create a new entry (confirm with user).
-- **`sortOrder`**: follow the pattern of the family. Image family numbers are usually sequential starting from an offset tied to the family. If the family has existing ecosystems, use the next number in its block. If new family, start at a round number (10, 20, 30, etc. — match surrounding patterns).
+- **`BM.<Name>`**: the next number after the highest in the `BM` block. Ids are permanent: the
+  catalogue's Postgres tables are seeded from them (step 8 of `docs/catalogue-integration-plan.md`).
+  Never renumber.
+- **`key`**: what `ModelVersion.baseModel` stores and code compares, so it is never renamed after
+  versions exist. Human-readable (`'Flux.3 Klein'`, `'Krea 2 Turbo'`). Set `name` only where the
+  display text differs.
+- **`air`**: the AIR segment in `urn:air:<air>:…` of every resource filed under it, and the
+  prompt-enhancement key. A base model of an existing line shares its line's segment (`Ideogram 4.5`:
+  `ideogram`, `Krea 2 Turbo`: `krea2`); a new line takes its own (lowercase, no spaces).
+- **Licence**: an existing `licence` row's id where name and URL match, else the next licence id.
+  `null` only for catch-alls (Other, ODOR, Upscaler).
+- **Surface**: an existing entry's id, or a new one (next surface id). A new surface's `key` is also
+  the hub's `branch` literal, the orchestrator handler's `case`, the per-user settings bucket, the
+  preset key and a gate rule's ecosystem target, so pick it once (`'Krea3'`, `'MossImage'`) and never
+  reuse another base model's key for it. `parentId` is the family surface it is listed under:
+  match the provider's `family:<n>` surface, or add one (next `n`, `defaultBaseModelId: null`,
+  `parentId: null`, `name` the provider, `description` its lineup). `sortOrder` orders siblings in
+  the picker; take the next in the family's run.
 
 ### 3. Confirm the plan with the user
 
-Before editing, present a summary:
-
 ```
-Adding ecosystem: <DisplayName>
-- ECO.<Name> = <id>
-- BM.<Name> = <id>
-- Family: <existing family name> (familyId: <id>) OR [new: <name>]
-- License: <existing license name> (licenseId: <id>) OR [new: <name>, <url>]
-- Type: image | video
-- sortOrder: <n>
-- Description: "<short description>"
+Adding base model: <key>  (BM.<Name> = <id>)
+- name: <display, or same as key>   air: <segment>
+- media: image | video | audio | model3d
+- licence: <existing name> (id <n>) OR [new: <name>, <url>, nonCommercial?, requiresSameLicense?]
+- surface: <existing key> (id <n>) OR [new: <key>, "<name>", sortOrder <n>, family <family:n> or new]
+- fit: addLike from <key> | none | <listed pairs>
+- hidden: <yes until launch | no>   matureRestricted: <none | surfaces>
+- description: "<short description>"
 ```
 
-Wait for user confirmation. Accept corrections.
+Wait for confirmation. Accept corrections.
 
 ### 4. Make the edits
 
-Apply all changes in one pass:
+All in `data.ts`, in one pass:
 
-1. **`ECO` constant**: add the new key under the appropriate section comment (e.g., `// Baidu` for Ernie). Keep sections grouped.
-2. **`BM` constant**: add the new key in the matching block.
-3. **`ecosystemFamilies`** (only if creating new): append at the end. Use the next family ID.
-4. **`licenses`** (only if creating new): append at the end. Use the next license ID.
-5. **`ecosystems`**: add the new `EcosystemRecord` under the right family's section comment. Include `parentEcosystemId` only if it's a child ecosystem (rare).
-6. **`baseModelRecords`**: add the new `BaseModelRecord` in alphabetical or thematic position (scan existing entries for the pattern).
+1. **`BM`**: add `<Name>: <id>` at the end of the block.
+2. **`baseModel`**: add the row beside its line (the `// ---- <line> ----` comments):
+   ```ts
+   {
+     id: BM.<Name>,
+     key: '<key>',
+     name: '<display>',        // only where it differs from key
+     air: '<segment>',
+     mediaTypes: ['image'],
+     licenceId: <id> | null,
+     surfaceId: <surface id>,
+     settings: {},             // sampling is add-generation-support's; see below for the rest
+     matureRestricted: ['generation', 'models', 'images'], // only where its terms restrict mature content
+     hidden: false,            // true: only moderators can pick it for an upload
+     disabled: false,          // true: retired; it generates, trains and auctions nothing
+   },
+   ```
+   `settings` keys (`model.ts`, `baseModelSettingsSchema`): `prunedFiles` (checkpoint files come
+   full or pruned), `clipSkip` (the version editor offers clip skip; CLIP text encoders),
+   `seoName` (search pages' name, where not its own), `attribution` (a string its licence obliges
+   us to show), `poweredBy` (a credit or disclaimer shown with the licence), `agreement` (Civitai's
+   own agreement with the rights holder; display only). Mature restriction:
+   `docs/nsfw-license-restrictions.md`.
+3. **`licence`** (only if new): `{ id, name, url, notice, usageTerms, nonCommercial,
+   requiresSameLicense }`, `null` for what doesn't apply. `notice` where the licence requires a
+   copyright notice; `usageTerms` where using the model binds the user to extra terms (shown on the
+   model page and in the generator footer; relative hrefs, as the Fibo licence row does). A
+   `usageTerms` link to a ToS section needs a row in `sections` in
+   `src/components/Markdown/rehype-tos-section-ids.ts` (never an anchor in the ToS file: that changes
+   its hash and re-prompts every user), plus a case like the Fibo one in its test.
+4. **`surface`** (only if new): `{ id, key, name, defaultBaseModelId: BM.<Name>, sortOrder,
+   parentId, description }`, `description: null` to show the family's. A new family surface too, if
+   needed (step 2).
+5. **`fit`**: for a family member, print `addLike`'s rows and paste them in (the rows from the new
+   base model under a new `// ---- add-ons made for <key> ----` header, the rows to it under each
+   source's header; replace the printed ids with `BM.<Name>` constants):
+   ```bash
+   pnpm exec tsx -e "import { data, BM } from './packages/civitai-shared/src/catalogue/explicit/data'; import { addLike } from './packages/civitai-shared/src/catalogue/explicit/authoring'; console.log(JSON.stringify(addLike(data, <new id>, BM.<Like>), null, 2))"
+   ```
+   For anything else, write the known pairs:
+   ```ts
+   { fromBaseModelId: BM.<From>, toBaseModelId: BM.<To>, modelType: 'LORA', level: 'partial', note: null },
+   ```
+6. **Description**: add a row to `docs/basemodel-descriptions.md`, the only copy until a reader of
+   `baseModel.description` lands.
+7. **feed-go snapshots**: the Go model feed reads base model facts and AIRs from committed snapshots.
+   ```bash
+   pnpm exec tsx scripts/feed-go-basemodels.ts
+   pnpm exec tsx scripts/feed-go-air.ts
+   ```
+   The Go service picks them up only with a feed-go release (`pnpm run release:feed-go`, which needs
+   the user's approval); until then it answers from the old snapshot.
 
-### 5. Re-render the catalogue
+A model with a turbo checkpoint, or LoRAs that switch a checkpoint to few-step sampling, also needs a
+few-step base model and a sampling mode row: see "Sampling modes and few-step builds" in
+`add-generation-support`.
 
-Until `basemodel.constants.ts` is deleted, the catalogue (`packages/civitai-shared/src/catalogue/explicit/data.ts`, read through `@civitai/shared/basemodel2`) is generated from it, and the generator reads the catalogue. A base model that is only in the constants does not exist for the generator.
+### 5. Tests and typecheck
 
 ```bash
-pnpm exec tsx scripts/catalogue/render-explicit-catalogue.ts
-pnpm run prettier:write
-```
-
-This rewrites `data.ts` and `src/shared/generation/config/workflow-base-models.ts`. Don't edit either by hand, except a generation row's `defaultFor`, and its `defaultVersionId` where the base model shares its ecosystem: a re-render keeps those. A base model alone in its ecosystem always takes the ecosystem's default from `ecosystemSettings`. If the script fails partway, restore both files (`git checkout -- <file>`) before running it again: it reads them, and a half-written pair refers to ids the other lacks.
-
-### 6. Typecheck and parity
-
-```bash
+cd packages/civitai-shared && pnpm exec vitest run src/catalogue/explicit/__tests__ src/basemodel2/__tests__ && cd ../..
+pnpm exec vitest run --project 'unit*' scripts/__tests__/feed-go-basemodels.schema-drift.test.ts scripts/__tests__/feed-go-air.schema-drift.test.ts src/shared/utils/__tests__/catalogue-workflow-parity.test.ts
 pnpm run typecheck
-pnpm exec vitest run --project 'unit*' src/shared/utils/__tests__/catalogue-workflow-parity.test.ts src/shared/utils/__tests__/catalogue-air-parity.test.ts
-cd packages/civitai-shared && pnpm exec vitest run src/__tests__/basemodel2.test.ts src/catalogue/explicit/__tests__/parity.test.ts src/catalogue/explicit/__tests__/rules.test.ts
 ```
 
-If it fails, fix the error and re-run. Don't continue until clean.
+`rules.test.ts` reports each broken rule by key (an id no row has, two fit rows for one pair, a
+family member drifted from its siblings, a generating base model on no surface). Fix and re-run
+until clean.
 
-A model with a turbo checkpoint, or LoRAs that switch to one, also needs a few-step base model and a
-sampling mode row: see "Sampling modes and few-step builds" in `add-generation-support`.
+### 6. Offer generation support
 
-### 7. Offer generation support
+> Do you want to add generation support now? This adds the generation row and workflow entries,
+> and wires the base model into the generator with a graph and handler. (Runs the
+> `add-generation-support` skill.)
 
-After the ecosystem is added and typecheck passes, ask:
+If yes, invoke `add-generation-support`. If no, stop: the base model row alone puts it in upload and
+filter selects (unless `hidden`).
 
-> Do you want to add generation support now? This wires the ecosystem into the generation form with a graph, handler, and workflow config. (Runs the `add-generation-support` skill.)
+**Skip this offer when invoked by `onboard-generator-model`.** Generation support names the official
+checkpoint's version id, which can't be created until this change is deployed:
+`modelVersion.upsert` rejects a base model the running server doesn't know (`baseModelKeys`).
 
-If yes, invoke the `add-generation-support` skill. If no, stop — the ecosystem record alone is enough for it to appear in model listings.
-
-**Skip this offer when you were invoked by `onboard-generator-model`.** Generation support hardcodes the version ID of the official checkpoint. That version can't be created until this change is deployed, because `modelVersion.upsert` rejects base-model names the running server doesn't know.
-
-Note: making a new ecosystem **generatable** (`GenerationBaseModel`) and **featurable in auctions** (`AuctionBase`) are manual DB steps that the constants do **not** handle automatically — miss them and the feature silently half-works (this bit Anima and Krea 2). Those steps are documented in the `add-generation-support` skill under "Post-onboarding: generation coverage & auction featurability."
-
-## Record structures
-
-### `EcosystemRecord`
-```ts
-{
-  id: ECO.<Name>,
-  key: '<Name>',                // Stable identifier (e.g., 'Ernie')
-  name: '<name>',               // lowercase (e.g., 'ernie')
-  displayName: '<Display Name>', // UI (e.g., 'Ernie')
-  familyId: <id>,
-  sortOrder: <n>,
-  parentEcosystemId?: <id>,     // Only for child ecosystems
-  description?: string,         // Rarely needed
-}
-```
-
-### `BaseModelRecord`
-```ts
-{
-  id: BM.<Name>,
-  name: '<Name>',
-  description: "<Provider>'s <type> generation model",
-  type: 'image' | 'video' | ['image', 'video'],
-  ecosystemId: ECO.<Name>,
-  licenseId: <id>,
-  hidden?: boolean,      // true if not user-facing yet
-  experimental?: boolean,
-  disabled?: boolean,
-  matureRestricted?: ('generation' | 'models' | 'images')[], // when the terms of use restrict mature content; see docs/nsfw-license-restrictions.md
-}
-```
-
-### `BaseModelFamilyRecord` (create only if needed)
-```ts
-{
-  id: <next id>,
-  name: '<Provider Name>',
-  description: "<Provider>'s <description of product lineup>",
-}
-```
-
-### `LicenseRecord` (create only if needed)
-```ts
-{
-  id: <next id>,
-  name: '<License Name>',       // Exact name from the source
-  url: '<canonical license URL>',
-  notice?: string,              // Only if the license requires a copyright notice
-  poweredBy?: string,           // Only if attribution is required
-  usageTerms?: LicenseTextPart[], // Only if using the model binds the user to extra terms; shown on the model page and in the generator footer. Relative hrefs; see `fiboUsageTerms`
-}
-```
-A `usageTerms` link to a ToS section needs a row in `sections` in `src/components/Markdown/rehype-tos-section-ids.ts` (never an anchor in the ToS file: that changes its hash and re-prompts every user), plus a case like the FIBO one in its test.
-
-## Notes
-
-- **Do not** add to `ecosystemSupport`, `ecosystemSettings`, workflows, graph, or handler files in this skill — those are generation-support concerns and belong to the `add-generation-support` skill.
-- **Do not** skip the typecheck step. The base model records are validated against ecosystem IDs, and a mismatch breaks the entire constants file.
-- If a new ecosystem is a child of an existing one (e.g., fine-tunes of SDXL), set `parentEcosystemId` and use a sort order from the child range (100+, 200+).
-- `name` (lowercase) is used for matching against orchestrator responses — keep it consistent with what the orchestrator returns.
+Making a base model **generatable for community resources** (`GenerationBaseModel`) and
+**featurable in an add-on auction** (`AuctionBase`) are database rows the catalogue does not write:
+miss them and the feature half-works (this bit Anima and Krea 2). See "Post-onboarding" in
+`add-generation-support`.
 
 ## Examples of past additions
 
-- **Ernie** (Baidu, image): new family, new license; ECO.Ernie = 67, BM.Ernie = 83, familyId 17, licenseId 13 (Apache 2.0 — matched existing).
-- **Seedance** (ByteDance, video): family 12 (ByteDance — existed), licenseId 23 (Seedream — shared with Seedream since ByteDance uses the same agreement).
-- **Flux 3 Video / Flux.3** (BFL): ECO.Flux3Video = 79, BM.Flux3Video = 98; ECO.Flux3 = 92, BM.Flux3 = 112 (display "Flux.3"); both family 1, licenseId 39 (BFL ToS, new with Video, shared by Image). A worked example of the split test — BFL announced FLUX-3 as one multimodal model, which reads like a single ecosystem, but it ships as separate weight releases (Video, Image, the open-weight Dev backbone). Shared architecture, different checkpoints ⇒ separate ecosystems. Video took a modality-suffixed key; the Image release took the bare `Flux3` to match Flux.1/Flux.2 naming, so a third sibling needs its own suffix (e.g. `Flux3Dev`). Same reasoning as the Flux.2 Klein variants, which share `parentEcosystemId: ECO.Flux2` purely for AIR identity while their LoRAs do not cross.
-- **MOSS Image** (OpenMOSS): the merge cost, measured. Base and SFT shipped as two weight releases and were split on the rule above (ECO 96/97, BM 117/118), then merged into the one `MossImage` ecosystem three days after launch once their LoRAs proved interchangeable. By then the community had published dozens of versions against `MOSS Image Base`, so the merge was a prod relabel of every one of them (`ModelVersion.baseModel`, coverage row, generation presets, cache busts) and an AIR rename. Check compatibility with the provider before the split when the weights are a base/fine-tune pair of the same model.
+- **Ernie** (Baidu, image): new family and surface, licence 13 (Apache 2.0, matched existing),
+  `BM.Ernie = 83`.
+- **Seedance** (ByteDance, video): the existing ByteDance family; licence 23, shared with Seedream
+  under the same ByteDance agreement.
+- **Flux 3 Video / Flux.3** (Black Forest Labs): `BM.Flux3Video = 98`, `BM.Flux3 = 112` (key
+  `Flux.3`), both licence 39 (BFL terms). BFL announced FLUX-3 as one multimodal model, but it ships
+  as separate weight releases (Video, Image, the open-weight Dev backbone): separate base models and
+  surfaces, no fit rows between them. Same reasoning as the Flux.2 Klein variants, which share the
+  `flux2` AIR segment while their LoRAs do not cross.
+- **Ideogram 4.5** (`BM.Ideogram45 = 111`): an API release beside the hosted Ideogram 4.0, on the
+  same surface and AIR segment, hidden, so 4.0's licence and LoRAs don't reach it.
+- **MOSS Image** (`BM.MossImage = 117`): the merge cost above.

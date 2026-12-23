@@ -59,13 +59,12 @@ import { useIsMobile } from '~/hooks/useIsMobile';
 import { NumberInputWrapper } from '~/libs/form/components/NumberInputWrapper';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useFiltersContext } from '~/providers/FiltersProvider';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import { constants } from '~/server/common/constants';
 import { SignalTopic } from '~/server/common/enums';
 import type { GetAuctionBySlugReturn } from '~/server/services/auction.service';
 import type { GenerationResource, GenerationResourceValue } from '~/shared/types/generation.types';
 import { buzzConstants } from '~/shared/constants/buzz.constants';
-import { getBaseModelGenerationConfig } from '~/shared/constants/basemodel.constants';
+import { allBaseModels, isSupported } from '@civitai/shared/basemodel2';
 import { AuctionType, Currency, ModelType } from '~/shared/utils/prisma/enums';
 import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification } from '~/utils/notifications';
@@ -77,9 +76,9 @@ const auctionQuerySchema = z.object({ d: z.coerce.number().max(0).optional() });
 type AuctionQuerySchema = z.infer<typeof auctionQuerySchema>;
 
 const allCheckpointBaseModels = new Set(
-  getBaseModelGenerationConfig().flatMap(({ supportMap }) =>
-    (supportMap.get(ModelType.Checkpoint) ?? []).map((x) => x.baseModel)
-  )
+  allBaseModels
+    .filter((b) => isSupported(b.key, 'generation', ModelType.Checkpoint))
+    .map((b) => b.key)
 );
 
 const QuickBid = ({
@@ -371,7 +370,7 @@ export const AuctionInfo = () => {
       if (base.type === AuctionType.Model) {
         if (!baseModels || !baseModels.length) return true;
         if (!d?.baseModel) return false;
-        return baseModels.includes(d.baseModel as BaseModel);
+        return baseModels.includes(d.baseModel);
       }
       return true;
     },
@@ -381,14 +380,8 @@ export const AuctionInfo = () => {
   const existingBaseModels = useMemo(
     () =>
       auctionData?.bids?.length
-        ? [
-            ...new Set(
-              auctionData.bids
-                .map((b) => b.entityData?.baseModel as BaseModel | undefined)
-                .filter(isDefined)
-            ),
-          ]
-        : ([] as BaseModel[]),
+        ? [...new Set(auctionData.bids.map((b) => b.entityData?.baseModel).filter(isDefined))]
+        : ([] as string[]),
     [auctionData?.bids]
   );
 
@@ -499,7 +492,7 @@ export const AuctionInfo = () => {
   const checkpointUnavailable =
     selectedModel &&
     selectedModel.model.type === ModelType.Checkpoint &&
-    !allCheckpointBaseModels.has(selectedModel.baseModel as BaseModel);
+    !allCheckpointBaseModels.has(selectedModel.baseModel);
 
   return (
     <Stack w="100%" gap="sm">

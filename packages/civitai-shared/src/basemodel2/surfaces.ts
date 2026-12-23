@@ -1,6 +1,11 @@
 import type { OutputType } from '../catalogue/explicit/model';
-import { catalogue, data, getBaseModel } from './catalogue';
-import { getGeneratingBaseModels } from './generation';
+import {
+  catalogue,
+  data,
+  getBaseModel,
+  getBaseModelsByAir,
+  getGeneratingBaseModels,
+} from './catalogue';
 
 export type SurfaceFamily = { key: string; name: string; description: string | null };
 export type Surface = {
@@ -19,9 +24,6 @@ const surfaceByKey = new Map(data.surface.map((s) => [s.key, s]));
 const baseModelByLegacyKey = new Map(
   data.baseModel.flatMap((b) => (b.legacyEcosystemKey ? [[b.legacyEcosystemKey, b.key]] : []))
 );
-const baseModelsByAir = new Map<string, string[]>();
-for (const b of data.baseModel)
-  baseModelsByAir.set(b.air, [...(baseModelsByAir.get(b.air) ?? []), b.key]);
 const keyOf = (id: number | null) => (id === null ? null : catalogue.baseModel(id).key);
 
 function familyOf(parentId: number | null): SurfaceFamily | null {
@@ -66,11 +68,64 @@ export function baseModelsOfEcosystem(key: string): string[] {
   return getSurfaceBaseModels(key).filter((b) => !getBaseModel(b)?.legacyEcosystemKey);
 }
 
+/**
+ * The old ecosystem key of a base model, for values written for a release that still reads them
+ * (gate rules, presets, params, licence terms): its own legacy key, else its surface's key.
+ */
+export function getLegacyEcosystemKey(key: string | null | undefined): string | undefined {
+  const b = getBaseModel(key);
+  if (!b) return undefined;
+  return (
+    b.legacyEcosystemKey ?? (b.surfaceId === null ? undefined : surfaceById.get(b.surfaceId)?.key)
+  );
+}
+
+/** Every old ecosystem key a base model answers to, for matching stored values. */
+export const legacyEcosystemKeys: readonly string[] = [
+  ...new Set(data.baseModel.flatMap((b) => getLegacyEcosystemKey(b.key) ?? [])),
+];
+
+const legacyKeyByLowerCase = new Map(legacyEcosystemKeys.map((k) => [k.toLowerCase(), k]));
+
+/**
+ * The base models an ecosystem spelling names, ignoring case: an old ecosystem key's (see
+ * `baseModelsOfEcosystem`), else those whose AIR it is. For orchestrator `ecosystem` values.
+ */
+export function baseModelsOfSpelling(spelling: string): string[] {
+  const legacyKey = legacyKeyByLowerCase.get(spelling.toLowerCase());
+  if (legacyKey) return baseModelsOfEcosystem(legacyKey);
+  return getBaseModelsByAir(spelling);
+}
+
+const familySurfaces = (familyKey: string) => {
+  const family = surfaceByKey.get(familyKey);
+  return family ? catalogue.entriesInOrder().filter((s) => s.parentId === family.id) : [];
+};
+
+/** The base models of every surface listed under a family (`family:<id>`). */
+export function getFamilyBaseModels(familyKey: string): string[] {
+  return familySurfaces(familyKey).flatMap((s) => baseModelsOf(s.id));
+}
+
 export function getSurfaceFamilies(): SurfaceFamily[] {
   return catalogue
     .familiesInOrder()
     .map((s) => ({ key: s.key, name: s.name, description: s.description }));
 }
+
+// Frozen: every caller shares these objects.
+const allSurfaces: readonly Surface[] = catalogue.entriesInOrder().map((s) =>
+  Object.freeze({
+    key: s.key,
+    name: s.name,
+    description: catalogue.surfaceDescription(s.key),
+    family: familyOf(s.parentId),
+    baseModels: Object.freeze([...baseModelsOf(s.id)]) as string[],
+    defaultBaseModel: keyOf(s.defaultBaseModelId),
+    compatible: true,
+  })
+);
+const allSurfaceByKey = new Map(allSurfaces.map((s) => [s.key, s]));
 
 /**
  * The surfaces the picker lists, in order: those `isCompatible` accepts first, then the rest,
@@ -82,24 +137,16 @@ export function getSurfaces(
 ): Surface[] {
   const { outputType, isCompatible } = options;
   const generating = outputType ? new Set(getGeneratingBaseModels(outputType)) : null;
-  const surfaces = catalogue
-    .entriesInOrder()
-    .map((s) => ({
-      key: s.key,
-      name: s.name,
-      description: catalogue.surfaceDescription(s.key),
-      family: familyOf(s.parentId),
-      baseModels: baseModelsOf(s.id),
-      defaultBaseModel: keyOf(s.defaultBaseModelId),
-      compatible: true,
-    }))
-    .filter((s) => !generating || s.baseModels.some((k) => generating.has(k)));
-  for (const s of surfaces) s.compatible = isCompatible ? isCompatible(s) : true;
-  return [...surfaces.filter((s) => s.compatible), ...surfaces.filter((s) => !s.compatible)];
+  const surfaces = generating
+    ? allSurfaces.filter((s) => s.baseModels.some((k) => generating.has(k)))
+    : allSurfaces;
+  if (!isCompatible) return [...surfaces];
+  const marked = surfaces.map((s) => ({ ...s, compatible: isCompatible(s) }));
+  return [...marked.filter((s) => s.compatible), ...marked.filter((s) => !s.compatible)];
 }
 
 export function getSurface(key: string): Surface | undefined {
-  return getSurfaces().find((s) => s.key === key);
+  return allSurfaceByKey.get(key);
 }
 
 /**
@@ -117,8 +164,8 @@ export function resolveBaseModel(value: string | null | undefined): string | und
   if (getBaseModel(value)) return value;
   const legacy = baseModelByLegacyKey.get(value);
   if (legacy) return legacy;
-  const byAir = baseModelsByAir.get(value.toLowerCase());
-  return byAir?.length === 1 ? byAir[0] : undefined;
+  const byAir = getBaseModelsByAir(value);
+  return byAir.length === 1 ? byAir[0] : undefined;
 }
 
 /** The key of the surface listing a base model, for any value `resolveBaseModel` reads. */

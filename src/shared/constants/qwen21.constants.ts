@@ -1,4 +1,4 @@
-import { ECO, getEcosystemDefaults } from '~/shared/constants/basemodel.constants';
+import { getGenerationSettings } from '@civitai/shared/basemodel2';
 
 /** Qwen 2.1 create dimensions must be multiples of 32 and at most 2048 per side. */
 export const qwen21ResolutionOptions = ['1K', '2K'] as const;
@@ -25,6 +25,6 @@ export const qwen21AspectRatios = {
 export const QWEN21_TURBO_BASE_MODEL = 'Qwen 2.1 Turbo';
 
 export const qwen21VersionIds = {
-  standard: getEcosystemDefaults(ECO.Qwen21)?.model?.id,
-  turbo: 3400828,
+  standard: getGenerationSettings('Qwen 2.1')?.defaultVersionId,
+  turbo: getGenerationSettings(QWEN21_TURBO_BASE_MODEL)?.defaultVersionId,
 } as const;

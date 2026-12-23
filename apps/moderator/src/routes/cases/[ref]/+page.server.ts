@@ -1,6 +1,7 @@
 import { error, fail } from '@sveltejs/kit';
 import { z } from 'zod';
 import { loadCaseDetail } from '$lib/server/cases/case-detail';
+import { linkCase, unlinkCase } from '$lib/server/cases/case-link';
 import { caseActionFailure, withCaseData } from '$lib/server/cases/case-routes';
 import {
   loadTargetVerdicts,
@@ -85,6 +86,13 @@ const validitySchema = z.object({
   note: z.string().max(1000).default(''),
 });
 const reviewLateInfoSchema = z.object({ seen: z.coerce.number().int().positive() });
+const linkSchema = z.object({
+  otherRef: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(PUBLIC_REF_PATTERN, 'Enter a case reference like TD-26-XXXXXX.'),
+});
 const clearValiditySchema = z.object({ reason: z.string().max(1000).default('') });
 
 async function guarded(
@@ -108,7 +116,24 @@ async function guarded(
   }
 }
 
+const linkAction = (scope: string, run: typeof linkCase) => async (event: RequestEvent) => {
+  const input = parseForm(linkSchema, await event.request.formData());
+  if (typeof input === 'string') return fail(400, { scope, error: input });
+  return guarded(
+    scope,
+    null,
+    event,
+    async () => {
+      await run(event.params.ref, input.otherRef, { actorId: event.locals.user.id });
+      return {};
+    },
+    'Linking cases needs cases.act.'
+  );
+};
+
 export const actions: Actions = {
+  linkCase: linkAction('linkCase', linkCase),
+  unlinkCase: linkAction('unlinkCase', unlinkCase),
   verdict: async (event) => {
     const input = parseForm(verdictSchema, await event.request.formData());
     if (typeof input === 'string') return fail(400, { scope: 'verdict', error: input });

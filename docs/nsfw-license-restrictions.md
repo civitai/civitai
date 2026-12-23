@@ -2,12 +2,13 @@
 
 Some base models may not be used for mature content (R, X and XXX), because the terms covering
 Civitai's use of them say so. The restriction is defined in one place:
-`matureRestricted` on the base model's record in `packages/civitai-shared/src/basemodel.constants.ts`.
+`matureRestricted` on the base model's row in the catalogue,
+`packages/civitai-shared/src/catalogue/explicit/data.ts`.
 
 ```ts
 {
   id: BM.Ideogram,
-  name: 'Ideogram 4.0',
+  key: 'Ideogram 4.0',
   // ...
   matureRestricted: ['generation', 'models', 'images'],
 }
@@ -32,9 +33,9 @@ usually restricts `generation` alone: users can still post mature content they m
 
 All readers go through these, never a copied list:
 
-- `isMatureRestricted(baseModel, surface)`: the name match is case-insensitive
-- `matureRestrictedBaseModels(surface)`
-- `MATURE_RESTRICTED_LEVELS`: the levels a restriction covers (R, X, XXX)
+- `isMatureRestricted(baseModel, surface)` (`@civitai/shared/basemodel2`): the key match is case-insensitive
+- `matureRestrictedBaseModels(surface)` (`@civitai/shared/basemodel2`)
+- `MATURE_RESTRICTED_LEVELS` (`src/shared/constants/browsingLevel.constants.ts`): the levels a restriction covers (R, X, XXX)
 - For a flagged image: `imageNotRestrictedSql`, `imageRestrictedSql`, `imageNotRestrictedWhere`,
   `isImageNotRestricted`, and `withServableImage(row, key, viewerId)` (select `imageRestrictionSelect` for
   the image), which returns `row` with the image at `key` set to null when the viewer may not see it

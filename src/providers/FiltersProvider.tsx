@@ -22,7 +22,7 @@ import {
   ToolSort,
 } from '~/server/common/enums';
 import { periodModeSchema } from '~/server/schema/base.schema';
-import { getChangelogsInput } from '~/server/schema/changelog.schema';
+import { getChangelogsInput } from '~/server/schema/changelog-query.schema';
 import {
   Availability,
   BountyType,
@@ -37,7 +37,7 @@ import {
   ToolType,
 } from '~/shared/utils/prisma/enums';
 import { removeEmpty } from '~/utils/object-helpers';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys, resolveBaseModel } from '@civitai/shared/basemodel2';
 import { publishedDateSchema } from '~/shared/utils/published-range';
 import { CRUCIBLE_CONTENT_TYPES } from '~/shared/constants/crucible.constants';
 
@@ -52,7 +52,7 @@ const modelFilterSchema = z.object({
   sort: z.enum(ModelSort).default(ModelSort.Hot),
   types: z.enum(ModelType).array().optional(),
   checkpointType: z.enum(CheckpointType).optional(),
-  baseModels: z.enum(baseModels).array().optional(),
+  baseModels: z.enum(baseModelKeys).array().optional(),
   status: z.enum(ModelStatus).array().optional(),
   earlyAccess: z.boolean().optional(),
   paidAccess: z.boolean().optional(),
@@ -101,7 +101,7 @@ const imageFilterSchema = z.object({
   newCreators: z.boolean().optional(),
   tools: z.number().array().optional(),
   techniques: z.number().array().optional(),
-  baseModels: z.enum(baseModels).array().optional(),
+  baseModels: z.enum(baseModelKeys).array().optional(),
   remixesOnly: z.boolean().optional(),
   nonRemixesOnly: z.boolean().optional(),
   requiringMeta: z.boolean().optional(),
@@ -178,7 +178,7 @@ const bountyFilterSchema = z.object({
   nsfw: z.boolean().optional(),
   engagement: z.enum(constants.bounties.engagementTypes).optional(),
   userId: z.number().optional(),
-  baseModels: z.enum(baseModels).array().optional(),
+  baseModels: z.enum(baseModelKeys).array().optional(),
   excludedUserIds: z.number().array().optional(),
 });
 
@@ -211,7 +211,11 @@ const generationFilterSchema = z.object({
   sort: z.enum(GenerationSort).default(GenerationSort.Newest),
   marker: z.enum(GenerationReactType).optional(),
   tags: z.string().array().optional(),
-  baseModel: z.string().optional(),
+  // Saved before the queue filtered by base model, it may hold an old ecosystem key.
+  baseModel: z
+    .string()
+    .transform((value) => resolveBaseModel(value))
+    .optional(),
   processType: z.string().optional(),
   fromDate: z.date().optional(),
   toDate: z.date().optional(),
@@ -237,7 +241,7 @@ const changelogFilterSchema = getChangelogsInput.omit({
 
 export type AuctionFilterSchema = z.infer<typeof auctionFilterSchema>;
 const auctionFilterSchema = z.object({
-  baseModels: z.enum(baseModels).array().optional(),
+  baseModels: z.enum(baseModelKeys).array().optional(),
 });
 
 type StorageState = {

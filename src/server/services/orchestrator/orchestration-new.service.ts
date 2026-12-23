@@ -101,8 +101,7 @@ import {
   isWorkflowOwnedBy,
 } from '~/server/services/orchestrator/assert-workflow-owner';
 import {
-  getAirEcosystem,
-  getEcosystemByAirSegment,
+  getAirSegment,
   isRawAirResource,
   parseRawAirResourceUrn,
   rawAirGenerationResource,
@@ -167,7 +166,11 @@ import {
   storedComputedKeys,
   withLegacyEcosystem,
 } from '~/shared/form-graph/generation/base-model';
-import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import {
+  getBaseModelAir,
+  getBaseModelsByTrainingAir,
+  getSurfaceKeyFor,
+} from '@civitai/shared/basemodel2';
 import { isWorkflowAvailableFor } from '~/shared/generation/config/workflow-availability';
 import { resourcesToImageMetadataResources, withImageMetadata } from './step-image-metadata';
 import { sanitizeStepErrors } from './provider-errors';
@@ -550,20 +553,20 @@ async function validateRawAirResources({
   resources,
   user,
   orchestratorToken,
-  requestEcosystem,
+  requestBaseModel,
 }: {
   resources: RawAirResource[];
   user?: { id?: number; isModerator?: boolean };
   orchestratorToken?: string;
-  requestEcosystem?: string;
+  requestBaseModel?: string;
 }): Promise<void> {
   if (resources.length === 0) return;
   if (!user?.id) throw throwBadRequestError('You must be logged in to use epoch resources.');
   if (!orchestratorToken)
     throw throwBadRequestError('Epoch resources are not supported on this generation path.');
 
-  const requestAirEcosystem = requestEcosystem ? getAirEcosystem(requestEcosystem) : undefined;
-  const byWorkflow = new Map<string, { blobKey: string; label: string; airEcoKey: string }[]>();
+  const requestAir = requestBaseModel ? getAirSegment(requestBaseModel) : undefined;
+  const byWorkflow = new Map<string, { blobKey: string; label: string; segment: string }[]>();
   // The pairing check below makes a duplicate id imply a duplicate AIR — except through an FNV
   // collision between two different AIRs, which would silently overwrite in the AIR map.
   const airById = new Map<number, string>();
@@ -581,15 +584,15 @@ async function validateRawAirResources({
       throw throwBadRequestError(`Epoch resource "${label}" conflicts with another resource.`);
     }
     airById.set(resource.id, resource.air);
-    // The AIR segment can be a root OR child ecosystem key ('sdxl',
-    // 'flux2klein'); compare root-to-root against the request's ecosystem.
-    const airEco = getEcosystemByAirSegment(parsed.ecosystem);
-    if (!airEco) {
+    // The segment is the training run's ecosystem name, which several base models can train under
+    // (`sdxl`): the selected base model must share an AIR with one of them.
+    const trainedOn = getBaseModelsByTrainingAir(parsed.ecosystem);
+    if (!trainedOn.length) {
       throw throwBadRequestError(
         `Epoch resource "${label}" references an unknown ecosystem "${parsed.ecosystem}".`
       );
     }
-    if (requestAirEcosystem && getAirEcosystem(airEco.key) !== requestAirEcosystem) {
+    if (requestBaseModel && !trainedOn.some((b) => getBaseModelAir(b) === requestAir)) {
       throw throwBadRequestError(
         `Epoch resource "${label}" is not compatible with the selected ecosystem.`
       );
@@ -607,7 +610,7 @@ async function validateRawAirResources({
       throw throwBadRequestError(`You do not have access to epoch resource "${label}".`);
     }
     const list = byWorkflow.get(resource.workflowId) ?? [];
-    list.push({ blobKey: parsed.blobKey, label, airEcoKey: airEco.key });
+    list.push({ blobKey: parsed.blobKey, label, segment: parsed.ecosystem.toLowerCase() });
     byWorkflow.set(resource.workflowId, list);
   }
 
@@ -629,18 +632,15 @@ async function validateRawAirResources({
       );
       const availableBlobKeys = new Set(blobKeys);
       // The AIR's ecosystem segment is caller-supplied: without this, an owned blob could be
-      // relabeled under a different ecosystem and routed through the wrong handler. Unknown
-      // workflow ecosystem (older runs, pre-field cache entries) skips the check — the request
-      // ecosystem match above still applies.
-      const trainedEco = ecosystem ? getEcosystemByAirSegment(ecosystem) : undefined;
-      const trainedEcoRoot = trainedEco ? getAirEcosystem(trainedEco.key) : undefined;
+      // relabeled under a different ecosystem and routed through the wrong handler. Older runs and
+      // pre-field cache entries record no ecosystem, so the check is skipped for them.
       for (const entry of entries) {
         if (!availableBlobKeys.has(entry.blobKey)) {
           throw throwBadRequestError(
             `Epoch resource "${entry.label}" does not belong to the referenced training workflow.`
           );
         }
-        if (trainedEcoRoot && getAirEcosystem(entry.airEcoKey) !== trainedEcoRoot) {
+        if (ecosystem && ecosystem.toLowerCase() !== entry.segment) {
           throw throwBadRequestError(
             `Epoch resource "${entry.label}" does not match the ecosystem its training run used.`
           );
@@ -692,7 +692,7 @@ async function validateAndEnrichResources(
   rawAir?: {
     resources: RawAirResource[];
     orchestratorToken?: string;
-    requestEcosystem?: string;
+    requestBaseModel?: string;
   },
   acceptBoostRequired = false
 ): Promise<ResourceValidationResult> {
@@ -724,7 +724,7 @@ async function validateAndEnrichResources(
             resources: rawAirResources,
             user,
             orchestratorToken: rawAir?.orchestratorToken,
-            requestEcosystem: rawAir?.requestEcosystem,
+            requestBaseModel: rawAir?.requestBaseModel,
           })
         )
       : Promise.resolve(),
@@ -1416,7 +1416,7 @@ export async function createWorkflowStepsFromGraph({
       {
         resources: collectRawAirResources(data),
         orchestratorToken,
-        requestEcosystem: 'baseModel' in data ? data.baseModel : undefined,
+        requestBaseModel: 'baseModel' in data ? data.baseModel : undefined,
       },
       acceptBoostRequired
     )

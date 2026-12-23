@@ -22,6 +22,7 @@ export const BAN_REASONS = [
   'Harassment',
   'SpamBot',
   'BotAccount',
+  'BanEvasion',
   'LeaderboardCheating',
   'BuzzCheating',
   'RRDViolation',

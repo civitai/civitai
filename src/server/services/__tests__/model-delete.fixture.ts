@@ -21,6 +21,7 @@ const SCHEMA = `
     id int PRIMARY KEY,
     "modelId" int NOT NULL REFERENCES "Model"(id) ON DELETE CASCADE,
     name text NOT NULL DEFAULT 'v',
+    description text,
     status text NOT NULL DEFAULT 'Published',
     "trainingStatus" text,
     "baseModel" text NOT NULL DEFAULT 'SDXL 1.0',
@@ -57,6 +58,18 @@ const SCHEMA = `
     "sourceVersionId" int PRIMARY KEY,
     "targetVersionId" int NOT NULL REFERENCES "ModelVersion"(id) ON DELETE CASCADE
   );
+  CREATE TABLE "Blurb" (
+    id int PRIMARY KEY, content text NOT NULL, "contentHash" text NOT NULL, "deletedAt" timestamp(3)
+  );
+  CREATE TABLE "BlurbReference" (
+    "blurbId" int NOT NULL REFERENCES "Blurb"(id) ON DELETE CASCADE,
+    "entityType" text NOT NULL,
+    "entityId" int NOT NULL,
+    "materializedHash" text NOT NULL,
+    "materializedAt" timestamp(3) NOT NULL,
+    "pendingSince" timestamp(3),
+    PRIMARY KEY ("blurbId", "entityType", "entityId")
+  );
   -- Polymorphic, so no foreign key: the services remove these themselves.
   CREATE TABLE "EntityAccess" ("accessToId" int NOT NULL, "accessToType" text NOT NULL);
   CREATE TABLE "PaidAccess" ("entityType" text NOT NULL, "entityId" int NOT NULL);
@@ -76,7 +89,7 @@ export async function seedModelDb(db: PGlite) {
   await db.exec(`
     DROP TRIGGER IF EXISTS fail_delete ON "ModelVersion";
     DROP TRIGGER IF EXISTS fail_delete ON "ModelFile";
-    TRUNCATE "Model", "EntityAccess", "PaidAccess", "Thread", "CsamReport" CASCADE;
+    TRUNCATE "Model", "EntityAccess", "PaidAccess", "Thread", "CsamReport", "Blurb" CASCADE;
     INSERT INTO "Model" SELECT o * 10, o FROM unnest(ARRAY[${OWNER}, ${OTHER}]) o;
     INSERT INTO "ModelVersion" (id, "modelId")
       SELECT o * 100 + n, o * 10 FROM unnest(ARRAY[${OWNER}, ${OTHER}]) o, generate_series(1, 3) n;
@@ -104,7 +117,8 @@ export const fileIds = async (db: PGlite) =>
 
 // The statements that decide what is deleted, run as written. Anything else the services issue
 // touches tables this stand-in does not have, and gets the db mock's empty answer.
-const ON_DB = /DELETE FROM "(Model(Version|File)|ResourceReview)"|UPDATE "ModelFile"|FOR UPDATE/;
+const ON_DB =
+  /DELETE FROM "(Model(Version|File)|ResourceReview)"|UPDATE "ModelFile"|UPDATE "ModelVersion" SET description|"BlurbReference"|FOR UPDATE/;
 
 const toSql = (first: TemplateStringsArray | Prisma.Sql, values: unknown[]) =>
   Array.isArray(first)

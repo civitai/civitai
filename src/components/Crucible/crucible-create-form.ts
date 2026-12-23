@@ -34,7 +34,7 @@ import {
   isCustomPrizeDistribution,
   type CrucibleContentType,
 } from '~/shared/constants/crucible.constants';
-import { baseModelSelectData } from '~/shared/constants/basemodel.constants';
+import { getBaseModelSelectData } from '@civitai/shared/basemodel2';
 import { Flags } from '~/shared/utils/flags';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import {
@@ -48,7 +48,7 @@ import {
 export const CRUCIBLE_CREATE_STEP_COUNT = 4;
 
 export const getCrucibleBaseModelSelectData = (contentType: CrucibleContentType) =>
-  baseModelSelectData.flatMap(({ items }) =>
+  getBaseModelSelectData().flatMap(({ items }) =>
     items.filter(({ value }) => baseModelFitsCrucible(value, contentType))
   );
 export const CRUCIBLE_CREATE_DRAFT_KEY = 'crucible_new';

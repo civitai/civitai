@@ -1,7 +1,6 @@
 import { Air } from '@civitai/orchestration-client';
 import { DEFAULT_STRENGTH_RANGE } from '~/shared/constants/generation.constants';
-import { getBaseModelAir } from '@civitai/shared/basemodel2';
-import { ecosystems, getRootEcosystem } from '~/shared/constants/basemodel.constants';
+import { getBaseModelAir, resolveBaseModel } from '@civitai/shared/basemodel2';
 import type { GenerationResource, GenerationResourceValue } from '~/shared/types/generation.types';
 import { ModelType } from '~/shared/utils/prisma/enums';
 
@@ -130,26 +129,13 @@ export function urnToModelType(urnType: string): string {
 }
 
 /**
- * The `<ecosystem>` segment of an AIR: the root ecosystem's key, lowercased.
- * Also the key the orchestrator's prompt-analysis service stores guides under,
- * so both must derive it the same way or a generation and its prompt analysis
- * disagree about which ecosystem they belong to.
- *
- * Accepts a base model name or an ecosystem key. Unresolvable input is passed
- * through lowercased rather than throwing — callers send user-influenced values.
+ * The `<ecosystem>` segment of an AIR for a `baseModel` value: its base model's AIR, or for an older
+ * ecosystem key, that of the base model it resolves to. Also the key the orchestrator's
+ * prompt-analysis service files guides under. A base model key is read as itself first, because a
+ * surface key that is also one (`LTXV`) resolves to the surface's default.
  */
-export function getAirEcosystem(baseModelOrKey: string) {
-  let ecosystem = baseModelOrKey;
-  try {
-    ecosystem = getRootEcosystem(baseModelOrKey).key;
-  } catch {
-    // A base model only the catalogue has (the few-step builds, such as Anima Turbo).
-    const air = getBaseModelAir(baseModelOrKey);
-    if (air) return air;
-  }
-  // Upscaler models use 'Other' in AIR for backwards compatibility
-  if (ecosystem === 'Upscaler') ecosystem = 'Other';
-  return ecosystem.toLowerCase();
+export function getAirSegment(baseModel: string): string | undefined {
+  return getBaseModelAir(baseModel) ?? getBaseModelAir(resolveBaseModel(baseModel) ?? '');
 }
 
 /**
@@ -177,15 +163,6 @@ export function parseRawAirResourceUrn(identifier: string) {
   const blobKey = String(parsed.version ?? '');
   if (!blobKey) return null;
   return { ecosystem: parsed.ecosystem, blobKey };
-}
-
-/**
- * The ecosystem record whose key matches an AIR `<ecosystem>` segment
- * (case-insensitive — AIR segments are lowercased keys, root or child).
- */
-export function getEcosystemByAirSegment(segment: string) {
-  const lower = segment.toLowerCase();
-  return ecosystems.find((e) => e.key.toLowerCase() === lower);
 }
 
 export function isRawAirResource<T extends { id?: unknown; air?: unknown }>(
@@ -265,7 +242,8 @@ export function stringifyAIR({
     (fileType ? fileTypeUrnMap[fileType] : undefined) ?? typeUrnMap[type] ?? 'unknown';
 
   return Air.stringify({
-    ecosystem: getAirEcosystem(baseModel),
+    // A version keeps an AIR when no base model carries its stored label any more.
+    ecosystem: getAirSegment(baseModel) ?? baseModel.toLowerCase(),
     type: urnType,
     source,
     id: String(modelId),

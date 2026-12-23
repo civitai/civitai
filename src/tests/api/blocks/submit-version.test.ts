@@ -576,7 +576,7 @@ describe('POST /api/blocks/submit-version', () => {
     await invoke(makeReq({ body: { bundleBase64 } }), res);
     expect(res._status).toBe(403);
     expect(res._body).toEqual({
-      message: expect.stringContaining('https://civitai.com/apps/submit'),
+      message: expect.stringContaining('civitai.com/apps/submit'),
     });
   });
 

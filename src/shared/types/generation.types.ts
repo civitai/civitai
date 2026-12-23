@@ -1,6 +1,6 @@
 import type { ModelVersionTerms } from '@civitai/buzz';
 import type { SamplingMode } from '@civitai/shared/basemodel2/model';
-import type { Range } from '~/shared/constants/basemodel.constants';
+import type { Range } from '@civitai/shared/basemodel2';
 import type { Availability, MediaType, ModelType } from '~/shared/utils/prisma/enums';
 
 export type ResourceSettings = {
