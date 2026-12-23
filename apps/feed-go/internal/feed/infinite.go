@@ -934,8 +934,7 @@ func (in *InfiniteInput) ownMediaTab(viewerID int) bool {
 // shapes getAllImagesUncaptured reads by sortAt (`ownTabBySortAt`). With `pending` (effectivePending;
 // `pendingReviewOnly` falls back at parse) or `prioritizedUserIds` Node keeps the id order and its
 // pending or plain visibility under `ownerSeesHeld`; those, and a cursor this port does not read
-// (parseOwnTabCursor), stay the fallback. ownMediaTab has already excluded drafts, a hub, a post, a
-// collection, `requiringMeta`, a model and a narrowing filter.
+// (parseOwnTabCursor), stay the fallback.
 func (in *InfiniteInput) ownTabServed() bool {
 	return !in.Pending && !in.prioritized()
 }

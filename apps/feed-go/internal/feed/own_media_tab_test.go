@@ -312,7 +312,10 @@ func TestBuildOwnTab(t *testing.T) {
 	if got != want || !reflect.DeepEqual(a.args, []any{1, 5, 1, "Pending", "Rescan", "Error"}) {
 		t.Fatalf("ownerTabSQL =\n%s\nargs %v\nwant\n%s", got, a.args, want)
 	}
-	if !strings.Contains(b.SQL, got[:40]) {
+	// The built page carries that clause whole (binds renumbered to $N on both sides): its owner arm,
+	// the csam exclusion and the scan-state list included, which the plain gates do not hold.
+	binds := regexp.MustCompile(`\$\d+`)
+	if !strings.Contains(binds.ReplaceAllString(b.SQL, "$$N"), binds.ReplaceAllString(want, "$$N")) {
 		t.Fatalf("own tab: ownerTabImageSql missing:\n%s", b.SQL)
 	}
 
