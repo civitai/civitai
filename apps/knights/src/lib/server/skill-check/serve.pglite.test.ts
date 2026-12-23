@@ -395,6 +395,27 @@ describe.each([
     expect((await pick(1, true, true, after(REPEAT_FLOOR_MS + 6000)))?.referenceId).toBe(a);
   });
 
+  it('waits two days, and passes over a repeat the player skipped', async () => {
+    await seedPlayer(pg, 1);
+    const [a, b] = [await seedCheck(10), await seedCheck(11)];
+    await answer(1, a, '4', true);
+    await answer(1, b, '4', true, true, after(1000));
+    const HOUR = 3_600_000;
+    expect(await pick(1, true, true, after(47 * HOUR))).toBeNull();
+    const offer = await pickHiddenCheck(db, {
+      userId: 1,
+      rank: 'Knight',
+      secret: SECRET,
+      questionKey: Q,
+      rate: 1,
+      exclude: [a],
+      serveJudged: true,
+      skillChecks: true,
+      now: after(49 * HOUR),
+    });
+    expect(offer?.referenceId).toBe(b);
+  });
+
   it('refuses an answer inside the floor and a double post of the repeat, and grades the repeat', async () => {
     await seedPlayer(pg, 1);
     const id = await seedCheck(10);

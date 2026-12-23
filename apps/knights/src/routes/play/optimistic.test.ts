@@ -48,6 +48,9 @@ describe('createVoteTracker', () => {
       expect(tracker.has('ka')).toBe(false);
       expect(tracker.claim('ka', 'ta2')).toBe(true);
       expect(tracker.has('kb')).toBe(true);
+      tracker.settle('ka');
+      vi.advanceTimersByTime(86_400_000);
+      expect(tracker.has('ka')).toBe(false);
     } finally {
       vi.useRealTimers();
     }

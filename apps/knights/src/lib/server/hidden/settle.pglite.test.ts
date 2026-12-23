@@ -1277,6 +1277,24 @@ describe('a check answered more than once', () => {
     expect(await statusOf(ref)).toBe('retired');
   });
 
+  it('counts the first graded answer of a player who first answered it ungraded, in probation', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await skillRef();
+    const early = [201, 202, 203, 204];
+    await castVotes(ref, [
+      ...early.map((player) => ({ player, at: minutes(-3 * DAY), verdict: 'inconclusive' })),
+      ...early.map((player) => ({ player, at: minutes(-60), verdict: 'failed' })),
+      ...Array.from({ length: 15 }, (_, i) => ({
+        player: 100 + i,
+        at: minutes(-60),
+        verdict: 'correct',
+      })),
+      { player: 1, at: NOW },
+    ]);
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('retired');
+  });
+
   it('keeps counting a first failure once the player gets the repeats right', async () => {
     await seedPlayer(pg, 1);
     const ref = await skillRef();
