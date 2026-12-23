@@ -248,6 +248,7 @@ async function drive(deps: WorkerDeps, run: RunRow, launch: boolean): Promise<vo
   if (run.status === 'cancelling') return endRun(deps, runId, 'cancelled');
   const recorded = run.prompt_ids as Record<string, number>;
   const overrides: LabOverrides = {
+    model: run.model,
     prompts: (run.prompt_overrides as Record<string, string> | null) ?? undefined,
     ...(isIntentEvalSet(Number(run.set_id)) ? { labels: INTENT_LABELS } : {}),
   };

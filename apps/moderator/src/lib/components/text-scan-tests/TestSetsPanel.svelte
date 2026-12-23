@@ -123,7 +123,7 @@
         <RunDialog
           setId={o.set.id}
           {prompts}
-          label={hasDraft ? 'Run with my draft' : 'Run baseline'}
+          {hasDraft}
           disabled={!!draftsError || o.active.length > 0}
           onstarted={() => version++}
         />
@@ -140,7 +140,7 @@
                 #{run.id} {RUN_KIND_NAMES[run.kind]} · {run.status}
               </a>
               <span class="text-xs text-dark-2">
-                {dateTime(run.finishedAt)}{#if run.totals?.length} · {scores(run.totals)}{/if}
+                {dateTime(run.finishedAt)}{#if run.kind === 'draft'} · {run.model}{/if}{#if run.totals?.length} · {scores(run.totals)}{/if}
               </span>
             </li>
           {:else}

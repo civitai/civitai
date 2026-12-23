@@ -28,7 +28,7 @@ export async function checkIntentPublish(
   const baseId = live.active.base?.id;
   if (baseId === undefined) return refuse('The base prompt has no saved version.');
 
-  const candidates = await doneRuns(db)
+  const candidates = await doneRuns(db, live.config.model)
     .where('kind', '=', 'draft')
     .where('run_by', '=', userId)
     .execute();
@@ -53,7 +53,7 @@ export async function checkLiveIntent(
   const baseId = live.active.base?.id;
   const intent = live.active[INTENT_PROMPT_KEY];
   if (baseId === undefined || !intent) return refuse('The intent prompt has no saved version.');
-  const candidates = await doneRuns(db).execute();
+  const candidates = await doneRuns(db, live.config.model).execute();
   const run = candidates.find((r) =>
     r.kind === 'baseline'
       ? (r.prompt_ids as Record<string, unknown>)[INTENT_LABEL] === intent.id
@@ -64,12 +64,14 @@ export async function checkLiveIntent(
   return judgeRun(db, run, baseId, live);
 }
 
-const doneRuns = (db: Db) =>
+/** Runs on the live model first, so trying another model never hides a run that counts. */
+const doneRuns = (db: Db, liveModel: string) =>
   db
     .selectFrom('text_scan_test_run')
     .select(['id', 'kind', 'prompt_ids', 'prompt_overrides', 'model', 'thinking'])
     .where('set_id', '=', String(INTENT_EVAL_SET_ID))
     .where('status', '=', 'done')
+    .orderBy((eb) => eb('model', '=', liveModel), 'desc')
     .orderBy('id', 'desc');
 
 type DoneRun = Awaited<ReturnType<ReturnType<typeof doneRuns>['execute']>>[number];
