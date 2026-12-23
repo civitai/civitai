@@ -384,7 +384,6 @@ func assocCards(ctx context.Context, d *AssocDeps, ids []int, level int, viewer 
 		}
 	}
 	for _, it := range items {
-		// hoistCoverImage: the cover, then the version's own image.
 		shown := filterImagesForViewer(slices.Concat(covers[it.versionID], images[it.versionID]), table.Levels.All, false,
 			raw.disablePoi, raw.disableMinor, viewer)
 		// showImageless needs `user || username`, which this input never has: an imageless card is dropped.

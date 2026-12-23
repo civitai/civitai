@@ -20,19 +20,13 @@ vi.hoisted(() => {
   vi.stubEnv('SERVER_DOMAIN_RED_ALIASES', '');
 });
 
-const {
-  getModelsRaw,
-  getImagesForModelVersion,
-  getImagesForModelVersionCache,
-  communityCover,
-  modelRow,
-} = vi.hoisted(() => ({
-  communityCover: vi.fn(),
-  getModelsRaw: vi.fn(),
-  getImagesForModelVersion: vi.fn(),
-  getImagesForModelVersionCache: vi.fn(),
-  modelRow: { minor: false, sfwOnly: false },
-}));
+const { getModelsRaw, getImagesForModelVersion, getImagesForModelVersionCache, modelRow } =
+  vi.hoisted(() => ({
+    getModelsRaw: vi.fn(),
+    getImagesForModelVersion: vi.fn(),
+    getImagesForModelVersionCache: vi.fn(),
+    modelRow: { minor: false, sfwOnly: false },
+  }));
 
 // The real holdShowcaseImages; only the model read is stubbed.
 vi.mock('~/server/services/model.service', async (importOriginal) => ({
@@ -43,11 +37,6 @@ vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getImagesForModelVersion,
   getImagesForModelVersionCache,
-}));
-vi.mock('~/server/services/version-showcase.service', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  getShowcaseCommunityCovers: async () => new Map(),
-  isShowcaseCoverImage: communityCover,
 }));
 vi.mock('~/server/services/hot-reads-6.reads', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -148,6 +137,8 @@ describe('associated-resource card images', () => {
     modelRow.minor = false;
     modelRow.sfwOnly = false;
     redisMock.redis.get.mockResolvedValue(null);
+    dbMock.dbRead.$queryRaw.mockResolvedValue([]);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([]);
     getImagesForModelVersion.mockResolvedValue([
       image(1, NsfwLevel.PG),
       image(2, NsfwLevel.PG13),
@@ -248,6 +239,25 @@ describe('associated-resource card images', () => {
         })) as never
       );
     }
+    /** The version showcase's reads, answered as if `featured` were in it on the red site. */
+    function featureCommunityImage(featured: ReturnType<typeof image>, tagId: number) {
+      const row = { modelVersionId: OLD_VERSION, imageId: featured.id, site: 'red' };
+      const answer = async (query: unknown) => {
+        const sql = (
+          Array.isArray(query) ? query : (query as { strings?: string[] })?.strings ?? []
+        ).join('?');
+        if (sql.includes('SELECT DISTINCT s."modelVersionId", mv."modelId", s."imageId"'))
+          return [{ ...row, modelId: MODEL }];
+        if (sql.includes('SELECT s."modelVersionId", s."imageId", s.site, s.source'))
+          return [{ ...row, source: 'Community', position: null, excluded: false }];
+        if (sql.includes('u.username AS "authorUsername"')) return [{ ...featured, ...row }];
+        if (sql.includes('FROM "TagsOnImageDetails"')) return [{ imageId: featured.id, tagId }];
+        if (sql.includes('SELECT i.id, i."nsfwLevel" FROM "Image" i')) return [featured];
+        return [];
+      };
+      dbMock.dbRead.$queryRaw.mockImplementation(answer as never);
+      dbMock.dbWrite.$queryRaw.mockImplementation(answer as never);
+    }
     const picked = { cover: { coverImageId: COVER } };
 
     it("leads the card, ahead of the newest version's first image", async () => {
@@ -299,16 +309,10 @@ describe('associated-resource card images', () => {
     it('can be a featured community image, held to the same level and excluded tags', async () => {
       covers();
       dbMock.dbRead.image.findMany.mockResolvedValue([]);
-      communityCover.mockReturnValue({
-        ...image(COVER, NsfwLevel.R),
-        userId: 8,
-        modelVersionId: OLD_VERSION,
-        tags: [77],
-      });
+      featureCommunityImage({ ...image(COVER, NsfwLevel.R), userId: 8 }, 77);
       expect(await cardImages(viewer, {}, picked)).toEqual([COVER, 1]);
       expect(await cardImages(viewer, {}, { ...picked, browsingLevel: 3 })).toEqual([1]);
       expect(await cardImages(viewer, { excludedTagIds: [77] }, picked)).toEqual([1]);
-      communityCover.mockReset();
     });
 
     it('is the .com cover at a safe browsing level', async () => {
