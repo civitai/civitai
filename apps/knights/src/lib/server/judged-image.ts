@@ -12,9 +12,8 @@ const answeredAsAcolyte = (playerId: number, imageId: Expression<number>) =>
   sql<SqlBool>`EXISTS (SELECT 1 FROM "KnightsApprenticeAnswer" ja WHERE ja."playerId" = ${playerId} AND ja."imageId" = ${imageId})`;
 
 /**
- * The player already judged this image, as a Knight or as an Acolyte. An agreement check's answer is the players' own
- * verdict, and an Acolyte is shown each answer in the recap, so a Knight is never served or graded on an agreement check
- * this holds for, whatever `skillCheckServeJudged` says. The Acolyte draw checks `votedOnImage` only.
+ * The player already judged this image, as a Knight or as an Acolyte. A Knight gets no check on it, unless it is an active
+ * skill check and `skillCheckServeJudged` is on. The Acolyte draw checks `votedOnImage` only.
  */
 export const judgedImage = (playerId: number, imageId: Expression<number>) =>
   sql<SqlBool>`(${votedOnImage(playerId, imageId)} OR ${answeredAsAcolyte(playerId, imageId)})`;

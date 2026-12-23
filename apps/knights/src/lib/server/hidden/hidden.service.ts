@@ -29,7 +29,7 @@ import { servableReferences, type Pool, type ServedStatus } from '../reference';
 import { answeredImageServable, failClosed } from '../skill-check/eligible';
 import { activeSmiteCount, resetNow, type ResetDeps } from '../smites/smites.service';
 import { bucketOrder, inAnswerGroup, unit, type AnswerGroup } from './buckets';
-import type { HiddenCheckSettings } from './config';
+import { REPEAT_FLOOR_MS, type HiddenCheckSettings } from './config';
 import { gradeHiddenVotes, pardonSmitesOf, stillAtLimit, type CheckOutcome } from './settle';
 import {
   closeNotice,
@@ -93,54 +93,72 @@ const knightChecks = (modConfirmed: boolean | undefined) => (eb: ExpressionBuild
         eb('r.source', '=', REFERENCE_SOURCE.agreement),
       ]);
 
-function eligibleReferences(
+const repeatCutoff = (now: Date) => new Date(now.getTime() - REPEAT_FLOOR_MS);
+
+type Eligibility = {
+  userId: number;
+  questionKey: string;
+  status: ServedStatus;
+  exclude?: number[];
+  pools: Pool[];
+  modConfirmed?: boolean;
+};
+
+/** The references the player may be shown at all, whether or not they judged the image. */
+function shownReferences(
   db: Executor,
-  userId: number,
-  questionKey: string,
-  statuses: ServedStatus[],
-  exclude: number[] = [],
-  serveJudged = false,
-  pools: Pool[] = HIDDEN_ONLY,
-  modConfirmed = false
+  { userId, questionKey, status, exclude = [], pools, modConfirmed }: Eligibility
 ) {
-  const judged = judgedImage(userId, sql.ref('r.imageId'));
-  return servableReferences(db, pools, statuses)
+  return servableReferences(db, pools, [status])
     .innerJoin('KnightsQuestion as q', 'q.key', 'r.questionKey')
     .where('r.questionKey', '=', questionKey)
     .where('q.active', '=', true)
     .where('img.userId', 'is distinct from', userId)
     .where(servedTo(userId))
     .where(knightChecks(modConfirmed))
-    .$if(exclude.length > 0, (qb) => qb.where('r.id', 'not in', exclude))
-    .where((eb) =>
-      eb.or([
-        // An agreement check's answer is players' own verdict (Acolytes are shown it), so it follows the hidden-check rule:
-        // never on an image the player judged. Probation keeps hidden checks from the players whose votes made them.
-        eb.and([
-          eb.or([
-            eb('r.pool', '!=', REFERENCE_POOL.skillCheck),
-            eb('r.source', '=', REFERENCE_SOURCE.agreement),
-          ]),
+    .$if(exclude.length > 0, (qb) => qb.where('r.id', 'not in', exclude));
+}
+
+/** Checks the player never answered; with `seenAllowed`, a skill check may be on an image they judged elsewhere. */
+function newReferences(db: Executor, input: Eligibility, seenAllowed: boolean) {
+  const judged = judgedImage(input.userId, sql.ref('r.imageId'));
+  return shownReferences(db, input).where((eb) =>
+    seenAllowed
+      ? eb.or([
           eb.not(judged),
-        ]),
-        eb.and([
-          eb('r.pool', '=', REFERENCE_POOL.skillCheck),
-          eb('r.source', '!=', REFERENCE_SOURCE.agreement),
-          // Never the same check twice; and, with `skillCheckServeJudged` off, not on an image the player already saw,
-          // judged in the queue or answered as an Acolyte.
-          eb.not(
-            eb.exists(
-              eb
-                .selectFrom('KnightsVote as same')
-                .select(sql<number>`1`.as('one'))
-                .where('same.playerId', '=', userId)
-                .where('same.itemId', '=', sql<number>`-"r"."id"`)
-            )
-          ),
-          serveJudged ? eb.val(true) : eb.not(judged),
-        ]),
-      ])
-    );
+          eb.and([
+            eb('r.pool', '=', REFERENCE_POOL.skillCheck),
+            eb.not(
+              eb.exists(
+                eb
+                  .selectFrom('KnightsVote as same')
+                  .select(sql<number>`1`.as('one'))
+                  .where('same.playerId', '=', input.userId)
+                  .where('same.itemId', '=', sql<number>`-"r"."id"`)
+              )
+            ),
+          ]),
+        ])
+      : eb.not(judged)
+  );
+}
+
+/** Skill checks the player last answered before `answeredBefore`, the longest ago first. */
+function repeatReferences(db: Executor, input: Eligibility, answeredBefore: Date) {
+  return shownReferences(db, { ...input, pools: [REFERENCE_POOL.skillCheck] })
+    .innerJoinLateral(
+      (eb) =>
+        eb
+          .selectFrom('KnightsVote as same')
+          .select((eb) => eb.fn.max('same.createdAt').as('at'))
+          .where('same.playerId', '=', input.userId)
+          .where('same.itemId', '=', sql<number>`-"r"."id"`)
+          .as('last'),
+      (join) => join.onTrue()
+    )
+    .where('last.at', '<', utc(answeredBefore))
+    .orderBy('last.at')
+    .orderBy('r.id');
 }
 
 type Refs = DB & { r: DB['KnightsReferenceImage'] };
@@ -151,7 +169,8 @@ type Refs = DB & { r: DB['KnightsReferenceImage'] };
  *
  * The player's fixed digest orders the level buckets (a reference's `answer`; any other answer is a group of its own),
  * and the first bucket, in that order, with an eligible reference gives the check: each bucket with one is equally
- * likely, whatever its size. Within it the pick is a seeded shuffle, so a reload cannot reroll it.
+ * likely, whatever its size. Within it the pick is a seeded shuffle, so a reload cannot reroll it. A bucket with no check
+ * the player never answered gives the skill check they answered longest ago instead (`repeatReferences`).
  *
  * A share of 0 never serves probation, not even as a fallback.
  */
@@ -177,10 +196,11 @@ async function pickHiddenCheckIn(
     exclude?: number[];
     /** Rolls for an item the player has not reached yet; unset, the roll is fixed by their last vote. */
     slot?: number;
-    /** `skillCheckServeJudged`: a mod-confirmed check may be on an image the player already saw. */
+    /** `skillCheckServeJudged`: a skill check may be on an image the player already saw, and repeat. */
     serveJudged?: boolean;
     /** The inquisitor queue is on: mod-confirmed checks are drawn too. Off by default. */
     skillChecks?: boolean;
+    now?: Date;
   }
 ): Promise<HiddenCheckOffer | null> {
   return drawHiddenCheck(db, input);
@@ -216,22 +236,34 @@ async function drawHiddenCheck(
     'img.width',
     'img.height',
   ] as const;
-  const pickIn = (pools: Pool[], status: ServedStatus, group: AnswerGroup) =>
-    eligibleReferences(
-      db,
-      input.userId,
-      input.questionKey,
-      [status],
-      input.exclude,
-      input.serveJudged,
+  const answeredBefore = repeatCutoff(input.now ?? new Date());
+  const pickIn = async (pools: Pool[], status: ServedStatus, group: AnswerGroup) => {
+    const eligibility = {
+      userId: input.userId,
+      questionKey: input.questionKey,
+      status,
+      exclude: input.exclude,
       pools,
-      input.skillChecks
-    )
+      modConfirmed: input.skillChecks,
+    };
+    const repeats =
+      !!input.serveJudged &&
+      status === REFERENCE_STATUS.active &&
+      pools.includes(REFERENCE_POOL.skillCheck);
+    const unanswered = await newReferences(db, eligibility, repeats)
       .where((eb) => inAnswerGroup(eb, group))
       .select(columns)
       .orderBy(sql`md5("r"."id"::text || ${shuffleSeed})`)
       .limit(1)
       .executeTakeFirst();
+    if (unanswered || !repeats) return unanswered;
+    // Asked only once the level has run out: it reads the player's last answer to every check on it.
+    return repeatReferences(db, eligibility, answeredBefore)
+      .where((eb) => inAnswerGroup(eb, group))
+      .select(columns)
+      .limit(1)
+      .executeTakeFirst();
+  };
 
   const find = async (pools: Pool[]) => {
     for (const status of statuses) {
@@ -309,7 +341,7 @@ export async function answerHiddenCheck(
     answer: string;
     blockReason?: string | null;
     isModerator?: boolean;
-    /** `skillCheckServeJudged`: a mod-confirmed check may be answered on an image the player judged in the queue. */
+    /** `skillCheckServeJudged`: a skill check may be answered on an image the player already saw, and again. */
     serveJudged?: boolean;
     /** The inquisitor queue is on: a mod-confirmed check may be answered. Off by default. */
     skillChecks?: boolean;
@@ -352,15 +384,15 @@ export async function answerHiddenCheck(
       );
     });
     if (!ref) return { status: 'rejected', reason: 'unavailable' };
-    // Never served to a player who judged its image, so never accepted from one either.
-    if (ref.source === REFERENCE_SOURCE.agreement && ref.judged) {
-      return { status: 'rejected', reason: 'unavailable' };
-    }
     const probation = ref.status === REFERENCE_STATUS.probation;
     // Fail closed on any other status.
     if (!probation && ref.status !== REFERENCE_STATUS.active) {
       return { status: 'rejected', reason: 'unavailable' };
     }
+    const repeatable =
+      !!input.serveJudged && !probation && ref.pool === REFERENCE_POOL.skillCheck;
+    // Never served to a player who judged its image, so never accepted from one either.
+    if (ref.judged && !repeatable) return { status: 'rejected', reason: 'already-voted' };
 
     const itemId = hiddenItemId(ref.id);
     const vote = await insertVote(
@@ -379,10 +411,7 @@ export async function answerHiddenCheck(
         stage: 'Knight',
         options: ref.options as QuestionOption[],
         labelled: true,
-        judgedImageAllowed:
-          !!input.serveJudged &&
-          ref.pool === REFERENCE_POOL.skillCheck &&
-          ref.source === REFERENCE_SOURCE.inquisitor,
+        repeatAfter: repeatable ? repeatCutoff(now) : undefined,
       }
     );
     if (vote.status === 'rejected') return { status: 'rejected', reason: vote.reason };

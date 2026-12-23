@@ -52,10 +52,10 @@ export type VoteSubject = {
    */
   ownJudgmentRule?: boolean;
   /**
-   * A mod-confirmed skill check under `skillCheckServeJudged`: the player may already have judged its image in the queue.
-   * The same check (`itemId`) is still never answered twice.
+   * Set for a skill check under `skillCheckServeJudged`: the player may already have judged its image, and may answer the
+   * check itself again when every earlier answer is from before this time.
    */
-  judgedImageAllowed?: boolean;
+  repeatAfter?: Date;
 };
 
 export type InsertedVote = {
@@ -74,7 +74,7 @@ const voteKind = (subject: VoteSubject): VoteKind =>
  * Validates a player's answer and writes the pending ledger row. Credit follows with `creditVote`.
  *
  * A player judges an image once per question key, across items, stages and re-queues: a second row is refused as
- * `already-voted`. The check runs under the player's advisory lock, because the partitioned ledger cannot carry a unique key
+ * `already-voted`, except a skill check with `repeatAfter`. The check runs under the player's advisory lock, because the partitioned ledger cannot carry a unique key
  * on (player, image, question) (a unique index must include the partition column `createdAt`).
  */
 export async function insertVote(
@@ -119,15 +119,16 @@ export async function insertVote(
     .executeTakeFirst();
   if (owned) return rejected('own-image');
 
-  const already = await trx
+  let answered = trx
     .selectFrom('KnightsVote')
     .select('playerId')
     .where('itemId', '=', subject.itemId)
-    .where('playerId', '=', input.userId)
-    .executeTakeFirst();
+    .where('playerId', '=', input.userId);
+  if (subject.repeatAfter) answered = answered.where('createdAt', '>=', utc(subject.repeatAfter));
+  const already = await answered.limit(1).executeTakeFirst();
   if (already) return rejected('already-voted');
 
-  if (!subject.ownJudgmentRule && !subject.judgedImageAllowed) {
+  if (!subject.ownJudgmentRule && !subject.repeatAfter) {
     const judged = await trx
       .selectFrom('KnightsVote')
       .select('playerId')

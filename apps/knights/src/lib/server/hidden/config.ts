@@ -21,6 +21,12 @@ export type HiddenCheckSettings = {
   probationShare: number;
 };
 
+/**
+ * How long after a player's last answer to a skill check they can get it again. At the default rate the smallest
+ * player pool lasts about three days, so a longer wait would leave some players with none.
+ */
+export const REPEAT_FLOOR_MS = 2 * 86_400_000;
+
 /** `rate`, `probationShare` and the two skill-check retire rates apply while the moderator Config page stores none; the rest are fixed. */
 export const DEFAULT_HIDDEN_CHECKS: HiddenCheckSettings = {
   rate: GAME.hiddenCheckRate.default,
