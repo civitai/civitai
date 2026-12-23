@@ -249,7 +249,7 @@ The current branch (`feature/multi-step-workflows`) supports multi-step workflow
 - `sourceMetadataMap` maps image URLs → source metadata for per-step source tracking
 - `buildResolvedSource()` looks up per-image source from `sourceMetadataMap` (or falls back to single `sourceMetadata`)
 - The form's `appendUpscaleImage()` accumulates images, `FormFooter` collects `sourceMetadataMap` for multi-image enhancements
-- QueueItem supports `stepDisplay: 'separate'` for multi-step workflows — renders each step with its own label and image grid
+- QueueItem renders every step's outputs in one grid; steps with `suppressOutput` are skipped
 - Queue/QueueItem filter displayed images via `matchesMarkerTags` when marker filters are active
 
 ## Multi-Graph Submission (Future)

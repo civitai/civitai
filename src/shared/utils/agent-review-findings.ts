@@ -24,7 +24,7 @@ export type AgentReviewSummary = {
   /** Every analysis (code review, security audit, scopes) produced a result rather than an
    *  error. Absent on an older payload, which then never reads as agent-clean. */
   sectionsOk?: boolean;
-  /** The impersonation check's record status (`complete` | `failed`), or null when none ran. */
+  /** The impersonation check's `AgentReviewImpersonationState`; null unless the report completed. */
   impersonationCheck?: string | null;
   /** The fingerprint of the listing the impersonation check looked at, as recorded. */
   impersonationFingerprint?: string | null;

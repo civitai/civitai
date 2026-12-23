@@ -4,7 +4,6 @@ import { immer } from 'zustand/middleware/immer';
 import { isOrchestratorUrl } from '~/server/common/constants';
 import type { GeneratedOutputRef } from '~/server/schema/post.schema';
 import type { SongDetails } from '~/shared/form-graph/generation/audio/song-metadata';
-import { MEDIA_TYPE, getMimeTypeFromExt } from '~/shared/constants/mime-types';
 import { fetchBlobAsFile, MEDIA_IDLE_TIMEOUT_MS } from '~/utils/file-utils';
 import {
   fetchMediaFiles,
@@ -71,37 +70,49 @@ function fileNameOf(url: string) {
 }
 
 /** A generated output's bytes as a file named after its url. */
-export function generatedMediaFile(url: string, blob: Blob, mediaType?: 'audio') {
-  const name = fileNameOf(url);
-  // A song the preprocessor cannot type by its served mime (e.g. audio/x-wav) is typed by extension.
-  const type =
-    mediaType === 'audio' && !MEDIA_TYPE[blob.type]
-      ? getMimeTypeFromExt(name.split('.').pop() ?? '') ?? blob.type
-      : blob.type;
-  return new File([blob], name, { type });
+function generatedMediaFile(url: string, blob: Blob) {
+  return new File([blob], fileNameOf(url), { type: blob.type });
+}
+
+/** A generated song, which `post.addSong` copies from its output instead of taking a file. */
+export function isGeneratedSong<
+  T extends { mediaType?: 'audio'; generatedOutput?: GeneratedOutputRef }
+>(item: T): item is T & { generatedOutput: GeneratedOutputRef } {
+  return item.mediaType === 'audio' && !!item.generatedOutput;
+}
+
+/** Each item with its place in the pick, generated songs apart from everything else. */
+export function splitGeneratedSongs<
+  T extends { mediaType?: 'audio'; generatedOutput?: GeneratedOutputRef }
+>(items: T[]) {
+  const placed = items.map((item, position) => ({ ...item, position }));
+  return {
+    songs: placed.filter(isGeneratedSong),
+    media: placed.filter((item) => !isGeneratedSong(item)),
+  };
 }
 
 export const orchestratorMediaTransmitter = {
   setUrls: useOrchestratorUrlStore.getState().setData,
-  /** One failed fetch drops only that item; `failedCount` lets the caller say so. */
+  /**
+   * Songs come back as handed over, for `post.addSong` to copy; everything else is fetched as a
+   * file. One failed fetch drops only that item; `failedCount` lets the caller say so.
+   */
   getFiles: async (key: string) => {
-    const data = useOrchestratorUrlStore.getState().getData(key) ?? [];
-    return fetchMediaFiles(data, {
+    const { songs, media } = splitGeneratedSongs(
+      useOrchestratorUrlStore.getState().getData(key) ?? []
+    );
+    const { files, failedCount } = await fetchMediaFiles(media, {
       getUrl: (item) => item.url,
-      toFile: (
-        { url, meta, generationWorkflowId, generatedOutput, mediaType, audioMetadata },
-        blob
-      ) => {
-        return {
-          file: generatedMediaFile(url, blob, mediaType),
-          meta,
-          generationWorkflowId,
-          generatedOutput,
-          mediaType,
-          audioMetadata,
-        };
-      },
+      toFile: ({ url, meta, generationWorkflowId, generatedOutput, position }, blob) => ({
+        file: generatedMediaFile(url, blob),
+        meta,
+        generationWorkflowId,
+        generatedOutput,
+        position,
+      }),
     });
+    return { files, failedCount, songs };
   },
 };
 

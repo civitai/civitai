@@ -68,7 +68,7 @@ The deciding question is whether the provider publishes weights we run, or only 
 
 The upload wizard (`/models/<modelId>/model-versions/<versionId>/wizard`) skips its files step for `ExternalGeneration`. For hosted weights there are two routes: weights already on Hugging Face are queued at `/moderator/huggingface-import` and fetched server-side, then attached with `official-model-admin attach-import`; anything else is uploaded by hand at `?step=2`, or through the **Manage files** item in the version menu. Either way a human drives it — this is the one step no skill completes on its own.
 
-A hosted-weights version is ready to cover once it has a scanned file of a weight type, and a checkpoint also needs a SafeTensor file. That's the same rule `checkLoadable` in `src/server/services/resource-load.service.ts` applies. `official-model-admin files` checks it.
+A hosted-weights version is ready to cover once it has a scanned file of a weight type, and a checkpoint also needs a SafeTensor file. That's the rule `isLoadableWeightFile` in `src/server/utils/loadable-weight-file.ts` defines and `checkLoadable` applies. `official-model-admin files` checks it.
 
 ## Launch
 

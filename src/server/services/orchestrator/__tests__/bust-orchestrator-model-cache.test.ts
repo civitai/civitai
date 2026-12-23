@@ -102,6 +102,30 @@ describe('bustOrchestratorModelCache', () => {
     ]);
   });
 
+  it('invalidates the pinned AIR of every file a user may pick instead of the default', async () => {
+    const weights = (id: number, fp: string) => ({
+      id,
+      type: 'Diffusion Model',
+      visibility: 'Public',
+      scannedAt: new Date(),
+      metadata: { format: 'SafeTensor', fp },
+    });
+    dbMock.dbWrite.modelVersion.findMany.mockResolvedValue([
+      { ...diffusionModelCheckpoint, files: [weights(11, 'bf16'), weights(12, 'int8')] },
+    ]);
+
+    await bustOrchestratorModelCache(2990235);
+
+    // int8 is the default under the serving order, so only the bf16 pick is pinned.
+    expect(invalidatedAirs()).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/:diffusionmodel:civitai:2438778@2990235$/),
+        expect.stringMatching(/:diffusionmodel:civitai:2438778@2990235\+11$/),
+      ])
+    );
+    expect(invalidatedAirs()).not.toContainEqual(expect.stringMatching(/\+12$/));
+  });
+
   // Callers (save paths, auction cron jobs) await this unguarded.
   it('resolves when the version read fails', async () => {
     dbMock.dbWrite.modelVersion.findMany.mockRejectedValue(new Error('db timeout'));

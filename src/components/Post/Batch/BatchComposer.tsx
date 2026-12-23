@@ -1,5 +1,7 @@
 import { Alert, Button, Center, Container, Group, Select, Text, Title } from '@mantine/core';
 import { hideNotification, showNotification } from '@mantine/notifications';
+import { BATCH_SONGS_UNSUPPORTED_MESSAGE } from '~/server/schema/post.schema';
+import { isGeneratedSong } from '~/store/post-image-transmitter.store';
 import { IconArrowLeft, IconInfoCircle, IconLock } from '@tabler/icons-react';
 import { useRouter } from 'next/router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -184,7 +186,10 @@ function ComposerBody({ modelId, modelVersionId }: { modelId?: number; modelVers
         selectSource: 'generation',
         importedUrls: media.map((x) => x.url),
         videoAllowed: true,
-        onSelect: async (assets: SelectedImage[]) => {
+        onSelect: async (picked: SelectedImage[]) => {
+          const assets = picked.filter((asset) => !isGeneratedSong(asset));
+          if (assets.length < picked.length)
+            showNotification({ color: 'yellow', message: BATCH_SONGS_UNSUPPORTED_MESSAGE });
           if (!assets.length) return;
           const id = `batch-import-${Date.now()}`;
           showNotification({

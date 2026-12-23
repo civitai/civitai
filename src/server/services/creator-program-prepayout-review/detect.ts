@@ -1,6 +1,7 @@
 import {
   BANKABLE_EARNING_PREDICATE_SQL,
   RECEIVED_FROM_USER_SQL,
+  placementPaidFromUsersSql,
   SENT_TO_USER_SQL,
 } from '~/server/services/creator-program-bankable';
 import { buzzBankTypesSql } from '~/shared/constants/buzz.constants';
@@ -100,17 +101,37 @@ export async function loadEarnings(ch: ReviewClickhouse, userIds: number[], peri
       SELECT r.userId AS userId, r.payerId AS payerId, r.amount AS received,
         coalesce(s.amount, 0) AS sent
       FROM (
-        SELECT toAccountId AS userId, fromAccountId AS payerId, sum(amount) AS amount
-        FROM buzzTransactions
-        WHERE ${window} AND toAccountId IN (${ids}) AND toAccountType IN (${buzzBankTypesSql})
-          AND ${BANKABLE_EARNING_PREDICATE_SQL} AND ${RECEIVED_FROM_USER_SQL}
-          AND fromAccountId != toAccountId
+        SELECT userId, payerId, sum(amount) AS amount
+        FROM (
+          SELECT toInt64(toAccountId) AS userId, toInt64(fromAccountId) AS payerId,
+            toInt64(amount) AS amount
+          FROM buzzTransactions
+          WHERE ${window} AND toAccountId IN (${ids}) AND toAccountType IN (${buzzBankTypesSql})
+            AND ${BANKABLE_EARNING_PREDICATE_SQL} AND ${RECEIVED_FROM_USER_SQL}
+            AND fromAccountId != toAccountId
+          UNION ALL
+          SELECT recipient AS userId, payer AS payerId, amount
+          FROM (${placementPaidFromUsersSql(
+            `${window} AND toAccountId IN (${ids}) AND toAccountType IN (${buzzBankTypesSql})`
+          )})
+          WHERE payer != recipient
+        )
         GROUP BY userId, payerId
       ) AS r
       LEFT JOIN (
-        SELECT fromAccountId AS userId, toAccountId AS payerId, sum(amount) AS amount
-        FROM buzzTransactions
-        WHERE ${window} AND fromAccountId IN (${ids}) AND ${SENT_TO_USER_SQL}
+        SELECT userId, payerId, sum(amount) AS amount
+        FROM (
+          SELECT toInt64(fromAccountId) AS userId, toInt64(toAccountId) AS payerId,
+            toInt64(amount) AS amount
+          FROM buzzTransactions
+          WHERE ${window} AND fromAccountId IN (${ids}) AND ${SENT_TO_USER_SQL}
+          UNION ALL
+          SELECT payer AS userId, recipient AS payerId, amount
+          FROM (${placementPaidFromUsersSql(
+            `${window} AND toAccountType IN (${buzzBankTypesSql})`
+          )})
+          WHERE payer IN (${ids})
+        )
         GROUP BY userId, payerId
       ) AS s ON s.userId = r.userId AND s.payerId = r.payerId
     `),

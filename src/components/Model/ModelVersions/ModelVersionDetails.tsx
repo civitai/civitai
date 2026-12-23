@@ -348,7 +348,8 @@ function ModelVersionDetailsContent({
 
   // Shared active-file selection: the download variant picker drives it, and the
   // Tensors panel and the details rows below follow it (instead of each having
-  // its own file selector).
+  // its own file selector). Generate sends only this explicit pick, never the download-preference
+  // fallback `activeFile` resolves to.
   const [selectedFileId, setSelectedFileId] = useState<number | null>(null);
   // modelFilesVisible is empty for component-only and ExternalGeneration
   // versions, which still need a file for the Hash/AIR rows below.
@@ -789,6 +790,7 @@ function ModelVersionDetailsContent({
                   versionId={version.id}
                   modelId={model.id}
                   wildcardSetId={version.wildcardSetId}
+                  fileId={selectedFileId ?? undefined}
                   data-tour="model:create"
                   data-activity="create:model"
                   py={8}
@@ -1109,6 +1111,7 @@ function ModelVersionDetailsContent({
                         versionId={version.id}
                         modelId={model.id}
                         wildcardSetId={version.wildcardSetId}
+                        fileId={selectedFileId ?? undefined}
                         data-tour="model:create"
                         data-activity="create:model"
                         disabled={

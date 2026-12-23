@@ -122,11 +122,14 @@ import { sleep, throwBadRequestError } from '~/server/utils/errorHandling';
 import { withSpan } from '~/server/utils/otel-helpers';
 import { getOrchestratorCallbacks } from '~/server/orchestrator/orchestrator.utils';
 import { REMIX_APP_TAG } from '~/shared/remix-apps/tags';
-import { getPolyGenPrimaryModel } from '~/server/orchestrator/polygen/polygen-output';
+import {
+  normalizeStepOutput,
+  type StepWithOutput,
+} from '~/server/services/orchestrator/step-output';
 import { BuzzTypes, type BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { Availability } from '~/shared/utils/prisma/enums';
 import { isDefined } from '~/utils/type-guards';
-import { getResourceResidency } from '~/server/services/resource-residency.service';
+import { getResidency } from '~/server/services/resource-residency.service';
 import { WORKFLOW_TAGS, VID_QUANTITY_BY_TIER } from '~/shared/constants/generation.constants';
 import { includesPoi, isBlankAuditInput } from '~/utils/metadata/audit';
 import { BlocklistType } from '~/server/common/enums';
@@ -156,6 +159,7 @@ import { parsePromptSnippetReferences } from '~/utils/prompt-helpers';
 
 // Ecosystem handlers - unified router
 import { createFormGraphStepInput } from './form-graph';
+import { resourceUse } from './step-input-versions';
 import { createAvatarSteps, expandAvatarData } from './form-graph/avatar.handler';
 import { substitutionsFromNotes } from '~/shared/generation/model-substitution';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
@@ -470,8 +474,11 @@ export async function buildGenerationContext(
 // Helpers
 // =============================================================================
 
-/** Resource reference with optional epoch for getResourceData */
-type ResourceRef = { id: number; epoch?: number };
+/** Resource reference with optional epoch (and, for the checkpoint, a picked file) for getResourceData */
+type ResourceRef = { id: number; epoch?: number; fileId?: number };
+
+/** One message for every reason a picked file is refused, so the refusal cannot confirm a hidden file exists. */
+const PICKED_FILE_UNAVAILABLE = 'The selected file is no longer available. Pick another file.';
 
 /**
  * Collects all resource references from generation graph output.
@@ -484,6 +491,7 @@ function collectResourceIds(data: GenerationData): ResourceRef[] {
     refs.push({
       id: data.model.id,
       epoch: 'epochDetails' in data.model ? data.model.epochDetails?.epochNumber : undefined,
+      fileId: 'fileId' in data.model ? data.model.fileId : undefined,
     });
   }
   if ('resources' in data && data.resources) {
@@ -509,6 +517,10 @@ function collectResourceIds(data: GenerationData): ResourceRef[] {
   }
 
   return refs;
+}
+
+export function refuseUnhonouredFilePicks(resources: { fileRefused?: boolean }[]) {
+  if (resources.some((r) => r.fileRefused)) throw throwBadRequestError(PICKED_FILE_UNAVAILABLE);
 }
 
 /** Enriched resource with air string (always populated by getResourceData) */
@@ -743,6 +755,8 @@ async function validateAndEnrichResources(
       'One of the epochs you are trying to generate with has expired. Make it a private model to continue using it.'
     );
   }
+
+  refuseUnhonouredFilePicks(resources);
 
   // Check canGenerate
   const unavailable = resources.filter((r) => !r.canGenerate);
@@ -1382,6 +1396,8 @@ export async function createWorkflowStepsFromGraph({
   boostRequired: boolean;
   /** `capsGenerationOutput`: the output is held to PG-13. */
   capOutput: boolean;
+  /** The Civitai model versions the request names. */
+  requestedVersionIds: number[];
 }> {
   data = expandAvatarData(data);
 
@@ -1469,6 +1485,9 @@ export async function createWorkflowStepsFromGraph({
             baseModel:
               enrichedResources.find((r) => r.id === data.model?.id)?.baseModel ??
               data.model.baseModel,
+            // Stored with the workflow, so the queue can name the file that loaded on a version
+            // with a file choice, even when the user picked none.
+            fileId: enrichedResources.find((r) => r.id === data.model?.id)?.file?.id,
           },
         }
       : {}),
@@ -1656,6 +1675,7 @@ export async function createWorkflowStepsFromGraph({
       hasTipEligibleResource,
       boostRequired,
       capOutput,
+      requestedVersionIds: enrichedResources.map((r) => r.id),
     };
   });
 }
@@ -1912,15 +1932,20 @@ const DOWNLOAD_ESTIMATE_TIMEOUT_MS = 2_000;
  */
 async function hasQueuedDownloads(data: unknown) {
   const { model, vae, resources } = data as {
-    model?: { id?: number } | null;
+    model?: { id?: number; fileId?: number } | null;
     vae?: { id?: number } | null;
     resources?: { id?: number }[] | null;
   };
-  const ids = [model, vae, ...(resources ?? [])]
+  // A picked file is asked about as a file; its version's answer describes the default.
+  const pickedFileId = typeof model?.fileId === 'number' ? model.fileId : undefined;
+  const ids = [pickedFileId == null ? model : null, vae, ...(resources ?? [])]
     .map((r) => r?.id)
     .filter((id): id is number => typeof id === 'number');
-  if (!ids.length) return false;
-  const residency = await getResourceResidency(ids).catch(() => []);
+  if (!ids.length && pickedFileId == null) return false;
+  const residency = await getResidency({
+    modelVersionIds: ids,
+    modelFileIds: pickedFileId != null ? [pickedFileId] : [],
+  }).catch(() => []);
   return residency.some(({ availability }) => ['loading', 'queued'].includes(availability.status));
 }
 
@@ -2302,15 +2327,16 @@ export async function whatIfFromGraph({
   const whatIfInput = { ...WHAT_IF_CONTENT_DEFAULTS, ...input };
   const { data, computedKeys } = validateInput(whatIfInput, externalCtx);
   await assertGraphInputsUsable(data, userId, inputGate);
-  const { steps, boostRequired, hasTipEligibleResource } = await createWorkflowStepsFromGraph({
-    data,
-    computedKeys,
-    isWhatIf: true,
-    user: userId ? { id: userId, isModerator, tier: externalCtx.user.tier } : undefined,
-    orchestratorToken: token,
-    acceptBoostRequired,
-    gateRules: externalCtx.gateRules,
-  });
+  const { steps, boostRequired, hasTipEligibleResource, requestedVersionIds } =
+    await createWorkflowStepsFromGraph({
+      data,
+      computedKeys,
+      isWhatIf: true,
+      user: userId ? { id: userId, isModerator, tier: externalCtx.user.tier } : undefined,
+      orchestratorToken: token,
+      acceptBoostRequired,
+      gateRules: externalCtx.gateRules,
+    });
 
   // Submit what-if request to orchestrator
   const workflow = await submitWorkflow({
@@ -2359,6 +2385,9 @@ export async function whatIfFromGraph({
     preparation,
     // Omitted unless set: the submit is refused without `downloadPriority: 'high'`.
     ...(boostRequired ? { boostRequired: true as const } : {}),
+    ...(requestedVersionIds.length
+      ? { resources: resourceUse(requestedVersionIds, workflow.steps ?? []) }
+      : {}),
     // Both additive and OMITTED when empty, matching the App Blocks snapshot contract.
     // 🔴 Consequence a client must know: an absent `modelSubstitutions` means "no
     // substitution" OR "a server that predates this field" — the two are
@@ -2374,13 +2403,10 @@ export async function whatIfFromGraph({
 // =============================================================================
 
 import type {
-  AudioBlob,
-  BasicAnimationsBlobs,
   ImageBlob,
   Model3dBlob,
   NsfwLevel,
   TransactionInfo,
-  VideoBlob,
   Workflow,
   WorkflowStatus,
   WorkflowStep,
@@ -2671,7 +2697,7 @@ export interface NormalizedWorkflow {
  */
 function getResourceRefsFromStep(
   step: WorkflowStep
-): Array<{ id: number; strength?: number | null; epochNumber?: number }> {
+): Array<{ id: number; strength?: number | null; epochNumber?: number; fileId?: number }> {
   const metadata = (step.metadata ?? {}) as Record<string, unknown>;
   const params = (metadata.params ?? {}) as Record<string, unknown>;
 
@@ -2683,13 +2709,18 @@ function getResourceRefsFromStep(
     return paramsResources.map((r) => {
       // Handle AIR format (video workflows use { air, strength })
       if (r.air && !r.id) {
-        const { version } = parseAIR(r.air);
-        return { id: version, strength: r.strength };
+        const { version, modelFileId } = parseAIR(r.air);
+        return {
+          id: version,
+          strength: r.strength,
+          fileId: modelFileId ? Number(modelFileId) : undefined,
+        };
       }
       return {
         id: r.id!,
         strength: r.strength,
         epochNumber: r.epochDetails?.epochNumber,
+        fileId: r.fileId,
       };
     });
   }
@@ -2704,6 +2735,7 @@ function getResourceRefsFromStep(
       id: r.id ?? r.modelVersionId,
       strength: r.strength,
       epochNumber: r.epochDetails?.epochNumber,
+      fileId: r.fileId,
     }))
     .filter((r) => r.id != null);
 
@@ -2714,12 +2746,36 @@ function getResourceRefsFromStep(
     for (const r of source.resources) {
       const id = r.id as number | undefined;
       if (id && !existingIds.has(id)) {
-        refs.push({ id, strength: r.strength as number | undefined, epochNumber: undefined });
+        refs.push({
+          id,
+          strength: r.strength as number | undefined,
+          epochNumber: undefined,
+          fileId: undefined,
+        });
       }
     }
   }
 
   return refs;
+}
+
+/**
+ * A resource as one run used it: the file that run stored (looked up in the version's choices),
+ * without the choices themselves. A run that stored no file, or one no longer offered, names none.
+ */
+export function asRunResource(
+  enriched: GenerationResource,
+  strength: number | null | undefined,
+  fileId: number | undefined
+): GenerationResourceValue {
+  const {
+    fileChoices,
+    file: _file,
+    fileId: _fileId,
+    ...rest
+  } = asResourceValue(enriched, strength);
+  const ranFile = fileId != null ? fileChoices?.find((choice) => choice.id === fileId) : undefined;
+  return ranFile ? { ...rest, fileId: ranFile.id, file: ranFile } : rest;
 }
 
 /**
@@ -2742,7 +2798,7 @@ function getResourcesFromStep(
         ) ?? allResources.find((r) => r.id === ref.id);
       if (!enriched) return null;
       return {
-        ...asResourceValue(enriched, ref.strength),
+        ...asRunResource(enriched, ref.strength, ref.fileId),
         epochDetails: enriched.epochDetails
           ? enriched.epochDetails
           : ref.epochNumber
@@ -2756,144 +2812,6 @@ function getResourcesFromStep(
 // =============================================================================
 // Output Formatting
 // =============================================================================
-
-type StepWithOutput = WorkflowStep & {
-  input?: {
-    seed?: number;
-    aspectRatio?: string | { value?: string; width?: number; height?: number };
-  };
-  output?: {
-    images?: ImageBlob[];
-    video?: VideoBlob;
-    // Extra videos produced by engines that batch multiple outputs in a single
-    // job (e.g. LTX 2.3). Each slot uses Seed + slotIndex.
-    additionalVideos?: VideoBlob[] | null;
-    blobs?: ImageBlob[];
-    image?: ImageBlob;
-    // Audio steps bundle a cover image into a VideoBlob when they have one, so the
-    // container type varies per result — discriminate on blob.type, not on $type.
-    blob?: ImageBlob | VideoBlob | AudioBlob;
-    // PolyGen: composite output with a primary 3D model, optional alternate-
-    // format export, a 2D preview thumbnail, and optional rigged / animated
-    // / motion-template sibling meshes (each with their own glb + fbx
-    // exports, plus armature-only siblings for basicAnimations entries).
-    model?: Model3dBlob;
-    fbxModel?: Model3dBlob;
-    thumbnail?: ImageBlob;
-    riggedModel?: Model3dBlob;
-    riggedFbxModel?: Model3dBlob;
-    animatedModel?: Model3dBlob;
-    animatedFbxModel?: Model3dBlob;
-    basicAnimations?: BasicAnimationsBlobs;
-    errors?: string[];
-    externalTOSViolation?: boolean;
-    message?: string;
-  };
-};
-
-/**
- * Intermediate shape carried out of `normalizeStepOutput` — `formatStepOutputs`
- * turns it into a `NormalizedWorkflowStepOutput`. The `model3d` variant bundles
- * the primary model with its optional alternate-format export and thumbnail
- * so a single PolyGen step produces a single output card (not three).
- */
-type NormalizedBlobItem =
-  | ImageBlob
-  | VideoBlob
-  | AudioBlob
-  | (Model3dBlob & {
-      fbxModel?: Model3dBlob | null;
-      thumbnail?: ImageBlob | null;
-      riggedModel?: Model3dBlob | null;
-      riggedFbxModel?: Model3dBlob | null;
-      animatedModel?: Model3dBlob | null;
-      animatedFbxModel?: Model3dBlob | null;
-      basicAnimations?: BasicAnimationsBlobs | null;
-    });
-
-/**
- * Normalizes step output (images/videos/audio) to a common format
- */
-export function normalizeStepOutput(step: StepWithOutput): NormalizedBlobItem[] {
-  const output = step.output;
-  if (!output) return [];
-
-  switch (step.$type) {
-    case 'comfy':
-      return output.blobs?.map((blob) => ({ ...blob, type: 'image' as const })) ?? [];
-    case 'imageGen':
-    case 'imageFaceFix':
-    case 'textToImage':
-    // model3DPreview renders 2D preview image(s) of a prior polyGen mesh; its
-    // output shape mirrors an image step. The queue card reads these as the
-    // 3D thumbnail (the step is suppressOutput, so they don't render as cards).
-    case 'model3DPreview':
-      return output.images?.map((img) => ({ ...img, type: 'image' as const })) ?? [];
-    case 'imageUpscaler':
-    case 'preprocessImage':
-      return output.blob ? [{ ...(output.blob as ImageBlob), type: 'image' as const }] : [];
-    case 'imageBackgroundRemoval':
-      return output.image ? [{ ...output.image, type: 'image' as const }] : [];
-    case 'videoGen': {
-      // LTX 2.3 batches multiple videos in a single job — primary in `video`,
-      // remainder in `additionalVideos` (each slot uses Seed + slotIndex).
-      const primary = output.video ? [{ ...output.video, type: 'video' as const }] : [];
-      const additional =
-        output.additionalVideos?.map((v) => ({ ...v, type: 'video' as const })) ?? [];
-      return [...primary, ...additional];
-    }
-    case 'videoUpscaler':
-    case 'videoEnhancement':
-    case 'videoInterpolation':
-      return output.video ? [{ ...output.video, type: 'video' as const }] : [];
-    // vid2vid:preprocess emits the control map as its deliverable, so its
-    // output is not suppressed and has to normalize here. The blob is a
-    // VideoBlob, so it cannot share the preprocessImage case above.
-    case 'preprocessVideo':
-      return output.blob ? [{ ...(output.blob as VideoBlob), type: 'video' as const }] : [];
-    case 'aceStepAudio':
-      // Cover-image mode returns VideoBlob; audio-only returns AudioBlob. Discriminate on blob.type.
-      if (!output.blob) return [];
-      if (output.blob.type === 'video')
-        return [{ ...(output.blob as VideoBlob), type: 'video' as const }];
-      return [{ ...(output.blob as AudioBlob), type: 'audio' as const }];
-    case 'miniMaxMusic3':
-    case 'yuE2':
-    case 'soniloAudioGen':
-      return output.blob ? [{ ...(output.blob as AudioBlob), type: 'audio' as const }] : [];
-    case 'seedAudioGen':
-      return (
-        (output.blobs as AudioBlob[] | undefined)?.map((blob) => ({
-          ...blob,
-          type: 'audio' as const,
-        })) ?? []
-      );
-    case 'polyGen': {
-      // Bundle every PolyGen sibling onto a single item — the format step
-      // turns this into one NormalizedModel3DOutput per generated mesh
-      // (regardless of how many rigged/animated/motion-template variants
-      // the workflow emitted).
-      const primary = getPolyGenPrimaryModel(output);
-      if (!primary) return [];
-      const fbxIsPrimary = primary === output.fbxModel;
-      return [
-        {
-          ...primary,
-          type: 'model3d' as const,
-          fbxModel: fbxIsPrimary ? null : output.fbxModel ?? null,
-          thumbnail: output.thumbnail ?? null,
-          riggedModel: output.riggedModel ?? null,
-          riggedFbxModel: output.riggedFbxModel ?? null,
-          animatedModel: output.animatedModel ?? null,
-          animatedFbxModel: output.animatedFbxModel ?? null,
-          basicAnimations: output.basicAnimations ?? null,
-        },
-      ];
-    }
-    default:
-      return [];
-  }
-}
 
 // `getModel3DPreviewNsfwLevel` lives in `~/shared/orchestrator/model3d-output` so the App
 // Blocks producers apply the same propagation; re-exported for existing importers.
@@ -3425,7 +3343,7 @@ export async function formatGenerationResponse2(
         }
         const enriched = enrichedResources.find((ar) => ar.id === r.id);
         if (enriched) {
-          wfResources.push(asResourceValue(enriched, r.strength));
+          wfResources.push(asRunResource(enriched, r.strength, r.fileId));
         }
       }
 

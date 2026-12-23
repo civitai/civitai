@@ -25,3 +25,23 @@ export const agentReportSeveritiesSql = Prisma.sql`ARRAY(
     ) AS f
     WHERE jsonb_typeof(f) = 'object'
   )`;
+
+/** How long after a report completes its impersonation check may still be writing. */
+export const IMPERSONATION_CHECK_WAIT_MINUTES = 5;
+
+/**
+ * The report's `AgentReviewImpersonationState`. Alias `r`. A targeted re-run carries the previous
+ * audit forward with its old record, so a record counts only when the check ran at or after this
+ * report completed. `ranAt` is an ISO UTC string, compared as text so a malformed one cannot throw.
+ */
+export const agentReportImpersonationSql = Prisma.sql`(CASE
+    WHEN r.status <> 'complete' THEN NULL
+    WHEN r.security_audit->'impersonationCheck'->>'ranAt'
+         >= to_char(r.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+      THEN (CASE WHEN r.security_audit->'impersonationCheck'->>'status' = 'complete'
+                 THEN 'complete' ELSE 'failed' END)
+    WHEN r.completed_at > now() - make_interval(mins => ${Prisma.raw(
+      String(IMPERSONATION_CHECK_WAIT_MINUTES)
+    )})
+      THEN 'pending'
+    ELSE 'missing' END)`;

@@ -9,7 +9,7 @@ import {
   bustGeneratorLoadedCaches,
   setGeneratorLoaded,
 } from '~/server/services/generator-loaded.service';
-import { versionIdFromAir } from '~/shared/utils/air';
+import { unpinnedVersionIdFromAir } from '~/shared/utils/air';
 import { createJob } from './job';
 
 /** Ids per statement, so the first run does not lock or look up tens of thousands of rows at once. */
@@ -42,7 +42,9 @@ export const syncGeneratorLoadedResources = createJob(
 
     const airs = await getLoadedResourceAirs({ source: 'civitai' });
     if (!airs) return { skipped: 'orchestrator restarting' };
-    const listed = new Set(airs.map(versionIdFromAir).filter((id): id is number => id != null));
+    const listed = new Set(
+      airs.map(unpinnedVersionIdFromAir).filter((id): id is number => id != null)
+    );
 
     // An empty list is far likelier an orchestrator restart or an AIR format this parser misses than
     // a fleet with nothing loaded, and clearing on it would wipe every badge at once.

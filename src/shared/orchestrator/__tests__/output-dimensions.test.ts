@@ -97,22 +97,9 @@ function workflow(params: Record<string, unknown>, stepParams?: Record<string, u
 }
 
 describe('expectedOutputAspectAt', () => {
-  it("is the params' width over height, on the workflow and on its step", () => {
+  it("is the params' width over height", () => {
     const wf = workflow({ width: 832, height: 1216 });
     expect(wf.expectedOutputAspectAt(0)).toBeCloseTo(832 / 1216, 10);
-    expect(wf.steps[0].expectedOutputAspectAt(0)).toBeCloseTo(832 / 1216, 10);
-  });
-
-  it("a step whose own params carry no size takes the workflow's, as the server does", () => {
-    // The server sizes every step's outputs from { ...workflow params, ...step params }, so a
-    // non-partial step (img2img:upscale's copied source params) still reaches the workflow's size.
-    const wf = workflow({ width: 832, height: 1216 }, { prompt: 'a lighthouse' });
-    expect(wf.steps[0].expectedOutputAspectAt(0)).toBeCloseTo(832 / 1216, 10);
-  });
-
-  it("reads a step's own size over the workflow's", () => {
-    const wf = workflow({ width: 832, height: 1216 }, { width: 1024, height: 1024 });
-    expect(wf.steps[0].expectedOutputAspectAt(0)).toBe(1);
   });
 
   it("reads each output's own entry of a per-image target size", () => {
@@ -124,7 +111,6 @@ describe('expectedOutputAspectAt', () => {
     });
     expect(wf.expectedOutputAspectAt(0)).toBe(1);
     expect(wf.expectedOutputAspectAt(1)).toBeCloseTo(832 / 1216, 10);
-    expect(wf.steps[0].expectedOutputAspectAt(1)).toBeCloseTo(832 / 1216, 10);
     // An index with no entry takes the first, as the server does.
     expect(wf.expectedOutputAspectAt(2)).toBe(1);
   });
@@ -133,12 +119,6 @@ describe('expectedOutputAspectAt', () => {
     expect(workflow({ width: 'auto', height: 1216 }).expectedOutputAspectAt(0)).toBeUndefined();
     expect(workflow({ width: -832, height: 1216 }).expectedOutputAspectAt(0)).toBeUndefined();
     expect(workflow({ width: 832, height: 0 }).expectedOutputAspectAt(0)).toBeUndefined();
-    expect(
-      workflow({ width: 832, height: 1216 }).steps[0].expectedOutputAspectAt(0)
-    ).toBeGreaterThan(0);
-    expect(
-      workflow({ width: 'auto', height: 1216 }).steps[0].expectedOutputAspectAt(0)
-    ).toBeUndefined();
   });
 
   it('is undefined when the params carry no size', () => {

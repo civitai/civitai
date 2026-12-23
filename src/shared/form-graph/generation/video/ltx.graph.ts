@@ -42,8 +42,6 @@ export const DISTILLED_IDS = new Set<number>([
   SULPHUR2_DISTILLED_ID,
 ]);
 
-export const SULPHUR2_IDS = new Set<number>([SULPHUR2_DEV_ID, SULPHUR2_DISTILLED_ID]);
-
 /**
  * Registered base model keys — must match the catalogue's; a version pick moves the selection to
  * its option's base model.

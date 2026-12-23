@@ -12,6 +12,7 @@ vi.mock('@grafana/faro-web-sdk', () => ({ faro: { api: { pushError: h.pushError 
 import {
   mediaDropzoneData,
   orchestratorMediaTransmitter,
+  splitGeneratedSongs,
 } from '~/store/post-image-transmitter.store';
 import { MEDIA_IDLE_TIMEOUT_MS } from '~/utils/file-utils';
 
@@ -71,37 +72,46 @@ describe('orchestratorMediaTransmitter.getFiles', () => {
     expect(h.pushError.mock.calls[0][1].context.errorName).toBe('NoBlob');
   });
 
-  it('carries a song flag and its details through, and types an unmapped audio blob by extension', async () => {
-    h.fetchBlob.mockResolvedValue(new Blob(['x'], { type: 'audio/x-wav' }));
-    const audioMetadata = { title: 'Night Drive', bpm: 128 };
-    orchestratorMediaTransmitter.setUrls('k', [
-      { url: 'https://orchestration.example.com/abc/song.wav', mediaType: 'audio', audioMetadata },
-    ]);
+  it('hands a generated song back unfetched, at its place in the hand-over, and fetches the rest', async () => {
+    h.fetchBlob.mockResolvedValue(new Blob(['x'], { type: 'image/png' }));
+    const song = {
+      url: 'https://orchestration.example.com/abc/song.mp3',
+      mediaType: 'audio' as const,
+      generatedOutput: { workflowId: 'wf-1', blobId: 'blob-1' },
+      audioMetadata: { title: 'Night Drive' },
+    };
+    orchestratorMediaTransmitter.setUrls('k', [{ url: OK_URL }, song]);
 
-    const { files } = await orchestratorMediaTransmitter.getFiles('k');
+    const { files, songs } = await orchestratorMediaTransmitter.getFiles('k');
 
-    expect(files[0]).toMatchObject({ mediaType: 'audio', audioMetadata });
-    expect(files[0].file.type).toBe('audio/vnd.wave');
-  });
-
-  it('keeps the mime of an audio blob the preprocessor already knows, and retypes nothing else', async () => {
-    h.fetchBlob.mockResolvedValue(new Blob(['x'], { type: 'audio/mpeg' }));
-    orchestratorMediaTransmitter.setUrls('k', [
-      { url: 'https://orchestration.example.com/abc/song.wav', mediaType: 'audio' },
-    ]);
-    expect((await orchestratorMediaTransmitter.getFiles('k')).files[0].file.type).toBe(
-      'audio/mpeg'
-    );
-
-    h.fetchBlob.mockResolvedValue(new Blob(['x'], { type: 'image/gif' }));
-    orchestratorMediaTransmitter.setUrls('k', [
-      { url: 'https://orchestration.example.com/abc/a.wav' },
-    ]);
-    expect((await orchestratorMediaTransmitter.getFiles('k')).files[0].file.type).toBe('image/gif');
+    expect(songs).toEqual([{ ...song, position: 1 }]);
+    expect(files.map((file) => file.position)).toEqual([0]);
+    expect(h.fetchBlob).toHaveBeenCalledTimes(1);
+    expect(h.fetchBlob).toHaveBeenCalledWith(OK_URL, undefined, expect.anything());
   });
 });
 
 // Drag-and-drop calls getData without a catch, so a failed import must resolve, not reject.
+describe('splitGeneratedSongs', () => {
+  it('keeps each item at its place in the pick, songs apart from the rest', () => {
+    const song = { mediaType: 'audio' as const, generatedOutput: { workflowId: 'w', blobId: 'b' } };
+    const picked = [
+      { url: 'a' },
+      { url: 's', ...song },
+      { url: 'c' },
+      { url: 'u', mediaType: 'audio' as const },
+    ];
+    const { songs, media } = splitGeneratedSongs(picked);
+    expect(songs).toEqual([{ url: 's', ...song, position: 1 }]);
+    // Audio that names no output is not a song post.addSong can copy.
+    expect(media.map((item) => [item.url, item.position])).toEqual([
+      ['a', 0],
+      ['c', 2],
+      ['u', 3],
+    ]);
+  });
+});
+
 describe('mediaDropzoneData.getData', () => {
   it('resolves undefined and reports when the fetch fails', async () => {
     const fetchMock = vi.fn().mockRejectedValue(new TypeError('network'));

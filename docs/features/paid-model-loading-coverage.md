@@ -139,8 +139,8 @@ format under `GenerationCoverage`: 132 Diffusers, 21 Core ML, 2 ONNX.
 
 ⚠️ **Diffusers was ruled loadable (2026-09-08) and then narrowed back out for CHECKPOINTS on
 2026-09-09.** The loader serves SafeTensor only, so the checkpoint half of the **staged** rule
-(`coveredNext`) requires a SafeTensor weight file unconditionally, and `checkLoadable` in
-`resource-load.service.ts` refuses everything else with `unsupported-format`. Diffusers remains
+(`coveredNext`) requires a SafeTensor weight file unconditionally, and `checkLoadable` (`resource-load.service.ts`, rule in
+`utils/loadable-weight-file.ts`) refuses everything else with `unsupported-format`. Diffusers remains
 accepted for **every other model type** under the staged rule; the live rule (`covered`) still
 excludes Diffusers for every type, which is the 155-version gap above. The Core ML / ONNX deny-list
 governs LoRA/TI/VAE/LoCon/DoRA/Upscaler under both.
@@ -439,20 +439,16 @@ was read as a taxonomy gap — no base model distinguishes a Qwen-Image-Edit bui
 Qwen-Image one — but that is not what stops it. Plain community Qwen text-to-image finetunes are
 equally covered and equally unusable, so a new base model would have fixed none of them.
 
-🔴 **`modelLocked` is a proxy, and it is not exact in either direction.**
+🔴 **`modelLocked` is a proxy, and it is not exact.**
 
-- **Misses one case.** Boogu is _not_ locked, yet `boogu.handler.ts` resolves `data.model.id`
-  through a fixed id→variant map and ignores anything else, so its community checkpoints stay
-  over-covered. Closing that needs a list of handlers that hardcode their model, which is not
-  derivable from the constants. Open.
 - **Over-shoots harmlessly.** `ltx.handler.ts` _does_ pass the selected version's AIR, but its
   ecosystem is locked, so the graph never gives it a custom one. If it is unlocked later, eligibility
   follows on the next request — the list is read from the constants. MiniMax H3 was unlocked this
   way (2026-11): `minimax.handler.ts` passes the selected AIR and `minimaxVariantOf` routes any
   non-official checkpoint to the comfy build, so its community checkpoints are judged by the same
   coverage rule as any unlocked ecosystem's, instead of being held to the live column.
-  `qwen21DiffusionModel` is the shape that needs no exclusion at all: it
-  forwards the selected version's AIR as `diffusionModel` whenever it is not the ecosystem default,
+  The Qwen 2.1 handler is the shape that needs no exclusion at all: it
+  forwards the selected version's AIR as `diffusionModel` for every version,
   so unlocking Qwen 2.1 would work.
 
 ## The `covered` readers audit
