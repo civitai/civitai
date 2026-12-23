@@ -3,6 +3,7 @@ package modelfeed
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,6 +65,8 @@ type assocEnv struct {
 	rows       []testRow
 	paid       map[int]*time.Time
 	images     [][]any
+	// covers is the rows of the covers' own read (assocImageQuery.ImageIDs).
+	covers [][]any
 
 	mu         sync.Mutex
 	pageSQL    []string
@@ -139,6 +142,9 @@ func newAssocEnv(rows ...testRow) *assocEnv {
 			defer e.mu.Unlock()
 			e.imageSQL = append(e.imageSQL, sql)
 			e.imageArgs = append(e.imageArgs, args)
+			if strings.Contains(sql, `i.id = ANY(`) {
+				return testkit.NewRows(assocImageColumns, e.covers...), nil
+			}
 			return testkit.NewRows(assocImageColumns, e.images...), nil
 		}},
 	}}
@@ -465,6 +471,118 @@ func TestAssocShowcaseHold(t *testing.T) {
 	if got := len(ans.Value); got != 2 {
 		t.Fatalf("moderator: %d cards, want 2", got)
 	}
+}
+
+// coverEnv is twoModelEnv with model 5001's covers 8050 and 8051 (.com) on its older version 6000, each
+// at level with extra's members; featured puts them in a version showcase as community images.
+func coverEnv(level int, extra map[string]any, owner int, featured bool) *assocEnv {
+	e := twoModelEnv()
+	e.rows[0].cover, e.rows[0].sfwCover = 8050, 8051
+	for _, id := range []int{8050, 8051} {
+		cached := image(id, 1001, level, extra)
+		cached.Set("modelVersionId", int64(6000))
+		e.sources.images[6000] = append(e.sources.images[6000], cached)
+		e.covers = append(e.covers, assocImageRow(id, 1001, level, 6000, extra))
+	}
+	e.db.Routes = append(e.db.Routes,
+		testkit.Route{Match: `SELECT i.id, p."userId", p."modelVersionId"`, Rows: func(args []any) (*testkit.Rows, error) {
+			ids := args[0].([]int)
+			out := make([][]any, 0, len(ids))
+			for _, id := range ids {
+				out = append(out, []any{id, owner, 6000, 5001})
+			}
+			return testkit.NewRows([]string{"id", "userId", "modelVersionId", "modelId"}, out...), nil
+		}},
+		testkit.Route{Match: `FROM "ModelVersionShowcaseItem" s`, Rows: func(args []any) (*testkit.Rows, error) {
+			var out [][]any
+			if featured {
+				out = append(out, []any{5001, args[0].([]int)[0]})
+			}
+			return testkit.NewRows([]string{"modelId", "imageId"}, out...), nil
+		}})
+	return e
+}
+
+// imageIDs is the image ids of model 5001's card, the second one.
+func imageIDs(t *testing.T, a *AssocAnswer) []int {
+	t.Helper()
+	images := cardField(t, a, 1, "images").([]any)
+	ids := make([]int, 0, len(images))
+	for _, img := range images {
+		id, _ := hydrate.Int(recField(img.(superjson.Object), "id"))
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// The creator's picked cover leads the card, ahead of the newest version's first image (8001), and only
+// where it passes the level, excluded tags, hold, poi and minor rules.
+func TestAssocCover(t *testing.T) {
+	yes := true
+	hide := func(a browsing.Addon) func(context.Context) []browsing.Addon {
+		a.Type, a.NsfwLevels = "some", []int{1}
+		return func(context.Context) []browsing.Addon { return []browsing.Addon{a} }
+	}
+	for _, c := range []struct {
+		name       string
+		coverLevel int
+		extra      map[string]any
+		level      int
+		viewer     *Viewer
+		addons     func(context.Context) []browsing.Addon
+		sfwOnly    bool
+		nsfw       bool
+		face       bool
+		want       []int
+	}{
+		{name: "picked cover", coverLevel: 1, level: 31, want: []int{8050, 8001}},
+		{name: "above the browsing level", coverLevel: 16, level: 3, want: []int{8001}},
+		{name: "within the browsing level", coverLevel: 16, level: 31, want: []int{8050, 8001}},
+		{name: ".com cover at a safe level", coverLevel: 1, level: 3, want: []int{8051, 8001}},
+		{name: "no .com cover for a mature model with no face", coverLevel: 1, level: 3, nsfw: true, want: []int{8050, 8001}},
+		{name: ".com cover of a mature model with a face", coverLevel: 2, level: 3, nsfw: true, face: true, want: []int{8051, 8001}},
+		{name: "no R cover on a .com face", coverLevel: 4, level: 3, nsfw: true, face: true, want: []int{8001}},
+		{name: "excluded tag", coverLevel: 1, extra: map[string]any{"tags": []any{int64(77)}}, level: 1,
+			addons: hide(browsing.Addon{ExcludedTagIDs: []int{77}}), want: []int{8001}},
+		{name: "excluded tag, its uploader", coverLevel: 1, extra: map[string]any{"tags": []any{int64(77)}}, level: 1,
+			viewer: &Viewer{ID: 1001}, addons: hide(browsing.Addon{ExcludedTagIDs: []int{77}}), want: []int{8051, 8001}},
+		{name: "poi", coverLevel: 1, extra: map[string]any{"poi": true}, level: 1, addons: hide(browsing.Addon{DisablePoi: &yes}), want: []int{8001}},
+		{name: "minor", coverLevel: 1, extra: map[string]any{"minor": true}, level: 1, addons: hide(browsing.Addon{DisableMinor: &yes}), want: []int{8001}},
+		{name: "SFW-only model", coverLevel: 16, level: 31, sfwOnly: true, want: []int{8001}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := coverEnv(c.coverLevel, c.extra, 1001, false)
+			e.rows[0].sfwOnly, e.rows[0].nsfw = c.sfwOnly, c.nsfw
+			if c.face {
+				e.rows[0].sfwName, e.rows[0].nsfwLevel = "Safe", 1|4
+			}
+			e.gallery.settings[5001] = &feed.GallerySettings{}
+			if c.addons != nil {
+				e.deps.Addons = c.addons
+			}
+			ans, err := assocServe(t, e, AssocRequest{Input: assocIn(9001, lvl(c.level)), Viewer: c.viewer})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := imageIDs(t, ans); !slices.Equal(got, c.want) {
+				t.Fatalf("images %v, want %v", got, c.want)
+			}
+		})
+	}
+	// Cached at PG, rated X since; then no longer returned at all.
+	for _, covers := range [][][]any{{assocImageRow(8050, 1001, 16, 6000, nil), assocImageRow(8051, 1001, 16, 6000, nil)}, nil} {
+		e := coverEnv(1, nil, 1001, false)
+		e.covers = covers
+		ans, err := assocServe(t, e, AssocRequest{Input: assocIn(9001, lvl(3))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := imageIDs(t, ans); !slices.Equal(got, []int{8001}) {
+			t.Fatalf("live rows %v: images %v, want [8001]", covers, got)
+		}
+	}
+	_, err := assocServe(t, coverEnv(1, nil, 1009, true), AssocRequest{Input: assocIn(9001, lvl(31))})
+	wantReason(t, err, "model-community-cover")
 }
 
 // Metric privacy: a hidden download count is null for a viewer outside the owner's membership rule.

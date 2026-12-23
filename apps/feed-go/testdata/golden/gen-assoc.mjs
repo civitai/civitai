@@ -25,6 +25,8 @@
 // The page query and the image query are external systems here: the fixture records the rows each
 // returned and the values Node bound for them (`binds`), which the Go harness requires feed-go to
 // bind. The SQL itself is pinned by internal/modelfeed's unit tests.
+// associatedCardCovers is not transcribed: no fixture's expected answer carries a picked cover beyond the
+// version's own image. internal/modelfeed's TestAssocCover covers it.
 process.env.TZ = 'UTC';
 
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
