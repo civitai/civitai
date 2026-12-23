@@ -1,8 +1,17 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
-import { inject } from 'vitest';
+import { afterEach, inject, TestRunner } from 'vitest';
 
 let template: Blob | null | undefined;
+
+// An open cluster holds ~200 MB that is not freed when the test drops it: 19 tests opening two each
+// peaked at 8 GB, and the CI runner has 16 GB for every worker.
+const openedInTest = new Map<string, PGlite[]>();
+afterEach(async ({ task }) => {
+  const opened = openedInTest.get(task.id) ?? [];
+  openedInTest.delete(task.id);
+  await Promise.all(opened.filter((pg) => !pg.closed).map((pg) => pg.close()));
+});
 
 function loadTemplate(): Blob | null {
   if (template !== undefined) return template;
@@ -22,7 +31,8 @@ function loadTemplate(): Blob | null {
 /**
  * A brand-new, empty Postgres cluster: what `PGlite.create()` returns, started from the cluster the
  * globalSetup built instead of running initdb again. Every call loads its own copy, so no two tests
- * share a data directory.
+ * share a data directory. One opened during a test (or its `beforeEach`) is closed when that test
+ * ends; one opened in `beforeAll` is the suite's to close.
  *
  * Takes no options on purpose: the template is built with none, and a cluster loaded from it with
  * different ones (an extension, a database name) would not be the cluster the test asked for. A
@@ -30,5 +40,8 @@ function loadTemplate(): Blob | null {
  */
 export async function freshPglite(): Promise<PGlite> {
   const loadDataDir = loadTemplate();
-  return loadDataDir ? PGlite.create({ loadDataDir }) : PGlite.create();
+  const pg = await (loadDataDir ? PGlite.create({ loadDataDir }) : PGlite.create());
+  const test = TestRunner.getCurrentTest();
+  if (test) openedInTest.set(test.id, [...(openedInTest.get(test.id) ?? []), pg]);
+  return pg;
 }
