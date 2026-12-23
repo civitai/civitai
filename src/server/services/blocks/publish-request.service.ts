@@ -3613,7 +3613,7 @@ async function listingFactsForRequests(
  * FAIL-SOFT: a failed read returns an empty map, and the rows then carry no summary, which the
  * queue renders as "AI: not run". A broken chip must never take the queue down with it.
  */
-async function agentReviewSummariesForRequests(
+export async function agentReviewSummariesForRequests(
   ids: string[],
   db?: typeof DbReadClient
 ): Promise<Map<string, AgentReviewSummary>> {
@@ -3621,9 +3621,8 @@ async function agentReviewSummariesForRequests(
   if (ids.length === 0) return out;
   try {
     const dbRead = db ?? (await import('~/server/db/client')).dbRead;
-    const { agentReportSectionsOkSql, agentReportSeveritiesSql } = await import(
-      '~/server/services/blocks/agent-report-sql'
-    );
+    const { agentReportImpersonationSql, agentReportSectionsOkSql, agentReportSeveritiesSql } =
+      await import('~/server/services/blocks/agent-report-sql');
     const rows = (await dbRead.$queryRaw`
       SELECT DISTINCT ON (r.publish_request_id)
         r.publish_request_id AS "publishRequestId",
@@ -3641,8 +3640,7 @@ async function agentReviewSummariesForRequests(
           WHERE jsonb_typeof(sv) = 'object'
             AND lower(sv->>'justificationAccurate') = 'no') AS "inaccurate",
         ${agentReportSectionsOkSql} AS "sectionsOk",
-        (CASE WHEN jsonb_typeof(r.security_audit->'impersonationCheck') = 'object'
-              THEN r.security_audit->'impersonationCheck'->>'status' END) AS "impersonationCheck",
+        ${agentReportImpersonationSql} AS "impersonationCheck",
         (CASE WHEN jsonb_typeof(r.security_audit->'impersonationCheck') = 'object'
               THEN r.security_audit->'impersonationCheck'->>'fingerprint' END) AS "impersonationFingerprint"
       FROM app_review_agent_reports r

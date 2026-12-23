@@ -13,10 +13,10 @@ import {
   HOLD_REASON_MIN,
 } from '~/shared/constants/publish-request-holds.constants';
 import {
-  AGENT_REVIEW_RUNNING_REFUSAL,
   type AgentReviewApproveGate,
   agentReviewApproveGate,
   agentReviewOverrideReasonValid,
+  agentReviewRunningRefusal,
 } from '~/shared/utils/agent-review-approve-gate';
 import { countFlaggingFindings } from '~/shared/utils/agent-review-findings';
 import { useStartAgentReview } from '~/components/Apps/useStartAgentReview';
@@ -42,7 +42,7 @@ export function useAgentReviewApproveGate(
       enabled: laneOn,
       retry: false,
       refetchInterval: (query) =>
-        query.state.data?.[0]?.status === 'running' &&
+        agentReviewApproveGate(query.state.data?.[0]) === 'running' &&
         (query.state.fetchFailureCount ?? 0) < MAX_CONSECUTIVE_POLL_ERRORS
           ? AGENT_REVIEW_POLL_MS
           : false,
@@ -63,6 +63,7 @@ export function useAgentReviewApproveGate(
     (gate === 'override' && !agentReviewOverrideReasonValid(overrideReason));
   return {
     gate,
+    newest,
     newestStatus: newest?.status ?? null,
     newestSectionsOk: newest?.sectionsOk ?? null,
     flaggingFindings: countFlaggingFindings(newest?.severities),
@@ -80,6 +81,8 @@ function overrideMessage({
   flaggingFindings: n,
 }: ReturnType<typeof useAgentReviewApproveGate>): string {
   if (newestStatus == null) return 'No agentic review has run for this version.';
+  if (newestStatus === 'complete' && newestSectionsOk === true && n === 0)
+    return 'The impersonation check did not complete.';
   if (newestStatus === 'complete')
     return newestSectionsOk === true
       ? `The agentic review has ${n} finding${
@@ -110,7 +113,7 @@ function AgentReviewApproveNoticeBody({ publishRequestId, state, disabled }: Not
   if (state.gate === 'running')
     return (
       <Alert color="blue" variant="light" data-testid="apps-review-approve-agent-running">
-        {AGENT_REVIEW_RUNNING_REFUSAL}
+        {agentReviewRunningRefusal(state.newest)}
       </Alert>
     );
   if (state.gate !== 'override') return null;

@@ -50,7 +50,7 @@ const mocks = vi.hoisted(() => ({
   versionPreviewQuery: vi.fn(),
   flags: null as Record<string, boolean> | null,
   agentRuns: undefined as
-    | { status: string; sectionsOk?: boolean; severities?: string[] }[]
+    | { status: string; sectionsOk?: boolean; severities?: string[]; impersonation?: string }[]
     | undefined,
 }));
 
@@ -210,6 +210,42 @@ describe('ReviewActionBar — agentic review gate', () => {
       .not.toBeInTheDocument();
   });
 
+  test('🔴 a complete review whose impersonation check is pending: Approve disabled, no override field', async () => {
+    laneOn();
+    mocks.agentRuns = [
+      { status: 'complete', sectionsOk: true, severities: [], impersonation: 'pending' },
+    ];
+    render();
+    await expect
+      .element(page.getByTestId('apps-review-approve-agent-running'))
+      .toHaveTextContent('The impersonation check of this version is still running.');
+    await expect.element(page.getByRole('button', { name: 'Approve + build' })).toBeDisabled();
+    await expect
+      .element(page.getByTestId('apps-review-approve-agent-override-reason'))
+      .not.toBeInTheDocument();
+  });
+
+  test('🔴 a complete review whose impersonation check has no result: Approve disabled until a reason', async () => {
+    laneOn();
+    mocks.agentRuns = [
+      { status: 'complete', sectionsOk: true, severities: [], impersonation: 'missing' },
+    ];
+    render();
+    await expect
+      .element(page.getByText('The impersonation check did not complete.'))
+      .toBeInTheDocument();
+    const approve = page.getByRole('button', { name: 'Approve + build' });
+    await expect.element(approve).toBeDisabled();
+    await page
+      .getByTestId('apps-review-approve-agent-override-reason')
+      .fill('checked the listing by hand; it copies nobody');
+    await approve.click();
+    expect(mocks.mutate).toHaveBeenCalledWith('approve', {
+      publishRequestId: 'req-1',
+      agentReviewOverrideReason: 'checked the listing by hand; it copies nobody',
+    });
+  });
+
   test('🔴 a complete review whose analysis errored: Approve disabled until a reason', async () => {
     laneOn();
     mocks.agentRuns = [{ status: 'complete', sectionsOk: false }];
@@ -243,7 +279,9 @@ describe('ReviewActionBar — agentic review gate', () => {
 
   test('a complete review: Approve enabled, no notice, no override sent', async () => {
     laneOn();
-    mocks.agentRuns = [{ status: 'complete', sectionsOk: true, severities: ['low'] }];
+    mocks.agentRuns = [
+      { status: 'complete', sectionsOk: true, severities: ['low'], impersonation: 'complete' },
+    ];
     render();
     const approve = page.getByRole('button', { name: 'Approve + build' });
     await expect.element(approve).toBeEnabled();

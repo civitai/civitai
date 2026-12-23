@@ -4130,7 +4130,11 @@ describe('approveRequest', () => {
         if (sql.includes('FROM app_review_agent_reports'))
           return newest == null
             ? []
-            : [typeof newest === 'string' ? { status: newest, sectionsOk: true } : newest];
+            : [
+                typeof newest === 'string'
+                  ? { status: newest, sectionsOk: true, impersonation: 'complete' }
+                  : newest,
+              ];
         if (sql.includes('information_schema.columns')) return [{ present: columnPresent }];
         if (sql.includes('FROM app_block_publish_requests'))
           return [{ status: 'pending', deployState: null, deployDetail: null }];
