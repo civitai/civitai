@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/vmihailenco/msgpack/v5"
 
@@ -145,7 +147,59 @@ func TestSiteStatus(t *testing.T) {
 
 // Reasons is every reason the package returns.
 func TestReasons(t *testing.T) {
-	if len(Reasons) != 3 {
+	if len(Reasons) != 4 {
 		t.Errorf("Reasons %v", Reasons)
+	}
+}
+
+// LatestBug: the domain list ([all] with none, else [all, domain]), the instant in UTC, the row's
+// milliseconds (0 without a row), the memo per domain for LatestBugTTL, and a failure neither answered
+// nor memoized.
+func TestLatestBug(t *testing.T) {
+	now := time.Date(2026, 12, 23, 15, 0, 0, 0, time.FixedZone("x", 3600))
+	at := time.Date(2026, 12, 22, 9, 0, 0, 5_000_000, time.UTC)
+	var calls []string
+	fail := false
+	db := &testkit.DB{Routes: []testkit.Route{{Match: "", SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
+		if sql != LatestBugSQL {
+			t.Errorf("statement %q", sql)
+		}
+		if fail {
+			return nil, errors.New("down")
+		}
+		if ts, _ := args[0].(time.Time); ts.Location() != time.UTC || !ts.Equal(now) {
+			t.Errorf("instant %v, want now in UTC", args[0])
+		}
+		doms, _ := args[1].([]string)
+		calls = append(calls, strings.Join(doms, ","))
+		rows := testkit.NewRows([]string{"updatedAt"})
+		if len(doms) == 2 && doms[1] == "red" {
+			rows.Data = append(rows.Data, []any{at})
+		}
+		return rows, nil
+	}}}}
+	d := &BugDeps{Replica: db}
+	ctx := context.Background()
+	if v, err := LatestBug(ctx, d, "red", now); err != nil || v != at.UnixMilli() {
+		t.Fatalf("red: %v, %v", v, err)
+	}
+	if v, err := LatestBug(ctx, d, "", now); err != nil || v != 0 {
+		t.Fatalf("none: %v, %v", v, err)
+	}
+	if v, _ := LatestBug(ctx, d, "red", now.Add(LatestBugTTL-time.Millisecond)); v != at.UnixMilli() {
+		t.Errorf("memoized red: %v", v)
+	}
+	if got := strings.Join(calls, " | "); got != "all,red | all" {
+		t.Errorf("statements %q, want one per domain inside the TTL", got)
+	}
+	fail = true
+	if _, err := LatestBug(ctx, d, "blue", now); reason(err) != ReasonBugLatestRead {
+		t.Errorf("failed read: %v", err)
+	}
+	if _, ok := d.memo["blue"]; ok {
+		t.Error("a failure was memoized")
+	}
+	if _, err := LatestBug(ctx, d, "red", now.Add(LatestBugTTL)); reason(err) != ReasonBugLatestRead {
+		t.Errorf("past the TTL the memo must not answer: %v", err)
 	}
 }

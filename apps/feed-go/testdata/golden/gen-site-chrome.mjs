@@ -1,11 +1,13 @@
-// Generates site-chrome/: Node's answers to the two page-chrome procedures `system.getLiveNow`
+// Generates site-chrome/: Node's answers to the page-chrome procedures `system.getLiveNow`
 // (getLiveNow, src/server/services/system-cache.ts) and `system.getSiteStatus` (getSiteStatus,
-// src/server/services/site-status.service.ts), and the cache-cluster value each reads (DESIGN.md §39).
+// src/server/services/site-status.service.ts), with the cache-cluster value each reads, and
+// `bug.getLatest` (getLatestBugUpdate, src/server/services/bug.service.ts), with the findFirst arguments
+// it sends for the request's domain color and the row the replica answers (DESIGN.md §39).
 //
 // What is real Node code and what is transcribed:
 //   - real: msgpackr's module-level `pack` (the site-status state, as `redis.packed.set` writes it), the
 //     repo's `superjson` and `devalue` (the two response formats);
-//   - transcribed: getLiveNow's `=== 'true'` and currentDot (src/shared/utils/site-status.ts: null
+//   - transcribed: getLatestBugUpdate's findFirst arguments, getLiveNow's `=== 'true'` and currentDot (src/shared/utils/site-status.ts: null
 //     without a state or past SITE_STATUS_STALE_MS since checkedAt, else the state's dot).
 //
 // The transcriptions are checked against the running Node code in CI:
@@ -86,6 +88,42 @@ for (const [name, value] of [
     now: NOW,
     redis: value === null ? {} : { [SITE_STATUS]: { value, packed: packMarked(value) } },
     answer,
+  });
+}
+
+// ---- bug.getLatest ---------------------------------------------------------------------------------
+// getLatestBugUpdate's findFirst arguments (src/server/services/bug.service.ts) for the request's
+// domain color ('' = none), and the row the replica answers (null = no bug): `updatedAt.getTime()`.
+function bugArgs(domain) {
+  return {
+    select: { updatedAt: true },
+    where: {
+      disabled: false,
+      publishedAt: { lte: { $date: NOW }, not: null },
+      resolvedAt: null,
+      domain: { hasSome: domain ? ['all', domain] : ['all'] },
+    },
+    orderBy: { updatedAt: 'desc' },
+  };
+}
+for (const [name, domain, updatedAt] of [
+  ['bug-latest-no-domain', '', '2026-12-23T14:58:01.123Z'],
+  ['bug-latest-red', 'red', '2026-12-22T09:00:00.000Z'],
+  ['bug-latest-green-none', 'green', null],
+  ['bug-latest-blue', 'blue', '2026-12-01T00:00:00.001Z'],
+]) {
+  fixtures.push({
+    name,
+    procedure: 'bug.getLatest',
+    now: NOW,
+    domain,
+    redis: {},
+    db: {
+      findFirstArgs: bugArgs(domain),
+      sqlArgs: [NOW, domain ? ['all', domain] : ['all']],
+      row: updatedAt === null ? null : { updatedAt },
+    },
+    answer: updatedAt === null ? 0 : new Date(updatedAt).getTime(),
   });
 }
 

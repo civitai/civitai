@@ -184,6 +184,23 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'feed-go-transport-generation-data',
   },
+  // The page chrome: `system.getLiveNow`, `system.getSiteStatus` and `bug.getLatest` (signed in) to
+  // `/api/trpc-go`, each behind its own flag. Enable one only once the edge routes its exact
+  // `/api/trpc-go/<procedure>` path to the Go feed service and it serves the procedure
+  // (FEED_GO_SERVE_LIVE_NOW / FEED_GO_SERVE_SITE_STATUS / FEED_GO_SERVE_BUG_LATEST). `[]` = DARK, fails
+  // CLOSED when absent or Flipt is down.
+  feedGoTransportLiveNow: {
+    availability: [],
+    fliptKey: 'feed-go-transport-live-now',
+  },
+  feedGoTransportSiteStatus: {
+    availability: [],
+    fliptKey: 'feed-go-transport-site-status',
+  },
+  feedGoTransportBugLatest: {
+    availability: [],
+    fliptKey: 'feed-go-transport-bug-latest',
+  },
   // Sends `storyline.getForPosts` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
   // Enable only once the edge routes `/api/trpc-go/storyline.getForPosts` to the Go feed service and it
   // serves the procedure (FEED_GO_SERVE_STORYLINE_POSTS). `[]` = DARK, fails CLOSED when absent or

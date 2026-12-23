@@ -482,7 +482,8 @@ TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golde
 
 ## site-chrome
 
-`site-chrome/*.json` hold the two page-chrome procedures (DESIGN.md §39), written by
+`site-chrome/*.json` hold the page-chrome procedures (DESIGN.md §39; `bug.getLatest` fixtures carry the
+findFirst arguments, the statement's arguments and the row instead of a cache value), written by
 `gen-site-chrome.mjs`: per fixture the procedure, the instant, the cache value it reads (`live-now` as its
 string; `site-status` as JSON and as msgpackr-packed base64) and Node's answer as superjson and devalue.
 getLiveNow's comparison and currentDot are transcriptions;

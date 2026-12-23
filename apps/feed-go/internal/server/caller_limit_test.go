@@ -65,7 +65,7 @@ func callerLimitServer(t *testing.T, rd *testkit.Redis, flag clFlag) (*Server, *
 	s.ServeResourceSelect, s.ServeCommentSection, s.ServeUserCreator, s.ServeActiveSales, s.ServeStorylinePosts = true, true, true, true, true
 	s.ServeStickerPlacements, s.ServeVotableTags, s.ServeEngagedModels, s.ServeDonationGoal, s.ServePlacementSpace = true, true, true, true, true
 	s.ServeCheckNotifications, s.ServeGenerationData, s.ServeAssociated = true, true, true
-	s.ServeLiveNow, s.ServeSiteStatus = true, true
+	s.ServeLiveNow, s.ServeSiteStatus, s.ServeBugLatest = true, true, true
 	fn := func(ctx context.Context, r *http.Request) (*computed, error) {
 		if _, err := s.Resolver.Resolve(ctx, r); err != nil {
 			return nil, err
@@ -77,7 +77,7 @@ func callerLimitServer(t *testing.T, rd *testkit.Redis, flag clFlag) (*Server, *
 	s.computeActiveSalesFn, s.computeStorylinePostsFn, s.computeStickerPlacementsFn, s.computeVotableTagsFn = fn, fn, fn, fn
 	s.computeEngagedModelsFn, s.computeDonationGoalFn, s.computePlacementSpaceFn, s.computeCheckNotificationsFn = fn, fn, fn, fn
 	s.computeGenerationDataFn, s.computeAssociatedFn = fn, fn
-	s.computeLiveNowFn, s.computeSiteStatusFn = fn, fn
+	s.computeLiveNowFn, s.computeSiteStatusFn, s.computeBugLatestFn = fn, fn, fn
 	s.CallerLimit = &CallerLimit{
 		Limiter: &callerlimit.Limiter{Redis: rd, Now: func() time.Time { return clNow }},
 		Flag:    flag.read,
@@ -115,8 +115,8 @@ func trpcCases(t *testing.T) map[string]handBackCase {
 			out[p] = c
 		}
 	}
-	if len(out) != 21 {
-		t.Fatalf("%d tRPC routes, want 21 (update handBackCases)", len(out))
+	if len(out) != 22 {
+		t.Fatalf("%d tRPC routes, want 22 (update handBackCases)", len(out))
 	}
 	return out
 }

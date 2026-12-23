@@ -42,7 +42,7 @@ var wantNowReads = map[string]int{
 	"server/activesales.go":            1, // model.getActiveSales: the instant the sale windows are read at
 	"server/storylineposts.go":         1, // storyline.getForPosts: chapter 1's publication (getStorylineRootHiddenReason)
 	"server/v1modelversions.go":        1, // GET /api/v1/model-versions/{id}: the etag check's X-Expires (dayjs())
-	"server/sitechrome.go":             1, // system.getSiteStatus: the instant the status dot's staleness is read at
+	"server/sitechrome.go":             2, // system.getSiteStatus (the status dot's staleness) and bug.getLatest (the published-by instant)
 	"server/votabletags.go":            1, // tag.getVotableTags: the instant the vote cutoff is computed at
 	"server/donationgoal.go":           1, // modelVersion.donationGoal: the release time and the gate's window
 	"v1models/build.go":                1, // /api/v1/models time filters

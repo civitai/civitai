@@ -69,6 +69,7 @@ var trpcProcedures = map[string]string{
 	EndpointCheckNotifications: ProcedureCheckNotifications,
 	EndpointLiveNow:            ProcedureLiveNow,
 	EndpointSiteStatus:         ProcedureSiteStatus,
+	EndpointBugLatest:          ProcedureBugLatest,
 	EndpointGenerationData:     ProcedureGenerationData,
 	EndpointAssociated:         ProcedureAssociated,
 }
@@ -261,6 +262,7 @@ var HandBackOffFallbackEnv = map[string]string{
 	EndpointCheckNotifications: "FEED_GO_FALLBACK_URL",
 	EndpointLiveNow:            "FEED_GO_FALLBACK_URL",
 	EndpointSiteStatus:         "FEED_GO_FALLBACK_URL",
+	EndpointBugLatest:          "FEED_GO_FALLBACK_URL",
 	EndpointGenerationData:     "FEED_GO_FALLBACK_URL",
 	EndpointAssociated:         "FEED_GO_FALLBACK_URL",
 }

@@ -9895,14 +9895,14 @@ hand-back), `feed_go_trpc_batch_partial_calls_total{feed_endpoint,reason}`,
 Tests: `trpc_batch_test.go`, `config/trpcbatch_test.go`. Rollback: the switch off (every batch handed
 back whole), or the client flag off (no batch is sent).
 
-## 39. Page chrome: `system.getLiveNow` and `system.getSiteStatus` (tRPC; served only behind `FEED_GO_SERVE_LIVE_NOW` and `FEED_GO_SERVE_SITE_STATUS`, each default off)
+## 39. Page chrome: `system.getLiveNow`, `system.getSiteStatus` and `bug.getLatest` (tRPC; served only behind `FEED_GO_SERVE_LIVE_NOW`, `FEED_GO_SERVE_SITE_STATUS` and `FEED_GO_SERVE_BUG_LATEST`, each default off)
 
 The header's live indicator and the footer's status dot. Every page of the web app asks for both, so
 their cost is almost all per-request overhead (HTTP handling, the tRPC pipeline, serialization), not
 procedure logic: each is one GET of one cache key. That makes them the cheapest page-chrome reads to move
 off the Node tRPC pool. They are the first slice of moving the page-chrome calls off Node; a call moves
 only when the request never reaches Node, so these routes matter only together with the web client's
-Go transport and an exact-path edge route, neither of which this change adds. Nothing is written. No
+Go transport (added, dark: §39.3) and an exact-path edge route (not in this repo). Nothing is written. No
 shadow: parity is pinned by fixtures the running Node services are checked against (§39.4).
 
 ### 39.1 What the Node path does
@@ -9948,13 +9948,32 @@ status dot is computed at the request's instant (`clock.Now`).
 
 ### 39.3 Flags and settings
 
-`FEED_GO_SERVE_LIVE_NOW` and `FEED_GO_SERVE_SITE_STATUS` (each default off; independent). Every env name
+`FEED_GO_SERVE_LIVE_NOW`, `FEED_GO_SERVE_SITE_STATUS` and `FEED_GO_SERVE_BUG_LATEST` (each default off;
+independent). Every env name
 of these routes is one of those two (the deletion clock's `live-now` and `site-status` labels). The routes
 share the serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, are
-`FEED_GO_HANDBACK_OFF` labels and batch-served procedures (§38). Traffic reaches them only once the web
-client's Go transport (a per-procedure flag in `src/utils/trpc-go-transport.ts`) and an exact-path edge
-route send `/api/trpc-go/system.getLiveNow` and `/api/trpc-go/system.getSiteStatus` here; nothing in this
-change does either.
+`FEED_GO_HANDBACK_OFF` labels and batch-served procedures (§38). Traffic reaches them only once an exact-path edge route sends
+`/api/trpc-go/system.getLiveNow`, `/api/trpc-go/system.getSiteStatus` and `/api/trpc-go/bug.getLatest`
+here AND the web client's per-procedure Go-transport flag is on (`feedGoTransportLiveNow`,
+`feedGoTransportSiteStatus`, `feedGoTransportBugLatest`; Flipt `feed-go-transport-live-now`,
+`-site-status`, `-bug-latest`; each dark by default, `src/utils/trpc-go-transport.ts`, with the
+`next.config.mjs` rewrite back to `/api/trpc/<procedure>` when nothing is in front of the app). The three
+are edge-cacheable, so the client never batches them: each is its own GET on the Go path.
+
+### 39.3.1 `bug.getLatest` (`FEED_GO_SERVE_BUG_LATEST`, default off)
+
+The footer's bug dot. Node (`bug.router.ts`): `publicProcedure`, `requiredScope: UserRead`, input
+`getBugsInput.pick({ domain }).default({})`, `applyRequestDomainColor` (overwrites `domain` with
+getRequestDomainColor(req), the walked color of the Host, not the board color), `edgeCacheIt({ ttl: xs })`
+→ getLatestBugUpdate: a per-process memo per domain for 60 s over Prisma's `bug.findFirst` (not disabled,
+published at or before now, unresolved, `domain` hasSome `[all]` or `[all, domain]`, newest `updatedAt`),
+answering `updatedAt.getTime()` or 0. Served here (`sitechrome.LatestBug`) with the same 60 s memo per
+domain per process, `LatestBugSQL` on the replica, the same viewers and Cache-Control as the other two.
+Handed back: a `domain` outside the enum (`input-invalid`, Node's 400), a Host with a port
+(`bug-latest-host-port`: Node matches the host as sent and has a localhost fallback), `bug-latest-banned`,
+`bug-latest-api-key`, a failed statement (`bug-latest-read`; never memoized). Other input keys are stripped,
+as zod strips them. The SQL is pinned against Postgres by `TestIntegrationLatestBug`; the findFirst
+arguments by the Node golden test.
 
 ### 39.4 Parity evidence and known divergences
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
@@ -18,12 +19,15 @@ import (
 const (
 	ProcedureLiveNow    = "system.getLiveNow"
 	ProcedureSiteStatus = "system.getSiteStatus"
+	// ProcedureBugLatest is served only with Server.ServeBugLatest (FEED_GO_SERVE_BUG_LATEST).
+	ProcedureBugLatest = "bug.getLatest"
 )
 
 // EndpointLiveNow and EndpointSiteStatus are their feed_endpoint labels.
 const (
 	EndpointLiveNow    = "live-now"
 	EndpointSiteStatus = "site-status"
+	EndpointBugLatest  = "bug-latest"
 )
 
 // The routes' own hand-back reasons (sitechrome's are the package's).
@@ -32,6 +36,11 @@ const (
 	ReasonLiveNowAPIKey    = "live-now-api-key" //nolint:gosec // G101: a fallback reason, not a credential
 	ReasonSiteStatusBanned = "site-status-banned"
 	ReasonSiteStatusAPIKey = "site-status-api-key" //nolint:gosec // G101: a fallback reason, not a credential
+	ReasonBugLatestBanned  = "bug-latest-banned"
+	ReasonBugLatestAPIKey  = "bug-latest-api-key" //nolint:gosec // G101: a fallback reason, not a credential
+	// ReasonBugLatestHostPort: a Host with a port. getRequestDomainColor matches the host as sent (port
+	// included) and has a localhost fallback this port does not model.
+	ReasonBugLatestHostPort = "bug-latest-host-port"
 )
 
 var (
@@ -39,6 +48,8 @@ var (
 	errLiveNowOff = fallback.New("live-now-off")
 	// errSiteStatusOff is the `site-status-off` fallback: the public route with its switch off.
 	errSiteStatusOff = fallback.New("site-status-off")
+	// errBugLatestOff is the `bug-latest-off` fallback: the public route with its switch off.
+	errBugLatestOff = fallback.New("bug-latest-off")
 )
 
 // ServeLiveNowHTTP is the public route of `system.getLiveNow`. Off (the default), every request is the
@@ -54,9 +65,15 @@ func (s *Server) ServeSiteStatusHTTP(w http.ResponseWriter, r *http.Request) {
 	s.serveProcedure(w, r, ProcedureSiteStatus)
 }
 
+// ServeBugLatestHTTP is the public route of `bug.getLatest`, as ServeLiveNowHTTP is getLiveNow's
+// (`bug-latest-off` with its switch off).
+func (s *Server) ServeBugLatestHTTP(w http.ResponseWriter, r *http.Request) {
+	s.serveProcedure(w, r, ProcedureBugLatest)
+}
+
 // computeLiveNow answers a `system.getLiveNow` request (sitechrome.LiveNow), or returns a fallback.
 func (s *Server) computeLiveNow(ctx context.Context, r *http.Request) (*computed, error) {
-	if err := s.siteChromeGates(ctx, r, ReasonLiveNowBanned, ReasonLiveNowAPIKey); err != nil {
+	if _, err := s.siteChromeGates(ctx, r, s.siteChromeConfigured(), ReasonLiveNowBanned, ReasonLiveNowAPIKey); err != nil {
 		return nil, err
 	}
 	v, err := sitechrome.LiveNow(ctx, s.SiteChrome)
@@ -69,7 +86,7 @@ func (s *Server) computeLiveNow(ctx context.Context, r *http.Request) (*computed
 // computeSiteStatus answers a `system.getSiteStatus` request (sitechrome.SiteStatus at this request's
 // instant), or returns a fallback.
 func (s *Server) computeSiteStatus(ctx context.Context, r *http.Request) (*computed, error) {
-	if err := s.siteChromeGates(ctx, r, ReasonSiteStatusBanned, ReasonSiteStatusAPIKey); err != nil {
+	if _, err := s.siteChromeGates(ctx, r, s.siteChromeConfigured(), ReasonSiteStatusBanned, ReasonSiteStatusAPIKey); err != nil {
 		return nil, err
 	}
 	v, err := sitechrome.SiteStatus(ctx, s.SiteChrome, clock.Now().UnixMilli())
@@ -79,7 +96,44 @@ func (s *Server) computeSiteStatus(ctx context.Context, r *http.Request) (*compu
 	return s.siteChromeAnswer(ctx, r, v)
 }
 
-// siteChromeGates are the checks both chrome routes make before reading anything.
+// computeBugLatest answers a `bug.getLatest` request (sitechrome.LatestBug for the request's domain
+// color at this instant), or returns a fallback.
+//
+// The input (`getBugsInput.pick({ domain }).default({})`) is read as zod reads it: keys outside the
+// schema (`authed`) are stripped, and `domain`, when sent, must be one of DomainColor's values (else
+// Node's 400: `input-invalid`, handed back) and is then overwritten by applyRequestDomainColor with
+// getRequestDomainColor(req): the walked color of the request's Host (browsing.HostColors.ColorOf), or
+// none. A Host with a port is ReasonBugLatestHostPort.
+func (s *Server) computeBugLatest(ctx context.Context, r *http.Request) (*computed, error) {
+	configured := s.BugLatest != nil && s.BugLatest.Replica != nil
+	in, err := s.siteChromeGates(ctx, r, configured, ReasonBugLatestBanned, ReasonBugLatestAPIKey)
+	if err != nil {
+		return nil, err
+	}
+	if d, ok := in["domain"]; ok {
+		switch d {
+		case "red", "green", "blue", "all":
+		default:
+			return nil, fallback.New("input-invalid")
+		}
+	}
+	if strings.Contains(r.Host, ":") {
+		return nil, fallback.New(ReasonBugLatestHostPort)
+	}
+	v, err := sitechrome.LatestBug(ctx, s.BugLatest, s.Hosts.ColorOf(r.Host), clock.Now())
+	if err != nil {
+		return nil, err
+	}
+	return s.siteChromeAnswer(ctx, r, v)
+}
+
+// siteChromeConfigured: the cache-key routes have their store.
+func (s *Server) siteChromeConfigured() bool {
+	return s.SiteChrome != nil && s.SiteChrome.Redis != nil
+}
+
+// siteChromeGates are the checks the chrome routes make before reading anything; it returns the
+// decoded input (nil when absent).
 //
 // Served: a GET from a signed-out visitor or a signed-in session that is not banned or an API key's
 // user. The procedures read no viewer, so everyone served gets the same answer. Neither takes an input
@@ -89,24 +143,25 @@ func (s *Server) computeSiteStatus(ctx context.Context, r *http.Request) (*compu
 // `verified-bot` (the verified-crawler header while this service does not serve crawlers), banned
 // (a banned session's context is not modelled), an API key (the procedures' `Full` scope check is
 // not modelled). The X-Feed-Go-No-Handback header changes none of these.
-func (s *Server) siteChromeGates(ctx context.Context, r *http.Request, banned, apiKey string) error {
-	if s.SiteChrome == nil || s.SiteChrome.Redis == nil || s.Resolver == nil {
-		return fallback.New("site-chrome-unconfigured")
+func (s *Server) siteChromeGates(ctx context.Context, r *http.Request, configured bool, banned, apiKey string) (map[string]any, error) {
+	if !configured || s.Resolver == nil {
+		return nil, fallback.New("site-chrome-unconfigured")
 	}
 	if r.Method != http.MethodGet {
-		return fallback.New("method")
+		return nil, fallback.New("method")
 	}
-	if _, err := s.parseTRPCInput(r); err != nil && !errors.Is(err, trpc.ErrNoInput) {
-		return fallback.Wrap("input-envelope", err)
+	in, err := s.parseTRPCInput(r)
+	if err != nil && !errors.Is(err, trpc.ErrNoInput) {
+		return nil, fallback.Wrap("input-envelope", err)
 	}
 	if err := s.verifiedBotFallback(r); err != nil {
-		return err
+		return nil, err
 	}
 	user, err := s.Resolver.Resolve(ctx, r)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return siteChromeViewer(user, banned, apiKey)
+	return in, siteChromeViewer(user, banned, apiKey)
 }
 
 // siteChromeViewer hands back the viewers siteChromeGates does not serve.

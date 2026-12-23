@@ -101,6 +101,9 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			"x", "verified-bot", "other"},
 		{ProcedureSiteStatus, func(s *Server, r *http.Request) error { _, err := s.computeSiteStatus(ctx, r); return err },
 			"x", "verified-bot", "other"},
+		// A key outside its schema is stripped, as zod strips it.
+		{ProcedureBugLatest, func(s *Server, r *http.Request) error { _, err := s.computeBugLatest(ctx, r); return err },
+			"x", "verified-bot", "other"},
 	}
 	request := func(procedure, input string) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/trpc/"+procedure+"?input="+url.QueryEscape(input), nil)
@@ -125,6 +128,7 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			CheckNotifications:  &checknotifications.Deps{Notifications: unusedCountClient(), Replica: &testkit.DB{}},
 			GenerationDataRoute: &generationdata.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}, Prefs: &modelfeed.PackedHiddenPrefs{Redis: testkit.NewRedis()}},
 			SiteChrome:          &sitechrome.Deps{Redis: testkit.NewRedis()},
+			BugLatest:           &sitechrome.BugDeps{Replica: &testkit.DB{}},
 		}
 	}
 	for _, rt := range routes {
@@ -229,7 +233,7 @@ func TestTRPCInputReadersLedger(t *testing.T) {
 		"internal/server/empty_hydrate.go":      1, // requestFilterKeys (the empty-hydrate note's keys)
 		"internal/server/checknotifications.go": 1,
 		"internal/server/generationdata.go":     1,
-		"internal/server/sitechrome.go":         1, // siteChromeGates (system.getLiveNow, system.getSiteStatus)
+		"internal/server/sitechrome.go":         1, // siteChromeGates (system.getLiveNow, system.getSiteStatus, bug.getLatest)
 	}
 	if !reflect.DeepEqual(vias, want) {
 		t.Errorf("parseTRPCInput callers: %v, want %v", vias, want)

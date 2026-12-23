@@ -606,6 +606,12 @@ type Server struct {
 	// ServeSiteStatus is FEED_GO_SERVE_SITE_STATUS (default off): compute `system.getSiteStatus` on the
 	// public route. Off, every request there is the `site-status-off` fallback, as ServeLiveNow's.
 	ServeSiteStatus bool
+	// BugLatest serves the public `bug.getLatest` route with ServeBugLatest (sitechrome.go); nil (or no
+	// Replica) = every request there is the `site-chrome-unconfigured` fallback.
+	BugLatest *sitechrome.BugDeps
+	// ServeBugLatest is FEED_GO_SERVE_BUG_LATEST (default off): compute `bug.getLatest` on the public
+	// route. Off, every request there is the `bug-latest-off` fallback.
+	ServeBugLatest bool
 	// MysteryBoxReader and UserMenuV2Reader read the `mystery-box` and `user-menu-v2` flags per viewer
 	// (user.checkNotifications' box and prize counts); nil = every request there is handed back.
 	MysteryBoxReader UserFlagReader
@@ -1137,6 +1143,8 @@ type Server struct {
 	// computeLiveNowFn and computeSiteStatusFn replace computeLiveNow and computeSiteStatus (tests only).
 	computeLiveNowFn    func(context.Context, *http.Request) (*computed, error)
 	computeSiteStatusFn func(context.Context, *http.Request) (*computed, error)
+	// computeBugLatestFn replaces computeBugLatest (tests only).
+	computeBugLatestFn func(context.Context, *http.Request) (*computed, error)
 	// computeGenerationDataFn replaces computeGenerationData (tests only).
 	computeGenerationDataFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).

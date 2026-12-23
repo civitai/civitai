@@ -94,6 +94,23 @@ describe('buildRumExperimentAttributes', () => {
     expect(off.exp_feed_go_transport_sticker_placements).toBe('false');
   });
 
+  it('carries the three page-chrome transport cohorts under their exact Loki field names', () => {
+    // Wire strings: each chrome procedure's Go-vs-Node RUM comparison splits on its own
+    // `session_attr_exp_feed_go_transport_<name>`. Each flag is independent of the other two.
+    const live = buildRumExperimentAttributes({ feedGoTransportLiveNow: true });
+    expect(live.exp_feed_go_transport_live_now).toBe('true');
+    expect(live.exp_feed_go_transport_site_status).toBe('false');
+    expect(live.exp_feed_go_transport_bug_latest).toBe('false');
+    const status = buildRumExperimentAttributes({ feedGoTransportSiteStatus: true });
+    expect(status.exp_feed_go_transport_live_now).toBe('false');
+    expect(status.exp_feed_go_transport_site_status).toBe('true');
+    expect(status.exp_feed_go_transport_bug_latest).toBe('false');
+    const bug = buildRumExperimentAttributes({ feedGoTransportBugLatest: true });
+    expect(bug.exp_feed_go_transport_live_now).toBe('false');
+    expect(bug.exp_feed_go_transport_site_status).toBe('false');
+    expect(bug.exp_feed_go_transport_bug_latest).toBe('true');
+  });
+
   it('carries the generation-data transport cohort under its exact Loki field name', () => {
     // A wire string: the generation data's Go-vs-Node RUM comparison splits on
     // `session_attr_exp_feed_go_transport_generation_data`. Its own flag, independent of the others.

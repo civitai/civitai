@@ -1,15 +1,20 @@
-// Package sitechrome answers two of the page-chrome tRPC reads every page of the web app makes: the
-// header's live indicator (`system.getLiveNow`, getLiveNow in src/server/services/system-cache.ts) and
+// Package sitechrome answers three of the page-chrome tRPC reads every page of the web app makes: the
+// header's live indicator (`system.getLiveNow`, getLiveNow in src/server/services/system-cache.ts),
 // the footer's status dot (`system.getSiteStatus`, getSiteStatus in
-// src/server/services/site-status.service.ts). Each is one GET of one key of the cache cluster, the
-// same for every viewer. Nothing is written. DESIGN.md §39.
+// src/server/services/site-status.service.ts), each one GET of one key of the cache cluster, and the
+// footer's bug dot (`bug.getLatest`, getLatestBugUpdate in src/server/services/bug.service.ts), one
+// replica statement per domain per minute. Each is the same for every viewer. Nothing is written.
+// DESIGN.md §39.
 package sitechrome
 
 import (
 	"context"
 	"errors"
 	"math"
+	"sync"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -44,7 +49,7 @@ const (
 )
 
 // Reasons are every hand-back reason this package returns, for the route's seeded series.
-var Reasons = []string{ReasonLiveNowRead, ReasonSiteStatusRead, ReasonSiteStatusValue}
+var Reasons = []string{ReasonLiveNowRead, ReasonSiteStatusRead, ReasonSiteStatusValue, ReasonBugLatestRead}
 
 // Deps reads the cache cluster. Prefix is CACHE_KEY_PREFIX (empty in production; the same prefix the
 // packed reader takes): REDIS_KEYS is prefixed as a whole (applyCacheKeyPrefix).
@@ -142,4 +147,76 @@ func finite(v any) (float64, bool) {
 // dotAnswer is the procedure's `{ dot }`.
 func dotAnswer(dot any) superjson.Object {
 	return superjson.Object{{Key: "dot", Val: dot}}
+}
+
+// ---- bug.getLatest ----------------------------------------------------------------------------------
+
+// Querier is the replica pool (a *pgxpool.Pool in production).
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// LatestBugSQL is getLatestBugUpdate's Prisma findFirst (src/server/services/bug.service.ts) as SQL:
+// the newest `updatedAt` of a bug that is not disabled, published at or before now, unresolved, and
+// whose `domain` overlaps the request's (`hasSome`: [all] with no domain, else [all, domain]). $1 is
+// the instant (UTC), $2 the domain list.
+const LatestBugSQL = `SELECT "updatedAt" FROM "Bug" WHERE "disabled" = false AND "publishedAt" <= $1 AND "publishedAt" IS NOT NULL AND "resolvedAt" IS NULL AND "domain" && $2::text[]::"DomainColor"[] ORDER BY "updatedAt" DESC LIMIT 1`
+
+// LatestBugTTL is LATEST_BUG_UPDATE_INPROC_TTL_MS (CacheTTL.xs, 60 s): Node memoizes each domain's
+// answer per process for this long; this service does the same.
+const LatestBugTTL = 60 * time.Second
+
+// ReasonBugLatestRead: the statement failed. Node's findFirst rejects (500); the app answers it.
+const ReasonBugLatestRead = "bug-latest-read"
+
+// BugDeps reads the replica, behind a per-process memo per domain.
+type BugDeps struct {
+	Replica Querier
+
+	mu   sync.Mutex
+	memo map[string]bugMemo
+}
+
+type bugMemo struct {
+	v     int64
+	until time.Time
+}
+
+// LatestBug is getLatestBugUpdate({ domain }) at now: the newest qualifying bug's `updatedAt` in epoch
+// milliseconds, 0 when there is none. domain is "" (no color: the statement matches `all` only) or a
+// DomainColor. A successful answer is memoized for LatestBugTTL per domain; a failure is not.
+func LatestBug(ctx context.Context, d *BugDeps, domain string, now time.Time) (int64, error) {
+	d.mu.Lock()
+	if m, ok := d.memo[domain]; ok && now.Before(m.until) {
+		d.mu.Unlock()
+		return m.v, nil
+	}
+	d.mu.Unlock()
+	domains := []string{"all"}
+	if domain != "" {
+		domains = append(domains, domain)
+	}
+	rows, err := d.Replica.Query(ctx, LatestBugSQL, now.UTC(), domains)
+	if err != nil {
+		return 0, fallback.Wrap(ReasonBugLatestRead, err)
+	}
+	defer rows.Close()
+	var v int64
+	if rows.Next() {
+		var at time.Time
+		if err := rows.Scan(&at); err != nil {
+			return 0, fallback.Wrap(ReasonBugLatestRead, err)
+		}
+		v = at.UnixMilli()
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fallback.Wrap(ReasonBugLatestRead, err)
+	}
+	d.mu.Lock()
+	if d.memo == nil {
+		d.memo = map[string]bugMemo{}
+	}
+	d.memo[domain] = bugMemo{v: v, until: now.Add(LatestBugTTL)}
+	d.mu.Unlock()
+	return v, nil
 }

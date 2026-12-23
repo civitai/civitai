@@ -17,6 +17,9 @@ import {
   setFeedGoTransportActiveSalesEnabled,
   setFeedGoTransportDonationGoalEnabled,
   setFeedGoTransportGenerationDataEnabled,
+  setFeedGoTransportLiveNowEnabled,
+  setFeedGoTransportSiteStatusEnabled,
+  setFeedGoTransportBugLatestEnabled,
   setFeedGoTransportStorylinePostsEnabled,
   setFeedGoTransportStickerPlacementsEnabled,
   setFeedGoTransportVotableTagsEnabled,
@@ -115,7 +118,8 @@ export const FeatureFlagsProvider = ({
   // `feedGoTransportStickerPlacements` / `feedGoTransportVotableTags` /
   // `feedGoTransportCheckNotifications` / `feedGoTransportEngagedModels` /
   // `feedGoTransportDonationGoal` / `feedGoTransportPlacementSpace` / `feedGoTransportBatch` /
-  // `feedGoTransportGenerationData` / `clientShadowCompare` to the tRPC link. Written while
+  // `feedGoTransportGenerationData` / `feedGoTransportLiveNow` / `feedGoTransportSiteStatus` /
+  // `feedGoTransportBugLatest` / `clientShadowCompare` to the tRPC link. Written while
   // rendering, so the searches InstantSearch starts from the first commit's effects already go the
   // right way. Browser only: on the server this module flag would be shared across concurrent
   // requests.
@@ -136,6 +140,9 @@ export const FeatureFlagsProvider = ({
     setFeedGoTransportActiveSalesEnabled(!!featureFlags.feedGoTransportActiveSales);
     setFeedGoTransportDonationGoalEnabled(!!featureFlags.feedGoTransportDonationGoal);
     setFeedGoTransportGenerationDataEnabled(!!featureFlags.feedGoTransportGenerationData);
+    setFeedGoTransportLiveNowEnabled(!!featureFlags.feedGoTransportLiveNow);
+    setFeedGoTransportSiteStatusEnabled(!!featureFlags.feedGoTransportSiteStatus);
+    setFeedGoTransportBugLatestEnabled(!!featureFlags.feedGoTransportBugLatest);
     setFeedGoTransportStorylinePostsEnabled(!!featureFlags.feedGoTransportStorylinePosts);
     setFeedGoTransportStickerPlacementsEnabled(!!featureFlags.feedGoTransportStickerPlacements);
     setFeedGoTransportVotableTagsEnabled(!!featureFlags.feedGoTransportVotableTags);

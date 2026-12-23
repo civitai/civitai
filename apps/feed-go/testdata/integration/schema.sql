@@ -759,3 +759,14 @@ CREATE TABLE "UserStat" (
   "uploadCountAllTime"     bigint,
   "generationCountAllTime" bigint
 );
+
+-- bug.getLatest (internal/sitechrome LatestBugSQL): the columns its statement reads.
+CREATE TYPE "DomainColor" AS ENUM ('red', 'green', 'blue', 'all');
+CREATE TABLE "Bug" (
+  id            integer PRIMARY KEY,
+  "resolvedAt"  timestamp(3),
+  "publishedAt" timestamp(3),
+  "updatedAt"   timestamp(3) NOT NULL,
+  disabled      boolean NOT NULL DEFAULT false,
+  domain        "DomainColor"[] NOT NULL DEFAULT ARRAY['all']::"DomainColor"[]
+);
