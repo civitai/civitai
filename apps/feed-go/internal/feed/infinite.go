@@ -1924,20 +1924,21 @@ func feedPageItems(ctx context.Context, d *InfiniteDeps, fq feedsvc.Query, q Ima
 // `{ nextCursor, items, source: 'db' }` by the handler.
 func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q ImagesQuery, viewer Viewer, now time.Time) (*InfiniteAnswer, error) {
 	var random *RandomCursor
-	if q.OwnTab {
+	switch {
+	case q.OwnTab:
 		// getRowCursor over (sortAt, id): a cursor this route issued, or the fallback.
 		c, ok := parseOwnTabCursor(&in.Input)
 		if !ok {
 			return nil, fallback.Safef(ReasonOwnMediaTab, "cursor")
 		}
 		q.Cursor, q.OwnTabCursor = 0, c
-	} else if in.Sort == SortRandom {
+	case in.Sort == SortRandom:
 		// getAllImages' Random branch reads its own `seed:sortKey:id` cursor and never calls getCursor.
 		var err error
 		if random, err = parseRandomCursor(&in.Input); err != nil {
 			return nil, err
 		}
-	} else if !in.NumericCursor() {
+	case !in.NumericCursor():
 		// getCursor reads a single-field sort's cursor as one integer; anything else is a 400.
 		return nil, fallback.Newf("input-cursor", "%q", in.CursorText)
 	}

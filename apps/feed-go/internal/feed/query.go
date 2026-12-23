@@ -575,17 +575,18 @@ func (q *ImagesQuery) Build() Built {
     )`)
 	}
 
-	if pendingView {
+	switch {
+	case pendingView:
 		if q.IsModerator {
 			and = append(and, `((i."nsfwLevel" & `+a.add(browsingLevel)+`) != 0 OR i."nsfwLevel" = 0)`)
 		} else {
 			and = append(and, pendingViewerSQL(a, q.ViewerID, browsingLevel))
 		}
-	} else if q.OwnTab && q.ViewerID != 0 {
+	case q.OwnTab && q.ViewerID != 0:
 		// `ownerTab && ownerId`: the owner's own held images (isPersonalized there; TargetUserID already
 		// keeps this page out of the cache).
 		and = append(and, ownerTabSQL(a, q.ViewerID, browsingLevel))
-	} else {
+	default:
 		and = append(and, `i."needsReview" IS NULL`)
 		switch {
 		case !collection:
