@@ -238,23 +238,15 @@ async function trackStorylineModEdit({
   ownerId,
   userId,
   activity,
-  details,
 }: {
   storylineId: number;
-  /** Left out for a moderator-only action, which is recorded on their own storyline too. */
-  ownerId?: number;
+  ownerId: number;
   userId: number;
   activity: StorylineModActivity['activity'];
-  details?: Record<string, string>;
 }) {
   if (userId === ownerId) return;
   try {
-    await trackModActivity(userId, {
-      entityType: 'storyline',
-      entityId: storylineId,
-      activity,
-      details,
-    });
+    await trackModActivity(userId, { entityType: 'storyline', entityId: storylineId, activity });
   } catch (error) {
     logToAxiom({
       name: 'storyline-mod-activity',
@@ -1783,9 +1775,9 @@ export async function moderateStorylineTitle({
 }
 
 /**
- * A moderator clears the title's PG-13 limit for the title they reviewed, and records that text so
- * a repeat check of it leaves the limit off. An edited title is checked afresh. Any takedown, and
- * the text one was lifted for, is left as it is.
+ * A moderator who judges that the title is not about anyone under 18 clears its PG-13 limit. That
+ * text is recorded so a repeat check of it leaves the limit off; an edited title is checked afresh.
+ * Any takedown, and the text one was lifted for, is left as it is.
  */
 export async function clearStorylineTitleLimit({
   id,
@@ -1805,22 +1797,29 @@ export async function clearStorylineTitleLimit({
   if (storyline.title !== reviewedTitle)
     throw throwBadRequestError('The title has changed since it was reviewed');
 
-  const { count } = await dbWrite.storyline.updateMany({
-    where: { id, title: reviewedTitle, minorByScan: true },
-    data: {
-      minorByScan: false,
-      titleLimitClearedTextHash: storylineTitleHash({
-        userId: storyline.userId,
-        title: reviewedTitle,
-      }),
-    },
-  });
-  if (!count) throw throwBadRequestError('The title does not limit this storyline');
-  await trackStorylineModEdit({
-    storylineId: id,
-    userId: moderatorId,
-    activity: 'clearTitleLimit',
-    details: { title: reviewedTitle },
+  // One transaction, so no limit is ever cleared without a record of who cleared it.
+  await dbWrite.$transaction(async (tx) => {
+    const { count } = await tx.storyline.updateMany({
+      where: { id, title: reviewedTitle, minorByScan: true },
+      data: {
+        minorByScan: false,
+        titleLimitClearedTextHash: storylineTitleHash({
+          userId: storyline.userId,
+          title: reviewedTitle,
+        }),
+      },
+    });
+    if (!count) throw throwBadRequestError('The title does not limit this storyline');
+    await trackModActivity(
+      moderatorId,
+      {
+        entityType: 'storyline',
+        entityId: id,
+        activity: 'clearTitleLimit',
+        details: { title: reviewedTitle },
+      },
+      tx
+    );
   });
   return { id };
 }

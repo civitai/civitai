@@ -124,8 +124,8 @@ export function StorylineSettingsForm({
         {onClearTitleLimit && (
           <Group gap="xs" justify="space-between">
             <Text size="xs" c="dimmed" className="min-w-0 flex-1">
-              Moderators: if this title is fine, clear its PG-13 limit. An edited title is checked
-              again.
+              Moderators: clear this PG-13 limit only if the title is not about anyone under 18. If
+              it is, or you can&apos;t tell, leave the limit on. An edited title is checked again.
             </Text>
             <Button
               size="compact-xs"

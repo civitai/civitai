@@ -274,6 +274,30 @@ describe('a moderator takedown and the title scan', () => {
       ]);
     });
 
+    it('does not stand when its activity record fails to write', async () => {
+      await limitingScan();
+      // Writes through `tx` reach the row only on commit; any made outside it reach it at once.
+      w.$transaction.mockImplementationOnce((async (run: (tx: unknown) => Promise<unknown>) => {
+        const draft = { ...row };
+        const result = await run({
+          storyline: {
+            updateMany: async ({ where, data }: { where: Where; data: Row }) => {
+              if (!matches(draft, where)) return { count: 0 };
+              Object.assign(draft, data);
+              return { count: 1 };
+            },
+          },
+          $executeRaw: async () => {
+            throw new Error('insert failed');
+          },
+        });
+        Object.assign(row, draft);
+        return result;
+      }) as never);
+      await expect.soft(clear()).rejects.toThrow('insert failed');
+      expect(row).toMatchObject({ minorByScan: true, titleLimitClearedTextHash: null });
+    });
+
     it('does not cover an edited title', async () => {
       await limitingScan();
       await clear();
