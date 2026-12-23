@@ -18,7 +18,11 @@ vi.mock('$lib/server/skip-runtime', async () => ({
 }));
 vi.mock('$lib/server/db', () => ({ db: {}, dbRead: {} }));
 const guard = vi.hoisted(() => vi.fn());
-vi.mock('$lib/server/vote-limits/runtime', () => ({ voteGate: { guard }, pauseFor: vi.fn() }));
+vi.mock('$lib/server/vote-limits/runtime', () => ({
+  voteGate: { guard },
+  pauseFor: vi.fn(),
+  trippedPauseFor: vi.fn(),
+}));
 vi.mock('$lib/server/image-url', () => ({ imageUrl: (key: string) => key }));
 const liveLimits = vi.hoisted(() => Promise.resolve([{ windowSeconds: 60, max: 2 }]));
 vi.mock('$lib/server/queue/runtime', () => ({

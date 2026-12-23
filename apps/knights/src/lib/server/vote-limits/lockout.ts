@@ -4,7 +4,7 @@ import { voteLock, type VoteLimit } from '../queue/vote-rate';
 import type { Pause, VoteGate } from './gate';
 
 type LockoutDeps = {
-  gate: Pick<VoteGate, 'cooldown' | 'freeze'>;
+  gate: Pick<VoteGate, 'cooldown' | 'freeze' | 'trim'>;
   limits: { load: () => Promise<readonly VoteLimit[]> };
 };
 
@@ -33,4 +33,22 @@ export async function votePause(
   const end = [ledger, floor].reduce<Pause | null>(later, cooldown);
   if (!end || (cooldown && end.until.getTime() <= cooldown.until.getTime())) return end;
   return gate.freeze(userId, now, end);
+}
+
+/**
+ * The pause a vote that tripped a Redis window answers: the ledger's, which dates it from the vote that filled the window,
+ * so a trip ends when a ledger refusal would. `tripped` is the gate's end, kept when the ledger has none.
+ */
+export async function trippedPause(
+  db: Kysely<DB>,
+  userId: number,
+  now: Date,
+  { gate, limits }: LockoutDeps,
+  tripped: Pause
+): Promise<Pause> {
+  const ledger = await voteLock(db, userId, now, await limits.load());
+  if (!ledger) return tripped;
+  return ledger.until.getTime() < tripped.until.getTime()
+    ? gate.trim(userId, now, ledger)
+    : gate.freeze(userId, now, ledger);
 }
