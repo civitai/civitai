@@ -328,10 +328,10 @@ describe('readBlobVerdict', () => {
     });
   });
 
-  it('reads whether the orchestrator counts the blob as AI-generated', async () => {
-    respond(204, { 'X-NSFW-Level': 'PG', 'X-AI-Verdict': 'false' });
+  it('reads the ceiling the blob puts on what is made from it', async () => {
+    respond(204, { 'X-NSFW-Level': 'PG', 'X-Output-NSFW-Ceiling': 'PG13' });
     await expect(readBlobVerdict('https://orchestrator/blob')).resolves.toMatchObject({
-      aiVerdict: false,
+      outputCeiling: 'pg13',
     });
   });
 
