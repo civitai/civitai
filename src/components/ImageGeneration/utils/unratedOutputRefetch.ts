@@ -35,7 +35,7 @@ type CachedWorkflow = {
 
 type UnratedOutput = { workflowId: string; url: string };
 
-export type BlobVerdict = { nsfwLevel?: string; blockedReason?: string };
+export type BlobVerdict = { nsfwLevel?: string; blockedReason?: string; aiVerdict?: boolean };
 
 export function selectUnratedOutputs(workflows: CachedWorkflow[]) {
   const unrated = new Map<string, UnratedOutput>();
@@ -59,7 +59,12 @@ export async function readBlobVerdict(url: string): Promise<BlobVerdict> {
   const blockedReason = response.headers.get('X-Blocked-Reason') ?? undefined;
   if (!response.ok || (!nsfwLevel && !blockedReason))
     throw new Error(`blob verdict unavailable (${response.status})`);
-  return { nsfwLevel, blockedReason };
+  const aiVerdict = response.headers.get('X-AI-Verdict');
+  return {
+    nsfwLevel,
+    blockedReason,
+    aiVerdict: aiVerdict === null ? undefined : aiVerdict === 'true',
+  };
 }
 
 export function createUnratedOutputWatcher({
