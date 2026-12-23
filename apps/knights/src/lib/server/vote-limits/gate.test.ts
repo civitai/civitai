@@ -197,6 +197,15 @@ describe('vote gate counts recorded votes only', () => {
     expect(await gate.guard(7, at(), async () => 'ok')).toMatchObject({ tripped: true });
   });
 
+  it('leaves a window counter that expired before an unrecorded vote released alone', async () => {
+    const { gate, at, clock, get } = setup(limitsOf(3));
+    const entry = await gate.enter(7, at());
+    clock.now += 61_000;
+    if (entry.status === 'open') await entry.release(false);
+    expect(get('knights:vote-limit:{7}:w60')).toBeUndefined();
+    for (let i = 0; i < 3; i++) expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
+  });
+
   it('does not count a vote whose work threw', async () => {
     const { gate, at } = setup(limitsOf(3));
     for (let i = 0; i < 5; i++) {

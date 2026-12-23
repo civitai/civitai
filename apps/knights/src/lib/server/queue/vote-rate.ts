@@ -20,10 +20,7 @@ export async function paceLimits(
 export const DAY_WINDOW_SECONDS = 86400;
 
 const MINUTE_MS = 60_000;
-/**
- * The old game's fixed pauses: filling a window stops voting for this long, counted from the vote that filled it. The
- * ledger and the vote gate both use it, so a pause lasts the same whichever of them catches the vote.
- */
+/** The old game's fixed pauses: filling a window stops voting for this long, counted from the vote that filled it. */
 const PAUSE_MS: Record<number, number> = { 60: 10 * MINUTE_MS, 3600: 60 * MINUTE_MS };
 export const pauseMsOf = (windowSeconds: number) => PAUSE_MS[windowSeconds] ?? windowSeconds * 1000;
 

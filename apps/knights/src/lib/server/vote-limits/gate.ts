@@ -264,9 +264,9 @@ export function createVoteGate({ client, limits, timeoutMs = REDIS_TIMEOUT_MS }:
     enter,
 
     /**
-     * Runs `work` once the gate lets the player through, and frees their slot however it ends. Only a vote `recorded` says
-     * was written (every one, without it) counts toward the windows, as only those count in the ledger. Moderators are
-     * never paced.
+     * Runs `work` once the gate lets the player through, and frees their slot however it ends. A vote that wrote no ledger
+     * row (`recorded` false, or `work` threw) is taken back out of the windows; without `recorded` every vote counts.
+     * Moderators are never paced.
      */
     async guard<T>(
       userId: number,
