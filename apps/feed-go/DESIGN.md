@@ -10014,17 +10014,11 @@ published at or before now, unresolved, `domain` hasSome `[all]` or `[all, domai
 answering `updatedAt.getTime()` or 0. Served here (`sitechrome.LatestBug`) with `LatestBugSQL` on the
 replica, for the same viewers and with the same Cache-Control as the other two routes.
 
-The memo follows Node's createKeyedTtlMemo, one 60 s memo per domain per process. Callers that find it
-expired while a read for the domain is in flight share that one read (single-flight). The answer is kept
-for 60 s from when the read finished. A failure reaches every caller sharing it and is never kept. The
-shared read runs detached from every caller's context (`context.WithoutCancel`), bounded by the request
-budget (`FEED_GO_REQUEST_BUDGET_MS`, `BugDeps.ReadTimeout`), so the caller that started it leaving does
-not fail the others; a caller whose own context ends stops waiting at once.
-
-Go adds one guard Node does not have: a read writes the memo only if no later-started read has already
-written it (a generation number). Node's createTtlMemo keeps a generation counter only for `clear()`.
-The guard is unreachable through `LatestBug`, because single-flight keeps two reads of one domain from
-overlapping; its test builds the overlap by hand.
+As Node's createKeyedTtlMemo: callers share one read per domain (`singleflight.Group.DoChan`, keyed by
+domain); a success is memoized for 60 s from when the read finished, a failure never. The read is
+detached from every caller's context (`context.WithoutCancel`, bounded by the request budget
+`FEED_GO_REQUEST_BUDGET_MS` as `BugDeps.ReadTimeout`), so one caller leaving does not fail the others; a
+caller whose own context ends stops waiting at once.
 
 Handed back: a `domain` outside the enum (`input-invalid`, Node's 400), a Host with a port
 (`bug-latest-host-port`: Node matches the host as sent and has a localhost fallback), `bug-latest-banned`,
