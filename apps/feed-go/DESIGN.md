@@ -10011,13 +10011,29 @@ The footer's bug dot. Node (`bug.router.ts`): `publicProcedure`, `requiredScope:
 getRequestDomainColor(req), the walked color of the Host, not the board color), `edgeCacheIt({ ttl: xs })`
 → getLatestBugUpdate: a per-process memo per domain for 60 s over Prisma's `bug.findFirst` (not disabled,
 published at or before now, unresolved, `domain` hasSome `[all]` or `[all, domain]`, newest `updatedAt`),
-answering `updatedAt.getTime()` or 0. Served here (`sitechrome.LatestBug`) with the same 60 s memo per
-domain per process, `LatestBugSQL` on the replica, the same viewers and Cache-Control as the other two.
+answering `updatedAt.getTime()` or 0. Served here (`sitechrome.LatestBug`) with `LatestBugSQL` on the
+replica, for the same viewers and with the same Cache-Control as the other two routes.
+
+The memo follows Node's createKeyedTtlMemo, one 60 s memo per domain per process. Callers that find it
+expired while a read for the domain is in flight share that one read (single-flight). The answer is kept
+for 60 s from when the read finished. A failure reaches every caller sharing it and is never kept. The
+shared read runs detached from every caller's context (`context.WithoutCancel`), bounded by the request
+budget (`FEED_GO_REQUEST_BUDGET_MS`, `BugDeps.ReadTimeout`), so the caller that started it leaving does
+not fail the others; a caller whose own context ends stops waiting at once.
+
+Go adds one guard Node does not have: a read writes the memo only if no later-started read has already
+written it (a generation number). Node's createTtlMemo keeps a generation counter only for `clear()`.
+The guard is unreachable through `LatestBug`, because single-flight keeps two reads of one domain from
+overlapping; its test builds the overlap by hand.
+
 Handed back: a `domain` outside the enum (`input-invalid`, Node's 400), a Host with a port
 (`bug-latest-host-port`: Node matches the host as sent and has a localhost fallback), `bug-latest-banned`,
 `bug-latest-api-key`, a failed statement (`bug-latest-read`; never memoized). Other input keys are stripped,
-as zod strips them. The SQL is pinned against Postgres by `TestIntegrationLatestBug`; the findFirst
-arguments by the Node golden test.
+as zod strips them. The SQL is pinned against Postgres by `TestIntegrationLatestBug`. The Host-to-color step and the
+Cache-Control are pinned against the REAL route: bug-latest-route.feed-go-golden.test.ts sets each fixture's
+SERVER_DOMAIN_* values, asks getRequestDomainColor for the fixture's Host, runs `bugRouter.getLatest`
+through its middleware chain and builds the header with buildTrpcCacheHeaders; TestSiteChromeGolden loads
+the same values through config.Load and requires the same statement, bytes and Cache-Control.
 
 ### 39.4 Parity evidence and known divergences
 

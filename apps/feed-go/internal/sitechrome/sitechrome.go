@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
@@ -49,7 +50,7 @@ const (
 )
 
 // Reasons are every hand-back reason this package returns, for the route's seeded series.
-var Reasons = []string{ReasonLiveNowRead, ReasonSiteStatusRead, ReasonSiteStatusValue, ReasonBugLatestRead}
+var Reasons = []string{ReasonLiveNowRead, ReasonSiteStatusRead, ReasonSiteStatusValue, ReasonBugLatestRead, ReasonBugLatestUnconfigured}
 
 // Deps reads the cache cluster. Prefix is CACHE_KEY_PREFIX (empty in production; the same prefix the
 // packed reader takes): REDIS_KEYS is prefixed as a whole (applyCacheKeyPrefix).
@@ -169,34 +170,119 @@ const LatestBugTTL = 60 * time.Second
 // ReasonBugLatestRead: the statement failed. Node's findFirst rejects (500); the app answers it.
 const ReasonBugLatestRead = "bug-latest-read"
 
-// BugDeps reads the replica, behind a per-process memo per domain.
+// ReasonBugLatestUnconfigured: a BugDeps without a ReadTimeout.
+const ReasonBugLatestUnconfigured = "bug-latest-unconfigured"
+
+// BugDeps reads the replica, behind a per-process memo per domain with one read in flight per domain
+// (createKeyedTtlMemo / createTtlMemo, src/server/utils/ttl-memoize.ts).
 type BugDeps struct {
 	Replica Querier
+	// ReadTimeout bounds the one shared read of an expiry: the request budget (FEED_GO_REQUEST_BUDGET_MS,
+	// config.Config.RequestBudget), the longest any caller waiting on it is allowed to take. The read runs
+	// detached from every caller's context (context.WithoutCancel), so this is its only bound. Zero: the
+	// route is unconfigured (ReasonBugLatestUnconfigured), never an unbounded read.
+	ReadTimeout time.Duration
 
-	mu   sync.Mutex
-	memo map[string]bugMemo
+	mu      sync.Mutex
+	memo    map[string]bugMemo
+	flights map[string]*bugFlight
+	// gen is bumped per started read; a read writes the memo only when no later-started read has written
+	// it already, so an older answer never replaces a newer one.
+	gen uint64
 }
 
 type bugMemo struct {
 	v     int64
 	until time.Time
+	gen   uint64
+}
+
+// bugFlight is one read in progress; its callers wait on done and share v and err.
+type bugFlight struct {
+	done chan struct{}
+	v    int64
+	err  error
 }
 
 // LatestBug is getLatestBugUpdate({ domain }) at now: the newest qualifying bug's `updatedAt` in epoch
 // milliseconds, 0 when there is none. domain is "" (no color: the statement matches `all` only) or a
-// DomainColor. A successful answer is memoized for LatestBugTTL per domain; a failure is not.
+// DomainColor.
+//
+// As Node's memo: an answer younger than LatestBugTTL is returned as it is; otherwise the callers that
+// arrive while a read for the domain is in flight share that one read (single-flight), so an expiry
+// under load is one statement, not one per caller. A successful read is memoized for LatestBugTTL from
+// when it finished (`expiresAt: now() + ttlMs` after the fetch); a failure is returned to every caller
+// sharing it and never memoized. The read runs detached from every caller's context
+// (context.WithoutCancel of the first caller's, so its values but not its cancellation or deadline)
+// and bounded by d.ReadTimeout: the caller that started it leaving does not fail the others sharing it.
+// A caller whose own context ends while it waits (the first caller included) returns its context's
+// error at once, and the read goes on for the others.
 func LatestBug(ctx context.Context, d *BugDeps, domain string, now time.Time) (int64, error) {
+	if d.ReadTimeout <= 0 {
+		return 0, fallback.New(ReasonBugLatestUnconfigured)
+	}
 	d.mu.Lock()
-	if m, ok := d.memo[domain]; ok && now.Before(m.until) {
+	if m, ok := d.memo[domain]; ok && clock.Now().Before(m.until) {
 		d.mu.Unlock()
 		return m.v, nil
 	}
+	if f, ok := d.flights[domain]; ok {
+		d.mu.Unlock()
+		return waitFlight(ctx, f)
+	}
+	if d.flights == nil {
+		d.flights = map[string]*bugFlight{}
+	}
+	f := &bugFlight{done: make(chan struct{})}
+	d.flights[domain] = f
+	d.gen++
+	gen := d.gen
 	d.mu.Unlock()
+
+	go d.runFlight(context.WithoutCancel(ctx), f, domain, now, gen)
+	return waitFlight(ctx, f)
+}
+
+// waitFlight is one caller's wait on a shared read: its answer, or the caller's own context error.
+func waitFlight(ctx context.Context, f *bugFlight) (int64, error) {
+	select {
+	case <-f.done:
+		return f.v, f.err
+	case <-ctx.Done():
+		return 0, fallback.Wrap(ReasonBugLatestRead, ctx.Err())
+	}
+}
+
+// runFlight sends the read under detached (no caller's cancellation) bounded by d.ReadTimeout, memoizes
+// a success unless a later-started read already wrote the domain, and releases every waiter.
+func (d *BugDeps) runFlight(detached context.Context, f *bugFlight, domain string, now time.Time, gen uint64) {
+	rctx, cancel := context.WithTimeout(detached, d.ReadTimeout)
+	defer cancel()
+	f.v, f.err = readLatestBug(rctx, d.Replica, domain, now)
+
+	d.mu.Lock()
+	if d.flights[domain] == f {
+		delete(d.flights, domain)
+	}
+	if f.err == nil {
+		if m, ok := d.memo[domain]; !ok || m.gen < gen {
+			if d.memo == nil {
+				d.memo = map[string]bugMemo{}
+			}
+			d.memo[domain] = bugMemo{v: f.v, until: clock.Now().Add(LatestBugTTL), gen: gen}
+		}
+	}
+	d.mu.Unlock()
+	close(f.done)
+}
+
+// readLatestBug sends LatestBugSQL once.
+func readLatestBug(ctx context.Context, q Querier, domain string, now time.Time) (int64, error) {
 	domains := []string{"all"}
 	if domain != "" {
 		domains = append(domains, domain)
 	}
-	rows, err := d.Replica.Query(ctx, LatestBugSQL, now.UTC(), domains)
+	rows, err := q.Query(ctx, LatestBugSQL, now.UTC(), domains)
 	if err != nil {
 		return 0, fallback.Wrap(ReasonBugLatestRead, err)
 	}
@@ -212,11 +298,5 @@ func LatestBug(ctx context.Context, d *BugDeps, domain string, now time.Time) (i
 	if err := rows.Err(); err != nil {
 		return 0, fallback.Wrap(ReasonBugLatestRead, err)
 	}
-	d.mu.Lock()
-	if d.memo == nil {
-		d.memo = map[string]bugMemo{}
-	}
-	d.memo[domain] = bugMemo{v: v, until: now.Add(LatestBugTTL)}
-	d.mu.Unlock()
 	return v, nil
 }
