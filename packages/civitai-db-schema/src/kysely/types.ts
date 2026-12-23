@@ -4531,7 +4531,8 @@ export type MembershipGift = {
 export type MembershipWeek1Enrollment = {
   userId: number;
   /**
-   * 'new' (first card membership) | 'idle' (renewed, spent Buzz the month before, inactive days 0-2)
+   * 'new' (no earlier membership found) | 'idle' (renewed, returned or changed plan; spent Buzz the
+   * month before, inactive days 0-2)
    */
   segment: string;
   variant: string;
@@ -7296,10 +7297,6 @@ export type UserMetric = {
   answerAcceptCount: Generated<number>;
   updatedAt: Generated<Timestamp>;
 };
-export type UserNotificationDigest = {
-  userId: number;
-  lastSentAt: Timestamp;
-};
 export type UserNotificationSettings = {
   id: Generated<number>;
   userId: number;
@@ -8061,7 +8058,6 @@ export type DB = {
   UserLink: UserLink;
   UserMembershipOverride: UserMembershipOverride;
   UserMetric: UserMetric;
-  UserNotificationDigest: UserNotificationDigest;
   UserNotificationSettings: UserNotificationSettings;
   UserPaymentConfiguration: UserPaymentConfiguration;
   UserProfile: UserProfile;

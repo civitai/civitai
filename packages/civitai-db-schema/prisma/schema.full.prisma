@@ -5970,9 +5970,9 @@ model UserPushSetting {
   @@id([userId, type])
 }
 
-// Row = email OFF for this notification type. Only types whose processor sets `defaultEmail` send
-// email at all, so absence means ON for those and is meaningless for every other type. Single
-// polarity, like UserPushSetting (the opposite one) — never add an `enabled` column.
+// Row = email OFF for this type. Absence means ON for the types in `emailOptOutTypeList`
+// (utils.notifications.ts) and is meaningless for every other type. Single polarity, like
+// UserPushSetting (the opposite one) — never add an `enabled` column.
 model UserEmailNotificationOptOut {
   userId    Int
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -5982,16 +5982,12 @@ model UserEmailNotificationOptOut {
   @@id([userId, type])
 }
 
-// The weekly missed-notification digest: when each user was last sent one, so a user gets at most
-// one a week and no notification is listed in two of them. RAW SQL ONLY
-// (`notification-digest.service.ts`). Migration `20271117150000_user_notification_digest`, applied
-// by hand; the digest sends nothing while the table is missing.
-// @no-type
 /// One row per member in the week-1 membership nudge test: their arm, what was sent, and which of the
 /// seven days after the grant they were active. Written by the membership-week1-nudge job only.
 model MembershipWeek1Enrollment {
   userId              Int       @id
-  /// 'new' (first card membership) | 'idle' (renewed, spent Buzz the month before, inactive days 0-2)
+  /// 'new' (no earlier membership found) | 'idle' (renewed, returned or changed plan; spent Buzz the
+  /// month before, inactive days 0-2)
   segment             String
   variant             String
   /// `currentPeriodStart` of the membership period that enrolled them.
@@ -6008,6 +6004,11 @@ model MembershipWeek1Enrollment {
   createdAt           DateTime  @default(now())
 }
 
+// The weekly missed-notification digest: when each user was last sent one, so a user gets at most
+// one a week and no notification is listed in two of them. RAW SQL ONLY
+// (`notification-digest.service.ts`). Migration `20271117150000_user_notification_digest`, applied
+// by hand; the digest sends nothing while the table is missing.
+// @no-type
 model UserNotificationDigest {
   userId     Int      @id
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)

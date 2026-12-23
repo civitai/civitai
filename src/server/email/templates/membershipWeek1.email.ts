@@ -15,7 +15,7 @@ export type MembershipWeek1EmailData = {
 } & (
   | {
       kind: 'new';
-      /** The member's own hearted images; null when they have none. */
+      /** The member's hearted-images page; null when they have no hearts or no username. */
       heartsPath: string | null;
       /** Up to three of them, public level only. */
       images: { id: number; url: string }[];
@@ -32,7 +32,7 @@ const contentFor = (data: MembershipWeek1EmailData) => {
       images: [],
       ...generator,
     };
-  const line = 'Remix any image in one tap. Generating costs Buzz.';
+  const line = 'Pick an image and remix it. Generating costs Buzz.';
   if (!data.heartsPath) return { subject: 'Make something today', line, images: [], ...generator };
   return {
     subject: "Make something from what you've hearted",

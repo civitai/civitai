@@ -298,14 +298,14 @@ const GENERATE_PATH = '/generate';
 
 // The bell shows only the message (a notice's `title` is for push), so each message stands alone.
 export const MEMBERSHIP_WEEK1_NOTICES = {
-  picksReady: "Your picks are ready: images you've hearted, one tap to remix.",
-  todaysPicks: "Today's picks: back to what you've hearted. Remix one in a tap.",
+  picksReady: "Your picks are ready to remix: images you've hearted.",
+  todaysPicks: "Today's picks: back to what you've hearted. Pick one to remix.",
   idle: 'Pick up where you left off. The generator is ready when you are.',
 };
 
 type DueNotice = { column: NoticeColumn; day: 1 | 3 | 5; message: string; hearts: boolean };
 
-/** The notice a nudged member is due today, or null. Each has a two-day window, so a missed run catches up. */
+/** The notice an enrolled, nudged member is due today, or null. Each has a two-day window, so a missed run catches up. */
 export function getDueNotice(
   row: { segment: string; grantAt: Date; activeDays: number; activityReadThrough: Date } & Record<
     NoticeColumn,

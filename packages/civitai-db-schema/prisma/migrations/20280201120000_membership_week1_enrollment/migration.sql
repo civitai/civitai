@@ -1,6 +1,6 @@
--- One row per member in the week-1 membership nudge test. Only the membership-week1-nudge job writes
--- it, and that job returns before touching it while its experiment flag is off, so apply this any
--- time before the flag is turned on. Additive: nothing else reads the table.
+-- One row per member in the week-1 membership nudge test. The membership-week1-nudge job writes it
+-- and scripts/experiments/readout.ts reads it. The job returns before touching it while its
+-- experiment flag is off, so apply this any time before the flag is turned on.
 --
 -- No foreign key to "User": adding one locks "User" while it validates.
 CREATE TABLE IF NOT EXISTS "MembershipWeek1Enrollment" (

@@ -48,7 +48,7 @@ export const METRICS = {
   activeDays0to6: { kind: 'mean', label: 'active days in days 0-6' },
   messaged: {
     kind: 'rate',
-    label: 'sent at least one notice or email (both arms are compared whole)',
+    label: 'sent a notice, or an email was attempted (both arms are compared whole)',
   },
   canceled7d: { kind: 'rate', label: 'canceled within 7 days of the grant' },
   emailUnsub: { kind: 'rate', label: 'unsubscribed through the nudge email' },
