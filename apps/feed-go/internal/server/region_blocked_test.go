@@ -129,6 +129,8 @@ func regionServer(t *testing.T, reg *prometheus.Registry, answer bool) (*Server,
 		computeSiteStatusFn:         compute,
 		ServeBugLatest:              true,
 		computeBugLatestFn:          compute,
+		ServeStickerCosmetics:       true,
+		computeStickerCosmeticsFn:   compute,
 	}
 	return s, computes, up
 }

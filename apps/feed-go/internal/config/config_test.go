@@ -1072,6 +1072,23 @@ func TestLoadServeBugLatestDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_SERVE_STICKER_COSMETICS is off unless set to a true value (DESIGN.md §40).
+func TestLoadServeStickerCosmeticsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_STICKER_COSMETICS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeStickerCosmetics != want {
+			t.Errorf("FEED_GO_SERVE_STICKER_COSMETICS=%q -> %v, want %v", in, c.ServeStickerCosmetics, want)
+		}
+	}
+}
+
 // NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN are read under the Node app's names, as they are; unset
 // they are empty (the route is then unconfigured, never a default endpoint).
 func TestLoadNotificationsEndpointAndToken(t *testing.T) {

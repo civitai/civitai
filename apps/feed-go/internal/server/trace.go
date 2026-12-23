@@ -155,6 +155,8 @@ func PublicEndpoint(path string) string {
 		return EndpointSiteStatus
 	case ProcedureBugLatest:
 		return EndpointBugLatest
+	case ProcedureStickerCosmetics:
+		return EndpointStickerCosmetics
 	case ProcedureGenerationData:
 		return EndpointGenerationData
 	case ProcedureAssociated:

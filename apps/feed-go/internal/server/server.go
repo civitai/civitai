@@ -51,6 +51,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
 	"github.com/civitai/civitai/apps/feed-go/internal/sitechrome"
+	"github.com/civitai/civitai/apps/feed-go/internal/stickercosmetics"
 	"github.com/civitai/civitai/apps/feed-go/internal/stickerplacements"
 	"github.com/civitai/civitai/apps/feed-go/internal/storylineposts"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
@@ -612,6 +613,14 @@ type Server struct {
 	// ServeBugLatest is FEED_GO_SERVE_BUG_LATEST (default off): compute `bug.getLatest` on the public
 	// route. Off, every request there is the `bug-latest-off` fallback.
 	ServeBugLatest bool
+	// StickerCosmetics serves the public `cosmetic.getSticker` route with ServeStickerCosmetics
+	// (stickercosmetics.go); nil (or no Cache) = every request there is the
+	// `sticker-cosmetics-unconfigured` fallback.
+	StickerCosmetics *stickercosmetics.Deps
+	// ServeStickerCosmetics is FEED_GO_SERVE_STICKER_COSMETICS (default off): compute
+	// `cosmetic.getSticker` on the public route. Off, every request there is the `sticker-cosmetics-off`
+	// fallback.
+	ServeStickerCosmetics bool
 	// MysteryBoxReader and UserMenuV2Reader read the `mystery-box` and `user-menu-v2` flags per viewer
 	// (user.checkNotifications' box and prize counts); nil = every request there is handed back.
 	MysteryBoxReader UserFlagReader
@@ -1145,6 +1154,8 @@ type Server struct {
 	computeSiteStatusFn func(context.Context, *http.Request) (*computed, error)
 	// computeBugLatestFn replaces computeBugLatest (tests only).
 	computeBugLatestFn func(context.Context, *http.Request) (*computed, error)
+	// computeStickerCosmeticsFn replaces computeStickerCosmetics (tests only).
+	computeStickerCosmeticsFn func(context.Context, *http.Request) (*computed, error)
 	// computeGenerationDataFn replaces computeGenerationData (tests only).
 	computeGenerationDataFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).

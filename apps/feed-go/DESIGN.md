@@ -9996,3 +9996,38 @@ Known divergences, each accepted:
 - an unreadable status value is handed back where Node answers null and evicts it; a bare msgpack nil is
   handed back where Node answers null;
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks (§9).
+
+## 40. `cosmetic.getSticker` (tRPC; served only behind `FEED_GO_SERVE_STICKER_COSMETICS`, default off)
+
+The sticker art behind every sticker overlay and the sticker picker: the second page-chrome slice. Node
+(`cosmetic.router.ts`): `publicProcedure`, `requiredScope: CollectionsRead`, input
+`getStickerCosmeticsSchema` (`{ ids }`, 1 to 100 positive integers) → getStickerCosmetics
+(src/server/services/cosmetic.service.ts): `cosmeticCache.fetch(ids)` (a createCachedObject over
+`packed:caches:cosmetics2:<id>`, ttl a day, an L1 while `COSMETICS_L1` is on), then the entries whose
+`type` is `Sticker`, in ascending id order (the result's integer keys), mapped to `{ id, name, slug, url,
+animated, anchor: parseStickerAnchor(data), contentScale: parseStickerContentScale(data) }` and kept when
+`slug` and `url` are truthy. No edgeCacheIt: createContext's policy (private for a session).
+
+Served (`internal/stickercosmetics`, `computeStickerCosmetics`): an unbatched GET or a batch call, from a
+signed-in session that is not banned or an API key's user (a moderator gets the same answer), when the
+cache answers EVERY distinct id (an entry, or a `{ notFound: true }` marker, left out as Node leaves it).
+Read in one pipeline; nothing is written. Handed back: `sticker-cosmetics-off`,
+`sticker-cosmetics-unconfigured`, `method`, `input-envelope`, `input-invalid` (the schema's 400),
+`input-unknown-key`, `sticker-cosmetics-id` (an id past int4), `sticker-cosmetics-signed-out` (Node's
+signed-out answer gets the public TTL; the client sends signed-out browsers to `/api/trpc`),
+`sticker-cosmetics-banned`, `sticker-cosmetics-api-key` (the scope check is not modelled), `verified-bot`
+and the shared gates, `sticker-cosmetics-miss` (no entry, a debounce marker, an unreadable value, a failed
+read, an entry past its day: Node looks those up and writes them back, so the app answers them and fills
+the entry), `sticker-cosmetics-cache-id` (an entry filed under another id) and `sticker-cosmetics-value`
+(a `type` that is not a string, a `slug`/`url` that is neither a string nor null, an `animated` that is
+neither a boolean nor null, an anchor coordinate at negative zero).
+
+Parity: `testdata/golden/sticker-cosmetics/` (`gen-sticker-cosmetics.mjs`: anchors clamped, centred and
+malformed; ornaments and their content scale; other types; duplicates; notFound markers; null data; an
+empty slug). `src/server/services/__tests__/sticker-cosmetics.feed-go-golden.test.ts` runs the real
+service over the same entries and requires that it never looks anything up; `TestStickerCosmeticsGolden`
+holds the route to the same bytes. Known divergences: Node's L1 (while `COSMETICS_L1` is on) can answer
+an admin edit's previous value for its TTL where this reads Redis; and every miss is handed back, so the
+route's share depends on the cache's hit rate, read from `feed_go_fallback_total{reason="sticker-cosmetics-miss"}`
+before the client flag (not added yet) or a chrome batch includes it.
+

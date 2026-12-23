@@ -54,6 +54,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/server"
 	"github.com/civitai/civitai/apps/feed-go/internal/sitechrome"
+	"github.com/civitai/civitai/apps/feed-go/internal/stickercosmetics"
 	"github.com/civitai/civitai/apps/feed-go/internal/stickerplacements"
 	"github.com/civitai/civitai/apps/feed-go/internal/storylineposts"
 	"github.com/civitai/civitai/apps/feed-go/internal/sysredis"
@@ -1856,6 +1857,9 @@ func run(log *slog.Logger) error {
 		// bug.getLatest: one replica statement per domain per minute (the memo); nothing written.
 		BugLatest:      &sitechrome.BugDeps{Replica: pool},
 		ServeBugLatest: cfg.ServeBugLatest,
+		// cosmetic.getSticker reads the cosmetic cache only; a miss is handed back. Nothing written.
+		StickerCosmetics:      &stickercosmetics.Deps{Cache: packed},
+		ServeStickerCosmetics: cfg.ServeStickerCosmetics,
 		// FEED_GO_USER_CREATOR_SERVE_SSR: a page's user.getCreator prefetch, from the same entry.
 		UserCreatorServeSSR: cfg.UserCreatorServeSSR,
 		// FEED_GO_HIDDEN_PREFS_SERVE_SSR: a page's hiddenPreferences.getHidden prefetch, read from the
@@ -2265,7 +2269,7 @@ func run(log *slog.Logger) error {
 		"read-cache flag read", spaceReadCache != nil)
 	log.Info("public user.checkNotifications", "FEED_GO_SERVE_CHECK_NOTIFICATIONS", cfg.ServeCheckNotifications,
 		"notifications_configured", notificationsCount != nil, "flags_read", mysteryBoxFlag != nil && userMenuV2Flag != nil)
-	log.Info("public page chrome", "FEED_GO_SERVE_LIVE_NOW", cfg.ServeLiveNow, "FEED_GO_SERVE_SITE_STATUS", cfg.ServeSiteStatus, "FEED_GO_SERVE_BUG_LATEST", cfg.ServeBugLatest)
+	log.Info("public page chrome", "FEED_GO_SERVE_LIVE_NOW", cfg.ServeLiveNow, "FEED_GO_SERVE_SITE_STATUS", cfg.ServeSiteStatus, "FEED_GO_SERVE_BUG_LATEST", cfg.ServeBugLatest, "FEED_GO_SERVE_STICKER_COSMETICS", cfg.ServeStickerCosmetics)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
 		"FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", cfg.ResourceSelectServeOfficialPin,
 		"search configured", rawSearch != nil)

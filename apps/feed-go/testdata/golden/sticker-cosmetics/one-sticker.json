@@ -1,0 +1,30 @@
+{
+  "name": "one-sticker",
+  "request": {
+    "input": "{\"json\":{\"ids\":[11],\"authed\":true}}"
+  },
+  "redis": {
+    "packed:caches:cosmetics2:11": {
+      "value": {
+        "id": 11,
+        "name": "cosmetic 11",
+        "type": "Sticker",
+        "data": {
+          "slug": "heart",
+          "url": "https://images.example/heart.png",
+          "animated": true
+        },
+        "source": "Purchase",
+        "flags": 0,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAHomlkC6RuYW1lq2Nvc21ldGljIDExpHR5cGWnU3RpY2tlcqRkYXRh3gADpHNsdWelaGVhcnSjdXJs2SBodHRwczovL2ltYWdlcy5leGFtcGxlL2hlYXJ0LnBuZ6hhbmltYXRlZMOmc291cmNlqFB1cmNoYXNlpWZsYWdzAKhjYWNoZWRBdNb/ayvT4A=="
+    }
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[{\"id\":11,\"name\":\"cosmetic 11\",\"slug\":\"heart\",\"url\":\"https://images.example/heart.png\",\"animated\":true,\"anchor\":null,\"contentScale\":1}],\"meta\":{\"values\":{\"0.anchor\":[\"undefined\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[1],{\\\"id\\\":2,\\\"name\\\":3,\\\"slug\\\":4,\\\"url\\\":5,\\\"animated\\\":6,\\\"anchor\\\":-1,\\\"contentScale\\\":7},11,\\\"cosmetic 11\\\",\\\"heart\\\",\\\"https://images.example/heart.png\\\",true,1]\"}}"
+  }
+}

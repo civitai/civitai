@@ -30,6 +30,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/sitechrome"
+	"github.com/civitai/civitai/apps/feed-go/internal/stickercosmetics"
 	"github.com/civitai/civitai/apps/feed-go/internal/stickerplacements"
 	"github.com/civitai/civitai/apps/feed-go/internal/storylineposts"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
@@ -104,6 +105,8 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 		// A key outside its schema is stripped, as zod strips it.
 		{ProcedureBugLatest, func(s *Server, r *http.Request) error { _, err := s.computeBugLatest(ctx, r); return err },
 			"x", "verified-bot", "other"},
+		{ProcedureStickerCosmetics, func(s *Server, r *http.Request) error { _, err := s.computeStickerCosmetics(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
 	}
 	request := func(procedure, input string) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/trpc/"+procedure+"?input="+url.QueryEscape(input), nil)
@@ -129,6 +132,7 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			GenerationDataRoute: &generationdata.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}, Prefs: &modelfeed.PackedHiddenPrefs{Redis: testkit.NewRedis()}},
 			SiteChrome:          &sitechrome.Deps{Redis: testkit.NewRedis()},
 			BugLatest:           &sitechrome.BugDeps{Replica: &testkit.DB{}},
+			StickerCosmetics:    &stickercosmetics.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}},
 		}
 	}
 	for _, rt := range routes {
@@ -234,6 +238,7 @@ func TestTRPCInputReadersLedger(t *testing.T) {
 		"internal/server/checknotifications.go": 1,
 		"internal/server/generationdata.go":     1,
 		"internal/server/sitechrome.go":         1, // siteChromeGates (system.getLiveNow, system.getSiteStatus, bug.getLatest)
+		"internal/server/stickercosmetics.go":   1,
 	}
 	if !reflect.DeepEqual(vias, want) {
 		t.Errorf("parseTRPCInput callers: %v, want %v", vias, want)
