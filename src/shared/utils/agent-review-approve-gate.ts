@@ -63,7 +63,6 @@ export function agentReviewOverrideRefusal(newest: NewestAgentReview | null | un
     : AGENT_REVIEW_IMPERSONATION_REFUSAL;
 }
 
-/** What Approve says while the gate is `running`. */
 export function agentReviewRunningRefusal(newest: NewestAgentReview | null | undefined): string {
   return impersonationCheckPending(newest)
     ? AGENT_REVIEW_IMPERSONATION_PENDING_REFUSAL
