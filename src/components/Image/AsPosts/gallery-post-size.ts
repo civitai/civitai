@@ -13,8 +13,12 @@ type SizedPost = {
 const POST_HEADER_HEIGHT = 58;
 const CAROUSEL_INDICATORS_HEIGHT = 8;
 
+const isSong = ({ type }: SizedPost['images'][number]) => type === MediaType.audio;
+
 function tallestImage({ images }: SizedPost) {
-  return images.sort((a, b) => {
+  // Sorting in place puts a post's tallest image on its first slide. Songs have no size, so with
+  // one the order would change on every layout: those posts keep the order they were posted in.
+  return (images.some(isSong) ? [...images] : images).sort((a, b) => {
     const aHeight = a.height ?? 0;
     const bHeight = b.height ?? 0;
     const aAspectRatio = aHeight > 0 ? (a.width ?? 0) / aHeight : 0;
@@ -28,7 +32,7 @@ function tallestImage({ images }: SizedPost) {
 
 /** Whether a song, not an image, sets the card's height: none of the post's images is taller than a cover. */
 function sizedBySong(post: SizedPost) {
-  if (!post.images.some((image) => image.type === MediaType.audio)) return false;
+  if (!post.images.some(isSong)) return false;
   return post.images.every((image) => (image.height ?? 0) <= (image.width ?? 0));
 }
 

@@ -38,6 +38,16 @@ describe('gallery card heights', () => {
     const songsOnly = cardHeight([song, song]);
     expect(songsOnly).toBeGreaterThan(COLUMN + 58 + 8);
     expect(cardHeight([image(1600, 800), song])).toBe(songsOnly);
+    expect(cardHeight([image(1000, 1000), song])).toBe(songsOnly);
+  });
+
+  test('laying out a post with a song leaves its slides in the order they were posted', () => {
+    const images = [song, image(1600, 900), { ...song }];
+    const posted = [...images];
+    for (let layout = 0; layout < 3; layout++) {
+      cardHeight(images);
+      expect(images.map((x) => posted.indexOf(x))).toEqual([0, 1, 2]);
+    }
   });
 
   test('a portrait image sets the height of a post it shares with a song', () => {

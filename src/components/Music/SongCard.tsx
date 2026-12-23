@@ -18,6 +18,7 @@ import type { ConnectProps } from '~/components/ImageGuard/ImageGuard2';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import type { DialogState } from '~/components/Dialog/routed-dialog/registry';
 import type { ImagesAsPostImage } from '~/server/controllers/image.controller';
+import { songTitle } from '~/server/services/audio-scan/song-title';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import { useMusicPlayerStore } from '~/store/music-player.store';
 import { formatPlaybackTime } from '~/utils/audio-player';
@@ -53,7 +54,7 @@ type SongDetailState = {
   getDetailState?: () => DialogState<'imageDetail'>;
 };
 
-const songTitle = (data: SongCardData) => songTrack(data).title || UNTITLED_SONG;
+const titleOf = (data: SongCardData) => songTitle(data.metadata) ?? UNTITLED_SONG;
 
 /** The cover with its play button, length and menu. Fills the flex column it is in. */
 export function SongCardCover({
@@ -65,7 +66,7 @@ export function SongCardCover({
   /** Blur the cover by the viewer's browsing levels, as the image cards beside it are. */
   guard?: ConnectProps;
 } & SongDetailState) {
-  const title = songTitle(data);
+  const title = titleOf(data);
   const playing = useMusicPlayerStore((s) => s.current?.id === data.id && s.playing);
   // Optional: the card also renders where no session is mounted.
   const session = useOptionalCivitaiSessionContext();
@@ -162,7 +163,7 @@ export function SongCardDetails({
         getState={getDetailState}
         className={clsx('shrink-0', SONG_CARD_TITLE, songTextBright)}
       >
-        {songTitle(data)}
+        {titleOf(data)}
       </RoutedDialogLink>
       {children}
       <div

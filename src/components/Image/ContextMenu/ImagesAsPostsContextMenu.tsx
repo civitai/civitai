@@ -20,23 +20,16 @@ import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 export function ImagesAsPostsContextMenu({ image }: { image: ImageContextMenuProps['image'] }) {
   return (
     <ImageContextMenuWrapper image={image}>
-      <ImagesAsPostsContextMenuItems image={image} />
+      <LazyImageMenuItems
+        image={image}
+        additionalMenuItems={<GalleryModerationMenuItems image={image} />}
+      />
     </ImageContextMenuWrapper>
   );
 }
 
-function ImagesAsPostsContextMenuItems({ image }: ImageContextMenuProps) {
-  const moderationOptions = useGalleryModerationOptions();
-  return <LazyImageMenuItems image={image} additionalMenuItems={moderationOptions(image)} />;
-}
-
-/** The gallery's own items (pin, showcase, hide), for a menu that is not the image one. */
+/** The gallery's own items: pin, showcase, hide. */
 export function GalleryModerationMenuItems({ image }: Pick<ImageContextMenuProps, 'image'>) {
-  const moderationOptions = useGalleryModerationOptions();
-  return moderationOptions(image);
-}
-
-function useGalleryModerationOptions() {
   const { showModerationOptions, filters, source } = useImagesAsPostsInfiniteContext();
   // Hide-image / pin-post moderation forks per source: Model uses
   // per-modelVersion keyed maps (`useGallerySettings`); Model3D uses a flat
@@ -258,5 +251,5 @@ function useGalleryModerationOptions() {
     );
   };
 
-  return moderationOptions;
+  return moderationOptions(image);
 }

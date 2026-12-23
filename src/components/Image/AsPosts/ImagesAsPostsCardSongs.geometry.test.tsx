@@ -4,6 +4,7 @@ import { renderAtViewport } from '../../../../test/geometry-setup';
 import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 import { BrowsingLevelProvider } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
+import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { ImagesAsPostsCard } from '~/components/Image/AsPosts/ImagesAsPostsCard';
 import { ImagesAsPostsInfiniteProvider } from '~/components/Image/AsPosts/ImagesAsPostsInfiniteProvider';
 import { FeedSongListProvider } from '~/components/Music/FeedSongList';
@@ -41,37 +42,57 @@ const post = (postId: number, images: ReturnType<typeof item>[], extra = {}) =>
   } as unknown as ImagesAsPostModel);
 
 /** `unrendered`: posts the gallery has loaded that are scrolled out of the virtual list. */
-const renderGallery = (posts: ImagesAsPostModel[], unrendered: ImagesAsPostModel[] = []) =>
+const renderGallery = (
+  posts: ImagesAsPostModel[],
+  unrendered: ImagesAsPostModel[] = [],
+  {
+    flags = {},
+    answer = () => undefined,
+  }: {
+    flags?: Partial<FeatureAccess>;
+    answer?: React.ComponentProps<typeof ScriptedTrpcNetwork>['answer'];
+  } = {}
+) =>
   renderAtViewport(
-    <ScriptedTrpcNetwork answer={() => undefined}>
+    <ScriptedTrpcNetwork answer={answer}>
       <SignedOutSessionProvider>
-        <FeatureFlagsProvider flags={{} as FeatureAccess}>
+        <FeatureFlagsProvider flags={flags as FeatureAccess}>
           <BrowsingLevelProvider>
-            <ImagesAsPostsInfiniteProvider
-              value={{
-                source: { kind: 'model', model: { id: 1, user: { id: MODEL_OWNER } } as never },
-                filters: { modelId: 1, modelVersionId: 2 },
-                modelVersions: [],
-                showModerationOptions: true,
-              }}
-            >
-              <FeedSongListProvider
-                name="ACE-Step"
-                images={[...posts, ...unrendered].flatMap((p) => p.images)}
+            <HiddenPreferencesProvider>
+              <ImagesAsPostsInfiniteProvider
+                value={{
+                  source: { kind: 'model', model: { id: 1, user: { id: MODEL_OWNER } } as never },
+                  filters: { modelId: 1, modelVersionId: 2 },
+                  browsingLevel: 1,
+                  modelVersions: [],
+                  showModerationOptions: true,
+                }}
               >
-                {posts.map((data) => (
-                  <div key={data.postId} data-testid={`post-${data.postId}`} style={{ width: 320 }}>
-                    <ImagesAsPostsCard data={data} width={320} height={450} />
-                  </div>
-                ))}
-              </FeedSongListProvider>
-            </ImagesAsPostsInfiniteProvider>
+                <FeedSongListProvider
+                  name="ACE-Step"
+                  images={[...posts, ...unrendered].flatMap((p) => p.images)}
+                >
+                  {posts.map((data) => (
+                    <div
+                      key={data.postId}
+                      data-testid={`post-${data.postId}`}
+                      style={{ width: 320 }}
+                    >
+                      <ImagesAsPostsCard data={data} width={320} height={450} />
+                    </div>
+                  ))}
+                </FeedSongListProvider>
+              </ImagesAsPostsInfiniteProvider>
+            </HiddenPreferencesProvider>
           </BrowsingLevelProvider>
         </FeatureFlagsProvider>
       </SignedOutSessionProvider>
     </ScriptedTrpcNetwork>
   );
 
+const nextSlide = () => {
+  page.getByTestId('post-1').element().querySelector<HTMLElement>('button.right-3')!.click();
+};
 const upNext = () => useMusicPlayerStore.getState().list.map((track) => track.title);
 
 beforeEach(() => useMusicPlayerStore.getState().close());
@@ -103,8 +124,9 @@ describe('songs in a model gallery', () => {
     const title = [...card.querySelectorAll('a')].find((a) => a.textContent === 'Midnight Arcade')!;
     const box = play.element().getBoundingClientRect();
     expect(title.getBoundingClientRect().top).toBeGreaterThan(box.bottom);
-    for (const arrow of card.querySelectorAll('button.right-3, button.left-3'))
-      expect(arrow.getBoundingClientRect().bottom).toBeLessThan(box.top);
+    const arrows = card.querySelectorAll('button.right-3, button.left-3');
+    expect(arrows).toHaveLength(2);
+    for (const arrow of arrows) expect(arrow.getBoundingClientRect().bottom).toBeLessThan(box.top);
 
     await play.click();
     expect(upNext()).toEqual(['Palm Static']);
@@ -145,6 +167,43 @@ describe('songs in a model gallery', () => {
 
     await page.getByRole('button', { name: 'Show', exact: true }).click();
     await expect.element(play).toBeInTheDocument();
+  });
+
+  test('one Show uncovers every song of a carousel post', async () => {
+    const covered = (id: number, title: string) => ({
+      ...item(id, 'audio', title),
+      nsfwLevel: NsfwLevel.XXX,
+    });
+    await renderGallery([post(1, [covered(11, 'Midnight Arcade'), covered(12, 'Palm Static')])]);
+    await expect.element(page.getByText('This song is rated').first()).toBeInTheDocument();
+    expect(page.getByRole('button', { name: /^Play / }).elements()).toHaveLength(0);
+
+    await page.getByRole('button', { name: 'Show', exact: true }).first().click();
+    await expect
+      .element(page.getByRole('button', { name: 'Play Midnight Arcade' }))
+      .toBeInTheDocument();
+    nextSlide();
+    await expect
+      .element(page.getByRole('button', { name: 'Play Palm Static' }))
+      .toBeInTheDocument();
+  });
+
+  test("a song loaded after the post's first slice plays from a list that holds it", async () => {
+    const seed = [item(1, 'audio', 'Midnight Arcade'), item(2, 'audio', 'Palm Static')];
+    const tail = { ...item(3, 'audio', 'Chrome Heart'), postId: 1, userId: 103 };
+    await renderGallery([post(1, seed, { imageCount: 3 })], [], {
+      flags: { galleryLazyPostImages: true },
+      answer: (path) => {
+        if (path === 'hiddenPreferences.getHidden') return {};
+        if (path === 'image.getInfinite') return { items: [tail] };
+      },
+    });
+    nextSlide();
+    nextSlide();
+    await page.getByRole('button', { name: 'Play Chrome Heart' }).click();
+
+    expect(useMusicPlayerStore.getState().current?.title).toBe('Chrome Heart');
+    expect(useMusicPlayerStore.getState().listName).toBe('this post');
   });
 
   test("the song's menu keeps the gallery's own moderation items", async () => {
