@@ -26,8 +26,7 @@ export const agentReportSeveritiesSql = Prisma.sql`ARRAY(
     WHERE jsonb_typeof(f) = 'object'
   )`;
 
-/** How long after a report completes its impersonation check may still be writing. The check makes
- *  one model call with a 45 s timeout, plus image fetches. */
+/** How long after a report completes its impersonation check may still be writing. */
 export const IMPERSONATION_CHECK_WAIT_MINUTES = 5;
 
 /**

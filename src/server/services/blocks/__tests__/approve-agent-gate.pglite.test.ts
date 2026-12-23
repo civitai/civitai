@@ -5,6 +5,7 @@ import {
   AGENT_REPORT_LIST_LIMIT,
   listAgentReports,
 } from '~/server/services/blocks/app-review-report.service';
+import { agentReviewSummariesForRequests } from '~/server/services/blocks/publish-request.service';
 import { checkAgentReviewBeforeApprove } from '~/server/services/blocks/publish-request-holds.service';
 import {
   AGENT_REVIEW_FINDINGS_REFUSAL,
@@ -186,6 +187,19 @@ describe('checkAgentReviewBeforeApprove against real SQL', () => {
 
   it('a running report is refused even with a reason', async () => {
     await expect(check('running', REASON)).rejects.toThrow(AGENT_REVIEW_RUNNING_REFUSAL);
+  });
+});
+
+describe('agentReviewSummariesForRequests against real SQL', () => {
+  it('🔴 the review queue counts a carried-over impersonation record as no result', async () => {
+    const ids = ['clean', 'imp-failed', 'imp-carried-recent', 'imp-carried-old'];
+    const summaries = await agentReviewSummariesForRequests(ids, h.prisma as never);
+    expect(ids.map((id) => summaries.get(id)?.impersonationCheck)).toEqual([
+      'complete',
+      'failed',
+      'pending',
+      'missing',
+    ]);
   });
 });
 
