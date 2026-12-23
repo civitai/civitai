@@ -1,4 +1,5 @@
 import { KNIGHTS_GAME_SETTINGS as GAME } from '@civitai/shared/new-order';
+import { DAY_MS } from '../daily/days';
 import type { StoredSettings } from '../settings/stored';
 
 export type HiddenCheckSettings = {
@@ -22,7 +23,7 @@ export type HiddenCheckSettings = {
 };
 
 /** Least time between a player's answers to the same skill check. */
-export const REPEAT_FLOOR_MS = 2 * 86_400_000;
+export const REPEAT_FLOOR_MS = 2 * DAY_MS;
 
 /** `rate`, `probationShare` and the two skill-check retire rates apply while the moderator Config page stores none; the rest are fixed. */
 export const DEFAULT_HIDDEN_CHECKS: HiddenCheckSettings = {
