@@ -5723,6 +5723,37 @@ unless `FEED_GO_V1_MODELS_SERVE_OWN_LIST` decides a scoped key. Off, each is the
 hand-back it always was. The live shape this closes is a one-item `favorites` (or `hidden`) probe with a
 `?token=` the primary has no row for, which the app answers 401.
 
+**The hand-backs left after the Node deletion (civitai#11218).** The list's Node handler is gone: a
+hand-back reaches the app's thin forwarder, which sends the request here again with
+`X-Feed-Go-No-Handback`, so it ends as the hand-back-off 503 either way. Three of them are answered as
+the deleted handler answered them (read at the parent of #11218's merge commit), each behind its own
+switch, default off:
+
+- **`FEED_GO_V1_MODELS_SERVE_FAVORITES_MISSING`** (`v1-models-own-list-favorites-missing`).
+  getUserBookmarkCollections created a missing Article or Model bookmark collection
+  (ensureBookmarkCollection, which reads the primary first) and the handler listed the Model one's
+  items. Only the Article one missing: the Model list, unchanged by the write. No Model one on the replica
+  nor on the primary: the new collection is empty, so the list is computed over a collection no row has
+  (`v1models.NoFavoritesCollection`, -1; a text query still runs its search rounds). One on the primary
+  only (replica lag), or a failed primary read: still the hand-back. **This service writes nothing**: the
+  collections the app would have created are not created; the answer is the app's, the side effect is
+  not. Needs the primary (`v1models.Deps.Primary`); without one, the hand-back.
+- **`FEED_GO_V1_MODELS_ANSWER_SEARCH_BUSY`** (`v1-models-query`). A text query whose search this
+  service's own guard refused (`ErrSearchRejected`; in the 24 h to 2026-12-23 17:40Z every
+  `v1-models-query` was a `busy` rejection) is the handler's transient-search 503
+  (`{"error":"Model search is temporarily overloaded — please retry."}`, `Cache-Control: no-store`,
+  `Retry-After: 2`, `nodeanswer.V1ModelsSearchOverloaded`). The app made its search and answered only a
+  failed one so; this is the closest answer it gave, not the one it would have given here.
+- **`FEED_GO_V1_MODELS_ANSWER_MALFORMED_KEY`** (`bearer-malformed`). An Authorization bearer holding a
+  tab or a non-ASCII byte (the only bytes outside printable ASCII a header value delivers) is decided as a
+  key with no ApiKey row (class `miss`, `auth.UnknownKey`): the app hashed it like any key and found no
+  row (keys are generated printable ASCII), so no session. With `FEED_GO_V1_ANSWER_UNKNOWN_KEY` that is
+  the signed-out body, and an own list is `noSessionOwnList`'s answer. A `?token=` is not decided so.
+
+`v1-models-key-own-list` (an OAuth client's key or `Access` token, class `uncacheable`, naming an own
+list) is not answered: the handler searched as that key's user under its scope, which needs the user and
+scope read for an uncacheable row as `scopedOwnList` reads a scoped key's.
+
 ### 17.1 What the Node path does
 
 1. **Levels.** `applyDomainFeature` on the raw input (`stripBlockedForNonModerator`, the domain
