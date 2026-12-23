@@ -8,6 +8,7 @@ package modelfeed
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -538,14 +539,14 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	}
 	if v, ok := m["ids"]; ok && p.IDs {
 		in.HasIDs = true
-		if in.IDs, err = commaDelimitedIDs(v, "model-ids"); err != nil {
+		if in.IDs, err = commaDelimitedIDs(v); err != nil {
 			return nil, err
 		}
 	}
 	// `modelVersionIds: commaDelimitedNumberArray().optional()`: the same parse as `ids` (null is [],
 	// "" is [0]); what it does not read is its own reason.
 	if v, ok := m["modelVersionIds"]; ok {
-		if in.ModelVersionIDs, err = commaDelimitedIDs(v, "model-version-ids"); err != nil {
+		if in.ModelVersionIDs, err = commaDelimitedVersionIDs(v); err != nil {
 			return nil, err
 		}
 	}
@@ -804,9 +805,8 @@ func publishedRangeError(from, to time.Time, hasFrom, hasTo bool) error {
 // optional ASCII blanks, an optional sign, decimal digits and blanks), and an empty or blank string
 // (0). Any other element (a fraction, an exponent, a hex or other spelling Number accepts, a string
 // Number reads as NaN, another type), and an id outside int4 (Node binds it; no row holds it), is
-// reason (`model-ids` for `ids`, `model-version-ids` for `modelVersionIds`): Node answered those
-// itself, its 400 included.
-func commaDelimitedIDs(v any, reason string) ([]int, error) {
+// `model-ids`: Node answers those itself, its 400 included.
+func commaDelimitedIDs(v any) ([]int, error) {
 	var elems []any
 	switch t := v.(type) {
 	case nil:
@@ -819,7 +819,7 @@ func commaDelimitedIDs(v any, reason string) ([]int, error) {
 		elems = t
 	default:
 		// A number or an object: stringToArray's `.map` throws in Node.
-		return nil, fallback.Safef(reason, "%T", v)
+		return nil, fallback.Safef("model-ids", "%T", v)
 	}
 	out := make([]int, 0, len(elems))
 	for _, e := range elems {
@@ -828,7 +828,7 @@ func commaDelimitedIDs(v any, reason string) ([]int, error) {
 		case json.Number:
 			n, err := t.Float64()
 			if err != nil {
-				return nil, fallback.Safef(reason, "number")
+				return nil, fallback.Safef("model-ids", "number")
 			}
 			f = n
 		case string:
@@ -839,21 +839,35 @@ func commaDelimitedIDs(v any, reason string) ([]int, error) {
 			case plainInteger.MatchString(s):
 				n, err := strconv.ParseFloat(s, 64)
 				if err != nil {
-					return nil, fallback.Safef(reason, "string")
+					return nil, fallback.Safef("model-ids", "string")
 				}
 				f = n
 			default:
-				return nil, fallback.Safef(reason, "string")
+				return nil, fallback.Safef("model-ids", "string")
 			}
 		default:
-			return nil, fallback.Safef(reason, "%T", e)
+			return nil, fallback.Safef("model-ids", "%T", e)
 		}
 		if f != math.Trunc(f) || f < math.MinInt32 || f > math.MaxInt32 {
-			return nil, fallback.Safef(reason, "range")
+			return nil, fallback.Safef("model-ids", "range")
 		}
 		out = append(out, int(f))
 	}
 	return out, nil
+}
+
+// commaDelimitedVersionIDs is `modelVersionIds` through commaDelimitedIDs: what it does not read is
+// `model-version-ids` (the same loggable detail), not `model-ids`.
+func commaDelimitedVersionIDs(v any) ([]int, error) {
+	ids, err := commaDelimitedIDs(v)
+	if err != nil {
+		var fe *fallback.Error
+		if !errors.As(err, &fe) {
+			return nil, err
+		}
+		return nil, fallback.Safef("model-version-ids", "%s", fe.Safe)
+	}
+	return ids, nil
 }
 
 // plainInteger is a decimal integer JS Number reads as that integer.

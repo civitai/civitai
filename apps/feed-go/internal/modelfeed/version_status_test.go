@@ -2,7 +2,9 @@ package modelfeed
 
 import (
 	"reflect"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -287,5 +289,29 @@ func TestGetAllStatusDraftShowsImageless(t *testing.T) {
 		if got := len(items(t, a)); got != c.want {
 			t.Errorf("viewer %+v: %d imageless items, want %d", c.viewer, got, c.want)
 		}
+	}
+}
+
+// getEffectiveCommercialUse's shown version is the first Published version the feed's version
+// filters keep, `modelVersionIds` among them (`lv.id IN (…)`): the commercial-use clause reads the
+// linked version's base model, not the model's first.
+func TestBuildCommercialUseShownVersionHonoursVersionIDs(t *testing.T) {
+	q := PageQuery{Take: 2, Sort: SortHighestRated, BrowsingLevel: 1, AllowCommercialUse: []string{"Image"},
+		ModelVersionIDs: []int{vsLinked, vsNewest}}
+	stmt := build(t, q)
+	got := norm(stmt.Text)
+	shown := regexp.MustCompile(`SELECT lv\."baseModel" FROM "ModelVersion" lv WHERE lv\."modelId" = m\.id AND lv\.status = 'Published'::"ModelStatus" AND lv\.id = ANY\((\$\d+)::int\[\]\) ORDER BY lv\.index LIMIT 1`)
+	m := shown.FindStringSubmatch(got)
+	if m == nil {
+		t.Fatalf("the shown version is not held to modelVersionIds:\n%s", got)
+	}
+	n, _ := strconv.Atoi(strings.TrimPrefix(m[1], "$"))
+	if v, ok := stmt.Args[n-1].([]int); !ok || !reflect.DeepEqual(v, []int{vsLinked, vsNewest}) {
+		t.Errorf("%s binds %#v, want [%d %d]", m[1], stmt.Args[n-1], vsLinked, vsNewest)
+	}
+	// Without modelVersionIds the shown version is unrestricted (the control).
+	q.ModelVersionIDs = nil
+	if c := norm(build(t, q).Text); strings.Contains(c, `lv.id = ANY(`) {
+		t.Errorf("no modelVersionIds, but the shown version is restricted:\n%s", c)
 	}
 }
