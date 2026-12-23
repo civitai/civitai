@@ -160,6 +160,10 @@ type Input struct {
 	// truthy value falls back): the page is held to the models with a Published version whose
 	// usageControl is Download (civitai#11689).
 	Downloadable bool
+	// DownloadDisabled is `downloadDisabled` (z.boolean().optional()): for a moderator the page is held
+	// to the models with a Published version whose usageControl is not Download; for anyone else it
+	// changes nothing.
+	DownloadDisabled bool
 	// NameQuery is getModelsRaw's `nameQuery` (read only with Ports.CreatorQuery, or for a collection
 	// with no creator Ports.CollectionQuery, otherwise it falls back as `input-query`): a non-empty
 	// `query` beside a creator name (`username || user`) or a `collectionId`, and no `ids`, matched against the model's name in SQL instead of the search index. Query keeps the same
@@ -269,7 +273,7 @@ var (
 		"user", "types", "baseModels", "checkpointType", "allowCommercialUse", "allowDerivatives",
 		"allowDifferentLicense", "allowNoCredit", "earlyAccess", "paidAccess", "hidePaid", "onSale",
 		"fromPlatform", "archived", "fileFormats", "disablePoi", "disableMinor", "excludedTagIds",
-		"excludedUserIds", "collectionId", "collectionTagId", "favorites",
+		"excludedUserIds", "collectionId", "collectionTagId", "favorites", "downloadDisabled",
 	}
 	ignoredKeys = []string{
 		"rating", "excludedModelIds", "excludedImageIds", "collectionItemStatus",
@@ -618,6 +622,14 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 				*f.dst = b
 			}
 		}
+	}
+	// `downloadDisabled: z.boolean().optional()`: present, only a JSON boolean (null included is the 400).
+	if v, ok := m["downloadDisabled"]; ok {
+		b, isBool := v.(bool)
+		if !isBool {
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "downloadDisabled", "downloadDisabled %T", v), "downloadDisabled")
+		}
+		in.DownloadDisabled = b
 	}
 	// `availability: z.enum(Availability).optional()`: present, one of the enum's values (null and ""
 	// are the 400).

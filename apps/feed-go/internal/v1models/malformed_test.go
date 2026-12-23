@@ -72,6 +72,7 @@ var malformedWant = map[string]struct {
 	"isFeatured=true":                              {"v1-models-isFeatured", true},
 	"poiOnly=true":                                 {"v1-models-poiOnly", true},
 	"minorOnly=true":                               {"v1-models-minorOnly", true},
+	"downloadDisabled=true":                        {"v1-models-downloadDisabled", true},
 	"excludedModelIds=1":                           {"v1-models-excludedModelIds", true},
 	"excludedUserIds=1&excludedUserIds=2":          {"v1-models-excludedUserIds", true},
 	"excludedTagIds=5":                             {"v1-models-excludedTagIds", true},
