@@ -326,7 +326,8 @@ func assocCards(ctx context.Context, d *AssocDeps, ids []int, level int, viewer 
 	// `ids` is set, so hidePrivateModels is off: Private versions are listed.
 	items := make([]*feedItem, 0, len(rows))
 	for i := range rows {
-		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, false, face); it != nil {
+		// No `status` on this input: Published versions only.
+		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, false, false, face); it != nil {
 			// getModelsRaw without `include: ['cosmetics']`: `cosmetics[id] ?? null` over {} and
 			// `eventDecorations?.[id] ?? null` over undefined.
 			it.cosmetic, it.decoration = nil, nil

@@ -258,7 +258,7 @@ func TestPortPageHandsBackWhenNotTheOnlyIssue(t *testing.T) {
 		`{"json":{"page":2,"tag":null}}`,
 		`{"json":{"page":2,"pending":true}}`,
 		`{"json":{"page":2,"rating":"x"}}`,
-		`{"json":{"page":2,"status":"Draft"}}`,
+		`{"json":{"page":2,"status":"Nope"}}`,
 		`{"json":{"page":2,"constructor":1}}`,
 		`{"json":{"page":2,"limit":101}}`,
 		`{"json":{"page":2,"limit":"5"}}`,

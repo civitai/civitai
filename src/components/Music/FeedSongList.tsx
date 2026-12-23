@@ -1,7 +1,7 @@
 import { IconPlayerPause, IconPlayerPlay } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
-import { createContext, useCallback, useContext } from 'react';
+import { createContext, useCallback, useContext, useRef } from 'react';
 import { ImagesProvider, useImagesContext } from '~/components/Image/Providers/ImagesProvider';
 import { Tooltip } from '~/components/MantineOverlays';
 import type { SongImage, SongList } from '~/components/MusicPlayer/PostSong';
@@ -23,6 +23,36 @@ const SongListNameContext = createContext<string | undefined>(undefined);
 /** Names the list the songs of the feed below play from ("Next from <name>"). */
 export function SongListNameProvider({ name, children }: { name?: string; children: ReactNode }) {
   return <SongListNameContext.Provider value={name}>{children}</SongListNameContext.Provider>;
+}
+
+const FeedSongsContext = createContext<(() => SongImage[]) | null>(null);
+
+/**
+ * The songs among a feed's `images`, as the list its song cards play from. For a feed with no
+ * `ImagesProvider`, whose batched reads (stickers, hats, storylines) its other cards don't use.
+ */
+export function FeedSongListProvider({
+  name,
+  images,
+  children,
+}: {
+  name: string;
+  images: (SongImage & { type: string })[];
+  children: ReactNode;
+}) {
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
+  const getSongs = useCallback(
+    () => imagesRef.current.filter((image) => image.type === MediaType.audio),
+    []
+  );
+  return (
+    <SongListNameProvider name={name}>
+      <FeedSongsContext.Provider value={getSongs}>
+        <FeedSongsProvider images={images}>{children}</FeedSongsProvider>
+      </FeedSongsContext.Provider>
+    </SongListNameProvider>
+  );
 }
 
 /** A standalone row of songs, played as the list `name` ("Next from <name>"). */
@@ -124,13 +154,14 @@ export function useFeedSongPlays(songId: number): number | undefined {
  */
 export function useFeedSongList() {
   const name = useContext(SongListNameContext) ?? DEFAULT_FEED_SONG_LIST_NAME;
+  const getSongs = useContext(FeedSongsContext);
   const { getImages } = useImagesContext();
   return useCallback(
     (): SongList => ({
       name,
-      songs: (getImages() ?? []).filter((image) => image.type === MediaType.audio),
+      songs: getSongs?.() ?? (getImages() ?? []).filter((image) => image.type === MediaType.audio),
     }),
-    [name, getImages]
+    [name, getSongs, getImages]
   );
 }
 

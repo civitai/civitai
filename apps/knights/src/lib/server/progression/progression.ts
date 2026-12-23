@@ -193,6 +193,8 @@ export async function payOutVotes(
       .set({ xp: sql<number>`"xp" + ${bulk}`, gold: paid ? gold : 0, settledAt: utc(now) })
       .where('itemId', '=', vote.itemId)
       .where('playerId', '=', vote.playerId)
+      // A skill check can be answered again, so item and player alone can name an older row.
+      .where('createdAt', '=', utc(vote.createdAt))
       .execute();
 
     const total = perPlayer.get(vote.playerId) ?? {

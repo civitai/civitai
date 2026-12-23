@@ -8,6 +8,7 @@ package modelfeed
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -48,6 +49,10 @@ var knownPeriods = map[string]bool{"AllTime": true, "Day": true, "Week": true, "
 
 // commercialUses is the CommercialUse enum (packages/civitai-db-schema/src/enums.ts).
 var commercialUses = map[string]bool{"None": true, "Image": true, "RentCivit": true, "Rent": true, "Sell": true, "SellMerge": true}
+
+// modelStatuses is the ModelStatus enum (packages/civitai-db-schema/src/enums.ts).
+var modelStatuses = map[string]bool{"Draft": true, "Training": true, "Published": true, "Scheduled": true,
+	"Unpublished": true, "UnpublishedViolation": true, "GatherInterest": true, "Deleted": true}
 
 // availabilities is the Availability enum (packages/civitai-db-schema/src/enums.ts).
 var availabilities = map[string]bool{"Public": true, "Unsearchable": true, "Private": true, "EarlyAccess": true}
@@ -169,6 +174,19 @@ type Input struct {
 	// `query` beside a creator name (`username || user`) or a `collectionId`, and no `ids`, matched against the model's name in SQL instead of the search index. Query keeps the same
 	// text, as every other reader of `query` reads it. "" = none.
 	NameQuery string
+	// ModelVersionIDs is `modelVersionIds` (commaDelimitedNumberArray, read as `ids` is): a non-empty
+	// list holds the page to the models owning one of those versions, and each card to those versions
+	// (getModelsRaw's `!!modelVersionIds?.length`). Unlike `ids` it never turns hidePrivateModels off.
+	// nil or empty = no filter.
+	ModelVersionIDs []int
+	// Status is `status` (a ModelStatus or a list of them; nil when absent). It is a moderator's filter
+	// only: getModelsRaw's `!sessionUser?.isModerator || !status?.length` keeps everyone else on
+	// Published models and versions (servePage). A list naming Draft also reads the page as `pending`
+	// (`hasDraftModels`) and shows a moderator's or the owner's imageless cards (`includeDrafts`).
+	Status []string
+	// NeedsReview is `needsReview` (booleanString): for a moderator only (`needsReview &&
+	// sessionUser?.isModerator`) the page is held to the models flagged for review.
+	NeedsReview bool
 }
 
 // Ports are the input shapes ported behind their own serve switch, each off by default: off, the
@@ -273,7 +291,8 @@ var (
 		"user", "types", "baseModels", "checkpointType", "allowCommercialUse", "allowDerivatives",
 		"allowDifferentLicense", "allowNoCredit", "earlyAccess", "paidAccess", "hidePaid", "onSale",
 		"fromPlatform", "archived", "fileFormats", "disablePoi", "disableMinor", "excludedTagIds",
-		"excludedUserIds", "collectionId", "collectionTagId", "favorites", "downloadDisabled",
+		"excludedUserIds", "collectionId", "collectionTagId", "favorites", "modelVersionIds", "status",
+		"needsReview", "downloadDisabled",
 	}
 	ignoredKeys = []string{
 		"rating", "excludedModelIds", "excludedImageIds", "collectionItemStatus",
@@ -285,13 +304,15 @@ var (
 // `input-<key>`; `ids` falls back whenever it is present unless its port is on (ParseWith).
 var unsupportedKeys = []string{
 	// Meilisearch (`query`, ported behind Ports.Query), the viewer's engagements (`hidden`, behind
-	// Ports.Hidden) and follows, the new-creators board, id lists,
-	// moderator filters, drafts and pending images, the coverage filter, the featured list, a
-	// published-date range, an availability filter, page-based paging, a price range, the
-	// downloadable filter (behind Ports.Downloadable).
-	"query", "hidden", "followed", "newCreators", "ids", "modelVersionIds", "status",
-	"needsReview", "pending", "supportsGeneration", "isFeatured", "availability", "publishedFrom",
-	"publishedTo", "poiOnly", "minorOnly", "page", "priceMin", "priceMax", "downloadable",
+	// Ports.Hidden) and follows, the new-creators board, the model id list, the moderator's POI and
+	// minor filters, pending images, the coverage filter, the featured list, a published-date range,
+	// an availability filter, page-based paging, a price range, the downloadable filter (behind
+	// Ports.Downloadable). `modelVersionIds`, `status` and `needsReview` are read with no switch
+	// (parsedKeys): model.getAll has had no Node implementation since civitai#11045, so a fallback on
+	// them is a 503, not Node's answer.
+	"query", "hidden", "followed", "newCreators", "ids", "pending", "supportsGeneration", "isFeatured",
+	"availability", "publishedFrom", "publishedTo", "poiOnly", "minorOnly", "page", "priceMin", "priceMax",
+	"downloadable",
 }
 
 // UnsupportedInputKeys are the keys ParseWith falls back on (with every port off) as `input-<key>` (a copy; `ids` among them).
@@ -449,6 +470,11 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if in.Types, err = oneOrMany(m["types"], func(s string) bool { return modelTypes[s] }); err != nil {
 		return nil, schemaRefused(err, "types")
 	}
+	// `status`: z.union([z.enum(ModelStatus), z.enum(ModelStatus).array()]), one value as a list. "" is
+	// not a member (the schema's 400); `[]` stays `[]`, which getModelsRaw reads as no status.
+	if in.Status, err = oneOrMany(m["status"], func(s string) bool { return modelStatuses[s] }); err != nil {
+		return nil, schemaRefused(err, "status")
+	}
 	if in.BaseModels, err = oneOrMany(m["baseModels"], func(string) bool { return true }); err != nil {
 		return nil, schemaRefused(err, "baseModels")
 	}
@@ -478,7 +504,7 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	for key, dst := range map[string]*bool{
 		"earlyAccess": &in.EarlyAccess, "paidAccess": &in.PaidAccess, "hidePaid": &in.HidePaid,
 		"onSale": &in.OnSale, "fromPlatform": &in.FromPlatform, "archived": &in.Archived,
-		"favorites": &in.Favorites,
+		"favorites": &in.Favorites, "needsReview": &in.NeedsReview,
 	} {
 		if *dst, err = booleanString(m[key]); err != nil {
 			return nil, fallback.NewfSafe("input-invalid", fallback.Token(key), "%s: %v", key, err)
@@ -518,6 +544,13 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if v, ok := m["ids"]; ok && p.IDs {
 		in.HasIDs = true
 		if in.IDs, err = commaDelimitedIDs(v); err != nil {
+			return nil, err
+		}
+	}
+	// `modelVersionIds: commaDelimitedNumberArray().optional()`: the same parse as `ids` (null is [],
+	// "" is [0]); what it does not read is its own reason.
+	if v, ok := m["modelVersionIds"]; ok {
+		if in.ModelVersionIDs, err = commaDelimitedVersionIDs(v); err != nil {
 			return nil, err
 		}
 	}
@@ -833,6 +866,20 @@ func commaDelimitedIDs(v any) ([]int, error) {
 		out = append(out, int(f))
 	}
 	return out, nil
+}
+
+// commaDelimitedVersionIDs is `modelVersionIds` through commaDelimitedIDs: what it does not read is
+// `model-version-ids` (the same loggable detail), not `model-ids`.
+func commaDelimitedVersionIDs(v any) ([]int, error) {
+	ids, err := commaDelimitedIDs(v)
+	if err != nil {
+		var fe *fallback.Error
+		if !errors.As(err, &fe) {
+			return nil, err
+		}
+		return nil, fallback.Safef("model-version-ids", "%s", fe.Safe)
+	}
+	return ids, nil
 }
 
 // plainInteger is a decimal integer JS Number reads as that integer.

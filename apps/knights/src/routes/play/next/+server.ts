@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { json } from '@sveltejs/kit';
 import { db } from '$lib/server/db';
-import { openItem, type ItemRef } from '$lib/server/feed-token';
+import { openItem, type OpenedItem } from '$lib/server/feed-token';
 import { getRankAndSmites } from '$lib/server/player-status';
 import { playerPrefs } from '$lib/server/player-prefs';
 import { yesNoConfig } from '$lib/server/yesno/runtime';
@@ -46,7 +46,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
     .getAll('after')
     .slice(-MAX_EXCLUDED)
     .map((token) => openItem(secret, userId, token))
-    .filter((ref): ref is ItemRef => ref !== null);
+    .filter((ref): ref is OpenedItem => ref !== null);
   const skipped = await skippedFor(skipStore, userId);
   // Yes/no questions already handed out that the player has not recorded a vote on (`after` also names skipped and
   // unloadable items, which never get one, so it cannot stand in for this).
@@ -55,7 +55,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
     .getAll('ahead')
     .slice(-MAX_EXCLUDED)
     .map((token) => openItem(secret, userId, token))
-    .filter((ref): ref is ItemRef => ref !== null && !skipped[ref.kind].includes(ref.id));
+    .filter((ref): ref is OpenedItem => ref !== null && !skipped[ref.kind].includes(ref.id));
   const ahead = handedOut.filter((ref) => ref.kind === 'yesno').map((ref) => ref.id);
 
   const wanted = Number.parseInt(url.searchParams.get('count') ?? '1', 10);
