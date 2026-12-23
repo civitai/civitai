@@ -10,6 +10,7 @@ import { constants } from '~/server/common/constants';
 import { IconLayoutGrid, IconPinned, IconPinnedOff } from '@tabler/icons-react';
 import { openVersionShowcaseEditor } from '~/components/Dialog/triggers/version-showcase-editor';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { MediaType } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
 import { showSuccessNotification } from '~/utils/notifications';
 import { ImageContextMenuWrapper } from '~/components/Image/ContextMenu/ContextMenu';
@@ -25,6 +26,17 @@ export function ImagesAsPostsContextMenu({ image }: { image: ImageContextMenuPro
 }
 
 function ImagesAsPostsContextMenuItems({ image }: ImageContextMenuProps) {
+  const moderationOptions = useGalleryModerationOptions();
+  return <LazyImageMenuItems image={image} additionalMenuItems={moderationOptions(image)} />;
+}
+
+/** The gallery's own items (pin, showcase, hide), for a menu that is not the image one. */
+export function GalleryModerationMenuItems({ image }: Pick<ImageContextMenuProps, 'image'>) {
+  const moderationOptions = useGalleryModerationOptions();
+  return moderationOptions(image);
+}
+
+function useGalleryModerationOptions() {
   const { showModerationOptions, filters, source } = useImagesAsPostsInfiniteContext();
   // Hide-image / pin-post moderation forks per source: Model uses
   // per-modelVersion keyed maps (`useGallerySettings`); Model3D uses a flat
@@ -136,13 +148,14 @@ function ImagesAsPostsContextMenuItems({ image }: ImageContextMenuProps) {
     const imageAlreadyHidden = hiddenImageIds.includes(image.id);
     const postAlreadyHidden =
       imageAlreadyHidden || (!!image.postId && hiddenPostIds.includes(image.postId));
+    const noun = image.type === MediaType.audio ? 'song' : 'image';
     const hideImageItems = (
       <>
         <Menu.Item
           key="hide-image-gallery"
           onClick={() => handleUpdateGallerySettings({ imageIds: [image.id] })}
         >
-          {imageAlreadyHidden ? 'Unhide image from gallery' : 'Hide image from gallery'}
+          {imageAlreadyHidden ? `Unhide ${noun} from gallery` : `Hide ${noun} from gallery`}
         </Menu.Item>
         {image.postId ? (
           <Menu.Item
@@ -245,5 +258,5 @@ function ImagesAsPostsContextMenuItems({ image }: ImageContextMenuProps) {
     );
   };
 
-  return <LazyImageMenuItems image={image} additionalMenuItems={moderationOptions(image)} />;
+  return moderationOptions;
 }
