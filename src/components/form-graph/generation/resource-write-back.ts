@@ -4,6 +4,7 @@ import {
 } from '~/components/generation_v2/inputs/resource-select.utils';
 import type { ResourceData } from '~/store/resource-data.store';
 import { asResourceValue } from '~/shared/utils/resource.utils';
+import { withFilePick } from '~/components/generation_v2/inputs/file-pick';
 
 /**
  * The graph reads hydrated data (the checkpoint's base model, a LoRA's sampling mode), but the store
@@ -16,7 +17,7 @@ export function hydratedResourcesPatch(
   function hydrated(value: PartialResourceValue | undefined) {
     if (!value?.id || !needsHydration(value)) return undefined;
     const data = getResourceData(value.id);
-    return data && asResourceValue(data, value.strength);
+    return data && withFilePick(asResourceValue(data, value.strength), value);
   }
   const model = hydrated(state.model as PartialResourceValue | undefined);
   const vae = hydrated(state.vae as PartialResourceValue | undefined);

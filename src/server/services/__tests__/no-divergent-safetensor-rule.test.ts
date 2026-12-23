@@ -4,9 +4,9 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * "A checkpoint needs a SafeTensor weight file" is stated twice and cannot be stated once: the
- * coverage view decides `canGenerate` in SQL, and `checkLoadable` refuses the purchase in
- * TypeScript. Nothing executes the view — the unit suite mocks `$queryRaw` wholesale — so a change
- * to one side is invisible until production disagrees with itself: a Create button on a checkpoint
+ * coverage view decides `canGenerate` in SQL, and `isLoadableWeightFile` (behind `checkLoadable`
+ * and the generator's file choices) decides it in TypeScript. Nothing executes the view — the unit
+ * suite mocks `$queryRaw` wholesale — so a change to one side is invisible until production disagrees with itself: a Create button on a checkpoint
  * the loader then refuses, or a load offered for something coverage has dropped.
  *
  * This is a TEXT guard over a textual property (the same two literals appear on both sides), which
@@ -21,8 +21,8 @@ import { describe, expect, it } from 'vitest';
  */
 
 const repoRoot = path.resolve(__dirname, '../../../..');
-const SERVICE = 'src/server/services/resource-load.service.ts';
-const TYPES_SOURCE = 'src/server/services/resource-residency.service.ts';
+const SERVICE = 'src/server/utils/loadable-weight-file.ts';
+const TYPES_SOURCE = SERVICE;
 const MIGRATIONS = 'packages/civitai-db-schema/prisma/migrations';
 const VIEW_DDL = 'CREATE OR REPLACE VIEW "GenerationCoverage"';
 

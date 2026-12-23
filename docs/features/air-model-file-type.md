@@ -28,8 +28,8 @@ addition to) the `ModelType`. This doc enumerates both vocabularies and the bloc
 | | File | Detail |
 |---|---|---|
 | **Produced** | [`stringifyAIR`](../../src/shared/utils/air.ts) | `type: ModelType` → `typeUrnMap[type] ?? 'unknown'` |
-| Generation panel | [`generation.service.ts` `bringItAllTogether`](../../src/server/services/generation/generation.service.ts) | passes `type: resource.model.type` plus the type of the file `getGenerationFile` chooses |
-| Version → AIR | [`resource-air.ts`](../../src/server/utils/resource-air.ts) (`modelVersionToAir`) | passes the model type plus the file `getGenerationFile` chooses; that file's type can override the segment (`fileTypeUrnMap`) |
+| Generation panel | [`generation.service.ts` `bringItAllTogether`](../../src/server/services/generation/generation.service.ts) | passes `type: resource.model.type` plus the type of the file `resolveGenerationFile` chooses (the user's pick, else `getGenerationFile`'s default; a non-default pick is pinned `@<version>+<fileId>`) |
+| Version → AIR | [`resource-air.ts`](../../src/server/utils/resource-air.ts) (`modelVersionToAir`) | passes the model type plus the file `getGenerationFile` chooses, or the one named by the optional `fileId` argument (pinned `@<version>+<fileId>`); that file's type can override the segment (`fileTypeUrnMap`) |
 | File scanning | [`model-file-scan-air.ts`](../../src/shared/utils/model-file-scan-air.ts) | passes `type: modelType`, no file kind, pinned `@<version>+<fileId>`; the scan submit and the failed-scan bust both build it here so the busted string matches the cached one |
 | Public API | `src/pages/api/v1/model-versions/[id].ts`, `.../mini/[id].ts` | emit AIR in responses |
 | Display | [`ModelURN.tsx`](../../src/components/Model/ModelURN/ModelURN.tsx) | user-facing URN on model pages |

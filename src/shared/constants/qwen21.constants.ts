@@ -28,17 +28,3 @@ export const qwen21VersionIds = {
   standard: getGenerationSettings('Qwen 2.1')?.defaultVersionId,
   turbo: getGenerationSettings(QWEN21_TURBO_BASE_MODEL)?.defaultVersionId,
 } as const;
-
-/**
- * The AIR to submit as `diffusionModel`, or `undefined` for the official 2.1 and 2.1-turbo
- * versions: the orchestrator already holds those weights, and naming them makes it fetch our copy.
- */
-export function qwen21DiffusionModel(
-  model: { id: number } | null | undefined,
-  airs: { getOrThrow: (id: number) => string }
-) {
-  if (!model) return undefined;
-  return model.id === qwen21VersionIds.standard || model.id === qwen21VersionIds.turbo
-    ? undefined
-    : airs.getOrThrow(model.id);
-}

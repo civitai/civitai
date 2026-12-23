@@ -128,7 +128,7 @@ from `external`, so the picker marks both **Ready** and only the live read says 
 `no-divergent-generator-readiness` keeps the derivation single-sourced.
 
 The rest is live, from `resourceLoad.getResidency`: signed-in, ≤50 ids (`RESIDENCY_MAX_IDS`),
-rate-limited, cached 30s per version (`resource-residency.service.ts`) and marked stale for any version
+rate-limited, cached 30s per version (and per file id for a picked file, which only expires) (`resource-residency.service.ts`); a version entry is marked stale for any version
 whose `generatorLoaded` the webhook or the backstop job flips — otherwise the picker card's **Generation** row names
 the pre-change state while the column-driven **Create** badge already shows the new one. That is the
 generator's marks, whose resources do not come from
@@ -331,7 +331,8 @@ The AIR names a version, not a file; the orchestrator resolves the bytes through
 `GET /api/v1/model-versions/mini/<id>`, which serves `getGenerationFile`'s pick — current public
 files, oldest id first, scored by `getPrimaryFile`. That scores each file on format (weight 100),
 size (10), fp (1) and quantType (0.5) against the caller's preferences, defaulting to
-`SafeTensor / pruned / fp16 / Q4_K_M`.
+`SafeTensor / pruned / fp16 / Q4_K_M`. That is the default; a user's pick on the generator card
+overrides it (see **The user's pick** below).
 
 A version published at several precisions — bf16, fp8, int8, int4 — **ties on every one of those**:
 same format, same type, no `size`, and no `fp` matches `fp16`, so each file scores identically and
@@ -365,10 +366,57 @@ Two properties worth keeping:
   choosing across them would move the AIR string the orchestrator caches by. 10 prod versions have
   such a spread (measured 2026-09-29), so the tie-break is scoped to one type and needs no cache bust.
 
-Not addressed: neither the creator nor the user can **choose** which precision is served. The AIR
-already carries `+<fileId>` and the mini endpoint already accepts `modelFileId`, so the plumbing
-exists; only the surface is missing. No owner and no closing condition, so it is recorded here rather
-than filed.
+### The user's pick
+
+That serving order is only the default. When a checkpoint version has two or more files the generator
+may load, and the user may pick, its card in the generator shows a **File** picker, and the queue card
+names the file each run loaded while that file is still one of the version's choices.
+
+- **Which files are choices** — `getGenerationFileChoices` (`src/server/utils/resource-air.ts`):
+  Checkpoints only (a smaller file of a LoRA would drop its `additionalResourceCharge`); the default
+  plus every other current, **Public** file of the default's `ModelFile.type` that
+  `isLoadableWeightFile` accepts (scanned, SafeTensor, no failed scan). Public with no fallback,
+  because the orchestrator reads the mini endpoint with no user. Same type, so a pick never changes the
+  AIR's type segment.
+- **Where a pick can apply** — `versionIdsInStepInputs` (`src/server/services/orchestrator/step-input-versions.ts`):
+  wherever a step input in the orchestrator's whatIf reply names the resource's version.
+  Assumed: the orchestrator uses every AIR a step input names; one it ignored would be its bug.
+  Many engines take no checkpoint though their versions carry weight files (Ideogram, YuE2, LTXV2 and
+  MiniMax H3's hosted versions among them): their inputs carry no checkpoint AIR, so a picked file
+  would have nowhere to go.
+  The quote returns `resources`, each requested version with whether the generation `used` it, and
+  `ResourceSelectInput` shows the File picker only once the latest settled quote says its resource
+  is used. Handlers whose `model` names a build (Boogu, Ernie, Krea 2, Lens, LTXV, MOSS,
+  Qwen 2.1) still send the checkpoint's AIR as `diffusionModel`, picked file or not, so the
+  weights that run are always the selected version's. When that checkpoint's file is not loaded on
+  any worker, the job waits for its download, whereas sending no `diffusionModel` would have run the
+  build's own copy at once.
+  The price can depend on the picked file's precision (MOSS, Krea 2 Turbo), so the quote is
+  requested with the pick.
+- **Who may pick** — `canPickGenerationFile` (`src/server/services/generation/coverage-source.ts`):
+  the version must be covered for the user, and once the coverage expansion is on, a non-member gets a
+  picker only on a live-covered checkpoint. Picking starts that file's own download, which the members
+  gate keeps for members.
+- **The AIR** — only a non-default pick is pinned (`@v+<fileId>`), so picking the default sends the
+  same AIR as no pick. Since 2026-12-18 the orchestrator resolves `@v` and `@v+<defaultFileId>` to
+  one resource (a stale cache entry can still split them until it is invalidated). It plans to make the
+  pinned form canonical, with `@v` resolving to `@v+<defaultFileId>`: the AIR sent stays correct
+  after that, but the webhook and the sync job would then need to read `@v+<defaultFileId>` as the
+  version itself (`unpinnedVersionIdFromAir`).
+- **A pick that is no longer a choice** is cleared by the form once the version's choices load, and
+  refused by whatIf and submit alike with one message — never replaced by the default, because the
+  quote the user saw named the file they picked. A pick on a checkpoint the job does not load is
+  cleared by the form once the quote says so.
+  When the picked file is not resident, whatIf's `preparation` lists the AIR it would download, which
+  shows whether the pin was taken.
+- **Residency** — a picked file has its own residency cache, keyed by file id (`getResidency` in
+  `resource-residency.service.ts`), answered only for files that are one of their version's choices.
+  The card badge and submit's download estimate read that cache; the queue's download poll asks about
+  the same file uncached (`live`). The webhook and the sync job read pinned AIRs as saying nothing
+  about the version's own `generatorLoaded` (`unpinnedVersionIdFromAir`).
+- **Price** — the orchestrator prices the pinned file; the generator's cost re-quotes after a pick.
+
+The creator cannot set a version's default file; that was not built.
 
 ---
 
