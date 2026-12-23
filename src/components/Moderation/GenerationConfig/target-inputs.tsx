@@ -14,7 +14,6 @@ import { useMemo } from 'react';
 import { getBaseModelName, getBaseModelSelectData } from '@civitai/shared/basemodel2';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
-import { UNGATEABLE_BASE_MODELS } from '~/shared/generation/gates';
 import { chunkIds } from '~/utils/array-helpers';
 import { trpc } from '~/utils/trpc';
 
@@ -227,9 +226,7 @@ export type TargetValues = {
 
 /** Base model options by surface; a key already saved but no longer listed stays, to be removed. */
 export function baseModelTargetOptions(attachedKeys: string[]) {
-  const groups = getBaseModelSelectData()
-    .map((g) => ({ ...g, items: g.items.filter((i) => !UNGATEABLE_BASE_MODELS.has(i.value)) }))
-    .filter((g) => g.items.length);
+  const groups = getBaseModelSelectData();
   const listed = new Set(groups.flatMap((g) => g.items.map((i) => i.value)));
   const unlisted = attachedKeys.filter((key) => !listed.has(key));
   return unlisted.length
