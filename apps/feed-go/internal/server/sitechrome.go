@@ -29,9 +29,9 @@ const (
 // The routes' own hand-back reasons (sitechrome's are the package's).
 const (
 	ReasonLiveNowBanned    = "live-now-banned"
-	ReasonLiveNowAPIKey    = "live-now-api-key"
+	ReasonLiveNowAPIKey    = "live-now-api-key" //nolint:gosec // G101: a fallback reason, not a credential
 	ReasonSiteStatusBanned = "site-status-banned"
-	ReasonSiteStatusAPIKey = "site-status-api-key"
+	ReasonSiteStatusAPIKey = "site-status-api-key" //nolint:gosec // G101: a fallback reason, not a credential
 )
 
 var (
