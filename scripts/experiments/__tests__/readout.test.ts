@@ -196,6 +196,7 @@ describe('toWeek1Users', () => {
       [2, [grantAt, grantAt + 60 * DAY]],
     ]),
     spent: new Map([[1, 250]]),
+    generation: new Map([[1, { total: 200, provider: 50 }]]),
     unsubscribed: new Set([2]),
   };
 
@@ -213,6 +214,8 @@ describe('toWeek1Users', () => {
         messaged: 1,
         canceled7d: 0,
         emailUnsub: 0,
+        generationBuzz0to6: 200,
+        providerBuzz0to6: 50,
       },
       {
         renewed: 0,
@@ -221,6 +224,8 @@ describe('toWeek1Users', () => {
         messaged: 0,
         canceled7d: 1,
         emailUnsub: 1,
+        generationBuzz0to6: 0,
+        providerBuzz0to6: 0,
       },
     ]);
   });
@@ -228,5 +233,30 @@ describe('toWeek1Users', () => {
   it('leaves out a member still in their first week', () => {
     const members = [member(1, 'nudge'), member(2, 'control', { grantAt: grantAt + 5 * DAY })];
     expect(toWeek1Users(members, reads, at(8)).map((u) => u.userId)).toEqual([1]);
+  });
+
+  it('pools the provider share over the arm and averages provider Buzz over every member', () => {
+    const generation = new Map([
+      [1, { total: 1000, provider: 100 }],
+      [2, { total: 200, provider: 200 }],
+    ]);
+    const enrolled = [
+      member(1, 'nudge'),
+      member(2, 'nudge'),
+      member(3, 'nudge'),
+      member(4, 'control'),
+    ];
+    const r = buildReadout(
+      'membershipWeek1Nudge',
+      toWeek1Users(enrolled, { ...reads, generation }, at(70))
+    );
+    const [control, nudge] = r.arms;
+    expect(nudge.metrics.providerSpendShare).toMatchObject({ ratio: 0.25 });
+    expect(nudge.metrics.providerBuzz0to6).toMatchObject({ n: 3, mean: 100 });
+    expect(control.metrics.providerSpendShare).toMatchObject({ ratio: null });
+    const text = formatReadout(r);
+    expect(text).toContain('25.00% (300/1200)');
+    expect(text).toContain('n/a (0/0)');
+    expect(r.comparisons.map((c) => c.metric)).not.toContain('providerBuzz0to6');
   });
 });

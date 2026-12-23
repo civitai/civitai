@@ -52,6 +52,15 @@ export const METRICS = {
   },
   canceled7d: { kind: 'rate', label: 'canceled within 7 days of the grant' },
   emailUnsub: { kind: 'rate', label: 'unsubscribed through the nudge email' },
+  generationBuzz0to6: { kind: 'mean', label: 'net generation and training Buzz on days 0-6' },
+  providerBuzz0to6: { kind: 'mean', label: 'net outside-provider Buzz on days 0-6' },
+  // Pooled (sum over sum), so a member who spent nothing has no undefined share of their own.
+  providerSpendShare: {
+    kind: 'ratio',
+    label: 'outside-provider share of generation and training Buzz on days 0-6',
+    numerator: 'providerBuzz0to6',
+    denominator: 'generationBuzz0to6',
+  },
 } as const;
 export type MetricKey = keyof typeof METRICS;
 
@@ -61,6 +70,8 @@ type ReadoutPlan = {
   primary: MetricKey;
   secondary: MetricKey[];
   guardrail: MetricKey[];
+  /** Shown per arm, never compared or tested. The only role a `ratio` metric can have. */
+  reported?: MetricKey[];
   /** Expected share of users per arm, in `experiments[key].variants` order. */
   split: number[];
   readOn: string;
@@ -93,6 +104,7 @@ export const READOUT_PLANS: Record<ExperimentKey, ReadoutPlan> = {
     primary: 'renewed',
     secondary: ['activeDays0to6', 'buzzSpent0to6', 'messaged'],
     guardrail: ['canceled7d', 'emailUnsub'],
+    reported: ['providerBuzz0to6', 'providerSpendShare'],
     split: [0.5, 0.5],
     // Placeholder until the flag-on PR sets the date 40 days after the last grant it will enrol.
     readOn: '2099-01-01',
@@ -111,7 +123,9 @@ export type ExposedUser = {
 
 type ArmMetric =
   | { kind: 'rate'; successes: number; n: number; rate: number; ci: Interval }
-  | { kind: 'mean'; n: number; mean: number; ci: Interval };
+  | { kind: 'mean'; n: number; mean: number; ci: Interval }
+  /** `ratio` is `null` when the arm's denominator is not positive. */
+  | { kind: 'ratio'; numerator: number; denominator: number; ratio: number | null };
 
 export type Readout = {
   exp: ExperimentKey;
@@ -143,8 +157,20 @@ export function buildReadout(
   const metricKeys = [plan.primary, ...plan.secondary, ...plan.guardrail];
 
   const armMetric = (arm: readonly ExposedUser[], metric: MetricKey): ArmMetric => {
+    const def = METRICS[metric];
+    if (def.kind === 'ratio') {
+      const sum = (key: MetricKey) => arm.reduce((total, u) => total + (u.outcomes[key] ?? 0), 0);
+      const numerator = sum(def.numerator);
+      const denominator = sum(def.denominator);
+      return {
+        kind: 'ratio',
+        numerator,
+        denominator,
+        ratio: denominator > 0 ? numerator / denominator : null,
+      };
+    }
     const values = arm.map((u) => u.outcomes[metric] ?? 0);
-    if (METRICS[metric].kind === 'mean') {
+    if (def.kind === 'mean') {
       const m = moments(values);
       const half = 1.96 * Math.sqrt(m.variance / Math.max(m.n, 1));
       return {
@@ -166,10 +192,9 @@ export function buildReadout(
 
   const arms = variants.map((variant) => {
     const arm = byArm.get(variant) ?? [];
-    const metrics = Object.fromEntries(metricKeys.map((m) => [m, armMetric(arm, m)])) as Record<
-      MetricKey,
-      ArmMetric
-    >;
+    const metrics = Object.fromEntries(
+      [...metricKeys, ...(plan.reported ?? [])].map((m) => [m, armMetric(arm, m)])
+    ) as Record<MetricKey, ArmMetric>;
     return { variant, users: arm.length, metrics };
   });
 
@@ -297,11 +322,14 @@ export function toWeek1Users(
   {
     bonuses,
     spent,
+    generation,
     unsubscribed,
   }: {
     /** Unix seconds of each member's Membership bonus rows. */
     bonuses: ReadonlyMap<number, readonly number[]>;
     spent: ReadonlyMap<number, number>;
+    /** Generation and training Buzz net of refunds, and the part on outside-provider workflows. */
+    generation: ReadonlyMap<number, { total: number; provider: number }>;
     unsubscribed: ReadonlySet<number>;
   },
   now: Date
@@ -323,6 +351,8 @@ export function toWeek1Users(
           messaged: m.messaged ? 1 : 0,
           canceled7d: m.canceled7d ? 1 : 0,
           emailUnsub: unsubscribed.has(m.userId) ? 1 : 0,
+          generationBuzz0to6: generation.get(m.userId)?.total ?? 0,
+          providerBuzz0to6: generation.get(m.userId)?.provider ?? 0,
         },
       };
     });
@@ -348,6 +378,11 @@ export function formatReadout(r: Readout, dropped: Record<string, number> = {}):
     lines.push('', `Arm ${arm.variant}: ${arm.users} users`);
     for (const [key, m] of Object.entries(arm.metrics)) {
       const label = METRICS[key as MetricKey].label;
+      if (m.kind === 'ratio') {
+        const share = m.ratio === null ? 'n/a' : pct(m.ratio);
+        lines.push(`  ${label}: ${share} (${m.numerator}/${m.denominator})`);
+        continue;
+      }
       lines.push(
         m.kind === 'rate'
           ? `  ${label}: ${pct(m.rate)} (${m.successes}/${m.n}) CI ${pct(m.ci.low)}..${pct(
@@ -539,6 +574,34 @@ async function loadMembershipUsers({
   return toMembershipUsers(rows, starts);
 }
 
+// `billedUsd` is what an outside provider bills us, and NULL on our own GPUs; the two name rules catch
+// provider steps where it is NULL too. `IN`, not a JOIN: a workflow with several steps would count its
+// Buzz once per step. The table is sorted by `createdAt` alone, so the subquery needs its bounds.
+const WEEK1_GENERATION_QUERY = `
+  SELECT userId, sum(signed) AS total, sumIf(signed, isProvider) AS provider
+  FROM (
+    SELECT toInt64(if(type = 'refund', toAccountId, fromAccountId)) AS userId,
+           toInt64(toUnixTimestamp(date)) AS at,
+           transform(userId, {ids:Array(Int64)}, {grants:Array(Int64)}, toInt64(0)) AS grantAt,
+           if(type = 'refund', -1, 1) * toInt64(amount) AS signed,
+           JSONExtractString(details, 'workflowId') IN (
+             SELECT workflowId FROM orchestration.workflowSteps
+             WHERE createdAt >= toDateTime({firstGrant:Int64} - ${DAY_S})
+               AND createdAt < toDateTime({lastGrant:Int64} + ${8 * DAY_S})
+               AND (billedUsd > 0 OR type = 'video/seedance'
+                    OR positionCaseInsensitive(type, '/fal/') > 0)
+           ) AS isProvider
+    FROM buzzTransactions
+    WHERE date >= toDateTime({firstGrant:Int64})
+      AND date < toDateTime({lastGrant:Int64} + ${7 * DAY_S})
+      AND ((type IN ('generation', 'training') AND toAccountId = 0
+            AND fromAccountId IN {ids:Array(Int64)})
+        OR (type = 'refund' AND fromAccountId = 0 AND toAccountId IN {ids:Array(Int64)}
+            AND JSONExtractString(details, 'workflowId') != ''))
+  )
+  WHERE at >= grantAt AND at < grantAt + ${7 * DAY_S}
+  GROUP BY userId`;
+
 async function loadWeek1NudgeUsers({ ch, params, since, until }: LoaderContext) {
   const members: Week1Member[] = [];
   await withReadOnlyPg(async (pg) => {
@@ -551,7 +614,8 @@ async function loadWeek1NudgeUsers({ ch, params, since, until }: LoaderContext) 
                       WHERE h."userId" = m."userId" AND h."canceledAt" >= m."grantAt"
                         AND h."canceledAt" < m."grantAt" + interval '7 days') AS "canceled7d"
        FROM "MembershipWeek1Enrollment" m
-       WHERE m."grantAt" >= $1::timestamp AND m."grantAt" <= $2::timestamp`,
+       WHERE m."grantAt" >= $1::timestamp AND m."grantAt" <= $2::timestamp
+       ORDER BY m."grantAt"`,
       [`${since} 00:00:00`, `${until} 23:59:59`]
     );
     members.push(...res.rows.map((r) => ({ ...r, grantAt: Number(r.grantAt) })));
@@ -559,6 +623,7 @@ async function loadWeek1NudgeUsers({ ch, params, since, until }: LoaderContext) 
 
   const bonuses = new Map<number, number[]>();
   const spent = new Map<number, number>();
+  const generation = new Map<number, { total: number; provider: number }>();
   const unsubscribed = new Set<number>();
   for (let i = 0; i < members.length; i += 1_000) {
     const batch = members.slice(i, i + 1_000);
@@ -566,6 +631,9 @@ async function loadWeek1NudgeUsers({ ch, params, since, until }: LoaderContext) 
       ...params,
       ids: batch.map((m) => m.userId),
       grants: batch.map((m) => m.grantAt),
+      // The batch is in grant order.
+      firstGrant: batch[0].grantAt,
+      lastGrant: batch[batch.length - 1].grantAt,
     };
     const read = async <T>(query: string) =>
       (await ch.query({ query, query_params, format: 'JSONEachRow' })).json<T>();
@@ -594,6 +662,14 @@ async function loadWeek1NudgeUsers({ ch, params, since, until }: LoaderContext) 
        GROUP BY fromAccountId`
     );
     for (const r of spendRows) spent.set(Number(r.userId), Number(r.spent));
+    const generationRows = await read<{
+      userId: number | string;
+      total: number | string;
+      provider: number | string;
+    }>(WEEK1_GENERATION_QUERY);
+    for (const r of generationRows) {
+      generation.set(Number(r.userId), { total: Number(r.total), provider: Number(r.provider) });
+    }
     // A member gets at most one of these emails, so the template and user identify the send.
     const unsubscribeRows = await read<{ userId: number | string }>(
       `SELECT DISTINCT userId FROM emailEvents
@@ -601,7 +677,7 @@ async function loadWeek1NudgeUsers({ ch, params, since, until }: LoaderContext) 
     );
     for (const r of unsubscribeRows) unsubscribed.add(Number(r.userId));
   }
-  return toWeek1Users(members, { bonuses, spent, unsubscribed }, new Date());
+  return toWeek1Users(members, { bonuses, spent, generation, unsubscribed }, new Date());
 }
 
 const LOADERS: Record<ReadoutPlan['loader'], (ctx: LoaderContext) => Promise<ExposedUser[]>> = {
