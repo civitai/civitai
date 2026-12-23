@@ -12,7 +12,7 @@ async function getDefaultFileIds(versionIds: number[]) {
   const defaults = new Map<number, number>();
   for (const batch of chunk(versionIds, READ_BATCH)) {
     const files = await dbRead.modelFile.findMany({
-      where: { modelVersionId: { in: batch }, replacedAt: null },
+      where: { modelVersionId: { in: batch }, replacedAt: null, deletedAt: null },
       select: { id: true, modelVersionId: true, type: true, metadata: true, visibility: true },
     });
     const byVersion = groupBy(
