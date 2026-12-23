@@ -647,3 +647,26 @@ func TestParityReplaySecretIndependentOfHubFetch(t *testing.T) {
 		})
 	}
 }
+
+// The list's hand-back answers past the Node deletion (civitai#11218): FEED_GO_V1_MODELS_ANSWER_MALFORMED_KEY,
+// _ANSWER_SEARCH_BUSY and _SERVE_FAVORITES_MISSING are each off unless set to a true value, each its own.
+func TestLoadV1ModelsHandBackAnswers(t *testing.T) {
+	names := []string{"FEED_GO_V1_MODELS_ANSWER_MALFORMED_KEY", "FEED_GO_V1_MODELS_ANSWER_SEARCH_BUSY",
+		"FEED_GO_V1_MODELS_SERVE_FAVORITES_MISSING"}
+	get := func(c V1Models) []bool {
+		return []bool{c.AnswerMalformedKey, c.AnswerSearchBusy, c.ServeFavoritesMissing}
+	}
+	for i, name := range names {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			for _, n := range names {
+				t.Setenv(n, "")
+			}
+			t.Setenv(name, in)
+			for j, got := range get(LoadV1Models()) {
+				if w := want && i == j; got != w {
+					t.Errorf("%s=%q: %s -> %v, want %v", name, in, names[j], got, w)
+				}
+			}
+		}
+	}
+}

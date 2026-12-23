@@ -1543,8 +1543,11 @@ func run(log *slog.Logger) error {
 				AnswerInputBool:         mc.AnswerInputBool,
 				AnswerIDs:               mc.AnswerIDs,
 				AnswerQuery:             mc.AnswerQuery,
-				ServeQueryCursor:        mc.ServeQueryCursor,
-				ServeUsernameMiss:       mc.ServeUsernameMiss,
+				// FEED_GO_V1_MODELS_ANSWER_SEARCH_BUSY / _SERVE_FAVORITES_MISSING (off: the old fallback).
+				AnswerSearchBusy:      mc.AnswerSearchBusy,
+				ServeFavoritesMissing: mc.ServeFavoritesMissing,
+				ServeQueryCursor:      mc.ServeQueryCursor,
+				ServeUsernameMiss:     mc.ServeUsernameMiss,
 				// FEED_GO_V1_MODELS_SERVE_TAG_UNICODE: the tag's blocked-name test with JS's lowercasing.
 				ServeTagUnicode: mc.ServeTagUnicode,
 				// The answers to a query or cursor the app certainly refuses (off: the old fallback).
@@ -1979,7 +1982,9 @@ func run(log *slog.Logger) error {
 		V1ModelsServeOwnList: mc.ServeOwnList,
 		// FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION: an own list from a credential with no session.
 		V1ModelsAnswerKeyOwnListNoSession: mc.AnswerKeyOwnListNoSession,
-		RestScopeEnforce:                  mc.RestScopeEnforce,
+		// FEED_GO_V1_MODELS_ANSWER_MALFORMED_KEY: a header bearer still malformed once JS-trimmed read as an unknown key.
+		V1ModelsAnswerMalformedKey: mc.AnswerMalformedKey,
+		RestScopeEnforce:           mc.RestScopeEnforce,
 		// The images route's API keys: the shadow's and the public route's switches, apart.
 		V1ImagesBearerAuth:   mc.ImagesBearerAuth,
 		ServeV1ImagesBearer:  mc.ImagesServeBearer,

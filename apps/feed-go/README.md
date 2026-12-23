@@ -282,6 +282,11 @@ off) read a lone empty `baseModels` as no filter, answer `followed` from a calle
 signed-out search, and compute `fromPlatform`, as the app does (DESIGN.md §16.3).
 `FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION` (default off) answers an own list named by a credential
 that stands for no session as the app's handler does with no user (DESIGN.md §16.16).
+`FEED_GO_V1_MODELS_SERVE_FAVORITES_MISSING`, `_ANSWER_SEARCH_BUSY` and `_ANSWER_MALFORMED_KEY` (default off)
+answer three hand-backs left after the list's Node deletion as the deleted handler did: a `favorites` list
+whose bookmark collections do not exist yet (without the app's write), a text query the search guard
+refused (the app's transient-search 503), and a header bearer still holding a tab or non-ASCII byte once JS-trimmed (an unknown key)
+(DESIGN.md §16.16).
 `FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` and
 `FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING` (default off) read an `ids` part spelled as Number() spells an
 int4 integer, and a `%` not followed by two hex digits, as the app reads them, and
