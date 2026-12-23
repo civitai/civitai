@@ -15,11 +15,6 @@ vi.mock('~/server/services/image.service', () => ({
 }));
 vi.mock('~/server/services/notification.service', () => ({ createNotification: vi.fn() }));
 vi.mock('~/utils/signal-client', () => ({ signalClient: { send: vi.fn(), topicSend: vi.fn() } }));
-// Pins the type/ecosystem gate to a known shape instead of the real basemodel constants.
-vi.mock('~/components/Auction/auction.utils', () => ({
-  getModelTypesForAuction: vi.fn(() => [{ type: 'Checkpoint', baseModels: ['SDXL 1.0'] }]),
-  miscAuctionName: 'Misc',
-}));
 
 import { getMyRecurringBids, moveRecurringBidToLatest } from '~/server/services/auction.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -34,9 +29,9 @@ dbMock.dbWrite.modelVersion.findMany.mockImplementation(async () => [] as unknow
 const auctionBase = {
   id: 10,
   type: 'Model',
-  ecosystem: 'sd1',
-  name: 'SD1',
-  slug: 'sd1',
+  ecosystem: null,
+  name: 'Featured Checkpoints',
+  slug: 'featured-checkpoints',
   description: null,
 };
 
@@ -106,19 +101,34 @@ describe('moveRecurringBidToLatest', () => {
   });
 
   it('skips a newer version that is not commercially available', async () => {
+    // Misc takes any base model, so only the commercial gate skips.
     bidRecurringFindFirst
       .mockResolvedValueOnce(recurringBid({ auctionBase: { ...auctionBase, ecosystem: 'Misc' } }))
       .mockResolvedValueOnce(null);
+    const controlnet = (overrides: Partial<Record<string, unknown>>) =>
+      version({ ...overrides, model: { ...version().model, type: 'Controlnet' } });
     modelVersionFindMany.mockResolvedValue([
-      version({ id: 9, baseModel: 'Flux.2 Klein 9B' }),
-      version({ id: 8, baseModel: 'Flux.3 Klein' }),
-      version({ id: 7, baseModel: 'Ideogram 4.0' }),
-      version({ id: 6, name: 'eligible', baseModel: 'Flux.2 Klein 4B' }),
-      version(),
+      controlnet({ id: 9, baseModel: 'Flux.2 Klein 9B' }),
+      controlnet({ id: 8, baseModel: 'Flux.3 Klein' }),
+      controlnet({ id: 7, baseModel: 'Ideogram 4.0' }),
+      controlnet({ id: 6, name: 'eligible', baseModel: 'Flux.2 Klein 4B' }),
+      controlnet({}),
     ]);
 
     const res = await moveRecurringBidToLatest({ userId: 1, bidId: 100 });
     expect(res.entityId).toBe(6);
+  });
+
+  it('skips a newer checkpoint whose base model the featured-checkpoints auction cannot take', async () => {
+    bidRecurringFindFirst.mockResolvedValueOnce(recurringBid()).mockResolvedValueOnce(null);
+    modelVersionFindMany.mockResolvedValue([
+      version({ id: 9, baseModel: 'SDXL Turbo' }),
+      version({ id: 8, name: 'eligible' }),
+      version(),
+    ]);
+
+    const res = await moveRecurringBidToLatest({ userId: 1, bidId: 100 });
+    expect(res.entityId).toBe(8);
   });
 
   it('errors without writing when the bid is already on the latest eligible version', async () => {

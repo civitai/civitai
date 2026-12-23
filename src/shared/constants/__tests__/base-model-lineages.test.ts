@@ -1,18 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { baseModelKeys, getFamilyBaseModels } from '@civitai/shared/basemodel2';
 import {
+  baseModelLineageByKey,
   baseModelLineages,
   resolvePreferredBaseModels,
 } from '~/shared/constants/base-model-lineages';
-import {
-  baseModelRecords,
-  ecosystemByKey,
-  ecosystems,
-} from '~/shared/constants/basemodel.constants';
 
 const names = (key: string) => resolvePreferredBaseModels([key]).baseModels;
 
 describe('base-model lineages', () => {
-  it('Flux covers every Flux ecosystem, including the Flux.2 Klein children', () => {
+  it('Flux covers every Flux surface, including the Flux.2 Klein builds', () => {
     expect(names('flux')).toEqual(
       expect.arrayContaining(['Flux.1 D', 'Flux.1 Krea', 'Flux.2 Klein 9B', 'Flux.3 Klein'])
     );
@@ -28,24 +25,27 @@ describe('base-model lineages', () => {
     expect(names('illustrious')).toEqual(['Illustrious']);
   });
 
-  it('a family lineage takes every ecosystem in that family, so a new one needs no edit', () => {
-    const flux = baseModelLineages.find((l) => l.key === 'flux');
-    const inFamily = ecosystems.filter((e) => e.familyId === 1).map((e) => e.key);
+  it('a family lineage takes every base model in that family, so a new one needs no edit', () => {
+    const inFamily = getFamilyBaseModels('family:1');
     expect(inFamily.length).toBeGreaterThan(1);
-    expect(flux?.ecosystems.map((e) => e.key).sort()).toEqual(inFamily.sort());
+    expect(names('flux').sort()).toEqual([...inFamily].sort());
   });
 
   it('an ecosystem no lineage claims is offered on its own', () => {
     expect(names('eco:Chroma')).toEqual(['Chroma']);
   });
 
+  // Users have saved these keys; a rename would silently drop their preference.
+  it("keeps the old ecosystem keys users saved, with their surface's builds", () => {
+    expect(baseModelLineageByKey.get('eco:Anima')?.baseModels).toEqual(['Anima', 'Anima Turbo']);
+    expect(baseModelLineageByKey.has('eco:MossImage')).toBe(true);
+    expect(baseModelLineageByKey.has('eco:Other')).toBe(true);
+  });
+
   it('every base model is in exactly one lineage', () => {
     const seen = baseModelLineages.flatMap((l) => l.baseModels);
     expect(new Set(seen).size).toBe(seen.length);
-    const withEcosystem = baseModelRecords.filter((m) =>
-      [...ecosystemByKey.values()].some((e) => e.id === m.ecosystemId)
-    );
-    expect(seen.length).toBe(withEcosystem.length);
+    expect([...seen].sort()).toEqual([...baseModelKeys].sort());
   });
 
   it('hidden base models stay in their lineage: models published on them before still count', () => {

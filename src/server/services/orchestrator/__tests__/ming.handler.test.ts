@@ -12,7 +12,7 @@ const ext: GenerationCtx = {
   gateRules: [],
 };
 /**
- * The locked default from `ecosystemSettings` → ECO.Ming. Written out rather than imported: the
+ * Ming's locked default checkpoint (its generation row in data.ts). Written out rather than imported: the
  * point is that changing which version the generator bills against has to be deliberate.
  */
 const mingVersionId = 3355635;

@@ -1,115 +1,110 @@
 import { describe, expect, it } from 'vitest';
-import { ecosystems } from '~/shared/constants/basemodel.constants';
-import { getWorkflowsForEcosystem } from '~/shared/generation/config/workflows';
+import { baseModelKeys, isSupported } from '@civitai/shared/basemodel2';
+import { getWorkflowsFor } from '~/shared/generation/config/workflow-availability';
 import { getImagesLimit } from '../images-limit';
 
 /**
- * Every ecosystem that answers `getImagesLimit` for at least one of its workflows, frozen by
- * name. The count assertion below catches a pair that stops answering; this catches it by
- * NAME, which is the difference between "something was lost" and knowing what.
+ * Every generating base model that answers `getImagesLimit` for at least one of its workflows,
+ * frozen by key. The count assertion below catches a pair that stops answering; this catches it
+ * by KEY, which is the difference between "something was lost" and knowing what.
  *
- * A new ecosystem does not belong here until it has an image-taking workflow — adding one
+ * A new base model does not belong here until it has an image-taking workflow — adding one
  * is additive and no assertion fails.
  */
-const ECOSYSTEMS_WITH_A_LIMIT: string[] = [
-  'Ace',
+const BASE_MODELS_WITH_A_LIMIT: string[] = [
+  'ACE Audio',
   'Anima',
-  'AuraFlow',
+  'Anima Turbo',
   'Boogu',
+  'Boogu Turbo',
   'Chroma',
-  'CogVideoX',
   'Ernie',
-  'Flux1',
-  'Flux1Kontext',
-  'Flux2',
-  'Flux2Klein_4B',
-  'Flux2Klein_4B_base',
-  'Flux2Klein_9B',
-  'Flux2Klein_9B_base',
-  'Flux3',
-  'Flux3Klein',
-  'Flux3Klein_base',
-  'Flux3Video',
-  'FluxKrea',
-  'GeminiOmni',
+  'Ernie Turbo',
+  'Fibo 2.0',
+  'Fibo 2.0 Turbo',
+  'Flux 3 Video',
+  'Flux.1 D',
+  'Flux.1 Kontext',
+  'Flux.1 Krea',
+  'Flux.1 S',
+  'Flux.2 D',
+  'Flux.2 Klein 4B',
+  'Flux.2 Klein 4B-base',
+  'Flux.2 Klein 9B',
+  'Flux.2 Klein 9B-base',
+  'Flux.3',
+  'Flux.3 Klein',
+  'Flux.3 Klein-base',
+  'Gemini Omni',
   'Grok',
-  'Haiper',
   'HappyHorse',
   'HappyWan',
   'HiDream',
   'HiDream-O1',
-  'Hunyuan3D',
-  'HyDit1',
-  'HyV1',
-  'Ideogram',
+  'Hunyuan Video',
+  'Ideogram 4.5',
+  'Ideogram 4.6',
   'Illustrious',
-  'Imagen4',
   'Kling',
-  'Kolors',
-  'Krea2',
-  'Krea3',
-  'LTXV',
+  'Krea 2',
+  'Krea 2 Turbo',
+  'Krea 3',
+  'LTXV 2.3',
+  'LTXV 2.5',
   'LTXV2',
-  'LTXV23',
-  'LTXV25',
   'Lens',
-  'Lightricks',
-  'Lumina',
+  'Lens Turbo',
   'MAI',
+  'MOSS Image',
+  'MOSS Image Turbo',
   'MageFlow',
-  'Ming',
-  'MingLayer',
-  'MiniMaxH3',
-  'MiniMaxH3Image',
-  'MiniMaxMusic3',
-  'MuseImage',
-  'MuseVideo',
-  'NanoBanana',
+  'MageFlow Turbo',
+  'Ming Image Design 0.1',
+  'MiniMax H3',
+  'MiniMax H3 Image',
+  'MiniMax Music 3',
+  'Muse Image',
+  'Muse Video',
+  'Nano Banana',
   'NoobAI',
-  'ODOR',
   'OpenAI',
-  'Other',
-  'PixArtA',
-  'PixArtE',
   'Pixal3D',
-  'PlaygroundV2',
   'PolyGen',
   'Pony',
-  'PonyV7',
+  'Pony V7',
   'Qwen',
-  'Qwen2',
-  'Qwen21',
-  'Qwen3',
-  'SCascade',
-  'SD1',
-  'SD2',
-  'SD3',
-  'SD3_5M',
-  'SDXL',
-  'SDXLDistilled',
-  'SVD',
+  'Qwen 2',
+  'Qwen 2.1',
+  'Qwen 3',
+  'SD 1.4',
+  'SD 1.5',
+  'SD 1.5 Hyper',
+  'SD 1.5 LCM',
+  'SDXL 0.9',
+  'SDXL 1.0',
+  'SDXL 1.0 LCM',
+  'SDXL Hyper',
+  'SDXL Lightning',
+  'Seed Audio',
   'Seedance',
   'Seedream',
   'Sonilo',
-  'Sora2',
-  'Trellis2',
+  'Trellis.2',
   'Tripo',
   'Upscaler',
-  'Veo3',
-  'Vidu',
-  'WanImage27',
-  'WanVideo',
-  'WanVideo-22-I2V-A14B',
-  'WanVideo-22-T2V-A14B',
-  'WanVideo-22-TI2V-5B',
-  'WanVideo-25-I2V',
-  'WanVideo-25-T2V',
-  'WanVideo14B_I2V_480p',
-  'WanVideo14B_I2V_720p',
-  'WanVideo14B_T2V',
-  'WanVideo1_3B_T2V',
-  'WanVideo27',
-  'WanVideo30',
+  'Veo 3',
+  'Vidu Q1',
+  'Wan Image 2.7',
+  'Wan Video 14B i2v 480p',
+  'Wan Video 14B i2v 720p',
+  'Wan Video 14B t2v',
+  'Wan Video 2.2 I2V-A14B',
+  'Wan Video 2.2 T2V-A14B',
+  'Wan Video 2.2 TI2V-5B',
+  'Wan Video 2.5 I2V',
+  'Wan Video 2.5 T2V',
+  'Wan Video 2.7',
+  'Wan Video 3.0',
   'YuE2',
   'ZImageBase',
   'ZImageTurbo',
@@ -117,7 +112,7 @@ const ECOSYSTEMS_WITH_A_LIMIT: string[] = [
 
 /**
  * `getImagesLimit` is a PROBE, not a table — it instantiates the hub for an
- * (ecosystem, workflow) pin and reads the `images` field's meta. So its answers can
+ * (base model, workflow) pin and reads the `images` field's meta. So its answers can
  * change without anyone editing a limit: a change to `probeFieldMeta`'s pin guard
  * moves them wholesale.
  *
@@ -126,23 +121,24 @@ const ECOSYSTEMS_WITH_A_LIMIT: string[] = [
  * which is the review such a change deserves.
  */
 const NON_DEFAULT_LIMITS: Array<[string, string, number, number]> = [
-  ['Ace', 'txt2music', 0, 1],
-  ['Fibo2', 'img2img:edit', 1, 16],
-  ['Flux2', 'img2img:edit', 1, 7],
-  ['Flux2Klein_4B_base', 'img2img:edit', 1, 7],
-  ['Flux2Klein_4B', 'img2img:edit', 1, 7],
-  ['Flux2Klein_9B_base', 'img2img:edit', 1, 4],
-  ['Flux2Klein_9B', 'img2img:edit', 1, 4],
-  ['Flux3', 'img2img:edit', 1, 10],
-  ['Flux3Klein', 'img2img:edit', 1, 10],
-  ['Flux3Klein_base', 'img2img:edit', 1, 10],
-  ['Flux3Video', 'img2vid', 1, 2],
-  ['Flux3Video', 'img2vid:first-last', 1, 2],
-  ['Flux3Video', 'img2vid:ref2vid', 1, 8],
+  ['ACE Audio', 'txt2music', 0, 1],
+  ['Fibo 2.0 Turbo', 'img2img:edit', 1, 16],
+  ['Fibo 2.0', 'img2img:edit', 1, 16],
+  ['Flux 3 Video', 'img2vid', 1, 2],
+  ['Flux 3 Video', 'img2vid:first-last', 1, 2],
+  ['Flux 3 Video', 'img2vid:ref2vid', 1, 8],
+  ['Flux.2 D', 'img2img:edit', 1, 7],
+  ['Flux.2 Klein 4B', 'img2img:edit', 1, 7],
+  ['Flux.2 Klein 4B-base', 'img2img:edit', 1, 7],
+  ['Flux.2 Klein 9B', 'img2img:edit', 1, 4],
+  ['Flux.2 Klein 9B-base', 'img2img:edit', 1, 4],
+  ['Flux.3 Klein', 'img2img:edit', 1, 10],
+  ['Flux.3 Klein-base', 'img2img:edit', 1, 10],
+  ['Flux.3', 'img2img:edit', 1, 10],
+  ['Gemini Omni', 'img2vid', 1, 2],
+  ['Gemini Omni', 'img2vid:first-last', 1, 2],
+  ['Gemini Omni', 'img2vid:ref2vid', 3, 6],
   ['Grok', 'img2img:edit', 1, 7],
-  ['GeminiOmni', 'img2vid', 1, 2],
-  ['GeminiOmni', 'img2vid:first-last', 1, 2],
-  ['GeminiOmni', 'img2vid:ref2vid', 3, 6],
   ['Grok', 'img2vid:ref2vid', 1, 7],
   ['HappyHorse', 'img2vid:ref2vid', 1, 9],
   ['HappyHorse', 'vid2vid:edit', 1, 9],
@@ -151,66 +147,70 @@ const NON_DEFAULT_LIMITS: Array<[string, string, number, number]> = [
   ['HappyWan', 'img2vid:ref2vid', 1, 50],
   ['HappyWan', 'vid2vid:edit', 0, 50],
   ['HiDream-O1', 'img2img:edit', 1, 4],
-  ['Ideogram', 'img2img:edit', 1, 5],
+  ['Ideogram 4.5', 'img2img:edit', 1, 5],
+  ['Ideogram 4.6', 'img2img:edit', 1, 5],
   ['Kling', 'img2vid:ref2vid', 1, 7],
   ['Kling', 'vid2vid:edit', 1, 10],
-  ['Krea2', 'img2img:edit', 1, 2],
-  ['Krea3', 'img2img:edit', 1, 6],
-  ['MiniMaxH3Image', 'img2img:edit', 1, 16],
+  ['Krea 2 Turbo', 'img2img:edit', 1, 2],
+  ['Krea 2', 'img2img:edit', 1, 2],
+  ['Krea 3', 'img2img:edit', 1, 6],
+  ['LTXV 2.3', 'img2vid', 1, 2],
+  ['LTXV 2.3', 'img2vid:first-last', 1, 2],
+  ['LTXV 2.5', 'img2vid', 1, 2],
+  ['LTXV 2.5', 'img2vid:first-last', 1, 2],
   ['LTXV2', 'img2vid', 1, 2],
   ['LTXV2', 'img2vid:first-last', 1, 2],
-  ['LTXV23', 'img2vid', 1, 2],
-  ['LTXV23', 'img2vid:first-last', 1, 2],
-  ['LTXV25', 'img2vid', 1, 2],
-  ['LTXV25', 'img2vid:first-last', 1, 2],
-  ['MageFlow', 'img2img:edit', 1, 3],
   ['MAI', 'img2img:edit', 1, 5],
-  ['Ming', 'img2img:edit', 1, 3],
-  ['MiniMaxH3', 'img2vid', 1, 2],
-  ['MiniMaxH3', 'img2vid:first-last', 1, 2],
-  ['MiniMaxH3', 'img2vid:ref2vid', 1, 9],
-  ['MiniMaxMusic3', 'txt2music', 0, 1],
-  ['MuseImage', 'img2img:edit', 1, 4],
-  ['MuseVideo', 'img2vid:ref2vid', 1, 20],
-  ['MuseVideo', 'vid2vid:edit', 0, 20],
-  ['MuseVideo', 'vid2vid:extend', 0, 20],
-  ['NanoBanana', 'img2img:edit', 1, 7],
+  ['MageFlow Turbo', 'img2img:edit', 1, 3],
+  ['MageFlow', 'img2img:edit', 1, 3],
+  ['Ming Image Design 0.1', 'img2img:edit', 1, 3],
+  ['MiniMax H3 Image', 'img2img:edit', 1, 16],
+  ['MiniMax H3', 'img2vid', 1, 2],
+  ['MiniMax H3', 'img2vid:first-last', 1, 2],
+  ['MiniMax H3', 'img2vid:ref2vid', 1, 9],
+  ['MiniMax Music 3', 'txt2music', 0, 1],
+  ['Muse Image', 'img2img:edit', 1, 4],
+  ['Muse Video', 'img2vid:ref2vid', 1, 20],
+  ['Muse Video', 'vid2vid:edit', 0, 20],
+  ['Muse Video', 'vid2vid:extend', 0, 20],
+  ['Nano Banana', 'img2img:edit', 1, 7],
   ['OpenAI', 'img2img:edit', 1, 7],
+  ['Qwen 2', 'img2img:edit', 1, 3],
+  ['Qwen 2.1', 'img2img:edit', 1, 10],
+  ['Qwen 2.1 Turbo', 'img2img:edit', 1, 10],
+  ['Qwen 3', 'img2img:edit', 1, 3],
   ['Qwen', 'img2img:edit', 1, 3],
-  ['Qwen2', 'img2img:edit', 1, 3],
-  ['Qwen21', 'img2img:edit', 1, 10],
-  ['Qwen3', 'img2img:edit', 1, 3],
-  ['SeedAudio', 'txt2music', 0, 1],
   ['Seedance', 'img2vid:ref2vid', 1, 9],
   ['Seedream', 'img2img:edit', 1, 7],
+  ['Seed Audio', 'txt2music', 0, 1],
   ['Sonilo', 'txt2music', 0, 1],
   ['Tripo', 'img2model3d', 1, 4],
   ['Upscaler', 'img2img:upscale', 1, 10],
-  ['Veo3', 'img2vid:ref2vid', 1, 3],
-  ['Vidu', 'img2vid', 1, 2],
-  ['Vidu', 'img2vid:first-last', 1, 2],
-  ['Vidu', 'img2vid:ref2vid', 1, 7],
-  ['WanImage27', 'img2img:edit', 1, 5],
-  ['WanVideo27', 'img2vid', 1, 2],
-  ['WanVideo27', 'img2vid:first-last', 1, 2],
-  ['WanVideo27', 'img2vid:ref2vid', 1, 5],
-  ['WanVideo30', 'img2vid', 1, 2],
-  ['WanVideo30', 'img2vid:first-last', 1, 2],
+  ['Veo 3', 'img2vid:ref2vid', 1, 3],
+  ['Vidu Q1', 'img2vid', 1, 2],
+  ['Vidu Q1', 'img2vid:first-last', 1, 2],
+  ['Vidu Q1', 'img2vid:ref2vid', 1, 7],
+  ['Wan Image 2.7', 'img2img:edit', 1, 5],
+  ['Wan Video 2.7', 'img2vid', 1, 2],
+  ['Wan Video 2.7', 'img2vid:first-last', 1, 2],
+  ['Wan Video 2.7', 'img2vid:ref2vid', 1, 5],
+  ['Wan Video 3.0', 'img2vid', 1, 2],
+  ['Wan Video 3.0', 'img2vid:first-last', 1, 2],
   ['YuE2', 'txt2music', 0, 1],
 ];
 
 describe('getImagesLimit', () => {
   const pairs: Array<[string, string]> = [];
-  for (const eco of ecosystems) {
-    for (const w of getWorkflowsForEcosystem(eco.id)) pairs.push([eco.key, w.graphKey]);
+  for (const key of baseModelKeys.filter((k) => isSupported(k, 'generation'))) {
+    for (const w of getWorkflowsFor(key)) pairs.push([key, w.graphKey]);
   }
 
   it('walks a meaningful number of pairs', () => {
     expect(pairs.length).toBeGreaterThan(200);
   });
 
-  it.each(NON_DEFAULT_LIMITS)('%s/%s accepts %i to %i images', (eco, workflow, min, max) => {
-    expect(getImagesLimit(eco, workflow)).toEqual({ min, max });
+  it.each(NON_DEFAULT_LIMITS)('%s/%s accepts %i to %i images', (baseModel, workflow, min, max) => {
+    expect(getImagesLimit(baseModel, workflow)).toEqual({ min, max });
   });
 
   // The complement of the table: a pair that gains or loses a limit, or drifts off the
@@ -221,17 +221,17 @@ describe('getImagesLimit', () => {
     const tabled = new Set(NON_DEFAULT_LIMITS.map(([e, w]) => `${e}/${w}`));
     const unexpected: string[] = [];
     let withLimit = 0;
-    for (const [ecosystem, workflow] of pairs) {
-      const limit = getImagesLimit(ecosystem, workflow);
+    for (const [baseModel, workflow] of pairs) {
+      const limit = getImagesLimit(baseModel, workflow);
       if (!limit) continue;
       withLimit++;
-      if (tabled.has(`${ecosystem}/${workflow}`)) continue;
+      if (tabled.has(`${baseModel}/${workflow}`)) continue;
       if (limit.min !== 1 || limit.max !== 1)
-        unexpected.push(`${ecosystem}/${workflow}: ${JSON.stringify(limit)}`);
+        unexpected.push(`${baseModel}/${workflow}: ${JSON.stringify(limit)}`);
     }
     expect(unexpected).toEqual([]);
 
-    // Directional, not a loose floor. An ecosystem launch only ADDS pairs, so a count that
+    // Directional, not a loose floor. A base model launch only ADDS pairs, so a count that
     // went down means a pair stopped answering — and App Blocks fails closed on
     // `undefined`, so each one is "App Blocks refuses a source image the form accepts".
     // `toBeGreaterThan(250)` left 32 pairs of headroom for that to happen in silently,
@@ -240,29 +240,29 @@ describe('getImagesLimit', () => {
     expect(
       withLimit,
       'fewer pairs answer than before — a limit was lost, not added'
-    ).toBeGreaterThanOrEqual(423);
+    ).toBeGreaterThanOrEqual(427);
 
-    // Which ecosystems answer at all is frozen by name, so losing one reads as its own
+    // Which base models answer at all is frozen by key, so losing one reads as its own
     // key rather than as an arithmetic drop.
     const answering = new Set(pairs.filter(([e, w]) => getImagesLimit(e, w)).map(([e]) => e));
     expect(
-      ECOSYSTEMS_WITH_A_LIMIT.filter((e) => !answering.has(e)),
-      'these ecosystems answered with an images limit and no longer do'
+      BASE_MODELS_WITH_A_LIMIT.filter((e) => !answering.has(e)),
+      'these base models answered with an images limit and no longer do'
     ).toEqual([]);
   });
 
   // The probe answers for the route the engine really takes, which is NOT always the pin
   // it was handed: these five reach a sibling route (a Wan T2V build on img2vid, Kling's
-  // first-last) by keeping the stated ecosystem and correcting the model. An over-strict
+  // first-last) by keeping the stated base model and correcting the model. An over-strict
   // pin guard reports "cannot determine" for them, and App Blocks then refuses a source
   // image the form accepts.
   it.each([
-    ['WanVideo14B_T2V', 'img2vid'],
-    ['WanVideo14B_I2V_720p', 'img2vid'],
-    ['WanVideo-22-T2V-A14B', 'img2vid'],
-    ['WanVideo-25-T2V', 'img2vid'],
+    ['Wan Video 14B t2v', 'img2vid'],
+    ['Wan Video 14B i2v 720p', 'img2vid'],
+    ['Wan Video 2.2 T2V-A14B', 'img2vid'],
+    ['Wan Video 2.5 T2V', 'img2vid'],
     ['Kling', 'img2vid:first-last'],
-  ])('answers for the sibling route %s/%s resolves to', (ecosystem, workflow) => {
-    expect(getImagesLimit(ecosystem, workflow)).toEqual({ min: 1, max: 1 });
+  ])('answers for the sibling route %s/%s resolves to', (baseModel, workflow) => {
+    expect(getImagesLimit(baseModel, workflow)).toEqual({ min: 1, max: 1 });
   });
 });

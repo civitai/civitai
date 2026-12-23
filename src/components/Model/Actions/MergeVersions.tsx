@@ -33,7 +33,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import type { ModelFileType } from '~/server/common/constants';
 import { componentFileTypes, constants, zipModelFileTypes } from '~/server/common/constants';
-import { baseModelHasFileSize } from '~/shared/constants/basemodel.constants';
+import { hasPrunedFiles } from '@civitai/shared/basemodel2';
 import { useModelFileOptions } from '~/hooks/useModelFileOptions';
 import { showErrorNotification } from '~/utils/notifications';
 import { formatKBytes } from '~/utils/number-helpers';
@@ -963,7 +963,7 @@ function MergeFileCard({
   const isComponentFile =
     effectiveType && (componentFileTypes as readonly string[]).includes(effectiveType);
   const showMetadataSelects = isCheckpoint || isComponentFile;
-  const showSize = baseModelHasFileSize(baseModel);
+  const showSize = hasPrunedFiles(baseModel);
   const lowerName = file.name.toLowerCase();
   const isGguf = lowerName.endsWith('.gguf');
   const isZip = lowerName.endsWith('.zip');

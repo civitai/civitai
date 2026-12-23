@@ -5,9 +5,9 @@ import { lowerFirst } from 'lodash-es';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type { Session } from '~/types/session';
 import * as z from 'zod';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import { createModelFileDownloadUrl } from '~/server/common/model-helpers';
-import { isNonCommercialBaseModel, stopsCreatorEarnings } from '~/server/common/constants';
+import { isNonCommercialBaseModel } from '@civitai/shared/basemodel2';
+import { stopsCreatorEarnings } from '~/server/common/constants';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { trainingDataListing } from '~/server/services/training-data-restricted.service';
 import {
@@ -119,7 +119,7 @@ type VersionRow = {
   publishedAt: Date | null;
   modelId: number;
   modelName: string;
-  baseModel: BaseModel;
+  baseModel: string;
   status: string;
   type: ModelType;
   earlyAccessEndsAt?: Date;

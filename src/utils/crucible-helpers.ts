@@ -1,7 +1,7 @@
 import type { CrucibleJudgingStatus } from '~/server/schema/crucible.schema';
 import { CrucibleIngestionStatus, CrucibleStatus, MediaType } from '~/shared/utils/prisma/enums';
-import { getBaseModelConfig, getEcosystem } from '~/shared/constants/basemodel.constants';
-import { getWorkflowsForEcosystem } from '~/shared/generation/config/workflows';
+import { makesMediaType } from '@civitai/shared/basemodel2';
+import { getWorkflowsFor } from '~/shared/generation/config/workflow-availability';
 import type { RemixEngine } from '~/shared/constants/remix.constants';
 import type { RemixSourceImage } from '~/shared/utils/remix-tier';
 import { getRemixTier } from '~/shared/utils/remix-tier';
@@ -76,9 +76,7 @@ export const getCrucibleUrl = (id: number, name: string) =>
 
 /** "Other" (and any base model we don't know) says nothing about what it makes, so it passes. */
 export function baseModelMakesMediaType(baseModel: string, mediaType: MediaType) {
-  const { name, type } = getBaseModelConfig(baseModel);
-  if (name === 'Other') return true;
-  return Array.isArray(type) ? type.includes(mediaType) : type === mediaType;
+  return makesMediaType(baseModel, mediaType) ?? true;
 }
 
 /**
@@ -93,12 +91,10 @@ export function getCrucibleEditEngine(
 ): RemixEngine | undefined {
   if (getRemixTier(image) === 'mature') return undefined;
   for (const { baseModel, modelVersionId } of models) {
-    const ecosystem = getEcosystem(baseModel);
-    if (!ecosystem) continue;
-    const edits = getWorkflowsForEcosystem(ecosystem.id, modelVersionId).some(
+    const edits = getWorkflowsFor(baseModel, modelVersionId).some(
       (workflow) => workflow.graphKey === 'img2img:edit'
     );
-    if (edits) return { workflow: 'img2img:edit', ecosystemKey: ecosystem.key, modelVersionId };
+    if (edits) return { workflow: 'img2img:edit', baseModel, modelVersionId };
   }
 }
 

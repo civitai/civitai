@@ -1,17 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { ecosystemById } from '~/shared/constants/basemodel.constants';
-import { getEcosystemsForWorkflow, workflowOptions } from '~/shared/generation/config/workflows';
-import { isWorkflowAvailableFor } from '~/shared/generation/config/workflow-availability';
-import { getGeneratingBaseModels, getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { workflowOptions } from '~/shared/generation/config/workflows';
+import {
+  getOptionBaseModels,
+  isWorkflowAvailableFor,
+} from '~/shared/generation/config/workflow-availability';
+import {
+  getGeneratingBaseModels,
+  getLegacyEcosystemKey,
+  getSurfaceKeyFor,
+} from '@civitai/shared/basemodel2';
 import { normalizeSelection, withLegacyEcosystem } from '../base-model';
 
 describe('older params naming an ecosystem key', () => {
-  // Stored params, presets and links name the old ecosystem key: each one a workflow offered must
-  // still land on a base model that offers that workflow, or a remix lands on another workflow.
+  // Stored params, presets and links name the old ecosystem key: the key of each base model a
+  // workflow offers must land on a base model that offers that workflow, or a remix lands on
+  // another workflow.
   it('read every key a workflow offered as a base model offering that workflow', () => {
     const broken = workflowOptions.flatMap((w) =>
-      getEcosystemsForWorkflow(w.id)
-        .map((id) => ecosystemById.get(id)?.key)
+      [...new Set((getOptionBaseModels(w.id) ?? []).map(getLegacyEcosystemKey))]
         .filter((key): key is string => !!key)
         .filter((key) => {
           const { baseModel } = normalizeSelection({ ecosystem: key });

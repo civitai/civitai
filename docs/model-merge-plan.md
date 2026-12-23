@@ -18,9 +18,9 @@ anywhere.
 
 ## What already works in our favour
 
-**Generation is version-keyed, not model-keyed.** `EcosystemSettings.defaults.model.id` in
-`packages/civitai-shared/src/basemodel.constants.ts` looks like a `Model` id but holds a
-**`modelVersionId`** — verified against the database. Every ecosystem entry, graph handler and
+**Generation is version-keyed, not model-keyed.** A generation row's `defaultVersionId`
+(`packages/civitai-shared/src/catalogue/explicit/data.ts`; formerly
+`EcosystemSettings.defaults.model.id`) looks like a `Model` id but holds a **`modelVersionId`** — verified against the database. Every ecosystem entry, graph handler and
 `getGenerationBaseModel` call resolves through version ids, so moving a version between models
 changes nothing in the generator.
 
@@ -46,16 +46,16 @@ recomputed. Skip it and the model's rating stays credited to the source forever.
 **`INSERT … ON CONFLICT DO NOTHING` then `DELETE`** — a unique constraint on `modelId` makes a bulk
 `UPDATE` fail, and nothing foreign-keys these tables' ids:
 
-| Table | Key | Collision rule |
-|---|---|---|
-| `ModelEngagement` | `(userId, modelId)` | see engagement policy below |
-| `SavedModel` | `(modelId, userId)` | skip dupes |
-| `ModelInterest` | `(userId, modelId)` | skip dupes |
-| `TagsOnModelsVote` | `(tagId, modelId, userId)` | skip dupes |
-| `TagsOnModels` | `(modelId, tagId)` | skip; `ModelTag` scores recompute from votes |
-| `ModelReport` | `(reportId, modelId)` | collides only if one report covers both |
-| `ModelBaseModelMetric` | `(modelId, baseModel)` | on collision **sum**, do not drop |
-| `ModelMetricDaily` | `(modelId, modelVersionId, type, date)` | never collides — version ids are disjoint |
+| Table                  | Key                                     | Collision rule                               |
+| ---------------------- | --------------------------------------- | -------------------------------------------- |
+| `ModelEngagement`      | `(userId, modelId)`                     | see engagement policy below                  |
+| `SavedModel`           | `(modelId, userId)`                     | skip dupes                                   |
+| `ModelInterest`        | `(userId, modelId)`                     | skip dupes                                   |
+| `TagsOnModelsVote`     | `(tagId, modelId, userId)`              | skip dupes                                   |
+| `TagsOnModels`         | `(modelId, tagId)`                      | skip; `ModelTag` scores recompute from votes |
+| `ModelReport`          | `(reportId, modelId)`                   | collides only if one report covers both      |
+| `ModelBaseModelMetric` | `(modelId, baseModel)`                  | on collision **sum**, do not drop            |
+| `ModelMetricDaily`     | `(modelId, modelVersionId, type, date)` | never collides — version ids are disjoint    |
 
 Carry `createdAt` / `addedById` / `note` / `status` explicitly in the `SELECT` so column defaults do
 not rewrite history.
@@ -114,9 +114,9 @@ On 6 of those 7, `modelId` is in the **sorting key**, so `ALTER TABLE … UPDATE
 Only `partnerEvents` is mutable.
 
 **It does not matter.** No production metric reads ClickHouse by `modelId`. `ModelMetric` is rebuilt
-from `ModelVersionMetric` joined through the *live* `ModelVersion.modelId`; downloads read
+from `ModelVersionMetric` joined through the _live_ `ModelVersion.modelId`; downloads read
 `daily_downloads_unique` by `modelVersionId`; generation and earnings read `orchestration.*` by
-`modelVersionId`. The one model-keyed read is comment *discovery*, whose counts come from Postgres.
+`modelVersionId`. The one model-keyed read is comment _discovery_, whose counts come from Postgres.
 
 So stale `modelId` in ClickHouse degrades ad-hoc analytics and dashboards only. Resolve it at read
 time rather than rewriting history — those event rows are correct as written.
@@ -145,7 +145,7 @@ A `Model.mergedIntoId` self-reference is worth having for inbound references tha
 model id. It costs one nullable column and no join, because the model page already loads the row by
 id.
 
-**It is not a substitute for moving rows.** A model with zero visible versions is *silently dropped*
+**It is not a substitute for moving rows.** A model with zero visible versions is _silently dropped_
 at four independent points — `model.service.ts` ejects on no versions, again on no first version,
 again on no images, and `collection.service.ts` discards the item during hydration. No broken card is
 ever rendered.
@@ -160,7 +160,7 @@ Escape hatch for anything stranded: `user.toggleFavorite` and `user.toggleNotify
 including `Hide`, so stranded rows are clearable by script without a page existing.
 
 **Pre-existing bug found along the way:** collection item SQL does not join `ModelVersion`, so items
-are paginated *before* being discarded during hydration — `limit + 1` cursor math runs on the
+are paginated _before_ being discarded during hydration — `limit + 1` cursor math runs on the
 pre-filter set. Any versionless model in a collection produces short pages and an item count that
 does not match what renders. This is true today, independent of merges.
 
@@ -168,13 +168,13 @@ does not match what renders. This is true today, independent of merges.
 
 Roughly 2–3 days for the reusable version; ~1 day for a one-off script plus preflight.
 
-| Piece | Effort |
-|---|---|
-| Manifest + executor | ~half day |
-| Preflight / conflict report | ~2 hrs |
-| Invalidation | ~1 hr |
-| `Model.mergedIntoId` + 301 | ~half day |
-| Tests | ~half–1 day |
+| Piece                       | Effort      |
+| --------------------------- | ----------- |
+| Manifest + executor         | ~half day   |
+| Preflight / conflict report | ~2 hrs      |
+| Invalidation                | ~1 hr       |
+| `Model.mergedIntoId` + 301  | ~half day   |
+| Tests                       | ~half–1 day |
 
 **Make the manifest schema-derived and guarded.** `schema.full.prisma` has 63 `modelId` references.
 A hand-written manifest covers today's tables and nothing tells you when someone adds the next one —
@@ -207,14 +207,14 @@ Mechanical work for `2516027 → 1992179`: 1 version move (`2828005`), 28 commen
 
 Every "needs a human" class is empty for this pair:
 
-| Blocker | Count |
-|---|---|
-| `Thread` rows | 0 on all three Wan models — their comments are all in the legacy `Comment` table |
-| `ModelFlag` | 0 |
-| `ModelDescription` | 0 |
-| `CollectionItemScore` on colliding items | 0 |
-| Mixed-type engagement pairs | 0 (14 Notify/Notify, 2 Hide/Hide, 1 Mute/Mute) |
-| Divergent `Model` policy columns | 0 — identical across all 17 checked |
+| Blocker                                  | Count                                                                            |
+| ---------------------------------------- | -------------------------------------------------------------------------------- |
+| `Thread` rows                            | 0 on all three Wan models — their comments are all in the legacy `Comment` table |
+| `ModelFlag`                              | 0                                                                                |
+| `ModelDescription`                       | 0                                                                                |
+| `CollectionItemScore` on colliding items | 0                                                                                |
+| Mixed-type engagement pairs              | 0 (14 Notify/Notify, 2 Hide/Hide, 1 Mute/Mute)                                   |
+| Divergent `Model` policy columns         | 0 — identical across all 17 checked                                              |
 
 Known data smells in the same neighbourhood, unrelated to the merge: `WanImage27` is filed under
 `familyId: 5` commented "Wan Video Family", and `ModelBaseModelMetric` carries a stray

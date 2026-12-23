@@ -8,7 +8,7 @@ import {
 } from '~/server/schema/base.schema';
 import { imageInputSchema, imageReferenceInputSchema } from '~/server/schema/image.schema';
 import { tagSchema } from '~/server/schema/tag.schema';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { isKnownBaseModel } from '@civitai/shared/basemodel2';
 import { SELECTABLE_REJECTION_REASONS } from '~/shared/constants/collection-rejection.constants';
 import {
   CollectionContributorPermission,
@@ -199,7 +199,7 @@ export const collectionMetadataSchema = z
       .string()
       .array()
       .optional()
-      .refine((value) => !value || value.every((x) => (baseModels as string[]).includes(x)), {
+      .refine((value) => !value || value.every(isKnownBaseModel), {
         error: 'Unrecognized base model',
       }),
     submissionStartDate: z.coerce.date().nullish(),

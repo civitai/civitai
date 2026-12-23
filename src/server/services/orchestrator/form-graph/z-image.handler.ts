@@ -11,6 +11,7 @@ import type {
   ComfyZImageBaseCreateImageGenInput,
   ComfyZImageTurboCreateImageGenInput,
 } from '@civitai/orchestration-client';
+import { zImageModeOf } from '~/shared/form-graph/generation/image/zimage.graph';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
 import { buildControlNetSteps } from '../handlers/controlnets.helper';
@@ -19,11 +20,6 @@ import type { SurfaceData } from './types';
 
 type ZImageInput = ComfyZImageTurboCreateImageGenInput | ComfyZImageBaseCreateImageGenInput;
 
-const baseModelToModel: Record<string, 'turbo' | 'base'> = {
-  ZImageTurbo: 'turbo',
-  ZImageBase: 'base',
-};
-
 export const createZImageInput = defineHandler<
   SurfaceData<'ZImage'>,
   (ImageGenStepTemplate | PreprocessImageStepTemplate)[]
@@ -31,7 +27,7 @@ export const createZImageInput = defineHandler<
   if (!data.aspectRatio) throw new Error('Aspect ratio is required for ZImage workflows');
 
   const quantity = data.quantity ?? 1;
-  const model = baseModelToModel[data.baseModel] ?? 'turbo';
+  const model = zImageModeOf(data.baseModel);
   const sampler = data.zImageMode === 'base' ? data.sampler : undefined;
   const scheduler = data.zImageMode === 'base' ? data.scheduler : undefined;
 

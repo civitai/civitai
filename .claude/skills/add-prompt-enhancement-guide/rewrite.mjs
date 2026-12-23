@@ -36,10 +36,8 @@ const dry = args.includes('--dry');
 const DEFAULT_OPENING = 'You are a prompt engineering expert for AI image generation';
 const OUT_OF_SCOPE = new Set(['ace', 'tripo', 'hunyuan3d', 'polygen']);
 /**
- * Keys with no generation support, so nothing ever submits them. `wanvideo`'s support entry is
- * commented out in basemodel.constants with the note "This shouldn't ever apply".
- * NOTE: `ltxv` is NOT in this set — it has its own generation support, base model, and no
- * parentEcosystemId, so it reaches prompt analysis as `ltxv`. It was wrongly excluded once.
+ * Keys no generating base model carries, so nothing ever submits them: `wanvideo` is the AIR of the
+ * Wan Video base model, which has no generation row in the catalogue (data.ts).
  */
 const UNREACHABLE = new Set(['wanvideo']);
 

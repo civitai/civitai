@@ -61,7 +61,7 @@ describe('presets on a surface', () => {
     expect(shown.map((p) => p.id)).toEqual([1]);
   });
 
-  it("shows another surface's settings-only preset when their ecosystems share a root", async () => {
+  it("shows another surface's settings-only preset when their base models share an AIR segment", async () => {
     mockDbRead.generationPreset.findMany.mockResolvedValue([
       preset(1, 'Pony'),
       preset(2, 'Flux1'),
@@ -69,7 +69,7 @@ describe('presets on a surface', () => {
     ]);
     const onIllustrious = await getPresetsForEcosystem({ userId: 1, ecosystem: 'Illustrious' });
     expect(onIllustrious.map((p) => p.id)).toEqual([1]);
-    // A split family's surface key is no ecosystem: its root comes from its default base model.
+    // A surface key reads as its default base model.
     const onKlein = await getPresetsForEcosystem({ userId: 1, ecosystem: 'Flux2Klein' });
     expect(onKlein.map((p) => p.id)).toEqual([3]);
   });

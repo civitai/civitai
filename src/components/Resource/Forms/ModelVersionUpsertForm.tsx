@@ -67,32 +67,28 @@ import { useForm } from '~/libs/form/hooks/useForm';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { Flags } from '~/shared/utils/flags';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
-import {
-  constants,
-  EARLY_ACCESS_CONFIG,
-  isNonCommercialBaseModel,
-} from '~/server/common/constants';
+import { constants, EARLY_ACCESS_CONFIG } from '~/server/common/constants';
 import { LORA_STRENGTH_BOUNDS } from '~/shared/constants/generation.constants';
-import { type SamplingMode, getSamplingModes } from '@civitai/shared/basemodel2';
+import {
+  type SamplingMode,
+  defaultUploadBaseModel,
+  getSamplingModes,
+  getSelectableBaseModels,
+  isMatureRestricted,
+  matureRestrictedBaseModels,
+  supportsClipSkip,
+  isNonCommercialBaseModel,
+} from '@civitai/shared/basemodel2';
 import {
   samplingModeLoraLabel,
   readSamplingModeSettings,
   writeSamplingModeSettings,
 } from '~/shared/utils/lora-sampling-mode';
 import {
-  isMatureRestricted,
-  matureRestrictedBaseModels,
-} from '~/shared/constants/basemodel.constants';
-import {
   BASE_MODEL_ATTESTATION_STATEMENT,
   hasBaseModelAttestation,
   requiresBaseModelAttestation as requiresBaseModelAttestationFor,
 } from '~/shared/constants/base-model-attestation.constants';
-import {
-  baseModelSupportsClipSkip,
-  defaultBaseModel,
-  getActiveBaseModels,
-} from '~/shared/constants/basemodel.constants';
 import { useLastUsedBaseModelStore } from '~/store/last-used-base-model.store';
 import type { GenerationResourceSchema } from '~/server/schema/generation.schema';
 import { generationResourceSchema } from '~/server/schema/generation.schema';
@@ -272,7 +268,7 @@ export function ModelVersionUpsertForm({
   // For a brand-new version, seed the base model from the previous version (if any),
   // then the user's last-used selection, then the global default.
   const initialBaseModel =
-    version?.baseModel ?? previousBaseModel ?? lastUsedBaseModel ?? defaultBaseModel;
+    version?.baseModel ?? previousBaseModel ?? lastUsedBaseModel ?? defaultUploadBaseModel;
   const colorScheme = useComputedColorScheme('dark');
   const theme = useMantineTheme();
 
@@ -354,7 +350,7 @@ export function ModelVersionUpsertForm({
   const isNonCommercial = isNonCommercialBaseModel(baseModel);
   const recResources = form.watch('recommendedResources') ?? [];
   // Clip skip only applies to SD1.x / SDXL-family base models — hide it elsewhere.
-  const showClipSkip = baseModelSupportsClipSkip(baseModel);
+  const showClipSkip = supportsClipSkip(baseModel);
   // Recommended Resources clutter the form; only surface the section when the
   // version already has recommended resources set.
   const showRecommendedResources = recResources.length > 0;
@@ -1114,9 +1110,9 @@ export function ModelVersionUpsertForm({
                   label="Base Model"
                   placeholder="Base Model"
                   style={{ flex: 1 }}
-                  data={getActiveBaseModels(currentUser?.isModerator).map((x) => ({
-                    value: x.name,
-                    label: x.name,
+                  data={getSelectableBaseModels(currentUser?.isModerator).map((x) => ({
+                    value: x.key,
+                    label: x.key,
                   }))}
                   allowDeselect={false}
                   withAsterisk

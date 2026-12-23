@@ -63,7 +63,7 @@ import { useResourceDataContext } from '~/components/generation_v2/inputs/Resour
 import { filterSnapshotForSubmit } from '~/components/generation_v2/utils';
 import { resolveRemixOfId, type RemixClaimFormState } from '~/utils/remix-claim';
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
-import { getBaseModelLicence } from '@civitai/shared/basemodel2';
+import { getBaseModelAttribution, getBaseModelLicence } from '@civitai/shared/basemodel2';
 import {
   VID_MAX_QUANTITY,
   VID_QUANTITY_BASE_MODELS,
@@ -828,13 +828,14 @@ function BaseModelLicenceNotices() {
       name="baseModel"
       render={({ value: baseModel }) => {
         const license = baseModel ? getBaseModelLicence(baseModel) : undefined;
-        if (!license?.attribution && !license?.usageTerms) return null;
+        const attribution = baseModel ? getBaseModelAttribution(baseModel) : undefined;
+        if (!attribution && !license?.usageTerms) return null;
         return (
           <>
-            {license.attribution && (
+            {attribution && (
               <Text size="xs" ta="center">
-                {license.attribution}
-                {license.url && (
+                {attribution}
+                {license?.url && (
                   <>
                     {' · '}
                     <Text
@@ -851,7 +852,7 @@ function BaseModelLicenceNotices() {
                 )}
               </Text>
             )}
-            {license.usageTerms && <LicenseUsageTerms parts={license.usageTerms} ta="center" />}
+            {license?.usageTerms && <LicenseUsageTerms parts={license.usageTerms} ta="center" />}
           </>
         );
       }}

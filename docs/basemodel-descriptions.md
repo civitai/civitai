@@ -1,6 +1,7 @@
 # Base model descriptions
 
-> Today's `description` from `basemodel.constants.ts`, keyed by base model key. The catalogue's
+> Each base model's `description` as `basemodel.constants.ts` had it before the catalogue cutover
+> deleted that file, keyed by base model key. The catalogue's
 > `base_model.description` is optional and unseeded (decision 2 in
 > `docs/basemodel-catalogue-design.md`).
 
@@ -127,5 +128,5 @@
 ## Closing condition
 
 Delete this file when the first reader of base model descriptions lands, copying each
-description into its base model row in the same change. Until then, and if
-`basemodel.constants.ts` is deleted first, it is the only copy.
+description into its base model row in the same change. Until then it is the only copy: add a
+new base model's description here.

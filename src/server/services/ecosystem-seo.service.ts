@@ -8,10 +8,8 @@ import {
   type EcosystemSeoStats,
 } from '~/server/services/ecosystem-seo-stats';
 import { imagesForModelVersionsCache } from '~/server/services/image.service';
-import { baseModelRecords, ecosystemByKey } from '~/shared/constants/basemodel.constants';
 import {
   getLoraCountKeys,
-  getConfigEcosystemKeys,
   getEcosystemSeoConfig,
   type EcosystemSeoConfig,
 } from '~/shared/constants/ecosystem-seo.constants';
@@ -78,32 +76,13 @@ export type EcosystemSeoData = {
   loraCounts: Record<string, number>;
 };
 
-/**
- * `baseModel` strings for a single ecosystem key's OWN records (matched by `ecosystemId`) —
- * no `familyId` or `parentEcosystemId` expansion. A page's scope is the union of this over its
- * declared keys (`key` + `additionalEcosystemKeys`), so counts and the "Browse models" deep-link
- * never bleed into siblings/children that own their own page: Stable Diffusion (SD1) excludes
- * SDXL despite the shared family, and SDXL excludes its Pony/Illustrious/NoobAI children. Pages
- * that genuinely cover a variant (Flux → Krea/Kontext, Flux.2 → Klein) declare it explicitly.
- * Values are exact DB casing (e.g. `Flux.1 D`); the /models search matches `baseModel IN (...)`
- * case-sensitively.
- */
-export function getEcosystemOwnBaseModels(key: string): string[] {
-  const ecosystem = ecosystemByKey.get(key);
-  if (!ecosystem) return [];
-  return baseModelRecords.filter((r) => r.ecosystemId === ecosystem.id).map((r) => r.name);
-}
-
 /** Showcase media type for a page — video ecosystems (Wan, etc.) render clips, not stills. */
 function mediaTypeForConfig(config: EcosystemSeoConfig): 'image' | 'video' {
   return config.modality === 'video' ? 'video' : 'image';
 }
 
 async function computeEcosystemSeoData(config: EcosystemSeoConfig): Promise<EcosystemSeoData> {
-  // Scope to the page's own declared ecosystems (key + additionalEcosystemKeys) — no family bleed.
-  const scopedBaseModels = [
-    ...new Set(getConfigEcosystemKeys(config).flatMap((key) => getEcosystemOwnBaseModels(key))),
-  ];
+  const scopedBaseModels = config.baseModels;
   const baseModelIn =
     scopedBaseModels.length > 0 ? Prisma.join(scopedBaseModels) : Prisma.sql`NULL`;
 
@@ -137,11 +116,8 @@ async function getPeerLoraCounts(config: EcosystemSeoConfig): Promise<Record<str
     keys.map(async (key) => {
       const peer = getEcosystemSeoConfig(key);
       if (!peer) return [key, 0] as const;
-      const baseModels = [
-        ...new Set(getConfigEcosystemKeys(peer).flatMap((k) => getEcosystemOwnBaseModels(k))),
-      ];
-      if (baseModels.length === 0) return [key, 0] as const;
-      return [key, await getLoraCount(Prisma.join(baseModels))] as const;
+      if (peer.baseModels.length === 0) return [key, 0] as const;
+      return [key, await getLoraCount(Prisma.join(peer.baseModels))] as const;
     })
   );
   return Object.fromEntries(counts);

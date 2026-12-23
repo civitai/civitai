@@ -9,7 +9,7 @@ import {
 import { getCoverImages } from '~/server/services/model-cover.service';
 import { enforceBlockedBrowsingTagsForModels } from '~/server/services/blocked-browsing-tags.service';
 import { dataForModelsCache } from '~/server/redis/caches';
-import { matureRestrictedBaseModels } from '~/shared/constants/basemodel.constants';
+import { matureRestrictedBaseModels } from '@civitai/shared/basemodel2';
 import type { SessionUser } from '~/types/session';
 import {
   MODEL,
