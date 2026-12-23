@@ -176,23 +176,33 @@ export async function gradeHiddenVotes(
     // Acolytes answer skill checks too, by exact match, so the shared counters would let them retire one. Skill checks
     // (mod-confirmed and agreement alike) retire on Knights' own answers in the ledger instead, counted from `harvestedAt`
     // (set when the row was added, kept on promotion: probation answers are inconclusive, so they count for nothing here),
-    // so votes on an earlier life do not count (`unreliableCheck`).
+    // so votes on an earlier life do not count (`unreliableCheck`). Only each player's first graded answer counts: a repeat
+    // would let one player retire a check, or keep a bad one by answering it right once told its level.
     const tallies = await trx
       .selectFrom('KnightsReferenceImage as r')
       .innerJoinLateral(
         (eb) =>
           eb
-            .selectFrom('KnightsVote as v')
+            .selectFrom((eb) =>
+              eb
+                .selectFrom('KnightsVote as a')
+                .distinctOn('a.playerId')
+                .select('a.verdict')
+                .where(sql<SqlBool>`a."itemId" = -"r"."id" AND a."createdAt" >= "r"."harvestedAt"`)
+                .where(
+                  sql<SqlBool>`(a."verdict" IN ('correct', 'failed') OR (a."verdict" = 'inconclusive' AND a."consequence" IN ('close', 'high')))`
+                )
+                .orderBy('a.playerId')
+                .orderBy('a.createdAt')
+                .as('v')
+            )
             .select([
               sql<number>`count(*) FILTER (WHERE v."verdict" IN ('correct', 'failed'))::int`.as(
                 'graded'
               ),
               sql<number>`count(*) FILTER (WHERE v."verdict" = 'failed')::int`.as('failed'),
-              sql<number>`count(*) FILTER (WHERE v."verdict" = 'inconclusive' AND v."consequence" IN ('close', 'high'))::int`.as(
-                'close'
-              ),
+              sql<number>`count(*) FILTER (WHERE v."verdict" = 'inconclusive')::int`.as('close'),
             ])
-            .where(sql<SqlBool>`v."itemId" = -"r"."id" AND v."createdAt" >= "r"."harvestedAt"`)
             .as('t'),
         (join) => join.onTrue()
       )

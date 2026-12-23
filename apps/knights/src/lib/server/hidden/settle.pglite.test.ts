@@ -1163,6 +1163,125 @@ describe('a held shield', () => {
   });
 });
 
+describe('a check answered more than once', () => {
+  const DAY = 24 * 60;
+  const castVotes = async (
+    ref: number,
+    rows: { player: number; at: Date; answer?: string; verdict?: string }[]
+  ) => {
+    for (const row of rows)
+      await pg.query(
+        `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight","xp","gold","verdict","settledAt")
+         VALUES ($1,$2,$3,$4,10,'Knight',$5,1,10,5,$6,$7)`,
+        [
+          -ref,
+          row.player,
+          row.at.toISOString(),
+          Q,
+          row.answer ?? '4',
+          row.verdict ?? 'pending',
+          row.verdict ? row.at.toISOString() : null,
+        ]
+      );
+  };
+  const rowsOf = async (id: number) =>
+    (
+      await pg.query(
+        `SELECT xp, gold, "settledAt", verdict, consequence FROM "KnightsVote" WHERE "playerId"=$1 ORDER BY "createdAt"`,
+        [id]
+      )
+    ).rows;
+  const statusOf = async (id: number) =>
+    (
+      await pg.query<{ status: string }>(
+        `SELECT status FROM "KnightsReferenceImage" WHERE id=$1`,
+        [id]
+      )
+    ).rows[0].status;
+  const skillRef = async () => {
+    const ref = await reference(10);
+    await pg.query(
+      `UPDATE "KnightsReferenceImage" SET source='inquisitor', pool='skillCheck', "harvestedAt"='2026-12-01' WHERE id=$1`,
+      [ref]
+    );
+    return ref;
+  };
+
+  it('pays the repeat on its own row and leaves the earlier answer as it was', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await skillRef();
+    await castVotes(ref, [{ player: 1, at: minutes(-3 * DAY) }]);
+    await settle(minutes(-3 * DAY + 31));
+    const [first] = await rowsOf(1);
+
+    await castVotes(ref, [{ player: 1, at: NOW }]);
+    await settle(minutes(31));
+
+    const rows = await rowsOf(1);
+    expect(rows[0]).toEqual(first);
+    expect(rows[1]).toMatchObject({ verdict: 'correct', gold: 5, settledAt: minutes(31) });
+  });
+
+  it('warns, not smites, for a repeat failure when the earlier warning is outside the window', async () => {
+    await seedPlayer(pg, 1);
+    await holdShields(1, 0);
+    const ref = await skillRef();
+    await castVotes(ref, [{ player: 1, at: minutes(-3 * DAY), answer: '16' }]);
+    await settle(minutes(-3 * DAY + 31));
+    await castVotes(ref, [{ player: 1, at: NOW, answer: '16' }]);
+    await settle(minutes(31));
+
+    expect((await vote(1)).map((v) => v.consequence)).toEqual(['warning', 'warning']);
+    expect(await smites(1)).toEqual([]);
+  });
+
+  it('counts one player failing it again and again as one failure', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await skillRef();
+    await castVotes(ref, [
+      ...Array.from({ length: 19 }, (_, i) => ({
+        player: 100 + i,
+        at: minutes(-DAY),
+        verdict: 'correct',
+      })),
+      ...Array.from({ length: 9 }, (_, i) => ({
+        player: 1,
+        at: minutes(-DAY + i),
+        answer: '16',
+        verdict: 'failed',
+      })),
+      { player: 1, at: NOW, answer: '16' },
+    ]);
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('active');
+  });
+
+  it('keeps counting a first failure once the player gets the repeats right', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await skillRef();
+    const failing = [201, 202, 203, 204];
+    await castVotes(ref, [
+      ...Array.from({ length: 15 }, (_, i) => ({
+        player: 100 + i,
+        at: minutes(-DAY),
+        verdict: 'correct',
+      })),
+      ...failing.map((player) => ({
+        player,
+        at: minutes(-DAY),
+        answer: '16',
+        verdict: 'failed',
+      })),
+      ...failing.flatMap((player) =>
+        [1, 2, 3].map((i) => ({ player, at: minutes(-DAY + i), verdict: 'correct' }))
+      ),
+      { player: 1, at: NOW },
+    ]);
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('retired');
+  });
+});
+
 describe('lock order', () => {
   it('locks the players before it touches a reference image, the order the vote path takes them', async () => {
     await seedPlayer(pg, 1);
