@@ -6,10 +6,6 @@ import { UNMARKED_SOURCE_IMAGE_HINT } from '~/shared/constants/mature-source.con
 import type { ImageStatusAnnotation } from '../ImageUploadMultipleInput';
 import { useSourceImageAnnotations } from '../useSourceImageAnnotations';
 
-/**
- * The AI Meta chip warns every user, before they generate, that a source image without
- * generation metadata may cap the run at PG-13. It was once moderators only.
- */
 const CDN = 'https://image.test';
 const KEY = 'generated-image';
 // The CDN's resized variants are re-encoded and lose the metadata; only the stored original keeps it.
@@ -22,13 +18,13 @@ vi.mock('~/hooks/useCurrentUser', () => ({
 }));
 const ORCH = 'https://orchestration-new.civitai.com/v2/consumer/blobs';
 const verdictHeaders: Record<string, Record<string, string>> = {
-  [`${ORCH}/partner.jpg`]: { 'X-NSFW-Level': 'PG', 'X-AI-Verdict': 'true' },
-  [`${ORCH}/unscanned.jpg`]: { 'X-NSFW-Level': 'PG' },
+  [`${ORCH}/photo.jpg`]: { 'X-NSFW-Level': 'PG', 'X-Output-NSFW-Ceiling': 'PG13' },
+  [`${ORCH}/partner.jpg`]: { 'X-NSFW-Level': 'PG' },
 };
-withMeta.add(`${ORCH}/unscanned.jpg`);
 vi.stubGlobal(
   'fetch',
-  async (url: string) => new Response(null, { status: 204, headers: verdictHeaders[url] })
+  async (url: string) =>
+    new Response(null, { status: url in verdictHeaders ? 204 : 404, headers: verdictHeaders[url] })
 );
 
 vi.mock('~/utils/file-utils', () => ({
@@ -61,32 +57,32 @@ async function annotate(
 }
 
 describe('useSourceImageAnnotations', () => {
-  it('shows a non-moderator whether each source image carries AI metadata', async () => {
+  it('warns a non-moderator that an image without generation metadata may limit the run', async () => {
     const result = await annotate(['https://img/with-meta.png', 'https://img/bare.png']);
 
-    expect(result?.map((a) => a?.label)).toEqual(['AI Meta', 'No AI Meta']);
+    expect(result?.map((a) => a?.label ?? null)).toEqual([null, 'May limit to PG-13']);
     expect(result?.[1]?.tooltip).toBe(UNMARKED_SOURCE_IMAGE_HINT);
   });
 
   it('reads an on-site image from its stored original, not the resized variant in the input', async () => {
     const result = await annotate([`${CDN}/${KEY}/width=1024/${KEY}.jpeg`]);
 
-    expect(result?.map((a) => a?.label)).toEqual(['AI Meta']);
+    expect(result).toEqual([null]);
   });
 
-  it("shows the orchestrator's verdict for one of its blobs, whatever the file carries", async () => {
-    const result = await annotate([`${ORCH}/partner.jpg`]);
+  it('shows the ceiling the orchestrator puts on its blobs, whatever the file carries', async () => {
+    const result = await annotate([`${ORCH}/photo.jpg`, `${ORCH}/partner.jpg`]);
 
-    expect(result?.map((a) => a?.label)).toEqual(['AI Meta']);
+    expect(result?.map((a) => a?.label ?? null)).toEqual(['PG-13 limit', null]);
   });
 
-  it('reads the file of an orchestrator blob that has no verdict yet', async () => {
-    const result = await annotate([`${ORCH}/unscanned.jpg`]);
+  it("reads the file of an orchestrator blob when the orchestrator can't answer", async () => {
+    const result = await annotate([`${ORCH}/missing.jpg`]);
 
-    expect(result?.map((a) => a?.label)).toEqual(['AI Meta']);
+    expect(result?.map((a) => a?.label)).toEqual(['May limit to PG-13']);
   });
 
-  it("lets the graph's own annotation win over the metadata chip", async () => {
+  it("lets the graph's own annotation win over the limit chip", async () => {
     const upscale = { label: 'Upscale', color: 'blue' } as ImageStatusAnnotation;
     const result = await annotate(['https://img/bare.png'], [upscale]);
 
