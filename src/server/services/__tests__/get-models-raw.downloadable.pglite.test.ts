@@ -5,8 +5,8 @@ import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 /**
  * Download Available keeps a model when one of the Published versions the feed shows lets users
- * download it (usageControl Download). Download Disabled, moderators only, keeps one when one of those
- * versions has any other usageControl. The feed query is captured as built and run against PGlite.
+ * download it (usageControl Download). Download Disabled, moderators only, keeps one when none of those
+ * versions does. The feed query is captured as built and run against PGlite.
  */
 
 redisMock.redis.packed.get.mockImplementation(async () => null);
@@ -124,22 +124,21 @@ describe('getModelsRaw with downloadable', () => {
 });
 
 describe('getModelsRaw with downloadDisabled (civitai#12969)', () => {
-  it('keeps, for a moderator, models with a Published version that is not downloadable', async () => {
+  it('keeps, for a moderator, models with no Published downloadable version', async () => {
     expect(await feedIds({ downloadDisabled: true }, undefined, moderator)).toEqual([
       GENERATION_ONLY,
       INTERNAL_ONLY,
-      MIXED,
       DRAFT_DOWNLOAD,
       PRIVATE_DOWNLOAD,
       EXTERNAL_ONLY,
     ]);
   });
 
-  it('counts a Private version only where the feed shows Private versions', async () => {
-    const input = { downloadDisabled: true, ids: [DOWNLOAD] };
-    expect(await feedIds(input, undefined, moderator)).toEqual([DOWNLOAD]);
+  it('counts a Private downloadable version only where the feed shows Private versions', async () => {
+    const input = { downloadDisabled: true, ids: [PRIVATE_DOWNLOAD] };
+    expect(await feedIds(input, undefined, moderator)).toEqual([]);
     capturedQueries.length = 0;
-    expect(await feedIds(input, true, moderator)).toEqual([]);
+    expect(await feedIds(input, true, moderator)).toEqual([PRIVATE_DOWNLOAD]);
   });
 
   it.each([
