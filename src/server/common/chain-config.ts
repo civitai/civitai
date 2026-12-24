@@ -80,9 +80,12 @@ const NETWORK_DISPLAY_NAMES: Record<string, string> = {
   xno: 'Nano',
 };
 
-/** Get a human-friendly display name for a chain (e.g., 'evm' -> 'Ethereum'). */
+/**
+ * Get a human-friendly display name for a chain (e.g., 'evm' -> 'Ethereum'). A chain without a
+ * config (a single-network currency such as 'xmr' or 'nano') uses its network display name.
+ */
 export function getChainDisplayName(chain: string): string {
-  return getChainConfig(chain)?.displayName ?? chain.toUpperCase();
+  return getChainConfig(chain)?.displayName ?? getNetworkDisplayName(chain);
 }
 
 /** Display name for a NowPayments network, or undefined when we have no mapping for it. */

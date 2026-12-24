@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  getChainDisplayName,
   getChainForNetworkWithFallback,
   getKnownNetworkDisplayName,
   getNetworkDisplayName,
@@ -19,5 +20,20 @@ describe('network display names', () => {
   it('falls back to the upper-cased code for a network it does not know', () => {
     expect(getKnownNetworkDisplayName('foocoin')).toBeUndefined();
     expect(getNetworkDisplayName('foocoin')).toBe('FOOCOIN');
+  });
+});
+
+describe('chain display names', () => {
+  it('names a single-network chain without a config by its network name', () => {
+    expect(getChainDisplayName('nano')).toBe('Nano');
+    expect(getChainDisplayName('xmr')).toBe('Monero');
+  });
+
+  it('keeps the configured name for a chain with a config', () => {
+    expect(getChainDisplayName('evm')).toBe('Ethereum');
+  });
+
+  it('still upper-cases a code it does not know', () => {
+    expect(getChainDisplayName('foocoin')).toBe('FOOCOIN');
   });
 });
