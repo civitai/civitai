@@ -171,6 +171,32 @@
       "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
     },
     {
+      "endpoint": "chat-unread-count",
+      "path": "/api/trpc/chat.getUnreadCount?input=%7B%22json%22%3A%7B%22authed%22%3Atrue%7D%7D",
+      "requestHeaders": {
+        "cf-ipcountry": "GB"
+      },
+      "status": 451,
+      "headers": {
+        "content-type": "application/json",
+        "x-frame-options": "DENY"
+      },
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    },
+    {
+      "endpoint": "dismissed-announcements",
+      "path": "/api/trpc/announcement.getDismissedAnnouncements?input=%7B%22json%22%3A%7B%22authed%22%3Atrue%7D%7D",
+      "requestHeaders": {
+        "cf-ipcountry": "GB"
+      },
+      "status": 451,
+      "headers": {
+        "content-type": "application/json",
+        "x-frame-options": "DENY"
+      },
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    },
+    {
       "endpoint": "sticker-cosmetics",
       "path": "/api/trpc/cosmetic.getSticker?input=%7B%22json%22%3A%7B%22ids%22%3A%5B1%5D%2C%22authed%22%3Atrue%7D%7D",
       "requestHeaders": {

@@ -32,7 +32,10 @@ import (
 // the same behind ServeAssociated (FEED_GO_SERVE_ASSOCIATED; ServeAssociatedHTTP), and the page-chrome
 // `system.getLiveNow` and `system.getSiteStatus`, the same behind ServeLiveNow (FEED_GO_SERVE_LIVE_NOW;
 // ServeLiveNowHTTP) and ServeSiteStatus (FEED_GO_SERVE_SITE_STATUS; ServeSiteStatusHTTP), and `bug.getLatest`,
-// the same behind ServeBugLatest (FEED_GO_SERVE_BUG_LATEST; ServeBugLatestHTTP), and `cosmetic.getSticker`,
+// the same behind ServeBugLatest (FEED_GO_SERVE_BUG_LATEST; ServeBugLatestHTTP), the signed-in
+// `chat.getUnreadCount` and `announcement.getDismissedAnnouncements`, the same behind ServeChatUnreadCount
+// (FEED_GO_SERVE_CHAT_UNREAD_COUNT; ServeChatUnreadCountHTTP) and ServeDismissedAnnouncements
+// (FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS; ServeDismissedAnnouncementsHTTP), and `cosmetic.getSticker`,
 // the same behind ServeStickerCosmetics (FEED_GO_SERVE_STICKER_COSMETICS; ServeStickerCosmeticsHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
 // `GET /api/v1/models` and everything under `/api/v1/models/`, computed only with ServeV1Models
 // (FEED_GO_SERVE_V1_MODELS), else proxied to V1Fallback; without it those paths are not routed here.
@@ -102,6 +105,8 @@ func publicRoutes(s *Server) []publicRoute {
 		{"/api/trpc/" + ProcedureLiveNow, s.countTRPCEntry(EndpointLiveNow, http.HandlerFunc(s.ServeLiveNowHTTP))},
 		{"/api/trpc/" + ProcedureSiteStatus, s.countTRPCEntry(EndpointSiteStatus, http.HandlerFunc(s.ServeSiteStatusHTTP))},
 		{"/api/trpc/" + ProcedureBugLatest, s.countTRPCEntry(EndpointBugLatest, http.HandlerFunc(s.ServeBugLatestHTTP))},
+		{"/api/trpc/" + ProcedureChatUnreadCount, s.countTRPCEntry(EndpointChatUnreadCount, http.HandlerFunc(s.ServeChatUnreadCountHTTP))},
+		{"/api/trpc/" + ProcedureDismissedAnnouncements, s.countTRPCEntry(EndpointDismissedAnnouncements, http.HandlerFunc(s.ServeDismissedAnnouncementsHTTP))},
 		{"/api/trpc/" + ProcedureStickerCosmetics, s.countTRPCEntry(EndpointStickerCosmetics, http.HandlerFunc(s.ServeStickerCosmeticsHTTP))},
 		{"/api/trpc/" + ProcedureGenerationData, s.countTRPCEntry(EndpointGenerationData, http.HandlerFunc(s.ServeGenerationDataHTTP))},
 		{"/api/trpc/" + ProcedureAssociated, s.countTRPCEntry(EndpointAssociated, http.HandlerFunc(s.ServeAssociatedHTTP))},

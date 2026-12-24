@@ -33,6 +33,8 @@ import {
   setFeedGoTransportLiveNowEnabled,
   setFeedGoTransportSiteStatusEnabled,
   setFeedGoTransportBugLatestEnabled,
+  setFeedGoTransportChatUnreadCountEnabled,
+  setFeedGoTransportDismissedAnnouncementsEnabled,
 } from '~/utils/trpc-go-transport';
 
 /**
@@ -89,6 +91,10 @@ const PLACEMENT_SPACE_INPUT = { surface: 'sticker', targetType: 'image', targetI
 const LIVE_NOW = 'system.getLiveNow';
 const SITE_STATUS = 'system.getSiteStatus';
 const BUG_LATEST = 'bug.getLatest';
+// The signed-in page chrome: no input (getDismissedAnnouncements' `domain` is stamped by the server),
+// not edge-cacheable, so batch-eligible like the notification counts.
+const CHAT_UNREAD = 'chat.getUnreadCount';
+const DISMISSED = 'announcement.getDismissedAnnouncements';
 /**
  * The Go-transport procedures outside NEVER_BATCH_PROCEDURES: their callers decide batching while the
  * flag is off (the card summaries, the gallery visibility, the comment section, the sale badges, the
@@ -109,6 +115,8 @@ const CALLER_BATCHED = new Set([
   CHECK_NOTIFICATIONS,
   ENGAGED_MODELS,
   PLACEMENT_SPACE,
+  CHAT_UNREAD,
+  DISMISSED,
 ]);
 
 const allTransport = (enabled: boolean) => {
@@ -133,6 +141,8 @@ const allTransport = (enabled: boolean) => {
   setFeedGoTransportLiveNowEnabled(enabled);
   setFeedGoTransportSiteStatusEnabled(enabled);
   setFeedGoTransportBugLatestEnabled(enabled);
+  setFeedGoTransportChatUnreadCountEnabled(enabled);
+  setFeedGoTransportDismissedAnnouncementsEnabled(enabled);
 };
 
 beforeEach(() => {
@@ -159,6 +169,8 @@ beforeEach(() => {
   setFeedGoTransportLiveNowEnabled(false);
   setFeedGoTransportSiteStatusEnabled(false);
   setFeedGoTransportBugLatestEnabled(false);
+  setFeedGoTransportChatUnreadCountEnabled(false);
+  setFeedGoTransportDismissedAnnouncementsEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.stubGlobal(
     'fetch',
@@ -195,6 +207,8 @@ afterEach(() => {
   setFeedGoTransportLiveNowEnabled(false);
   setFeedGoTransportSiteStatusEnabled(false);
   setFeedGoTransportBugLatestEnabled(false);
+  setFeedGoTransportChatUnreadCountEnabled(false);
+  setFeedGoTransportDismissedAnnouncementsEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.unstubAllGlobals();
 });
@@ -222,9 +236,11 @@ it('GO_TRANSPORT_URL is the edge route prefix /api/trpc-go', () => {
 
 // Literal: each of these has its own flag and its own exact edge route; a procedure added or dropped
 // here without its route (or route without it) must be a visible change.
-it('the Go-transport procedures are exactly these twenty-one', () => {
+it('the Go-transport procedures are exactly these twenty-three', () => {
   expect([...GO_TRANSPORT_PROCEDURES].sort()).toEqual([
+    'announcement.getDismissedAnnouncements',
     'bug.getLatest',
+    'chat.getUnreadCount',
     'commentv3.getSection',
     'homeBlock.getHomeBlock',
     'image.getGenerationData',
@@ -510,6 +526,18 @@ describe('the /api/trpc-go rewrite', () => {
     expect(rewriteFor(rewrites, '/api/trpc-go/bug.getAll')).toBeUndefined();
     expect(rewriteFor(rewrites, '/api/trpc-go/changelog.getLatest')).toBeUndefined();
     expect(rewriteFor(rewrites, `/api/trpc-go/bug.getLatest,${ORDINARY}`)).toBeUndefined();
+  });
+
+  it('sends the signed-in chrome back to /api/trpc (literal paths), and aliases nothing near it', async () => {
+    const rewrites = await loadRewrites();
+    for (const p of [CHAT_UNREAD, DISMISSED])
+      expect(rewriteFor(rewrites, `/api/trpc-go/${p}`)?.destination).toBe(`/api/trpc/${p}`);
+    expect(rewriteFor(rewrites, '/api/trpc-go/chat.getUnreadCountX')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/chat.getChatsForUser')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/chat.markAllAsRead')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/announcement.dismissAnnouncements')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/announcement.getAnnouncements')).toBeUndefined();
+    expect(rewriteFor(rewrites, `/api/trpc-go/chat.getUnreadCount,${ORDINARY}`)).toBeUndefined();
   });
 
   it('sends the generation data back to /api/trpc (literal paths), and aliases nothing near it', async () => {
@@ -1559,6 +1587,8 @@ describe('feedGoTransportGenerationData', () => {
     [LIVE_NOW, undefined],
     [SITE_STATUS, undefined],
     [BUG_LATEST, undefined],
+    [CHAT_UNREAD, undefined],
+    [DISMISSED, undefined],
   ];
 
   it('the isolation cases name every other Go-transport procedure', () => {
@@ -2098,6 +2128,8 @@ describe('feedGoTransportPlacementSpace', () => {
     setFeedGoTransportLiveNowEnabled(false);
     setFeedGoTransportSiteStatusEnabled(false);
     setFeedGoTransportBugLatestEnabled(false);
+    setFeedGoTransportChatUnreadCountEnabled(false);
+    setFeedGoTransportDismissedAnnouncementsEnabled(false);
     setFeedGoTransportEnabled(true);
     setFeedGoTransportModelGetAllEnabled(true);
     setFeedGoTransportInfiniteEnabled(true);
@@ -2155,6 +2187,75 @@ describe('the page-chrome transport flags', () => {
       expect(go.url).not.toContain('batch=1');
       expect(inputOf(go.url)).toEqual({ json: { authed: true } });
       // Nothing else reached the Go path.
+      expect(sent.filter((x) => x.url.includes('/api/trpc-go'))).toHaveLength(1);
+    });
+
+    it(`${proc} ON, signed out: it stays on /api/trpc`, async () => {
+      set(true);
+      await callQuery(proc);
+      expect(sent).toHaveLength(1);
+      expect(sent[0].url).toContain(`/api/trpc/${proc}`);
+      expect(sent[0].url).not.toContain('/api/trpc-go');
+    });
+
+    it(`${proc}: every other Go-transport flag on does not move it`, async () => {
+      signIn();
+      allTransport(true);
+      set(false);
+      await callQuery(proc);
+      expect(sent).toHaveLength(1);
+      expect(sent[0].url).toContain(`/api/trpc/${proc}`);
+      expect(sent[0].url).not.toContain('/api/trpc-go');
+    });
+  }
+});
+
+/**
+ * The signed-in page chrome: `chat.getUnreadCount` (`feedGoTransportChatUnreadCount`) and
+ * `announcement.getDismissedAnnouncements` (`feedGoTransportDismissedAnnouncements`), each behind its OWN
+ * flag. Neither takes an input the client sends (a signed-in browser's is `{ authed: true }`), and
+ * neither is edge-cacheable: their callers batch them in the cohort while the flag is off; on the Go
+ * path each is one unbatched GET of its literal path. Signed out, neither moves.
+ */
+describe('the signed-in chrome transport flags', () => {
+  const VIEWER_CHROME: [string, (on: boolean) => void][] = [
+    [CHAT_UNREAD, setFeedGoTransportChatUnreadCountEnabled],
+    [DISMISSED, setFeedGoTransportDismissedAnnouncementsEnabled],
+  ];
+
+  it('OFF (the default): each goes to /api/trpc as before', async () => {
+    signIn();
+    for (const [p] of VIEWER_CHROME) await callQuery(p);
+    expect(sent.map((x) => new URL(x.url, 'http://h').pathname)).toEqual(
+      VIEWER_CHROME.map(([p]) => `/api/trpc/${p}`)
+    );
+  });
+
+  for (const [proc, set] of VIEWER_CHROME) {
+    it(`${proc} in the batch cohort: batched while OFF, one unbatched GET with the authed input on the Go path while ON`, async () => {
+      signIn();
+      setTrpcBatchingEnabled(true);
+      await callQuery(proc);
+      set(true);
+      await callQuery(proc);
+
+      expect(sent).toHaveLength(2);
+      expect(sent[0].url).toContain(`/api/trpc/${proc}?`);
+      expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+      expect(new URL(sent[1].url, 'http://h').pathname).toBe(`/api/trpc-go/${proc}`);
+      expect(sent[1].method).toBe('GET');
+      expect(sent[1].url).not.toContain('batch=1');
+      expect(inputOf(sent[1].url)).toEqual({ json: { authed: true } });
+    });
+
+    it(`${proc} ON: only it moves; the other chrome read and an ordinary call stay on /api/trpc`, async () => {
+      signIn();
+      set(true);
+      for (const [p] of VIEWER_CHROME) await callQuery(p);
+      await callQuery(ORDINARY, ORDINARY_INPUT);
+      const paths = sent.map((x) => new URL(x.url, 'http://h').pathname);
+      expect(paths).toContain(`/api/trpc-go/${proc}`);
+      for (const [p] of VIEWER_CHROME) if (p !== proc) expect(paths, p).toContain(`/api/trpc/${p}`);
       expect(sent.filter((x) => x.url.includes('/api/trpc-go'))).toHaveLength(1);
     });
 

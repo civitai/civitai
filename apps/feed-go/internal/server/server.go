@@ -613,6 +613,18 @@ type Server struct {
 	// ServeBugLatest is FEED_GO_SERVE_BUG_LATEST (default off): compute `bug.getLatest` on the public
 	// route. Off, every request there is the `bug-latest-off` fallback.
 	ServeBugLatest bool
+	// ViewerChrome is the replica the signed-in chrome reads (`chat.getUnreadCount`,
+	// `announcement.getDismissedAnnouncements`) send their statements to (sitechrome.go); nil =
+	// every request on either route is the `viewer-chrome-unconfigured` fallback.
+	ViewerChrome sitechrome.Querier
+	// ServeChatUnreadCount is FEED_GO_SERVE_CHAT_UNREAD_COUNT (default off): compute
+	// `chat.getUnreadCount` on the public route. Off, every request there is the `chat-unread-count-off`
+	// fallback (proxied to the Node app) before anything is read or a serve slot taken.
+	ServeChatUnreadCount bool
+	// ServeDismissedAnnouncements is FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS (default off): compute
+	// `announcement.getDismissedAnnouncements` on the public route. Off, every request there is the
+	// `dismissed-announcements-off` fallback.
+	ServeDismissedAnnouncements bool
 	// StickerCosmetics serves the public `cosmetic.getSticker` route with ServeStickerCosmetics
 	// (stickercosmetics.go); nil (or no Cache) = every request there is the
 	// `sticker-cosmetics-unconfigured` fallback.
@@ -1160,6 +1172,10 @@ type Server struct {
 	computeSiteStatusFn func(context.Context, *http.Request) (*computed, error)
 	// computeBugLatestFn replaces computeBugLatest (tests only).
 	computeBugLatestFn func(context.Context, *http.Request) (*computed, error)
+	// computeChatUnreadCountFn and computeDismissedAnnouncementsFn replace computeChatUnreadCount and
+	// computeDismissedAnnouncements (tests only).
+	computeChatUnreadCountFn        func(context.Context, *http.Request) (*computed, error)
+	computeDismissedAnnouncementsFn func(context.Context, *http.Request) (*computed, error)
 	// computeStickerCosmeticsFn replaces computeStickerCosmetics (tests only).
 	computeStickerCosmeticsFn func(context.Context, *http.Request) (*computed, error)
 	// computeGenerationDataFn replaces computeGenerationData (tests only).

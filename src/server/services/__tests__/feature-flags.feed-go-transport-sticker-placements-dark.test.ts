@@ -66,6 +66,8 @@ describe('feedGoTransportStickerPlacements is dark until its own Flipt key turns
         key === 'feed-go-transport-live-now' ||
         key === 'feed-go-transport-site-status' ||
         key === 'feed-go-transport-bug-latest' ||
+        key === 'feed-go-transport-chat-unread-count' ||
+        key === 'feed-go-transport-dismissed-announcements' ||
         key === 'feed-go-transport-placement-space' ||
         null
     );
@@ -87,6 +89,8 @@ describe('feedGoTransportStickerPlacements is dark until its own Flipt key turns
     expect(flags.feedGoTransportLiveNow).toBe(true);
     expect(flags.feedGoTransportSiteStatus).toBe(true);
     expect(flags.feedGoTransportBugLatest).toBe(true);
+    expect(flags.feedGoTransportChatUnreadCount).toBe(true);
+    expect(flags.feedGoTransportDismissedAnnouncements).toBe(true);
     expect(flags.feedGoTransportPlacementSpace).toBe(true);
     expect(flags.feedGoTransportStickerPlacements).toBeFalsy();
   });
@@ -112,6 +116,8 @@ describe('feedGoTransportStickerPlacements is dark until its own Flipt key turns
     expect(flags.feedGoTransportLiveNow).toBeFalsy();
     expect(flags.feedGoTransportSiteStatus).toBeFalsy();
     expect(flags.feedGoTransportBugLatest).toBeFalsy();
+    expect(flags.feedGoTransportChatUnreadCount).toBeFalsy();
+    expect(flags.feedGoTransportDismissedAnnouncements).toBeFalsy();
     expect(flags.feedGoTransportPlacementSpace).toBeFalsy();
   });
 });

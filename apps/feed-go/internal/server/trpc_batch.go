@@ -173,6 +173,12 @@ var batchRoutes = map[string]func(s *Server) procedureRoute{
 	ProcedureBugLatest: func(s *Server) procedureRoute {
 		return pick(EndpointBugLatest, s.ServeBugLatest, errBugLatestOff, s.computeBugLatest, s.computeBugLatestFn)
 	},
+	ProcedureChatUnreadCount: func(s *Server) procedureRoute {
+		return pick(EndpointChatUnreadCount, s.ServeChatUnreadCount, errChatUnreadCountOff, s.computeChatUnreadCount, s.computeChatUnreadCountFn)
+	},
+	ProcedureDismissedAnnouncements: func(s *Server) procedureRoute {
+		return pick(EndpointDismissedAnnouncements, s.ServeDismissedAnnouncements, errDismissedAnnouncementsOff, s.computeDismissedAnnouncements, s.computeDismissedAnnouncementsFn)
+	},
 	ProcedureStickerCosmetics: func(s *Server) procedureRoute {
 		return pick(EndpointStickerCosmetics, s.ServeStickerCosmetics, errStickerCosmeticsOff, s.computeStickerCosmetics, s.computeStickerCosmeticsFn)
 	},

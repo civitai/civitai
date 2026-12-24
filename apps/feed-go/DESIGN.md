@@ -10114,3 +10114,67 @@ an admin edit's previous value for its TTL where this reads Redis; and every mis
 route's share depends on the cache's hit rate, read from `feed_go_fallback_total{reason="sticker-cosmetics-miss"}`
 before the client flag (not added yet) or a chrome batch includes it.
 
+
+## 41. Signed-in page chrome: `chat.getUnreadCount` and `announcement.getDismissedAnnouncements` (tRPC; served only behind `FEED_GO_SERVE_CHAT_UNREAD_COUNT` and `FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS`, each default off)
+
+Two more reads nearly every signed-in page makes: the header chat badge and the account-level backstop
+for the device announcement-dismissal stores. Both are `protectedProcedure` queries that read one viewer's
+rows on the replica and write nothing; neither is memoized by Node, and neither carries edgeCacheIt.
+
+### 41.1 What the Node path does
+
+- `chat.getUnreadCount` (`chat.router.ts`, `requiredScope: UserRead`, no `.input()`):
+  getUnreadMessagesForUserHandler (src/server/controllers/chat.controller.ts) sends the two Prisma.sql
+  statements of `unreadCountSql(userId)` (src/server/utils/chat.ts) to `dbRead` in parallel, the inbox
+  count (`filteredAt is null`, unread past `lastViewedMessageId` and `clearedAt`, not deleted, not the
+  viewer's own) and the Requests count (`filteredAt is not null`, per-author block and ban checks, no
+  system rows, no conversation the viewer reported, capped at REQUEST_UNREAD_CAP = 99), and answers
+  `parts.flat()`: the inbox rows, then the Requests rows, each `{ chatId, cnt }` in the replica's order
+  (neither statement orders). A failed statement is throwDbError (500).
+- `announcement.getDismissedAnnouncements` (`announcement.router.ts`, default scope): input
+  `getDismissedAnnouncementsSchema.default({})` (`{ domain?: DomainColor }`, unknown keys stripped), then
+  applyRequestDomainColor overwrites `domain` with getRequestDomainColor(req), then
+  getDismissedAnnouncementIds → readDismissedAnnouncementIdsViaKysely → listDismissedAnnouncementIds
+  (packages/civitai-db-queries/src/hot-reads-5.db.ts) on `kyselyRead` at `new Date()`: the dismissed
+  announcements that are enabled and live (`startsAt <= now or null`, `endsAt >= now or null`), and,
+  only when the Host has a color, whose `domain` overlaps `[all, color]`. No color is NO domain filter
+  (unlike bug.getLatest's `[all]`). The answer is the ids in the replica's order.
+
+### 41.2 What is served, and what is handed back
+
+Served (`internal/sitechrome/viewer.go`, `computeChatUnreadCount` / `computeDismissedAnnouncements` in
+`internal/server/sitechrome.go`): an unbatched GET or a batch call from a signed-in session that is not
+banned, deleted (a truthy cached `deletedAt`, or one not read as JS reads it) or an API key's user. A
+moderator gets the same answer (neither procedure reads one differently). The statements are Node's own
+text, byte for byte (Prisma's `$n` numbering and Kysely's compiled form), sent to the replica pool on
+every call. The answer carries createContext's private Cache-Control.
+
+Handed back: `chat-unread-count-off` / `dismissed-announcements-off`, `viewer-chrome-unconfigured`,
+`method`, `input-envelope`, `verified-bot` and the shared gates; `*-signed-out` (Node's 401),
+`*-deleted` (Node's 401), `*-banned` (Node's 403), `*-api-key` (the scope check is not modelled);
+`chat-unread-read` / `dismissed-announcements-read` (a failed statement: Node's 500). The dismissals also
+hand back `input-invalid` (a `domain` outside the enum, Node's 400) and
+`dismissed-announcements-host-port` (a Host with a port: getRequestDomainColor matches the host as sent).
+
+### 41.3 Flags and settings
+
+`FEED_GO_SERVE_CHAT_UNREAD_COUNT`, `FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS` (each default off; off, the
+route proxies every request to the Node app before anything is read). Client flags, dark (`[]`, fail
+closed): `feedGoTransportChatUnreadCount` (`feed-go-transport-chat-unread-count`) and
+`feedGoTransportDismissedAnnouncements` (`feed-go-transport-dismissed-announcements`), each moving only
+its own procedure to `/api/trpc-go/<procedure>` for a signed-in browser, with a literal `next.config.mjs`
+rewrite back to `/api/trpc`. Neither is edge-cacheable, so both batch in the cohort as before while their
+flag is off. No edge route is added here.
+
+### 41.4 Parity evidence and known divergences
+
+`testdata/golden/viewer-chrome/` (`gen-viewer-chrome.mjs`: no unread, inbox only, Requests only, both
+in order; dismissals with no color, each color, the red primary walking to blue, a mixed-case host).
+`src/server/services/__tests__/viewer-chrome.feed-go-golden.test.ts` runs the real routers through their
+middleware over the same rows and requires the same statements (text and arguments) and bytes, and pins
+the refusals feed-go hands back. `TestViewerChromeGolden` and its siblings hold the Go routes to the
+same fixtures; `TestIntegrationChatUnreadCount` / `TestIntegrationDismissedAnnouncements` run the
+statements on Postgres. Known divergences: Node runs the two chat statements in parallel, this service
+in sequence (same rows, same order of concatenation); the instant is sent as the UTC wall clock, as
+bug.getLatest's is. node-postgres sends a Date as the process's local time, so the two windows agree
+when the Node process runs in UTC (not verified here); otherwise Node's window is the one that shifts.

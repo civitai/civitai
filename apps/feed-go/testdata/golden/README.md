@@ -495,6 +495,21 @@ feed-go's public routes to the same fixtures.
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-site-chrome.mjs   # from the repo root
 ```
 
+## viewer-chrome
+
+`viewer-chrome/*.json` hold the signed-in page-chrome reads `chat.getUnreadCount` and
+`announcement.getDismissedAnnouncements` (DESIGN.md §41), written by `gen-viewer-chrome.mjs`: per fixture
+the viewer, the Host and its color (the dismissals), each statement Node sends (exact text and arguments)
+with the rows the replica answers, and Node's answer as superjson and devalue. The statements, the domain
+walk and the handlers' assembly are transcriptions;
+`src/server/services/__tests__/viewer-chrome.feed-go-golden.test.ts` runs the real routers over the same
+rows and requires the same statements and bytes. `internal/server/viewerchrome_golden_test.go` holds
+feed-go's routes to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-viewer-chrome.mjs   # from the repo root
+```
+
 ## sticker-cosmetics
 
 `sticker-cosmetics/*.json` hold `cosmetic.getSticker` (DESIGN.md §40), written by
