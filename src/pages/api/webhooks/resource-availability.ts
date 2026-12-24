@@ -12,9 +12,9 @@ import { webhookTokenAuthenticates } from '~/server/prom/webhook-token.metrics';
 import { modelsSearchIndex } from '~/server/search-index';
 import {
   bustGeneratorLoadedCaches,
+  getResidentVersionIds,
   setGeneratorLoaded,
 } from '~/server/services/generator-loaded.service';
-import { unpinnedVersionIdFromAir } from '~/shared/utils/air';
 
 /** `loaded` is in the payload and is NOT the answer: residency is `workersAvailable`. */
 const eventSchema = z.object({
@@ -53,9 +53,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   if (!(await isFlipt(FLIPT_FEATURE_FLAGS.SYNC_GENERATOR_LOADED_RESOURCES)))
     return res.status(200).json({ skipped: 'flag off', events: parsed.data.events.length });
 
+  const versionIds = await getResidentVersionIds(parsed.data.events.map((event) => event.air));
   const resolved = parsed.data.events
     .map((event) => ({
-      id: unpinnedVersionIdFromAir(event.air),
+      id: versionIds.get(event.air),
       loaded: event.workersAvailable > 0,
     }))
     .filter((event): event is { id: number; loaded: boolean } => event.id != null);
