@@ -79,6 +79,7 @@ export const RUM_EXPERIMENT_FLAGS = [
     flag: 'feedGoTransportDismissedAnnouncements',
     attr: 'exp_feed_go_transport_dismissed_announcements',
   },
+  { flag: 'feedGoTransportModelAssociated', attr: 'exp_feed_go_transport_model_associated' },
   { flag: 'feedGoTransportStorylinePosts', attr: 'exp_feed_go_transport_storyline_posts' },
   { flag: 'feedGoTransportStickerPlacements', attr: 'exp_feed_go_transport_sticker_placements' },
   { flag: 'feedGoTransportVotableTags', attr: 'exp_feed_go_transport_votable_tags' },

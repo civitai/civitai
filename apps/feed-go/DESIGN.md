@@ -5861,9 +5861,9 @@ samples in every class, not only an overall match rate.
 🔴 **Serving signed-in calls waits** until one of these holds: signed-in calls are sampled (a
 per-call capture inside a batch, or a signed-in cohort with batching off), or the served signed-in
 answers are compared after the fact (serve-side parity, §7.2, which does not cover this endpoint yet).
-The public route itself takes unbatched calls only (a batch path is not routed here), and the web Go
-transport never batches a procedure it moves; but the signed-in classes it would serve (`user`,
-`owner`, `moderator`) are the ones the shadow has measured least. The code enforces it: with
+The public route serves unbatched calls, and the batch route (§38) serves a batched call as this
+route's own call, through the same switches and signed-in gate; the signed-in classes it would serve
+(`user`, `owner`, `moderator`) are the ones the shadow has measured least. The code enforces it: with
 `FEED_GO_SERVE_ASSOCIATED` on, a public request that carries a session is the
 `model-associated-signed-in` hand-back unless `FEED_GO_SERVE_ASSOCIATED_SIGNED_IN` (default off) is on
 too (§17.5). Turn that one on only once the gate above holds.
@@ -5912,16 +5912,22 @@ shadow). Every fallback of §17.2 is a hand-back to the Node app, which answers 
 computed: a request whose credential resolves to a session (signed in, banned, or an API key's user) is
 the `model-associated-signed-in` hand-back, decided right after the session is resolved and before any
 store is read. `FEED_GO_SERVE_ASSOCIATED_SIGNED_IN=true` (default off, read only with the base switch
-on) lifts it. The gate is the public route's only (a request marked by `ServeAssociatedHTTP`): the
+on) lifts it. The gate is the public route's only (a call marked by `associatedServeRoute`, unbatched or in a batch): the
 shadow still computes and compares sessions, which is how the signed-in classes get measured.
 
 Nothing reaches the route until the ingress sends `/api/trpc-go/model.getAssociatedResourcesCardData`
-here (the web Go transport's per-procedure flag, which never batches the procedure it moves). The
+here: the web Go transport's per-procedure flag (`feedGoTransportModelAssociated`, Flipt
+`feed-go-transport-model-associated`, default off; signed-in browsers only, as every Go-transport
+flag), one unbatched GET, or with `feedGoTransportBatch` a call of the Go-transport batch, which the
+batch route (§38) serves as this route's own call: the same switches and the same signed-in gate
+(`associatedServeRoute`), a gated call handing the whole batch back. The
 rollout §17.3's 🔴 implies: the base switch on, which serves signed-out sessions only (the class the
 shadow has measured most) whatever cohort the transport flag moves, signed-in hand-backs going to
-Node; `FEED_GO_SERVE_ASSOCIATED_SIGNED_IN` only once the signed-in classes are measured. The transport
-flag can still be ramped for signed-out sessions only, so signed-in calls do not take the extra hop
-while they are handed back.
+Node; `FEED_GO_SERVE_ASSOCIATED_SIGNED_IN` only once the signed-in classes are measured. The web
+transport moves signed-in browsers only (`shouldUseGoTransport`), so its ramp serves anything here only
+with BOTH switches on: with the base switch alone every call it moves is the signed-in hand-back, an
+extra hop to Node. Signed-out requests reach the route only through an edge split by session, which is
+not built.
 
 ### 17.6 Wildcards cards
 
@@ -9869,11 +9875,11 @@ same batch of that one procedure (`countTRPCEntry`); `image.getInfinite` keeps i
 
 A batch is served only when EVERY call in it is served here:
 
-- each procedure is a batch-served one (`batchRoutes`: the fourteen public tRPC routes whose handler is
+- each procedure is a batch-served one (`batchRoutes`: the public tRPC routes whose handler is
   exactly `serve(endpoint, procedure, off, fn)`, now `serveProcedure`, so a call runs the same switch,
-  gates and compute as its own route; not `image.getInfinite`, `image.getImagesAsPostsInfinite`,
-  `model.getAll`, `image.getGenerationData` or `model.getAssociatedResourcesCardData`, whose routes
-  wrap their compute in more), and its serve switch is on;
+  gates and compute as its own route, `model.getAssociatedResourcesCardData` included with its
+  signed-in gate (§17.5); not `image.getInfinite`, `image.getImagesAsPostsInfinite`, `model.getAll` or
+  `image.getGenerationData`, whose routes wrap their compute in more), and its serve switch is on;
 - the request is the shape tRPC's JSON handler reads exactly as those calls (`batchInputs`, §14.13's
   `batchOfOneInput` for n calls): a bodyless GET, a JSON-handler Content-Type, a query of exactly one
   `batch=1` and one `input` that Go reads as URLSearchParams does, not streamed, `input` an object whose
