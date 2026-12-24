@@ -3,6 +3,7 @@ package placementspace
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -61,23 +62,18 @@ func freeCountSQL(where []cond, waiver string) (string, []any) {
 		args = append(args, v)
 		return "$" + strconv.Itoa(len(args))
 	}
-	sql := `select count(*) as "count" from "Placement"`
-	for i, c := range where {
-		if i == 0 {
-			sql += ` where `
-		} else {
-			sql += ` and `
-		}
+	conds := make([]string, 0, len(where)+1)
+	for _, c := range where {
 		if c.gte {
-			sql += `"` + c.column + `" >= ` + arg(c.value) + `::timestamp`
+			conds = append(conds, `"`+c.column+`" >= `+arg(c.value)+`::timestamp`)
 			continue
 		}
-		sql += `"` + c.column + `" = ` + arg(c.value)
+		conds = append(conds, `"`+c.column+`" = `+arg(c.value))
 	}
 	if waiver != "" {
-		sql += ` and "data"->>` + arg("waiver") + ` = ` + arg(waiver)
+		conds = append(conds, `"data"->>`+arg("waiver")+` = `+arg(waiver))
 	}
-	return sql, args
+	return `select count(*) as "count" from "Placement" where ` + strings.Join(conds, " and "), args
 }
 
 // todayWhere is freePlacementsTodayWhere(placerID) at dayStart: the placer's free placements since UTC
