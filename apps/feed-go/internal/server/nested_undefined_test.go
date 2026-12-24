@@ -107,6 +107,12 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			"x", "verified-bot", "other"},
 		{ProcedureStickerCosmetics, func(s *Server, r *http.Request) error { _, err := s.computeStickerCosmetics(ctx, r); return err },
 			"x", "input-unknown-key", "other"},
+		// No input schema: any key is read past, to the request's next gate.
+		{ProcedureChatUnreadCount, func(s *Server, r *http.Request) error { _, err := s.computeChatUnreadCount(ctx, r); return err },
+			"x", "verified-bot", "other"},
+		// A key outside its schema is stripped, as zod strips it.
+		{ProcedureDismissedAnnouncements, func(s *Server, r *http.Request) error { _, err := s.computeDismissedAnnouncements(ctx, r); return err },
+			"x", "verified-bot", "other"},
 	}
 	request := func(procedure, input string) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/trpc/"+procedure+"?input="+url.QueryEscape(input), nil)
@@ -133,6 +139,7 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			SiteChrome:          &sitechrome.Deps{Redis: testkit.NewRedis()},
 			BugLatest:           &sitechrome.BugDeps{Replica: &testkit.DB{}, ReadTimeout: DefaultRequestBudget},
 			StickerCosmetics:    &stickercosmetics.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}},
+			ViewerChrome:        &testkit.DB{},
 		}
 	}
 	for _, rt := range routes {
@@ -237,7 +244,7 @@ func TestTRPCInputReadersLedger(t *testing.T) {
 		"internal/server/empty_hydrate.go":      1, // requestFilterKeys (the empty-hydrate note's keys)
 		"internal/server/checknotifications.go": 1,
 		"internal/server/generationdata.go":     1,
-		"internal/server/sitechrome.go":         1, // siteChromeGates (system.getLiveNow, system.getSiteStatus, bug.getLatest)
+		"internal/server/sitechrome.go":         2, // siteChromeGates (system.getLiveNow, system.getSiteStatus, bug.getLatest), viewerChromeGates (chat.getUnreadCount, announcement.getDismissedAnnouncements)
 		"internal/server/stickercosmetics.go":   1,
 	}
 	if !reflect.DeepEqual(vias, want) {

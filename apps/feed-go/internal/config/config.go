@@ -283,6 +283,14 @@ type Config struct {
 	// ServeBugLatest is FEED_GO_SERVE_BUG_LATEST (default off): compute `bug.getLatest` on the public route
 	// (DESIGN.md §39). Off, every request there is the `bug-latest-off` fallback.
 	ServeBugLatest bool
+	// ServeChatUnreadCount is FEED_GO_SERVE_CHAT_UNREAD_COUNT (default off): compute `chat.getUnreadCount`
+	// on the public route (DESIGN.md §41). Off, every request there is the `chat-unread-count-off`
+	// fallback.
+	ServeChatUnreadCount bool
+	// ServeDismissedAnnouncements is FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS (default off): compute
+	// `announcement.getDismissedAnnouncements` on the public route (DESIGN.md §41). Off, every request
+	// there is the `dismissed-announcements-off` fallback.
+	ServeDismissedAnnouncements bool
 	// ServeStickerCosmetics is FEED_GO_SERVE_STICKER_COSMETICS (default off): compute
 	// `cosmetic.getSticker` on the public route (DESIGN.md §40). Off, every request there is the
 	// `sticker-cosmetics-off` fallback.
@@ -1284,6 +1292,8 @@ func Load() (*Config, error) {
 		ServeLiveNow:                     boolEnv("FEED_GO_SERVE_LIVE_NOW", false),
 		ServeSiteStatus:                  boolEnv("FEED_GO_SERVE_SITE_STATUS", false),
 		ServeBugLatest:                   boolEnv("FEED_GO_SERVE_BUG_LATEST", false),
+		ServeChatUnreadCount:             boolEnv("FEED_GO_SERVE_CHAT_UNREAD_COUNT", false),
+		ServeDismissedAnnouncements:      boolEnv("FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS", false),
 		ServeStickerCosmetics:            boolEnv("FEED_GO_SERVE_STICKER_COSMETICS", false),
 		NotificationsEndpoint:            os.Getenv("NOTIFICATIONS_ENDPOINT"),
 		NotificationsToken:               os.Getenv("NOTIFICATIONS_TOKEN"),

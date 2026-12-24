@@ -1,0 +1,35 @@
+{
+  "name": "chat-none",
+  "procedure": "chat.getUnreadCount",
+  "now": "2026-12-23T15:00:00.000Z",
+  "userId": 7001,
+  "statements": [
+    {
+      "name": "inbox",
+      "sql": "\n  select memb.\"chatId\"          as \"chatId\",\n         count(msg.id)::integer as \"cnt\"\n  from \"ChatMember\" memb\n         left join \"ChatMessage\" msg\n                   on msg.\"chatId\" = memb.\"chatId\" and\n                      (msg.id > memb.\"lastViewedMessageId\" or\n                       memb.\"lastViewedMessageId\" is null\n                        ) and\n                      (memb.\"clearedAt\" is null or msg.\"createdAt\" > memb.\"clearedAt\") and\n                      msg.\"deletedAt\" is null\n  where memb.\"userId\" = $1\n    and memb.status in ('Joined', 'Invited')\n    and memb.\"notifyLevel\" <> 'None'\n    and memb.\"filteredAt\" is null\n    and msg.\"userId\" != $2\n  group by memb.\"chatId\"\n",
+      "args": [
+        7001,
+        7001
+      ],
+      "rows": []
+    },
+    {
+      "name": "requests",
+      "sql": "\n  select memb.\"chatId\" as \"chatId\",\n         unread.cnt    as \"cnt\"\n  from \"ChatMember\" memb\n         cross join lateral (\n    -- authors, not messages, get the block and ban checks: per message they were most of the cost\n    select least(coalesce(sum(byAuthor.cnt), 0), $1)::integer as cnt\n    from (\n      select msg.\"userId\" as \"authorId\", count(*) as cnt\n      from \"ChatMessage\" msg\n      where msg.\"chatId\" = memb.\"chatId\"\n        and msg.id > coalesce(memb.\"lastViewedMessageId\", 0)\n        and (memb.\"clearedAt\" is null or msg.\"createdAt\" > memb.\"clearedAt\")\n        and msg.\"deletedAt\" is null\n        and msg.\"userId\" not in ($2, -1)\n      group by msg.\"userId\"\n    ) byAuthor\n    -- same two-way rule as the BlockedUsers / BlockedByUsers caches in user-preferences.service\n    where not exists (\n        select 1 from \"UserEngagement\" ue\n        where ue.type = 'Block'\n          and ((ue.\"userId\" = $3 and ue.\"targetUserId\" = byAuthor.\"authorId\")\n            or (ue.\"userId\" = byAuthor.\"authorId\" and ue.\"targetUserId\" = $4))\n      )\n      and not exists (\n        select 1 from \"User\" author\n        where author.id = byAuthor.\"authorId\" and author.\"bannedAt\" is not null\n      )\n    ) unread\n  where memb.\"userId\" = $5\n    and memb.status in ('Joined', 'Invited')\n    and memb.\"notifyLevel\" <> 'None'\n    and memb.\"filteredAt\" is not null\n    and not exists (\n      select 1 from \"ChatReport\" cr\n               join \"Report\" r on r.id = cr.\"reportId\"\n      where cr.\"chatId\" = memb.\"chatId\"\n        and (r.\"userId\" = $6 or $7 = any(r.\"alsoReportedBy\"))\n    )\n    and unread.cnt > 0\n",
+      "args": [
+        99,
+        7001,
+        7001,
+        7001,
+        7001,
+        7001,
+        7001
+      ],
+      "rows": []
+    }
+  ],
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[]}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[]]\"}}"
+  }
+}

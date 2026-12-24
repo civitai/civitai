@@ -775,3 +775,50 @@ CREATE TABLE "Bug" (
   disabled      boolean NOT NULL DEFAULT false,
   domain        "DomainColor"[] NOT NULL DEFAULT ARRAY['all']::"DomainColor"[]
 );
+
+-- chat.getUnreadCount (internal/sitechrome ChatInboxUnreadSQL, ChatRequestUnreadSQL): the columns its two
+-- statements read, with the production enum types ("User"."bannedAt" and "UserEngagement" are above).
+CREATE TYPE "ChatMemberStatus" AS ENUM ('Invited', 'Joined', 'Ignored', 'Left', 'Kicked');
+CREATE TYPE "ChatNotifyLevel" AS ENUM ('All', 'Mentions', 'None');
+CREATE TABLE "ChatMember" (
+  id                    integer PRIMARY KEY,
+  "userId"              integer NOT NULL,
+  "chatId"              integer NOT NULL,
+  status                "ChatMemberStatus" NOT NULL,
+  "lastViewedMessageId" integer,
+  "filteredAt"          timestamp(3),
+  "notifyLevel"         "ChatNotifyLevel" NOT NULL DEFAULT 'All',
+  "clearedAt"           timestamp(3)
+);
+CREATE TABLE "ChatMessage" (
+  id          integer PRIMARY KEY,
+  "createdAt" timestamp(3) NOT NULL DEFAULT now(),
+  "userId"    integer NOT NULL,
+  "chatId"    integer NOT NULL,
+  "deletedAt" timestamp(3)
+);
+CREATE TABLE "Report" (
+  id               integer PRIMARY KEY,
+  "userId"         integer NOT NULL,
+  "alsoReportedBy" integer[] NOT NULL DEFAULT '{}'
+);
+CREATE TABLE "ChatReport" (
+  "chatId"   integer NOT NULL,
+  "reportId" integer NOT NULL UNIQUE,
+  PRIMARY KEY ("reportId", "chatId")
+);
+
+-- announcement.getDismissedAnnouncements (internal/sitechrome DismissedAnnouncementsSQL): the columns
+-- its statement reads.
+CREATE TABLE "Announcement" (
+  id         integer PRIMARY KEY,
+  domain     "DomainColor"[] NOT NULL DEFAULT ARRAY['all']::"DomainColor"[],
+  "startsAt" timestamp(3),
+  "endsAt"   timestamp(3),
+  disabled   boolean NOT NULL DEFAULT false
+);
+CREATE TABLE "AnnouncementDismissal" (
+  "announcementId" integer NOT NULL,
+  "userId"         integer NOT NULL,
+  PRIMARY KEY ("userId", "announcementId")
+);

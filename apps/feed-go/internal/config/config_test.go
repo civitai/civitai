@@ -1072,6 +1072,36 @@ func TestLoadServeBugLatestDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_SERVE_CHAT_UNREAD_COUNT and FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS are each off unless set to a
+// true value, and one does not turn the other on (DESIGN.md §41).
+func TestLoadServeViewerChromeDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	read := map[string]func(*Config) bool{
+		"FEED_GO_SERVE_CHAT_UNREAD_COUNT":       func(c *Config) bool { return c.ServeChatUnreadCount },
+		"FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS": func(c *Config) bool { return c.ServeDismissedAnnouncements },
+	}
+	for env := range read {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			for other := range read {
+				t.Setenv(other, "")
+			}
+			t.Setenv(env, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for other, get := range read {
+				w := want && other == env
+				if got := get(c); got != w {
+					t.Errorf("%s=%q -> %s %v, want %v", env, in, other, got, w)
+				}
+			}
+		}
+	}
+}
+
 // FEED_GO_SERVE_STICKER_COSMETICS is off unless set to a true value (DESIGN.md §40).
 func TestLoadServeStickerCosmeticsDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {

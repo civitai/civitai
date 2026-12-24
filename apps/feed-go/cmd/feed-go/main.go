@@ -1862,6 +1862,11 @@ func run(log *slog.Logger) error {
 		// bug.getLatest: one replica statement per domain per minute (the memo); nothing written.
 		BugLatest:      &sitechrome.BugDeps{Replica: pool, ReadTimeout: cfg.RequestBudget},
 		ServeBugLatest: cfg.ServeBugLatest,
+		// chat.getUnreadCount and announcement.getDismissedAnnouncements: the viewer's statements on the
+		// replica, on every call (Node memoizes neither); nothing written.
+		ViewerChrome:                pool,
+		ServeChatUnreadCount:        cfg.ServeChatUnreadCount,
+		ServeDismissedAnnouncements: cfg.ServeDismissedAnnouncements,
 		// cosmetic.getSticker reads the cosmetic cache only; a miss is handed back. Nothing written.
 		StickerCosmetics:      &stickercosmetics.Deps{Cache: packed},
 		ServeStickerCosmetics: cfg.ServeStickerCosmetics,
@@ -2276,7 +2281,7 @@ func run(log *slog.Logger) error {
 		"read-cache flag read", spaceReadCache != nil)
 	log.Info("public user.checkNotifications", "FEED_GO_SERVE_CHECK_NOTIFICATIONS", cfg.ServeCheckNotifications,
 		"notifications_configured", notificationsCount != nil, "flags_read", mysteryBoxFlag != nil && userMenuV2Flag != nil)
-	log.Info("public page chrome", "FEED_GO_SERVE_LIVE_NOW", cfg.ServeLiveNow, "FEED_GO_SERVE_SITE_STATUS", cfg.ServeSiteStatus, "FEED_GO_SERVE_BUG_LATEST", cfg.ServeBugLatest, "FEED_GO_SERVE_STICKER_COSMETICS", cfg.ServeStickerCosmetics)
+	log.Info("public page chrome", "FEED_GO_SERVE_LIVE_NOW", cfg.ServeLiveNow, "FEED_GO_SERVE_SITE_STATUS", cfg.ServeSiteStatus, "FEED_GO_SERVE_BUG_LATEST", cfg.ServeBugLatest, "FEED_GO_SERVE_CHAT_UNREAD_COUNT", cfg.ServeChatUnreadCount, "FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS", cfg.ServeDismissedAnnouncements, "FEED_GO_SERVE_STICKER_COSMETICS", cfg.ServeStickerCosmetics)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
 		"FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", cfg.ResourceSelectServeOfficialPin,
 		"search configured", rawSearch != nil)
