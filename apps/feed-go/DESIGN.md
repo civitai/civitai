@@ -4412,7 +4412,7 @@ clause runs against Postgres beside the semi-join in `TestIntegrationModelCollec
 
 `downloadDisabled` (`z.boolean().optional()`; a non-boolean is the schema's 400) is a moderator's filter:
 after the Download Available clause, `if (downloadDisabled && isModerator)` holds the page to the models
-with a Published version whose `usageControl` is not `Download`, held to Public versions as §15.2.25's is
+with Published versions, none with `usageControl` `Download`, held to Public versions as §15.2.25's is
 (`PageQuery.DownloadDisabled`, `downloadDisabledSQL`). It binds nothing, and for anyone else, signed out
 included, it changes nothing. There is no switch: Node no longer answers model.getAll, so handing the
 request back would be a 503. `TestIntegrationModelDownloadDisabled` runs the clause against Postgres.

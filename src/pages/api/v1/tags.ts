@@ -3,7 +3,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { publicApiContext2 } from '~/server/public-api-context';
 
 import { handleEndpointError, PublicEndpoint } from '~/server/utils/endpoint-helpers';
-import { getPaginationLinks } from '~/server/utils/pagination-helpers';
+import { getNextPage, getPaginationLinks } from '~/server/utils/pagination-helpers';
 
 export default PublicEndpoint(async function handler(req: NextApiRequest, res: NextApiResponse) {
   const apiCaller = await publicApiContext2(req, res);
@@ -13,10 +13,10 @@ export default PublicEndpoint(async function handler(req: NextApiRequest, res: N
       withModels: true,
       entityType: [TagTarget.Model],
     });
-    const { nextPage, prevPage, baseUrl } = getPaginationLinks({
-      ...metadata,
-      req,
-    });
+    const { baseUrl, ...links } =
+      'totalPages' in metadata
+        ? getPaginationLinks({ ...metadata, req })
+        : getNextPage({ req, nextCursor: metadata.nextCursor });
 
     res.status(200).json({
       items:
@@ -26,8 +26,7 @@ export default PublicEndpoint(async function handler(req: NextApiRequest, res: N
         })) ?? [],
       metadata: {
         ...metadata,
-        nextPage,
-        prevPage,
+        ...links,
       },
     });
   } catch (error) {

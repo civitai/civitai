@@ -69,8 +69,8 @@ func TestIntegrationModelDownloadable(t *testing.T) {
 	integWant(t, "downloadable, private shown", page(true, false), []int{dlDownload, dlMixed, dlPrivateDownload})
 }
 
-// Download Disabled over the same rows, for a moderator: any Published version that is not Download
-// keeps the model, a Private one only where private models are shown.
+// Download Disabled over the same rows, for a moderator: one Published Download version drops the
+// model, a Private one only where private models are shown.
 func TestIntegrationModelDownloadDisabled(t *testing.T) {
 	pool := integtest.Postgres(t)
 	integSeedDownloadable(t, pool)
@@ -80,8 +80,9 @@ func TestIntegrationModelDownloadDisabled(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
-	integWant(t, "moderator, private hidden", page(true, true), []int{dlGenerationOnly, dlInternalOnly, dlMixed,
+	integWant(t, "moderator, private hidden", page(true, true), []int{dlGenerationOnly, dlInternalOnly,
 		dlDraftDownload, dlPrivateDownload, dlExternalOnly})
-	integWant(t, "moderator, private shown", page(true, false), downloadableModels)
+	integWant(t, "moderator, private shown", page(true, false), []int{dlGenerationOnly, dlInternalOnly,
+		dlDraftDownload, dlExternalOnly})
 	integWant(t, "not a moderator", page(false, true), downloadableModels)
 }
