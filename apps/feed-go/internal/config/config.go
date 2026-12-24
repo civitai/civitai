@@ -295,6 +295,13 @@ type Config struct {
 	// `cosmetic.getSticker` on the public route (DESIGN.md §40). Off, every request there is the
 	// `sticker-cosmetics-off` fallback.
 	ServeStickerCosmetics bool
+	// ServeFreeStanding is FEED_GO_SERVE_FREE_STANDING (default off): compute `placement.getFreeStanding`
+	// on the public route (DESIGN.md §42). Off, every request there is the `free-standing-off` fallback.
+	ServeFreeStanding bool
+	// ServeSearchHydration is FEED_GO_SERVE_SEARCH_HYDRATION (default off): compute
+	// `user.getSearchHydration` on the public route (DESIGN.md §42). Off, every request there is the
+	// `search-hydration-off` fallback.
+	ServeSearchHydration bool
 	// NotificationsEndpoint and NotificationsToken are NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN
 	// (the same vars as the Node app): the notification service user.checkNotifications reads its
 	// unread counts from, and its shared producer token. Only the count is ever called with them
@@ -1295,6 +1302,8 @@ func Load() (*Config, error) {
 		ServeChatUnreadCount:             boolEnv("FEED_GO_SERVE_CHAT_UNREAD_COUNT", false),
 		ServeDismissedAnnouncements:      boolEnv("FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS", false),
 		ServeStickerCosmetics:            boolEnv("FEED_GO_SERVE_STICKER_COSMETICS", false),
+		ServeFreeStanding:                boolEnv("FEED_GO_SERVE_FREE_STANDING", false),
+		ServeSearchHydration:             boolEnv("FEED_GO_SERVE_SEARCH_HYDRATION", false),
 		NotificationsEndpoint:            os.Getenv("NOTIFICATIONS_ENDPOINT"),
 		NotificationsToken:               os.Getenv("NOTIFICATIONS_TOKEN"),
 		UserCreatorServeSSR:              boolEnv("FEED_GO_USER_CREATOR_SERVE_SSR", false),

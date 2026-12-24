@@ -51,11 +51,12 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 	// route, also shadowed): served, served_empty, fallback, error, region_blocked and fixed_answer.
 	// live-now, site-status, bug-latest and sticker-cosmetics (25th-28th public routes, no shadow):
 	// served, fallback, error, region_blocked and fixed_answer each. chat-unread-count and
-	// dismissed-announcements (29th-30th, no shadow): the same five each.
-	if n := testutil.CollectAndCount(m.Requests); n != 24*4+1-19+7*4+1-1+23+1+2+24+3+4*5+2*5 {
-		t.Fatalf("feed_go_requests_total has %d series at construction, want 189", n)
+	// dismissed-announcements (29th-30th, no shadow): the same five each. free-standing and
+	// search-hydration (31st-32nd, no shadow): the same five each.
+	if n := testutil.CollectAndCount(m.Requests); n != 24*4+1-19+7*4+1-1+23+1+2+24+3+4*5+2*5+2*5 {
+		t.Fatalf("feed_go_requests_total has %d series at construction, want 199", n)
 	}
-	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data", "model-associated", "live-now", "site-status", "bug-latest", "sticker-cosmetics", "chat-unread-count", "dismissed-announcements"}
+	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data", "model-associated", "live-now", "site-status", "bug-latest", "sticker-cosmetics", "chat-unread-count", "dismissed-announcements", "free-standing", "search-hydration"}
 	// The shadow's endpoints: model-associated (also served) and every public route but site-search (its
 	// Node implementation is deleted), home-block, resource-select, remix-gallery-cards, comment-section,
 	// remix-gallery-visibility, user-creator, active-sales, storyline-posts, sticker-placements,
@@ -71,7 +72,7 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 	for mode, endpoints := range map[string][]string{"serve": served, "shadow": all} {
 		for _, e := range endpoints {
 			outcomes := []string{"served", "fallback", "error"}
-			if e != "as-posts" && e != "site-search" && e != "home-block" && e != "resource-select" && e != "remix-gallery-cards" && e != "comment-section" && e != "remix-gallery-visibility" && e != "user-creator" && e != "active-sales" && e != "storyline-posts" && e != "sticker-placements" && e != "votable-tags" && e != "engaged-models" && e != "donation-goal" && e != "placement-space" && e != "check-notifications" && e != "generation-data" && e != "live-now" && e != "site-status" && e != "bug-latest" && e != "sticker-cosmetics" && e != "chat-unread-count" && e != "dismissed-announcements" && (e != "v1-models-id" || mode == "shadow") {
+			if e != "as-posts" && e != "site-search" && e != "home-block" && e != "resource-select" && e != "remix-gallery-cards" && e != "comment-section" && e != "remix-gallery-visibility" && e != "user-creator" && e != "active-sales" && e != "storyline-posts" && e != "sticker-placements" && e != "votable-tags" && e != "engaged-models" && e != "donation-goal" && e != "placement-space" && e != "check-notifications" && e != "generation-data" && e != "live-now" && e != "site-status" && e != "bug-latest" && e != "sticker-cosmetics" && e != "chat-unread-count" && e != "dismissed-announcements" && e != "free-standing" && e != "search-hydration" && (e != "v1-models-id" || mode == "shadow") {
 				outcomes = append(outcomes, "served_empty")
 			}
 			for _, o := range outcomes {
@@ -283,14 +284,14 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// The last 3: model-associated's shadow hand-backs (AssociatedShadowReasons).
 	// The viewer-state 1 + 2 + 1: model.getAll's pending hold, model-associated's API key and session,
 	// image.getInfinite's own media tab.
-	const want = 30*5 + 7*3 + 4*3 + 482 + 2 + 1 + 2 + 1 + 8 + 3
+	const want = 32*5 + 7*3 + 4*3 + 504 + 2 + 1 + 2 + 1 + 8 + 3
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
 	cases := map[string]struct {
 		endpoints, reasons []string
 	}{
-		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data", "model-associated", "live-now", "site-status", "bug-latest", "sticker-cosmetics", "chat-unread-count", "dismissed-announcements"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
+		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data", "model-associated", "live-now", "site-status", "bug-latest", "sticker-cosmetics", "chat-unread-count", "dismissed-announcements", "free-standing", "search-hydration"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
 		"shadow": {[]string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated"}, []string{"deadline", "canceled", "panic"}},
 		"probe":  {[]string{"as-posts", "infinite", "model-getall", "v1-images"}, []string{"deadline", "canceled", "panic"}},
 	}
@@ -547,6 +548,18 @@ var wantRequestFallbackReasons = map[string][]string{
 		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
 		"input-envelope", "input-invalid",
 	},
+	// getPlacementSpaceSchema's input (placementspace.ParseInput).
+	EndpointFreeStanding: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	// getUserSearchHydrationSchema's input (searchhydration.ParseInput).
+	EndpointSearchHydration: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
 }
 
 // The request-determined fallback reasons exist at 0 on a fresh registry, for mode serve on their
@@ -565,8 +578,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 482 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 482", total)
+	if total != 504 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 504", total)
 	}
 
 	reg := prometheus.NewRegistry()
@@ -646,6 +659,10 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		{EndpointChatUnreadCount, "input-invalid"},            // no input schema
 		{EndpointDismissedAnnouncements, "bearer-token"},      // the tRPC routes: API keys not configured
 		{EndpointDismissedAnnouncements, "input-unknown-key"}, // zod strips unknown keys
+		{EndpointFreeStanding, "bearer-token"},                // the tRPC routes: API keys not configured
+		{EndpointFreeStanding, "input-ids"},                   // model.getAll's input, not this one's
+		{EndpointSearchHydration, "bearer-token"},             // the tRPC routes: API keys not configured
+		{EndpointSearchHydration, "input-ids"},                // model.getAll's input, not this one's
 	} {
 		l := map[string]string{"feed_endpoint": c[0], "mode": "serve", "reason": c[1]}
 		if _, found := metricValue(t, reg, "feed_go_fallback_total", l); found {

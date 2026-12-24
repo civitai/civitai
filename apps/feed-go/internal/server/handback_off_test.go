@@ -65,6 +65,8 @@ var handBackCases = map[string]handBackCase{
 	"/api/trpc/" + ProcedureChatUnreadCount:        {http.MethodGet, "/api/trpc/" + ProcedureChatUnreadCount + "?input=%7B%22json%22%3A%7B%22authed%22%3Atrue%7D%7D", EndpointChatUnreadCount, "chat-unread-count-off", true},
 	"/api/trpc/" + ProcedureDismissedAnnouncements: {http.MethodGet, "/api/trpc/" + ProcedureDismissedAnnouncements + "?input=%7B%22json%22%3A%7B%22authed%22%3Atrue%7D%7D", EndpointDismissedAnnouncements, "dismissed-announcements-off", true},
 	"/api/trpc/" + ProcedureStickerCosmetics:       {http.MethodGet, "/api/trpc/" + ProcedureStickerCosmetics + "?input=%7B%22json%22%3A%7B%22ids%22%3A%5B1%5D%7D%7D", EndpointStickerCosmetics, "sticker-cosmetics-off", true},
+	"/api/trpc/" + ProcedureFreeStanding:           {http.MethodGet, "/api/trpc/" + ProcedureFreeStanding + "?input=%7B%22json%22%3A%7B%22surface%22%3A%22sticker%22%2C%22targetType%22%3A%22image%22%2C%22targetId%22%3A1%7D%7D", EndpointFreeStanding, "free-standing-off", true},
+	"/api/trpc/" + ProcedureSearchHydration:        {http.MethodGet, "/api/trpc/" + ProcedureSearchHydration + "?input=%7B%22json%22%3A%7B%22ids%22%3A%5B1%5D%7D%7D", EndpointSearchHydration, "search-hydration-off", true},
 }
 
 // handBackServer is a server with every public route mounted, each upstream one counting upstream,
@@ -160,8 +162,8 @@ func TestHandBackOffCoversEveryPublicRoute(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	s, up := handBackServer(reg)
 	routes := publicRoutes(s)
-	if len(routes) != 31 {
-		t.Fatalf("%d public routes, want 31 (update handBackCases)", len(routes))
+	if len(routes) != 33 {
+		t.Fatalf("%d public routes, want 33 (update handBackCases)", len(routes))
 	}
 	s.HandBackOff = map[string]bool{}
 	for _, e := range ServedEndpoints {
@@ -303,11 +305,11 @@ func TestCheckHandBackOff(t *testing.T) {
 		{"empty", nil, without("FEED_GO_FALLBACK_URL"), ""},
 		{"every label, every URL", []string{"as-posts", "model-getall", "infinite", "v1-images", "v1-models", "v1-models-id", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data", "model-associated"}, all, ""},
 		{"a procedure name", []string{"infinite", "image.getInfinite"}, all,
-			"FEED_GO_HANDBACK_OFF names image.getInfinite, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-model-versions,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,check-notifications,generation-data,model-associated,live-now,site-status,bug-latest,sticker-cosmetics,chat-unread-count,dismissed-announcements"},
+			"FEED_GO_HANDBACK_OFF names image.getInfinite, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-model-versions,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,check-notifications,generation-data,model-associated,live-now,site-status,bug-latest,sticker-cosmetics,chat-unread-count,dismissed-announcements,free-standing,search-hydration"},
 		{"search is not a label", []string{"search"}, all,
-			"FEED_GO_HANDBACK_OFF names search, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-model-versions,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,check-notifications,generation-data,model-associated,live-now,site-status,bug-latest,sticker-cosmetics,chat-unread-count,dismissed-announcements"},
+			"FEED_GO_HANDBACK_OFF names search, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-model-versions,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,check-notifications,generation-data,model-associated,live-now,site-status,bug-latest,sticker-cosmetics,chat-unread-count,dismissed-announcements,free-standing,search-hydration"},
 		{"hidden-prefs has no public route", []string{"hidden-prefs"}, all,
-			"FEED_GO_HANDBACK_OFF names hidden-prefs, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-model-versions,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,check-notifications,generation-data,model-associated,live-now,site-status,bug-latest,sticker-cosmetics,chat-unread-count,dismissed-announcements"},
+			"FEED_GO_HANDBACK_OFF names hidden-prefs, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-model-versions,v1-images,site-search,home-block,resource-select,remix-gallery-cards,comment-section,remix-gallery-visibility,user-creator,active-sales,storyline-posts,sticker-placements,votable-tags,engaged-models,donation-goal,placement-space,check-notifications,generation-data,model-associated,live-now,site-status,bug-latest,sticker-cosmetics,chat-unread-count,dismissed-announcements,free-standing,search-hydration"},
 		{"home-block without FEED_GO_FALLBACK_URL", []string{"home-block"}, without("FEED_GO_FALLBACK_URL"),
 			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted, and the Node app's kept routes under it are still proxied there): home-block needs FEED_GO_FALLBACK_URL"},
 		{"tRPC without FEED_GO_FALLBACK_URL", []string{"model-getall"}, without("FEED_GO_FALLBACK_URL"),

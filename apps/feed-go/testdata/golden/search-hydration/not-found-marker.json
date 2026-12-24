@@ -1,0 +1,50 @@
+{
+  "name": "not-found-marker",
+  "procedure": "user.getSearchHydration",
+  "input": {
+    "ids": [
+      52,
+      51
+    ]
+  },
+  "redis": {
+    "packed:caches:profile-pictures:v5:51": {
+      "value": {
+        "id": 9051,
+        "name": "avatar-51.png",
+        "url": "avatar-51-uuid",
+        "nsfwLevel": 1,
+        "hash": "U5Gb~*00-;~q",
+        "userId": 51,
+        "ingestion": "Scanned",
+        "type": "image",
+        "width": 512,
+        "height": 512,
+        "metadata": {
+          "hash": "U5Gb~*00-;~q",
+          "size": 40211,
+          "width": 512,
+          "height": 512
+        },
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAMomlkzSNbpG5hbWWtYXZhdGFyLTUxLnBuZ6N1cmyuYXZhdGFyLTUxLXV1aWSpbnNmd0xldmVsAaRoYXNorFU1R2J+KjAwLTt+caZ1c2VySWQzqWluZ2VzdGlvbqdTY2FubmVkpHR5cGWlaW1hZ2Wld2lkdGjNAgCmaGVpZ2h0zQIAqG1ldGFkYXRh3gAEpGhhc2isVTVHYn4qMDAtO35xpHNpemXNnROld2lkdGjNAgCmaGVpZ2h0zQIAqGNhY2hlZEF01v9rK9Pg"
+    },
+    "packed:caches:profile-pictures:v5:52": {
+      "value": {
+        "userId": 52,
+        "notFound": true,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gADpnVzZXJJZDSobm90Rm91bmTDqGNhY2hlZEF01v9rK9Pg"
+    }
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"profilePictures\":{\"51\":{\"id\":9051,\"name\":\"avatar-51.png\",\"url\":\"avatar-51-uuid\",\"nsfwLevel\":1,\"hash\":\"U5Gb~*00-;~q\",\"userId\":51,\"ingestion\":\"Scanned\",\"type\":\"image\",\"width\":512,\"height\":512,\"metadata\":{\"hash\":\"U5Gb~*00-;~q\",\"size\":40211,\"width\":512,\"height\":512}}}}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"profilePictures\\\":1},{\\\"51\\\":2},{\\\"id\\\":3,\\\"name\\\":4,\\\"url\\\":5,\\\"nsfwLevel\\\":6,\\\"hash\\\":7,\\\"userId\\\":8,\\\"ingestion\\\":9,\\\"type\\\":10,\\\"width\\\":11,\\\"height\\\":11,\\\"metadata\\\":12},9051,\\\"avatar-51.png\\\",\\\"avatar-51-uuid\\\",1,\\\"U5Gb~*00-;~q\\\",51,\\\"Scanned\\\",\\\"image\\\",512,{\\\"hash\\\":7,\\\"size\\\":13,\\\"width\\\":11,\\\"height\\\":11},40211]\"}}"
+  }
+}

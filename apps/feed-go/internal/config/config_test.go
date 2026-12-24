@@ -1119,6 +1119,36 @@ func TestLoadServeStickerCosmeticsDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_SERVE_FREE_STANDING and FEED_GO_SERVE_SEARCH_HYDRATION are each off unless set to a true
+// value, and one does not turn the other on (DESIGN.md §42).
+func TestLoadServeFreeStandingAndSearchHydrationDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	read := map[string]func(*Config) bool{
+		"FEED_GO_SERVE_FREE_STANDING":    func(c *Config) bool { return c.ServeFreeStanding },
+		"FEED_GO_SERVE_SEARCH_HYDRATION": func(c *Config) bool { return c.ServeSearchHydration },
+	}
+	for env := range read {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			for other := range read {
+				t.Setenv(other, "")
+			}
+			t.Setenv(env, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for other, get := range read {
+				w := want && other == env
+				if got := get(c); got != w {
+					t.Errorf("%s=%q -> %s %v, want %v", env, in, other, got, w)
+				}
+			}
+		}
+	}
+}
+
 // NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN are read under the Node app's names, as they are; unset
 // they are empty (the route is then unconfigured, never a default endpoint).
 func TestLoadNotificationsEndpointAndToken(t *testing.T) {

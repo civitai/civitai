@@ -182,6 +182,12 @@ var batchRoutes = map[string]func(s *Server) procedureRoute{
 	ProcedureStickerCosmetics: func(s *Server) procedureRoute {
 		return pick(EndpointStickerCosmetics, s.ServeStickerCosmetics, errStickerCosmeticsOff, s.computeStickerCosmetics, s.computeStickerCosmeticsFn)
 	},
+	ProcedureFreeStanding: func(s *Server) procedureRoute {
+		return pick(EndpointFreeStanding, s.ServeFreeStanding, errFreeStandingOff, s.computeFreeStanding, s.computeFreeStandingFn)
+	},
+	ProcedureSearchHydration: func(s *Server) procedureRoute {
+		return pick(EndpointSearchHydration, s.ServeSearchHydration, errSearchHydrationOff, s.computeSearchHydration, s.computeSearchHydrationFn)
+	},
 }
 
 // pick is a route's procedureRoute: off is the switch's fallback when the switch is off, and fn is a
