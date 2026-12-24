@@ -382,12 +382,14 @@ export const getTags = async ({
   include,
   moderation,
   includeModerationAliases,
+  cursor,
 }: Omit<GetTagsInput, 'limit' | 'page'> & {
   take?: number;
   skip?: number;
   includeAdminTags?: boolean;
 }) => {
   const AND = [Prisma.sql`t."unlisted" = ${unlisted}`];
+  if (cursor !== undefined) AND.push(Prisma.sql`t."id" > ${cursor}`);
 
   // Exclude replaced tags
   // Yeah, it's a little weird that the toTagId is what we exclude, but it's for a consistent hierarchy elsewhere...
@@ -457,7 +459,7 @@ export const getTags = async ({
   else if (sort === TagSort.MostPosts) tagsOrderBy.push(`m."postCount" DESC NULLS LAST`);
   else if (sort === TagSort.MostArticles) tagsOrderBy.push(`m."articleCount" DESC NULLS LAST`);
   else if (sort === TagSort.MostHidden) tagsOrderBy.push(`m."hiddenCount" DESC NULLS LAST`);
-  const orderBy = tagsOrderBy.length ? tagsOrderBy.join(', ') : `t."name" ASC`;
+  const orderBy = cursor !== undefined ? `t."id" ASC` : tagsOrderBy.join(', ') || `t."name" ASC`;
 
   const isCategory =
     !categories && !!categoryTags?.length
@@ -504,11 +506,13 @@ export const getTags = async ({
   //   - `modelId`:        per-model `TagsOnModels EXISTS` filter (huge id space, and
   //                       would pull `TagsOnModels` into the invalidation surface).
   //   - `excludedTagIds`: caller-supplied id arrays (rare admin/form paths).
+  //   - `cursor`:         one key per tag id.
   // The cacheable path is user-INDEPENDENT: every input (incl. `includeAdminTags`,
   // which toggles the `adminOnly = false` clause) is baked into `tagsRawQuery`, so
   // the query hash IS the full param key — no per-user data, no admin-tag leak to
   // non-admins. It depends only on `Tag` + `TagsOnTags` + `TagMetric`.
-  const cacheableListing = !query && !modelId && !(excludedTagIds && excludedTagIds.length);
+  const cacheableListing =
+    cursor === undefined && !query && !modelId && !(excludedTagIds && excludedTagIds.length);
 
   const tagsRaw = cacheableListing
     ? await getTagsListingCache<TagsRawRow[]>(tagsRawQuery, {
