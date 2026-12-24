@@ -1104,6 +1104,9 @@ export const upsertModelVersion = async ({
         const created = await tx.modelVersion.create({
           data: {
             ...data,
+            // The column is nullable with no default and the input field is optional, so a create
+            // without it stored NULL, which raw reads of the row then see as null.
+            trainedWords: data.trainedWords ?? [],
             meta:
               ((rightsAffirmation || baseModelAttestation
                 ? {
