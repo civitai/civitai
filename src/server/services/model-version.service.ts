@@ -781,7 +781,10 @@ export function withPairedStrength<T extends GenerationResource>(
   return asResourceValue(resource, strength);
 }
 
-type VersionText = { name: string; trainedWords: string[] };
+// `trainedWords` is a nullable column (TEXT[], no default), and some versions hold NULL. Prisma's
+// model reads turn that NULL into [], but a `$queryRaw` returns it as null, so a row read raw must
+// be typed to say so.
+type VersionText = { name: string; trainedWords: string[] | null };
 
 /** The name and trained words a write would change: everything, for a version not yet stored. */
 function changedVersionText(
@@ -796,16 +799,19 @@ function changedVersionText(
   ];
 }
 
+/** NULL and [] are the same stored text: both mean the version has no trained words. */
 function sameVersionText(a: VersionText, b: VersionText) {
+  const aWords = a.trainedWords ?? [];
+  const bWords = b.trainedWords ?? [];
   return (
     a.name === b.name &&
-    a.trainedWords.length === b.trainedWords.length &&
-    a.trainedWords.every((word, i) => word === b.trainedWords[i])
+    aWords.length === bWords.length &&
+    aWords.every((word, i) => word === bWords[i])
   );
 }
 
 function versionTextEditActivities(
-  stored: { name: string; description: string | null; trainedWords: string[] },
+  stored: { name: string; description: string | null; trainedWords: string[] | null },
   data: { name?: string; description?: string | null; trainedWords?: string[] }
 ) {
   const activities: Array<'editName' | 'editDescription' | 'editTrainedWords'> = [];
@@ -1311,7 +1317,7 @@ export const upsertModelVersion = async ({
           ({
             name: string;
             description: string | null;
-            trainedWords: string[];
+            trainedWords: string[] | null;
             trainingStatus: TrainingStatus | null;
             usageControl: ModelUsageControl;
             availability: Availability;

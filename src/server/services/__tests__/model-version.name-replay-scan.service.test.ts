@@ -179,6 +179,44 @@ describe('upsertModelVersion — a concurrent edit of the scanned fields', () =>
     await expect(edit({ name: STORED.name })).rejects.toThrow('changed while you were saving');
     expect(mockTx.modelVersion.update).not.toHaveBeenCalled();
   });
+
+  // A NULL trainedWords column reaches the two reads differently: the model read (`findUnique`)
+  // gives [], the raw locked read gives null. Both shapes were read off a production row.
+  it('saves a version whose stored trained words are NULL', async () => {
+    const stored = { name: 'v1', trainedWords: [] as string[] };
+    seed({ name: 'v1', trainedWords: null } as never);
+    dbMock.dbWrite.modelVersion.findUnique.mockResolvedValue(stored);
+
+    await expect(edit({ ...stored, description: 'edited' })).resolves.toBeDefined();
+    expect(mockTx.modelVersion.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('still refuses a NULL-words row renamed meanwhile', async () => {
+    const stored = { name: 'v1', trainedWords: [] as string[] };
+    seed({ name: 'renamed meanwhile', trainedWords: null } as never);
+    dbMock.dbWrite.modelVersion.findUnique.mockResolvedValue(stored);
+
+    await expect(edit({ ...stored })).rejects.toThrow('changed while you were saving');
+    expect(mockTx.modelVersion.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the words were cleared to NULL meanwhile', async () => {
+    const stored = { name: 'v1', trainedWords: ['alpha'] };
+    seed({ name: 'v1', trainedWords: null } as never);
+    dbMock.dbWrite.modelVersion.findUnique.mockResolvedValue(stored);
+
+    await expect(edit({ ...stored })).rejects.toThrow('changed while you were saving');
+    expect(mockTx.modelVersion.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses when words were added meanwhile to a row stored with none', async () => {
+    const stored = { name: 'v1', trainedWords: [] as string[] };
+    seed({ name: 'v1', trainedWords: ['added meanwhile'] } as never);
+    dbMock.dbWrite.modelVersion.findUnique.mockResolvedValue(stored);
+
+    await expect(edit({ ...stored })).rejects.toThrow('changed while you were saving');
+    expect(mockTx.modelVersion.update).not.toHaveBeenCalled();
+  });
 });
 
 describe("upsertModelVersion — a save and the version's availability", () => {
