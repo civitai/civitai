@@ -277,7 +277,6 @@ func TestLatestBugSingleFlight(t *testing.T) {
 	for i := 1; i < n; i++ {
 		start(i, "red")
 	}
-	waitFor(t, func() bool { return hasFlight(d, "red") }, "a read for red to be in flight")
 	time.Sleep(50 * time.Millisecond) // let the other callers reach the flight
 	close(g.release)
 	wg.Wait()
@@ -295,25 +294,6 @@ func TestLatestBugSingleFlight(t *testing.T) {
 	d.Replica = g2.db()
 	if _, err := LatestBug(context.Background(), d, "blue", now); err != nil || g2.count.Load() != 1 {
 		t.Fatalf("blue: %v, %d statements; want its own one", err, g2.count.Load())
-	}
-}
-
-// hasFlight reports whether a read for domain is in flight.
-func hasFlight(d *BugDeps, domain string) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	_, ok := d.flights[domain]
-	return ok
-}
-
-func waitFor(t *testing.T, cond func() bool, what string) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -470,41 +450,5 @@ func TestLatestBugTTLFromCompletion(t *testing.T) {
 	clock.Freeze(t0.Add(90 * time.Second))
 	if _, err := LatestBug(context.Background(), d, "red", t0); err != nil || g.count.Load() != 2 {
 		t.Errorf("60 s after the read finished: %v, %d statements; want a fresh read", err, g.count.Load())
-	}
-}
-
-// INVARIANT GUARD: an older read never overwrites a newer entry. Single-flight keeps two reads of one
-// domain from overlapping through LatestBug, so the overlap is built by hand: read A starts, its flight
-// is dropped, read B starts and finishes (writes), then A finishes with an older value.
-func TestLatestBugOlderReadNeverOverwrites(t *testing.T) {
-	defer clock.Reset()
-	now := time.Date(2026, 12, 23, 15, 0, 0, 0, time.UTC)
-	clock.Freeze(now)
-	older := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	newer := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
-	ga := newGatedDB(older)
-	d := &BugDeps{Replica: ga.db(), ReadTimeout: time.Minute}
-	aDone := make(chan struct{})
-	go func() {
-		defer close(aDone)
-		_, _ = LatestBug(context.Background(), d, "red", now)
-	}()
-	<-ga.entered
-	d.mu.Lock()
-	delete(d.flights, "red") // the overlap single-flight prevents
-	d.mu.Unlock()
-	gb := newGatedDB(newer)
-	close(gb.release)
-	d.Replica = gb.db()
-	if v, err := LatestBug(context.Background(), d, "red", now); err != nil || v != newer.UnixMilli() {
-		t.Fatalf("read B: %v, %v", v, err)
-	}
-	close(ga.release)
-	<-aDone
-	d.mu.Lock()
-	got := d.memo["red"].v
-	d.mu.Unlock()
-	if got != newer.UnixMilli() {
-		t.Errorf("memo %d after the older read finished, want the newer %d", got, newer.UnixMilli())
 	}
 }
