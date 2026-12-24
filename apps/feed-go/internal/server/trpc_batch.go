@@ -116,11 +116,13 @@ type procedureRoute struct {
 }
 
 // batchRoutes are the procedures a batch may serve: every public tRPC route whose handler is exactly
-// serve(endpoint, procedure, off, fn) with nothing around it (serveProcedure runs each of them). Not
-// image.getInfinite, model.getAll, image.getImagesAsPostsInfinite, image.getGenerationData or
-// model.getAssociatedResourcesCardData: each wraps its compute in more (a retry, an audit row, its own
-// batch of one), and the web client never batches the first four (NEVER_BATCH_PROCEDURES). A batch
-// naming one of them is handed back (`batch-partial`, its call's reason `batch-procedure`).
+// serve(endpoint, procedure, off, fn) with nothing around it (serveProcedure runs each of them).
+// model.getAssociatedResourcesCardData is one: its signed-in gate is part of its route's compute
+// (associatedServeRoute), so a batch call is gated exactly as the unbatched request. Not
+// image.getInfinite, model.getAll, image.getImagesAsPostsInfinite or image.getGenerationData: each
+// wraps its compute in more (a retry, an audit row, its own batch of one), and the web client never
+// batches them (NEVER_BATCH_PROCEDURES). A batch naming one of them is handed back (`batch-partial`,
+// its call's reason `batch-procedure`).
 var batchRoutes = map[string]func(s *Server) procedureRoute{
 	ProcedureHomeBlock: func(s *Server) procedureRoute {
 		return pick(EndpointHomeBlock, s.ServeHomeBlock, errHomeBlockOff, s.computeHomeBlock, s.computeHomeBlockFn)
@@ -187,6 +189,9 @@ var batchRoutes = map[string]func(s *Server) procedureRoute{
 	},
 	ProcedureSearchHydration: func(s *Server) procedureRoute {
 		return pick(EndpointSearchHydration, s.ServeSearchHydration, errSearchHydrationOff, s.computeSearchHydration, s.computeSearchHydrationFn)
+	},
+	ProcedureAssociated: func(s *Server) procedureRoute {
+		return s.associatedServeRoute()
 	},
 }
 

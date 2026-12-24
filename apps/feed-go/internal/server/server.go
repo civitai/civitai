@@ -908,8 +908,8 @@ type Server struct {
 	// FEED_GO_V1_IMAGES_SERVE_BEARER and REST_SCOPE_ENFORCE set): on the PUBLIC `/api/v1/images`
 	// route, an API key holding neither MediaRead nor AIServicesRead is decided as applySessionScope
 	// decides it under RestScopeEnforce (auth.ImagesOptions.KeyScope): signed out under `enforce`, the
-	// key's user with neither view under `off` and `report` (a moderator handed back
-	// `v1-images-key-scope-moderator`), instead of `v1-images-key-scope`. Off, as before.
+	// key's user with neither view under `off` and `report` (a moderator's flag withheld, as
+	// applySessionScope withholds it), instead of `v1-images-key-scope`. Off, as before.
 	ServeV1ImagesKeyScope bool
 	// ServeV1ImagesOAuthKey is FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY (default off; needs
 	// FEED_GO_V1_IMAGES_SERVE_BEARER and FEED_GO_BEARER_KEY_MISS_FILL): on the PUBLIC `/api/v1/images`

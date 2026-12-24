@@ -55,6 +55,7 @@ const OTHER_TRANSPORT_FLAGS = {
   feedGoTransportBugLatest: 'feed-go-transport-bug-latest',
   feedGoTransportChatUnreadCount: 'feed-go-transport-chat-unread-count',
   feedGoTransportDismissedAnnouncements: 'feed-go-transport-dismissed-announcements',
+  feedGoTransportModelAssociated: 'feed-go-transport-model-associated',
 } as const;
 
 type FlagName = keyof typeof CHROME | keyof typeof OTHER_TRANSPORT_FLAGS;

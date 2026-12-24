@@ -227,6 +227,19 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'feed-go-transport-search-hydration',
   },
+  // Sends `model.getAssociatedResourcesCardData` (a model page's Suggested Resources, signed in) to
+  // `/api/trpc-go`, as the flags above do; its own flag. Enable only once (1) the edge routes
+  // `/api/trpc-go/model.getAssociatedResourcesCardData` to the Go feed service, (2) the edge's batch
+  // route lists the procedure too (the client batches it with the page's other Go calls; a batch the
+  // edge does not recognise goes whole to this app, siblings included), (3) a Go feed service release
+  // that serves it inside a batch is live, and (4) it serves the procedure for a session
+  // (FEED_GO_SERVE_ASSOCIATED and FEED_GO_SERVE_ASSOCIATED_SIGNED_IN; with the first alone every call it
+  // moves, and every batch containing one, is handed back to this app). `[]` = DARK, fails CLOSED when
+  // absent or Flipt is down.
+  feedGoTransportModelAssociated: {
+    availability: [],
+    fliptKey: 'feed-go-transport-model-associated',
+  },
   // Sends `storyline.getForPosts` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
   // Enable only once the edge routes `/api/trpc-go/storyline.getForPosts` to the Go feed service and it
   // serves the procedure (FEED_GO_SERVE_STORYLINE_POSTS). `[]` = DARK, fails CLOSED when absent or

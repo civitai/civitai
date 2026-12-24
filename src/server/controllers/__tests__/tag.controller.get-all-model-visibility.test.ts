@@ -73,6 +73,16 @@ describe('getAllTagsHandler with a modelId', () => {
     expect(getTags).not.toHaveBeenCalled();
   });
 
+  it('does not read the tags of a draft model when paging by cursor', async () => {
+    modelIs({ status: 'Draft' });
+    const { items } = await getAllTagsHandler({
+      input: { modelId: MODEL_ID, limit: 20, cursor: 0 } as never,
+      ctx: ctx(STRANGER) as unknown as HandlerCtx,
+    });
+    expect(items).toEqual([]);
+    expect(getTags).not.toHaveBeenCalled();
+  });
+
   it('answers a published model as having no tags to a viewer its owner blocked', async () => {
     modelIs({});
     amIBlocked.mockResolvedValue(true);

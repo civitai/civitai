@@ -9,7 +9,8 @@
  * `feedGoTransportPlacementSpace`, `feedGoTransportGenerationData`, and the page-chrome
  * `feedGoTransportLiveNow`, `feedGoTransportSiteStatus`, `feedGoTransportBugLatest`, and the
  * signed-in `feedGoTransportChatUnreadCount`, `feedGoTransportDismissedAnnouncements`,
- * `feedGoTransportFreeStanding`, `feedGoTransportSearchHydration`),
+ * `feedGoTransportFreeStanding`, `feedGoTransportSearchHydration`, and
+ * `feedGoTransportModelAssociated`),
  * kept out of
  * `~/utils/trpc` so the provider that writes them does not import the tRPC client module (component
  * tests mock that module with a fixed export list) — the same split as `~/utils/trpc-batch-window`.
@@ -47,6 +48,7 @@ let feedGoTransportChatUnreadCountEnabled = false;
 let feedGoTransportDismissedAnnouncementsEnabled = false;
 let feedGoTransportFreeStandingEnabled = false;
 let feedGoTransportSearchHydrationEnabled = false;
+let feedGoTransportModelAssociatedEnabled = false;
 let feedGoTransportStorylinePostsEnabled = false;
 let feedGoTransportStickerPlacementsEnabled = false;
 let feedGoTransportVotableTagsEnabled = false;
@@ -87,6 +89,7 @@ const GO_TRANSPORT_FLAGS: Readonly<Record<string, () => boolean>> = {
   'announcement.getDismissedAnnouncements': () => feedGoTransportDismissedAnnouncementsEnabled,
   'placement.getFreeStanding': () => feedGoTransportFreeStandingEnabled,
   'user.getSearchHydration': () => feedGoTransportSearchHydrationEnabled,
+  'model.getAssociatedResourcesCardData': () => feedGoTransportModelAssociatedEnabled,
   'storyline.getForPosts': () => feedGoTransportStorylinePostsEnabled,
   'placement.getStickerPlacementsAndCounts': () => feedGoTransportStickerPlacementsEnabled,
   'tag.getVotableTags': () => feedGoTransportVotableTagsEnabled,
@@ -226,6 +229,14 @@ export function setFeedGoTransportFreeStandingEnabled(enabled: boolean) {
 /** `feedGoTransportSearchHydration`: `user.getSearchHydration` (the search pages' avatars). */
 export function setFeedGoTransportSearchHydrationEnabled(enabled: boolean) {
   feedGoTransportSearchHydrationEnabled = enabled;
+}
+
+/**
+ * `feedGoTransportModelAssociated`: `model.getAssociatedResourcesCardData` (a model page's Suggested
+ * Resources, signed in).
+ */
+export function setFeedGoTransportModelAssociatedEnabled(enabled: boolean) {
+  feedGoTransportModelAssociatedEnabled = enabled;
 }
 
 /** `feedGoTransportStorylinePosts`: `storyline.getForPosts`. */
