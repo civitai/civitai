@@ -38,9 +38,9 @@ function needsPerson(c: CaseState) {
 
 /**
  * Prepares the case tables for the code before steps, which can't undo one. Run it only once that code
- * is live. A decided case gets its state from before its steps and keeps its Decision, so the old
- * Reopen works on it; if something else moved it too, it is left for a person. No case is reopened. Each step taken back is recorded as undone, so a second run
- * leaves the case alone.
+ * is live. A decided case gets its state from before its steps and keeps its Decision, so the old Reopen
+ * works on it; if something else moved it too, it is left for a person. No case is reopened. Each step
+ * taken back is recorded as undone, so a second run leaves the case alone.
  */
 export async function revertSteps(tx: CasesDb, { actorId }: { actorId: number }) {
   const refs = await tx

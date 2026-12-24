@@ -15,6 +15,7 @@
   import { untrack } from 'svelte';
   import { enhance } from '$app/forms';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
+  import { Checkbox } from '@civitai/ui/components/ui/checkbox/index.js';
   import * as Dialog from '@civitai/ui/components/ui/dialog/index.js';
   import { Input } from '@civitai/ui/components/ui/input/index.js';
   import { Label } from '@civitai/ui/components/ui/label/index.js';
@@ -188,7 +189,7 @@
         {/if}
         {#each step.checklist as item (item.id)}
           <label class="flex items-start gap-2">
-            <input type="checkbox" bind:checked={ticks[item.id]} class="mt-1" />{item.label}
+            <Checkbox class="mt-0.5" bind:checked={() => !!ticks[item.id], (v) => (ticks[item.id] = !!v)} />{item.label}
           </label>
         {/each}
       {/if}
@@ -205,8 +206,8 @@
           <fieldset class="space-y-1">
             <legend>Mark each item that is not Removed as not accepted</legend>
             {#each open as t (t.id)}
-              <label class="flex gap-2">
-                <input type="checkbox" bind:checked={notAccepted[t.id]} />{name(t)} not accepted
+              <label class="flex items-start gap-2">
+                <Checkbox class="mt-0.5" bind:checked={() => !!notAccepted[t.id], (v) => (notAccepted[t.id] = !!v)} />{name(t)} not accepted
               </label>
             {/each}
           </fieldset>
@@ -248,8 +249,8 @@
           {@const r = restored[t.id]}
           <fieldset class="space-y-1 rounded border border-dark-4 p-2">
             <legend>{name(t)}</legend>
-            <label class="flex gap-2">
-              <input type="checkbox" bind:checked={r.gone} />We no longer have the file
+            <label class="flex items-start gap-2">
+              <Checkbox class="mt-0.5" bind:checked={() => !!r.gone, (v) => (r.gone = !!v)} />We no longer have the file
             </label>
             {@render field(
               r.gone ? 'When the uploader was told they may upload it again' : 'When it was restored',
@@ -259,8 +260,8 @@
             )}
             {#if r.gone}
               {@render field('Id of that message', () => r.id, (v) => (r.id = v))}
-              <label class="flex gap-2">
-                <input type="checkbox" bind:checked={r.uploadAllowed} required />Nothing would block
+              <label class="flex items-start gap-2">
+                <Checkbox class="mt-0.5" bind:checked={() => !!r.uploadAllowed, (v) => (r.uploadAllowed = !!v)} />Nothing would block
                 the new upload
               </label>
             {/if}
@@ -290,7 +291,7 @@
         <fieldset class="space-y-1 rounded border border-dark-4 p-2">
           <legend>{n.label}</legend>
           {#if step && !step.marksSend}
-            <label class="flex gap-2"><input type="checkbox" bind:checked={a.sent} />Already sent</label>
+            <label class="flex items-start gap-2"><Checkbox class="mt-0.5" bind:checked={() => !!a.sent, (v) => (a.sent = !!v)} />Already sent</label>
           {/if}
           {#if a.sent}
             {@render field('Sent at', () => a.sentAt, (v) => (a.sentAt = v), { time: true })}
