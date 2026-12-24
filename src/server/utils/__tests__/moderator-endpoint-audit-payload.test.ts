@@ -194,37 +194,42 @@ describe('the image hold endpoint', () => {
   });
 });
 
-describe('the case reopen endpoint', () => {
+describe.each([
+  ['reopen', () => import('~/server/api-routes/mod/cases/reopen'), {}],
+  ['decide', () => import('~/server/api-routes/mod/cases/decide'), { decision: 'rejected' }],
+] as const)('the case %s endpoint', (name, load, extra) => {
   // The reason is free text that may name a party: kept out of the audit row and, body only, out of
   // access logs. MOD_CASE_ACT_TOKEN is unset, so the call stops at "not configured" before any I/O.
-  const REASON = 'zqvox-reopen-reason-canary';
+  const REASON = 'zqvox-case-reason-canary';
   const REF = 'TD-26-K0W91N';
 
-  async function reopen(body: Record<string, string>, query: Record<string, string> = {}) {
-    const { default: reopenHandler } = await import('~/server/api-routes/mod/cases/reopen');
+  async function send(body: Record<string, string>, query: Record<string, string> = {}) {
+    const { default: caseHandler } = await load();
     const json = vi.fn();
-    const req = { method: 'POST', headers: {}, body, query } as Parameters<typeof handler>[0];
+    const req = { method: 'POST', headers: {}, body: { ...extra, ...body }, query } as Parameters<
+      typeof handler
+    >[0];
     const res = {
       status: () => res,
       json: (b: unknown) => (json(b), res),
       setHeader: vi.fn(),
       end: () => res,
     } as unknown as Parameters<typeof handler>[1];
-    await reopenHandler(req, res);
+    await caseHandler(req, res);
     return json.mock.calls.at(-1)?.[0] as { message?: string } | undefined;
   }
 
   it('keeps the reason out of the audit row', async () => {
-    await reopen({ ref: REF, reason: REASON });
+    await send({ ref: REF, reason: REASON });
 
     expect(mockAudit).toHaveBeenCalledTimes(1);
-    expect(mockAudit.mock.calls[0][0].action).toBe('cases.reopen');
+    expect(mockAudit.mock.calls[0][0].action).toBe(`cases.${name}`);
     expect(JSON.stringify(mockAudit.mock.calls[0][0])).toContain(REF);
     expect(JSON.stringify(mockAudit.mock.calls[0][0])).not.toContain(REASON);
   });
 
   it('refuses a reason sent in the query string, which access logs keep', async () => {
-    const body = await reopen({ ref: REF }, { reason: REASON });
+    const body = await send({ ref: REF }, { reason: REASON });
 
     expect(body?.message).toBe('Send the reason in the POST body.');
   });

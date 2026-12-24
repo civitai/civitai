@@ -11,5 +11,5 @@ export function reopenConfirmText(c: {
         c.partyNotified ? ', and a notice was sent' : ''
       }.`
     : '';
-  return `Reopen ${c.publicRef}? Its clocks run again, unless a party has ended the case.${shown}`;
+  return `Reopen ${c.publicRef}? Its clocks run again, unless a step stopped them or the case is in a closed state.${shown}`;
 }
