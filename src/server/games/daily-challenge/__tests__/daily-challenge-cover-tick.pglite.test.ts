@@ -451,6 +451,55 @@ describe('runDailyChallengeCoverTick', () => {
     expect(rows[0].imageId).toBe(501);
   });
 
+  const outputLines = () =>
+    vi
+      .mocked(loggingMock.logToAxiom)
+      .mock.calls.map(([entry]) => entry as { message?: string; payload?: unknown })
+      .filter((entry) => entry.message === 'outputs')
+      .map((entry) => entry.payload);
+  const withOutputs = (changes: Record<string, unknown>[]) => {
+    const workflow = finished(changes.length);
+    const { output } = workflow.data.steps[0];
+    output.images = output.images.map((image, i) => ({ ...image, ...changes[i] }));
+    return workflow;
+  };
+
+  it('logs why outputs were not staged, by reason', async () => {
+    await daily(1, { status: 'generating', workflowId: 'wf-1' });
+    orchestrator.getWorkflow.mockResolvedValue(
+      withOutputs([
+        {},
+        { nsfwLevel: 'r' },
+        { available: false, blockedReason: 'reason-a' },
+        { available: false },
+      ])
+    );
+
+    await runDailyChallengeCoverTick(NOW, deps);
+
+    expect((await coverGenOf(1)).gen).toMatchObject({ status: 'scanning', candidateIds: [500] });
+    expect(outputLines()).toEqual([
+      {
+        challengeId: 1,
+        workflowId: 'wf-1',
+        returned: 4,
+        blocked: ['reason-a'],
+        unavailable: 1,
+        abovePg: 1,
+      },
+    ]);
+  });
+
+  it('logs the same counts when nothing is left to stage', async () => {
+    await daily(1, { status: 'generating', workflowId: 'wf-1' });
+    orchestrator.getWorkflow.mockResolvedValue(withOutputs([{ nsfwLevel: 'r' }]));
+
+    await runDailyChallengeCoverTick(NOW, deps);
+
+    expect((await coverGenOf(1)).gen.status).toBe('fallback');
+    expect(outputLines()).toMatchObject([{ returned: 1, abovePg: 1 }]);
+  });
+
   it('falls back on the current cover when the swap refuses the pick', async () => {
     await db.query(`INSERT INTO "Image" (id) VALUES (200), (201)`);
     await db.query(`INSERT INTO "Image" (id, "nsfwLevel") VALUES (202, 4)`);
