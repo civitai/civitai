@@ -122,6 +122,17 @@ describe('buildRumExperimentAttributes', () => {
     expect(dismissed.exp_feed_go_transport_dismissed_announcements).toBe('true');
   });
 
+  it('carries the free-standing and search-hydration transport cohorts under their exact Loki field names', () => {
+    // Wire strings: each procedure's Go-vs-Node RUM comparison splits on its own
+    // `session_attr_exp_feed_go_transport_<name>`. Each flag is independent of the other.
+    const free = buildRumExperimentAttributes({ feedGoTransportFreeStanding: true });
+    expect(free.exp_feed_go_transport_free_standing).toBe('true');
+    expect(free.exp_feed_go_transport_search_hydration).toBe('false');
+    const hyd = buildRumExperimentAttributes({ feedGoTransportSearchHydration: true });
+    expect(hyd.exp_feed_go_transport_free_standing).toBe('false');
+    expect(hyd.exp_feed_go_transport_search_hydration).toBe('true');
+  });
+
   it('carries the generation-data transport cohort under its exact Loki field name', () => {
     // A wire string: the generation data's Go-vs-Node RUM comparison splits on
     // `session_attr_exp_feed_go_transport_generation_data`. Its own flag, independent of the others.

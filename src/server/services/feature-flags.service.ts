@@ -214,6 +214,19 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'feed-go-transport-dismissed-announcements',
   },
+  // `placement.getFreeStanding` (the sticker bar's free-placement allowance, signed in) and
+  // `user.getSearchHydration` (the search pages' current avatars) to `/api/trpc-go`, each behind its
+  // own flag. Enable one only once the edge routes its exact `/api/trpc-go/<procedure>` path to the Go
+  // feed service and it serves the procedure (FEED_GO_SERVE_FREE_STANDING /
+  // FEED_GO_SERVE_SEARCH_HYDRATION). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportFreeStanding: {
+    availability: [],
+    fliptKey: 'feed-go-transport-free-standing',
+  },
+  feedGoTransportSearchHydration: {
+    availability: [],
+    fliptKey: 'feed-go-transport-search-hydration',
+  },
   // Sends `storyline.getForPosts` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
   // Enable only once the edge routes `/api/trpc-go/storyline.getForPosts` to the Go feed service and it
   // serves the procedure (FEED_GO_SERVE_STORYLINE_POSTS). `[]` = DARK, fails CLOSED when absent or

@@ -29,6 +29,8 @@ export const FEED_GO_REWRITE_PROCEDURES = [
   'bug.getLatest',
   'chat.getUnreadCount',
   'announcement.getDismissedAnnouncements',
+  'placement.getFreeStanding',
+  'user.getSearchHydration',
 ];
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);

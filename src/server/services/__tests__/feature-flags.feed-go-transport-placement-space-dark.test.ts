@@ -69,6 +69,8 @@ describe('feedGoTransportPlacementSpace is dark until its own Flipt key turns it
         key === 'feed-go-transport-bug-latest' ||
         key === 'feed-go-transport-chat-unread-count' ||
         key === 'feed-go-transport-dismissed-announcements' ||
+        key === 'feed-go-transport-free-standing' ||
+        key === 'feed-go-transport-search-hydration' ||
         null
     );
     const tester = { id: 9452, isModerator: false, tier: 'free' } as SessionUser;
@@ -96,6 +98,8 @@ describe('feedGoTransportPlacementSpace is dark until its own Flipt key turns it
     expect(flags.feedGoTransportBugLatest).toBe(true);
     expect(flags.feedGoTransportChatUnreadCount).toBe(true);
     expect(flags.feedGoTransportDismissedAnnouncements).toBe(true);
+    expect(flags.feedGoTransportFreeStanding).toBe(true);
+    expect(flags.feedGoTransportSearchHydration).toBe(true);
     expect(flags.feedGoTransportPlacementSpace).toBeFalsy();
   });
 
@@ -123,5 +127,7 @@ describe('feedGoTransportPlacementSpace is dark until its own Flipt key turns it
     expect(flags.feedGoTransportBugLatest).toBeFalsy();
     expect(flags.feedGoTransportChatUnreadCount).toBeFalsy();
     expect(flags.feedGoTransportDismissedAnnouncements).toBeFalsy();
+    expect(flags.feedGoTransportFreeStanding).toBeFalsy();
+    expect(flags.feedGoTransportSearchHydration).toBeFalsy();
   });
 });

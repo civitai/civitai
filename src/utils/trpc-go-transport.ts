@@ -8,7 +8,8 @@
  * `feedGoTransportEngagedModels`, `feedGoTransportDonationGoal`,
  * `feedGoTransportPlacementSpace`, `feedGoTransportGenerationData`, and the page-chrome
  * `feedGoTransportLiveNow`, `feedGoTransportSiteStatus`, `feedGoTransportBugLatest`, and the
- * signed-in `feedGoTransportChatUnreadCount`, `feedGoTransportDismissedAnnouncements`),
+ * signed-in `feedGoTransportChatUnreadCount`, `feedGoTransportDismissedAnnouncements`,
+ * `feedGoTransportFreeStanding`, `feedGoTransportSearchHydration`),
  * kept out of
  * `~/utils/trpc` so the provider that writes them does not import the tRPC client module (component
  * tests mock that module with a fixed export list) — the same split as `~/utils/trpc-batch-window`.
@@ -44,6 +45,8 @@ let feedGoTransportSiteStatusEnabled = false;
 let feedGoTransportBugLatestEnabled = false;
 let feedGoTransportChatUnreadCountEnabled = false;
 let feedGoTransportDismissedAnnouncementsEnabled = false;
+let feedGoTransportFreeStandingEnabled = false;
+let feedGoTransportSearchHydrationEnabled = false;
 let feedGoTransportStorylinePostsEnabled = false;
 let feedGoTransportStickerPlacementsEnabled = false;
 let feedGoTransportVotableTagsEnabled = false;
@@ -82,6 +85,8 @@ const GO_TRANSPORT_FLAGS: Readonly<Record<string, () => boolean>> = {
   'bug.getLatest': () => feedGoTransportBugLatestEnabled,
   'chat.getUnreadCount': () => feedGoTransportChatUnreadCountEnabled,
   'announcement.getDismissedAnnouncements': () => feedGoTransportDismissedAnnouncementsEnabled,
+  'placement.getFreeStanding': () => feedGoTransportFreeStandingEnabled,
+  'user.getSearchHydration': () => feedGoTransportSearchHydrationEnabled,
   'storyline.getForPosts': () => feedGoTransportStorylinePostsEnabled,
   'placement.getStickerPlacementsAndCounts': () => feedGoTransportStickerPlacementsEnabled,
   'tag.getVotableTags': () => feedGoTransportVotableTagsEnabled,
@@ -211,6 +216,16 @@ export function setFeedGoTransportChatUnreadCountEnabled(enabled: boolean) {
  */
 export function setFeedGoTransportDismissedAnnouncementsEnabled(enabled: boolean) {
   feedGoTransportDismissedAnnouncementsEnabled = enabled;
+}
+
+/** `feedGoTransportFreeStanding`: `placement.getFreeStanding` (the free-placement allowance). */
+export function setFeedGoTransportFreeStandingEnabled(enabled: boolean) {
+  feedGoTransportFreeStandingEnabled = enabled;
+}
+
+/** `feedGoTransportSearchHydration`: `user.getSearchHydration` (the search pages' avatars). */
+export function setFeedGoTransportSearchHydrationEnabled(enabled: boolean) {
+  feedGoTransportSearchHydrationEnabled = enabled;
 }
 
 /** `feedGoTransportStorylinePosts`: `storyline.getForPosts`. */

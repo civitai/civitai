@@ -43,6 +43,8 @@ const OTHER_TRANSPORT_KEYS = [
   'feed-go-transport-bug-latest',
   'feed-go-transport-chat-unread-count',
   'feed-go-transport-dismissed-announcements',
+  'feed-go-transport-free-standing',
+  'feed-go-transport-search-hydration',
 ];
 
 /**
@@ -71,7 +73,7 @@ describe('feedGoTransportCheckNotifications is dark until its own Flipt key turn
   });
 
   it('the other transport keys on do not turn it on', async () => {
-    expect(OTHER_TRANSPORT_KEYS).toHaveLength(22);
+    expect(OTHER_TRANSPORT_KEYS).toHaveLength(24);
     mocks.isFliptSync.mockImplementation((key?: string) =>
       key !== undefined && OTHER_TRANSPORT_KEYS.includes(key) ? true : null
     );
@@ -96,6 +98,8 @@ describe('feedGoTransportCheckNotifications is dark until its own Flipt key turn
     expect(flags.feedGoTransportBugLatest).toBe(true);
     expect(flags.feedGoTransportChatUnreadCount).toBe(true);
     expect(flags.feedGoTransportDismissedAnnouncements).toBe(true);
+    expect(flags.feedGoTransportFreeStanding).toBe(true);
+    expect(flags.feedGoTransportSearchHydration).toBe(true);
     expect(flags.feedGoTransportCheckNotifications).toBeFalsy();
   });
 
@@ -130,5 +134,7 @@ describe('feedGoTransportCheckNotifications is dark until its own Flipt key turn
     expect(flags.feedGoTransportBugLatest).toBeFalsy();
     expect(flags.feedGoTransportChatUnreadCount).toBeFalsy();
     expect(flags.feedGoTransportDismissedAnnouncements).toBeFalsy();
+    expect(flags.feedGoTransportFreeStanding).toBeFalsy();
+    expect(flags.feedGoTransportSearchHydration).toBeFalsy();
   });
 });
