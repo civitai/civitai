@@ -62,6 +62,7 @@ internal/remixgallery 85
 # resourceselect: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/resourceselect 85
 internal/safe 100
+internal/searchhydration 97
 internal/searchkey 96
 internal/server 93
 internal/shadow 95
