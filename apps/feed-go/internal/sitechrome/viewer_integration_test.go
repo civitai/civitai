@@ -80,7 +80,7 @@ func TestIntegrationChatUnreadCount(t *testing.T) {
 	// Each statement's rows are unordered: compare the inbox part and the Requests part as sets, the
 	// inbox first.
 	type row struct{ chat, cnt int }
-	var rows []row
+	rows := make([]row, 0, len(got))
 	for _, v := range got {
 		o := v.(superjson.Object)
 		c, _ := o.Get("chatId")

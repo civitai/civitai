@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -63,7 +64,7 @@ func loadViewerChromeFixtures(t *testing.T) []viewerChromeFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out []viewerChromeFixture
+	out := make([]viewerChromeFixture, 0, len(paths))
 	per := map[string]int{}
 	rows := map[string]int{}
 	for _, p := range paths {
@@ -455,7 +456,7 @@ func TestViewerChromeReadFails(t *testing.T) {
 			PublicMux(s).ServeHTTP(w, viewerChromeRequest(fx, `{"json":{"authed":true}}`, &auth.SessionUser{ID: fx.UserID}, nil))
 			return w
 		}
-		name := c.fixture + " failing statement " + string(rune('1'+c.failAt))
+		name := c.fixture + " failing statement " + strconv.Itoa(c.failAt+1)
 		siteChromeHandedBack(t, name, viewerChromeEndpoint(fx.Procedure), reg, do(), up, c.reason)
 		db.used, db.order = 0, nil
 		if w := do(); w.Code != http.StatusOK || w.Body.String() != fx.Expect.SuperjsonBody || db.used != len(fx.Statements) {
