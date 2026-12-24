@@ -3,6 +3,7 @@ import type { Kysely } from 'kysely';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DB as ModeratorDB } from '../moderator-db/types';
 import type { Workspace } from '$lib/text-scan-tests/types';
+import type { RunsDeps } from '../text-scan-tests/runs';
 import { MOD, useTestSetsDb, seedCase, seedRun, seedSet } from './text-scan-tests-pglite.harness';
 
 vi.mock('../user-actions.service', () => ({
@@ -29,6 +30,7 @@ const ACTIVE = {
   'label:scam': { id: 2, key: 'label:scam', content: 'synthetic scam' },
 };
 const DRAFT = { prompts: { 'label:scam': 'synthetic draft' } };
+const ON_MODEL_B = { prompts: {}, model: 'model-b' };
 
 function makeDeps() {
   const prompts = {
@@ -38,7 +40,11 @@ function makeDeps() {
   const deps = {
     db,
     getPrompts: vi.fn(async () => prompts),
-    quoteTexts: vi.fn(async () => ({ count: 1, quoted: 1, maxCostTotal: 1 })),
+    quoteTexts: vi.fn<RunsDeps['quoteTexts']>(async () => ({
+      count: 1,
+      quoted: 1,
+      maxCostTotal: 1,
+    })),
     launch: vi.fn(),
     audit: vi.fn(),
   };
@@ -93,7 +99,7 @@ describe('quoteRun', () => {
     expect(deps.quoteTexts).toHaveBeenCalledWith(
       'CommentV3',
       expect.arrayContaining([expect.objectContaining({ fields: expect.any(Array) })]),
-      { 'label:scam': 'synthetic draft' }
+      { prompts: { 'label:scam': 'synthetic draft' } }
     );
   });
 
@@ -191,6 +197,40 @@ describe('quoteRun', () => {
     });
   });
 
+  it('prices a chosen model apart from the live baseline', async () => {
+    await seedCases(3);
+    const { deps } = makeDeps();
+    deps.quoteTexts.mockImplementation(async (_type, _texts, { model }) => ({
+      count: 1,
+      quoted: 1,
+      maxCostTotal: model === 'model-b' ? 5 : 1,
+    }));
+    expect(await quoteRun(deps, setId, 'prompts', ON_MODEL_B)).toMatchObject({
+      calls: 6,
+      buzz: 18,
+      baseline: 'new',
+      model: 'model-b',
+    });
+  });
+
+  it('refuses a chosen model that has no price', async () => {
+    await completeBaseline(await seedCases(2));
+    const { deps } = makeDeps();
+    deps.quoteTexts.mockResolvedValue({ count: 1, quoted: 0, maxCostTotal: null });
+    await expect(quoteRun(deps, setId, 'prompts', ON_MODEL_B)).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringMatching(/model-b/),
+    });
+  });
+
+  it('treats choosing the live model as no draft', async () => {
+    await seedCases(2);
+    const { deps } = makeDeps();
+    expect(await quoteRun(deps, setId, 'prompts', { prompts: {}, model: 'model-a' })).toMatchObject(
+      { draft: false, model: null, calls: 2 }
+    );
+  });
+
   it('refuses a set stored under the retired Model rules workspace', async () => {
     await seedCases(1);
     const { deps } = makeDeps();
@@ -228,6 +268,32 @@ describe('startRun', () => {
     expect(draft.expires_at!.getTime() - Date.now()).toBeGreaterThan(89 * 86_400_000);
     expect(deps.launch.mock.calls.map(([id]) => id)).toEqual(started.runIds);
     expect(started.runId).toBe(Number(draft.id));
+  });
+
+  it('starts a chosen model as a draft of the live prompts beside the live baseline', async () => {
+    await seedCases(2);
+    const { deps } = makeDeps();
+    const { stamp } = await quoteRun(deps, setId, 'prompts', ON_MODEL_B);
+    await startRun(deps, { setId, workspace: 'prompts', draft: ON_MODEL_B, stamp }, MOD);
+    const [baseline, draft] = await runs();
+    expect(baseline).toMatchObject({ kind: 'baseline', model: 'model-a' });
+    expect(draft).toMatchObject({
+      kind: 'draft',
+      baseline_run_id: baseline.id,
+      model: 'model-b',
+      prompt_ids: { base: 1, scam: 2 },
+    });
+  });
+
+  it('refuses a start on another model than the one estimated', async () => {
+    await seedCases(1);
+    const { deps } = makeDeps();
+    const { stamp } = await quoteRun(deps, setId, 'prompts', ON_MODEL_B);
+    const draft = { prompts: {}, model: 'model-c' };
+    await expect(
+      startRun(deps, { setId, workspace: 'prompts', draft, stamp }, MOD)
+    ).rejects.toMatchObject({ status: 409 });
+    expect(await runs()).toHaveLength(0);
   });
 
   it('reopens a fresh baseline to top it up', async () => {
@@ -462,6 +528,13 @@ describe('rerunErrors', () => {
       status: 409,
       message: expect.stringMatching(/label:scam prompt changed/),
     });
+  });
+
+  it('re-runs the errors of a run on another model than the live one', async () => {
+    const runId = await runWithErrors({ kind: 'draft', model: 'model-b' });
+    const { deps } = makeDeps();
+    await rerunErrors(deps, setId, runId, MOD);
+    expect((await runs())[0]).toMatchObject({ status: 'queued', model: 'model-b' });
   });
 
   it('refuses a stopped run that still has unscanned cases, deleting nothing', async () => {

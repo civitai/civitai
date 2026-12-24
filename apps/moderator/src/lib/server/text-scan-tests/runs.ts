@@ -1,7 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { sql, type Kysely } from 'kysely';
 import type { DB as ModeratorDB } from '../moderator-db/types';
-import { LabHarnessError, type LabPrompts, type LabQuote } from '../text-scan-lab/harness-client';
+import {
+  LabHarnessError,
+  type LabOverrides,
+  type LabPrompts,
+  type LabQuote,
+} from '../text-scan-lab/harness-client';
 import type {
   LabEntityType,
   LabField,
@@ -52,13 +57,14 @@ export type RunsDeps = {
   quoteTexts: (
     entityType: LabEntityType,
     texts: LabText[],
-    prompts?: Record<string, string>
+    overrides: Pick<LabOverrides, 'prompts' | 'model'>
   ) => Promise<LabQuote>;
   launch: (runId: number) => void;
   audit: RunAudit;
 };
 
-export type DraftInput = { prompts: PromptChanges };
+/** `model`: scans the draft side on this model instead of the live one. */
+export type DraftInput = { prompts: PromptChanges; model?: string };
 
 export type Quote = {
   cases: number;
@@ -69,6 +75,7 @@ export type Quote = {
   minutes: number;
   baseline: 'reuse' | 'top-up' | 'new';
   draft: boolean;
+  model: string | null;
   stamp: string;
 };
 
@@ -140,13 +147,18 @@ export const asLive = (run: RunRow): LiveState => ({
   thinking: run.thinking,
 });
 
-function effectiveDraft(draft: DraftInput | null, labels: readonly LabLabel[]): DraftInput | null {
+function effectiveDraft(
+  draft: DraftInput | null,
+  labels: readonly LabLabel[],
+  liveModel: string
+): DraftInput | null {
   if (!draft) return null;
   const used = new Set(['base', ...labels.map((label) => `label:${label}`)]);
   const prompts = Object.fromEntries(
     Object.entries(draft.prompts).filter(([key]) => used.has(key))
   ) as PromptChanges;
-  return Object.keys(prompts).length ? { prompts } : null;
+  const model = draft.model === liveModel ? undefined : draft.model;
+  return Object.keys(prompts).length || model ? { prompts, model } : null;
 }
 
 type Plan = {
@@ -191,7 +203,7 @@ async function planRun(
 
   const labels = await setLabels(deps.db, setId);
   const { live, prompts } = await liveStateFor(deps, labels);
-  const draft = effectiveDraft(draftInput, labels);
+  const draft = effectiveDraft(draftInput, labels, live.model);
   const draftIds = draft && promptIdsFor(labels, prompts.active, Object.keys(draft.prompts));
 
   const latest = await latestBaseline(deps.db, setId);
@@ -214,7 +226,7 @@ async function planRun(
     throw new TestSetError(
       state === 'running'
         ? 'A baseline run of the live prompts is already in progress.'
-        : 'The baseline already covers every case at the live versions. Edit a prompt to run a draft.',
+        : 'The baseline already covers every case at the live versions. Edit a prompt or choose another model to run a draft.',
       409
     );
 
@@ -241,7 +253,7 @@ async function planRun(
       maxCaseId,
       mode,
       missing,
-      draft && { prompts: sortedKeys(draft.prompts) },
+      draft && { prompts: sortedKeys(draft.prompts), model: draft.model },
       sortedKeys(live.promptIds),
       live.model,
       live.thinking,
@@ -264,19 +276,43 @@ async function planRun(
 }
 
 /** Fallback price when no quote is available. */
-async function priceOf(deps: RunsDeps, plan: Plan) {
+async function priceOf(
+  deps: RunsDeps,
+  plan: Plan,
+  overrides: Pick<LabOverrides, 'prompts' | 'model'>
+) {
   try {
-    const quote = await deps.quoteTexts(
-      plan.sample.entityType,
-      plan.sample.texts,
-      plan.draft?.prompts as Record<string, string> | undefined
-    );
+    const quote = await deps.quoteTexts(plan.sample.entityType, plan.sample.texts, overrides);
     if (typeof quote.maxCostTotal === 'number')
       return { perCallBuzz: quote.maxCostTotal, measured: true };
   } catch (e) {
     if (!(e instanceof LabHarnessError)) throw e;
   }
   return { perCallBuzz: 1, measured: false };
+}
+
+/** A chosen model is priced apart from the live one, and refused without a price: it may not exist. */
+async function estimate(deps: RunsDeps, plan: Plan) {
+  const prompts = plan.draft?.prompts as Record<string, string> | undefined;
+  const model = plan.draft?.model;
+  if (!model) {
+    const price = await priceOf(deps, plan, { prompts });
+    return { ...price, buzz: Math.ceil(plan.calls * price.perCallBuzz) };
+  }
+  const chosen = await priceOf(deps, plan, { prompts, model });
+  if (!chosen.measured)
+    throw new TestSetError(
+      `Could not get a price for ${model}. Check the model id and try again.`,
+      400
+    );
+  const liveCalls = plan.calls - plan.runnable;
+  if (!liveCalls) return { ...chosen, buzz: Math.ceil(plan.runnable * chosen.perCallBuzz) };
+  const live = await priceOf(deps, plan, {});
+  return {
+    perCallBuzz: chosen.perCallBuzz,
+    measured: live.measured,
+    buzz: Math.ceil(plan.runnable * chosen.perCallBuzz + liveCalls * live.perCallBuzz),
+  };
 }
 
 export async function quoteRun(
@@ -286,7 +322,7 @@ export async function quoteRun(
   draft: DraftInput | null
 ): Promise<Quote> {
   const plan = await planRun(deps, setId, workspace, draft);
-  const { perCallBuzz, measured } = await priceOf(deps, plan);
+  const { perCallBuzz, measured, buzz } = await estimate(deps, plan);
   const longestSide = Math.max(
     plan.draft ? plan.runnable : 0,
     plan.mode === 'new' ? plan.runnable : plan.mode === 'top-up' ? plan.missing : 0
@@ -296,13 +332,14 @@ export async function quoteRun(
     calls: plan.calls,
     perCallBuzz,
     measured,
-    buzz: Math.ceil(plan.calls * perCallBuzz),
+    buzz,
     minutes: Math.max(
       1,
       Math.ceil((Math.ceil(longestSide / TEST_SET_LIMITS.chunk) * CHUNK_SECONDS) / 60)
     ),
     baseline: plan.mode,
     draft: !!plan.draft,
+    model: plan.draft?.model ?? null,
     stamp: plan.stamp,
   };
 }
@@ -344,7 +381,7 @@ export async function startRun(
       409
     );
   // Before the transaction: a pricing failure must leave no queued run for a resume to claim.
-  const { perCallBuzz } = await priceOf(deps, plan);
+  const { buzz } = await estimate(deps, plan);
   const startId = randomUUID();
   const runIds = await deps.db.transaction().execute(async (trx) => {
     await guardStarts(trx, userId);
@@ -393,6 +430,7 @@ export async function startRun(
         .insertInto('text_scan_test_run')
         .values({
           ...common,
+          model: plan.draft.model ?? plan.live.model,
           kind: 'draft',
           baseline_run_id: baselineId === null ? null : String(baselineId),
           prompt_ids: JSON.stringify(plan.draft.promptIds),
@@ -411,7 +449,7 @@ export async function startRun(
     setId: plan.set.id,
     runIds,
     calls: plan.calls,
-    buzz: Math.ceil(plan.calls * perCallBuzz),
+    buzz,
   });
   for (const id of runIds) deps.launch(id);
   return { startId, runIds, runId: runIds[runIds.length - 1] };
@@ -490,7 +528,6 @@ export async function rerunErrors(
   const changed = Object.entries(run.prompt_ids as Record<string, number>)
     .filter(([key, id]) => id > 0 && prompts.active[promptKeyOf(key)]?.id !== id)
     .map(([key]) => `the ${promptKeyOf(key)} prompt`);
-  if (run.model !== prompts.config.model) changed.push('the model');
   if (run.thinking !== prompts.config.thinking) changed.push('the thinking setting');
   if (changed.length) {
     const what = changed.join(', ');

@@ -154,8 +154,8 @@ describe('a run on the pinned intent set', () => {
       promptIds: { base: 1, nsfw: 2, poi: 4, minor: 5 },
     });
     await runWorker(deps, otherRun);
-    expect(seen[0]).toEqual({ labels: ['model-com-face-intent'] });
-    expect(seen[1]).toEqual({});
+    expect(seen[0]).toMatchObject({ labels: ['model-com-face-intent'] });
+    expect(seen[1]).not.toHaveProperty('labels');
     const statuses = await db
       .selectFrom('text_scan_test_run')
       .select('status')
