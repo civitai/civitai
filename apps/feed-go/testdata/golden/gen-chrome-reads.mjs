@@ -226,7 +226,7 @@ for (const [name, ids, entries] of [
   ['three-hits', [30, 7, 12, 7], [picture(7), picture(12), picture(30)]],
   ['one-hit', [41], [picture(41)]],
   // A user with no servable picture is a notFound marker: absent from the answer.
-  ['not-found-marker', [52, 51], [picture(51), notFound(52)]],
+  ['hit-and-not-found-marker', [52, 51], [picture(51), notFound(52)]],
   ['all-not-found', [61, 62], [notFound(61), notFound(62)]],
   // The server-owned metadata keys are stripped in place, the others kept in their order; a null
   // metadata and one with no server-owned key are kept as they are.

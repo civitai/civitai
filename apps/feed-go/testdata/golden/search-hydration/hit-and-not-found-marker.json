@@ -1,5 +1,5 @@
 {
-  "name": "not-found-marker",
+  "name": "hit-and-not-found-marker",
   "procedure": "user.getSearchHydration",
   "input": {
     "ids": [
