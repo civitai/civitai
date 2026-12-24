@@ -270,7 +270,8 @@ func TestV1MetaGoldenSwitchesOffHandBack(t *testing.T) {
 
 // The per-viewer evaluation is the one getFeatureFlags({ user, req }) makes: entity the user's id,
 // buildFliptContext(user, host) (the session's targeting properties, `domain` for a colored host).
-// A failed read is served uncounted (TestV1MetaViewerUnreadServedUncounted). A moderator on a credential short of the full
+// A failed read is decided on the per-color answer (TestV1MetaViewerUnreadAnsweredOnTheColorAnswer);
+// the table below sets every color answer off (gateWith(t, nil)), so its "read failed" row is the off arm: uncounted. A moderator on a credential short of the full
 // scope is evaluated as a plain user (`isModerator` false), as applySessionScope withholds the flag from
 // the session Node evaluates. A flag Flipt does not have is off.
 func TestV1MetaViewerEvaluation(t *testing.T) {

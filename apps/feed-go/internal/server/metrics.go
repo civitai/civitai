@@ -251,8 +251,9 @@ type Metrics struct {
 	// route for every class; 0 with the switch off (nothing is read then).
 	V1ImagesQueryToken *prometheus.CounterVec
 	// V1ImagesMetaViewerUnread counts the signed-in or keyed `GET /api/v1/images?withMeta=true`
-	// requests served uncounted because their per-viewer generationDataRequiresLogin evaluation could
-	// not be made (v1MetaViewerDecision; feed_go_v1_images_meta_viewer_unread_total: endpoint, cause:
+	// requests decided on the per-color answer (counted when it is on for the host's color, uncounted
+	// when off or unknown) because their per-viewer generationDataRequiresLogin evaluation could not be
+	// made (v1MetaViewerUnreadDecision; feed_go_v1_images_meta_viewer_unread_total: endpoint, cause:
 	// V1MetaViewerUnreadCauses). Seeded on the images route for every cause.
 	V1ImagesMetaViewerUnread *prometheus.CounterVec
 	// VotableTagsCache counts how the image-tags cache answered each `tag.getVotableTags` call this
@@ -808,7 +809,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{EndpointLabel, "class"}),
 		V1ImagesMetaViewerUnread: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_images_meta_viewer_unread_total",
-			Help: "Signed-in or keyed GET /api/v1/images?withMeta=true requests served uncounted (as the app's static evaluation of a dark flag answers off) because the per-viewer generation-data-requires-login evaluation could not be made, by cause: read-failed (the Flipt read failed, timed out or was backing off after a failure), targeting-doubt (a session targeting property of a type the app's session does not carry).",
+			Help: "Signed-in or keyed GET /api/v1/images?withMeta=true requests decided on the per-color answer (counted against the images-meta rate limit when the flag is on for the host's color, uncounted when it is off or unknown) because the per-viewer generation-data-requires-login evaluation could not be made, by cause: read-failed (the Flipt read failed, timed out or was backing off after a failure), targeting-doubt (a session targeting property of a type the app's session does not carry).",
 		}, []string{EndpointLabel, "cause"}),
 		VotableTagsCache: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_votable_tags_cache_total",
