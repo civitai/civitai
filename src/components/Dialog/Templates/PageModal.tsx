@@ -6,8 +6,8 @@ import { ScrollArea } from '~/components/ScrollArea/ScrollArea';
 export const PAGE_MODAL_Z_INDEX = 250;
 
 /**
- * Page modals share one z-index, so document order puts the last one opened in front. That only
- * holds while they all render in place: a portaled one covers every one that isn't.
+ * Page modals share one z-index, so document order puts the last one opened in front. That needs
+ * them to render in place (`withinPortal={false}`): a portaled one would cover every one that isn't.
  */
 export function PageModal({ children, ...props }: ModalProps) {
   return (

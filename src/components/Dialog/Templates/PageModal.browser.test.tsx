@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 
+import { Modal } from '@mantine/core';
+
 import '~/styles/globals.css';
 import '@mantine/core/styles.layer.css';
 
@@ -40,6 +42,16 @@ function FullScreenModal() {
   );
 }
 
+/** Not a page modal: Mantine's own, which locks scrolling outside itself. */
+function LockingModal() {
+  const { opened, onClose } = useDialogContext();
+  return (
+    <Modal opened={opened} onClose={onClose} transitionProps={{ duration: 0 }}>
+      <div data-testid="locking" />
+    </Modal>
+  );
+}
+
 const inFront = () => {
   const el = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
   return el?.closest('[role="dialog"]')?.querySelector<HTMLElement>('[data-testid]')?.dataset
@@ -54,7 +66,8 @@ const renderPage = () =>
   );
 
 beforeEach(() => {
-  // The app declares this order in _document; the harness has to.
+  // _document declares the layer order (plus civitai.components); the harness needs the same
+  // relative order.
   if (!document.getElementById('layer-order')) {
     const style = document.createElement('style');
     style.id = 'layer-order';
@@ -118,11 +131,18 @@ describe('page modals opened over each other', () => {
     await vi.waitFor(() => expect(inFront()).toBe('window'));
     dialogStore.trigger({ id: 'full-screen', component: FullScreenModal });
     await expect.element(page.getByTestId('full-screen')).toBeInTheDocument();
-    // The scroll lock attaches its listeners in an effect after the modal shows.
-    await new Promise((resolve) => setTimeout(resolve, 100));
 
-    const wheel = new WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true });
-    page.getByTestId('full-screen').element().dispatchEvent(wheel);
-    expect(wheel.defaultPrevented).toBe(false);
+    const wheelIsBlocked = () => {
+      const wheel = new WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true });
+      page.getByTestId('full-screen').element().dispatchEvent(wheel);
+      return wheel.defaultPrevented;
+    };
+
+    // Control: a lock does block this wheel. Once this later one is active, a lock from the window
+    // would be too, and would take over when this one closes.
+    dialogStore.trigger({ id: 'locking', component: LockingModal });
+    await vi.waitFor(() => expect(wheelIsBlocked()).toBe(true));
+    dialogStore.closeById('locking');
+    await vi.waitFor(() => expect(wheelIsBlocked()).toBe(false));
   });
 });
