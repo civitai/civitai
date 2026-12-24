@@ -41,7 +41,7 @@
 
   <div class="flex flex-wrap items-center gap-2">
     {#each view.steps as s (s.id)}
-      <Button size="sm" variant="outline" disabled={busy || early(s)} onclick={() => (dialog = { step: s })}
+      <Button size="sm" variant="outline" class="h-auto min-h-8 max-w-full whitespace-normal text-left" disabled={busy || early(s)} onclick={() => (dialog = { step: s })}
         >{s.label}{early(s) ? `, opens ${dateTime(s.opensAt)}` : ''}</Button
       >
     {/each}
@@ -60,7 +60,7 @@
     <form method="POST" action="?/undoStep" use:enhance={enhancer} class="flex flex-wrap gap-2">
       <input type="hidden" name="eventId" value={view.undo.eventId} />
       <Input name="reason" required maxlength={1000} placeholder="Why undo?" aria-label="Why undo {view.undo.label}" class="h-8 w-64" />
-      <Button type="submit" size="sm" variant="outline" disabled={busy}
+      <Button type="submit" size="sm" variant="outline" class="h-auto min-h-8 max-w-full whitespace-normal text-left" disabled={busy}
         >Undo "{view.undo.label}"</Button
       >
       <span class="text-dark-2">The person who filed may already have read the state it set.</span>
@@ -75,7 +75,7 @@
         {view.mark.on ? 'Treated as an intimate image: remove' : 'If this is an intimate image shared without consent, remove'}
         it by {dateTime(view.mark.deadline)}, including known identical copies.
       </p>
-      <div class="flex gap-2">
+      <div class="flex flex-wrap gap-2">
         {#if view.mark.on}
           <Input
             name="reason"
@@ -104,13 +104,13 @@
           </div>
           {#if error && settling === o.id}<ErrorAlert message={error} />{/if}
           <div class="flex flex-wrap gap-2">
-            <form method="POST" action="?/settle" use:enhance={enhancer} class="flex gap-1">
+            <form method="POST" action="?/settle" use:enhance={enhancer} class="flex flex-wrap gap-1">
               <input type="hidden" name="owed" value={o.id} />
               <Input name="doneAt" required maxlength={64} placeholder="Done at (UTC, ...Z)" aria-label="When done: {o.label}" class="h-8 w-48" />
               <Input name="id" required maxlength={300} placeholder="Mail or batch id" aria-label="Mail or batch id: {o.label}" class="h-8 w-40" />
               <Button type="submit" size="sm" variant="outline" disabled={busy}>Done</Button>
             </form>
-            <form method="POST" action="?/settle" use:enhance={enhancer} class="flex gap-1">
+            <form method="POST" action="?/settle" use:enhance={enhancer} class="flex flex-wrap gap-1">
               <input type="hidden" name="owed" value={o.id} />
               <Input name="reason" required maxlength={1000} placeholder="Why not?" aria-label="Why not: {o.label}" class="h-8 w-40" />
               <Button type="submit" size="sm" variant="outline" disabled={busy}>Not doing this</Button>
