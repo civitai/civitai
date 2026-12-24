@@ -89,6 +89,8 @@
 
   let step = $state(1);
   let dataFilter = $state<DatasetFilter>('all');
+  // The files Review's limit named, kept for the Data step's "Real photos" filter after Review is left.
+  let realPhotoBlobIds = $state<string[]>([]);
   let selection = $state<Selection | null>(null);
   // Dataset + trigger + label mode are owned here so they survive Back/Continue between steps. `labelMode`
   // defaults to the chosen model's default label and is only user-changeable for a `bothLabels` model.
@@ -732,6 +734,7 @@
       bind:labelMode
       bind:autoLabel
       bind:filter={dataFilter}
+      {realPhotoBlobIds}
       bind:excludeTags
       bind:excludeCharacter
       bind:excludeSource
@@ -771,6 +774,11 @@
       onBack={() => (step = 2)}
       onShowMature={() => {
         dataFilter = 'mature';
+        step = 2;
+      }}
+      onShowLimit={(blobIds) => {
+        realPhotoBlobIds = blobIds;
+        dataFilter = 'real-photo';
         step = 2;
       }}
     />

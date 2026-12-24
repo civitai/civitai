@@ -24,7 +24,7 @@
     type RatingView,
   } from './ratingWatch';
   import { MatureRepriceError } from '$lib/mature-charge';
-  import type { RatingCount } from '$lib/nsfw-rating';
+  import { nsfwLevelLabel, type RatingCount } from '$lib/nsfw-rating';
   import { serviceStatus } from '$lib/service-status.svelte';
   import BlueFirstNote from '$lib/components/BlueFirstNote.svelte';
   import BlueFirstToggle from '$lib/components/BlueFirstToggle.svelte';
@@ -123,6 +123,7 @@
     onStart,
     onBack,
     onShowMature,
+    onShowLimit,
   }: {
     selection: Selection;
     /** The dataset's trigger word (may be empty) — every sample prompt should carry it. */
@@ -172,6 +173,8 @@
     onBack: () => void;
     /** Back to the Data step, filtered to the mature images. */
     onShowMature: () => void;
+    /** Opens the Data step on the files the limit names. */
+    onShowLimit?: (blobIds: string[]) => void;
   } = $props();
 
   const datasetCount = $derived(
@@ -1177,7 +1180,7 @@
     </div>
 
     {#if mature}
-      <civitai-alert role="note" class="mt-3 block" color="warning">
+      <civitai-alert role="note" class="mt-3 block" color="warning" heading="Mature content">
         <span class="text-xs leading-snug">
           {matureCount}
           {matureCount === 1 ? 'image in your dataset was' : 'images in your dataset were'} rated
@@ -1203,6 +1206,29 @@
           {/if}
         </span>
       </civitai-alert>
+    {/if}
+    {#if limit && limitNote}
+      {@const blobIds = limit.blobIds}
+      <civitai-alert
+        role="alert"
+        color="warning"
+        heading="Limited to {nsfwLevelLabel(limit.nsfwLevel)}"
+        class="mt-3 block"
+      >
+        <p class="text-xs leading-snug">{limitNote}</p>
+        {#if blobIds.length > 0}
+          <div class="mt-2 flex flex-wrap gap-2">
+            {#if onShowLimit && !trainsPairs}
+              <civitai-button variant="outline" size="sm" onclick={() => onShowLimit(blobIds)}>See which</civitai-button>
+            {/if}
+            <civitai-button variant="outline" size="sm" onclick={() => onRemoveFiles(blobIds)}>
+              Remove {(limitRemoveCount ?? blobIds.length) === 1 ? 'it' : 'them'}
+            </civitai-button>
+          </div>
+        {/if}
+      </civitai-alert>
+    {/if}
+    {#if mature}
       {#if buzzMode.locked}
         <BlueFirstToggle class="mt-3" />
       {/if}
@@ -1330,17 +1356,6 @@
     {/if}
     {#if ratingNote && !ratingHeld}
       <p class="mt-2 text-center font-mono text-xs text-dark-2">{ratingNote}</p>
-    {/if}
-    {#if limit && limitNote}
-      {@const blobIds = limit.blobIds}
-      <div class="mt-2 flex flex-col items-center gap-2">
-        <p class="text-center font-mono text-xs text-dark-2">{limitNote}</p>
-        {#if blobIds.length > 0}
-          <civitai-button variant="outline" size="sm" onclick={() => onRemoveFiles(blobIds)}>
-            Remove {(limitRemoveCount ?? blobIds.length) === 1 ? 'it' : 'them'}
-          </civitai-button>
-        {/if}
-      </div>
     {/if}
     <p class="mt-3 text-center font-mono text-xs text-dark-2">
       Refunded automatically if training fails
