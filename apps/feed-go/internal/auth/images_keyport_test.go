@@ -47,6 +47,8 @@ func checkKeyPort(t *testing.T, r *Resolver, req *http.Request, opts ImagesOptio
 	if kv.ShortOfScope != want.shortOfScope || kv.Uncacheable != want.uncacheable {
 		t.Fatalf("marks short-of-scope %v uncacheable %v, want %v %v", kv.ShortOfScope, kv.Uncacheable, want.shortOfScope, want.uncacheable)
 	}
+	// No key here is a full-scope personal key: applySessionScope withholds a moderator's flag from each.
+	checkViewerModerator(t, kv.User, false)
 }
 
 func TestImagesKeyScopeUnderRestScopeEnforce(t *testing.T) {
@@ -80,7 +82,8 @@ func TestImagesKeyScopeUnderRestScopeEnforce(t *testing.T) {
 		// off and report: the session as resolved, its user with neither view.
 		{"off: the key's user", "k-user-read", "off", keyPortWant{id: 45, shortOfScope: true}},
 		{"report: the key's user", "k-user-read", "report", keyPortWant{id: 45, shortOfScope: true}},
-		{"report, a moderator: handed back", "k-user-read-mod", "report", keyPortWant{reason: "v1-images-key-scope-moderator", shortOfScope: true}},
+		{"report, a moderator: its user, the moderator flag withheld", "k-user-read-mod", "report", keyPortWant{id: 42, shortOfScope: true}},
+		{"off, a moderator: its user, the moderator flag withheld", "k-user-read-mod", "off", keyPortWant{id: 42, shortOfScope: true}},
 		{"report, a banned user: signed out", "k-user-read-banned", "report", keyPortWant{shortOfScope: true}},
 		// Keys that hold the scope are not this port's, whatever the mode.
 		{"enforce, a MediaRead key: its user as before", "k-media-read", "enforce", keyPortWant{id: 45}},
@@ -114,10 +117,10 @@ func TestImagesUncacheableKey(t *testing.T) {
 			func(f *resolveFixture) []any {
 				return oauthRow(82, 45, ScopeFull, f.now.Add(-10*time.Minute), "client-1", "User", nil)
 			}, ImagesOptions{Uncacheable: true}, keyPortWant{id: 45, uncacheable: true}},
-		{"a moderator's OAuth token: handed back as the scoped moderator",
+		{"a moderator's OAuth token: its user, the moderator flag withheld",
 			func(f *resolveFixture) []any {
 				return oauthRow(83, 42, ScopeReadOnly, f.now.Add(-10*time.Minute), "client-1", "Access", nil)
-			}, ImagesOptions{Uncacheable: true}, keyPortWant{reason: "v1-images-key-scoped-moderator", uncacheable: true}},
+			}, ImagesOptions{Uncacheable: true}, keyPortWant{id: 42, uncacheable: true}},
 		{"an OAuth client-credentials token: signed out",
 			func(f *resolveFixture) []any {
 				return oauthRow(84, 45, ScopeClientCredentialsOnly, nil, "client-1", "Access", nil)
