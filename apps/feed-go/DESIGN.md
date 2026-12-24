@@ -3197,6 +3197,35 @@ Measured (2026-12-03, signed out): `{"limit":1,"cursor":null}` was answered 200 
 Tests: `internal/feed/infinite_null_test.go` (every schema key classified, the port-off reading of
 each), `internal/server/infinite_null_test.go`.
 
+### 14.2.11 The owner's media tab (`FEED_GO_INFINITE_SERVE_OWN_MEDIA_TAB`, default off)
+
+The app reads the session viewer's own media tab in Newest or Oldest order from Postgres
+(`isOwnMediaTabRead`, src/server/schema/image.schema.ts; `ownerSeesHeld` into getAllImagesUncaptured),
+so the owner sees what the feed has not got: their images under any review hold but csam, their
+`acceptableMinor` ones, unrated ones and ones whose scan is Pending, Rescan or Error. Off, that shape is
+the `infinite-own-media-tab` fallback (a viewer-state reason: the session decides it). On
+(`feed.InfinitePorts.OwnMediaTab`; `ImagesQuery.OwnTab`, `internal/feed/query.go`) the page is the
+app's `ownTabBySortAt` read:
+
+- order `i."sortAt" DESC, i."id" DESC` (Oldest: both ASC; `ownTabOrderBy`);
+- cursor `CONCAT(i."sortAt", '|', i."id")`, handed out as the text Postgres returns and read back as
+  `(i."sortAt", i."id") <= (<at>, <id>)` (Oldest `>=`; `getRowCursor`, the instant at millisecond
+  precision as dayjs.utc reads it). Any other cursor (a number, a feed cursor, a malformed or
+  out-of-range one) is the fallback: the app answers it, usually with its 400;
+- a `jumpTo` month bounds `i."sortAt"` (`< end` or `>= start`) instead of resolving an edge id;
+- visibility `ownerTabImageSql` in place of the reviewed / level / acceptableMinor gates.
+
+Still the fallback: `pending` and `prioritizedUserIds` beside the own tab (the app keeps the id order
+there; `ownTabServed`). Nothing changes while `FEED_GO_SERVE_INFINITE` is off, except what the shadow
+computes.
+
+Tests: `internal/feed/own_media_tab_test.go` (routing, the switch, the cursor reader, the SQL),
+`internal/feed/own_media_tab_integration_test.go` (owner vs another viewer, order, paging by the
+cursor the page hands out, `jumpTo`), the golden fixtures `infinite/own-media-tab-newest` and
+`infinite/own-media-tab-oldest-cursor` (Node's answer from `gen.mjs`'s mirror, the owner's held,
+scanning and acceptableMinor images beside csam-held, Blocked, NotFound and above-level ones; the
+switch and shadow cases in `internal/server/infinite_ports_test.go`), `internal/config/config_test.go`.
+
 ### 14.3 Flags
 
 | Flag                                                            | Node effect                                                    | Here                                                                    |
