@@ -10216,12 +10216,15 @@ Cache-Control. Handed back: `free-standing-off`, `free-standing-unconfigured`, `
 here) and `free-standing-read` (a failed count, Node's 500).
 
 `user.getSearchHydration` (`internal/searchhydration`, `hydrate.Sources.ViewerProfilePictures`,
-`computeSearchHydration` in `internal/server/searchhydration.go`): signed out and signed in (not banned
-or an API key's user), answered only when the profile-pictures cache answers every id with an entry or a
-notFound marker (one pipeline, never written). createContext's cache policy: signed out, the public
-60/60/30 TTL (superjson, as an edge-cached answer is pinned to it); a session's answer private. Handed
-back: `search-hydration-off`, `search-hydration-unconfigured`, `method`, `input-envelope`,
-`input-invalid`, `input-unknown-key`, `verified-bot`, `search-hydration-banned`,
+`computeSearchHydration` in `internal/server/searchhydration.go`): a signed-in session (not banned or an
+API key's user), answered only when the profile-pictures cache answers every id with an entry or a
+notFound marker (one pipeline, never written). The answer always carries the private Cache-Control: this
+route never writes a public (edge-cacheable) one. A signed-out call is handed back
+(`search-hydration-signed-out`), unbatched or in a batch: the client sends this procedure to the Go
+transport only from a signed-in browser, and a signed-out answer is the one createContext edge-caches
+(60/60/30), which Node keeps answering. Handed back: `search-hydration-off`,
+`search-hydration-unconfigured`, `method`, `input-envelope`, `input-invalid`, `input-unknown-key`,
+`verified-bot`, `search-hydration-signed-out`, `search-hydration-banned`,
 `search-hydration-api-key`, `search-hydration-id` (an id that is not a positive int4, which the schema
 takes and Node binds), `profile-picture-miss` (Node looks the id up and fills the entry: handing it back
 keeps the cache filled), `profile-picture-cache-id` (an entry filed under another user) and

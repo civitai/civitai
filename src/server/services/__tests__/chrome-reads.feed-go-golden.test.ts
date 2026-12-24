@@ -24,6 +24,9 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
  *     answered by the cache, so the lookup must never run;
  *   - the answer must be the fixture's superjson and devalue bytes.
  *
+ * feed-go serves getSearchHydration to a signed-in session only, always with the private
+ * Cache-Control; a signed-out call is handed back to the app.
+ *
  * It also pins what feed-go hands back for getFreeStanding: a signed-out or banned viewer is refused
  * (401 / 403), and so are `storyline` and a promotion surface without `creatorPromotions`.
  * internal/server/chromereads_golden_test.go holds the Go routes to the same fixtures. Faked: the process

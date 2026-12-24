@@ -37,9 +37,6 @@ const (
 	searchHydrationGoldenDir = "../../testdata/golden/search-hydration"
 )
 
-// publicCacheControl is createContext's cacheable policy as edge-cache-headers.ts writes it.
-const publicCacheControl = "public, max-age=60, s-maxage=60, stale-while-revalidate=30"
-
 type freeStandingStatement struct {
 	Name string           `json:"name"`
 	SQL  string           `json:"sql"`
@@ -450,10 +447,10 @@ func searchHydrationServer(t *testing.T, reg *prometheus.Registry, fx searchHydr
 	return s, rdb, up
 }
 
-// The public route answers what Node answers, byte for byte: signed out, the public TTL and superjson
-// (an edge-cached answer is pinned to it) for any client; signed in (a viewer, a moderator), the private
-// Cache-Control and devalue for a web client that reads it. Nothing is proxied, the cache is never
-// written, the replica never asked.
+// The public route answers what Node answers, byte for byte, for a signed-in viewer and a moderator:
+// superjson, and devalue for a web client that reads it, always with the private Cache-Control. Nothing
+// is proxied, the cache is never written, the replica never asked. (Signed out is handed back:
+// TestSearchHydrationSignedOutHandsBack.)
 func TestSearchHydrationGolden(t *testing.T) {
 	web := map[string]string{"x-client": "web", "x-client-version": "5.1.0"}
 	for _, fx := range loadSearchHydrationFixtures(t) {
@@ -465,8 +462,6 @@ func TestSearchHydrationGolden(t *testing.T) {
 				want string
 				cc   string
 			}{
-				{"signed out", nil, nil, fx.Expect.SuperjsonBody, publicCacheControl},
-				{"signed out, web client", nil, web, fx.Expect.SuperjsonBody, publicCacheControl},
 				{"signed in", &auth.SessionUser{ID: 7001, Username: "viewer"}, nil, fx.Expect.SuperjsonBody, apipolicy.PrivateCacheControl()},
 				{"signed in, web client", &auth.SessionUser{ID: 7001, Username: "viewer"}, web, fx.Expect.DevalueBody, apipolicy.PrivateCacheControl()},
 				{"moderator, web client", &auth.SessionUser{ID: 7002, Username: "mod", IsModerator: true}, web, fx.Expect.DevalueBody, apipolicy.PrivateCacheControl()},
@@ -511,7 +506,7 @@ func TestSearchHydrationRouteHandsBack(t *testing.T) {
 		reason string
 	}{
 		{"control", viewer, none, ""},
-		{"signed out control", nil, none, ""},
+		{"signed out", nil, none, ReasonSearchHydrationSignedOut},
 		{"a banned session", &auth.SessionUser{ID: 7001, Banned: true}, none, ReasonSearchHydrationBanned},
 		{"an API key's user", &auth.SessionUser{ID: 7001, APIKey: true}, none, ReasonSearchHydrationAPIKey},
 		{"a POST", viewer, func(_ *Server, r *http.Request) { r.Method = http.MethodPost }, "method"},
@@ -545,6 +540,65 @@ func TestSearchHydrationRouteHandsBack(t *testing.T) {
 			continue
 		}
 		siteChromeHandedBack(t, c.name, EndpointSearchHydration, reg, w, up, c.reason)
+	}
+}
+
+// A signed-out call is handed back, unbatched and inside a batch, for every client format: Go never
+// answers it, so it never writes the public (edge-cacheable) Cache-Control createContext gives a
+// signed-out answer. The cache is not read for it either.
+func TestSearchHydrationSignedOutHandsBack(t *testing.T) {
+	fx := searchHydrationFixtureNamed(t, "three-hits")
+	for _, hdr := range []map[string]string{nil, {"x-client": "web", "x-client-version": "5.1.0"}} {
+		reg := prometheus.NewRegistry()
+		s, rdb, up := searchHydrationServer(t, reg, fx)
+		before := homeBlockCacheState(rdb)
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, siteChromeRequest(ProcedureSearchHydration, fx.input(false), nil, hdr))
+		siteChromeHandedBack(t, "unbatched signed out", EndpointSearchHydration, reg, w, up, ReasonSearchHydrationSignedOut)
+		if strings.Contains(w.Header().Get("Cache-Control"), "public") {
+			t.Errorf("unbatched signed out: Cache-Control %q", w.Header().Get("Cache-Control"))
+		}
+		if after := homeBlockCacheState(rdb); !reflect.DeepEqual(before, after) {
+			t.Errorf("unbatched signed out: the cache was written")
+		}
+	}
+	// In a batch, alone and beside another served read: the batch is not answered here.
+	free := freeStandingFixtureNamed(t, "none")
+	for _, procs := range [][]string{{ProcedureSearchHydration}, {ProcedureFreeStanding, ProcedureSearchHydration}} {
+		reg := prometheus.NewRegistry()
+		s, up, _ := freeStandingServer(t, reg, free)
+		hs, _, _ := searchHydrationServer(t, prometheus.NewRegistry(), fx)
+		s.SearchHydration, s.ServeSearchHydration, s.ServeTRPCBatch = hs.SearchHydration, true, true
+		inputs := make([]string, len(procs))
+		for i, p := range procs {
+			in := fx.input(false)
+			if p == ProcedureFreeStanding {
+				in = free.input(t, nil)
+			}
+			inputs[i] = `"` + strconv.Itoa(i) + `":` + in
+		}
+		q := url.Values{"batch": {"1"}, "input": {"{" + strings.Join(inputs, ",") + "}"}}
+		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/"+strings.Join(procs, ",")+"?"+q.Encode(), nil)
+		r.Header.Set("Origin", "https://site.example")
+		r.Header.Set("x-client", "web")
+		r.Header.Set("x-client-version", "5.1.0")
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, r)
+		name := "batch " + strings.Join(procs, ",")
+		if w.Code != http.StatusTeapot || up.calls != 1 || w.Header().Get(ServedByHeader) != ServedByNode {
+			t.Errorf("%s: code %d, proxied %d, served by %q; want handed back", name, w.Code, up.calls, w.Header().Get(ServedByHeader))
+		}
+		if strings.Contains(w.Header().Get("Cache-Control"), "public") {
+			t.Errorf("%s: Cache-Control %q", name, w.Header().Get("Cache-Control"))
+		}
+		// Alone, the call that made the batch hand back is counted under its own reason (beside
+		// getFreeStanding, whichever signed-out call ends first is).
+		if len(procs) > 1 {
+			continue
+		}
+		if n, _ := metricValue(t, reg, "feed_go_trpc_batch_partial_calls_total", map[string]string{EndpointLabel: EndpointSearchHydration, "reason": ReasonSearchHydrationSignedOut}); n != 1 {
+			t.Errorf("%s: batch partial calls{search-hydration,%s} = %v, want 1", name, ReasonSearchHydrationSignedOut, n)
+		}
 	}
 }
 
