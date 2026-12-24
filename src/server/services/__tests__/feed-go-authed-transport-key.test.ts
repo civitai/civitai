@@ -74,6 +74,10 @@ const acceptedElsewhere: Record<string, string> = {
   'system.getLiveNow': 'internal/server/sitechrome_golden_test.go',
   'system.getSiteStatus': 'internal/server/sitechrome_golden_test.go',
   'bug.getLatest': 'internal/server/sitechrome_golden_test.go',
+  // The signed-in chrome: no input schema (getUnreadCount) or one that strips unknown keys
+  // (getDismissedAnnouncements); the routes' golden test serves `{"json":{"authed":true}}`.
+  'chat.getUnreadCount': 'internal/server/viewerchrome_golden_test.go',
+  'announcement.getDismissedAnnouncements': 'internal/server/viewerchrome_golden_test.go',
 };
 
 function inputsOf(dir: string): { name: string; input: Record<string, unknown> }[] {

@@ -74,6 +74,11 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'feedGoTransportLiveNow', attr: 'exp_feed_go_transport_live_now' },
   { flag: 'feedGoTransportSiteStatus', attr: 'exp_feed_go_transport_site_status' },
   { flag: 'feedGoTransportBugLatest', attr: 'exp_feed_go_transport_bug_latest' },
+  { flag: 'feedGoTransportChatUnreadCount', attr: 'exp_feed_go_transport_chat_unread_count' },
+  {
+    flag: 'feedGoTransportDismissedAnnouncements',
+    attr: 'exp_feed_go_transport_dismissed_announcements',
+  },
   { flag: 'feedGoTransportStorylinePosts', attr: 'exp_feed_go_transport_storyline_posts' },
   { flag: 'feedGoTransportStickerPlacements', attr: 'exp_feed_go_transport_sticker_placements' },
   { flag: 'feedGoTransportVotableTags', attr: 'exp_feed_go_transport_votable_tags' },

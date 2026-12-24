@@ -111,6 +111,17 @@ describe('buildRumExperimentAttributes', () => {
     expect(bug.exp_feed_go_transport_bug_latest).toBe('true');
   });
 
+  it('carries the two signed-in chrome transport cohorts under their exact Loki field names', () => {
+    // Wire strings: each procedure's Go-vs-Node RUM comparison splits on its own
+    // `session_attr_exp_feed_go_transport_<name>`. Each flag is independent of the other.
+    const chat = buildRumExperimentAttributes({ feedGoTransportChatUnreadCount: true });
+    expect(chat.exp_feed_go_transport_chat_unread_count).toBe('true');
+    expect(chat.exp_feed_go_transport_dismissed_announcements).toBe('false');
+    const dismissed = buildRumExperimentAttributes({ feedGoTransportDismissedAnnouncements: true });
+    expect(dismissed.exp_feed_go_transport_chat_unread_count).toBe('false');
+    expect(dismissed.exp_feed_go_transport_dismissed_announcements).toBe('true');
+  });
+
   it('carries the generation-data transport cohort under its exact Loki field name', () => {
     // A wire string: the generation data's Go-vs-Node RUM comparison splits on
     // `session_attr_exp_feed_go_transport_generation_data`. Its own flag, independent of the others.

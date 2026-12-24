@@ -201,6 +201,19 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'feed-go-transport-bug-latest',
   },
+  // The signed-in page chrome: `chat.getUnreadCount` (the header chat badge) and
+  // `announcement.getDismissedAnnouncements` (the account-level dismissals) to `/api/trpc-go`, each
+  // behind its own flag. Enable one only once the edge routes its exact `/api/trpc-go/<procedure>` path
+  // to the Go feed service and it serves the procedure (FEED_GO_SERVE_CHAT_UNREAD_COUNT /
+  // FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportChatUnreadCount: {
+    availability: [],
+    fliptKey: 'feed-go-transport-chat-unread-count',
+  },
+  feedGoTransportDismissedAnnouncements: {
+    availability: [],
+    fliptKey: 'feed-go-transport-dismissed-announcements',
+  },
   // Sends `storyline.getForPosts` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
   // Enable only once the edge routes `/api/trpc-go/storyline.getForPosts` to the Go feed service and it
   // serves the procedure (FEED_GO_SERVE_STORYLINE_POSTS). `[]` = DARK, fails CLOSED when absent or

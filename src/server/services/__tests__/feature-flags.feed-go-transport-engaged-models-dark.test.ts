@@ -39,6 +39,8 @@ const OTHER_TRANSPORT_FLAGS = {
   feedGoTransportLiveNow: 'feed-go-transport-live-now',
   feedGoTransportSiteStatus: 'feed-go-transport-site-status',
   feedGoTransportBugLatest: 'feed-go-transport-bug-latest',
+  feedGoTransportChatUnreadCount: 'feed-go-transport-chat-unread-count',
+  feedGoTransportDismissedAnnouncements: 'feed-go-transport-dismissed-announcements',
   feedGoTransportPlacementSpace: 'feed-go-transport-placement-space',
   feedGoTransportCheckNotifications: 'feed-go-transport-check-notifications',
 } as const;
