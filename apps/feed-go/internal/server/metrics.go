@@ -250,6 +250,12 @@ type Metrics struct {
 	// endpoint, class: auth.ImagesQueryTokenClasses), served or handed back alike. Seeded on the images
 	// route for every class; 0 with the switch off (nothing is read then).
 	V1ImagesQueryToken *prometheus.CounterVec
+	// V1ImagesMetaViewerUnread counts the signed-in or keyed `GET /api/v1/images?withMeta=true`
+	// requests decided on the per-color answer (counted when it is on for the host's color, uncounted
+	// when off or unknown) because their per-viewer generationDataRequiresLogin evaluation could not be
+	// made (v1MetaViewerUnreadDecision; feed_go_v1_images_meta_viewer_unread_total: endpoint, cause:
+	// V1MetaViewerUnreadCauses). Seeded on the images route for every cause.
+	V1ImagesMetaViewerUnread *prometheus.CounterVec
 	// VotableTagsCache counts how the image-tags cache answered each `tag.getVotableTags` call this
 	// service served past its hand-backs (feed_go_votable_tags_cache_total: endpoint votable-tags,
 	// outcome: votabletags.CacheOutcomes). `lookup` is a replica lookup not written back. Seeded.
@@ -801,6 +807,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_v1_images_query_token_total",
 			Help: "Public GET /api/v1/images requests carrying a token query value and no Authorization header, read with FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN on, by class: full (a cached full-scope personal key: decided as the same key in the header), scoped (any other cached key: decided as the header key), miss (no principal-cache entry and no ApiKey row to fill it from, possibly the webhook token, or a failed read: handed back v1-images-query-token-miss), signed-out (a provider or service token: answered signed out, or handed back v1-images-query-token-cookie with a session cookie), other (several token values, an ambiguous escape, a malformed value, or a cached entry the app would not answer from the cache: handed back). Counted whatever the outcome.",
 		}, []string{EndpointLabel, "class"}),
+		V1ImagesMetaViewerUnread: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_v1_images_meta_viewer_unread_total",
+			Help: "Signed-in or keyed GET /api/v1/images?withMeta=true requests decided on the per-color answer (counted against the images-meta rate limit when the flag is on for the host's color, uncounted when it is off or unknown) because the per-viewer generation-data-requires-login evaluation could not be made, by cause: read-failed (the Flipt read failed, timed out or was backing off after a failure), targeting-doubt (a session targeting property of a type the app's session does not carry).",
+		}, []string{EndpointLabel, "cause"}),
 		VotableTagsCache: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_votable_tags_cache_total",
 			Help: "tag.getVotableTags calls past their hand-backs, by how the image-tags cache answered: hit (an entry with tags), not_found (a notFound marker: no tags, no statement), lookup (no key, a debounce marker, an unreadable value or a failed read: looked up on the replica with Node's own statement and not written back).",
@@ -1037,7 +1047,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.MultiBaseMerge, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.UserCreatorFill, m.UserCreatorFillDuration, m.CacheWrites, m.BearerLastUsed, m.BearerKeyHash, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.TRPCCallerLimit, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.CommentSectionEntityOther, m.V1ImagesUsernameMiss, m.V1ModelVersionsEtagChecks, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList, m.OAuthAuditWrites)
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesMetaViewerUnread, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.CommentSectionEntityOther, m.V1ImagesUsernameMiss, m.V1ModelVersionsEtagChecks, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList, m.OAuthAuditWrites)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData, EndpointAssociated, EndpointLiveNow, EndpointSiteStatus, EndpointBugLatest, EndpointChatUnreadCount, EndpointDismissedAnnouncements, EndpointStickerCosmetics, EndpointFreeStanding, EndpointSearchHydration} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
@@ -1062,6 +1072,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	for _, c := range auth.ImagesQueryTokenClasses {
 		m.V1ImagesQueryToken.WithLabelValues(EndpointV1Images, c)
+	}
+	for _, c := range V1MetaViewerUnreadCauses {
+		m.V1ImagesMetaViewerUnread.WithLabelValues(EndpointV1Images, c)
 	}
 	for _, p := range V1ImagesPorts() {
 		for _, o := range []string{V1ImagesPortAnswered, V1ImagesPortHandedBack} {
