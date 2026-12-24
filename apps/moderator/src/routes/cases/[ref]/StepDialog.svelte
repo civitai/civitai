@@ -260,8 +260,14 @@
             )}
             {#if r.gone}
               {@render field('Id of that message', () => r.id, (v) => (r.id = v))}
-              <label class="flex items-start gap-2">
-                <Checkbox class="mt-0.5" bind:checked={() => !!r.uploadAllowed, (v) => (r.uploadAllowed = !!v)} />Nothing would block
+              <label class="relative flex items-start gap-2">
+                <!-- `required` only works with a `name`: without one the checkbox renders no input to validate. -->
+                <Checkbox
+                  name="uploadAllowed-{t.id}"
+                  required
+                  class="mt-0.5"
+                  bind:checked={() => !!r.uploadAllowed, (v) => (r.uploadAllowed = !!v)}
+                />Nothing would block
                 the new upload
               </label>
             {/if}
