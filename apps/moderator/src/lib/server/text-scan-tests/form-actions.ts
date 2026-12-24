@@ -26,6 +26,12 @@ type Db = RunsDeps['db'];
 const runSchema = z.object({
   setId: id,
   prompts: promptChangesField.optional().default({}),
+  model: z
+    .string()
+    .trim()
+    .max(200, 'A model id is at most 200 characters.')
+    .optional()
+    .transform((v) => v || undefined),
   stamp: z.string().max(128).optional(),
 });
 type RunForm = z.infer<typeof runSchema>;
@@ -44,7 +50,7 @@ const editSchema = caseRef.extend({
 
 function draftOf(input: RunForm): DraftInput | null {
   const prompts = validatePromptChanges(input.prompts);
-  return Object.keys(prompts).length ? { prompts } : null;
+  return Object.keys(prompts).length || input.model ? { prompts, model: input.model } : null;
 }
 
 async function openSetFor(event: RequestEvent, db: Db, setId: number) {
