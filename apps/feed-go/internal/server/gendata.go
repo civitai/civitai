@@ -173,9 +173,9 @@ func (s *Server) v1MetaDecision(ctx context.Context, r *http.Request, user *auth
 // session's targeting properties, and `domain` when the host has a color). Off, or a flag Flipt does
 // not have (Node's static evaluation of `availability: []`): served uncounted, whatever the anonymous
 // answer is. On: precheckV1Meta reads the user's window first. Handed back (`generation-data-viewer`):
-// a failed read (the flag unknown here), a targeting property of a type Node's session does not carry
-// (fliptuser.TargetFromSession's doubt), and a moderator on a credential short of the full scope,
-// whose `isModerator` applySessionScope may withhold from the context.
+// a failed read (the flag unknown here), and a targeting property of a type Node's session does not
+// carry (fliptuser.TargetFromSession's doubt). A moderator on a credential short of the full scope is
+// evaluated as a plain user (restFlagSubject), as applySessionScope withholds its `isModerator`.
 func (s *Server) v1MetaViewerDecision(ctx context.Context, r *http.Request, user *auth.SessionUser, full bool) (bool, error) {
 	// The caller is signed in (v1MetaDecision): restFlagSubject evaluates it as its user.
 	entity, evalCtx, ok := s.restFlagSubject(r, user, full)

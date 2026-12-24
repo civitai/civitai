@@ -51,6 +51,12 @@ func TestV1HotAsReactionsEvaluation(t *testing.T) {
 		"deploymentId": "deploy-7", "domain": "red",
 	}
 	anonCtx := map[string]string{"isLoggedIn": "false", "deploymentId": "deploy-7", "domain": "red"}
+	modUser := &auth.SessionUser{ID: 9, Tier: &tier, IsEarlyAdopter: true, Onboarding: 16, IsModerator: true, APIKey: true}
+	modCtx := map[string]string{
+		"userId": "9", "isModerator": "true", "tier": "gold", "isLoggedIn": "true", "isMember": "true",
+		"isEarlyAdopter": "true", "appBuilderApproved": "false", "isInCreatorProgram": "true",
+		"deploymentId": "deploy-7", "domain": "red",
+	}
 	doubtful, err := auth.SessionUserFrom(9, map[string]any{"id": 9, "tier": 5})
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +81,9 @@ func TestV1HotAsReactionsEvaluation(t *testing.T) {
 		{"banned: signed out", &fakeViewerFlag{}, "red.example.test", &auth.SessionUser{ID: 9, Banned: true}, true, "", "anonymous", anonCtx, false},
 		{"not in flipt: off", &fakeViewerFlag{err: fmt.Errorf("flipt: image-hot-sort: %w", flipt.ErrFlagNotFound)}, "red.example.test", nil, true, "", "anonymous", anonCtx, false},
 		{"read failed", &fakeViewerFlag{err: errors.New("flipt down")}, "red.example.test", user, true, "v1-sort-hot-flag", "9", userCtx, true},
-		{"moderator, scoped key", &fakeViewerFlag{}, "red.example.test", &auth.SessionUser{ID: 9, IsModerator: true, APIKey: true}, false, "v1-sort-hot-flag", "", nil, false},
+		// applySessionScope withholds isModerator from a key short of the full scope: a plain user's context.
+		{"moderator, scoped key: evaluated as a plain user", &fakeViewerFlag{}, "red.example.test", modUser, false, "", "9", userCtx, false},
+		{"moderator, full credential: evaluated as a moderator", &fakeViewerFlag{}, "red.example.test", modUser, true, "", "9", modCtx, false},
 		{"targeting property of an unknown type", &fakeViewerFlag{}, "red.example.test", doubtful, true, "v1-sort-hot-flag", "", nil, false},
 		{"no reader", nil, "red.example.test", nil, true, "v1-sort-hot-flag", "", nil, false},
 	} {
