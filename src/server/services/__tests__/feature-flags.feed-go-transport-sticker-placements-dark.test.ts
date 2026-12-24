@@ -68,6 +68,8 @@ describe('feedGoTransportStickerPlacements is dark until its own Flipt key turns
         key === 'feed-go-transport-bug-latest' ||
         key === 'feed-go-transport-chat-unread-count' ||
         key === 'feed-go-transport-dismissed-announcements' ||
+        key === 'feed-go-transport-free-standing' ||
+        key === 'feed-go-transport-search-hydration' ||
         key === 'feed-go-transport-model-associated' ||
         key === 'feed-go-transport-placement-space' ||
         null
@@ -92,6 +94,8 @@ describe('feedGoTransportStickerPlacements is dark until its own Flipt key turns
     expect(flags.feedGoTransportBugLatest).toBe(true);
     expect(flags.feedGoTransportChatUnreadCount).toBe(true);
     expect(flags.feedGoTransportDismissedAnnouncements).toBe(true);
+    expect(flags.feedGoTransportFreeStanding).toBe(true);
+    expect(flags.feedGoTransportSearchHydration).toBe(true);
     expect(flags.feedGoTransportModelAssociated).toBe(true);
     expect(flags.feedGoTransportPlacementSpace).toBe(true);
     expect(flags.feedGoTransportStickerPlacements).toBeFalsy();
@@ -120,6 +124,8 @@ describe('feedGoTransportStickerPlacements is dark until its own Flipt key turns
     expect(flags.feedGoTransportBugLatest).toBeFalsy();
     expect(flags.feedGoTransportChatUnreadCount).toBeFalsy();
     expect(flags.feedGoTransportDismissedAnnouncements).toBeFalsy();
+    expect(flags.feedGoTransportFreeStanding).toBeFalsy();
+    expect(flags.feedGoTransportSearchHydration).toBeFalsy();
     expect(flags.feedGoTransportModelAssociated).toBeFalsy();
     expect(flags.feedGoTransportPlacementSpace).toBeFalsy();
   });

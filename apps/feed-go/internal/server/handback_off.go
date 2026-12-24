@@ -73,6 +73,8 @@ var trpcProcedures = map[string]string{
 	EndpointChatUnreadCount:        ProcedureChatUnreadCount,
 	EndpointDismissedAnnouncements: ProcedureDismissedAnnouncements,
 	EndpointStickerCosmetics:       ProcedureStickerCosmetics,
+	EndpointFreeStanding:           ProcedureFreeStanding,
+	EndpointSearchHydration:        ProcedureSearchHydration,
 	EndpointGenerationData:         ProcedureGenerationData,
 	EndpointAssociated:             ProcedureAssociated,
 }
@@ -269,6 +271,8 @@ var HandBackOffFallbackEnv = map[string]string{
 	EndpointChatUnreadCount:        "FEED_GO_FALLBACK_URL",
 	EndpointDismissedAnnouncements: "FEED_GO_FALLBACK_URL",
 	EndpointStickerCosmetics:       "FEED_GO_FALLBACK_URL",
+	EndpointFreeStanding:           "FEED_GO_FALLBACK_URL",
+	EndpointSearchHydration:        "FEED_GO_FALLBACK_URL",
 	EndpointGenerationData:         "FEED_GO_FALLBACK_URL",
 	EndpointAssociated:             "FEED_GO_FALLBACK_URL",
 }

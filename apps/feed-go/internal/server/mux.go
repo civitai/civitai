@@ -36,7 +36,10 @@ import (
 // `chat.getUnreadCount` and `announcement.getDismissedAnnouncements`, the same behind ServeChatUnreadCount
 // (FEED_GO_SERVE_CHAT_UNREAD_COUNT; ServeChatUnreadCountHTTP) and ServeDismissedAnnouncements
 // (FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS; ServeDismissedAnnouncementsHTTP), and `cosmetic.getSticker`,
-// the same behind ServeStickerCosmetics (FEED_GO_SERVE_STICKER_COSMETICS; ServeStickerCosmeticsHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
+// the same behind ServeStickerCosmetics (FEED_GO_SERVE_STICKER_COSMETICS; ServeStickerCosmeticsHTTP), and
+// `placement.getFreeStanding` and `user.getSearchHydration`, the same behind ServeFreeStanding
+// (FEED_GO_SERVE_FREE_STANDING; ServeFreeStandingHTTP) and ServeSearchHydration
+// (FEED_GO_SERVE_SEARCH_HYDRATION; ServeSearchHydrationHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
 // `GET /api/v1/models` and everything under `/api/v1/models/`, computed only with ServeV1Models
 // (FEED_GO_SERVE_V1_MODELS), else proxied to V1Fallback; without it those paths are not routed here.
 // With V1ImagesFallback set (FEED_GO_V1_IMAGES_FALLBACK_URL; V1Fallback alone does not mount it),
@@ -108,6 +111,8 @@ func publicRoutes(s *Server) []publicRoute {
 		{"/api/trpc/" + ProcedureChatUnreadCount, s.countTRPCEntry(EndpointChatUnreadCount, http.HandlerFunc(s.ServeChatUnreadCountHTTP))},
 		{"/api/trpc/" + ProcedureDismissedAnnouncements, s.countTRPCEntry(EndpointDismissedAnnouncements, http.HandlerFunc(s.ServeDismissedAnnouncementsHTTP))},
 		{"/api/trpc/" + ProcedureStickerCosmetics, s.countTRPCEntry(EndpointStickerCosmetics, http.HandlerFunc(s.ServeStickerCosmeticsHTTP))},
+		{"/api/trpc/" + ProcedureFreeStanding, s.countTRPCEntry(EndpointFreeStanding, http.HandlerFunc(s.ServeFreeStandingHTTP))},
+		{"/api/trpc/" + ProcedureSearchHydration, s.countTRPCEntry(EndpointSearchHydration, http.HandlerFunc(s.ServeSearchHydrationHTTP))},
 		{"/api/trpc/" + ProcedureGenerationData, s.countTRPCEntry(EndpointGenerationData, http.HandlerFunc(s.ServeGenerationDataHTTP))},
 		{"/api/trpc/" + ProcedureAssociated, s.countTRPCEntry(EndpointAssociated, http.HandlerFunc(s.ServeAssociatedHTTP))},
 		// A tRPC batch of several procedures (`/api/trpc/<p1>,<p2>`, trpc_batch.go): every exact route

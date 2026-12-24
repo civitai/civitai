@@ -197,6 +197,32 @@
       "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
     },
     {
+      "endpoint": "free-standing",
+      "path": "/api/trpc/placement.getFreeStanding?input=%7B%22json%22%3A%7B%22surface%22%3A%22sticker%22%2C%22targetType%22%3A%22image%22%2C%22targetId%22%3A1%2C%22authed%22%3Atrue%7D%7D",
+      "requestHeaders": {
+        "cf-ipcountry": "GB"
+      },
+      "status": 451,
+      "headers": {
+        "content-type": "application/json",
+        "x-frame-options": "DENY"
+      },
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    },
+    {
+      "endpoint": "search-hydration",
+      "path": "/api/trpc/user.getSearchHydration?input=%7B%22json%22%3A%7B%22ids%22%3A%5B1%5D%2C%22authed%22%3Atrue%7D%7D",
+      "requestHeaders": {
+        "cf-ipcountry": "GB"
+      },
+      "status": 451,
+      "headers": {
+        "content-type": "application/json",
+        "x-frame-options": "DENY"
+      },
+      "body": "{\"error\":\"Access to this service is not available in your region due to legal restrictions.\",\"code\":\"REGION_BLOCKED\"}"
+    },
+    {
       "endpoint": "sticker-cosmetics",
       "path": "/api/trpc/cosmetic.getSticker?input=%7B%22json%22%3A%7B%22ids%22%3A%5B1%5D%2C%22authed%22%3Atrue%7D%7D",
       "requestHeaders": {

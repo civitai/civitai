@@ -184,6 +184,12 @@ var batchRoutes = map[string]func(s *Server) procedureRoute{
 	ProcedureStickerCosmetics: func(s *Server) procedureRoute {
 		return pick(EndpointStickerCosmetics, s.ServeStickerCosmetics, errStickerCosmeticsOff, s.computeStickerCosmetics, s.computeStickerCosmeticsFn)
 	},
+	ProcedureFreeStanding: func(s *Server) procedureRoute {
+		return pick(EndpointFreeStanding, s.ServeFreeStanding, errFreeStandingOff, s.computeFreeStanding, s.computeFreeStandingFn)
+	},
+	ProcedureSearchHydration: func(s *Server) procedureRoute {
+		return pick(EndpointSearchHydration, s.ServeSearchHydration, errSearchHydrationOff, s.computeSearchHydration, s.computeSearchHydrationFn)
+	},
 	ProcedureAssociated: func(s *Server) procedureRoute {
 		return s.associatedServeRoute()
 	},

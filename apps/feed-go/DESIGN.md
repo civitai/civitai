@@ -10190,3 +10190,87 @@ statements on Postgres. Known divergences: Node runs the two chat statements in 
 in sequence (same rows, same order of concatenation); the instant is sent as the UTC wall clock, as
 bug.getLatest's is. node-postgres sends a Date as the process's local time, so the two windows agree
 when the Node process runs in UTC (not verified here); otherwise Node's window is the one that shifts.
+
+
+## 42. Chrome reads: `placement.getFreeStanding` and `user.getSearchHydration` (tRPC; served only behind `FEED_GO_SERVE_FREE_STANDING` and `FEED_GO_SERVE_SEARCH_HYDRATION`, each default off)
+
+Two more high-rate reads, ported dark as §41's were. Neither writes anything; neither carries edgeCacheIt.
+
+### 42.1 What the Node path does
+
+- `placement.getFreeStanding` (`placement.router.ts`, `protectedProcedure`, default scope): input
+  `getPlacementSpaceSchema`; assertPromotionSurfaceReadable (`storyline` refused, a promotion surface
+  gated on the viewer's `creatorPromotions`); then, in parallel, getFreePlacementAllowance and
+  hasUsedFreePlacementOn (`free-placement.service.ts`), each countFreeTier over countPlacements
+  (`packages/civitai-db-queries/src/placement.db.ts`) on `kyselyRead`: the base count, and only when it
+  is not zero, the team- and then the event-waived counts, subtracted. The allowance's where is
+  `{ placerId, free: true, createdAt: { gte: freePlacementDayStart() } }` (the Date bound sent as its
+  ISO string cast to timestamp); the target's is `{ placerId, free: true, surface, targetType, targetId }`.
+  The answer is `{ used, remaining: max(FREE_PLACEMENTS_PER_DAY - used, 0), resetsAt, usedHere }`, resetsAt
+  a Date (UTC midnight ending the day).
+- `user.getSearchHydration` (`user.router.ts`, `publicProcedure`, default scope): input
+  `getUserSearchHydrationSchema` (`{ ids: number[] }`, 1..200); getProfilePicturesForUsers over the
+  distinct ids: profilePictureCache.fetch (`packed:caches:profile-pictures:v5`, a miss looked up and
+  written back), each record through imageForViewer(picture, false). The answer is
+  `{ profilePictures: { [userId]: picture } }`, the keys in ascending numeric order (a JS object's integer
+  keys); a user with no servable picture is absent.
+
+### 42.2 What is served, and what is handed back
+
+`placement.getFreeStanding` (`internal/placementspace/freestanding.go`, `computeFreeStanding` in
+`internal/server/freestanding.go`): a GET from a signed-in session that is not banned, deleted or an API
+key's user, for a `sticker` or `remixGallery` surface. The statements are Kysely's compiled text, sent to
+the replica pool on every call: the allowance's chain, then the target's. The answer carries the private
+Cache-Control. Handed back: `free-standing-off`, `free-standing-unconfigured`, `method`, `input-envelope`,
+`input-invalid` (no input too), `input-unknown-key`, `verified-bot`, `free-standing-signed-out` /
+`-deleted` (Node's 401), `-banned` (403), `-api-key` (the scope check is not modelled),
+`free-standing-surface` (`storyline`, Node's 401; a promotion surface, whose per-viewer flag is not read
+here) and `free-standing-read` (a failed count, Node's 500).
+
+`user.getSearchHydration` (`internal/searchhydration`, `hydrate.Sources.ViewerProfilePictures`,
+`computeSearchHydration` in `internal/server/searchhydration.go`): a signed-in session (not banned or an
+API key's user), answered only when the profile-pictures cache answers every id with an entry or a
+notFound marker (one pipeline, never written). The answer always carries the private Cache-Control: this
+route never writes a public (edge-cacheable) one. A signed-out call is handed back
+(`search-hydration-signed-out`), unbatched or in a batch: the client sends this procedure to the Go
+transport only from a signed-in browser, and a signed-out answer is the one createContext edge-caches
+(60/60/30), which Node keeps answering. Handed back: `search-hydration-off`,
+`search-hydration-unconfigured`, `method`, `input-envelope`, `input-invalid`, `input-unknown-key`,
+`verified-bot`, `search-hydration-signed-out`, `search-hydration-banned`,
+`search-hydration-api-key`, `search-hydration-id` (an id that is not a positive int4, which the schema
+takes and Node binds), `profile-picture-miss` (Node looks the id up and fills the entry: handing it back
+keeps the cache filled), `profile-picture-cache-id` (an entry filed under another user) and
+`profile-picture-shape` (an entry carrying `needsReview` or `blockedFor`, which imageForViewer rewrites).
+The replica fallback hydrate's other readers use (profilePicturesFrom) is NOT used here: it reads
+`metadata` through pgx's map, whose keys come back sorted, where Node keeps jsonb's own order.
+
+### 42.3 Flags and settings
+
+`FEED_GO_SERVE_FREE_STANDING`, `FEED_GO_SERVE_SEARCH_HYDRATION` (each default off; off, the route proxies
+every request to the Node app before anything is read). Client flags, dark (`[]`, fail closed):
+`feedGoTransportFreeStanding` (`feed-go-transport-free-standing`) and `feedGoTransportSearchHydration`
+(`feed-go-transport-search-hydration`), each moving only its own procedure to `/api/trpc-go/<procedure>`
+for a signed-in browser, with a literal `next.config.mjs` rewrite back to `/api/trpc`. Both batch in the
+cohort while their flag is off, and both are batchRoutes members. No edge route is added here.
+
+### 42.4 Not ported
+
+- `buzz.getBuzzAccount`: getUserBuzzAccountsForDisplay reads the balances from the buzz service over HTTP
+  (`buzzService.getUserAccounts`, bounded with a last-good fallback); this service has no client for it.
+- `buzz.getUserMultipliers`: a `buzz` flag guard, the userMultipliersCache entry (filled on a miss), and
+  the active rewards-bonus event from a per-process five-minute memo of the enabled events: a Go read of
+  the table could answer an event change up to five minutes before (or after) a given Node process does.
+- `treeFarm.getReadyCount`: the event gate reads the viewer's Flipt tester segment and the flag's
+  readable/public state, and getMyReadyCount reads a fetchThroughCache entry that it REFRESHES (a Redis
+  write) once the entry's nextReadyAt has passed; the read path itself writes.
+
+### 42.5 Parity evidence and known divergences
+
+`testdata/golden/free-standing/` and `testdata/golden/search-hydration/` (`gen-chrome-reads.mjs`).
+`src/server/services/__tests__/chrome-reads.feed-go-golden.test.ts` runs the real placement router and
+the real search-hydration handler over the same rows and cache entries and requires the same statements
+(text and arguments) and bytes, and pins the refusals feed-go hands back. `chromereads_golden_test.go`
+holds the Go routes to the same fixtures; `TestIntegrationFreeStanding` runs the counts on Postgres.
+Known divergences: Node runs the two count chains in parallel, this service in sequence (the same
+statements); Node computes the day start twice (the allowance's where and its resetsAt), this service
+once, so a call straddling UTC midnight can differ by a day in Node only.

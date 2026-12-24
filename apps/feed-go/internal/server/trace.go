@@ -161,6 +161,10 @@ func PublicEndpoint(path string) string {
 		return EndpointDismissedAnnouncements
 	case ProcedureStickerCosmetics:
 		return EndpointStickerCosmetics
+	case ProcedureFreeStanding:
+		return EndpointFreeStanding
+	case ProcedureSearchHydration:
+		return EndpointSearchHydration
 	case ProcedureGenerationData:
 		return EndpointGenerationData
 	case ProcedureAssociated:

@@ -113,6 +113,10 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 		// A key outside its schema is stripped, as zod strips it.
 		{ProcedureDismissedAnnouncements, func(s *Server, r *http.Request) error { _, err := s.computeDismissedAnnouncements(ctx, r); return err },
 			"x", "verified-bot", "other"},
+		{ProcedureFreeStanding, func(s *Server, r *http.Request) error { _, err := s.computeFreeStanding(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
+		{ProcedureSearchHydration, func(s *Server, r *http.Request) error { _, err := s.computeSearchHydration(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
 	}
 	request := func(procedure, input string) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/trpc/"+procedure+"?input="+url.QueryEscape(input), nil)
@@ -140,6 +144,8 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			BugLatest:           &sitechrome.BugDeps{Replica: &testkit.DB{}, ReadTimeout: DefaultRequestBudget},
 			StickerCosmetics:    &stickercosmetics.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}},
 			ViewerChrome:        &testkit.DB{},
+			FreeStanding:        &testkit.DB{},
+			SearchHydration:     &hydrate.Sources{Packed: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
 		}
 	}
 	for _, rt := range routes {
@@ -244,6 +250,8 @@ func TestTRPCInputReadersLedger(t *testing.T) {
 		"internal/server/empty_hydrate.go":      1, // requestFilterKeys (the empty-hydrate note's keys)
 		"internal/server/checknotifications.go": 1,
 		"internal/server/generationdata.go":     1,
+		"internal/server/freestanding.go":       1,
+		"internal/server/searchhydration.go":    1,
 		"internal/server/sitechrome.go":         2, // siteChromeGates (system.getLiveNow, system.getSiteStatus, bug.getLatest), viewerChromeGates (chat.getUnreadCount, announcement.getDismissedAnnouncements)
 		"internal/server/stickercosmetics.go":   1,
 	}

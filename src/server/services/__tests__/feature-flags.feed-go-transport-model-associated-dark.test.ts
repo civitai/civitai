@@ -53,6 +53,8 @@ const OTHER_TRANSPORT_FLAGS = {
   feedGoTransportBugLatest: 'feed-go-transport-bug-latest',
   feedGoTransportChatUnreadCount: 'feed-go-transport-chat-unread-count',
   feedGoTransportDismissedAnnouncements: 'feed-go-transport-dismissed-announcements',
+  feedGoTransportFreeStanding: 'feed-go-transport-free-standing',
+  feedGoTransportSearchHydration: 'feed-go-transport-search-hydration',
 } as const;
 
 type OtherFlag = keyof typeof OTHER_TRANSPORT_FLAGS;

@@ -81,6 +81,9 @@ const acceptedElsewhere: Record<string, string> = {
   // (getDismissedAnnouncements); the routes' golden test serves `{"json":{"authed":true}}`.
   'chat.getUnreadCount': 'internal/server/viewerchrome_golden_test.go',
   'announcement.getDismissedAnnouncements': 'internal/server/viewerchrome_golden_test.go',
+  // Both schemas strip unknown keys; the routes' golden test serves their inputs with `authed: true`.
+  'placement.getFreeStanding': 'internal/server/chromereads_golden_test.go',
+  'user.getSearchHydration': 'internal/server/chromereads_golden_test.go',
 };
 
 function inputsOf(dir: string): { name: string; input: Record<string, unknown> }[] {

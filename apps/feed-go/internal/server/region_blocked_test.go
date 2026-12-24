@@ -135,6 +135,10 @@ func regionServer(t *testing.T, reg *prometheus.Registry, answer bool) (*Server,
 		computeChatUnreadCountFn:        compute,
 		ServeDismissedAnnouncements:     true,
 		computeDismissedAnnouncementsFn: compute,
+		ServeFreeStanding:               true,
+		computeFreeStandingFn:           compute,
+		ServeSearchHydration:            true,
+		computeSearchHydrationFn:        compute,
 	}
 	return s, computes, up
 }

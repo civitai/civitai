@@ -510,6 +510,22 @@ feed-go's routes to the same fixtures.
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-viewer-chrome.mjs   # from the repo root
 ```
 
+## free-standing and search-hydration
+
+`free-standing/*.json` hold `placement.getFreeStanding` and `search-hydration/*.json`
+`user.getSearchHydration` (DESIGN.md §42), written by `gen-chrome-reads.mjs`: per free-standing fixture
+the viewer, the instant, the input and each count Node sends (exact text and arguments) with the row the
+replica answers; per search-hydration fixture the input and the profile-pictures cache entries
+(msgpackr-packed); and Node's answer as superjson and devalue. The compiled statements, countFreeTier's
+sequence, the day start, imageForViewer's strip and the key order are transcriptions;
+`src/server/services/__tests__/chrome-reads.feed-go-golden.test.ts` runs the real router and handler over
+the same rows and entries and requires the same statements and bytes.
+`internal/server/chromereads_golden_test.go` holds feed-go's routes to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-chrome-reads.mjs   # from the repo root
+```
+
 ## sticker-cosmetics
 
 `sticker-cosmetics/*.json` hold `cosmetic.getSticker` (DESIGN.md §40), written by

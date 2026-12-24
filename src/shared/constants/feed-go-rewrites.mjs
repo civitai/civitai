@@ -29,6 +29,8 @@ export const FEED_GO_REWRITE_PROCEDURES = [
   'bug.getLatest',
   'chat.getUnreadCount',
   'announcement.getDismissedAnnouncements',
+  'placement.getFreeStanding',
+  'user.getSearchHydration',
   'model.getAssociatedResourcesCardData',
 ];
 

@@ -46,6 +46,7 @@ var wantNowReads = map[string]int{
 	"sitechrome/sitechrome.go":         2, // bug.getLatest's memo: when an answer is current, and its expiry from when the read finished
 	"server/votabletags.go":            1, // tag.getVotableTags: the instant the vote cutoff is computed at
 	"server/donationgoal.go":           1, // modelVersion.donationGoal: the release time and the gate's window
+	"server/freestanding.go":           1, // placement.getFreeStanding: the instant the free-placement day is read at
 	"v1models/build.go":                1, // /api/v1/models time filters
 }
 

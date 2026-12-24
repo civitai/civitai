@@ -44,11 +44,13 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
+	"github.com/civitai/civitai/apps/feed-go/internal/placement"
 	"github.com/civitai/civitai/apps/feed-go/internal/placementspace"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
+	"github.com/civitai/civitai/apps/feed-go/internal/searchhydration"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
 	"github.com/civitai/civitai/apps/feed-go/internal/sitechrome"
 	"github.com/civitai/civitai/apps/feed-go/internal/stickercosmetics"
@@ -633,6 +635,21 @@ type Server struct {
 	// `cosmetic.getSticker` on the public route. Off, every request there is the `sticker-cosmetics-off`
 	// fallback.
 	ServeStickerCosmetics bool
+	// FreeStanding is the replica `placement.getFreeStanding` sends its counts to (freestanding.go); nil
+	// = every request there is the `free-standing-unconfigured` fallback.
+	FreeStanding placement.Querier
+	// ServeFreeStanding is FEED_GO_SERVE_FREE_STANDING (default off): compute
+	// `placement.getFreeStanding` on the public route. Off, every request there is the
+	// `free-standing-off` fallback (proxied to the Node app) before anything is read or a serve slot taken.
+	ServeFreeStanding bool
+	// SearchHydration reads the profile pictures `user.getSearchHydration` answers
+	// (searchhydration.go; hydrate.Sources); nil = every request there is the
+	// `search-hydration-unconfigured` fallback.
+	SearchHydration searchhydration.Pictures
+	// ServeSearchHydration is FEED_GO_SERVE_SEARCH_HYDRATION (default off): compute
+	// `user.getSearchHydration` on the public route. Off, every request there is the
+	// `search-hydration-off` fallback.
+	ServeSearchHydration bool
 	// MysteryBoxReader and UserMenuV2Reader read the `mystery-box` and `user-menu-v2` flags per viewer
 	// (user.checkNotifications' box and prize counts); nil = every request there is handed back.
 	MysteryBoxReader UserFlagReader
@@ -1178,6 +1195,10 @@ type Server struct {
 	computeDismissedAnnouncementsFn func(context.Context, *http.Request) (*computed, error)
 	// computeStickerCosmeticsFn replaces computeStickerCosmetics (tests only).
 	computeStickerCosmeticsFn func(context.Context, *http.Request) (*computed, error)
+	// computeFreeStandingFn and computeSearchHydrationFn replace computeFreeStanding and
+	// computeSearchHydration (tests only).
+	computeFreeStandingFn    func(context.Context, *http.Request) (*computed, error)
+	computeSearchHydrationFn func(context.Context, *http.Request) (*computed, error)
 	// computeGenerationDataFn replaces computeGenerationData (tests only).
 	computeGenerationDataFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).
