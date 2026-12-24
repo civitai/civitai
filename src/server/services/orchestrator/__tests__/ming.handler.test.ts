@@ -12,7 +12,7 @@ const ext: GenerationCtx = {
   gateRules: [],
 };
 /**
- * The locked default from `ecosystemSettings` → ECO.Ming. Written out rather than imported: the
+ * Ming's locked default checkpoint (its generation row in data.ts). Written out rather than imported: the
  * point is that changing which version the generator bills against has to be deliberate.
  */
 const mingVersionId = 3355635;
@@ -25,7 +25,7 @@ describe('Ming graph and request', () => {
   function data(input: Record<string, unknown> = {}) {
     const result = parse({ ...base, ...input });
     if (!result.success) throw new Error(JSON.stringify(result.errors));
-    if (!('ecosystem' in result.data) || result.data.ecosystem !== 'Ming')
+    if (!('surface' in result.data) || result.data.surface !== 'Ming')
       throw new Error('Ming must remain selected');
     return result.data;
   }

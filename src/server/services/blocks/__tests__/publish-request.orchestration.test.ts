@@ -4122,7 +4122,7 @@ describe('approveRequest', () => {
       'The newest agentic review of this version did not complete. Re-run it, or approve anyway with a reason.';
     const REASON = 'reviewed the bundle by hand; the agent run hit a provider outage';
     /** The primary's answers: the newest agent report, and whether the override column exists. */
-    type Newest = string | { status: string; sectionsOk: boolean } | null;
+    type Newest = string | { status: string; sectionsOk: boolean; severities?: string[] } | null;
     const primaryRead =
       (newest: Newest, columnPresent = true) =>
       async (strings: unknown) => {
@@ -4130,7 +4130,11 @@ describe('approveRequest', () => {
         if (sql.includes('FROM app_review_agent_reports'))
           return newest == null
             ? []
-            : [typeof newest === 'string' ? { status: newest, sectionsOk: true } : newest];
+            : [
+                typeof newest === 'string'
+                  ? { status: newest, sectionsOk: true, impersonation: 'complete' }
+                  : newest,
+              ];
         if (sql.includes('information_schema.columns')) return [{ present: columnPresent }];
         if (sql.includes('FROM app_block_publish_requests'))
           return [{ status: 'pending', deployState: null, deployDetail: null }];
@@ -4170,6 +4174,23 @@ describe('approveRequest', () => {
       );
       expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
       expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
+    });
+
+    it('🔴 a finding that lands after the first gate read refuses at the claim, before anything is committed', async () => {
+      const { approveRequest } = await import('../publish-request.service');
+      await gateFixture('complete', true, {
+        status: 'complete',
+        sectionsOk: true,
+        severities: ['high'],
+      });
+      await expect(
+        approveRequest({
+          publishRequestId: 'pubreq_1',
+          reviewerUserId: 999,
+          agentReviewRequired: true,
+        })
+      ).rejects.toThrow('has findings rated medium or worse');
+      expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
     });
 
     it.each<[string, Newest]>([
@@ -4600,6 +4621,24 @@ describe('approveRequest', () => {
     expect(mockForgejo.ensurePushWebhook).not.toHaveBeenCalled();
     expect(mockDbWrite.appBlock.create).not.toHaveBeenCalled();
     expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+    expect(decisionWrites('approved')).toEqual([]);
+  });
+
+  // The oauth baseline-scope rule is NOT relaxed at approve (unlike the sensitive-scope and
+  // `bugs` rules): a pending request with `auth: "oauth"` and no `user:read:self` is refused.
+  it('approve refuses a pending auth "oauth" request that lacks user:read:self', async () => {
+    const { approveRequest } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+      pendingRequest({ manifest: manifest({ auth: 'oauth', scopes: ['models:read:self'] }) })
+    );
+    mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+
+    await expect(
+      approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+    ).rejects.toThrow(
+      /Invalid manifest — cannot approve\..*auth "oauth" requires the user:read:self scope/
+    );
+    expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
     expect(decisionWrites('approved')).toEqual([]);
   });
 

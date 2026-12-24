@@ -273,6 +273,430 @@
   "db": {
     "images": [
       {
+        "id": 7801,
+        "name": "golden-7801.png",
+        "url": "00000000-0000-4000-8000-000000007801",
+        "nsfwLevel": 1,
+        "width": 832,
+        "height": 1216,
+        "hash": "UGOLDEN7801",
+        "hideMeta": false,
+        "hasMeta": true,
+        "hasPositivePrompt": true,
+        "onSite": false,
+        "remixOfId": null,
+        "createdAt": {
+          "$date": "2026-06-09T09:00:00.000Z"
+        },
+        "sortAt": {
+          "$date": "2026-06-09T10:00:00.000Z"
+        },
+        "mimeType": "image/png",
+        "type": "image",
+        "metadata": {
+          "width": 832,
+          "height": 1216,
+          "hash": "UGOLDEN7801"
+        },
+        "ingestion": "Scanned",
+        "blockedFor": null,
+        "scannedAt": {
+          "$date": "2026-06-09T09:01:00.000Z"
+        },
+        "needsReview": null,
+        "userId": 1003,
+        "postId": 7701,
+        "postTitle": "Golden post 7701",
+        "index": 0,
+        "publishedAt": {
+          "$date": "2026-06-09T10:00:00.000Z"
+        },
+        "unpublishedAt": null,
+        "modelVersionId": null,
+        "model3dId": null,
+        "availability": "Public",
+        "minor": false,
+        "poi": false,
+        "acceptableMinor": false,
+        "restricted": false,
+        "_resources": [],
+        "_tags": [
+          502,
+          523
+        ]
+      },
+      {
+        "id": 7802,
+        "name": "golden-7802.png",
+        "url": "00000000-0000-4000-8000-000000007802",
+        "nsfwLevel": 1,
+        "width": 832,
+        "height": 1216,
+        "hash": "UGOLDEN7802",
+        "hideMeta": false,
+        "hasMeta": true,
+        "hasPositivePrompt": true,
+        "onSite": false,
+        "remixOfId": null,
+        "createdAt": {
+          "$date": "2026-06-09T09:00:00.000Z"
+        },
+        "sortAt": {
+          "$date": "2026-06-09T10:00:00.000Z"
+        },
+        "mimeType": "image/png",
+        "type": "image",
+        "metadata": {
+          "width": 832,
+          "height": 1216,
+          "hash": "UGOLDEN7802"
+        },
+        "ingestion": "Scanned",
+        "blockedFor": null,
+        "scannedAt": {
+          "$date": "2026-06-09T09:01:00.000Z"
+        },
+        "needsReview": "minor",
+        "userId": 1003,
+        "postId": 7701,
+        "postTitle": "Golden post 7701",
+        "index": 1,
+        "publishedAt": {
+          "$date": "2026-06-09T10:00:00.000Z"
+        },
+        "unpublishedAt": null,
+        "modelVersionId": null,
+        "model3dId": null,
+        "availability": "Public",
+        "minor": false,
+        "poi": false,
+        "acceptableMinor": false,
+        "restricted": false,
+        "_resources": [],
+        "_tags": [
+          503,
+          524
+        ]
+      },
+      {
+        "id": 7803,
+        "name": "golden-7803.png",
+        "url": "00000000-0000-4000-8000-000000007803",
+        "nsfwLevel": 1,
+        "width": 832,
+        "height": 1216,
+        "hash": "UGOLDEN7803",
+        "hideMeta": false,
+        "hasMeta": true,
+        "hasPositivePrompt": true,
+        "onSite": false,
+        "remixOfId": null,
+        "createdAt": {
+          "$date": "2026-06-09T09:00:00.000Z"
+        },
+        "sortAt": {
+          "$date": "2026-06-09T10:00:00.000Z"
+        },
+        "mimeType": "image/png",
+        "type": "image",
+        "metadata": {
+          "width": 832,
+          "height": 1216,
+          "hash": "UGOLDEN7803"
+        },
+        "ingestion": "Scanned",
+        "blockedFor": null,
+        "scannedAt": {
+          "$date": "2026-06-09T09:01:00.000Z"
+        },
+        "needsReview": "csam",
+        "userId": 1003,
+        "postId": 7701,
+        "postTitle": "Golden post 7701",
+        "index": 2,
+        "publishedAt": {
+          "$date": "2026-06-09T10:00:00.000Z"
+        },
+        "unpublishedAt": null,
+        "modelVersionId": null,
+        "model3dId": null,
+        "availability": "Public",
+        "minor": false,
+        "poi": false,
+        "acceptableMinor": false,
+        "restricted": false,
+        "_resources": [],
+        "_tags": [
+          501,
+          525
+        ]
+      },
+      {
+        "id": 7804,
+        "name": "golden-7804.png",
+        "url": "00000000-0000-4000-8000-000000007804",
+        "nsfwLevel": 0,
+        "width": 832,
+        "height": 1216,
+        "hash": "UGOLDEN7804",
+        "hideMeta": false,
+        "hasMeta": true,
+        "hasPositivePrompt": true,
+        "onSite": false,
+        "remixOfId": null,
+        "createdAt": {
+          "$date": "2026-06-11T09:00:00.250Z"
+        },
+        "sortAt": {
+          "$date": "2026-06-11T10:00:00.250Z"
+        },
+        "mimeType": "image/png",
+        "type": "image",
+        "metadata": {
+          "width": 832,
+          "height": 1216,
+          "hash": "UGOLDEN7804"
+        },
+        "ingestion": "Pending",
+        "blockedFor": null,
+        "scannedAt": {
+          "$date": "2026-06-11T09:01:00.250Z"
+        },
+        "needsReview": null,
+        "userId": 1003,
+        "postId": 7702,
+        "postTitle": "Golden post 7702",
+        "index": 0,
+        "publishedAt": {
+          "$date": "2026-06-11T10:00:00.250Z"
+        },
+        "unpublishedAt": null,
+        "modelVersionId": null,
+        "model3dId": null,
+        "availability": "Public",
+        "minor": false,
+        "poi": false,
+        "acceptableMinor": false,
+        "restricted": false,
+        "_resources": [],
+        "_tags": [
+          502,
+          526
+        ]
+      },
+      {
+        "id": 7805,
+        "name": "golden-7805.png",
+        "url": "00000000-0000-4000-8000-000000007805",
+        "nsfwLevel": 1,
+        "width": 832,
+        "height": 1216,
+        "hash": "UGOLDEN7805",
+        "hideMeta": false,
+        "hasMeta": true,
+        "hasPositivePrompt": true,
+        "onSite": false,
+        "remixOfId": null,
+        "createdAt": {
+          "$date": "2026-06-11T09:00:00.250Z"
+        },
+        "sortAt": {
+          "$date": "2026-06-11T10:00:00.250Z"
+        },
+        "mimeType": "image/png",
+        "type": "image",
+        "metadata": {
+          "width": 832,
+          "height": 1216,
+          "hash": "UGOLDEN7805"
+        },
+        "ingestion": "Scanned",
+        "blockedFor": null,
+        "scannedAt": {
+          "$date": "2026-06-11T09:01:00.250Z"
+        },
+        "needsReview": null,
+        "userId": 1003,
+        "postId": 7702,
+        "postTitle": "Golden post 7702",
+        "index": 1,
+        "publishedAt": {
+          "$date": "2026-06-11T10:00:00.250Z"
+        },
+        "unpublishedAt": null,
+        "modelVersionId": null,
+        "model3dId": null,
+        "availability": "Public",
+        "minor": false,
+        "poi": false,
+        "acceptableMinor": true,
+        "restricted": false,
+        "_resources": [],
+        "_tags": [
+          503,
+          520
+        ]
+      },
+      {
+        "id": 7806,
+        "name": "golden-7806.png",
+        "url": "00000000-0000-4000-8000-000000007806",
+        "nsfwLevel": 0,
+        "width": 832,
+        "height": 1216,
+        "hash": "UGOLDEN7806",
+        "hideMeta": false,
+        "hasMeta": true,
+        "hasPositivePrompt": true,
+        "onSite": false,
+        "remixOfId": null,
+        "createdAt": {
+          "$date": "2026-06-11T09:00:00.250Z"
+        },
+        "sortAt": {
+          "$date": "2026-06-11T10:00:00.250Z"
+        },
+        "mimeType": "image/png",
+        "type": "image",
+        "metadata": {
+          "width": 832,
+          "height": 1216,
+          "hash": "UGOLDEN7806"
+        },
+        "ingestion": "Blocked",
+        "blockedFor": null,
+        "scannedAt": {
+          "$date": "2026-06-11T09:01:00.250Z"
+        },
+        "needsReview": null,
+        "userId": 1003,
+        "postId": 7702,
+        "postTitle": "Golden post 7702",
+        "index": 2,
+        "publishedAt": {
+          "$date": "2026-06-11T10:00:00.250Z"
+        },
+        "unpublishedAt": null,
+        "modelVersionId": null,
+        "model3dId": null,
+        "availability": "Public",
+        "minor": false,
+        "poi": false,
+        "acceptableMinor": false,
+        "restricted": false,
+        "_resources": [],
+        "_tags": [
+          501,
+          521
+        ]
+      },
+      {
+        "id": 7807,
+        "name": "golden-7807.png",
+        "url": "00000000-0000-4000-8000-000000007807",
+        "nsfwLevel": 4,
+        "width": 832,
+        "height": 1216,
+        "hash": "UGOLDEN7807",
+        "hideMeta": false,
+        "hasMeta": true,
+        "hasPositivePrompt": true,
+        "onSite": false,
+        "remixOfId": null,
+        "createdAt": {
+          "$date": "2026-06-11T09:00:00.250Z"
+        },
+        "sortAt": {
+          "$date": "2026-06-11T10:00:00.250Z"
+        },
+        "mimeType": "image/png",
+        "type": "image",
+        "metadata": {
+          "width": 832,
+          "height": 1216,
+          "hash": "UGOLDEN7807"
+        },
+        "ingestion": "Scanned",
+        "blockedFor": null,
+        "scannedAt": {
+          "$date": "2026-06-11T09:01:00.250Z"
+        },
+        "needsReview": null,
+        "userId": 1003,
+        "postId": 7702,
+        "postTitle": "Golden post 7702",
+        "index": 3,
+        "publishedAt": {
+          "$date": "2026-06-11T10:00:00.250Z"
+        },
+        "unpublishedAt": null,
+        "modelVersionId": null,
+        "model3dId": null,
+        "availability": "Public",
+        "minor": false,
+        "poi": false,
+        "acceptableMinor": false,
+        "restricted": false,
+        "_resources": [],
+        "_tags": [
+          502,
+          522
+        ]
+      },
+      {
+        "id": 7808,
+        "name": "golden-7808.png",
+        "url": "00000000-0000-4000-8000-000000007808",
+        "nsfwLevel": 0,
+        "width": 832,
+        "height": 1216,
+        "hash": "UGOLDEN7808",
+        "hideMeta": false,
+        "hasMeta": true,
+        "hasPositivePrompt": true,
+        "onSite": false,
+        "remixOfId": null,
+        "createdAt": {
+          "$date": "2026-06-11T09:00:00.250Z"
+        },
+        "sortAt": {
+          "$date": "2026-06-11T10:00:00.250Z"
+        },
+        "mimeType": "image/png",
+        "type": "image",
+        "metadata": {
+          "width": 832,
+          "height": 1216,
+          "hash": "UGOLDEN7808"
+        },
+        "ingestion": "NotFound",
+        "blockedFor": null,
+        "scannedAt": {
+          "$date": "2026-06-11T09:01:00.250Z"
+        },
+        "needsReview": null,
+        "userId": 1003,
+        "postId": 7702,
+        "postTitle": "Golden post 7702",
+        "index": 4,
+        "publishedAt": {
+          "$date": "2026-06-11T10:00:00.250Z"
+        },
+        "unpublishedAt": null,
+        "modelVersionId": null,
+        "model3dId": null,
+        "availability": "Public",
+        "minor": false,
+        "poi": false,
+        "acceptableMinor": false,
+        "restricted": false,
+        "_resources": [],
+        "_tags": [
+          503,
+          523
+        ]
+      },
+      {
         "id": 8001,
         "name": "golden-8001.png",
         "url": "00000000-0000-4000-8000-000000008001",
@@ -2880,6 +3304,14 @@
       {
         "id": 7603,
         "modelVersionId": 6501
+      },
+      {
+        "id": 7701,
+        "modelVersionId": null
+      },
+      {
+        "id": 7702,
+        "modelVersionId": null
       }
     ],
     "modelVersions": [
@@ -3457,7 +3889,7 @@
     "cacheable": false,
     "writes": {
       "model:gallery-settings:5002": {
-        "raw": "{\"hiddenTags\":[],\"hiddenUsers\":[],\"hiddenImages\":{},\"level\":3,\"pinnedPosts\":{},\"creatorHiddenUserIds\":[],\"sfwHeld\":true}",
+        "raw": "{\"hiddenTags\":[],\"hiddenUsers\":[],\"hiddenImages\":{},\"level\":3,\"pinnedPosts\":{},\"hiddenPosts\":{},\"creatorHiddenUserIds\":[],\"sfwHeld\":true}",
         "ex": 604800
       }
     }

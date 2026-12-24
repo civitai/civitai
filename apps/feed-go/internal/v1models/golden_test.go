@@ -2,8 +2,9 @@ package v1models
 
 // Golden tests for GET /api/v1/models and /api/v1/models/[id]: each fixture under
 // testdata/golden/v1-models is one request, the synthetic world it reads, and the answer the REAL
-// Node handler gives over that world (src/server/__tests__/feed-go-v1-models.golden.test.ts holds the
-// fixture to the Node code). Here the Go port reads the same world — the packed cache values under
+// Node handler gave over that world (src/server/__tests__/feed-go-v1-models.golden.test.ts held the
+// fixture to the Node code until both handlers were deleted, DESIGN.md §20.6 and §20.7: the fixtures
+// are now a frozen record of Node's answers). Here the Go port reads the same world — the packed cache values under
 // their real keys, the replica rows — and must produce the same bytes, and build the same model
 // statement.
 

@@ -37,6 +37,7 @@ export type EdgeMediaProps = EdgeUrlProps &
         keepPlaying?: boolean;
         standby?: boolean;
         tapToPlay?: boolean;
+        seamlessLoop?: { size: number; download?: React.ReactNode };
       };
     audioProps?: React.AudioHTMLAttributes<HTMLAudioElement>;
     imageProps?: React.HTMLAttributes<HTMLImageElement>;
@@ -44,7 +45,7 @@ export type EdgeMediaProps = EdgeUrlProps &
     imageId?: number;
     /** Also serve a variant sized for a 2x display. Images only. See `useEdgeUrl`. */
     hiDpi?: boolean;
-    /** Load now, ahead of other images. Images only. See `EdgeImage`. */
+    /** Load now, ahead of other images: an image, or a video's poster. See `EdgeImage`, `EdgeVideo`. */
     priority?: boolean;
   };
 
@@ -156,6 +157,7 @@ export function EdgeMedia({
           disableWebm={disableWebm}
           disablePoster={disablePoster}
           imageId={imageId}
+          priority={priority}
           {...videoProps}
         />
       );

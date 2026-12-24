@@ -69,7 +69,7 @@ node .claude/skills/mod-actions/query.mjs <command> [options]
 
 **Options:** `--json`, `--dry-run`, `--reason <code>`, `--message <text>`, `--internal <text>`, `--gate <ref>`, `--key <key>`, `--as-self`, `--all`
 
-**Ban Reason Codes:** SexualMinor, SexualMinorGenerator, SexualMinorTraining, SexualPOI, Bestiality, Scat, Nudify, Harassment, SpamBot, LeaderboardCheating, BuzzCheating, RRDViolation, Other
+**Ban Reason Codes:** SexualMinor, SexualMinorGenerator, SexualMinorTraining, SexualPOI, Bestiality, Scat, Nudify, Harassment, SpamBot, BotAccount, BanEvasion, LeaderboardCheating, BuzzCheating, RRDViolation, Other
 
 ```bash
 node .claude/skills/mod-actions/query.mjs user 3879899
@@ -396,7 +396,7 @@ node .claude/skills/mod-actions/spotlight.mjs card delete <id> [--writable]
   names the saved card's id: `card update` it, do not create it again.
 - To take a card down fast, `card disable` it; signed-out pages can keep showing it for a few minutes
   (edge copy 180 s plus 30 s stale, then up to 60 s in a browser). The `models-landing` Flipt flag
-  hides the /models hero, the `music` flag the /music one.
+  hides the /models hero.
 
 ---
 

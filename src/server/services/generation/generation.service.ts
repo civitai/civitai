@@ -1,4 +1,5 @@
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
+import { getLoraSamplingMode } from '~/shared/utils/lora-sampling-mode';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import {
   GENERATION_CONFIG_UNAVAILABLE_MESSAGE,
@@ -10,7 +11,6 @@ import {
   LORA_STRENGTH_BOUNDS,
   fluxKreaAir,
   fluxUltraAir,
-  getBaseModelFromResources,
   ponyV7Air,
 } from '~/shared/constants/generation.constants';
 import {
@@ -20,6 +20,7 @@ import {
   coveredBy,
   boostRequiredFor,
   coveredForUser,
+  canPickGenerationFile,
   nextCoverageEnabled,
 } from '~/server/services/generation/coverage-source';
 import { Prisma } from '@prisma/client';
@@ -47,7 +48,6 @@ import type {
 import { generationStatusSchema } from '~/server/schema/generation.schema';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
-import { canSeeSongs } from '~/server/services/song-visibility-sql';
 import {
   actsAsModerator,
   type MediaViewer,
@@ -77,7 +77,7 @@ import {
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import { getTrainingFileEpochNumberDetails } from '~/server/utils/model-helpers';
-import { getGenerationFile } from '~/server/utils/resource-air';
+import { resolveGenerationFile } from '~/server/utils/resource-air';
 import { withSpan } from '~/server/utils/otel-helpers';
 import {
   canAccessGenerationResource,
@@ -93,6 +93,7 @@ import {
   gateRuleSchema,
   gatingTargets,
   isTargetedBy,
+  legacyEcosystemsOf,
   type CanGenerateBlockedTargets,
   type GateRule,
   type GateRuleView,
@@ -119,23 +120,26 @@ import {
 import { pickPreviewImage } from '~/shared/utils/resource-preview';
 import { isCreatorTipEligible } from '~/shared/utils/creator-tip';
 import { isDefined } from '~/utils/type-guards';
-import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
 import {
-  isBaseModelGenerationDisabled,
-  SELF_HOSTED_ECOSYSTEM_KEYS,
-} from '~/shared/constants/basemodel.constants';
+  getAddonLevel,
+  getBaseModelFromResources,
+  getBaseModelMediaType,
+  isGenerationSwitchedOff,
+  isSupported,
+  selfHostedBaseModels,
+} from '@civitai/shared/basemodel2';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { getVisibleSystemWildcardSetIdsByVersionId } from '~/server/services/generation/version-generation-state.service';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { isFliptOnForTesters } from '~/server/flipt/tester-segment';
-import {
-  getBaseModelEngine,
-  getBaseModelMediaType,
-  getEcosystem,
-  hasGenerationSupport,
-  getResourceGenerationSupport,
-} from '~/shared/constants/basemodel.constants';
 import { mapDataToGraphInput } from '~/server/services/orchestrator/legacy-metadata-mapper';
 import { cleanPrompt } from '~/utils/metadata/audit';
+
+/** `MediaType` has no 3D, so a 3D base model answers image. */
+function generatorMediaType(baseModel: string): MediaType | undefined {
+  const type = getBaseModelMediaType(baseModel);
+  return type === 'model3d' ? 'image' : type;
+}
 
 type MetaCivitaiResource = { type?: string; weight?: number; modelVersionId: number };
 
@@ -160,9 +164,7 @@ function getMetaResources({
     })) ?? [];
 
   // add missing resource by baseModel
-  const modelVersionId = baseModel
-    ? wanBaseModelGroupIdMap[baseModel as BaseModelGroup]
-    : undefined;
+  const modelVersionId = baseModel ? wanBaseModelGroupIdMap[baseModel] : undefined;
   if (modelVersionId && !resources.find((x) => x.modelVersionId === modelVersionId)) {
     resources.push({ modelVersionId, strength: undefined });
   }
@@ -385,7 +387,7 @@ export const getGenerationData = async ({
       });
     case 'modelVersion':
       return await getModelVersionGenerationData({
-        versionIds: [{ id: query.id, epoch: query.epoch }],
+        versionIds: [{ id: query.id, epoch: query.epoch, fileId: query.fileId }],
         user,
         generation: query.generation,
         withPreview: query.withPreview,
@@ -447,24 +449,22 @@ export async function swapGenerationAliases(
  * (`getMediaGenerationData` + `resolveImageMeta`):
  * - clean prompts (the mapper passes prompt/negativePrompt through raw)
  * - derive `process` from the legacy `type` field (the mapper keys workflow off `process`)
- * - resolve the ecosystem from baseModel, falling back to the checkpoint resource
- * - filter resources to the resolved ecosystem
+ * - resolve the base model from the resources, else the meta's own selection
+ * - keep the resources that generate on that base model
  * - map the result to generation-graph params
  *
  * The mapper + generation graph handle everything else (workflow, images,
- * aspectRatio, and per-ecosystem version resolution — incl. Wan).
+ * aspectRatio, and per-base-model version resolution — incl. Wan).
  */
 function resolveGraphParamsFromImageMeta({
   initialMeta,
   baseModel,
-  engine,
   allResources,
   width,
   height,
 }: {
   initialMeta: ImageMetaProps;
   baseModel: string | undefined;
-  engine: string | undefined;
   allResources: GenerationResourceValue[];
   width: number;
   height: number;
@@ -479,22 +479,16 @@ function resolveGraphParamsFromImageMeta({
       ? (metaRecord.type as string)
       : (metaRecord.process as string | undefined);
 
-  // If the ecosystem is 'other' or missing, try to infer from the checkpoint resource
-  let ecosystem =
-    (metaRecord.ecosystem as string | undefined) ??
-    (baseModel ? getEcosystem(baseModel)?.key : undefined);
-  if (!ecosystem || ecosystem === 'Other') {
-    const checkpoint = allResources.find((x) => x.model.type === 'Checkpoint');
-    if (checkpoint) {
-      ecosystem = getEcosystem(checkpoint.baseModel)?.key;
-    }
-  }
+  // Meta written since the base model selection names its base model (and the previous release's
+  // ecosystem key beside it); the resources' answer wins, but an image with none keeps the meta's.
+  const selected =
+    baseModel ?? (typeof metaRecord.baseModel === 'string' ? metaRecord.baseModel : undefined);
+  const selectedKey = normalizeSelection({ baseModel: selected, ecosystem: metaRecord.ecosystem })
+    .baseModel as string | undefined;
 
-  const resources = !ecosystem
+  const resources = !selectedKey
     ? allResources
-    : allResources.filter(
-        (x) => !!getResourceGenerationSupport(ecosystem!, x.baseModel, x.model.type)
-      );
+    : allResources.filter((x) => !!getAddonLevel(selectedKey, x.baseModel, x.model.type));
 
   // Drop raw resource fields (handled separately via `resources`) and the legacy
   // `type` (consumed into `process`); the mapper strips the rest.
@@ -502,14 +496,12 @@ function resolveGraphParamsFromImageMeta({
   const meta = {
     ...restMeta,
     ...cleanedPrompts,
-    baseModel,
-    engine,
-    ecosystem,
+    baseModel: selectedKey ?? selected,
     process,
   } as Record<string, unknown>;
   // Handle legacy 'Clip skip' field name (old image meta uses space-separated key)
   const clipSkip = meta.clipSkip ?? meta['Clip skip'] ?? undefined;
-  const params = mapDataToGraphInput({ ...meta, width, height, clipSkip, engine }, resources);
+  const params = mapDataToGraphInput({ ...meta, width, height, clipSkip }, resources);
 
   return { resources, params };
 }
@@ -554,7 +546,6 @@ async function getMediaGenerationData({
     id,
     userId: ownerOrModeratorViewer(mediaViewer)?.id,
     isModerator: actsAsModerator(mediaViewer),
-    music: canSeeSongs(user),
   });
   const showMedia = await viewerCanSeeImageMedia(mediaViewer, visible);
 
@@ -637,15 +628,13 @@ async function getMediaGenerationData({
     allResources.map((x) => ({ modelType: x.model.type, baseModel: x.baseModel }))
   );
 
-  const type = baseModel ? getBaseModelMediaType(baseModel) ?? media.type : media.type;
-  const engine = initialMeta.engine ?? (baseModel ? getBaseModelEngine(baseModel) : undefined);
+  const type = (baseModel && generatorMediaType(baseModel)) || media.type;
 
   // A song's dimensions are its cover's, which the audio generator has no aspect ratio for.
   const isAudio = type === 'audio';
   const { resources, params } = resolveGraphParamsFromImageMeta({
     initialMeta,
     baseModel,
-    engine,
     allResources,
     width: isAudio ? 0 : width,
     height: isAudio ? 0 : height,
@@ -738,7 +727,7 @@ const getModelVersionGenerationData = async ({
   browsingLevel,
   site,
 }: {
-  versionIds: { id: number; epoch?: number }[] | number[];
+  versionIds: { id: number; epoch?: number; fileId?: number }[] | number[];
   user?: SessionUser;
   generation: boolean;
   withPreview?: boolean;
@@ -752,7 +741,7 @@ const getModelVersionGenerationData = async ({
   const requested =
     typeof versionIds[0] === 'number'
       ? (versionIds as number[]).map((id) => ({ id }))
-      : (versionIds as { id: number; epoch?: number }[]);
+      : (versionIds as { id: number; epoch?: number; fileId?: number }[]);
 
   // Generation alias: opening a cover version loads its target version's
   // resource instead (1:1 redirect). Any per-alias strength is applied after
@@ -802,10 +791,8 @@ const getModelVersionGenerationData = async ({
   );
 
   // Return flat resources array - clients use splitResourcesByType() to route to graph nodes
-  // mapDataToGraphInput returns `ecosystem` (not `baseModel`), so resolve the
-  // media type from the ecosystem key — getBaseModelMediaType accepts both.
   return {
-    type: getBaseModelMediaType(params.ecosystem as string) ?? 'image',
+    type: (typeof params.baseModel === 'string' && generatorMediaType(params.baseModel)) || 'image',
     resources: deduped,
     params,
   };
@@ -1010,8 +997,13 @@ export function __resetGenerationConfigLastKnownForTests() {
   gateRulesRead.reset();
 }
 
+/** A rolled-back release reads only `ecosystems`, so a rule saved with base models carries both. */
+const withRollbackEcosystems = <T extends { baseModels?: string[]; ecosystems: string[] }>(
+  r: T
+): T => (r.baseModels?.length ? { ...r, ecosystems: legacyEcosystemsOf(r.baseModels) } : r);
+
 export async function saveGateRule(rule: GateRule): Promise<GateRule> {
-  const parsed = gateRuleSchema.parse(rule);
+  const parsed = withRollbackEcosystems(gateRuleSchema.parse(rule));
   await gateRuleStore.save(parsed);
   return parsed;
 }
@@ -1028,7 +1020,7 @@ export async function getGeneratorMessages(): Promise<GeneratorMessage[]> {
 }
 
 export async function saveGeneratorMessage(message: GeneratorMessage) {
-  const parsed = generatorMessageSchema.parse(message);
+  const parsed = withRollbackEcosystems(generatorMessageSchema.parse(message));
   const record = { ...parsed, createdAt: parsed.createdAt ?? Date.now() };
   await generatorMessageStore.save(record);
   return record;
@@ -1039,10 +1031,11 @@ export const deleteGeneratorMessage = (id: string) => generatorMessageStore.remo
 export type GenerationConfig = {
   unstableResources: number[];
   /**
-   * Self-hosted ecosystem keys disabled FOR THIS USER, resolved against the
-   * `selfHostedMode` toggle + the user's membership/mod status. Shown-but-disabled
-   * in the picker. Empty when self-hosted generation is enabled for the user.
+   * Self-hosted base models disabled FOR THIS USER (`selfHostedMode` + membership/mod status).
+   * Empty when the toggle is on for them.
    */
+  selfHostedDisabledBaseModels: string[];
+  /** The same entries as ecosystem keys, for clients that predate base models. */
   selfHostedDisabledEcosystems: string[];
   /**
    * The raw self-hosted toggle state, surfaced so the client can pick the
@@ -1060,7 +1053,7 @@ export type GenerationConfig = {
 };
 
 /**
- * Pure resolver for the self-hosted toggle. Returns the ecosystem keys the
+ * Pure resolver for the self-hosted toggle. Returns the base models the
  * given user can't use right now. Shared by `getGenerationConfig` (client UI)
  * and `buildGenerationContext` (server-side graph validation) so both agree.
  *
@@ -1069,7 +1062,7 @@ export type GenerationConfig = {
  *  - `memberOnly` → the full set for non-members, `[]` for members
  *  - `enabled` → `[]`
  */
-export function getSelfHostedDisabledEcosystems({
+export function getSelfHostedDisabledBaseModels({
   selfHostedMode,
   isMember,
   isModerator,
@@ -1080,7 +1073,7 @@ export function getSelfHostedDisabledEcosystems({
 }): string[] {
   if (isModerator) return [];
   const blocked = selfHostedMode === 'disabled' || (selfHostedMode === 'memberOnly' && !isMember);
-  return blocked ? [...SELF_HOSTED_ECOSYSTEM_KEYS] : [];
+  return blocked ? [...selfHostedBaseModels] : [];
 }
 
 /**
@@ -1105,14 +1098,16 @@ export async function getGenerationConfig(
   const gateRules = gateRuleState.known ? gateRuleState.value : [];
   const selfHostedMode = status.selfHostedMode;
   const isMember = (user.tier ?? 'free') !== 'free';
+  const selfHostedDisabledBaseModels = getSelfHostedDisabledBaseModels({
+    selfHostedMode,
+    isMember,
+    isModerator: user.isModerator,
+  });
   return {
     unstableResources,
     selfHostedMode,
-    selfHostedDisabledEcosystems: getSelfHostedDisabledEcosystems({
-      selfHostedMode,
-      isMember,
-      isModerator: user.isModerator,
-    }),
+    selfHostedDisabledBaseModels,
+    selfHostedDisabledEcosystems: legacyEcosystemsOf(selfHostedDisabledBaseModels),
     gateRules: toGateRuleViews(
       applicableRulesFor(gateRules, {
         isModerator: !!user.isModerator,
@@ -1296,7 +1291,7 @@ const explicitCoveredModelAirs = [fluxUltraAir, ponyV7Air];
 const explicitCoveredModelVersionIds = explicitCoveredModelAirs.map((air) => parseAIR(air).version);
 
 /**
- * The ecosystems / version IDs the gate rules HIDE for this user — the only state
+ * The base models / version IDs the gate rules HIDE for this user — the only state
  * that hard-blocks `canGenerate`. Membership is intentionally ignored (no tier
  * lookup): `isMember: true` drops member-restricted rules, leaving the
  * moderator / tester / kill-switch rules, which need only the (already-resolved)
@@ -1358,7 +1353,7 @@ export function getResourceCanGenerate({
 
   let canGenerate = !!(covered && hasValidStatus && canAccessGenerationResource(resource, user));
 
-  if (isBaseModelGenerationDisabled(resource.baseModel)) canGenerate = false;
+  if (isGenerationSwitchedOff(resource.baseModel)) canGenerate = false;
 
   if (canGenerate && isTargetedBy(resource, hiddenGates)) canGenerate = false;
 
@@ -1434,7 +1429,7 @@ export async function resolveCanGenerateForVersions(
     needsStandardGate && !ctx.ignoreGateRules
       ? getCanGenerateHiddenGates(ctx.user)
       : Promise.resolve<CanGenerateBlockedTargets>({
-          ecosystems: new Set(),
+          baseModels: new Set(),
           versionIds: new Set(),
         }),
   ]);
@@ -1559,7 +1554,7 @@ export async function getGateAudience(user?: {
 }
 
 export async function getResourceData(
-  versionIds: { id: number; epoch?: number }[] | number[],
+  versionIds: { id: number; epoch?: number; fileId?: number }[] | number[],
   {
     user = {},
     generation = false,
@@ -1580,11 +1575,18 @@ export async function getResourceData(
     /** See `coverageAudience`. Each admitted-by-boost resource comes back `boostRequired`. */
     acceptBoostRequired?: boolean;
   } = {}
-): Promise<(GenerationResource & { air: string; boostRequired?: boolean })[]> {
+): Promise<
+  (GenerationResource & {
+    air: string;
+    boostRequired?: boolean;
+    /** The requested file cannot be honoured: not one of the version's choices, or this user may not pick. */
+    fileRefused?: boolean;
+  })[]
+> {
   if (!versionIds.length) return [];
   const args = (
     typeof versionIds[0] === 'number' ? versionIds.map((id) => ({ id })) : versionIds
-  ) as { id: number; epoch?: number }[];
+  ) as { id: number; epoch?: number; fileId?: number }[];
 
   const { next, member, boostAdmits } = await coverageAudience(user, { acceptBoostRequired });
 
@@ -1604,6 +1606,7 @@ export async function getResourceData(
     const isOwnedByUser = !!user.id && user.id === item.model.userId;
     const hasAccess = !!(item.hasAccess || isOwnedByUser || user.isModerator);
     const isPrivate = isRestrictedGenerationResource(item);
+    const samplingMode = getLoraSamplingMode(settings);
 
     const coverageAudienceFor = {
       member,
@@ -1611,6 +1614,7 @@ export async function getResourceData(
       boostAdmits,
     };
     const covered = coveredForUser(item, next, coverageAudienceFor);
+    const canPickFile = canPickGenerationFile(item, next, coverageAudienceFor);
     const boostRequired = boostRequiredFor(item, next, coverageAudienceFor);
     // 🔴 `getResourceCanGenerate` ALONE, deliberately — not the `isGenerationEligible` pair that
     // `resolveCanGenerateForVersions` uses. This path receives every resource in the request, and the
@@ -1670,6 +1674,7 @@ export async function getResourceData(
           default: settings?.strength ?? 1,
         },
         ...(clipSkip != null && { clipSkip }),
+        // The previous release starts its Turbo toggle on this.
         ...(settings?.generation?.turboLora && {
           turboLora: {
             id: settings.generation.turboLora.id,
@@ -1677,9 +1682,14 @@ export async function getResourceData(
           },
         }),
       },
-      ...(settings?.turbo && { turbo: true, recommendedSettings: settings.turbo }),
+      ...(samplingMode && {
+        samplingMode: samplingMode.mode,
+        ...(samplingMode.mode === 'turbo' && { turbo: true as const }),
+        recommendedSettings: samplingMode.sampling,
+      }),
       hasAccess,
       canGenerate,
+      canPickFile,
       epochNumber,
       isOwnedByUser,
       isPrivate,
@@ -1750,9 +1760,18 @@ export async function getResourceData(
 
   function getModelFileProps(
     resource: ReturnType<typeof transformGenerationData>,
-    modelFiles: ModelFileCached[]
+    modelFiles: ModelFileCached[],
+    requestedFileId?: number
   ) {
-    const generationFile = getGenerationFile(modelFiles);
+    const epochDetails = getEpochDetails(resource, modelFiles);
+    const { generationFile, pinnedFileId, fileId, fileChoices, file, refused } =
+      resolveGenerationFile({
+        files: modelFiles,
+        modelType: resource.model.type,
+        // An epoch is an orchestrator-hosted artifact, not one of the version's files.
+        canPick: !epochDetails && resource.canPickFile,
+        requestedFileId,
+      });
     const fileSizeKB = generationFile?.sizeKB;
     const additionalResourceCost = !isAdditionalResourceFeeExempt({
       modelType: resource.model.type,
@@ -1761,33 +1780,47 @@ export async function getResourceData(
       fileSizeKB,
     });
 
-    const epochDetails = getEpochDetails(resource, modelFiles);
-
     return {
       fileSizeKB: fileSizeKB ? Math.round(fileSizeKB) : undefined,
       additionalResourceCost,
       epochDetails,
       generationFileType: generationFile?.type,
+      pinnedFileId,
+      fileId,
+      fileChoices,
+      file,
+      fileRefused: refused || undefined,
     };
   }
 
   function bringItAllTogether(
     resource: ReturnType<typeof transformGenerationData>,
-    modelFiles: ModelFileCached[]
+    modelFiles: ModelFileCached[],
+    requestedFileId?: number
   ) {
-    const { fileSizeKB, additionalResourceCost, epochDetails, generationFileType } =
-      getModelFileProps(resource, modelFiles);
+    const {
+      fileSizeKB,
+      additionalResourceCost,
+      epochDetails,
+      generationFileType,
+      pinnedFileId,
+      fileId,
+      fileChoices,
+      file,
+      fileRefused,
+    } = getModelFileProps(resource, modelFiles, requestedFileId);
     const air = stringifyAIR({
       baseModel: resource.baseModel,
       type: resource.model.type,
       modelId: epochDetails ? epochDetails.jobId : resource.model.id,
       id: epochDetails ? epochDetails.fileName : resource.id,
+      fileId: pinnedFileId,
       // Epoch resources are orchestrator-hosted; only a civitai source carries a file type.
       fileType: epochDetails ? undefined : generationFileType,
       source: epochDetails ? 'orchestrator' : 'civitai',
     });
 
-    const { flags, ...rest } = resource;
+    const { flags, canPickFile: _canPickFile, ...rest } = resource;
     return {
       ...rest,
       ...getPartnerDisclosure(flags),
@@ -1795,6 +1828,10 @@ export async function getResourceData(
       additionalResourceCost,
       epochDetails,
       air,
+      fileId,
+      fileChoices,
+      file,
+      fileRefused,
     };
   }
 
@@ -1806,7 +1843,12 @@ export async function getResourceData(
     const substitute = substitutes.find((x) => x.hasAccess && x.model.id === resource.model.id);
     if (substitute) {
       const { model, ...rest } = bringItAllTogether(substitute, modelFiles);
-      return removeNulls({ ...rest, ...getModelFileProps(substitute, modelFiles) });
+      const { pinnedFileId: _pinnedFileId, ...fileProps } = getModelFileProps(
+        substitute,
+        modelFiles
+      );
+      // These describe the original version's files, which the substitute does not have.
+      return removeNulls({ ...rest, ...fileProps, fileChoices: undefined, file: undefined });
     }
   }
 
@@ -1834,7 +1876,7 @@ export async function getResourceData(
           .map((arg) => {
             const cached = resourceById.get(arg.id);
             if (!cached) return null;
-            return transformGenerationData(cached, arg.epoch);
+            return { ...transformGenerationData(cached, arg.epoch), requestedFileId: arg.fileId };
           })
           .filter(isDefined);
       })
@@ -1846,10 +1888,13 @@ export async function getResourceData(
 
         const modelFilesCached = await getModelFiles(allResources);
 
-        return resources.map((resource) => {
+        return resources.map(({ requestedFileId, ...resource }) => {
           const modelFiles = modelFilesCached[resource.id]?.files ?? [];
           const substitute = getSubstituteData(resource, substitutes, modelFiles);
-          return removeNulls({ ...bringItAllTogether(resource, modelFiles), substitute });
+          return removeNulls({
+            ...bringItAllTogether(resource, modelFiles, requestedFileId),
+            substitute,
+          });
         });
       })
   );
@@ -1874,7 +1919,7 @@ export async function getResourceData(
   }
 
   // TODO - check if resource id is in "EcosystemCheckpoint" table
-  // Note: `hasGenerationSupport` returns false for Wildcards-type baseModels
+  // Note: `isSupported` returns false for Wildcards-type baseModels
   // (Wildcards aren't generation resources), so the `generation: true` filter
   // here strips them out unless the caller is asking for unfiltered data
   // (e.g. the model detail page wants to render a Wildcards model's
@@ -1887,7 +1932,7 @@ export async function getResourceData(
   // swap could happen.
   const filtered = generation
     ? resources.filter(
-        (resource) => hasGenerationSupport(resource.baseModel) || resource.aliasId != null
+        (resource) => isSupported(resource.baseModel, 'generation') || resource.aliasId != null
       )
     : resources;
 
@@ -2206,13 +2251,11 @@ export async function resolveImageMeta({
   const baseModel = getBaseModelFromResources(
     allResources.map((x) => ({ modelType: x.model.type, baseModel: x.baseModel }))
   );
-  const engine = initialMeta.engine ?? (baseModel ? getBaseModelEngine(baseModel) : undefined);
 
   const metaRecord = initialMeta as Record<string, unknown>;
   const { resources, params } = resolveGraphParamsFromImageMeta({
     initialMeta,
     baseModel,
-    engine,
     allResources,
     width: (metaRecord.width as number) ?? 0,
     height: (metaRecord.height as number) ?? 0,

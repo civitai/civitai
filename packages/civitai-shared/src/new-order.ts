@@ -115,7 +115,7 @@ export const KNIGHTS_GAME_SETTINGS = {
     kind: 'number',
     default: 0,
     label: 'Probation share',
-    range: 'from 0 to 1 (0 serves no probation checks)',
+    range: 'from 0 to 1 (0 serves no probation checks and pauses their promotion)',
     valid: (n: number) => n >= 0 && n <= 1,
   },
   skillCheckRetireFailureRate: {
@@ -156,7 +156,7 @@ export const KNIGHTS_GAME_SETTINGS = {
   skillCheckServeJudged: {
     kind: 'toggle',
     default: false,
-    label: 'Checks on images already seen',
+    label: 'Repeat checks and images already seen',
   },
   inquisitorQueue: {
     kind: 'toggle',

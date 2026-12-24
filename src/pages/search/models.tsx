@@ -23,7 +23,7 @@ import { MODELS_SEARCH_INDEX } from '~/server/common/constants';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { modelFeedUrlFromLegacySearch } from '~/components/Model/Infinite/model-feed-search';
 import { feedSearchPathname } from '~/components/Search/search-target';
-import { matureRestrictedBaseModels } from '~/shared/constants/basemodel.constants';
+import { matureRestrictedBaseModels } from '@civitai/shared/basemodel2';
 import { ModelSearchIndexSortBy } from '~/components/Search/parsers/model.parser';
 import { useRouter } from 'next/router';
 import { InViewLoader } from '~/components/InView/InViewLoader';
@@ -298,6 +298,9 @@ export function ModelsHitList() {
           itemId={(x) => x.id}
           empty={<NoContent />}
           withAds
+          // The results head this page, so their first row is its largest paint. (A search inside
+          // the /models feed is not that page's opening view, and stays without.)
+          firstRowPriority
         />
       </ModelCardContextProvider>
       {hits.length > 0 && !isLastPage && (

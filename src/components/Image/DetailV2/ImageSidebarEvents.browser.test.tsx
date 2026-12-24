@@ -26,6 +26,7 @@ import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { ImageGenerationData } from '~/components/Image/DetailV2/ImageGenerationData';
 import { ImageSidebarEventsProvider } from '~/components/Image/DetailV2/ImageSidebarEvents';
+import { ImageTagsCard } from '~/components/Image/DetailV2/ImageTagsCard';
 import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
 import { RemixGalleryCard } from '~/components/RemixGallery/RemixGalleryCard';
@@ -98,6 +99,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
   localStorage.removeItem('image-detail-section:generation-data');
   localStorage.removeItem('showAllTags');
+  localStorage.removeItem('image-detail-section:tags');
   // Each case but the last starts as a later image view of the session: no state rows.
   sessionStorage.setItem(STATE_SENT, '1');
 });
@@ -144,6 +146,26 @@ describe('image detail sidebar interaction events', () => {
       event({ card: 'tags', action: 'expandTags' }),
       event({ card: 'tags', action: 'close' }),
       event({ card: 'tags', action: 'click', targetId: TAG_ID }),
+    ]);
+  });
+
+  test("the new sidebar's tags card sends one event per open and fold", async () => {
+    inSidebar(<ImageTagsCard imageId={IMAGE_ID} nsfwLevel={1} />);
+    await expect.element(page.getByRole('button', { name: 'Expand Tags' })).toBeVisible();
+    const chevron = () =>
+      page
+        .getByRole('button', { name: /^(Expand|Collapse) Tags$/ })
+        .element()
+        .querySelector('svg:last-child')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    chevron();
+    await expect.element(page.getByRole('button', { name: 'Collapse Tags' })).toBeVisible();
+    chevron();
+    await expect.element(page.getByRole('button', { name: 'Expand Tags' })).toBeVisible();
+
+    expect(sent()).toEqual([
+      event({ card: 'tags', action: 'open' }),
+      event({ card: 'tags', action: 'close' }),
     ]);
   });
 
@@ -210,10 +232,11 @@ describe('image detail sidebar interaction events', () => {
     ]);
   });
 
-  test("with How it was made on, the fold reported is that card's", async () => {
+  test("in the new sidebar, the folds reported are How it was made's and the tags card's", async () => {
     sessionStorage.removeItem(STATE_SENT);
     localStorage.removeItem('image-detail-section:generation-data');
     localStorage.setItem('image-detail-section:how-made', 'false');
+    localStorage.setItem('image-detail-section:tags', 'true');
 
     render(
       <ImageSidebarEventsProvider imageId={IMAGE_ID} howMade>
@@ -224,8 +247,9 @@ describe('image detail sidebar interaction events', () => {
 
     expect(sent()).toEqual([
       event({ card: 'howMade', action: 'initialClosed' }),
-      event({ card: 'tags', action: 'initialClosed' }),
+      event({ card: 'tags', action: 'initialOpen' }),
     ]);
     localStorage.removeItem('image-detail-section:how-made');
+    localStorage.removeItem('image-detail-section:tags');
   });
 });

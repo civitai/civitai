@@ -1,0 +1,890 @@
+[
+  {
+    "key": "dmca-notice",
+    "title": "dmca-notice",
+    "mailbox": "cases@example.com",
+    "fields": [
+      {
+        "id": "urls",
+        "label": "Items",
+        "kind": "urlList",
+        "required": true
+      },
+      {
+        "id": "email",
+        "label": "Email",
+        "kind": "email",
+        "required": true
+      }
+    ],
+    "checklist": [
+      {
+        "id": "elements-present",
+        "label": "elements-present"
+      },
+      {
+        "id": "items-located",
+        "label": "items-located"
+      },
+      {
+        "id": "escalation-checked",
+        "label": "escalation-checked"
+      }
+    ],
+    "states": [
+      {
+        "id": "received",
+        "label": "received"
+      },
+      {
+        "id": "info-requested",
+        "label": "info-requested"
+      },
+      {
+        "id": "removed",
+        "label": "removed"
+      },
+      {
+        "id": "counter-noticed",
+        "label": "counter-noticed",
+        "needsReview": true
+      },
+      {
+        "id": "restored",
+        "label": "restored",
+        "terminal": true
+      },
+      {
+        "id": "rejected",
+        "label": "rejected",
+        "terminal": true
+      },
+      {
+        "id": "closed",
+        "label": "closed",
+        "terminal": true
+      },
+      {
+        "id": "rerouted",
+        "label": "rerouted",
+        "terminal": true
+      }
+    ],
+    "initialState": "received",
+    "transitions": [
+      {
+        "id": "request-info",
+        "from": "received",
+        "to": "info-requested",
+        "label": "request-info",
+        "effects": [
+          {
+            "kind": "sendNotice",
+            "notice": "info-needed"
+          }
+        ]
+      },
+      {
+        "id": "remove",
+        "from": "received",
+        "to": "removed",
+        "label": "remove",
+        "requires": ["elements-present", "items-located", "escalation-checked"],
+        "effects": [
+          {
+            "kind": "removeTargets"
+          },
+          {
+            "kind": "sendNotice",
+            "notice": "to-uploader-removed"
+          },
+          {
+            "kind": "sendNotice",
+            "notice": "to-claimant-removed"
+          },
+          {
+            "kind": "stopClock",
+            "clock": "target-removal"
+          }
+        ]
+      },
+      {
+        "id": "remove-after-info",
+        "from": "info-requested",
+        "to": "removed",
+        "label": "remove-after-info",
+        "requires": ["elements-present", "items-located", "escalation-checked"],
+        "effects": [
+          {
+            "kind": "removeTargets"
+          },
+          {
+            "kind": "sendNotice",
+            "notice": "to-uploader-removed"
+          },
+          {
+            "kind": "sendNotice",
+            "notice": "to-claimant-removed"
+          },
+          {
+            "kind": "stopClock",
+            "clock": "target-removal"
+          }
+        ]
+      },
+      {
+        "id": "reject",
+        "from": "received",
+        "to": "rejected",
+        "label": "reject",
+        "effects": [
+          {
+            "kind": "sendNotice",
+            "notice": "to-claimant-rejected"
+          },
+          {
+            "kind": "stopClock",
+            "clock": "target-removal"
+          }
+        ]
+      },
+      {
+        "id": "escalate",
+        "from": "received",
+        "to": "received",
+        "label": "escalate",
+        "effects": [
+          {
+            "kind": "escalateToLegal"
+          }
+        ]
+      },
+      {
+        "id": "close",
+        "from": "removed",
+        "to": "closed",
+        "label": "close"
+      },
+      {
+        "id": "reroute-intimate-image-removal",
+        "from": "received",
+        "to": "rerouted",
+        "label": "reroute-intimate-image-removal",
+        "effects": [
+          {
+            "kind": "escalateToLegal"
+          },
+          {
+            "kind": "rerouteTo",
+            "process": "intimate-image-removal"
+          }
+        ]
+      }
+    ],
+    "clocks": [
+      {
+        "id": "target-removal",
+        "label": "target-removal",
+        "hours": 48,
+        "warnBeforeHours": 12,
+        "startsOn": "receipt"
+      }
+    ],
+    "notices": [
+      {
+        "id": "receipt",
+        "recipientRole": "claimant",
+        "subject": "s",
+        "body": "b"
+      },
+      {
+        "id": "info-needed",
+        "recipientRole": "claimant",
+        "subject": "s",
+        "body": "b"
+      },
+      {
+        "id": "to-uploader-removed",
+        "recipientRole": "uploader",
+        "subject": "s",
+        "body": "b"
+      },
+      {
+        "id": "to-claimant-removed",
+        "recipientRole": "claimant",
+        "subject": "s",
+        "body": "b"
+      },
+      {
+        "id": "to-claimant-rejected",
+        "recipientRole": "claimant",
+        "subject": "s",
+        "body": "b"
+      }
+    ],
+    "publicActions": [
+      {
+        "id": "add-info",
+        "role": "claimant",
+        "label": "add-info",
+        "fields": ["urls"],
+        "records": "info-added",
+        "from": ["received", "info-requested"]
+      }
+    ]
+  },
+  {
+    "key": "dmca-counter-notice",
+    "title": "dmca-counter-notice",
+    "mailbox": "cases@example.com",
+    "fields": [
+      {
+        "id": "urls",
+        "label": "Items",
+        "kind": "urlList",
+        "required": true
+      },
+      {
+        "id": "email",
+        "label": "Email",
+        "kind": "email",
+        "required": true
+      }
+    ],
+    "checklist": [
+      {
+        "id": "elements-present",
+        "label": "elements-present"
+      }
+    ],
+    "states": [
+      {
+        "id": "received",
+        "label": "received"
+      },
+      {
+        "id": "forwarded",
+        "label": "forwarded"
+      },
+      {
+        "id": "suit-filed",
+        "label": "suit-filed",
+        "needsReview": true
+      },
+      {
+        "id": "restored",
+        "label": "restored",
+        "terminal": true
+      },
+      {
+        "id": "rejected",
+        "label": "rejected",
+        "terminal": true
+      },
+      {
+        "id": "kept-down",
+        "label": "kept-down",
+        "terminal": true
+      }
+    ],
+    "initialState": "received",
+    "transitions": [
+      {
+        "id": "forward",
+        "from": "received",
+        "to": "forwarded",
+        "label": "forward",
+        "requires": ["elements-present"],
+        "effects": [
+          {
+            "kind": "sendNotice",
+            "notice": "to-claimant-forward"
+          },
+          {
+            "kind": "stopClock",
+            "clock": "forward-prompt"
+          }
+        ]
+      },
+      {
+        "id": "reject",
+        "from": "received",
+        "to": "rejected",
+        "label": "reject",
+        "effects": [
+          {
+            "kind": "escalateToLegal"
+          },
+          {
+            "kind": "sendNotice",
+            "notice": "to-uploader-rejected"
+          },
+          {
+            "kind": "stopClock",
+            "clock": "forward-prompt"
+          },
+          {
+            "kind": "stopClock",
+            "clock": "restore-window"
+          }
+        ]
+      },
+      {
+        "id": "restore",
+        "from": "forwarded",
+        "to": "restored",
+        "label": "restore",
+        "effects": [
+          {
+            "kind": "stopClock",
+            "clock": "restore-window"
+          },
+          {
+            "kind": "sendNotice",
+            "notice": "to-uploader-restored"
+          }
+        ],
+        "notBefore": "restore-window"
+      },
+      {
+        "id": "keep-down",
+        "from": "suit-filed",
+        "to": "kept-down",
+        "label": "keep-down",
+        "effects": [
+          {
+            "kind": "stopClock",
+            "clock": "restore-window"
+          },
+          {
+            "kind": "escalateToLegal"
+          }
+        ]
+      }
+    ],
+    "clocks": [
+      {
+        "id": "forward-prompt",
+        "label": "forward-prompt",
+        "startsOn": "receipt",
+        "businessDays": 1,
+        "warnBeforeHours": 4
+      },
+      {
+        "id": "restore-window",
+        "label": "restore-window",
+        "businessDays": 14,
+        "warnBeforeHours": 24,
+        "startsOn": "receipt",
+        "opensAfter": 10
+      }
+    ],
+    "notices": [
+      {
+        "id": "receipt",
+        "recipientRole": "uploader",
+        "subject": "s",
+        "body": "b"
+      },
+      {
+        "id": "to-claimant-forward",
+        "recipientRole": "claimant",
+        "subject": "s",
+        "body": "b"
+      },
+      {
+        "id": "to-uploader-rejected",
+        "recipientRole": "uploader",
+        "subject": "s",
+        "body": "b"
+      },
+      {
+        "id": "to-uploader-restored",
+        "recipientRole": "uploader",
+        "subject": "s",
+        "body": "b"
+      }
+    ],
+    "publicActions": [
+      {
+        "id": "report-suit",
+        "role": "claimant",
+        "label": "report-suit",
+        "fields": [],
+        "records": "suit-reported",
+        "moveTo": "suit-filed",
+        "from": ["forwarded"]
+      }
+    ]
+  },
+  {
+    "key": "intimate-image-removal",
+    "title": "intimate-image-removal",
+    "mailbox": "cases@example.com",
+    "fields": [
+      {
+        "id": "urls",
+        "label": "Items",
+        "kind": "urlList",
+        "required": true
+      },
+      {
+        "id": "email",
+        "label": "Email",
+        "kind": "email",
+        "required": true
+      }
+    ],
+    "checklist": [
+      {
+        "id": "items-located",
+        "label": "items-located"
+      }
+    ],
+    "states": [
+      {
+        "id": "received",
+        "label": "received"
+      },
+      {
+        "id": "info-requested",
+        "label": "info-requested"
+      },
+      {
+        "id": "removed",
+        "label": "removed",
+        "terminal": true
+      },
+      {
+        "id": "declined",
+        "label": "declined",
+        "terminal": true
+      }
+    ],
+    "initialState": "received",
+    "transitions": [
+      {
+        "id": "request-info",
+        "from": "received",
+        "to": "info-requested",
+        "label": "request-info",
+        "effects": [
+          {
+            "kind": "sendNotice",
+            "notice": "to-requester-info-needed"
+          }
+        ]
+      },
+      {
+        "id": "remove",
+        "from": "received",
+        "to": "removed",
+        "label": "remove",
+        "requires": ["items-located"],
+        "effects": [
+          {
+            "kind": "removeTargets"
+          },
+          {
+            "kind": "removeDerivedImages"
+          },
+          {
+            "kind": "stopClock",
+            "clock": "removal-48h"
+          },
+          {
+            "kind": "sendNotice",
+            "notice": "to-requester-removed"
+          }
+        ]
+      },
+      {
+        "id": "decline",
+        "from": "received",
+        "to": "declined",
+        "label": "decline",
+        "effects": [
+          {
+            "kind": "escalateToLegal"
+          },
+          {
+            "kind": "stopClock",
+            "clock": "removal-48h"
+          },
+          {
+            "kind": "sendNotice",
+            "notice": "to-requester-declined"
+          }
+        ]
+      },
+      {
+        "id": "remove-after-info",
+        "from": "info-requested",
+        "to": "removed",
+        "label": "remove-after-info",
+        "requires": ["items-located"],
+        "effects": [
+          {
+            "kind": "removeTargets"
+          },
+          {
+            "kind": "removeDerivedImages"
+          },
+          {
+            "kind": "stopClock",
+            "clock": "removal-48h"
+          },
+          {
+            "kind": "sendNotice",
+            "notice": "to-requester-removed"
+          }
+        ]
+      },
+      {
+        "id": "decline-after-info",
+        "from": "info-requested",
+        "to": "declined",
+        "label": "decline-after-info",
+        "effects": [
+          {
+            "kind": "escalateToLegal"
+          },
+          {
+            "kind": "stopClock",
+            "clock": "removal-48h"
+          },
+          {
+            "kind": "sendNotice",
+            "notice": "to-requester-declined"
+          }
+        ]
+      }
+    ],
+    "clocks": [
+      {
+        "id": "removal-48h",
+        "label": "removal-48h",
+        "hours": 48,
+        "warnBeforeHours": 12,
+        "startsOn": "receipt"
+      }
+    ],
+    "notices": [
+      {
+        "id": "receipt",
+        "recipientRole": "claimant",
+        "subject": "s",
+        "body": "b"
+      },
+      {
+        "id": "to-requester-removed",
+        "recipientRole": "claimant",
+        "subject": "s",
+        "body": "b"
+      },
+      {
+        "id": "to-requester-declined",
+        "recipientRole": "claimant",
+        "subject": "s",
+        "body": "b"
+      },
+      {
+        "id": "to-requester-info-needed",
+        "recipientRole": "claimant",
+        "subject": "s",
+        "body": "b"
+      }
+    ],
+    "publicActions": [
+      {
+        "id": "add-info",
+        "role": "claimant",
+        "label": "add-info",
+        "fields": ["urls"],
+        "records": "info-added",
+        "from": ["received", "info-requested"]
+      }
+    ]
+  },
+  {
+    "key": "likeness-claim",
+    "title": "likeness-claim",
+    "mailbox": "cases@example.com",
+    "fields": [
+      {
+        "id": "urls",
+        "label": "Items",
+        "kind": "urlList",
+        "required": true
+      },
+      {
+        "id": "email",
+        "label": "Email",
+        "kind": "email",
+        "required": true
+      }
+    ],
+    "checklist": [
+      {
+        "id": "items-located",
+        "label": "items-located"
+      },
+      {
+        "id": "escalation-checked",
+        "label": "escalation-checked"
+      }
+    ],
+    "states": [
+      {
+        "id": "received",
+        "label": "received"
+      },
+      {
+        "id": "removed",
+        "label": "removed",
+        "terminal": true
+      },
+      {
+        "id": "declined",
+        "label": "declined",
+        "terminal": true
+      },
+      {
+        "id": "rerouted",
+        "label": "rerouted",
+        "terminal": true
+      }
+    ],
+    "initialState": "received",
+    "transitions": [
+      {
+        "id": "remove",
+        "from": "received",
+        "to": "removed",
+        "label": "remove",
+        "requires": ["items-located", "escalation-checked"],
+        "effects": [
+          {
+            "kind": "removeTargets"
+          },
+          {
+            "kind": "removeDerivedImages"
+          },
+          {
+            "kind": "stopClock",
+            "clock": "response"
+          },
+          {
+            "kind": "sendNotice",
+            "notice": "to-requester-removed"
+          }
+        ]
+      },
+      {
+        "id": "decline",
+        "from": "received",
+        "to": "declined",
+        "label": "decline",
+        "requires": ["escalation-checked"],
+        "effects": [
+          {
+            "kind": "escalateToLegal"
+          },
+          {
+            "kind": "stopClock",
+            "clock": "response"
+          },
+          {
+            "kind": "sendNotice",
+            "notice": "to-requester-declined"
+          }
+        ]
+      },
+      {
+        "id": "escalate",
+        "from": "received",
+        "to": "received",
+        "label": "escalate",
+        "effects": [
+          {
+            "kind": "escalateToLegal"
+          }
+        ]
+      },
+      {
+        "id": "reroute-intimate-image-removal",
+        "from": "received",
+        "to": "rerouted",
+        "label": "reroute-intimate-image-removal",
+        "effects": [
+          {
+            "kind": "escalateToLegal"
+          },
+          {
+            "kind": "rerouteTo",
+            "process": "intimate-image-removal"
+          }
+        ]
+      }
+    ],
+    "clocks": [
+      {
+        "id": "response",
+        "label": "response",
+        "hours": 60,
+        "warnBeforeHours": 12,
+        "startsOn": "receipt"
+      }
+    ],
+    "notices": [
+      {
+        "id": "receipt",
+        "recipientRole": "claimant",
+        "subject": "s",
+        "body": "b"
+      },
+      {
+        "id": "to-requester-removed",
+        "recipientRole": "claimant",
+        "subject": "s",
+        "body": "b"
+      },
+      {
+        "id": "to-requester-declined",
+        "recipientRole": "claimant",
+        "subject": "s",
+        "body": "b"
+      }
+    ],
+    "publicActions": []
+  },
+  {
+    "key": "content-removal",
+    "title": "content-removal",
+    "mailbox": "cases@example.com",
+    "fields": [
+      {
+        "id": "urls",
+        "label": "Items",
+        "kind": "urlList",
+        "required": true
+      },
+      {
+        "id": "email",
+        "label": "Email",
+        "kind": "email",
+        "required": true
+      }
+    ],
+    "checklist": [
+      {
+        "id": "items-located",
+        "label": "items-located"
+      },
+      {
+        "id": "escalation-checked",
+        "label": "escalation-checked"
+      }
+    ],
+    "states": [
+      {
+        "id": "received",
+        "label": "received"
+      },
+      {
+        "id": "removed",
+        "label": "removed",
+        "terminal": true
+      },
+      {
+        "id": "declined",
+        "label": "declined",
+        "terminal": true
+      }
+    ],
+    "initialState": "received",
+    "transitions": [
+      {
+        "id": "remove",
+        "from": "received",
+        "to": "removed",
+        "label": "remove",
+        "requires": ["items-located", "escalation-checked"],
+        "effects": [
+          {
+            "kind": "removeTargets"
+          },
+          {
+            "kind": "removeDerivedImages"
+          },
+          {
+            "kind": "stopClock",
+            "clock": "response"
+          },
+          {
+            "kind": "sendNotice",
+            "notice": "to-requester-removed"
+          }
+        ]
+      },
+      {
+        "id": "decline",
+        "from": "received",
+        "to": "declined",
+        "label": "decline",
+        "requires": ["escalation-checked"],
+        "effects": [
+          {
+            "kind": "stopClock",
+            "clock": "response"
+          },
+          {
+            "kind": "sendNotice",
+            "notice": "to-requester-declined"
+          }
+        ]
+      },
+      {
+        "id": "escalate",
+        "from": "received",
+        "to": "received",
+        "label": "escalate",
+        "effects": [
+          {
+            "kind": "escalateToLegal"
+          }
+        ]
+      }
+    ],
+    "clocks": [
+      {
+        "id": "response",
+        "label": "response",
+        "hours": 60,
+        "warnBeforeHours": 12,
+        "startsOn": "receipt"
+      }
+    ],
+    "notices": [
+      {
+        "id": "receipt",
+        "recipientRole": "claimant",
+        "subject": "s",
+        "body": "b"
+      },
+      {
+        "id": "to-requester-removed",
+        "recipientRole": "claimant",
+        "subject": "s",
+        "body": "b"
+      },
+      {
+        "id": "to-requester-declined",
+        "recipientRole": "claimant",
+        "subject": "s",
+        "body": "b"
+      }
+    ],
+    "publicActions": []
+  }
+]

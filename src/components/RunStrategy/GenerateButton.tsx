@@ -19,6 +19,7 @@ export function GenerateButton({
   onClick,
   epochNumber,
   versionId,
+  fileId,
   modelId,
   wildcardSetId,
   ...buttonProps
@@ -71,7 +72,12 @@ export function GenerateButton({
     if (wildcardSetId != null) {
       generationGraphPanel.open({ type: 'wildcard', wildcardSetId });
     } else if (versionId != null) {
-      generationGraphPanel.open({ type: 'modelVersion', id: versionId, epoch: epochNumber });
+      generationGraphPanel.open({
+        type: 'modelVersion',
+        id: versionId,
+        epoch: epochNumber,
+        fileId,
+      });
     } else {
       generationGraphPanel.open();
     }
@@ -151,6 +157,8 @@ type Props = Omit<ButtonProps, 'onClick' | 'children'> & {
   onClick?: () => void;
   epochNumber?: number;
   versionId?: number;
+  /** A file of the version picked on the model page; the generator drops it unless it is one of the version's choices. */
+  fileId?: number;
   /**
    * Parent model id, when known by the caller. Used for funnel telemetry
    * (Model_Create_Click event) so we can attribute clicks back to the

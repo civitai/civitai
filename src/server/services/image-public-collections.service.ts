@@ -5,10 +5,7 @@ import { filterCollectionCovers } from '~/server/services/collection-cover-filte
 import type { Context } from '~/server/createContext';
 import { dbRead } from '~/server/db/client';
 import { REDIS_KEYS } from '~/server/redis/client';
-import {
-  assertImageVisibleToViewer,
-  canSeeSongs,
-} from '~/server/services/image-visibility.service';
+import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { isSessionOrFullUserKey } from '~/server/services/oauth/enforce-token-scope';
 import { collectionSemanticEligibleText } from '~/server/services/semantic-collection-eligibility';
 import { viewerExcludedUserIds } from '~/server/services/semantic-search-client';
@@ -16,6 +13,7 @@ import { getAllHiddenForUser } from '~/server/services/user-preferences.service'
 import { imageSelect } from '~/server/selectors/image.selector';
 import { relatedPostsBrowsingLevel } from '~/server/utils/browsing-level';
 import { createCachedObject } from '~/server/utils/cache-helpers';
+import { listedToViewer } from '~/server/services/reaction-privacy.service';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { TRPCError } from '@trpc/server';
 import { imageForViewer } from '~/shared/utils/image-blocked';
@@ -108,8 +106,16 @@ function imagePublicCollectionsCache() {
   return (cacheInstance ??= createImagePublicCollectionsCache());
 }
 
-/** The candidates still listable now, still holding this image, within the viewer's level. */
-async function liveCollectionIds(imageId: number, ids: number[], browsingLevel: number) {
+/**
+ * The candidates still listable now, still holding this image, within the viewer's level, whose owner
+ * has not opted out of being named to this viewer.
+ */
+async function liveCollectionIds(
+  imageId: number,
+  ids: number[],
+  browsingLevel: number,
+  viewerId: number | undefined
+) {
   const rows = await dbRead.$queryRaw<{ id: number }[]>`
     SELECT c.id
     FROM "Collection" c
@@ -117,6 +123,7 @@ async function liveCollectionIds(imageId: number, ids: number[], browsingLevel: 
     WHERE c.id = ANY(${ids}::int[])
       AND ${Prisma.raw(listableCollectionText)}
       AND (c."nsfwLevel" & ~${browsingLevel}::int) = 0
+      AND ${listedToViewer(Prisma.raw('c."userId"'), viewerId)}
       AND EXISTS (
         SELECT 1 FROM "CollectionItem" ci
         WHERE ci."collectionId" = c.id AND ci."imageId" = ${imageId} AND ci.status = 'ACCEPTED'
@@ -130,7 +137,7 @@ export type PublicImageCollection = Awaited<ReturnType<typeof getPublicCollectio
  * Up to five public collections holding `imageId`, for the image page: biggest first. The shared
  * per-image cache answers "none" for most images before any other read; everything that decides
  * what this viewer sees (the image's own visibility, each collection's state and membership, the
- * level, hidden and blocked owners, each cover) is checked live.
+ * level, hidden, blocked and opted-out owners, each cover) is checked live.
  */
 export async function getPublicCollectionsByImage({
   imageId,
@@ -149,7 +156,6 @@ export async function getPublicCollectionsByImage({
     id: imageId,
     userId: ownerOrModeratorViewer(ctx)?.id,
     isModerator: actsAsModerator(ctx),
-    music: canSeeSongs(ctx.user ?? undefined),
     ownerSeesHeld: isSessionOrFullUserKey(ctx),
   }).catch((error) => {
     if (error instanceof TRPCError && error.code === 'NOT_FOUND') return null;
@@ -162,16 +168,14 @@ export async function getPublicCollectionsByImage({
     liveCollectionIds(
       imageId,
       candidates.map((c) => c.id),
-      browsingLevel
+      browsingLevel,
+      ctx.user?.id
     ),
     getAllHiddenForUser({ userId: ctx.user?.id }),
   ]);
   const excludedUsers = new Set(viewerExcludedUserIds(hidden));
-  const songsVisible = canSeeSongs(ctx.user ?? undefined);
   const kept = candidates
-    .filter(
-      (c) => live.has(c.id) && !excludedUsers.has(c.userId) && (songsVisible || c.type !== 'Music')
-    )
+    .filter((c) => live.has(c.id) && !excludedUsers.has(c.userId))
     .slice(0, PUBLIC_COLLECTIONS_LIMIT);
   if (!kept.length) return [];
 

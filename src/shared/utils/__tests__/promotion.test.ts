@@ -15,7 +15,12 @@ import {
   PROMOTION_SURFACES,
 } from '~/shared/utils/promotion';
 
-const noHostSettings = { hiddenUserIds: [], hiddenTagIds: [], hiddenImageIds: [] };
+const noHostSettings = {
+  hiddenUserIds: [],
+  hiddenTagIds: [],
+  hiddenImageIds: [],
+  hiddenPostIds: [],
+};
 const pg = { id: 1, nsfwLevel: NsfwLevel.PG, tagIds: [10] };
 const r = { id: 2, nsfwLevel: NsfwLevel.R, tagIds: [20] };
 const allLevels = NsfwLevel.PG | NsfwLevel.PG13 | NsfwLevel.R | NsfwLevel.X | NsfwLevel.XXX;
@@ -25,6 +30,7 @@ describe('galleryPromotionRefusal', () => {
     expect(
       galleryPromotionRefusal({
         placerId: 7,
+        postId: 5,
         images: [pg, r],
         host: noHostSettings,
         maxLevel: allLevels,
@@ -36,6 +42,7 @@ describe('galleryPromotionRefusal', () => {
     expect(
       galleryPromotionRefusal({
         placerId: 7,
+        postId: 5,
         images: [pg, r],
         host: noHostSettings,
         maxLevel: sfwBrowsingLevelsFlag,
@@ -47,6 +54,7 @@ describe('galleryPromotionRefusal', () => {
     expect(
       galleryPromotionRefusal({
         placerId: 7,
+        postId: 5,
         images: [pg, { id: 3, nsfwLevel: 0, tagIds: [] }],
         host: noHostSettings,
         maxLevel: allLevels,
@@ -58,9 +66,16 @@ describe('galleryPromotionRefusal', () => {
     ['the promoter', { ...noHostSettings, hiddenUserIds: [7] }],
     ['a tag', { ...noHostSettings, hiddenTagIds: [20] }],
     ['an image', { ...noHostSettings, hiddenImageIds: [2] }],
+    ['the post', { ...noHostSettings, hiddenPostIds: [5] }],
   ])('gives one answer when the host has hidden %s, so no private list is revealed', (_, host) => {
     expect(
-      galleryPromotionRefusal({ placerId: 7, images: [pg, r], host, maxLevel: allLevels })
+      galleryPromotionRefusal({
+        placerId: 7,
+        postId: 5,
+        images: [pg, r],
+        host,
+        maxLevel: allLevels,
+      })
     ).toBe('hiddenByHost');
   });
 
@@ -68,6 +83,7 @@ describe('galleryPromotionRefusal', () => {
     expect(
       galleryPromotionRefusal({
         placerId: 7,
+        postId: 5,
         images: [],
         host: noHostSettings,
         maxLevel: allLevels,

@@ -9,7 +9,7 @@ import { metrics } from '../metrics';
 import { SMITES } from '../smites/config';
 import { activeSmiteCount, issueSmite, resetNow, type ResetDeps } from '../smites/smites.service';
 import type { HiddenCheckSettings } from './config';
-import { isCloseAnswer, isSevereUnderRating } from './hidden.service';
+import { isCloseAnswer, isSevereOverRating, isSevereUnderRating } from './hidden.service';
 import { spendShield } from '../daily/daily.service';
 import { SMITE_REASON } from './notices';
 import { logToAxiom } from '../axiom';
@@ -21,13 +21,21 @@ type Due = GradedVote & { answer: string };
 export type CheckOutcome = {
   playerId: number;
   verdict: 'correct' | 'failed' | 'inconclusive';
-  /** `close`: one level off the known answer, graded inconclusive (`isCloseAnswer`). */
-  consequence: 'warning' | 'smite' | 'shielded' | 'close' | null;
+  /**
+   * `close`: one level off the known answer, graded inconclusive (`isCloseAnswer`). `high`: `severeDistance` or more levels above an
+   * agreement check's answer, graded inconclusive the same way (`isSevereOverRating`).
+   */
+  consequence: 'warning' | 'smite' | 'shielded' | 'close' | 'high' | null;
   smites: number;
+  /** The check's `source`; null when it no longer grades anyone. */
+  source: string | null;
+  /** The player had answered this check before. */
+  repeat: boolean;
 };
 
 /**
- * Why a mod-confirmed check should stop serving, from Knights' answers since it entered the pool, or null to keep it.
+ * Why a skill check should stop serving, from Knights' first graded answers (one each, counted only if given since it entered
+ * the pool), or null to keep it.
  * `failures`: players split on it (too many answers two or more levels off). `misses`: too many answers miss it, one level off
  * included, so the image is borderline.
  */
@@ -56,7 +64,7 @@ type GradeResult = {
   outcomes: CheckOutcome[];
   xp: XpDelta[];
   resetFor: number[];
-  /** Mod-confirmed checks this grading retired as unreliable; the caller pardons their smites once committed (`pardonSmitesOf`). */
+  /** Skill checks this grading retired as unreliable; the caller pardons their smites once committed (`pardonSmitesOf`). */
   retired: number[];
 };
 
@@ -94,22 +102,41 @@ export async function gradeHiddenVotes(
           .selectFrom('KnightsReferenceImage as r')
           .innerJoin('Image as img', 'img.id', 'r.imageId')
           .innerJoin('Post as p', 'p.id', 'img.postId')
-          .select(['r.id', 'r.answer'])
+          .select(['r.id', 'r.answer', 'r.source'])
           .where('r.id', 'in', [...new Set(due.map((v) => -v.itemId))])
           // A reference retired after the answer (e.g. a bad ruling pulled) no longer grades anyone.
           .where('r.status', '=', REFERENCE_STATUS.active)
           .where(servableImage)
           .execute()
       )
-    ).map((r) => [r.id, r.answer])
+    ).map((r) => [r.id, { answer: r.answer, source: r.source }])
+  );
+  const firstAnswers = await trx
+    .selectFrom('KnightsVote')
+    .select((eb) => ['itemId', 'playerId', eb.fn.min('createdAt').as('at')])
+    .where('itemId', 'in', [...new Set(due.map((v) => v.itemId))])
+    .where('playerId', 'in', [...new Set(due.map((v) => v.playerId))])
+    .groupBy(['itemId', 'playerId'])
+    .execute();
+  const firstAt = new Map(
+    firstAnswers.map((first) => [`${first.itemId}:${first.playerId}`, first.at])
   );
   const gradedVotes = due.map((v) => {
-    const answer = known.get(-v.itemId);
+    const ref = known.get(-v.itemId);
+    const answer = ref?.answer;
     const close = answer !== undefined && isCloseAnswer(v.answer, answer);
+    // A crowd's answer is no firmer than its players: rating above it costs nothing, but still counts as a miss on the check.
+    const high =
+      ref?.source === REFERENCE_SOURCE.agreement &&
+      isSevereOverRating(v.answer, ref.answer, settings.severeDistance);
+    // The no-cost miss this answer is, if any: `consequence` names it.
+    const miss = close ? ('close' as const) : high ? ('high' as const) : null;
     return {
       ...v,
-      close,
-      verdict: (answer === undefined || close
+      miss,
+      source: ref?.source ?? null,
+      repeat: (firstAt.get(`${v.itemId}:${v.playerId}`) ?? v.createdAt) < v.createdAt,
+      verdict: (answer === undefined || miss
         ? 'inconclusive'
         : v.answer === answer
         ? 'correct'
@@ -119,19 +146,21 @@ export async function gradeHiddenVotes(
   for (const v of gradedVotes) {
     await trx
       .updateTable('KnightsVote')
-      // `close` is marked here, before the retire tally below reads it, so the notice and the judgment history can say so.
-      .set(v.close ? { verdict: v.verdict, consequence: 'close' } : { verdict: v.verdict })
+      // `close` and `high` are marked here, before the retire tally below reads them, so the notice and the judgment
+      // history can say so.
+      .set(v.miss ? { verdict: v.verdict, consequence: v.miss } : { verdict: v.verdict })
       .where('itemId', '=', v.itemId)
       .where('playerId', '=', v.playerId)
       .where('createdAt', '=', utc(v.createdAt))
       .execute();
-    // A close answer is no failure for the player but still a miss on the reference, so borderline checks keep retiring.
-    if (v.verdict !== 'inconclusive' || v.close) {
+    // A close or high answer is no failure for the player but still a miss on the reference, so borderline checks keep
+    // retiring.
+    if (v.verdict !== 'inconclusive' || v.miss) {
       await trx
         .updateTable('KnightsReferenceImage')
         .set({
           answers: sql<number>`"answers" + 1`,
-          failures: sql<number>`"failures" + ${v.verdict === 'failed' || v.close ? 1 : 0}`,
+          failures: sql<number>`"failures" + ${v.verdict === 'failed' || v.miss ? 1 : 0}`,
         })
         .where('id', '=', -v.itemId)
         .execute();
@@ -141,7 +170,7 @@ export async function gradeHiddenVotes(
   // A check most players get wrong more likely has a wrong or unclear known answer than bad-faith players: stop serving it.
   const counted = [
     ...new Set(
-      gradedVotes.filter((v) => v.verdict !== 'inconclusive' || v.close).map((v) => -v.itemId)
+      gradedVotes.filter((v) => v.verdict !== 'inconclusive' || v.miss).map((v) => -v.itemId)
     ),
   ];
   if (counted.length > 0) {
@@ -150,29 +179,42 @@ export async function gradeHiddenVotes(
       .set({ status: REFERENCE_STATUS.retired, updatedAt: utc(now) })
       .where('id', 'in', counted)
       .where('status', '=', REFERENCE_STATUS.active)
-      .where('source', 'not in', [REFERENCE_SOURCE.core, REFERENCE_SOURCE.inquisitor])
+      .where('source', 'not in', [
+        REFERENCE_SOURCE.core,
+        REFERENCE_SOURCE.inquisitor,
+        REFERENCE_SOURCE.agreement,
+      ])
       .where('answers', '>=', settings.retireMinAnswers)
       .where(sql<SqlBool>`"failures" > "answers" * ${settings.retireFailureRate}::float8`)
       .execute();
-    // Acolytes answer mod-confirmed checks too, by exact match, so the shared counters would let them retire a check two
-    // moderators agreed on. These retire on Knights' own answers in the ledger instead, counted from when the row entered the
-    // pool (`harvestedAt`), so votes on its earlier life do not count (`unreliableCheck`).
+    // Skill checks retire on Knights' ledger answers, not the shared counters, which Acolytes' exact-match misses also move.
+    // Only a player's first graded answer counts, and only if given since `harvestedAt`: repeats must not decide it.
     const tallies = await trx
       .selectFrom('KnightsReferenceImage as r')
       .innerJoinLateral(
         (eb) =>
           eb
-            .selectFrom('KnightsVote as v')
+            .selectFrom((eb) =>
+              eb
+                .selectFrom('KnightsVote as a')
+                .distinctOn('a.playerId')
+                .select(['a.verdict', 'a.createdAt'])
+                .where(sql<SqlBool>`a."itemId" = -"r"."id"`)
+                .where(
+                  sql<SqlBool>`(a."verdict" IN ('correct', 'failed') OR (a."verdict" = 'inconclusive' AND a."consequence" IN ('close', 'high')))`
+                )
+                .orderBy('a.playerId')
+                .orderBy('a.createdAt')
+                .as('v')
+            )
             .select([
               sql<number>`count(*) FILTER (WHERE v."verdict" IN ('correct', 'failed'))::int`.as(
                 'graded'
               ),
               sql<number>`count(*) FILTER (WHERE v."verdict" = 'failed')::int`.as('failed'),
-              sql<number>`count(*) FILTER (WHERE v."verdict" = 'inconclusive' AND v."consequence" = 'close')::int`.as(
-                'close'
-              ),
+              sql<number>`count(*) FILTER (WHERE v."verdict" = 'inconclusive')::int`.as('close'),
             ])
-            .where(sql<SqlBool>`v."itemId" = -"r"."id" AND v."createdAt" >= "r"."harvestedAt"`)
+            .where(sql<SqlBool>`v."createdAt" >= "r"."harvestedAt"`)
             .as('t'),
         (join) => join.onTrue()
       )
@@ -180,7 +222,7 @@ export async function gradeHiddenVotes(
       // Not filtered on `active`: a check retired since `known` was read, by any path, must still cost nothing here.
       .select('r.status')
       .where('r.id', 'in', counted)
-      .where('r.source', '=', REFERENCE_SOURCE.inquisitor)
+      .where('r.source', 'in', [REFERENCE_SOURCE.inquisitor, REFERENCE_SOURCE.agreement])
       .execute();
     const unreliable = tallies.flatMap((t) => {
       const reason = t.status === REFERENCE_STATUS.active ? unreliableCheck(t, settings) : null;
@@ -229,12 +271,14 @@ export async function gradeHiddenVotes(
   const outcomes: CheckOutcome[] = [];
   for (const v of gradedVotes) {
     const since = startAt.get(v.playerId);
-    if (v.close) {
+    if (v.miss) {
       outcomes.push({
         playerId: v.playerId,
         verdict: v.verdict,
-        consequence: 'close',
+        consequence: v.miss,
         smites: await activeSmiteCount(trx, v.playerId),
+        source: v.source,
+        repeat: v.repeat,
       });
       continue;
     }
@@ -246,6 +290,8 @@ export async function gradeHiddenVotes(
         verdict: v.verdict,
         consequence: null,
         smites: await activeSmiteCount(trx, v.playerId),
+        source: v.source,
+        repeat: v.repeat,
       });
       continue;
     }
@@ -261,7 +307,7 @@ export async function gradeHiddenVotes(
       .where('consequence', 'in', ['warning', 'smite', 'shielded'])
       .where('settledAt', '>=', utc(windowStart))
       .executeTakeFirstOrThrow();
-    const known_ = known.get(-v.itemId) as string;
+    const known_ = (known.get(-v.itemId) as { answer: string }).answer;
     const smites = Number(n) >= 1 || isSevereUnderRating(v.answer, known_, settings.severeDistance);
     // Only a failed skill check's smite can be blocked: an Acolyte's wrong-answer smite and every smite the main app
     // writes (a moderator's, the abuse scan's) never pass through here.
@@ -279,7 +325,12 @@ export async function gradeHiddenVotes(
       .execute();
     let active = await activeSmiteCount(trx, v.playerId);
     if (smites && !shielded) {
-      active = await issueSmite(trx, { playerId: v.playerId, reason: SMITE_REASON, now });
+      active = await issueSmite(trx, {
+        playerId: v.playerId,
+        reason: SMITE_REASON,
+        now,
+        source: v.source ?? undefined,
+      });
       if (active >= SMITES.max) resetFor.add(v.playerId);
     }
     outcomes.push({
@@ -287,6 +338,8 @@ export async function gradeHiddenVotes(
       verdict: v.verdict,
       consequence,
       smites: active,
+      source: v.source,
+      repeat: v.repeat,
     });
   }
 
@@ -469,7 +522,8 @@ export async function settleHiddenChecks(
     return gradeHiddenVotes(trx, due, { now, settings });
   });
 
-  for (const outcome of outcomes) metrics.hiddenCheckGraded(outcome.verdict);
+  for (const outcome of outcomes)
+    metrics.hiddenCheckGraded(outcome.verdict, outcome.source, outcome.repeat);
   await mirrorXp(deps.mirrorXp, xp);
   let resets = 0;
   // Pardon first: a smite lifted here may take a player back under the limit, and a reset cannot be undone.

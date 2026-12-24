@@ -74,10 +74,11 @@ const SCHEMA_REFERENCE_LEDGER: Record<string, Partial<Record<SchemaName, number>
     comfylessImageSchema: 1,
   },
   // post.addImage (`postAddImageInput`, whose `postId` addPostImage checks against the
-  // caller) and post.createWithImages.
+  // caller), post.addSong (`postAddSongInput`, borrowing `meta` and the position; addPostSong
+  // checks `postId` the same way) and post.createWithImages.
   'src/server/schema/post.schema.ts': {
-    imageInputSchema: 3,
-    imagePositionSchema: 3,
+    imageInputSchema: 4,
+    imagePositionSchema: 4,
     postAddImageInput: 1,
   },
   'src/server/routers/post.router.ts': { postAddImageInput: 2 },
@@ -211,6 +212,12 @@ const CREATE_IMAGE_CALLER_LEDGER: Record<
   string,
   { calls: number; spreads: string[]; serverColumns: string[]; clientUrl?: (string | null)[] }
 > = {
+  // A generated daily-challenge cover: the orchestrator output the job staged, owned by the judge.
+  'src/server/games/daily-challenge/challenge-cover-gen.ts#stage': {
+    calls: 1,
+    spreads: [],
+    serverColumns: [],
+  },
   'src/server/services/post.service.ts#addPostImage': {
     calls: 1,
     spreads: ['imageProps'],
@@ -885,6 +892,16 @@ const RAW_IMAGE_USE_WRITE_LEDGER: Record<
   string,
   { writes: string[]; decision: FkDecision; dealCopy?: DealCopy }
 > = {
+  // Reads coverImageId into coverGen; sets no image column.
+  'src/server/games/daily-challenge/challenge-cover-gen.ts#adoptQueuedDailies': {
+    writes: ['Challenge.coverImageId'],
+    decision: 'not-a-write',
+  },
+  // A candidate the cover job created, re-checked against the cover gate in the same statement.
+  'src/server/games/daily-challenge/challenge-cover-gen.ts#swapCover': {
+    writes: ['Challenge.coverImageId', 'Collection.imageId'],
+    decision: 'server-derived',
+  },
   // Each winner's entry, picked by the completion run from the challenge's own judged entries.
   'src/server/games/daily-challenge/challenge-helpers.ts#createChallengeWinners': {
     writes: ['ChallengeWinner.imageId'],

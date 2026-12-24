@@ -19,6 +19,7 @@ const airsByVersionId: Record<number, string> = {
 
 const ctx = {
   airs: {
+    get: (id: number) => airsByVersionId[id],
     getOrThrow: (id: number) => {
       const air = airsByVersionId[id];
       if (!air) throw new Error(`no air for ${id}`);
@@ -55,17 +56,20 @@ describe('createKrea2Input — txt2img', () => {
   it.each([
     ['raw', krea2VersionIds.raw, 'raw'],
     ['turbo', krea2VersionIds.turbo, 'turbo'],
-  ])('runs the official %s build on its own weights', async (_label, id, model) => {
-    const result = await input({ ...createData, model: { id } });
+  ])(
+    'runs the official %s build with its checkpoint as diffusionModel',
+    async (_label, id, model) => {
+      const result = await input({ ...createData, model: { id } });
 
-    expect(result).toMatchObject({
-      engine: 'comfy',
-      ecosystem: 'krea2',
-      model,
-      operation: 'createImage',
-    });
-    expect(result.diffusionModel).toBeUndefined();
-  });
+      expect(result).toMatchObject({
+        engine: 'comfy',
+        ecosystem: 'krea2',
+        model,
+        operation: 'createImage',
+      });
+      expect(result.diffusionModel).toBe(airsByVersionId[id]);
+    }
+  );
 
   it('runs a community checkpoint on the raw build via diffusionModel', async () => {
     const result = await input({

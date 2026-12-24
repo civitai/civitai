@@ -43,7 +43,7 @@ function answer(path: string, input: unknown) {
 function onNetwork(ui: React.ReactElement) {
   return renderWithProviders(
     <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
-      <FeatureFlagsProvider flags={{ music: true } as FeatureAccess}>{ui}</FeatureFlagsProvider>
+      <FeatureFlagsProvider flags={{} as FeatureAccess}>{ui}</FeatureFlagsProvider>
     </ScriptedTrpcNetwork>
   );
 }

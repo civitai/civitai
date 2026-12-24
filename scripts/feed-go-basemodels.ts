@@ -1,8 +1,9 @@
 /**
  * The base-model facts the Go feed service's `model.getAll` port reads (apps/feed-go, DESIGN.md §14),
- * as Node's own functions answer them: which model types each base model (and ecosystem key) can
- * generate, which base models are model-locked or mature-restricted on model surfaces, which ecosystem
- * keys a generation gate rule names to reach each base model (the `model.getAssociatedResourcesCardData`
+ * as Node's own functions answer them: which model types each base model (and older ecosystem key)
+ * can generate, which base models are model-locked or mature-restricted on model surfaces, which ecosystem
+ * keys an older generation gate rule (one without base models) names to reach each base model (the
+ * `model.getAssociatedResourcesCardData`
  * port's canGenerate), and the level and version-flag constants. Built by CALLING the functions over every name and model type, not by
  * reading the tables they consult, so a change to how they decide is caught too.
  *
@@ -11,24 +12,22 @@
  *   pnpm exec tsx scripts/feed-go-basemodels.ts
  *
  * `scripts/__tests__/feed-go-basemodels.schema-drift.test.ts` fails when the committed file differs
- * from this output, so the Go side cannot drift from the constants it mirrors.
+ * from this output, so the Go side cannot drift from the catalogue it mirrors.
  */
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ModelType } from '@civitai/db-schema/enums';
-// The modules model.getAll's own code imports them from: isGenerationEligible reads the package's,
-// getModelsRaw reads isMatureRestricted through ~/shared.
 import {
-  baseModelRecords,
-  ecosystems,
-  isBaseModelGenerationDisabled,
-  isBaseModelGenerationSupported,
-  isModelLockedBaseModel,
-} from '@civitai/shared/basemodel.constants';
+  baseModelKeys,
+  isGenerationSwitchedOff,
+  isMatureRestricted,
+  isModelLocked,
+  isSupported,
+  legacyEcosystemKeys,
+} from '@civitai/shared/basemodel2';
 import { minorContentBrowsingLevelsFlag } from '@civitai/shared/minor-content-gate';
 import { nonCommercialBaseModels } from '~/server/common/constants';
-import { isMatureRestricted } from '~/shared/constants/basemodel.constants';
-import { isTargetedBy } from '~/shared/generation/gates';
+import { targetBaseModels } from '~/shared/generation/gates';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import {
   allBrowsingLevelsFlag,
@@ -45,26 +44,20 @@ export const FEED_GO_BASEMODELS_PATH = join(
 
 export function buildFeedGoBaseModels() {
   const modelTypes = Object.values(ModelType).sort();
-  const names = [
-    ...new Set([...baseModelRecords.map((m) => m.name), ...ecosystems.map((e) => e.key)]),
-  ].sort();
+  const names = [...new Set([...baseModelKeys, ...legacyEcosystemKeys])].sort();
   const generation: Record<string, string[]> = {};
   for (const name of names) {
-    const types = modelTypes.filter((type) => isBaseModelGenerationSupported(name, type));
+    const types = modelTypes.filter((type) => isSupported(name, 'generation', type));
     if (types.length) generation[name] = types;
   }
-  // isTargetedBy (getResourceCanGenerate's hidden gate test), asked for every name and every
-  // ecosystem key: the keys an ecosystem target must hold to reach a version on that base model. A
-  // base model it is not asked about (not a record name) is never targeted by an ecosystem.
-  const ecosystemKeys = [...new Set(ecosystems.map((e) => e.key))].sort();
-  const noVersions = new Set<number>();
+  // targetBaseModels (what getResourceCanGenerate's hidden gate test reads an older rule as), asked
+  // for every older ecosystem key: the keys a rule without base models must hold to reach a version
+  // on that base model.
+  const ecosystemKeys = [...legacyEcosystemKeys].sort();
   const gateEcosystems: Record<string, string[]> = {};
   for (const name of names) {
     const keys = ecosystemKeys.filter((key) =>
-      isTargetedBy(
-        { id: 0, baseModel: name },
-        { versionIds: noVersions, ecosystems: new Set([key]) }
-      )
+      targetBaseModels({ ecosystems: [key] }).includes(name)
     );
     if (keys.length) gateEcosystems[name] = keys;
   }
@@ -72,16 +65,15 @@ export function buildFeedGoBaseModels() {
     modelTypes,
     generation,
     gateEcosystems,
-    modelLocked: names.filter((name) => isModelLockedBaseModel(name)),
+    modelLocked: names.filter((name) => isModelLocked(name)),
     // getModelsRaw's allowCommercialUse clause: getEffectiveCommercialUse turns these into [None].
     nonCommercial: [...nonCommercialBaseModels].sort(),
-    // getResourceCanGenerate's isBaseModelGenerationDisabled (model.getAssociatedResourcesCardData's
-    // canGenerate): a disabled base model, or ANY disabled generation override on it.
-    generationDisabled: names.filter((name) => isBaseModelGenerationDisabled(name)),
+    // getResourceCanGenerate's generation off switch (model.getAssociatedResourcesCardData's
+    // canGenerate): a disabled base model, or one whose generation row is switched off.
+    generationDisabled: names.filter((name) => isGenerationSwitchedOff(name)),
     matureRestrictedModels: [
       ...new Set(
-        baseModelRecords
-          .map((m) => m.name)
+        baseModelKeys
           .filter((name) => isMatureRestricted(name, 'models'))
           .map((name) => name.toLowerCase())
       ),

@@ -4,7 +4,7 @@ import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { constants } from '~/server/common/constants';
 import type { SongCover } from '~/server/services/post.service';
 import { downloadGeneratorImage } from '~/utils/generator-import';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { trpc } from '~/utils/trpc';
 
 export const SONG_COVER_ACCEPT = 'image/png,image/jpeg,image/webp';
@@ -99,7 +99,7 @@ export function useSongCoverUpload({
     if (file.size > maxSize)
       return setPhase({
         status: 'error',
-        message: `Images should not exceed ${formatBytes(maxSize)}`,
+        message: `Images should not exceed ${formatByteLimit(maxSize)}`,
         canRetry: false,
       });
     picked.current = file;

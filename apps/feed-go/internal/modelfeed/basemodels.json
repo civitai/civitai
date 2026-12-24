@@ -28,16 +28,23 @@
     "ACE Audio": [
       "Checkpoint"
     ],
-    "Ace": [
-      "Checkpoint"
-    ],
     "Anima": [
       "Checkpoint",
       "DoRA",
       "LORA",
       "LoCon"
     ],
+    "Anima Turbo": [
+      "Checkpoint",
+      "DoRA",
+      "LORA",
+      "LoCon"
+    ],
     "Boogu": [
+      "Checkpoint",
+      "LORA"
+    ],
+    "Boogu Turbo": [
       "Checkpoint",
       "LORA"
     ],
@@ -52,15 +59,15 @@
       "Checkpoint",
       "LORA"
     ],
+    "Ernie Turbo": [
+      "Checkpoint",
+      "LORA"
+    ],
     "Fibo 2.0": [
       "Checkpoint",
       "LORA"
     ],
     "Fibo 2.0 Turbo": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "Fibo2": [
       "Checkpoint",
       "LORA"
     ],
@@ -113,55 +120,7 @@
       "Checkpoint",
       "LORA"
     ],
-    "Flux1": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "Flux1Kontext": [
-      "Checkpoint"
-    ],
-    "Flux2": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "Flux2Klein_4B": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "Flux2Klein_4B_base": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "Flux2Klein_9B": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "Flux2Klein_9B_base": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "Flux3": [
-      "Checkpoint"
-    ],
-    "Flux3Klein": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "Flux3Klein_base": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "Flux3Video": [
-      "Checkpoint"
-    ],
-    "FluxKrea": [
-      "Checkpoint",
-      "LORA"
-    ],
     "Gemini Omni": [
-      "Checkpoint"
-    ],
-    "GeminiOmni": [
       "Checkpoint"
     ],
     "Grok": [
@@ -182,13 +141,6 @@
       "LORA"
     ],
     "Hunyuan Video": [
-      "LORA"
-    ],
-    "HyV1": [
-      "LORA"
-    ],
-    "Ideogram": [
-      "Checkpoint",
       "LORA"
     ],
     "Ideogram 4.5": [
@@ -223,18 +175,6 @@
     "Krea 3": [
       "Checkpoint"
     ],
-    "Krea2": [
-      "Checkpoint",
-      "DoRA",
-      "LORA",
-      "LoCon"
-    ],
-    "Krea3": [
-      "Checkpoint"
-    ],
-    "LTXV": [
-      "Checkpoint"
-    ],
     "LTXV 2.3": [
       "Checkpoint",
       "LORA"
@@ -247,15 +187,11 @@
       "Checkpoint",
       "LORA"
     ],
-    "LTXV23": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "LTXV25": [
-      "Checkpoint",
-      "LORA"
-    ],
     "Lens": [
+      "Checkpoint",
+      "LORA"
+    ],
+    "Lens Turbo": [
       "Checkpoint",
       "LORA"
     ],
@@ -267,12 +203,16 @@
       "LORA",
       "LoCon"
     ],
+    "MOSS Image Turbo": [
+      "Checkpoint",
+      "LORA",
+      "LoCon"
+    ],
     "MageFlow": [
       "Checkpoint"
     ],
-    "Ming": [
-      "Checkpoint",
-      "LORA"
+    "MageFlow Turbo": [
+      "Checkpoint"
     ],
     "Ming Image Design 0.1": [
       "Checkpoint",
@@ -289,32 +229,13 @@
     "MiniMax Music 3": [
       "Checkpoint"
     ],
-    "MiniMaxH3": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "MiniMaxH3Image": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "MiniMaxMusic3": [
-      "Checkpoint"
-    ],
-    "MossImage": [
-      "Checkpoint",
-      "LORA",
-      "LoCon"
-    ],
     "Muse Image": [
       "Checkpoint"
     ],
-    "MuseImage": [
+    "Muse Video": [
       "Checkpoint"
     ],
     "Nano Banana": [
-      "Checkpoint"
-    ],
-    "NanoBanana": [
       "Checkpoint"
     ],
     "NoobAI": [
@@ -340,10 +261,6 @@
       "Checkpoint",
       "LORA"
     ],
-    "PonyV7": [
-      "Checkpoint",
-      "LORA"
-    ],
     "Qwen": [
       "Checkpoint",
       "LORA"
@@ -355,17 +272,11 @@
       "Checkpoint",
       "LORA"
     ],
-    "Qwen 3": [
-      "Checkpoint"
-    ],
-    "Qwen2": [
-      "Checkpoint"
-    ],
-    "Qwen21": [
+    "Qwen 2.1 Turbo": [
       "Checkpoint",
       "LORA"
     ],
-    "Qwen3": [
+    "Qwen 3": [
       "Checkpoint"
     ],
     "SD 1.4": [
@@ -393,22 +304,6 @@
       "VAE"
     ],
     "SD 1.5 LCM": [
-      "Checkpoint",
-      "DoRA",
-      "LORA",
-      "LoCon",
-      "TextualInversion",
-      "VAE"
-    ],
-    "SD1": [
-      "Checkpoint",
-      "DoRA",
-      "LORA",
-      "LoCon",
-      "TextualInversion",
-      "VAE"
-    ],
-    "SDXL": [
       "Checkpoint",
       "DoRA",
       "LORA",
@@ -456,6 +351,9 @@
       "TextualInversion",
       "VAE"
     ],
+    "Seed Audio": [
+      "Checkpoint"
+    ],
     "Seedance": [
       "Checkpoint"
     ],
@@ -469,12 +367,6 @@
       "Upscaler"
     ],
     "Veo 3": [
-      "Checkpoint"
-    ],
-    "Veo3": [
-      "Checkpoint"
-    ],
-    "Vidu": [
       "Checkpoint"
     ],
     "Vidu Q1": [
@@ -519,45 +411,6 @@
     "Wan Video 3.0": [
       "Checkpoint"
     ],
-    "WanImage27": [
-      "Checkpoint"
-    ],
-    "WanVideo-22-I2V-A14B": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "WanVideo-22-T2V-A14B": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "WanVideo-22-TI2V-5B": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "WanVideo-25-I2V": [
-      "Checkpoint"
-    ],
-    "WanVideo-25-T2V": [
-      "Checkpoint"
-    ],
-    "WanVideo14B_I2V_480p": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "WanVideo14B_I2V_720p": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "WanVideo14B_T2V": [
-      "Checkpoint",
-      "LORA"
-    ],
-    "WanVideo27": [
-      "Checkpoint"
-    ],
-    "WanVideo30": [
-      "Checkpoint"
-    ],
     "YuE2": [
       "Checkpoint"
     ],
@@ -577,10 +430,16 @@
     "Anima": [
       "Anima"
     ],
+    "Anima Turbo": [
+      "Anima"
+    ],
     "AuraFlow": [
       "AuraFlow"
     ],
     "Boogu": [
+      "Boogu"
+    ],
+    "Boogu Turbo": [
       "Boogu"
     ],
     "Chroma": [
@@ -590,6 +449,9 @@
       "CogVideoX"
     ],
     "Ernie": [
+      "Ernie"
+    ],
+    "Ernie Turbo": [
       "Ernie"
     ],
     "Fibo 2.0": [
@@ -709,6 +571,9 @@
     "Lens": [
       "Lens"
     ],
+    "Lens Turbo": [
+      "Lens"
+    ],
     "Lumina": [
       "Lumina"
     ],
@@ -718,7 +583,13 @@
     "MOSS Image": [
       "MossImage"
     ],
+    "MOSS Image Turbo": [
+      "MossImage"
+    ],
     "MageFlow": [
+      "MageFlow"
+    ],
+    "MageFlow Turbo": [
       "MageFlow"
     ],
     "Ming Image Design 0.1": [
@@ -741,6 +612,9 @@
     ],
     "Muse Image": [
       "MuseImage"
+    ],
+    "Muse Video": [
+      "MuseVideo"
     ],
     "Nano Banana": [
       "NanoBanana"
@@ -785,6 +659,9 @@
       "Qwen2"
     ],
     "Qwen 2.1": [
+      "Qwen21"
+    ],
+    "Qwen 2.1 Turbo": [
       "Qwen21"
     ],
     "Qwen 3": [
@@ -947,6 +824,7 @@
   "modelLocked": [
     "ACE Audio",
     "Ernie",
+    "Ernie Turbo",
     "Flux 3 Video",
     "Flux.1 Kontext",
     "Flux.2 D",
@@ -964,36 +842,37 @@
     "HiDream",
     "HiDream-O1",
     "Hunyuan Video",
-    "Ideogram 4.0",
     "Ideogram 4.5",
     "Ideogram 4.6",
     "Kling",
     "Krea 3",
-    "LTXV",
     "LTXV 2.3",
     "LTXV 2.5",
     "LTXV2",
     "Lens",
+    "Lens Turbo",
     "MAI",
     "MageFlow",
+    "MageFlow Turbo",
     "Ming Image Design 0.1",
     "MiniMax Music 3",
     "Muse Image",
+    "Muse Video",
     "Nano Banana",
     "OpenAI",
     "Pony V7",
     "Qwen",
     "Qwen 2",
     "Qwen 2.1",
+    "Qwen 2.1 Turbo",
     "Qwen 3",
+    "Seed Audio",
     "Seedance",
     "Seedream",
     "Sonilo",
     "Veo 3",
     "Vidu Q1",
     "Wan Image 2.7",
-    "Wan Video",
-    "Wan Video 1.3B t2v",
     "Wan Video 14B i2v 480p",
     "Wan Video 14B i2v 720p",
     "Wan Video 14B t2v",
@@ -1015,7 +894,6 @@
     "Flux.3 Klein",
     "Flux.3 Klein-base",
     "Ideogram 4.0",
-    "Qwen 2.1",
     "Stable Cascade"
   ],
   "generationDisabled": [

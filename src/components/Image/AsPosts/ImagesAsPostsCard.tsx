@@ -1,3 +1,4 @@
+import dynamic from 'next/dynamic';
 import { imageStatsToReactionMetrics } from '~/components/Reaction/image-reaction-metrics';
 import { useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
 import type { ThemeIconProps } from '@mantine/core';
@@ -36,6 +37,7 @@ import { OnsiteIndicator } from '~/components/Image/Indicators/OnsiteIndicator';
 import { SponsoredBadge } from '~/components/Promotion/SponsoredBadge';
 import { ImageMetaPopover2 } from '~/components/Image/Meta/ImageMetaPopover';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
+import { FeedSongListProvider } from '~/components/Music/FeedSongList';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { Reactions } from '~/components/Reaction/Reactions';
@@ -53,6 +55,7 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { ImagesAsPostModel } from '~/server/controllers/image.controller';
 import { RemixMenu, isRemixMenuVisible } from '~/components/Image/Remix/RemixMenu';
 import { MoreLikeThisButton } from '~/components/Image/MoreLikeThisButton';
+import { MediaType } from '~/shared/utils/prisma/enums';
 import { isDefined } from '~/utils/type-guards';
 import { SimpleImageCarousel } from '~/components/SimpleImageCarousel/SimpleImageCarousel';
 import { Embla } from '~/components/EmblaCarousel/EmblaCarousel';
@@ -66,6 +69,11 @@ import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon
 import { ImagesAsPostsContextMenu } from '~/components/Image/ContextMenu/ImagesAsPostsContextMenu';
 import { ImpressionSentinel } from '~/components/TrackView/ImpressionSentinel';
 import { useTrackImpression } from '~/components/TrackView/useTrackImpression';
+
+// Only galleries with songs load the song slide and the player store it uses.
+const GallerySongSlide = dynamic(() =>
+  import('~/components/Image/AsPosts/GallerySong').then((m) => m.GallerySongSlide)
+);
 
 type ImagesAsPostsCardProps = {
   data: ImagesAsPostModel;
@@ -312,6 +320,21 @@ function ImagesAsPostsCardContent({ data }: { data: ImagesAsPostModel }) {
     e.stopPropagation();
   };
 
+  if (data.images.length === 1 && image.type === MediaType.audio)
+    return (
+      <>
+        <ImageMediaHat imageId={image.id} decoration={image.eventDecoration} />
+        <GallerySongSlide
+          image={image}
+          getDetailState={() => ({ imageId: image.id, images: [image] })}
+          style={imageMediaHatClearLeft(
+            showEventCosmetics ? image.eventDecoration : null,
+            inHatLayer
+          )}
+        />
+      </>
+    );
+
   return data.images.length === 1 ? (
     <ImageGuard2 image={image}>
       {(safe) => (
@@ -439,6 +462,23 @@ function PostCarouselSlide({
     e.preventDefault();
     e.stopPropagation();
   };
+
+  if (image.type === MediaType.audio)
+    return (
+      <>
+        <ImpressionSentinel impressions={[{ entityType: 'Image', entityId: image.id }]} />
+        <ImageMediaHat imageId={image.id} decoration={image.eventDecoration} />
+        <GallerySongSlide
+          image={image}
+          postId={postId}
+          getDetailState={() => ({ imageId: image.id, images: dialogImages, postTail })}
+          style={imageMediaHatClearLeft(
+            showEventCosmetics ? image.eventDecoration : null,
+            inHatLayer
+          )}
+        />
+      </>
+    );
 
   return (
     <ImageGuard2 image={image} connectType="post" connectId={postId}>
@@ -694,18 +734,29 @@ export function LazyPostImagesCarousel({
   // the normal in-flight case keeps the true count so the loaders show while fetching.
   const effectiveTotal = fetched || tailError ? loaded.length : total;
 
+  const slide = (image: ImagesAsPostModel['images'][number]) => (
+    <PostCarouselSlide
+      key={image.id}
+      image={image}
+      postId={postId}
+      dialogImages={loaded}
+      postTail={postTail}
+    />
+  );
+
   return (
     <PostImagesCarousel
       onIndexChange={handleIndexChange}
       slides={Array.from({ length: effectiveTotal }, (_, index) =>
         loaded[index] ? (
-          <PostCarouselSlide
-            key={loaded[index].id}
-            image={loaded[index]}
-            postId={postId}
-            dialogImages={loaded}
-            postTail={postTail}
-          />
+          index >= seed.length && loaded[index].type === MediaType.audio ? (
+            // The gallery's song list holds only the first slice of a post.
+            <FeedSongListProvider key={loaded[index].id} name="this post" images={loaded}>
+              {slide(loaded[index])}
+            </FeedSongListProvider>
+          ) : (
+            slide(loaded[index])
+          )
         ) : (
           <Center key={index} className="size-full">
             <Loader />

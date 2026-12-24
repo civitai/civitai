@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import type { GenerationCtx } from '~/shared/generation/context';
-import { ECO, ecosystemSettings } from '~/shared/constants/basemodel.constants';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { createVideoEnhancementStep } from '~/server/orchestrator/video-enhancement/video-enhancement';
 import { createStableDiffusionInput } from '~/server/services/orchestrator/form-graph/stable-diffusion.handler';
@@ -13,6 +12,7 @@ const OFFICIAL_REMACRI_VERSION = 3432055;
 const OFFICIAL_REMACRI_AIR = 'urn:air:other:upscaler:civitai:3022421@3432055';
 const RELAYVSR_VERSION = 3506190;
 const RELAYVSR_AIR = 'urn:air:other:diffusionmodel:civitai:3076433@3506190';
+const BRIA_VERSION = 3518863;
 
 const airs = {
   getOrThrow: (id: number) =>
@@ -33,7 +33,7 @@ async function hiresUpscalerInput(
 ) {
   const steps = await createStableDiffusionInput(
     {
-      ecosystem: 'SDXL',
+      surface: 'SDXL',
       workflow: 'img2img:hires-fix',
       model: { id: 1 },
       upscaler: { id: upscalerId },
@@ -96,6 +96,10 @@ describe('RelayVSR is the default image upscaler', () => {
     });
   });
 
+  it('standalone: a Bria Upscale Exact pick sends model "bria-upscale-exact"', () => {
+    expect(standaloneUpscalerInput(BRIA_VERSION)).toMatchObject({ model: 'bria-upscale-exact' });
+  });
+
   it('standalone: falls back to Remacri for a RelayVSR source over 2048x2048 pixels', () => {
     expect(standaloneUpscalerInput(RELAYVSR_VERSION, { width: 2048, height: 2048 })).toMatchObject({
       model: 'relayvsr',
@@ -125,12 +129,23 @@ describe('RelayVSR is the default image upscaler', () => {
   });
 });
 
-function parseUpscaler(workflow: string) {
+function parseUpscaler(
+  workflow: string,
+  upscalerId?: number,
+  size = { width: 1024, height: 1024 }
+) {
   const images = workflow.startsWith('img2img')
-    ? [{ url: 'https://example.test/a.png', width: 1024, height: 1024 }]
+    ? [{ url: 'https://example.test/a.png', ...size }]
     : undefined;
   const result = generationHub.parse(
-    { workflow, ecosystem: 'SDXL', model: { id: 1 }, prompt: 'a cat', images },
+    {
+      workflow,
+      surface: 'SDXL',
+      model: { id: 1 },
+      prompt: 'a cat',
+      images,
+      ...(upscalerId && { upscaler: { id: upscalerId, model: { type: 'Upscaler' } } }),
+    },
     EXT
   );
   if (!result.success) throw new Error(`parse failed: ${JSON.stringify(result.errors)}`);
@@ -143,6 +158,19 @@ describe('Hi-res Fix offers an upscaler picker', () => {
     expect(parseUpscaler('img2img:hires-fix')?.id).toBe(RELAYVSR_VERSION);
     expect(parseUpscaler('txt2img')).toBeUndefined();
     expect(parseUpscaler('img2img')).toBeUndefined();
+  });
+
+  it('keeps an upscaler pick its limits allow, and puts one they refuse back to RelayVSR', () => {
+    expect(parseUpscaler('txt2img:hires-fix', BRIA_VERSION)?.id).toBe(BRIA_VERSION);
+    expect(parseUpscaler('img2img:hires-fix', BRIA_VERSION)?.id).toBe(BRIA_VERSION);
+    const overPixelLimit = { width: 2049, height: 2048 };
+    expect(parseUpscaler('img2img:hires-fix', BRIA_VERSION, overPixelLimit)?.id).toBe(
+      RELAYVSR_VERSION
+    );
+    const underMinSide = { width: 200, height: 200 };
+    expect(parseUpscaler('img2img:hires-fix', BRIA_VERSION, underMinSide)?.id).toBe(
+      RELAYVSR_VERSION
+    );
   });
 
   it('sends the AIR of any other pick, Remacri included', async () => {
@@ -164,10 +192,5 @@ describe('Remacri stays the default upscaler elsewhere', () => {
       params: {},
     } as Parameters<typeof createVideoEnhancementStep>[0]);
     expect(step.input.upscaler?.model).toBe(OFFICIAL_REMACRI_AIR);
-  });
-
-  it('is the default model of the upscaler ecosystem', () => {
-    const settings = ecosystemSettings.find((s) => s.ecosystemId === ECO.Other);
-    expect(settings?.defaults?.model?.id).toBe(OFFICIAL_REMACRI_VERSION);
   });
 });

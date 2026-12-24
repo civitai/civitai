@@ -1,27 +1,29 @@
 ---
 name: add-generation-support
-description: Wire an existing ecosystem into the generation system. Adds generation support to basemodel.constants.ts, creates graph and handler files, and wires them into the ecosystem discriminator, workflow config, and router. Use after add-ecosystem when you need the ecosystem to show up in the generation form. Always checks @civitai/orchestration-client for ecosystem-specific types before writing the handler.
+description: Wire an existing base model into the generation system. Adds its generation and auction rows and sampling to the catalogue (data.ts) and its workflow lists, creates graph and handler files, and wires them into the output hub and the handler dispatch. Use after add-ecosystem when you need the base model to show up in the generation form. Always checks @civitai/orchestration-client for model-specific types before writing the handler.
 ---
 
 # Add Generation Support
 
-Wires an existing ecosystem (already defined in [basemodel.constants.ts](src/shared/constants/basemodel.constants.ts)) into the generation form. Requires the ecosystem, base model, license, and family to already exist — use the **add-ecosystem** skill first if any of those are missing.
+Wires a base model that already exists in the catalogue
+(`packages/civitai-shared/src/catalogue/explicit/data.ts`) into the generation form. Its `BM` id,
+`baseModel` row, licence, surface and fit rows must already exist: use the **add-ecosystem** skill
+first if any are missing.
 
 ## When to use
 
-- After `add-ecosystem` for a new provider
-- To re-enable generation for an ecosystem that was previously commented out
-- When adding a new graph/handler pair for an existing ecosystem that didn't have one
+- After `add-ecosystem` for a new base model
+- To re-enable generation for a base model whose generation row is switched off (`enabled: false`)
+- When adding a new graph/handler pair for a surface that didn't have one
 
 ## Prerequisites check
 
-Before starting, confirm the ecosystem exists in [basemodel.constants.ts](src/shared/constants/basemodel.constants.ts):
+Before starting, confirm in `data.ts`:
 
-- `ECO.<Name>` is defined
-- An `EcosystemRecord` exists in `ecosystems`
-- A `BaseModelRecord` exists in `baseModelRecords`
+- `BM.<Name>` is defined, with a `baseModel` row
+- its `surfaceId` names a `surface` row (the picker entry it is listed under)
 
-If any are missing, stop and direct the user to run `add-ecosystem` first.
+If either is missing, stop and direct the user to run `add-ecosystem` first.
 
 ## Workflow (interactive after research)
 
@@ -87,7 +89,7 @@ Based on research, pick the right shape:
 
 - **Single model, simple**: one `sliderDef` per parameter, one aspect ratio set. Seedance is a good reference.
 - **Multiple versions with same controls but different defaults**: use `createCheckpointGraph` with `versions.options`. Parameter defaults can vary via `ctx.model?.id` checks. Seedream is a reference.
-- **A version that runs only some workflows** (one does reference-to-video, another keyframes): give `checkpointDef` a per-workflow `versions.options` list and `defaultModelId`. In a `modelLocked` ecosystem the picker then hides the other versions and swaps a stale pick to that workflow's default, with no custom `correct`. When the user is gated from that default, `checkpointDef` falls back to the ecosystem default, which may not run the workflow, so the handler must still refuse a workflow/version pair it cannot serve (`createFlux3VideoInput`). Qwen (`image/qwen.graph.ts`) and Flux 3 Video (`flux3VideoVersionsFor`) are references.
+- **A version that runs only some workflows** (one does reference-to-video, another keyframes): give `checkpointDef` a per-workflow `versions.options` list and `defaultModelId`. On a `modelLocked` base model the picker then hides the other versions and swaps a stale pick to that workflow's default, with no custom `correct`. When the user is gated from that default, `checkpointDef` falls back to the base model's default, which may not run the workflow, so the handler must still refuse a workflow/version pair it cannot serve (`createFlux3VideoInput`). Qwen (`image/qwen.graph.ts`) and Flux 3 Video (`flux3VideoVersionsFor`) are references.
 - **Multiple versions with different capability sets**: use a computed `<name>Variant` discriminator and branch into separate subgraphs. Ernie is a reference — base has LoRAs, turbo doesn't.
 - **Model-dependent defaults on the same node key**: if both variants have `cfgScale` but different defaults, just declare each branch arm with its own `sliderDef` defaults. **Do NOT add a `.effect()` that calls `set('cfgScale', ...)` on variant change** — see "Don't use `.effect()` to reset slider values across variants" below.
 
@@ -96,7 +98,7 @@ Based on research, pick the right shape:
 Summarize:
 
 ```
-Adding generation support for: <EcosystemName>
+Adding generation support for: <base model key> (surface <SurfaceKey>)
 
 Graph: src/shared/form-graph/generation/<image|video|audio|model3d>/<name>.graph.ts
 - Versions: <list with IDs>
@@ -110,9 +112,14 @@ Handler: src/server/services/orchestrator/form-graph/<name>.handler.ts
 - Step type: <imageGen | videoGen>
 - Fixed params: sampler=<x>, scheduler=<y> (if applicable)
 
+Catalogue (data.ts):
+- generation row: modelTypes <list>, defaultVersionId <id>, modelLocked <bool>, apiOnly <bool>
+- sampling: <the graph's slider bands, or none>
+- auction row: <yes | no (model-locked)>
+- sampling mode rows: <none | turbo → <build>>
+
 Wiring:
-- basemodel.constants.ts: uncomment/add ecosystem support + settings
-- shared/generation/config/workflows.ts: add to <TXT2IMG_IDS | TXT2VID_IDS | etc.>
+- shared/generation/config/workflow-base-models.ts: add to <txt2img | img2img:edit | txt2vid | …>
 - <modality>/hub.graph.ts: add the branch arm
 - form-graph/index.ts: import, re-export, createStep case
 ```
@@ -123,34 +130,53 @@ Wait for confirmation.
 
 All files listed below are required edits. Make them in one pass.
 
-#### 5a. `src/shared/constants/basemodel.constants.ts`
+#### 5a. `packages/civitai-shared/src/catalogue/explicit/data.ts`
 
-Two sections:
-
-1. **`ecosystemSupport`** — add or uncomment the support entry. Use the right model types helper:
-   - `checkpointOnly` — most closed-source providers (Seedance, Seedream, Kling, etc.)
-   - `checkpointAndLora` — open models that allow community LoRAs (Flux, Wan, etc.)
-   - `fullAddonTypes` — SD family, Chroma (LoRA, DoRA, LoCon, TextualInversion)
-   - `loraOnly` — LoRA-only ecosystems
-   - `[ModelType.Checkpoint]` — explicitly checkpoint only (same as `checkpointOnly`)
-
-2. **`ecosystemSettings`** — add the default model config:
+1. **The generation row** in `baseModelSupport` (shape: `generationSupportSettingsSchema` in
+   `model.ts`):
    ```ts
    {
-     ecosystemId: ECO.<Name>,
-     defaults: {
-       model: { id: <default version ID> },
-       modelLocked: true,  // usually true for closed providers
-       engine: '<engine-string>', // optional — only if getBaseModelEngine needs it
-     },
+     baseModelId: BM.<Name>,
+     support: 'generation',
+     enabled: true,
+     modelTypes: ['Checkpoint', 'LORA'],
+     settings: { defaultVersionId: <default version ID>, modelLocked: false, apiOnly: true },
    },
    ```
+   - `modelTypes`: what it generates with. `['Checkpoint']` for closed providers (Seedance, Kling),
+     `['Checkpoint', 'LORA']` for open models that take community LoRAs (Flux, Wan), the SD set
+     (`['Checkpoint', 'LORA', 'DoRA', 'LoCon', 'VAE', 'TextualInversion']`) for SD-like models.
+   - `settings` omits a flag at its default, and **the defaults fail closed**: `modelLocked` is
+     `true` (only the default checkpoint generates) and `apiOnly` is `false` (runs on our workers,
+     so the self-hosted toggle switches it off). An API model sets `apiOnly: true`; a model with
+     several user-selectable checkpoints sets `modelLocked: false`. `experimental: true` warns in the
+     generator. `defaultFor` names the one base model the generator opens on per
+     output type; leave it alone.
+   - `defaultVersionId` is required on the base model its surface opens on (`defaultBaseModelId`),
+     when it generates checkpoints. A sibling on an existing surface may have none: it is reached by
+     picking one of its checkpoints.
+   - A base model generating like an existing one: print `supportLike(data, <new id>, BM.<Like>)`
+     (`authoring.ts`), which copies the rows without the default checkpoint, its lock and
+     `defaultFor`, and fill those in. The `pnpm exec tsx -e` command in `add-ecosystem` step 4.5
+     prints it the same way.
+   - There is no engine column: the handler names its engine.
+2. **`settings.sampling`** on the `baseModel` row: the steps and CFG sliders the graph shows at its
+   default version (`{ cfgScale: { min, max, default, step }, steps: { … } }`); none for an API
+   model with no sliders. `catalogue-sampling-parity.test.ts` checks it against the graph.
+3. **The auction row**, which lets its checkpoints be bid into the featured-checkpoints auction
+   (`canAuction`). Every base model that is not `modelLocked` has one, except the Other catch-all; a
+   locked one generates only its default checkpoint, so an auction would sell nothing.
+   ```ts
+   { baseModelId: BM.<Name>, support: 'auction', enabled: true, modelTypes: ['Checkpoint', 'LORA'], settings: null },
+   ```
+4. **Fit rows** are `add-ecosystem`'s; add any it left out now (its "The test").
 
-3. **`crossEcosystemRules`** (only if the ecosystem is cross-compatible with another) — add explicit rules for every directional pair that should allow cross-ecosystem LoRAs (or other addon types). See the "Cross-ecosystem compatibility" section below before writing any.
+#### 5b. `src/shared/generation/config/workflow-base-models.ts`
 
-#### 5b. `src/shared/generation/config/workflows.ts`
-
-- Add `ECO.<Name>` to the appropriate workflow array (`TXT2IMG_IDS`, `TXT2VID_IDS`, `EDIT_IMG_IDS`, `I2V_ONLY_IDS`, etc.)
+- Add `BM.<Name>` to the list of each workflow option it offers (`txt2img`, `img2img:edit`,
+  `txt2vid`, `img2vid`, `img2vid:first-last`, …). A list's first entry is the base model that
+  workflow opens on, so append unless it should become that default. A workflow absent from the file
+  is standalone (upscale, remove background) and offered everywhere.
 
 #### 5c. Create the graph file
 
@@ -179,8 +205,8 @@ version-to-model-string mapping.
 
 #### 5d. Register the graph
 
-Add it to that modality's `hub.graph.ts` as a `branch` arm — `[['<Name>'], <name>]` — placed with
-its family grouping.
+Add it to that modality's `hub.graph.ts` as a `branch` arm — `[['<Name>'], <name>]`, where `<Name>` is
+the surface key — placed with its family grouping.
 
 #### 5e. Create the handler file
 
@@ -192,9 +218,9 @@ import type { <EcosystemSpecificInputType>Writable } from '@civitai/orchestratio
 import { removeEmpty } from '~/utils/object-helpers';
 import { <name>VersionIds } from '~/shared/form-graph/generation/<modality>/<name>.graph';
 import { defineHandler } from '../handlers/handler-factory';
-import { resourcesToLoras, type EcosystemData } from './types';
+import { resourcesToLoras, type SurfaceData } from './types';
 
-export const create<Name>Input = defineHandler<EcosystemData<'<Name>'>, [<StepTemplateType>Writable]>(
+export const create<Name>Input = defineHandler<SurfaceData<'<Name>'>, [<StepTemplateType>Writable]>(
   (data, ctx) => {
     if (!data.aspectRatio) throw new Error('Aspect ratio is required');
 
@@ -229,31 +255,48 @@ case '<Name>':
   return create<Name>Input(data, handlerCtx);
 ```
 
-### 6. Typecheck
+### 6. Regenerate the feed-go snapshots
+
+The Go model feed answers `canGenerate` from a committed snapshot of the generation rows:
+
+```bash
+pnpm exec tsx scripts/feed-go-basemodels.ts
+```
+
+Go reads it only after a feed-go release (`pnpm run release:feed-go`, which needs the user's
+approval); until then it answers from the old snapshot.
+
+### 7. Typecheck and tests
 
 ```bash
 pnpm run typecheck
-pnpm exec vitest run --project 'unit*' src/server/services/orchestrator/__tests__/form-graph-step-input.test.ts src/server/services/orchestrator/form-graph/__tests__/data-discrimination.test.ts
+cd packages/civitai-shared && pnpm exec vitest run src/catalogue/explicit/__tests__ && cd ../..
+pnpm exec vitest run --project 'unit*' src/shared/utils/__tests__/catalogue-workflow-parity.test.ts src/shared/utils/__tests__/catalogue-sampling-parity.test.ts src/shared/form-graph/generation/__tests__/surface-arms.test.ts scripts/__tests__/feed-go-basemodels.schema-drift.test.ts
+pnpm exec vitest run --project 'unit*' src/server/services/orchestrator/__tests__/form-graph-step-input.test.ts
 ```
+
+`rules.test.ts` checks the rows (a locked row with no default, a surface opening on a base model
+with no default checkpoint, one `defaultFor` per output type); `catalogue-workflow-parity` that
+every generating base model is in a workflow list and only those; `catalogue-sampling-parity` that
+`settings.sampling` matches the graph; `surface-arms` that every generating surface reaches a hub
+arm under each workflow its base models offer.
 
 If there are errors, iterate until clean. Common failures:
 
-- **Ecosystem-specific type not found in @civitai/orchestration-client**: the orchestrator has not published it yet. Wait for a client release that has it rather than casting to a generic type.
-- **Discriminator value not in union**: verify the key in the modality's `hub.graph.ts` `branch` arm matches the case in `form-graph/index.ts` exactly (case-sensitive).
-- **Graph context missing a key**: the hub's shared fields (`prompt`, `enhancedCompatibility`) expect certain keys — don't redefine them in your ecosystem subgraph.
+- **Model-specific type not found in @civitai/orchestration-client**: the orchestrator has not published it yet. Wait for a client release that has it rather than casting to a generic type.
+- **Discriminator value not in union**: verify the key in the modality's `hub.graph.ts` `branch` arm matches the case in `form-graph/index.ts` exactly (case-sensitive): both are the surface key.
+- **Graph context missing a key**: the hub's shared fields (`prompt`, `enhancedCompatibility`) expect certain keys — don't redefine them in your subgraph.
 
-### 7. Verify in the form (optional but recommended)
+### 8. Verify in the form (optional but recommended)
 
 If a dev server is running (check via the `dev-server` skill), ask the user to:
-- Select the new ecosystem in the form
+- Select the new surface in the form
 - Verify controls render correctly
 - Verify the whatIf query returns without errors
 
 ## Post-onboarding: generation coverage & auction featurability (manual DB steps)
 
-Three DB tables are keyed off the constants **by string or version id** but are **not derived from them** — nothing reconciles them, so they must be hand-seeded. Miss one and the feature silently half-works (the generation form still lights up from the constants, so it *looks* done). This bit us with Anima and Krea 2. None of these tables are written by app code today; each needs a raw SQL INSERT run against each environment (preview → prod) per our manual-migration rule.
-
-See [docs/features/featured-auction-ecosystem-sync.md](docs/features/featured-auction-ecosystem-sync.md) for the full rationale and architecture; the essentials:
+Three DB tables are keyed by base model key, surface key or version id but are **not derived from the catalogue** — nothing reconciles them until the catalogue moves to Postgres (step 8 of `docs/catalogue-integration-plan.md`), so they must be hand-seeded. Miss one and the feature silently half-works (the generation form still lights up from the catalogue, so it *looks* done). This bit us with Anima and Krea 2. None of these tables are written by app code today; each needs a raw SQL INSERT run against each environment (preview → prod) per our manual-migration rule.
 
 ### 0. First: which branch of `GenerationCoverage` covers this version — and under which rule?
 
@@ -269,7 +312,7 @@ See [docs/features/featured-auction-ecosystem-sync.md](docs/features/featured-au
 
 Branch 3 is where the two rules part. Under `coveredNext` a checkpoint needs a scanned **SafeTensor** weight file, because the loader serves nothing else; under `covered` it needs a `CoveredCheckpoint` row instead. The file-format test differs too: `covered` excludes Diffusers for every type, `coveredNext` accepts it for everything but checkpoints. Branches 1 and 2 are identical under both.
 
-⚠️ **The view does not know about `modelLocked`, and a covered checkpoint there is still not generatable.** `isGenerationEligible` holds a Checkpoint on a `modelLocked` ecosystem to the LIVE column whichever rule is live, because `createCheckpointGraph` rewrites any foreign checkpoint id back to the workflow default — server parse included — so it could never reach the orchestrator. Branch 2 — an `EcosystemCheckpoints` row — is on the live column, so an ecosystem's own default checkpoints are unaffected however locked it is, as is an auction winner (branch 3 under the live rule). Do not add a coverage row expecting it to make a community checkpoint generatable on such an ecosystem.
+⚠️ **The view does not know about `modelLocked`, and a covered checkpoint there is still not generatable.** `isGenerationEligible` holds a Checkpoint on a `modelLocked` base model (`isModelLocked`) to the LIVE column whichever rule is live, because `createCheckpointGraph` rewrites any foreign checkpoint id back to the workflow default — server parse included — so it could never reach the orchestrator. Branch 1 (an `EcosystemCheckpoints` row) is on the live column, so a base model's own default checkpoints are unaffected however locked it is, as is an auction winner (branch 3 under the live rule). Do not add a coverage row expecting it to make a community checkpoint generatable on such a base model.
 
 `GenerationBaseModel` is consulted by **branch 3 only**. For a file-less API model the row is inert — correct to add for the future, but it is not what makes the model generatable, so don't stop there and assume you're done.
 
@@ -277,7 +320,7 @@ Branch 3 is where the two rules part. Under `coveredNext` a checkpoint needs a s
 
 ### 1a. `EcosystemCheckpoints` — covers a specific VERSION unconditionally
 
-Keyed by `ModelVersion.id`, not by base model or ecosystem. Needed when the version has no files and is `usageControl = 'Generation'` (branch 2 won't fire). `name` is a free-text label with no behaviour attached — match the base model display name.
+Keyed by `ModelVersion.id`, not by base model. Needed when the version has no files and is `usageControl = 'Generation'` (branch 2 won't fire). `name` is a free-text label with no behaviour attached — match the base model display name.
 
 ```sql
 INSERT INTO "EcosystemCheckpoints" (id, name) VALUES (3207633, 'Qwen 3') ON CONFLICT (id) DO NOTHING;
@@ -285,7 +328,7 @@ INSERT INTO "EcosystemCheckpoints" (id, name) VALUES (3207633, 'Qwen 3') ON CONF
 
 **This is an unconditional override.** Branch 1 has neither a status check nor a PoI guard, so the version stays covered even if it's later unpublished or the model is flagged. That cuts both ways: it's the only way to exercise generation against a **Draft** version pre-publish, and it's a footgun if you expected coverage to track publish state. When the version is `ExternalGeneration`, prefer letting branch 2 handle it — publishing is then the only step, and unpublishing correctly revokes coverage.
 
-**A generator default must not depend on its model's licence.** Any version you set as `ecosystemSettings[].defaults.model.id`, as a graph's `defaultModelId`, or as `DEFAULT_UPSCALER` that is not `ExternalGeneration` gets an `EcosystemCheckpoints` row, even when it has files and branch 3 already covers it. Branch 3 requires `RentCivit` in `Model.allowCommercialUse`, so a licence edit — through the app or raw SQL — would take every user's default out of generation. The default upscaler went down for about 12 hours that way on 2026-12-07.
+**A generator default must not depend on its model's licence.** Any version you set as a generation row's `defaultVersionId`, as a graph's `defaultModelId`, or as `DEFAULT_UPSCALER` that is not `ExternalGeneration` gets an `EcosystemCheckpoints` row, even when it has files and branch 3 already covers it. Branch 3 requires `RentCivit` in `Model.allowCommercialUse`, so a licence edit — through the app or raw SQL — would take every user's default out of generation. The default upscaler went down for about 12 hours that way on 2026-12-07.
 
 Note that sibling versions on one model page routinely land on **different branches** (e.g. Qwen Image 2.0 via branch 1, 3.0 via branch 2; Seedance 2.0 via branch 1, 2.0 Mini via branch 2). That's expected, not drift.
 
@@ -293,18 +336,19 @@ Note that sibling versions on one model page routinely land on **different branc
 
 One of branch 3's inputs is a plain list of base-model strings in `GenerationBaseModel`. A new base model that isn't in this list is **not generatable** even with full form support (this is what silently broke Krea 2).
 
-- **`baseModel` must equal the base model *display name*** (`ModelVersion.baseModel`), e.g. `'Krea 2'`, `'Anima'` — **not** the ecosystem key.
+- **`baseModel` must equal the base model's `key`** (what `ModelVersion.baseModel` stores), e.g. `'Krea 2'`, `'Anima'` — **not** its surface key (`Krea2`).
+- It is for hosted weights: once the catalogue is in Postgres the table is derived from the enabled generation rows that are not `apiOnly`, so add a row for exactly those.
 
 ```sql
 INSERT INTO "GenerationBaseModel" ("baseModel") VALUES ('Krea 2') ON CONFLICT DO NOTHING;
 ```
 
-### 2. `AuctionBase` — makes an ecosystem FEATURABLE in auctions (only if it should be a paid featured surface)
+### 2. `AuctionBase` — makes a surface's add-ons FEATURABLE in auctions (only if it should be a paid featured surface)
 
-`AuctionBase` is the FK anchor for `Auction`/`Bid`/`BidRecurring` (Buzz money + history) and holds runtime economics. **There is no `createAuctionBase` mutation** — a new ecosystem's auction can only be created by raw SQL INSERT today. This is a **deliberate, product-gated step, not automatic**: *generatable ≠ should be featured*. Skip it for video / `modelLocked` / experimental ecosystems unless product wants a paid featured auction for them. Admins tune `active`/`minPrice`/`quantity` afterward via `updateAuctionBase` at [moderator/auctions.tsx](src/pages/moderator/auctions.tsx) (no deploy).
+`AuctionBase` is the FK anchor for `Auction`/`Bid`/`BidRecurring` (Buzz money + history) and holds runtime economics. **There is no `createAuctionBase` mutation** — a new add-on auction can only be created by raw SQL INSERT today. This is a **deliberate, product-gated step, not automatic**: *generatable ≠ should be featured*. Skip it for video / `modelLocked` / experimental base models unless product wants a paid featured auction for them. Admins tune `active`/`minPrice`/`quantity` afterward via `updateAuctionBase` at [moderator/auctions.tsx](src/pages/moderator/auctions.tsx) (no deploy). Checkpoints are not auctioned here: the catalogue's auction row (step 5a) admits them to the featured-checkpoints auction.
 
-- **`ecosystem` must equal the ecosystem *key*** (`'Anima'`, `'Krea2'`, `'ZImageTurbo'`) — what `getBaseModelGroup(baseModel)` returns and what the feature button matches against. **Not** the display name.
-- **Don't touch the two sentinel rows:** `ecosystem = NULL` (Featured Checkpoints) and `ecosystem = 'Misc'` are hand-managed, not per-ecosystem.
+- **`ecosystem` must equal the surface key** (`'Anima'`, `'Krea2'`), or a base model key for an auction of that base model alone (`'ZImageTurbo'`). The bid button sends an add-on to the auction keyed by its base model, else by its surface (`getAddonAuctionKeys`); a key that is both is read as the surface. **Not** the display name.
+- **Don't touch the two sentinel rows:** `ecosystem = NULL` (Featured Checkpoints) and `ecosystem = 'Misc'` are hand-managed, not per-surface.
 - Conventions from existing rows: `type = 'Model'`, default economics `quantity 40, minPrice 100, runForDays 1, validForDays 1, active true`; `name = 'Featured Resources - <displayName>'`; `slug = 'featured-resources-<keylowercased>'` (e.g. key `Krea2` → slug `featured-resources-krea2`).
 
 ```sql
@@ -324,46 +368,14 @@ WHERE ab.ecosystem = 'Krea2';
 
 Surface every INSERT above to the user as SQL that needs to be applied manually to each environment — do not assume they auto-run. State which coverage branch you determined applies, so the reader can check your reasoning rather than just running the SQL.
 
-## Cross-ecosystem compatibility
+## Add-ons across base models: fit rows
 
-Cross-ecosystem compatibility (e.g. "Pony LoRAs work on Illustrious checkpoints") is driven **entirely by explicit entries in `crossEcosystemRules`** in [basemodel.constants.ts](src/shared/constants/basemodel.constants.ts). The `parentEcosystemId` relationship does **not** infer compatibility — it exists solely for identity (AIR URN ecosystem, classification) and for support/defaults inheritance.
-
-This is a deliberate separation because `parentEcosystemId` serves identity concerns that are unrelated to compat. For example, `Flux2Klein_9B` / `Flux2Klein_9B_base` / `Flux2Klein_4B` / `Flux2Klein_4B_base` all declare `parentEcosystemId: ECO.Flux2` so their AIRs emit `urn:air:flux2:...`, but their architectures are distinct and LoRAs do NOT cross between the variants.
-
-### When to add rules
-
-Add explicit rules whenever you expect cross-ecosystem LoRAs (or other addon types) to work. Common patterns:
-
-- **Parent ↔ child ecosystems** (bidirectional, both rules required):
-
-  ```ts
-  { sourceEcosystemId: ECO.Parent, targetEcosystemId: ECO.Child, supportType: 'generation', modelTypes: [...], support: 'partial' },
-  { sourceEcosystemId: ECO.Child, targetEcosystemId: ECO.Parent, supportType: 'generation', modelTypes: [...], support: 'partial' },
-  ```
-
-- **Sibling ecosystems** (both directions between each pair, e.g. Pony ↔ Illustrious ↔ NoobAI is 6 rules)
-- **Unidirectional compat** (e.g. base model LoRAs work on distilled variant but not reverse — add only the supported direction)
-
-### Which `modelTypes` list to use
-
-- `[ModelType.LORA]` — most common; LoRAs trained on one variant work on another
-- `sdxlCrossAddonTypes` — for SDXL parent↔child (includes VAE, TextualInversion, LoRA variants)
-- `sdxlSiblingAddonTypes` — for SDXL sibling↔sibling (excludes VAE)
-- Custom array — for ecosystem-specific cases (e.g. `[ModelType.TextualInversion]` for SD1→SDXL)
-
-### The target-root fallback
-
-`getGenerationSupport` has a fallback: if no direct rule matches, it retries using the checkpoint ecosystem's root (via `parentEcosystemId` chain). This means **one rule targeting a root ecosystem covers all its children**. Example: `SD1 TextualInversion → SDXL` automatically extends to Pony, Illustrious, and NoobAI.
-
-Use this to avoid combinatorial rule duplication, but **be aware**: adding a rule that targets a root ecosystem (e.g. `targetEcosystemId: ECO.Flux2`) would apply it to every child (Flux2Klein variants included) — even if that wasn't the intent. When unsure, prefer explicit per-child rules.
-
-### Checklist when adding a new ecosystem with cross-compat
-
-1. Identify each cross-compatible peer ecosystem.
-2. For each pair, add rules in the correct direction(s).
-3. Pick the appropriate `modelTypes` set — don't default to "all" without checking what actually works.
-4. If children share a root and ALL children should support the same cross rule, target the root to avoid duplication. Otherwise list each child.
-5. If the ecosystem has `parentEcosystemId` purely for identity (not compat — like Flux2Klein variants), add explicit cross rules (if any) only for the pairs that truly work — **do not rely on the parent chain**.
+Whether add-ons made for one base model work on another ("Pony LoRAs on Illustrious checkpoints") is
+a `fit` row in `data.ts` and nothing else: one row per direction and model type, `full`, `partial`
+or `none`. A shared surface, family or AIR segment implies nothing: the Flux.2 Klein variants share
+the `flux2` AIR segment and one surface, and their LoRAs do not cross. `add-ecosystem` ("The test")
+writes them; the generator acts on a row only where the add-on's base model generates that type and
+the checkpoint's generates at all (`addonLevel`), so rows for off-site use stay.
 
 ## Gotchas
 
@@ -432,6 +444,40 @@ import { perModelSlider } from '../shared';
 
 Skip this if the variants share the same slider ranges (e.g. version bumps with identical capabilities) — there's nothing to trample in that case.
 
+### Sampling modes and few-step builds
+
+Read this when the model ships a turbo (lightning, hyper, LCM) **checkpoint**, or a LoRA that
+switches a normal checkpoint to few-step sampling. Background: `docs/basemodel-catalogue-design.md`,
+decisions 5 and 6.
+
+- **A few-step checkpoint is its own base model** ("<Name> Turbo"), added with `add-ecosystem` on its
+  source's surface, with its own band in `settings.sampling`, a generation row whose
+  `defaultVersionId` is its first version, and a `partial` LoRA fit row from the source (nothing
+  back). A turbo checkpoint version still filed under the full base model's label, which the graph
+  gives its own sliders by version id, also needs a `FEW_STEP_BUILDS` entry in
+  `src/shared/form-graph/generation/few-step-builds.ts`, written with the graph's version
+  constants; `catalogue-sampling-parity.test.ts` checks the build opens on its first version.
+- **A sampling mode is a `baseModelSamplingMode` row** in `data.ts`,
+  `{ baseModelId: BM.<Source>, mode: 'turbo', buildId: BM.<Source>Turbo, defaultLoraVersionId? }`:
+  a LoRA of that mode on the base model's checkpoints samples with the build's band, under the
+  LoRA's own band where its uploader set one. `defaultLoraVersionId` is the LoRA version the option
+  starts on when neither the user's last pick nor the checkpoint names one. Without a row, the
+  version editor offers no mode for that base model's LoRAs and the server refuses one.
+- **`rules.test.ts` checks the row:** one row per base model and mode, the build has a band, and a
+  fit row offers the base model's add-ons on the build.
+- **The generator shows the option only on graphs that mount the shared block:**
+  `samplingModeBlock` and `samplingModeSlider` (Anima), or `comfyResourceBlock` (MOSS Image,
+  Fibo 2.0), all from `src/shared/form-graph/generation/sampling-mode.ts`. On those graphs the plain
+  resource picker hides every sampling mode LoRA. A graph without the block shows no option.
+- 🔴 **A sibling with no default checkpoint is checked against the wrong sliders, silently.**
+  `catalogue-sampling-parity.test.ts` reads a base model's sliders from its graph at its
+  `defaultVersionId`, else at its surface default's, in the first workflow that keeps that
+  checkpoint (Fibo 2.0's txt2img swaps Edit Turbo back to Dev). Where the graph gives the sibling
+  its own sliders by version id, that reads the default's band, and a band copied from the default
+  passes: Fibo 2.0 Turbo once carried Dev's steps 4–60 that way. Give such a base model a
+  `defaultVersionId` (as Krea 2 Turbo has) or a `FEW_STEP_BUILDS` entry, and write its band from
+  its own version.
+
 ## Common patterns reference
 
 | Pattern | Reference file |
@@ -449,7 +495,7 @@ Skip this if the variants share the same slider ranges (e.g. version bumps with 
 - **Always check `@civitai/orchestration-client` first.** Skipping this step leads to hand-rolled types that drift from the orchestrator API.
 - **`engine` string conventions**: `'comfy'` uses a separate `ecosystem` field; most other engines (`'sdcpp'`, `'seedance'`, `'vidu'`, etc.) use the engine string directly.
 - **Sampler/scheduler**: if the provider recommends a single fixed sampler+scheduler, hardcode them in the handler rather than creating UI controls. Simpler UX and avoids bad user choices.
-- **Model-locked ecosystems**: set `modelLocked: true` in `ecosystemSettings.defaults` unless the ecosystem has multiple user-selectable checkpoints. This is **not** only a form setting — `isGenerationEligible` reads the same flag through `isModelLockedBaseModel` and holds every Checkpoint on the ecosystem to the LIVE coverage column, so the staged expansion stops making community checkpoints there generatable or loadable (an `EcosystemCheckpoints` row or an auction win still does). Clearing the flag restores them on the next request. Nothing else to update: no migration, no view change, no backfill.
+- **Model-locked base models**: a generation row is `modelLocked` unless its settings say `modelLocked: false`, which a base model with several user-selectable checkpoints needs. This is **not** only a form setting — `isGenerationEligible` reads the same flag through `isModelLocked` and holds every Checkpoint on the base model to the LIVE coverage column, so the staged expansion stops making community checkpoints there generatable or loadable (an `EcosystemCheckpoints` row or an auction win still does). Clearing the flag restores them on the next request. Nothing else to update: no migration, no view change, no backfill.
 - **Aspect ratio source**: prefer HuggingFace model card recommended resolutions over round-number guesses. They affect output quality significantly.
 - **~1M-pixel diffusion models (SDXL-style bucketing)**: don't write a bucket list. Use `SDXL_FULL_AR` (from `../defs`) — the nine SDXL buckets 21:9 → 9:21 with a 3:2 / 1:1 / 2:3 first row. Before you do, read the width/height attributes on the engine's input class in `civitai-orchestration` (`Grains.Abstractions/Workflows/Steps/ImageGen/**`): the comfy inputs take `[Range(64, 2048)] [DivisibleBy(16)]`, so all nine fit, but a provider API can be tighter — BFL's `flux1-pro` caps each side at 1440, so Flux.1 Pro uses `FLUX1_PRO_AR`, which drops 21:9 and 9:21. Any ratio that fits the engine's limits is valid; the buckets are about quality, not acceptance.
 - **Custom width × height**: the `SDXL_FULL_AR*` / `FLUX1_PRO_AR` defs carry `custom` limits from `generation.constants.ts` (SD1 passes `sd1CustomDimensionLimits` itself in `sd.graph.ts`), which add a "Custom" entry to the picker. A request opts in with `value: CUSTOM_ASPECT_RATIO` and is fitted by `fitCustomDimensions` (step, side range, area and ratio caps) in the def's `input` and `correct` — so the server enforces it on every parse. Pick the group from what the model's authors document, not from what the engine accepts: `sdxlCustomDimensionLimits` / `SDXL_FULL_AR` (~1 MP: warn past 1 MP, cap 1536²), `twoMegapixelCustomDimensionLimits` / `SDXL_FULL_AR_2MP` (documented to ~2 MP: warn past 2), `fourMegapixelCustomDimensionLimits` / `SDXL_FULL_AR_4MP` (documented to ~4 MP). MP is `MEGAPIXEL` = 1024² px, and **no image may pass 4 MP = 2048²** — a product rule. `maxArea` is enforced; `recommendedArea` only warns. The Custom segment opens `CustomDimensionsModal`: its sliders grey what `sideRange` rules out, and its ratio buttons (`atRatio`) change the shape at the current pixel count. An ecosystem without `custom` snaps a custom value to its nearest bucket. Users can save custom sizes (`GenerationSizePreset`): one list per user, offered on every model whose limits accept a size unchanged and greyed out where they don't, so a new limits object needs nothing extra; add it to `allCustomDimensionLimits` so the server accepts sizes only it allows.

@@ -105,6 +105,7 @@ import {
   type CrucibleReviewCheck,
 } from '~/shared/constants/crucible.constants';
 import type { VideoMetadata } from '~/server/schema/media.schema';
+import { probeVideoDimensions } from '~/server/services/video-dimensions';
 import { asOrdinal, formatDuration } from '~/utils/number-helpers';
 import {
   crucibleDetailSelect,
@@ -2645,6 +2646,8 @@ export const createCrucibleEntryPost = async ({
 const CANNOT_ENTER_OWN_CRUCIBLE = "You can't enter a crucible you created";
 const UPLOAD_PROCESSING_FAILED_MESSAGE =
   'Processing this upload failed. Upload it again, or try again later.';
+const CLIP_LENGTH_UNKNOWN_MESSAGE =
+  "We couldn't read this video's length, so it can't be entered in a crucible with a length limit. Try again later, or enter a different video.";
 
 export type CrucibleEntryIneligibleReason =
   | 'created-before-start'
@@ -3047,6 +3050,7 @@ export const submitEntry = async ({
         nsfwLevel: true,
         modelRestricted: true,
         meta: true,
+        url: true,
         metadata: true,
         createdAt: true,
         ingestion: true,
@@ -3108,7 +3112,12 @@ export const submitEntry = async ({
       );
     }
 
-    const clipSeconds = (image.metadata as VideoMetadata | null)?.duration ?? null;
+    let clipSeconds = (image.metadata as VideoMetadata | null)?.duration ?? null;
+    // Some files (fragmented MP4s among them) scan without a duration.
+    if (clipSeconds == null && crucible.maxClipSeconds != null && image.type === MediaType.video) {
+      clipSeconds = (await probeVideoDimensions(image.url))?.duration ?? null;
+      if (clipSeconds == null) return throwBadRequestError(CLIP_LENGTH_UNKNOWN_MESSAGE);
+    }
     if (!clipLengthAllowed(clipSeconds, crucible.maxClipSeconds)) {
       return throwBadRequestError(
         `Entries in this crucible can be at most ${formatDuration(

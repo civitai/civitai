@@ -261,7 +261,7 @@ export function VotableTag({
 
   if (isVoting) {
     badge = (
-      <HoverCard withArrow width={300} shadow="md" openDelay={500}>
+      <HoverCard withArrow width={300} shadow="md" openDelay={500} withinPortal>
         <HoverCard.Target>{badge}</HoverCard.Target>
         <HoverCard.Dropdown>
           <Text c="yellow" fw={500}>

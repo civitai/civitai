@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { baseQuerySchema } from '~/server/schema/base.schema';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 import { MediaType } from '~/shared/utils/prisma/enums';
 
 export const SEMANTIC_QUERY_MAX_LENGTH = 500;
@@ -25,7 +25,7 @@ const feedFilterFields = {
   // By name, as the image search URLs and pickers carry them; resolved to ids on the server.
   tagNames: z.string().trim().min(1).array().max(20).optional(),
   excludedTagIds: z.number().int().array().max(50).optional(),
-  baseModels: z.string().array().max(baseModels.length).optional(),
+  baseModels: z.string().array().max(baseModelKeys.length).optional(),
   // Images made with any of these model versions (behind `imageSearchResources`).
   modelVersionIds: z.number().int().positive().array().max(MAX_SEARCH_MODEL_VERSIONS).optional(),
   types: z.enum(MediaType).array().optional(),
@@ -96,6 +96,7 @@ export const imageSearchUploadSearchSchema = baseQuerySchema.extend({
   ...feedFilterFields,
   uploadId: z.string().uuid(),
   uploadUrl: z.string().max(2048),
+  includeProfilePictures: z.boolean().optional(),
   limit: z.number().int().min(1).max(100).default(SEMANTIC_SEARCH_PAGE_SIZE),
   cursor: z.number().int().min(0).optional(),
 });

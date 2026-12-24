@@ -11,6 +11,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
@@ -354,7 +355,7 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	raw := RawInput{
 		Take: in.Limit, Cursor: in.Cursor, Archived: in.Archived, DisablePoi: true, TargetUserID: target, TagID: tagID,
 		Types: in.Types, BaseModels: in.BaseModels, Sort: in.Sort, Period: in.Period, PeriodMode: in.PeriodMode,
-		IDs: in.IDs, EarlyAccess: in.EarlyAccess, BrowsingLevel: level,
+		IDs: in.IDs, IDsRefused: in.idsRefused, EarlyAccess: in.EarlyAccess, BrowsingLevel: level,
 		AllowCommercialUse: in.AllowCommercialUse, PaidAccess: in.PaidAccess, SupportsGeneration: in.SupportsGeneration,
 		HidePaid: in.HidePaid, OnSale: in.OnSale, CheckpointType: in.CheckpointType, FileFormats: in.FileFormats,
 		ModelVersionIDs: in.ModelVersionIDs, Availability: in.Availability,
@@ -383,7 +384,9 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 			// No hit is no result (runModelSearch's noTextMatches): Node's statement then carries no
 			// id clause and its rows are discarded, so it is not sent here. Otherwise `ids:
 			// searchIds`, no cursor and no skip: the search's offset is the page.
-			raw.IDs, raw.Cursor = text.ids, ""
+			// The handler's own `ids` are not read with a text query (`ids: query ? searchIds :
+			// queryIds`): one the database would refuse refuses nothing here.
+			raw.IDs, raw.IDsRefused, raw.Cursor = text.ids, false, ""
 			page, _, omitted, err := d.listPage(ctx, req, in, raw, level, origin, text.ids)
 			if err != nil {
 				return nil, err
@@ -486,6 +489,22 @@ type textPage struct {
 	cursor string
 }
 
+// ErrSearchBusy is a text query whose search the guard refused (ErrSearchRejected): the
+// `v1-models-query` hand-back, marked with the handler's transient-search 503 when answerBusy
+// (Config.AnswerSearchBusy). Node made its search, and answered a transient failure of it with that
+// 503 (`Cache-Control: no-store`, `Retry-After: 2`, overriding every earlier Cache-Control); the
+// deleted handler cannot make it now.
+func ErrSearchBusy(answerBusy bool) error {
+	fb := fallback.New("v1-models-query")
+	if !answerBusy {
+		return fb
+	}
+	return nodeanswer.Wrap(fb, nodeanswer.Answer{
+		Kind: nodeanswer.V1ModelsSearchOverloaded, Status: 503, Body: []byte(nodeanswer.SearchOverloadedBody),
+		CacheControl: "no-store", RetryAfter: "2",
+	})
+}
+
 // searchPage runs the request's text search for limit hits from offset. A failed search falls back
 // (`v1-models-query-search-failed`): Node makes its own call and answers it (a 503 on a brownout). A
 // search the guard rejected (ErrSearchRejected: the circuit open, the concurrency cap reached) was
@@ -500,7 +519,7 @@ func (d *Deps) searchPage(ctx context.Context, in *ListInput, level, offset, lim
 			return nil, ctx.Err()
 		}
 		if errors.Is(err, ErrSearchRejected) {
-			return nil, fallback.New("v1-models-query")
+			return nil, ErrSearchBusy(d.Config.AnswerSearchBusy)
 		}
 		return nil, fallback.New("v1-models-query-search-failed")
 	}

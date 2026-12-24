@@ -134,6 +134,14 @@ describe('quoteAction', () => {
     expect(runs.quoteRun).toHaveBeenCalledWith(DEPS, 3, 'prompts', null);
   });
 
+  it('passes a chosen model as a draft on its own', async () => {
+    await quoteAction(event({ setId: '3', prompts: '{}', model: ' model-b ' }), 'prompts');
+    expect(runs.quoteRun).toHaveBeenCalledWith(DEPS, 3, 'prompts', {
+      prompts: {},
+      model: 'model-b',
+    });
+  });
+
   it('refuses a blank draft prompt before quoting', async () => {
     const blank = { ...DRAFT, prompts: JSON.stringify({ 'label:scam': '  ' }) };
     expect(await quoteAction(event(blank), 'prompts')).toMatchObject({ status: 400 });

@@ -203,6 +203,7 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   DonationGoal: { subject: ['userId'] },
   Donation: { subject: ['userId'] },
   Appeal: { subject: ['userId'], staff: ['resolvedBy'] },
+  GenerationDispute: { subject: ['userId'], staff: ['resolvingById', 'resolvedById'] },
   Bid: { subject: ['userId'] },
   BidRecurring: { subject: ['userId'] },
   NewOrderPlayer: { subject: ['userId'] },

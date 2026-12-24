@@ -9,8 +9,6 @@ import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFeedBrowsingLevel } from '~/components/BrowsingLevel/useFeedBrowsingLevel';
 import type { GetInfiniteImagesInput } from '~/server/schema/image.schema';
-import { useIsomorphicLayoutEffect } from '~/hooks/useIsomorphicLayoutEffect';
-import { useResizeObserver } from '~/hooks/useResizeObserver';
 import { useScrollToTopOnChange } from '~/hooks/useScrollToTopOnChange';
 import { EndOfFeed } from '~/components/EndOfFeed/EndOfFeed';
 import { SearchRetryBanner } from '~/components/EndOfFeed/SearchRetryBanner';
@@ -25,9 +23,8 @@ import { InViewLoader } from '~/components/InView/InViewLoader';
 import type { MasonryRenderItemProps } from '~/components/MasonryColumns/masonry.types';
 import { getImagesSpanMaxHeight } from '~/components/Image/Infinite/images-span';
 import { MasonryColumnsVirtual } from '~/components/MasonryColumns/MasonryColumnsVirtual';
-import { MASONRY_GAP } from '~/components/MasonryColumns/masonry.utils';
 import { VirtualList } from '~/components/MasonryColumns/VirtualList';
-import { SONG_CARD_TEXT_HEIGHT, SONG_COVER_RATIO } from '~/components/Music/song-card.constants';
+import { FeedWidth, SONG_CARD_COVER, songCardHeight } from '~/components/Music/song-masonry';
 import { FeedSongsProvider, SongListNameProvider } from '~/components/Music/FeedSongList';
 import { useShowGalleryCreators } from '~/providers/BrowserSettingsProvider';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -68,29 +65,6 @@ import { removeEmpty } from '~/utils/object-helpers';
 import { queryClient, trpc } from '~/utils/trpc';
 import { backoffDelay } from '~/utils/backoff';
 
-const SONG_CARD_COVER = { width: 1000, height: 1000 * SONG_COVER_RATIO };
-// `MasonryColumnsVirtual` draws a lone column up to `max-w-[450px]` but sizes its items at the
-// column width.
-const SINGLE_COLUMN_MAX_WIDTH = 450;
-
-/** At the drawn width when the feed has one column, so the cover keeps its ratio. */
-function songCardHeight(args: { width: number; height: number }, feedWidth: number) {
-  const singleColumn = feedWidth > 0 && feedWidth < args.width * 2 + MASONRY_GAP;
-  const coverHeight = singleColumn
-    ? Math.min(feedWidth, SINGLE_COLUMN_MAX_WIDTH) * SONG_COVER_RATIO
-    : args.height;
-  return coverHeight + SONG_CARD_TEXT_HEIGHT;
-}
-
-/** Renders `children` with the feed's width, 0 until it is measured (before paint on the client). */
-function FeedWidth({ children }: { children: (width: number) => ReactNode }) {
-  const [width, setWidth] = useState(0);
-  const ref = useResizeObserver<HTMLDivElement>((entry) => setWidth(entry.contentRect.width));
-  useIsomorphicLayoutEffect(() => setWidth(ref.current?.clientWidth ?? 0), []);
-  return <div ref={ref}>{children(width)}</div>;
-}
-// Stable, so a feed without the music flag reads no covers and re-renders nothing for them.
-const NO_IMAGES: ImageGetInfinite = [];
 const SEARCH_RETRY_MAX_ATTEMPTS = 10;
 const SEARCH_RETRY_MAX_DELAY_MS = 60_000;
 const SEARCH_RETRY_BASE_DELAY_MS = 2000;
@@ -224,7 +198,7 @@ function ImagesFeed({
   const showGalleryCreators = useShowGalleryCreators();
   const showCreator = creatorAttribution && showGalleryCreators && !MasonryItem && !listItem;
   const isSongCard = (data: ImageGetInfinite[number]) =>
-    !MasonryItem && !!features.music && data.type === MediaType.audio;
+    !MasonryItem && data.type === MediaType.audio;
   const imageFilters = useImageFilters(filterType);
   const {
     query: rawSearchQuery,
@@ -315,12 +289,15 @@ function ImagesFeed({
     }
   );
   const uploadReady = upload?.step === 'ready' ? upload : undefined;
-  const uploadInput = useMemo(
-    () =>
-      uploadReady &&
-      toSearchUploadSearchInput(uploadReady, { filters, browsingLevel, modelVersionIds }),
-    [uploadReady, filters, browsingLevel, modelVersionIds]
-  );
+  const uploadInput = useMemo(() => {
+    if (!uploadReady) return undefined;
+    const input = toSearchUploadSearchInput(uploadReady, {
+      filters,
+      browsingLevel,
+      modelVersionIds,
+    });
+    return showCreator ? { ...input, includeProfilePictures: true } : input;
+  }, [uploadReady, filters, browsingLevel, modelVersionIds, showCreator]);
   const uploadSearch = useSearchUploadFeed(uploadInput);
   // Uploading or being checked: the feed waits for it rather than showing the plain feed.
   const uploadPending = upload?.step === 'uploading' || upload?.step === 'checking';
@@ -348,11 +325,15 @@ function ImagesFeed({
   // An upload that failed falls back to the plain feed too, its message under the chip.
   const searchingUpload = !!upload && !uploadErrorKind;
   const searching = (!!searchInput && !searchFailed) || searchingUpload;
+  // A song's card and row show its creator's avatar, which is their profile picture. A feed with no
+  // type filter returns songs too.
+  const showsSongs =
+    filterType === 'music' || !filters.types?.length || filters.types.includes(MediaType.audio);
   const feed = useQueryImages(
     {
       ...filters,
       browsingLevel,
-      include: showCreator ? ['cosmetics', 'profilePictures'] : ['cosmetics'],
+      include: showsSongs || showCreator ? ['cosmetics', 'profilePictures'] : ['cosmetics'],
     },
     { keepPreviousData: true, enabled: !searching && !refusal }
   );
@@ -371,6 +352,8 @@ function ImagesFeed({
   const source = searchingUpload ? uploadSearch : searching ? search : feed;
   const { images, fetchNextPage, refetch, hasNextPage, isRefetching, isError } = source;
   const isFetching = source.isFetching || (searchingUpload && uploadPending);
+  // A page can land before the hidden preferences that filter it, leaving nothing to show yet.
+  const awaitingImages = isFetching || source.isLoading;
   const pinnedImages = !searching && pinned?.images.length ? pinned.images : undefined;
   const shownImages = useMemo(() => {
     if (!pinnedImages) return images;
@@ -572,7 +555,7 @@ function ImagesFeed({
           onRetry={() => search.refetch()}
         />
       )}
-      {!shownImages.length && isFetching && !isRetrying ? (
+      {!shownImages.length && awaitingImages && !isRetrying ? (
         <Center p="xl">
           <Loader />
         </Center>
@@ -583,7 +566,7 @@ function ImagesFeed({
           <LoadingOverlay visible={isRefetching ?? false} zIndex={9} />
 
           <SongListNameProvider name={songListName}>
-            <FeedSongsProvider images={features.music ? shownImages : NO_IMAGES}>
+            <FeedSongsProvider images={shownImages}>
               <ImagesProvider
                 images={shownImages}
                 {...imageProviderProps}
@@ -596,10 +579,8 @@ function ImagesFeed({
                     itemId={(image) => image.id}
                     render={listItem.render}
                   />
-                ) : features.music ? (
-                  <FeedWidth>{masonry}</FeedWidth>
                 ) : (
-                  masonry(0)
+                  <FeedWidth>{masonry}</FeedWidth>
                 )}
               </ImagesProvider>
             </FeedSongsProvider>

@@ -47,6 +47,7 @@ import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import { stickerPurchaseTerms } from '~/components/Sticker/sticker.util';
 import { canPurchaseShopCosmetic } from '~/components/CosmeticShop/shop-item-purchasable';
 import { isOrnamentData } from '~/shared/utils/ornament';
+import { TreeFarmHangNotice } from '~/components/Events/TreeFarm/TreeFarmHangNotice';
 import { stickerSurfaceLabels } from '~/shared/utils/sticker-token';
 
 const { charged, free } = stickerSurfaceLabels();
@@ -305,6 +306,7 @@ export const CosmeticShopItemPreviewModal = ({ shopItem, viaShopUserId }: Props)
                   )}
                   {canPurchase ? (
                     <Stack gap={6}>
+                      {isOrnamentData(cosmetic.data) && <TreeFarmHangNotice />}
                       {ownedHatCopies > 0 && (
                         <Text size="sm" align="center" c="dimmed">
                           You own {ownedHatCopies} of these. Buying another lets you wear it on one
@@ -346,7 +348,7 @@ export const CosmeticShopItemPreviewModal = ({ shopItem, viaShopUserId }: Props)
                   ) : cosmetic.type === CosmeticType.Sticker ? (
                     <Text size="sm" align="center" c="dimmed">
                       {isOrnamentData(cosmetic.data)
-                        ? 'You own this ornament: hang it on a tree, then again 24 hours later.'
+                        ? 'You own this ornament: hang it on a tree, then again 20 hours later.'
                         : 'You already own this sticker — it’s in your sticker picker.'}
                     </Text>
                   ) : (

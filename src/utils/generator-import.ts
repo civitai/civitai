@@ -11,7 +11,9 @@ type GeneratorImport = {
   file: File;
   meta?: Record<string, unknown>;
   generationWorkflowId?: string;
-};
+  /** The asset's position in the list asked for. */
+  position: number;
+} & Pick<SelectedImage, 'generatedOutput'>;
 
 export function notifyGeneratorImportFailures(
   failedCount: number,
@@ -51,6 +53,8 @@ export async function downloadGeneratorImages(
       ),
       meta: asset.meta ?? { prompt: asset.label },
       generationWorkflowId: asset.generationWorkflowId,
+      generatedOutput: asset.generatedOutput,
+      position: idx,
     }),
   });
 }

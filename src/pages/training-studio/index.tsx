@@ -14,6 +14,9 @@ import { seedRawAirResource } from '~/components/form-graph/generation/raw-air-s
 import { checkStudioModelLive } from '~/components/Training/studio-model-live';
 import { getModelUrl } from '~/utils/string-helpers';
 import { studioPublishUrl } from '~/components/Training/studio-publish-url';
+import { studioMembershipOffer } from '~/components/Training/studio-membership-offer';
+import { usePaymentProvider } from '~/components/Payments/usePaymentProvider';
+import { useTrackEvent } from '~/components/TrackView/track.utils';
 import { checkStudioTriggerWord } from '~/components/Training/studio-trigger-word-check';
 import { SUPPORT_LINKS } from '~/components/Support/support.constants';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -24,8 +27,8 @@ import {
   paidMemberHostFlag,
 } from '~/utils/training';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import { baseModels } from '~/shared/constants/basemodel.constants';
-import { getAirEcosystem, stringifyAIR } from '~/shared/utils/air';
+import { getBaseModelsByAir, getBaseModelsByTrainingAir } from '@civitai/shared/basemodel2';
+import { stringifyAIR } from '~/shared/utils/air';
 import { ModelType } from '~/shared/utils/prisma/enums';
 import { generationGraphPanel } from '~/store/generation-graph.store';
 import { trpc } from '~/utils/trpc';
@@ -112,6 +115,21 @@ function TrainingStudioEmbed({
   const currentUser = useCurrentUser();
   const canGenerateUnpublished = canGenerateWithEpochs(currentUser);
   const isPaidMember = paidMemberHostFlag(currentUser);
+  const paymentProvider = usePaymentProvider();
+  const { trackAction } = useTrackEvent();
+  // Read at call time, so the host effect needn't re-run (and re-set el.host) when these change.
+  const membershipOfferRef = useRef<() => ReturnType<typeof studioMembershipOffer>>();
+  membershipOfferRef.current = () =>
+    studioMembershipOffer({
+      userId: currentUser?.id,
+      isPaidMember,
+      features,
+      // Same query keys as useExperiment and InlineMembershipUpsell, so these hit the cache after first load.
+      fetchAssignments: () =>
+        utilsRef.current.experiments.getAssignments.fetch(undefined, { staleTime: Infinity }),
+      fetchPlans: () => utilsRef.current.subscriptions.getPlans.fetch({ paymentProvider }),
+      trackAction,
+    });
   const enabledModelFlagsKey = enabledStudioModelFlags(features).join(',');
   const enabledModelFlags = useMemo(
     () => enabledModelFlagsKey.split(',').filter(Boolean),
@@ -211,6 +229,7 @@ function TrainingStudioEmbed({
             return null;
           }
         },
+        getMembershipOffer: () => membershipOfferRef.current?.() ?? Promise.resolve(null),
         // pricingUrl relative on purpose: the element treats it as an in-host same-tab navigation.
         config: {
           orchestratorEndpoint,
@@ -254,10 +273,15 @@ function TrainingStudioEmbed({
         // shape the studio's paste input takes). Resolves null on cancel.
         pickModel: (req: { ecosystem?: string }) =>
           new Promise<{ air: string; name?: string } | null>((resolve) => {
-            // Pre-filter to the run's ecosystem where the AIR-ecosystem mapping knows it; an
-            // ecosystem we can't map (empty result) shows all checkpoints instead.
+            // Pre-filter to the base models the run's ecosystem name trains under or is the AIR
+            // of; a name matching none shows all checkpoints instead.
             const ecosystemBaseModels = req.ecosystem
-              ? baseModels.filter((bm) => getAirEcosystem(bm) === req.ecosystem)
+              ? [
+                  ...new Set([
+                    ...getBaseModelsByTrainingAir(req.ecosystem),
+                    ...getBaseModelsByAir(req.ecosystem),
+                  ]),
+                ]
               : [];
             let settled = false;
             openResourceSelectModal({

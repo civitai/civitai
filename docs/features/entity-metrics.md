@@ -49,6 +49,16 @@ reactions, comments… ──┘       (createMetricProcessor.update)           
   cron itself stops running.
 - Reads are a single PK lookup of a denormalized row — no aggregation on the hot
   path, and the columns are sortable/filterable (feed “sort by most-tipped”).
+- **Merged versions.** Merge Versions deletes the merged-away versions, but their
+  ClickHouse history (downloads, generations, earned Buzz, unique generators) stays
+  under their deleted ids. `mergeVersions` records each one in `ModelVersionMerge`
+  (source → target, chained merges resolved to the final target) and queues the
+  model after commit. The model and base-model processors read that table once per
+  run (`getMergeLineage`) and fold each target's sources into its ClickHouse queries
+  with `transform(modelVersionId, sources, targets, modelVersionId)`, so a unique
+  user who used both versions counts once. The download, generation and earned
+  tasks recompute a queued model's versions on the next run; earned Buzz otherwise
+  runs only on the first run of the day, so off-day it reads queued versions only.
 
 ## Subsystem B — ClickHouse event pipeline
 
@@ -109,7 +119,7 @@ of the song was considered and rejected: it makes long songs need minutes of lis
   shorter than 30 s counts from about a second before its end, since the last `timeupdate` can
   fall short of it, and reports go out in order so a replay's start never overtakes the previous
   playback's complete.
-- **Counted only** with the `music` flag on, for a publicly visible audio image, by someone not on
+- **Counted only** for a publicly visible audio image, by someone not on
   the metric-excluded list; a start is refused on the same checks. A
   listener is the signed-in user, else the client's network address; an anonymous request whose
   address cannot be established is not counted.
@@ -188,9 +198,10 @@ many collections counts once; both count ACCEPTED rows only. The `CollectionItem
 ClickHouse sum. `apps/event-engine/scripts/backfill-collection-item-adder.mjs` gives old bookmark
 rows their missing adder and marks every affected entity for a recount.
 
-Image is the one that reads tips from ClickHouse on the hot feed, and ClickHouse
-image tips also feed **search ranking** (`stats.tippedAmountCountAllTime:desc`)
-and **user scoring** — so it can’t be casually moved back to Postgres.
+Image reads tips (`tippedAmount`) from ClickHouse, written by the event-engine from `BuzzTip` and from
+the `placement.counted` Outbox rows the paid-placement sweep writes. On images it is display-only: no
+sort, ranking, leaderboard or user score reads it. The images search index's tip stat
+(`stats.tippedAmountCountAllTime`) is filled from the separate Image `Buzz` metric, not this one.
 
 ---
 

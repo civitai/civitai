@@ -14,6 +14,8 @@ import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
 import type { ImageProps } from '~/components/ImageViewer/ImageViewer';
 import { MasonryCard } from '~/components/MasonryGrid/MasonryCard';
+import { SongCardArt } from '~/components/Cards/SongCardArt';
+import { SongCardPreview } from '~/components/Music/SongCardPreview';
 import { Form } from '~/libs/form/components/Form';
 import { InputCosmeticSelect } from '~/libs/form/inputs/InputCosmeticSelect';
 import { useForm } from '~/libs/form/hooks/useForm';
@@ -162,32 +164,54 @@ export default function CardDecorationModal({
                   selectedItem.entityImage.entityType !== entityType) && (
                   <Group wrap="nowrap">
                     <Paper className="overflow-hidden" radius="md" w={48} h={62}>
-                      <EdgeMedia2
-                        src={selectedItem.entityImage.url}
-                        thumbnailUrl={selectedItem.entityImage.thumbnailUrl}
-                        type={selectedItem.entityImage.type}
-                        width={DEFAULT_EDGE_IMAGE_WIDTH}
-                        alt="current item with decoration"
-                        className="size-full object-cover"
-                        wrapperProps={{ className: 'h-full' }}
-                        skip={4}
-                        optimized
-                      />
+                      {selectedItem.entityImage.type === 'audio' ? (
+                        <SongCardArt
+                          songId={selectedItem.entityImage.id}
+                          showCover
+                          width={DEFAULT_EDGE_IMAGE_WIDTH}
+                          iconSize={20}
+                          className="size-full"
+                          gradient
+                        />
+                      ) : (
+                        <EdgeMedia2
+                          src={selectedItem.entityImage.url}
+                          thumbnailUrl={selectedItem.entityImage.thumbnailUrl}
+                          type={selectedItem.entityImage.type}
+                          width={DEFAULT_EDGE_IMAGE_WIDTH}
+                          alt="current item with decoration"
+                          className="size-full object-cover"
+                          wrapperProps={{ className: 'h-full' }}
+                          skip={4}
+                          optimized
+                        />
+                      )}
                     </Paper>
                     <IconArrowRight size={24} style={{ flexShrink: 0 }} />
                     <Paper className="overflow-hidden" radius="md" w={48} h={62}>
-                      <EdgeMedia2
-                        src={image.url}
-                        thumbnailUrl={image.thumbnailUrl}
-                        type={image.type}
-                        width={DEFAULT_EDGE_IMAGE_WIDTH}
-                        alt="new item with decoration"
-                        className="size-full object-cover"
-                        wrapperProps={{ className: 'h-full' }}
-                        skip={4}
-                        contain
-                        optimized
-                      />
+                      {image.type === 'audio' ? (
+                        <SongCardArt
+                          songId={image.id}
+                          showCover
+                          width={DEFAULT_EDGE_IMAGE_WIDTH}
+                          iconSize={20}
+                          className="size-full"
+                          gradient
+                        />
+                      ) : (
+                        <EdgeMedia2
+                          src={image.url}
+                          thumbnailUrl={image.thumbnailUrl}
+                          type={image.type}
+                          width={DEFAULT_EDGE_IMAGE_WIDTH}
+                          alt="new item with decoration"
+                          className="size-full object-cover"
+                          wrapperProps={{ className: 'h-full' }}
+                          skip={4}
+                          contain
+                          optimized
+                        />
+                      )}
                     </Paper>
                   </Group>
                 )}
@@ -216,7 +240,9 @@ export default function CardDecorationModal({
 export type Props = {
   entityType: CosmeticEntity;
   entityId: number;
-  image: Pick<ImageProps, 'id' | 'url' | 'width' | 'height' | 'name' | 'type' | 'thumbnailUrl'>;
+  image: Pick<ImageProps, 'id' | 'url' | 'width' | 'height' | 'name' | 'type' | 'thumbnailUrl'> &
+    // A song previews as its Song Card, which names it and its creator.
+    Partial<Pick<ImageProps, 'metadata' | 'user'>>;
   currentCosmetic?: Pick<ContentDecorationCosmetic, 'id'> | null;
 };
 
@@ -240,6 +266,12 @@ export const PreviewCard = ({
       : DEFAULT_EDGE_IMAGE_WIDTH;
 
   if (!image) return null;
+  if (image.type === 'audio')
+    return (
+      <EventCosmeticsPreview>
+        <SongCardPreview song={image} decoration={decoration} hat={hat} width={width} />
+      </EventCosmeticsPreview>
+    );
 
   const heightRatio = image.height && image.width ? image.height / image.width : 1;
   const cardHeight = heightRatio * (width ?? constants.cardSizes.image);

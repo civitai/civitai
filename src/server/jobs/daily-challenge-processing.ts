@@ -47,6 +47,7 @@ import {
   refundBannedEntrantReviews,
 } from '~/server/games/daily-challenge/challenge-rewards';
 import { filterRecentWinners } from '~/server/games/daily-challenge/winner-cooldown';
+import { coverGenForNewDaily } from '~/server/games/daily-challenge/challenge-cover-gen';
 import {
   getDailyPlanFlags,
   resolveDailyPlan,
@@ -423,6 +424,9 @@ async function createChallengeFromSelection(
 
   // Create collection cover image
   const coverImageId = await duplicateImage(image.id, judgingConfig.userId);
+  const visibleAt = dayjs(challengeDate).subtract(3, 'day').toDate();
+  // The showcase copy stays the cover until the cover job swaps in a generated one.
+  const coverGen = await coverGenForNewDaily(coverImageId, visibleAt);
 
   // Create collection
   const collection = await dbWrite.collection.create({
@@ -457,7 +461,7 @@ async function createChallengeFromSelection(
   const challengeId = await createChallengeRecord({
     startsAt: challengeDate,
     endsAt,
-    visibleAt: dayjs(challengeDate).subtract(3, 'day').toDate(),
+    visibleAt,
     title: challengeContent.title,
     description: challengeContent.content,
     theme: challengeContent.theme,
@@ -483,6 +487,7 @@ async function createChallengeFromSelection(
       themeElements: challengeContent.themeElements,
       resourceConcept,
       ...(plan.record ? { dailyPlan: plan.record } : {}),
+      ...(coverGen ? { coverGen } : {}),
     },
   });
 

@@ -41,6 +41,8 @@ reviewer of the removal PR.
 
 ## Task 2 · Tags as a plain line, at the bottom
 
+> Revised after tester feedback: see "Revisions after tester feedback" at the end.
+
 Flag: the rework's one flag (above). Built first behind its own `imageDetailCompactTags`.
 
 **Revised December 8th on the spec author's pick (spec v5).** This replaces the first build of the task, which
@@ -148,6 +150,8 @@ including downvotes on wrong moderation tags. After rollout, watch whether tag d
 moderators change.
 
 ## Task 3 · "How it was made"
+
+> Revised after tester feedback: see "Revisions after tester feedback" at the end.
 
 Flag: the rework's one flag (above). Built first behind its own `imageDetailHowMade`.
 
@@ -430,6 +434,8 @@ the read replica for the most-collected image (top `ImageMetric.collectedCount`)
 
 ## Task 6 · Liked by tab on Discussion
 
+> Revised after tester feedback: see "Revisions after tester feedback" at the end.
+
 Flag: the rework's one flag (above). Built first behind its own `imageDetailLikedBy`.
 
 Owners can already see who reacted, in a hover card or popover on the reactions bar. This task adds
@@ -633,3 +639,18 @@ refused at once.
   `isFlagProtected`, which already has its own tests.
 - **`TabbedCollapsibleCard`:** a `remember: false` tab is never active without a click (covered by
   the explore cases above).
+
+## Revisions after tester feedback
+
+Testers on the flag found the tags and rating hard to find at the bottom, the comma-joined tags hard
+to tell apart, who reacted shown twice, and the resources a click further away than before.
+
+- **Tags (task 2).** A collapsible card again (`ImageTagsCard`), second in the sidebar, under the
+  post card. Folded (the default, remembered as `image-detail-section:tags`), its header is the
+  rating badge and one row of tag pills cut with `+N`; open, it is `VotableTags` with its votes and
+  add controls. The rating badge keeps its rating vote. The `line` variant and its ⋯ dialog are
+  gone; the card reports `tags` `open` / `close`, and its fold is the session's `tags` state row.
+- **Resources (task 3).** No Resources tab: the first tab, now "Generation data", shows the
+  resources (3 and "show more") above the prompt, as the old Generation data card did.
+- **Liked by (task 6).** Removed from Discussion. The owner's hover card (and touch button) on the
+  reaction bar is the one place who reacted is shown.

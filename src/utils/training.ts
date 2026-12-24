@@ -7,7 +7,6 @@ import type {
   YuE2AiToolkitTrainingInput,
 } from '@civitai/orchestration-client';
 import type JSZip from 'jszip';
-import { type BaseModel } from '~/shared/constants/basemodel.constants';
 import { getTrainingLicenseTerms } from '~/shared/constants/generation-license.constants';
 import { OrchEngineTypes, OrchPriorityTypes } from '~/server/common/enums';
 import type { FeatureFlagKey } from '~/server/services/feature-flags.service';
@@ -28,6 +27,7 @@ export const studioModelFlagFeatures = {
   'training-studio-kohya': 'trainingStudioKohya',
   'training-studio-tag-find-replace': 'trainingStudioTagFindReplace',
   'training-studio-elements-ui': 'trainingStudioElementsUi',
+  'training-studio-kohya-warning': 'trainingStudioKohyaWarning',
   'ming-training': 'mingTraining',
   'qwen21-training': 'qwen21Training',
   'fibo2-training': 'fibo2Training',
@@ -204,7 +204,7 @@ export const trainingModelInfo: {
     type: TrainingBaseModelType;
     description: string;
     air: string;
-    baseModel: BaseModel;
+    baseModel: string;
     isNew: boolean;
     disabled?: boolean;
     aiToolkit?: {
@@ -440,12 +440,8 @@ export const trainingModelInfo: {
     type: 'hidream-o1',
     description: "HiDream.ai's 8B pixel-level unified transformer for text-to-image.",
     air: 'urn:air:hidreamo1:checkpoint:civitai:2618495@2939946',
-    // Must match the canonical ecosystem key in basemodel.constants.ts
-    // (`key: 'HiDream-O1'`). The value flows into ModelVersion.baseModel
-    // on training completion and is then consumed by stringifyAIR; a space
-    // here produces a malformed AIR (urn segments are colon-separated) and
-    // the orchestrator's URN parser falls back to `unknown`, failing the
-    // scan workflow with 400.
+    // Must match the catalogue's base model key: it becomes the trained version's baseModel, and
+    // stringifyAIR reads the AIR segment from that base model's row.
     baseModel: 'HiDream-O1',
     isNew: true,
     aiToolkit: { ecosystem: 'hidream-o1' },
@@ -876,11 +872,11 @@ export function getAiToolkitEcosystem(
   return null;
 }
 
-/** The site ecosystem whose licence a catalog entry trains under, when it has one. */
-export function trainingLicenseEcosystem(baseModel: string | undefined): string | undefined {
+/** The base model whose licence a catalog entry trains under, when it has one. */
+export function trainingLicenseBaseModel(baseModel: string | undefined): string | undefined {
   const ecosystem =
     trainingModelInfo[baseModel as TrainingDetailsBaseModelList]?.aiToolkit?.ecosystem;
-  return getTrainingLicenseTerms(ecosystem)?.ecosystems[0];
+  return getTrainingLicenseTerms(ecosystem)?.baseModels[0];
 }
 
 /**

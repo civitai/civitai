@@ -1,11 +1,14 @@
 import { Alert, Center, Loader, Stack, Text, Anchor } from '@mantine/core';
 import { IconCalendar, IconInbox } from '@tabler/icons-react';
+import { useMemo } from 'react';
 
 import { QueueItem } from '~/components/ImageGeneration/QueueItem';
 import { useGeneratedRequestsContext } from '~/components/ImageGeneration/GeneratedRequestsProvider';
 import { generationGraphPanel } from '~/store/generation-graph.store';
 import { InViewLoader } from '~/components/InView/InViewLoader';
+import { PrependScrollAnchor } from '~/components/ScrollArea/PrependScrollAnchor';
 import { useFiltersContext } from '~/providers/FiltersProvider';
+import { ORCHESTRATOR_RETENTION_DAYS } from '@civitai/shared/orchestrator-retention';
 
 export function Queue() {
   const filters = useFiltersContext((state) => state.generation);
@@ -21,6 +24,7 @@ export function Queue() {
     isError,
     error,
   } = useGeneratedRequestsContext();
+  const ids = useMemo(() => data.map((request) => request.id.toString()), [data]);
 
   if (isError)
     return (
@@ -87,21 +91,23 @@ export function Queue() {
     <div className="flex flex-col gap-2 px-3">
       <Text size="xs" c="dimmed" mt="xs">
         <IconCalendar size={14} style={{ display: 'inline', marginTop: -3 }} strokeWidth={2} />{' '}
-        Creations are kept in the Generator for 30 days. Download or Post them to your Profile to
-        save them!
+        Creations are kept in the Generator for {ORCHESTRATOR_RETENTION_DAYS} days. Download or Post
+        them to your Profile to save them!
       </Text>
-      <div className="flex flex-col gap-2">
-        {data.map((request, index) => {
-          return (
+      <PrependScrollAnchor itemIds={ids}>
+        <div className="flex flex-col gap-2">
+          {data.map((request, index) => (
             <QueueItem
               key={request.id}
               id={request.id.toString()}
               request={request}
               markerTags={markerTags}
+              // The top card is on screen at first paint and its first image is often the LCP.
+              priority={index === 0}
             />
-          );
-        })}
-      </div>
+          ))}
+        </div>
+      </PrependScrollAnchor>
       {hasNextPage ? (
         <InViewLoader
           loadFn={fetchNextPage}

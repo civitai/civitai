@@ -545,7 +545,7 @@ describe('the panel debug view, an update and a duplicate of a blocked panel', (
 
   it.each([
     ['minor', 'panel-key'],
-    // A csam hold stays hidden from its own uploader too.
+    // Decision (civitai/civitai#12610): a csam hold stays hidden from its own uploader too.
     ['csam', null],
   ])(
     'debug info serves the uploader their own %s-held image on a session as %s, never on a scoped key',

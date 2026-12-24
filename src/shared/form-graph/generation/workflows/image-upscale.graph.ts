@@ -1,12 +1,9 @@
 import { z } from 'zod';
-import {
-  DEFAULT_UPSCALER_AIR,
-  RELAYVSR_MAX_SOURCE_PIXELS,
-  RELAYVSR_UPSCALER,
-  RELAYVSR_UPSCALER_MODEL,
-} from '~/shared/constants/basemodel.constants';
+import { QUICK_UPSCALERS, type QuickUpscaler } from '~/shared/constants/upscalers.constants';
 import { defineGraph } from 'form-graph';
 import type { GenerationCtx } from '~/shared/generation/context';
+import { unselectableVersionIds, type GateRuleView } from '~/shared/generation/gates';
+import { filterVersionGroup, type VersionGroup } from '../checkpoint';
 import { imagesDef, resourceSchema, resourceInputSchema, type ResourceData } from '../defs';
 
 /**
@@ -86,21 +83,42 @@ function computeUpscaleDimensions(
   };
 }
 
-export function exceedsRelayVsrSource(image: { width?: number; height?: number }): boolean {
-  return !!image.width && !!image.height && image.width * image.height > RELAYVSR_MAX_SOURCE_PIXELS;
+const quickUpscaler = (upscalerId: number | undefined) =>
+  QUICK_UPSCALERS.find((upscaler) => upscaler.versionId === upscalerId);
+
+function upscalerLimitRefusal(
+  { label, limits }: QuickUpscaler,
+  { width, height }: { width?: number; height?: number },
+  scale: number
+): string | undefined {
+  if (!limits || !width || !height) return undefined;
+  const shortSide = Math.min(width, height);
+  if (limits.minSourceSide && shortSide < limits.minSourceSide)
+    return `${label} needs at least ${limits.minSourceSide}px on each side`;
+  if (limits.maxSourcePixels && width * height > limits.maxSourcePixels) {
+    const side = Math.round(Math.sqrt(limits.maxSourcePixels));
+    return `Over ${side}x${side} pixels, too large for ${label}`;
+  }
+  if (limits.maxAspectRatio && Math.max(width, height) > limits.maxAspectRatio * shortSide)
+    return `${label} takes aspect ratios up to ${limits.maxAspectRatio}:1`;
+  if (limits.maxScale && scale > limits.maxScale)
+    return `${label} upscales by at most x${limits.maxScale}`;
+  return undefined;
 }
 
 /**
- * The imageUpscaler `model` for this upscaler and source. The orchestrator runs RelayVSR by name,
- * not AIR, and refuses sources past its limit, which fall back to Remacri.
+ * The imageUpscaler `model`: the orchestrator runs some upscalers by name, not AIR
+ * (`QuickUpscaler.model`), and an image past an upscaler's limits goes to its fallback.
  */
 export function upscalerStepModel(
   upscalerId: number,
   air: string,
-  source: { width?: number; height?: number }
+  source: { width?: number; height?: number },
+  scale: number
 ): string {
-  if (upscalerId !== RELAYVSR_UPSCALER.versionId) return air;
-  return exceedsRelayVsrSource(source) ? DEFAULT_UPSCALER_AIR : RELAYVSR_UPSCALER_MODEL;
+  const quick = quickUpscaler(upscalerId);
+  if (quick?.fallback && upscalerLimitRefusal(quick, source, scale)) return quick.fallback.air;
+  return quick?.model ?? air;
 }
 
 function isMultiplierValid(sourceWidth: number, sourceHeight: number, multiplier: number): boolean {
@@ -132,26 +150,92 @@ const upscaleSelectionSchema = z.discriminatedUnion('type', [
 ]);
 const upscaleSelectionInput = upscaleSelectionSchema.optional();
 
-/** An Upscaler-type resource with a pinned default. */
-export const UPSCALER = {
-  input: resourceInputSchema.optional(),
-  output: resourceSchema,
-  default: { id: RELAYVSR_UPSCALER.versionId, model: { type: 'Upscaler' } } as ResourceData,
-  meta: (value: ResourceData | undefined) => ({
-    // The workflow can't run without one, so the form offers no remove.
-    required: true,
-    options: {
-      canGenerate: true,
-      resources: [{ type: 'Upscaler' }],
-      excludeIds: value ? [value.id] : [],
-    },
-  }),
+const DEFAULT_PICK = {
+  id: QUICK_UPSCALERS.find((upscaler) => upscaler.isDefault)!.versionId,
+  model: { type: 'Upscaler' },
+} as ResourceData;
+
+const UPSCALER_VERSIONS: VersionGroup = {
+  options: QUICK_UPSCALERS.map(({ label, versionId }) => ({ label, value: versionId })),
 };
+
+/** A refusal with no fallback: the orchestrator would fail the step. */
+function blockingRefusal(
+  upscaler: QuickUpscaler | undefined,
+  source: { width?: number; height?: number },
+  scale: number
+): string | undefined {
+  return upscaler && !upscaler.fallback ? upscalerLimitRefusal(upscaler, source, scale) : undefined;
+}
+
+const UPSCALER_INPUT = resourceInputSchema.optional();
+
+/**
+ * `run` is passed only by Hi-res Fix, where source and scale are fixed: a pick past its limits with
+ * no fallback goes back to the default.
+ */
+export function upscalerDef(
+  gateRules: GateRuleView[] | undefined,
+  run?: { source: { width?: number; height?: number }; scale: number }
+) {
+  const gated = unselectableVersionIds(gateRules ?? []);
+  return {
+    input: UPSCALER_INPUT,
+    output: resourceSchema,
+    default: DEFAULT_PICK,
+    correct: (value: ResourceData) =>
+      run && blockingRefusal(quickUpscaler(value.id), run.source, run.scale)
+        ? { value: DEFAULT_PICK, reason: 'upscaler_limits' }
+        : undefined,
+    meta: (value: ResourceData | undefined) => ({
+      // The workflow can't run without one, so the form offers no remove.
+      required: true,
+      options: {
+        canGenerate: true,
+        resources: [{ type: 'Upscaler' }],
+        excludeIds: [...gated, ...(value ? [value.id] : [])],
+      },
+      versions: filterVersionGroup(UPSCALER_VERSIONS, gated),
+    }),
+  };
+}
+
+function upscaleTarget(
+  image: { width?: number; height?: number },
+  selection: UpscaleSelection
+): { width: number; height: number; effectiveMultiplier: number } | null {
+  if (!image.width || !image.height) return null;
+
+  if (selection.type === 'resolution') {
+    const maxDim = Math.max(image.width, image.height);
+    if (maxDim >= selection.resolution) return null;
+    const dims = computeUpscaleDimensions(image.width, image.height, selection.resolution);
+    if (Math.max(dims.width, dims.height) > MAX_OUTPUT_RESOLUTION) return null;
+    const effectiveMultiplier = scaleToLongSide(image.width, image.height, selection.resolution);
+    return { ...dims, effectiveMultiplier };
+  }
+
+  const effective = findEffectiveMultiplier(image.width, image.height, selection.multiplier);
+  if (effective === null) return null;
+  const target = Math.max(image.width, image.height) * effective;
+  const dims = computeUpscaleDimensions(image.width, image.height, target);
+  return { ...dims, effectiveMultiplier: effective };
+}
+
+function usableTarget(
+  image: { width?: number; height?: number },
+  selection: UpscaleSelection,
+  upscaler: QuickUpscaler | undefined
+) {
+  const target = upscaleTarget(image, selection);
+  return target && !blockingRefusal(upscaler, image, target.effectiveMultiplier) ? target : null;
+}
 
 export const imageUpscale = defineGraph<GenerationCtx>()
   .field('images', imagesDef({ min: 1, max: MAX_UPSCALE_IMAGES }))
-  .field('upscaler', UPSCALER)
-  .field('upscaleSelection', ({ images }) => {
+  .field('upscaler', ({ _ext }) => upscalerDef(_ext.gateRules))
+  .field('upscaleSelection', ({ images, upscaler }) => {
+    const quick = quickUpscaler(upscaler?.id);
     const batch = images ?? [];
     const firstImage = batch[0];
     const sourceWidth = firstImage?.width;
@@ -166,7 +250,10 @@ export const imageUpscale = defineGraph<GenerationCtx>()
               batch.length > 0
                 ? batch.every((img) => {
                     if (!img.width || !img.height) return true;
-                    return !isMultiplierValid(img.width, img.height, multiplier);
+                    return (
+                      !isMultiplierValid(img.width, img.height, multiplier) ||
+                      !!blockingRefusal(quick, img, multiplier)
+                    );
                   })
                 : true;
             return { label: `x${multiplier}`, multiplier, ...dims, disabled };
@@ -184,7 +271,14 @@ export const imageUpscale = defineGraph<GenerationCtx>()
                     const maxDim = Math.max(img.width, img.height);
                     if (maxDim >= targetRes) return true;
                     const imgDims = computeUpscaleDimensions(img.width, img.height, targetRes);
-                    return Math.max(imgDims.width, imgDims.height) > MAX_OUTPUT_RESOLUTION;
+                    return (
+                      Math.max(imgDims.width, imgDims.height) > MAX_OUTPUT_RESOLUTION ||
+                      !!blockingRefusal(
+                        quick,
+                        img,
+                        scaleToLongSide(img.width, img.height, targetRes)
+                      )
+                    );
                   })
                 : true;
             return { label, resolution: targetRes, ...dims, disabled };
@@ -200,24 +294,8 @@ export const imageUpscale = defineGraph<GenerationCtx>()
       multiplierOptions.some((o) => !o.disabled) || resolutionOptions.some((o) => !o.disabled);
 
     /** Is the selection still useful for at least one image in the batch? */
-    const isUseful = (value: UpscaleSelection): boolean => {
-      if (batch.length === 0) return true;
-      if (value.type === 'multiplier') {
-        return batch.some(
-          (img) =>
-            img.width &&
-            img.height &&
-            findEffectiveMultiplier(img.width, img.height, value.multiplier) !== null
-        );
-      }
-      return batch.some((img) => {
-        if (!img.width || !img.height) return false;
-        const maxDim = Math.max(img.width, img.height);
-        if (maxDim >= value.resolution) return false;
-        const dims = computeUpscaleDimensions(img.width, img.height, value.resolution);
-        return Math.max(dims.width, dims.height) <= MAX_OUTPUT_RESOLUTION;
-      });
-    };
+    const isUseful = (value: UpscaleSelection): boolean =>
+      batch.length === 0 || batch.some((img) => usableTarget(img, value, quick) !== null);
 
     return {
       input: upscaleSelectionInput,
@@ -240,41 +318,18 @@ export const imageUpscale = defineGraph<GenerationCtx>()
       } satisfies UpscaleSelectionMeta,
     };
   })
-  .computed('targetDimensions', ({ images, upscaleSelection }) => {
+  .computed('targetDimensions', ({ images, upscaleSelection, upscaler }) => {
     const batch = images ?? [];
     const selection = upscaleSelection;
     if (!selection || batch.length === 0) return [];
-
-    return batch.map(
-      (image): { width: number; height: number; effectiveMultiplier: number } | null => {
-        if (!image.width || !image.height) return null;
-
-        if (selection.type === 'resolution') {
-          const maxDim = Math.max(image.width, image.height);
-          if (maxDim >= selection.resolution) return null;
-          const dims = computeUpscaleDimensions(image.width, image.height, selection.resolution);
-          if (Math.max(dims.width, dims.height) > MAX_OUTPUT_RESOLUTION) return null;
-          const effectiveMultiplier = scaleToLongSide(
-            image.width,
-            image.height,
-            selection.resolution
-          );
-          return { ...dims, effectiveMultiplier };
-        }
-
-        const effective = findEffectiveMultiplier(image.width, image.height, selection.multiplier);
-        if (effective === null) return null;
-        const target = Math.max(image.width, image.height) * effective;
-        const dims = computeUpscaleDimensions(image.width, image.height, target);
-        return { ...dims, effectiveMultiplier: effective };
-      }
-    );
+    const quick = quickUpscaler(upscaler?.id);
+    return batch.map((image) => usableTarget(image, selection, quick));
   })
   .computed('annotations', ({ images, upscaleSelection, upscaler }): (ImageAnnotation | null)[] => {
     const batch = images ?? [];
     const selection = upscaleSelection;
     if (!selection || batch.length === 0) return [];
-    const isRelayVsr = upscaler?.id === RELAYVSR_UPSCALER.versionId;
+    const quick = quickUpscaler(upscaler?.id);
 
     const annotate = (image: { width?: number; height?: number }): ImageAnnotation => {
       if (!image.width || !image.height) {
@@ -321,16 +376,15 @@ export const imageUpscale = defineGraph<GenerationCtx>()
 
     return batch.map((image) => {
       const annotation = annotate(image);
-      if (!isRelayVsr || !exceedsRelayVsrSource(image) || annotation.color === 'red') {
-        return annotation;
-      }
+      const target = upscaleTarget(image, selection);
+      if (annotation.color === 'red' || !quick || !target) return annotation;
+      const refusal = upscalerLimitRefusal(quick, image, target.effectiveMultiplier);
+      if (!refusal) return annotation;
+      if (!quick.fallback) return { label: 'Excluded', color: 'red' as const, tooltip: refusal };
       return {
         label: annotation.label,
         color: 'yellow' as const,
-        tooltip: [
-          annotation.tooltip,
-          'Over 2048x2048 pixels, too large for RelayVSR: upscaled with Remacri',
-        ]
+        tooltip: [annotation.tooltip, `${refusal}: upscaled with ${quick.fallback.label}`]
           .filter(Boolean)
           .join('. '),
       };

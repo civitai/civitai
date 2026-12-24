@@ -3,10 +3,13 @@ export const UNTITLED_SONG = 'Untitled song';
 /** Height over width. */
 export const SONG_COVER_RATIO = 1;
 /**
- * The Song Card's height below the cover; the feed adds it to the cover height. Its four rows
- * (20 + 16 + 15 + 15), three 6px gaps and 12px padding above and below.
+ * The Song Card's height below the cover; the feed adds it to the cover height. Its three rows
+ * (title 20, creator 24, stats and genre 15), two 6px gaps and 12px padding above and below.
  */
-export const SONG_CARD_TEXT_HEIGHT = 108;
+export const SONG_CARD_TEXT_HEIGHT = 95;
+
+/** The same text without the creator's row and its gap: a song in a model gallery post. */
+export const SONG_SLIDE_TEXT_HEIGHT = SONG_CARD_TEXT_HEIGHT - 30;
 
 /** A Song Card's height at `width`: its cover at the cover ratio, then the text. */
 export function songCardHeightForWidth(width: number) {

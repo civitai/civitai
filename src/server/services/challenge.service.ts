@@ -7,6 +7,7 @@ import {
   parseModeratorChallengeCursor,
 } from '~/server/services/challenge-moderator-cursor';
 import { Prisma } from '@prisma/client';
+import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { ilikeContains } from '~/server/utils/ilike';
 import { countedTopLevelCommentSql } from '~/server/services/comment-count.sql';
 import { TRPCError } from '@trpc/server';
@@ -869,12 +870,13 @@ export async function getInfiniteChallenges(
     const statusPriority = Prisma.sql`CASE c.status WHEN 'Active' THEN 0 WHEN 'Scheduled' THEN 1 ELSE 2 END`;
     const cursorStatusPriority = Prisma.sql`CASE ${cursorStatus}::"ChallengeStatus" WHEN 'Active' THEN 0 WHEN 'Scheduled' THEN 1 ELSE 2 END`;
 
+    // The cursor is the first row omitted from the previous page.
     let sortKeysetCondition: Prisma.Sql;
     switch (sort) {
       case ChallengeSort.EndingSoon:
         sortKeysetCondition = Prisma.sql`(c."endsAt" > ${sortValue as Date} OR (c."endsAt" = ${
           sortValue as Date
-        } AND c.id < ${id}))`;
+        } AND c.id <= ${id}))`;
         break;
       case ChallengeSort.MostEntries:
         sortKeysetCondition = Prisma.sql`(
@@ -885,14 +887,14 @@ export async function getInfiniteChallenges(
             (SELECT COUNT(*) FROM "CollectionItem" WHERE "collectionId" = c."collectionId" AND status = 'ACCEPTED') = ${
               sortValue as number
             }
-            AND c.id < ${id}
+            AND c.id <= ${id}
           )
         )`;
         break;
       case ChallengeSort.HighestPrize:
         sortKeysetCondition = Prisma.sql`(c."prizePool" < ${
           sortValue as number
-        } OR (c."prizePool" = ${sortValue as number} AND c.id < ${id}))`;
+        } OR (c."prizePool" = ${sortValue as number} AND c.id <= ${id}))`;
         break;
       case ChallengeSort.Newest:
       default:
@@ -900,11 +902,11 @@ export async function getInfiniteChallenges(
         if (cursorStatus === 'Scheduled') {
           sortKeysetCondition = Prisma.sql`(c."startsAt" > ${
             sortValue as Date
-          } OR (c."startsAt" = ${sortValue as Date} AND c.id < ${id}))`;
+          } OR (c."startsAt" = ${sortValue as Date} AND c.id <= ${id}))`;
         } else {
           sortKeysetCondition = Prisma.sql`(c."startsAt" < ${
             sortValue as Date
-          } OR (c."startsAt" = ${sortValue as Date} AND c.id < ${id}))`;
+          } OR (c."startsAt" = ${sortValue as Date} AND c.id <= ${id}))`;
         }
         break;
     }
@@ -1544,9 +1546,8 @@ export async function upsertChallenge({
       // path below: the findUnique above ran on the read replica, and `tryGenerateThemeElements`
       // can spend seconds in an LLM call before we get here. `claimChallengeForCompletion` may
       // have flipped the challenge to Completing in that window. An unconditional update would
-      // then write `data.status` (pinned back to the pre-read Active) and the stale metadata
-      // snapshot over the fresh claim — un-claiming a challenge mid-completion and dropping the
-      // completingClaimedAt stamp the stuck-challenge reset keys off.
+      // then write `data.status` (pinned back to the pre-read Active) over the fresh claim,
+      // un-claiming a challenge mid-completion.
       const { count } = await tx.challenge.updateMany({
         where: { id, status: challenge.status },
         data: {
@@ -1562,36 +1563,9 @@ export async function upsertChallenge({
             ? (data.prizeDistribution as unknown as Prisma.InputJsonValue)
             : Prisma.JsonNull,
           judgingCategories: effectiveJudgingCategories,
-          // KNOWN, MEASURED, AND DELIBERATELY NOT FIXED: this is a stale full-column replace.
-          // `existingMetadata` comes from the REPLICA read above, so a SAME-status write committing
-          // between that read and this one is dropped. The status predicate on this updateMany does
-          // not cover that; only a jsonb `||` merge would.
-          //
-          // It is not worth the second raw-SQL write inside this transaction, because both the
-          // probability and the consequence are near zero:
-          //   - The concurrent writers of this column are the review job (`reviewedAt` and
-          //     `pendingReview`, every 10 minutes) and a moderator re-judge (`pendingReview`). To
-          //     lose a write, a save of that specific challenge must straddle one of those
-          //     instantaneous UPDATEs. On the common path (the edit form
-          //     pre-fills themeElements, so no LLM call runs) the window is replica lag plus the
-          //     request — sub-second. The auto-generate branch's multi-second LLM window is wider
-          //     but only fires when a theme is set and no elements are stored.
-          //   - Losing `reviewedAt` costs a WIDER SCAN, not re-judging. Losing a `pendingReview`
-          //     key a re-judge wrote is worse: that entry's tag and comment are already gone, so
-          //     it is left unscored. 🔴 An earlier version of this note
-          //     claimed it "re-judges the whole backlog at LLM cost" — that is WRONG. The same
-          //     WHERE clause carries `notYetReviewedByJudge` (a NOT EXISTS on the judge's comment
-          //     for that image), which excludes every already-scored entry regardless of the
-          //     watermark. The watermark is a scan optimisation, not the dedupe.
-          //   - The other fields are self-protecting: `reconciliation.paidUserIds` cannot cause a
-          //     double-pay (participation prizes use a deterministic
-          //     `challenge-entry-prize-{cid}-{uid}` id and the ledger dedupes), and
-          //     `completingClaimedAt` is the DIFFERENT-status case the predicate above already
-          //     closes.
-          // Revisit only with evidence of an actual loss. See server/prom/challenge.metrics.ts.
-          ...(themeElements && {
-            metadata: { ...existingMetadata, themeElements },
-          }),
+          // metadata is deliberately not written here: a replace from the replica read would revert
+          // keys other writers move (`reviewedAt`/`pendingReview`, `coverGen`, whose lost move can
+          // pay for a second generation). themeElements is merged below.
         },
       });
       if (count === 0) {
@@ -1613,6 +1587,15 @@ export async function upsertChallenge({
           message:
             'This challenge changed while you were saving (it may have started, been completed, or been cancelled). Re-open it in a moment to see its current state.',
         });
+      }
+      if (themeElements) {
+        await tx.$executeRaw`
+          UPDATE "Challenge"
+          SET metadata = jsonb_set(${asJsonbObjectSql(
+            'metadata'
+          )}, '{themeElements}', ${JSON.stringify(themeElements)}::jsonb)
+          WHERE id = ${id}
+        `;
       }
       await pinModeratorNsfwLevel(tx, id);
       const updated = await tx.challenge.findUniqueOrThrow({ where: { id } });

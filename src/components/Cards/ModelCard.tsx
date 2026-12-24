@@ -48,10 +48,8 @@ import { useEngagedModelMembership } from '~/hooks/useEngagedModelMembership';
 import { Availability, ModelModifier } from '~/shared/utils/prisma/enums';
 import { getModelUrl } from '~/utils/string-helpers';
 import { useShowsSfwFace } from '~/hooks/useShowsSfwFace';
-import {
-  isNonCommercialBaseModel,
-  NOT_COMMERCIALLY_AVAILABLE_LABEL,
-} from '~/server/common/constants';
+import { isNonCommercialBaseModel } from '@civitai/shared/basemodel2';
+import { NOT_COMMERCIALLY_AVAILABLE_LABEL } from '~/server/common/constants';
 import { pickCoverImageId } from '~/shared/utils/model-sfw-face';
 
 function ModFlagBadge({ labels }: { labels: string[] }) {

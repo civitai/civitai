@@ -3,11 +3,14 @@ import type { CaseDetailInput } from '@civitai/moderation';
 import { processDefinitionSchema } from '@civitai/moderation/process-definition';
 import { canAccess, resolvePermissions } from '../access';
 import { namedModerator } from '../mod-actions/moderator';
-import { decisionAtSql } from './case-decide';
+import { decisionAtSql, lateInfoSql } from './case-decide';
+import { isBackdated } from './case-time';
+import { linkedCases } from './case-link';
+import { lastMaterialEventSql } from './case-state';
 import { withCaseData } from './case-routes';
 import { casesDb, type CasesDb } from './cases.db';
 import { IMPORTED_TEXT, shownEntity, showsStoredText } from './cases-tables';
-import { DMCA_NOTICE } from './process-keys';
+import { DMCA_NOTICE, LIKENESS_CLAIM } from './process-keys';
 
 /**
  * Detail fields a reader without `pii` sees, by form and field id, as Legal listed them. Only a field
@@ -15,7 +18,7 @@ import { DMCA_NOTICE } from './process-keys';
  */
 const SHOWN_WITHOUT_PII: Record<string, readonly string[]> = {
   [DMCA_NOTICE]: ['relationship'],
-  'likeness-claim': ['relationship', 'claim-action'],
+  [LIKENESS_CLAIM]: ['relationship', 'claim-action'],
 };
 
 /** Newest-first rows kept per list. */
@@ -32,6 +35,33 @@ const capped = <T>(rows: T[]) => ({
   rows: rows.slice(0, CASE_DETAIL_CAP),
   truncated: rows.length > CASE_DETAIL_CAP,
 });
+
+/**
+ * What every reader sees of an event without the pii-gated `data`: the times entered, what a clear
+ * undid, and the label of a step or owed item.
+ */
+function timingOf(type: string, data: unknown, at: unknown) {
+  const d = (data ?? {}) as {
+    actedAt?: unknown;
+    validAt?: unknown;
+    was?: { actedAt?: unknown; validAt?: unknown; actedBy?: unknown; setBy?: unknown };
+  };
+  const str = (v: unknown) => (typeof v === 'string' ? v : null);
+  const entered = (v: unknown) => {
+    const enteredAt = str(v);
+    return { enteredAt, backdated: isBackdated(enteredAt, at as string) };
+  };
+  if (type === 'target_removed') return entered(d.actedAt);
+  if (type === 'valid_set') return entered(d.validAt);
+  if (type === 'step' || type === 'step_undone' || type === 'owed')
+    return { subject: str((data as { label?: unknown } | null)?.label) };
+  const num = (v: unknown) => (typeof v === 'number' ? v : null);
+  if (type === 'target_removal_cleared')
+    return { clearedAt: str(d.was?.actedAt), clearedEntryBy: num(d.was?.actedBy) };
+  if (type === 'valid_cleared')
+    return { clearedAt: str(d.was?.validAt), clearedEntryBy: num(d.was?.setBy) };
+  return {};
+}
 
 /**
  * One case as the /cases page shows it. Without `pii` nothing free-text is shown, since contact can
@@ -60,10 +90,13 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
       'c.is_test',
       'c.handled_by_id',
       'c.decision',
+      'c.decided_at',
       decisionAtSql(sql.ref('c.id')).as('decision_at'),
+      lateInfoSql(sql.ref('c.id'), sql.ref('c.decision')).as('late_info'),
       sql<
         string | null
       >`(SELECT r.public_ref FROM case_record r WHERE r.id = c.related_case_id)`.as('related_ref'),
+      lastMaterialEventSql(sql.ref('c.id')).as('seen'),
       'c.submitter',
       'c.statements',
       'c.details',
@@ -77,7 +110,8 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
   const def = c.definition ? processDefinitionSchema.safeParse(c.definition) : null;
   const definition = def?.success ? def.data : null;
 
-  const [targets, notices, events] = await Promise.all([
+  const [linked, targets, notices, events] = await Promise.all([
+    linkedCases(caseId, db),
     db
       .selectFrom('case_target')
       .select([
@@ -140,6 +174,8 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
 
   const detail = {
     ref: c.public_ref,
+    /** Sent back with a Decision, so one made from an older view is refused. */
+    seen: Number(c.seen),
     process: storedText ? c.process_key : IMPORTED_TEXT.process,
     title: definition?.title ?? null,
     state: !storedText
@@ -154,6 +190,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
     validAt: iso(c.valid_at),
     dueAt: iso(c.due_at),
     warnAt: iso(c.warn_at),
+    closed: c.decided_at !== null,
     restoreWindow:
       c.restore_earliest_at || c.restore_latest_at
         ? { earliest: iso(c.restore_earliest_at), latest: iso(c.restore_latest_at) }
@@ -162,8 +199,10 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
     isTest: c.is_test,
     decision: c.decision,
     decisionAt: iso(c.decision_at),
+    lateInfoEventId: c.late_info === null ? null : Number(c.late_info),
     handledById: c.handled_by_id,
     relatedCaseRef: c.related_ref,
+    linkedCases: linked,
     pii,
     submitter: pii ? c.submitter : null,
     statements: statements.map((s) =>
@@ -205,6 +244,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
       type: e.type,
       actorId: e.actor_id,
       targetId: e.case_target_id,
+      ...timingOf(e.type, e.data, e.at),
       ...(pii ? { data: e.data } : {}),
     })),
     timelineTruncated: timeline.truncated,

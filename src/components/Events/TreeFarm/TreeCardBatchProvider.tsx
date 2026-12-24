@@ -8,6 +8,16 @@ import { trpc } from '~/utils/trpc';
 import { TREE_FARM_EVENT } from './tree-farm.types';
 import { isLineTreeOwner } from './tree-farm.utils';
 
+// Not useTreeFarmAccess: tree-farm.data would pull the event page into every feed.
+function useTreeCardsReadable(enabled: boolean) {
+  const flagOn = !!useFeatureFlags().treeFarm2026;
+  const { data: access } = trpc.event.getAccess.useQuery(
+    { event: TREE_FARM_EVENT },
+    { enabled: flagOn && enabled, staleTime: 5 * 60 * 1000 }
+  );
+  return !!access && canReadEvent(access);
+}
+
 /** Exported for tests, which hand a card its tree directly. */
 export const TreeCardBatchContext = createContext<Record<number, TreeCard> | null>(null);
 
@@ -28,13 +38,7 @@ export function TreeCardBatchProvider({
       (images ?? []).filter((image) => isLineTreeOwner(image.user?.id)).map((image) => image.id),
     [images]
   );
-  // Not useTreeFarmAccess: tree-farm.data would pull the event page into every feed.
-  const flagOn = !!useFeatureFlags().treeFarm2026;
-  const { data: access } = trpc.event.getAccess.useQuery(
-    { event: TREE_FARM_EVENT },
-    { enabled: flagOn && imageIds.length > 0, staleTime: 5 * 60 * 1000 }
-  );
-  const canRead = !!access && canReadEvent(access);
+  const canRead = useTreeCardsReadable(imageIds.length > 0);
 
   // Arrival order, as the sticker and remix batches chunk: an appended page leaves earlier keys alone.
   const chunks = useMemo(
@@ -65,4 +69,17 @@ export function useTreeCardImageIds() {
 /** The image's dressed tree card, or null when it is not a shipped tree (or not loaded yet). */
 export function useTreeCard(imageId: number) {
   return useContext(TreeCardBatchContext)?.[imageId] ?? null;
+}
+
+/**
+ * Whether one of the official account's images is a shipped line tree, for a view outside a feed
+ * (the image page). Its ornaments are drawn for everyone there too, as on its feed card.
+ */
+export function useIsShippedLineTree(imageId: number) {
+  const canRead = useTreeCardsReadable(true);
+  const { data } = trpc.treeFarm.getTreeCards.useQuery(
+    { imageIds: [imageId] },
+    { enabled: canRead, staleTime: 600_000 }
+  );
+  return !!data?.[imageId];
 }

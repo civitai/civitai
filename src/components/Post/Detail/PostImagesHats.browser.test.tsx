@@ -38,11 +38,24 @@ vi.mock('~/components/Cosmetics/EventDecoration/WornHatPopover', () => ({
   WornHatPopover: ({ children }: any) => <span>{children}</span>,
 }));
 vi.mock('~/components/EdgeMedia/EdgeMedia', () => ({
-  EdgeMedia: ({ imageId, className }: any) =>
+  EdgeMedia: ({
+    imageId,
+    className,
+    priority,
+  }: {
+    imageId?: number;
+    className?: string;
+    priority?: boolean;
+  }) =>
     imageId == null ? (
       <img src={HAT_URL} className={className} alt="" />
     ) : (
-      <div data-testid="media" className="size-full bg-slate-600" />
+      <div
+        data-testid="media"
+        data-image-id={imageId}
+        data-priority={priority ? 'yes' : 'no'}
+        className="size-full bg-slate-600"
+      />
     ),
 }));
 vi.mock('~/components/ImageGuard/ImageGuard2', () => {
@@ -131,5 +144,54 @@ describe('a ?text= link on the post page', () => {
     renderWithProviders(<PostImages postId={100} images={images as any} texts={[late]} />);
     await expect.element(page.getByText(/Load 2 more items/)).toBeVisible();
     expect(block()).toBeNull();
+  });
+});
+
+// The post's first image heads the page and is usually its largest paint: it alone is `priority`
+// (EdgeMedia then loads it at once and at high fetch priority).
+describe('the first image on the post page', () => {
+  const priorities = () =>
+    [...document.querySelectorAll<HTMLElement>('[data-testid="media"]')].map((media) => [
+      Number(media.dataset.imageId),
+      media.dataset.priority,
+    ]);
+
+  test('alone is priority', async () => {
+    renderWithProviders(
+      <PostImages postId={100} images={[image(11), image(12), image(13)] as never} />
+    );
+    await vi.waitFor(() => expect(priorities()).toHaveLength(3));
+    expect(priorities()).toEqual([
+      [11, 'yes'],
+      [12, 'no'],
+      [13, 'no'],
+    ]);
+  });
+
+  test('keeps it under a text block placed above it', async () => {
+    const text = { id: 8, postId: 100, index: -1, nsfwLevel: 1, content: '' };
+    renderWithProviders(
+      <PostImages
+        postId={100}
+        images={
+          [
+            { ...image(21), postId: 100, index: 0 },
+            { ...image(22), postId: 100, index: 1 },
+          ] as never
+        }
+        texts={[text]}
+      />
+    );
+    await vi.waitFor(() => expect(priorities()).toHaveLength(2));
+    // The text really is the page's first item, above the first image.
+    const textBlock = document.querySelector('[data-text-id="8"]')!;
+    const firstMedia = document.querySelector('[data-image-id="21"]')!;
+    expect(textBlock.compareDocumentPosition(firstMedia) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+    expect(priorities()).toEqual([
+      [21, 'yes'],
+      [22, 'no'],
+    ]);
   });
 });

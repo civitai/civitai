@@ -52,7 +52,7 @@ func TestNodeBody(t *testing.T) {
 		// An escaped backslash followed by the letters: a literal `\u2028` text, not the character.
 		{"escaped backslash", `{"a":"\\u2028"}`, `{"a":"\\u2028"}`, true},
 		{"other \\u escapes kept", `{"a":"\u0001\n\"\\"}`, `{"a":"\u0001\n\"\\"}`, true},
-		{"an invalid byte the writer replaced", `{"a":"\ufffd"}`, "", false},
+		{"an escaped U+FFFD, which JSON.stringify never writes", `{"a":"\ufffd"}`, "", false},
 	} {
 		got, ok := NodeBody([]byte(c.in))
 		if ok != c.ok || (ok && string(got) != c.want) {
@@ -68,12 +68,14 @@ func TestNodeBody(t *testing.T) {
 	if got, ok := NodeBody(plain); !ok || string(got) != "{\"s\":\"a\u2028b\u2029c\ufffdd\"}" {
 		t.Fatalf("NodeBody(Plain) = %q, %v", got, ok)
 	}
+	// Go 1.27's json/v2-backed encoding writes an invalid UTF-8 byte as raw U+FFFD, the same bytes
+	// JSON.stringify writes for that value, so it no longer produces the escaped form refused above.
 	plain, err = superjson.Plain(superjson.Object{{Key: "s", Val: "a\xffb"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := NodeBody(plain); ok {
-		t.Fatalf("an invalid UTF-8 byte (%s) has no JSON.stringify form here, want ok false", plain)
+	if got, ok := NodeBody(plain); !ok || string(got) != "{\"s\":\"a\ufffdb\"}" {
+		t.Fatalf("NodeBody(Plain) = %q, %v; want raw U+FFFD, ok true", got, ok)
 	}
 }
 

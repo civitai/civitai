@@ -22,11 +22,15 @@ var oracleBenchCaches = []struct{ name, key string }{
 }
 
 // benchExcludedFixtures are golden fixtures whose distinct values stay out of the benchmark corpus:
-// they exist for the v1-models description filter, not the decoder, and would raise allocs/op by the
-// values they add. The differential tests still decode them.
+// they exist for a route's behaviour, not the decoder, and would raise allocs/op by the values they
+// add (a corpus change the allocs gate reads as a regression). The differential tests still decode
+// them. The v1-models description filter's two; image.getInfinite's owner media tab's two (a
+// basic-users record and three image-frames records no other fixture holds).
 var benchExcludedFixtures = map[string]bool{
 	"list-description-images.json":      true,
 	"list-description-images-nsfw.json": true,
+	"own-media-tab-newest.json":         true,
+	"own-media-tab-oldest-cursor.json":  true,
 }
 
 // followsRecord is a user-follows record as msgpackr writes it: {userId, follows: [n ids], cachedAt}.

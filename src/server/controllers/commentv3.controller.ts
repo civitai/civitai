@@ -11,6 +11,7 @@ import type {
   CommentMuteInput,
   CommentSectionInput,
   CommentTargetType,
+  CommentV3HideInput,
   CommentV3IdInput,
   GetCommentRepliesInput,
   GetCommentSectionInput,
@@ -53,7 +54,6 @@ import {
 } from '~/server/services/commentv3/section.service';
 import type { TimedCommentMetadata } from '~/server/services/commentv3/timed-comments.service';
 import { readSong } from '~/server/services/song-read.service';
-import { SONGS_UNAVAILABLE_MESSAGE } from '~/shared/form-graph/generation/audio/song-metadata';
 import { emptyReactionCounts } from '~/shared/utils/comment-reactions';
 import {
   type CommentV3Item,
@@ -165,7 +165,7 @@ const TIMED_COMMENT_TEXT_LENGTH = 140;
 
 /**
  * A song's timed comments for the player's waveform, as plain text, under the section's own
- * visibility and exclusions. None while songs are off for the viewer.
+ * visibility and exclusions.
  */
 export async function getTimedCommentsHandler({
   ctx,
@@ -174,7 +174,6 @@ export async function getTimedCommentsHandler({
   ctx: Context;
   input: GetTimedCommentsInput;
 }) {
-  if (!ctx.features?.music) return [];
   const section = { entityType: 'image', entityId: input.imageId };
   const [, viewer] = await Promise.all([
     assertSectionReadable(section, ctx),
@@ -359,7 +358,6 @@ async function timedCommentMetadata(
   timestampSec: number | undefined
 ): Promise<TimedCommentMetadata | undefined> {
   if (timestampSec === undefined) return undefined;
-  if (!ctx.features?.music) throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
   if (isReply) throw throwBadRequestError('A reply cannot be pinned to a time in the song.');
   // Unchecked: assertSectionVisible already decided who may comment on the song.
   const song =
@@ -514,17 +512,18 @@ export async function toggleHideCommentV3Handler({
   input,
 }: {
   ctx: ProtectedContext;
-  input: CommentV3IdInput;
+  input: CommentV3HideInput;
 }) {
   const comment = await writableComment(ctx, input.id);
   assertNotRemovedForMember(ctx, comment);
   await assertSectionOwnerOrModerator(ctx, comment);
-  // Toggled from the row read under its lock: the read above may predate a hide since.
+  // A flip is decided on the row read under its lock: the read above may predate a hide since.
   const hidden = await dbWrite.$transaction(async (tx) => {
     const row = await getStoredComment(prismaRunner(tx), comment.id, 'FOR UPDATE');
     if (!row || row.deletedAt) throw throwNotFoundError('Comment not found');
-    await setCommentFlags(prismaRunner(tx), [comment.id], { hidden: !row.hidden });
-    return !row.hidden;
+    const next = input.hidden ?? !row.hidden;
+    await setCommentFlags(prismaRunner(tx), [comment.id], { hidden: next });
+    return next;
   });
   return { id: comment.id, hidden };
 }

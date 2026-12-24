@@ -44,7 +44,7 @@ import { publishedDateParam, publishedRangeError } from '~/shared/utils/publishe
 import { postgresSlugify } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 import { booleanString } from '~/utils/zod-helpers';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 import { usernameSchema } from '~/shared/zod/username.schema';
 import { pageRefusal } from '~/components/Search/search-refusal';
 import { hashMatchOf } from '~/components/Model/hash-match';
@@ -74,7 +74,7 @@ export const modelQueryParamSchema = z
     excludedImageTagIds: z.array(z.coerce.number()),
     baseModels: z.preprocess(
       (val) => (Array.isArray(val) ? val : [val]),
-      z.array(z.enum(baseModels))
+      z.array(z.enum(baseModelKeys))
     ),
     collectionTagId: z.coerce.number().optional(),
     earlyAccess: booleanString().optional(),

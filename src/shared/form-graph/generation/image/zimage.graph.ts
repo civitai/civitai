@@ -42,15 +42,16 @@ const zImageSamplerPresets = [
 /** Must be valid comfy scheduler names — comfy has no 'discrete'. */
 const zImageSchedules = ['simple'] as const;
 
-const modeOf = (ecosystem: string) => {
-  switch (ecosystem) {
-    case 'ZImageBase':
-      return 'base' as const;
+export function zImageModeOf(baseModel: string): 'turbo' | 'base' {
+  switch (baseModel) {
     case 'ZImageTurbo':
+      return 'turbo';
+    case 'ZImageBase':
+      return 'base';
     default:
-      return 'turbo' as const;
+      throw new Error(`Unknown ZImage base model: ${baseModel}`);
   }
-};
+}
 
 // Base is documented to 2048² total area; Turbo has no official figure above 1 MP.
 const AR_TURBO = SDXL_FULL_AR;
@@ -84,12 +85,15 @@ const base = defineGraph<FamilyExt>()
   .field('seed', SEED);
 
 /** Tagged: the picked key is stamped into state as `zImageMode`. */
-const modes = branch('zImageMode', (ext: FamilyExt) => modeOf(ext.ecosystem), { turbo, base });
+const modes = branch('zImageMode', (ext: FamilyExt) => zImageModeOf(ext.baseModel), {
+  turbo,
+  base,
+});
 
 export const zimage = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: zImageModeVersionOptions },
@@ -98,7 +102,7 @@ export const zimage = defineGraph<FamilyExt>({ scope: familyScope })
   .use(modes)
   .use(
     makeTextBlock({
-      negativePrompt: (ext) => modeOf(ext.ecosystem) === 'base',
+      negativePrompt: (ext) => zImageModeOf(ext.baseModel) === 'base',
       negativePromptRegistersTarget: false,
     })
   );

@@ -323,6 +323,23 @@ describe('what this viewer sees, read live past the cache', () => {
     await block(42, VIEWER);
     expect(await ids()).toEqual([4, 5, 6, 7, 8]);
   });
+
+  it('drops a collection whose owner opted out of who-collected lists, except for that owner', async () => {
+    const optOut = (id: number) =>
+      db.pg.exec(`UPDATE "User" SET settings = '{"hideFromReactionLists": true}' WHERE id = ${id}`);
+    await db.pg.exec(`INSERT INTO "User" (id, username) VALUES (43, 'private')`);
+    await addCollection(1);
+    await addCollection(2, { items: 5, userId: 43 });
+    expect(await ids(SIGNED_OUT)).toEqual([2, 1]);
+
+    await optOut(43);
+    expect(await ids(SIGNED_OUT)).toEqual([1]);
+    expect(await ids(viewer())).toEqual([1]);
+    expect(await ids(viewer(undefined, 43))).toEqual([2, 1]);
+    // A viewer's own opt-out hides them from others; it does not hide others from them.
+    await optOut(VIEWER);
+    expect(await ids(viewer())).toEqual([1]);
+  });
 });
 
 describe('collection covers', () => {

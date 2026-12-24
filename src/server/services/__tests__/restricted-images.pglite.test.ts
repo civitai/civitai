@@ -1,4 +1,5 @@
 import { PGlite, type Transaction } from '@electric-sql/pglite';
+import { matureRestrictedBaseModels } from '@civitai/shared/basemodel2';
 import type { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -11,10 +12,6 @@ const bustCachesForPosts = vi.fn(async (_postIds: number[]) => undefined);
 vi.mock('~/server/services/post.service', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   bustCachesForPosts: (postIds: number[]) => bustCachesForPosts(postIds),
-}));
-vi.mock('~/shared/constants/basemodel.constants', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  matureRestrictedBaseModels: () => ['Restricted'],
 }));
 vi.mock('~/server/redis/caches', async (importOriginal) => ({
   ...(await importOriginal<typeof RedisCaches>()),
@@ -31,6 +28,7 @@ const { flagImagesOnRestrictedVersions } = await import(
   '~/server/services/restricted-images.service'
 );
 
+const RESTRICTED_BASE = matureRestrictedBaseModels('images')[0];
 const RESTRICTED_VERSION = 1;
 const OPEN_VERSION = 2;
 
@@ -85,7 +83,7 @@ beforeAll(async () => {
     CREATE FUNCTION get_image_resources(image_id int) RETURNS SETOF detected_resources
       LANGUAGE sql AS $$ SELECT * FROM detected_resources WHERE id = image_id $$;
 
-    INSERT INTO "ModelVersion" VALUES (${RESTRICTED_VERSION}, 'Restricted'), (${OPEN_VERSION}, 'Open');
+    INSERT INTO "ModelVersion" VALUES (${RESTRICTED_VERSION}, '${RESTRICTED_BASE}'), (${OPEN_VERSION}, 'Open');
   `);
   dbMock.dbWrite.$queryRaw.mockImplementation(
     runOn(() => {

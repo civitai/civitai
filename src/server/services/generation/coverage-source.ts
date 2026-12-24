@@ -87,6 +87,21 @@ export function coveredForUser(
 }
 
 /**
+ * Whether this user may pick which of the version's files the generator loads: the version must be
+ * covered for them. Picking starts that file's own download, so a non-member on an expansion
+ * checkpoint is held to live coverage, not to a ready default or a boost: that is the download the
+ * members gate refuses.
+ */
+export function canPickGenerationFile(
+  version: CoverageColumns,
+  next: boolean,
+  audience: { member: boolean; isCheckpoint: boolean }
+) {
+  if (!next || audience.member || !audience.isCheckpoint) return !!pickCovered(version, next);
+  return !!pickCovered(version, false);
+}
+
+/**
  * True when `coveredForUser` admits the row ONLY because of `boostAdmits`: a cold expansion
  * checkpoint a non-member may load by paying for a boost. That submit must then go out boosted.
  */

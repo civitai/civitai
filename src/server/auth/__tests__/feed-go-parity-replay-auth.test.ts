@@ -1,5 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { resetSharedMocks } from '~/__tests__/mocks';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
@@ -125,6 +126,11 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW);
   vi.clearAllMocks();
+  // The shared mocks reset once per FILE (src/__tests__/setup.ts), and clearAllMocks keeps an
+  // implementation: without this, a key row one test declares (dbWrite.apiKey.findFirst's
+  // mockResolvedValue) answers the next test's lookup, and a key no row matches resolves to a
+  // session. mockReset on every shared node, then each node's registered default (findFirst: null).
+  resetSharedMocks();
   mode.variant = 'enforce';
   setEnv({
     API_KEY_AUTH_FAILURE_IP_THRESHOLD: IP_THRESHOLD,

@@ -286,10 +286,9 @@ describe('which covers a stranger is shown', () => {
     expect(await servable(VIEWER_UNRATED, { id: STRANGER })).toBe(false);
   });
 
-  // No viewer here holds the music flag.
-  it('shows a song as a cover only to its owner and staff', async () => {
-    expect(await servable(SONG_COVER)).toBe(false);
-    expect(await servable(SONG_COVER, { id: VIEWER })).toBe(false);
+  it('shows a song as a cover to everyone', async () => {
+    expect(await servable(SONG_COVER)).toBe(true);
+    expect(await servable(SONG_COVER, { id: VIEWER })).toBe(true);
     expect(await servable(SONG_COVER, { id: STRANGER })).toBe(true);
     expect(await servable(SONG_COVER, { id: 99, isModerator: true })).toBe(true);
   });

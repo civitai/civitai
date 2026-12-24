@@ -28,15 +28,15 @@ export const NUMBER_ROWS: Record<NumberKey, { description: string }> = {
   },
   hiddenCheckProbationShare: {
     description:
-      'Share of skill checks drawn from probation: candidates built from unanimous player verdicts. They grade no one until enough other players confirm them. 0% turns probation off.',
+      'Share of skill checks drawn from probation: candidates built from unanimous player verdicts. They grade no one until at least 20 other players answer them, 80% exactly, which makes them skill checks. 0% turns probation off: no new candidates, none served, none promoted. Checks already promoted keep serving.',
   },
   skillCheckRetireFailureRate: {
     description:
-      'A mod-confirmed skill check retires once more than this share of its graded Knight answers are two or more levels off, after 20 graded answers. Players split on it.',
+      'A skill check retires once more than this share of its graded Knight answers are two or more levels off, after 20 graded answers. Only the first graded answer from each player counts. Players split on it.',
   },
   skillCheckRetireMissRate: {
     description:
-      'A mod-confirmed skill check retires once more than this share of its Knight answers miss it, one level off included, after 30 answers. The image is borderline.',
+      'A skill check retires once more than this share of its Knight answers miss it, one level off included, after 30 answers. Only the first graded answer from each player counts. The image is borderline.',
   },
 };
 
@@ -73,7 +73,7 @@ export const TOGGLE_ROWS: Record<ToggleKey, { description: string }> = {
   },
   skillCheckServeJudged: {
     description:
-      'On, a player can be served a mod-confirmed skill check on an image they already judged in the queue or answered as an Acolyte. Never the same check twice.',
+      'On, a Knight can be served a skill check on an image they already judged in the queue or answered as an Acolyte, and one they answered over 2 days ago once a level has no new checks for them.',
   },
   signalsDisabled: {
     description:

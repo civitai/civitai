@@ -10,7 +10,9 @@
 // and handlers over each case and requires exactly these headers (on a mismatch it prints them). The
 // ETag is not hand-written: it is Next's own generateETag over the body fixture's expect.body (the
 // string res.json sends), so re-run this after a body fixture changes.
-// apps/feed-go/internal/v1models/headers_golden_test.go requires the same headers from Go.
+// apps/feed-go/internal/v1models/headers_golden_test.go requires the same headers from Go. Both Node
+// handlers are deleted now (DESIGN.md §20.6, §20.7), and that Node test with them: the cases here are
+// a frozen record.
 //
 // next.config's headers() (X-Frame-Options) are set by the router, not the route, so they are not in
 // these cases: configheaders.json holds them, pinned by feed-go-v1-models-config-headers.test.ts.

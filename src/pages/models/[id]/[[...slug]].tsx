@@ -11,11 +11,12 @@ import {
   useComputedColorScheme,
 } from '@mantine/core';
 import { Menu, Tooltip } from '~/components/MantineOverlays';
-import { useDisclosure, useMediaQuery } from '@mantine/hooks';
+import { useDisclosure } from '@mantine/hooks';
 import {
   IconArchive,
   IconArrowsLeftRight,
   IconBabyCarriage,
+  IconUserScan,
   IconBan,
   IconBolt,
   IconBookmark,
@@ -89,6 +90,7 @@ import { ReorderVersionsModal } from '~/components/Modals/ReorderVersionsModal';
 import { ToggleLockModel } from '~/components/Model/Actions/ToggleLockModel';
 import { ToggleLockModelComments } from '~/components/Model/Actions/ToggleLockModelComments';
 import { ToggleMinorModel } from '~/components/Model/Actions/ToggleMinorModel';
+import { ToggleModelPoi } from '~/components/Model/Actions/ToggleModelPoi';
 import { ToggleSfwOnlyModel } from '~/components/Model/Actions/ToggleSfwOnlyModel';
 import { HowToButton } from '~/components/Model/HowToUseModel/HowToUseModel';
 import { ModelUnpublishedAlert } from '~/components/Model/ModelUnpublishedAlert';
@@ -187,15 +189,13 @@ import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon
 import { ModelDiscussion } from '~/components/Model/Discussion/ModelDiscussion';
 import { ModelVersionWrittenReviews } from '~/components/Model/ModelVersions/ModelVersionWrittenReviews';
 import { ModelGallery } from '~/components/Model/Gallery/ModelGallery';
-import { getBaseModelSeoName } from '~/shared/constants/basemodel.constants';
-import { AdBanner, AdSideTall } from '~/components/Ads/AdPlacements';
+import { getBaseModelSeoName } from '@civitai/shared/basemodel2';
+import { AdBanner } from '~/components/Ads/AdPlacements';
+import { AdRail } from '~/components/Ads/AdRail';
 import { Meta } from '~/components/Meta/Meta';
 import { ModeratorLookupMenuItem } from '~/components/Moderation/ModeratorLookupMenuItem';
 import { TrainingAuditMenuItem } from '~/components/Moderation/TrainingAuditMenuItem';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
-
-// Keep in sync with $rail-activate in [[...slug]].module.scss.
-const RAIL_ACTIVATE_WIDTH = 1440;
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
@@ -252,7 +252,12 @@ export function ModelDetailShellSkeleton() {
   );
 }
 
-export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsPageProps) {
+export function ModelDetailsV2({
+  id,
+  initialMobile,
+  deferredSsr,
+  shellHero,
+}: ModelDetailsPageProps & { shellHero?: boolean }) {
   const currentUser = useCurrentUser();
 
   const router = useRouter();
@@ -265,7 +270,6 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
   const { activeTour, running, runTour } = useTourContext();
 
   const [opened, { toggle }] = useDisclosure();
-  const canShowRail = useMediaQuery(`(min-width: ${RAIL_ACTIVATE_WIDTH}px)`, false);
   const allowAds = useBrowsingSettings((x) => x.allowAds);
 
   const { blockedUsers } = useHiddenPreferencesData();
@@ -612,10 +616,20 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
   const basicView = view === 'basic' && isModerator;
   const canLoadBelowTheFold = isClient && !loadingModel && !loadingImages && !basicView;
 
-  // Pin the resolved version into the url so shares/refreshes land on what's displayed.
+  // A URL with no slug segment (`/models/<id>`, which `modelBareUrlInPlace` renders in place
+  // rather than redirecting). Only when the model's name has a slug: otherwise the URL below is
+  // the bare path again, and replacing it would repeat on every route change.
+  const rawSlug = router.query.slug;
+  const missingSlug =
+    !(Array.isArray(rawSlug) ? rawSlug.length : rawSlug) && !!slugit(storedModel?.name ?? '');
+
+  // Pin the resolved version (and, from a bare-id URL, the slug) into the url so shares,
+  // refreshes and page views land on what's displayed, under one URL. Shallow: the route is the
+  // same, so getServerSideProps does not run again.
   // One-way (state never drives this back): the url already decides the selection.
   useEffect(() => {
-    if (loadingModel || !selectedVersion || selectedVersion.id === modelVersionId) return;
+    if (loadingModel || !selectedVersion) return;
+    if (selectedVersion.id === modelVersionId && !missingSlug) return;
     router.replace(
       getModelUrl({
         modelId: id,
@@ -625,7 +639,7 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
       undefined,
       { shallow: true }
     );
-  }, [id, storedModel?.name, selectedVersion, modelVersionId, loadingModel, router]);
+  }, [id, storedModel?.name, selectedVersion, modelVersionId, loadingModel, missingSlug, router]);
 
   useEffect(() => {
     if (!canLoadBelowTheFold) return;
@@ -803,7 +817,9 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
   // gate and `<head>` with a loader in place of the content. The hydrating render must
   // match it, so it waits for the client mount too; the content then renders as it does after a
   // client-side navigation, with the queries the server skipped loading in place.
-  if (deferredShell) {
+  // shellHero: the carousel's image list is prefetched, so the shell renders it instead of a
+  // loader.
+  if (deferredShell && !shellHero) {
     return (
       <Gated {...gatedProps}>
         <PageLoader />
@@ -816,9 +832,7 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
       <ComCardPreviewScope previewing={previewingComCard}>
         <TrackView entityId={model.id} entityType="Model" type="ModelView" />
         <TrackRecentModel modelId={model.id} />
-        <div
-          className={showRail ? `${classes.mainRegion} ${classes.withRail}` : classes.mainRegion}
-        >
+        <AdRail show={showRail} className={classes.mainRegion}>
           <Container size="xl" px={0} className={classes.contentCol} data-tour="model:start">
             <PageStack ds={ds} gap="xl">
               <PageStack ds={ds} gap="xs">
@@ -1228,9 +1242,20 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
                                       </Menu.Item>
                                     )}
                                   </ToggleMinorModel>
-                                  {/* Minor already forces (and locks) sfwOnly, so the toggle would
-                                    only ever offer an "Unset" the server refuses. */}
-                                  {!model.minor && (
+                                  <ToggleModelPoi modelId={model.id} poi={model.poi}>
+                                    {({ onClick }) => (
+                                      <Menu.Item
+                                        leftSection={<IconUserScan size={14} stroke={1.5} />}
+                                        onClick={onClick}
+                                      >
+                                        {model.poi ? 'Unset as POI' : 'Set as POI'}
+                                      </Menu.Item>
+                                    )}
+                                  </ToggleModelPoi>
+                                  {/* Minor and POI force (and lock) sfwOnly. The server refuses the unset
+                                    only for minor; for POI it would succeed and drop the POI's
+                                    nsfw/sfwOnly locks. */}
+                                  {!model.minor && !model.poi && (
                                     <ToggleSfwOnlyModel modelId={model.id} sfwOnly={model.sfwOnly}>
                                       {({ onClick }) => (
                                         <Menu.Item
@@ -1491,6 +1516,7 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
                   image={image}
                   onFavoriteClick={handleToggleFavorite}
                   initialMobile={initialMobile}
+                  shell={deferredShell}
                 />
               )}
             </PageStack>
@@ -1498,8 +1524,7 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
               <ReorderVersionsModal modelId={model.id} opened={opened} onClose={toggle} />
             ) : null}
           </Container>
-          {showRail && <div className={classes.rail}>{canShowRail && <AdSideTall />}</div>}
-        </div>
+        </AdRail>
         {canLoadBelowTheFold && (
           <div className="flex flex-col gap-8">
             {/* A sponsored card can run on a page with no suggestions of its own. */}

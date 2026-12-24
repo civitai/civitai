@@ -14,14 +14,34 @@ import {
 } from '~/server/utils/errorHandling';
 import {
   areResourcesCompatible,
-  ecosystemByKey,
-  getRootEcosystem,
-} from '~/shared/constants/basemodel.constants';
+  getBaseModelAir,
+  getLegacyEcosystemKey,
+  getSurfaceKeyFor,
+  resolveBaseModel,
+} from '@civitai/shared/basemodel2';
+import { normalizeSelection, presetSurfaceOf } from '~/shared/form-graph/generation/base-model';
+import { getAirSegment } from '~/shared/utils/air';
 import { RESOURCE_NODE_KEYS } from '~/shared/utils/resource.utils';
 
 const SYSTEM_USER_ID = constants.system.user.id;
 
 type PresetValues = Record<string, unknown>;
+
+/**
+ * A preset's columns from its values: the surface it shows under, its base model, and the ecosystem
+ * key earlier releases file it by (an older client's own, else its base model's).
+ */
+function presetColumns(values: PresetValues) {
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+  const baseModel = str(normalizeSelection(values).baseModel);
+  const surface =
+    getSurfaceKeyFor(str(values.surface) ?? baseModel ?? str(values.ecosystem)) ??
+    str(values.surface) ??
+    str(values.ecosystem) ??
+    '';
+  const ecosystem = str(values.ecosystem) ?? getLegacyEcosystemKey(baseModel) ?? surface;
+  return { surface, ecosystem, baseModel: baseModel ?? null };
+}
 
 /**
  * Flatten every resource slot (model/upscaler/resources/vae/…future) into a
@@ -59,21 +79,17 @@ async function fetchResourceMeta(ids: number[]) {
 }
 
 /**
- * Return every preset visible to the user that can be applied in the current
- * ecosystem. "Visible" = the user's own + curated system presets (userId = -1).
- *
- * Direct matches: preset.ecosystem === ecosystem.
- * Cross-compatible: preset.ecosystem !== ecosystem but either
- *   (a) the preset has resource refs and all resources are compatible with the
- *       current ecosystem per `areResourcesCompatible`, or
- *   (b) the preset has no resource refs and the two ecosystems share a root.
+ * The user's own and curated system presets (userId = -1) for a surface, plus other surfaces'
+ * presets that apply to it: those whose resources all fit its base model, and settings-only ones
+ * whose ecosystem shares its AIR segment. `ecosystem` names the surface, or an older ecosystem key.
  */
 export async function getPresetsForEcosystem({
   userId,
   ecosystem,
 }: GetPresetsForEcosystemInput & { userId: number }) {
-  const ecosystemRecord = ecosystemByKey.get(ecosystem);
-  if (!ecosystemRecord) return [];
+  const surface = getSurfaceKeyFor(ecosystem);
+  const baseModel = resolveBaseModel(ecosystem);
+  if (!surface || !baseModel) return [];
 
   const presets = await dbRead.generationPreset.findMany({
     where: { userId: { in: [userId, SYSTEM_USER_ID] } },
@@ -81,36 +97,26 @@ export async function getPresetsForEcosystem({
     orderBy: [{ userId: 'asc' }, { sortOrder: 'asc' }, { createdAt: 'asc' }],
   });
 
-  const direct = presets.filter((p) => p.ecosystem === ecosystem);
-  const other = presets.filter((p) => p.ecosystem !== ecosystem);
+  const direct = presets.filter((p) => presetSurfaceOf(p) === surface);
+  const other = presets.filter((p) => presetSurfaceOf(p) !== surface);
 
-  // Collect resource ids across cross-ecosystem candidates for a single bulk fetch.
+  // Collect resource ids across the other candidates for a single bulk fetch.
   const resourceIds = new Set<number>();
   for (const preset of other) {
     for (const id of extractResourceIds(preset.values as PresetValues)) resourceIds.add(id);
   }
   const resourceMeta = await fetchResourceMeta([...resourceIds]);
 
-  const currentRoot = getRootEcosystem(ecosystemRecord.id);
+  const air = getBaseModelAir(baseModel);
   const crossCompatible = other.filter((preset) => {
-    const values = preset.values as PresetValues;
-    if (hasResourceRefs(values)) {
-      const refs = extractResourceIds(values)
-        .map((id) => resourceMeta.get(id))
-        .filter((m): m is { baseModel: string; modelType: string } => !!m)
-        .map((m) => ({ baseModel: m.baseModel, model: { type: m.modelType } }));
-      // If resource metadata couldn't be resolved (deleted models, etc.), skip.
-      if (refs.length === 0) return false;
-      return areResourcesCompatible(ecosystemRecord.id, refs);
-    }
-    // Settings-only preset: visible when ecosystems share a root.
-    const presetEco = ecosystemByKey.get(preset.ecosystem);
-    if (!presetEco) return false;
-    try {
-      return getRootEcosystem(presetEco.id).id === currentRoot.id;
-    } catch {
-      return false;
-    }
+    if (!hasResourceRefs(preset.values as PresetValues))
+      return air !== undefined && getAirSegment(preset.ecosystem) === air;
+    const refs = extractResourceIds(preset.values as PresetValues)
+      .map((id) => resourceMeta.get(id))
+      .filter((m): m is { baseModel: string; modelType: string } => !!m)
+      .map((m) => ({ baseModel: m.baseModel, model: { type: m.modelType } }));
+    // If resource metadata couldn't be resolved (deleted models, etc.), skip.
+    return refs.length > 0 && areResourcesCompatible(baseModel, refs);
   });
 
   return [...direct, ...crossCompatible];
@@ -167,7 +173,7 @@ export async function createGenerationPreset({
   userId: number;
   input: CreateGenerationPresetInput;
 }) {
-  const ecosystem = (input.values.ecosystem as string) ?? '';
+  const columns = presetColumns(input.values);
   const values = input.values as Prisma.InputJsonValue;
   const max = await dbRead.generationPreset.aggregate({
     where: { userId },
@@ -181,14 +187,14 @@ export async function createGenerationPreset({
         userId,
         name: input.name,
         description: input.description ?? null,
-        ecosystem,
+        ...columns,
         values,
         sortOrder: nextSortOrder,
       },
     });
   } catch (error) {
     if (isUniqueNameViolation(error)) {
-      throw throwConflictError('A preset with this name already exists for this ecosystem.');
+      throw throwConflictError('A preset with this name already exists for this base model.');
     }
     throw error;
   }
@@ -216,14 +222,14 @@ export async function updateGenerationPreset({
   if (input.description !== undefined) data.description = input.description;
   if (input.values !== undefined) {
     data.values = input.values as Prisma.InputJsonValue;
-    data.ecosystem = input.values.ecosystem as string;
+    Object.assign(data, presetColumns(input.values));
   }
 
   try {
     return await dbWrite.generationPreset.update({ where: { id: input.id }, data });
   } catch (error) {
     if (isUniqueNameViolation(error)) {
-      throw throwConflictError('A preset with this name already exists for this ecosystem.');
+      throw throwConflictError('A preset with this name already exists for this base model.');
     }
     throw error;
   }

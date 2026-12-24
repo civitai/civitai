@@ -165,7 +165,9 @@ function toEntryAction(runType: RunType): GeneratorEntryAction {
 /** Apply resource substitutions (use substitute if original can't generate) */
 function substituteResource(item: GenerationResourceValue): GenerationResourceValue {
   const { substitute, ...rest } = item;
-  if (!rest.canGenerate && substitute?.canGenerate) return { ...item, ...substitute };
+  // A file pick names one of the original version's files, so none carries over to the substitute.
+  if (!rest.canGenerate && substitute?.canGenerate)
+    return { ...item, ...substitute, fileId: undefined, fileChoices: undefined, file: undefined };
   return rest;
 }
 
@@ -178,7 +180,9 @@ function substituteResource(item: GenerationResourceValue): GenerationResourceVa
 function buildGenerationDataKey(input: GetGenerationDataInput): string {
   switch (input.type) {
     case 'modelVersion':
-      return `model_${input.id}${input.epoch ? `_e${input.epoch}` : ''}`;
+      return `model_${input.id}${input.epoch ? `_e${input.epoch}` : ''}${
+        input.fileId ? `_f${input.fileId}` : ''
+      }`;
     case 'modelVersions': {
       const ids = (Array.isArray(input.ids) ? input.ids : [input.ids])
         .slice()

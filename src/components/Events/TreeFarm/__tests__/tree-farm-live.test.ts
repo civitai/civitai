@@ -236,7 +236,7 @@ describe('refreshAfterLinePush', () => {
     client.setQueryData(lineKey, line());
     client.setQueryData(shippedKey, { collectionId: 5 });
     client.setQueryData(feed(5), { pages: [], pageParams: [] });
-    refreshAfterLinePush(client, { rungOpened: false });
+    refreshAfterLinePush(client, { rungOpened: false, shipped: [] });
     expect([stale(client, lineKey), stale(client, feed(5))]).toEqual([true, false]);
   });
 
@@ -250,8 +250,24 @@ describe('refreshAfterLinePush', () => {
     const milestonesKey = [...getQueryKey(trpc.treeFarm.getMyMilestones), { type: 'query' }];
     client.setQueryData(goalKey, { treesShipped: 0 });
     client.setQueryData(milestonesKey, []);
-    refreshAfterLinePush(client, { rungOpened });
+    refreshAfterLinePush(client, { rungOpened, shipped: [] });
     expect([stale(client, goalKey), stale(client, milestonesKey)]).toEqual(want);
+  });
+
+  // A full profile tree sat at "Shipping 0:00" until a reload: the ship push never re-read it.
+  it.each([
+    [[9], true],
+    [null, true],
+    [[3], false],
+  ])('re-reads a profile tree the push shipped (shipped %j)', (shipped, want) => {
+    const client = new QueryClient();
+    const profileKey = [
+      ...getQueryKey(trpc.treeFarm.getProfileTree),
+      { input: { userId: 2, browsingLevel: 1 }, type: 'query' },
+    ];
+    client.setQueryData(profileKey, { tree: { treeId: 9, status: 'full' } });
+    refreshAfterLinePush(client, { rungOpened: false, shipped });
+    expect(stale(client, profileKey)).toBe(want);
   });
 });
 

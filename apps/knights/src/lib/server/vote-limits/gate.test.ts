@@ -42,7 +42,7 @@ describe('vote gate in-flight cap', () => {
     const held = [await gate.enter(7, at()), await gate.enter(7, at()), await gate.enter(7, at())];
     expect((await gate.enter(8, at())).status).toBe('open');
 
-    if (held[0].status === 'open') await held[0].release();
+    if (held[0].status === 'open') await held[0].release(true);
     expect((await gate.enter(7, at())).status).toBe('open');
   });
 
@@ -87,7 +87,7 @@ describe('vote gate on the cache cluster', () => {
       timeoutMs: 2000,
     });
     const entry = await spied.enter(7, at());
-    if (entry.status === 'open') await entry.release();
+    if (entry.status === 'open') await entry.release(true);
     expect(calls).toHaveLength(2);
     for (const keys of calls) expect(keyHashSlots(keys), keys.join(' ')).toHaveLength(1);
   });
@@ -182,6 +182,50 @@ describe('vote gate windows', () => {
     await gate.guard(7, at(), async () => 'ok');
     await gate.guard(7, at(), async () => 'ok');
     expect(await gate.guard(8, at(), async () => 'ok')).toBe('ok');
+  });
+});
+
+describe('vote gate counts recorded votes only', () => {
+  it('does not count a vote the guarded work did not record', async () => {
+    const { gate, at } = setup(limitsOf(3));
+    for (let i = 0; i < 10; i++) {
+      expect(await gate.guard(7, at(), async () => 'refused', { recorded: () => false })).toBe(
+        'refused'
+      );
+    }
+    for (let i = 0; i < 3; i++) expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
+    expect(await gate.guard(7, at(), async () => 'ok')).toMatchObject({ tripped: true });
+  });
+
+  it('leaves a window counter that expired before an unrecorded vote released alone', async () => {
+    const { gate, at, clock, get } = setup(limitsOf(3));
+    const entry = await gate.enter(7, at());
+    clock.now += 61_000;
+    if (entry.status === 'open') await entry.release(false);
+    expect(get('knights:vote-limit:{7}:w60')).toBeUndefined();
+    for (let i = 0; i < 3; i++) expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
+  });
+
+  it('does not count a vote whose work threw', async () => {
+    const { gate, at } = setup(limitsOf(3));
+    for (let i = 0; i < 5; i++) {
+      await expect(
+        gate.guard(7, at(), async () => {
+          throw new Error('boom');
+        })
+      ).rejects.toThrow('boom');
+    }
+    for (let i = 0; i < 3; i++) expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
+  });
+
+  it('does not count the refused vote that trips a cooldown toward the longer windows', async () => {
+    const { gate, at, clock } = setup(limitsOf(3, 4));
+    for (let i = 0; i < 3; i++) await gate.guard(7, at(), async () => 'ok');
+    expect(await gate.guard(7, at(), async () => 'ok')).toMatchObject({ windowSeconds: 60 });
+
+    clock.now += 10 * MINUTE;
+    expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
+    expect(await gate.guard(7, at(), async () => 'ok')).toMatchObject({ windowSeconds: 3600 });
   });
 });
 
@@ -370,8 +414,8 @@ describe('vote gate failure handling', () => {
     const { gate, at, get } = setup(limitsOf(1000));
     const entry = await gate.enter(7, at());
     if (entry.status !== 'open') throw new Error('expected an open gate');
-    await entry.release();
-    await entry.release();
+    await entry.release(true);
+    await entry.release(true);
     expect(get(SLOT)).toBe('0');
   });
 

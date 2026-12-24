@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ecosystemByKey,
-  getEcosystem,
-  getGenerationEcosystemsForMediaType,
-} from '~/shared/constants/basemodel.constants';
-import { isWorkflowAvailable } from '~/shared/generation/config/workflows';
+  getGeneratingBaseModels,
+  getLegacyEcosystemKey,
+  resolveBaseModel,
+} from '@civitai/shared/basemodel2';
+import { isWorkflowAvailableFor } from '~/shared/generation/config/workflow-availability';
 import { probeField, PROBE_CTX } from '../field-probe';
 import {
   getFamilySamplers,
@@ -108,7 +108,7 @@ describe('getSamplerCatalog — contract', () => {
     }
   });
 
-  it('maps base model names onto the family keys the submit path uses', () => {
+  it('maps base model keys onto their old ecosystem keys', () => {
     expect(catalog.baseModels['SD 1.5']).toBe('SD1');
     expect(catalog.baseModels['SDXL 1.0']).toBe('SDXL');
     expect(catalog.baseModels['Illustrious']).toBe('Illustrious');
@@ -117,10 +117,10 @@ describe('getSamplerCatalog — contract', () => {
     expect(catalog.baseModels['Flux.2 Klein 9B-base']).toBe('Flux2Klein_9B_base');
     expect(catalog.baseModels['Chroma']).toBe('Chroma');
     expect(catalog.baseModels['Anima']).toBe('Anima');
-    // THE SEAM: `buildImageWorkflowInput` keys the graph by `getEcosystem(baseModel).key`, so
-    // every entry must agree with it — and must land on a family the catalog describes.
+    // THE SEAM: `resolveDefaultSampler` finds a checkpoint's family by `getLegacyEcosystemKey`,
+    // so every entry must agree with it — and must land on a family the catalog describes.
     for (const [name, key] of Object.entries(catalog.baseModels)) {
-      expect(getEcosystem(name)?.key, name).toBe(key);
+      expect(getLegacyEcosystemKey(name), name).toBe(key);
       expect(Object.keys(catalog.ecosystems), name).toContain(key);
     }
   });
@@ -135,20 +135,19 @@ describe('getSamplerCatalog — coverage', () => {
     expect(Object.keys(getSamplerCatalog().ecosystems)).toEqual(population);
   });
 
-  it('every image ecosystem outside the population has no route a textToImage body reaches', () => {
+  it('every image base model outside the population has no route a textToImage body reaches', () => {
     // The population is "has txt2img". A block's textToImage body also routes to img2img and
     // img2img:edit when it carries a source image, so an ecosystem with only those would need a
     // sampler answer too. Pinned: none exists today.
     const inPopulation = new Set(samplerCatalogEcosystems());
-    const outside = getGenerationEcosystemsForMediaType('image').filter(
-      (k) => !inPopulation.has(k)
+    const outside = getGeneratingBaseModels('image').filter(
+      (k) => !inPopulation.has(getLegacyEcosystemKey(k)!)
     );
-    // Positive control: the 3D and upscaler ecosystems are image-typed and have no such route.
+    // Positive control: the upscaler is image-typed and has no such route.
     expect(outside).toEqual(expect.arrayContaining(['Upscaler']));
     for (const key of outside) {
-      const id = ecosystemByKey.get(key)!.id;
       for (const workflow of ['txt2img', 'img2img', 'img2img:edit']) {
-        expect(isWorkflowAvailable(workflow, id), `${key} ${workflow}`).toBe(false);
+        expect(isWorkflowAvailableFor(workflow, key), `${key} ${workflow}`).toBe(false);
       }
     }
   });
@@ -160,11 +159,11 @@ describe('getSamplerCatalog — coverage', () => {
     // today and pins that it keeps holding.
     let compared = 0;
     for (const eco of samplerCatalogEcosystems()) {
-      const id = ecosystemByKey.get(eco)!.id;
+      const baseModel = resolveBaseModel(eco)!;
       const family = getSamplerCatalog().ecosystems[eco];
       for (const workflow of ['img2img', 'img2img:edit']) {
-        if (!isWorkflowAvailable(workflow, id)) continue;
-        const probe = probeField('sampler', { workflow, ecosystem: eco }, PROBE_CTX);
+        if (!isWorkflowAvailableFor(workflow, baseModel)) continue;
+        const probe = probeField('sampler', { workflow, baseModel: eco }, PROBE_CTX);
         expect(probe.kind, `${eco} ${workflow}`).not.toBe('undetermined');
         const choice =
           probe.kind === 'present'

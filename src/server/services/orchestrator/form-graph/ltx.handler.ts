@@ -27,15 +27,14 @@ import {
   ltxv25AspectRatiosByResolution,
   LTXV2_DISTILLED_ID,
   DISTILLED_IDS,
-  SULPHUR2_IDS,
 } from '~/shared/form-graph/generation/video/ltx.graph';
 import { defineHandler } from '../handlers/handler-factory';
 import type { GenerationHandlerCtx, StepInput } from '../handlers';
 import { createChainedPromptEnhancementStep } from '~/server/services/orchestrator/promptEnhancement';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-type LtxData = EcosystemData<'LTXV2' | 'LTXV23' | 'LTXV25'>;
+type LtxData = SurfaceData<'LTXV'>;
 
 function buildLoras(data: LtxData, ctx: GenerationHandlerCtx) {
   const loras = resourcesToLoras(data.resources, ctx.airs);
@@ -63,7 +62,7 @@ export const createLTXInput = defineHandler<LtxData, StepInput[]>((data, ctx) =>
       negativePrompt: negativePromptRef,
     } = createChainedPromptEnhancementStep(
       {
-        ecosystem: data.ecosystem ?? '',
+        ecosystem: data.baseModel ?? '',
         prompt,
         negativePrompt,
         preserveTriggerWords: data.triggerWords,
@@ -110,6 +109,7 @@ export const createLTXInput = defineHandler<LtxData, StepInput[]>((data, ctx) =>
           seed: data.seed,
           generateAudio: data.generateAudio,
           loras,
+          diffusionModel: data.model ? ctx.airs.getOrThrow(data.model.id) : undefined,
         }) as ComfyLtx25FirstLastFrameToVideoInput,
       };
     } else {
@@ -131,6 +131,7 @@ export const createLTXInput = defineHandler<LtxData, StepInput[]>((data, ctx) =>
           images: data.images?.map((x) => x.url),
           generateAudio: data.generateAudio,
           loras,
+          diffusionModel: data.model ? ctx.airs.getOrThrow(data.model.id) : undefined,
         }) as ComfyLtx25CreateVideoInput,
       };
     }
@@ -147,12 +148,9 @@ export const createLTXInput = defineHandler<LtxData, StepInput[]>((data, ctx) =>
       ltxv23AspectRatiosByResolution[resolution] ?? ltxv23AspectRatiosByResolution['720p'];
     const cfgScale = distilled ? 1 : data.cfgScale;
     const stepCount = distilled ? 8 : data.steps;
-    // Sulphur 2 is a community LTXV23 fine-tune — its AIR rides `diffusionModel`
-    // to override the transformer while leaving CLIPs/VAEs/upscale-LoRA intact.
-    const diffusionModel =
-      data.model && SULPHUR2_IDS.has(data.model.id)
-        ? ctx.airs.getOrThrow(data.model.id)
-        : undefined;
+    // The checkpoint rides `diffusionModel`, overriding only the transformer; the build's CLIPs,
+    // VAEs and upscale LoRA stay.
+    const diffusionModel = data.model ? ctx.airs.getOrThrow(data.model.id) : undefined;
 
     let videoStep: VideoGenStepTemplate;
     switch (data.workflow) {

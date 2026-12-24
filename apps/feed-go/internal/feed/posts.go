@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
+	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
@@ -528,7 +530,6 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 		ExcludedUsers:  in.ExcludedUserIDs,
 		ViewerID:       viewer.ID,
 		IsModerator:    viewer.IsModerator,
-		CanSeeSongs:    viewer.CanSeeSongs,
 		// Every fetch below reads it: the page, the post completion, the hydrate of the feed's ids,
 		// and the pinned and sponsored posts (`...input` in each of the handler's getAllImages calls).
 		// So do the tags and the techniques.
@@ -573,6 +574,13 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 	var hiddenIDs []int
 	if fetchHidden {
 		hiddenIDs = settings.HiddenFor(in.ModelVersionID)
+		postImageIDs, err := d.Gallery.PostImageIDs(ctx, settings.HiddenPostsFor(in.ModelVersionID))
+		if err != nil {
+			return nil, err
+		}
+		if len(postImageIDs) > 0 {
+			hiddenIDs = hydrate.Unique(append(slices.Clone(hiddenIDs), postImageIDs...))
+		}
 	}
 	pageQ := q
 	pageQ.IDs = hiddenIDs
@@ -681,8 +689,19 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 	if id := fp.sponsoredPostID(); id != 0 {
 		skip[id] = true
 	}
+	// Outside the hidden view the version's hidden posts and images are dropped here as well as by the
+	// client's filter (ImagesAsPostsInfinite), so they are not sent on the page and a page still fills
+	// to the limit.
+	var hiddenPosts, hiddenImages map[int]bool
+	if !fetchHidden {
+		hiddenPosts = intSet(settings.HiddenPostsFor(in.ModelVersionID))
+		hiddenImages = intSet(settings.HiddenFor(in.ModelVersionID))
+		for id := range hiddenPosts {
+			skip[id] = true
+		}
+	}
 
-	posts, cursor, err := collectPosts(ctx, src, inCursor, overscan, in.Limit, skip)
+	posts, cursor, err := collectPosts(ctx, src, inCursor, overscan, in.Limit, skip, hiddenImages)
 	if err != nil {
 		return nil, err
 	}
@@ -707,6 +726,9 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 			return nil, err
 		}
 	}
+	// A completion brings a post's other images back, hidden ones too; a pinned post is fetched by id.
+	dropHidden(posts, nil, hiddenImages)
+	dropHidden(fp.pinned, hiddenPosts, hiddenImages)
 
 	var reviews map[int]Review
 	if in.ModelID != 0 || in.ModelVersionID != 0 {
@@ -738,7 +760,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 // with no post and the pinned posts), and stop at the end of the feed or once limit posts are held.
 // It returns the posts and the cursor the response carries. skip holds the pinned post ids and the
 // sponsored post's id.
-func collectPosts(ctx context.Context, src pageSource, cursor Cursor, overscan, limit int, skip map[int]bool) (map[int][]Image, Cursor, error) {
+func collectPosts(ctx context.Context, src pageSource, cursor Cursor, overscan, limit int, skip, skipImages map[int]bool) (map[int][]Image, Cursor, error) {
 	posts := map[int][]Image{}
 	for {
 		images, next, err := src.Page(ctx, cursor, overscan)
@@ -746,7 +768,7 @@ func collectPosts(ctx context.Context, src pageSource, cursor Cursor, overscan, 
 			return nil, Cursor{}, err
 		}
 		for _, img := range images {
-			if img.PostID == 0 || skip[img.PostID] {
+			if img.PostID == 0 || skip[img.PostID] || skipImages[img.ID] {
 				continue
 			}
 			posts[img.PostID] = append(posts[img.PostID], img)
@@ -756,6 +778,29 @@ func collectPosts(ctx context.Context, src pageSource, cursor Cursor, overscan, 
 			return posts, cursor, nil
 		}
 	}
+}
+
+// dropHidden removes hiddenPosts and hiddenImages from posts, and any post left with no image.
+func dropHidden(posts map[int][]Image, hiddenPosts, hiddenImages map[int]bool) {
+	if len(hiddenPosts) == 0 && len(hiddenImages) == 0 {
+		return
+	}
+	for id, images := range posts {
+		images = slices.DeleteFunc(images, func(img Image) bool { return hiddenImages[img.ID] })
+		if hiddenPosts[id] || len(images) == 0 {
+			delete(posts, id)
+		} else {
+			posts[id] = images
+		}
+	}
+}
+
+func intSet(ids []int) map[int]bool {
+	set := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return set
 }
 
 // unionInts is `[...new Set([...a, ...b])]`: a's order first, duplicates dropped.

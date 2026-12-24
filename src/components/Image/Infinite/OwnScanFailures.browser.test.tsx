@@ -187,6 +187,16 @@ describe('the Scan failed chip', () => {
       .toHaveAttribute('href', '/posts/55/edit');
   });
 
+  test('offers no rescan for a video that stalled twice, only the post', async () => {
+    renderFailed('stalled');
+
+    await page.getByRole('button', { name: 'Scan failed' }).click();
+
+    await expect.element(page.getByText("Our scanner couldn't finish this video")).toBeVisible();
+    await expect.element(page.getByRole('link', { name: 'Open post' })).toBeVisible();
+    expect(page.getByRole('button', { name: 'Rescan' }).elements()).toHaveLength(0);
+  });
+
   test('blames a temporary failure on the scanner, with no re-upload warning', async () => {
     renderFailed('temporary');
 

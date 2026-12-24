@@ -1028,6 +1028,97 @@ func TestLoadServeCheckNotificationsDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_SERVE_LIVE_NOW and FEED_GO_SERVE_SITE_STATUS are each off unless set to a true value, and
+// neither reads the other (DESIGN.md §39).
+func TestLoadServeSiteChromeDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_LIVE_NOW", in)
+		t.Setenv("FEED_GO_SERVE_SITE_STATUS", "")
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeLiveNow != want || c.ServeSiteStatus {
+			t.Errorf("FEED_GO_SERVE_LIVE_NOW=%q -> live %v status %v, want %v false", in, c.ServeLiveNow, c.ServeSiteStatus, want)
+		}
+		t.Setenv("FEED_GO_SERVE_LIVE_NOW", "")
+		t.Setenv("FEED_GO_SERVE_SITE_STATUS", in)
+		if c, err = Load(); err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeSiteStatus != want || c.ServeLiveNow {
+			t.Errorf("FEED_GO_SERVE_SITE_STATUS=%q -> status %v live %v, want %v false", in, c.ServeSiteStatus, c.ServeLiveNow, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_BUG_LATEST is off unless set to a true value (DESIGN.md §39).
+func TestLoadServeBugLatestDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_BUG_LATEST", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeBugLatest != want {
+			t.Errorf("FEED_GO_SERVE_BUG_LATEST=%q -> %v, want %v", in, c.ServeBugLatest, want)
+		}
+	}
+}
+
+// FEED_GO_SERVE_CHAT_UNREAD_COUNT and FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS are each off unless set to a
+// true value, and one does not turn the other on (DESIGN.md §41).
+func TestLoadServeViewerChromeDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	read := map[string]func(*Config) bool{
+		"FEED_GO_SERVE_CHAT_UNREAD_COUNT":       func(c *Config) bool { return c.ServeChatUnreadCount },
+		"FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS": func(c *Config) bool { return c.ServeDismissedAnnouncements },
+	}
+	for env := range read {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			for other := range read {
+				t.Setenv(other, "")
+			}
+			t.Setenv(env, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for other, get := range read {
+				w := want && other == env
+				if got := get(c); got != w {
+					t.Errorf("%s=%q -> %s %v, want %v", env, in, other, got, w)
+				}
+			}
+		}
+	}
+}
+
+// FEED_GO_SERVE_STICKER_COSMETICS is off unless set to a true value (DESIGN.md §40).
+func TestLoadServeStickerCosmeticsDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_SERVE_STICKER_COSMETICS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ServeStickerCosmetics != want {
+			t.Errorf("FEED_GO_SERVE_STICKER_COSMETICS=%q -> %v, want %v", in, c.ServeStickerCosmetics, want)
+		}
+	}
+}
+
 // NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN are read under the Node app's names, as they are; unset
 // they are empty (the route is then unconfigured, never a default endpoint).
 func TestLoadNotificationsEndpointAndToken(t *testing.T) {
@@ -1721,10 +1812,11 @@ func TestLoadInfiniteInputPortsDefaultOff(t *testing.T) {
 		"FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR":        func(c *Config) bool { return c.InfiniteServeInputNextCursor },
 		"FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS":          func(c *Config) bool { return c.InfiniteServeInputWithTags },
 		"FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS":        func(c *Config) bool { return c.InfiniteServeInputClientKeys },
+		"FEED_GO_INFINITE_SERVE_OWN_MEDIA_TAB":            func(c *Config) bool { return c.InfiniteServeOwnMediaTab },
 		"FEED_GO_INFINITE_NULL_PARITY":                    func(c *Config) bool { return c.InfiniteNullParity },
 	}
-	if len(ports) != 11 {
-		t.Fatalf("%d ports, want 11", len(ports))
+	if len(ports) != 12 {
+		t.Fatalf("%d ports, want 12", len(ports))
 	}
 	for name, get := range ports {
 		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
@@ -2010,6 +2102,24 @@ func TestLoadBearerAuth(t *testing.T) {
 		if c.BearerAuth != want || c.APIKeySecret != wantSecret || c.OrchestratorServiceToken != wantToken {
 			t.Errorf("FEED_GO_BEARER_AUTH=%q -> %v, secret set %v, token set %v; want %v, %v, %v", in, c.BearerAuth,
 				c.APIKeySecret != "", c.OrchestratorServiceToken != "", want, wantSecret != "", wantToken != "")
+		}
+	}
+}
+
+// FEED_GO_BEARER_KEY_HASH_REQUIRED is off by default.
+func TestLoadBearerKeyHashRequired(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_BEARER_KEY_HASH_REQUIRED", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.BearerKeyHashRequired != want {
+			t.Errorf("FEED_GO_BEARER_KEY_HASH_REQUIRED=%q -> %v, want %v", in, c.BearerKeyHashRequired, want)
 		}
 	}
 }

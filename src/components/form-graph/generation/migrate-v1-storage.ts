@@ -1,5 +1,5 @@
 import { scopedAddress } from 'form-graph';
-import { ecosystemByKey, ecosystemGroups } from '~/shared/constants/basemodel.constants';
+import { getSurfaces, legacyEcosystemKeys } from '@civitai/shared/basemodel2';
 
 /**
  * One-time carry-over of a user's v1 generation-form state into the
@@ -54,14 +54,14 @@ export function buildV1MigrationIntent(
 
   for (const output of OUTPUT_TYPES) {
     const record = readRecord(read, `${V1_KEY}.output.${output}`);
-    take(record, 'ecosystem', scopedAddress('ecosystem', output));
+    // The base model field reads an ecosystem key as its base model.
+    take(record, 'ecosystem', scopedAddress('baseModel', output));
   }
 
-  // Same bucket keys on both sides: grouped ecosystems store under the group
-  // id, standalone ones under their own key, matching `familyScope`.
+  // Same bucket keys on both sides: v1 stored grouped ecosystems under the group id (a surface key), standalone ones under their own key.
   const familyKeys = new Set<string>([
-    ...ecosystemGroups.map((group) => group.id),
-    ...ecosystemByKey.keys(),
+    ...getSurfaces().map((surface) => surface.key),
+    ...legacyEcosystemKeys,
   ]);
   for (const familyKey of familyKeys) {
     const record = readRecord(read, `${V1_KEY}.ecosystem.${familyKey}`);
@@ -89,5 +89,21 @@ export function migrateV1GenerationStorage(targetKey: string) {
     if (intent) localStorage.setItem(targetKey, JSON.stringify(intent));
   } catch {
     // Quota/privacy-mode failures: start fresh instead.
+  }
+}
+
+/**
+ * Copies each output's stored ecosystem key to its `baseModel` address, which reads it as a base
+ * model. The old address stays for a rollback.
+ */
+export function migrateSelectionStorage(targetKey: string) {
+  try {
+    const record = readRecord((key) => localStorage.getItem(key), targetKey);
+    if (!record) return;
+    for (const output of OUTPUT_TYPES)
+      record[scopedAddress('baseModel', output)] ??= record[scopedAddress('ecosystem', output)];
+    localStorage.setItem(targetKey, JSON.stringify(record));
+  } catch {
+    // No storage, or quota/privacy mode: the selection falls back to the default.
   }
 }

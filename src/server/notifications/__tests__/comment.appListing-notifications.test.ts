@@ -797,7 +797,7 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       OR (blk."userId" = a."userId" AND blk."targetUserId" = ru.id AND blk.type = 'Block')
       )
       ORDER BY x.first_at
-      LIMIT 10
+      LIMIT 100
       ) am
       WHERE GREATEST(a."publishedAt", a."updatedAt", a."contentScannedAt") > '2026-01-01T00:00:00.000Z'::timestamp - interval '5 minutes'
       AND a.status = 'Published'
@@ -846,7 +846,7 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       WHERE pmv.id = "p"."modelVersionId" AND NOT ("pm".poi IS NOT TRUE OR "pm"."userId" = ru.id)
       ))
       ORDER BY x.first_at
-      LIMIT 10
+      LIMIT 100
       ) pm
       WHERE GREATEST(p."publishedAt", p."updatedAt") > '2026-01-01T00:00:00.000Z'::timestamp - interval '5 minutes'
       AND p."publishedAt" IS NOT NULL
@@ -871,7 +871,7 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       AND qm."status" = 'Succeeded' AND 'csam' = ANY(qm."triggeredLabels")
       AND NOT EXISTS (SELECT 1 FROM "TextScanHold" qd
       WHERE qd."entityType" = 'Post' AND qd."entityId" = p."id"
-      AND qd."label" = 'csam' AND qd."status" = 'Dismissed'
+      AND qd."label" = 'csam' AND qd."status"::text IN ('Dismissed', 'Reversed')
       AND qd."textHash" = qm."result"->>'textHash'
       AND qd."meta"->>'decision' IS DISTINCT FROM 'superseded'))
       )

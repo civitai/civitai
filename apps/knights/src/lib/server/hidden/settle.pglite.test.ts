@@ -62,6 +62,12 @@ const answer = (userId: number, referenceId: number, value: string, at = NOW) =>
   answerHiddenCheck(db, { userId, referenceId, answer: value }, { now: () => at });
 const settle = (at: Date) =>
   settleHiddenChecks(db, { now: at, settings, resetPlayer, mirrorXp: mirror as never });
+/** Active smites on player 1 with these `remaining`, all written at `at`. */
+const smitesAt = (at: Date, ...remaining: number[]) =>
+  pg.query(
+    `INSERT INTO "NewOrderSmite" ("targetPlayerId","remaining","createdAt") SELECT 1, r, $1 FROM unnest($2::int[]) r`,
+    [at.toISOString(), remaining]
+  );
 const player = async (id: number) =>
   (
     await pg.query<{ exp: number; goldPending: number; goldEarned: number }>(
@@ -112,6 +118,7 @@ describe('grading hidden checks', () => {
     expect(before.goldPending).toBeGreaterThan(0);
     const gradedBefore = await counterValue('knights_hidden_checks_graded_total', {
       verdict: 'correct',
+      source: 'harvested',
     });
     const goldBefore = await counterValue('knights_gold_earned_total', { source: 'hidden_check' });
 
@@ -120,9 +127,12 @@ describe('grading hidden checks', () => {
     expect(await counterValue('knights_votes_total', { kind: 'hidden_check' })).toBe(
       votesBefore + 1
     );
-    expect(await counterValue('knights_hidden_checks_graded_total', { verdict: 'correct' })).toBe(
-      gradedBefore + 1
-    );
+    expect(
+      await counterValue('knights_hidden_checks_graded_total', {
+        verdict: 'correct',
+        source: 'harvested',
+      })
+    ).toBe(gradedBefore + 1);
     expect(await counterValue('knights_gold_earned_total', { source: 'hidden_check' })).toBe(
       goldBefore + before.goldPending
     );
@@ -138,7 +148,7 @@ describe('grading hidden checks', () => {
 
   it('works smites off on a right answer, as a correct queue vote does', async () => {
     await seedPlayer(pg, 1);
-    await pg.query(`INSERT INTO "NewOrderSmite" ("targetPlayerId","remaining") VALUES (1,5),(1,1)`);
+    await smitesAt(minutes(-1), 5, 1);
     await answer(1, await reference(10), '4');
     await settle(minutes(31));
     const rows = (
@@ -152,9 +162,7 @@ describe('grading hidden checks', () => {
 
   it('works a smite off by every right answer settled in one sweep, not once per sweep', async () => {
     await seedPlayer(pg, 1);
-    await pg.query(
-      `INSERT INTO "NewOrderSmite" ("targetPlayerId","remaining") VALUES (1,10),(1,2)`
-    );
+    await smitesAt(minutes(-1), 10, 2);
     await answer(1, await reference(10), '4');
     await answer(1, await reference(11), '4', minutes(1));
     await answer(1, await reference(12), '4', minutes(2));
@@ -169,8 +177,18 @@ describe('grading hidden checks', () => {
     expect(rows[1].cleansedAt).not.toBeNull();
   });
 
-  it('issues a skill-check smite that 25 right answers work off', async () => {
-    expect(SMITES.size).toBe(25);
+  it('works a smite off only by right answers cast after it', async () => {
+    await seedPlayer(pg, 1);
+    await answer(1, await reference(10), '4');
+    await smitesAt(minutes(1), 5);
+    await answer(1, await reference(11), '4', minutes(2));
+    await settle(minutes(40));
+    const rows = (
+      await pg.query<{ remaining: number; cleansedAt: Date | null }>(
+        `SELECT remaining, "cleansedAt" FROM "NewOrderSmite" ORDER BY id`
+      )
+    ).rows;
+    expect(rows).toEqual([{ remaining: 4, cleansedAt: null }]);
   });
 
   it('drops the gold of a wrong answer and warns the first time', async () => {
@@ -207,7 +225,7 @@ describe('grading hidden checks', () => {
     expect(await smites(1)).toEqual([
       { size: SMITES.size, givenById: SMITES.systemGiverId, reason: SMITE_REASON },
     ]);
-    // One notice per check, newest first.
+    // One notice per graded answer, newest first.
     expect(await readHiddenNotices(db, 1)).toMatchObject([SMITE_NOTICE, WARNING]);
     expect(SMITE_REASON).not.toMatch(/repeat|severe|another|24/i);
   });
@@ -216,10 +234,10 @@ describe('grading hidden checks', () => {
     await seedPlayer(pg, 1);
     await holdShields(1, 0);
     await answer(1, await reference(10, '16'), '2');
-    const before = await counterValue('knights_smites_total');
+    const before = await counterValue('knights_smites_total', { source: 'harvested' });
     await settle(minutes(31));
     expect(await smites(1)).toHaveLength(1);
-    expect(await counterValue('knights_smites_total')).toBe(before + 1);
+    expect(await counterValue('knights_smites_total', { source: 'harvested' })).toBe(before + 1);
   });
 
   it('treats failures outside the window, or before a career reset, as no earlier failure', async () => {
@@ -468,6 +486,79 @@ describe('retiring mod-confirmed checks', () => {
     await answer(1, ref, '8');
     await settle(minutes(31));
     expect(await statusOf(ref)).toBe('active');
+  });
+});
+
+describe('retiring agreement skill checks', () => {
+  const statusOf = async (id: number) =>
+    (
+      await pg.query<{ status: string }>(`SELECT status FROM "KnightsReferenceImage" WHERE id=$1`, [
+        id,
+      ])
+    ).rows[0].status;
+  const agreementRef = async (imageId: number) => {
+    const ref = await reference(imageId, '4');
+    await pg.query(
+      `UPDATE "KnightsReferenceImage" SET pool='skillCheck', source='agreement' WHERE id=$1`,
+      [ref]
+    );
+    return ref;
+  };
+  /** Earlier Knight answers: `close` and `high` are inconclusive with that consequence, as grading stores them. */
+  const priorVotes = (ref: number, verdicts: string[], from = 3000) =>
+    pg.query(
+      `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight","verdict","consequence")
+       SELECT $1, $5 + n, $2::timestamp + (n || ' seconds')::interval, $3, 0, 'Knight', '4', 1,
+              CASE WHEN v IN ('close', 'high') THEN 'inconclusive' ELSE v END,
+              CASE WHEN v IN ('close', 'high') THEN v END
+       FROM unnest($4::text[]) WITH ORDINALITY AS t(v, n)`,
+      [-ref, '2026-12-14 00:00:00', Q, verdicts, from]
+    );
+
+  it('keeps one whose shared counters Acolyte misses pushed past the bar, when Knights mostly got it right', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await agreementRef(10);
+    // Acolyte answers move these counters on any skill check; a Knight grading then reads them.
+    await pg.query(`UPDATE "KnightsReferenceImage" SET answers=19, failures=15 WHERE id=$1`, [ref]);
+    await priorVotes(ref, Array(19).fill('correct'));
+    await answer(1, ref, '8');
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('active');
+  });
+
+  it('retires one on the ledger rule once Knights hard-fail more than the bar, and pardons the smites it cost', async () => {
+    await seedPlayer(pg, 1);
+    await seedPlayer(pg, 2);
+    const ref = await agreementRef(10);
+    const costAt = new Date('2026-12-14 06:00:00Z');
+    await pg.query(
+      `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight","verdict","consequence","settledAt")
+       VALUES ($1, 2, $2, $3, 0, 'Knight', '1', 1, 'failed', 'smite', $2)`,
+      [-ref, costAt, Q]
+    );
+    await pg.query(
+      `INSERT INTO "NewOrderSmite" ("targetPlayerId","givenById","reason","size","remaining","createdAt")
+       VALUES (2, $1, $2, 25, 25, $3)`,
+      [SMITES.systemGiverId, SMITE_REASON, costAt]
+    );
+    await priorVotes(ref, [...Array(2).fill('failed'), ...Array(16).fill('correct')]);
+    await answer(1, ref, '1');
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('retired');
+    const left = await pg.query<{ cleansedReason: string | null }>(
+      `SELECT "cleansedReason" FROM "NewOrderSmite" WHERE "targetPlayerId"=2`
+    );
+    expect(left.rows).toEqual([{ cleansedReason: PARDON_REASON }]);
+  });
+
+  it('counts an answer well above it as a miss on the ledger rule', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await agreementRef(10);
+    await priorVotes(ref, [...Array(15).fill('high'), ...Array(14).fill('correct')]);
+    await answer(1, ref, '16');
+    await settle(minutes(31));
+    expect(await vote(1)).toMatchObject([{ verdict: 'inconclusive', consequence: 'high' }]);
+    expect(await statusOf(ref)).toBe('retired');
   });
 });
 
@@ -959,12 +1050,12 @@ describe('a held shield', () => {
     await seedPlayer(pg, 1, 'Templar');
     await holdShields(1, 2);
     await answer(1, await reference(10, '16'), '2');
-    const before = await counterValue('knights_smites_total');
+    const before = await counterValue('knights_smites_total', { source: 'harvested' });
 
     await settle(minutes(31));
 
     expect(await smites(1)).toEqual([]);
-    expect(await counterValue('knights_smites_total')).toBe(before);
+    expect(await counterValue('knights_smites_total', { source: 'harvested' })).toBe(before);
     expect(await shields(1)).toBe(1);
     expect((await vote(1))[0]).toMatchObject({ verdict: 'failed', consequence: 'shielded' });
     expect(await readHiddenNotices(db, 1)).toMatchObject([SHIELD_NOTICE]);
@@ -1069,6 +1160,164 @@ describe('a held shield', () => {
       SMITES.systemGiverId,
       99,
     ]);
+  });
+});
+
+describe('a check answered more than once', () => {
+  const DAY = 24 * 60;
+  const castVotes = async (
+    ref: number,
+    rows: { player: number; at: Date; answer?: string; verdict?: string }[]
+  ) => {
+    for (const row of rows)
+      await pg.query(
+        `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight","xp","gold","verdict","settledAt")
+         VALUES ($1,$2,$3,$4,10,'Knight',$5,1,10,5,$6,$7)`,
+        [
+          -ref,
+          row.player,
+          row.at.toISOString(),
+          Q,
+          row.answer ?? '4',
+          row.verdict ?? 'pending',
+          row.verdict ? row.at.toISOString() : null,
+        ]
+      );
+  };
+  const rowsOf = async (id: number) =>
+    (
+      await pg.query(
+        `SELECT xp, gold, "settledAt", verdict, consequence FROM "KnightsVote" WHERE "playerId"=$1 ORDER BY "createdAt"`,
+        [id]
+      )
+    ).rows;
+  const statusOf = async (id: number) =>
+    (
+      await pg.query<{ status: string }>(`SELECT status FROM "KnightsReferenceImage" WHERE id=$1`, [
+        id,
+      ])
+    ).rows[0].status;
+  const skillRef = async () => {
+    const ref = await reference(10);
+    await pg.query(
+      `UPDATE "KnightsReferenceImage" SET source='inquisitor', pool='skillCheck', "harvestedAt"='2026-12-01' WHERE id=$1`,
+      [ref]
+    );
+    return ref;
+  };
+
+  it('pays the repeat on its own row and leaves the earlier answer as it was', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await skillRef();
+    await castVotes(ref, [{ player: 1, at: minutes(-3 * DAY) }]);
+    await settle(minutes(-3 * DAY + 31));
+    const [first] = await rowsOf(1);
+
+    await castVotes(ref, [{ player: 1, at: NOW }]);
+    await settle(minutes(31));
+
+    const rows = await rowsOf(1);
+    expect(rows[0]).toEqual(first);
+    expect(rows[1]).toMatchObject({ verdict: 'correct', gold: 5, settledAt: minutes(31) });
+  });
+
+  it('warns, not smites, for a repeat failure when the earlier warning is outside the window', async () => {
+    await seedPlayer(pg, 1);
+    await holdShields(1, 0);
+    const ref = await skillRef();
+    await castVotes(ref, [{ player: 1, at: minutes(-3 * DAY), answer: '16' }]);
+    await settle(minutes(-3 * DAY + 31));
+    await castVotes(ref, [{ player: 1, at: NOW, answer: '16' }]);
+    await settle(minutes(31));
+
+    expect((await vote(1)).map((v) => v.consequence)).toEqual(['warning', 'warning']);
+    expect(await smites(1)).toEqual([]);
+  });
+
+  it('counts one player failing it again and again as one failure', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await skillRef();
+    await castVotes(ref, [
+      ...Array.from({ length: 19 }, (_, i) => ({
+        player: 100 + i,
+        at: minutes(-DAY),
+        verdict: 'correct',
+      })),
+      ...Array.from({ length: 9 }, (_, i) => ({
+        player: 1,
+        at: minutes(-DAY + i),
+        answer: '16',
+        verdict: 'failed',
+      })),
+      { player: 1, at: NOW, answer: '16' },
+    ]);
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('active');
+  });
+
+  it('leaves out a player whose first graded answer is from before the check was taken in again', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await skillRef();
+    await pg.query(`UPDATE "KnightsReferenceImage" SET "harvestedAt"=$2 WHERE id=$1`, [
+      ref,
+      minutes(-DAY).toISOString(),
+    ]);
+    const returning = Array.from({ length: 10 }, (_, i) => 300 + i);
+    await castVotes(ref, [
+      ...returning.map((player) => ({ player, at: minutes(-3 * DAY), verdict: 'correct' })),
+      ...returning.map((player) => ({ player, at: minutes(-60), verdict: 'correct' })),
+      ...Array.from({ length: 19 }, (_, i) => ({
+        player: 100 + i,
+        at: minutes(-60),
+        verdict: i < 4 ? 'failed' : 'correct',
+      })),
+      { player: 1, at: NOW },
+    ]);
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('retired');
+  });
+
+  it('counts the first graded answer of a player who first answered it ungraded, in probation', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await skillRef();
+    const early = [201, 202, 203, 204];
+    await castVotes(ref, [
+      ...early.map((player) => ({ player, at: minutes(-3 * DAY), verdict: 'inconclusive' })),
+      ...early.map((player) => ({ player, at: minutes(-60), verdict: 'failed' })),
+      ...Array.from({ length: 15 }, (_, i) => ({
+        player: 100 + i,
+        at: minutes(-60),
+        verdict: 'correct',
+      })),
+      { player: 1, at: NOW },
+    ]);
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('retired');
+  });
+
+  it('keeps counting a first failure once the player gets the repeats right', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await skillRef();
+    const failing = [201, 202, 203, 204];
+    await castVotes(ref, [
+      ...Array.from({ length: 15 }, (_, i) => ({
+        player: 100 + i,
+        at: minutes(-DAY),
+        verdict: 'correct',
+      })),
+      ...failing.map((player) => ({
+        player,
+        at: minutes(-DAY),
+        answer: '16',
+        verdict: 'failed',
+      })),
+      ...failing.flatMap((player) =>
+        [1, 2, 3].map((i) => ({ player, at: minutes(-DAY + i), verdict: 'correct' }))
+      ),
+      { player: 1, at: NOW },
+    ]);
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('retired');
   });
 });
 

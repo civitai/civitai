@@ -21,6 +21,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useImagesUploadingOrVerifying } from '~/components/Generation/Input/SourceImageUploadMultiple';
 import { useDisabledGates } from '~/components/generation_v2/gate-block';
 import { useResourceDataContext } from '~/components/generation_v2/inputs/ResourceDataProvider';
+import { QuotedResourceUseContext } from '~/components/generation_v2/inputs/file-pick';
 import { filterSnapshotForSubmit } from '~/components/generation_v2/utils';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
@@ -193,6 +194,16 @@ export function useWhatIfFromStore({
 
   const validationErrors = parseResult.success ? null : parseResult.errors;
 
+  // The last settled quote's answer, so a refetch does not hide the file chip while it runs.
+  const settledResources = useRef<{ id: number; used: boolean }[] | undefined>(undefined);
+  if (queryResult.isSuccess && !queryResult.isFetching)
+    settledResources.current = queryResult.data?.resources;
+  const resources = settledResources.current;
+  const quotedResourceUse = useMemo(
+    () => resources && new Map(resources.map((r) => [r.id, r.used])),
+    [resources]
+  );
+
   return {
     ...queryResult,
     data,
@@ -204,6 +215,7 @@ export function useWhatIfFromStore({
     setPreBoost,
     download,
     boostRequired,
+    quotedResourceUse,
   };
 }
 
@@ -229,5 +241,11 @@ export function WhatIfProvider({
   children: ReactNode;
 }) {
   const whatIf = useWhatIfFromStore({ store, ext, enabled });
-  return <WhatIfContext.Provider value={whatIf}>{children}</WhatIfContext.Provider>;
+  return (
+    <WhatIfContext.Provider value={whatIf}>
+      <QuotedResourceUseContext.Provider value={whatIf.quotedResourceUse}>
+        {children}
+      </QuotedResourceUseContext.Provider>
+    </WhatIfContext.Provider>
+  );
 }

@@ -2,54 +2,48 @@
  * Resource shaping and the last-used/prefetch version lookups for the generation form.
  */
 
+import { scopedAddress } from 'form-graph';
+import { allDefaultVersionIds, getSurfaces } from '@civitai/shared/basemodel2';
 import type { ResourceData } from '~/shared/form-graph/generation/defs';
-import {
-  allEcosystemDefaultVersionIds,
-  ecosystemByKey,
-  getEcosystemGroup,
-} from '~/shared/constants/basemodel.constants';
 import { isRawAirResource } from '~/shared/utils/air';
 import type { GenerationResourceValue } from '~/shared/types/generation.types';
 
-const STORAGE_KEY = 'generation-graph';
+export const GENERATION_FORM_STORAGE_KEY = 'form-graph:generation';
+
 /**
- * Returns all model version IDs to prefetch for the compatibility modal:
- * ecosystem defaults + last-used checkpoints for every ecosystem in localStorage.
- *
- * Both GenerationTabs (prefetch) and the modal use this function so their
- * query keys always match, guaranteeing an instant cache hit when the modal opens.
+ * Every model version id to prefetch for the compatibility modal: the default checkpoints and the
+ * last-used checkpoint on every surface. GenerationTabs (prefetch) and the modal both use it, so
+ * their query keys match and the modal opens on a cache hit.
  */
-export function getAllEcosystemVersionIdsForPrefetch(): number[] {
-  const ids = new Set(allEcosystemDefaultVersionIds);
-  for (const [key] of ecosystemByKey) {
-    const lastUsedId = getLastUsedCheckpointIdForEcosystem(key);
+export function getAllSurfaceVersionIdsForPrefetch(): number[] {
+  const ids = new Set(allDefaultVersionIds);
+  const record = readGenerationFormRecord();
+  for (const { key } of getSurfaces()) {
+    const lastUsedId = getLastUsedCheckpointIdFor(key, record);
     if (lastUsedId) ids.add(lastUsedId);
   }
   return [...ids];
 }
 
-/**
- * Returns the last-used model version ID for a given ecosystem key.
- * Reads from the ecosystem-scoped localStorage entry written by the storage adapter.
- * Returns undefined if no previous selection exists.
- */
-export function getLastUsedCheckpointIdForEcosystem(ecosystemKey: string): number | undefined {
-  if (typeof localStorage === 'undefined') return undefined;
-  const eco = ecosystemByKey.get(ecosystemKey);
-  if (!eco) return undefined;
-
-  const group = getEcosystemGroup(eco.id);
-  const scopeKey = group ? group.id : eco.key;
-
+/** The form's persisted record, parsed; empty where there is none. Pass it to each lookup in a loop. */
+export function readGenerationFormRecord(): Record<string, unknown> {
+  if (typeof localStorage === 'undefined') return {};
   try {
-    const stored = localStorage.getItem(`${STORAGE_KEY}.ecosystem.${scopeKey}`);
-    if (!stored) return undefined;
-    const values = JSON.parse(stored) as Record<string, unknown>;
-    const modelId = (values?.model as { id?: unknown } | undefined)?.id;
-    return typeof modelId === 'number' ? modelId : undefined;
+    const record = JSON.parse(localStorage.getItem(GENERATION_FORM_STORAGE_KEY) ?? '{}');
+    return record && typeof record === 'object' ? record : {};
   } catch {
-    return undefined;
+    return {};
   }
+}
+
+/** The model version last used on a surface, from the form's record; undefined if none. */
+export function getLastUsedCheckpointIdFor(
+  surface: string,
+  record: Record<string, unknown> = readGenerationFormRecord()
+): number | undefined {
+  const model = record[scopedAddress('model', surface)] as number | { id?: unknown } | undefined;
+  const id = typeof model === 'number' ? model : model?.id;
+  return typeof id === 'number' ? id : undefined;
 }
 
 /** Convert a GenerationResourceValue to the form-graph ResourceData.
@@ -61,13 +55,14 @@ export function toResourceData(r: GenerationResourceValue): ResourceData {
   return {
     id: r.id,
     baseModel: r.baseModel,
-    // model.id rides along in form state (the output schema drops it): families key
-    // behaviour off the model, e.g. MOSS Image's turbo LoRA defaults
+    // model.id rides along in form state (the output schema drops it); families key behaviour off it.
     model: { id: r.model?.id, type: r.model?.type } as ResourceData['model'],
     strength: r.strength,
-    ...(r.turbo && { turbo: true }),
+    ...(r.samplingMode
+      ? { samplingMode: r.samplingMode }
+      : r.turbo && { samplingMode: 'turbo' as const }),
     ...(r.recommendedSettings && { recommendedSettings: r.recommendedSettings }),
-    ...(r.settings?.turboLora && { settings: { turboLora: r.settings.turboLora } }),
     trainedWords: r.trainedWords && r.trainedWords.length > 0 ? r.trainedWords : undefined,
+    ...(r.fileId != null && { fileId: r.fileId }),
   };
 }

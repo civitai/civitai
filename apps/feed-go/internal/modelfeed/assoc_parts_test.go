@@ -164,6 +164,27 @@ func TestRuleTargetsEcosystems(t *testing.T) {
 	}
 }
 
+// A rule with base models names exactly those: its ecosystems, kept for an earlier release that
+// gates the whole ecosystem, are ignored, so a sibling stays generatable as it does in Node.
+func TestRuleTargetsBaseModels(t *testing.T) {
+	rule := GateRule{BaseModels: []string{"SDXL Turbo"}, Ecosystems: []string{"SDXL"}}
+	for _, c := range []struct {
+		baseModel string
+		want      bool
+	}{
+		{"SDXL Turbo", true},
+		{"SDXL 1.0", false},
+		{"Pony", false},
+	} {
+		if got := ruleTargets(rule, 1, c.baseModel); got != c.want {
+			t.Errorf("%q: %v, want %v", c.baseModel, got, c.want)
+		}
+	}
+	if !ruleTargets(GateRule{BaseModels: []string{"SDXL Turbo"}, ModelVersionIDs: []int{7}}, 7, "SDXL 1.0") {
+		t.Error("a version named by id is targeted whatever its base model")
+	}
+}
+
 func TestSysGateRules(t *testing.T) {
 	r := testkit.NewRedis()
 	g := &SysGateRules{Sys: r}
@@ -176,9 +197,9 @@ func TestSysGateRules(t *testing.T) {
 	if err != nil || len(rules) != 0 {
 		t.Fatalf("migrated, no rules: %v %v", rules, err)
 	}
-	r.SetHash(gateRulesKey, map[string]string{"a": `{"id":"a","availableTo":"nobody","presentation":"hidden","modelVersionIds":[3]}`})
+	r.SetHash(gateRulesKey, map[string]string{"a": `{"id":"a","availableTo":"nobody","presentation":"hidden","modelVersionIds":[3],"baseModels":["SDXL Turbo"]}`})
 	rules, err = g.GateRules(context.Background())
-	if err != nil || len(rules) != 1 || rules[0].ModelVersionIDs[0] != 3 {
+	if err != nil || len(rules) != 1 || rules[0].ModelVersionIDs[0] != 3 || rules[0].BaseModels[0] != "SDXL Turbo" {
 		t.Fatalf("one rule: %v %v", rules, err)
 	}
 	r.Err = errors.New("down")
@@ -297,7 +318,7 @@ func TestAssocImageQuerySQL(t *testing.T) {
 		`(i."blockedFor" IS NULL)`, `i."needsReview" IS NULL AND i."acceptableMinor" = FALSE`,
 		`(i."nsfwLevel" & $2) != 0`, `"nsfwLevelLocked"`, `NOT ((COALESCE(i."minor", FALSE))`,
 		`((i."nsfwLevel" & 60) = 0 OR NOT i."modelRestricted")`, `LIMIT 1`, `i.metadata::text AS metadata`,
-		`(i."meta"->'extra'->'remixOfId')::text AS "remixOfId"`,
+		`(i."meta"->'extra'->'remixOfId')::text AS "remixOfId"`, `i."type" != 'audio'`,
 	} {
 		if !strings.Contains(signedOut, want) {
 			t.Errorf("signed out: missing %s", want)
@@ -311,12 +332,15 @@ func TestAssocImageQuerySQL(t *testing.T) {
 		`(i."nsfwLevel" != 0 AND NOT EXISTS (SELECT 1 FROM "TagsOnImageDetails" toi WHERE toi."imageId" = i.id AND toi."disabled" = FALSE AND toi."tagId" = ANY($2::int[]) ) OR i."userId" = $3)`,
 		`(i."blockedFor" IS NULL OR (i."userId" = $4 AND (CASE WHEN "i"."blockedFor" IS NOT NULL THEN "i"."blockedFor" IN ('AiNotVerified') ELSE "i"."ingestion" <> 'Blocked'::"ImageIngestionStatus" END)))`,
 		`(i."nsfwLevel" & $5) != 0`,
-		`OR i."userId" = $6)`, `(i."type" != 'audio' OR i."userId" = $7)`,
-		`OR NOT i."modelRestricted" OR i."userId" = $8)`,
+		`OR i."userId" = $6)`,
+		`OR NOT i."modelRestricted" OR i."userId" = $7)`,
 	} {
 		if !strings.Contains(viewer, want) {
 			t.Errorf("viewer: missing %s\n%s", want, viewer)
 		}
+	}
+	if strings.Contains(viewer, `'audio'`) {
+		t.Errorf("viewer: a song clause\n%s", viewer)
 	}
 	// The level is held to the selectable levels: Blocked dropped.
 	if args[4] != 31 {

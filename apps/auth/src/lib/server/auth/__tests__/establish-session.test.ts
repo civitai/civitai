@@ -35,6 +35,8 @@ vi.mock('../cookie', () => ({ cookieDomain: () => undefined }));
 vi.mock('../device', () => ({
   getOrCreateDeviceId: h.getOrCreateDeviceId,
   linkAccount: h.linkAccount,
+  writeActivePointer: async () => undefined,
+  deleteActivePointer: async () => undefined,
 }));
 
 import { establishSession } from '../session';

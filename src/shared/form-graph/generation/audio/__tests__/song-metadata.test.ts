@@ -59,6 +59,11 @@ describe('buildSongDetails', () => {
     expect(details.bpm).toBe(100);
   });
 
+  it('takes the drafted key when the form left it on Auto', () => {
+    expect(buildSongDetails({ key: 'auto' }, { key: 'D minor' }).key).toBe('D minor');
+    expect(buildSongDetails({ key: 'auto' })).toEqual({});
+  });
+
   it('drops a drafted key longer than a song may store', () => {
     expect(buildSongDetails({}, { key: 'A minor, then a long modulation' })).toEqual({});
   });

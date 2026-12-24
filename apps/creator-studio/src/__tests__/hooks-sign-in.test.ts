@@ -54,7 +54,7 @@ describe('creator-studio sign-in wiring', () => {
     const { response, resolve } = await run('/dashboard', {
       headers: { 'sec-fetch-mode': 'cors' },
     });
-    expect(guardCheck.mock.calls[0][2]).toEqual({ navigation: false });
+    expect(guardCheck.mock.calls[0][2]).toEqual({ navigation: false, document: false });
     expect(response.status).toBe(401);
     expect(response.headers.get('x-session-reauth')).toBe(authorize);
     expect(resolve).not.toHaveBeenCalled();
@@ -67,9 +67,34 @@ describe('creator-studio sign-in wiring', () => {
       setCookies: ['__Host-civ-token=fresh; Path=/; HttpOnly; SameSite=Lax; Secure'],
     });
     const { response } = await run('/api/anything', { headers: { 'sec-fetch-mode': 'navigate' } });
-    expect(guardCheck.mock.calls[0][2]).toEqual({ navigation: true });
+    expect(guardCheck.mock.calls[0][2]).toEqual({ navigation: true, document: true });
     expect(response.headers.getSetCookie()).toEqual([
       '__Host-civ-token=fresh; Path=/; HttpOnly; SameSite=Lax; Secure',
     ]);
+  });
+
+  it.each(['/dashboard', '/'])(
+    'follows the hub on %s before anything else, with its cookies',
+    async (path) => {
+      const redirect = `https://creators.civitai.com/api/auth/authorize?returnUrl=%2F&follow=1`;
+      guardCheck.mockResolvedValue({
+        status: 'follow',
+        user: { id: 7 },
+        redirect,
+        setCookies: ['__Host-civ-ptr-seen=22:1; Path=/'],
+      });
+      const { response, resolve } = await run(path, { headers: { 'sec-fetch-mode': 'navigate' } });
+      expect(response.status).toBe(302);
+      expect(response.headers.get('location')).toBe(redirect);
+      expect(response.headers.getSetCookie()).toEqual(['__Host-civ-ptr-seen=22:1; Path=/']);
+      expect(resolve).not.toHaveBeenCalled();
+    }
+  );
+
+  it("a page load by an account that can't use the app gets the wrong-account page", async () => {
+    guardCheck.mockResolvedValue({ status: 'forbidden', user: { id: 7, username: 'someone' } });
+    const { response } = await run('/dashboard', { headers: { 'sec-fetch-mode': 'navigate' } });
+    expect(response.status).toBe(403);
+    expect(await response.text()).toContain("<h1>someone can't use Creator Studio</h1>");
   });
 });

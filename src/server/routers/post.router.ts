@@ -46,6 +46,8 @@ import {
   plannerShiftSchema,
   plannerUnscheduleSchema,
   postAddImageInput,
+  postAddSongInput,
+  SONG_ADDS_RATE_LIMIT_KEY,
   postCreateSchema,
   POST_CREATE_RATE_LIMIT_KEY,
   postRateLimits,
@@ -67,9 +69,9 @@ import {
 } from './../schema/post.schema';
 import {
   addPostImage,
+  addPostSong,
   addSongTag,
   getPostEditDetail,
-  getPostImageIds,
   getSongGenreOptions,
   removeSongTag,
   setSongGenre,
@@ -163,12 +165,6 @@ export const postRouter = router({
         asModerator: actsAsModerator(ctx),
       })
     ),
-  getImageIds: protectedProcedure
-    .meta({ requiredScope: TokenScope.MediaRead })
-    .input(getByIdSchema)
-    .query(({ ctx, input }) =>
-      getPostImageIds({ ...input, user: ctx.user, asOwner: credentialViews(ctx).asOwner })
-    ),
   create: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(postCreateSchema)
@@ -200,8 +196,23 @@ export const postRouter = router({
   addImage: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(postAddImageInput)
+    // After .input(): a middleware before it gets no input.
+    .use(
+      rateLimit(usageLimits('posts.song-adds'), (input) => input.type === 'audio', {
+        sharedKey: SONG_ADDS_RATE_LIMIT_KEY,
+      })
+    )
     .mutation(({ ctx, input }) =>
       addPostImage({ ...input, user: ctx.user, asModerator: actsAsModerator(ctx) })
+    ),
+  addSong: guardedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .use(
+      rateLimit(usageLimits('posts.song-adds'), undefined, { sharedKey: SONG_ADDS_RATE_LIMIT_KEY })
+    )
+    .input(postAddSongInput)
+    .mutation(({ ctx, input }) =>
+      addPostSong({ ...input, user: ctx.user, asModerator: actsAsModerator(ctx) })
     ),
   updateImage: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
@@ -223,7 +234,7 @@ export const postRouter = router({
   searchSongTags: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(searchSongTagsSchema)
-    .query(({ ctx, input }) => suggestSongTags({ ...input, user: ctx.user })),
+    .query(({ input }) => suggestSongTags(input)),
   addSongTag: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(addSongTagSchema)

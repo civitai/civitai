@@ -28,13 +28,8 @@ let flagOn = false;
 let worn = new Map<number, number>();
 const queryRaw = dbMock.dbWrite.$queryRaw;
 
-// The ids a frame lookup asked for: the Prisma.join(...) argument of the tagged template.
-const idsOf = (values: unknown[]) =>
-  values.flatMap((v) =>
-    v && typeof v === 'object' && Array.isArray((v as { values?: unknown[] }).values)
-      ? ((v as { values: unknown[] }).values as number[])
-      : []
-  );
+// The ids a frame lookup asked for: the tag's values (runHotRead13 replays the flattened statement).
+const idsOf = (values: unknown[]) => values.filter((v): v is number => typeof v === 'number');
 const isFrameLookup = (strings: TemplateStringsArray) =>
   strings.join('?').includes(`IS DISTINCT FROM 'string'`);
 // The recorded calls of the primary's tagged-template query: [strings, ...values].

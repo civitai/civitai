@@ -941,6 +941,7 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
   it.each([
     ['arcusdc', 20, 19.7, ['arcusdc', 'arcusdc']],
     ['btcb', 0.0004, 18.5, ['btcb', 'btcb', 'btc']],
+    ['ethop', 0.035, 18.5, ['ethop', 'ethop', 'eth']],
   ])(
     'credits a %s deposit of %s settled at %s, valued from the list',
     async (currency, paid, outcome, asked) => {
@@ -961,6 +962,7 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
   it.each([
     ['arcusdc', 20, 2000],
     ['btcb', 0.0004, 1800],
+    ['ethop', 0.035, 1800],
   ])('still holds a %s deposit of %s that NowPayments settled at %s', async (...row) => {
     pays(...row);
 
@@ -988,6 +990,7 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
     ['arcusdc', 429, 20, 19.7, ['arcusdc']],
     ['arcusdc', 403, 20, 19.7, ['arcusdc']],
     ['btcb', 429, 0.0004, 18.5, ['btcb', 'btc']],
+    ['ethop', 429, 0.035, 18.5, ['ethop', 'eth']],
   ])(
     'credits a %s deposit from the list when /estimate refuses it with HTTP %s',
     async (currency, status, paid, outcome, asked) => {
@@ -1026,6 +1029,44 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
 
     expect(grantBuzzPurchase).not.toHaveBeenCalled();
     expect(deposits.get(ROW)).toMatchObject({ status: 'held', buzzCredited: null });
+  });
+
+  // The caller reads an /estimate 400 as no rate (null).
+  const unpriced = (currency: string) => {
+    const answer = caller.getPriceEstimate.getMockImplementation()!;
+    caller.getPriceEstimate.mockImplementation(async (input) =>
+      input.currency_from === currency ? null : answer(input)
+    );
+  };
+
+  it.each(['pyusd', 'pyusdsol'])(
+    'credits a %s deposit at 1 USD a unit when /estimate answers it 400',
+    async (currency) => {
+      pays(currency, 14.99, 14.59);
+      unpriced(currency);
+
+      await deliver(ipn());
+
+      expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+      expect(grantBuzzPurchase).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 42, amount: Math.floor(14.59 * 1000) })
+      );
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+      expect(estimated()).toEqual([currency, currency]);
+    }
+  );
+
+  it('still holds a pyusd outcome far above what was paid when /estimate answers it 400', async () => {
+    pays('pyusd', 14.99, 1499);
+    unpriced('pyusd');
+
+    await deliver(ipn());
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held', buzzCredited: null });
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'outcome_exceeds_paid' })
+    );
   });
 
   it('values a listed currency at the rate /estimate gives when it gives one', async () => {

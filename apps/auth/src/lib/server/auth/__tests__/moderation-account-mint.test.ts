@@ -45,9 +45,9 @@ beforeEach(() => {
 
 describe('mintUserSession and the moderation account', () => {
   it('refuses the account by id, including as an impersonation target', async () => {
-    await expect(mintUserSession(user(900, 'renamed'))).rejects.toMatchObject({ status: 403 });
+    await expect(mintUserSession(user(900, 'renamed'), 900)).rejects.toMatchObject({ status: 403 });
     await expect(
-      mintUserSession(user(900, 'renamed'), { impersonatedBy: 7 })
+      mintUserSession(user(900, 'renamed'), 900, { impersonatedBy: 7 })
     ).rejects.toMatchObject({ status: 403 });
     expect(h.mintSessionToken).not.toHaveBeenCalled();
     expect(h.logToAxiom).toHaveBeenCalledWith(
@@ -57,14 +57,14 @@ describe('mintUserSession and the moderation account', () => {
 
   it('refuses it by username when this app has no id configured', async () => {
     delete process.env.CIVITAI_MODERATION_USER_ID;
-    await expect(mintUserSession(user(900, 'CivitaiModeration'))).rejects.toMatchObject({
+    await expect(mintUserSession(user(900, 'CivitaiModeration'), 900)).rejects.toMatchObject({
       status: 403,
     });
     expect(h.mintSessionToken).not.toHaveBeenCalled();
   });
 
   it('mints for everyone else', async () => {
-    await expect(mintUserSession(user(901, 'someone'))).resolves.toBe('minted-token');
+    await expect(mintUserSession(user(901, 'someone'), 901)).resolves.toBe('minted-token');
   });
 });
 

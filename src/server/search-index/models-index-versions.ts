@@ -2,14 +2,13 @@ import type { Prisma } from '@prisma/client';
 import { accessPrice, modelVersionPricingSignals } from '@civitai/buzz';
 import type { RecommendedSettingsSchema } from '~/server/schema/model-version.schema';
 import type { modelSearchIndexSelect } from '~/server/selectors/model.selector';
-import { getVersionSamplingMode } from '~/server/search-index/version-sampling-mode';
 import type { HiddenModelMetrics } from '~/server/utils/model-metric-privacy';
 import type { getModelVersionPaidAccessTerms } from '~/server/services/paid-access.service';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import { getPartnerDisclosure } from '~/shared/constants/model-version-flags.constants';
 import { indexedVersionEligibility } from '~/shared/generation/coverage-fields';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 import { isGeneratorReady } from '~/shared/generation/generator-readiness';
+import { getLoraSamplingMode } from '~/shared/utils/lora-sampling-mode';
 import { indexedVersionPrice } from '~/shared/search/model-price-range-filter';
 
 type IndexedModelVersion = Prisma.ModelGetPayload<{
@@ -52,7 +51,7 @@ export function toIndexedVersion(version: IndexedModelVersion, hidden: HiddenMod
     hashes: rest.hashes.map((hash) => hash.hash),
     hashData: rest.hashes.map((hash) => ({ hash: hash.hash, type: hash.hashType })),
     settings: rest.settings as RecommendedSettingsSchema,
-    baseModel: rest.baseModel as BaseModel,
+    baseModel: rest.baseModel,
   };
 }
 
@@ -93,22 +92,25 @@ export function toIndexedVersions(
         ...x
       },
       i
-    ) => ({
-      ...x,
-      ...getPartnerDisclosure(flags),
-      // Keeps the column's name but holds readiness — the loaded-only filter reads this.
-      generatorLoaded: isGeneratorReady({ generatorLoaded: x.generatorLoaded, usageControl }),
-      // A turbo block on the version is what makes it a turbo variant; the picker filters on this.
-      turbo: !!(settings as RecommendedSettingsSchema | null)?.turbo,
-      samplingMode: getVersionSamplingMode(settings),
-      ...versionPricing(paidAccessTerms, x.id),
-      metrics: maskHiddenVersionMetrics(vMetrics[0], hidden),
-      hashes: hashes.map((hash) => hash.hash),
-      hashData: hashes.map((hash) => ({ hash: hash.hash, type: hash.hashType })),
-      ...eligibility[i],
-      settings: settings as RecommendedSettingsSchema,
-      baseModel: x.baseModel as BaseModel,
-    })
+    ) => {
+      const samplingMode = getLoraSamplingMode(settings)?.mode ?? null;
+      return {
+        ...x,
+        ...getPartnerDisclosure(flags),
+        // Keeps the column's name but holds readiness — the loaded-only filter reads this.
+        generatorLoaded: isGeneratorReady({ generatorLoaded: x.generatorLoaded, usageControl }),
+        // The turbo filter matches on this flag, not on samplingMode (resource-select.service.ts buildFilter).
+        turbo: samplingMode === 'turbo',
+        samplingMode,
+        ...versionPricing(paidAccessTerms, x.id),
+        metrics: maskHiddenVersionMetrics(vMetrics[0], hidden),
+        hashes: hashes.map((hash) => hash.hash),
+        hashData: hashes.map((hash) => ({ hash: hash.hash, type: hash.hashType })),
+        ...eligibility[i],
+        settings: settings as RecommendedSettingsSchema,
+        baseModel: x.baseModel,
+      };
+    }
   );
 }
 

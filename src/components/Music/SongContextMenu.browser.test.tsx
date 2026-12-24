@@ -25,7 +25,7 @@ describe('a song card’s ⋯ menu in a feed', () => {
     // Nothing the menu reads needs an answer to show its items.
     await renderWithProviders(
       <ScriptedTrpcNetwork answer={() => undefined}>
-        <FeatureFlagsProvider flags={{ music: true } as FeatureAccess}>
+        <FeatureFlagsProvider flags={{} as FeatureAccess}>
           <SongContextMenu image={song} />
         </FeatureFlagsProvider>
       </ScriptedTrpcNetwork>
@@ -34,5 +34,40 @@ describe('a song card’s ⋯ menu in a feed', () => {
     await expect
       .element(page.getByRole('menuitem', { name: 'Open song' }))
       .toHaveAttribute('href', '/images/1');
+  });
+});
+
+describe('a song’s content decoration', () => {
+  const renderMenu = (viewerId: number, image = song) =>
+    renderWithProviders(
+      <ScriptedTrpcNetwork answer={() => undefined}>
+        <FeatureFlagsProvider flags={{} as FeatureAccess}>
+          <SongContextMenu image={image} />
+        </FeatureFlagsProvider>
+      </ScriptedTrpcNetwork>,
+      { user: { id: viewerId } }
+    );
+
+  test('its owner can add one', async () => {
+    await renderMenu(7);
+    await userEvent.click(page.getByRole('button', { name: 'Song options' }));
+    await expect
+      .element(page.getByRole('menuitem', { name: 'Add Content Decoration' }))
+      .toBeVisible();
+  });
+
+  test('its owner can remove the one it wears', async () => {
+    await renderMenu(7, { ...(song as object), cosmetic: { id: 3 } } as never);
+    await userEvent.click(page.getByRole('button', { name: 'Song options' }));
+    await expect
+      .element(page.getByRole('menuitem', { name: 'Remove Content Decoration' }))
+      .toBeVisible();
+  });
+
+  test('no one else is offered it', async () => {
+    await renderMenu(8);
+    await userEvent.click(page.getByRole('button', { name: 'Song options' }));
+    await expect.element(page.getByRole('menuitem', { name: 'Share' })).toBeVisible();
+    expect(page.getByRole('menuitem', { name: /Content Decoration/ }).elements()).toHaveLength(0);
   });
 });

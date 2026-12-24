@@ -90,7 +90,7 @@ export type BlockImageReason = "Ownership" | "CSAM" | "TOS";
 
 export type EntityModerationStatus = "Pending" | "Succeeded" | "Failed" | "Expired" | "Canceled";
 
-export type TextScanHoldStatus = "Pending" | "Dismissed" | "Confirmed";
+export type TextScanHoldStatus = "Pending" | "Dismissed" | "Confirmed" | "Reversed";
 
 export type ImageEngagementType = "Favorite" | "Hide";
 
@@ -1205,6 +1205,7 @@ export interface ModelVersion {
   licensingSource?: ModelVersion | null;
   monetization?: ModelVersionMonetization | null;
   metrics?: ModelVersionMetric[];
+  mergedSources?: ModelVersionMerge[];
   files?: ModelFile[];
   quantShares?: QuantShare[];
   runStrategies?: RunStrategy[];
@@ -1378,6 +1379,13 @@ export interface ModelVersionMetric {
   thumbsDownCount: number;
   earnedAmount: number;
   updatedAt: Date;
+}
+
+export interface ModelVersionMerge {
+  sourceVersionId: number;
+  targetVersionId: number;
+  target?: ModelVersion;
+  createdAt: Date;
 }
 
 export interface ModelSelfGeneration {
@@ -2002,6 +2010,25 @@ export interface RatingReview {
   resolver?: User | null;
   resolvedAt: Date | null;
   resolvedTextHash: string | null;
+  createdAt: Date;
+}
+
+export interface GenerationDispute {
+  id: number;
+  userId: number;
+  workflowId: string;
+  outputs: JsonValue;
+  userNote: string | null;
+  status: string;
+  resolvingById: number | null;
+  resolvingAt: Date | null;
+  resolvedById: number | null;
+  resolvedAt: Date | null;
+  resolvedReason: string | null;
+  resolvedMessage: string | null;
+  internalNote: string | null;
+  refunded: JsonValue | null;
+  refundNote: string | null;
   createdAt: Date;
 }
 
@@ -6938,6 +6965,8 @@ export interface GenerationPreset {
   name: string;
   description: string | null;
   ecosystem: string;
+  surface: string | null;
+  baseModel: string | null;
   values: JsonValue;
   sortOrder: number;
   createdAt: Date;

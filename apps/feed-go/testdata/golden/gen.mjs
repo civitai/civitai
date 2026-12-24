@@ -239,6 +239,10 @@ for (const [id, userId, versionId, publishedAt] of [
   [7601, -1, 6501, day(9)],
   [7602, 1001, 6501, day(10)],
   [7603, -1, 6501, day(11)],
+  // The own media tab (own-media-tab-*): 1003's only posts, the later one published at a fractional
+  // second (its sortAt prints as `.25` in the tab's text cursor).
+  [7701, 1003, null, day(9)],
+  [7702, 1003, null, new Date(Date.UTC(2026, 5, 11, 10, 0, 0, 250))],
 ])
   POSTS[id] = { id, userId, modelVersionId: versionId, publishedAt };
 
@@ -382,6 +386,23 @@ image(8601, 7603, { index: 0 });
 image(8602, 7601, { index: 1 });
 image(8603, 7601, { index: 0 });
 image(8604, 7602, { index: 0 });
+// 1003's media (the own media tab): visible to anyone (7801), held for minor review (7802), held for
+// csam review (7803: never shown, its owner included), unrated and still scanning (7804), acceptableMinor
+// (7805), Blocked (7806), rated above the fixtures' level (7807), and NotFound (7808).
+image(7801, 7701, { index: 0 });
+image(7802, 7701, { index: 1 });
+image(7803, 7701, { index: 2 });
+image(7804, 7702, { index: 0, nsfwLevel: 0 });
+image(7805, 7702, { index: 1 });
+image(7806, 7702, { index: 2, nsfwLevel: 0 });
+image(7807, 7702, { index: 3, nsfwLevel: 4 });
+image(7808, 7702, { index: 4, nsfwLevel: 0 });
+IMAGES[7802].needsReview = 'minor';
+IMAGES[7803].needsReview = 'csam';
+IMAGES[7804].ingestion = 'Pending';
+IMAGES[7805].acceptableMinor = true;
+IMAGES[7806].ingestion = 'Blocked';
+IMAGES[7808].ingestion = 'NotFound';
 
 // Collections (Collection rows, getUserCollectionPermissionsByIds' read) and their CollectionItem
 // rows (the `ct` CTE). 9101 is public (1001's): items accepted, in review and rejected, one of each
@@ -840,19 +861,21 @@ function cacheFetch(prefix, ids, { appendFn, lookup, idKey, ttl, notFoundTtl, ne
 const DAY = 24 * 60 * 60;
 const HOUR = 60 * 60;
 
-/** getUserCollectionPermissionsById (src/server/services/collection.service.ts), its `read` flag only:
- *  Public or Unlisted, then (signed in) the owner, a moderator, a contributor row holding VIEW. A
+/** getUserCollectionPermissionsById (src/server/services/collection.service.ts), its `read` and
+ *  `manage` flags: read is Public or Unlisted, then (signed in) the owner, a moderator, a contributor
+ *  row holding VIEW; manage is the owner, a moderator, a contributor row holding MANAGE. A
  *  collection that does not exist reads for no one (createEmptyPermissions). */
 function getUserCollectionPermissionsById({ id, userId, isModerator }) {
   T.collectionIds.add(id);
   const collection = COLLECTIONS[id];
-  if (!collection) return { read: false };
-  const permissions = { read: collection.read === 'Public' || collection.read === 'Unlisted' };
+  if (!collection) return { read: false, manage: false };
+  const permissions = { read: collection.read === 'Public' || collection.read === 'Unlisted', manage: false };
   if (!userId) return permissions;
-  if (userId === collection.userId) permissions.read = true;
-  if (isModerator && userId !== collection.userId) permissions.read = true;
+  if (userId === collection.userId) permissions.read = permissions.manage = true;
+  if (isModerator && userId !== collection.userId) permissions.read = permissions.manage = true;
   const contributor = collection.contributors.find((c) => c.userId === userId);
   if (contributor && userId !== collection.userId && contributor.permissions.includes('VIEW')) permissions.read = true;
+  if (contributor && userId !== collection.userId && contributor.permissions.includes('MANAGE')) permissions.manage = true;
   return permissions;
 }
 
@@ -1325,6 +1348,21 @@ function imageSql(q) {
     hasSystemPosts = Object.values(POSTS).some((p) => p.userId === -1 && p.modelVersionId === q.modelVersionId);
   }
   const iifOrder = systemAlone && !hasSystemPosts;
+  // The owner's media tab (`ownerSeesHeld`): ownerTabImageSql's visibility in place of the plain gates,
+  // and with ownTabBySortAt the sortAt order and row cursor. `ownerId` is the session user here.
+  const ownerTab = !!q.ownerSeesHeld && !!userId && !q.collectionId && !q.requiringMeta;
+  if (ownerTab && q.pending) throw new Error('the own media tab beside `pending` is not modelled');
+  const ownTabBySortAt =
+    ownerTab &&
+    q.userId === userId &&
+    (q.sort === 'Newest' || q.sort === 'Oldest') &&
+    !q.notPublished &&
+    !q.postId &&
+    !q.postIds?.length &&
+    !q.modelId &&
+    !q.modelVersionId &&
+    !q.reviewId &&
+    !prioritized;
   // `without` names one more filter clause to leave out (the candidate rows below).
   let without;
   const viaVersion = q.modelVersionId || q.modelId;
@@ -1383,13 +1421,25 @@ function imageSql(q) {
     // existing version carrying one of the names (the whole list, an empty name included).
     if (applyBaseModels && q.baseModels?.length && !RESOURCES[i.id].some((r) => r.modelVersionId in VERSION_BASE_MODELS && q.baseModels.includes(VERSION_BASE_MODELS[r.modelVersionId])))
       return false;
-    if (i.needsReview !== null) return false;
-    // `acceptableMinor = FALSE`; in a collection the image's owner (and a moderator) still sees it.
-    if (i.acceptableMinor && (!q.collectionId || (!isModerator && i.userId !== userId))) return false;
-    // `if (!requiringMeta || domain !== 'red')`: the level and reviewed gates, left out for
-    // `requiringMeta` on red. Only the level is mirrored (as in the Go harness): the one image that is
-    // not reviewed, 8044, is also outside every level, so the level alone decides it here.
-    if (without !== 'metaGates' && !(q.requiringMeta && q.domain === 'red') && ((i.nsfwLevel & browsingLevel) === 0 || i.nsfwLevel === 0)) return false;
+    if (ownerTab) {
+      // ownerTabImageSql: today's gates, or the owner's own image under any hold but csam, rated within
+      // the level or unrated, and reviewed or still scanning (Pending, Rescan, Error).
+      const plain = i.needsReview === null && !i.acceptableMinor && (i.nsfwLevel & browsingLevel) !== 0 && i.nsfwLevel !== 0 && imageReviewed(i);
+      const own =
+        i.userId === userId &&
+        i.needsReview !== 'csam' &&
+        ((i.nsfwLevel & browsingLevel) !== 0 || i.nsfwLevel === 0) &&
+        (imageReviewed(i) || ['Pending', 'Rescan', 'Error'].includes(i.ingestion));
+      if (without !== 'ownerTab' && !plain && !own) return false;
+    } else {
+      if (i.needsReview !== null) return false;
+      // `acceptableMinor = FALSE`; in a collection the image's owner (and a moderator) still sees it.
+      if (i.acceptableMinor && (!q.collectionId || (!isModerator && i.userId !== userId))) return false;
+      // `if (!requiringMeta || domain !== 'red')`: the level and reviewed gates, left out for
+      // `requiringMeta` on red. Only the level is mirrored (as in the Go harness): the one image that is
+      // not reviewed, 8044, is also outside every level, so the level alone decides it here.
+      if (without !== 'metaGates' && !(q.requiringMeta && q.domain === 'red') && ((i.nsfwLevel & browsingLevel) === 0 || i.nsfwLevel === 0)) return false;
+    }
     // `if (requiringMeta) AND.push(i."blockedFor" = AiNotVerified)`, after the gates.
     if (without !== 'requiringMeta' && q.requiringMeta && i.blockedFor !== 'AiNotVerified') return false;
     return true;
@@ -1437,6 +1487,7 @@ function imageSql(q) {
     ['model', !prioritized && !q.modelVersionId && !!q.modelId && T.v1Candidates],
     ['requiringMeta', !!q.requiringMeta],
     ['metaGates', !!q.requiringMeta],
+    ['ownerTab', ownerTab],
   ]) {
     if (!on) continue;
     without = key;
@@ -1461,6 +1512,8 @@ function imageSql(q) {
   // Recently Added: ORDER BY ct."collectionItemId" DESC, the cursor on it.
   const byItem = !byIndex && q.sort === 'Recently Added';
   const baseOrder = (a, b) => {
+    // ownTabOrderBy: i."sortAt" then i."id", both one way.
+    if (ownTabBySortAt) return (asc ? 1 : -1) * (a.sortAt - b.sortAt || a.id - b.id);
     if (byIndex) return (a.index ?? 0) - (b.index ?? 0) || a.id - b.id;
     if (byItem) return b.collectionItemId - a.collectionItemId;
     return asc ? a.id - b.id : b.id - a.id;
@@ -1472,7 +1525,18 @@ function imageSql(q) {
     const iif = (r) => (r.userId === -1 ? r.index : 1000);
     rows.sort((a, b) => iif(a) - iif(b) || baseOrder(a, b));
   } else rows.sort(baseOrder);
-  if (q.cursor && !random) {
+  if (q.cursor && ownTabBySortAt) {
+    // getRowCursor over (sortAt, id): parseCursor reads `<timestamp>|<id>` (a scalar or another arity
+    // is its 400), the timestamp as dayjs.utc after normalizeCursorTimestamp, then `(sortAt, id) <=`
+    // (Newest) or `>=` (Oldest) the pair.
+    const parts = typeof q.cursor === 'string' ? q.cursor.split('|') : [];
+    if (parts.length !== 2) throw new NodeError(400, 'cursor');
+    const at = new Date(`${parts[0].replace(/^(\S+) (\d{2}:\d{2}:\d{2})(?:\.(\d+))?$/, (_, d, t, f = '') => `${d}T${t}.${f.padEnd(3, '0').slice(0, 3)}`)}Z`);
+    const id = parseInt(parts[1], 10);
+    if (Number.isNaN(at.getTime()) || Number.isNaN(id)) throw new NodeError(400, 'cursor');
+    const cmp = (r) => r.sortAt - at || r.id - id;
+    rows = rows.filter((r) => (asc ? cmp(r) >= 0 : cmp(r) <= 0));
+  } else if (q.cursor && !random) {
     // getCursor: a single-field sort's cursor is one integer (parseCursor's parseInt). Random reads
     // its own cursor in the CTE above and never calls getCursor.
     const c = typeof q.cursor === 'string' ? parseInt(q.cursor, 10) : q.cursor;
@@ -1485,7 +1549,16 @@ function imageSql(q) {
   return rows.slice(skip, skip + q.limit + 1).map(({ collectionItemId, sortKey, ...r }) => ({
     ...structuredClone(r),
     // Random: `concat(<seed>::text, ':', ct."sortKey"::text, ':', i."id"::text)`.
-    cursorId: random ? `${randomSeed}:${sortKey}:${r.id}` : byIndex ? r.index : byItem ? collectionItemId : r.id,
+    // The own tab: getRowCursor's prop, `CONCAT(i."sortAt", '|', i."id")`, as Postgres prints it.
+    cursorId: random
+      ? `${randomSeed}:${sortKey}:${r.id}`
+      : ownTabBySortAt
+        ? `${pgTimestampText(r.sortAt)}|${r.id}`
+        : byIndex
+          ? r.index
+          : byItem
+            ? collectionItemId
+            : r.id,
   }));
 }
 
@@ -1542,8 +1615,10 @@ function getAllImagesUncaptured(input) {
   const userId = input.user?.id;
   const isModerator = input.user?.isModerator ?? false;
   // The prefetched collection permission: no read is an empty page.
-  if (input.collectionId && !getUserCollectionPermissionsById({ userId, isModerator, id: input.collectionId }).read)
-    return { nextCursor: undefined, items: [] };
+  const collectionPermissions = input.collectionId
+    ? getUserCollectionPermissionsById({ userId, isModerator, id: input.collectionId })
+    : undefined;
+  if (input.collectionId && !collectionPermissions.read) return { nextCursor: undefined, items: [] };
   const includeCosmetics = include.includes('cosmetics');
   const rawImages = imageSql(input);
   const imageIds = rawImages.map((i) => i.id);
@@ -1665,6 +1740,21 @@ function getAllImagesUncaptured(input) {
     const resources = imageResources?.[i.id]?.resources;
     return {
       ...i,
+      // imageForViewer (src/shared/utils/image-blocked.ts), its review hold: a non-moderator learns only
+      // that an image is held ('review'), or under the appeal they filed. (Its blockedFor and metadata
+      // halves change no row these fixtures serve a non-moderator.)
+      needsReview: isModerator || i.needsReview == null ? i.needsReview : i.needsReview === 'appeal' ? 'appeal' : 'review',
+      // collectionItemAddedByIdForViewer (src/server/utils/collection-item-adder.ts): every adder for
+      // the owner and managers, else only the viewer's own.
+      ...(input.collectionId
+        ? {
+            collectionItemAddedById:
+              i.collectionItemAddedById != null &&
+              (collectionPermissions.manage || i.collectionItemAddedById === userId)
+                ? i.collectionItemAddedById
+                : null,
+          }
+        : {}),
       model3dId: null,
       meta: imageMeta?.[i.id] ?? null,
       // ...feedThumbnailFields(...): `nsfwLevel` overrides in place, `thumbnailUrl` is added here. The
@@ -1829,6 +1919,7 @@ function rebuildGallerySettings(key, modelId) {
       hiddenImages: {},
       level: level ?? allBrowsingLevelsFlag,
       pinnedPosts: {},
+      hiddenPosts: {},
     };
     settings = { ...preferences, creatorHiddenUserIds: [], sfwHeld };
   }
@@ -2433,6 +2524,43 @@ const requiresImageDbPath = (input) =>
   (!!input.prioritizedUserIds?.length && (!!input.modelId || !!input.modelVersionId)) ||
   (!!input.publishedOnly && !!input.userId);
 
+/** ownMediaTabNarrowed (src/server/schema/image.schema.ts). */
+const ownMediaTabNarrowed = (input) =>
+  !!input.baseModels?.length ||
+  !!input.tools?.length ||
+  !!input.techniques?.length ||
+  !!input.tags?.length ||
+  !!input.fromPlatform ||
+  !!input.withMeta ||
+  !!input.include?.includes('meta') ||
+  (!!input.period && input.period !== 'AllTime') ||
+  !!input.modelVersionId ||
+  !!input.model3dId;
+
+/** isOwnMediaTabRead (src/server/schema/image.schema.ts); viewerId is the session user (a fixture's
+ *  viewer is always a session, which carries the owner view). */
+const isOwnMediaTabRead = (input, viewerId) =>
+  !!viewerId &&
+  input.userId === viewerId &&
+  (input.sort === 'Newest' || input.sort === 'Oldest') &&
+  !input.hubId &&
+  !input.notPublished &&
+  !requiresImageDbPath(input) &&
+  !ownMediaTabNarrowed(input);
+
+/** Postgres' text of a timestamp(3) under the ISO DateStyle (as `CONCAT` writes it): the fraction's
+ *  trailing zeros dropped, none when it is zero. */
+const pgTimestampText = (d) => {
+  const iso = d.toISOString(); // YYYY-MM-DDTHH:mm:ss.sssZ
+  const frac = iso.slice(20, 23).replace(/0+$/, '');
+  return `${iso.slice(0, 10)} ${iso.slice(11, 19)}${frac ? `.${frac}` : ''}`;
+};
+
+/** imageReviewedSql (src/server/common/image-visibility.ts) for a fixture row (no Knights reason and
+ *  no scan jobs in this world). */
+const imageReviewed = (i) =>
+  i.ingestion === 'Scanned' || (!!i.nsfwLevelLocked && !['Blocked', 'NotFound', 'Error'].includes(i.ingestion));
+
 /** The handler's withoutHeldFromViewer over getHeldLevelsByPost (withOwners): an image on a held
  *  model's post only at a level intersecting the hold, or to the model's owner (a session); a
  *  moderator sees every image. */
@@ -2494,7 +2622,9 @@ function infiniteHandler({ input, ctx }) {
   if ((hatSort || hatTurfMine || hatTurfExpired || hideTurfHats || hideWornHats) && !isScopedImageFeed(scopedInput) && user?.id && turfEventRunning(NOW))
     throw new Error('getHatTurfFeedEvent for a signed-in viewer while a turf event runs is not modelled: declare the fixture a fallback');
   // A hub is only expressible on the feed service, so it pins the feed path whatever the flag says.
-  const useIndex = !!input.hubId || (features.imageIndexFeed && !requiresImageDbPath(scopedInput));
+  // The owner's own media tab is read from Postgres with their held images (`ownerSeesHeld`).
+  const ownerSeesHeld = isOwnMediaTabRead(scopedInput, user?.id);
+  const useIndex = !!input.hubId || (features.imageIndexFeed && !requiresImageDbPath(scopedInput) && !ownerSeesHeld);
   const moderatorView = !!user?.isModerator;
   const heldLevel = moderatorView ? undefined : getHeldGalleryLevel(scopedInput);
   const gallery = moderatorView ? { postIds: scopedInput.postIds } : getGalleryPostIds(scopedInput, user?.id);
@@ -2509,7 +2639,7 @@ function infiniteHandler({ input, ctx }) {
   // Images picked by id name no model, so each is held by its own post's model.
   const byId = !!scopedInput.imageId || !!scopedInput.ids?.length;
   if (useIndex) return getAllImagesIndex(structuredCloneInput(args));
-  const result = getAllImages(args);
+  const result = getAllImages({ ...args, ownerSeesHeld });
   return { ...result, items: byId ? withoutHeldFromViewer(user, result.items) : result.items, source: 'db' };
 }
 
@@ -3720,11 +3850,22 @@ const INFINITE = [
   },
   {
     name: 'user-id-own-feed-mature-off',
-    description: '`userId` naming the signed-in viewer, mature content off: the owner’s own media keeps Newest (feedSortExempt), and Node reads the owner’s own tab in Newest order from Postgres with their held images (isOwnMediaTabRead), which is not ported.',
+    description: '`userId` naming the signed-in viewer, mature content off: the owner’s own media keeps Newest (feedSortExempt), and Node reads the owner’s own tab in Newest order from Postgres with their held images (isOwnMediaTabRead), computed only behind FEED_GO_INFINITE_SERVE_OWN_MEDIA_TAB, off here (own-media-tab-* turn it on).',
     fallback: 'infinite-own-media-tab',
     viewer: 1001,
     host: HOST.blue,
     input: { userId: 1001, sort: 'Newest', browsingLevel: 31, limit: 5 },
+  },
+  {
+    name: 'user-id-own-feed-newest-base-models',
+    showNsfw: true,
+    description: 'The owner’s own media tab in Newest with a `baseModels` filter: a narrowing filter (ownMediaTabNarrowed), so Node serves it from the feed rather than read the owner’s gallery from Postgres, and feed-go serves it too.',
+    viewer: 1001,
+    host: HOST.blue,
+    input: { userId: 1001, sort: 'Newest', baseModels: ['SDXL 1.0'], browsingLevel: 31, limit: 5 },
+    replies: {
+      'levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&baseModels=SDXL+1.0&sort=newest&limit=5': { body: { items: [8007, 8004, 8001] } },
+    },
   },
   {
     name: 'user-id-newest-signed-out-blue',
@@ -4158,6 +4299,24 @@ const INFINITE = [
     replies: {
       'levels=1&excludedTags=9901&excludePoi=1&sort=reactions&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
     },
+  },
+  // The owner's own media tab (FEED_GO_INFINITE_SERVE_OWN_MEDIA_TAB): isOwnMediaTabRead, read from
+  // Postgres with the owner's held images (`ownerSeesHeld`).
+  {
+    name: 'own-media-tab-newest',
+    description: 'The signed-in owner’s own media tab in Newest: Postgres, never the feed, in sortAt then id order, with their minor-held, still-scanning unrated and acceptableMinor images; never the csam-held, Blocked, NotFound or above-level ones. The next cursor is the look-ahead’s `sortAt|id` text.',
+    goConfig: { serveOwnMediaTab: true },
+    viewer: 1003,
+    host: HOST.blue,
+    input: { userId: 1003, sort: 'Newest', browsingLevel: 1, limit: 3 },
+  },
+  {
+    name: 'own-media-tab-oldest-cursor',
+    description: 'The owner’s own media tab in Oldest from a cursor the tab handed out: `(sortAt, id) >=` the pair, and a next cursor whose sortAt prints a fractional second (`.25`).',
+    goConfig: { serveOwnMediaTab: true },
+    viewer: 1003,
+    host: HOST.blue,
+    input: { userId: 1003, sort: 'Oldest', browsingLevel: 1, limit: 2, cursor: '2026-06-09 10:00:00|7802' },
   },
   // `withTags` (FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS): the schema's transform adds 'tags' to `include`.
   {

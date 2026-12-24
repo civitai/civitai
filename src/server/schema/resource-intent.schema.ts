@@ -7,7 +7,7 @@ import * as z from 'zod';
 // value the day the vendor's limit moves.
 import { JEV_MAX_CHOICE_OPTIONS, type JevQuestionSpec } from '~/server/services/ai/jev';
 import { CHECKPOINT_ARMS } from '~/server/services/resource-intent-checkpoint';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { isKnownBaseModel } from '@civitai/shared/basemodel2';
 import { HOSTED_MODEL_CAPABILITIES } from '~/shared/constants/hosted-model-catalog.constants';
 import { ModelType } from '~/shared/utils/prisma/enums';
 
@@ -197,12 +197,6 @@ const distributionShape = z.record(z.string(), z.number().min(0).max(1));
  * `resourceIntentCheckpoint`.
  */
 export const RESOURCE_INTENT_KINDS = ['addon', 'checkpoint'] as const;
-/**
- * Every known base-model name: the set `modelVersionUpsertSchema` accepts for a version's
- * `baseModel`, so it covers every value a checkpoint can carry.
- */
-const knownBaseModels = new Set(baseModels);
-
 export const resourceIntentInputSchema = z
   .object({
     prompt: z.string().min(1).max(RESOURCE_INTENT_MAX_PROMPT_LENGTH),
@@ -223,7 +217,7 @@ export const resourceIntentInputSchema = z
         path: ['baseModel'],
         message: "baseModel is required when kind is 'checkpoint'",
       });
-    } else if (!knownBaseModels.has(input.baseModel)) {
+    } else if (!isKnownBaseModel(input.baseModel)) {
       // The baseModel is the only caller-chosen term of this mode's cache key (the prompt is not
       // one), so only known names are admitted; the add-on path is left exactly as it was.
       ctx.addIssue({

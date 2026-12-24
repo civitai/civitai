@@ -338,8 +338,8 @@ async function resolveWindow(
   // A hard failure, never a silent `{}`. Eligibility reads two metadata fields, and a
   // fallback shape would drop the contest start to the display window AND empty the
   // declared base models — handing the rule back to the config row — with nothing on
-  // screen to say so. This is reachable: the schema refines `baseModels` against
-  // `basemodel.constants.ts`, so retiring a base model stops every contest naming it
+  // screen to say so. This is reachable: the schema refines `baseModels` against the
+  // catalogue's base model keys, so retiring a base model stops every contest naming it
   // from parsing.
   const parsed = collectionMetadataSchema.safeParse(collection.metadata ?? {});
   if (!parsed.success)

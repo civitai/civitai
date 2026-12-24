@@ -3,7 +3,7 @@ import type { GenerationCtx } from '~/shared/generation/context';
 import type { GenerationHandlerCtx } from '../../orchestration-new.service';
 import { mai, maiVersionIds } from '~/shared/form-graph/generation/image/mai.graph';
 import { createMAIInput } from '../mai.handler';
-import type { EcosystemData } from '../types';
+import type { SurfaceData } from '../types';
 
 const BASE: GenerationCtx = {
   limits: { maxQuantity: 4, maxResources: 9, vidQuantity: 4 },
@@ -28,7 +28,7 @@ async function build(workflow: string, input: Record<string, unknown>) {
     workflow,
   } as never);
   if (!parsed.success) throw new Error(`parse failed: ${JSON.stringify(parsed.errors)}`);
-  const steps = await createMAIInput({ ...(parsed.data as EcosystemData<'MAI'>), workflow }, ctx);
+  const steps = await createMAIInput({ ...(parsed.data as SurfaceData<'MAI'>), workflow }, ctx);
   return (steps[0] as { input: Record<string, unknown> }).input;
 }
 

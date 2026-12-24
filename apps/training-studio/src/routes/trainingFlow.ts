@@ -26,6 +26,7 @@ import {
   extraParamCapabilities,
   extraParamDefaults,
   isProdigy,
+  KOHYA_WARNING_FLAG_KEY,
   teTrainingUnsupportedReason,
   MAX_NON_PRODIGY_LR,
   paramsForVersion,
@@ -164,6 +165,23 @@ export const runEngine = (run: Run): string => {
   const v = runVersion(run);
   return run.engine ?? v.engine ?? v.engines?.[0] ?? 'ai-toolkit';
 };
+const KOHYA_WARNING_FAILING =
+  'Kohya trainings are failing more often than usual right now. Failed runs are refunded.';
+const KOHYA_WARNING_ALTERNATIVE = 'AI Toolkit trainings are running normally.';
+
+/** The Kohya failure warning for these runs, or null when the flag is off or no run trains on Kohya.
+ *  V-Pred has no AI Toolkit option, so the alternative is left out unless another Kohya run could use it. */
+export function kohyaWarning(
+  runs: readonly Run[],
+  enabledFlags: ReadonlySet<string>
+): string | null {
+  if (!enabledFlags.has(KOHYA_WARNING_FLAG_KEY)) return null;
+  const kohyaRuns = runs.filter((run) => runEngine(run) === 'kohya');
+  if (kohyaRuns.length === 0) return null;
+  const allVPred = kohyaRuns.every((run) => runVersion(run).vPrediction);
+  return allVPred ? KOHYA_WARNING_FAILING : `${KOHYA_WARNING_FAILING} ${KOHYA_WARNING_ALTERNATIVE}`;
+}
+
 export const runSupportsKohya = (run: Run): boolean => !!kohyaFamily(runVersion(run).ecosystem);
 /** A card's versions share one ecosystem, so its first decides whether the card trains on Kohya. */
 export const cardSupportsKohya = (card: ModelCard): boolean =>
@@ -546,6 +564,22 @@ export function repeatExt(img: Pick<Img, 'name' | 'blobId' | 'mediaType'>): stri
   for (const ext of [img.name.split('.').pop(), img.blobId && extOfAir(img.blobId)])
     if (ext && mediaOfExt(ext)) return ext.toLowerCase();
   return DEFAULT_EXT[img.mediaType];
+}
+
+/** The Edit-tags window's prev/next order plus every image that finished uploading after it opened,
+ *  appended whether or not it matches the grid's filter (a new untagged image joins a "Labeled" pass).
+ *  Images already uploaded at open (`settledAtOpen`) are never added, so tagging one that moves it into
+ *  the filtered view doesn't grow the pass. Returns `sequence` itself when nothing is new. */
+export function withLateUploads(
+  sequence: number[],
+  images: Pick<Img, 'id' | 'status'>[],
+  settledAtOpen: ReadonlySet<number>
+): number[] {
+  const known = new Set(sequence);
+  const late = images
+    .filter((i) => i.status === 'uploaded' && !settledAtOpen.has(i.id) && !known.has(i.id))
+    .map((i) => i.id);
+  return late.length ? [...sequence, ...late] : sequence;
 }
 
 /** An image counts toward the trainable dataset once its bytes are uploaded and it passed the scan. */
@@ -1214,6 +1248,31 @@ export function labelTextAfterSwitch(
   const source = img.sourceLabel?.trim();
   const kept = labelString(img, prev) || source || '';
   return choice === 'relabel' && !source && canAutoLabelImage(img) ? '' : kept;
+}
+
+/** The label mode the Data step opens on after Select's Continue, with every image's label carried
+ *  into it. A model that can't take the dataset's current mode (tags into a captions-only model) used
+ *  to change the mode and leave the labels in the old field, where the new mode reads them as
+ *  empty: the dataset looked unlabeled and trained on nothing. They are converted here, the same
+ *  text the Data step's "convert" choice keeps, and a switch back converts them again. */
+export function labelModeOnContinue(
+  images: Img[],
+  previous: ModelCard | null,
+  runs: ModelCard[],
+  current: LabelType
+): LabelType {
+  const labeled = images.some(isLabeled);
+  const next =
+    sweepLabelMode(runs, previous, current, labeled) ??
+    labelModeForCard(previous, runs[0]!, current, labeled);
+  if (next !== current) {
+    for (const img of images) {
+      const parsed = parseLabel(labelTextAfterSwitch(img, current, 'convert'), next);
+      img.tags = parsed.tags;
+      img.caption = parsed.caption;
+    }
+  }
+  return next;
 }
 
 /** Tag-text splitting, shared by every tag-entry path (parseLabel, the label editor, the exclude

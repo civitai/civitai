@@ -172,16 +172,20 @@ describe('runWorker', () => {
     expect(await runRow(runId)).toMatchObject({ status: 'done', case_done: 10 });
   });
 
-  it('passes a draft run its recorded overrides', async () => {
+  it('passes a draft run its recorded overrides and model', async () => {
     await seedCases(1);
     const runId = await seedRun(db, setId, {
       kind: 'draft',
+      model: 'model-b',
       promptIds: { base: 1, scam: 0 },
       promptOverrides: { 'label:scam': 'synthetic draft' },
     });
     const scan = fakeScan((texts) => texts.map((t) => okResult(t.key, { base: 1, scam: 0 })));
     await runWorker(deps(scan.fn), runId);
-    expect(scan.calls[0].overrides).toEqual({ prompts: { 'label:scam': 'synthetic draft' } });
+    expect(scan.calls[0].overrides).toEqual({
+      model: 'model-b',
+      prompts: { 'label:scam': 'synthetic draft' },
+    });
     expect(await runRow(runId)).toMatchObject({ status: 'done' });
   });
 });

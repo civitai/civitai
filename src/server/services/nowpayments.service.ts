@@ -97,12 +97,17 @@ const DEPOSIT_NO_RATE_HELD_MESSAGE =
   'Deposit held: NowPayments has no USD rate for the currency paid';
 
 /**
- * Currencies NowPayments takes but /estimate cannot price, keyed by the pay_currency code it sends.
- * Consulted only when /estimate gives no rate (or refuses short of a 5xx), never over a rate it gives.
+ * Currencies NowPayments takes but /estimate cannot always price, keyed by the pay_currency code it
+ * sends. Consulted only when /estimate gives no rate (or refuses short of a 5xx), never over a rate
+ * it gives. Adding a currency does not release deposits already held as paid_rate_unknown: nothing
+ * automatic moves a held row. A moderator credits each through the nowpayments/credit-deposit route.
  */
 const UNPRICED_CURRENCY_RATES: Record<string, { usd: number } | { priceAs: string }> = {
   arcusdc: { usd: 1 }, // USDC on Arc
   btcb: { priceAs: 'btc' }, // Bitcoin on BNB Chain
+  ethop: { priceAs: 'eth' }, // Ether on Optimism
+  pyusd: { usd: 1 }, // PayPal USD on Ethereum
+  pyusdsol: { usd: 1 }, // PayPal USD on Solana
 };
 
 /**
@@ -1451,6 +1456,11 @@ export type SupportedCurrencyNetwork = {
   minAmount: number | null;
   minAmountUsd: number | null;
   chain: string | null;
+  /**
+   * False while NowPayments has the coin off. The selector hides it; DepositHistory and the
+   * deposit signal still read it to name past deposits. Missing in a list cached before it existed.
+   */
+  availableForPayment?: boolean;
 };
 
 export type SupportedCurrencyGroup = {
@@ -1551,6 +1561,8 @@ const getSupportedCurrenciesMemo = createTtlMemo<SupportedCurrencyGroup[]>(async
         chain: currency.network
           ? getChainForNetworkWithFallback(currency.network).chain
           : null,
+        // Only an explicit false hides a coin, so a change to NowPayments' response can't empty the page.
+        availableForPayment: currency.available_for_payment !== false,
       };
     }
   );

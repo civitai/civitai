@@ -342,6 +342,7 @@ const givenPlacement = (overrides: Record<string, unknown> = {}) => {
     targetId: 99,
     ownerId: OWNER,
     placerId: PLACER,
+    createdAt: new Date(0),
     status: 'pending',
     removedBy: null,
     amount: 1000,
@@ -729,6 +730,23 @@ describe('settling', () => {
     // Defaults: owner 70%, platform 30%, seller 0.
     expect(payouts).toEqual([[OWNER, 700]]);
     expect(legsFor(1)).toMatchObject({ toOwner: 700, toPlatform: 300 });
+  });
+
+  // Creator Program netting subtracts the payout from the placer by these two fields. The date is
+  // when it was placed, not when it paid out, so a placement from before the start stays out.
+  it('records who placed it and when on the payout', async () => {
+    givenPlacement({ createdAt: new Date('2026-12-30T10:00:00.900Z') });
+    await hold();
+
+    await settlePlacement({ placementId: 1, action: 'approve', actorId: OWNER });
+
+    expect(createBuzzTransaction.mock.calls[0][0]).toMatchObject({
+      toAccountId: OWNER,
+      details: {
+        placerId: PLACER,
+        heldAt: Date.parse('2026-12-30T10:00:00Z') / 1000,
+      },
+    });
   });
 
   // The whole point of the column. A green placement paid the owner yellow for
@@ -2291,7 +2309,7 @@ describe('what a placement says in the Buzz ledger', () => {
         toAccountId: OWNER,
         description: 'Someone placed a sticker on your image',
         // `/user/transactions` builds its "View Image" link from these two.
-        details: { entityType: 'Image', entityId: 99 },
+        details: expect.objectContaining({ entityType: 'Image', entityId: 99 }),
       }),
       expect.anything()
     );
@@ -2345,7 +2363,7 @@ describe('what a placement says in the Buzz ledger', () => {
       ...createMultiAccountBuzzTransaction.mock.calls,
       ...createBuzzTransaction.mock.calls,
     ])
-      expect(call[0].details).toBeUndefined();
+      expect(call[0].details ?? {}).not.toHaveProperty('entityType');
   });
 
   // Each case pins the exact number of rows its action writes. `toBeGreaterThan`

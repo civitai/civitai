@@ -14,7 +14,6 @@ import {
   isSessionOrFullUserKey,
   ownerOrModeratorViewer,
 } from '~/server/auth/full-user-credential';
-import { canSeeSongs } from '~/server/services/image-visibility.service';
 import { getSongPeaks } from '~/server/services/song-peaks.service';
 import * as z from 'zod';
 import { CacheTTL } from '~/server/common/constants';
@@ -86,11 +85,11 @@ import { getApprovedImageAppeal } from '~/server/services/image-removal-hold.ser
 import { canAppealOwnImage } from '~/server/services/report.service';
 import {
   getOwnerMinorReviewState,
-  MINOR_REVIEW_UNAVAILABLE,
   ownerFlagImageMinor,
   requestImageMinorReview,
   requestPaidImageMinorReview,
 } from '~/server/services/image-owner-minor.service';
+import { MINOR_REVIEW_UNAVAILABLE } from '~/shared/constants/minor-review.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import {
   getEntitiesCoverImageHandler,
@@ -224,7 +223,6 @@ export const imageRouter = router({
         userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: actsAsModerator(ctx),
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
-        music: canSeeSongs(ctx.user ?? undefined),
       });
       // One return type either way, with `resources` absent when withheld.
       const { resources, ...rest } = detail;
@@ -465,14 +463,14 @@ export const imageRouter = router({
       await rerateSong(input.id).catch(handleLogError);
       return result;
     }),
-  // Per viewer (visibility, domain level and the music flag), so no `edgeCacheIt`.
+  // Per viewer (visibility and domain level), so no `edgeCacheIt`.
   getSongCovers: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getSongCoversSchema)
     // Chunks of 100 ids: one read per chunk plus one per player song.
     .use(rateLimit(usageLimits('music.reads')))
     .query(({ input, ctx }) => getSongCoversForPlayer({ ...input, ctx })),
-  // Per viewer (visibility and the music flag), so no edgeCacheIt.
+  // Per viewer (visibility), so no edgeCacheIt.
   getSongPlays: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getSongCoversSchema)
@@ -480,12 +478,11 @@ export const imageRouter = router({
     .query(({ input, ctx }) =>
       getSongPlayCounts({
         ids: input.ids,
-        features: ctx.features,
         user: ctx.user,
         ownerView: credentialViews(ctx).asOwner,
       })
     ),
-  // Per viewer (visibility and the music flag), so no edgeCacheIt.
+  // Per viewer (visibility), so no edgeCacheIt.
   getSongPeaks: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
@@ -493,21 +490,17 @@ export const imageRouter = router({
     .query(({ input, ctx }) =>
       getSongPeaks({
         id: input.id,
-        viewer: { features: ctx.features, user: ctx.user, ownerView: credentialViews(ctx).asOwner },
+        viewer: { user: ctx.user, ownerView: credentialViews(ctx).asOwner },
       })
     ),
-  // Per viewer (visibility and the music flag), so no edgeCacheIt.
+  // Per viewer (visibility), so no edgeCacheIt.
   getRisingSongs: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .use(rateLimit(usageLimits('music.reads')))
     .query(({ ctx }) =>
-      getRisingSongIds({
-        features: ctx.features,
-        user: ctx.user,
-        ownerView: credentialViews(ctx).asOwner,
-      })
+      getRisingSongIds({ user: ctx.user, ownerView: credentialViews(ctx).asOwner })
     ),
-  // Per viewer (the music flag, and the owner's own songs without it), so no edgeCacheIt.
+  // Per viewer (visibility), so no edgeCacheIt.
   searchSongs: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(searchSongsSchema)
@@ -535,11 +528,10 @@ export const imageRouter = router({
         songCovers: (ids) => getSongCoversForPlayer({ ids, ctx }),
       })
     ),
-  // Per viewer (the music flag), so no `edgeCacheIt`.
   getSongGenreTags: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
-    .query(({ ctx }) => getSongGenreTagIds(ctx)),
-  // Per viewer (visibility and the music flag), so no `edgeCacheIt`.
+    .query(() => getSongGenreTagIds()),
+  // Per viewer (visibility), so no `edgeCacheIt`.
   getSongLyrics: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)

@@ -4,7 +4,8 @@ import { buildInstruction } from '~/server/services/orchestrator/promptInstructi
 import { submitWorkflow } from '~/server/services/orchestrator/workflows';
 import { getWorkflowCallbacks } from '~/server/orchestrator/orchestrator.utils';
 import { auditPromptServer } from '~/server/services/orchestrator/promptAuditing';
-import { getAirEcosystem } from '~/shared/utils/air';
+import { throwBadRequestError } from '~/server/utils/errorHandling';
+import { getAirSegment } from '~/shared/utils/air';
 import {
   PROMPT_ENHANCEMENT_STEP_NAME,
   PROMPT_ENHANCEMENT_TAGS,
@@ -22,21 +23,23 @@ export { buildInstruction };
  * Pass `suppressOutput: true` to keep the enhancement off user-visible
  * results (typical when the enhancement is an intermediate step).
  *
- * `ecosystem` is normalized here rather than at the call sites: the orchestrator
- * looks the guide up by this exact string and registers whatever it is handed,
- * so an unnormalized value both misses the ecosystem's guide and permanently
- * adds a bogus entry to its registry.
+ * `ecosystem` (a base model key, or an older client's ecosystem key) is sent as its base
+ * model's AIR segment, and refused when it names none: the orchestrator looks the guide up by
+ * this exact string and registers whatever it is handed, so any other value both misses the
+ * guide and permanently adds a bogus entry to its registry.
  */
 export function createPromptEnhancementStep(
   input: PromptEnhancementSchema,
   options?: { name?: string; suppressOutput?: boolean }
 ): PromptEnhancementStepTemplate {
   const instruction = buildInstruction(input);
+  const ecosystem = getAirSegment(input.ecosystem);
+  if (!ecosystem) throw throwBadRequestError(`Unknown base model "${input.ecosystem}".`);
   return {
     $type: 'promptEnhancement',
     name: options?.name,
     input: {
-      ecosystem: getAirEcosystem(input.ecosystem),
+      ecosystem,
       prompt: input.prompt,
       negativePrompt: input.negativePrompt ?? undefined,
       temperature: input.temperature ?? undefined,

@@ -60,11 +60,11 @@ import {
   normalizeMergePermissions,
 } from '~/server/common/constants';
 import {
-  type BaseModel,
-  DEPRECATED_BASE_MODELS,
+  disabledBaseModelKeys,
+  isBaseModelDisabled,
   isMatureRestricted,
   matureRestrictedBaseModels,
-} from '~/shared/constants/basemodel.constants';
+} from '@civitai/shared/basemodel2';
 import {
   ImageConnectionType,
   ModelSort,
@@ -386,6 +386,7 @@ import {
   paidAccessLiveSql,
   paidAccessPriceSql,
 } from '~/server/services/paid-access-sql';
+import { linkedTargetListableSql } from '~/server/services/linked-component-sql';
 import { prepareFile } from '~/utils/file-helpers';
 import { fromJson, toJson } from '~/utils/json-helpers';
 import { deleteModelFileObjects } from '~/utils/s3-utils';
@@ -561,7 +562,7 @@ type ModelRaw = {
     id: number;
     name: string;
     earlyAccessTimeFrame: number;
-    baseModel: BaseModel;
+    baseModel: string;
     baseModelType: BaseModelType;
     createdAt: Date;
     trainingStatus: string;
@@ -794,6 +795,7 @@ export const getModelsRaw = async ({
     isFeatured,
     poiOnly,
     minorOnly,
+    downloadDisabled,
   } = input;
 
   // A creator's own list or a collection matches the name in SQL (below), not in the index: the index
@@ -1329,6 +1331,22 @@ export const getModelsRaw = async ({
           ${
             hidePrivateModels || publicVersionsOnly
               ? Prisma.sql`AND dmv.availability = 'Public'::"Availability"`
+              : Prisma.empty
+          }
+      )`
+    );
+  }
+
+  if (downloadDisabled && isModerator) {
+    AND.push(
+      Prisma.sql`EXISTS (
+        SELECT 1 FROM "ModelVersion" ddmv
+        WHERE ddmv."modelId" = m.id
+          AND ddmv.status = 'Published'::"ModelStatus"
+          AND ddmv."usageControl" != 'Download'::"ModelUsageControl"
+          ${
+            hidePrivateModels || publicVersionsOnly
+              ? Prisma.sql`AND ddmv.availability = 'Public'::"Availability"`
               : Prisma.empty
           }
       )`
@@ -2193,7 +2211,6 @@ async function getOtherVersionImagesWithin(
   models: Parameters<typeof holdForViewer>[1],
   byVersion: Record<number, { images: ImagesForModelVersions[] }>,
   level: number,
-  viewer?: SessionUser,
   holdExempt?: SessionUser
 ) {
   const within = (image: { nsfwLevel: number }) =>
@@ -2219,7 +2236,7 @@ async function getOtherVersionImagesWithin(
   const versionIds = others.flatMap((model) => model.modelVersions.map((version) => version.id));
   if (!versionIds.length) return result;
 
-  let images = await getImagesForModelVersionCache(versionIds, viewer);
+  let images = await getImagesForModelVersionCache(versionIds);
   if (!holdExempt?.isModerator) images = await holdForViewer(images, others, holdExempt);
   for (const model of others) {
     const found = model.modelVersions.flatMap(
@@ -2360,7 +2377,7 @@ export const getModelsWithImagesAndModelVersions = async ({
         modelVersionImages[image.modelVersionId].images.push(image);
       }
     } else {
-      modelVersionImages = await getImagesForModelVersionCache(modelVersionIds, user);
+      modelVersionImages = await getImagesForModelVersionCache(modelVersionIds);
     }
     if (!holdExempt?.isModerator)
       modelVersionImages = await holdForViewer(modelVersionImages, items, holdExempt);
@@ -2369,7 +2386,6 @@ export const getModelsWithImagesAndModelVersions = async ({
         items.filter((model) => !isModelWithheld(model)),
         modelVersionImages,
         otherVersionImagesLevel,
-        user,
         holdExempt
       );
       for (const [modelId, images] of fallback) {
@@ -3186,22 +3202,25 @@ export async function applyModelFlagSideEffects({
       // The value guard keeps a re-toggle from rewriting every row (and re-queueing every
       // id into the search index) when the flags already match.
       // Whoever lifts the model, `minor` stays on withheld images, on owner self-flags and on
-      // flags a moderator kept, until a moderator releases them on the image. Setting `minor` and
-      // writing `poi` stay unguarded.
+      // flags a moderator kept, and `poi` stays on withheld images, until a moderator releases
+      // them on the image. Setting either flag stays unguarded.
+      const notWithheld = Prisma.sql`NOT ${Prisma.raw(
+        moderatorWithheldSql('i', { csamReview: false })
+      )}`;
       const minorWrite = !syncMinor
         ? Prisma.sql`false`
         : after.minor
         ? Prisma.sql`true`
-        : Prisma.sql`NOT ${Prisma.raw(
-            moderatorWithheldSql('i', { csamReview: false })
-          )} AND NOT ${Prisma.raw(minorFlagHeldOnLiftSql('i'))}`;
+        : Prisma.sql`${notWithheld} AND NOT ${Prisma.raw(minorFlagHeldOnLiftSql('i'))}`;
+      const poiWrite = after.poi ? Prisma.sql`true` : notWithheld;
       const updatedImages = !syncImageFlags
         ? []
         : await dbWrite.$queryRaw<{ id: number }[]>`
         UPDATE "Image" i
           SET minor = CASE WHEN i.minor IS DISTINCT FROM ${after.minor} AND ${minorWrite}
                 THEN ${after.minor} ELSE i.minor END,
-              poi = ${after.poi}
+              poi = CASE WHEN i.poi IS DISTINCT FROM ${after.poi} AND ${poiWrite}
+                THEN ${after.poi} ELSE i.poi END
         FROM "Post" p
         WHERE i."postId" = p.id
           AND p."modelVersionId" IN (${Prisma.join(modelVersionIds, ',')})
@@ -3209,7 +3228,7 @@ export async function applyModelFlagSideEffects({
             syncMinor
               ? Prisma.sql`(i.minor IS DISTINCT FROM ${after.minor} AND ${minorWrite}) OR`
               : Prisma.empty
-          } i.poi IS DISTINCT FROM ${after.poi})
+          } (i.poi IS DISTINCT FROM ${after.poi} AND ${poiWrite}))
         RETURNING i.id
       `;
 
@@ -5835,11 +5854,11 @@ export const publishModelById = async ({
           versionIds.includes(version.id)
         );
         const hasDeprecatedBaseModel = versionsToPublish.some((version) =>
-          DEPRECATED_BASE_MODELS.includes(version.baseModel as any)
+          isBaseModelDisabled(version.baseModel)
         );
         if (hasDeprecatedBaseModel) {
           throw throwBadRequestError(
-            `Cannot publish models with versions using deprecated base models: ${DEPRECATED_BASE_MODELS.join(
+            `Cannot publish models with versions using deprecated base models: ${disabledBaseModelKeys.join(
               ', '
             )}`
           );
@@ -6276,12 +6295,18 @@ export const unpublishModelById = async ({
 };
 
 export const getVaeFiles = async ({ vaeIds }: { vaeIds: number[] }) => {
+  if (!vaeIds.length) return [];
+  const listable = await dbRead.$queryRaw<{ id: number }[]>`
+    SELECT v.id FROM unnest(${vaeIds}::int[]) AS v(id)
+    WHERE ${linkedTargetListableSql(Prisma.sql`v.id`)}
+  `;
+  if (!listable.length) return [];
   const files = (
     await dbRead.modelFile.findMany({
       // No replacedAt/visibility filter needed: only primary `Model` files are read here,
       // and primary files are never quarantined (linked-component replace rejects them).
       where: {
-        modelVersionId: { in: vaeIds },
+        modelVersionId: { in: listable.map((v) => v.id) },
         type: 'Model',
       },
       select: { ...modelFileSelect, modelVersionId: true },
@@ -7772,7 +7797,7 @@ export const getGalleryHiddenPreferences = async ({
 }: {
   settings: ModelGallerySettingsSchema;
 }) => {
-  const { tags, users, level, pinnedPosts = {}, hiddenImages = {} } = settings;
+  const { tags, users, level, pinnedPosts = {}, hiddenImages = {}, hiddenPosts = {} } = settings;
   const hiddenTags =
     tags && tags.length
       ? await dbRead.tag.findMany({
@@ -7795,6 +7820,7 @@ export const getGalleryHiddenPreferences = async ({
     hiddenImages,
     level: level ?? allBrowsingLevelsFlag,
     pinnedPosts,
+    hiddenPosts,
   };
 };
 
@@ -7919,8 +7945,7 @@ export async function getModelsWithVersions({
   curate ??= (await import('~/server/services/version-showcase.service')).withCuratedShowcases;
   const images = await holdShowcaseImages(
     await curate(
-      // The flag reads only the fields this session-shaped viewer carries.
-      await getImagesForModelVersionCache(modelVersionIds, user as SessionUser | undefined),
+      await getImagesForModelVersionCache(modelVersionIds),
       showcaseSiteForBrowsingLevel(input.browsingLevel ?? sfwBrowsingLevelsFlag)
     ),
     new Map(
@@ -8583,7 +8608,7 @@ async function loadFeaturedModels() {
         modelId: row.modelVersion.modelId,
         modelVersionId: row.modelVersion.id,
         position: row.position,
-        baseModel: row.modelVersion.baseModel as BaseModel,
+        baseModel: row.modelVersion.baseModel,
         type: row.modelVersion.model.type,
       }));
     }
@@ -8611,7 +8636,7 @@ async function loadFeaturedModels() {
     modelId: row.modelId,
     modelVersionId: row.modelVersionId,
     position: 0,
-    baseModel: row.baseModel as BaseModel,
+    baseModel: row.baseModel,
     type: row.type as ModelType,
   }));
 }

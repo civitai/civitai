@@ -3,6 +3,7 @@
   import { enhance } from '$app/forms';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import * as Dialog from '@civitai/ui/components/ui/dialog/index.js';
+  import { Input } from '@civitai/ui/components/ui/input/index.js';
   import { toast } from '@civitai/ui/components/ui/sonner/index.js';
   import { FormState } from '$lib/form-state.svelte';
   import type { Quote } from '$lib/server/text-scan-tests/runs';
@@ -10,22 +11,27 @@
   let {
     setId,
     prompts,
-    label,
+    hasDraft,
     disabled,
     onstarted,
   }: {
     setId: number;
     prompts: string;
-    label: string;
+    hasDraft: boolean;
     disabled: boolean;
     onstarted: () => void;
   } = $props();
 
   let open = $state(false);
   let quote = $state<Quote | null>(null);
+  let model = $state('');
+
+  const label = $derived(
+    hasDraft ? 'Run with my draft' : model.trim() ? 'Run with this model' : 'Run baseline'
+  );
 
   const BASELINE_NOTE: Record<Quote['baseline'], (draft: boolean) => string> = {
-    reuse: () => 'The baseline is up to date, so only your draft is scanned.',
+    reuse: () => 'The baseline is up to date, so it is not scanned again.',
     'top-up': () => 'The baseline is scanned only for the cases added or changed since it ran.',
     new: (draft) =>
       draft
@@ -52,9 +58,19 @@
   });
 </script>
 
-<form method="POST" action="?/quoteRun" use:enhance={quoting.enhance}>
+<form method="POST" action="?/quoteRun" use:enhance={quoting.enhance} class="space-y-2">
   <input type="hidden" name="setId" value={setId} />
   <input type="hidden" name="prompts" value={prompts} />
+  <label class="block space-y-1">
+    <span class="text-xs text-dark-2">Model (empty for the live one)</span>
+    <Input
+      name="model"
+      bind:value={model}
+      maxlength={200}
+      placeholder="civitai/qwen3.8 or openai/gpt-6-luna"
+      autocomplete="off"
+    />
+  </label>
     <Button type="submit" size="sm" disabled={disabled || quoting.submitting}>
     {quoting.submitting ? 'Estimating…' : label}
   </Button>
@@ -74,6 +90,11 @@
         Run {plural(quote.cases, 'case')}: about {plural(quote.calls, 'call')}, about {quote.buzz} Buzz, about
         {quote.minutes} min.
       </p>
+      {#if quote.model}
+        <p class="text-sm text-dark-0">
+          Scans with <span class="font-mono">{quote.model}</span> and compares it with the live model.
+        </p>
+      {/if}
       <p class="text-xs text-dark-2">
         {BASELINE_NOTE[quote.baseline](quote.draft)}
         {#if !quote.measured}The price could not be checked, so 1 Buzz a call is assumed.{/if}
@@ -81,7 +102,8 @@
       <form method="POST" action="?/startRun" use:enhance={starting.enhance} class="space-y-3">
         <input type="hidden" name="setId" value={setId} />
         <input type="hidden" name="prompts" value={prompts} />
-                <input type="hidden" name="stamp" value={quote.stamp} />
+        <input type="hidden" name="model" value={quote.model ?? ''} />
+        <input type="hidden" name="stamp" value={quote.stamp} />
         {#if starting.error}
           <p class="whitespace-pre-wrap text-sm text-red-300">{starting.error}</p>
         {/if}

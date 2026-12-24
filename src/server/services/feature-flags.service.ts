@@ -184,6 +184,36 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'feed-go-transport-generation-data',
   },
+  // The page chrome: `system.getLiveNow`, `system.getSiteStatus` and `bug.getLatest` (signed in) to
+  // `/api/trpc-go`, each behind its own flag. Enable one only once the edge routes its exact
+  // `/api/trpc-go/<procedure>` path to the Go feed service and it serves the procedure
+  // (FEED_GO_SERVE_LIVE_NOW / FEED_GO_SERVE_SITE_STATUS / FEED_GO_SERVE_BUG_LATEST). `[]` = DARK, fails
+  // CLOSED when absent or Flipt is down.
+  feedGoTransportLiveNow: {
+    availability: [],
+    fliptKey: 'feed-go-transport-live-now',
+  },
+  feedGoTransportSiteStatus: {
+    availability: [],
+    fliptKey: 'feed-go-transport-site-status',
+  },
+  feedGoTransportBugLatest: {
+    availability: [],
+    fliptKey: 'feed-go-transport-bug-latest',
+  },
+  // The signed-in page chrome: `chat.getUnreadCount` (the header chat badge) and
+  // `announcement.getDismissedAnnouncements` (the account-level dismissals) to `/api/trpc-go`, each
+  // behind its own flag. Enable one only once the edge routes its exact `/api/trpc-go/<procedure>` path
+  // to the Go feed service and it serves the procedure (FEED_GO_SERVE_CHAT_UNREAD_COUNT /
+  // FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportChatUnreadCount: {
+    availability: [],
+    fliptKey: 'feed-go-transport-chat-unread-count',
+  },
+  feedGoTransportDismissedAnnouncements: {
+    availability: [],
+    fliptKey: 'feed-go-transport-dismissed-announcements',
+  },
   // Sends `storyline.getForPosts` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
   // Enable only once the edge routes `/api/trpc-go/storyline.getForPosts` to the Go feed service and it
   // serves the procedure (FEED_GO_SERVE_STORYLINE_POSTS). `[]` = DARK, fails CLOSED when absent or
@@ -390,6 +420,22 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'ssr-signed-in-skip-prefetch-user',
   },
+  // Needs `ssrSignedInSkipPrefetch`; does nothing without it. Dark and fails CLOSED, as above.
+  // OFF = the loader shell.
+  ssrModelShellHero: {
+    availability: [],
+    fliptKey: 'ssr-model-shell-hero',
+  },
+  // `/models/[id]` with no slug segment: ON renders the page in place for a person instead of
+  // redirecting to `/models/[id]/[slug]`, saving the redirect's extra round trip before the first
+  // byte. The page's `<link rel="canonical">` is the slug URL either way. Crawlers keep the
+  // redirect whatever the flag says (`~/server/page-data/model-detail`). Signed-out visitors
+  // evaluate as the one entity `anonymous`, so for them a percentage rollout is all-or-nothing.
+  // `[]`: dark and fails CLOSED when the key is absent or Flipt is down. OFF = the redirect.
+  modelBareUrlInPlace: {
+    availability: [],
+    fliptKey: 'model-bare-url-in-place',
+  },
   // Closed-overlay SSR fast path; behaviour: see ~/components/MantineOverlays. `[]` fails CLOSED when
   // the key is absent or Flipt is down, so the `ssr-closed-overlay-fast-path` rollout is the only
   // on-switch.
@@ -512,6 +558,10 @@ const featureFlags = createFeatureFlags({
   takedownRequests: { availability: ['mod'], fliptKey: 'takedown-requests' },
   // Every entity except Article, which keeps `articleRatingDispute`. Flipt-down falls back to off.
   ratingDispute: { availability: [], fliptKey: 'rating-dispute' },
+  // Disputing a blocked generation from the generator (filing, the dispute-state read, the UI, the
+  // daily cap's usage row). Moderators first: they have it from deploy, and with Flipt down or the
+  // key missing; widening it to users is a Flipt change.
+  generationBlockDisputes: { availability: ['mod'], fliptKey: 'generation-block-disputes' },
   // The on-site appeal form (`/appeal`) and the appeal box on the banned screen.
   siteAppealForm: { availability: ['mod'], fliptKey: 'site-appeal-form' },
   adminTags: ['mod', 'granted'],
@@ -567,7 +617,6 @@ const featureFlags = createFeatureFlags({
   ideogram4Training: { availability: ['mod'] },
   // Old trainer only — Training Studio gates ACE-Step on its own `training-studio-audio-training`.
   audioTraining: { availability: ['mod'] },
-  music: { availability: ['mod'], fliptKey: 'music' },
   trainingStudioAudioTraining: {
     availability: ['mod'],
     fliptKey: 'training-studio-audio-training',
@@ -576,6 +625,8 @@ const featureFlags = createFeatureFlags({
   trainingStudioKohya: { availability: ['mod'], fliptKey: 'training-studio-kohya' },
   // Training Studio's Civitai Elements redesign (the embed's answer for `training-studio-elements-ui`).
   trainingStudioElementsUi: { availability: ['mod'], fliptKey: 'training-studio-elements-ui' },
+  // Training Studio's Kohya failure warning. `[]` = dark: absent flag or Flipt down shows no warning to anyone.
+  trainingStudioKohyaWarning: { availability: [], fliptKey: 'training-studio-kohya-warning' },
   // Training Studio's Manage tags find-and-replace row.
   trainingStudioTagFindReplace: {
     availability: ['mod'],
@@ -709,6 +760,29 @@ const featureFlags = createFeatureFlags({
   },
   // The /models landing seed; dark: Flipt is its only switch (docs/features/models-landing.md).
   modelsLandingSeed: { availability: [], fliptKey: 'models-landing-seed' },
+  // The home page's server render also prefetches its first block of cards and the hidden
+  // preferences that block filters by, so its first cards are in the HTML (`prefetchHomePageForSsr`).
+  // Dark: Flipt is its only switch.
+  homeFirstBlockSsr: { availability: [], fliptKey: 'home-first-block-ssr' },
+  // The /generate prompt editor holds its height while focused on touch devices
+  // (GenerationTextEditor). Dark: Flipt is its only switch.
+  generateEditorTouchHold: { availability: [], fliptKey: 'generate-editor-touch-hold' },
+  // /generate's document starts the generator queue's first page from an inline script, before the
+  // app's bundles load (generatorQueueEarly.ts). Dark: Flipt is its only switch.
+  generatorQueueEarly: { availability: [], fliptKey: 'generator-queue-early' },
+  // /generate queue cards size the tiles they reserve for outputs not listed yet from the request's
+  // params instead of as squares (QueueItem), for /generate CLS. Dark: Flipt is its only switch.
+  generatorPlaceholderAspect: { availability: [], fliptKey: 'generator-placeholder-aspect' },
+  // The search pages render their results without waiting for the avatar lookup, which then
+  // swaps the current avatars in (~/components/Search/searchAvatarHydration), for /search LCP.
+  // Dark: Flipt is its only switch.
+  searchDeferAvatarHydration: { availability: [], fliptKey: 'search-defer-avatar-hydration' },
+  // The profile sidebar's "Joined <date>" hydrates in UTC first (see ProfileJoinedDate).
+  // Dark: Flipt is its only switch.
+  profileJoinedDateHydrationSafe: {
+    availability: [],
+    fliptKey: 'profile-joined-date-hydration-safe',
+  },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },
   // The semantic storyline search endpoint. Dark: Flipt is its only switch.
@@ -827,6 +901,10 @@ const featureFlags = createFeatureFlags({
   // (`getStickerTracks`) and the pin control. Without it a track sticker draws at its `data` pose.
   stickerVideoTracks: { availability: ['mod'], fliptKey: 'sticker-video-tracks' },
   stickerAutoTrack: { availability: ['mod'], fliptKey: 'sticker-auto-track' },
+  // The image detail view's looping videos play through the seamless player (WebCodecs, an
+  // AudioWorklet output) instead of `<video loop>`. Turned off in Flipt, today's element returns
+  // on the next page load. Read-back: the `seamless-loop-*` Faro events.
+  seamlessVideoLoop: { availability: ['mod'], fliptKey: 'seamless-video-loop' },
   // The sticker book profile tab. Its own flag rather than riding `stickers`:
   // the tab publishes what a creator owns and what their work has collected on a
   // PUBLIC profile, which is a disclosure decision separate from whether
@@ -854,6 +932,10 @@ const featureFlags = createFeatureFlags({
   profileRedesign: { availability: ['mod'], fliptKey: 'profile-redesign' },
   // Profile folders: creators file their own models, images and articles into folders.
   profileFolders: { availability: ['mod'], fliptKey: 'profile-folders' },
+  // /user/[username]: the profile layout's first render (server and hydration) takes the phone or
+  // wider layout from the request's user agent (`profileLayoutSeedProps`), so a phone is not
+  // re-laid-out after mount. Dark: Flipt is its only switch.
+  profileUaLayoutSeed: { availability: [], fliptKey: 'profile-ua-layout-seed' },
   // Creators curate a model version's showcase per site and feature community images in it.
   modelVersionShowcase: { availability: ['mod'], fliptKey: 'model-version-showcase' },
   // Kill switch for serving curated version showcases (the flag above gates curating). Read with no
@@ -1029,6 +1111,8 @@ const featureFlags = createFeatureFlags({
   // Dark until Flipt turns it on: docs/features/model-gift-links.md.
   modelGiftLinks: { availability: [], fliptKey: 'model-gift-links' },
   buzzMemberships: { availability: ['mod'], fliptKey: 'buzz-memberships' },
+  // Shows the "Membership tips" row in notification settings.
+  membershipTips: { availability: [], fliptKey: 'membership-tips' },
   coinbasePayments: [],
   emerchantpayPayments: [],
   nowpaymentPayments: [],

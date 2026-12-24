@@ -70,10 +70,21 @@ const (
 	// as handleEndpointError writes it (`{"message":…}` under noStore).
 	// FEED_GO_V1_MODELS_ANSWER_CURSOR.
 	V1ModelsCursorRefused Kind = "v1-models-cursor-refused"
+	// V1ModelsIDsRefused: the 500 `/api/v1/models` answers an `ids` value the database refuses as
+	// getModelsRaw binds it (a fraction, an integer outside int4), as handleEndpointError writes a
+	// driver error (ServerErrorBody under noStore). Not decided by the request alone (every earlier
+	// answer of getModelsRaw comes first). No switch of its own: marked only with the ids answers on
+	// (FEED_GO_V1_MODELS_ANSWER_IDS).
+	V1ModelsIDsRefused Kind = "v1-models-ids-refused"
 	// V1ModelsAvailabilityPrivate: the 401 getModelsRaw throws (throwAuthorizationError) for
 	// `availability=Private` when the listed user is not the viewer, as handleEndpointError writes it.
 	// FEED_GO_V1_MODELS_SERVE_AVAILABILITY.
 	V1ModelsAvailabilityPrivate Kind = "v1-models-availability-private"
+	// V1ModelsSearchOverloaded: the 503 `/api/v1/models` answers a text query whose model search could
+	// not be made (the handler's TextSearchError for a transient search failure: `Cache-Control:
+	// no-store`, `Retry-After: 2`), here for a search this service's own guard refused before making it
+	// (v1models.ErrSearchRejected). FEED_GO_V1_MODELS_ANSWER_SEARCH_BUSY.
+	V1ModelsSearchOverloaded Kind = "v1-models-search-overloaded"
 	// V1ImagesPageLimit: the 429 of `/api/v1/images`' paging guard. FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT.
 	V1ImagesPageLimit Kind = "v1-images-page-limit"
 	// V1ImagesFeedRefused: the 400 `/api/v1/images` answers a query the feed service refuses (a feed
@@ -115,10 +126,8 @@ const (
 	// state (a malformed input envelope, an absent input, an input the schema refuses, a credentialed
 	// caller from an origin the app does not accept), at the status and tRPC code the app answers it
 	// with (Answer.Status, Answer.TRPCCode) and this service's own message (Answer.TRPCMessage): only
-	// the message text differs from the app's, except a malformed envelope whose `json` is a primitive,
-	// which the app answers 500 and which is answered 400 here (operator decision 2026-12-01; the other
-	// measured malformed shapes are the app's 400 too, unless its 403 or 429 comes first: DESIGN.md
-	// §6.3.1). FEED_GO_TRPC_ANSWER_MALFORMED.
+	// the message text differs from the app's (a malformed envelope is the app's 400 too, unless its
+	// 403 or 429 comes first: DESIGN.md §6.3.1). FEED_GO_TRPC_ANSWER_MALFORMED.
 	TRPCMalformed Kind = "trpc-malformed"
 	// GallerySort: image.getImagesAsPostsInfinite's 400 to `sort: 'Random'` / `'Recently Added'` on the
 	// feed path: getAllImagesIndex's answerWithoutFeed (`Sort "<sort>" is not supported`) where the
@@ -201,8 +210,16 @@ const (
 	PageLimitBody = `{"error":"You've requested too many pages, please use cursors instead"}`
 	// QueryPageBody is `/api/v1/models`' 400 to a text query with `page`.
 	QueryPageBody = `{"error":"Cannot use page param with query search. Use cursor-based pagination."}`
+	// SearchOverloadedBody is `/api/v1/models`' 503 to a text query whose search failed transiently
+	// (src/pages/api/v1/models/index.ts before civitai#11218: `{ error: 'Model search is temporarily
+	// overloaded — please retry.' }`, written by res.json: the em dash as UTF-8, not escaped).
+	SearchOverloadedBody = `{"error":"Model search is temporarily overloaded — please retry."}`
 	// UnauthorizedBody is `/api/v1/models`' authedOnlyOptions 401.
 	UnauthorizedBody = `{"error":"Unauthorized"}`
+	// ServerErrorBody is handleEndpointError's genericized 500 (src/server/utils/endpoint-helpers.ts:
+	// restErrorBody(REST_ERROR_CODE.INTERNAL_SERVER_ERROR, GENERIC_SERVER_ERROR_MESSAGE), the error
+	// value defaulting to the message; src/server/utils/rest-error-envelope.ts).
+	ServerErrorBody = `{"error":"An unexpected error occurred","message":"An unexpected error occurred","code":"INTERNAL_SERVER_ERROR"}`
 	// MethodNotAllowedBody is MixedAuthEndpoint's 405 (src/server/utils/endpoint-helpers.ts).
 	MethodNotAllowedBody = `{"error":"Method not allowed"}`
 	// SearchRefusedBody is the site-search profanity refusal's 422 (src/pages/api/search/[...path].ts,

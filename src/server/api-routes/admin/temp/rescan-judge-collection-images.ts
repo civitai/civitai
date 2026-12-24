@@ -3,7 +3,7 @@ import * as z from 'zod';
 import { batchProcessor } from '~/server/db/db-helpers';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { hasScanWorkflowSql } from '~/server/common/judge-rating';
-import { IMAGE_RESCAN_RETRY_LIMIT } from '~/server/services/image-scan-failure';
+import { rescanRetriesSpentSql } from '~/server/services/image-scan-failure';
 import {
   queueNeverScannedRescan,
   rescannableImageSql,
@@ -43,8 +43,8 @@ const pendingManual = Prisma.sql`(i.ingestion = 'PendingManualAssignment'::"Imag
 // Left out while a scan workflow on the row may still be running. Only rows waiting for a
 // manual level can carry one in this scope.
 const runScope = Prisma.sql`(${inJudgeCollection} AND NOT ${hasScanWorkflowSql('i')})`;
-// Counted only: the shared write marks these Error instead of queuing them.
-const outOfRetries = Prisma.sql`COALESCE((i."scanJobs"->>'retryCount')::int, 0) >= ${IMAGE_RESCAN_RETRY_LIMIT}`;
+// Counted only: the shared write does not queue these (Error, or a Scanned one left as it is).
+const outOfRetries = rescanRetriesSpentSql('i');
 const hasScannerTags = Prisma.sql`EXISTS (
   SELECT 1 FROM "TagsOnImageDetails" toi WHERE toi."imageId" = i.id AND toi.source != 'User'::"TagSource"
 )`;
@@ -195,6 +195,7 @@ export default WebhookEndpoint(async (req, res) => {
 
   let queued = 0;
   let markedError = 0;
+  let keptOutOfRetries = 0;
   await batchProcessor({
     params: { batchSize: BATCH_SIZE, concurrency, ids: await inScopeIds(postIds, ids) },
     runContext: res,
@@ -205,11 +206,12 @@ export default WebhookEndpoint(async (req, res) => {
       const count = await queueNeverScannedRescan(batch, runScope);
       queued += count.queued.length;
       markedError += count.failed.length;
+      keptOutOfRetries += count.spent.length;
       console.log(
-        `rescan-judge-collection-images: batch ${batchNumber} of ${batchCount}: queued ${count.queued.length} markedError ${count.failed.length}`
+        `rescan-judge-collection-images: batch ${batchNumber} of ${batchCount}: queued ${count.queued.length} markedError ${count.failed.length} keptOutOfRetries ${count.spent.length}`
       );
     },
   });
 
-  return res.status(200).json({ dryRun, cohorts, queued, markedError });
+  return res.status(200).json({ dryRun, cohorts, queued, markedError, keptOutOfRetries });
 });

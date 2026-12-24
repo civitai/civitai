@@ -1,6 +1,6 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
-  import { CASE_DECISIONS, caseDecisionLabel } from '@civitai/moderation/schema';
+  import { caseDecisionLabel } from '@civitai/moderation/schema';
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { Input } from '@civitai/ui/components/ui/input/index.js';
@@ -13,6 +13,7 @@
     TableRow,
   } from '@civitai/ui/components/ui/table/index.js';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
+  import DueBadge from '$lib/components/DueBadge.svelte';
   import { dateTime, LINK_CLASS } from '$lib/format';
   import { reopenConfirmText } from '$lib/cases/reopen-confirm';
   import type { ActionData, PageData } from './$types';
@@ -73,13 +74,11 @@
     <p class="text-sm text-dark-0">Sends paused.</p>
   {:else if result?.scope === 'resume'}
     <p class="text-sm text-dark-0">Sends resumed.</p>
-  {:else if result?.scope === 'decide'}
-    <p class="text-sm text-dark-0">Closed {result.publicRef}.</p>
   {:else if result?.scope === 'reopen'}
     <p class="text-sm text-dark-0">
       Reopened {result.publicRef}.
       {#if result.partyEnded}
-        A party had ended this case, so its clocks stay stopped.
+        This case is still in a closed state, so its clocks stay stopped.
       {/if}
       {#if result.partyNotified}
         A notice was sent after the decision: the parties may need to be told it is reopened.
@@ -149,11 +148,17 @@
             >
             {#if c.minor}<Badge variant="destructive">Minor</Badge>{/if}
             {#if c.isTest}<Badge variant="outline">Test</Badge>{/if}
+            {#if c.lateInfo}<Badge variant="destructive">New information since the Decision</Badge>{/if}
           </TableCell>
-          <TableCell>{c.title}</TableCell>
+          <TableCell class="whitespace-normal">{c.title}</TableCell>
           <TableCell>{c.state}</TableCell>
           <TableCell>{dateTime(new Date(c.receivedAt))}</TableCell>
-          <TableCell>{c.dueAt ? dateTime(new Date(c.dueAt)) : '—'}</TableCell>
+          <TableCell>
+            <DueBadge due={c.dueAt} warn={c.warnAt} closed={c.closed} />
+            {#if (c.closed || !c.dueAt) && !c.owed}—{/if}
+            {#if c.state === 'suit-filed'}<div class="text-xs">Lawsuit recorded, no deadline</div>{/if}
+            {#if c.owed}<Badge variant="outline">{c.owed} still to do by hand</Badge>{/if}
+          </TableCell>
           <TableCell>{c.receiptUnsent ? 'not sent' : (c.receipt ?? '—')}</TableCell>
           <TableCell>
             {#if c.decision}
@@ -179,29 +184,6 @@
                   <Button type="submit" variant="outline" size="sm">Reopen</Button>
                 </form>
               {/if}
-            {:else if data.grants.act}
-              <form
-                method="POST"
-                action="?/decide"
-                class="flex gap-1"
-                use:enhance={({ formData, cancel }) => {
-                  const label = caseDecisionLabel(String(formData.get('decision')));
-                  if (!confirm(`Close ${c.publicRef} as "${label}"? Its clocks stop.`)) cancel();
-                }}
-              >
-                <input type="hidden" name="publicRef" value={c.publicRef} />
-                <select
-                  name="decision"
-                  required
-                  class="rounded bg-dark-5 px-1 py-0.5 text-sm text-dark-0"
-                >
-                  <option value="" selected disabled>Decision…</option>
-                  {#each Object.entries(CASE_DECISIONS) as [value, label] (value)}
-                    <option {value}>{label}</option>
-                  {/each}
-                </select>
-                <Button type="submit" variant="outline" size="sm">Close</Button>
-              </form>
             {:else}
               —
             {/if}

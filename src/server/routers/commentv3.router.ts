@@ -21,6 +21,7 @@ import { rateLimit } from '~/server/middleware.trpc';
 import {
   COMMENT_V3_RATE_LIMIT_KEY,
   commentRateLimits,
+  commentV3HideSchema,
   commentV3IdSchema,
   getCommentRepliesSchema,
   getCommentSectionSchema,
@@ -64,7 +65,7 @@ export const commentv3Router = router({
     .mutation(deleteCommentV3Handler),
   toggleHide: protectedProcedure
     .meta({ requiredScope: TokenScope.SocialWrite })
-    .input(commentV3IdSchema)
+    .input(commentV3HideSchema)
     .mutation(toggleHideCommentV3Handler),
   togglePinned: protectedProcedure
     .meta({ requiredScope: TokenScope.SocialWrite })

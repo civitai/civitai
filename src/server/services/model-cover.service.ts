@@ -132,11 +132,9 @@ export async function getCoverImages({
   });
   if (!located.length) return withCommunityCovers(found, pending, false);
 
-  // Covers are shown to everyone, so no song is one.
-  const byVersion = await getImagesForModelVersionCache(
-    [...new Set(located.map((cover) => cover.versionId))],
-    undefined
-  );
+  const byVersion = await getImagesForModelVersionCache([
+    ...new Set(located.map((cover) => cover.versionId)),
+  ]);
   for (const cover of located) {
     const image = byVersion[cover.versionId]?.images.find(
       (candidate) => candidate.id === cover.coverId
@@ -186,10 +184,7 @@ export async function getCoverCandidates({ modelId }: { modelId: number }) {
     orderBy: { index: 'asc' },
   });
   if (!versions.length) return [];
-  const byVersion = await getImagesForModelVersionCache(
-    versions.map((version) => version.id),
-    undefined
-  );
+  const byVersion = await getImagesForModelVersionCache(versions.map((version) => version.id));
   return versions.flatMap((version) =>
     (byVersion[version.id]?.images ?? []).map(({ id, url, type, metadata, nsfwLevel }) => ({
       id,

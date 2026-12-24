@@ -156,6 +156,14 @@ on:
         description: Set by the main batch. Leave unset.
         type: boolean
         default: false
+      # Set by full-ci.yml. See the `full-ci-apps-*` jobs.
+      pr:
+        description: >-
+          PR number this full-ci dispatch reports for: it posts the `full-ci / apps` commit
+          status on the commit it tests. Leave empty.
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -307,10 +315,15 @@ jobs:
     timeout-minutes: 20
     # A real Postgres for apps/assistant-runner, whose runs are DBOS workflows. Its *.pg.test.ts
     # files fail in CI without the URL (they skip only outside CI). The suites create and drop their
-    # own databases on this throwaway server.
+    # own databases on this throwaway server. From the private ghcr mirror (see lint.yml's `unit`
+    # services comment); `packages: read` for it.
+    permissions:
+      contents: read
+      packages: read
     services:
       postgres:
-        image: postgres:18
+        image: ${{ github.repository == 'civitai/civitai' && (github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]')) && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))) && 'ghcr.io/civitai/ci-postgres:18@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a' || 'postgres:18@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a' }}
+        credentials: ${{ github.repository == 'civitai/civitai' && (github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]')) && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))) && fromJSON(format('{{"username":"{0}","password":"{1}"}}', github.actor, github.token)) || fromJSON('{}') }}
         env:
           POSTGRES_PASSWORD: postgres
         ports:
@@ -481,6 +494,118 @@ jobs:
             exit 1
           fi
 
+  # ── THE APP SUITES' VERDICT ON A PR, AS A COMMIT STATUS: `full-ci / apps` ────────────────────
+  #
+  # A PR run skips the suites, and the full-ci dispatch that runs them leaves no check-run in the
+  # PR's checks. So this status says which it was, per commit: pending "not run" from the PR run,
+  # then the dispatch's own pending and verdict. A push is a new commit, so it starts at "not run"
+  # again. A PR run that carries the label runs the suites itself and needs no status.
+  #
+  # Its own job, not a step of `App typecheck`: that one runs the PR's code, which must not hold
+  # `statuses: write`.
+  full-ci-apps-not-run:
+    name: full-ci / apps not run
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && !contains(github.event.pull_request.labels.*.name, 'full-ci')
+    permissions:
+      statuses: write
+    timeout-minutes: 2
+    steps:
+      # Only on a commit with no `full-ci / apps` yet: a re-run must not hide a verdict.
+      - name: Post "not run"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if ! latest=$(gh api "repos/$REPO/commits/$SHA/statuses?per_page=100" \
+            --jq '[.[] | select(.context == "full-ci / apps")][0].target_url // ""'); then
+            echo "::warning::could not read the commit's statuses; no full-ci / apps status posted"
+            exit 0
+          fi
+          if [ -n "$latest" ]; then echo "full-ci / apps is already set ($latest)"; exit 0; fi
+          gh api -X POST "repos/$REPO/statuses/$SHA" -f state=pending -f "context=full-ci / apps" \
+            -f "description=App tests not run: add the full-ci label" -f "target_url=$RUN_URL" >/dev/null \
+            || echo "::warning::could not post the full-ci / apps status"
+
+  full-ci-apps-pending:
+    name: full-ci / apps pending (full-ci dispatch)
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.pr != '' }}
+    permissions:
+      statuses: write
+    timeout-minutes: 2
+    steps:
+      - name: Post pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if ! [[ "$PR" =~ ^[0-9]+$ ]]; then echo "::warning::the pr input is not a PR number; no status posted"; exit 0; fi
+          gh api -X POST "repos/$REPO/statuses/$SHA" -f state=pending -f "context=full-ci / apps" \
+            -f "description=App tests running (full-ci for #$PR)" -f "target_url=$RUN_URL" >/dev/null \
+            || echo "::warning::could not post the pending full-ci / apps status"
+
+  # always(), and after the pending job, for the reasons at lint.yml's `full-ci-status`.
+  full-ci-apps-status:
+    name: full-ci / apps verdict (full-ci dispatch)
+    needs: [full-ci-apps-pending, apps, apps-ledger]
+    runs-on: ubuntu-latest
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.pr != '' }}
+    permissions:
+      statuses: write
+    timeout-minutes: 3
+    steps:
+      - name: Post the verdict
+        id: verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          APPS: ${{ needs.apps.result }}
+          LEDGER: ${{ needs.apps-ledger.result }}
+        run: |
+          set -uo pipefail
+          if ! [[ "$PR" =~ ^[0-9]+$ ]]; then echo "::warning::the pr input is not a PR number; no status posted"; exit 0; fi
+          if [ "$APPS" = cancelled ] || [ "$LEDGER" = cancelled ]; then
+            state=error description="App tests cancelled"
+            # Replace only this run's own pending. Anything else there is a newer dispatch's status,
+            # or a "not run" that is still true.
+            latest=$(gh api "repos/$REPO/commits/$SHA/statuses?per_page=100" \
+              --jq '[.[] | select(.context == "full-ci / apps")][0].target_url // ""' || echo "")
+            if [ "$latest" != "$RUN_URL" ]; then
+              echo "full-ci / apps on this commit is not this run's ($latest); not posting error."
+              exit 0
+            fi
+          elif [ "$APPS" = success ] && [ "$LEDGER" = success ]; then
+            state=success description="App tests passed"
+          else
+            state=failure description="App tests failed: shards $APPS, ledger $LEDGER"
+          fi
+          gh api -X POST "repos/$REPO/statuses/$SHA" -f "state=$state" -f "context=full-ci / apps" \
+            -f "description=$description (full-ci for #$PR)" -f "target_url=$RUN_URL" >/dev/null \
+            || { echo "::warning::could not post the full-ci / apps status ($state)"; exit 0; }
+          echo "state=$state" >> "${GITHUB_OUTPUT:-/dev/null}"
+
+      # A release cut reads check-run conclusions, not commit statuses.
+      - name: Fail unless the suites passed
+        if: always()
+        env:
+          STATE: ${{ steps.verdict.outputs.state }}
+        run: |
+          if [ "$STATE" != success ]; then
+            echo "::error title=full-ci / apps not verified::the app shards and ledger did not both pass (${STATE:-no verdict})"
+            exit 1
+          fi
+
   # ── THE BATCHED APP VERDICT, AS A COMMIT STATUS ──────────────────────────────────────────────
   #
   # lint.yml's `unit-verify`, for the app suites (scripts/ci/unit-batched.mjs `verify ... apps`):
@@ -506,7 +631,9 @@ jobs:
     # The re-run and the bisect run app suites, so the `apps` job's Postgres and env.
     services:
       postgres:
-        image: postgres:18
+        # Docker Hub with no login on purpose: this job holds statuses: write, so it gets no ghcr
+        # token. Pinned to the digest the other jobs pull.
+        image: postgres:18@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
         env:
           POSTGRES_PASSWORD: postgres
         ports:

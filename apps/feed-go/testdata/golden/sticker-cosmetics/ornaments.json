@@ -1,0 +1,92 @@
+{
+  "name": "ornaments",
+  "request": {
+    "input": "{\"json\":{\"ids\":[41,42,43,44],\"authed\":true}}"
+  },
+  "redis": {
+    "packed:caches:cosmetics2:41": {
+      "value": {
+        "id": 41,
+        "name": "cosmetic 41",
+        "type": "Sticker",
+        "data": {
+          "slug": "big",
+          "url": "https://images.example/big.png",
+          "event": "treefarm2026",
+          "ornament": true,
+          "contentScale": 2.5
+        },
+        "source": "Purchase",
+        "flags": 0,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAHomlkKaRuYW1lq2Nvc21ldGljIDQxpHR5cGWnU3RpY2tlcqRkYXRh3gAFpHNsdWejYmlno3VybL5odHRwczovL2ltYWdlcy5leGFtcGxlL2JpZy5wbmelZXZlbnSsdHJlZWZhcm0yMDI2qG9ybmFtZW50w6xjb250ZW50U2NhbGXLQAQAAAAAAACmc291cmNlqFB1cmNoYXNlpWZsYWdzAKhjYWNoZWRBdNb/ayvT4A=="
+    },
+    "packed:caches:cosmetics2:42": {
+      "value": {
+        "id": 42,
+        "name": "cosmetic 42",
+        "type": "Sticker",
+        "data": {
+          "slug": "mid",
+          "url": "https://images.example/mid.png",
+          "event": "treefarm2026",
+          "ornament": true,
+          "contentScale": 0.75
+        },
+        "source": "Purchase",
+        "flags": 0,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAHomlkKqRuYW1lq2Nvc21ldGljIDQypHR5cGWnU3RpY2tlcqRkYXRh3gAFpHNsdWejbWlko3VybL5odHRwczovL2ltYWdlcy5leGFtcGxlL21pZC5wbmelZXZlbnSsdHJlZWZhcm0yMDI2qG9ybmFtZW50w6xjb250ZW50U2NhbGXLP+gAAAAAAACmc291cmNlqFB1cmNoYXNlpWZsYWdzAKhjYWNoZWRBdNb/ayvT4A=="
+    },
+    "packed:caches:cosmetics2:43": {
+      "value": {
+        "id": 43,
+        "name": "cosmetic 43",
+        "type": "Sticker",
+        "data": {
+          "slug": "not-ornament",
+          "url": "https://images.example/not-ornament.png",
+          "event": "treefarm2026",
+          "ornament": false,
+          "contentScale": 1.5
+        },
+        "source": "Purchase",
+        "flags": 0,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAHomlkK6RuYW1lq2Nvc21ldGljIDQzpHR5cGWnU3RpY2tlcqRkYXRh3gAFpHNsdWesbm90LW9ybmFtZW50o3VybNknaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS9ub3Qtb3JuYW1lbnQucG5npWV2ZW50rHRyZWVmYXJtMjAyNqhvcm5hbWVudMKsY29udGVudFNjYWxlyz/4AAAAAAAApnNvdXJjZahQdXJjaGFzZaVmbGFncwCoY2FjaGVkQXTW/2sr0+A="
+    },
+    "packed:caches:cosmetics2:44": {
+      "value": {
+        "id": 44,
+        "name": "cosmetic 44",
+        "type": "Sticker",
+        "data": {
+          "slug": "other-event",
+          "url": "https://images.example/other-event.png",
+          "event": "other",
+          "ornament": true,
+          "contentScale": 1.5
+        },
+        "source": "Purchase",
+        "flags": 0,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAHomlkLKRuYW1lq2Nvc21ldGljIDQ0pHR5cGWnU3RpY2tlcqRkYXRh3gAFpHNsdWerb3RoZXItZXZlbnSjdXJs2SZodHRwczovL2ltYWdlcy5leGFtcGxlL290aGVyLWV2ZW50LnBuZ6VldmVudKVvdGhlcqhvcm5hbWVudMOsY29udGVudFNjYWxlyz/4AAAAAAAApnNvdXJjZahQdXJjaGFzZaVmbGFncwCoY2FjaGVkQXTW/2sr0+A="
+    }
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[{\"id\":41,\"name\":\"cosmetic 41\",\"slug\":\"big\",\"url\":\"https://images.example/big.png\",\"animated\":null,\"anchor\":null,\"contentScale\":2},{\"id\":42,\"name\":\"cosmetic 42\",\"slug\":\"mid\",\"url\":\"https://images.example/mid.png\",\"animated\":null,\"anchor\":null,\"contentScale\":0.75},{\"id\":43,\"name\":\"cosmetic 43\",\"slug\":\"not-ornament\",\"url\":\"https://images.example/not-ornament.png\",\"animated\":null,\"anchor\":null,\"contentScale\":1},{\"id\":44,\"name\":\"cosmetic 44\",\"slug\":\"other-event\",\"url\":\"https://images.example/other-event.png\",\"animated\":null,\"anchor\":null,\"contentScale\":1}],\"meta\":{\"values\":{\"0.animated\":[\"undefined\"],\"0.anchor\":[\"undefined\"],\"1.animated\":[\"undefined\"],\"1.anchor\":[\"undefined\"],\"2.animated\":[\"undefined\"],\"2.anchor\":[\"undefined\"],\"3.animated\":[\"undefined\"],\"3.anchor\":[\"undefined\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[1,7,13,19],{\\\"id\\\":2,\\\"name\\\":3,\\\"slug\\\":4,\\\"url\\\":5,\\\"animated\\\":-1,\\\"anchor\\\":-1,\\\"contentScale\\\":6},41,\\\"cosmetic 41\\\",\\\"big\\\",\\\"https://images.example/big.png\\\",2,{\\\"id\\\":8,\\\"name\\\":9,\\\"slug\\\":10,\\\"url\\\":11,\\\"animated\\\":-1,\\\"anchor\\\":-1,\\\"contentScale\\\":12},42,\\\"cosmetic 42\\\",\\\"mid\\\",\\\"https://images.example/mid.png\\\",0.75,{\\\"id\\\":14,\\\"name\\\":15,\\\"slug\\\":16,\\\"url\\\":17,\\\"animated\\\":-1,\\\"anchor\\\":-1,\\\"contentScale\\\":18},43,\\\"cosmetic 43\\\",\\\"not-ornament\\\",\\\"https://images.example/not-ornament.png\\\",1,{\\\"id\\\":20,\\\"name\\\":21,\\\"slug\\\":22,\\\"url\\\":23,\\\"animated\\\":-1,\\\"anchor\\\":-1,\\\"contentScale\\\":18},44,\\\"cosmetic 44\\\",\\\"other-event\\\",\\\"https://images.example/other-event.png\\\"]\"}}"
+  }
+}

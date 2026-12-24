@@ -28,7 +28,6 @@ import {
 } from '~/server/services/paid-access.service';
 import type { CommandResourcesAdd, ResourceType } from '~/components/CivitaiLink/shared-types';
 import type { BaseModelType, ModelFileType } from '~/server/common/constants';
-import { type BaseModel } from '~/shared/constants/basemodel.constants';
 import { constants } from '~/server/common/constants';
 import { canViewModelVersionStatus } from '~/server/common/model-version-visibility';
 import {
@@ -51,7 +50,7 @@ import { readModelMetaViaKysely } from '~/server/services/hot-reads-5.reads';
 import { canReadCollectionItems } from '~/server/services/collection-item-access';
 import { isCoverWithinBrowsingLevel } from '~/server/services/collection-cover-visibility';
 import { isCoverShownByBrowsingRules } from '~/server/services/blocked-browsing-tags.service';
-import { getComCoverState } from '~/server/services/model-cover.service';
+import { getComCoverState, getCoverImages } from '~/server/services/model-cover.service';
 import { readModelAssociationTargetsViaKysely } from '~/server/services/hot-reads-6.reads';
 import { findHashOwnership } from '~/server/services/model-file-hash-owner.service';
 import {
@@ -115,10 +114,12 @@ import type {
   ReorderModelVersionsSchema,
   SetModelCollectionShowcaseInput,
   SetModelMinorInput,
+  SetModelPoiInput,
   SetModelSfwOnlyInput,
   ToggleCheckpointCoverageInput,
   ToggleModelLockInput,
   UnpublishModelSchema,
+  ToggleGalleryPostHiddenInput,
   UpdateGallerySettingsInput,
   GetModelByIdSchema,
 } from '~/server/schema/model.schema';
@@ -150,6 +151,7 @@ import {
 } from '~/shared/utils/model-version-download';
 import { getFilesByEntity } from '~/server/services/file.service';
 import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
+import type { ImagesForModelVersions } from '~/server/services/image.service';
 import { getImagesForModelVersion } from '~/server/services/image.service';
 import {
   bustMvCache,
@@ -177,6 +179,7 @@ import {
   publishPrivateModel,
   restoreModelById,
   setModelMinor,
+  setModelPoi,
   setModelSfwOnly,
   setModelShowcaseCollection,
   toggleCheckpointCoverage,
@@ -229,9 +232,12 @@ import {
 import {
   apiModelFaceSite,
   hasCompleteSfwFace,
+  hoistCoverImage,
+  pickCoverImageId,
   resolveModelFace,
   servedModelFace,
   servedModelText,
+  showsSfwFace,
   type ServedModelFace,
   withServedModelNames,
 } from '~/shared/utils/model-sfw-face';
@@ -261,7 +267,9 @@ import {
   allBrowsingLevelsFlag,
   getIsSafeBrowsingLevel,
   modelBrowsingLevelLimit,
+  onlySelectableLevels,
 } from '~/shared/constants/browsingLevel.constants';
+import { siteForCoverId } from '~/shared/constants/version-showcase.constants';
 import {
   Availability,
   BountyType,
@@ -468,7 +476,8 @@ export const getModelHandler = async ({
             modelVersionId: r.resource.id,
           }))
           .filter((l) => isDefined(l.fileId))
-      )
+      ),
+      ctx?.user
     );
 
     // Creator Controls metric privacy: resolve once per request. Owners/mods bypass;
@@ -610,7 +619,7 @@ export const getModelHandler = async ({
         files: files.map((file) => (withSfwFace ? { ...file, overrideName: null } : file)) as Array<
           Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }
         >,
-        baseModel: version.baseModel as BaseModel,
+        baseModel: version.baseModel,
         baseModelType: version.baseModelType as BaseModelType,
         meta: version.meta
           ? filterSensitiveProfanityData(version.meta as ModelVersionMeta, ctx?.user?.isModerator)
@@ -1959,6 +1968,26 @@ export const setModelMinorHandler = async ({
   }
 };
 
+export const setModelPoiHandler = async ({
+  input,
+  ctx,
+}: {
+  input: SetModelPoiInput;
+  ctx: ProtectedContext;
+}) => {
+  try {
+    return await setModelPoi({
+      ...input,
+      userId: ctx.user.id,
+      tracker: ctx.track,
+      isModerator: ctx.user.isModerator,
+    });
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
+    else throw throwDbError(error);
+  }
+};
+
 export const setModelSfwOnlyHandler = async ({
   input,
   ctx,
@@ -2239,6 +2268,94 @@ async function associatedCardImages<
   });
 }
 
+/**
+ * Each model's picked cover, by model id, where it passes every rule the card's own image does.
+ * `getCoverImages` reads for no viewer, so the level and excluded tags are applied here as
+ * `getImagesForModelVersion` applies them, and the rest by `associatedCardImages`.
+ */
+async function associatedCardCovers(
+  models: AsyncReturnType<typeof getModelsRaw>['items'],
+  shownImages: ImagesForModelVersions[],
+  {
+    imageRead,
+    ...opts
+  }: Parameters<typeof associatedCardImages>[2] & {
+    /** What the cards' own images were read with. */
+    imageRead: Omit<Parameters<typeof getImagesForModelVersion>[0], 'modelVersionIds'>;
+  }
+) {
+  const { browsingLevel, excludedTagIds } = imageRead;
+  const showSfwFace = showsSfwFace(browsingLevel);
+  const modelVersionImages: Record<number, { images: ImagesForModelVersions[] }> = {};
+  for (const image of shownImages)
+    (modelVersionImages[image.modelVersionId] ??= { images: [] }).images.push(image);
+  const picked = await getCoverImages({
+    covers: models.map((model) => {
+      const coverId = pickCoverImageId(model, showSfwFace);
+      return {
+        modelId: model.id,
+        ownerId: model.user.id,
+        shownVersionId: model.modelVersions[0]?.id,
+        coverId,
+        site: siteForCoverId(model, coverId),
+      };
+    }),
+    modelVersionImages,
+    sameVersionOnly: false,
+  });
+
+  // The cache behind an owner's cover can predate a re-rating, so the cover is read again as the
+  // card's own image is. A community cover's state is already read live.
+  const cached = models.flatMap((model) => {
+    const cover = picked.get(model.id);
+    return cover && cover.userId === model.user.id && !shownImages.includes(cover) ? [cover] : [];
+  });
+  const live = cached.length
+    ? await getImagesForModelVersion({
+        ...imageRead,
+        modelVersionIds: cached.map((cover) => cover.modelVersionId),
+        imageIds: cached.map((cover) => cover.id),
+      })
+    : [];
+  for (const [modelId, cover] of picked) {
+    if (!cached.includes(cover)) continue;
+    const row = live.find((image) => image.id === cover.id);
+    if (row) picked.set(modelId, { ...row, tags: cover.tags });
+    else picked.delete(modelId);
+  }
+
+  const level = onlySelectableLevels(browsingLevel ?? 0) || allBrowsingLevelsFlag;
+  const candidates = models.flatMap((model) => {
+    const cover = picked.get(model.id);
+    const version = model.modelVersions[0];
+    if (!cover || !version) return [];
+    if (!shownImages.includes(cover)) {
+      if (!Flags.intersects(cover.nsfwLevel, level)) return [];
+      if (
+        excludedTagIds?.length &&
+        cover.userId !== opts.viewer?.id &&
+        !cover.tags?.every((id) => !excludedTagIds.includes(id))
+      )
+        return [];
+    }
+    // Held as the shown version's, whichever version it was posted on.
+    return [{ ...cover, modelVersionId: version.id }];
+  });
+  const passed = new Set(
+    (await associatedCardImages(candidates, models, opts)).map((image) => image.modelVersionId)
+  );
+
+  const covers = new Map<number, ImagesForModelVersions>();
+  for (const model of models) {
+    const cover = picked.get(model.id);
+    if (!cover || !passed.has(model.modelVersions[0]?.id)) continue;
+    // The card's own images carry no tags.
+    const { tags, ...image } = cover;
+    covers.set(model.id, image);
+  }
+  return covers;
+}
+
 export const getAssociatedResourcesCardDataHandler = async ({
   input,
   ctx,
@@ -2332,24 +2449,29 @@ export const getAssociatedResourcesCardDataHandler = async ({
         : { items: [] };
 
     const modelVersionIds = models.flatMap((m) => m.modelVersions).map((m) => m.id);
+    const imageRead = {
+      excludedTagIds: modelInput.excludedTagIds,
+      excludedIds: input.excludedImageIds,
+      excludedUserIds: modelInput.excludedUserIds,
+      user,
+      pending: modelInput.pending,
+      ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      asModerator: actsAsModerator(ctx),
+      browsingLevel: modelInput.browsingLevel,
+    };
     const images = !!modelVersionIds.length
-      ? await getImagesForModelVersion({
-          modelVersionIds,
-          excludedTagIds: modelInput.excludedTagIds,
-          excludedIds: input.excludedImageIds,
-          excludedUserIds: modelInput.excludedUserIds,
-          user,
-          pending: modelInput.pending,
-          ownerSeesHeld: isSessionOrFullUserKey(ctx),
-          asModerator: actsAsModerator(ctx),
-          browsingLevel: modelInput.browsingLevel,
-        })
+      ? await getImagesForModelVersion({ ...imageRead, modelVersionIds })
       : [];
-    const shownImages = await associatedCardImages(images, models, {
+    const cardImageOpts = {
       viewer: user,
       exempt: isSessionOrFullUserKey(ctx),
       disablePoi: modelInput.disablePoi,
       disableMinor: modelInput.disableMinor,
+    };
+    const shownImages = await associatedCardImages(images, models, cardImageOpts);
+    const covers = await associatedCardCovers(models, shownImages, {
+      ...cardImageOpts,
+      imageRead,
     });
 
     const associatedSfwOnly = !!ctx.features.isGreen;
@@ -2409,7 +2531,10 @@ export const getAssociatedResourcesCardDataHandler = async ({
       .map(({ hashes, modelVersions, rank, tagsOnModels, metricPrivacy, ...model }) => {
         const [version] = modelVersions;
         if (!version) return null;
-        const versionImages = shownImages.filter((i) => i.modelVersionId === version.id);
+        const versionImages = hoistCoverImage(
+          shownImages.filter((i) => i.modelVersionId === version.id),
+          covers.get(model.id)
+        );
         const showImageless =
           (user?.isModerator || model.user.id === user?.id) &&
           (modelInput.user || modelInput.username);
@@ -2601,7 +2726,7 @@ export async function getModelTemplateFieldsHandler({
       version: version
         ? {
             ...version,
-            baseModel: version.baseModel as BaseModel,
+            baseModel: version.baseModel,
             baseModelType: version.baseModelType as BaseModelType,
             settings: version.settings as RecommendedSettingsSchema | undefined,
           }
@@ -2654,7 +2779,7 @@ export async function getModelTemplateFromBountyHandler({
       type: bountyTypeModelTypeMap[bounty.type],
 
       version: {
-        baseModel: meta.baseModel as BaseModel,
+        baseModel: meta.baseModel,
       },
       files,
     };
@@ -2685,6 +2810,7 @@ export const updateGallerySettingsHandler = async ({
     const { id, gallerySettings } = input;
     const { user: sessionUser } = ctx;
     let prevPinnedPosts: ModelGallerySettingsSchema['pinnedPosts'];
+    let hiddenPosts: ModelGallerySettingsSchema['hiddenPosts'];
     let heldLevelChanged = false;
 
     const updatedModel = await updateModelById({
@@ -2694,6 +2820,7 @@ export const updateGallerySettingsHandler = async ({
         if (!model || (model.userId !== sessionUser.id && !sessionUser.isModerator))
           throw throwNotFoundError(`No model with id ${id}`);
         prevPinnedPosts = (model.gallerySettings as ModelGallerySettingsSchema | null)?.pinnedPosts;
+        hiddenPosts = (model.gallerySettings as ModelGallerySettingsSchema | null)?.hiddenPosts;
 
         // A minor/sfwOnly flag is a moderator decision; an owner must not be able to raise the
         // gallery back above SFW from here. Moderators keep full control.
@@ -2706,6 +2833,8 @@ export const updateGallerySettingsHandler = async ({
               tags: gallerySettings.hiddenTags.map(({ id }) => id),
               level: sfwLocked ? modelBrowsingLevelLimit(model) : gallerySettings.level,
               pinnedPosts: gallerySettings.pinnedPosts,
+              // Written only by toggleGalleryPostHiddenHandler.
+              hiddenPosts,
             }
           : sfwLocked
           ? { level: modelBrowsingLevelLimit(model) }
@@ -2737,6 +2866,7 @@ export const updateGallerySettingsHandler = async ({
           pinnedPosts: gallerySettings.pinnedPosts,
           hiddenUserIds: gallerySettings.hiddenUsers.map(({ id }) => id),
           hiddenImages: gallerySettings.hiddenImages,
+          hiddenPosts,
         },
       }).catch((e) =>
         logToAxiom({
@@ -2749,6 +2879,58 @@ export const updateGallerySettingsHandler = async ({
     }
 
     return { ...updatedModel, gallerySettings };
+  } catch (error) {
+    throw throwDbError(error);
+  }
+};
+
+/**
+ * Hides or shows a whole post in one version's gallery. It is kept as a post id rather than the
+ * post's image ids: the settings are public, and an id list would expose images the viewer can't see.
+ */
+export const toggleGalleryPostHiddenHandler = async ({
+  input,
+  ctx,
+}: {
+  input: ToggleGalleryPostHiddenInput;
+  ctx: ProtectedContext;
+}) => {
+  try {
+    const { id, modelVersionId, postId, hidden } = input;
+    const { user: sessionUser } = ctx;
+    const version = await dbRead.modelVersion.findFirst({
+      where: { id: modelVersionId, modelId: id },
+      select: { id: true },
+    });
+    if (!version) throw throwNotFoundError(`No version ${modelVersionId} on model ${id}`);
+    // Showing a post also shows its images hidden one at a time, as the old image-id hide did.
+    const postImageIds = hidden
+      ? []
+      : (await dbRead.image.findMany({ where: { postId }, select: { id: true } })).map(
+          (image) => image.id
+        );
+
+    await updateModelById({
+      id,
+      data: (model) => {
+        if (!model || (model.userId !== sessionUser.id && !sessionUser.isModerator))
+          throw throwNotFoundError(`No model with id ${id}`);
+        const stored = (model.gallerySettings ?? {}) as ModelGallerySettingsSchema;
+        const key = String(modelVersionId);
+        const posts = (stored.hiddenPosts?.[key] ?? []).filter((x) => x !== postId);
+        const images = stored.hiddenImages?.[key] ?? [];
+        return {
+          gallerySettings: {
+            ...stored,
+            hiddenPosts: { ...stored.hiddenPosts, [key]: hidden ? [...posts, postId] : posts },
+            hiddenImages: hidden
+              ? stored.hiddenImages
+              : { ...stored.hiddenImages, [key]: images.filter((x) => !postImageIds.includes(x)) },
+          },
+        };
+      },
+    });
+    await bustModelGallerySettings([id]);
   } catch (error) {
     throw throwDbError(error);
   }

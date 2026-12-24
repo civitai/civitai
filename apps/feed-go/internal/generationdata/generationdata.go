@@ -228,13 +228,11 @@ type Request struct {
 	// whose user createContext still sets as ctx.user (assertGenerationDataAccess passes it) with any
 	// moderator rights withheld. getImageGenerationData then reads ownerOrModeratorViewer(ctx) as
 	// undefined: the visibility statement with no viewer and ownerSeesHeld false
-	// (commentv3.ImageVisibleSignedOut, under the user's own music flag), no owner block check
+	// (commentv3.ImageVisibleSignedOut), no owner block check
 	// (amIBlockedByUser runs only with a userId, so the blocked-by list is not read), and
 	// viewerCanSeeImageMedia without the owner's exemption (canViewImageMedia and the collection-manager
 	// read both need isSessionOrFullUserKey): the domain cap alone, for the owner too.
 	KeyUser bool
-	// Music is the viewer's `music` flag (canSeeSongs(ctx.user) for a viewer who is not a moderator).
-	Music bool
 	// Cap is the request's domain cap (domainBrowsingLevelCap: browsing.DomainCap for a signed-in
 	// viewer); 0 is no cap.
 	Cap int
@@ -262,10 +260,10 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	)
 	g.Go(safe.Go(func() (err error) {
 		if req.KeyUser {
-			row, err = commentv3.ImageVisibleSignedOut(gctx, d.Replica, req.ImageID, req.Music)
+			row, err = commentv3.ImageVisibleSignedOut(gctx, d.Replica, req.ImageID)
 			return err
 		}
-		row, err = commentv3.ImageVisible(gctx, d.Replica, req.ImageID, req.ViewerID, req.Music)
+		row, err = commentv3.ImageVisible(gctx, d.Replica, req.ImageID, req.ViewerID)
 		return err
 	}))
 	if !req.KeyUser {
@@ -701,10 +699,17 @@ var onSiteAudioEcosystems = map[string]bool{
 	"Ace": true, "MiniMaxMusic3": true, "YuE2": true, "Sonilo": true, "SeedAudio": true,
 }
 
-// onSite is isImageMetaOnSite: civitaiResources present, or a song's `txt2music` workflow with an
-// audio ecosystem (isOnSiteSongMeta); no Version key, and no Model key unless it is an AIR string.
+// onSiteSourceWorkflows is ON_SITE_SOURCE_WORKFLOWS (src/server/utils/image-onsite.ts).
+var onSiteSourceWorkflows = map[string]bool{
+	"vid2vid:upscale": true, "vid2vid:interpolate": true, "vid2vid:preprocess": true,
+	"img2img:preprocess": true, "img2img:remove-background": true,
+}
+
+// onSite is isImageMetaOnSite: civitaiResources present, a song's `txt2music` workflow with an
+// audio ecosystem (isOnSiteSongMeta), or a workflow in onSiteSourceWorkflows; no Version key, and
+// no Model key unless it is an AIR string.
 func onSite(m superjson.Object) bool {
-	if _, ok := m.Get("civitaiResources"); !ok && !onSiteSong(m) {
+	if _, ok := m.Get("civitaiResources"); !ok && !onSiteSong(m) && !onSiteSourceWorkflow(m) {
 		return false
 	}
 	if _, ok := m.Get("Version"); ok {
@@ -723,6 +728,13 @@ func onSiteSong(m superjson.Object) bool {
 	ecosystem, _ := m.Get("ecosystem")
 	e, isString := ecosystem.(string)
 	return workflow == "txt2music" && isString && onSiteAudioEcosystems[e]
+}
+
+// Mirrors isOnSiteSourceWorkflowMeta (src/server/utils/image-onsite.ts).
+func onSiteSourceWorkflow(m superjson.Object) bool {
+	workflow, _ := m.Get("workflow")
+	w, isString := workflow.(string)
+	return isString && onSiteSourceWorkflows[w]
 }
 
 // answer is getImageGenerationData's return value for image id.

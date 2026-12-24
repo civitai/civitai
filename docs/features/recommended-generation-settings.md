@@ -1,8 +1,38 @@
 # Turbo LoRAs and the Turbo picker
 
-> Status: **PR 1 merged (#6350), PR 2 merged (#6463), resource data shape and weight split built on `feat/generation-resource-settings`, unmerged** (2026-10-20). Agreed in the 2026-10-19 sync
-> and refined with Briant the same day. Also covers where the MOSS Turbo toggle's
-> default LoRA lives.
+> Status: **Superseded** (see the banner below). PR 1 (#6350) and PR 2 (#6463) merged; the rest of
+> this page records the design as it shipped.
+
+> **Superseded by the catalogue's sampling modes** (`docs/catalogue-integration-plan.md`, steps
+> 1–3), on `feat/weights-lineage-mockup`, unreleased. What changes:
+>
+> - A LoRA names the sampling mode it switches its checkpoint to (`settings.samplingMode`: turbo,
+>   lightning, hyper, lcm) with an
+>   optional own band (`settings.sampling`). The modes offered are the catalogue sampling mode
+>   rows of the version's base model, not ecosystem opt-ins. A turbo block is still written
+>   beside it until the release settles.
+> - The generator offers one sampling mode option on the graphs that mount it (Anima base, Fibo 2.0 and
+>   MOSS Image today), wherever the checkpoint's base model offers a sampling mode: named by the
+>   mode, with a mode choice where there are several. Switching Turbo on adds the last turbo LoRA
+>   used with the checkpoint, else the checkpoint's `settings.generation.turboLora`, else the
+>   catalogue's default for its base model; with none, and for the other modes, it opens the
+>   picker, and it is on once a LoRA is chosen. On those graphs Additional Resources' picker offers no
+>   sampling mode LoRA (one brought in by a remix stays). Once step 4 relabels the few-step builds,
+>   one such as Anima Turbo has neither the option nor the LoRAs to pick; until then the Anima Turbo
+>   checkpoint is labelled Anima and offers the Turbo option. A save keeps the checkpoint's
+>   `settings.generation.turboLora` only while it names a Turbo LoRA that loads on the checkpoint by
+>   the fit rows, and otherwise clears it; the checkpoint editor sets it where the base model has a
+>   turbo mode. A mode row's default LoRA is on its catalogue row. The last pick is kept per
+>   checkpoint, and a checkpoint switch swaps only the old checkpoint's default LoRA.
+> - With a sampling mode LoRA on, the sliders keep their range, widened where the mode's band
+>   (its build's band: Anima Turbo's, MOSS Image Turbo's, Fibo 2.0 Turbo's) reaches past it, and recommend the LoRA's own band or else the mode's. The ecosystem turbo presets no
+>   longer apply.
+>
+> The rest of this page records the turbo design as it shipped; its code references (`turbo.ts`,
+> `TurboRow`, `excludeTurbo`/`turboOnly`, `withExistingTurboLora`,
+> `recommendedGenerationSettingsSchema`) no longer exist. Current code:
+> `src/shared/form-graph/generation/sampling-mode.ts`, `SamplingModeRow.tsx`, and the picker's
+> `samplingMode`/`excludeSamplingModes` filter.
 
 ## What was decided
 
@@ -53,7 +83,7 @@
   the search index document, so nothing new is plumbed.
 
 - **Ecosystem turbo defaults are the opt-in:** `ecosystemSettings[].defaults` in
-  `packages/civitai-shared/src/basemodel.constants.ts` gains
+  `basemodel.constants.ts` gains
   `turbo: { settings: { steps, cfgScale } }` beside `model`, each
   of `steps` and `cfgScale` a `{ min, max, default }`. An ecosystem without the
   entry has no turbo LoRAs: the editor shows neither the Turbo section nor the
@@ -91,11 +121,13 @@
   (`turboOnly`) hides the chip as well. Saving the version queues the model for
   reindex like any version edit.
 - **`versions.samplingMode`** (filterable) holds the sampling mode a LoRA version
-  switches its checkpoint to, ahead of `settings.samplingMode` replacing the turbo
-  block: the first of `samplingMode` or `accelerator` (its earlier name) that is set,
-  even to null, otherwise `turbo` for a turbo block (`getVersionSamplingMode`). It
-  replaces `versions.accelerator`. `queue-sampling-mode-models-reindex` queues the
-  models whose documents predate the field.
+  switches its checkpoint to: `samplingMode` where the key is set, even to null,
+  otherwise `turbo` for a turbo block
+  (`getLoraSamplingMode`). It replaces `versions.accelerator`. The picker's
+  `filterSamplingMode` filters on it for every mode but turbo; turbo, like
+  `filterTurbo`, filters on `versions.turbo`, which every document carries, and the picker's
+  version check reads `versions.turbo` where a document has no `samplingMode` yet. `queue-sampling-mode-models-reindex` queues the models
+  whose documents predate the field.
 
 ## Version editor
 
@@ -218,7 +250,7 @@ recommendedSettings?: { steps?: Range; cfgScale?: Range };
   band stays the recommendation; the ecosystem presets stay the fallback.
 - The MOSS graph's hard-coded defaults (25 steps, CFG 3) become a checkpoint's
   own recommendation once the editor can save one; that is the first use.
-- `RecommendedRange` is now `Range` (`basemodel.constants.ts`), with one zod form in `src/shared/zod/range.schema.ts` that the graph and the server both use.
+- `RecommendedRange` is now `Range` (`packages/civitai-shared/src/catalogue/explicit/model.ts`), with one zod form in `src/shared/zod/range.schema.ts` that the graph and the server both use.
 - Identity, access, pricing and trained words (content the generator inserts,
   not a setting) stay on the base type; the substitute inherits the shape.
 

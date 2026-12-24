@@ -1,5 +1,3 @@
-import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
-
 /**
  * Leaf module: model version-id constants for ecosystems whose workflow registry
  * (config/workflows.ts) needs to reference them.
@@ -17,6 +15,7 @@ export const klingVersionIds = {
   v2_5_turbo: 2623821,
   v3: 2698632,
   v4: 3437688,
+  v4_5_preview: 3523234,
 } as const;
 
 export const nanoBananaVersionIds = {
@@ -69,7 +68,7 @@ export const grokVersionIds = {
  * The implied Wan checkpoint for a base-model group, used by `getMetaResources` to add it
  * back when resolving image metadata — a Wan generation records the group, not the version.
  */
-export const wanBaseModelGroupIdMap: Partial<Record<BaseModelGroup, number>> = {
+export const wanBaseModelGroupIdMap: Partial<Record<string, number>> = {
   WanVideo1_3B_T2V: 1500646,
   WanVideo14B_T2V: 1707796,
   WanVideo14B_I2V_480p: 1501125,

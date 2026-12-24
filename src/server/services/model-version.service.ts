@@ -1,4 +1,6 @@
 import { queueTensorSummaryReads } from '~/server/services/tensor-metadata.service';
+import { escape as escapeHtml } from 'he';
+import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 import { splitRepublishedPosts } from '@civitai/db-queries/post-takedown';
 import { Prisma } from '@prisma/client';
 import { onStorySparkPostsHidden, onStorySparkPostsRestored } from '~/server/events/points/hooks';
@@ -16,14 +18,16 @@ import {
 } from '~/server/utils/early-access-helpers';
 import { env } from '~/env/server';
 import type { Tracker } from '~/server/clickhouse/client';
-import type { LicensingSourceRejection } from '~/server/schema/model-version.schema';
+import {
+  MODEL_VERSION_DESCRIPTION_SANITIZE,
+  type LicensingSourceRejection,
+} from '~/server/schema/model-version.schema';
 import { clickhouse } from '~/server/clickhouse/client';
 import { diffEntityChanges, resolveActorRole } from '~/server/utils/entity-change-helpers';
 import {
   allowsDifferentLicenseOnMerges,
   CacheTTL,
   constants,
-  isNonCommercialBaseModel,
   notCommerciallyAvailableMessage,
 } from '~/server/common/constants';
 import type { ModelFileType } from '~/server/common/constants';
@@ -56,6 +60,7 @@ import {
 } from '~/server/services/hot-reads-8.reads';
 import { dbReadFallbackCounter } from '~/server/prom/client';
 import { logToAxiom } from '~/server/logging/client';
+import { modelMetrics } from '~/server/metrics/model.metrics';
 import {
   dataForModelsCache,
   modelVersionAccessCache,
@@ -229,14 +234,20 @@ import { deleteModelFileObjects } from '~/utils/s3-utils';
 import { deregisterFileLocations } from '~/utils/storage-resolver';
 import { purgeCache } from '~/server/cloudflare/client';
 import { getBaseUrl } from '~/server/utils/url-helpers';
-import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
 import {
-  getBaseModelConfig,
-  getBaseModelsByGroup,
-  getEcosystemTurboSettings,
+  getAddonOptions,
+  getSamplingModes,
+  getSurfaceBaseModels,
+  getSurfaceKeyFor,
   isMatureRestricted,
   matureRestrictedBaseModels,
-} from '~/shared/constants/basemodel.constants';
+  isNonCommercialBaseModel,
+} from '@civitai/shared/basemodel2';
+import {
+  samplingModeLoraLabel,
+  getLoraSamplingMode,
+  writeSamplingModeSettings,
+} from '~/shared/utils/lora-sampling-mode';
 import type { ImageMetadata } from '~/server/schema/media.schema';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { flagImagesOnRestrictedVersions } from '~/server/services/restricted-images.service';
@@ -706,20 +717,56 @@ function assertOwnerBaseModelChange(
     );
 }
 
-/** Turbo is an ecosystem opt-in: a turbo block or default turbo LoRA is refused where the ecosystem has no turbo defaults. */
+/** Refuses a sampling mode on a non-LoRA or on a base model with no row for it, and a band without a mode. */
 export function assertRecommendedSettingsForType(
   settings: ModelVersionUpsertInput['settings'],
   { modelType, baseModel }: { modelType: ModelType; baseModel?: string | null }
 ) {
-  if (settings?.turbo && !TURBO_VARIANT_MODEL_TYPES.includes(modelType))
-    throw throwBadRequestError('Only LoRA versions can be turbo variants');
-  if (settings?.generation && modelType !== 'Checkpoint')
-    throw throwBadRequestError('Only checkpoint versions carry recommended generation settings');
-  const namesTurbo = !!settings?.turbo || !!settings?.generation?.turboLora;
-  if (namesTurbo && !getEcosystemTurboSettings(getBaseModelConfig(baseModel ?? '').ecosystemId))
+  const samplingMode = getLoraSamplingMode(settings);
+  if (samplingMode && !TURBO_VARIANT_MODEL_TYPES.includes(modelType))
+    throw throwBadRequestError('Only LoRA versions can switch the sampling mode');
+  if (settings?.sampling && !samplingMode)
+    throw throwBadRequestError('Only sampling mode LoRAs carry their own sampling');
+  if (samplingMode && !getSamplingModes(baseModel ?? '').some((m) => m.mode === samplingMode.mode))
     throw throwBadRequestError(
-      `Turbo LoRAs are not supported for ${baseModel ?? 'this base model'}`
+      `${samplingModeLoraLabel(samplingMode.mode)}s are not supported for ${
+        baseModel ?? 'this base model'
+      }`
     );
+}
+
+type TurboLoraCandidate = { baseModel: string; type: ModelType; settings: unknown };
+
+/** Whether a checkpoint of this base model may keep this LoRA as its stored Turbo LoRA. */
+export function fitsAsTurboLora(checkpointBaseModel: string, lora: TurboLoraCandidate) {
+  if (!getSamplingModes(checkpointBaseModel).some((m) => m.mode === 'turbo')) return false;
+  if (getLoraSamplingMode(lora.settings)?.mode !== 'turbo') return false;
+  return getAddonOptions(checkpointBaseModel).some(
+    (o) =>
+      o.type === lora.type &&
+      TURBO_VARIANT_MODEL_TYPES.includes(o.type) &&
+      [...o.full, ...o.partial].includes(lora.baseModel)
+  );
+}
+
+/**
+ * The previous release serves a checkpoint's stored Turbo LoRA to every viewer as its toggle's
+ * default, so an unfit one is dropped, not refused: the editor has no control to clear it.
+ */
+export async function withCheckedTurboLora<T extends ModelVersionUpsertInput['settings']>(
+  settings: T,
+  { modelType, baseModel }: { modelType: ModelType; baseModel?: string | null }
+): Promise<T> {
+  if (!settings?.generation) return settings;
+  if (modelType !== 'Checkpoint') return { ...settings, generation: undefined };
+  const id = settings.generation.turboLora?.id;
+  if (!id) return settings;
+  const lora = await getVersionById({
+    id,
+    select: { baseModel: true, settings: true, model: { select: { type: true } } },
+  });
+  if (lora && fitsAsTurboLora(baseModel ?? '', { ...lora, type: lora.model.type })) return settings;
+  return { ...settings, generation: { ...settings.generation, turboLora: null } };
 }
 
 /**
@@ -734,31 +781,10 @@ export function withPairedStrength<T extends GenerationResource>(
   return asResourceValue(resource, strength);
 }
 
-/**
- * Only a deleted version is dropped (an unpublished one is kept); the id becomes every viewer's
- * default, so the server re-checks it is a turbo LoRA of this ecosystem.
- */
-async function withExistingTurboLora<T extends ModelVersionUpsertInput['settings']>(
-  settings: T,
-  baseModel: string | undefined
-): Promise<T> {
-  const id = settings?.generation?.turboLora?.id;
-  if (!id) return settings;
-  const lora = await getVersionById({
-    id,
-    select: { id: true, baseModel: true, settings: true, model: { select: { type: true } } },
-  });
-  if (!lora) return { ...settings, generation: { ...settings?.generation, turboLora: null } };
-  const sameEcosystem =
-    getBaseModelConfig(lora.baseModel).ecosystemId ===
-    getBaseModelConfig(baseModel ?? '').ecosystemId;
-  const isTurbo = !!(lora.settings as { turbo?: unknown } | null)?.turbo;
-  if (!TURBO_VARIANT_MODEL_TYPES.includes(lora.model.type) || !sameEcosystem || !isTurbo)
-    throw throwBadRequestError('The default turbo LoRA must be a turbo LoRA of this ecosystem');
-  return settings;
-}
-
-type VersionText = { name: string; trainedWords: string[] };
+// `trainedWords` is a nullable column (TEXT[], no default), and some versions hold NULL. Prisma's
+// model reads turn that NULL into [], but a `$queryRaw` returns it as null, so a row read raw must
+// be typed to say so.
+type VersionText = { name: string; trainedWords: string[] | null };
 
 /** The name and trained words a write would change: everything, for a version not yet stored. */
 function changedVersionText(
@@ -773,16 +799,19 @@ function changedVersionText(
   ];
 }
 
+/** NULL and [] are the same stored text: both mean the version has no trained words. */
 function sameVersionText(a: VersionText, b: VersionText) {
+  const aWords = a.trainedWords ?? [];
+  const bWords = b.trainedWords ?? [];
   return (
     a.name === b.name &&
-    a.trainedWords.length === b.trainedWords.length &&
-    a.trainedWords.every((word, i) => word === b.trainedWords[i])
+    aWords.length === bWords.length &&
+    aWords.every((word, i) => word === bWords[i])
   );
 }
 
 function versionTextEditActivities(
-  stored: { name: string; description: string | null; trainedWords: string[] },
+  stored: { name: string; description: string | null; trainedWords: string[] | null },
   data: { name?: string; description?: string | null; trainedWords?: string[] }
 ) {
   const activities: Array<'editName' | 'editDescription' | 'editTrainedWords'> = [];
@@ -885,8 +914,15 @@ export const upsertModelVersion = async ({
     where: { id: data.modelId },
     select: { nsfw: true, meta: true, userId: true, poi: true, availability: true, type: true },
   });
+  settings = writeSamplingModeSettings(
+    settings,
+    getSamplingModes(data.baseModel ?? '').find((m) => m.mode === 'turbo')?.sampling ?? undefined
+  );
   assertRecommendedSettingsForType(settings, { modelType: model.type, baseModel: data.baseModel });
-  settings = await withExistingTurboLora(settings, data.baseModel);
+  settings = await withCheckedTurboLora(settings, {
+    modelType: model.type,
+    baseModel: data.baseModel,
+  });
 
   // Model-level monetization policy, enforced here because the editors are only the explanation. A POI
   // model earns nothing; a private model can't be sold. STRIPPED rather than rejected: every edit
@@ -1068,6 +1104,9 @@ export const upsertModelVersion = async ({
         const created = await tx.modelVersion.create({
           data: {
             ...data,
+            // The column is nullable with no default and the input field is optional, so a create
+            // without it stored NULL, which raw reads of the row then see as null.
+            trainedWords: data.trainedWords ?? [],
             meta:
               ((rightsAffirmation || baseModelAttestation
                 ? {
@@ -1281,7 +1320,7 @@ export const upsertModelVersion = async ({
           ({
             name: string;
             description: string | null;
-            trainedWords: string[];
+            trainedWords: string[] | null;
             trainingStatus: TrainingStatus | null;
             usageControl: ModelUsageControl;
             availability: Availability;
@@ -2668,7 +2707,7 @@ export const getModelVersionsByModelType = async ({
 }: GetModelVersionByModelTypeProps) => {
   const sqlAnd = [Prisma.sql`mv.status = 'Published' AND m.type = ${type}::"ModelType"`];
   if (baseModel) {
-    const baseModels = getBaseModelsByGroup(baseModel as BaseModelGroup);
+    const baseModels = getSurfaceBaseModels(getSurfaceKeyFor(baseModel) ?? '');
     if (baseModels.length)
       sqlAnd.push(Prisma.sql`mv."baseModel" IN (${Prisma.join(baseModels, ',')})`);
   }
@@ -3767,6 +3806,29 @@ export async function updateModelVersionTrainingStatus({
   return updatedVersion;
 }
 
+/**
+ * The appended text brings its blurb spans, and the fan-out only rewrites entities it has rows for.
+ * Always pending: the text was read before the transaction, so a blurb edited since may be stale in it.
+ */
+const carryBlurbReferences = ({
+  sourceVersionIds,
+  targetVersionId,
+  tx,
+}: {
+  sourceVersionIds: number[];
+  targetVersionId: number;
+  tx: Prisma.TransactionClient;
+}) => tx.$executeRaw`
+  INSERT INTO "BlurbReference" ("blurbId", "entityType", "entityId", "materializedHash", "materializedAt", "pendingSince")
+  SELECT DISTINCT ON (r."blurbId")
+    r."blurbId", r."entityType", ${targetVersionId}::int, r."materializedHash", r."materializedAt", ${new Date()}::timestamp
+  FROM "BlurbReference" r
+  WHERE r."entityType" = 'ModelVersion' AND r."entityId" = ANY(${sourceVersionIds}::int[])
+  ORDER BY r."blurbId", r."materializedAt"
+  ON CONFLICT ("blurbId", "entityType", "entityId") DO UPDATE
+    SET "pendingSince" = COALESCE("BlurbReference"."pendingSince", EXCLUDED."pendingSince")
+`;
+
 export const mergeVersions = async ({
   modelId,
   targetVersionId,
@@ -4180,18 +4242,35 @@ export const mergeVersions = async ({
         const sourceVersions = model.modelVersions.filter((v) => sourceVersionIds.includes(v.id));
         const descriptionParts = sourceVersions
           .filter((v) => v.description)
-          .map((v) => `<p><strong>${v.name}:</strong></p>${v.description}`);
+          .map((v) => `<p><strong>${escapeHtml(v.name)}:</strong></p>${v.description}`);
 
         if (descriptionParts.length > 0) {
-          const combined = [targetVersion?.description, ...descriptionParts]
-            .filter(Boolean)
-            .join('');
+          const combined = sanitizeHtml(
+            [targetVersion?.description, ...descriptionParts].filter(Boolean).join(''),
+            MODEL_VERSION_DESCRIPTION_SANITIZE
+          );
           await tx.modelVersion.update({
             where: { id: targetVersionId },
             data: { description: combined },
           });
+          await carryBlurbReferences({ sourceVersionIds, targetVersionId, tx });
         }
       }
+
+      // 11b. A source's ClickHouse history stays keyed by its deleted id; the metrics jobs fold it
+      // into the target through these rows. Re-point rows that target a source (A→B, B→C is A→C),
+      // or the targetVersionId FK cascade drops them when step 12 deletes it.
+      await tx.modelVersionMerge.updateMany({
+        where: { targetVersionId: { in: sourceVersionIds } },
+        data: { targetVersionId },
+      });
+      await tx.modelVersionMerge.createMany({
+        data: [...new Set(sourceVersionIds)].map((sourceVersionId) => ({
+          sourceVersionId,
+          targetVersionId,
+        })),
+        skipDuplicates: true,
+      });
 
       // 12. Delete source versions (cascade handles remaining child records).
       // PaidAccess is polymorphic (no FK) so the cascade misses it — a permanent-gated source
@@ -4211,6 +4290,7 @@ export const mergeVersions = async ({
     { timeout: 60000 }
   );
 
+  await modelMetrics.queueUpdate(modelId).catch(handleLogError);
   const restricted = await flagImagesOnRestrictedVersions({ modelVersionIds: [targetVersionId] });
   if (restricted.postIds.length) await bustCachesForPosts(restricted.postIds).catch(handleLogError);
 

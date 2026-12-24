@@ -544,11 +544,13 @@ export const serverSchema = z
     // Also accepted by /api/live, /api/ready, /api/health, /api/metrics and the event-loop watchdog
     // port only, so probes and scrapes need not carry WEBHOOK_TOKEN. Unset or blank matches nothing.
     PROBE_TOKEN: z.string().optional(),
-    // Least-privilege tokens for external integrations, each accepted only by the routes of its
-    // scope (WEBHOOK_TOKEN_SCOPES in ~/server/utils/webhook-token). Unset or blank matches nothing,
-    // and so does a value equal to WEBHOOK_TOKEN(_PREVIOUS), PROBE_TOKEN, JOB_TOKEN or another scope's.
+    // Least-privilege tokens for integrations and narrow internal callers, each accepted only by the
+    // routes of its scope (WEBHOOK_TOKEN_SCOPES in ~/server/utils/webhook-token). Unset or blank
+    // matches nothing, and so does a value equal to WEBHOOK_TOKEN(_PREVIOUS), PROBE_TOKEN, JOB_TOKEN
+    // or another scope's.
     WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: z.string().optional(),
     WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK: z.string().optional(),
+    WEBHOOK_TOKEN_SCOPE_MOD_NOTIFICATION: z.string().optional(),
     SYSTEM_ACCOUNT_KEY_TOKEN: z.string().optional(),
     // Header token for /api/admin/provider-download-token. Unset: the endpoint refuses everything.
     PROVIDER_DOWNLOAD_TOKEN_ADMIN_TOKEN: z.string().optional(),
@@ -663,6 +665,9 @@ export const serverSchema = z
     TEXT_MODERATION_CALLBACK: z.string().optional(),
     TEXT_SCAN_CALLBACK: z.string().optional(),
     IMAGE_SCANNING_RETRY_DELAY: z.coerce.number().default(5),
+    // Hours the `ingest-images` cron waits before it sends a Rescan again while the scan it sent is
+    // still running (no result yet); after that the attempt counts as lost. 0 turns the wait off.
+    IMAGE_RESCAN_RESEND_HOURS: z.coerce.number().min(0).default(12),
     // Age-out threshold (minutes) for never-returning image scans. A scan verdict
     // arrives via the fire-and-forget /image-scan-result webhook; a fraction never
     // call back (dropped callback, or a stuck/unassigned workflow), and neither
@@ -683,10 +688,8 @@ export const serverSchema = z
     // throughput so a large backlog drains gradually across runs instead of in one
     // dump. New user uploads scan directly via ingestImage on creation and are NOT
     // gated by this. Conservative default; tune via env without a redeploy.
-    // Positive integer guard: an empty/0 value would make findMany take:0 (all
-    // retries silently wedged) and a negative value would flip Prisma's take to
-    // newest-first (starving the oldest backlog) — a bad hand-tune must fail
-    // loudly at boot instead.
+    // Positive integer: LIMIT 0 would wedge every retry and a negative LIMIT fails the pull, so a
+    // bad hand-tune must fail at boot.
     IMAGE_SCANNING_MAX_PER_RUN: z.coerce.number().int().positive().default(1000),
     // Most scan submits one `ingest-images` run makes, across all its lanes; the rest stay queued
     // for later runs. Above a small burst they are spaced evenly over the run, so the cron's
@@ -1030,6 +1033,12 @@ export const serverSchema = z
     // ~116-day timeout) re-introduces the unbounded-park failure the deadline exists
     // to prevent. Any out-of-range value falls back to 5000.
     EXTERNAL_MODERATION_TIMEOUT_MS: z.coerce.number().int().min(100).max(60000).catch(5000),
+    // One attempt's share of EXTERNAL_MODERATION_TIMEOUT_MS: an attempt still running at this mark
+    // is resent while the shared deadline has time left. Same clamp as the deadline above.
+    EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS: z.coerce.number().int().min(100).max(60000).catch(2000),
+    // Resends after an attempt times out. 0 = one attempt on the whole deadline (the 5xx resend
+    // is separate and unaffected).
+    EXTERNAL_MODERATION_RETRIES: z.coerce.number().int().min(0).max(2).catch(1),
     // Fail-closed OFF-switches: ON unless `off`/`0`/`false` (see @civitai/shared/env-switch).
     PROMPT_CHECK_FAIL_CLOSED: z.string().optional().transform(isEnvSwitchOn),
     BLOCKS_ENFORCE_GENERATION_STATUS: z.string().optional().transform(isEnvSwitchOn),
@@ -1386,6 +1395,7 @@ export const serverSchema = z
     // versioning enabled, that rule would hide objects rather than remove them and the
     // bucket would still grow without limit.
     S3_UPLOAD_B2_QUARANTINE_BUCKET: z.string().optional(),
+    S3_UPLOAD_B2_TRAINING_QUARANTINE_BUCKET: z.string().optional(),
     // 🔴 A SEPARATE CREDENTIAL, AND IT HAS TO BE ACCOUNT-WIDE — WHICH IS EXACTLY WHY IT IS NOT
     // THE UPLOAD CREDENTIAL. A server-side copy reads one bucket and writes another in a single
     // call, so one credential must be authorised for both; B2 pins a restricted key to exactly

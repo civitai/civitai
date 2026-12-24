@@ -75,19 +75,13 @@ const queryRaw = songRead;
 
 const track = { entityMetric: vi.fn(async () => true), view: vi.fn(async () => true) };
 
-type Listener = { userId?: number; ip?: string; music?: boolean; edgeAttested?: boolean };
-function ctxFor({
-  userId = LISTENER_ID,
-  ip = '203.0.113.7',
-  music = true,
-  edgeAttested = true,
-}: Listener = {}) {
+type Listener = { userId?: number; ip?: string; edgeAttested?: boolean };
+function ctxFor({ userId = LISTENER_ID, ip = '203.0.113.7', edgeAttested = true }: Listener = {}) {
   const headers: Record<string, string> = { 'cf-connecting-ip': ip };
   if (edgeAttested) headers['cf-ray'] = 'ray-1';
   return {
     user: userId ? ({ id: userId } as never) : undefined,
-    features: { music, canViewNsfw: false } as never,
-    req: { headers } as never,
+        req: { headers } as never,
     track: track as never,
   };
 }
@@ -153,10 +147,12 @@ describe('song play counting', () => {
     expect(await completeAt(30)).toEqual({ counted: true });
 
     expect(track.entityMetric).toHaveBeenCalledTimes(1);
-    expect(track.entityMetric).toHaveBeenCalledWith(
-      { entityType: 'Image', entityId: SONG_ID, metricType: 'Play', metricValue: 1 },
-      { awaitDelivery: false }
-    );
+    expect(track.entityMetric).toHaveBeenCalledWith({
+      entityType: 'Image',
+      entityId: SONG_ID,
+      metricType: 'Play',
+      metricValue: 1,
+    });
   });
 
   it('counts an anonymous listener by IP, and one actor cannot complete another actor’s start', async () => {
@@ -330,16 +326,6 @@ describe('song play counting', () => {
       expect(await startAt(40)).toEqual({ started: false });
     });
 
-    it('when the music flag is off', async () => {
-      await startAt(0);
-      expect(await completeAt(30, { music: false })).toEqual(notCounted);
-    });
-
-    it('when the music flag is off for the start, which then records nothing', async () => {
-      expect(await startAt(0, { music: false })).toEqual({ started: false });
-      expect(await completeAt(30)).toEqual(notCounted);
-    });
-
     it('when the start is over its own per-actor cap, which then records nothing', async () => {
       windows.set(
         prefixCacheKey(`song-play:rate-limit:start:user:${LISTENER_ID}`),
@@ -366,7 +352,7 @@ describe('song play counting', () => {
 });
 
 describe('track router', () => {
-  const caller = (music = true) =>
+  const caller = () =>
     trackRouter.createCaller({
       acceptableOrigin: true,
       user: { id: LISTENER_ID },
@@ -375,8 +361,7 @@ describe('track router', () => {
       req: { headers: {} } as never,
       res: { setHeader: () => undefined } as never,
       cache: { edgeTTL: 0 },
-      features: { canViewNsfw: false, music } as never,
-      track: track as never,
+            track: track as never,
     } as never);
 
   it('songPlayStart then songPlay count a play', async () => {

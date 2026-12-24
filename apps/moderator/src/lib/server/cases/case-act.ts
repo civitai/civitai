@@ -2,6 +2,8 @@ import type { CaseActInput } from '@civitai/moderation';
 import { canAccess, resolvePermissions } from '../access';
 import { namedModerator } from '../mod-actions/moderator';
 import { CaseDecideRefusedError, decideCase, reopenCase } from './case-decide';
+import { CaseStepRefusedError } from './case-state';
+import { readTargetLive } from './case-target-live';
 import { caseDataBlocked, casesStoreMessage } from './cases.service';
 
 type CaseActAnswer =
@@ -27,7 +29,7 @@ export async function serveCaseAct(input: CaseActInput): Promise<CaseActAnswer> 
     if (blocked) return { ok: false, status: 503, message: blocked };
     const actor = { actorId: input.userId };
     if (input.action === 'decide') {
-      await decideCase(input.ref, input.decision, actor);
+      await decideCase(input.ref, input, { ...actor, readLive: readTargetLive, via: 'api' });
       return { ok: true, result: { ref: input.ref, action: 'decide', decision: input.decision } };
     }
     const reopened = await reopenCase(input.ref, input.reason, actor);
@@ -35,6 +37,8 @@ export async function serveCaseAct(input: CaseActInput): Promise<CaseActAnswer> 
   } catch (e) {
     if (e instanceof CaseDecideRefusedError)
       return { ok: false, status: e.status, message: e.message };
+    if (e instanceof CaseStepRefusedError)
+      return { ok: false, status: e.status === 400 ? 409 : e.status, message: e.message };
     return { ok: false, status: 503, message: casesStoreMessage(e) };
   }
 }

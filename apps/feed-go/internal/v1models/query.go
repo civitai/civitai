@@ -76,6 +76,10 @@ type ListInput struct {
 	PriceMax *int
 	// Downloadable is `downloadable` (booleanString), read only with ListPorts.Downloadable.
 	Downloadable bool
+	// idsRefused: an `ids` part is a number the database refuses as getModelsRaw binds it (a fraction,
+	// an integer outside int4), read under ListPorts.AnswerIDs (idsParam). IDs leaves it out; the
+	// statement is never run for it: ErrIDsRefused.
+	idsRefused bool
 }
 
 // ownList reports whether the query asks for one of the caller's own lists (a truthy `favorites`,
@@ -201,7 +205,7 @@ var unported = map[string]bool{
 	"fileFormats": true, "pending": true, "collectionTagId": true, "availability": true,
 	"disablePoi": true, "disableMinor": true, "isFeatured": true, "poiOnly": true, "minorOnly": true,
 	"allowNoCredit": true, "allowCommercialUse": true, "allowDerivatives": true, "allowDifferentLicense": true,
-	"priceMin": true, "priceMax": true, "downloadable": true,
+	"priceMin": true, "priceMax": true, "downloadable": true, "downloadDisabled": true,
 	"browsingLevel": true, "excludedModelIds": true, "excludedUserIds": true, "excludedTagIds": true,
 	"excludedImageIds": true,
 }
@@ -585,11 +589,11 @@ func (c *listIssues) read(in *ListInput, p feed.QueryParam) error {
 			return err
 		}
 	case "ids":
-		ids, err := c.idsParam(v)
+		ids, refused, err := c.idsParam(v)
 		if err != nil {
 			return err
 		}
-		in.IDs = ids
+		in.IDs, in.idsRefused = ids, refused
 	case "tag":
 		s, err := scalar(v)
 		if err != nil {
@@ -747,17 +751,21 @@ func (c *listIssues) enumList(key string, v []string, enum map[string]bool) erro
 // trims and reads its own way; Infinity, the schema's own issue naming the value; a number ParseFloat
 // cannot read) is not ported: `v1-models-ids-number`
 // with AnswerIDs or IDsNumber, `v1-models-ids` otherwise.
-func (c *listIssues) idsParam(v []string) ([]int, error) {
+//
+// With AnswerIDs a part the database refuses is not that fallback: refused is true, the part is left
+// out of ids and the rest are read on (a later NaN part is still the schema's issue), and the
+// statement answers it (ErrIDsRefused) once everything getModelsRaw reads before it has run.
+func (c *listIssues) idsParam(v []string) (ids []int, refused bool, _ error) {
 	parts := v
 	if len(v) == 1 {
 		parts = strings.Split(v[0], ",")
 	}
-	ids := make([]int, 0, len(parts))
+	answering := c.ports.AnswerIDs
+	ids = make([]int, 0, len(parts))
 	for i, s := range parts {
-		answering := c.ports.AnswerIDs
 		ascii := feed.IsASCII(s)
 		if answering && !ascii {
-			return nil, fallback.New("v1-models-ids-number")
+			return nil, false, fallback.New("v1-models-ids-number")
 		}
 		if len(v) == 1 {
 			s = strings.TrimSpace(s)
@@ -767,7 +775,11 @@ func (c *listIssues) idsParam(v []string) ([]int, error) {
 			if n > int4Max {
 				// Bound into the statement as it is, the database refuses it: the app's 500
 				// (civitai.com 2026-12-01, `ids=2147483648`), never an empty list.
-				return nil, fallback.New("v1-models-ids-db-error")
+				if answering {
+					refused = true
+					continue
+				}
+				return nil, false, fallback.New("v1-models-ids-db-error")
 			}
 			ids = append(ids, n)
 			continue
@@ -776,7 +788,11 @@ func (c *listIssues) idsParam(v []string) ([]int, error) {
 			if n, ok := jsNumber(s); ok && !math.IsNaN(n) && !math.IsInf(n, 0) {
 				if n != math.Trunc(n) || n < int4Min || n > int4Max {
 					// Bound into the statement as it is, the database refuses it: the app's 500.
-					return nil, fallback.New("v1-models-ids-db-error")
+					if answering {
+						refused = true
+						continue
+					}
+					return nil, false, fallback.New("v1-models-ids-db-error")
 				}
 				ids = append(ids, int(n))
 				continue
@@ -787,14 +803,14 @@ func (c *listIssues) idsParam(v []string) ([]int, error) {
 			if c.item(issueIDs, "ids", i, fb) {
 				continue
 			}
-			return nil, fb
+			return nil, false, fb
 		}
 		if answering || c.ports.IDsNumber {
-			return nil, fallback.New("v1-models-ids-number")
+			return nil, false, fallback.New("v1-models-ids-number")
 		}
-		return nil, fb
+		return nil, false, fb
 	}
-	return ids, nil
+	return ids, refused, nil
 }
 
 // textDateCursor is a text search cursor keysetCursorSchema may turn into a Date (dayjs strict

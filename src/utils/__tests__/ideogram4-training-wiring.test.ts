@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BM, ECO, baseModelById, isModelSupported } from '@civitai/shared/basemodel.constants';
-import { ModelType } from '~/shared/utils/prisma/enums';
+import { BM, catalogue, getSurfaceKeyFor, getTrainingAirs } from '@civitai/shared/basemodel2';
 import { trainingDetailsObj } from '~/server/schema/model-version.schema';
 import { getBaseModelWarning } from '~/shared/constants/base-model-warnings.constants';
 import { getDefaultEngine, isAiToolkitMandatory, trainingModelInfo } from '~/utils/training';
@@ -12,9 +11,8 @@ describe('Ideogram 4 training wiring', () => {
     // `baseModel` is typed as the wide `BaseModel` string union, so a drifted name
     // compiles. It is stamped into the AIR of the finished LoRA, and a wrong one
     // fails the post-train scan rather than anything the trainer surfaces.
-    const record = baseModelById.get(BM.Ideogram);
-    expect(record?.name).toBe(info.baseModel);
-    expect(record?.ecosystemId).toBe(ECO.Ideogram);
+    expect(catalogue.baseModel(BM.Ideogram).key).toBe(info.baseModel);
+    expect(getSurfaceKeyFor(info.baseModel)).toBe('Ideogram');
   });
 
   it('accepts a submitted run through the schema that gates persistence', () => {
@@ -35,7 +33,7 @@ describe('Ideogram 4 training wiring', () => {
   });
 
   it('publishes the trained LoRA on the Ideogram base model', () => {
-    expect(isModelSupported(BM.Ideogram, 'training', ModelType.LORA)).toBe(true);
+    expect(getTrainingAirs(info.baseModel)).toContain(info.aiToolkit?.ecosystem);
   });
 
   it('reaches the SFW/no-refund call-out from the trainer', () => {

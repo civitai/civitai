@@ -110,7 +110,7 @@ export const CosmeticShopSectionUpsertForm = ({ section, onSuccess, onCancel }: 
           {!communityHub && (
             <InputText
               name="meta.eventTag"
-              label="Event tag"
+              label="Tag"
               description="Optional, e.g. halloween. Every published shop item a moderator gives this tag joins the section after the items below, without being added by hand"
             />
           )}

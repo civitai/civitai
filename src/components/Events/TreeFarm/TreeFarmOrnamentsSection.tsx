@@ -38,7 +38,7 @@ const JOIN_STEPS: EventStep[] = [
   },
   {
     title: 'Hang it, then let it recharge',
-    description: 'Each ornament goes on a tree, then is ready again 24 hours later.',
+    description: 'Each ornament goes on a tree, then is ready again 20 hours later.',
   },
   {
     title: 'Trees ship, everyone wins',
@@ -74,7 +74,7 @@ export const TreeFarmOrnamentsSection = memo(function TreeFarmOrnamentsSection({
         icon={IconGift}
         color="red"
         title="Your ornaments"
-        subtitle="Each ornament you own can be hung again 24 hours after you last hung it."
+        subtitle="Each ornament you own can be hung again 20 hours after you last hung it."
       >
         {cards && canPlay && mine.ornaments.length > 0 && (
           <ShowcaseHatButton event={TREE_FARM_EVENT} />

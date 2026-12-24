@@ -271,6 +271,10 @@ const STRANGER = 3;
 const ORNAMENT = 501;
 const pose = { x: 0.5, y: 0.5, scale: 0.1, rotation: 0 };
 
+// Plant, hang and join refuse once the wall clock passes ENDS_AT, so each test runs pinned inside
+// the event. PGlite's now() reads the same faked Date, so SQL and JS agree on the time.
+const DURING_EVENT = new Date('2026-12-20T12:00:00Z');
+
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 beforeAll(async () => {
   h = await startPglitePrisma(PREREQUISITES);
@@ -290,10 +294,13 @@ beforeAll(async () => {
   `);
 });
 afterAll(async () => {
+  vi.useRealTimers();
   await h?.stop();
 });
 
 beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(DURING_EVENT);
   testerFlag.reset({ public: true });
   const w = dbMock.dbWrite;
   // dbRead too: placeOrnament refreshes the ready count from the replica after a hang.
@@ -459,22 +466,22 @@ describe("hanging on a tree shown on its planter's profile", () => {
     }
   });
 
-  // A participation ban keeps a user out of the event, so their profile tree takes no strangers.
-  it('refuses on a participation-banned planter’s tree', async () => {
+  // Product decision: a participation ban only takes the leaderboard, so
+  // the planter's profile tree still takes strangers.
+  it('lets a stranger hang on a participation-banned planter’s tree', async () => {
     const { imageId } = await planted(1000);
     await showOnProfile(true);
     await h.pg.exec(
       `UPDATE "User" SET meta = '{"contestBanDetails": {"bannedAt": "2026-12-01T00:00:00Z"}}' WHERE id = ${SPONSOR}`
     );
     try {
-      await expect(hang(STRANGER, imageId)).rejects.toThrow('Only friends invited');
-      await h.recover();
+      await expect(hang(STRANGER, imageId)).resolves.toBeDefined();
     } finally {
       await h.pg.exec(`UPDATE "User" SET meta = '{}' WHERE id = ${SPONSOR}`);
     }
   });
 
-  it('shows the tree on the profile only while the section is on and the planter in standing', async () => {
+  it('shows the tree on the profile only while the section is on and the planter takes part', async () => {
     const { id } = await planted(1000);
     const shown = async () => (await getProfileTree(SPONSOR))?.tree?.treeId ?? null;
     const asPlanter = async (set: string, reset: string) => {
@@ -495,12 +502,13 @@ describe("hanging on a tree shown on its planter's profile", () => {
 
     expect(await asPlanter(`"bannedAt" = now()`, `"bannedAt" = NULL`)).toBeNull();
     expect(await asPlanter(`"deletedAt" = now()`, `"deletedAt" = NULL`)).toBeNull();
+    expect(await asPlanter(`muted = true`, `muted = false`)).toBeNull();
     expect(
       await asPlanter(
         `meta = '{"contestBanDetails": {"bannedAt": "2026-12-01T00:00:00Z"}}'`,
         `meta = '{}'`
       )
-    ).toBeNull();
+    ).toBe(id);
 
     await h.pg.exec(`UPDATE "EventTree" SET status = 'ready' WHERE id = ${id}`);
     expect(await shown()).toBeNull();
@@ -909,6 +917,15 @@ describe('planting (checks 2 and 3)', () => {
       await readyTrees(PRIVATE_PLANT_RESERVE + 1);
       holdCharge('k');
       testerFlag.reset({ public: false });
+
+      await expect(plant('k')).rejects.toThrow('The Tree Farm is closed');
+      expect(owed()).toEqual([]);
+    });
+
+    it('refunds a held charge once the clock reaches ENDS_AT, with the flag still on', async () => {
+      await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+      holdCharge('k');
+      vi.setSystemTime(TREE_FARM_2026_ENDS_AT);
 
       await expect(plant('k')).rejects.toThrow('The Tree Farm is closed');
       expect(owed()).toEqual([]);

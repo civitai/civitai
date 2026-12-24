@@ -1,5 +1,7 @@
 import { Alert, Button, Center, Container, Group, Select, Text, Title } from '@mantine/core';
 import { hideNotification, showNotification } from '@mantine/notifications';
+import { BATCH_SONGS_UNSUPPORTED_MESSAGE } from '~/server/schema/post.schema';
+import { isGeneratedSong } from '~/store/post-image-transmitter.store';
 import { IconArrowLeft, IconInfoCircle, IconLock } from '@tabler/icons-react';
 import { useRouter } from 'next/router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -184,7 +186,10 @@ function ComposerBody({ modelId, modelVersionId }: { modelId?: number; modelVers
         selectSource: 'generation',
         importedUrls: media.map((x) => x.url),
         videoAllowed: true,
-        onSelect: async (assets: SelectedImage[]) => {
+        onSelect: async (picked: SelectedImage[]) => {
+          const assets = picked.filter((asset) => !isGeneratedSong(asset));
+          if (assets.length < picked.length)
+            showNotification({ color: 'yellow', message: BATCH_SONGS_UNSUPPORTED_MESSAGE });
           if (!assets.length) return;
           const id = `batch-import-${Date.now()}`;
           showNotification({
@@ -524,6 +529,7 @@ function ReviewScreen({
   const [
     reviewPlan,
     shared,
+    hidePrompts,
     closeReview,
     updateReviewPost,
     removeReviewPost,
@@ -533,6 +539,7 @@ function ReviewScreen({
   ] = useBatchComposerStore((state) => [
     state.reviewPlan,
     state.shared,
+    state.hidePrompts,
     state.closeReview,
     state.updateReviewPost,
     state.removeReviewPost,
@@ -596,6 +603,7 @@ function ReviewScreen({
     ...shared.tools.map((tool) => tool.name),
     ...shared.techniques.map((technique) => technique.name),
     ...shared.tags.map((tag) => `#${tag}`),
+    hidePrompts && 'prompts hidden',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -659,6 +667,7 @@ function ReviewScreen({
             tools: shared.tools.map((tool) => tool.id),
             techniques: shared.techniques.map((technique) => technique.id),
             resourceIds: shared.resources.map((resource) => resource.id),
+            hideMeta: hidePrompts,
           }}
           viewScheduledHref={viewScheduledHref}
           calendarHref={calendarHref}

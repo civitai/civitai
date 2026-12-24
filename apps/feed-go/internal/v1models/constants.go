@@ -3,8 +3,8 @@ package v1models
 import "strings"
 
 // matureRestrictedModels is matureRestrictedBaseModels('models') (packages/civitai-shared/src/
-// basemodel.constants.ts): the base models whose mature versions the model surfaces leave out. Kept
-// in step with the Node list by src/server/__tests__/feed-go-v1-models.golden.test.ts, which reads
+// basemodel2): the base models whose mature versions the model surfaces leave out. Kept
+// in step with the Node list by src/server/__tests__/feed-go-v1-models-constants.test.ts, which reads
 // this block.
 var matureRestrictedModels = map[string]bool{
 	"fibo 2.0":           true,
@@ -28,12 +28,12 @@ func isMatureRestrictedForModels(baseModel string) bool {
 	return baseModel != "" && matureRestrictedModels[strings.ToLower(baseModel)]
 }
 
-// nonCommercialBaseModels is nonCommercialBaseModels (src/server/common/constants.ts), in its order:
-// the statement binds each name, so the order is part of the SQL the golden fixtures compare. Kept
-// in step with the Node list by src/server/__tests__/feed-go-v1-models.golden.test.ts.
+// nonCommercialBaseModels is nonCommercialBaseModels (src/server/common/constants.ts) as a set, kept
+// in step with the Node list by src/server/__tests__/feed-go-v1-models-constants.test.ts. The order
+// is the one the golden fixtures froze: the statement binds each name, and `= ANY` ignores order.
 var nonCommercialBaseModels = []string{
 	"Stable Cascade", "Flux.1 Krea", "Flux.1 Kontext", "Flux.3 Klein", "Flux.3 Klein-base", "Flux.2 D",
-	"Flux.2 Klein 9B", "Flux.2 Klein 9B-base", "Qwen 2.1", "Ideogram 4.0",
+	"Flux.2 Klein 9B", "Flux.2 Klein 9B-base", "Ideogram 4.0",
 }
 
 // Version flags stripped from the public API (toPublicApiVersionFlags): PartnerService, PartnerTrains.

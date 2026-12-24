@@ -69,6 +69,15 @@ const acceptedElsewhere: Record<string, string> = {
   'tag.getVotableTags': 'internal/votabletags/votabletags.go',
   'user.getEngagedModelsByIds': 'internal/engagedmodels/engagedmodels.go',
   'user.checkNotifications': 'internal/server/checknotifications_test.go',
+  // The page chrome: no input schema (getLiveNow, getSiteStatus) or one that strips unknown keys
+  // (bug.getLatest); the routes' golden test serves `{"json":{"authed":true}}`.
+  'system.getLiveNow': 'internal/server/sitechrome_golden_test.go',
+  'system.getSiteStatus': 'internal/server/sitechrome_golden_test.go',
+  'bug.getLatest': 'internal/server/sitechrome_golden_test.go',
+  // The signed-in chrome: no input schema (getUnreadCount) or one that strips unknown keys
+  // (getDismissedAnnouncements); the routes' golden test serves `{"json":{"authed":true}}`.
+  'chat.getUnreadCount': 'internal/server/viewerchrome_golden_test.go',
+  'announcement.getDismissedAnnouncements': 'internal/server/viewerchrome_golden_test.go',
 };
 
 function inputsOf(dir: string): { name: string; input: Record<string, unknown> }[] {

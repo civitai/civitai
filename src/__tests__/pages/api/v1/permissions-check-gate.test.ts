@@ -6,7 +6,7 @@ import type * as CommonService from '~/server/services/common.service';
 import type * as KeyGenerator from '~/server/utils/key-generator';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import type { GateRule } from '~/shared/generation/gates';
-import { baseModelByName, ecosystemById } from '~/shared/constants/basemodel.constants';
+import { getLegacyEcosystemKey } from '@civitai/shared/basemodel2';
 import {
   CLIENT_CREDENTIALS_ONLY_SCOPES,
   TokenScope,
@@ -119,6 +119,7 @@ const rule = (over: Partial<GateRule>): GateRule => ({
   availableTo: 'members',
   presentation: 'hidden',
   message: null,
+  baseModels: [],
   ecosystems: [],
   workflows: [],
   modelVersionIds: [],
@@ -126,7 +127,7 @@ const rule = (over: Partial<GateRule>): GateRule => ({
 });
 
 const BASE_MODEL = 'SDXL 1.0';
-const ECOSYSTEM = ecosystemById.get(baseModelByName.get(BASE_MODEL)!.ecosystemId)!.key;
+const ECOSYSTEM = getLegacyEcosystemKey(BASE_MODEL)!;
 const ALIAS_TARGET = 300;
 let versionRows: { id: number; baseModel: string; meta: unknown }[] = [];
 const cacheHeader = () =>

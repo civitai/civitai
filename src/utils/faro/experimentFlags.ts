@@ -71,6 +71,14 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'feedGoTransportActiveSales', attr: 'exp_feed_go_transport_active_sales' },
   { flag: 'feedGoTransportDonationGoal', attr: 'exp_feed_go_transport_donation_goal' },
   { flag: 'feedGoTransportGenerationData', attr: 'exp_feed_go_transport_generation_data' },
+  { flag: 'feedGoTransportLiveNow', attr: 'exp_feed_go_transport_live_now' },
+  { flag: 'feedGoTransportSiteStatus', attr: 'exp_feed_go_transport_site_status' },
+  { flag: 'feedGoTransportBugLatest', attr: 'exp_feed_go_transport_bug_latest' },
+  { flag: 'feedGoTransportChatUnreadCount', attr: 'exp_feed_go_transport_chat_unread_count' },
+  {
+    flag: 'feedGoTransportDismissedAnnouncements',
+    attr: 'exp_feed_go_transport_dismissed_announcements',
+  },
   { flag: 'feedGoTransportStorylinePosts', attr: 'exp_feed_go_transport_storyline_posts' },
   { flag: 'feedGoTransportStickerPlacements', attr: 'exp_feed_go_transport_sticker_placements' },
   { flag: 'feedGoTransportVotableTags', attr: 'exp_feed_go_transport_votable_tags' },
@@ -83,6 +91,26 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'feedGoTransportBatch', attr: 'exp_feed_go_transport_batch' },
   // Client shadow compare cohort, for `shadow_compare` (~/utils/faro/shadowCompare) and its cost.
   { flag: 'clientShadowCompare', attr: 'exp_client_shadow_compare' },
+  // The profile layout's user-agent seed, for /user CLS on phones.
+  { flag: 'profileUaLayoutSeed', attr: 'exp_profile_ua_layout_seed' },
+  // /models landing seed cohort (server-rendered Featured + Hot shelves), for /models LCP.
+  { flag: 'modelsLandingSeed', attr: 'exp_models_landing_seed' },
+  // The shelves flag the seed also needs (it seeds only when modelsLanding is on too, and a user
+  // can switch the shelves off): read the seed cohort as both markers "true" on a bare /models load.
+  { flag: 'modelsLanding', attr: 'exp_models_landing' },
+  // The /generate prompt editor's touch height hold, for /generate CLS and tap retries.
+  { flag: 'generateEditorTouchHold', attr: 'exp_generate_editor_touch_hold' },
+  // /generate's queue first page requested from the document's inline script, for /generate LCP.
+  { flag: 'generatorQueueEarly', attr: 'exp_generator_queue_early' },
+  // /generate queue placeholders sized from the request's params, for /generate CLS.
+  { flag: 'generatorPlaceholderAspect', attr: 'exp_generator_placeholder_aspect' },
+  // The search pages' deferred avatar hydration, for /search LCP.
+  { flag: 'searchDeferAvatarHydration', attr: 'exp_search_defer_avatar_hydration' },
+  // The profile sidebar's hydration-safe "Joined" date, for /user LCP element render delay.
+  {
+    flag: 'profileJoinedDateHydrationSafe',
+    attr: 'exp_profile_joined_date_hydration_safe',
+  },
 ] as const satisfies ReadonlyArray<{ flag: FeatureFlagKey; attr: string }>;
 
 /**

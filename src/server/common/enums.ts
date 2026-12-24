@@ -50,11 +50,14 @@ export enum ImageSort {
   Oldest = 'Oldest',
   Random = 'Random',
   RecentlyAdded = 'Recently Added',
+  /** Songs only: the feed ranks plays for `types: ['audio']` alone. */
+  MostPlayed = 'Most Played',
 }
 
 export const ImageSortHidden = {
   Random: ImageSort.Random,
   RecentlyAdded: ImageSort.RecentlyAdded,
+  MostPlayed: ImageSort.MostPlayed,
 };
 
 export enum PostSort {
@@ -171,7 +174,6 @@ export enum SignalMessages {
   CryptoDepositUpdate = 'crypto-deposit:update',
   ComicPanelUpdate = 'comic:panel-update',
   ReferralClick = 'referral:click',
-  ReferralCheckoutViewed = 'referral:checkout-viewed',
   ReferralPurchasePending = 'referral:purchase-pending',
   ReferralSettled = 'referral:settled',
   ReferralMilestone = 'referral:milestone',
@@ -379,6 +381,7 @@ export enum BanReasonCode {
   Harassment = 'Harassment',
   SpamBot = 'SpamBot',
   BotAccount = 'BotAccount',
+  BanEvasion = 'BanEvasion',
   LeaderboardCheating = 'LeaderboardCheating',
   BuzzCheating = 'BuzzCheating',
   RRDViolation = 'RRDViolation',

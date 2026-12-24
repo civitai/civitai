@@ -14,31 +14,44 @@ import {
   getLandingHot,
   getRecentShelf,
 } from '~/server/services/model-landing.service';
+import {
+  GET_ALL_IMAGES_PER_MODEL_SLIM,
+  buildGetAllModelImages,
+} from '~/server/utils/model-getall-images';
 import type { SessionUser } from '~/types/session';
 
-type Model = { id: number; nsfwLevel: number; domain?: string };
+type Image = { id: number; nsfwLevel: number };
+type Model = { id: number; nsfwLevel: number; domain?: string; images?: Image[] };
 type HydrateArgs = {
   input: { browsingLevel?: number; limit?: number };
   onlyModelIds?: number[];
   domain?: string;
   user?: unknown;
+  imagesPerModel?: number;
+  biasImageSlice?: boolean;
 };
 
 /**
  * The models query: the rows whose level and domain the request admits, by id when asked, in id
- * order, at most `limit`.
+ * order, at most `limit`, each carrying the images the real hydration would send.
  */
 function fakeHydrate(rows: Model[]) {
-  return vi.fn(async ({ input, onlyModelIds, domain }: HydrateArgs) => ({
-    items: rows
-      .filter((row) => (row.nsfwLevel & (input.browsingLevel ?? 0)) !== 0)
-      .filter((row) => !row.domain || row.domain === domain)
-      .filter((row) => !onlyModelIds || onlyModelIds.includes(row.id))
-      .sort((a, b) => a.id - b.id)
-      .slice(0, input.limit),
-    nextCursor: undefined,
-    isPrivate: false,
-  }));
+  return vi.fn(
+    async ({ input, onlyModelIds, domain, imagesPerModel, biasImageSlice }: HydrateArgs) => ({
+      items: rows
+        .filter((row) => (row.nsfwLevel & (input.browsingLevel ?? 0)) !== 0)
+        .filter((row) => !row.domain || row.domain === domain)
+        .filter((row) => !onlyModelIds || onlyModelIds.includes(row.id))
+        .sort((a, b) => a.id - b.id)
+        .slice(0, input.limit)
+        .map((row) => ({
+          ...row,
+          images: buildGetAllModelImages(row.images ?? [], imagesPerModel, biasImageSlice),
+        })),
+      nextCursor: undefined,
+      isPrivate: false,
+    })
+  );
 }
 // The fake stands in for the real hydration, whose item type it does not spell out.
 const asHydrate = (fake: ReturnType<typeof fakeHydrate>) => fake as never;
@@ -80,6 +93,23 @@ describe('getLandingHot', () => {
 
     expect(green.map((m) => m.id)).toEqual([1]);
     expect(blue.map((m) => m.id)).toEqual([2]);
+  });
+
+  it('sends the slim image set, still holding an image of every level the model has', async () => {
+    // Eleven PG-13 images lead the showcase; the only PG image comes last.
+    const images = [
+      ...Array.from({ length: 11 }, (_, i) => ({ id: i + 1, nsfwLevel: PG13 })),
+      { id: 12, nsfwLevel: PG },
+    ];
+    const hydrate = fakeHydrate([{ id: 1, nsfwLevel: PG | PG13, images }]);
+
+    const [model] = await getLandingHot(
+      { browsingLevel: PG | PG13, domain: 'green' },
+      asHydrate(hydrate)
+    );
+
+    expect(model.images).toHaveLength(GET_ALL_IMAGES_PER_MODEL_SLIM);
+    expect(model.images.map((image) => image.nsfwLevel)).toContain(PG);
   });
 });
 

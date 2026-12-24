@@ -164,6 +164,24 @@ var batchRoutes = map[string]func(s *Server) procedureRoute{
 	ProcedureCheckNotifications: func(s *Server) procedureRoute {
 		return pick(EndpointCheckNotifications, s.ServeCheckNotifications, errCheckNotificationsOff, s.computeCheckNotifications, s.computeCheckNotificationsFn)
 	},
+	ProcedureLiveNow: func(s *Server) procedureRoute {
+		return pick(EndpointLiveNow, s.ServeLiveNow, errLiveNowOff, s.computeLiveNow, s.computeLiveNowFn)
+	},
+	ProcedureSiteStatus: func(s *Server) procedureRoute {
+		return pick(EndpointSiteStatus, s.ServeSiteStatus, errSiteStatusOff, s.computeSiteStatus, s.computeSiteStatusFn)
+	},
+	ProcedureBugLatest: func(s *Server) procedureRoute {
+		return pick(EndpointBugLatest, s.ServeBugLatest, errBugLatestOff, s.computeBugLatest, s.computeBugLatestFn)
+	},
+	ProcedureChatUnreadCount: func(s *Server) procedureRoute {
+		return pick(EndpointChatUnreadCount, s.ServeChatUnreadCount, errChatUnreadCountOff, s.computeChatUnreadCount, s.computeChatUnreadCountFn)
+	},
+	ProcedureDismissedAnnouncements: func(s *Server) procedureRoute {
+		return pick(EndpointDismissedAnnouncements, s.ServeDismissedAnnouncements, errDismissedAnnouncementsOff, s.computeDismissedAnnouncements, s.computeDismissedAnnouncementsFn)
+	},
+	ProcedureStickerCosmetics: func(s *Server) procedureRoute {
+		return pick(EndpointStickerCosmetics, s.ServeStickerCosmetics, errStickerCosmeticsOff, s.computeStickerCosmetics, s.computeStickerCosmeticsFn)
+	},
 }
 
 // pick is a route's procedureRoute: off is the switch's fallback when the switch is off, and fn is a

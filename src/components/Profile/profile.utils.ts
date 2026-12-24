@@ -32,6 +32,7 @@ export const defaultProfileSectionStatus: Record<ProfileSectionType, boolean> = 
   music: true,
   // Turned on from the player's own personal tree; drawn in the sidebar, not the main column.
   holiday: false,
+  folders: false,
 } as const;
 
 export const profileSectionLabels: Record<ProfileSectionType, string> = {
@@ -47,6 +48,7 @@ export const profileSectionLabels: Record<ProfileSectionType, string> = {
   recent: 'Most recent',
   music: 'Music',
   holiday: 'Holiday Tree Farm',
+  folders: 'Folders',
 } as const;
 export const isCustomShowcaseKey = (key: string): key is CustomShowcaseKey =>
   key.startsWith(customShowcaseKeyPrefix);
@@ -102,7 +104,8 @@ export const shouldDisplayUserNullState = ({
   userWithProfile,
   showcaseSections = [],
   withRecentSection = false,
-  withMusicSection = false,
+  withFoldersSection = false,
+  folderCount,
 }: {
   overview?: Partial<UserOverview>;
   userWithProfile: UserWithProfile;
@@ -110,15 +113,17 @@ export const shouldDisplayUserNullState = ({
   showcaseSections?: ShowcaseSectionSchema[];
   /** Only when the viewer has the `profileRedesign` flag: otherwise it renders nothing. */
   withRecentSection?: boolean;
-  /** Only when the viewer has the `music` flag: otherwise it renders nothing. */
-  withMusicSection?: boolean;
+  /** Only when the viewer has the `profileRedesign` and `profileFolders` flags. */
+  withFoldersSection?: boolean;
+  /** The folders the Folders section would show; undefined until they load, like `overview`. */
+  folderCount?: number;
 }) => {
   if (userWithProfile.bannedAt) return true;
   const userSections = (userWithProfile?.profile?.profileSectionsSettings ??
     []) as ProfileSectionSchema[];
 
   const sections = getAllAvailableProfileSections(userSections, showcaseSections).filter(
-    (s) => (withRecentSection || s.key !== 'recent') && (withMusicSection || s.key !== 'music')
+    (s) => (withRecentSection || s.key !== 'recent') && (withFoldersSection || s.key !== 'folders')
   );
   const sectionEnabled = sections.find((s) => s.enabled);
 
@@ -135,6 +140,7 @@ export const shouldDisplayUserNullState = ({
   );
 
   return (
+    (folderCount === 0 || !someSectionEnabled(['folders'])) &&
     !hasCustomShowcase &&
     (showcaseItems.length === 0 || !someSectionEnabled(['showcase'])) &&
     (overview?.modelCount === 0 || !someSectionEnabled(['modelsOverview', 'popularModels'])) &&

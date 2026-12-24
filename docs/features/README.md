@@ -46,7 +46,7 @@ Operational runbooks, security reviews, incident handoffs and content-policy rec
 | Civitai Link | [docs/features/civitai-link.md](civitai-link.md) |
 | App Store sub-listings (items inside an app as store cards) | [docs/features/app-store-sub-listings.md](app-store-sub-listings.md) |
 | Generator model onboarding (new ecosystem / model / version) | [docs/features/generator-model-onboarding.md](generator-model-onboarding.md) |
-| Turbo LoRAs and the Turbo picker | [docs/features/recommended-generation-settings.md](recommended-generation-settings.md) |
+| Turbo LoRAs and the Turbo picker (superseded by sampling modes: `docs/catalogue-integration-plan.md` steps 1–3) | [docs/features/recommended-generation-settings.md](recommended-generation-settings.md) |
 | Batch post scheduling and the post planner                   | [docs/features/batch-post-scheduling.md](batch-post-scheduling.md)           |
 | Article scheduling                                           | [docs/features/article-scheduling.md](article-scheduling.md)                 |
 | Official articles (`isOfficial`, the Civitai Official tag)   | [docs/features/official-articles.md](official-articles.md)                   |
@@ -60,5 +60,6 @@ Operational runbooks, security reviews, incident handoffs and content-policy rec
 | Semantic model search (model vectors in Qdrant for the search service) | [docs/features/semantic-model-search.md](semantic-model-search.md) |
 | Models landing (Spotlight hero and shelves above the /models feed) | [docs/features/models-landing.md](models-landing.md) |
 | Semantic video search (video vectors in Qdrant, the `video` content domain) | [docs/features/semantic-video-search.md](semantic-video-search.md) |
+| Seamless video loop (gapless looping in the image detail view) | [docs/features/seamless-video-loop.md](seamless-video-loop.md) |
 | Service Requests page: link sellers to Incoming requests | [docs/features/service-requests-seller-link.md](service-requests-seller-link.md) |
 | Creator Services: deal file retention (30/90 days, holds, purge record) | [docs/features/service-deal-file-retention.md](service-deal-file-retention.md) |

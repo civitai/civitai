@@ -30,6 +30,12 @@ vi.mock('~/server/services/image.service', async (importOriginal) => ({
 }));
 
 import { getInfiniteImagesHandler } from '../image.controller';
+import {
+  getInfiniteImagesSchema,
+  isOwnMediaTabRead,
+  ownMediaTabNarrowed,
+} from '~/server/schema/image.schema';
+import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
 
 const ctx = {
   user: { id: 7, isModerator: false },
@@ -451,6 +457,11 @@ describe("the owner's own media tab", () => {
     expect(await served(tab(), ctxFor(owner, key))).toBe('index');
   });
 
+  it('sends a filtered owner read to the feed, where Postgres would walk the whole gallery', async () => {
+    expect(await served(tab({ baseModels: ['SDXL 1.0'] }), ctxFor(owner))).toBe('index');
+    expect(await served(tab({ withMeta: true, include: ['meta'] }), ctxFor(owner))).toBe('index');
+  });
+
   it("leaves the owner's drafts and submit pickers on the reads they had", async () => {
     expect(await served(tab({ notPublished: true }), ctxFor(owner))).toBe('index');
     // The picker is a Postgres read already; it must not start listing held images.
@@ -463,4 +474,131 @@ describe("the owner's own media tab", () => {
     const stranger = { id: 8, isModerator: false, showNsfw: true };
     expect(await served(tab(), { ...ctxFor(stranger), features: off } as Context)).toBe('db');
   });
+});
+
+describe("a narrowing filter on the owner's own media tab", () => {
+  // Postgres walks the owner's whole gallery by id for one of these, so it goes to the feed.
+  const NARROWING: Record<string, unknown> = {
+    baseModels: ['SDXL 1.0'],
+    tools: [1],
+    techniques: [1],
+    tags: [1],
+    fromPlatform: true,
+    withMeta: true,
+    include: ['meta'],
+    period: MetricTimeframe.Week,
+    modelVersionId: 1,
+    model3dId: 1,
+  };
+  // Narrowing, but the feed mapper refuses them beside a userId (an empty page), so they stay on Postgres.
+  const FEED_REFUSED: Record<string, unknown> = {
+    generation: ['txt2img'],
+    followed: true,
+    reviewId: 1,
+    newCreators: true,
+  };
+  // Bounded on the owner read, never reaching its SQL, or already routed by requiresImageDbPath,
+  // the hub check or isOwnMediaTabRead itself.
+  const TAB_SHAPE = [
+    ...['sort', 'types', 'browsingLevel', 'preCapBrowsingLevel', 'cursor', 'limit', 'skip'],
+    ...[
+      'userId',
+      'username',
+      'periodMode',
+      'jumpTo',
+      'withTags',
+      'includeBaseModel',
+      'includePG13',
+    ],
+    // Owner carve-out (`OR i."userId" = owner`) or a per-row exclusion that rarely rejects.
+    ...['excludedTagIds', 'hideChallenges', 'excludedUserIds', 'disablePoi', 'disableMinor'],
+    // No filter in getAllImages' SQL (on the feed, withoutUnservedFilters drops the last four and the
+    // mapper refuses remixOfId).
+    ...['remixOfId', 'remixesOnly', 'nonRemixesOnly', 'hideAutoResources', 'hideManualResources'],
+    // Stripped by the handler before routing.
+    ...['hatSort', 'hatTeams', 'hatTurfMine', 'hatTurfExpired', 'hideTurfHats', 'hideWornHats'],
+    // Visibility flags for the owner or a moderator, not narrowing filters on the tab.
+    ...['pending', 'scheduled', 'notPublished', 'poiOnly', 'minorOnly', 'pendingReviewOnly'],
+    // requiresImageDbPath, the hub refusal, or a collection-only key.
+    ...['hidden', 'reactions', 'requiringMeta', 'postId', 'postIds', 'collectionId', 'imageId'],
+    ...['ids', 'modelId', 'prioritizedUserIds', 'publishedOnly', 'collectionTagId', 'hubId'],
+    'hubExcludedSources',
+  ];
+  const NARROWING_INCLUDES = ['meta'];
+
+  const unwrap = (schema: any): any => {
+    if (schema?.shape) return schema;
+    if (schema?.in) return unwrap(schema.in);
+    if (schema?.element) return unwrap(schema.element);
+    if (typeof schema?.unwrap === 'function') return unwrap(schema.unwrap());
+    if (schema?.def?.innerType) return unwrap(schema.def.innerType);
+    return schema;
+  };
+  const shape = unwrap(getInfiniteImagesSchema).shape as Record<string, unknown>;
+  const enumValues = (key: string) => (unwrap(shape[key]) as { options: string[] }).options;
+
+  // What UserMediaInfinite sends with no filter chosen.
+  const bareTab = (type: MediaType) => ({
+    sort: 'Newest',
+    period: MetricTimeframe.AllTime,
+    userId: 7,
+    username: 'owner',
+    types: [type],
+    withMeta: false,
+    fromPlatform: false,
+    tools: [],
+    techniques: [],
+    requiringMeta: false,
+    include: ['cosmetics'],
+  });
+
+  it('classifies every input key exactly once', () => {
+    const keys = Object.keys(shape);
+    expect(keys.length).toBeGreaterThan(40);
+    const unclassified = keys.filter(
+      (k) => !(k in NARROWING) && !(k in FEED_REFUSED) && !TAB_SHAPE.includes(k)
+    );
+    const both = [...TAB_SHAPE, ...Object.keys(FEED_REFUSED)].filter(
+      (k, i, all) => k in NARROWING || all.indexOf(k) !== i
+    );
+    const stale = [...Object.keys(NARROWING), ...Object.keys(FEED_REFUSED), ...TAB_SHAPE].filter(
+      (k) => !keys.includes(k)
+    );
+    expect({ unclassified, both, stale }).toEqual({ unclassified: [], both: [], stale: [] });
+  });
+
+  it('classifies every include and media type value', () => {
+    const includes = enumValues('include');
+    expect(includes).toContain('cosmetics');
+    for (const value of includes)
+      expect(ownMediaTabNarrowed({ include: [value] }), value).toBe(
+        NARROWING_INCLUDES.includes(value)
+      );
+    const types = enumValues('types');
+    expect(types).toEqual(expect.arrayContaining(Object.values(MediaType)));
+    for (const value of types)
+      expect(ownMediaTabNarrowed({ ...bareTab(MediaType.image), types: [value] } as never)).toBe(
+        false
+      );
+  });
+
+  it.each([MediaType.image, MediaType.video])('leaves the bare %s tab on Postgres', (type) => {
+    expect(ownMediaTabNarrowed(bareTab(type) as never)).toBe(false);
+    expect(isOwnMediaTabRead(bareTab(type) as never, 7)).toBe(true);
+  });
+
+  it.each(Object.entries(NARROWING))('sends the owner read with %s to the feed', (key, value) => {
+    const input = { ...bareTab(MediaType.image), [key]: value } as never;
+    expect(ownMediaTabNarrowed(input)).toBe(true);
+    expect(isOwnMediaTabRead(input, 7)).toBe(false);
+  });
+
+  it.each(Object.entries(FEED_REFUSED))(
+    'keeps the owner read with %s on Postgres',
+    (key, value) => {
+      const input = { ...bareTab(MediaType.image), [key]: value } as never;
+      expect(ownMediaTabNarrowed(input)).toBe(false);
+      expect(isOwnMediaTabRead(input, 7)).toBe(true);
+    }
+  );
 });

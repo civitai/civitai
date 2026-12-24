@@ -1423,7 +1423,7 @@ describe("a saved announcement's cover", () => {
       url: 'c',
       needsReview: 'review',
     });
-    // A csam hold is never handed back to its own author.
+    // Decision (civitai/civitai#12610): a csam hold is never handed back to its own author.
     expect(await saved('csam', { userId: AUTHOR, asOwner: true })).toBeNull();
   });
 

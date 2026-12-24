@@ -99,7 +99,10 @@ CREATE TABLE "Image" (
   "acceptableMinor"   boolean NOT NULL DEFAULT false,
   "modelRestricted"   boolean NOT NULL DEFAULT false,
   "tosViolation"      boolean NOT NULL DEFAULT false,
-  "firstVisibleAt"    timestamp(3)
+  "firstVisibleAt"    timestamp(3),
+  -- source: the owner media tab's order and cursor (ImagesQuery.OwnTab, internal/feed/query.go). The
+  -- app's trigger (set_image_sort_at) writes it; tests set it themselves.
+  "sortAt"            timestamp(3) NOT NULL DEFAULT now()
 );
 
 -- source: packages/civitai-db-schema/prisma/programmability/image_post_triggers.sql
@@ -251,7 +254,9 @@ CREATE TABLE "ModelVersion" (
   "nsfwLevel"            integer NOT NULL DEFAULT 0,
   description            text,
   "trainedWords"         text[],
-  "usageControl"         "ModelUsageControl" NOT NULL DEFAULT 'Download'
+  "usageControl"         "ModelUsageControl" NOT NULL DEFAULT 'Download',
+  -- getModelsRaw's needsReview filter reads `meta->>'needsReview'`.
+  meta                   jsonb
 );
 
 -- dataForModelsCache's lookup: the hashes (a view in the app's database), generation coverage and
@@ -758,4 +763,62 @@ CREATE TABLE "UserStat" (
   "reactionCountAllTime"   bigint,
   "uploadCountAllTime"     bigint,
   "generationCountAllTime" bigint
+);
+
+-- bug.getLatest (internal/sitechrome LatestBugSQL): the columns its statement reads.
+CREATE TYPE "DomainColor" AS ENUM ('red', 'green', 'blue', 'all');
+CREATE TABLE "Bug" (
+  id            integer PRIMARY KEY,
+  "resolvedAt"  timestamp(3),
+  "publishedAt" timestamp(3),
+  "updatedAt"   timestamp(3) NOT NULL,
+  disabled      boolean NOT NULL DEFAULT false,
+  domain        "DomainColor"[] NOT NULL DEFAULT ARRAY['all']::"DomainColor"[]
+);
+
+-- chat.getUnreadCount (internal/sitechrome ChatInboxUnreadSQL, ChatRequestUnreadSQL): the columns its two
+-- statements read, with the production enum types ("User"."bannedAt" and "UserEngagement" are above).
+CREATE TYPE "ChatMemberStatus" AS ENUM ('Invited', 'Joined', 'Ignored', 'Left', 'Kicked');
+CREATE TYPE "ChatNotifyLevel" AS ENUM ('All', 'Mentions', 'None');
+CREATE TABLE "ChatMember" (
+  id                    integer PRIMARY KEY,
+  "userId"              integer NOT NULL,
+  "chatId"              integer NOT NULL,
+  status                "ChatMemberStatus" NOT NULL,
+  "lastViewedMessageId" integer,
+  "filteredAt"          timestamp(3),
+  "notifyLevel"         "ChatNotifyLevel" NOT NULL DEFAULT 'All',
+  "clearedAt"           timestamp(3)
+);
+CREATE TABLE "ChatMessage" (
+  id          integer PRIMARY KEY,
+  "createdAt" timestamp(3) NOT NULL DEFAULT now(),
+  "userId"    integer NOT NULL,
+  "chatId"    integer NOT NULL,
+  "deletedAt" timestamp(3)
+);
+CREATE TABLE "Report" (
+  id               integer PRIMARY KEY,
+  "userId"         integer NOT NULL,
+  "alsoReportedBy" integer[] NOT NULL DEFAULT '{}'
+);
+CREATE TABLE "ChatReport" (
+  "chatId"   integer NOT NULL,
+  "reportId" integer NOT NULL UNIQUE,
+  PRIMARY KEY ("reportId", "chatId")
+);
+
+-- announcement.getDismissedAnnouncements (internal/sitechrome DismissedAnnouncementsSQL): the columns
+-- its statement reads.
+CREATE TABLE "Announcement" (
+  id         integer PRIMARY KEY,
+  domain     "DomainColor"[] NOT NULL DEFAULT ARRAY['all']::"DomainColor"[],
+  "startsAt" timestamp(3),
+  "endsAt"   timestamp(3),
+  disabled   boolean NOT NULL DEFAULT false
+);
+CREATE TABLE "AnnouncementDismissal" (
+  "announcementId" integer NOT NULL,
+  "userId"         integer NOT NULL,
+  PRIMARY KEY ("userId", "announcementId")
 );

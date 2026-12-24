@@ -145,9 +145,24 @@ describe('labels for yes/no answers', () => {
         outcome: 'yes',
         humanLabels: 5,
         agreeing: 3,
-        rule: 'min5-majority',
+        rule: 'min4-majority',
         trainable: true,
       },
+    ]);
+  });
+
+  it('gives the store an outcome on the four unanimous answers that settle a question in the game', async () => {
+    await importYesNo(db, [row(ID, 10)]);
+    for (let p = 1; p <= 4; p++) await seedPlayer(pg, p);
+    for (let p = 1; p <= 4; p++) await answer(p, ID, 'no');
+
+    await pass();
+
+    const consensus = await pg.query(
+      `SELECT "outcome","humanLabels","rule","trainable" FROM label_store.consensus WHERE "question" LIKE 'knights.yesno.%'`
+    );
+    expect(consensus.rows).toEqual([
+      { outcome: 'no', humanLabels: 4, rule: 'min4-majority', trainable: true },
     ]);
   });
 
@@ -197,7 +212,7 @@ describe('labels for yes/no answers', () => {
       `SELECT "question","minHuman","requireUnanimous" FROM label_store.rule WHERE "question" LIKE 'knights.yesno.%'`
     );
     expect(rules.rows).toEqual([
-      { question: `knights.yesno.${ID}`, minHuman: 5, requireUnanimous: false },
+      { question: `knights.yesno.${ID}`, minHuman: 4, requireUnanimous: false },
     ]);
   });
 

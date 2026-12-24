@@ -29,6 +29,10 @@ import { dialogStore } from '~/components/Dialog/dialogStore';
 import { SortFilter } from '~/components/Filters';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { getEffectiveGalleryHiddenUserIds } from '~/components/Image/AsPosts/gallery-hidden-users';
+import {
+  galleryPostDimensions,
+  galleryPostHeight,
+} from '~/components/Image/AsPosts/gallery-post-size';
 import { mergePostPages } from '~/components/Image/AsPosts/gallery-posts';
 import {
   useGallerySettings,
@@ -46,10 +50,13 @@ import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { MasonryColumnsVirtual } from '~/components/MasonryColumns/MasonryColumnsVirtual';
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
 import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
+import { FeedSongListProvider } from '~/components/Music/FeedSongList';
+import { FeedWidth } from '~/components/Music/song-masonry';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { useCurrentUserSettings } from '~/components/UserSettings/hooks';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { Flags } from '~/shared/utils/flags';
+import { MediaType } from '~/shared/utils/prisma/enums';
 import { removeEmpty } from '~/utils/object-helpers';
 import { QS } from '~/utils/qs';
 import { sponsoredSlotIndex } from '~/shared/utils/promotion';
@@ -178,6 +185,13 @@ export function ImagesAsPostsInfinite({
       : [];
   }, [source.kind, selectedVersionId, gallerySettings, model3dGallerySettings]);
 
+  const hiddenPostIds = useMemo(() => {
+    if (source.kind === 'model3d') return model3dGallerySettings?.hiddenPosts ?? [];
+    return selectedVersionId && gallerySettings
+      ? gallerySettings.hiddenPosts?.[selectedVersionId] ?? []
+      : [];
+  }, [source.kind, selectedVersionId, gallerySettings, model3dGallerySettings]);
+
   const flatData = useMemo(
     () => (data ? mergePostPages(data.pages.map((x) => x?.items)) : undefined),
     [data]
@@ -185,7 +199,13 @@ export function ImagesAsPostsInfinite({
   // A sponsored post was checked against this gallery's settings when the host
   // accepted it, and a host cannot end an accepted run, so only the viewer's own
   // preferences apply to it here.
-  const organicData = useMemo(() => flatData?.filter((post) => !post.sponsored), [flatData]);
+  const organicData = useMemo(
+    () =>
+      flatData?.filter(
+        (post) => !post.sponsored && (showHidden || !hiddenPostIds.includes(post.postId))
+      ),
+    [flatData, showHidden, hiddenPostIds]
+  );
   const sponsoredData = useMemo(() => flatData?.filter((post) => post.sponsored), [flatData]);
   const { items: sponsoredItems } = useApplyHiddenPreferences({
     type: 'posts',
@@ -209,6 +229,10 @@ export function ImagesAsPostsInfinite({
     return [...organicItems.slice(0, at), ...sponsoredItems, ...organicItems.slice(at)];
   }, [organicItems, sponsoredItems]);
 
+  const galleryImages = useMemo(() => items.flatMap((post) => post.images), [items]);
+  const hasSongs = galleryImages.some((image) => image.type === MediaType.audio);
+  const songListName = source.kind === 'model' ? source.model.name : 'this gallery';
+
   const handleAddPostClick = (opts?: { reviewing?: boolean }) => {
     const queryString = QS.stringify(
       source.kind === 'model'
@@ -224,17 +248,16 @@ export function ImagesAsPostsInfinite({
     router.push(`/posts/create?${queryString}`);
   };
 
+  const hasHidden = hiddenImageIds.length > 0 || hiddenPostIds.length > 0;
   useEffect(() => {
-    if (!hiddenImageIds.length) setShowHidden(false);
-  }, [hiddenImageIds]);
+    if (!hasHidden) setShowHidden(false);
+  }, [hasHidden]);
 
   const isMuted = currentUser?.muted ?? false;
   const hasModerationPreferences =
     source.kind === 'model3d'
-      ? !!hiddenImageIds.length ||
-        !!hiddenUsers.length ||
-        !!model3dGallerySettings?.hiddenTags.length
-      : !!hiddenImageIds.length || !!hiddenUsers.length || !!gallerySettings?.hiddenTags.length;
+      ? hasHidden || !!hiddenUsers.length || !!model3dGallerySettings?.hiddenTags.length
+      : hasHidden || !!hiddenUsers.length || !!gallerySettings?.hiddenTags.length;
 
   const providerValue = useMemo(
     () => ({
@@ -309,7 +332,7 @@ export function ImagesAsPostsInfinite({
                 {showModerationOptions &&
                   (source.kind === 'model' || source.kind === 'model3d') && (
                     <>
-                      {!!hiddenImageIds.length && (
+                      {hasHidden && (
                         <ButtonTooltip label={`${showHidden ? 'Hide' : 'Show'} hidden images`}>
                           <LegacyActionIcon
                             variant="light"
@@ -380,37 +403,25 @@ export function ImagesAsPostsInfinite({
             ) : !!items.length ? (
               <div style={{ position: 'relative' }}>
                 <LoadingOverlay visible={isRefetching ?? false} zIndex={9} />
-                <MasonryColumnsVirtual
-                  data={items}
-                  imageDimensions={(data) => {
-                    const tallestImage = data.images.sort((a, b) => {
-                      const aHeight = a.height ?? 0;
-                      const bHeight = b.height ?? 0;
-                      const aAspectRatio = aHeight > 0 ? (a.width ?? 0) / aHeight : 0;
-                      const bAspectRatio = bHeight > 0 ? (b.width ?? 0) / bHeight : 0;
-                      if (aAspectRatio < 1 && bAspectRatio >= 1) return -1;
-                      if (bAspectRatio < 1 && aAspectRatio <= 1) return 1;
-                      if (aHeight === bHeight) return 0;
-                      return aHeight > bHeight ? -1 : 1;
-                    })[0];
-
-                    const width = tallestImage?.width ?? 450;
-                    const height = tallestImage?.height ?? 450;
-                    return { width, height };
-                  }}
-                  adjustHeight={({ height }, data) => {
-                    const imageHeight = Math.min(height, 600);
-                    return (
-                      imageHeight +
-                      (data.user.id !== -1 ? 58 : 0) +
-                      (data.images.length > 1 ? 8 : 0)
-                    );
-                  }}
-                  maxItemHeight={600}
-                  render={ImagesAsPostsCard}
-                  itemId={(data) => data.images.map((x) => x.id).join('_')}
-                  withAds
-                />
+                <FeedSongListProvider name={songListName} images={galleryImages}>
+                  <FeedWidth>
+                    {(feedWidth) => (
+                      <MasonryColumnsVirtual
+                        data={items}
+                        imageDimensions={galleryPostDimensions}
+                        adjustHeight={(args, data) => galleryPostHeight(args, data, feedWidth)}
+                        maxItemHeight={600}
+                        render={ImagesAsPostsCard}
+                        itemId={(data) => data.images.map((x) => x.id).join('_')}
+                        withAds
+                        // Songs are sized at a lone column's drawn width, which the masonry does not track.
+                        singleColumnRelayoutKey={
+                          feedWidth > 0 && hasSongs ? Math.round(feedWidth) : undefined
+                        }
+                      />
+                    )}
+                  </FeedWidth>
+                </FeedSongListProvider>
                 {hasNextPage && (
                   <InViewLoader
                     loadFn={fetchNextPage}

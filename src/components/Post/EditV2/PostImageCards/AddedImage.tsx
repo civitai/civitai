@@ -93,11 +93,7 @@ import { BlockedReason } from '~/server/common/enums';
 import type { ImageMetaProps, UnmatchedResource } from '~/server/schema/image.schema';
 import type { VideoMetadata } from '~/server/schema/media.schema';
 import type { PostEditImageDetail, ResourceHelper } from '~/server/services/post.service';
-import {
-  getBaseModelGroup,
-  getGenerationBaseModelAssociatedGroups,
-  getGenerationBaseModelResourceOptions,
-} from '~/shared/constants/basemodel.constants';
+import { getAddonTargets, getMergedAddonOptions } from '@civitai/shared/basemodel2';
 import { browsingLevelLabels } from '~/shared/constants/browsingLevel.constants';
 import {
   CosmeticEntity,
@@ -146,7 +142,7 @@ const simpleMetaProps = {
   seed: 'Seed',
   clipSkip: 'Clip skip',
 } as const;
-type AllowedResource = { type: ModelType; baseModels: string[] };
+type AllowedResource = { type: ModelType; baseModels: string[]; partialSupport: string[] };
 // #endregion
 
 // #region [AddedImage context]
@@ -184,6 +180,18 @@ const useAddedImageContext = () => {
 
 const COLLAPSED_RESOURCE_COUNT = 3;
 
+/** The add-ons the checkpoint base models take, merged per type. */
+function toAllowedResources(
+  checkpointKeys: string[],
+  options?: { skipCheckpoint?: boolean }
+): AllowedResource[] {
+  return getMergedAddonOptions(checkpointKeys, options).map(({ type, full, partial }) => ({
+    type,
+    baseModels: full,
+    partialSupport: partial,
+  }));
+}
+
 export const getAllowedResources = (resources: ResourceHelper[], advancedMode: boolean) => {
   // Advanced Mode allows unrestricted mixing of base models; an empty list leaves the picker
   // unfiltered, as it is before the image has any resource.
@@ -191,31 +199,14 @@ export const getAllowedResources = (resources: ResourceHelper[], advancedMode: b
   const resourcesSorted = sortByModelTypes(resources);
   for (const resource of resourcesSorted) {
     if (resource.modelType === ModelType.Checkpoint) {
-      const baseModel = !!resource.modelVersionBaseModel
-        ? getBaseModelGroup(resource.modelVersionBaseModel)
-        : null;
-      if (isDefined(baseModel)) {
-        const options =
-          (getGenerationBaseModelResourceOptions(baseModel) as AllowedResource[]) ?? [];
-        return options.filter((t) => t.type !== ModelType.Checkpoint);
+      if (resource.modelVersionBaseModel) {
+        return toAllowedResources([resource.modelVersionBaseModel], { skipCheckpoint: true });
       }
     } else {
       if (isDefined(resource.modelType) && isDefined(resource.modelVersionBaseModel)) {
-        const baseTypes = getGenerationBaseModelAssociatedGroups(
-          resource.modelVersionBaseModel,
-          resource.modelType
-        );
-        const allTypes = baseTypes.flatMap(
-          (b) => (getGenerationBaseModelResourceOptions(b) as AllowedResource[]) ?? []
-        );
-        return Object.values(
-          allTypes.reduce<Record<string, AllowedResource>>((acc, { type, baseModels }) => {
-            if (!acc[type]) {
-              acc[type] = { type, baseModels: [] };
-            }
-            acc[type].baseModels = Array.from(new Set([...acc[type].baseModels, ...baseModels]));
-            return acc;
-          }, {})
+        // Whatever works beside this add-on on any checkpoint it generates on.
+        return toAllowedResources(
+          getAddonTargets(resource.modelVersionBaseModel, resource.modelType)
         );
       }
     }
@@ -735,6 +726,7 @@ function EditDetail() {
   // submits on the spot instead of collecting ticks.
   const postPublished = usePostEditStore((state) => !!state.post?.publishedAt);
   const updateImage = usePostEditStore((state) => state.updateImage);
+  const isOwner = usePostEditStore((state) => state.post?.user.id) === useCurrentUserRequired().id;
 
   const { meta, hideMeta, resourceHelper: resources, blockedFor } = image;
   const isAudio = image.type === MediaType.audio;
@@ -1299,7 +1291,7 @@ function EditDetail() {
         {isAudio && (
           <>
             <Divider />
-            <SongTags image={image} />
+            <SongTags image={image} isBlocked={isBlocked} isOwner={isOwner} />
           </>
         )}
         {!isAudio && (!!image.tags?.length || isScanned) && (
@@ -1526,7 +1518,9 @@ function PostImage() {
             browsingLevel={nsfwLevel}
             size="lg"
             onClick={
-              !isBlocked ? () => openSetBrowsingLevelModal({ imageId: id, nsfwLevel }) : undefined
+              !isBlocked
+                ? () => openSetBrowsingLevelModal({ imageId: id, nsfwLevel, isOwner })
+                : undefined
             }
             className={!isBlocked ? 'cursor-pointer' : ''}
           />

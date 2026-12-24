@@ -14,9 +14,9 @@ import (
 // marker) and for an unheld one with settings: Node's own output for the rows of
 // hydrate.TestGallerySettingsWrittenAsNodeWritesThem, which asserts feed-go writes these same bytes.
 const (
-	writtenHeld   = `{"hiddenTags":[{"id":9001,"name":"anime"},{"id":9002,"name":"nsfw \"x\""}],"hiddenUsers":[{"id":1201,"username":"hidden_one"}],"hiddenImages":{"6001":[8099]},"level":3,"pinnedPosts":{"9":[2],"10":[3]},"creatorHiddenUserIds":[1301,1302],"sfwHeld":true}`
+	writtenHeld   = `{"hiddenTags":[{"id":9001,"name":"anime"},{"id":9002,"name":"nsfw \"x\""}],"hiddenUsers":[{"id":1201,"username":"hidden_one"}],"hiddenImages":{"6001":[8099]},"level":3,"pinnedPosts":{"9":[2],"10":[3]},"hiddenPosts":{},"creatorHiddenUserIds":[1301,1302],"sfwHeld":true}`
 	writtenNone   = `{"none":true,"hiddenTags":[],"hiddenUsers":[],"hiddenImages":{},"pinnedPosts":{}}`
-	writtenUnheld = `{"hiddenTags":[],"hiddenUsers":[{"id":1202,"username":null}],"hiddenImages":null,"level":1,"pinnedPosts":{},"creatorHiddenUserIds":[],"sfwHeld":false}`
+	writtenUnheld = `{"hiddenTags":[],"hiddenUsers":[{"id":1202,"username":null}],"hiddenImages":null,"level":1,"pinnedPosts":{},"hiddenPosts":{},"creatorHiddenUserIds":[],"sfwHeld":false}`
 )
 
 // A written-back entry is a hit this service's reader serves (not a `gallery-settings-stale` rebuild):

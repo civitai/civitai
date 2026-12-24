@@ -92,7 +92,15 @@ function wireError(path: string, message: string) {
 export type WireViewer = { id: number; username: string };
 
 /** The provider stack `_app` mounts, cut to what a signed-in page needs. */
-export function renderWithTrpcWire(
+export function renderWithTrpcWire(...args: Parameters<typeof trpcWireTree>) {
+  return render(trpcWireTree(...args));
+}
+
+/**
+ * `renderWithTrpcWire`'s tree as an element, for a test that renders it itself (`renderToString`,
+ * then `hydrateRoot`, as the server and the client do).
+ */
+export function trpcWireTree(
   ui: React.ReactElement,
   {
     viewer,
@@ -145,5 +153,5 @@ export function renderWithTrpcWire(
     );
   });
 
-  return render(<Root />);
+  return <Root />;
 }

@@ -20,9 +20,8 @@ import '../../../../test/component-setup';
 
 /**
  * A song in the real `ImageDetail2`, its children probes (the mock set of
- * `ImageDetail2.clientOnlySections.browser.test.tsx`): with the `music` flag, the cover-tinted stage,
- * Up next and the More-from card join the existing action row, whose Remix follows the song's own
- * `allowRemix`; without it the page is today's image page.
+ * `ImageDetail2.clientOnlySections.browser.test.tsx`): the cover-tinted stage, Up next and the
+ * More-from card join the existing action row, whose Remix follows the song's own `allowRemix`.
  */
 
 const song = (metadata: Record<string, unknown>) => ({
@@ -45,7 +44,6 @@ const song = (metadata: Record<string, unknown>) => ({
 });
 
 const state = vi.hoisted(() => ({
-  music: true,
   show: true,
   image: null as unknown,
   // The real carousel and stage, for layout; a probe otherwise.
@@ -62,6 +60,7 @@ const state = vi.hoisted(() => ({
   late: false,
   lyrics: [] as { t: number | null; text: string }[],
   viewer: null as { id: number; isModerator?: boolean } | null,
+  meta: null as Record<string, unknown> | null,
 }));
 
 vi.mock('~/utils/trpc', async (importOriginal) => ({
@@ -117,7 +116,7 @@ vi.mock('~/hooks/useCurrentUser', async (o) => ({
 }));
 vi.mock('~/providers/FeatureFlagsProvider', async (o) => ({
   ...(await o<object>()),
-  useFeatureFlags: () => ({ music: state.music }),
+  useFeatureFlags: () => ({}),
 }));
 vi.mock('~/providers/BrowserSettingsProvider', async (o) => ({
   ...(await o<object>()),
@@ -219,7 +218,10 @@ vi.mock('~/components/LoginRedirect/LoginRedirect', async (o) => ({
   LoginRedirect: stub,
 }));
 vi.mock('~/components/Gated/Gated', () => ({
-  Gated: ({ children }: { children: ReactNode }) => <>{children}</>,
+  Gated: ({ children, meta }: { children: ReactNode; meta: Record<string, unknown> }) => {
+    state.meta = meta;
+    return <>{children}</>;
+  },
 }));
 vi.mock('~/components/ImageGuard/ImageGuard2', async (o) => {
   function ImageGuard2({ children }: { children: (safe: boolean) => ReactNode }) {
@@ -379,7 +381,6 @@ function renderDetail(
 
 beforeEach(async () => {
   await page.viewport(1440, 900);
-  state.music = true;
   state.show = true;
   state.image = song({});
   state.realCarousel = false;
@@ -428,6 +429,29 @@ describe('a song in the image detail view', () => {
     expect(document.querySelector('[data-testid="remix-menu"]')).toBeNull();
   });
 
+  test('names the song and its creator in the head, and previews its own card', async () => {
+    await renderDetail();
+    await expect.element(page.getByTestId('reactions')).toBeInTheDocument();
+    expect(state.meta).toMatchObject({
+      title: 'Midnight Arcade by neonwave | Civitai Music',
+      linkPreview: { title: 'Midnight Arcade by neonwave' },
+      ogEndpoint: '/api/og?type=song&id=1',
+      canonical: '/images/1',
+    });
+    expect(state.meta?.images).toBeUndefined();
+    expect(state.meta?.schema).toBeUndefined();
+  });
+
+  test('keeps a mature song’s title off its link preview', async () => {
+    state.image = { ...song({}), nsfwLevel: 4 };
+    await renderDetail();
+    await expect.element(page.getByTestId('reactions')).toBeInTheDocument();
+    expect(state.meta).toMatchObject({
+      title: 'Midnight Arcade by neonwave | Civitai Music',
+      linkPreview: { title: 'Song by neonwave' },
+    });
+  });
+
   test('downloads under the song’s title', async () => {
     state.image = song({ title: 'Midnight Arcade' });
     await renderDetail();
@@ -460,17 +484,6 @@ describe('a song in the image detail view', () => {
     state.image = { ...song({}), type: 'image' };
     await renderDetail();
     await expect.element(page.getByTestId('sticker-bar')).toBeInTheDocument();
-  });
-
-  test('is today’s image page while the music flag is off', async () => {
-    state.music = false;
-    await renderDetail();
-    await expect.element(page.getByTestId('reactions')).toBeInTheDocument();
-    await expect.element(page.getByTestId('sticker-bar')).toBeInTheDocument();
-    expect(document.querySelector('[data-testid="song-backdrop"]')).toBeNull();
-    expect(document.querySelector('[data-testid="song-up-next"]')).toBeNull();
-    expect(document.querySelector('[data-testid="song-more-from"]')).toBeNull();
-    await expect.element(page.getByTestId('remix-gallery')).toBeInTheDocument();
   });
 });
 

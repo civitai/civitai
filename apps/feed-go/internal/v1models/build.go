@@ -175,11 +175,25 @@ type Config struct {
 	// AnswerIDs is FEED_GO_V1_MODELS_ANSWER_IDS: an `ids` part Number() reads as NaN is answered with
 	// the 400 instead of falling back (`v1-models-ids`). A part Number() reads as a number that is not
 	// plain decimal digits (an empty part, a sign, an exponent, a fraction) falls back as
-	// `v1-models-ids-number`.
+	// `v1-models-ids-number`. A part the database refuses as getModelsRaw binds it (an integer outside
+	// int4) is answered with the app's 500 where the statement would run (ErrIDsRefused) instead of
+	// `v1-models-ids-db-error`.
 	AnswerIDs bool
 	// AnswerQuery is FEED_GO_V1_MODELS_ANSWER_QUERY: a repeated `query` (the schema's 400) and a text
 	// query with `page` (the handler's own 400) are answered instead of falling back (`v1-models-query`).
 	AnswerQuery bool
+	// AnswerSearchBusy is FEED_GO_V1_MODELS_ANSWER_SEARCH_BUSY: a text query whose search this
+	// service's guard refused before making it (ErrSearchRejected: the circuit open, the concurrency cap
+	// reached) is answered with the handler's transient-search 503 (nodeanswer.V1ModelsSearchOverloaded)
+	// instead of handed back as `v1-models-query`. The Node handler is deleted (civitai#11218), so the
+	// hand-back only reaches its forwarder, which sends the request here again.
+	AnswerSearchBusy bool
+	// ServeFavoritesMissing is FEED_GO_V1_MODELS_SERVE_FAVORITES_MISSING: a `favorites` list whose
+	// Article or Model bookmark collection the replica lacks (ErrFavoritesMissing) is answered as the
+	// handler answered it once getUserBookmarkCollections had created them (favoritesMissing), WITHOUT
+	// that write: this service writes nothing there. It reads the Primary for the Model collection the
+	// app's ensureBookmarkCollection reads first; without a Primary the request still falls back.
+	ServeFavoritesMissing bool
 	// ServeQueryCursor is FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR: a text query's cursor Number() reads as
 	// NaN or as a negative integer is the search offset 0, as resolveModelSearchIds reads it, instead of
 	// falling back (`v1-models-query`); any other cursor that is not plain digits falls back as
@@ -559,6 +573,11 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 	text, args, err := RawQuery(in)
 	if err != nil {
 		return nil, "", 0, err
+	}
+	if in.IDsRefused {
+		// The database refuses the statement as Node binds it: after the cursor's 400 (RawQuery), in
+		// place of the statement.
+		return nil, "", 0, ErrIDsRefused()
 	}
 	maps, err := queryRows(ctx, d.DB, text, args...)
 	if err != nil {

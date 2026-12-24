@@ -17,6 +17,8 @@ import type * as Trpc from '~/utils/trpc';
 import { ImagesInfiniteContent } from '~/components/Image/Infinite/ImagesInfinite';
 import type { SearchUpload } from '~/components/Search/ImageSearchUpload/search-upload.store';
 import { useSearchUploadStore } from '~/components/Search/ImageSearchUpload/search-upload.store';
+import { imageSearchUploadSearchSchema } from '~/server/schema/semantic-image-search.schema';
+import { MediaType } from '~/shared/utils/prisma/enums';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
 
@@ -33,6 +35,7 @@ const state = vi.hoisted(() => ({
   features: {} as Record<string, boolean>,
   periodWrites: [] as unknown[],
   feedIds: [1, 2, 3],
+  feedExtra: {} as Record<string, unknown>,
 }));
 
 // The saved feed filters: a store the fake `useFiltersContext` reads and writes, so a write lands
@@ -126,7 +129,11 @@ vi.mock('~/components/Image/image.utils', async (importOriginal) => ({
   useQueryImages: (filters: { include?: string[] }, options: { enabled?: boolean }) => {
     state.feedEnabled.push(options.enabled);
     if (options.enabled) state.feedIncludes.push(filters.include);
-    return { ...result(state.feedIds), debugRetryActive: false, debugDelayMs: 0 };
+    return {
+      ...result(state.feedIds, state.feedExtra),
+      debugRetryActive: false,
+      debugDelayMs: 0,
+    };
   },
 }));
 vi.mock('~/utils/trpc', async (importOriginal) => ({
@@ -179,6 +186,14 @@ vi.mock('~/components/MasonryColumns/MasonryColumnsVirtual', async (importOrigin
 const searches = () => state.searchCalls.filter((call) => call.enabled);
 const lastSearchInput = () => searches().at(-1)?.input;
 
+const MODERATOR = { id: 990000001, isModerator: true };
+const UPLOAD_ID = '6f1c2a4e-1d2b-4c3d-9e8f-0a1b2c3d4e5f';
+const UPLOAD_URL = 'https://orchestration.civitai.com/v2/consumer/blobs/blob-1?sig=s';
+const base = { id: 1, userId: MODERATOR.id, fileName: 'fox.png', previewUrl: '' };
+const ready: SearchUpload = { ...base, step: 'ready', uploadId: UPLOAD_ID, url: UPLOAD_URL };
+const dropped = (upload: SearchUpload) => useSearchUploadStore.setState({ upload });
+const uploadSearches = () => uploadSearch.calls.filter((call) => call.enabled);
+
 describe('ImagesInfinite with a search', () => {
   beforeEach(() => {
     state.searchFails = false;
@@ -189,9 +204,16 @@ describe('ImagesInfinite with a search', () => {
     state.feedIncludes = [];
     state.features = {};
     state.periodWrites = [];
+    state.feedExtra = {};
     savedFilters.reset();
     localStorage.clear();
-    useRouter().query = { query: 'red dragon' };
+    const router = useRouter();
+    const previousPath = router.pathname;
+    router.query = { query: 'red dragon' };
+    return () => {
+      router.pathname = previousPath;
+      useSearchUploadStore.setState({ upload: null });
+    };
   });
 
   test('shows the matches and keeps the plain feed switched off', async () => {
@@ -203,10 +225,16 @@ describe('ImagesInfinite with a search', () => {
     expect(state.feedEnabled.at(-1)).toBe(false);
   });
 
-  test.each(['feed', 'search'] as const)(
+  test.each(['feed', 'search', 'upload search'] as const)(
     'only requests creator avatars when opted in on the %s',
     async (mode) => {
       useRouter().query = mode === 'search' ? { query: 'red dragon' } : {};
+      if (mode === 'upload search') {
+        useRouter().pathname = '/images';
+        state.features = { feedSearch: true, moreLikeThis: true, imageSearchUpload: true };
+        uploadSearch.calls = [];
+        dropped(ready);
+      }
       const store = createContentSettingsStore({
         browsingLevel: 1,
         domain: 'blue',
@@ -219,20 +247,31 @@ describe('ImagesInfinite with a search', () => {
         eventPointPops: 'active',
         preferredBaseModels: [],
       });
-      const avatarRequested = () =>
-        mode === 'search'
-          ? (lastSearchInput() as { includeProfilePictures?: boolean } | undefined)
-              ?.includeProfilePictures === true
-          : state.feedIncludes.at(-1)?.includes('profilePictures') === true;
+      const avatarRequested = () => {
+        if (mode === 'feed') return state.feedIncludes.at(-1)?.includes('profilePictures') === true;
+        if (mode === 'upload search')
+          return (
+            imageSearchUploadSearchSchema.parse(uploadSearches().at(-1)?.input)
+              .includeProfilePictures === true
+          );
+        return (
+          (lastSearchInput() as { includeProfilePictures?: boolean } | undefined)
+            ?.includeProfilePictures === true
+        );
+      };
 
       renderWithProviders(
         <BrowsingSettingsContext.Provider value={store}>
-          <ImagesInfiniteContent searchable creatorAttribution />
-        </BrowsingSettingsContext.Provider>
+          <ImagesInfiniteContent
+            searchable
+            creatorAttribution
+            filters={{ types: [MediaType.image] }}
+          />
+        </BrowsingSettingsContext.Provider>,
+        mode === 'upload search' ? { user: MODERATOR } : undefined
       );
-      await expect
-        .element(page.getByText(mode === 'search' ? 'image 101' : 'image 1', { exact: true }))
-        .toBeVisible();
+      const resultId = { feed: 1, search: 101, 'upload search': 201 }[mode];
+      await expect.element(page.getByText(`image ${resultId}`, { exact: true })).toBeVisible();
       expect(avatarRequested()).toBe(false);
 
       await act(() => store.getState().setState({ showGalleryCreators: true }));
@@ -395,15 +434,8 @@ describe('ImagesInfinite with a search', () => {
 });
 
 describe('ImagesInfinite with an image dropped to search', () => {
-  const MODERATOR = { id: 990000001, isModerator: true };
-  const UPLOAD_ID = '6f1c2a4e-1d2b-4c3d-9e8f-0a1b2c3d4e5f';
-  const UPLOAD_URL = 'https://orchestration.civitai.com/v2/consumer/blobs/blob-1?sig=s';
-  const base = { id: 1, userId: MODERATOR.id, fileName: 'fox.png', previewUrl: '' };
-  const ready: SearchUpload = { ...base, step: 'ready', uploadId: UPLOAD_ID, url: UPLOAD_URL };
-  const dropped = (upload: SearchUpload) => useSearchUploadStore.setState({ upload });
   const renderFeed = () =>
     renderWithProviders(<ImagesInfiniteContent searchable />, { user: MODERATOR });
-  const uploadSearches = () => uploadSearch.calls.filter((call) => call.enabled);
 
   beforeEach(() => {
     state.searchCalls = [];
@@ -592,5 +624,36 @@ describe('ImagesInfinite with pinned images', () => {
     await expect.element(page.getByText('image 101')).toBeVisible();
     expect(page.getByText('image 9').query()).toBeNull();
     expect(page.getByText('pinned header').query()).toBeNull();
+  });
+});
+
+describe('ImagesInfinite before its first images', () => {
+  beforeEach(() => {
+    state.feedIds = [1, 2, 3];
+    state.feedExtra = {};
+    state.features = {};
+    useRouter().query = {};
+  });
+
+  // A first page that has landed while the hidden preferences are still loading has nothing to
+  // show yet. Drawing the grid then puts its load-more spinner on screen, where it fetches the
+  // next page and jumps away once the images arrive.
+  test('waits on a single spinner, not an empty grid, while hidden preferences load', async () => {
+    state.feedIds = [];
+    state.feedExtra = { hasNextPage: true, isFetching: false, isLoading: true };
+
+    renderWithProviders(<ImagesInfiniteContent />);
+
+    await expect.poll(() => document.querySelectorAll('.mantine-Loader-root').length).toBe(1);
+    expect(document.querySelector('ul')).toBeNull();
+  });
+
+  test('draws the grid with its load-more spinner once the images are in', async () => {
+    state.feedExtra = { hasNextPage: true };
+
+    renderWithProviders(<ImagesInfiniteContent />);
+
+    await expect.element(page.getByText('image 1', { exact: true })).toBeVisible();
+    expect(document.querySelectorAll('.mantine-Loader-root')).toHaveLength(1);
   });
 });

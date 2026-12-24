@@ -15,9 +15,7 @@ import { getVisibleSongIds } from '~/server/services/image-visibility.service';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { submitWorkflowWithRetry } from '~/server/services/orchestrator/workflows';
 import { withDistributedLock } from '~/server/utils/distributed-lock';
-import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { isAllowedImageScanUrl, normalizeImageScanUrl } from '~/server/utils/image-scan-url';
-import { SONGS_UNAVAILABLE_MESSAGE } from '~/shared/form-graph/generation/audio/song-metadata';
 
 const LOG_NAME = 'song-peaks';
 // Bounded wait: past this the viewer decodes the audio itself, and the next request reads the
@@ -51,7 +49,6 @@ export async function getSongPeaks({
   viewer: SongPeaksViewer;
 }): Promise<number[]> {
   const visible = await getVisibleSongIds({ ids: [id], viewer });
-  if (!visible) throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
   const song = visible.has(id)
     ? await dbRead.image.findUnique({
         where: { id },

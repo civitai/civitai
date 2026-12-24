@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
-import { getEcosystemStates } from '~/shared/form-graph/generation/ecosystem-gates';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
+import { getSurfaceStates } from '~/shared/form-graph/generation/surface-gates';
 import type { GenerationCtx } from '~/shared/generation/context';
 import type { GenerationHandlerCtx, GenerationData } from '../../orchestration-new.service';
 import type * as FliptClient from '~/server/flipt/client';
@@ -22,6 +24,7 @@ import { flux3VersionIds } from '~/shared/form-graph/generation/image/flux3.grap
 import { geminiOmniVersionIds } from '~/shared/form-graph/generation/video/gemini-omni.graph';
 import { createFlux3VideoInput } from '../flux3-video.handler';
 import { createFormGraphStepInput } from '../index';
+import { versionIdsInStepInputs } from '../../step-input-versions';
 
 /**
  * What each handler actually puts on the wire, asserted absolutely.
@@ -47,8 +50,11 @@ const BASE: GenerationCtx = {
   gateRules: [],
 };
 
+/** A fake of the resolved AIR map: every version resolves to `air(id)`. */
+const airMap = (air: (id: number) => string) => ({ get: air, getOrThrow: air });
+
 const ctx = {
-  airs: { getOrThrow: (id: number) => `urn:air:test:${id}` },
+  airs: airMap((id) => `urn:air:test:${id}`),
   user: { id: 1, isModerator: false, isMember: false },
   baseStepIndex: 0,
 } as unknown as GenerationHandlerCtx;
@@ -65,11 +71,12 @@ const IMAGE2 = { url: 'https://example.com/b.png', width: 1216, height: 832 };
  * assertion about whatever answered instead, which still passes.
  */
 async function dispatch({
-  expectEcosystem,
+  expectSurface,
   expectWorkflow,
   expectFlags,
   gateRules,
   isMember = false,
+  airs,
   ...input
 }: Record<string, unknown>) {
   const ext = {
@@ -77,14 +84,16 @@ async function dispatch({
     flags: { ...BASE.flags, ...(expectFlags as object) } as GenerationCtx['flags'],
     gateRules: (gateRules as GenerationCtx['gateRules']) ?? BASE.gateRules,
   };
-  const parsed = generationHub.parse(input, ext);
+  const selection = normalizeSelection(input);
+  const parsed = generationHub.parse(selection, ext);
   if (!parsed.success) throw new Error(`parse failed: ${JSON.stringify(parsed.errors)}`);
 
-  const parsedEco = (parsed.data as { ecosystem?: string }).ecosystem;
-  if (parsedEco !== (expectEcosystem ?? input.ecosystem))
+  const parsedSurface = (parsed.data as { surface?: string }).surface;
+  const labelled = expectSurface ?? getSurfaceKeyFor(selection.baseModel as string | undefined);
+  if (!labelled || parsedSurface !== labelled)
     throw new Error(
-      `case labeled ${String(input.ecosystem)} parsed to ${String(
-        parsedEco
+      `case labeled ${String(input.ecosystem)} parsed to surface ${String(
+        parsedSurface
       )} — redirected, not testing the named handler`
     );
 
@@ -98,6 +107,7 @@ async function dispatch({
 
   return createFormGraphStepInput(parsed.data as GenerationData, {
     ...ctx,
+    ...(airs ? { airs: airs as GenerationHandlerCtx['airs'] } : {}),
     user: { ...ctx.user, isMember: isMember as boolean },
   });
 }
@@ -506,7 +516,7 @@ describe('seedream.handler', () => {
   ];
   const modelMeta = (gateRules: GenerationCtx['gateRules']) => {
     const store = generationHub.createStore({ ext: { ...BASE, gateRules } });
-    store.set({ workflow: 'txt2img', ecosystem: 'Seedream' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'Seedream' }));
     return store.getField('model')?.meta as {
       versions?: { options: { label: string; value: number; newUntil?: Date }[] };
       defaultModelId?: number;
@@ -568,7 +578,7 @@ describe('seedream.handler', () => {
   // Like v5.0-pro, v5.5 is offered at 2K only, with no 2K/4K toggle.
   it('v5.5 has no resolution toggle and sends 2K sizes', async () => {
     const store = generationHub.createStore({ ext: BASE });
-    store.set({ workflow: 'txt2img', ecosystem: 'Seedream' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'Seedream' }));
     expect(store.getField('resolution')).toBeNull();
     // the toggle exists for v4.5, so the null above is about v5.5
     store.set({
@@ -682,12 +692,12 @@ describe('gemini-omni.handler', () => {
   // first/last frame (two).
   it('refuses reference to video with fewer than three images', () => {
     const parsed = generationHub.parse(
-      {
+      normalizeSelection({
         workflow: 'img2vid:ref2vid',
         ecosystem: 'GeminiOmni',
         prompt: 'a cat',
         images: [IMAGE, IMAGE2],
-      },
+      }),
       BASE
     );
     expect(parsed.success).toBe(false);
@@ -793,12 +803,12 @@ describe('minimax-h3-image.handler', () => {
       Array.from({ length: n }, (_, i) => ({ ...IMAGE, url: `https://example.com/${i}.png` }));
     const parse = (n: number) =>
       generationHub.parse(
-        {
+        normalizeSelection({
           workflow: 'img2img:edit',
           ecosystem: 'MiniMaxH3Image',
           prompt: 'a cat',
           images: images(n),
-        },
+        }),
         BASE
       );
     const sixteen = parse(16);
@@ -810,18 +820,22 @@ describe('minimax-h3-image.handler', () => {
   });
 
   it('a hiding gate rule takes it out of the picker, and a submission naming it never reaches it', () => {
-    const input = { workflow: 'txt2img', ecosystem: 'MiniMaxH3Image', prompt: 'a cat' };
-    const ecosystemOf = (ext: GenerationCtx) => {
+    const input = normalizeSelection({
+      workflow: 'txt2img',
+      ecosystem: 'MiniMaxH3Image',
+      prompt: 'a cat',
+    });
+    const surfaceOf = (ext: GenerationCtx) => {
       const parsed = generationHub.parse(input, ext);
-      return parsed.success ? (parsed.data as { ecosystem: string }).ecosystem : undefined;
+      return parsed.success ? (parsed.data as { surface: string }).surface : undefined;
     };
-    expect(ecosystemOf(BASE)).toBe('MiniMaxH3Image');
-    expect(ecosystemOf({ ...BASE, gateRules: GATED })).not.toBe('MiniMaxH3Image');
+    expect(surfaceOf(BASE)).toBe('MiniMaxH3Image');
+    expect(surfaceOf({ ...BASE, gateRules: GATED })).not.toBe('MiniMaxH3Image');
 
-    expect(getEcosystemStates('txt2img', BASE).compatibleEcosystems).toContain('MiniMaxH3Image');
-    const gated = getEcosystemStates('txt2img', { ...BASE, gateRules: GATED });
-    expect(gated.compatibleEcosystems).not.toContain('MiniMaxH3Image');
-    expect(gated.hiddenEcosystems).toContain('MiniMaxH3Image');
+    expect(getSurfaceStates('txt2img', BASE).compatibleSurfaces).toContain('MiniMaxH3Image');
+    const gated = getSurfaceStates('txt2img', { ...BASE, gateRules: GATED });
+    expect(gated.compatibleSurfaces).not.toContain('MiniMaxH3Image');
+    expect(gated.hiddenSurfaces).toContain('MiniMaxH3Image');
   });
 });
 
@@ -1055,7 +1069,9 @@ describe('hi-dream-o1.handler', () => {
 
   it('a saved 1K comes back on returning from edit to txt2img', () => {
     const store = generationHub.createStore({ ext: BASE });
-    store.set({ workflow: 'txt2img', ecosystem: 'HiDream-O1', prompt: 'a cat' });
+    store.set(
+      normalizeSelection({ workflow: 'txt2img', ecosystem: 'HiDream-O1', prompt: 'a cat' })
+    );
     store.set({ resolution: '1K' });
     const resolution = () => (store.getSnapshot().state as { resolution?: string }).resolution;
 
@@ -1275,7 +1291,7 @@ describe('moss-image.handler', () => {
       quantity: 2,
     });
     expect((firstInput(steps) as { loras?: unknown }).loras).toEqual({ 'urn:air:test:111': 0.8 });
-    expect(firstInput(steps)).not.toHaveProperty('diffusionModel');
+    expect(firstInput(steps)).toHaveProperty('diffusionModel', 'urn:air:test:3409867');
   });
 
   it('a creator checkpoint reaches the orchestrator as diffusionModel', async () => {
@@ -1318,25 +1334,39 @@ describe('moss-image.handler', () => {
       steps: 40,
       cfgScale: 3,
     });
-    expect(firstInput(steps)).not.toHaveProperty('diffusionModel');
+    expect(firstInput(steps)).toHaveProperty('diffusionModel', 'urn:air:test:3409868');
+  });
+
+  // The user picked another file of the official version (docs/features/paid-model-loading.md,
+  // "The user's pick"); `model` alone would load the default weights.
+  it('the Base version pinned to another file sends that file as diffusionModel', async () => {
+    const pinned = 'urn:air:mossimage:diffusionmodel:civitai:3005406@3409868+3301907';
+    const steps = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'MossImage',
+      model: { id: 3409868, baseModel: 'MOSS Image' },
+      prompt: 'a cat',
+      airs: airMap(() => pinned),
+    });
+    expect(firstInput(steps)).toMatchObject({ model: 'base', diffusionModel: pinned });
   });
 });
 
 describe('the dispatcher itself', () => {
   // A new family added without a case arm must not fall through to whatever the switch
   // ends on. This string is the only thing standing between that and a silent mis-route.
-  it('an unknown ecosystem is a loud error, not a silent fallthrough', async () => {
+  it('an unknown surface is a loud error, not a silent fallthrough', async () => {
     await expect(
       createFormGraphStepInput(
         {
           workflow: 'txt2img',
-          ecosystem: 'NotAnEcosystem',
+          surface: 'NotASurface',
           prompt: 'a cat',
           seed: 42,
         } as unknown as GenerationData,
         ctx
       )
-    ).rejects.toThrow(/no handler for ecosystem/);
+    ).rejects.toThrow(/no handler for surface "NotASurface"/);
   });
 });
 
@@ -1808,7 +1838,7 @@ describe('qwen 2.1', () => {
     expect(firstInput(steps)).not.toHaveProperty('images');
     expect(firstInput(steps)).not.toHaveProperty('resolution');
     // The hosted default is what `model: '2.1'` already means to the orchestrator.
-    expect(firstInput(steps)).not.toHaveProperty('diffusionModel');
+    expect(firstInput(steps)).toHaveProperty('diffusionModel', 'urn:air:test:3352534');
   });
 
   it('sends ten references and resolution without read-only edit dimensions', async () => {
@@ -1838,7 +1868,7 @@ describe('qwen 2.1', () => {
     });
     expect(firstInput(steps)).not.toHaveProperty('width');
     expect(firstInput(steps)).not.toHaveProperty('height');
-    expect(firstInput(steps)).not.toHaveProperty('diffusionModel');
+    expect(firstInput(steps)).toHaveProperty('diffusionModel', 'urn:air:test:3352534');
   });
 
   // Fed straight to the dispatcher, bypassing `parse`: the picker is model-locked, so the
@@ -1847,7 +1877,8 @@ describe('qwen 2.1', () => {
   it('names a non-default checkpoint as diffusionModel', async () => {
     const data = {
       workflow: 'txt2img',
-      ecosystem: 'Qwen21',
+      surface: 'Qwen21',
+      baseModel: 'Qwen 2.1',
       prompt: 'a teapot',
       seed: 42,
       resolution: '1K',
@@ -1858,6 +1889,28 @@ describe('qwen 2.1', () => {
     const steps = await createFormGraphStepInput(data, ctx);
     expect(firstInput(steps)).toMatchObject({ diffusionModel: 'urn:air:test:424242' });
   });
+
+  it.each(['txt2img', 'img2img:edit'])(
+    'runs Qwen 2.1 Turbo as the 2.1-turbo build, with its checkpoint, for %s',
+    async (workflow) => {
+      const steps = await dispatch({
+        workflow,
+        baseModel: 'Qwen 2.1 Turbo',
+        prompt: 'a teapot',
+        seed: 42,
+        aspectRatio: '1:1',
+        images: [IMAGE],
+        cfgScale: 1.5,
+      });
+      expect(firstInput(steps)).toMatchObject({
+        engine: 'comfy',
+        ecosystem: 'qwen',
+        model: '2.1-turbo',
+        cfgScale: 1.5,
+        diffusionModel: expect.stringMatching(/^urn:air:/),
+      });
+    }
+  );
 });
 
 describe('wan v2.2', () => {
@@ -1881,6 +1934,101 @@ describe('wan v2.2', () => {
     } finally {
       wan22MultiStep = false;
     }
+  });
+});
+
+// These handlers name a hosted build in `model` and send the checkpoint's AIR as diffusionModel;
+// a picked file is the `+<fileId>` form of it (docs/features/paid-model-loading.md, "The user's pick").
+describe('a picked file on a build-naming handler', () => {
+  const pinned = airMap((id) => `urn:air:test:checkpoint:civitai:1@${id}+77`);
+  const unpinned = airMap((id) => `urn:air:test:checkpoint:civitai:1@${id}`);
+  const ar = { value: '1:1', width: 1024, height: 1024 };
+
+  it.each([
+    [
+      'Krea 2 official',
+      {
+        workflow: 'txt2img',
+        ecosystem: 'Krea2',
+        prompt: 'a cat',
+        model: { id: 3072332, baseModel: 'Krea 2 Turbo' },
+      },
+    ],
+    [
+      'Qwen 2.1 default',
+      {
+        workflow: 'txt2img',
+        ecosystem: 'Qwen21',
+        prompt: 'a cat',
+        resolution: '1K',
+        aspectRatio: ar,
+      },
+    ],
+    ['Boogu', { workflow: 'txt2img', ecosystem: 'Boogu', prompt: 'a cat' }],
+    ['Ernie', { workflow: 'txt2img', ecosystem: 'Ernie', prompt: 'a cat', aspectRatio: ar }],
+    ['Lens', { workflow: 'txt2img', ecosystem: 'Lens', prompt: 'a cat', aspectRatio: ar }],
+    ['LTXV 2.3', { workflow: 'txt2vid', ecosystem: 'LTXV23', prompt: 'a cat' }],
+    ['LTXV 2.5', { workflow: 'txt2vid', ecosystem: 'LTXV25', prompt: 'a cat' }],
+    [
+      'LTXV 2.5 first-last frame',
+      {
+        workflow: 'img2vid:first-last',
+        ecosystem: 'LTXV25',
+        prompt: 'a cat',
+        images: [IMAGE, IMAGE2],
+      },
+    ],
+  ])('%s sends the checkpoint, picked file or not', async (_, input) => {
+    const withPick = await dispatch({ ...input, airs: pinned });
+    expect(firstInput(withPick)).toMatchObject({ diffusionModel: expect.stringMatching(/\+77$/) });
+
+    const withoutPick = await dispatch({ ...input, airs: unpinned });
+    expect(firstInput(withoutPick)).toMatchObject({
+      diffusionModel: expect.stringMatching(/@\d+$/),
+    });
+  });
+});
+
+describe('versionIdsInStepInputs, on what each handler sends', () => {
+  // A pick applies only where a step input names the checkpoint; elsewhere the version names a
+  // build or a provider model, and nothing on the wire would carry the picked file.
+  async function usesCheckpoint(input: Record<string, unknown>) {
+    const selection = normalizeSelection(input);
+    const parsed = generationHub.parse(selection, BASE);
+    if (!parsed.success) throw new Error(`parse failed: ${JSON.stringify(parsed.errors)}`);
+    const data = parsed.data as GenerationData & { surface?: string; model?: { id: number } };
+    expect(data.surface).toBe(getSurfaceKeyFor(selection.baseModel as string | undefined));
+    if (input.model) expect(data.model?.id).toBe((input.model as { id: number }).id);
+    // Every version resolves to a civitai AIR, as the orchestrator echoes the step input back.
+    const air = (id: number) => `urn:air:sdxl:checkpoint:civitai:1@${id}`;
+    const steps = await createFormGraphStepInput(data, {
+      ...ctx,
+      airs: airMap(air),
+    } as unknown as GenerationHandlerCtx);
+    return versionIdsInStepInputs(steps).has(data.model?.id ?? 0);
+  }
+
+  it.each([
+    ['SDXL', { workflow: 'txt2img', ecosystem: 'SDXL' }],
+    ['Flux.1', { workflow: 'txt2img', ecosystem: 'Flux1' }],
+    ['Qwen 2.1', { workflow: 'txt2img', ecosystem: 'Qwen21' }],
+    ['Wan 2.1', { workflow: 'txt2vid', ecosystem: 'WanVideo14B_T2V' }],
+    ['MiniMax H3 comfy', { workflow: 'txt2vid', ecosystem: 'MiniMaxH3' }],
+  ])('applies on %s, whose job loads the checkpoint', async (_, input) => {
+    expect(await usesCheckpoint({ prompt: 'a cat', ...input })).toBe(true);
+  });
+
+  it.each([
+    ['Qwen', { workflow: 'txt2img', ecosystem: 'Qwen' }],
+    ['Flux.2 Klein 9B', { workflow: 'txt2img', ecosystem: 'Flux2Klein_9B' }],
+    ['Flux.3 Klein', { workflow: 'txt2img', ecosystem: 'Flux3Klein' }],
+    ['LTXV2', { workflow: 'txt2vid', ecosystem: 'LTXV2' }],
+    ['Ideogram', { workflow: 'txt2img', ecosystem: 'Ideogram' }],
+    ['YuE2', { workflow: 'txt2music', ecosystem: 'YuE2' }],
+    ['MiniMax Music 3', { workflow: 'txt2music', ecosystem: 'MiniMaxMusic3' }],
+    ['MiniMax H3 api', { workflow: 'txt2vid', ecosystem: 'MiniMaxH3', model: { id: 3183239 } }],
+  ])('does not apply on %s, whose job never loads the checkpoint', async (_, input) => {
+    expect(await usesCheckpoint({ prompt: 'a cat', ...input })).toBe(false);
   });
 });
 

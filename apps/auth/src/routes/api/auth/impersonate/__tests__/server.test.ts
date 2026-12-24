@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   setSessionCookie: vi.fn(),
   trackImpersonation: vi.fn(),
   isSystemAccountUser: vi.fn(),
+  writeActivePointer: vi.fn(),
 }));
 
 vi.mock('$app/environment', () => ({ dev: false }));
@@ -19,12 +20,14 @@ vi.mock('$lib/server/auth/session', () => ({
   mintUserSession: h.mintUserSession,
   setSessionCookie: h.setSessionCookie,
 }));
+vi.mock('$lib/server/auth/device', () => ({ writeActivePointer: h.writeActivePointer }));
 vi.mock('$lib/server/auth/users', () => ({ isSystemAccountUser: h.isSystemAccountUser }));
 vi.mock('$lib/server/auth/mod-activity', () => ({
   trackImpersonation: h.trackImpersonation,
 }));
 
 import { POST } from '../+server';
+import { SessionUserMismatchError } from '$lib/server/auth/session-user-check';
 
 const MOD = 100;
 const TARGET = 200;
@@ -69,10 +72,10 @@ describe('POST /api/auth/impersonate — moderator account state', () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ token: 'imp-token', userId: TARGET });
-    expect(h.mintUserSession).toHaveBeenCalledWith(
-      { id: TARGET },
-      { parent: MOD_SESSION, impersonatedBy: MOD }
-    );
+    expect(h.mintUserSession).toHaveBeenCalledWith({ id: TARGET }, TARGET, {
+      parent: MOD_SESSION,
+      impersonatedBy: MOD,
+    });
     expect(h.trackImpersonation).toHaveBeenCalledWith(MOD, TARGET, 'on');
     // The caller sets the returned token; the hub's own session stays the moderator's.
     expect(h.setSessionCookie).not.toHaveBeenCalled();
@@ -98,6 +101,14 @@ describe('POST /api/auth/impersonate — moderator account state', () => {
 
   it('401s with no session user', async () => {
     expect(await statusOf(makeEvent(undefined))).toBe(401);
+  });
+});
+
+describe('POST /api/auth/impersonate — the target record cannot be confirmed', () => {
+  it('answers 503 and mints nothing when the lookup refuses the record', async () => {
+    h.getOrProduceSessionUser.mockRejectedValueOnce(new SessionUserMismatchError());
+    expect(await statusOf(makeEvent(activeMod))).toBe(503);
+    expect(h.mintUserSession).not.toHaveBeenCalled();
   });
 });
 
@@ -130,5 +141,14 @@ describe('POST /api/auth/impersonate — from an impersonation session', () => {
     expect(await statusOf(makeEvent(activeMod, 300, ORIGINAL_MOD))).toBe(403);
     expect(h.mintUserSession).not.toHaveBeenCalled();
     expect(h.trackImpersonation).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/auth/impersonate: account pointer', () => {
+  it('entering view-as leaves the browser pointer alone', async () => {
+    const event = makeEvent(activeMod) as unknown as { cookies: unknown };
+    event.cookies = { get: (name: string) => (name === 'civ-device' ? 'device-1' : undefined) };
+    expect((await POST(event as never)).status).toBe(200);
+    expect(h.writeActivePointer).not.toHaveBeenCalled();
   });
 });

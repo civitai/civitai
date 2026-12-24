@@ -1,11 +1,11 @@
-import { Badge, Checkbox, Loader, Text } from '@mantine/core';
+import { Badge, Checkbox, Loader } from '@mantine/core';
 import { Menu } from '~/components/MantineOverlays';
 import {
-  IconAlertTriangle,
   IconCheck,
   IconDotsVertical,
   IconDownload,
   IconInfoCircle,
+  IconTrophy,
 } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
@@ -18,7 +18,7 @@ import {
   useIsSelected,
   useIsSelecting,
 } from '~/components/ImageGeneration/utils/generationImage.select';
-import { useIsOutputPosted } from '~/components/ImageGeneration/GeneratedRequestsProvider';
+import { useOutputPostState } from '~/components/ImageGeneration/GeneratedRequestsProvider';
 import { useUpdateImageStepMetadata } from '~/components/ImageGeneration/utils/generationRequestHooks';
 import { useInViewDynamic } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -27,6 +27,7 @@ import { imageGenerationDrawerZIndex } from '~/shared/constants/app-layout.const
 import { TextToImageQualityFeedbackModal } from '~/components/Modals/GenerationQualityFeedbackModal';
 import { useTourContext } from '~/components/Tours/ToursProvider';
 import { TwCard } from '~/components/TwCard/TwCard';
+import { GenerationFailedCard } from '~/components/ImageGeneration/GenerationFailedCard';
 import { GeneratedItemWorkflowMenu } from '~/components/generation_v2/GeneratedItemWorkflowMenu';
 import type { AudioBlob, ImageBlob, VideoBlob } from '~/shared/orchestrator/workflow-data';
 
@@ -40,6 +41,7 @@ export function GeneratedOutputWrapper({
   isLightbox,
   isActiveSlide,
   onOpen,
+  priority,
   children,
 }: {
   image: ImageBlob | VideoBlob | AudioBlob;
@@ -47,11 +49,13 @@ export function GeneratedOutputWrapper({
   isActiveSlide?: boolean;
   /** Opens the output full size; the lightbox, which renders these too, passes none. */
   onOpen?: () => void;
+  /** Render now instead of after the intersection observer's first report. */
+  priority?: boolean;
   children: (props: { onClick: () => void; onLoaded: () => void; loaded: boolean }) => ReactNode;
 }) {
   const step = image.step;
   const request = image.workflow;
-  const [ref, inView] = useInViewDynamic({ id: image.id });
+  const [ref, inView] = useInViewDynamic({ id: image.id, initialInView: priority || undefined });
   const selected = useIsSelected(image);
   const isSelecting = useIsSelecting();
   const [loaded, setLoaded] = useState(image.mediaType === 'audio');
@@ -78,7 +82,7 @@ export function GeneratedOutputWrapper({
   // current `metadata.output` data. Direct reads off `step.metadata.output` would
   // miss legacy workflows whose per-output state still lives under `images`.
   const outputMeta = image.outputMeta;
-  const posted = useIsOutputPosted(image.id);
+  const postState = useOutputPostState(image.id);
   const [state, setState] = useGeneratedItemStore({
     id: `${request.id}_${step.name}_${image.id}`,
     favorite: outputMeta?.favorite === true,
@@ -147,22 +151,7 @@ export function GeneratedOutputWrapper({
   if (!available && step.status === 'canceled') return <></>;
 
   // Step terminated but the blob never materialized — show an error card in the slot.
-  if (!image.available && image.errored) {
-    return (
-      <TwCard
-        className="flex flex-col items-center justify-center gap-2 border border-red-5 p-3"
-        style={{ aspectRatio }}
-      >
-        <IconAlertTriangle size={28} className="text-red-5" />
-        <Text c="red" fw="bold" align="center" size="sm">
-          Generation failed
-        </Text>
-        <Text c="dimmed" align="center" size="xs">
-          {`We couldn't complete your request at the moment, try again later`}
-        </Text>
-      </TwCard>
-    );
-  }
+  if (!image.available && image.errored) return <GenerationFailedCard aspectRatio={aspectRatio} />;
 
   // Still processing (no terminal state yet) — render nothing so the placeholder card above takes the slot.
   if (!image.available) return <></>;
@@ -171,9 +160,13 @@ export function GeneratedOutputWrapper({
     <TwCard
       ref={ref}
       className={clsx(
-        'max-w-full border',
-        isLightbox ? 'w-fit max-h-[calc(100vh-32px)]' : 'w-full self-start',
-        isLightbox && image.mediaType === 'audio' && 'w-full max-w-[512px]',
+        'border',
+        !isLightbox
+          ? 'w-full max-w-full self-start'
+          : image.mediaType === 'audio'
+          ? // a square that fits under the inner frame's max height
+            'w-[min(512px,100%,calc(100vh-76px))]'
+          : 'max-h-[calc(100vh-32px)] w-fit max-w-full',
         selected && 'ring-2 ring-blue-5/60'
       )}
     >
@@ -195,30 +188,37 @@ export function GeneratedOutputWrapper({
             })}
             {isLightbox && !loaded && <Loader className="absolute inset-0 m-auto" size="lg" />}
 
-            {!isLightbox && !image.blockedReason && (
-              <label className="absolute left-3 top-3" data-tour="gen:select">
-                <Checkbox
-                  className={classes.checkbox}
-                  checked={selected}
-                  onChange={(e) =>
-                    handleToggleSelect(
-                      e.target.checked,
-                      (e.nativeEvent as MouseEvent).shiftKey ?? false
-                    )
-                  }
-                />
-              </label>
-            )}
-            {posted && !image.blockedReason && (
-              <Badge
-                className="pointer-events-none absolute bottom-3 left-3"
-                color="green"
-                variant="filled"
-                size="sm"
-                leftSection={<IconCheck size={12} />}
-              >
-                Posted
-              </Badge>
+            {!image.blockedReason && (
+              // Top-left, beside the checkbox: a song's play button and a video's controls hold the bottom.
+              <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2">
+                {!isLightbox && (
+                  <label className="pointer-events-auto" data-tour="gen:select">
+                    <Checkbox
+                      className={classes.checkbox}
+                      checked={selected}
+                      onChange={(e) =>
+                        handleToggleSelect(
+                          e.target.checked,
+                          (e.nativeEvent as MouseEvent).shiftKey ?? false
+                        )
+                      }
+                    />
+                  </label>
+                )}
+                {postState && (
+                  <Badge
+                    color={postState === 'entered' ? 'yellow' : 'green'}
+                    variant="filled"
+                    size="sm"
+                    autoContrast
+                    leftSection={
+                      postState === 'entered' ? <IconTrophy size={12} /> : <IconCheck size={12} />
+                    }
+                  >
+                    {postState === 'entered' ? 'Entered' : 'Posted'}
+                  </Badge>
+                )}
+              </div>
             )}
             {!image.blockedReason && (
               <Menu zIndex={400} withinPortal {...menuSheet.menuProps}>

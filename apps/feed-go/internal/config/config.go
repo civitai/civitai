@@ -273,6 +273,28 @@ type Config struct {
 	// `user.checkNotifications` on the public route (DESIGN.md §35). Off, every request there is the
 	// `check-notifications-off` fallback, proxied to the Node app unchanged.
 	ServeCheckNotifications bool
+	// ServeLiveNow is FEED_GO_SERVE_LIVE_NOW (default off): compute `system.getLiveNow` on the public
+	// route (DESIGN.md §39). Off, every request there is the `live-now-off` fallback, proxied to the Node
+	// app unchanged.
+	ServeLiveNow bool
+	// ServeSiteStatus is FEED_GO_SERVE_SITE_STATUS (default off): compute `system.getSiteStatus` on the
+	// public route (DESIGN.md §39). Off, every request there is the `site-status-off` fallback.
+	ServeSiteStatus bool
+	// ServeBugLatest is FEED_GO_SERVE_BUG_LATEST (default off): compute `bug.getLatest` on the public route
+	// (DESIGN.md §39). Off, every request there is the `bug-latest-off` fallback.
+	ServeBugLatest bool
+	// ServeChatUnreadCount is FEED_GO_SERVE_CHAT_UNREAD_COUNT (default off): compute `chat.getUnreadCount`
+	// on the public route (DESIGN.md §41). Off, every request there is the `chat-unread-count-off`
+	// fallback.
+	ServeChatUnreadCount bool
+	// ServeDismissedAnnouncements is FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS (default off): compute
+	// `announcement.getDismissedAnnouncements` on the public route (DESIGN.md §41). Off, every request
+	// there is the `dismissed-announcements-off` fallback.
+	ServeDismissedAnnouncements bool
+	// ServeStickerCosmetics is FEED_GO_SERVE_STICKER_COSMETICS (default off): compute
+	// `cosmetic.getSticker` on the public route (DESIGN.md §40). Off, every request there is the
+	// `sticker-cosmetics-off` fallback.
+	ServeStickerCosmetics bool
 	// NotificationsEndpoint and NotificationsToken are NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN
 	// (the same vars as the Node app): the notification service user.checkNotifications reads its
 	// unread counts from, and its shared producer token. Only the count is ever called with them
@@ -531,6 +553,12 @@ type Config struct {
 	// whatever its value (feed.InfinitePorts.ClientKeys). Off, such a request is the
 	// `input-unknown-key` fallback, as before the port.
 	InfiniteServeInputClientKeys bool
+	// InfiniteServeOwnMediaTab is FEED_GO_INFINITE_SERVE_OWN_MEDIA_TAB (default off): compute the
+	// session viewer's own media tab in Newest or Oldest order (isOwnMediaTabRead) on the Postgres path,
+	// with their held, acceptableMinor, unrated and still-scanning images, sortAt order and row cursor
+	// (feed.InfinitePorts.OwnMediaTab). Off, such a request is the `infinite-own-media-tab` fallback, as
+	// before the port.
+	InfiniteServeOwnMediaTab bool
 	// InfiniteNullParity is FEED_GO_INFINITE_NULL_PARITY (default off): read an `image.getInfinite`
 	// input's JSON nulls as getInfiniteImagesSchema does (feed.InfiniteNullRefused): a null the
 	// schema refuses is the app's 400 BAD_REQUEST, answered here with this service's message once the
@@ -864,8 +892,7 @@ type Config struct {
 	// request the app certainly refuses (a malformed input envelope, an absent input, a model.getAll
 	// input its schema refuses, a credentialed caller from an origin the app does not accept) with the
 	// app's status and tRPC code and this service's own message, instead of handing it back. A
-	// malformed envelope is answered 400, as the app answers it, except a primitive `json` (the app's
-	// 500, measured: DESIGN.md §6.3.1). Like
+	// malformed envelope is answered 400, as the app answers it (DESIGN.md §6.3.1). Like
 	// FEED_GO_TRPC_ANSWER_ORIGIN, only in front of a production build of the app (its origin 401s; any
 	// other build accepts every origin).
 	TRPCAnswerMalformed bool
@@ -916,6 +943,11 @@ type Config struct {
 	// one process runs at once (auth.APIKeys.MaxFills; 0, unset or negative = auth.DefaultMaxKeyFills,
 	// 2). A miss past it is not read and falls back (`bearer-key-cache-miss`).
 	BearerKeyMissFillConcurrency int
+	// BearerKeyHashRequired is FEED_GO_BEARER_KEY_HASH_REQUIRED (default off): hand back an API-key
+	// principal-cache entry that names no key (auth.APIKeys.RequireKeyHash, `bearer-key-hash-missing`)
+	// instead of using it. Off, such an entry is used and counted (feed_go_bearer_key_hash_total
+	// missing_accepted). An entry naming another key is handed back either way.
+	BearerKeyHashRequired bool
 
 	// SessionHubFetch is FEED_GO_SESSION_HUB_FETCH (default off): on a session-cache miss for a session
 	// cookie, fetch the session user from the auth hub as the Node app does (auth.Resolver.HubFetch)
@@ -1257,6 +1289,12 @@ func Load() (*Config, error) {
 		GenerationDataServeOAuthKey:      boolEnv("FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY", false),
 		ServePlacementSpace:              boolEnv("FEED_GO_SERVE_PLACEMENT_SPACE", false),
 		ServeCheckNotifications:          boolEnv("FEED_GO_SERVE_CHECK_NOTIFICATIONS", false),
+		ServeLiveNow:                     boolEnv("FEED_GO_SERVE_LIVE_NOW", false),
+		ServeSiteStatus:                  boolEnv("FEED_GO_SERVE_SITE_STATUS", false),
+		ServeBugLatest:                   boolEnv("FEED_GO_SERVE_BUG_LATEST", false),
+		ServeChatUnreadCount:             boolEnv("FEED_GO_SERVE_CHAT_UNREAD_COUNT", false),
+		ServeDismissedAnnouncements:      boolEnv("FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS", false),
+		ServeStickerCosmetics:            boolEnv("FEED_GO_SERVE_STICKER_COSMETICS", false),
 		NotificationsEndpoint:            os.Getenv("NOTIFICATIONS_ENDPOINT"),
 		NotificationsToken:               os.Getenv("NOTIFICATIONS_TOKEN"),
 		UserCreatorServeSSR:              boolEnv("FEED_GO_USER_CREATOR_SERVE_SSR", false),
@@ -1283,6 +1321,7 @@ func Load() (*Config, error) {
 		InfiniteServeInputNextCursor:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", false),
 		InfiniteServeInputWithTags:         boolEnv("FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", false),
 		InfiniteServeInputClientKeys:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS", false),
+		InfiniteServeOwnMediaTab:           boolEnv("FEED_GO_INFINITE_SERVE_OWN_MEDIA_TAB", false),
 		InfiniteNullParity:                 boolEnv("FEED_GO_INFINITE_NULL_PARITY", false),
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
@@ -1481,6 +1520,7 @@ func Load() (*Config, error) {
 	}
 	c.BearerKeyMissFill = boolEnv("FEED_GO_BEARER_KEY_MISS_FILL", false)
 	c.BearerKeyMissFillConcurrency = max(intEnv("FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", 0), 0)
+	c.BearerKeyHashRequired = boolEnv("FEED_GO_BEARER_KEY_HASH_REQUIRED", false)
 	c.Hosts = browsing.HostColors{}
 	c.HostPrimaries = map[string]string{}
 	for _, color := range []string{"green", "blue", "red"} {

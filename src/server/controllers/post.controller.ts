@@ -22,6 +22,7 @@ import type { VideoMetadata } from '~/server/schema/media.schema';
 import type {
   AddResourceToPostImageInput,
   CreatePostWithImagesInput,
+  GeneratedOutputRef,
   PostCreateInput,
   RemoveResourceFromPostImageInput,
   GetPostResourceCoversInput,
@@ -212,12 +213,14 @@ export const createPostHandler = async ({
 };
 
 /**
- * The router's image input, plus what only a server caller may set: the schema has neither field,
+ * The router's image input, plus what only a server caller may set: the schema has none of these,
  * so a client value never reaches here. See `addPostImage`.
  */
 type PostWithImagesImage = CreatePostWithImagesInput['images'][number] & {
   generationWorkflowId?: string;
+  generatedOutput?: GeneratedOutputRef;
   serverMintedUrl?: boolean;
+  songSource?: 'radio-import';
 };
 
 /**
@@ -628,7 +631,6 @@ export const updatePostHandler = async ({
               csamReview: !!ctx.features?.csamReports,
               canAccessUserChallenges: ctx.features.userChallenges,
               impersonatedBy: ctx.impersonatedBy,
-              canUseMusic: ctx.features.music,
               ownerView: credentialViews(ctx).asOwner,
             },
             permissions,

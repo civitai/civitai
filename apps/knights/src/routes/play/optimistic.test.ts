@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   BUFFER_TARGET,
+  SENT_KEPT_MS,
+  createHeadWaiter,
   refillCount,
   MAX_EXCLUDED,
   createItemBuffer,
@@ -17,6 +19,7 @@ import {
   sendWithRetry,
 } from './optimistic';
 import type { PickedItem } from './optimistic';
+import { REPEAT_FLOOR_MS } from '$lib/server/hidden/config';
 
 describe('createVoteTracker', () => {
   it('lets an item be sent once and refuses a second send of the same key, whatever its token', () => {
@@ -32,6 +35,32 @@ describe('createVoteTracker', () => {
     tracker.claim('ka', 'ta1');
     expect(tracker.has('ka')).toBe(true);
     expect(tracker.has('kb')).toBe(false);
+  });
+
+  it('forgets a settled item after a day, so a page left open can take the same check again', () => {
+    vi.useFakeTimers();
+    try {
+      const tracker = createVoteTracker();
+      tracker.claim('ka', 'ta');
+      tracker.claim('kb', 'tb');
+      tracker.settle('ka');
+      vi.advanceTimersByTime(86_400_000 - 1);
+      expect(tracker.has('ka')).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(tracker.has('ka')).toBe(false);
+      expect(tracker.claim('ka', 'ta2')).toBe(true);
+      expect(tracker.has('kb')).toBe(true);
+      tracker.settle('ka');
+      vi.advanceTimersByTime(86_400_000);
+      expect(tracker.has('ka')).toBe(false);
+      expect(tracker.excluded('now')).toEqual(['tb', 'now']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('forgets a sent item before the server would serve it again', () => {
+    expect(SENT_KEPT_MS).toBeLessThan(REPEAT_FLOOR_MS);
   });
 
   it('lets an item be sent again once a vote that never reached the server is released', () => {
@@ -286,17 +315,20 @@ describe('createItemBuffer', () => {
     expect(buffer.tokens()).toEqual(['token-1']);
   });
 
-  it('asks for more once 2 or fewer are buffered, and for enough to reach 3', () => {
+  it('asks for more once 3 or fewer are buffered, and for enough to reach 6', () => {
     const buffer = createItemBuffer();
     expect(buffer.needsRefill()).toBe(true);
-    expect(buffer.missing()).toBe(3);
-    fill(buffer, ['a', 'b', 'c', 'd']);
-    expect(buffer.size).toBe(3);
+    expect(buffer.missing()).toBe(6);
+    fill(buffer, ['a', 'b', 'c', 'd', 'e', 'f', 'g']);
+    expect(buffer.size).toBe(6);
     expect(buffer.needsRefill()).toBe(false);
     expect(buffer.missing()).toBe(0);
     buffer.next();
+    buffer.next();
+    expect(buffer.needsRefill()).toBe(false);
+    buffer.next();
     expect(buffer.needsRefill()).toBe(true);
-    expect(buffer.missing()).toBe(1);
+    expect(buffer.missing()).toBe(3);
   });
 
   it('drops one item by key and clears all', () => {
@@ -316,8 +348,77 @@ describe('refillCount', () => {
   });
 
   it('tops up to the full buffer otherwise, always asking for at least one', () => {
-    expect(refillCount(1)).toBe(2);
-    expect(refillCount(3)).toBe(1);
+    expect(refillCount(1)).toBe(5);
+    expect(refillCount(3)).toBe(3);
+    expect(refillCount(BUFFER_TARGET)).toBe(1);
+  });
+});
+
+describe('createHeadWaiter', () => {
+  const head = picked('a');
+
+  it('answers at once with a head that is already decoded', async () => {
+    const waiter = createHeadWaiter({ peek: () => head, pending: () => true });
+    await expect(waiter.wait(1000)).resolves.toBe(head);
+  });
+
+  it('answers at once with nothing when nothing is buffered or on its way', async () => {
+    const waiter = createHeadWaiter({ peek: () => null, pending: () => false });
+    await expect(waiter.wait(1000)).resolves.toBeNull();
+  });
+
+  // The clock never moves in these two, so only notify() can wake the waiter: a no-op notify leaves it pending.
+  const drain = async () => {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  };
+
+  it('waits for the head to be decoded, then hands it over when woken', async () => {
+    vi.useFakeTimers();
+    try {
+      let ready: PickedItem | null = null;
+      const waiter = createHeadWaiter({ peek: () => ready, pending: () => true });
+      let result: PickedItem | null | 'waiting' = 'waiting';
+      void waiter.wait(60_000).then((value) => (result = value));
+      waiter.notify();
+      await drain();
+      expect(result).toBe('waiting');
+      ready = head;
+      waiter.notify();
+      await drain();
+      expect(result).toBe(head);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops waiting with nothing once woken after the buffer empties and no refill is left', async () => {
+    vi.useFakeTimers();
+    try {
+      let pending = true;
+      const waiter = createHeadWaiter({ peek: () => null, pending: () => pending });
+      let result: PickedItem | null | 'waiting' = 'waiting';
+      void waiter.wait(60_000).then((value) => (result = value));
+      await drain();
+      expect(result).toBe('waiting');
+      pending = false;
+      waiter.notify();
+      await drain();
+      expect(result).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives up after the timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const waiter = createHeadWaiter({ peek: () => null, pending: () => true });
+      const waiting = waiter.wait(1000);
+      await vi.advanceTimersByTimeAsync(1000);
+      await expect(waiting).resolves.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -448,6 +549,19 @@ describe('skillCheckCue', () => {
     expect(skillCheckCue(check('failed'), 2)).toBeNull();
     expect(skillCheckCue({ success: true }, 2)).toBeNull();
     expect(skillCheckCue(undefined, 2)).toBeNull();
+  });
+
+  it('says a shield was spent when it blocked the smite', () => {
+    const shielded = {
+      success: true,
+      check: { verdict: 'failed', consequence: 'shielded', smites: 0 },
+    };
+    expect(skillCheckCue(shielded, 0)).toBe('Shield used: it blocked a smite');
+    const smitten = {
+      success: true,
+      check: { verdict: 'failed', consequence: 'smite', smites: 1 },
+    };
+    expect(skillCheckCue(smitten, 0)).toBeNull();
   });
 });
 

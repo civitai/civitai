@@ -52,7 +52,8 @@ type Metrics struct {
 	ServeParity *prometheus.CounterVec
 	// ServeParitySigned counts the signed key replays among them (feed_go_serve_parity_signed_total:
 	// endpoint, outcome), so a soak can show API-key callers were replayed and compared
-	// (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS). Every signed replay is in ServeParity too.
+	// (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS). Every signed replay is in ServeParity too. Seeded on
+	// nothing while model-versions is not in ParityEndpoints (its Node implementation is deleted).
 	ServeParitySigned *prometheus.CounterVec
 
 	// ShadowViewer counts the body comparison results of the endpoints whose answer reports a viewer
@@ -169,6 +170,9 @@ type Metrics struct {
 	// auth.LastUsedResults) with FEED_GO_BEARER_LAST_USED_WRITE. Not per endpoint: a key is resolved
 	// before any endpoint's compute. Seeded only with the switch on (SeedBearerLastUsed).
 	BearerLastUsed *prometheus.CounterVec
+	// BearerKeyHash counts the principal-cache entries whose key-hash check did not find their own key
+	// (feed_go_bearer_key_hash_total: result, auth.KeyHashResults). Seeded at 0 (SeedBearerKeyHash).
+	BearerKeyHash *prometheus.CounterVec
 	// APIKeyClientSignal counts each public request's API-key client signals
 	// (feed_go_api_key_client_signal_total: result, auth.ClientSignalResults) and APIKeyClientSignalReports
 	// the reports they made (feed_go_api_key_client_signal_reports_total: signal,
@@ -433,6 +437,11 @@ func (m *Metrics) ObserveBearerLastUsed(result string) {
 	m.BearerLastUsed.WithLabelValues(result).Inc()
 }
 
+// ObserveBearerKeyHash is auth.APIKeys' OnKeyHash.
+func (m *Metrics) ObserveBearerKeyHash(result string) {
+	m.BearerKeyHash.WithLabelValues(result).Inc()
+}
+
 // ObserveAPIKeyClientSignal is auth.ClientSignals' Observe.
 func (m *Metrics) ObserveAPIKeyClientSignal(result string) {
 	m.APIKeyClientSignal.WithLabelValues(result).Inc()
@@ -536,6 +545,14 @@ func (m *Metrics) SeedAPIKeySessionHub() {
 func (m *Metrics) SeedBearerLastUsed() {
 	for _, r := range auth.LastUsedResults {
 		m.BearerLastUsed.WithLabelValues(r)
+	}
+}
+
+// SeedBearerKeyHash creates the key-hash check counter's series for every result, so a build that
+// checks reads 0 rather than an absent series.
+func (m *Metrics) SeedBearerKeyHash() {
+	for _, r := range auth.KeyHashResults {
+		m.BearerKeyHash.WithLabelValues(r)
 	}
 }
 
@@ -707,6 +724,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		BearerLastUsed: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_bearer_last_used_total",
 			Help: "Due API-key lastUsedAt writes (FEED_GO_BEARER_LAST_USED_WRITE), by result: written (the row updated), failed (the update failed or matched no row; the hour's claim released), nx_lost (another request, here or in the app, holds the hour's claim: no write) or busy (too many writes in flight: handed back unclaimed, bearer-last-used-busy).",
+		}, []string{"result"}),
+		BearerKeyHash: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_bearer_key_hash_total",
+			Help: "API-key principal-cache entries (read, or just filled) that did not name their own key, by result: mismatch (named another key: handed back, bearer-key-hash-mismatch), missing_accepted (named no key: used as before) or missing_refused (named no key with FEED_GO_BEARER_KEY_HASH_REQUIRED: handed back, bearer-key-hash-missing).",
 		}, []string{"result"}),
 		APIKeyClientSignal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_api_key_client_signal_total",
@@ -1015,9 +1036,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.ServeParitySigned, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
-		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.MultiBaseMerge, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.UserCreatorFill, m.UserCreatorFillDuration, m.CacheWrites, m.BearerLastUsed, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.TRPCCallerLimit, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
+		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.MultiBaseMerge, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.UserCreatorFill, m.UserCreatorFillDuration, m.CacheWrites, m.BearerLastUsed, m.BearerKeyHash, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.TRPCCallerLimit, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
 		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.CommentSectionEntityOther, m.V1ImagesUsernameMiss, m.V1ModelVersionsEtagChecks, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList, m.OAuthAuditWrites)
-	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData, EndpointAssociated} {
+	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData, EndpointAssociated, EndpointLiveNow, EndpointSiteStatus, EndpointBugLatest, EndpointChatUnreadCount, EndpointDismissedAnnouncements, EndpointStickerCosmetics} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
 				m.TRPCEntry.WithLabelValues(e, entry, sess)
@@ -1205,8 +1226,8 @@ func RequestFallbackReasons() map[string][]string {
 	}, prefixed("input-", feed.InfiniteUnsupportedInputKeys()))
 	modelGetAll := sortedUnion(trpcPolicy, bearer, []string{
 		"verified-bot", "input-envelope", "input-invalid", "input-unknown-key", "input-ids",
-		"model-cursor", "model-sort-recently-added", "model-collection-id", "model-ids", "input-hidePaid",
-		"input-published-range",
+		"model-cursor", "model-sort-recently-added", "model-collection-id", "model-ids", "model-version-ids",
+		"input-hidePaid", "input-published-range",
 		// The price port's leftovers (FEED_GO_GETALL_SERVE_PRICE on): a value the schema refuses, and a
 		// string JS Number may read otherwise (modelfeed.priceBound).
 		"input-price-invalid", "input-price-unread",
@@ -1281,31 +1302,49 @@ func RequestFallbackReasons() map[string][]string {
 	// model.getAssociatedResourcesCardData (associated.go): the same set (modelfeed.ParseAssociated).
 	// Its viewer hand-backs (an API key's user, a session) are viewer state: viewerStateFallbackReasons.
 	associated := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
+	// system.getLiveNow and system.getSiteStatus (sitechrome.go): as user.checkNotifications, no input to
+	// refuse.
+	siteChrome := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope"})
+	// bug.getLatest (sitechrome.go): the same, plus a `domain` outside the enum (input-invalid).
+	bugLatest := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid"})
+	// chat.getUnreadCount (sitechrome.go): no input to refuse, as user.checkNotifications.
+	chatUnreadCount := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope"})
+	// announcement.getDismissedAnnouncements (sitechrome.go): as bug.getLatest, a `domain` outside the
+	// enum is input-invalid and other keys are stripped.
+	dismissedAnnouncements := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid"})
+	// cosmetic.getSticker (stickercosmetics.go): the input set (stickercosmetics.ParseInput).
+	stickerCosmetics := sortedUnion(trpcPolicy, bearer, []string{"verified-bot", "input-envelope", "input-invalid", "input-unknown-key"})
 	return map[string][]string{
-		EndpointAsPosts:            asPosts,
-		EndpointInfinite:           infinite,
-		EndpointModelGetAll:        modelGetAll,
-		EndpointV1Models:           v1Models,
-		EndpointV1ModelsID:         v1ModelsID,
-		EndpointV1ModelVersions:    sortedUnion(V1ModelVersionsRequestReasons),
-		EndpointV1Images:           v1Images,
-		EndpointSearch:             search,
-		EndpointHomeBlock:          homeBlock,
-		EndpointResourceSelect:     resourceSelect,
-		EndpointRemixCards:         remixCards,
-		EndpointCommentSection:     commentSection,
-		EndpointRemixVisibility:    remixVisibility,
-		EndpointUserCreator:        userCreator,
-		EndpointActiveSales:        activeSales,
-		EndpointStorylinePosts:     storylinePosts,
-		EndpointStickerPlacements:  stickerPlacements,
-		EndpointVotableTags:        votableTags,
-		EndpointEngagedModels:      engagedModels,
-		EndpointDonationGoal:       donationGoal,
-		EndpointPlacementSpace:     placementSpace,
-		EndpointCheckNotifications: checkNotifications,
-		EndpointGenerationData:     generationData,
-		EndpointAssociated:         associated,
+		EndpointAsPosts:                asPosts,
+		EndpointInfinite:               infinite,
+		EndpointModelGetAll:            modelGetAll,
+		EndpointV1Models:               v1Models,
+		EndpointV1ModelsID:             v1ModelsID,
+		EndpointV1ModelVersions:        sortedUnion(V1ModelVersionsRequestReasons),
+		EndpointV1Images:               v1Images,
+		EndpointSearch:                 search,
+		EndpointHomeBlock:              homeBlock,
+		EndpointResourceSelect:         resourceSelect,
+		EndpointRemixCards:             remixCards,
+		EndpointCommentSection:         commentSection,
+		EndpointRemixVisibility:        remixVisibility,
+		EndpointUserCreator:            userCreator,
+		EndpointActiveSales:            activeSales,
+		EndpointStorylinePosts:         storylinePosts,
+		EndpointStickerPlacements:      stickerPlacements,
+		EndpointVotableTags:            votableTags,
+		EndpointEngagedModels:          engagedModels,
+		EndpointDonationGoal:           donationGoal,
+		EndpointPlacementSpace:         placementSpace,
+		EndpointCheckNotifications:     checkNotifications,
+		EndpointGenerationData:         generationData,
+		EndpointAssociated:             associated,
+		EndpointLiveNow:                siteChrome,
+		EndpointSiteStatus:             siteChrome,
+		EndpointBugLatest:              bugLatest,
+		EndpointChatUnreadCount:        chatUnreadCount,
+		EndpointDismissedAnnouncements: dismissedAnnouncements,
+		EndpointStickerCosmetics:       stickerCosmetics,
 	}
 }
 
@@ -1332,11 +1371,13 @@ func prefixed(prefix string, keys []string) []string {
 func cachedEndpoint(e string) bool { return e == EndpointV1ModelsID }
 
 // emptyReachable reports whether endpoint can count a trivial answer (served_empty, match_empty) in
-// mode: never on as-posts, site-search, home-block, resource-select, remix-gallery-cards, comment-section, remix-gallery-visibility, user-creator, active-sales, storyline-posts, sticker-placements, votable-tags, engaged-models, donation-goal, placement-space, check-notifications or generation-data, whose computes do not mark one, and on the single-model route
+// mode: never on as-posts, site-search, home-block, resource-select, remix-gallery-cards, comment-section, remix-gallery-visibility, user-creator, active-sales, storyline-posts, sticker-placements, votable-tags, engaged-models, donation-goal, placement-space, check-notifications, generation-data, live-now, site-status, bug-latest, chat-unread-count, dismissed-announcements or sticker-cosmetics, whose computes do not mark one, and on the single-model route
 // only in the shadow, as its trivial answer is the not-found body, which the public route answers as
 // not_found (OutcomeNotFound) or falls back on, never as served_empty.
 func emptyReachable(endpoint, mode string) bool {
 	return endpoint != EndpointAsPosts && endpoint != EndpointSearch && endpoint != EndpointHomeBlock && endpoint != EndpointResourceSelect && endpoint != EndpointRemixCards && endpoint != EndpointCommentSection && endpoint != EndpointRemixVisibility && endpoint != EndpointUserCreator && endpoint != EndpointActiveSales && endpoint != EndpointStorylinePosts && endpoint != EndpointStickerPlacements && endpoint != EndpointVotableTags && endpoint != EndpointEngagedModels && endpoint != EndpointDonationGoal && endpoint != EndpointPlacementSpace && endpoint != EndpointCheckNotifications && endpoint != EndpointGenerationData &&
+		endpoint != EndpointLiveNow && endpoint != EndpointSiteStatus && endpoint != EndpointBugLatest && endpoint != EndpointStickerCosmetics &&
+		endpoint != EndpointChatUnreadCount && endpoint != EndpointDismissedAnnouncements &&
 		endpoint != EndpointV1ModelVersions && (endpoint != EndpointV1ModelsID || mode == "shadow")
 }
 
@@ -1452,10 +1493,12 @@ var AssociatedShadowReasons = []string{"verified-bot", "model-assoc-articles", "
 // commentv3.getSection, placement.getRemixGalleryVisibility, user.getCreator, model.getActiveSales,
 // storyline.getForPosts, placement.getStickerPlacementsAndCounts, tag.getVotableTags,
 // user.getEngagedModelsByIds, modelVersion.donationGoal, placement.getSpace, user.checkNotifications,
-// image.getGenerationData and model.getAssociatedResourcesCardData. Not every one is in Endpoints:
-// home-block through image.getGenerationData (fifteen) have no shadow, so no shadow series;
+// image.getGenerationData, model.getAssociatedResourcesCardData, system.getLiveNow and
+// system.getSiteStatus, bug.getLatest, chat.getUnreadCount, announcement.getDismissedAnnouncements and
+// cosmetic.getSticker. Not every one is in Endpoints: home-block through image.getGenerationData
+// (fifteen) and the six page-chrome routes have no shadow, so no shadow series;
 // model.getAssociatedResourcesCardData has both.
-var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1ModelVersions, EndpointV1Images, EndpointSearch, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData, EndpointAssociated}
+var ServedEndpoints = []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointV1Models, EndpointV1ModelsID, EndpointV1ModelVersions, EndpointV1Images, EndpointSearch, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData, EndpointAssociated, EndpointLiveNow, EndpointSiteStatus, EndpointBugLatest, EndpointStickerCosmetics, EndpointChatUnreadCount, EndpointDismissedAnnouncements}
 
 // SSROnlyEndpoints are the endpoints answered only on the SSR serve endpoint (ssr_serve.go), with no
 // public route: hiddenPreferences.getHidden (DESIGN.md §27). They take a serve slot from the shared pool

@@ -68,6 +68,21 @@ response and `BLOCK_INIT.token` carry `kind: "block" | "oauth"` so
 Anonymous viewers and blocks without the field keep the JWT path exactly as
 described above.
 
+Every OAuth app token carries `user:read:self`, so an `auth: "oauth"` manifest
+must declare that scope. Manifest validation refuses one that does not. A
+manifest approved before that rule still loads: the mint falls back to the JWT
+(`manifestCanMintOauthToken`), which OAuth-only APIs such as the orchestrator
+reject with 401. Every later submission, web manifest edit or direct repo push
+(a source-only push included, since the push webhook re-validates the whole
+manifest) is refused until the manifest declares the scope or sets `auth` to
+`block-token`. A direct push's commit status shows only the first 140
+characters of the refusal; `civitai app submit` returns it in full. Add the
+scope by submitting a new version (`civitai app submit`): the
+submit path checks scopes against the new manifest. The web manifest editor and
+a direct repo push check against the app's stored OAuth client, whose ceiling
+was derived from the old scopes and normally lacks the `UserRead` bit, so they
+refuse the added scope.
+
 In the author's own dev tunnel the same token kind is minted at any app status.
 The CLI sends the local manifest's `auth` at tunnel start (`declaredAuth` on
 the session; an older CLI falls back to the stored or pending manifest). A
@@ -1392,8 +1407,11 @@ approval**, never on a git push:
      `useAgentReviewApproveGate` / `AgentReviewApproveNotice` in
      `components/Apps/AgentReviewApproveGate.tsx`, used by `ReviewActionBar`): Approve is refused
      while the newest agent review report is running, and otherwise needs a typed override reason
-     unless the newest report completed with every analysis producing a result (so a failed,
-     cost-capped or errored-analysis newest report needs one, as does no report at all).
+     unless the newest report completed with every analysis and the impersonation check producing a
+     result and no finding rated medium or worse, or unrated (so a failed, cost-capped or errored-analysis newest report needs
+     one, as does no report at all). The impersonation check writes its result after the report
+     completes, so Approve also waits for it, for up to `IMPERSONATION_CHECK_WAIT_MINUTES`; after
+     that, or if the check failed, a reason is needed. This holds for every approver, the app's owner included.
      The gate is read again when the approve takes its claim, under the per-app lock an agent
      review start also takes, and a start refuses while that claim is live. The reason is stored in
      `app_block_publish_requests.agent_review_override_reason` (never in

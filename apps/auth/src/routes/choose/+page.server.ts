@@ -161,7 +161,7 @@ export const actions: Actions = {
     }
     if (targetUserId !== locals.user.id) {
       if (!deviceId) return refuse(403, 'pick_refused');
-      const result = await switchToLinkedAccount({ cookies, locals }, deviceId, targetUserId);
+      const result = await switchToLinkedAccount({ cookies, locals }, deviceId, targetUserId, true);
       if (!result.ok) return refuse(result.status, 'pick_refused');
     }
     accountChooserTotal.inc({ outcome: 'switched' });

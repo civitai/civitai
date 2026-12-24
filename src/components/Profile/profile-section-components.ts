@@ -9,6 +9,7 @@ import { ShowcaseSection } from '~/components/Profile/Sections/ShowcaseSection';
 import { CreatorJourneySection } from '~/components/Profile/Sections/CreatorJourneySection';
 import { RecentSection } from '~/components/Profile/Sections/RecentSection';
 import { MusicSection } from '~/components/Profile/Sections/MusicSection';
+import { FoldersSection } from '~/components/Profile/Sections/FoldersSection';
 import type { ProfileSectionProps } from '~/components/Profile/ProfileSection';
 import type { ProfileSectionType } from '~/server/schema/user-profile.schema';
 
@@ -29,6 +30,7 @@ export const ProfileSectionComponent: Record<
   creatorJourney: CreatorJourneySection,
   recent: RecentSection,
   music: MusicSection,
+  folders: FoldersSection,
   // Drawn by ProfileSidebar.
   holiday: () => null,
 } as const;

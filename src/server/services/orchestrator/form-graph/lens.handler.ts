@@ -9,9 +9,9 @@ import { removeEmpty } from '~/utils/object-helpers';
 import { lensVersionIds } from '~/shared/form-graph/generation/image/lens.graph';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-export const createLensInput = defineHandler<EcosystemData<'Lens'>, [ImageGenStepTemplate]>(
+export const createLensInput = defineHandler<SurfaceData<'Lens'>, [ImageGenStepTemplate]>(
   (data, ctx) => {
     if (!data.aspectRatio) throw new Error('Aspect ratio is required for Lens workflows');
 
@@ -34,6 +34,7 @@ export const createLensInput = defineHandler<EcosystemData<'Lens'>, [ImageGenSte
       seed: data.seed,
       quantity: data.quantity ?? 1,
       loras,
+      diffusionModel: data.model ? ctx.airs.getOrThrow(data.model.id) : undefined,
     };
 
     return [

@@ -38,6 +38,11 @@ const OTHER_TRANSPORT_KEYS = [
   'feed-go-transport-donation-goal',
   'feed-go-transport-placement-space',
   'feed-go-transport-generation-data',
+  'feed-go-transport-live-now',
+  'feed-go-transport-site-status',
+  'feed-go-transport-bug-latest',
+  'feed-go-transport-chat-unread-count',
+  'feed-go-transport-dismissed-announcements',
 ];
 
 /**
@@ -66,7 +71,7 @@ describe('feedGoTransportCheckNotifications is dark until its own Flipt key turn
   });
 
   it('the other transport keys on do not turn it on', async () => {
-    expect(OTHER_TRANSPORT_KEYS).toHaveLength(17);
+    expect(OTHER_TRANSPORT_KEYS).toHaveLength(22);
     mocks.isFliptSync.mockImplementation((key?: string) =>
       key !== undefined && OTHER_TRANSPORT_KEYS.includes(key) ? true : null
     );
@@ -86,6 +91,11 @@ describe('feedGoTransportCheckNotifications is dark until its own Flipt key turn
     expect(flags.feedGoTransportDonationGoal).toBe(true);
     expect(flags.feedGoTransportPlacementSpace).toBe(true);
     expect(flags.feedGoTransportGenerationData).toBe(true);
+    expect(flags.feedGoTransportLiveNow).toBe(true);
+    expect(flags.feedGoTransportSiteStatus).toBe(true);
+    expect(flags.feedGoTransportBugLatest).toBe(true);
+    expect(flags.feedGoTransportChatUnreadCount).toBe(true);
+    expect(flags.feedGoTransportDismissedAnnouncements).toBe(true);
     expect(flags.feedGoTransportCheckNotifications).toBeFalsy();
   });
 
@@ -115,5 +125,10 @@ describe('feedGoTransportCheckNotifications is dark until its own Flipt key turn
     expect(flags.feedGoTransportDonationGoal).toBeFalsy();
     expect(flags.feedGoTransportPlacementSpace).toBeFalsy();
     expect(flags.feedGoTransportGenerationData).toBeFalsy();
+    expect(flags.feedGoTransportLiveNow).toBeFalsy();
+    expect(flags.feedGoTransportSiteStatus).toBeFalsy();
+    expect(flags.feedGoTransportBugLatest).toBeFalsy();
+    expect(flags.feedGoTransportChatUnreadCount).toBeFalsy();
+    expect(flags.feedGoTransportDismissedAnnouncements).toBeFalsy();
   });
 });

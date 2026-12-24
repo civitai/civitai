@@ -3,8 +3,18 @@ import { SvelteMap } from 'svelte/reactivity';
 import { backend } from '$lib/host';
 import { fetchSampleBlob, sampleReadableThroughRun } from '$lib/reuse';
 import { buildDatasetZip, saveBlob } from '$lib/dataset-zip';
-import { runFileStem, sampleZipEntries, type TrainingDetail } from '$lib/data/trainingRows';
+import {
+  runFileStem,
+  sampleZipEntries,
+  settingsFileName,
+  type TrainingDetail,
+} from '$lib/data/trainingRows';
+import { lossCsv } from '$lib/loss';
+import { readRunLog, runLogFile, type LogSection } from '$lib/run-log';
 import { resignDelayMs, signedPath } from '$lib/stable-src';
+
+const readable = (d: TrainingDetail) =>
+  sampleZipEntries(d).filter((e) => sampleReadableThroughRun(e.url));
 
 /** "Samples (.zip)": every epoch's samples with their prompts, zipped in the browser like the dataset.
  *  Only samples readable through the run are zipped, so a legacy run with none never shows it.
@@ -13,8 +23,6 @@ export function samplesZip(detail: () => TrainingDetail) {
   let zippingRun = $state<string | null>(null);
   let failure = $state<{ run: string; message: string } | null>(null);
   const current = () => detail().workflowId;
-  const readable = (d: TrainingDetail) =>
-    sampleZipEntries(d).filter((e) => sampleReadableThroughRun(e.url));
   return {
     get available() {
       return readable(detail()).length > 0;
@@ -47,6 +55,101 @@ export function samplesZip(detail: () => TrainingDetail) {
         fail("Couldn't build the samples zip.");
       } finally {
         zippingRun = null;
+      }
+    },
+  };
+}
+
+export type RunExtra = 'log' | 'loss' | 'all';
+
+/** The finished run's "Log (.txt)", "Loss (.csv)" and "Extras (.zip)" downloads, read back from its
+ *  epochs' traces on click. Extras bundles the samples (under `samples/`, as "Samples (.zip)" lays them
+ *  out), the settings JSON, the log and the loss CSV. A live run has no complete trace to read, and a
+ *  run with no traces has no log, so neither offers them. State belongs to the run it was started for,
+ *  like `samplesZip`. Call during component init: leaving the page aborts a read in progress. */
+export function runExtras(detail: () => TrainingDetail) {
+  let working = $state<{ run: string; kind: RunExtra } | null>(null);
+  let failure = $state<{ run: string; message: string } | null>(null);
+  // A finished run's traces don't change, so a fully read log serves every later click.
+  let cached: { run: string; sections: LogSection[] } | null = null;
+  const destroyed = new AbortController();
+  $effect(() => () => destroyed.abort());
+  const current = () => detail().workflowId;
+  async function sectionsOf(d: TrainingDetail): Promise<LogSection[]> {
+    const run = d.workflowId;
+    if (cached?.run === run) return cached.sections;
+    const sections = await readRunLog(
+      () => (detail().workflowId === run ? detail().traces : d.traces),
+      destroyed.signal
+    );
+    if (sections.every((s) => s.readable)) cached = { run, sections };
+    return sections;
+  }
+  return {
+    get available() {
+      return detail().state !== 'training' && detail().traces.length > 0;
+    },
+    get working(): RunExtra | null {
+      return working?.run === current() ? working.kind : null;
+    },
+    get error() {
+      return failure?.run === current() ? failure.message : '';
+    },
+    async run(kind: RunExtra) {
+      const d = detail();
+      if (working) return;
+      const run = d.workflowId;
+      working = { run, kind };
+      failure = null;
+      const problems: string[] = [];
+      try {
+        const sections = await sectionsOf(d);
+        if (destroyed.signal.aborted) return;
+        const unreadable = sections.filter((s) => !s.readable).map((s) => `E${s.epoch}`);
+        if (unreadable.length) problems.push(`Couldn't read the log for ${unreadable.join(', ')}.`);
+        const log = runLogFile(sections, d.name, d.base);
+        const loss = lossCsv(sections) || null;
+        const stem = runFileStem(d.name, d.base);
+
+        if (kind === 'log') {
+          if (!log)
+            return void (failure = { run, message: 'No log lines were recorded for this run.' });
+          saveBlob(new Blob([log.text], { type: 'text/plain' }), log.fileName);
+        } else if (kind === 'loss') {
+          if (!loss)
+            return void (failure = {
+              run,
+              message: 'No loss readings were recorded for this run.',
+            });
+          saveBlob(new Blob([loss], { type: 'text/csv' }), `${stem}-loss.csv`);
+        } else {
+          const files: Record<string, string> = {
+            [settingsFileName(d.name, d.base)]: JSON.stringify(d.settings, null, 2),
+          };
+          if (log) files[log.fileName] = log.text;
+          if (loss) files[`${stem}-loss.csv`] = loss;
+          const { blob, failed } = await buildDatasetZip(
+            readable(d).map((e) => ({
+              ...e,
+              base: `samples/${e.base}`,
+              load: () => fetchSampleBlob(e.url, run),
+            })),
+            '',
+            files
+          );
+          if (failed > 0)
+            problems.push(
+              `${failed} sample${
+                failed === 1 ? '' : 's'
+              } couldn't be fetched — left out of the zip.`
+            );
+          if (blob) saveBlob(blob, `${stem}-extras.zip`);
+        }
+        if (problems.length) failure = { run, message: problems.join(' ') };
+      } catch {
+        failure = { run, message: "Couldn't build the download." };
+      } finally {
+        working = null;
       }
     },
   };

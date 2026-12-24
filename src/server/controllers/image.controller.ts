@@ -22,10 +22,7 @@ import { getDbWithoutLag } from '~/server/db/db-lag-helpers';
 import { getUserFollows, imageTagsCache } from '~/server/redis/caches';
 import { reportAcceptedReward } from '~/server/rewards';
 import type { GetByIdInput } from '~/server/schema/base.schema';
-import {
-  assertImageVisibleToViewer,
-  canSeeSongs,
-} from '~/server/services/image-visibility.service';
+import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import {
   getUserCollectionPermissionsById,
   removeEntityFromAllCollections,
@@ -82,6 +79,7 @@ import {
   isModelGalleryWithheld,
   getHeldLevelsByPost,
   holdShowcaseImages,
+  getGallerySettingsByModelId,
 } from '~/server/services/model.service';
 import {
   canConfirmReRemoval,
@@ -167,7 +165,7 @@ import {
   getTagNamesForImages,
 } from './../services/image.service';
 import { imagesFeedWithoutIndexCounter } from '~/server/prom/client';
-import { logToAxiom } from '~/server/logging/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
 import { moderatorApp } from '~/server/services/moderator-app.service';
 import { ModeratorClientError } from '@civitai/moderation';
 import { resolveClientIpOrNull } from '~/server/utils/client-ip';
@@ -436,6 +434,35 @@ const galleryOwnerId = (ctx: Context) =>
 const isGalleryWithheldFrom = (ctx: Context, input: Parameters<typeof isModelGalleryWithheld>[0]) =>
   actsAsModerator(ctx) ? false : isModelGalleryWithheld(input, galleryOwnerId(ctx));
 
+/**
+ * The images the model gallery hides on the version, dropped when the gallery fetches the rest of one
+ * of its posts (`usePostImagesWithTail`). `hidden` here is the viewer's own Hide list, which the
+ * gallery's show-hidden view sends, so a request with it keeps them. feed-go applies the same rule
+ * (withoutGalleryHidden).
+ */
+async function galleryHiddenImageIds(input: {
+  postId?: number;
+  modelId?: number;
+  modelVersionId?: number;
+  hidden?: boolean;
+}) {
+  if (!input.postId || !input.modelId || !input.modelVersionId || input.hidden) return undefined;
+  try {
+    const settings = await getGallerySettingsByModelId({ id: input.modelId });
+    const ids = settings?.hiddenImages?.[input.modelVersionId];
+    return ids?.length ? new Set(ids) : undefined;
+  } catch (error) {
+    logToAxiom({
+      type: 'warning',
+      name: 'post-tail-gallery-settings-read',
+      message: 'gallery settings unreadable; post tail served without the gallery hidden images',
+      modelId: input.modelId,
+      error: safeError(error),
+    });
+    return undefined;
+  }
+}
+
 /** The `postIds` this viewer may be served for the request, or null for none (see `getGalleryPostIds`). */
 const galleryPostIdsFor = async (ctx: Context, input: Parameters<typeof getGalleryPostIds>[0]) =>
   actsAsModerator(ctx) ? { postIds: input.postIds } : getGalleryPostIds(input, galleryOwnerId(ctx));
@@ -468,7 +495,7 @@ export const getImagesForModelVersionHandler = async ({
 }) => {
   if (await isGalleryWithheldFrom(ctx, { modelVersionId: input.id })) return {};
   const [byVersion, version] = await Promise.all([
-    getImagesForModelVersionCache([input.id], ctx.user ?? undefined),
+    getImagesForModelVersionCache([input.id]),
     dbRead.modelVersion
       .findUnique({
         where: { id: input.id },
@@ -673,9 +700,10 @@ export const getInfiniteImagesHandler = async ({
     // A minor or SFW-only model's images are served only at its gallery's held level, and a
     // taken-down model's only to its owner, except to moderators, who must see what they may need
     // to remove.
-    const [heldLevel, gallery] = await Promise.all([
+    const [heldLevel, gallery, galleryHidden] = await Promise.all([
       actsAsModerator(ctx) ? undefined : getHeldGalleryLevel(scopedInput),
       galleryPostIdsFor(ctx, scopedInput),
+      galleryHiddenImageIds(scopedInput),
     ]);
     if (!gallery) return { items: [], nextCursor: undefined };
     scopedInput = { ...scopedInput, postIds: gallery.postIds ?? undefined };
@@ -741,8 +769,11 @@ export const getInfiniteImagesHandler = async ({
       return { ...result, source: 'turf' as const };
     }
 
-    const readPage = (cursor: typeof scopedInput.cursor) =>
-      readImagePage({ ...scopedInput, cursor });
+    const readPage = async (cursor: typeof scopedInput.cursor) => {
+      const page = await readImagePage({ ...scopedInput, cursor });
+      if (!galleryHidden) return page;
+      return { ...page, items: page.items.filter((item) => !galleryHidden.has(item.id)) };
+    };
     if (hideHats)
       return await fillTurfPage(
         'show',
@@ -868,7 +899,6 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
         isModerator: actsAsModerator(ctx),
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         shownReviewImageLevels: shownReviewImageLevelsFor(ctx),
-        music: !!ctx.features?.music,
         ownerReviewedBlocks: ownerBlockedMedia,
         seesReportListed: seesReportListed(ctx),
         metricsGuard: {
@@ -1001,7 +1031,6 @@ export const getImageStatsHandler = async ({
       viewer: credentialViewer(ctx) ?? undefined,
       ownerView: credentialViews(ctx).asOwner,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
-      features: ctx.features,
     });
     // The edge replays this body to every caller of the URL: keep out an image a signed-out
     // visitor cannot open, and an unknown answer, which would hide the counts for the whole TTL.
@@ -1073,7 +1102,6 @@ export const getEntitiesCoverImageHandler = async ({
       ...input,
       include: ['tags'],
       viewer: isSessionOrFullUserKey(ctx) ? ctx.user : undefined,
-      music: canSeeSongs(ctx.user ?? undefined),
       seesReportListed: seesReportListed(ctx),
       // Only signed-out responses are edge-cached (createContext), so a viewer's hats stay theirs.
       // The route must not gain edgeCacheIt/cacheIt: entities-cover-image-viewer.test.ts pins it.
@@ -1108,7 +1136,6 @@ export const getImageContestCollectionDetailsHandler = async ({
       id: input.id,
       userId,
       isModerator,
-      music: canSeeSongs(ctx.user ?? undefined),
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
     }).catch((error) => {
       if (error instanceof TRPCError && error.code === 'NOT_FOUND') return null;

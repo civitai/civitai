@@ -29,6 +29,7 @@ export function AvatarHat({ hat, size }: { hat: AvatarShowcaseHat; size: number 
       width={Math.round(layout.width * 2)}
       original={false}
       optimized
+      loading="lazy"
       data-showcase-hat=""
       className="pointer-events-none absolute max-w-none drop-shadow-[0_2px_3px_rgba(0,0,0,0.45)]"
       style={{

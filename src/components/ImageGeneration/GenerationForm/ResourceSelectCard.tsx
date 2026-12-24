@@ -21,20 +21,15 @@ import {
   IconWeight,
   IconX,
 } from '@tabler/icons-react';
-import clsx from 'clsx';
-import { useMemo } from 'react';
 import { defaultStrength } from '~/shared/utils/resource.utils';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
-import { useStepContext } from '~/components/Generation/Providers/StepProvider';
 import type { ResourceSelectSource } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { NumberSlider } from '~/libs/form/components/NumberSlider';
 import { useAppContext } from '~/providers/AppProvider';
 import type { GenerationResourceSchema } from '~/server/schema/generation.schema';
-import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
-import { getGenerationBaseModelResourceOptions } from '~/shared/constants/basemodel.constants';
-import { strengthSliderBounds, getBaseModelSetType } from '~/shared/constants/generation.constants';
+import { strengthSliderBounds } from '~/shared/constants/generation.constants';
 import { Availability, ModelType } from '~/shared/utils/prisma/enums';
 import { generationGraphPanel } from '~/store/generation-graph.store';
 import { getResourceSfwOnlyMessage } from '~/components/SfwOnlyBadge/sfw-only.utils';
@@ -61,30 +56,11 @@ type Props = {
   hideVersion?: boolean;
   groupPosition?: GroupProps['justify'];
   showAsCheckpoint?: boolean;
-  isPartiallySupported?: boolean;
   isPreview?: boolean;
 };
 
 export const ResourceSelectCard = (props: Props) => {
-  const stepContext = useStepContext();
   const isCheckpoint = props.resource.model.type === ModelType.Checkpoint;
-  const { resource } = props;
-  const isPartiallySupported = useMemo(() => {
-    if (!stepContext?.baseModel) return false;
-    const resources = getGenerationBaseModelResourceOptions(
-      stepContext.baseModel as BaseModelGroup
-    );
-    return !!resources?.some((r) => {
-      const baseModelType = getBaseModelSetType(resource.baseModel);
-      return (
-        'partialSupport' in r &&
-        (r.partialSupport as string[])
-          .map((x) => getBaseModelSetType(x))
-          ?.includes(baseModelType) &&
-        !(r.baseModels as string[]).includes(baseModelType as string)
-      );
-    });
-  }, [stepContext?.baseModel, resource.baseModel]);
 
   return (
     <div className="relative">
@@ -92,9 +68,9 @@ export const ResourceSelectCard = (props: Props) => {
         <Overlay blur={3} zIndex={10} className="bg-white dark:bg-dark-7" opacity={0.8} />
       )}
       {isCheckpoint || props.showAsCheckpoint ? (
-        <CheckpointInfo {...props} isPartiallySupported={isPartiallySupported} />
+        <CheckpointInfo {...props} />
       ) : (
-        <ResourceInfoCard {...props} isPartiallySupported={isPartiallySupported} />
+        <ResourceInfoCard {...props} />
       )}
     </div>
   );
@@ -108,7 +84,6 @@ function CheckpointInfo({
   selectSource,
   hideVersion,
   groupPosition,
-  isPartiallySupported,
   isPreview,
 }: Props) {
   const unavailable = selectSource !== 'generation' ? false : resource.canGenerate !== true;
@@ -122,7 +97,7 @@ function CheckpointInfo({
       gap="xs"
       justify={groupPosition ?? 'space-between'}
       wrap="nowrap"
-      className={clsx('px-3 py-1.5', { ['bg-yellow-5/20']: isPartiallySupported })}
+      className="px-3 py-1.5"
     >
       <Group gap={4} wrap="nowrap">
         {unavailable ? (
@@ -250,13 +225,7 @@ function CheckpointInfo({
   );
 }
 
-function ResourceInfoCard({
-  resource,
-  onRemove,
-  onUpdate,
-  selectSource,
-  isPartiallySupported,
-}: Props) {
+function ResourceInfoCard({ resource, onRemove, onUpdate, selectSource }: Props) {
   const hasStrength = ['LORA', 'LoCon', 'DoRA'].includes(resource.model.type);
   const strengthBounds = strengthSliderBounds(resource.settings?.strength);
   const unavailable = selectSource !== 'generation' ? false : !resource.canGenerate;
@@ -266,12 +235,7 @@ function ResourceInfoCard({
   const sfwOnlyMessage = domain.green ? undefined : getResourceSfwOnlyMessage(resource);
 
   return (
-    <Group
-      gap="xs"
-      justify="space-between"
-      wrap="nowrap"
-      className={clsx('px-3 py-1.5', { ['bg-yellow-5/20']: isPartiallySupported })}
-    >
+    <Group gap="xs" justify="space-between" wrap="nowrap" className="px-3 py-1.5">
       <Stack gap={4} w="100%">
         <Group gap={4} justify="space-between" wrap="nowrap">
           <Group gap={4} wrap="nowrap">
@@ -371,21 +335,6 @@ function ResourceInfoCard({
                 </HoverCard.Target>
                 <HoverCard.Dropdown>
                   <Text size="sm">This resource is in early access</Text>
-                </HoverCard.Dropdown>
-              </HoverCard>
-            )}
-            {isPartiallySupported && (
-              <HoverCard position="bottom" withArrow width={200}>
-                <HoverCard.Target>
-                  <LegacyActionIcon size={18} color="yellow.7" variant="filled">
-                    <IconAlertTriangle size={16} />
-                  </LegacyActionIcon>
-                </HoverCard.Target>
-                <HoverCard.Dropdown>
-                  <Text size="sm">
-                    This resource may not be fully supported for generation with the current base
-                    model
-                  </Text>
                 </HoverCard.Dropdown>
               </HoverCard>
             )}

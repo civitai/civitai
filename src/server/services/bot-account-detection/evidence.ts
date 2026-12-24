@@ -803,7 +803,7 @@ export function chunk<T>(items: T[], size: number): T[][] {
  * does not.
  */
 export function buildCohortSignals(args: {
-  members: BotAccountCohortMember[];
+  members: Pick<BotAccountCohortMember, 'userId' | 'emailDomain'>[];
   registrationIps: RegistrationIpRow[];
   /** Optional so a caller indexing one source at a time — a source-by-source grading run — does not
    *  have to pass an empty array to mean "did not read this". */

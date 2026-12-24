@@ -27,6 +27,7 @@ import {
 } from '@civitai/shared/owner-deleted-lift';
 import { liftedRuleKeysSql, RULE_BLOCK_STATE } from '@civitai/shared/rule-hold-review';
 import { isMinorContentRestricted } from '@civitai/shared/minor-content-gate';
+import { judgeRatingFloorSql } from '~/server/common/judge-rating';
 import { blockedForNamesCsam, csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
 import {
   minorContentNotRestrictedWhere,
@@ -87,7 +88,7 @@ export const hasPermanentScanFailure = (scanJobs: unknown) => {
 /** What an owner is told about a failed scan: the raw `scanJobs` stays on the server. */
 export type ScanFailureKind = 'permanent' | 'retrying';
 /** Why an owner's scan failed, in the few causes they are told about. */
-export type ScanFailureReason = 'unreadable' | 'temporary' | 'no-result' | 'unknown';
+export type ScanFailureReason = 'unreadable' | 'temporary' | 'no-result' | 'stalled' | 'unknown';
 
 export const scanFailureKind = (scanJobs: unknown): ScanFailureKind =>
   hasPermanentScanFailure(scanJobs) ? 'permanent' : 'retrying';
@@ -506,8 +507,8 @@ export type ServableOptions = {
   everyReviewHolds?: boolean;
   /**
    * The request carries the owner's view (`isSessionOrFullUserKey`): the uploader keeps their own
-   * held row, except under `CSAM_REVIEW_FLAG`, as `notHeldForReviewSql(ownerSeesHeld ? userId : undefined)` does. Off, a scoped key
-   * or app token gets no owner exception for a hold.
+   * held row, except under `CSAM_REVIEW_FLAG`, the rule `notHeldForReviewSql` applies when given the
+   * owner's id. Off, a scoped key or app token gets no owner exception for a hold.
    */
   ownerSeesHeld?: boolean;
 };
@@ -867,9 +868,56 @@ export const unblockedMetadataSql = Prisma.raw(
   unblockLift.metadata(`"metadata" - ${liftedRuleKeysSql('"Image"')} - ${MINUS_GRACE_KEYS_SQL}`)
 );
 
-/** The `ingestion` a scan error writes. Reads the row before the error's retry count is added. */
-export const ingestionAfterScanErrorSql = () => Prisma.sql`(CASE
+/**
+ * `scanJobs` key a rescan sets when it moves a `Scanned` row to `Rescan`, so an attempt that ends
+ * without a verdict can put the row back. Every write that ends the attempt drops it.
+ */
+export const RESCAN_OF_SCANNED_KEY = 'rescanOfScanned';
+
+/**
+ * Over bare `Image` columns: rated by an earlier scan (`scannedAt`, a level above 0) and still fine
+ * to show at that level as `Scanned`: unblocked, and not below a judge's rating, which a rescan
+ * holds back until its checks have run at that level.
+ */
+export const earlierScanStandsSql = () => Prisma.sql`(
+  "scannedAt" IS NOT NULL
+  AND "blockedFor" IS NULL
+  AND "nsfwLevel" NOT IN (0, ${NsfwLevel.Blocked})
+  AND "nsfwLevel" >= ${judgeRatingFloorSql()}
+)`;
+
+/**
+ * A `Rescan` row, over bare `Image` columns, that was `Scanned` before the rescan and whose earlier
+ * scan stands (`earlierScanStandsSql`). A row marked `Scanned` without a rating is not put back:
+ * its rescan keeps retrying.
+ */
+export const rescanOfScannedSql = () => Prisma.sql`(
+  "ingestion" = 'Rescan'::"ImageIngestionStatus"
+  AND COALESCE(("scanJobs"->>${RESCAN_OF_SCANNED_KEY}::text)::boolean, FALSE)
+  AND ${earlierScanStandsSql()}
+)`;
+
+/**
+ * Keys a write putting a rescan back to `Scanned` drops: the mark, and the failed attempt's
+ * `workflowId`, so `hasScanWorkflowSql` reads the row as never scanned again, as it was before.
+ */
+export const RESTORED_SCAN_DROPPED_KEYS = [RESCAN_OF_SCANNED_KEY, 'workflowId'];
+
+/**
+ * The `ingestion` a scan error writes. Reads the row before the error's retry count is added. A
+ * rescan of a Scanned row goes back to Scanned once the failure is permanent or its retries are
+ * spent, and stays in Rescan for the cron to re-send otherwise.
+ */
+export const ingestionAfterScanErrorSql = ({
+  permanent,
+}: {
+  permanent: boolean;
+}) => Prisma.sql`(CASE
   WHEN "ingestion" = 'NotFound'::"ImageIngestionStatus" OR "ingestion" = 'Blocked'::"ImageIngestionStatus" THEN "ingestion"
+  WHEN ${rescanOfScannedSql()} AND (${permanent}::boolean
+    OR COALESCE(("scanJobs"->>'retryCount')::int, 0) + 1 >= ${IMAGE_RESCAN_RETRY_LIMIT})
+    THEN 'Scanned'::"ImageIngestionStatus"
+  WHEN ${rescanOfScannedSql()} THEN "ingestion"
   WHEN "ingestion" = 'Rescan'::"ImageIngestionStatus"
     AND "blockedFor" IS NOT NULL AND "blockedFor" NOT IN (${Prisma.join(OWNER_MEDIA_EXEMPT_BLOCKS)})
     AND COALESCE(("scanJobs"->>'retryCount')::int, 0) + 1 < ${IMAGE_RESCAN_RETRY_LIMIT}

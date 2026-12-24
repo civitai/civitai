@@ -1,19 +1,19 @@
 # Onboarding a model to the generator
 
-How a new model gets from nothing to generatable. That covers a new ecosystem, a new CivitaiOfficial model, or a new version of an existing one. Mods test it on the live generator before anyone else can see it. The `onboard-generator-model` skill runs this flow end to end. This doc is what that skill follows, and the reference for doing any step by hand.
+How a new model gets from nothing to generatable. That covers a new base model, a new CivitaiOfficial model, or a new version of an existing one. Mods test it on the live generator before anyone else can see it. The `onboard-generator-model` skill runs this flow end to end. This doc is what that skill follows, and the reference for doing any step by hand.
 
 ## The flow
 
 | # | Step | Lands in | Tool | When |
 | --- | --- | --- | --- | --- |
-| 1 | Ecosystem + base model records | `packages/civitai-shared/src/basemodel.constants.ts` | `add-ecosystem` skill | new ecosystem or new base model |
+| 1 | Base model, with its licence, surface and fit rows | `packages/civitai-shared/src/catalogue/explicit/data.ts` | `add-ecosystem` skill | new base model |
 | — | **Deploy** | | | only if step 1 ran |
 | 2 | Model, `Draft`, owned by CivitaiOfficial, with description — or the existing model's description updated for the new version | `model.upsert` + `moderator.models.transferOwnership` | `write-model-description`, then `official-model-admin` (`create-model` / `update-description`) once the user has approved the text | always (review only if nothing changes) |
 | 3 | Version, `Draft`, with its base model and `usageControl` | `modelVersion.upsert` | `official-model-admin` (`create-version`) | always |
 | 4 | Coverage row, then a cache bust | `"EcosystemCheckpoints"`, written through `postgres-query --writable` | `generation-coverage` (`add`) | always |
 | 5 | Gate rule that hides it from non-mods | Redis `generation:gate-rules:by-id` | `generation-gate-rules` (`add`) or `/moderator/generation-config` | always |
-| 6 | Generation support, in both generator lanes | constants, graphs, handlers | `add-generation-support` | always |
-| 7 | Prompt-enhancement guide | orchestrator prompt-analysis service | `add-prompt-enhancement-guide` | new ecosystem (image/video only) |
+| 6 | Generation support | `data.ts` generation rows, `workflow-base-models.ts`, graphs, handlers | `add-generation-support` | always |
+| 7 | Prompt-enhancement guide | orchestrator prompt-analysis service | `add-prompt-enhancement-guide` | new AIR segment (image/video only) |
 | 7b | Launch covers made by each new version, straight through the orchestrator (no deploy; spends Buzz) | `~/Downloads/launch-covers/<Version name> (<versionId>)/` | `covers.mjs` in `onboard-generator-model` (`whatif`, then `submit`) | always |
 | — | **Deploy**, then mods test on the live generator | | `generator-launch` (`check`) | |
 | 8 | Launch: publish, then remove the gate | | a human, following `generator-launch` (`launch`) | |
@@ -24,11 +24,11 @@ For a new version of an existing model, step 2 is a review of the live descripti
 
 ## Why a new base model takes two deploys
 
-`modelVersion.upsert` checks `baseModel` against the base-model names compiled into the server that handles the request (`baseModelSchema` in `src/server/schema/model-version.schema.ts`). So a version with a brand-new base model can't be created until the constants that name it are in production.
+`modelVersion.upsert` checks `baseModel` against the base-model names compiled into the server that handles the request (`baseModelSchema` in `src/server/schema/model-version.schema.ts`). So a version with a brand-new base model can't be created until the catalogue row that names it (`baseModelKeys`) is in production.
 
-Step 6 hardcodes the new version's ID: it goes in the `ecosystemSettings` default model and in each graph's `defaultModelId`. So step 6 can't be written before step 3. The minimum is step 1, deploy, steps 2–6, deploy. A new model or version on an existing base model needs one deploy.
+Step 6 hardcodes the new version's ID: it goes in the generation row's `defaultVersionId` and in each graph's `defaultModelId`. So step 6 can't be written before step 3. The minimum is step 1, deploy, steps 2–6, deploy. A new model or version on an existing base model needs one deploy.
 
-Step 1 on its own adds nothing to the generator. An ecosystem enters the picker only through its `ecosystemSupport` generation entry and a workflow list in `config/workflows.ts`, and both are part of step 6. The base-model record can still show up in upload and filter pickers. Set `hidden: true` on it if that is too early.
+Step 1 on its own adds nothing to the generator. A surface enters the picker only once one of its base models has a generation row and a workflow list in `config/workflow-base-models.ts`, and both are part of step 6. The base model row can still show up in upload and filter pickers. Set `hidden: true` on it if that is too early.
 
 ## How a mod tests an unpublished version
 
@@ -41,12 +41,12 @@ The result: a `Draft` version with an `EcosystemCheckpoints` row can be generate
 
 ## Why the gate rule is still needed
 
-`Draft` stops non-mods from generating with the version, but it doesn't stop them from seeing it. Once step 6 deploys, the ecosystem is in everyone's picker, and a locked default checkpoint or a `versions.options` entry lists the version. A non-mod who selects it fails at submit. The gate rule removes it from view:
+`Draft` stops non-mods from generating with the version, but it doesn't stop them from seeing it. Once step 6 deploys, the surface is in everyone's picker, and a locked default checkpoint or a `versions.options` entry lists the version. A non-mod who selects it fails at submit. The gate rule removes it from view:
 
-- new ecosystem: gate the **ecosystem key** (`EcosystemRecord.key`, case-sensitive)
-- new version in an existing ecosystem: gate the **model version ID**
+- new surface: gate its **surface key** (case-sensitive), which covers every base model on it
+- new version, or a new base model on an existing surface: gate the **model version ID**
 
-Use `availableTo: moderators` with `presentation: hidden`, so mods keep access and everyone else never sees the item. Add the rule **before** the deploy. A rule that names an ecosystem or version the running code doesn't know yet has no effect, so adding it early is safe. The rules model is described in [generation-gating-rules-model.md](./generation-gating-rules-model.md).
+Use `availableTo: moderators` with `presentation: hidden`, so mods keep access and everyone else never sees the item. Add the rule **before** the deploy. A rule that names a surface or version the running code doesn't know yet has no effect, so adding it early is safe. The rules model is described in [generation-gating-rules-model.md](./generation-gating-rules-model.md).
 
 A `hidden` rule also blocks `canGenerate` site-wide for everyone it gates. A version published while its rule is still in place stays ungeneratable for non-mods, including from its model page.
 
@@ -62,13 +62,13 @@ The production `EcosystemCheckpoints` rows show two shapes of CivitaiOfficial ve
 MiniMax H3 appears in both rows, one version each, so the base model alone doesn't decide the kind. File count doesn't decide it either: a few older `ExternalGeneration` versions carry files that are never used. The signals that do help:
 - **The handler's `engine`.** `comfy` means hosted weights. A closed provider's engine, or `fal`, means API-only. A model-family engine such as `wan` or `ltx2` settles nothing.
 - **How existing versions of the same base model are set up.**
-- **For a new ecosystem**, the `@civitai/orchestration-client` input type. `Comfy*` means hosted weights.
+- **For a new surface**, the `@civitai/orchestration-client` input type. `Comfy*` means hosted weights.
 
 The deciding question is whether the provider publishes weights we run, or only an API. `official-model-admin evidence` collects these signals, and the user confirms the kind.
 
 The upload wizard (`/models/<modelId>/model-versions/<versionId>/wizard`) skips its files step for `ExternalGeneration`. For hosted weights there are two routes: weights already on Hugging Face are queued at `/moderator/huggingface-import` and fetched server-side, then attached with `official-model-admin attach-import`; anything else is uploaded by hand at `?step=2`, or through the **Manage files** item in the version menu. Either way a human drives it — this is the one step no skill completes on its own.
 
-A hosted-weights version is ready to cover once it has a scanned file of a weight type, and a checkpoint also needs a SafeTensor file. That's the same rule `checkLoadable` in `src/server/services/resource-load.service.ts` applies. `official-model-admin files` checks it.
+A hosted-weights version is ready to cover once it has a scanned file of a weight type, and a checkpoint also needs a SafeTensor file. That's the rule `isLoadableWeightFile` in `src/server/utils/loadable-weight-file.ts` defines and `checkLoadable` applies. `official-model-admin files` checks it.
 
 ## Launch
 
@@ -82,10 +82,10 @@ Publish **before** removing the gate. While the rule is in place, the published 
 
 After that, only if relevant:
 
-- A `GenerationBaseModel` row makes community resources for downloadable weights generatable (coverage branch 3). Its key is the base model's **name** (`BaseModelRecord.name`, matched against `ModelVersion.baseModel`) — not the ecosystem's `displayName`. On a `modelLocked` ecosystem it reaches LoRAs and embeddings only — community **checkpoints** there stay in `coveredNext` but `isGenerationEligible` holds them to the live column, because the graph rewrites a foreign checkpoint id back to the workflow default ([paid-model-loading-coverage.md](paid-model-loading-coverage.md), "Model-locked ecosystems").
-- An `AuctionBase` row adds a paid featured-resources auction. Whether to add one is a product decision. Its key is the ecosystem **key**.
+- A `GenerationBaseModel` row makes community resources for downloadable weights generatable (coverage branch 3). Its key is the base model's **key** (`data.ts`, matched against `ModelVersion.baseModel`) — not its surface's key or name. On a `modelLocked` base model it reaches LoRAs and embeddings only — community **checkpoints** there stay in `coveredNext` but `isGenerationEligible` holds them to the live column, because the graph rewrites a foreign checkpoint id back to the workflow default ([paid-model-loading-coverage.md](paid-model-loading-coverage.md), "Model-locked ecosystems").
+- An `AuctionBase` row adds a paid featured-resources auction. Whether to add one is a product decision. Its key is the surface **key**, or a base model key for an auction of that base model alone.
 - Training support: the `add-training-support` skill.
-- An ecosystem landing page: the `ecosystem-seo-page` skill.
+- An ecosystem landing page (`/ecosystems/<key>`): the `ecosystem-seo-page` skill.
 
 The `EcosystemCheckpoints` row overrides everything else: the version stays covered even after it is unpublished. An `ExternalGeneration` version is also covered by branch 2 once published, so deleting its row after launch is what lets a later unpublish remove coverage. So far, every row has been kept.
 
@@ -95,4 +95,4 @@ The SQL for all three coverage branches, `GenerationBaseModel` and `AuctionBase`
 
 - **Registering the graph but not the handler, or the reverse.** The graph lives in `src/shared/form-graph/generation/` (registered in the modality's `hub.graph.ts`) and the handler in `src/server/services/orchestrator/form-graph/` (registered in `index.ts`'s `createStep`). Nothing reconciles the two registrations, so a graph with no handler case throws only on submit.
 - **Skipping the cache bust.** After the coverage insert, the generator reports the version as uncovered for up to an hour.
-- **Misspelling the gate target.** A rule with a wrong ecosystem key has no effect, and nothing distinguishes it from having no rule at all.
+- **Misspelling the gate target.** A rule with a wrong surface key has no effect, and nothing distinguishes it from having no rule at all.

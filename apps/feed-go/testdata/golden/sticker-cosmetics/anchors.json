@@ -1,0 +1,93 @@
+{
+  "name": "anchors",
+  "request": {
+    "input": "{\"json\":{\"ids\":[21,22,23,24],\"authed\":true}}"
+  },
+  "redis": {
+    "packed:caches:cosmetics2:21": {
+      "value": {
+        "id": 21,
+        "name": "cosmetic 21",
+        "type": "Sticker",
+        "data": {
+          "slug": "clamped",
+          "url": "https://images.example/clamped.png",
+          "anchor": {
+            "x": 0.7,
+            "y": -0.25
+          }
+        },
+        "source": "Purchase",
+        "flags": 0,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAHomlkFaRuYW1lq2Nvc21ldGljIDIxpHR5cGWnU3RpY2tlcqRkYXRh3gADpHNsdWenY2xhbXBlZKN1cmzZImh0dHBzOi8vaW1hZ2VzLmV4YW1wbGUvY2xhbXBlZC5wbmemYW5jaG9y3gACoXjLP+ZmZmZmZmahecu/0AAAAAAAAKZzb3VyY2WoUHVyY2hhc2WlZmxhZ3MAqGNhY2hlZEF01v9rK9Pg"
+    },
+    "packed:caches:cosmetics2:22": {
+      "value": {
+        "id": 22,
+        "name": "cosmetic 22",
+        "type": "Sticker",
+        "data": {
+          "slug": "centred",
+          "url": "https://images.example/centred.png",
+          "anchor": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        "source": "Purchase",
+        "flags": 0,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAHomlkFqRuYW1lq2Nvc21ldGljIDIypHR5cGWnU3RpY2tlcqRkYXRh3gADpHNsdWenY2VudHJlZKN1cmzZImh0dHBzOi8vaW1hZ2VzLmV4YW1wbGUvY2VudHJlZC5wbmemYW5jaG9y3gACoXgAoXkApnNvdXJjZahQdXJjaGFzZaVmbGFncwCoY2FjaGVkQXTW/2sr0+A="
+    },
+    "packed:caches:cosmetics2:23": {
+      "value": {
+        "id": 23,
+        "name": "cosmetic 23",
+        "type": "Sticker",
+        "data": {
+          "slug": "non-number",
+          "url": "https://images.example/non-number.png",
+          "anchor": {
+            "x": "left",
+            "y": 0.125
+          }
+        },
+        "source": "Purchase",
+        "flags": 0,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAHomlkF6RuYW1lq2Nvc21ldGljIDIzpHR5cGWnU3RpY2tlcqRkYXRh3gADpHNsdWeqbm9uLW51bWJlcqN1cmzZJWh0dHBzOi8vaW1hZ2VzLmV4YW1wbGUvbm9uLW51bWJlci5wbmemYW5jaG9y3gACoXikbGVmdKF5yz/AAAAAAAAApnNvdXJjZahQdXJjaGFzZaVmbGFncwCoY2FjaGVkQXTW/2sr0+A="
+    },
+    "packed:caches:cosmetics2:24": {
+      "value": {
+        "id": 24,
+        "name": "cosmetic 24",
+        "type": "Sticker",
+        "data": {
+          "slug": "not-an-object",
+          "url": "https://images.example/not-an-object.png",
+          "anchor": "top"
+        },
+        "source": "Purchase",
+        "flags": 0,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAHomlkGKRuYW1lq2Nvc21ldGljIDI0pHR5cGWnU3RpY2tlcqRkYXRh3gADpHNsdWetbm90LWFuLW9iamVjdKN1cmzZKGh0dHBzOi8vaW1hZ2VzLmV4YW1wbGUvbm90LWFuLW9iamVjdC5wbmemYW5jaG9yo3RvcKZzb3VyY2WoUHVyY2hhc2WlZmxhZ3MAqGNhY2hlZEF01v9rK9Pg"
+    }
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[{\"id\":21,\"name\":\"cosmetic 21\",\"slug\":\"clamped\",\"url\":\"https://images.example/clamped.png\",\"animated\":null,\"anchor\":{\"x\":0.5,\"y\":-0.25},\"contentScale\":1},{\"id\":22,\"name\":\"cosmetic 22\",\"slug\":\"centred\",\"url\":\"https://images.example/centred.png\",\"animated\":null,\"anchor\":null,\"contentScale\":1},{\"id\":23,\"name\":\"cosmetic 23\",\"slug\":\"non-number\",\"url\":\"https://images.example/non-number.png\",\"animated\":null,\"anchor\":{\"x\":0,\"y\":0.125},\"contentScale\":1},{\"id\":24,\"name\":\"cosmetic 24\",\"slug\":\"not-an-object\",\"url\":\"https://images.example/not-an-object.png\",\"animated\":null,\"anchor\":null,\"contentScale\":1}],\"meta\":{\"values\":{\"0.animated\":[\"undefined\"],\"1.animated\":[\"undefined\"],\"1.anchor\":[\"undefined\"],\"2.animated\":[\"undefined\"],\"3.animated\":[\"undefined\"],\"3.anchor\":[\"undefined\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[1,10,15,23],{\\\"id\\\":2,\\\"name\\\":3,\\\"slug\\\":4,\\\"url\\\":5,\\\"animated\\\":-1,\\\"anchor\\\":6,\\\"contentScale\\\":9},21,\\\"cosmetic 21\\\",\\\"clamped\\\",\\\"https://images.example/clamped.png\\\",{\\\"x\\\":7,\\\"y\\\":8},0.5,-0.25,1,{\\\"id\\\":11,\\\"name\\\":12,\\\"slug\\\":13,\\\"url\\\":14,\\\"animated\\\":-1,\\\"anchor\\\":-1,\\\"contentScale\\\":9},22,\\\"cosmetic 22\\\",\\\"centred\\\",\\\"https://images.example/centred.png\\\",{\\\"id\\\":16,\\\"name\\\":17,\\\"slug\\\":18,\\\"url\\\":19,\\\"animated\\\":-1,\\\"anchor\\\":20,\\\"contentScale\\\":9},23,\\\"cosmetic 23\\\",\\\"non-number\\\",\\\"https://images.example/non-number.png\\\",{\\\"x\\\":21,\\\"y\\\":22},0,0.125,{\\\"id\\\":24,\\\"name\\\":25,\\\"slug\\\":26,\\\"url\\\":27,\\\"animated\\\":-1,\\\"anchor\\\":-1,\\\"contentScale\\\":9},24,\\\"cosmetic 24\\\",\\\"not-an-object\\\",\\\"https://images.example/not-an-object.png\\\"]\"}}"
+  }
+}

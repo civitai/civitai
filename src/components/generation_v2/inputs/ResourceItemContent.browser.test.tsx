@@ -595,12 +595,21 @@ describe('ResourceItemContent (render)', () => {
   test('a turbo LoRA shows the Turbo badge and keeps its strength slider', async () => {
     const r = makeResource({
       model: { id: 1, name: 'M', type: 'LORA' },
-      turbo: true,
+      samplingMode: 'turbo',
     });
     renderWithProviders(<ResourceItemContent resource={r} onStrengthChange={vi.fn()} />);
 
     await expect.element(page.getByText('Turbo', { exact: true })).toBeInTheDocument();
     await expect.element(page.getByRole('slider', { name: 'M strength' })).toBeInTheDocument();
+  });
+
+  test("another kind's LoRA shows its own badge", async () => {
+    const r = makeResource({
+      model: { id: 1, name: 'M', type: 'LORA' },
+      samplingMode: 'lightning',
+    });
+    renderWithProviders(<ResourceItemContent resource={r} />);
+    await expect.element(page.getByText('Lightning', { exact: true })).toBeInTheDocument();
   });
 
   test('strength slider present for LORA + onStrengthChange + enabled; onChange wires back', async () => {
@@ -751,5 +760,56 @@ describe('ResourceItemContent (render)', () => {
     await expect.element(page.getByText('M', { exact: true })).toBeInTheDocument();
     expect(countIcon('ban')).toBe(1);
     expect(residencyRows().length).toBe(0);
+  });
+});
+
+// The file chip (docs/features/paid-model-loading.md, "The user's pick").
+describe('ResourceItemContent (file chip)', () => {
+  const choices = [
+    { id: 1, label: 'bf16', name: 'model_bf16.safetensors', sizeKB: 1024, isDefault: true },
+    { id: 2, label: 'int8', name: 'model_int8.safetensors', sizeKB: 512, isDefault: false },
+  ];
+  const checkpoint = (over: Record<string, any> = {}) =>
+    makeResource({
+      model: { id: 42, name: 'Ckpt', type: 'Checkpoint', sfwOnly: false, minor: false },
+      fileChoices: choices,
+      ...over,
+    });
+
+  beforeEach(() => {
+    appContextMock.mockReset();
+    appContextMock.mockReturnValue({ domain: { green: false, blue: true, red: false } } as any);
+  });
+
+  test('shows the picked file, and picking the default stores no pick', async () => {
+    const onFileChange = vi.fn();
+    renderWithProviders(
+      <ResourceItemContent resource={checkpoint({ fileId: 2 })} onFileChange={onFileChange} />
+    );
+
+    const chip = page.getByRole('button', { name: 'Choose which file to generate with' });
+    await expect.element(chip).toHaveTextContent('int8');
+    await chip.click();
+    await page.getByRole('menuitem', { name: /bf16/ }).click();
+    expect(onFileChange).toHaveBeenLastCalledWith(undefined);
+
+    await chip.click();
+    await page.getByRole('menuitem', { name: /int8/ }).click();
+    expect(onFileChange).toHaveBeenLastCalledWith(2);
+  });
+
+  test('no chip on a card that cannot change the value, or a version with no choices', async () => {
+    renderWithProviders(<ResourceItemContent resource={checkpoint()} />);
+    renderWithProviders(
+      <ResourceItemContent
+        resource={checkpoint({ id: 556, fileChoices: undefined })}
+        onFileChange={vi.fn()}
+      />
+    );
+
+    await expect.element(page.getByText('Ckpt').first()).toBeInTheDocument();
+    expect(
+      document.querySelectorAll('[aria-label="Choose which file to generate with"]')
+    ).toHaveLength(0);
   });
 });

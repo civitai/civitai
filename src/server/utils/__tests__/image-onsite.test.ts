@@ -1,7 +1,12 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { getGenerationEcosystemsForMediaType } from '~/shared/constants/basemodel.constants';
-import { ON_SITE_AUDIO_ECOSYSTEMS, isImageMetaOnSite } from '~/server/utils/image-onsite';
-import { MediaType } from '~/shared/utils/prisma/enums';
+import { getGeneratingBaseModels, getLegacyEcosystemKey } from '@civitai/shared/basemodel2';
+import {
+  ON_SITE_AUDIO_ECOSYSTEMS,
+  ON_SITE_SOURCE_WORKFLOWS,
+  isImageMetaOnSite,
+} from '~/server/utils/image-onsite';
 
 describe('isImageMetaOnSite', () => {
   it('reads image meta with civitaiResources as on-site', () => {
@@ -40,8 +45,45 @@ describe('isImageMetaOnSite', () => {
   });
 });
 
-it('knows every audio ecosystem the generator offers (mirror it in apps/feed-go/internal/generationdata)', () => {
-  expect([...ON_SITE_AUDIO_ECOSYSTEMS].sort()).toEqual(
-    getGenerationEcosystemsForMediaType(MediaType.audio).sort()
+// Upscaled and interpolated videos with no civitaiResources posted as "External Generator".
+describe('a post from a workflow that takes a source', () => {
+  it.each([
+    'vid2vid:upscale',
+    'vid2vid:interpolate',
+    'vid2vid:preprocess',
+    'img2img:preprocess',
+    'img2img:remove-background',
+  ])('reads %s with no civitaiResources as on-site', (workflow) => {
+    expect(isImageMetaOnSite({ workflow, seed: 1 })).toBe(true);
+  });
+
+  it('still reads off-site tool markers as not on-site', () => {
+    expect(isImageMetaOnSite({ workflow: 'vid2vid:upscale', Version: 'v1' })).toBe(false);
+    expect(isImageMetaOnSite({ workflow: 'vid2vid:upscale', Model: 'sdxl_base' })).toBe(false);
+    expect(isImageMetaOnSite({ workflow: 'txt2vid' })).toBe(false);
+  });
+});
+
+describe('feed-go reads the same on-site lists', () => {
+  const goSource = readFileSync(
+    join(process.cwd(), 'apps/feed-go/internal/generationdata/generationdata.go'),
+    'utf8'
   );
+  const goMapKeys = (name: string) => {
+    const body = goSource.match(new RegExp(`var ${name} = map\\[string\\]bool\\{([^}]*)\\}`))?.[1];
+    return [...(body ?? '').matchAll(/"([^"]+)": true/g)].map((m) => m[1]).sort();
+  };
+
+  it.each([
+    ['onSiteAudioEcosystems', ON_SITE_AUDIO_ECOSYSTEMS],
+    ['onSiteSourceWorkflows', ON_SITE_SOURCE_WORKFLOWS],
+  ] as const)('%s', (name, set) => {
+    expect(goMapKeys(name)).toEqual([...set].sort());
+  });
+});
+
+// Song meta records the previous release's ecosystem key, so the set holds those.
+it('knows every audio ecosystem the generator offers (mirror it in apps/feed-go/internal/generationdata)', () => {
+  const legacyKeys = getGeneratingBaseModels('audio').map(getLegacyEcosystemKey);
+  expect([...ON_SITE_AUDIO_ECOSYSTEMS].sort()).toEqual([...new Set(legacyKeys)].sort());
 });

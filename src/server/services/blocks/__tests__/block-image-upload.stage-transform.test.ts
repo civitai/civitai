@@ -114,6 +114,14 @@ describe('stageGenerationOutputImage audio', () => {
     expect(h.stored[0]).toEqual(mp3);
   });
 
+  it('measures the length of an MP3 made of whole frames', async () => {
+    // One whole MPEG-1 Layer III frame at 128 kbps and 44.1 kHz: 1152 samples in 417 bytes.
+    const frame = Buffer.alloc(417);
+    frame.set([0xff, 0xfb, 0x90, 0x00]);
+    const staged = await stage(Buffer.concat([frame, frame]));
+    expect(staged.metadata).toEqual({ size: 834, duration: (2 * 1152) / 44_100 });
+  });
+
   it('refuses bytes that are not an MP3, and stores nothing', async () => {
     await expect(stage(await png(10, 10))).rejects.toThrow('not a supported audio');
     expect(h.stored).toHaveLength(0);

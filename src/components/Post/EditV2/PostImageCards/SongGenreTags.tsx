@@ -14,6 +14,7 @@ import { useDebouncedValue, useDisclosure } from '@mantine/hooks';
 import { IconPlus, IconX } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { BrowsingLevelBadge } from '~/components/BrowsingLevel/BrowsingLevelBadge';
+import { openSetBrowsingLevelModal } from '~/components/Dialog/triggers/set-browsing-level';
 import { usePostEditStore } from '~/components/Post/EditV2/PostEditProvider';
 import type { PostEditImageDetail } from '~/server/services/post.service';
 import {
@@ -131,8 +132,16 @@ export function SongGenreSelect({ image }: { image: PostEditImageDetail }) {
   );
 }
 
-/** A song's rating and its own tags, in the row images and videos show their tags in. */
-export function SongTags({ image }: { image: PostEditImageDetail }) {
+/** A song's rating, which its owner can change as on an image, and its own tags. */
+export function SongTags({
+  image,
+  isBlocked,
+  isOwner,
+}: {
+  image: PostEditImageDetail;
+  isBlocked?: boolean;
+  isOwner?: boolean;
+}) {
   const { id, nsfwLevel } = image;
   const genre = image.genre ?? undefined;
   // An upload's result can reach the store before the editor read that carries the tags.
@@ -152,8 +161,18 @@ export function SongTags({ image }: { image: PostEditImageDetail }) {
 
   return (
     <Group gap={4}>
-      {/* Not clickable, unlike an image's: a song's level is set by its scans and disputes. */}
-      {!!nsfwLevel && <BrowsingLevelBadge radius="xs" browsingLevel={nsfwLevel} />}
+      {!!nsfwLevel && (
+        <BrowsingLevelBadge
+          radius="xs"
+          browsingLevel={nsfwLevel}
+          onClick={
+            !isBlocked
+              ? () => openSetBrowsingLevelModal({ imageId: id, nsfwLevel, isSong: true, isOwner })
+              : undefined
+          }
+          className={!isBlocked ? 'cursor-pointer' : ''}
+        />
+      )}
       {songTags.length < SONG_TAG_LIMIT ? (
         <SongTagAdd
           taken={[...songTags.map((tag) => tag.name), ...(genre ? [songGenreTagName(genre)] : [])]}

@@ -8,7 +8,7 @@ import {
   crucibleOwnerRemovalReasonKeys,
 } from '~/utils/crucible-helpers';
 import { eventTagSchema, eventTagsSchema } from '~/server/schema/event-tag.schema';
-import { baseModelByName } from '~/shared/constants/basemodel.constants';
+import { getBaseModel } from '@civitai/shared/basemodel2';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import {
   CRUCIBLE_CONTENT_TYPES,
@@ -136,7 +136,7 @@ export function calculateCrucibleSetupCost(
 }
 
 const allowedBaseModelsSchema = z
-  .array(z.string().refine((name) => baseModelByName.has(name), { message: 'Unknown base model' }))
+  .array(z.string().refine((name) => !!getBaseModel(name), { message: 'Unknown base model' }))
   .max(CRUCIBLE_MAX_ALLOWED_BASE_MODELS)
   .transform((names) => [...new Set(names)]);
 

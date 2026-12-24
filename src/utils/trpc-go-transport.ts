@@ -6,7 +6,9 @@
  * `feedGoTransportStickerPlacements`, `feedGoTransportVotableTags`,
  * `feedGoTransportCheckNotifications`,
  * `feedGoTransportEngagedModels`, `feedGoTransportDonationGoal`,
- * `feedGoTransportPlacementSpace`, `feedGoTransportGenerationData`),
+ * `feedGoTransportPlacementSpace`, `feedGoTransportGenerationData`, and the page-chrome
+ * `feedGoTransportLiveNow`, `feedGoTransportSiteStatus`, `feedGoTransportBugLatest`, and the
+ * signed-in `feedGoTransportChatUnreadCount`, `feedGoTransportDismissedAnnouncements`),
  * kept out of
  * `~/utils/trpc` so the provider that writes them does not import the tRPC client module (component
  * tests mock that module with a fixed export list) — the same split as `~/utils/trpc-batch-window`.
@@ -37,6 +39,11 @@ let feedGoTransportUserCreatorEnabled = false;
 let feedGoTransportActiveSalesEnabled = false;
 let feedGoTransportDonationGoalEnabled = false;
 let feedGoTransportGenerationDataEnabled = false;
+let feedGoTransportLiveNowEnabled = false;
+let feedGoTransportSiteStatusEnabled = false;
+let feedGoTransportBugLatestEnabled = false;
+let feedGoTransportChatUnreadCountEnabled = false;
+let feedGoTransportDismissedAnnouncementsEnabled = false;
 let feedGoTransportStorylinePostsEnabled = false;
 let feedGoTransportStickerPlacementsEnabled = false;
 let feedGoTransportVotableTagsEnabled = false;
@@ -70,6 +77,11 @@ const GO_TRANSPORT_FLAGS: Readonly<Record<string, () => boolean>> = {
   'model.getActiveSales': () => feedGoTransportActiveSalesEnabled,
   'modelVersion.donationGoal': () => feedGoTransportDonationGoalEnabled,
   'image.getGenerationData': () => feedGoTransportGenerationDataEnabled,
+  'system.getLiveNow': () => feedGoTransportLiveNowEnabled,
+  'system.getSiteStatus': () => feedGoTransportSiteStatusEnabled,
+  'bug.getLatest': () => feedGoTransportBugLatestEnabled,
+  'chat.getUnreadCount': () => feedGoTransportChatUnreadCountEnabled,
+  'announcement.getDismissedAnnouncements': () => feedGoTransportDismissedAnnouncementsEnabled,
   'storyline.getForPosts': () => feedGoTransportStorylinePostsEnabled,
   'placement.getStickerPlacementsAndCounts': () => feedGoTransportStickerPlacementsEnabled,
   'tag.getVotableTags': () => feedGoTransportVotableTagsEnabled,
@@ -171,6 +183,34 @@ export function setFeedGoTransportDonationGoalEnabled(enabled: boolean) {
 /** `feedGoTransportGenerationData`: `image.getGenerationData`. */
 export function setFeedGoTransportGenerationDataEnabled(enabled: boolean) {
   feedGoTransportGenerationDataEnabled = enabled;
+}
+
+/** `feedGoTransportLiveNow`: `system.getLiveNow` (page chrome). */
+export function setFeedGoTransportLiveNowEnabled(enabled: boolean) {
+  feedGoTransportLiveNowEnabled = enabled;
+}
+
+/** `feedGoTransportSiteStatus`: `system.getSiteStatus` (page chrome). */
+export function setFeedGoTransportSiteStatusEnabled(enabled: boolean) {
+  feedGoTransportSiteStatusEnabled = enabled;
+}
+
+/** `feedGoTransportBugLatest`: `bug.getLatest` (page chrome). */
+export function setFeedGoTransportBugLatestEnabled(enabled: boolean) {
+  feedGoTransportBugLatestEnabled = enabled;
+}
+
+/** `feedGoTransportChatUnreadCount`: `chat.getUnreadCount` (the header chat badge, signed in). */
+export function setFeedGoTransportChatUnreadCountEnabled(enabled: boolean) {
+  feedGoTransportChatUnreadCountEnabled = enabled;
+}
+
+/**
+ * `feedGoTransportDismissedAnnouncements`: `announcement.getDismissedAnnouncements` (the account-level
+ * announcement dismissals, signed in).
+ */
+export function setFeedGoTransportDismissedAnnouncementsEnabled(enabled: boolean) {
+  feedGoTransportDismissedAnnouncementsEnabled = enabled;
 }
 
 /** `feedGoTransportStorylinePosts`: `storyline.getForPosts`. */

@@ -79,16 +79,24 @@ export const getResourceLoadStateSchema = z.object({
   modelVersionIds: z.array(z.number()).min(1).max(100),
 });
 
+/** Versions at their default file, and files a user picked (`fileIds`), together capped. */
+const versionOrFileIds = (max: number) =>
+  z
+    .object({
+      modelVersionIds: z.array(z.number().int().positive()).default([]),
+      fileIds: z.array(z.number().int().positive()).default([]),
+    })
+    .refine((x) => {
+      const count = x.modelVersionIds.length + x.fileIds.length;
+      return count >= 1 && count <= max;
+    }, `Between 1 and ${max} ids`);
+
 export const RESIDENCY_MAX_IDS = 50;
-export const getResourceResidencySchema = z.object({
-  modelVersionIds: z.array(z.number()).min(1).max(RESIDENCY_MAX_IDS),
-});
+export const getResourceResidencySchema = versionOrFileIds(RESIDENCY_MAX_IDS);
 
 /** One queue card's models. Uncached, so the cap is small. */
 export const DOWNLOAD_STATUS_MAX_IDS = 10;
-export const getDownloadStatusSchema = z.object({
-  modelVersionIds: z.array(z.number()).min(1).max(DOWNLOAD_STATUS_MAX_IDS),
-});
+export const getDownloadStatusSchema = versionOrFileIds(DOWNLOAD_STATUS_MAX_IDS);
 
 /** Capped well under the orchestrator's own max: each item costs it two grain calls. */
 export const getResourceLoadQueueSchema = z.object({

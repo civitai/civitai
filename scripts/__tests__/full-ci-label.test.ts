@@ -282,6 +282,7 @@ describe('the full-ci label', () => {
         'related-ledger',
         'related-tests',
         'typecheck',
+        'typecheck-release-compiler',
         'typecheck-tests',
         'unit',
         'unit-verify',
@@ -290,7 +291,19 @@ describe('the full-ci label', () => {
         'unit-clock-verdict',
       ].sort(),
     ],
-    ['apps.yml', ['apps', 'apps-ledger', 'apps-typecheck', 'apps-verify', 'creator-studio-build']],
+    [
+      'apps.yml',
+      [
+        'apps',
+        'apps-ledger',
+        'apps-typecheck',
+        'apps-verify',
+        'creator-studio-build',
+        'full-ci-apps-not-run',
+        'full-ci-apps-pending',
+        'full-ci-apps-status',
+      ],
+    ],
     ['moderator-boot.yml', ['boot']],
   ])('%s has exactly the jobs this guard was written for', (file, ids) => {
     expect(Object.keys(load(file).jobs ?? {}).sort()).toEqual(ids);
@@ -654,6 +667,109 @@ describe('the full-ci label', () => {
     });
   });
 
+  // The app suites' twin, plus the PR run's "not run" (apps.yml, `full-ci-apps-*`).
+  describe('apps.yml, the `full-ci / apps` status', () => {
+    const jobs = load('apps.yml').jobs ?? {};
+    const notRun = jobs['full-ci-apps-not-run'] ?? {};
+    const pending = jobs['full-ci-apps-pending'] ?? {};
+    const verdict = jobs['full-ci-apps-status'] ?? {};
+    const ON_PR_DISPATCH = "github.event_name == 'workflow_dispatch' && inputs.pr != ''";
+
+    it('runs "not run" on a ready same-repo PR without the label, the others on a pr dispatch', () => {
+      expect(conjuncts(notRun.if ?? '')).toEqual([
+        "github.event_name == 'pull_request'",
+        '!github.event.pull_request.draft',
+        'github.event.pull_request.head.repo.full_name == github.repository',
+        "!contains(github.event.pull_request.labels.*.name, 'full-ci')",
+      ]);
+      expect(norm(pending.if ?? '')).toBe(ON_PR_DISPATCH);
+      expect(norm(verdict.if ?? '')).toBe(`always() && ${ON_PR_DISPATCH}`);
+      expect(verdict.needs).toEqual(['full-ci-apps-pending', 'apps', 'apps-ledger']);
+    });
+
+    it.each([
+      ['not run', notRun],
+      ['pending', pending],
+      ['verdict', verdict],
+    ])('%s: only statuses: write, no PR code, nothing interpolated', (_n, job) => {
+      expect(job.permissions).toEqual({ statuses: 'write' });
+      for (const st of job.steps ?? []) {
+        expect(st.uses).toBeUndefined();
+        expect(st.run).not.toContain('${{');
+      }
+    });
+
+    describe('run with a stand-in gh', () => {
+      const tmp = mkdtempSync(path.join(tmpdir(), 'full-ci-apps-'));
+      afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+      const log = path.join(tmp, 'gh.log');
+      writeFileSync(
+        path.join(tmp, 'gh'),
+        [
+          '#!/usr/bin/env bash',
+          `printf '%s\\n' "$*" >> '${log}'`,
+          'case "$*" in *"/commits/"*"/statuses"*) [ "$LATEST" = FAIL ] && exit 1; printf "%s" "$LATEST" ;; esac',
+          '',
+        ].join('\n')
+      );
+      chmodSync(path.join(tmp, 'gh'), 0o755);
+      const RUN = 'https://github.com/o/r/actions/runs/77';
+      const OTHER = 'https://github.com/o/r/actions/runs/78';
+      const posts = (job: Job, env: Record<string, string>) => {
+        writeFileSync(log, '');
+        execFileSync('bash', ['-e', '-c', job.steps?.[0]?.run ?? 'exit 9'], {
+          env: {
+            PATH: `${tmp}:${process.env.PATH}`,
+            REPO: 'o/r',
+            SHA: 'abc',
+            PR: '305',
+            RUN_URL: RUN,
+            LATEST: '',
+            ...env,
+          },
+          stdio: ['ignore', 'ignore', 'pipe'],
+        });
+        return readFileSync(log, 'utf8')
+          .split('\n')
+          .filter((l) => l.startsWith('api -X POST'));
+      };
+      const post = (state: string, description: string) =>
+        `api -X POST repos/o/r/statuses/abc -f state=${state} -f context=full-ci / apps -f description=${description} -f target_url=${RUN}`;
+
+      it('"not run" posts pending on a commit with no status, and never over one', () => {
+        expect(posts(notRun, {})).toEqual([
+          post('pending', 'App tests not run: add the full-ci label'),
+        ]);
+        expect(posts(notRun, { LATEST: OTHER })).toEqual([]);
+        expect(posts(notRun, { LATEST: 'FAIL' })).toEqual([]);
+      });
+
+      it('the dispatch posts pending', () => {
+        expect(posts(pending, {})).toEqual([
+          post('pending', 'App tests running (full-ci for #305)'),
+        ]);
+        expect(posts(pending, { PR: '1; rm -rf /' })).toEqual([]);
+      });
+
+      it.each([
+        ['success', 'success', 'success', 'App tests passed'],
+        ['failure', 'success', 'failure', 'App tests failed: shards failure, ledger success'],
+        ['success', 'failure', 'failure', 'App tests failed: shards success, ledger failure'],
+        ['skipped', 'skipped', 'failure', 'App tests failed: shards skipped, ledger skipped'],
+        ['cancelled', 'skipped', 'error', 'App tests cancelled'],
+      ])('shards %s, ledger %s: %s', (APPS, LEDGER, state, description) => {
+        expect(posts(verdict, { APPS, LEDGER, LATEST: RUN })).toEqual([
+          post(state, `${description} (full-ci for #305)`),
+        ]);
+      });
+
+      it('a cancelled run leaves any status that is not its own', () => {
+        for (const LATEST of [OTHER, '', 'FAIL'])
+          expect(posts(verdict, { APPS: 'cancelled', LEDGER: 'skipped', LATEST })).toEqual([]);
+      });
+    });
+  });
+
   // The `full-ci / unit` verdict a full-ci dispatch posts (lint.yml, `full-ci-status`). Strict:
   // a full-ci dispatch runs all three jobs, so a skip means a suite never ran.
   describe('fullCiStatus', () => {
@@ -787,7 +903,9 @@ describe('the full-ci label', () => {
             `echo "$*" >> '${log}'`,
             'case "$*" in',
             `  *"repos/o/r/pulls/1/files"*) [ "$FILES_FAIL" = 1 ] && exit 1; cat '${files}' ;;`,
+            `  "workflow run apps.yml "*" -f pr="*) [ -n "$APPS_ERR" ] && { echo "$APPS_ERR" >&2; exit 1; } ;;`,
             'esac',
+            'exit 0',
             '',
           ].join('\n')
         );
@@ -810,7 +928,7 @@ describe('the full-ci label', () => {
         const script = path.join(tmp, 'step.sh');
         writeFileSync(script, run);
 
-        const dispatched = (draft: string, changed: string[] = [], filesFail = false) => {
+        const runStep = (draft: string, changed: string[], env: Record<string, string> = {}) => {
           writeFileSync(log, '');
           writeFileSync(files, changed.map((f) => `${f}\n`).join(''));
           execFileSync('bash', ['-e', script], {
@@ -824,10 +942,16 @@ describe('the full-ci label', () => {
               DRAFT: draft,
               PR: '1',
               REPO: 'o/r',
-              FILES_FAIL: filesFail ? '1' : '0',
+              ...env,
             },
             stdio: ['ignore', 'ignore', 'pipe'],
           });
+        };
+        const dispatched = (draft: string, changed: string[] = [], filesFail = false) => {
+          runStep(draft, changed, { FILES_FAIL: filesFail ? '1' : '0' });
+          // Without `pr` the app run posts no `full-ci / apps`.
+          for (const l of readFileSync(log, 'utf8').split('\n'))
+            if (l.startsWith('workflow run apps.yml')) expect(l).toMatch(/ -f pr=1$/);
           return readFileSync(log, 'utf8')
             .split('\n')
             .map((l) => /^workflow run (\S+)/.exec(l)?.[1])
@@ -852,6 +976,19 @@ describe('the full-ci label', () => {
             'moderator-boot.yml',
             'windows-dev-env.yml',
           ]);
+        });
+
+        it('retries apps.yml without `pr` on the unknown-input rejection, and fails on any other', () => {
+          const app = ['apps/moderator/src/hooks.server.ts'];
+          const appRuns = () =>
+            readFileSync(log, 'utf8')
+              .split('\n')
+              .filter((l) => l.startsWith('workflow run apps.yml'));
+          const withPr = 'workflow run apps.yml -R o/r --ref some-branch -f pr=1';
+          runStep('false', app, { APPS_ERR: 'HTTP 422: Unexpected inputs provided: ["pr"]' });
+          expect(appRuns()).toEqual([withPr, 'workflow run apps.yml -R o/r --ref some-branch']);
+          expect(() => runStep('false', app, { APPS_ERR: 'HTTP 500' })).toThrow();
+          expect(appRuns()).toEqual([withPr]);
         });
 
         it('on a ready docs-only PR, dispatches Lint alone', () => {
