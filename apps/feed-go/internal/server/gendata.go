@@ -177,13 +177,12 @@ func (s *Server) v1MetaDecision(ctx context.Context, r *http.Request, user *auth
 // the full scope is evaluated as a plain user (restFlagSubject), as applySessionScope withholds its
 // `isModerator`.
 //
-// An evaluation this service cannot make is also served uncounted (DESIGN.md §20.5): a failed read
-// (V1MetaViewerUnreadReadFailed: the client's deadline, a reset connection, UserFlag's ErrBackoff after
-// one, the caller's own cancellation) and a targeting property of a type Node's session does not carry
-// (V1MetaViewerUnreadTargetingDoubt: fliptuser.TargetFromSession's doubt). That is hasFeature's answer
-// when its Flipt module cannot answer (isFliptSync null): the static evaluation, under which a flag
-// declared `availability: []` is off. Either way the answer carries the same `meta`; the flag only
-// decides whether it is counted. Both were handed back (`generation-data-viewer`) until Node's
+// An evaluation this service cannot make is answered on the per-color answer instead
+// (v1MetaViewerUnreadDecision, DESIGN.md §20.5): a failed read (V1MetaViewerUnreadReadFailed: the
+// client's deadline, a reset connection, UserFlag's ErrBackoff after one, the caller's own
+// cancellation) and a targeting property of a type Node's session does not carry
+// (V1MetaViewerUnreadTargetingDoubt: fliptuser.TargetFromSession's doubt). Either way the answer carries
+// the same `meta`; the flag only decides whether it is counted. Both were handed back (`generation-data-viewer`) until Node's
 // implementation was deleted (§20.5) and the hand-back became a 503. Each is counted
 // (feed_go_v1_images_meta_viewer_unread_total).
 func (s *Server) v1MetaViewerDecision(ctx context.Context, r *http.Request, user *auth.SessionUser, full bool) (bool, error) {
@@ -191,7 +190,7 @@ func (s *Server) v1MetaViewerDecision(ctx context.Context, r *http.Request, user
 	entity, evalCtx, ok := s.restFlagSubject(r, user, full)
 	if !ok {
 		s.countV1MetaViewerUnread(V1MetaViewerUnreadTargetingDoubt)
-		return false, nil
+		return s.v1MetaViewerUnreadDecision(ctx, r, user)
 	}
 	on, err := s.GenerationDataViewer.Enabled(ctx, entity, evalCtx)
 	switch {
@@ -199,15 +198,31 @@ func (s *Server) v1MetaViewerDecision(ctx context.Context, r *http.Request, user
 		return false, nil
 	case err != nil:
 		s.countV1MetaViewerUnread(V1MetaViewerUnreadReadFailed)
-		return false, nil
+		return s.v1MetaViewerUnreadDecision(ctx, r, user)
 	case !on:
 		return false, nil
 	}
 	return s.precheckV1Meta(ctx, r, user)
 }
 
-// The causes of a signed-in or keyed `withMeta=true` served uncounted because its per-viewer
-// evaluation could not be made (v1MetaViewerDecision; feed_go_v1_images_meta_viewer_unread_total).
+// v1MetaViewerUnreadDecision decides a signed-in or keyed `withMeta=true` whose per-viewer evaluation
+// could not be made (a failed or backed-off Flipt read, or a targeting doubt). It is answered here,
+// never handed back (Node no longer answers /api/v1/images, so a hand-back is a 503), on the PER-COLOR
+// answer this service already polls (generationDataStateFor): counted when the flag is known ON for the
+// host's color, uncounted otherwise. That is closer to what Node actually did than its static fallback
+// alone: Node evaluated the flag from an in-memory snapshot (isEnabledSync), so its per-request answer
+// almost never failed, and the flag's rules target the domain color — so a signed-in request on a color
+// where the flag is on was counted. When the color's answer is off or unknown, hasFeature's static
+// evaluation of a flag declared `availability: []` (off) applies: uncounted. civitai/civitai#12990.
+func (s *Server) v1MetaViewerUnreadDecision(ctx context.Context, r *http.Request, user *auth.SessionUser) (bool, error) {
+	if s.generationDataStateFor(r.Host) == generationDataOn {
+		return s.precheckV1Meta(ctx, r, user)
+	}
+	return false, nil
+}
+
+// The causes of a signed-in or keyed `withMeta=true` decided on the per-color answer because its
+// per-viewer evaluation could not be made (v1MetaViewerDecision; feed_go_v1_images_meta_viewer_unread_total).
 const (
 	V1MetaViewerUnreadReadFailed     = "read-failed"
 	V1MetaViewerUnreadTargetingDoubt = "targeting-doubt"
