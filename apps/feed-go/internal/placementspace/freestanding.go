@@ -98,8 +98,8 @@ func onWhere(placerID int, in Input) []cond {
 	}
 }
 
-// countFreeTier is countFreeTier over countPlacements on q: the base count, and only when it is not
-// zero, the team- then the event-waived counts subtracted, in sequence.
+// countFreeTier ports Node's countFreeTier: the base count and, only when it is not zero, the team-
+// then the event-waived counts subtracted, in sequence.
 func countFreeTier(ctx context.Context, q placement.Querier, where []cond) (int, error) {
 	count := func(waiver string) (int, error) {
 		sql, args := freeCountSQL(where, waiver)
