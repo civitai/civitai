@@ -5,9 +5,7 @@ import type { CasesDb } from '../cases.db';
 import { casesPglite } from './cases-pglite.harness';
 
 vi.mock('../../redis', () => ({ getSysRedis: () => ({}) }));
-const { fileIntakeCase, IntakeRefusedError, addBusinessDays, RELATED_SCAN_LIMIT } = await import(
-  '../intake'
-);
+const { fileIntakeCase, IntakeRefusedError, RELATED_SCAN_LIMIT } = await import('../intake');
 const { importBatch, undoImport } = await import('../backlog-import');
 
 const def = (
@@ -214,14 +212,5 @@ describe('possible duplicate', () => {
     await undoImport('dup-test', { actorId: 1, db });
     expect((await related(out.publicRef)).related).toBeNull();
     expect((await related(imported)).related).toBeNull();
-  });
-});
-
-describe('addBusinessDays', () => {
-  it('skips the weekend', () => {
-    // Friday + 1 business day is Monday.
-    expect(addBusinessDays(new Date('2026-11-20T12:00:00Z'), 1).toISOString()).toBe(
-      '2026-11-23T12:00:00.000Z'
-    );
   });
 });

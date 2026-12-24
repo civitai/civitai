@@ -1,8 +1,29 @@
 import { sql } from 'kysely';
-import type { CaseDecision } from '@civitai/moderation';
-import { isTerminalState, processDefinitionSchema } from '@civitai/moderation/process-definition';
+import { caseDecisionLabel, type CaseDecision } from '@civitai/moderation';
+import { isTerminalState } from '@civitai/moderation/process-definition';
 import { logToAxiom } from '../axiom';
 import { casesDb, type CasesDb } from './cases.db';
+import {
+  addEvent,
+  decisionOwes,
+  dropOwed,
+  lastMaterialEvent,
+  lockCase,
+  moveCase,
+  owe,
+  readCase,
+  refuseStale,
+  unkeep,
+} from './case-state';
+import {
+  checkDecision,
+  keepTargets,
+  NOTHING_REMOVED,
+  readTargetsLive,
+  targetsOf,
+  type DecisionInput,
+  type ReadLive,
+} from './decision-rules';
 import { readEnteredTime } from './case-time';
 import { isRemovalClaimProcess } from './process-keys';
 
@@ -22,108 +43,95 @@ export class CaseValidityRefusedError extends Error {
 
 type Deps = { actorId: number; db?: CasesDb };
 
+type DecideInput = DecisionInput & { decision: CaseDecision; seen?: number };
+/** `api`: the caller can't answer for identical copies or for items one by one. */
+type DecideDeps = Deps & { readLive: ReadLive; via?: 'page' | 'api' };
+
 /**
  * Records the moderator's outcome. The case's state is left to its definition, so the actions open to
- * the parties stay open; a set `decided_at` is what stops its clocks.
+ * the parties stay open; a set `decided_at` is what stops its clocks. A case with
+ * no definition to check against, such as an import, skips the Decision rules.
  */
 export async function decideCase(
   publicRef: string,
-  decision: CaseDecision,
-  { actorId, db = casesDb() }: Deps
+  input: DecideInput,
+  { actorId, db = casesDb(), readLive, via = 'page' }: DecideDeps
 ) {
+  const { decision } = input;
+  // A case with no definition skips the Decision rules, so a failed read must not refuse it.
+  const live =
+    NOTHING_REMOVED.has(decision) || !(await readCase(db, publicRef))?.def
+      ? new Map()
+      : await readTargetsLive(db, publicRef, readLive);
   await db.transaction().execute(async (tx) => {
-    const c = await tx
-      .selectFrom('case_record')
-      .select([
-        'id',
-        'decision',
-        sql<boolean>`(restore_earliest_at IS NOT NULL OR restore_latest_at IS NOT NULL)
-          AND (restore_latest_at IS NULL OR restore_latest_at > now())`.as('restoreOpen'),
-      ])
-      .where('public_ref', '=', publicRef)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!c) throw new CaseDecideRefusedError('No such case.', 404);
+    const c = await lockCase(tx, publicRef);
     if (c.decision) throw new CaseDecideRefusedError('This case is already decided.', 409);
-    if (c.restoreOpen)
-      throw new CaseDecideRefusedError('A restore window is open on this case.', 409);
-
-    // A party action may already have set decided_at by moving to a terminal state; that time stands.
-    const updated = await tx
-      .updateTable('case_record')
-      .set({
-        decision,
-        decided_at: sql`COALESCE(decided_at, now())`,
-        handled_by_id: actorId,
-        updated_at: sql`now()`,
-      })
+    const { open } = await tx
+      .selectFrom('case_record')
+      .select(
+        sql<boolean>`(restore_earliest_at IS NOT NULL OR restore_latest_at IS NOT NULL)
+          AND (restore_latest_at IS NULL OR restore_latest_at > now())`.as('open')
+      )
       .where('id', '=', c.id)
-      .where('decision', 'is', null)
-      .executeTakeFirst();
-    if (!updated.numUpdatedRows) throw new Error(`decideCase: no row updated for ${publicRef}`);
-    await tx
-      .insertInto('case_event')
-      .values({
-        case_id: c.id,
-        actor_id: actorId,
-        type: 'decided',
-        data: JSON.stringify({ decision }),
-      })
-      .execute();
+      .executeTakeFirstOrThrow();
+    if (open) throw new CaseDecideRefusedError('A restore window is open on this case.', 409);
+    let checked: ReturnType<typeof checkDecision> | null = null;
+    if (c.def) {
+      if (via === 'api' && (decision === 'partial' || (decision === 'removed' && c.intimate)))
+        throw new CaseDecideRefusedError(
+          `Decide ${caseDecisionLabel(decision)} on the case page: it asks about the items.`,
+          409
+        );
+      if (input.seen === undefined)
+        throw new CaseDecideRefusedError(
+          'Send `seen`, the value the case read returned, with a Decision.',
+          409
+        );
+      refuseStale(input.seen, await lastMaterialEvent(tx, c.id));
+      checked = checkDecision(c, input, await targetsOf(tx, c.id), live);
+    }
+    const eventId = await addEvent(tx, c.id, actorId, 'decided', {
+      decision,
+      ...(input.reason?.trim() ? { reason: input.reason.trim() } : {}),
+      ...(checked && { kept: checked.kept, copies: input.copies }),
+    });
+    if (checked) {
+      await keepTargets(tx, c.id, checked.kept, actorId);
+      await owe(tx, c, eventId, decisionOwes(c, decision, checked.contentDownAt), actorId);
+    }
+    await moveCase(tx, c, { decision }, { actorId });
   });
   logToAxiom({ name: 'cases.decide', payload: { publicRef, decision, actorId } });
 }
 
-/** Clears a decision; the clocks run again unless a party ended the case. The reason is kept only in the `undecided` event. */
+/** Clears a decision; the clocks run again, except any a standing step stopped, unless the case's state ends it. The reason is kept only in the `undecided` event. */
 export async function reopenCase(
   publicRef: string,
   reason: string,
   { actorId, db = casesDb() }: Deps
 ) {
   const result = await db.transaction().execute(async (tx) => {
-    const c = await tx
-      .selectFrom('case_record')
-      .select(['id', 'decision', 'state', 'definition_version_id'])
-      .where('public_ref', '=', publicRef)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!c) throw new CaseDecideRefusedError('No such case.', 404);
+    const c = await lockCase(tx, publicRef);
     if (!c.decision) throw new CaseDecideRefusedError('This case is not decided.', 409);
-    const version = c.definition_version_id
-      ? await tx
-          .selectFrom('process_definition_version')
-          .select('definition')
-          .where('id', '=', c.definition_version_id)
-          .executeTakeFirst()
-      : undefined;
-    const def = processDefinitionSchema.safeParse(version?.definition);
-    // A case a party moved to a terminal state stays closed.
-    const partyEnded = def.success && isTerminalState(def.data, c.state);
-
-    const updated = await tx
-      .updateTable('case_record')
-      .set({
-        decision: null,
-        ...(partyEnded ? {} : { decided_at: null }),
-        updated_at: sql`now()`,
-      })
-      .where('id', '=', c.id)
-      .where('decision', 'is not', null)
-      .executeTakeFirst();
-    if (!updated.numUpdatedRows) throw new Error(`reopenCase: no row updated for ${publicRef}`);
-    const notified = await tx
+    if (c.steps.some((s) => s.eventId === c.decided?.step))
+      throw new CaseDecideRefusedError(
+        'A step made this Decision. Undo the step on the case page instead.',
+        409
+      );
+    const { notified } = await tx
       .selectNoFrom(partyNotifiedSql(c.id).as('notified'))
       .executeTakeFirstOrThrow();
-    await tx
-      .insertInto('case_event')
-      .values({
-        case_id: c.id,
-        actor_id: actorId,
-        type: 'undecided',
-        data: JSON.stringify({ reason }),
-      })
-      .execute();
-    return { decision: c.decision, partyNotified: notified.notified, partyEnded };
+    const eventId = await addEvent(tx, c.id, actorId, 'undecided', { reason });
+    if (c.decided)
+      await owe(tx, c, eventId, await dropOwed(tx, c, c.decided.eventId, actorId), actorId);
+    await unkeep(tx, c);
+    await moveCase(tx, c, { decision: null }, { actorId });
+    return {
+      decision: c.decision,
+      partyNotified: notified,
+      // A case a party or a step moved to a terminal state stays closed.
+      partyEnded: !!c.def && isTerminalState(c.def, c.state),
+    };
   });
   logToAxiom({ name: 'cases.reopen', payload: { publicRef, decision: result.decision, actorId } });
   return { partyNotified: result.partyNotified, partyEnded: result.partyEnded };
@@ -305,11 +313,18 @@ export async function clearValidity(
   return { eventId };
 }
 
-/** When the moderator decided: `decided_at` may be older, kept from a party ending the case. */
+/** When the moderator decided: `decided_at` may be older, kept from a party or a step ending the case. */
 export const decisionAtSql = (caseId: unknown) =>
   sql<
     string | null
   >`(SELECT max(e.at) FROM case_event e WHERE e.case_id = ${caseId} AND e.type = 'decided')`;
+
+/** An event (`alias`) a party sent since the Decision was made or its new information last reviewed. */
+export const isLateInfoSql = (alias: string, caseId: unknown) => sql<boolean>`(
+  ${sql.ref(`${alias}.case_id`)} = ${caseId} AND ${sql.ref(`${alias}.data`)}->>'partyId' IS NOT NULL
+  AND ${sql.ref(`${alias}.id`)} > (SELECT COALESCE(max(d.id), 0) FROM case_event d
+    WHERE d.case_id = ${caseId} AND d.type IN ('decided', 'late-info-reviewed'))
+)`;
 
 /**
  * The newest thing a party sent since the Decision was made or its new information last reviewed; null
@@ -317,9 +332,7 @@ export const decisionAtSql = (caseId: unknown) =>
  */
 export const lateInfoSql = (caseId: unknown, decision: unknown) => sql<string | null>`(
   SELECT max(e.id) FROM case_event e
-  WHERE ${decision} IS NOT NULL AND e.case_id = ${caseId} AND e.data->>'partyId' IS NOT NULL
-    AND e.id > (SELECT COALESCE(max(d.id), 0) FROM case_event d
-      WHERE d.case_id = ${caseId} AND d.type IN ('decided', 'late-info-reviewed'))
+  WHERE ${decision} IS NOT NULL AND ${isLateInfoSql('e', caseId)}
 )`;
 
 /** Whether a notice to anyone was sent at or after the case's latest `decided` event. */
