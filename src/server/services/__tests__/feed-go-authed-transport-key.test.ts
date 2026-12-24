@@ -59,6 +59,9 @@ const acceptedElsewhere: Record<string, string> = {
   'image.getImagesAsPostsInfinite': 'internal/feed/input.go',
   'image.getInfinite': 'internal/feed/input.go',
   'model.getAll': 'internal/modelfeed/input.go',
+  // ParseAssociated (internal/modelfeed/assoc_input.go) takes the same transport keys as model.getAll
+  // (`trpcTransportKeys`); TestParseAssociated parses an input carrying `authed: true`.
+  'model.getAssociatedResourcesCardData': 'internal/modelfeed/input.go',
   'model.getResourceSelect': 'internal/resourceselect/input.go',
   'commentv3.getSection': 'internal/commentv3/route.go',
   'user.getCreator': 'internal/usercreator/usercreator.go',

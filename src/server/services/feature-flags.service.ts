@@ -214,6 +214,16 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'feed-go-transport-dismissed-announcements',
   },
+  // Sends `model.getAssociatedResourcesCardData` (a model page's Suggested Resources, signed in) to
+  // `/api/trpc-go`, as the flags above do; its own flag. Enable only once the edge routes
+  // `/api/trpc-go/model.getAssociatedResourcesCardData` to the Go feed service and it serves the
+  // procedure for a session (FEED_GO_SERVE_ASSOCIATED and FEED_GO_SERVE_ASSOCIATED_SIGNED_IN; with the
+  // first alone every call it moves is handed back to this app). `[]` = DARK, fails CLOSED when absent
+  // or Flipt is down.
+  feedGoTransportModelAssociated: {
+    availability: [],
+    fliptKey: 'feed-go-transport-model-associated',
+  },
   // Sends `storyline.getForPosts` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
   // Enable only once the edge routes `/api/trpc-go/storyline.getForPosts` to the Go feed service and it
   // serves the procedure (FEED_GO_SERVE_STORYLINE_POSTS). `[]` = DARK, fails CLOSED when absent or
