@@ -33,9 +33,10 @@ function FullScreenModal() {
       withinPortal={false}
       withOverlay={false}
       lockScroll={false}
+      padding={0}
       fullScreen
     >
-      <div data-testid="full-screen" style={{ height: 3000 }}>
+      <div data-testid="full-screen" style={{ minHeight: 3000 }}>
         <button onClick={dialog.onClose}>Close full screen</button>
       </div>
     </PageModal>
@@ -144,5 +145,42 @@ describe('page modals opened over each other', () => {
     await vi.waitFor(() => expect(wheelIsBlocked()).toBe(true));
     dialogStore.closeById('locking');
     await vi.waitFor(() => expect(wheelIsBlocked()).toBe(false));
+  });
+
+  test('keeps its scroll position when a dialog opened over it closes', async () => {
+    renderPage();
+    dialogStore.trigger({ id: 'full-screen', component: FullScreenModal });
+    await vi.waitFor(() => expect(inFront()).toBe('full-screen'));
+    const scroller = () => {
+      let el = page.getByTestId('full-screen').element().parentElement;
+      while (el && el.scrollHeight <= el.clientHeight + 1) el = el.parentElement;
+      return el as HTMLElement;
+    };
+    scroller().scrollTop = 700;
+    expect(scroller().scrollTop).toBe(700);
+
+    dialogStore.trigger({ id: 'locking', component: LockingModal });
+    await expect.element(page.getByTestId('locking')).toBeInTheDocument();
+    dialogStore.closeById('locking');
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="locking"]')).toBeNull());
+    expect(scroller().scrollTop).toBe(700);
+  });
+
+  test('a full-screen one leaves the top safe area to the page around it', async () => {
+    document.documentElement.style.setProperty('--safe-area-inset-top', '47px');
+    try {
+      renderWithProviders(
+        <div id="__next" style={{ height: '100vh' }}>
+          <div id="main" style={{ position: 'relative', height: '100%' }}>
+            <DialogProvider />
+          </div>
+        </div>
+      );
+      dialogStore.trigger({ id: 'full-screen', component: FullScreenModal });
+      await vi.waitFor(() => expect(inFront()).toBe('full-screen'));
+      expect(page.getByTestId('full-screen').element().getBoundingClientRect().top).toBe(47);
+    } finally {
+      document.documentElement.style.removeProperty('--safe-area-inset-top');
+    }
   });
 });

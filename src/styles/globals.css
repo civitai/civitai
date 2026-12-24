@@ -480,6 +480,11 @@ textarea {
     --safe-area-inset-bottom-modal: 0px;
   }
 
+  /* Inside `#main` a full-screen modal starts below the top inset, which `#__next` has already paid. */
+  #__next #main .mantine-Modal-content[data-full-screen] {
+    padding-top: 0;
+  }
+
   /* A full-screen modal inside `#main` (the image detail view) ends at `#main`'s bottom, so with the
      music player's bar below it the bar is the bottom edge and pays the inset: the modal must not
      pay it again. Portalled modals still reach the viewport's bottom and keep paying. */
