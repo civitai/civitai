@@ -270,7 +270,7 @@ func TestV1MetaGoldenSwitchesOffHandBack(t *testing.T) {
 
 // The per-viewer evaluation is the one getFeatureFlags({ user, req }) makes: entity the user's id,
 // buildFliptContext(user, host) (the session's targeting properties, `domain` for a colored host).
-// Handed back (`generation-data-viewer`): a failed read. A moderator on a credential short of the full
+// A failed read is served uncounted (TestV1MetaViewerUnreadServedUncounted). A moderator on a credential short of the full
 // scope is evaluated as a plain user (`isModerator` false), as applySessionScope withholds the flag from
 // the session Node evaluates. A flag Flipt does not have is off.
 func TestV1MetaViewerEvaluation(t *testing.T) {
@@ -309,7 +309,7 @@ func TestV1MetaViewerEvaluation(t *testing.T) {
 	}{
 		{"off", &fakeViewerFlag{}, user, true, false, ""},
 		{"not in flipt", &fakeViewerFlag{err: flipt.ErrFlagNotFound}, user, true, false, ""},
-		{"read failed", &fakeViewerFlag{err: errors.New("flipt down")}, user, true, false, "generation-data-viewer"},
+		{"read failed: served uncounted", &fakeViewerFlag{err: errors.New("flipt down")}, user, true, false, ""},
 		{"moderator, scoped key: evaluated as a plain user", &fakeViewerFlag{on: true}, &auth.SessionUser{ID: 9, IsModerator: true, APIKey: true}, false, true, ""},
 		{"moderator, full", &fakeViewerFlag{on: true}, &auth.SessionUser{ID: 9, IsModerator: true}, true, true, ""},
 	} {

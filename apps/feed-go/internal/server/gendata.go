@@ -139,7 +139,8 @@ func infiniteMetaSelect(state generationDataState, signedIn, banned bool) (keep 
 }
 
 // errV1MetaViewer is the `generation-data-viewer` hand-back: a signed-in or keyed caller whose flag
-// evaluation this service does not make (or could not read), which Node makes as that user.
+// evaluation this service does not make (FEED_GO_V1_IMAGES_SERVE_META_VIEWER off, or no per-viewer
+// reader), which Node makes as that user.
 func errV1MetaViewer() error { return fallback.New("generation-data-viewer") }
 
 // v1MetaDecision decides a served `withMeta=true` request while the flag can change it, before any
@@ -172,26 +173,53 @@ func (s *Server) v1MetaDecision(ctx context.Context, r *http.Request, user *auth
 // user, req }) evaluates the flag for it: entity the user's id, buildFliptContext(user, host) (the
 // session's targeting properties, and `domain` when the host has a color). Off, or a flag Flipt does
 // not have (Node's static evaluation of `availability: []`): served uncounted, whatever the anonymous
-// answer is. On: precheckV1Meta reads the user's window first. Handed back (`generation-data-viewer`):
-// a failed read (the flag unknown here), and a targeting property of a type Node's session does not
-// carry (fliptuser.TargetFromSession's doubt). A moderator on a credential short of the full scope is
-// evaluated as a plain user (restFlagSubject), as applySessionScope withholds its `isModerator`.
+// answer is. On: precheckV1Meta reads the user's window first. A moderator on a credential short of
+// the full scope is evaluated as a plain user (restFlagSubject), as applySessionScope withholds its
+// `isModerator`.
+//
+// An evaluation this service cannot make is also served uncounted (DESIGN.md §20.5): a failed read
+// (V1MetaViewerUnreadReadFailed: the client's deadline, a reset connection, UserFlag's ErrBackoff after
+// one, the caller's own cancellation) and a targeting property of a type Node's session does not carry
+// (V1MetaViewerUnreadTargetingDoubt: fliptuser.TargetFromSession's doubt). That is hasFeature's answer
+// when its Flipt module cannot answer (isFliptSync null): the static evaluation, under which a flag
+// declared `availability: []` is off. Either way the answer carries the same `meta`; the flag only
+// decides whether it is counted. Both were handed back (`generation-data-viewer`) until Node's
+// implementation was deleted (§20.5) and the hand-back became a 503. Each is counted
+// (feed_go_v1_images_meta_viewer_unread_total).
 func (s *Server) v1MetaViewerDecision(ctx context.Context, r *http.Request, user *auth.SessionUser, full bool) (bool, error) {
 	// The caller is signed in (v1MetaDecision): restFlagSubject evaluates it as its user.
 	entity, evalCtx, ok := s.restFlagSubject(r, user, full)
 	if !ok {
-		return false, errV1MetaViewer()
+		s.countV1MetaViewerUnread(V1MetaViewerUnreadTargetingDoubt)
+		return false, nil
 	}
 	on, err := s.GenerationDataViewer.Enabled(ctx, entity, evalCtx)
 	switch {
 	case errors.Is(err, flipt.ErrFlagNotFound):
 		return false, nil
 	case err != nil:
-		return false, errV1MetaViewer()
+		s.countV1MetaViewerUnread(V1MetaViewerUnreadReadFailed)
+		return false, nil
 	case !on:
 		return false, nil
 	}
 	return s.precheckV1Meta(ctx, r, user)
+}
+
+// The causes of a signed-in or keyed `withMeta=true` served uncounted because its per-viewer
+// evaluation could not be made (v1MetaViewerDecision; feed_go_v1_images_meta_viewer_unread_total).
+const (
+	V1MetaViewerUnreadReadFailed     = "read-failed"
+	V1MetaViewerUnreadTargetingDoubt = "targeting-doubt"
+)
+
+// V1MetaViewerUnreadCauses is every cause, each seeded at 0.
+var V1MetaViewerUnreadCauses = []string{V1MetaViewerUnreadReadFailed, V1MetaViewerUnreadTargetingDoubt}
+
+func (s *Server) countV1MetaViewerUnread(cause string) {
+	if s.Metrics != nil {
+		s.Metrics.V1ImagesMetaViewerUnread.WithLabelValues(EndpointV1Images, cause).Inc()
+	}
 }
 
 // The `/api/v1/images?withMeta=true` limit while the flag is on (checkPublicApiRateLimit's
