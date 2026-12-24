@@ -186,8 +186,9 @@ type ImagesQuery struct {
 	// row cursor on both (getRowCursor; OwnTabCursor), its cursor column `CONCAT(i."sortAt", '|',
 	// i."id")` (RawImage.CursorText), a `jumpTo` month bounds sortAt instead of the id, and the
 	// visibility is ownerTabImageSql: the owner's held (but csam), acceptableMinor, unrated and still
-	// scanning (Pending, Rescan, Error) images too. The caller sets it only outside `pending`, a
-	// collection, `requiringMeta` and `prioritizedUserIds` (InfiniteInput.ownTabServed).
+	// scanning (Pending, Rescan, Error) images too. The caller (InfiniteInput.ownMediaTab and
+	// ownTabServed) sets it only outside `pending`, a collection, `requiringMeta` and
+	// `prioritizedUserIds`.
 	OwnTab bool
 	// OwnTabCursor is OwnTab's cursor (nil = the first page): `(i."sortAt", i."id") <= (<at>, <id>)`
 	// in Newest, `>=` in Oldest.
