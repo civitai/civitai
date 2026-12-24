@@ -166,7 +166,7 @@ type Input struct {
 	// usageControl is Download (civitai#11689).
 	Downloadable bool
 	// DownloadDisabled is `downloadDisabled` (z.boolean().optional()): for a moderator the page is held
-	// to the models with a Published version whose usageControl is not Download; for anyone else it
+	// to the models with Published versions, none with usageControl Download; for anyone else it
 	// changes nothing.
 	DownloadDisabled bool
 	// NameQuery is getModelsRaw's `nameQuery` (read only with Ports.CreatorQuery, or for a collection
