@@ -5855,9 +5855,9 @@ samples in every class, not only an overall match rate.
 🔴 **Serving signed-in calls waits** until one of these holds: signed-in calls are sampled (a
 per-call capture inside a batch, or a signed-in cohort with batching off), or the served signed-in
 answers are compared after the fact (serve-side parity, §7.2, which does not cover this endpoint yet).
-The public route itself takes unbatched calls only (a batch path is not routed here), and the web Go
-transport never batches a procedure it moves; but the signed-in classes it would serve (`user`,
-`owner`, `moderator`) are the ones the shadow has measured least. The code enforces it: with
+The public route serves unbatched calls, and the batch route (§38) serves a batched call as this
+route's own call, through the same switches and signed-in gate; the signed-in classes it would serve
+(`user`, `owner`, `moderator`) are the ones the shadow has measured least. The code enforces it: with
 `FEED_GO_SERVE_ASSOCIATED` on, a public request that carries a session is the
 `model-associated-signed-in` hand-back unless `FEED_GO_SERVE_ASSOCIATED_SIGNED_IN` (default off) is on
 too (§17.5). Turn that one on only once the gate above holds.
