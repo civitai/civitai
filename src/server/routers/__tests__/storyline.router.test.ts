@@ -437,6 +437,13 @@ describe('storyline router: moderating a title', () => {
     expect(dbMock.dbWrite.storyline.updateMany).not.toHaveBeenCalled();
   });
 
+  it("clears a title's limit for moderators only, the owner included", async () => {
+    await expect(
+      callerFor(OWNER).clearTitleLimit({ id: 10, reviewedTitle: 'A' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(dbMock.dbWrite.storyline.updateMany).not.toHaveBeenCalled();
+  });
+
   const moderator = () => callerFor(99, [], { isModerator: true });
 
   it('reaches the service for a moderator', async () => {
@@ -447,6 +454,14 @@ describe('storyline router: moderating a title', () => {
       where: { id: 10 },
       data: { moderatorNsfwLevel: NsfwLevel.R },
     });
+  });
+
+  it('records the moderator who cleared a title limit', async () => {
+    dbMock.dbWrite.storyline.findUnique.mockResolvedValue({ userId: OWNER, title: 'A' } as never);
+    dbMock.dbWrite.storyline.updateMany.mockResolvedValue({ count: 1 } as never);
+    await moderator().clearTitleLimit({ id: 10, reviewedTitle: 'A' });
+    const [, ...logged] = dbMock.dbWrite.$executeRaw.mock.calls[0];
+    expect(logged).toEqual([99, 'storyline', 'clearTitleLimit', [10], '{"title":"A"}']);
   });
 
   it.each([

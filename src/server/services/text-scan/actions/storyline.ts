@@ -7,8 +7,7 @@ import { logToAxiom } from '~/server/logging/client';
 import { createNotification } from '~/server/services/notification.service';
 import { resolveEntityAppeal } from '~/server/services/report.service';
 import type { ApplyTextScanArgs } from '~/server/services/text-scan/actions/types';
-import { storylineTextScanSubject } from '~/server/services/text-scan/profiles/storyline.profile';
-import { textScanTextHash } from '~/server/services/text-scan/prompt';
+import { storylineTitleHash } from '~/server/services/text-scan/profiles/storyline.profile';
 import { RESCAN_LIFT_APPEAL_NOTE, RESCAN_LIFT_APPEAL_REASON } from '~/shared/utils/appeal';
 import { AppealStatus, EntityType } from '~/shared/utils/prisma/enums';
 
@@ -107,9 +106,8 @@ export async function applyStorylineTextScan({
   // A verdict on text the title no longer has (it was edited after the scan was sent) may only
   // restrict: take down, mark a minor, raise the rating. It never lifts, clears or lowers; the
   // scan of the current title, which the edit started, settles those.
-  const current =
-    textHash ===
-    textScanTextHash(storylineTextScanSubject({ userId: before.userId, title: before.title }));
+  const currentHash = storylineTitleHash({ userId: before.userId, title: before.title });
+  const current = textHash === currentHash;
 
   if (outcome.nsfw && (current || outcome.nsfw.detectedLevel > before.nsfwLevel)) {
     const level = outcome.nsfw.detectedLevel;
@@ -142,8 +140,21 @@ export async function applyStorylineTextScan({
   // any lift below, so a storyline coming back up is never shown uncapped, even if a write fails.
   if (outcome.minor && (current || minor)) {
     const { count } = await dbWrite.storyline.updateMany({
-      // Clearing is permissive: only while the title is still the one this verdict judged.
-      where: { id: entityId, minorByScan: !minor, ...(!minor && { title: before.title }) },
+      where: {
+        id: entityId,
+        minorByScan: !minor,
+        ...(minor
+          ? // Not for text a moderator has cleared, the current title's included. Read here so a
+            // clear landing mid-apply wins.
+            {
+              OR: [
+                { titleLimitClearedTextHash: null },
+                { titleLimitClearedTextHash: { notIn: [textHash, currentHash] } },
+              ],
+            }
+          : // Clearing is permissive: only while the title is still the one this verdict judged.
+            { title: before.title }),
+      },
       data: { minorByScan: minor },
     });
     if (count && minor && !takeDown)

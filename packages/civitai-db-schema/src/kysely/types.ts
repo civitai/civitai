@@ -6646,10 +6646,15 @@ export type Storyline = {
   tosViolationByModerator: Generated<boolean>;
   /**
    * The title scan's restricting finding. Not a takedown: every chapter is held to
-   * `storylineCeiling` while it is set, whatever `maxNsfwLevel` says. Set and cleared only
-   * by the scan.
+   * `storylineCeiling` while it is set, whatever `maxNsfwLevel` says. Set by the scan; cleared by
+   * the scan, or by a moderator for the title they reviewed.
    */
   minorByScan: Generated<boolean>;
+  /**
+   * The title text a moderator cleared that limit for, as `textScanTextHash`. Held apart from
+   * `scanFlagLiftedTextHash`: a scan may still take a storyline down for this text.
+   */
+  titleLimitClearedTextHash: string | null;
   /**
    * The title text a moderator lifted a scan takedown for, as `textScanTextHash`. A scan of
    * the same text does not take it down again; an edited title is scanned afresh.

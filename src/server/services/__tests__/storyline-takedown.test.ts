@@ -23,9 +23,13 @@ vi.mock('~/server/services/report.service', async (importOriginal) => ({
   resolveEntityAppeal: mockResolveEntityAppeal,
 }));
 
-const { setStorylineTakedown, moderateStorylineTitle, resolveStorylineTitleAppeal } = await import(
-  '~/server/services/storyline.service'
-);
+const {
+  setStorylineTakedown,
+  moderateStorylineTitle,
+  clearStorylineTitleLimit,
+  resolveStorylineTitleAppeal,
+} = await import('~/server/services/storyline.service');
+const { createNotification } = await import('~/server/services/notification.service');
 const { applyStorylineTextScan } = await import('~/server/services/text-scan/actions/storyline');
 const { textScanTextHash } = await import('~/server/services/text-scan/prompt');
 const { storylineTextScanSubject } = await import(
@@ -48,6 +52,8 @@ const matches = (row: Row, where: Where): boolean =>
     if (key === 'OR') return (value as Where[]).some((w) => matches(row, w));
     if (value && typeof value === 'object' && 'lt' in value)
       return (row[key] as number) < (value as { lt: number }).lt;
+    if (value && typeof value === 'object' && 'notIn' in value)
+      return !(value as { notIn: unknown[] }).notIn.includes(row[key]);
     if (value && typeof value === 'object' && 'not' in value)
       return row[key] !== (value as { not: unknown }).not;
     return row[key] === value;
@@ -71,6 +77,7 @@ beforeEach(() => {
     tosViolationByScan: false,
     tosViolationByModerator: false,
     minorByScan: false,
+    titleLimitClearedTextHash: null,
     scanFlagLiftedTextHash: null,
   };
   w.storyline.updateMany.mockReset().mockImplementation((async ({ where, data }: never) => {
@@ -236,6 +243,131 @@ describe('a moderator takedown and the title scan', () => {
         minorByScan: true,
         nsfwLevel: NsfwLevel.X,
       });
+    });
+  });
+
+  describe("a moderator clearing the title's limit", () => {
+    const limitingScan = (title?: string) =>
+      scan({ poi: false, minor: true, nsfw: NsfwLevel.PG }, title);
+    const clear = (reviewedTitle = TITLE) =>
+      clearStorylineTitleLimit({ id: ID, reviewedTitle, moderatorId: 9 });
+
+    it('stays cleared through a repeat check of that title, with no second notice', async () => {
+      await limitingScan();
+      expect(row.minorByScan).toBe(true);
+      expect(createNotification).toHaveBeenCalledTimes(1);
+      await clear();
+      expect(row.minorByScan).toBe(false);
+      await limitingScan();
+      expect(row.minorByScan).toBe(false);
+      expect(createNotification).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["someone else's storyline", 9],
+      ['their own storyline', 3],
+    ])('is recorded against the moderator, on %s', async (_name, moderatorId) => {
+      await limitingScan();
+      await clearStorylineTitleLimit({ id: ID, reviewedTitle: TITLE, moderatorId });
+      expect(w.$executeRaw.mock.calls.map(([, ...values]) => values)).toEqual([
+        [moderatorId, 'storyline', 'clearTitleLimit', [ID], JSON.stringify({ title: TITLE })],
+      ]);
+    });
+
+    it('does not stand when its activity record fails to write', async () => {
+      await limitingScan();
+      // Writes through `tx` reach the row only on commit; any made outside it reach it at once.
+      w.$transaction.mockImplementationOnce((async (run: (tx: unknown) => Promise<unknown>) => {
+        const draft = { ...row };
+        const result = await run({
+          storyline: {
+            updateMany: async ({ where, data }: { where: Where; data: Row }) => {
+              if (!matches(draft, where)) return { count: 0 };
+              Object.assign(draft, data);
+              return { count: 1 };
+            },
+          },
+          $executeRaw: async () => {
+            throw new Error('insert failed');
+          },
+        });
+        Object.assign(row, draft);
+        return result;
+      }) as never);
+      await expect.soft(clear()).rejects.toThrow('insert failed');
+      expect(row).toMatchObject({ minorByScan: true, titleLimitClearedTextHash: null });
+    });
+
+    it('does not cover an edited title', async () => {
+      await limitingScan();
+      await clear();
+      row.title = 'A new title';
+      await limitingScan('A new title');
+      expect(row.minorByScan).toBe(true);
+    });
+
+    describe('a late verdict on an older title', () => {
+      beforeEach(async () => {
+        row.title = 'A cleared title';
+        await limitingScan('A cleared title');
+        await clear('A cleared title');
+      });
+
+      it('leaves a cleared title cleared', async () => {
+        await limitingScan(TITLE);
+        expect(row.minorByScan).toBe(false);
+      });
+
+      it('still limits a title nobody cleared', async () => {
+        row.title = 'A third title';
+        await limitingScan(TITLE);
+        expect(row.minorByScan).toBe(true);
+      });
+    });
+
+    it('refuses once the title has changed, and leaves the limit on', async () => {
+      await limitingScan();
+      row.title = 'A new title';
+      await expect(clear()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(row).toMatchObject({ minorByScan: true, titleLimitClearedTextHash: null });
+    });
+
+    // The rename lands between the read and the write: only the write's own condition stops it.
+    it('refuses a title that changes while it is being cleared', async () => {
+      await limitingScan();
+      const read = { ...row };
+      row.title = 'A new title';
+      w.storyline.findUnique.mockResolvedValueOnce(read as never);
+      await expect(clear()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(row).toMatchObject({ minorByScan: true, titleLimitClearedTextHash: null });
+    });
+
+    it('refuses a storyline that is not limited, and records nothing', async () => {
+      await expect(clear()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(row.titleLimitClearedTextHash).toBeNull();
+    });
+
+    it('wins over a verdict on the same title that is already being applied', async () => {
+      await limitingScan();
+      const realFind = w.storyline.findUnique.getMockImplementation()!;
+      w.storyline.findUnique.mockImplementationOnce((async (args: never) => {
+        const read = await realFind(args);
+        await clear();
+        return read;
+      }) as never);
+      await limitingScan();
+      expect(row.minorByScan).toBe(false);
+    });
+
+    it('leaves a takedown in place, and a later one possible', async () => {
+      await scan({ poi: true, minor: true, nsfw: NsfwLevel.PG });
+      await clear();
+      expect(state()).toEqual({ down: true, byScan: true, byModerator: false });
+      expect(row.scanFlagLiftedTextHash).toBeNull();
+      await cleanScan();
+      expect(state()).toEqual(UP);
+      await flaggingScan();
+      expect(state()).toEqual({ down: true, byScan: true, byModerator: false });
     });
   });
 

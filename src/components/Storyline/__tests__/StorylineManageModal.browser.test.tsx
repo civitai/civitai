@@ -8,10 +8,12 @@ import StorylineManageModal from '~/components/Storyline/manage/StorylineManageM
 
 const mocks = vi.hoisted(() => ({
   update: vi.fn(),
+  clearTitleLimit: vi.fn(),
   close: vi.fn(),
   chapterCount: 0,
   tosViolation: false,
   limitedByTitle: undefined as boolean | undefined,
+  canClearTitleLimit: undefined as boolean | undefined,
   currentUser: { id: 10, username: 'owner' } as {
     id: number;
     username: string;
@@ -43,6 +45,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
             maxNsfwLevel: mocks.limitedByTitle ? 2 : 4,
             ownerMaxNsfwLevel: 4,
             limitedByTitle: mocks.limitedByTitle,
+            canClearTitleLimit: mocks.canClearTitleLimit,
             whoCanContinue: 'Anyone',
             chapterCount: mocks.chapterCount,
             tosViolation: mocks.tosViolation,
@@ -54,6 +57,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
         }),
       },
       'storyline.update': mutation(mocks.update),
+      'storyline.clearTitleLimit': mutation(mocks.clearTitleLimit),
     }),
   };
 });
@@ -82,11 +86,12 @@ vi.mock('~/components/Storyline/manage/StorylineCollaboratorsPanel', () => ({
 vi.mock('~/components/Storyline/StorylineThumb', () => ({ StorylineThumb: () => <div /> }));
 
 beforeEach(() => {
-  for (const fn of [mocks.update, mocks.close]) fn.mockReset();
+  for (const fn of [mocks.update, mocks.clearTitleLimit, mocks.close]) fn.mockReset();
   vi.mocked(useRouter().push).mockClear();
   mocks.chapterCount = 0;
   mocks.tosViolation = false;
   mocks.limitedByTitle = undefined;
+  mocks.canClearTitleLimit = undefined;
   mocks.currentUser = { id: 10, username: 'owner' };
 });
 
@@ -106,6 +111,27 @@ describe('managing a storyline', () => {
     renderWithProviders(<StorylineManageModal storylineId={2} />);
     await expect.element(page.getByRole('textbox', { name: 'Title' })).toBeVisible();
     expect(page.getByText(TITLE_LIMIT_LINE).query()).toBeNull();
+  });
+
+  test('lets a moderator clear the limit for the saved title, not one still being typed', async () => {
+    mocks.currentUser = { id: 99, username: 'mod', isModerator: true };
+    // Off, as under an owner's maximum of PG: the limit can still be cleared.
+    mocks.limitedByTitle = false;
+    mocks.canClearTitleLimit = true;
+    renderWithProviders(<StorylineManageModal storylineId={2} />);
+    await userEvent.type(page.getByRole('textbox', { name: 'Title' }), ' unsaved');
+    await page.getByRole('button', { name: 'Clear title limit' }).click();
+    expect(mocks.clearTitleLimit).toHaveBeenCalledExactlyOnceWith({
+      id: 2,
+      reviewedTitle: 'A story with no story',
+    });
+  });
+
+  test('offers the owner no way to clear the limit', async () => {
+    mocks.limitedByTitle = true;
+    renderWithProviders(<StorylineManageModal storylineId={2} />);
+    await expect.element(page.getByText(TITLE_LIMIT_LINE)).toBeVisible();
+    expect(page.getByRole('button', { name: 'Clear title limit' }).query()).toBeNull();
   });
 
   test('saves an edited title, trimmed, and not an unchanged or blank one', async () => {

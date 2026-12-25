@@ -210,6 +210,12 @@ export const moderateStorylineTitleSchema = z
   });
 export type ModerateStorylineTitleInput = z.infer<typeof moderateStorylineTitleSchema>;
 
+export const clearStorylineTitleLimitSchema = z.object({
+  id: z.number().int().positive(),
+  /** The title the moderator read; refused if it has changed since. */
+  reviewedTitle: z.string(),
+});
+
 export const setStorylineTakedownSchema = z.object({
   id: z.number().int().positive(),
   takenDown: z.boolean(),
