@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/activesales"
+	"github.com/civitai/civitai/apps/feed-go/internal/auctions"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/checknotifications"
 	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
@@ -117,6 +118,11 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			"x", "input-unknown-key", "other"},
 		{ProcedureSearchHydration, func(s *Server, r *http.Request) error { _, err := s.computeSearchHydration(ctx, r); return err },
 			"x", "input-unknown-key", "other"},
+		{ProcedureEntityCollaborators, func(s *Server, r *http.Request) error { _, err := s.computeEntityCollaborators(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
+		// No input schema: any key is read past, to the request's next gate.
+		{ProcedureAuctions, func(s *Server, r *http.Request) error { _, err := s.computeAuctions(ctx, r); return err },
+			"x", "verified-bot", "other"},
 	}
 	request := func(procedure, input string) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/trpc/"+procedure+"?input="+url.QueryEscape(input), nil)
@@ -146,6 +152,8 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			ViewerChrome:        &testkit.DB{},
 			FreeStanding:        &testkit.DB{},
 			SearchHydration:     &hydrate.Sources{Packed: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
+			EntityCollaborators: &testkit.DB{},
+			Auctions:            &auctions.Deps{Redis: testkit.NewRedis()},
 		}
 	}
 	for _, rt := range routes {
@@ -252,6 +260,7 @@ func TestTRPCInputReadersLedger(t *testing.T) {
 		"internal/server/generationdata.go":     1,
 		"internal/server/freestanding.go":       1,
 		"internal/server/searchhydration.go":    1,
+		"internal/server/signedinreads.go":      2, // entityCollaborator.get, auction.getAll
 		"internal/server/sitechrome.go":         2, // siteChromeGates (system.getLiveNow, system.getSiteStatus, bug.getLatest), viewerChromeGates (chat.getUnreadCount, announcement.getDismissedAnnouncements)
 		"internal/server/stickercosmetics.go":   1,
 	}

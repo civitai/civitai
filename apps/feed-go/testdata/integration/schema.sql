@@ -822,3 +822,15 @@ CREATE TABLE "AnnouncementDismissal" (
   "userId"         integer NOT NULL,
   PRIMARY KEY ("userId", "announcementId")
 );
+
+-- entityCollaborator.get (internal/entitycollaborators SQL): the columns its statement reads, with the
+-- enum the join's 'Post' literal is bound against.
+CREATE TYPE "EntityType" AS ENUM ('Image', 'Post', 'Article', 'Bounty', 'BountyEntry', 'ModelVersion', 'Model', 'Collection', 'Comment', 'CommentV2', 'CommentV3', 'User', 'UserProfile', 'ResourceReview', 'ChatMessage', 'Model3D', 'Storyline');
+CREATE TYPE "EntityCollaboratorStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
+CREATE TABLE "EntityCollaborator" (
+  "entityType" "EntityType" NOT NULL,
+  "entityId"   integer NOT NULL,
+  "userId"     integer NOT NULL,
+  status       "EntityCollaboratorStatus" NOT NULL DEFAULT 'Pending',
+  PRIMARY KEY ("entityType", "entityId", "userId")
+);

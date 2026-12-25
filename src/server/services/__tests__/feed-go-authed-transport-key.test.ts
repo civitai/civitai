@@ -84,6 +84,10 @@ const acceptedElsewhere: Record<string, string> = {
   // Both schemas strip unknown keys; the routes' golden test serves their inputs with `authed: true`.
   'placement.getFreeStanding': 'internal/server/chromereads_golden_test.go',
   'user.getSearchHydration': 'internal/server/chromereads_golden_test.go',
+  // entityCollaborator.get's schema strips unknown keys and auction.getAll has no input; the routes'
+  // golden test serves both with `authed: true`.
+  'entityCollaborator.get': 'internal/server/signedinreads_golden_test.go',
+  'auction.getAll': 'internal/server/signedinreads_golden_test.go',
 };
 
 function inputsOf(dir: string): { name: string; input: Record<string, unknown> }[] {

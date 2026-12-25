@@ -17,6 +17,7 @@ internal/donationgoal 85
 # generationdata: 89.83% measured in CI on its first green run.
 internal/generationdata 89
 internal/apipolicy 88
+internal/auctions 100
 internal/auth 94
 # authhub: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/authhub 80
@@ -33,6 +34,7 @@ internal/config 78
 internal/dbpool 95
 internal/devalue 91
 internal/engagedmodels 95
+internal/entitycollaborators 97
 internal/evalcapture 91
 internal/evalcorpus 90
 # evalharness measured 91.02% and 90.93% on two CI runs of one tree (one timing-dependent statement

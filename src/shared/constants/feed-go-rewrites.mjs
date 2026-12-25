@@ -31,6 +31,8 @@ export const FEED_GO_REWRITE_PROCEDURES = [
   'announcement.getDismissedAnnouncements',
   'placement.getFreeStanding',
   'user.getSearchHydration',
+  'entityCollaborator.get',
+  'auction.getAll',
   'model.getAssociatedResourcesCardData',
 ];
 

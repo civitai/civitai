@@ -81,6 +81,11 @@ export const RUM_EXPERIMENT_FLAGS = [
   },
   { flag: 'feedGoTransportFreeStanding', attr: 'exp_feed_go_transport_free_standing' },
   { flag: 'feedGoTransportSearchHydration', attr: 'exp_feed_go_transport_search_hydration' },
+  {
+    flag: 'feedGoTransportEntityCollaborators',
+    attr: 'exp_feed_go_transport_entity_collaborators',
+  },
+  { flag: 'feedGoTransportAuctions', attr: 'exp_feed_go_transport_auctions' },
   { flag: 'feedGoTransportModelAssociated', attr: 'exp_feed_go_transport_model_associated' },
   { flag: 'feedGoTransportStorylinePosts', attr: 'exp_feed_go_transport_storyline_posts' },
   { flag: 'feedGoTransportStickerPlacements', attr: 'exp_feed_go_transport_sticker_placements' },

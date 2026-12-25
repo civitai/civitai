@@ -302,6 +302,13 @@ type Config struct {
 	// `user.getSearchHydration` on the public route (DESIGN.md §42). Off, every request there is the
 	// `search-hydration-off` fallback.
 	ServeSearchHydration bool
+	// ServeEntityCollaborators is FEED_GO_SERVE_ENTITY_COLLABORATORS (default off): compute
+	// `entityCollaborator.get` on the public route (DESIGN.md §43). Off, every request there is the
+	// `entity-collaborators-off` fallback.
+	ServeEntityCollaborators bool
+	// ServeAuctions is FEED_GO_SERVE_AUCTIONS (default off): compute `auction.getAll` on the public route
+	// (DESIGN.md §43). Off, every request there is the `auctions-off` fallback.
+	ServeAuctions bool
 	// NotificationsEndpoint and NotificationsToken are NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN
 	// (the same vars as the Node app): the notification service user.checkNotifications reads its
 	// unread counts from, and its shared producer token. Only the count is ever called with them
@@ -1304,6 +1311,8 @@ func Load() (*Config, error) {
 		ServeStickerCosmetics:            boolEnv("FEED_GO_SERVE_STICKER_COSMETICS", false),
 		ServeFreeStanding:                boolEnv("FEED_GO_SERVE_FREE_STANDING", false),
 		ServeSearchHydration:             boolEnv("FEED_GO_SERVE_SEARCH_HYDRATION", false),
+		ServeEntityCollaborators:         boolEnv("FEED_GO_SERVE_ENTITY_COLLABORATORS", false),
+		ServeAuctions:                    boolEnv("FEED_GO_SERVE_AUCTIONS", false),
 		NotificationsEndpoint:            os.Getenv("NOTIFICATIONS_ENDPOINT"),
 		NotificationsToken:               os.Getenv("NOTIFICATIONS_TOKEN"),
 		UserCreatorServeSSR:              boolEnv("FEED_GO_USER_CREATOR_SERVE_SSR", false),

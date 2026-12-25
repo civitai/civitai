@@ -37,6 +37,8 @@ import {
   setFeedGoTransportDismissedAnnouncementsEnabled,
   setFeedGoTransportFreeStandingEnabled,
   setFeedGoTransportSearchHydrationEnabled,
+  setFeedGoTransportEntityCollaboratorsEnabled,
+  setFeedGoTransportAuctionsEnabled,
   setFeedGoTransportModelAssociatedEnabled,
 } from '~/utils/trpc-go-transport';
 
@@ -104,6 +106,11 @@ const FREE_STANDING = 'placement.getFreeStanding';
 const FREE_STANDING_INPUT = { surface: 'sticker', targetType: 'image', targetId: 42 };
 const SEARCH_HYDRATION = 'user.getSearchHydration';
 const SEARCH_HYDRATION_INPUT = { ids: [7, 12, 30] };
+// A post's collaborators (signed in) and the active auctions (signed in): neither edge-cacheable for a
+// session, so batch-eligible in the cohort. auction.getAll takes no input.
+const ENTITY_COLLABORATORS = 'entityCollaborator.get';
+const ENTITY_COLLABORATORS_INPUT = { entityId: 501, entityType: 'Post' };
+const AUCTIONS = 'auction.getAll';
 // A model page's Suggested Resources: not edge-cacheable, so batch-eligible in the cohort.
 const ASSOCIATED = 'model.getAssociatedResourcesCardData';
 const ASSOCIATED_INPUT = { fromId: 9001, type: 'Suggested', browsingLevel: 1 };
@@ -131,6 +138,8 @@ const CALLER_BATCHED = new Set([
   DISMISSED,
   FREE_STANDING,
   SEARCH_HYDRATION,
+  ENTITY_COLLABORATORS,
+  AUCTIONS,
   ASSOCIATED,
 ]);
 
@@ -160,6 +169,8 @@ const allTransport = (enabled: boolean) => {
   setFeedGoTransportDismissedAnnouncementsEnabled(enabled);
   setFeedGoTransportFreeStandingEnabled(enabled);
   setFeedGoTransportSearchHydrationEnabled(enabled);
+  setFeedGoTransportEntityCollaboratorsEnabled(enabled);
+  setFeedGoTransportAuctionsEnabled(enabled);
   setFeedGoTransportModelAssociatedEnabled(enabled);
 };
 
@@ -191,6 +202,8 @@ beforeEach(() => {
   setFeedGoTransportDismissedAnnouncementsEnabled(false);
   setFeedGoTransportFreeStandingEnabled(false);
   setFeedGoTransportSearchHydrationEnabled(false);
+  setFeedGoTransportEntityCollaboratorsEnabled(false);
+  setFeedGoTransportAuctionsEnabled(false);
   setFeedGoTransportModelAssociatedEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.stubGlobal(
@@ -232,6 +245,8 @@ afterEach(() => {
   setFeedGoTransportDismissedAnnouncementsEnabled(false);
   setFeedGoTransportFreeStandingEnabled(false);
   setFeedGoTransportSearchHydrationEnabled(false);
+  setFeedGoTransportEntityCollaboratorsEnabled(false);
+  setFeedGoTransportAuctionsEnabled(false);
   setFeedGoTransportModelAssociatedEnabled(false);
   delete (globalThis as { window?: unknown }).window;
   vi.unstubAllGlobals();
@@ -260,12 +275,14 @@ it('GO_TRANSPORT_URL is the edge route prefix /api/trpc-go', () => {
 
 // Literal: each of these has its own flag and its own exact edge route; a procedure added or dropped
 // here without its route (or route without it) must be a visible change.
-it('the Go-transport procedures are exactly these twenty-six', () => {
+it('the Go-transport procedures are exactly these twenty-eight', () => {
   expect([...GO_TRANSPORT_PROCEDURES].sort()).toEqual([
     'announcement.getDismissedAnnouncements',
+    'auction.getAll',
     'bug.getLatest',
     'chat.getUnreadCount',
     'commentv3.getSection',
+    'entityCollaborator.get',
     'homeBlock.getHomeBlock',
     'image.getGenerationData',
     'image.getImagesAsPostsInfinite',
@@ -578,6 +595,17 @@ describe('the /api/trpc-go rewrite', () => {
     expect(
       rewriteFor(rewrites, `/api/trpc-go/user.getSearchHydration,${ORDINARY}`)
     ).toBeUndefined();
+  });
+
+  it('sends the post collaborators and the active auctions back to /api/trpc (literal paths), and aliases nothing near them', async () => {
+    const rewrites = await loadRewrites();
+    for (const p of [ENTITY_COLLABORATORS, AUCTIONS])
+      expect(rewriteFor(rewrites, `/api/trpc-go/${p}`)?.destination).toBe(`/api/trpc/${p}`);
+    expect(rewriteFor(rewrites, '/api/trpc-go/entityCollaborator.getX')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/entityCollaborator.upsert')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/auction.getAllX')).toBeUndefined();
+    expect(rewriteFor(rewrites, '/api/trpc-go/auction.getBySlug')).toBeUndefined();
+    expect(rewriteFor(rewrites, `/api/trpc-go/auction.getAll,${ORDINARY}`)).toBeUndefined();
   });
 
   it('sends the Suggested Resources back to /api/trpc (literal path), and aliases nothing near it', async () => {
@@ -1647,6 +1675,8 @@ describe('feedGoTransportGenerationData', () => {
     [DISMISSED, undefined],
     [FREE_STANDING, FREE_STANDING_INPUT],
     [SEARCH_HYDRATION, SEARCH_HYDRATION_INPUT],
+    [ENTITY_COLLABORATORS, ENTITY_COLLABORATORS_INPUT],
+    [AUCTIONS, undefined],
     [ASSOCIATED, ASSOCIATED_INPUT],
   ];
 
@@ -2191,6 +2221,8 @@ describe('feedGoTransportPlacementSpace', () => {
     setFeedGoTransportDismissedAnnouncementsEnabled(false);
     setFeedGoTransportFreeStandingEnabled(false);
     setFeedGoTransportSearchHydrationEnabled(false);
+    setFeedGoTransportEntityCollaboratorsEnabled(false);
+    setFeedGoTransportAuctionsEnabled(false);
     setFeedGoTransportModelAssociatedEnabled(false);
     setFeedGoTransportEnabled(true);
     setFeedGoTransportModelGetAllEnabled(true);
@@ -2351,6 +2383,78 @@ describe('the free-standing and search-hydration transport flags', () => {
   const READS: [string, Record<string, unknown>, (on: boolean) => void][] = [
     [FREE_STANDING, FREE_STANDING_INPUT, setFeedGoTransportFreeStandingEnabled],
     [SEARCH_HYDRATION, SEARCH_HYDRATION_INPUT, setFeedGoTransportSearchHydrationEnabled],
+  ];
+
+  it('OFF (the default): each goes to /api/trpc as before', async () => {
+    signIn();
+    for (const [p, input] of READS) await callQuery(p, input);
+    expect(sent.map((x) => new URL(x.url, 'http://h').pathname)).toEqual(
+      READS.map(([p]) => `/api/trpc/${p}`)
+    );
+  });
+
+  for (const [proc, input, set] of READS) {
+    it(`${proc} in the batch cohort: batched while OFF, one unbatched GET with its input on the Go path while ON`, async () => {
+      signIn();
+      setTrpcBatchingEnabled(true);
+      await callQuery(proc, input);
+      set(true);
+      await callQuery(proc, input);
+
+      expect(sent).toHaveLength(2);
+      expect(sent[0].url).toContain(`/api/trpc/${proc}?`);
+      expect(sent[0].url).toContain('batch=1'); // positive control: the cohort does batch it
+      expect(new URL(sent[1].url, 'http://h').pathname).toBe(`/api/trpc-go/${proc}`);
+      expect(sent[1].method).toBe('GET');
+      expect(sent[1].url).not.toContain('batch=1');
+      expect(inputOf(sent[1].url)).toEqual({ json: { ...input, authed: true } });
+    });
+
+    it(`${proc} ON: only it moves; the other read and an ordinary call stay on /api/trpc`, async () => {
+      signIn();
+      set(true);
+      for (const [p, i] of READS) await callQuery(p, i);
+      await callQuery(ORDINARY, ORDINARY_INPUT);
+      const paths = sent.map((x) => new URL(x.url, 'http://h').pathname);
+      expect(paths).toContain(`/api/trpc-go/${proc}`);
+      for (const [p] of READS) if (p !== proc) expect(paths, p).toContain(`/api/trpc/${p}`);
+      expect(sent.filter((x) => x.url.includes('/api/trpc-go'))).toHaveLength(1);
+    });
+
+    it(`${proc} ON, signed out: it stays on /api/trpc`, async () => {
+      set(true);
+      await callQuery(proc, input);
+      expect(sent).toHaveLength(1);
+      expect(sent[0].url).toContain(`/api/trpc/${proc}`);
+      expect(sent[0].url).not.toContain('/api/trpc-go');
+    });
+
+    it(`${proc}: every other Go-transport flag on does not move it`, async () => {
+      signIn();
+      allTransport(true);
+      set(false);
+      await callQuery(proc, input);
+      expect(sent).toHaveLength(1);
+      expect(sent[0].url).toContain(`/api/trpc/${proc}`);
+      expect(sent[0].url).not.toContain('/api/trpc-go');
+    });
+  }
+});
+
+/**
+ * `entityCollaborator.get` (`feedGoTransportEntityCollaborators`) and `auction.getAll`
+ * (`feedGoTransportAuctions`), each behind its OWN flag. Neither is edge-cacheable for a session: their
+ * callers batch them in the cohort while the flag is off; on the Go path each is one unbatched GET of
+ * its literal path carrying its input (auction.getAll's only `authed`). Signed out, neither moves.
+ */
+describe('the entity-collaborators and auctions transport flags', () => {
+  const READS: [string, Record<string, unknown> | undefined, (on: boolean) => void][] = [
+    [
+      ENTITY_COLLABORATORS,
+      ENTITY_COLLABORATORS_INPUT,
+      setFeedGoTransportEntityCollaboratorsEnabled,
+    ],
+    [AUCTIONS, undefined, setFeedGoTransportAuctionsEnabled],
   ];
 
   it('OFF (the default): each goes to /api/trpc as before', async () => {

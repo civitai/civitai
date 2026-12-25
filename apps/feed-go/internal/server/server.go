@@ -25,6 +25,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/activesales"
 	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
+	"github.com/civitai/civitai/apps/feed-go/internal/auctions"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/checknotifications"
@@ -35,6 +36,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/devalue"
 	"github.com/civitai/civitai/apps/feed-go/internal/donationgoal"
 	"github.com/civitai/civitai/apps/feed-go/internal/engagedmodels"
+	"github.com/civitai/civitai/apps/feed-go/internal/entitycollaborators"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
@@ -650,6 +652,19 @@ type Server struct {
 	// `user.getSearchHydration` on the public route. Off, every request there is the
 	// `search-hydration-off` fallback.
 	ServeSearchHydration bool
+	// EntityCollaborators is the replica `entityCollaborator.get` sends its statement to
+	// (signedinreads.go); nil = every request there is the `entity-collaborators-unconfigured` fallback.
+	EntityCollaborators entitycollaborators.Querier
+	// ServeEntityCollaborators is FEED_GO_SERVE_ENTITY_COLLABORATORS (default off): compute
+	// `entityCollaborator.get` on the public route. Off, every request there is the
+	// `entity-collaborators-off` fallback (proxied to the Node app) before anything is read.
+	ServeEntityCollaborators bool
+	// Auctions reads the fetchThroughCache entry `auction.getAll` answers (signedinreads.go); nil = every
+	// request there is the `auctions-unconfigured` fallback.
+	Auctions *auctions.Deps
+	// ServeAuctions is FEED_GO_SERVE_AUCTIONS (default off): compute `auction.getAll` on the public
+	// route. Off, every request there is the `auctions-off` fallback.
+	ServeAuctions bool
 	// MysteryBoxReader and UserMenuV2Reader read the `mystery-box` and `user-menu-v2` flags per viewer
 	// (user.checkNotifications' box and prize counts); nil = every request there is handed back.
 	MysteryBoxReader UserFlagReader
@@ -1199,6 +1214,10 @@ type Server struct {
 	// computeSearchHydration (tests only).
 	computeFreeStandingFn    func(context.Context, *http.Request) (*computed, error)
 	computeSearchHydrationFn func(context.Context, *http.Request) (*computed, error)
+	// computeEntityCollaboratorsFn and computeAuctionsFn replace computeEntityCollaborators and
+	// computeAuctions (tests only).
+	computeEntityCollaboratorsFn func(context.Context, *http.Request) (*computed, error)
+	computeAuctionsFn            func(context.Context, *http.Request) (*computed, error)
 	// computeGenerationDataFn replaces computeGenerationData (tests only).
 	computeGenerationDataFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).

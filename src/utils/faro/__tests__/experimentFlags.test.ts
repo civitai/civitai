@@ -133,6 +133,17 @@ describe('buildRumExperimentAttributes', () => {
     expect(hyd.exp_feed_go_transport_search_hydration).toBe('true');
   });
 
+  it('carries the entity-collaborators and auctions transport cohorts under their exact Loki field names', () => {
+    // Wire strings: each procedure's Go-vs-Node RUM comparison splits on its own
+    // `session_attr_exp_feed_go_transport_<name>`. Each flag is independent of the other.
+    const collab = buildRumExperimentAttributes({ feedGoTransportEntityCollaborators: true });
+    expect(collab.exp_feed_go_transport_entity_collaborators).toBe('true');
+    expect(collab.exp_feed_go_transport_auctions).toBe('false');
+    const auctions = buildRumExperimentAttributes({ feedGoTransportAuctions: true });
+    expect(auctions.exp_feed_go_transport_entity_collaborators).toBe('false');
+    expect(auctions.exp_feed_go_transport_auctions).toBe('true');
+  });
+
   it('carries the Suggested Resources transport cohort under its exact Loki field name', () => {
     // A wire string: model.getAssociatedResourcesCardData's Go-vs-Node RUM comparison splits on
     // `session_attr_exp_feed_go_transport_model_associated`. Its own flag, independent of the others.

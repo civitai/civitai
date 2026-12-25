@@ -68,6 +68,7 @@ func callerLimitServer(t *testing.T, rd *testkit.Redis, flag clFlag) (*Server, *
 	s.ServeLiveNow, s.ServeSiteStatus, s.ServeBugLatest, s.ServeStickerCosmetics = true, true, true, true
 	s.ServeChatUnreadCount, s.ServeDismissedAnnouncements = true, true
 	s.ServeFreeStanding, s.ServeSearchHydration = true, true
+	s.ServeEntityCollaborators, s.ServeAuctions = true, true
 	fn := func(ctx context.Context, r *http.Request) (*computed, error) {
 		if _, err := s.Resolver.Resolve(ctx, r); err != nil {
 			return nil, err
@@ -82,6 +83,7 @@ func callerLimitServer(t *testing.T, rd *testkit.Redis, flag clFlag) (*Server, *
 	s.computeLiveNowFn, s.computeSiteStatusFn, s.computeBugLatestFn, s.computeStickerCosmeticsFn = fn, fn, fn, fn
 	s.computeChatUnreadCountFn, s.computeDismissedAnnouncementsFn = fn, fn
 	s.computeFreeStandingFn, s.computeSearchHydrationFn = fn, fn
+	s.computeEntityCollaboratorsFn, s.computeAuctionsFn = fn, fn
 	s.CallerLimit = &CallerLimit{
 		Limiter: &callerlimit.Limiter{Redis: rd, Now: func() time.Time { return clNow }},
 		Flag:    flag.read,
@@ -119,8 +121,8 @@ func trpcCases(t *testing.T) map[string]handBackCase {
 			out[p] = c
 		}
 	}
-	if len(out) != 27 {
-		t.Fatalf("%d tRPC routes, want 27 (update handBackCases)", len(out))
+	if len(out) != 29 {
+		t.Fatalf("%d tRPC routes, want 29 (update handBackCases)", len(out))
 	}
 	return out
 }
