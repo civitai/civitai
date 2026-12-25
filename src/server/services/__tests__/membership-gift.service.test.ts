@@ -41,6 +41,9 @@ const {
       paymentMethods: {
         list: vi.fn(),
       },
+      invoices: {
+        retrieve: vi.fn(),
+      },
     },
     mockCreateCustomer: vi.fn().mockResolvedValue('cus_recipient'),
     mockGetPlans: vi.fn(),
@@ -915,6 +918,33 @@ describe('recordGiftMonthConsumed', () => {
   it('ignores an invoice with no discount at all', async () => {
     expect(await recordGiftMonthConsumed({ invoice: invoice(null) })).toEqual({ consumed: false });
     expect(mockDbWrite.membershipGift.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('reads a Basil invoice.discounts array of expanded discounts', async () => {
+    mockDbWrite.membershipGift.findFirst.mockResolvedValue(armed);
+
+    const result = await recordGiftMonthConsumed({
+      invoice: {
+        id: 'in_1',
+        discounts: [{ coupon: { id: 'gift_gift_1_m1' } }],
+      } as unknown as Stripe.Invoice,
+    });
+
+    expect(result).toMatchObject({ consumed: true, monthsRemaining: 2 });
+  });
+
+  it('resolves a Basil invoice.discounts discount ID through the pinned invoice read', async () => {
+    mockStripe.invoices.retrieve.mockResolvedValue({
+      discount: { coupon: { id: 'gift_gift_1_m1', metadata: { months: '1' } } },
+    });
+    mockDbWrite.membershipGift.findFirst.mockResolvedValue(armed);
+
+    const result = await recordGiftMonthConsumed({
+      invoice: { id: 'in_1', discounts: ['di_gift'] } as unknown as Stripe.Invoice,
+    });
+
+    expect(mockStripe.invoices.retrieve).toHaveBeenCalledWith('in_1');
+    expect(result).toMatchObject({ consumed: true, monthsRemaining: 2 });
   });
 
   it('is a no-op on webhook redelivery, because the armed coupon is cleared', async () => {

@@ -1188,6 +1188,23 @@ export const cancelSubscriptionWithFallback = async ({
   }
 };
 
+// Basil (2025-03-31) removed current_period_start / current_period_end from the subscription
+// and moved them onto each subscription item. Webhook payloads use the endpoint's API version
+// rather than the SDK pin, so read whichever shape the event carries.
+type SubscriptionPeriodFields = {
+  current_period_start?: number | null;
+  current_period_end?: number | null;
+};
+
+const getSubscriptionPeriod = (subscription: Stripe.Subscription) => {
+  const fields = subscription as unknown as SubscriptionPeriodFields;
+  const item = subscription.items?.data?.[0] as SubscriptionPeriodFields | undefined;
+  return {
+    start: fields.current_period_start ?? item?.current_period_start,
+    end: fields.current_period_end ?? item?.current_period_end,
+  };
+};
+
 export const upsertSubscription = async (
   subscription: Stripe.Subscription,
   customerId: string,
@@ -1278,6 +1295,10 @@ export const upsertSubscription = async (
 
   const productMeta = product?.metadata as any;
   const buzzType = (productMeta?.buzzType ?? 'green') as string;
+  const period = getSubscriptionPeriod(subscription);
+  if (period.start == null || period.end == null) {
+    throw throwBadRequestError(`Subscription ${subscription.id} is missing its current period`);
+  }
 
   const data = {
     id: subscription.id,
@@ -1291,8 +1312,8 @@ export const upsertSubscription = async (
     cancelAtPeriodEnd: subscription.cancel_at_period_end,
     cancelAt: subscription.cancel_at ? toDateTime(subscription.cancel_at) : null,
     canceledAt: subscription.canceled_at ? toDateTime(subscription.canceled_at) : null,
-    currentPeriodStart: toDateTime(subscription.current_period_start),
-    currentPeriodEnd: toDateTime(subscription.current_period_end),
+    currentPeriodStart: toDateTime(period.start),
+    currentPeriodEnd: toDateTime(period.end),
     createdAt: toDateTime(subscription.created),
     endedAt: subscription.ended_at ? toDateTime(subscription.ended_at) : null,
     updatedAt: eventDate,
@@ -1439,6 +1460,45 @@ export const manageCheckoutPayment = async (sessionId: string, customerId: strin
   }
 };
 
+type StripeRef = string | { id: string } | null | undefined;
+type InvoiceSubscriptionFields = {
+  metadata?: Record<string, unknown> | null;
+  subscription?: StripeRef;
+  subscription_details?: {
+    subscription?: StripeRef;
+    metadata?: Record<string, unknown> | null;
+  } | null;
+  parent?: {
+    subscription_details?: {
+      subscription?: StripeRef;
+      metadata?: Record<string, unknown> | null;
+    } | null;
+  } | null;
+};
+
+const idOfRef = (ref: StripeRef) => (typeof ref === 'string' ? ref : ref?.id);
+
+// Basil moved subscription and its metadata under invoice.parent.subscription_details.
+// Webhook payloads follow the endpoint's API version, not the SDK pin, so accept both.
+const getInvoiceSubscriptionId = (invoice: Stripe.Invoice) => {
+  const fields = invoice as unknown as InvoiceSubscriptionFields;
+  return (
+    idOfRef(fields.parent?.subscription_details?.subscription) ??
+    idOfRef(fields.subscription_details?.subscription) ??
+    idOfRef(fields.subscription)
+  );
+};
+
+const getInvoiceSubscriptionMetadata = (invoice: Stripe.Invoice) => {
+  const fields = invoice as unknown as InvoiceSubscriptionFields;
+  return (
+    fields.parent?.subscription_details?.metadata ??
+    fields.subscription_details?.metadata ??
+    fields.metadata ??
+    {}
+  );
+};
+
 export const manageInvoicePaid = async (invoice: Stripe.Invoice) => {
   // Check if user exists and has a customerId
   // Use write db to avoid replication lag between webhook requests
@@ -1468,9 +1528,11 @@ export const manageInvoicePaid = async (invoice: Stripe.Invoice) => {
 
   await dbWrite.purchase.createMany({ data: purchases });
 
+  const subscriptionId = getInvoiceSubscriptionId(invoice);
+
   // Don't check for subscription active because there is a chance it hasn't been updated yet
   if (
-    invoice.subscription &&
+    subscriptionId &&
     user &&
     invoice.billing_reason &&
     ['subscription_cycle', 'subscription_create', 'subscription_update'].includes(
@@ -1523,8 +1585,7 @@ export const manageInvoicePaid = async (invoice: Stripe.Invoice) => {
       '~/server/services/referral.service'
     );
 
-    const subscriptionMetadata =
-      (invoice as any).subscription_details?.metadata ?? (invoice as any).metadata ?? {};
+    const subscriptionMetadata = getInvoiceSubscriptionMetadata(invoice);
     let refCode: string | undefined =
       typeof subscriptionMetadata.ref_code === 'string' ? subscriptionMetadata.ref_code : undefined;
     let refCodeSource: 'metadata' | 'fallback-session' | 'none' = refCode ? 'metadata' : 'none';
@@ -1533,9 +1594,8 @@ export const manageInvoicePaid = async (invoice: Stripe.Invoice) => {
     // to copy the ref_code custom_field onto the Subscription metadata. Fall
     // back to fetching the parent Checkout Session and reading the field
     // directly so we never lose a manually-entered code on the first invoice.
-    if (!refCode && invoice.subscription) {
-      const subId =
-        typeof invoice.subscription === 'string' ? invoice.subscription : invoice.subscription.id;
+    if (!refCode && subscriptionId) {
+      const subId = subscriptionId;
       try {
         const stripeClient = await getServerStripe();
         if (stripeClient) {
@@ -1655,13 +1715,10 @@ export const manageInvoicePaid = async (invoice: Stripe.Invoice) => {
         // on every renewal. Gating it here avoids that per-renewal round-trip.
         if (
           !resolvedAttribution &&
-          invoice.subscription &&
+          subscriptionId &&
           invoice.billing_reason === 'subscription_create'
         ) {
-          const subId =
-            typeof invoice.subscription === 'string'
-              ? invoice.subscription
-              : invoice.subscription.id;
+          const subId = subscriptionId;
           try {
             const stripeClient = await getServerStripe();
             if (stripeClient) {
@@ -1720,10 +1777,7 @@ export const manageInvoicePaid = async (invoice: Stripe.Invoice) => {
             providerFeeCents,
             paymentProvider: 'stripe',
             invoiceId: invoice.id,
-            subscriptionId:
-              typeof invoice.subscription === 'string'
-                ? invoice.subscription
-                : invoice.subscription?.id ?? null,
+            subscriptionId: subscriptionId ?? null,
             billingReason: invoice.billing_reason ?? null,
             periodStart,
             periodEnd,
