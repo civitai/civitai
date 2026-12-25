@@ -94,14 +94,18 @@ export function isBlockedSuffix(entries: string[], domain: string): boolean {
   });
 }
 
+/** 64 local + `@` + 255 domain: the most RFC 5321 allows its parts. */
+const EMAIL_MAX_LENGTH = 320;
+
 /**
- * The address as it should be STORED and LOOKED UP.
+ * The address as it should be STORED and LOOKED UP. Empty when longer than an address can be.
  *
  * `userExistsByEmail` is both the returning-user exemption for the blocklist and the gate on the
  * `+`-alias block, and both key on the exact stored string. Without this a trailing dot is a free
  * second identity against both: one real mailbox, two `User` rows past a citext-unique column.
  */
 export function normalizeEmailAddress(email: string): string {
+  if (email.length > EMAIL_MAX_LENGTH) return '';
   const at = email.lastIndexOf('@');
   if (at === -1) return email.trim().toLowerCase();
   return `${email.slice(0, at).trim()}@${normalizeDomain(email.slice(at + 1))}`;
