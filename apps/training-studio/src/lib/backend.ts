@@ -31,6 +31,7 @@ export type {
 export type { SubmittedBatch, TrainingItem } from '$lib/train-core';
 export type { AutoLabelItem, AutoLabelMode, AutoLabelResult } from '$lib/autolabel-core';
 import type { AutoLabelItem, AutoLabelMode, AutoLabelResult } from '$lib/autolabel-core';
+import type { DatasetLimit } from '$lib/dataset-limit';
 import type { DatasetRatingCount, SubmitRating } from '$lib/dataset-rating';
 import type { ReadinessCheck, ReadinessProbe } from '$lib/upload-readiness';
 
@@ -82,6 +83,9 @@ export interface StudioBackend {
   /** The server's mature count for these dataset blobs under the v2 rating, which also starts rating
    *  the rest. Absent, or `enabled: false`, means Review counts from the upload rating. */
   datasetRating?(blobIds: string[]): Promise<DatasetRatingCount>;
+  /** Whether the orchestrator will limit this run's rating, and the dataset files that cause it; null
+   *  when it won't. Absent means Review shows no warning. */
+  datasetLimit?(run: TrainingRunPayload, blobIds: string[]): Promise<DatasetLimit | null>;
   /** The training ecosystems whose base model licence this user has yet to accept. Absent means
    *  Review doesn't ask, and the submit's own refusal decides. */
   pendingLicenses?(): Promise<string[]>;

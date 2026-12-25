@@ -16,6 +16,7 @@
   import { nonBlueSpend } from '$lib/buzz-balance.svelte';
   import { FILES_PROCESSING_MESSAGE, FilesProcessingError } from '$lib/files-processing';
   import { holdsStart, readinessMessage, type ReadinessView } from './uploadReadiness';
+  import { datasetLimitMessage, type DatasetLimit } from '$lib/dataset-limit';
   import {
     holdsSubmit,
     ratingNote as ratingNoteFor,
@@ -23,7 +24,7 @@
     type RatingView,
   } from './ratingWatch';
   import { MatureRepriceError } from '$lib/mature-charge';
-  import type { RatingCount } from '$lib/nsfw-rating';
+  import { nsfwLevelLabel, type RatingCount } from '$lib/nsfw-rating';
   import { serviceStatus } from '$lib/service-status.svelte';
   import BlueFirstNote from '$lib/components/BlueFirstNote.svelte';
   import BlueFirstToggle from '$lib/components/BlueFirstToggle.svelte';
@@ -117,11 +118,14 @@
     readiness = { kind: 'off' },
     rating = { kind: 'off' },
     readinessRemoveCount,
+    limit = null,
+    limitRemoveCount,
     onCheckReadinessAgain,
     onRemoveFiles,
     onStart,
     onBack,
     onShowMature,
+    onShowLimit,
   }: {
     selection: Selection;
     /** The dataset's trigger word (may be empty) — every sample prompt should carry it. */
@@ -155,6 +159,9 @@
     readiness?: ReadinessView;
     /** How many images or pairs Remove takes out when files can't be used or stay stuck processing. */
     readinessRemoveCount?: number;
+    /** The rating the orchestrator will limit this run to, and the dataset files that cause it. */
+    limit?: DatasetLimit | null;
+    limitRemoveCount?: number;
     onCheckReadinessAgain: () => void;
     onRemoveFiles: (blobIds: string[]) => void;
     onStart: (
@@ -168,6 +175,8 @@
     onBack: () => void;
     /** Back to the Data step, filtered to the mature images. */
     onShowMature: () => void;
+    /** Opens the Data step on the files the limit names. */
+    onShowLimit?: (blobIds: string[]) => void;
   } = $props();
 
   const datasetCount = $derived(
@@ -642,6 +651,12 @@
       holdsStart(readiness)
   );
   const startBlocked = $derived(startBlockedOther || ratingHeld);
+  const limitNote = $derived(
+    datasetLimitMessage(limit, {
+      removeCount: limitRemoveCount,
+      noun: trainsPairs ? 'pair' : 'image',
+    })
+  );
   const readinessNote = $derived(
     readinessMessage(readiness, {
       removeCount: readinessRemoveCount,
@@ -1183,7 +1198,7 @@
     </div>
 
     {#if mature}
-      <civitai-alert role="note" class="mt-3 block" color="warning">
+      <civitai-alert role="note" class="mt-3 block" color="warning" heading="Mature content">
         <span class="text-xs leading-snug">
           {matureCount}
           {matureCount === 1 ? 'image in your dataset was' : 'images in your dataset were'} rated
@@ -1209,6 +1224,29 @@
           {/if}
         </span>
       </civitai-alert>
+    {/if}
+    {#if limit && limitNote}
+      {@const blobIds = limit.blobIds}
+      <civitai-alert
+        role="alert"
+        color="warning"
+        heading="Limited to {nsfwLevelLabel(limit.nsfwLevel)}"
+        class="mt-3 block"
+      >
+        <p class="text-xs leading-snug">{limitNote}</p>
+        {#if blobIds.length > 0}
+          <div class="mt-2 flex flex-wrap gap-2">
+            {#if onShowLimit && !trainsPairs}
+              <civitai-button variant="outline" size="sm" onclick={() => onShowLimit(blobIds)}>See which</civitai-button>
+            {/if}
+            <civitai-button variant="outline" size="sm" onclick={() => onRemoveFiles(blobIds)}>
+              Remove {(limitRemoveCount ?? blobIds.length) === 1 ? 'it' : 'them'}
+            </civitai-button>
+          </div>
+        {/if}
+      </civitai-alert>
+    {/if}
+    {#if mature}
       {#if buzzMode.locked}
         <BlueFirstToggle class="mt-3" />
       {/if}
