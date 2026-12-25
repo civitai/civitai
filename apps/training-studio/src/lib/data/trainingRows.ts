@@ -326,6 +326,8 @@ interface TrainingStepOutput {
   moderationStatus?: string;
   /** Legacy `imageResourceTraining` runs echo the input's `samplePrompts` here. */
   sampleImagesPrompts?: string[];
+  /** Why the run failed, when the worker gave a reason that is safe to show. */
+  errors?: string[] | null;
 }
 
 /** Overlay the review gate on the status-derived state: a held run reads as pending review rather
@@ -721,6 +723,8 @@ export interface TrainingDetail {
   queue?: TrainingQueue;
   /** Every epoch's trace, in epoch order. Empty when the run didn't request tracing. */
   traces: EpochTrace[];
+  /** Why the run failed, when the orchestrator reports a reason. */
+  errors?: string[];
   /** Only epochs that have actually produced content (a sample or downloadable weights). A still-training
    *  run's not-yet-produced epochs are excluded, so the page shows a processing state rather than empty cards. */
   epochs: TrainingDetailEpoch[];
@@ -889,6 +893,7 @@ export function workflowToDetail(w: FetchedWorkflow): TrainingDetail | null {
     ...(queue && { queue }),
     liveTraceUrl,
     traces,
+    ...(output.errors?.length ? { errors: output.errors } : {}),
     epochs,
     dataset,
     sourceWorkflowId,
