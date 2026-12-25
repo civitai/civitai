@@ -109,6 +109,12 @@ share `FeedSearchSummary` and `SearchSortLock`. Articles read `?query=` only on 
 index to the viewer's follows, and bookmarks, hidden and collection to their article ids (each up to
 1,000; a longer list applies at hydration only).
 
+**Show creators** in the browsing menu is off by default. Turn it on to show creator names and
+avatars on eligible cards in the Images feed, its text, **More like this**, and uploaded-image search
+results, and profile image reactions. Profile upload galleries omit the repeated creator badge.
+Turning on **Show creators** requests the pictures needed for these badges. Mixed feeds can also
+request profile pictures for song cards when the setting is off.
+
 ## Similar-image hover preview
 
 On supported gallery cards, the separate `similar-images-hover-preview` flag adds a preview to

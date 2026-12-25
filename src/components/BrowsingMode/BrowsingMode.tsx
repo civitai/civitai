@@ -4,7 +4,7 @@ import { NextLink as Link } from '~/components/NextLink/NextLink';
 import type { IconProps } from '@tabler/icons-react';
 import { IconAlertTriangle, IconEye, IconSword } from '@tabler/icons-react';
 import { BrowsingLevelsGrouped } from '~/components/BrowsingLevel/BrowsingLevelsGrouped';
-import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
+import { useBrowsingSettings, useShowGalleryCreators } from '~/providers/BrowserSettingsProvider';
 // import { constants } from '~/server/common/constants';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -64,6 +64,7 @@ export function BrowsingModeMenu({
   const blurNsfw = useBrowsingSettings((x) => x.blurNsfw);
   const disableHidden = useBrowsingSettings((x) => x.disableHidden);
   const showEventCosmetics = useBrowsingSettings((x) => x.showEventCosmetics);
+  const showGalleryCreators = useShowGalleryCreators();
   const setState = useBrowsingSettings((x) => x.setState);
   const userBrowsingLevel = useBrowsingSettings((x) => x.browsingLevel);
   const features = useFeatureFlags();
@@ -169,6 +170,13 @@ export function BrowsingModeMenu({
           />
         </Group>
 
+        <Checkbox
+          checked={showGalleryCreators}
+          onChange={(event) => setState({ showGalleryCreators: event.currentTarget.checked })}
+          label="Show creators"
+          description="Creator names and avatars on image feed and search cards"
+          size={compact ? 'sm' : 'md'}
+        />
         <Checkbox
           checked={showEventCosmetics}
           onChange={toggleEventCosmetics}

@@ -26,6 +26,7 @@ import { MasonryColumnsVirtual } from '~/components/MasonryColumns/MasonryColumn
 import { VirtualList } from '~/components/MasonryColumns/VirtualList';
 import { FeedWidth, SONG_CARD_COVER, songCardHeight } from '~/components/Music/song-masonry';
 import { FeedSongsProvider, SongListNameProvider } from '~/components/Music/FeedSongList';
+import { useShowGalleryCreators } from '~/providers/BrowserSettingsProvider';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { setRefusedHot } from '~/components/Filters/refused-hot.store';
 import { ImageSort } from '~/server/common/enums';
@@ -101,6 +102,7 @@ type ImagesInfiniteProps = {
   disableStoreFilters?: boolean;
   /** Let a 16:9-or-wider image cover two columns (still needs the flag). Off unless a page asks. */
   landscapeSpan?: boolean;
+  creatorAttribution?: boolean;
   /**
    * The feed heads its page, so its first row loads first. See `MasonryColumnsVirtual`. Off
    * unless a page asks; not for search results.
@@ -185,6 +187,7 @@ function ImagesFeed({
   emptyState,
   disableStoreFilters = false,
   landscapeSpan,
+  creatorAttribution = false,
   firstRowPriority,
   searchable: _searchable,
   pinned,
@@ -192,6 +195,8 @@ function ImagesFeed({
   ...imageProviderProps
 }: ImagesInfiniteProps & { feedSearch?: FeedSearch }) {
   const features = useFeatureFlags();
+  const showGalleryCreators = useShowGalleryCreators();
+  const showCreator = creatorAttribution && showGalleryCreators && !MasonryItem && !listItem;
   const isSongCard = (data: ImageGetInfinite[number]) =>
     !MasonryItem && data.type === MediaType.audio;
   const imageFilters = useImageFilters(filterType);
@@ -277,16 +282,22 @@ function ImagesFeed({
       asTyped,
     ]
   );
-  const search = useSemanticImageFeed(searchInput, {
-    videos: filterType === 'videos' && !!features.semanticVideoSearch,
-  });
-  const uploadReady = upload?.step === 'ready' ? upload : undefined;
-  const uploadInput = useMemo(
-    () =>
-      uploadReady &&
-      toSearchUploadSearchInput(uploadReady, { filters, browsingLevel, modelVersionIds }),
-    [uploadReady, filters, browsingLevel, modelVersionIds]
+  const search = useSemanticImageFeed(
+    searchInput && showCreator ? { ...searchInput, includeProfilePictures: true } : searchInput,
+    {
+      videos: filterType === 'videos' && !!features.semanticVideoSearch,
+    }
   );
+  const uploadReady = upload?.step === 'ready' ? upload : undefined;
+  const uploadInput = useMemo(() => {
+    if (!uploadReady) return undefined;
+    const input = toSearchUploadSearchInput(uploadReady, {
+      filters,
+      browsingLevel,
+      modelVersionIds,
+    });
+    return showCreator ? { ...input, includeProfilePictures: true } : input;
+  }, [uploadReady, filters, browsingLevel, modelVersionIds, showCreator]);
   const uploadSearch = useSearchUploadFeed(uploadInput);
   // Uploading or being checked: the feed waits for it rather than showing the plain feed.
   const uploadPending = upload?.step === 'uploading' || upload?.step === 'checking';
@@ -322,7 +333,7 @@ function ImagesFeed({
     {
       ...filters,
       browsingLevel,
-      include: showsSongs ? ['cosmetics', 'profilePictures'] : ['cosmetics'],
+      include: showsSongs || showCreator ? ['cosmetics', 'profilePictures'] : ['cosmetics'],
     },
     { keepPreviousData: true, enabled: !searching && !refusal }
   );
@@ -556,7 +567,11 @@ function ImagesFeed({
 
           <SongListNameProvider name={songListName}>
             <FeedSongsProvider images={shownImages}>
-              <ImagesProvider images={shownImages} {...imageProviderProps}>
+              <ImagesProvider
+                images={shownImages}
+                {...imageProviderProps}
+                showCreator={showCreator}
+              >
                 {listItem ? (
                   <VirtualList
                     data={shownImages}
