@@ -837,13 +837,12 @@ const featureFlags = createFeatureFlags({
   semanticCrucibleSearch: { availability: [], fliptKey: 'semantic-crucible-search' },
   buzz: ['public'],
   referralProgramV2: { availability: ['public'], fliptKey: 'referral-program-v2' },
-  // Off while the assistant provider is unavailable and being replaced. Not toggleable while off:
-  // a user's saved toggle would turn it back on. To restore: `toggleable: true, default: true`
-  // and `availability: ['user']`.
+  // CivBot in the help menu (components/Assistant). Dark: Flipt is its only switch.
   assistant: {
     displayName: 'CivBot Assistant',
     description: `A helpful chat assistant that can answer questions about Stable Diffusion, Civitai, and more! We're still training it, so please report any issues you find!`,
     availability: [],
+    fliptKey: 'civbot',
   },
   assistantPersonality: ['bronze', 'silver', 'gold'],
   bounties: ['blue', 'red', 'public'],
