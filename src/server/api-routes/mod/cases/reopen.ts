@@ -11,7 +11,7 @@ export default defineModeratorEndpoint('cases.reopen', {
   notes: [
     'Requires the moderator app page grant for /cases and the cases.act grant.',
     'The undecided event, with your reason, is attributed to you.',
-    '409 when the case is not decided; 404 for an unknown case.',
+    '409 when the case is not decided, or a step made its Decision (undo the step on the case page); 404 for an unknown case.',
     'The reason goes in the POST body; one in the query string is refused.',
   ],
   rateLimit: { max: 30, windowSeconds: 60 },

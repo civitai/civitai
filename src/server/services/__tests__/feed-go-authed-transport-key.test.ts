@@ -59,6 +59,9 @@ const acceptedElsewhere: Record<string, string> = {
   'image.getImagesAsPostsInfinite': 'internal/feed/input.go',
   'image.getInfinite': 'internal/feed/input.go',
   'model.getAll': 'internal/modelfeed/input.go',
+  // ParseAssociated (internal/modelfeed/assoc_input.go) takes the same transport keys as model.getAll
+  // (`trpcTransportKeys`); TestParseAssociated parses an input carrying `authed: true`.
+  'model.getAssociatedResourcesCardData': 'internal/modelfeed/input.go',
   'model.getResourceSelect': 'internal/resourceselect/input.go',
   'commentv3.getSection': 'internal/commentv3/route.go',
   'user.getCreator': 'internal/usercreator/usercreator.go',
@@ -69,6 +72,22 @@ const acceptedElsewhere: Record<string, string> = {
   'tag.getVotableTags': 'internal/votabletags/votabletags.go',
   'user.getEngagedModelsByIds': 'internal/engagedmodels/engagedmodels.go',
   'user.checkNotifications': 'internal/server/checknotifications_test.go',
+  // The page chrome: no input schema (getLiveNow, getSiteStatus) or one that strips unknown keys
+  // (bug.getLatest); the routes' golden test serves `{"json":{"authed":true}}`.
+  'system.getLiveNow': 'internal/server/sitechrome_golden_test.go',
+  'system.getSiteStatus': 'internal/server/sitechrome_golden_test.go',
+  'bug.getLatest': 'internal/server/sitechrome_golden_test.go',
+  // The signed-in chrome: no input schema (getUnreadCount) or one that strips unknown keys
+  // (getDismissedAnnouncements); the routes' golden test serves `{"json":{"authed":true}}`.
+  'chat.getUnreadCount': 'internal/server/viewerchrome_golden_test.go',
+  'announcement.getDismissedAnnouncements': 'internal/server/viewerchrome_golden_test.go',
+  // Both schemas strip unknown keys; the routes' golden test serves their inputs with `authed: true`.
+  'placement.getFreeStanding': 'internal/server/chromereads_golden_test.go',
+  'user.getSearchHydration': 'internal/server/chromereads_golden_test.go',
+  // entityCollaborator.get's schema strips unknown keys and auction.getAll has no input; the routes'
+  // golden test serves both with `authed: true`.
+  'entityCollaborator.get': 'internal/server/signedinreads_golden_test.go',
+  'auction.getAll': 'internal/server/signedinreads_golden_test.go',
 };
 
 function inputsOf(dir: string): { name: string; input: Record<string, unknown> }[] {

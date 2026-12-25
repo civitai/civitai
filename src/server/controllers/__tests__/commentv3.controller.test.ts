@@ -167,9 +167,11 @@ describe('getSection tells the read service who is asking', () => {
 });
 
 describe('getTimed: a song’s timed comments for the player', () => {
-  const songCtx = (music: boolean) => ({ user: { id: 2 }, features: { music } } as never);
-  const timed = (input = { imageId: 20 }, music = true) =>
-    getTimedCommentsHandler({ ctx: songCtx(music), input });
+  const timed = () =>
+    getTimedCommentsHandler({
+      ctx: { user: { id: 2 }, features: {} } as never,
+      input: { imageId: 20 },
+    });
 
   it('reads the image’s section with the section’s gate and exclusions', async () => {
     await timed();
@@ -208,11 +210,6 @@ describe('getTimed: a song’s timed comments for the player', () => {
     expect(second.text).toHaveLength(140);
     expect(second.text.endsWith('…')).toBe(true);
     expect(second.user.profilePicture).toBeNull();
-  });
-
-  it('answers none, and reads nothing, while songs are off for the viewer', async () => {
-    expect(await timed(undefined, false)).toEqual([]);
-    expect(read.getTimedComments).not.toHaveBeenCalled();
   });
 });
 

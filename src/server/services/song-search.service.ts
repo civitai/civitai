@@ -128,9 +128,8 @@ async function semanticSongIds({
 }
 
 /**
- * Song ids matching a text search, in rank order. Per viewer: without the `music` flag (and not a
- * moderator) only the viewer's own songs, and nothing signed out. Ids only, narrowed to the songs
- * the viewer may open; the client hydrates them through the image feed, as Rising does. `textOnly`
+ * Song ids matching a text search, in rank order. Ids only, narrowed to the songs the viewer may
+ * open; the client hydrates them through the image feed, as Rising does. `textOnly`
  * also returns those songs as `hits`, with their player covers, for the search bar.
  */
 export async function searchSongs({
@@ -147,7 +146,7 @@ export async function searchSongs({
   songCovers,
 }: {
   input: SearchSongsInput;
-  features: { music?: boolean; songSemanticSearch?: boolean };
+  features: { songSemanticSearch?: boolean };
   user?: SessionUser;
   ownerView: boolean;
   /** `requestServableLevels(ctx)`: the levels this request's domain may serve. */
@@ -157,13 +156,11 @@ export async function searchSongs({
   semanticSource?: CandidateSource;
   semanticPrelude?: typeof semanticSearchPrelude;
   textOnly?: boolean;
-  /** `getSongCoversForPlayer` for this request; it throws without the `music` flag. */
+  /** `getSongCoversForPlayer` for this request. */
   songCovers?: (ids: number[]) => Promise<PlayerSongCover[]>;
 }): Promise<{ ids: number[]; nextCursor?: number; hits?: SongSearchHit[] }> {
   const isModerator = !!user?.isModerator;
   const ownerId = ownerViewerId(user?.id, ownerView);
-  const music = !!features.music || isModerator;
-  if (!music && !ownerId) return { ids: [] };
   if (!searchClient) return { ids: [] };
   const client = searchClient;
 
@@ -177,20 +174,12 @@ export async function searchSongs({
     ...(input.period !== MetricTimeframe.AllTime
       ? [`sortAtUnix >= ${periodStart(input.period).getTime()}`]
       : []),
-    ...(music ? [] : [`userId = ${ownerId}`]),
   ];
 
   // Relevance with semantic search: close text matches (every query word) first, then semantic
   // matches, as model search does. The head comes from the songs text index, not the vectors'
-  // search_text, because it also matches creator and genre with typo tolerance. Only for `music`
-  // viewers; an owner-only search stays textual.
-  if (
-    !textOnly &&
-    input.sort === 'relevance' &&
-    input.query &&
-    music &&
-    features.songSemanticSearch
-  ) {
+  // search_text, because it also matches creator and genre with typo tolerance.
+  if (!textOnly && input.sort === 'relevance' && input.query && features.songSemanticSearch) {
     if (offset >= BLEND_DEPTH) return { ids: [] };
     const end = offset + input.limit + 1;
     const text = await withMeili('search', () =>
@@ -237,7 +226,7 @@ export async function searchSongs({
 
   if (!page.ids.length) return { ...page, hits: [] };
   const [playerCovers, flagRows] = await Promise.all([
-    features.music && songCovers ? songCovers(page.ids) : [],
+    songCovers ? songCovers(page.ids) : [],
     // The index carries neither flag, and its level can trail a re-rate until the next sync.
     dbRead.image.findMany({
       where: { id: { in: page.ids } },

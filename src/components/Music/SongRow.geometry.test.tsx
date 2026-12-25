@@ -24,7 +24,7 @@ const renderRow = (username: string, viewport: { width: number; height: number }
       answer={(path) => (path === 'image.getSongPlays' ? { 1: 12400 } : undefined)}
     >
       <SignedOutSessionProvider>
-        <FeatureFlagsProvider flags={{ music: true } as FeatureAccess}>
+        <FeatureFlagsProvider flags={{} as FeatureAccess}>
           <div style={{ padding: '0 16px' }}>
             <SongRow data={song(username)} index={0} />
           </div>

@@ -1,10 +1,9 @@
 import { versionGeneratableFor } from '~/shared/generation/coverage-fields';
 import * as z from 'zod';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import { constants } from '~/server/common/constants';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 import { MediaType, TrainingStatus } from '~/shared/utils/prisma/enums';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 import type { ModelPricingFilter } from '~/shared/search/model-pricing-filter';
 import type { SamplingMode } from '@civitai/shared/basemodel2/model';
 import { hasPricingFilter } from '~/shared/search/model-pricing-filter';
@@ -32,7 +31,7 @@ export type ResourceSelectSource = (typeof selectSources)[number];
 
 export type ResourceFilter = {
   types: ModelType[];
-  baseModels: BaseModel[];
+  baseModels: string[];
   loadedOnly: boolean;
   samplingMode: SamplingMode | undefined;
 } & ModelPricingFilter;
@@ -253,7 +252,7 @@ export const imageSelectTrainingFilterSchema = z.object({
   statuses: z.array(z.enum(TrainingStatus)),
   types: z.array(z.enum(constants.trainingModelTypes)),
   mediaTypes: z.array(z.enum(constants.trainingMediaTypes)),
-  baseModels: z.array(z.enum(baseModels)),
+  baseModels: z.array(z.enum(baseModelKeys)),
 });
 export type ImageSelectTrainingFilter = z.infer<typeof imageSelectTrainingFilterSchema>;
 

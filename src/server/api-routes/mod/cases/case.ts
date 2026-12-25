@@ -7,7 +7,7 @@ export default defineModeratorEndpoint('cases.case', {
   method: 'GET',
   summary: "One takedown case, as the moderator app's /cases/<ref> page shows it to you.",
   returns:
-    '{ ref, process, title, state, receivedAt, dueAt, decision, decisionAt, pii, submitter, statements, details, targets, notices, timeline, ... }',
+    '{ ref, process, title, state, receivedAt, dueAt, decision, decisionAt, pii, submitter, statements, details, targets, notices, timeline, seen, ... }',
   notes: [
     'Requires the moderator app page grant for /cases.',
     'Contact, form details, notice text and event data are included only with the cases.pii grant (`pii: true`); each such read is recorded on the case.',

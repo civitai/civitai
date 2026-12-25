@@ -25,6 +25,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/activesales"
 	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
+	"github.com/civitai/civitai/apps/feed-go/internal/auctions"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/checknotifications"
@@ -35,6 +36,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/devalue"
 	"github.com/civitai/civitai/apps/feed-go/internal/donationgoal"
 	"github.com/civitai/civitai/apps/feed-go/internal/engagedmodels"
+	"github.com/civitai/civitai/apps/feed-go/internal/entitycollaborators"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
@@ -44,12 +46,16 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
+	"github.com/civitai/civitai/apps/feed-go/internal/placement"
 	"github.com/civitai/civitai/apps/feed-go/internal/placementspace"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
+	"github.com/civitai/civitai/apps/feed-go/internal/searchhydration"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
+	"github.com/civitai/civitai/apps/feed-go/internal/sitechrome"
+	"github.com/civitai/civitai/apps/feed-go/internal/stickercosmetics"
 	"github.com/civitai/civitai/apps/feed-go/internal/stickerplacements"
 	"github.com/civitai/civitai/apps/feed-go/internal/storylineposts"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
@@ -594,6 +600,71 @@ type Server struct {
 	// `check-notifications-off` fallback (proxied to the Node app) before anything is computed or a serve
 	// slot taken.
 	ServeCheckNotifications bool
+	// SiteChrome serves the public `system.getLiveNow` and `system.getSiteStatus` routes with ServeLiveNow
+	// and ServeSiteStatus (sitechrome.go); nil (or no Redis) = every request there is the
+	// `site-chrome-unconfigured` fallback.
+	SiteChrome *sitechrome.Deps
+	// ServeLiveNow is FEED_GO_SERVE_LIVE_NOW (default off): compute `system.getLiveNow` on the public
+	// route. Off, every request there is the `live-now-off` fallback (proxied to the Node app) before
+	// anything is read or a serve slot taken.
+	ServeLiveNow bool
+	// ServeSiteStatus is FEED_GO_SERVE_SITE_STATUS (default off): compute `system.getSiteStatus` on the
+	// public route. Off, every request there is the `site-status-off` fallback, as ServeLiveNow's.
+	ServeSiteStatus bool
+	// BugLatest serves the public `bug.getLatest` route with ServeBugLatest (sitechrome.go); nil (or no
+	// Replica) = every request there is the `site-chrome-unconfigured` fallback.
+	BugLatest *sitechrome.BugDeps
+	// ServeBugLatest is FEED_GO_SERVE_BUG_LATEST (default off): compute `bug.getLatest` on the public
+	// route. Off, every request there is the `bug-latest-off` fallback.
+	ServeBugLatest bool
+	// ViewerChrome is the replica the signed-in chrome reads (`chat.getUnreadCount`,
+	// `announcement.getDismissedAnnouncements`) send their statements to (sitechrome.go); nil =
+	// every request on either route is the `viewer-chrome-unconfigured` fallback.
+	ViewerChrome sitechrome.Querier
+	// ServeChatUnreadCount is FEED_GO_SERVE_CHAT_UNREAD_COUNT (default off): compute
+	// `chat.getUnreadCount` on the public route. Off, every request there is the `chat-unread-count-off`
+	// fallback (proxied to the Node app) before anything is read or a serve slot taken.
+	ServeChatUnreadCount bool
+	// ServeDismissedAnnouncements is FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS (default off): compute
+	// `announcement.getDismissedAnnouncements` on the public route. Off, every request there is the
+	// `dismissed-announcements-off` fallback.
+	ServeDismissedAnnouncements bool
+	// StickerCosmetics serves the public `cosmetic.getSticker` route with ServeStickerCosmetics
+	// (stickercosmetics.go); nil (or no Cache) = every request there is the
+	// `sticker-cosmetics-unconfigured` fallback.
+	StickerCosmetics *stickercosmetics.Deps
+	// ServeStickerCosmetics is FEED_GO_SERVE_STICKER_COSMETICS (default off): compute
+	// `cosmetic.getSticker` on the public route. Off, every request there is the `sticker-cosmetics-off`
+	// fallback.
+	ServeStickerCosmetics bool
+	// FreeStanding is the replica `placement.getFreeStanding` sends its counts to (freestanding.go); nil
+	// = every request there is the `free-standing-unconfigured` fallback.
+	FreeStanding placement.Querier
+	// ServeFreeStanding is FEED_GO_SERVE_FREE_STANDING (default off): compute
+	// `placement.getFreeStanding` on the public route. Off, every request there is the
+	// `free-standing-off` fallback (proxied to the Node app) before anything is read or a serve slot taken.
+	ServeFreeStanding bool
+	// SearchHydration reads the profile pictures `user.getSearchHydration` answers
+	// (searchhydration.go; hydrate.Sources); nil = every request there is the
+	// `search-hydration-unconfigured` fallback.
+	SearchHydration searchhydration.Pictures
+	// ServeSearchHydration is FEED_GO_SERVE_SEARCH_HYDRATION (default off): compute
+	// `user.getSearchHydration` on the public route. Off, every request there is the
+	// `search-hydration-off` fallback.
+	ServeSearchHydration bool
+	// EntityCollaborators is the replica `entityCollaborator.get` sends its statement to
+	// (signedinreads.go); nil = every request there is the `entity-collaborators-unconfigured` fallback.
+	EntityCollaborators entitycollaborators.Querier
+	// ServeEntityCollaborators is FEED_GO_SERVE_ENTITY_COLLABORATORS (default off): compute
+	// `entityCollaborator.get` on the public route. Off, every request there is the
+	// `entity-collaborators-off` fallback (proxied to the Node app) before anything is read.
+	ServeEntityCollaborators bool
+	// Auctions reads the fetchThroughCache entry `auction.getAll` answers (signedinreads.go); nil = every
+	// request there is the `auctions-unconfigured` fallback.
+	Auctions *auctions.Deps
+	// ServeAuctions is FEED_GO_SERVE_AUCTIONS (default off): compute `auction.getAll` on the public
+	// route. Off, every request there is the `auctions-off` fallback.
+	ServeAuctions bool
 	// MysteryBoxReader and UserMenuV2Reader read the `mystery-box` and `user-menu-v2` flags per viewer
 	// (user.checkNotifications' box and prize counts); nil = every request there is handed back.
 	MysteryBoxReader UserFlagReader
@@ -668,9 +739,6 @@ type Server struct {
 	// UserHubs reads the `user-hubs` flag per viewer (hubs.go) for an image.getInfinite `hubId`; nil =
 	// every such request is the infinite-hub-flag-unknown fallback.
 	UserHubs UserFlagReader
-	// Music reads the `music` flag per viewer (music.go): which viewers the image reads serve other
-	// users' songs to. nil = only moderators, as Node answers when Flipt cannot.
-	Music UserFlagReader
 	// FliptDeploymentID is FLIPT_DEPLOYMENT_ID: the `deploymentId` targeting property Node's
 	// buildFliptContext adds when it is set.
 	FliptDeploymentID string
@@ -806,6 +874,12 @@ type Server struct {
 	// for a user (a scoped key, an OAuth client's key) is still handed back. Off, the route behaves
 	// exactly as before it existed.
 	V1ModelsAnswerKeyOwnListNoSession bool
+	// V1ModelsAnswerMalformedKey is FEED_GO_V1_MODELS_ANSWER_MALFORMED_KEY (default off): on the PUBLIC
+	// `GET /api/v1/models` route, an Authorization bearer still holding a tab or a non-ASCII byte once JS-trimmed (the app hashes
+	// `key.trim()`) is decided as
+	// a key with no ApiKey row (auth.ListOptions.MalformedKey) instead of `bearer-malformed`. Off, the
+	// route behaves exactly as before it existed.
+	V1ModelsAnswerMalformedKey bool
 	// RestScopeEnforce is the app's REST_SCOPE_ENFORCE (`off`, `report` or `enforce`), read only by
 	// V1ModelsServeOwnList's scoped-key decision and ServeV1ImagesKeyScope's.
 	RestScopeEnforce string
@@ -849,8 +923,8 @@ type Server struct {
 	// FEED_GO_V1_IMAGES_SERVE_BEARER and REST_SCOPE_ENFORCE set): on the PUBLIC `/api/v1/images`
 	// route, an API key holding neither MediaRead nor AIServicesRead is decided as applySessionScope
 	// decides it under RestScopeEnforce (auth.ImagesOptions.KeyScope): signed out under `enforce`, the
-	// key's user with neither view under `off` and `report` (a moderator handed back
-	// `v1-images-key-scope-moderator`), instead of `v1-images-key-scope`. Off, as before.
+	// key's user with neither view under `off` and `report` (a moderator's flag withheld, as
+	// applySessionScope withholds it), instead of `v1-images-key-scope`. Off, as before.
 	ServeV1ImagesKeyScope bool
 	// ServeV1ImagesOAuthKey is FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY (default off; needs
 	// FEED_GO_V1_IMAGES_SERVE_BEARER and FEED_GO_BEARER_KEY_MISS_FILL): on the PUBLIC `/api/v1/images`
@@ -1125,6 +1199,25 @@ type Server struct {
 	computePlacementSpaceFn func(context.Context, *http.Request) (*computed, error)
 	// computeCheckNotificationsFn replaces computeCheckNotifications (tests only).
 	computeCheckNotificationsFn func(context.Context, *http.Request) (*computed, error)
+	// computeLiveNowFn and computeSiteStatusFn replace computeLiveNow and computeSiteStatus (tests only).
+	computeLiveNowFn    func(context.Context, *http.Request) (*computed, error)
+	computeSiteStatusFn func(context.Context, *http.Request) (*computed, error)
+	// computeBugLatestFn replaces computeBugLatest (tests only).
+	computeBugLatestFn func(context.Context, *http.Request) (*computed, error)
+	// computeChatUnreadCountFn and computeDismissedAnnouncementsFn replace computeChatUnreadCount and
+	// computeDismissedAnnouncements (tests only).
+	computeChatUnreadCountFn        func(context.Context, *http.Request) (*computed, error)
+	computeDismissedAnnouncementsFn func(context.Context, *http.Request) (*computed, error)
+	// computeStickerCosmeticsFn replaces computeStickerCosmetics (tests only).
+	computeStickerCosmeticsFn func(context.Context, *http.Request) (*computed, error)
+	// computeFreeStandingFn and computeSearchHydrationFn replace computeFreeStanding and
+	// computeSearchHydration (tests only).
+	computeFreeStandingFn    func(context.Context, *http.Request) (*computed, error)
+	computeSearchHydrationFn func(context.Context, *http.Request) (*computed, error)
+	// computeEntityCollaboratorsFn and computeAuctionsFn replace computeEntityCollaborators and
+	// computeAuctions (tests only).
+	computeEntityCollaboratorsFn func(context.Context, *http.Request) (*computed, error)
+	computeAuctionsFn            func(context.Context, *http.Request) (*computed, error)
 	// computeGenerationDataFn replaces computeGenerationData (tests only).
 	computeGenerationDataFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).
@@ -1318,7 +1411,7 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 
 	req := feed.Request{Input: in, Cap: cap, BannedSession: user != nil && user.Banned, BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries)}
 	if authorized {
-		req.Viewer = &feed.Viewer{ID: user.ID, IsModerator: isModerator, CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
+		req.Viewer = &feed.Viewer{ID: user.ID, IsModerator: isModerator}
 		req.ViewerUsername = user.Username
 	}
 	return req, user, nil
@@ -1449,7 +1542,7 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		}
 	}
 	if authorized {
-		v := &feed.Viewer{ID: user.ID, IsModerator: isModerator, CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
+		v := &feed.Viewer{ID: user.ID, IsModerator: isModerator}
 		if keyUser {
 			// credentialViews: neither the owner's nor the moderator's view, but still the user.
 			req.KeyUser = v
@@ -1457,8 +1550,6 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 			req.Viewer = v
 			req.ViewerUsername = user.Username
 		}
-	} else if user == nil {
-		req.SignedOutCanSeeSongs = s.canSeeSongs(ctx, nil, false)
 	}
 	return req, user, crawler, nil
 }
@@ -1564,8 +1655,7 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	if authorized {
 		// A key user (getAllViewer) is still the request's user, but read without the owner's view
 		// (credentialViews, modelFeedQueryOptions' heldViewer): modelfeed.Viewer.KeyUser.
-		req.Viewer = &modelfeed.Viewer{ID: user.ID, Username: user.Username, IsModerator: isModerator,
-			CanSeeSongs: s.canSeeSongs(ctx, user, isModerator), KeyUser: keyUser}
+		req.Viewer = &modelfeed.Viewer{ID: user.ID, Username: user.Username, IsModerator: isModerator, KeyUser: keyUser}
 		// resolveRequestBrowsingLevels: no `browsingLevel` is the viewer's getRequestBrowsingLevel, read
 		// off the session user (FEED_GO_GETALL_SERVE_LEVEL_ABSENT). A saved preference of another kind
 		// is not read (its JavaScript truthiness is not reproduced): left 0 and marked, it falls back
@@ -1676,7 +1766,7 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 	if user != nil && !user.Banned {
 		sessionUserID = user.ID
 		if full {
-			viewer = &feed.Viewer{ID: user.ID, IsModerator: user.IsModerator, CanSeeSongs: s.canSeeSongs(ctx, user, user.IsModerator)}
+			viewer = &feed.Viewer{ID: user.ID, IsModerator: user.IsModerator}
 			viewerUsername = user.Username
 		}
 	}

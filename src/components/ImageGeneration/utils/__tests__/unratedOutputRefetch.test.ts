@@ -328,6 +328,13 @@ describe('readBlobVerdict', () => {
     });
   });
 
+  it('reads the ceiling the blob puts on what is made from it', async () => {
+    respond(204, { 'X-NSFW-Level': 'PG', 'X-Output-NSFW-Ceiling': 'PG13' });
+    await expect(readBlobVerdict('https://orchestrator/blob')).resolves.toMatchObject({
+      outputCeiling: 'pg13',
+    });
+  });
+
   it('fails on a failed scan, and on an older orchestrator that answers before the verdict', async () => {
     respond(503);
     await expect(readBlobVerdict('https://orchestrator/blob')).rejects.toThrow();

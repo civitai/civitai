@@ -89,7 +89,7 @@ function ProfileOverview() {
   const { data: userOverview } = trpc.userProfile.overview.useQuery({ username });
 
   useMilestoneLanding(user);
-  const { profileShowcases, profileRedesign, music, profileFolders } = useFeatureFlags();
+  const { profileShowcases, profileRedesign, profileFolders } = useFeatureFlags();
   const withFolders = !!profileRedesign && !!profileFolders;
   const showcaseSections = useMemo(
     () => (profileShowcases ? user?.profile?.showcaseSections ?? [] : []),
@@ -109,10 +109,9 @@ function ProfileOverview() {
               // The sidebar draws it.
               section.key !== 'holiday' &&
               (profileRedesign || section.key !== 'recent') &&
-              (music || section.key !== 'music') &&
               (withFolders || section.key !== 'folders')
           ),
-    [user, showcaseSections, profileRedesign, music, withFolders]
+    [user, showcaseSections, profileRedesign, withFolders]
   );
 
   // The same query as the Folders section, so the two share one request.
@@ -143,7 +142,6 @@ function ProfileOverview() {
     userWithProfile: user,
     showcaseSections,
     withRecentSection: profileRedesign,
-    withMusicSection: !!music,
     withFoldersSection: withFolders,
     folderCount,
   });

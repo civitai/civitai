@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/activesales"
+	"github.com/civitai/civitai/apps/feed-go/internal/auctions"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/checknotifications"
 	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
@@ -29,6 +30,8 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/placementspace"
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
+	"github.com/civitai/civitai/apps/feed-go/internal/sitechrome"
+	"github.com/civitai/civitai/apps/feed-go/internal/stickercosmetics"
 	"github.com/civitai/civitai/apps/feed-go/internal/stickerplacements"
 	"github.com/civitai/civitai/apps/feed-go/internal/storylineposts"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
@@ -95,6 +98,31 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			"x", "verified-bot", "other"},
 		{ProcedureGenerationData, func(s *Server, r *http.Request) error { _, err := s.computeGenerationData(ctx, r); return err },
 			"x", "input-unknown-key", "other"},
+		// No input schema either: any key is read past, to the request's next gate.
+		{ProcedureLiveNow, func(s *Server, r *http.Request) error { _, err := s.computeLiveNow(ctx, r); return err },
+			"x", "verified-bot", "other"},
+		{ProcedureSiteStatus, func(s *Server, r *http.Request) error { _, err := s.computeSiteStatus(ctx, r); return err },
+			"x", "verified-bot", "other"},
+		// A key outside its schema is stripped, as zod strips it.
+		{ProcedureBugLatest, func(s *Server, r *http.Request) error { _, err := s.computeBugLatest(ctx, r); return err },
+			"x", "verified-bot", "other"},
+		{ProcedureStickerCosmetics, func(s *Server, r *http.Request) error { _, err := s.computeStickerCosmetics(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
+		// No input schema: any key is read past, to the request's next gate.
+		{ProcedureChatUnreadCount, func(s *Server, r *http.Request) error { _, err := s.computeChatUnreadCount(ctx, r); return err },
+			"x", "verified-bot", "other"},
+		// A key outside its schema is stripped, as zod strips it.
+		{ProcedureDismissedAnnouncements, func(s *Server, r *http.Request) error { _, err := s.computeDismissedAnnouncements(ctx, r); return err },
+			"x", "verified-bot", "other"},
+		{ProcedureFreeStanding, func(s *Server, r *http.Request) error { _, err := s.computeFreeStanding(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
+		{ProcedureSearchHydration, func(s *Server, r *http.Request) error { _, err := s.computeSearchHydration(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
+		{ProcedureEntityCollaborators, func(s *Server, r *http.Request) error { _, err := s.computeEntityCollaborators(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
+		// No input schema: any key is read past, to the request's next gate.
+		{ProcedureAuctions, func(s *Server, r *http.Request) error { _, err := s.computeAuctions(ctx, r); return err },
+			"x", "verified-bot", "other"},
 	}
 	request := func(procedure, input string) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/trpc/"+procedure+"?input="+url.QueryEscape(input), nil)
@@ -118,6 +146,14 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			AllowedOrigins:    allowed, TRPCAnswerMalformed: true, TRPCHandBackNestedUndefined: on,
 			CheckNotifications:  &checknotifications.Deps{Notifications: unusedCountClient(), Replica: &testkit.DB{}},
 			GenerationDataRoute: &generationdata.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}, Prefs: &modelfeed.PackedHiddenPrefs{Redis: testkit.NewRedis()}},
+			SiteChrome:          &sitechrome.Deps{Redis: testkit.NewRedis()},
+			BugLatest:           &sitechrome.BugDeps{Replica: &testkit.DB{}, ReadTimeout: DefaultRequestBudget},
+			StickerCosmetics:    &stickercosmetics.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}},
+			ViewerChrome:        &testkit.DB{},
+			FreeStanding:        &testkit.DB{},
+			SearchHydration:     &hydrate.Sources{Packed: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
+			EntityCollaborators: &testkit.DB{},
+			Auctions:            &auctions.Deps{Redis: testkit.NewRedis()},
 		}
 	}
 	for _, rt := range routes {
@@ -222,6 +258,11 @@ func TestTRPCInputReadersLedger(t *testing.T) {
 		"internal/server/empty_hydrate.go":      1, // requestFilterKeys (the empty-hydrate note's keys)
 		"internal/server/checknotifications.go": 1,
 		"internal/server/generationdata.go":     1,
+		"internal/server/freestanding.go":       1,
+		"internal/server/searchhydration.go":    1,
+		"internal/server/signedinreads.go":      2, // entityCollaborator.get, auction.getAll
+		"internal/server/sitechrome.go":         2, // siteChromeGates (system.getLiveNow, system.getSiteStatus, bug.getLatest), viewerChromeGates (chat.getUnreadCount, announcement.getDismissedAnnouncements)
+		"internal/server/stickercosmetics.go":   1,
 	}
 	if !reflect.DeepEqual(vias, want) {
 		t.Errorf("parseTRPCInput callers: %v, want %v", vias, want)

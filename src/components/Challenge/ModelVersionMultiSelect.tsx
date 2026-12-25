@@ -15,7 +15,7 @@ import { Tooltip } from '~/components/MantineOverlays';
 import { IconPlus, IconX, IconCube } from '@tabler/icons-react';
 import { useState, useEffect } from 'react';
 import { openResourceSelectModal } from '~/components/Dialog/triggers/resource-select';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 import type { GenerationResource } from '~/shared/types/generation.types';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 import { ModelType } from '~/shared/utils/prisma/enums';
@@ -117,7 +117,7 @@ export function ModelVersionMultiSelect({
         canGenerate: generatableOnly || undefined,
         resources: RESOURCE_TYPES.map((type) => ({
           type,
-          baseModels: mediaTypes ? baseModels.filter(makesMediaType) : undefined,
+          baseModels: mediaTypes ? baseModelKeys.filter(makesMediaType) : undefined,
         })),
         excludeIds: value,
       },

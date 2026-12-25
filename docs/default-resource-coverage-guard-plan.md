@@ -16,14 +16,14 @@ failed for about 12 hours, until `RentCivit` was restored and the version cache 
 `GenerationCoverage` (`packages/civitai-db-schema/prisma/migrations/20261231160000_generation_coverage_trained_files_need_epoch/migration.sql:36`)
 covers a version through any of three arms:
 
-| Arm | Condition | Licence-dependent |
-|---|---|---|
-| `eco` | `mv.id IN "EcosystemCheckpoints"` (commented "the generator's per-ecosystem default models") | no |
-| `ext` | `usageControl = 'ExternalGeneration'`, Published, not PoI | no |
-| ordinary | Published (or private/trained), `allowCommercialUse && RentCivit`, base model in `GenerationBaseModel`, plus file tests | **yes** |
+| Arm      | Condition                                                                                                               | Licence-dependent |
+| -------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `eco`    | `mv.id IN "EcosystemCheckpoints"` (commented "the generator's per-ecosystem default models")                            | no                |
+| `ext`    | `usageControl = 'ExternalGeneration'`, Published, not PoI                                                               | no                |
+| ordinary | Published (or private/trained), `allowCommercialUse && RentCivit`, base model in `GenerationBaseModel`, plus file tests | **yes**           |
 
-Measured on the dev database (a copy): of the 73 ecosystem defaults (`allEcosystemDefaultVersionIds`,
-`packages/civitai-shared/src/basemodel.constants.ts:4442`), 71 are in `EcosystemCheckpoints`.
+Measured on the dev database (a copy): of the 73 ecosystem defaults (`allEcosystemDefaultVersionIds` at the time, now
+`allDefaultVersionIds` in `packages/civitai-shared/src/basemodel2/generation.ts`), 71 are in `EcosystemCheckpoints`.
 The other two: 3002140 (MAI Image, `ExternalGeneration`, so `ext` covers it with no licence test)
 and 3432055 (Remacri, covered only by the ordinary arm). So Remacri is the one default a licence
 edit can take out. A prod replica read confirmed neither is in `EcosystemCheckpoints`.

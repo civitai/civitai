@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { QUICK_UPSCALERS, type QuickUpscaler } from '~/shared/constants/basemodel.constants';
+import { QUICK_UPSCALERS, type QuickUpscaler } from '~/shared/constants/upscalers.constants';
 import { defineGraph } from 'form-graph';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { unselectableVersionIds, type GateRuleView } from '~/shared/generation/gates';

@@ -72,6 +72,11 @@
       "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"boolean\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"minorOnly\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n  }\\n]\"}}"
     },
     {
+      "query": "downloadDisabled=true",
+      "status": 400,
+      "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"boolean\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"downloadDisabled\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected boolean, received string\\\"\\n  }\\n]\"}}"
+    },
+    {
       "query": "excludedModelIds=1",
       "status": 400,
       "body": "{\"error\":{\"name\":\"ZodError\",\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"array\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"excludedModelIds\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected array, received string\\\"\\n  }\\n]\"}}"

@@ -4,9 +4,7 @@ import { MODEL_CARDS } from '../../../../apps/training-studio/src/lib/data/train
 import { catalogue } from '../../../../packages/civitai-shared/src/basemodel2';
 import { data } from '../../../../packages/civitai-shared/src/catalogue/explicit/data';
 
-// Training rows are seeded from what the trainers offer (the in-app trainer and the Training
-// Studio), not from the constants' training support, which nothing reads and which disagrees
-// with them.
+// Training rows follow what the trainers offer (the in-app trainer and the Training Studio).
 describe('training support follows the trainers', () => {
   const offers = [
     ...Object.values(trainingModelInfo)
@@ -33,9 +31,8 @@ describe('training support follows the trainers', () => {
           )}`
       );
     expect(mismatches).toEqual([]);
-    // Inherited from the SDXL ecosystem in the constants; no trainer offers it.
+    // Its family trains; no trainer offers it.
     expect(offered.has('SDXL Lightning')).toBe(false);
-    // Offered by the trainers though the constants give it no training support.
     expect(offered.has('LTXV2')).toBe(true);
     // Offered by the Training Studio only.
     expect(offered.has('Flux.3 Klein-base')).toBe(true);

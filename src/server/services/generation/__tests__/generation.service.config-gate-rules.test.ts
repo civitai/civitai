@@ -35,7 +35,6 @@ import {
 } from '~/server/services/generation/generation.service';
 import { selfHostedBaseModels } from '@civitai/shared/basemodel2';
 import { data } from '../../../../../packages/civitai-shared/src/catalogue/explicit/data';
-import { SELF_HOSTED_ECOSYSTEM_KEYS } from '~/shared/constants/basemodel.constants';
 import { legacyEcosystemsOf, selfHostedDisabledBaseModelsOf } from '~/shared/generation/gates';
 import {
   experimentalTargets,
@@ -302,12 +301,6 @@ describe('the self-hosted toggle', () => {
     expect(
       data.baseModel.filter((b) => !legacyEcosystemsOf([b.key]).length).map((b) => b.key)
     ).toEqual([]);
-  });
-
-  it('names every ecosystem the constants list as self-hosted', () => {
-    expect(legacyEcosystemsOf([...selfHostedBaseModels])).toEqual(
-      expect.arrayContaining([...SELF_HOSTED_ECOSYSTEM_KEYS])
-    );
   });
 
   it('sends both lists in the config', async () => {

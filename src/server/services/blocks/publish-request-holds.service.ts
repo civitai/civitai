@@ -9,7 +9,11 @@ import {
   reviewBootCheckSummary,
 } from '~/shared/utils/review-boot-check';
 import { SHARED_HTML_SINK_HOLD_LABEL } from '~/server/services/blocks/shared-html-sink-check';
-import { agentReportSectionsOkSql } from '~/server/services/blocks/agent-report-sql';
+import {
+  agentReportImpersonationSql,
+  agentReportSectionsOkSql,
+  agentReportSeveritiesSql,
+} from '~/server/services/blocks/agent-report-sql';
 import {
   HOLD_LABEL_MAX,
   HOLD_REASON_MAX,
@@ -20,10 +24,11 @@ import {
 } from '~/shared/constants/publish-request-holds.constants';
 import {
   AGENT_REVIEW_OVERRIDE_COLUMN_MISSING_REFUSAL,
-  AGENT_REVIEW_OVERRIDE_REFUSAL,
-  AGENT_REVIEW_RUNNING_REFUSAL,
   agentReviewApproveGate,
+  agentReviewOverrideRefusal,
   agentReviewOverrideReasonValid,
+  agentReviewRunningRefusal,
+  type AgentReviewImpersonationState,
 } from '~/shared/utils/agent-review-approve-gate';
 import {
   NO_LONGER_PENDING_REFUSAL,
@@ -437,17 +442,26 @@ export async function checkAgentReviewBeforeApprove(
   db: Pick<Prisma.TransactionClient, '$queryRaw'>,
   input: { publishRequestId: string; overrideReason?: string | null }
 ): Promise<{ overrideReason: string | null }> {
-  const [newest] = await db.$queryRaw<{ status: string; sectionsOk: boolean | null }[]>`
-    SELECT r.status, ${agentReportSectionsOkSql} AS "sectionsOk"
+  const [newest] = await db.$queryRaw<
+    {
+      status: string;
+      sectionsOk: boolean | null;
+      severities: (string | null)[] | null;
+      impersonation: AgentReviewImpersonationState | null;
+    }[]
+  >`
+    SELECT r.status, ${agentReportSectionsOkSql} AS "sectionsOk",
+           ${agentReportSeveritiesSql} AS "severities",
+           ${agentReportImpersonationSql} AS "impersonation"
     FROM app_review_agent_reports r
     WHERE r.publish_request_id = ${input.publishRequestId}
     ORDER BY r.started_at DESC, r.id DESC
     LIMIT 1`;
   const gate = agentReviewApproveGate(newest);
   if (gate === 'clear') return { overrideReason: null };
-  if (gate === 'running') throw new PublishRequestHeldError(AGENT_REVIEW_RUNNING_REFUSAL, []);
+  if (gate === 'running') throw new PublishRequestHeldError(agentReviewRunningRefusal(newest), []);
   if (!agentReviewOverrideReasonValid(input.overrideReason))
-    throw new PublishRequestHeldError(AGENT_REVIEW_OVERRIDE_REFUSAL, []);
+    throw new PublishRequestHeldError(agentReviewOverrideRefusal(newest), []);
   const [column] = await db.$queryRaw<{ present: boolean }[]>`
     SELECT EXISTS (
       SELECT 1 FROM information_schema.columns

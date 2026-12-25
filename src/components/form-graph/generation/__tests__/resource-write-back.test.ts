@@ -82,10 +82,15 @@ describe('hydratedResourcesPatch', () => {
       [model, vae, { ...otherLora, name: 'v2' }].map((r) => [r.id, r as unknown as ResourceData])
     );
     const patch = hydratedResourcesPatch(
-      { model: { id: 1, model: { type: 'Checkpoint' } }, vae: { id: 3 }, resources: [otherLora] },
+      {
+        model: { id: 1, fileId: 70, model: { type: 'Checkpoint' } },
+        vae: { id: 3 },
+        resources: [otherLora],
+      },
       (id) => byId.get(id)
     );
-    expect(patch?.model).toMatchObject({ id: 1, baseModel: 'MOSS Image' });
+    // A file picked before the data arrived survives the fill-in.
+    expect(patch?.model).toMatchObject({ id: 1, baseModel: 'MOSS Image', fileId: 70 });
     expect(patch?.vae).toMatchObject({ id: 3, baseModel: 'SDXL 1.0' });
     expect(patch).not.toHaveProperty('resources');
   });

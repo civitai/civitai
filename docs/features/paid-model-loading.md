@@ -15,13 +15,12 @@ the audit behind it, and every measured number.
 workflow, what it would change in the decisions below, and why `BOOST_REFUND_POLICY` becomes wrong
 the day it ships.
 
-**Sources:** the 2026-08-18 lab call and the 2026-09-10 call (Justin, Koen, Briant), Koen's DMs
-(2026-09-04, 09-07, 09-10), the `@civitai/orchestration-client` and `@civitai/orchestration-client` SDKs, and the
+**Sources:** the 2026-08-18 and 2026-09-10 calls, the `@civitai/orchestration-client` and `@civitai/orchestration-client` SDKs, and the
 orchestrator source at `9306e7333`.
 
 > **History.** This file replaces four docs merged on 2026-09-11 — the boost model, the build plan,
 > the implementation checklist and the decisions register. Git history holds them. The explicit
-> *paid load* they described (buy a load, 48-hour residency promise, per-tier daily caps) was
+> _paid load_ they described (buy a load, 48-hour residency promise, per-tier daily caps) was
 > superseded on 2026-09-10 by the boost model above; its server path survives as a moderator tool.
 
 ---
@@ -51,7 +50,7 @@ orchestrator source at `9306e7333`.
 
 ## What is built
 
-The UI follows Justin's download-boost mockup. Lanes are shown as **Standard** (`low`), **Priority**
+The UI follows the product download-boost mockup. Lanes are shown as **Standard** (`low`), **Priority**
 (`normal`, members) and **Express** (`high`, boosted) (`download-lanes.tsx`). The speed shown is the
 orchestrator's `rateLimitBytesPerSecond` (beta.107) for the viewer's own lane — a per-download cap,
 `null` when uncapped, which is what Express is. Other lanes' caps are not reported, so they show none.
@@ -81,7 +80,7 @@ lane speed and ETA of the slowest download, then each unloaded model with its po
 progress, or "waiting to start". Its resource chips spin with their size. **A transfer that has just
 started shows progress with no time at all** — until 2% or 64 MB has moved, whichever comes first
 (`ETA_WARMUP_PROGRESS` / `ETA_WARMUP_BYTES`), a stream still ramping up projects from a throughput it
-will not hold, which is how a ten-minute download comes to claim two hours. A model merely *queued*
+will not hold, which is how a ten-minute download comes to claim two hours. A model merely _queued_
 behind other downloads is unaffected: nothing has distorted the projection it was given, so it keeps
 its ETA and its offer. When a boost would read as faster, the panel adds the "Skip the free lane"
 pitch, a "Normally → Boosted" comparison and a **Boost this download** Buzz button with its price,
@@ -116,7 +115,7 @@ version strip, and a dot on results in the generation resource picker. The **Cre
 top-left corner badge stating whichever of the three it is — the one place a bare mark is not enough,
 since the question there is whether pressing it starts now. The generator's own resource rows state
 their outcome too. Every label takes its dot's colour. Nothing says "needs download": a resource needs
-**to be loaded**, and it loads **in** the generator, not on it (Justin, 2026-09-22).
+**to be loaded**, and it loads **in** the generator, not on it (product decision, 2026-09-22).
 
 The model page composes readiness from its own SSR'd data (`generatorLoaded` + `usageControl`); the
 picker reads the index's `versions.generatorLoaded`, which **carries readiness, not the column** — both
@@ -129,7 +128,7 @@ from `external`, so the picker marks both **Ready** and only the live read says 
 `no-divergent-generator-readiness` keeps the derivation single-sourced.
 
 The rest is live, from `resourceLoad.getResidency`: signed-in, ≤50 ids (`RESIDENCY_MAX_IDS`),
-rate-limited, cached 30s per version (`resource-residency.service.ts`) and marked stale for any version
+rate-limited, cached 30s per version (and per file id for a picked file, which only expires) (`resource-residency.service.ts`); a version entry is marked stale for any version
 whose `generatorLoaded` the webhook or the backstop job flips — otherwise the picker card's **Generation** row names
 the pre-change state while the column-driven **Create** badge already shows the new one. That is the
 generator's marks, whose resources do not come from
@@ -137,7 +136,7 @@ page data — the added-resource list batches into one request (`ResidencyBatchP
 checkpoint input, the **Generation** row on the picker card's back and every
 `ResourceItemContent` outside that provider — the compatibility confirm, the image-metadata modal and
 the metadata-extraction panel — each ask for their one id, so a modal listing ten resources is ten
-calls. Naming *downloading* or *queued* is the one thing the page's own data cannot do. The reverse
+calls. Naming _downloading_ or _queued_ is the one thing the page's own data cannot do. The reverse
 also holds: an `ExternalGeneration` version is answered `{ status: 'external' }` from `usageControl`
 and the orchestrator is never called — its availability union has no state for "a third party serves
 this", so asking would return `unavailable`, which the UI reads as a download the user must wait for.
@@ -251,13 +250,13 @@ otherwise every progress webhook would cost one orchestrator read per waiting wo
 
 `GET /v2/resources/{air}` returns `ResourceInfo.availability`, a union on `status`:
 
-| `status` | Extra fields | Meaning |
-| --- | --- | --- |
-| `available` | `workers` | resident |
-| `loading` | `progress`, `workers`, `startedAt`, `lastProgressAt`, `etaSeconds`, `lane`, `bytesPerSecond` | downloading now |
-| `queued` | `queuePosition`, `lane`, `etaSeconds`, `boostedEtaSeconds` | waiting in a lane |
-| `unavailable` | `queuePosition?` | **nothing is pulling it** (from beta.105) |
-| `unsupported` | — | the cluster cannot host it |
+| `status`      | Extra fields                                                                                 | Meaning                                   |
+| ------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `available`   | `workers`                                                                                    | resident                                  |
+| `loading`     | `progress`, `workers`, `startedAt`, `lastProgressAt`, `etaSeconds`, `lane`, `bytesPerSecond` | downloading now                           |
+| `queued`      | `queuePosition`, `lane`, `etaSeconds`, `boostedEtaSeconds`                                   | waiting in a lane                         |
+| `unavailable` | `queuePosition?`                                                                             | **nothing is pulling it** (from beta.105) |
+| `unsupported` | —                                                                                            | the cluster cannot host it                |
 
 🔴 **Two generations of the queued shape both parse.** Before beta.105 a queued resource was
 `unavailable` with a `queuePosition`. `isQueuedAvailability` (beside `resourceAvailabilitySchema`) is
@@ -296,9 +295,9 @@ not `/groups/`.
 
 ### Residency (a repo the site does not check out)
 
-Koen, 2026-09-04: the spine controllers check with each other before evicting and refuse to evict
+Per the orchestrator team (2026-09-04): the spine controllers check with each other before evicting and refuse to evict
 anything less than 48h old unless another controller has it (`ClusterAwareEvictionPolicy.cs` in
-`civitai-spine-controller`). `PinModelJob` is legacy — "don't even look at it." Nothing exposes *when*
+`civitai-spine-controller`). `PinModelJob` is legacy — "don't even look at it." Nothing exposes _when_
 a resource's window ends, so there is no countdown to build.
 
 ---
@@ -313,8 +312,8 @@ The live rule (`covered`) differs in exactly two places, both noted inline.
 rule). `EcosystemCheckpoints`
 stays (62 of 63 checkpoint defaults ride on it) and `GenerationBaseModel` stays as the base-model
 gate. A checkpoint must carry a **SafeTensor** weight file; Diffusers remains fine for every other
-type. File-less API models are covered and never loadable — "file-less" means *no loadable file*, not
-*no file row* — and because there is nothing to load, they are **ready**: the load indicators derive
+type. File-less API models are covered and never loadable — "file-less" means _no loadable file_, not
+_no file row_ — and because there is nothing to load, they are **ready**: the load indicators derive
 that from `usageControl = 'ExternalGeneration'`, not from files, so an API model's label is what makes
 it read as ready — which is why the 51 relabelled versions were worth relabelling. A model a moderator has taken down or archived (`Model.mode`) is **not covered for any
 type**, which is how moderation blocks generation server-side rather than only greying out a button.
@@ -332,7 +331,8 @@ The AIR names a version, not a file; the orchestrator resolves the bytes through
 `GET /api/v1/model-versions/mini/<id>`, which serves `getGenerationFile`'s pick — current public
 files, oldest id first, scored by `getPrimaryFile`. That scores each file on format (weight 100),
 size (10), fp (1) and quantType (0.5) against the caller's preferences, defaulting to
-`SafeTensor / pruned / fp16 / Q4_K_M`.
+`SafeTensor / pruned / fp16 / Q4_K_M`. That is the default; a user's pick on the generator card
+overrides it (see **The user's pick** below).
 
 A version published at several precisions — bf16, fp8, int8, int4 — **ties on every one of those**:
 same format, same type, no `size`, and no `fp` matches `fp16`, so each file scores identically and
@@ -356,20 +356,64 @@ runs the bare `getPrimaryFile` over the unfiltered files and that pick decides t
 
 Two properties worth keeping:
 
-* It applies **only to a tie**, so an explicit `format`/`size`/`fp` preference still decides —
+- It applies **only to a tie**, so an explicit `format`/`size`/`fp` preference still decides —
   a user whose `filePreferences.fp` is `bf16` gets bf16.
-* It is **not** `fpQualityRank`, the fidelity order the model sidebar sorts variants by — and not
+- It is **not** `fpQualityRank`, the fidelity order the model sidebar sorts variants by — and not
   its reverse either: fp8 leads on serving cost while fp32 leads on fidelity, but int4/nf4/nvfp4
   sort last in both. Two different questions over the same vocabulary.
-* It **never crosses `ModelFile.type`**. `Model`, `Pruned Model`, `Diffusion Model` and `UNet` all
+- It **never crosses `ModelFile.type`**. `Model`, `Pruned Model`, `Diffusion Model` and `UNet` all
   score +1000, so a tie can span them, and `fileTypeUrnMap` gives them different AIR type segments —
   choosing across them would move the AIR string the orchestrator caches by. 10 prod versions have
   such a spread (measured 2026-09-29), so the tie-break is scoped to one type and needs no cache bust.
 
-Not addressed: neither the creator nor the user can **choose** which precision is served. The AIR
-already carries `+<fileId>` and the mini endpoint already accepts `modelFileId`, so the plumbing
-exists; only the surface is missing. No owner and no closing condition, so it is recorded here rather
-than filed.
+### The user's pick
+
+That serving order is only the default. When a checkpoint version has two or more files the generator
+may load, and the user may pick, its card in the generator shows a **File** picker, and the queue card
+names the file each run loaded while that file is still one of the version's choices.
+
+- **Which files are choices** — `getGenerationFileChoices` (`src/server/utils/resource-air.ts`):
+  Checkpoints only (a smaller file of a LoRA would drop its `additionalResourceCharge`); the default
+  plus every other current, **Public** file of the default's `ModelFile.type` that
+  `isLoadableWeightFile` accepts (scanned, SafeTensor, no failed scan). Public with no fallback,
+  because the orchestrator reads the mini endpoint with no user. Same type, so a pick never changes the
+  AIR's type segment.
+- **Where a pick can apply** — `versionIdsInStepInputs` (`src/server/services/orchestrator/step-input-versions.ts`):
+  wherever a step input in the orchestrator's whatIf reply names the resource's version.
+  Assumed: the orchestrator uses every AIR a step input names; one it ignored would be its bug.
+  Many engines take no checkpoint though their versions carry weight files (Ideogram, YuE2, LTXV2 and
+  MiniMax H3's hosted versions among them): their inputs carry no checkpoint AIR, so a picked file
+  would have nowhere to go.
+  The quote returns `resources`, each requested version with whether the generation `used` it, and
+  `ResourceSelectInput` shows the File picker only once the latest settled quote says its resource
+  is used. Handlers whose `model` names a build (Boogu, Ernie, Krea 2, Lens, LTXV, MOSS,
+  Qwen 2.1) still send the checkpoint's AIR as `diffusionModel`, picked file or not, so the
+  weights that run are always the selected version's. When that checkpoint's file is not loaded on
+  any worker, the job waits for its download, whereas sending no `diffusionModel` would have run the
+  build's own copy at once.
+  The price can depend on the picked file's precision (MOSS, Krea 2 Turbo), so the quote is
+  requested with the pick.
+- **Who may pick** — `canPickGenerationFile` (`src/server/services/generation/coverage-source.ts`):
+  the version must be covered for the user, and once the coverage expansion is on, a non-member gets a
+  picker only on a live-covered checkpoint. Picking starts that file's own download, which the members
+  gate keeps for members.
+- **The AIR** — only a non-default pick is pinned (`@v+<fileId>`), so picking the default sends the
+  same AIR as no pick. The orchestrator resolves `@v` to `@v+<defaultFileId>` and reports every
+  file it holds under its pinned AIR, the default included.
+- **A pick that is no longer a choice** is cleared by the form once the version's choices load, and
+  refused by whatIf and submit alike with one message — never replaced by the default, because the
+  quote the user saw named the file they picked. A pick on a checkpoint the job does not load is
+  cleared by the form once the quote says so.
+  When the picked file is not resident, whatIf's `preparation` lists the AIR it would download, which
+  shows whether the pin was taken.
+- **Residency** — a picked file has its own residency cache, keyed by file id (`getResidency` in
+  `resource-residency.service.ts`), answered only for files that are one of their version's choices.
+  The card badge and submit's download estimate read that cache; the queue's download poll asks about
+  the same file uncached (`live`). The webhook and the sync job set the version's
+  `generatorLoaded` from its default file's AIR and ignore any other file's (`getResidentVersionIds`).
+- **Price** — the orchestrator prices the pinned file; the generator's cost re-quotes after a pick.
+
+The creator cannot set a version's default file; that was not built.
 
 ---
 
@@ -382,14 +426,14 @@ Everything here is the deploying engineer's, before this branch merges.
       reads as nothing to download — no panel, no Boost, anywhere), and beta.107's
       `rateLimitBytesPerSecond` (absent on beta.106, so every lane silently shows no speed while
       everything else works).
-      *Closes when:* a preparing step's `preparation` from the production orchestrator is an array
+      _Closes when:_ a preparing step's `preparation` from the production orchestrator is an array
       **and** its entries carry `rateLimitBytesPerSecond`.
 - [ ] **`pnpm run typecheck`, `pnpm run lint`, `pnpm run prettier:write`, and the full
       `pnpm run test:unit:run` once.** Targeted suites are not a substitute for the last one.
 - [ ] **Run `comment-review` over the diff and `docs-drift-review` over the commits.** The two lanes
       with no automated gate.
 - [ ] **Manual pass in a browser.** The load indicators on the model page and in the generator have
-      had one — Justin's preview review, 2026-09-22, which is where the "Not loaded" wording came from.
+      had one — a review of the preview on 2026-09-22, which is where the "Not loaded" wording came from.
       Still unexercised: the queue card's download panel with its per-model rows and Boost button
       (including in the narrow sidebar layout), the lanes explainer, the pre-submit alert and Boost
       switch in **both** generator forms, compared against the mockup, the picker's marks and its
@@ -397,19 +441,19 @@ Everything here is the deploying engineer's, before this branch merges.
       `DownloadBoostConfirm` appears on Generate, and that dismissing it sends nothing rather than
       submitting unboosted.
 - [ ] **Boost a real queued workflow end to end.**
-      *Closes when:* the workflow reports `downloadPriority: "high"` and `cost.fixed.downloadPriority`
+      _Closes when:_ the workflow reports `downloadPriority: "high"` and `cost.fixed.downloadPriority`
       was charged.
 - [ ] **Tell checkpoint bidders on the auctions page what winning buys now.** Coverage no longer
       gates on `CoveredCheckpoint`, so a win stops unlocking generation; the page should say that a
       winning checkpoint gets the orchestrator's highest download priority instead. The mini endpoint
       (`/api/v1/model-versions/mini/[id]`) reports a winner as `isPromoted`; the orchestrator has to
       act on it before the copy ships.
-      *Closes when:* the auctions page states it for checkpoint auctions **and** a winning
+      _Closes when:_ the auctions page states it for checkpoint auctions **and** a winning
       checkpoint's download is observed in the high lane.
 - [ ] **Decide whether any of this ships behind a flag.** `resourceLoad` gates the moderator tool
       only: the queue-card panel, both generators' boost offers, the mobile confirm and every load
       indicator go live to everyone on deploy, so the only rollback is a revert.
-      *Closes when:* a flag gates them, or Justin rules that it ships unflagged and that ruling is
+      _Closes when:_ a flag gates them, or a product decision rules that it ships unflagged and that ruling is
       recorded here.
 - [ ] **Confirm the models index's filterable attributes — the settings write already ran.**
       `versions.generatorLoaded`, `canGenerateNext` and `versions.canGenerateNext` went to production
@@ -422,14 +466,14 @@ Everything here is the deploying engineer's, before this branch merges.
       `generation-coverage-next` off the picker filters on `canGenerate`, so the deploy is safe either
       way; **turning the flag on without the attributes empties the modal entirely**, and
       `versions.generatorLoaded` gates the **Loaded only** filter the same way.
-      *Closes when:* the models index reports all three among its filterable attributes, and with the
+      _Closes when:_ the models index reports all three among its filterable attributes, and with the
       flag on the picker returns results both with and without **Loaded only**.
 - [ ] **Check the preview environment before reading anything into it.** The indicators need main's
       `generatorLoaded` migration applied to the database preview points at, and
       `sync-generator-loaded-resources` on for it; without either, the Create badge reads "Not
       loaded" and the version strip and the picker mark nothing — on every version **except**
       `ExternalGeneration` ones, whose readiness comes from `usageControl` and needs neither.
-      *Closes when:* a version known to be resident shows the loaded mark on its model page in
+      _Closes when:_ a version known to be resident shows the loaded mark on its model page in
       preview.
 - [x] **`20260909180000_generation_coverage_next_safetensor_checkpoints` — superseded, do NOT apply
       again.** Amended in place 2026-09-11 with a top-level `AND m.mode IS NULL` after it had already
@@ -439,7 +483,7 @@ Everything here is the deploying engineer's, before this branch merges.
       undo the narrowing production has.
 - [x] **Apply `20260922190000_generation_coverage_next_drop_covered_checkpoint`.** Came from `main`;
       redefines `GenerationCoverageNext` without `CoveredCheckpoint`, so the weekly auction's residency
-      list no longer excuses a checkpoint from the SafeTensor requirement (Justin, 2026-09-22). It
+      list no longer excuses a checkpoint from the SafeTensor requirement (product decision, 2026-09-22). It
       reproduces the top-level `m.mode IS NULL`, so it **supersedes `20260909180000` — apply this
       file, never that one** (why, and the measured delta:
       [paid-model-loading-coverage.md](paid-model-loading-coverage.md), the migration-history block at
@@ -453,12 +497,12 @@ Everything here is the deploying engineer's, before this branch merges.
       then re-queue those models into the models index. Both cache key versions were bumped ahead of
       this migration (`…data-for-model-2`, and `…resource-data-5` since `generatorLoaded` joined the
       resource-data row), so entries written by an earlier build are not read either way.
-      *Closes when:* `SELECT count(*) FROM "GenerationCoverage" gc JOIN "Model" m ON m.id = gc."modelId"
-      WHERE m.mode IS NOT NULL AND gc.covered` returns 0, and the affected models are back in the index.
+      _Closes when:_ `SELECT count(*) FROM "GenerationCoverage" gc JOIN "Model" m ON m.id = gc."modelId"
+WHERE m.mode IS NOT NULL AND gc.covered` returns 0, and the affected models are back in the index.
 - [ ] **Confirm `generation-coverage-next` exists in Flipt and is OFF.** It is boolean-only and
       global. An unknown key evaluates false, which is the same answer as "off" — so verify the key is
       present rather than inferring it from the site behaving as expected.
-      *Closes when:* the flag is listed in Flipt with its default off.
+      _Closes when:_ the flag is listed in Flipt with its default off.
 - [x] **Create `generation-loading-open-to-all` in Flipt, OFF, before `generation-coverage-next` goes
       on.** Done at the 2026-09-25 release. `generation-coverage-next` was ALREADY on, so the gate was
       live at the deploy rather than dark — the ordering this item assumed did not happen. Ramp
@@ -481,29 +525,29 @@ Everything here is the deploying engineer's, before this branch merges.
       [paid-model-loading-coverage.md](paid-model-loading-coverage.md), "Model-locked ecosystems".
       MiniMax H3 was unlocked after that measurement (2026-11): its stored answer is now stale-false,
       so the same re-queue must include it, and the closing check excludes it.
-      *Closes when:* a search filtered to generatable returns no community checkpoint on a locked base
+      _Closes when:_ a search filtered to generatable returns no community checkpoint on a locked base
       model.
 - [ ] **Re-queue EVERY model before turning `generation-coverage-next` on** — not only the ~12,900
       that change answer. `canGenerateNext` exists only on documents written since `db635a3a45`, and a
       Meilisearch filter matches nothing on a document missing the attribute, so once the picker gates
-      on it every un-rebuilt document is invisible. The ~12,900 figure is how many models *change
-      answer*, not how many need re-queueing. Both fields go at the cutover, when `canGenerate`
+      on it every un-rebuilt document is invisible. The ~12,900 figure is how many models _change
+      answer_, not how many need re-queueing. Both fields go at the cutover, when `canGenerate`
       answers this on its own.
-      *Closes when:* with the flag on, the picker returns a full first page, and a newly covered
+      _Closes when:_ with the flag on, the picker returns a full first page, and a newly covered
       checkpoint (e.g. version 1413133) reports `canGenerateNext: true` in the models index.
 - [ ] **Re-queue the `ExternalGeneration` models so the indexed field carries readiness.**
-      `versions.generatorLoaded` now means *ready* (the column **or** `ExternalGeneration`), but
+      `versions.generatorLoaded` now means _ready_ (the column **or** `ExternalGeneration`), but
       documents written by the previous build still hold the raw column, so **Loaded only** keeps
       dropping API models — the ones that need no download at all — until each is rewritten. The
       attribute is already filterable, so this is a re-queue only, no settings write. The full
       pre-flag re-queue above covers it if that runs first.
-      *Closes when:* a known `ExternalGeneration` version reports `versions.generatorLoaded: true` in
+      _Closes when:_ a known `ExternalGeneration` version reports `versions.generatorLoaded: true` in
       the models index, and survives the picker's **Loaded only** filter.
 - [ ] **Drop `GenerationCoverageNext`.** It is left in place only so pods on the previous build keep
       working, and no code in this repo references it after this change. It is frozen at its
       `20260922190000` definition, so every day it survives it drifts further from the live view —
       anyone querying it gets an answer the site does not give.
-      *Closes when:* `DROP VIEW "GenerationCoverageNext"` has run in production and
+      _Closes when:_ `DROP VIEW "GenerationCoverageNext"` has run in production and
       `grep -rn GenerationCoverageNext` over the repo returns nothing but history.
 - [ ] **Bring `event-engine-common` onto the staged rule.** Its model feed (`feeds/models.feed.ts`)
       and model-data cache (`caches/modelData.cache.ts`) select `gc.covered` from `GenerationCoverage`
@@ -511,14 +555,14 @@ Everything here is the deploying engineer's, before this branch merges.
       answers the live rule — so nothing breaks on deploy; but when `generation-coverage-next` goes
       on, its two surfaces keep answering under the old rule. Point both at `coveredNext`, or give
       that repo the same flag read.
-      *Closes when:* both files select `coveredNext`, or the flag is retired and `covered` is the only
+      _Closes when:_ both files select `coveredNext`, or the flag is retired and `covered` is the only
       column left.
 - [ ] **Watch the first real boosts.** The orchestrator's price is unconfirmed at volume: check that
       `cost.fixed.downloadPriority` matches what users were quoted, and that refusals ("price
       changed", "nothing left to boost") are rare rather than routine.
 - [ ] **Watch the eviction metric** (C13 surfaced it; nothing looks at it). It is the only instrument
       for the starvation concern — a pile of queued small checkpoints starving popular ones.
-      *Closes when:* it is on a dashboard someone named is watching.
+      _Closes when:_ it is on a dashboard someone named is watching.
 - [ ] **Watch `getResidency`** — its 120/min rate limit and its cache hit ratio. The model page and
       the picker read page/index readiness instead, so what is left on it is the generator's marks and
       the picker card's **Generation** row — minus `ExternalGeneration` versions, which short-circuit before the
@@ -526,7 +570,7 @@ Everything here is the deploying engineer's, before this branch merges.
 - [ ] **Keep `sync-generator-loaded-resources` on.** Every column-backed indicator is only as fresh
       as that job: with the flag off the column freezes at its last value, so the marks keep stating
       a residency nobody is maintaining.
-      *Closes when:* the flag is on in production and the job's `flippedIn`/`flippedOut` counts are
+      _Closes when:_ the flag is on in production and the job's `flippedIn`/`flippedOut` counts are
       non-zero across a day.
 - [x] **Set `usageControl = 'ExternalGeneration'` on the mislabelled API versions. Done.** Verified by
       query against the prod replica 2026-09-23: **51** file-less `EcosystemCheckpoints` versions now
@@ -534,10 +578,10 @@ Everything here is the deploying engineer's, before this branch merges.
       [the 36](paid-model-loading-coverage.md#the-36-mislabelled-api-models) is relabelled, Nano Banana
       included. That is what makes readiness answer **No download needed** for them, since it keys on
       `usageControl`.
-- [x] **The five API versions still labelled `Generation` stay that way** (Briant, 2026-09-23):
+- [x] **The five API versions still labelled `Generation` stay that way** (decided 2026-09-23):
       `FLUX / Pro (Legacy)`, the three `Veo 3`s and `Grok Imagine / v2.0` are not supported in the
       generator. That is consistent with coverage — none has an `EcosystemCheckpoints` row or weights,
-      so no branch of the view reaches them and nothing offers them. Relabelling would have *added*
+      so no branch of the view reaches them and nothing offers them. Relabelling would have _added_
       coverage (the external branch needs only Published and not-POI), which is the opposite of a fix.
 - [ ] **Look at the widened pool consumers** — daily-challenge model selection, App Blocks' workflow
       service, and the model-list filters in `model.service.ts` and `caches.ts`.
@@ -545,28 +589,28 @@ Everything here is the deploying engineer's, before this branch merges.
       `handle-auctions.ts` keeps writing `CoveredCheckpoint` rows. Coverage no longer reads them, but
       `/api/v1/model-versions/mini/[id]` derives `isPromoted` from them, so retiring the writes
       retires that field too.
-      *Closes when:* the function is deleted and the auction's writes are kept or retired together
+      _Closes when:_ the function is deleted and the auction's writes are kept or retired together
       with `isPromoted`.
 
 ---
 
 ## Open, with owners
 
-| # | Question | Owner | Closes when |
-| --- | --- | --- | --- |
-| C2 | **Pricing.** `PrepareResourceHandler.CalculateCost` returns a hardcoded zero, so the explicit load quotes 0. The boost has its own fee and is unaffected. ([868ktt57p](https://app.clickup.com/t/868ktt57p)) | Koen | a prepare returns a non-zero cost |
-| — | **The boost price itself** — whether it scales with size, is cheaper for members, or applies to LoRAs. The UI reads `cost.fixed.downloadPriority` and computes nothing, so a change needs no site work. | Koen / Justin | the numbers are set |
-| — | **The unboosted ETA.** A whatIf priced at `high` reports the high-lane ETA, so one request may not say how long the user waits *without* boosting. The generator sidesteps it by pricing at the user's own lane. | Koen | confirmed either way |
-| — | **Price shown ≠ price charged, structurally.** The charging `PUT` takes no expected price; we re-price immediately before charging and refuse on a mismatch. An expected-price field on the orchestrator would close the window properly. | Koen | such a field exists, or we accept the re-price |
-| — | **Does an unbounded generation still refund?** The site sends no step `timeout` and the queue card no longer promises an automatic refund. Whether the orchestrator expires a job on its own, after how long, and whether it refunds undelivered images, is unverified — and support has no line to give a user whose job sits in the free lane. | Koen | he states the orchestrator's own expiry and refund behaviour with no step `timeout` set, and it is written into the timeouts paragraph above |
-| K3 | **Does the orchestrator refund a failed prepare?** Never exercised, because no prepare has ever been charged. Matters for the moderator tool, not the boost. | Koen | he answers |
-| 2.5 | **Settled: the rate-limit numbers are exact.** The shared `rateLimit()` comparison used to let 3/6/10 permit 4/7/11; it now admits exactly the limit, so 3/6/10 mean what they say. | — | closed by the usage-limits 429 change |
-| 2.6 | **17 base models claim generation support in `basemodel.constants.ts` with no `GenerationBaseModel` row**, and 5 rows exist the constants do not declare. Nothing detects the disagreement. Predates this feature. | unowned | rows added, constants corrected, or a guard pins them |
-| 2.7 | **Diffusers checkpoints lose coverage** (174 of the 2,242) because the loader serves SafeTensor only. Accept as a loader constraint, or teach the loader Diffusers? | Justin | he answers, or it ships narrowed |
-| — | **Load state in search** was deferred, and the coverage widening is the surface that deferral collides with. The data exists: the index carries `versions.generatorLoaded` (readiness: the column, written by `/api/webhooks/resource-availability` as the orchestrator reports each change with `sync-generator-loaded-resources` as a 15-minute backstop, **or** an `ExternalGeneration` version); what is left is the display decision. | Justin | a decision |
-| — | **The `covered` field in `/api/v1/model-versions/mini/[id]` changed meaning** for third-party consumers, unannounced. | Briant / team | announced, or judged not worth it |
-| C11 | **Retire auctions.** Paid loading replaces the cluster-residency half; the featuring half needs rehoming, and that is 868gtq1kt's answer first. ~89 files. | unscoped | 868gtq1kt answers |
-| — | **Phase A ratifications:** the fifth `unknown` state, `estimate` returning `{ cost, priced }`, and `currencies: getAllowedAccountTypes(...)` deciding which Buzz account pays. All live, all cheap to reverse now. | Briant / team | "fine", or name the one to change |
+| #   | Question                                                                                                                                                                                                                                                                                                                                                                                                                                   | Owner                  | Closes when                                                                                                                                      |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| C2  | **Pricing.** `PrepareResourceHandler.CalculateCost` returns a hardcoded zero, so the explicit load quotes 0. The boost has its own fee and is unaffected.                                                                                                                                                                                                                                                                                  | orchestrator           | a prepare returns a non-zero cost                                                                                                                |
+| —   | **The boost price itself** — whether it scales with size, is cheaper for members, or applies to LoRAs. The UI reads `cost.fixed.downloadPriority` and computes nothing, so a change needs no site work.                                                                                                                                                                                                                                    | orchestrator / product | the numbers are set                                                                                                                              |
+| —   | **The unboosted ETA.** A whatIf priced at `high` reports the high-lane ETA, so one request may not say how long the user waits _without_ boosting. The generator sidesteps it by pricing at the user's own lane.                                                                                                                                                                                                                           | orchestrator           | confirmed either way                                                                                                                             |
+| —   | **Price shown ≠ price charged, structurally.** The charging `PUT` takes no expected price; we re-price immediately before charging and refuse on a mismatch. An expected-price field on the orchestrator would close the window properly.                                                                                                                                                                                                  | orchestrator           | such a field exists, or we accept the re-price                                                                                                   |
+| —   | **Does an unbounded generation still refund?** The site sends no step `timeout` and the queue card no longer promises an automatic refund. Whether the orchestrator expires a job on its own, after how long, and whether it refunds undelivered images, is unverified — and support has no line to give a user whose job sits in the free lane.                                                                                           | orchestrator           | the orchestrator team states its own expiry and refund behaviour with no step `timeout` set, and it is written into the timeouts paragraph above |
+| K3  | **Does the orchestrator refund a failed prepare?** Never exercised, because no prepare has ever been charged. Matters for the moderator tool, not the boost.                                                                                                                                                                                                                                                                               | orchestrator           | the orchestrator team answers                                                                                                                    |
+| 2.5 | **Settled: the rate-limit numbers are exact.** The shared `rateLimit()` comparison used to let 3/6/10 permit 4/7/11; it now admits exactly the limit, so 3/6/10 mean what they say.                                                                                                                                                                                                                                                        | —                      | closed by the usage-limits 429 change                                                                                                            |
+| 2.6 | **17 base models claimed generation support in the catalogue's generation rows with no `GenerationBaseModel` row**, and 5 rows existed the catalogue did not declare. Nothing detects the disagreement. Predates this feature.                                                                                                                                                                                                             | unowned                | rows added, the catalogue corrected, a guard pins them, or `GenerationBaseModel` is derived from the catalogue (catalogue plan step 8)           |
+| 2.7 | **Diffusers checkpoints lose coverage** (174 of the 2,242) because the loader serves SafeTensor only. Accept as a loader constraint, or teach the loader Diffusers?                                                                                                                                                                                                                                                                        | product                | product answers, or it ships narrowed                                                                                                            |
+| —   | **Load state in search** was deferred, and the coverage widening is the surface that deferral collides with. The data exists: the index carries `versions.generatorLoaded` (readiness: the column, written by `/api/webhooks/resource-availability` as the orchestrator reports each change with `sync-generator-loaded-resources` as a 15-minute backstop, **or** an `ExternalGeneration` version); what is left is the display decision. | product                | a decision                                                                                                                                       |
+| —   | **The `covered` field in `/api/v1/model-versions/mini/[id]` changed meaning** for third-party consumers, unannounced.                                                                                                                                                                                                                                                                                                                      | site team              | announced, or judged not worth it                                                                                                                |
+| C11 | **Retire auctions.** Paid loading replaces the cluster-residency half; the featuring half needs rehoming, and that needs the auctions-retirement decision first. ~89 files.                                                                                                                                                                                                                                                                | unscoped               | the auctions-retirement decision is made                                                                                                         |
+| —   | **Phase A ratifications:** the fifth `unknown` state, `estimate` returning `{ cost, priced }`, and `currencies: getAllowedAccountTypes(...)` deciding which Buzz account pays. All live, all cheap to reverse now.                                                                                                                                                                                                                         | site team              | "fine", or name the one to change                                                                                                                |
 
 ---
 
@@ -575,7 +619,7 @@ Everything here is the deploying engineer's, before this branch merges.
 ### The model
 
 All of it is in [How it works](#how-it-works), and all of it is decided — none of those bullets is
-open, except *who* may start a download, which the members gate reopened deliberately
+open, except _who_ may start a download, which the members gate reopened deliberately
 ([paid-model-loading-members-gate.md](paid-model-loading-members-gate.md)). The one thing not stated
 there: **one paid lane, so a boost is never outbid.**
 
@@ -583,7 +627,7 @@ there: **one paid lane, so a boost is never outbid.**
 
 The rules are in [Coverage, in one paragraph](#coverage-in-one-paragraph) and every one is decided.
 Three that are not stated there: loading is for checkpoints (size is why the loader exists); only base
-models in `GenerationBaseModel` are loadable; and coverage means *allowed to generate*, while residency
+models in `GenerationBaseModel` are loadable; and coverage means _allowed to generate_, while residency
 is the orchestrator's axis.
 
 ### Surfaces and delivery
@@ -595,7 +639,7 @@ is the orchestrator's axis.
   `resourceLoad` flag and serve the moderator tool alone — the public `/generate/downloads` page was
   built and removed on this branch (2026-09-16).
 - Progress signals go to the buyer's own channel, never a model-version group.
-- A browser keeps what it is *watching* in `localStorage`, drained on every page load, with a 48h
+- A browser keeps what it is _watching_ in `localStorage`, drained on every page load, with a 48h
   ceiling so every item can leave. The durable record of a purchase is the orchestrator's — workflows
   tagged `resource-load`, queried with the buyer's token.
 - Bystanders get told when a load is ready, not live progress. Real notifications are Phase 2.
@@ -613,5 +657,5 @@ is the orchestrator's axis.
 - Load state on the site's search pages, for now — the index carries `versions.generatorLoaded`
   (readiness, not residency — see **Load indicators**), and the generation resource picker is its only
   reader.
-- Any promise about *arrival* time. Bandwidth into the DC was ~10 KB/s at the 2026-08-18 call, and
+- Any promise about _arrival_ time. Bandwidth into the DC was ~10 KB/s at the 2026-08-18 call, and
   `PrepareResourceJob` gives up at 24h.

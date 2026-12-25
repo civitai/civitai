@@ -797,7 +797,7 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       OR (blk."userId" = a."userId" AND blk."targetUserId" = ru.id AND blk.type = 'Block')
       )
       ORDER BY x.first_at
-      LIMIT 10
+      LIMIT 100
       ) am
       WHERE GREATEST(a."publishedAt", a."updatedAt", a."contentScannedAt") > '2026-01-01T00:00:00.000Z'::timestamp - interval '5 minutes'
       AND a.status = 'Published'
@@ -846,7 +846,7 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       WHERE pmv.id = "p"."modelVersionId" AND NOT ("pm".poi IS NOT TRUE OR "pm"."userId" = ru.id)
       ))
       ORDER BY x.first_at
-      LIMIT 10
+      LIMIT 100
       ) pm
       WHERE GREATEST(p."publishedAt", p."updatedAt") > '2026-01-01T00:00:00.000Z'::timestamp - interval '5 minutes'
       AND p."publishedAt" IS NOT NULL

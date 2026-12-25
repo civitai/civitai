@@ -16,10 +16,13 @@ import {
 import { ArticleSort, CollectionSort, ImageSort, PostSort } from './enums';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import {
-  fiboUsageTerms,
-  type BaseModel,
-  type LicenseTextPart,
-} from '~/shared/constants/basemodel.constants';
+  allBaseModels,
+  getBaseModelAgreement,
+  getBaseModelLicence,
+  getBaseModelPoweredBy,
+  isNonCommercialBaseModel,
+  type LicenceTextPart,
+} from '@civitai/shared/basemodel2';
 
 export const lipsum = `
 Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.
@@ -661,533 +664,28 @@ export const CYBERTIP_CONTACT_EMAIL = 'compliance@civitai.com';
 
 export type BaseModelType = (typeof constants.baseModelTypes)[number];
 
-type LicenseDetails = {
-  url: string;
-  name: string;
-  notice?: string;
-  poweredBy?: string;
-  usageTerms?: LicenseTextPart[];
-  // Set only when the licence obliges us to name the model in the product's own
-  // UI, and holds the exact string it demands. Distinct from `poweredBy`, which
-  // several licences use for a liability disclaimer rather than an attribution.
-  attribution?: string;
-  // When true, the license forbids commercial use. Drives both the commercial-use
-  // permission override (-> [None]) and the per-version monetization block. The set
-  // of affected base models is derived from this flag (see nonCommercialBaseModels).
-  nonCommercial?: boolean;
-  // When true, the license requires derivatives to carry the same license. The creator's own
-  // merge term is still shown as stored; the model page notes that this license applies to merges.
-  requiresSameLicense?: boolean;
-};
-
-const baseLicenses: Record<string, LicenseDetails> = {
-  openrail: {
-    url: 'https://huggingface.co/spaces/CompVis/stable-diffusion-license',
-    name: 'CreativeML Open RAIL-M',
-  },
-  'sdxl 0.9': {
-    url: 'https://github.com/Stability-AI/generative-models/blob/main/model_licenses/LICENSE-SDXL0.9',
-    notice:
-      'SDXL 0.9 is licensed under the SDXL Research License, Copyright (c) Stability AI Ltd. All Rights Reserved.',
-    name: 'SDXL 0.9 research license',
-  },
-  'openrail++': {
-    url: 'https://github.com/Stability-AI/generative-models/blob/main/model_licenses/LICENSE-SDXL1.0',
-    name: 'CreativeML Open RAIL++-M',
-  },
-  'playground v2': {
-    url: 'https://huggingface.co/playgroundai/playground-v2-1024px-aesthetic/blob/main/LICENSE.md',
-    notice: 'Playground v2 is licensed under the Playground v2 Community License.',
-    name: 'Playground v2 Community License',
-  },
-  agpl: {
-    url: 'https://github.com/PixArt-alpha/PixArt-alpha/blob/master/LICENSE',
-    name: 'agpl-3.0',
-  },
-  'SAI NC RC': {
-    url: 'https://huggingface.co/stabilityai/stable-cascade/blob/main/LICENSE',
-    name: 'Stability AI Non-Commercial Research Community License',
-    notice:
-      'This Stability AI Model is licensed under the Stability AI Non-Commercial Research Community License, Copyright (c) Stability AI Ltd. All Rights Reserved.',
-    nonCommercial: true,
-  },
-  'SAI CLA': {
-    url: 'https://stability.ai/community-license-agreement',
-    name: 'Stability AI Community License Agreement',
-    notice:
-      'This Stability AI Model is licensed under the Stability AI Community License, Copyright (c)  Stability AI Ltd. All Rights Reserved.',
-    poweredBy: 'Powered by Stability AI',
-  },
-  'hunyuan community': {
-    url: 'https://github.com/Tencent/HunyuanDiT/blob/main/LICENSE.txt',
-    notice:
-      'Tencent Hunyuan is licensed under the Tencent Hunyuan Community License Agreement, Copyright © 2024 Tencent. All Rights Reserved. The trademark rights of “Tencent Hunyuan” are owned by Tencent or its affiliate.',
-    poweredBy: 'Powered by Tencent Hunyuan',
-    name: 'Tencent Hunyuan Community License Agreement',
-  },
-  'hunyuan video': {
-    url: 'https://huggingface.co/tencent/HunyuanVideo/blob/main/LICENSE',
-    name: 'Tencent Hunyuan Community License Agreement',
-    notice:
-      'Tencent Hunyuan is licensed under the Tencent Hunyuan Community License Agreement, Copyright © 2024 Tencent. All Rights Reserved. The trademark rights of “Tencent Hunyuan” are owned by Tencent or its affiliate.',
-    poweredBy: 'Powered by Tencent Hunyuan',
-  },
-  'kolors license': {
-    url: 'https://raw.githubusercontent.com/Kwai-Kolors/Kolors/master/MODEL_LICENSE',
-    name: 'Kolors License',
-  },
-  'apache 2.0': {
-    url: 'https://huggingface.co/datasets/choosealicense/licenses/blob/main/markdown/apache-2.0.md',
-    name: 'Apache 2.0',
-  },
-  flux1D: {
-    url: 'https://huggingface.co/black-forest-labs/FLUX.1-dev/blob/main/LICENSE.md',
-    name: 'FLUX.1 [dev] Non-Commercial License',
-    notice:
-      'The FLUX.1 [dev] Model is licensed by Black Forest Labs Inc. under the FLUX.1 [dev] Non-Commercial License. Copyright Black Forest Labs Inc.',
-    poweredBy:
-      'IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.',
-    requiresSameLicense: true,
-  },
-  // flux1D, flagged non-commercial for Krea and Kontext; Flux.1 D keeps the unflagged entry.
-  'flux1D nc': {
-    url: 'https://huggingface.co/black-forest-labs/FLUX.1-dev/blob/main/LICENSE.md',
-    name: 'FLUX.1 [dev] Non-Commercial License',
-    notice:
-      'The FLUX.1 [dev] Model is licensed by Black Forest Labs Inc. under the FLUX.1 [dev] Non-Commercial License. Copyright Black Forest Labs Inc.',
-    poweredBy:
-      'IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.',
-    nonCommercial: true,
-    requiresSameLicense: true,
-  },
-  'flux2 dev nc': {
-    // Permalinked: `blob/main` would silently relabel these weights on a rewrite.
-    url: 'https://huggingface.co/black-forest-labs/FLUX.2-dev/blob/26afe3a78bb242c0a8bb181dcc8937bb16e5c66c/LICENSE.md',
-    name: 'FLUX Non-Commercial License v2.1',
-    notice:
-      'This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Non-Commercial License. Copyright Black Forest Labs Inc.',
-    poweredBy:
-      'IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.',
-    nonCommercial: true,
-    requiresSameLicense: true,
-  },
-  'flux nc': {
-    // Permalinked: `blob/main` would silently relabel these weights on a rewrite.
-    url: 'https://huggingface.co/black-forest-labs/FLUX.2-klein-9B/blob/92196c8e11f7b6cf2b7493e037d8c5345c559216/LICENSE.md',
-    name: 'FLUX Non-Commercial License v2.1',
-    notice:
-      'This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Non-Commercial License. Copyright Black Forest Labs Inc.',
-    poweredBy:
-      'IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.',
-    nonCommercial: true,
-    requiresSameLicense: true,
-  },
-  'illustrious license': {
-    url: 'https://freedevproject.org/faipl-1.0-sd/',
-    name: 'Illustrious License',
-  },
-  'ltxv license': {
-    url: 'https://huggingface.co/Lightricks/LTX-Video/blob/8984fa25007f376c1a299016d0957a37a2f797bb/LTX-Video-Open-Weights-License-0.X.txt',
-    name: 'LTXV Open Weights License 0.X',
-  },
-  'cogvideox license': {
-    url: 'https://huggingface.co/zai-org/CogVideoX-5b/blob/main/LICENSE',
-    name: 'The CogVideoX License',
-  },
-  noobAi: {
-    url: 'https://huggingface.co/Laxhar/noobai-XL-1.0/blob/main/README.md#model-license',
-    name: 'Fair AI Public License 1.0-SD (NoobAI terms)',
-    requiresSameLicense: true,
-  },
-  mit: {
-    url: 'https://huggingface.co/datasets/choosealicense/licenses/blob/main/markdown/mit.md',
-    name: 'MIT',
-  },
-  openai: {
-    url: 'https://openai.com/policies/services-agreement/',
-    name: 'OpenAI Services Agreement',
-  },
-  imagen4: {
-    url: 'https://ai.google.dev/gemini-api/terms',
-    name: 'Gemini API Additional Terms of Service',
-  },
-  veo3: {
-    url: 'https://ai.google.dev/gemini-api/terms',
-    name: 'Gemini API Additional Terms of Service',
-  },
-  seedream: {
-    url: 'https://docs.byteplus.com/en/docs/ModelArk/Terms_and_Conditions',
-    name: 'BytePlus ModelArk Terms and Conditions',
-  },
-  ponyV7: {
-    url: 'https://purplesmart.ai/license',
-    name: 'Pony License',
-    notice: 'This Model is licensed under the Pony License. All Rights Reserved.',
-    poweredBy: 'Powered by PurpleSmartAI, INC',
-    requiresSameLicense: true,
-  },
-  ltxv2: {
-    // Permalinked to the Jan 5 2026 revision these weights shipped under. Not
-    // github.com/Lightricks/LTX-2, which serves a later rewrite scoped to 2.5+.
-    url: 'https://huggingface.co/Lightricks/LTX-2.3/blob/6f3520585aa27248020550da2f453aa0c572398c/LICENSE',
-    name: 'LTX-2 Community License Agreement',
-  },
-  ltxv25: {
-    // Permalinked to the Aug 11 2026 revision. `blob/main` tracks the latest, so the next
-    // rewrite Lightricks pushes there would silently relabel these weights — the same trap
-    // baseLicenses.ltxv2 avoids.
-    url: 'https://github.com/Lightricks/LTX-2/blob/2362161611a61154d342e02724fb8fe58efd455d/LICENSE.md',
-    name: 'LTX-2.x Community License Agreement',
-    // Section 3.6 permits only additive terms on derivatives, dropping the "or different"
-    // that the Jan 2026 text (baseLicenses.ltxv2) still allows.
-    requiresSameLicense: true,
-    notice:
-      'LTX Video 2.5 and its derivatives, including LoRAs and fine-tunes, are licensed by Lightricks Ltd. under the LTX-2.x Community License Agreement and must be redistributed under that same agreement, with a copy included. Use is subject to the use restrictions in its Attachment A. Entities with annual revenues of at least $10,000,000 must obtain a paid commercial license from Lightricks before any commercial use.',
-  },
-  anima: {
-    url: 'https://huggingface.co/circlestone-labs/Anima/blob/main/LICENSE.md',
-    name: 'CircleStone Labs Non-Commercial License v1.2',
-    notice:
-      'The CircleStone Model is licensed by CircleStone Labs LLC under the CircleStone Non-Commercial License. Copyright CircleStone Labs LLC. IN NO EVENT SHALL CIRCLESTONE LABS LLC BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.',
-    poweredBy: 'Built on NVIDIA Cosmos',
-  },
-  kling: {
-    url: 'https://kling.ai/docs/user-policy',
-    name: 'Kling AI Terms of Service',
-  },
-  vidu: {
-    url: 'https://www.vidu.com/terms',
-    name: 'Vidu Terms of Service',
-  },
-  'ideogram nc': {
-    // Ideogram’s own ungated copy; the Hugging Face files are gated.
-    url: 'https://ideogram.ai/legal/non-commercial-model-agreement/',
-    name: 'Ideogram Non-Commercial Model Agreement',
-    // Section 3(iii) wording, URL included: the licence’s own link drops /blob/main/ and 404s.
-    notice:
-      'Ideogram 4 is provided under and subject to the Ideogram Non-Commercial Model Agreement available at https://github.com/ideogram-oss/ideogram4/blob/main/model_licenses/LICENSE-IDEOGRAM-4-NON-COMMERCIAL. All rights reserved. Copyright © Ideogram, Inc.',
-    // Ideogram Non-Commercial Model Agreement forbids commercial use.
-    nonCommercial: true,
-    // Redistribution must be on terms no less restrictive.
-    requiresSameLicense: true,
-  },
-  'bfl tos': {
-    url: 'https://bfl.ai/legal/developer-terms-of-service',
-    name: 'Black Forest Labs Developer Terms of Service',
-  },
-  'ideogram tos': {
-    url: 'https://ideogram.ai/legal/api-tos',
-    name: 'Ideogram Developer API Agreement and Policy',
-  },
-  'qwen research': {
-    url: 'https://huggingface.co/Qwen/Qwen-Image-2.1/blob/f52e6a529129fff6a994469561673ea45a84043d/LICENSE',
-    name: 'Qwen Research License Agreement',
-    notice:
-      'Qwen is licensed under the Qwen RESEARCH LICENSE AGREEMENT, Copyright (c) 2026 Hangzhou Tongyi Laboratory Technology Co., Ltd. All Rights Reserved.',
-    nonCommercial: true,
-  },
-  'minimax h3': {
-    // Permalinked to the 2 Aug 2026 revision. The model page tracks the latest
-    // commit, and section III.1 obliges us to hand over a stable copy.
-    url: 'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/42ed227ee7df40d41602854ae760620d6eb651fe/LICENSE',
-    name: 'MiniMax H3 Community License Agreement',
-    notice:
-      'MiniMax H3 is licensed under the MiniMax H3 Community License Agreement, Copyright © 2026 MiniMax. All Rights Reserved.',
-    // Section IV.2 wants "MiniMax H3" in the product UI. The generator's model
-    // header and ecosystem label both render it, so no `attribution` line is
-    // needed under the generate button. "Powered by MiniMax H3" is the separate,
-    // merely encouraged notice in III.3(a).
-    poweredBy: 'MiniMax H3',
-    requiresSameLicense: true,
-  },
-  'minimax h3 image': {
-    // Same text and permalink as licence 55 in basemodel.constants.
-    url: 'https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/492fd8c4eca666f1085f57e30738c1e0d86b3439/LICENSE',
-    name: 'MiniMax-H3-Image Community License Agreement',
-    notice:
-      'MiniMax-H3-Image is licensed under the MiniMax-H3-Image Community License Agreement, Copyright © 2026 MiniMax. All Rights Reserved.',
-    attribution: 'MiniMax-H3-Image',
-    poweredBy: 'MiniMax-H3-Image',
-    requiresSameLicense: true,
-  },
-  'qwen civitai generation': {
-    // Civitai's terms for Qwen 2.1 on the platform, not the research licence of the public weights.
-    url: 'https://civitai.com/content/licenses/qwen-image-2-1-generation-license',
-    name: 'Qwen-Image-2.1 Civitai Generation License',
-    notice:
-      "Qwen-Image-2.1 is developed by Alibaba Cloud. Generating with it on Civitai, including training LoRAs on it, is licensed for commercial use: you may use the images you generate here commercially, subject to Civitai's Terms of Service. This does not license the model weights for use outside Civitai.",
-  },
-  'bria fibo': {
-    // Same as licence 56 in basemodel.constants.
-    url: 'https://civitai.com/content/licenses/fibo-2-platform-license',
-    name: 'FIBO 2.0 Platform License',
-    poweredBy: 'Powered by Bria AI',
-    usageTerms: fiboUsageTerms,
-    requiresSameLicense: true,
-  },
-  'minimax music 3': {
-    // Permalinked for the same reason as H3 above: section 5.2 lets MiniMax amend
-    // the published text.
-    url: 'https://huggingface.co/MiniMaxAI/MiniMax-Music3/blob/fbdf52fbaaca799592917417eb05f1899f1255ec/LICENSE',
-    name: 'MiniMax-Music3 Community License',
-    // Section 3.1 demands this exact string on the UI of a commercial product.
-    // Unlike H3's licence this one has no Applicable Territory clause and no
-    // encouraged "Powered by" form, so there is no notice and no poweredBy.
-    attribution: 'MiniMax-Music3',
-  },
-  'krea 2 community': {
-    // The licence link on the Hugging Face model cards, pinned to a commit.
-    url: 'https://cdn.jsdelivr.net/gh/krea-ai/krea-2@db3984fbc6e13b34c0064990fc2d95ac64d00058/assets/hf_samples/LICENSE.pdf',
-    notice:
-      'Krea 2 is licensed under the Krea 2 Community License Agreement. For more information, visit https://krea.ai/krea-2-licensing.',
-    // Section 3.1(a) binds every recipient of the model or a derivative to the Agreement.
-    requiresSameLicense: true,
-    name: 'Krea 2 Community License Agreement',
-  },
-  'flux kommunity': {
-    // Permalinked: `blob/main` would silently relabel these weights on a rewrite.
-    url: 'https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/55d9cc2b0d33255ccd4fe1c9724bc3754de0ae96/LICENSE.md',
-    name: 'FLUX Kommunity License',
-    // Section 3(b) Attribution Notice, split like the other BFL licences.
-    notice:
-      'This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc.',
-    poweredBy:
-      'IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.',
-    // Section 2(b): the model and its derivatives are non-commercial; only a Qualifying
-    // User's outputs may be used commercially.
-    nonCommercial: true,
-    // Section 2(a) applies every restriction to derivatives, and 3(a) makes them carry it.
-    requiresSameLicense: true,
-  },
-  'pony faipl': {
-    // Pony Diffusion V6 XL’s card: a modified FAIPL that bars inference on paid services.
-    // Civitai holds explicit permission for commercial inference, derivatives included.
-    url: 'https://civitai.com/models/257749',
-    name: 'Fair AI Public License 1.0-SD (Pony Diffusion terms)',
-  },
-  'xai enterprise': {
-    url: 'https://x.ai/legal/terms-of-service-enterprise',
-    name: 'xAI Terms of Service - Enterprise',
-  },
-  'alibaba cloud': {
-    // Model Studio, which serves HappyHorse and the API-only Qwen 2 and 3, sells under these.
-    url: 'https://www.alibabacloud.com/help/en/legal/latest/alibaba-cloud-international-website-product-terms-of-service-v-3-8-0',
-    name: 'Alibaba Cloud International Website Product Terms of Service',
-  },
-  'krea tos': {
-    url: 'https://www.krea.ai/terms',
-    name: 'Krea Terms of Use',
-  },
-  'microsoft product terms': {
-    // Azure sells the MAI models as Foundry Models.
-    url: 'https://www.microsoft.com/licensing/terms/productoffering/MicrosoftAzure/MCA',
-    name: 'Microsoft Product Terms',
-  },
-  'reve tos': {
-    url: 'https://app.reve.com/terms',
-    name: 'Reve AI Terms of Service',
-  },
-  'meta model api': {
-    // Muse Image ships API-only, through Meta’s Model API.
-    url: 'https://dev.meta.ai/legal/terms-of-service',
-    name: 'Meta Model API Terms of Service',
-  },
-  'wan tos': {
-    url: 'https://wan.video/policy/termsofService',
-    name: 'Wan Terms of Service',
-  },
-  'cc by-nc 4.0': {
-    url: 'https://creativecommons.org/licenses/by-nc/4.0/',
-    name: 'CC BY-NC 4.0',
-  },
-  'sonilo tos': {
-    url: 'https://sonilo.com/terms',
-    name: 'Sonilo Terms of Service',
-  },
-  'meshy tos': {
-    // PolyGen is Meshy’s API, through fal.
-    url: 'https://www.meshy.ai/terms-of-use',
-    name: 'Meshy Terms of Service',
-  },
-  'tripo terms': {
-    url: 'https://www.tripo3d.ai/terms',
-    name: 'Tripo Terms of User Agreement',
-  },
-  'hunyuan3d 2.1': {
-    // v2 and v2-mini carry the 2.0 Community License, which has the same terms.
-    url: 'https://huggingface.co/tencent/Hunyuan3D-2.1/blob/main/LICENSE',
-    name: 'Tencent Hunyuan 3D 2.1 Community License Agreement',
-    notice:
-      'Tencent Hunyuan 3D 2.1 is licensed under the Tencent Hunyuan 3D 2.1 Community License Agreement, Copyright © 2025 Tencent. All Rights Reserved.',
-  },
-};
-
-export const baseModelLicenses: Record<BaseModel, LicenseDetails | undefined> = {
-  'SD 1.4': baseLicenses['openrail'],
-  'SD 1.5': baseLicenses['openrail'],
-  'SD 1.5 LCM': baseLicenses['openrail++'],
-  'SD 1.5 Hyper': baseLicenses['openrail++'],
-  'SD 2.0': baseLicenses['openrail++'],
-  'SD 2.0 768': baseLicenses['openrail++'],
-  'SD 2.1': baseLicenses['openrail++'],
-  'SD 2.1 768': baseLicenses['openrail++'],
-  'SD 2.1 Unclip': baseLicenses['openrail++'],
-  'SD 3': baseLicenses['SAI CLA'],
-  'SD 3.5': baseLicenses['SAI CLA'],
-  'SD 3.5 Medium': baseLicenses['SAI CLA'],
-  'SD 3.5 Large': baseLicenses['SAI CLA'],
-  'SD 3.5 Large Turbo': baseLicenses['SAI CLA'],
-  'SDXL 0.9': baseLicenses['sdxl 0.9'],
-  'SDXL 1.0': baseLicenses['openrail++'],
-  'SDXL 1.0 LCM': baseLicenses['openrail++'],
-  'SDXL Distilled': baseLicenses['openrail++'],
-  'SDXL Turbo': baseLicenses['SAI CLA'],
-  'SDXL Lightning': baseLicenses['openrail++'],
-  'SDXL Hyper': baseLicenses['openrail++'],
-  SVD: baseLicenses['SAI CLA'],
-  'SVD XT': baseLicenses['SAI CLA'],
-  'Playground v2': baseLicenses['playground v2'],
-  'PixArt a': baseLicenses['openrail++'],
-  'PixArt E': baseLicenses['openrail++'],
-  'Hunyuan 1': baseLicenses['hunyuan community'],
-  'Hunyuan Video': baseLicenses['hunyuan video'],
-  Lumina: baseLicenses['apache 2.0'],
-  Kolors: baseLicenses['kolors license'],
-  'Stable Cascade': baseLicenses['SAI NC RC'],
-  Pony: baseLicenses['pony faipl'],
-  'Pony V7': baseLicenses['ponyV7'],
-  AuraFlow: baseLicenses['apache 2.0'],
-  Chroma: baseLicenses['apache 2.0'],
-  'Flux.1 S': baseLicenses['apache 2.0'],
-  'Flux.1 D': baseLicenses['flux1D'],
-  'Flux.1 Krea': baseLicenses['flux1D nc'],
-  'Flux.1 Kontext': baseLicenses['flux1D nc'],
-  'Flux.3': baseLicenses['bfl tos'],
-  'Flux.3 Klein': baseLicenses['flux kommunity'],
-  'Flux.3 Klein-base': baseLicenses['flux kommunity'],
-  'MOSS Image': baseLicenses['apache 2.0'],
-  'Fibo 2.0': baseLicenses['bria fibo'],
-  'Fibo 2.0 Turbo': baseLicenses['bria fibo'],
-  'Flux 3 Video': baseLicenses['bfl tos'],
-  'Flux.2 D': baseLicenses['flux2 dev nc'],
-  'Flux.2 Klein 9B': baseLicenses['flux nc'],
-  'Flux.2 Klein 9B-base': baseLicenses['flux nc'],
-  'Flux.2 Klein 4B': baseLicenses['apache 2.0'],
-  'Flux.2 Klein 4B-base': baseLicenses['apache 2.0'],
-  ODOR: undefined,
-  Other: undefined,
-  Illustrious: baseLicenses['illustrious license'],
-  Mochi: baseLicenses['apache 2.0'],
-  LTXV: baseLicenses['ltxv license'],
-  LTXV2: baseLicenses['ltxv2'],
-  'LTXV 2.3': baseLicenses['ltxv2'],
-  'LTXV 2.5': baseLicenses['ltxv25'],
-  CogVideoX: baseLicenses['cogvideox license'],
-  NoobAI: baseLicenses['noobAi'],
-  HiDream: baseLicenses['mit'],
-  OpenAI: baseLicenses['openai'],
-  'Nano Banana': baseLicenses['imagen4'],
-  Imagen4: baseLicenses['imagen4'],
-  'Veo 3': baseLicenses['veo3'],
-  'Gemini Omni': baseLicenses['veo3'],
-  'Wan Video': baseLicenses['apache 2.0'],
-  'Wan Video 1.3B t2v': baseLicenses['apache 2.0'],
-  'Wan Video 14B t2v': baseLicenses['apache 2.0'],
-  'Wan Video 14B i2v 480p': baseLicenses['apache 2.0'],
-  'Wan Video 14B i2v 720p': baseLicenses['apache 2.0'],
-  'Wan Video 2.2 I2V-A14B': baseLicenses['apache 2.0'],
-  'Wan Video 2.2 T2V-A14B': baseLicenses['apache 2.0'],
-  'Wan Video 2.2 TI2V-5B': baseLicenses['apache 2.0'],
-  'Wan Video 2.5 T2V': baseLicenses['wan tos'],
-  'Wan Video 2.5 I2V': baseLicenses['wan tos'],
-  Qwen: baseLicenses['apache 2.0'],
-  'Qwen 2.1': baseLicenses['qwen civitai generation'],
-  'Qwen 2.1 Turbo': baseLicenses['qwen civitai generation'],
-  Seedream: baseLicenses['seedream'],
-  'Sora 2': baseLicenses['openai'],
-  ZImageTurbo: baseLicenses['apache 2.0'],
-  ZImageBase: baseLicenses['apache 2.0'],
-  Anima: baseLicenses['anima'],
-  Kling: baseLicenses['kling'],
-  'Vidu Q1': baseLicenses['vidu'],
-  Seedance: baseLicenses['seedream'],
-  'Ideogram 4.0': baseLicenses['ideogram nc'],
-  'Ideogram 4.5': baseLicenses['ideogram tos'],
-  'Ideogram 4.6': baseLicenses['ideogram tos'],
-  'MiniMax H3': baseLicenses['minimax h3'],
-  'MiniMax Music 3': baseLicenses['minimax music 3'],
-  'MiniMax H3 Image': baseLicenses['minimax h3 image'],
-  'Krea 2': baseLicenses['krea 2 community'],
-  'Krea 2 Turbo': baseLicenses['krea 2 community'],
-  Ernie: baseLicenses['apache 2.0'],
-  Boogu: baseLicenses['apache 2.0'],
-  'HiDream-O1': baseLicenses['mit'],
-  MageFlow: baseLicenses['mit'],
-  'Ming Image Design 0.1': baseLicenses['mit'],
-  'Ming Image Design Layer 0.1': baseLicenses['mit'],
-  'ACE Audio': baseLicenses['mit'],
-  Lens: baseLicenses['mit'],
-  Pixal3D: baseLicenses['mit'],
-  'Trellis.2': baseLicenses['mit'],
-  Grok: baseLicenses['xai enterprise'],
-  HappyHorse: baseLicenses['alibaba cloud'],
-  HappyWan: baseLicenses['alibaba cloud'],
-  'Qwen 2': baseLicenses['alibaba cloud'],
-  'Qwen 3': baseLicenses['alibaba cloud'],
-  'Krea 3': baseLicenses['krea tos'],
-  MAI: baseLicenses['microsoft product terms'],
-  Reve: baseLicenses['reve tos'],
-  'Muse Image': baseLicenses['meta model api'],
-  'Muse Video': baseLicenses['meta model api'],
-  'Wan Image 2.7': baseLicenses['wan tos'],
-  'Wan Video 2.7': baseLicenses['wan tos'],
-  'Wan Video 3.0': baseLicenses['wan tos'],
-  YuE2: baseLicenses['cc by-nc 4.0'],
-  Sonilo: baseLicenses['sonilo tos'],
-  'Seed Audio': baseLicenses['seedream'],
-  PolyGen: baseLicenses['meshy tos'],
-  Tripo: baseLicenses['tripo terms'],
-  Hunyuan3D: baseLicenses['hunyuan3d 2.1'],
-};
-
-type CivitaiLicenseAgreement = {
-  partner: string;
-  url?: string;
-  // Shown in place of the public licence's notice, which is written for the case
-  // the agreement now headlines.
-  notice?: string;
-};
-
-// Base models Civitai uses under its own agreement with the rights holder. Display only:
-// commercial-use, mature and same-license enforcement still come from baseModelLicenses.
-export const civitaiLicenseAgreements: Partial<Record<BaseModel, CivitaiLicenseAgreement>> = {
-  'MiniMax H3': {
-    partner: 'MiniMax',
-    notice:
-      'The MiniMax H3 Community License Agreement’s grant excludes the European Union, the United Kingdom, the Republic of Korea and the United States of America.',
-  },
-};
-
 export type LicenseLine = { label?: string; name: string; url?: string; suffix?: string };
 export type DisplayedBaseModelLicense = {
   lines: LicenseLine[];
   notice?: string;
   poweredBy?: string;
-  usageTerms?: LicenseTextPart[];
+  usageTerms?: LicenceTextPart[];
 };
 
 export function getDisplayedBaseModelLicense(
   baseModel: string
 ): DisplayedBaseModelLicense | undefined {
-  const license = baseModelLicenses[baseModel as BaseModel];
-  const agreement = civitaiLicenseAgreements[baseModel as BaseModel];
+  const license = getBaseModelLicence(baseModel);
+  const agreement = getBaseModelAgreement(baseModel);
+  const poweredBy = getBaseModelPoweredBy(baseModel);
+  const usageTerms = license?.usageTerms ?? undefined;
   if (!agreement) {
     if (!license) return undefined;
     return {
-      lines: [{ name: license.name, url: license.url }],
-      notice: license.notice,
-      poweredBy: license.poweredBy,
-      usageTerms: license.usageTerms,
+      lines: [{ name: license.name, url: license.url ?? undefined }],
+      notice: license.notice ?? undefined,
+      poweredBy,
+      usageTerms,
     };
   }
 
@@ -1204,30 +702,19 @@ export function getDisplayedBaseModelLicense(
     lines.push({
       label: 'Downloaded weights:',
       name: license.name,
-      url: license.url,
+      url: license.url ?? undefined,
       suffix: 'applies',
     });
 
-  return {
-    lines,
-    notice: agreement.notice,
-    poweredBy: license?.poweredBy,
-    usageTerms: license?.usageTerms,
-  };
+  return { lines, notice: agreement.notice, poweredBy, usageTerms };
 }
 
 export type ModelFileType = (typeof constants.modelFileTypes)[number];
 export type Sampler = (typeof constants.samplers)[number];
 
-// Base models whose license forbids commercial use — derived from the `nonCommercial`
-// license flag (single source of truth).
-export const nonCommercialBaseModels: BaseModel[] = Object.entries(baseModelLicenses)
-  .filter(([, license]) => !!license?.nonCommercial)
-  .map(([baseModel]) => baseModel as BaseModel);
-
-export function isNonCommercialBaseModel(baseModel?: string | null): boolean {
-  return !!baseModel && !!baseModelLicenses[baseModel as BaseModel]?.nonCommercial;
-}
+export const nonCommercialBaseModels: string[] = allBaseModels
+  .filter((b) => getBaseModelLicence(b.key)?.nonCommercial)
+  .map((b) => b.key);
 
 // Creator compensation, tips and promotion stop on every non-commercial license. Kept apart from
 // isNonCommercialBaseModel so the earnings rule can diverge from the purchase/fee rule again.
@@ -1254,12 +741,12 @@ export function getEffectiveCommercialUse(
 }
 
 // Base models whose license requires derivatives to carry the same license.
-export const sameLicenseBaseModels: BaseModel[] = Object.entries(baseModelLicenses)
-  .filter(([, license]) => !!license?.requiresSameLicense)
-  .map(([baseModel]) => baseModel as BaseModel);
+export const sameLicenseBaseModels: string[] = allBaseModels
+  .filter((b) => getBaseModelLicence(b.key)?.requiresSameLicense)
+  .map((b) => b.key);
 
 export function requiresSameLicenseBaseModel(baseModel?: string | null): boolean {
-  return !!baseModel && !!baseModelLicenses[baseModel as BaseModel]?.requiresSameLicense;
+  return !!baseModel && !!getBaseModelLicence(baseModel)?.requiresSameLicense;
 }
 
 // "Different permissions on merges" means nothing while merges are not allowed. The upsert form
@@ -1469,6 +956,11 @@ export const banReasonDetails: Record<
     code: BanReasonCode.BotAccount,
     publicBanReasonLabel: 'Community Abuse',
     privateBanReasonLabel: 'Automated / bot account',
+  },
+  [BanReasonCode.BanEvasion]: {
+    code: BanReasonCode.BanEvasion,
+    publicBanReasonLabel: 'Ban evasion',
+    privateBanReasonLabel: 'Using another account to get around a ban',
   },
   [BanReasonCode.LeaderboardCheating]: {
     code: BanReasonCode.LeaderboardCheating,

@@ -49,10 +49,15 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 	// v1-model-versions (23rd public route, no shadow): served, fallback, error (no served_empty),
 	// region_blocked, not_found, fixed_answer and training_data_omitted. model-associated (24th public
 	// route, also shadowed): served, served_empty, fallback, error, region_blocked and fixed_answer.
-	if n := testutil.CollectAndCount(m.Requests); n != 24*4+1-19+7*4+1-1+23+1+2+24+3 {
-		t.Fatalf("feed_go_requests_total has %d series at construction, want 159", n)
+	// live-now, site-status, bug-latest and sticker-cosmetics (25th-28th public routes, no shadow):
+	// served, fallback, error, region_blocked and fixed_answer each. chat-unread-count and
+	// dismissed-announcements (29th-30th, no shadow): the same five each. free-standing and
+	// search-hydration (31st-32nd, no shadow): the same five each. entity-collaborators and auctions
+	// (33rd-34th, no shadow): the same five each.
+	if n := testutil.CollectAndCount(m.Requests); n != 24*4+1-19+7*4+1-1+23+1+2+24+3+4*5+2*5+2*5+2*5 {
+		t.Fatalf("feed_go_requests_total has %d series at construction, want 209", n)
 	}
-	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data", "model-associated"}
+	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data", "model-associated", "live-now", "site-status", "bug-latest", "sticker-cosmetics", "chat-unread-count", "dismissed-announcements", "free-standing", "search-hydration", "entity-collaborators", "auctions"}
 	// The shadow's endpoints: model-associated (also served) and every public route but site-search (its
 	// Node implementation is deleted), home-block, resource-select, remix-gallery-cards, comment-section,
 	// remix-gallery-visibility, user-creator, active-sales, storyline-posts, sticker-placements,
@@ -68,7 +73,7 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 	for mode, endpoints := range map[string][]string{"serve": served, "shadow": all} {
 		for _, e := range endpoints {
 			outcomes := []string{"served", "fallback", "error"}
-			if e != "as-posts" && e != "site-search" && e != "home-block" && e != "resource-select" && e != "remix-gallery-cards" && e != "comment-section" && e != "remix-gallery-visibility" && e != "user-creator" && e != "active-sales" && e != "storyline-posts" && e != "sticker-placements" && e != "votable-tags" && e != "engaged-models" && e != "donation-goal" && e != "placement-space" && e != "check-notifications" && e != "generation-data" && (e != "v1-models-id" || mode == "shadow") {
+			if e != "as-posts" && e != "site-search" && e != "home-block" && e != "resource-select" && e != "remix-gallery-cards" && e != "comment-section" && e != "remix-gallery-visibility" && e != "user-creator" && e != "active-sales" && e != "storyline-posts" && e != "sticker-placements" && e != "votable-tags" && e != "engaged-models" && e != "donation-goal" && e != "placement-space" && e != "check-notifications" && e != "generation-data" && e != "live-now" && e != "site-status" && e != "bug-latest" && e != "sticker-cosmetics" && e != "chat-unread-count" && e != "dismissed-announcements" && e != "free-standing" && e != "search-hydration" && e != "entity-collaborators" && e != "auctions" && (e != "v1-models-id" || mode == "shadow") {
 				outcomes = append(outcomes, "served_empty")
 			}
 			for _, o := range outcomes {
@@ -280,14 +285,14 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// The last 3: model-associated's shadow hand-backs (AssociatedShadowReasons).
 	// The viewer-state 1 + 2 + 1: model.getAll's pending hold, model-associated's API key and session,
 	// image.getInfinite's own media tab.
-	const want = 24*5 + 7*3 + 4*3 + 425 + 2 + 1 + 2 + 1 + 8 + 3
+	const want = 34*5 + 7*3 + 4*3 + 524 + 2 + 1 + 2 + 1 + 8 + 3
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
 	cases := map[string]struct {
 		endpoints, reasons []string
 	}{
-		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data", "model-associated"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
+		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data", "model-associated", "live-now", "site-status", "bug-latest", "sticker-cosmetics", "chat-unread-count", "dismissed-announcements", "free-standing", "search-hydration", "entity-collaborators", "auctions"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
 		"shadow": {[]string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated"}, []string{"deadline", "canceled", "panic"}},
 		"probe":  {[]string{"as-posts", "infinite", "model-getall", "v1-images"}, []string{"deadline", "canceled", "panic"}},
 	}
@@ -373,10 +378,10 @@ var wantRequestFallbackReasons = map[string][]string{
 		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
 		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
 		"input-envelope", "input-invalid", "input-unknown-key", "input-ids",
-		"model-cursor", "model-sort-recently-added", "model-collection-id", "model-ids", "input-hidePaid",
-		"input-published-range",
-		"input-query", "input-hidden", "input-followed", "input-newCreators", "input-modelVersionIds",
-		"input-status", "input-needsReview", "input-pending", "input-supportsGeneration",
+		"model-cursor", "model-sort-recently-added", "model-collection-id", "model-ids", "model-version-ids",
+		"input-hidePaid", "input-published-range",
+		"input-query", "input-hidden", "input-followed", "input-newCreators",
+		"input-pending", "input-supportsGeneration",
 		"input-isFeatured", "input-availability", "input-publishedFrom", "input-publishedTo",
 		"input-poiOnly", "input-minorOnly", "input-page", "input-priceMin", "input-priceMax",
 		"input-downloadable",
@@ -401,7 +406,7 @@ var wantRequestFallbackReasons = map[string][]string{
 		"v1-models-collectionTagId", "v1-models-availability", "v1-models-disablePoi",
 		"v1-models-disableMinor", "v1-models-isFeatured", "v1-models-poiOnly", "v1-models-minorOnly",
 		"v1-models-allowNoCredit", "v1-models-allowCommercialUse", "v1-models-allowDerivatives",
-		"v1-models-allowDifferentLicense", "v1-models-priceMin", "v1-models-priceMax", "v1-models-downloadable", "v1-models-browsingLevel", "v1-models-excludedModelIds",
+		"v1-models-allowDifferentLicense", "v1-models-priceMin", "v1-models-priceMax", "v1-models-downloadable", "v1-models-downloadDisabled", "v1-models-browsingLevel", "v1-models-excludedModelIds",
 		"v1-models-excludedUserIds", "v1-models-excludedTagIds", "v1-models-excludedImageIds",
 	},
 	EndpointV1ModelsID: {
@@ -510,6 +515,64 @@ var wantRequestFallbackReasons = map[string][]string{
 		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
 		"input-envelope", "input-invalid", "input-unknown-key",
 	},
+	// No input schema: nothing is input-invalid or an unknown key.
+	EndpointLiveNow: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope",
+	},
+	EndpointSiteStatus: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope",
+	},
+	// A `domain` outside the enum is input-invalid; other keys are stripped (no input-unknown-key).
+	EndpointBugLatest: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid",
+	},
+	EndpointStickerCosmetics: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	// No input schema: nothing is input-invalid or an unknown key.
+	EndpointChatUnreadCount: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope",
+	},
+	// A `domain` outside the enum is input-invalid; other keys are stripped (no input-unknown-key).
+	EndpointDismissedAnnouncements: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid",
+	},
+	// getPlacementSpaceSchema's input (placementspace.ParseInput).
+	EndpointFreeStanding: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	// getUserSearchHydrationSchema's input (searchhydration.ParseInput).
+	EndpointSearchHydration: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	// getEntityCollaboratorsInput's input (entitycollaborators.ParseInput).
+	EndpointEntityCollaborators: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
+	// No input schema, as chat.getUnreadCount.
+	EndpointAuctions: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope",
+	},
 }
 
 // The request-determined fallback reasons exist at 0 on a fresh registry, for mode serve on their
@@ -528,8 +591,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 425 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 425", total)
+	if total != 524 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 524", total)
 	}
 
 	reg := prometheus.NewRegistry()
@@ -553,50 +616,70 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 	}
 	// Reachable nowhere, or not on that route: no phantom series.
 	for _, c := range [][2]string{
-		{EndpointV1Models, "v1-models-favorites"},     // authed-only wins (a 401)
-		{EndpointV1Models, "v1-models-hidden"},        // authed-only wins (a 401)
-		{EndpointV1Models, "v1-models-path"},          // the route's pattern is the list path itself
-		{EndpointV1Models, "v1-models-origin"},        // the single-model route's check
-		{EndpointV1ModelsID, "v1-models-etag"},        // the list's check
-		{EndpointAsPosts, "bearer-token"},             // the tRPC routes: API keys not configured
-		{EndpointInfinite, "verified-bot"},            // getInfinite reads a verified crawler
-		{EndpointInfinite, "input-collectionId"},      // getInfinite answers a collection
-		{EndpointV1Models, "bearer-malformed"},        // preflight refuses every credential first (switch-gated: §16.12)
-		{EndpointAsPosts, "v1-host"},                  // GET /api/v1/images's reason, not the gallery's
-		{EndpointV1Images, "v1-path"},                 // the route's pattern is the images path itself
-		{EndpointV1Images, "v1-models-host"},          // the model routes' check
-		{EndpointV1Images, "v1-images-session"},       // a resolved session: not the request alone
-		{EndpointHomeBlock, "bearer-token"},           // the tRPC routes: API keys not configured
-		{EndpointHomeBlock, "input-ids"},              // model.getAll's input, not this one's
-		{EndpointRemixCards, "bearer-token"},          // the tRPC routes: API keys not configured
-		{EndpointRemixCards, "input-ids"},             // model.getAll's input, not this one's
-		{EndpointRemixVisibility, "bearer-token"},     // the tRPC routes: API keys not configured
-		{EndpointRemixVisibility, "input-ids"},        // model.getAll's input, not this one's
-		{EndpointResourceSelect, "bearer-token"},      // the tRPC routes: API keys not configured
-		{EndpointCommentSection, "bearer-token"},      // the tRPC routes: API keys not configured
-		{EndpointCommentSection, "input-ids"},         // model.getAll's input, not this one's
-		{EndpointUserCreator, "bearer-token"},         // the tRPC routes: API keys not configured
-		{EndpointUserCreator, "input-ids"},            // model.getAll's input, not this one's
-		{EndpointActiveSales, "bearer-token"},         // the tRPC routes: API keys not configured
-		{EndpointActiveSales, "input-ids"},            // model.getAll's input, not this one's
-		{EndpointStorylinePosts, "bearer-token"},      // the tRPC routes: API keys not configured
-		{EndpointStorylinePosts, "input-ids"},         // model.getAll's input, not this one's
-		{EndpointStickerPlacements, "bearer-token"},   // the tRPC routes: API keys not configured
-		{EndpointStickerPlacements, "input-ids"},      // model.getAll's input, not this one's
-		{EndpointVotableTags, "bearer-token"},         // the tRPC routes: API keys not configured
-		{EndpointVotableTags, "input-ids"},            // model.getAll's input, not this one's
-		{EndpointEngagedModels, "bearer-token"},       // the tRPC routes: API keys not configured
-		{EndpointEngagedModels, "input-ids"},          // model.getAll's input, not this one's
-		{EndpointDonationGoal, "bearer-token"},        // the tRPC routes: API keys not configured
-		{EndpointDonationGoal, "input-ids"},           // model.getAll's input, not this one's
-		{EndpointPlacementSpace, "bearer-token"},      // the tRPC routes: API keys not configured
-		{EndpointPlacementSpace, "input-ids"},         // model.getAll's input, not this one's
-		{EndpointCheckNotifications, "bearer-token"},  // the tRPC routes: API keys not configured
-		{EndpointCheckNotifications, "input-invalid"}, // no input schema
-		{EndpointGenerationData, "bearer-token"},      // the tRPC routes: API keys not configured
-		{EndpointGenerationData, "input-ids"},         // model.getAll's input, not this one's
-		{EndpointAssociated, "bearer-token"},          // the tRPC routes: API keys not configured
-		{EndpointAssociated, "input-ids"},             // model.getAll's input, not this one's
+		{EndpointV1Models, "v1-models-favorites"},             // authed-only wins (a 401)
+		{EndpointV1Models, "v1-models-hidden"},                // authed-only wins (a 401)
+		{EndpointV1Models, "v1-models-path"},                  // the route's pattern is the list path itself
+		{EndpointV1Models, "v1-models-origin"},                // the single-model route's check
+		{EndpointV1ModelsID, "v1-models-etag"},                // the list's check
+		{EndpointAsPosts, "bearer-token"},                     // the tRPC routes: API keys not configured
+		{EndpointInfinite, "verified-bot"},                    // getInfinite reads a verified crawler
+		{EndpointInfinite, "input-collectionId"},              // getInfinite answers a collection
+		{EndpointV1Models, "bearer-malformed"},                // preflight refuses every credential first (switch-gated: §16.12)
+		{EndpointAsPosts, "v1-host"},                          // GET /api/v1/images's reason, not the gallery's
+		{EndpointV1Images, "v1-path"},                         // the route's pattern is the images path itself
+		{EndpointV1Images, "v1-models-host"},                  // the model routes' check
+		{EndpointV1Images, "v1-images-session"},               // a resolved session: not the request alone
+		{EndpointHomeBlock, "bearer-token"},                   // the tRPC routes: API keys not configured
+		{EndpointHomeBlock, "input-ids"},                      // model.getAll's input, not this one's
+		{EndpointRemixCards, "bearer-token"},                  // the tRPC routes: API keys not configured
+		{EndpointRemixCards, "input-ids"},                     // model.getAll's input, not this one's
+		{EndpointRemixVisibility, "bearer-token"},             // the tRPC routes: API keys not configured
+		{EndpointRemixVisibility, "input-ids"},                // model.getAll's input, not this one's
+		{EndpointResourceSelect, "bearer-token"},              // the tRPC routes: API keys not configured
+		{EndpointCommentSection, "bearer-token"},              // the tRPC routes: API keys not configured
+		{EndpointCommentSection, "input-ids"},                 // model.getAll's input, not this one's
+		{EndpointUserCreator, "bearer-token"},                 // the tRPC routes: API keys not configured
+		{EndpointUserCreator, "input-ids"},                    // model.getAll's input, not this one's
+		{EndpointActiveSales, "bearer-token"},                 // the tRPC routes: API keys not configured
+		{EndpointActiveSales, "input-ids"},                    // model.getAll's input, not this one's
+		{EndpointStorylinePosts, "bearer-token"},              // the tRPC routes: API keys not configured
+		{EndpointStorylinePosts, "input-ids"},                 // model.getAll's input, not this one's
+		{EndpointStickerPlacements, "bearer-token"},           // the tRPC routes: API keys not configured
+		{EndpointStickerPlacements, "input-ids"},              // model.getAll's input, not this one's
+		{EndpointVotableTags, "bearer-token"},                 // the tRPC routes: API keys not configured
+		{EndpointVotableTags, "input-ids"},                    // model.getAll's input, not this one's
+		{EndpointEngagedModels, "bearer-token"},               // the tRPC routes: API keys not configured
+		{EndpointEngagedModels, "input-ids"},                  // model.getAll's input, not this one's
+		{EndpointDonationGoal, "bearer-token"},                // the tRPC routes: API keys not configured
+		{EndpointDonationGoal, "input-ids"},                   // model.getAll's input, not this one's
+		{EndpointPlacementSpace, "bearer-token"},              // the tRPC routes: API keys not configured
+		{EndpointPlacementSpace, "input-ids"},                 // model.getAll's input, not this one's
+		{EndpointCheckNotifications, "bearer-token"},          // the tRPC routes: API keys not configured
+		{EndpointCheckNotifications, "input-invalid"},         // no input schema
+		{EndpointGenerationData, "bearer-token"},              // the tRPC routes: API keys not configured
+		{EndpointGenerationData, "input-ids"},                 // model.getAll's input, not this one's
+		{EndpointAssociated, "bearer-token"},                  // the tRPC routes: API keys not configured
+		{EndpointAssociated, "input-ids"},                     // model.getAll's input, not this one's
+		{EndpointLiveNow, "bearer-token"},                     // the tRPC routes: API keys not configured
+		{EndpointLiveNow, "input-invalid"},                    // no input schema
+		{EndpointSiteStatus, "bearer-token"},                  // the tRPC routes: API keys not configured
+		{EndpointSiteStatus, "input-invalid"},                 // no input schema
+		{EndpointBugLatest, "bearer-token"},                   // the tRPC routes: API keys not configured
+		{EndpointBugLatest, "input-unknown-key"},              // zod strips unknown keys
+		{EndpointStickerCosmetics, "bearer-token"},            // the tRPC routes: API keys not configured
+		{EndpointStickerCosmetics, "input-ids"},               // model.getAll's input, not this one's
+		{EndpointChatUnreadCount, "bearer-token"},             // the tRPC routes: API keys not configured
+		{EndpointChatUnreadCount, "input-invalid"},            // no input schema
+		{EndpointDismissedAnnouncements, "bearer-token"},      // the tRPC routes: API keys not configured
+		{EndpointDismissedAnnouncements, "input-unknown-key"}, // zod strips unknown keys
+		{EndpointFreeStanding, "bearer-token"},                // the tRPC routes: API keys not configured
+		{EndpointFreeStanding, "input-ids"},                   // model.getAll's input, not this one's
+		{EndpointSearchHydration, "bearer-token"},             // the tRPC routes: API keys not configured
+		{EndpointSearchHydration, "input-ids"},                // model.getAll's input, not this one's
+		{EndpointEntityCollaborators, "bearer-token"},         // the tRPC routes: API keys not configured
+		{EndpointEntityCollaborators, "input-ids"},            // model.getAll's input, not this one's
+		{EndpointAuctions, "bearer-token"},                    // the tRPC routes: API keys not configured
+		{EndpointAuctions, "input-invalid"},                   // no input schema
 	} {
 		l := map[string]string{"feed_endpoint": c[0], "mode": "serve", "reason": c[1]}
 		if _, found := metricValue(t, reg, "feed_go_fallback_total", l); found {
@@ -710,7 +793,7 @@ func TestKeyStateFallbackReasonsAreSeeded(t *testing.T) {
 // It mirrors the reason set an external consumer of feed_go_fallback_total subtracts as
 // request-determined (plus `bearer-token`, seeded here on the REST model routes): a change to either
 // list must be made to both, and to unservedRequestReasons below.
-var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|v1-model-versions-(?:session-cookie|etag|conditional|path|id|region)|search-(?:method-(?:method|path|body|conditional)|path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|id-unread|ids|ids-number|ids-db-error|base-models-empty|query|query-encoding|query-utf8|query-cursor|authed-only|sort|sort-recently-added-query|limit|page-limit|cursor|input-enum|input-enum-array|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|priceMin|priceMax|downloadable|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
+var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|model-version-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|v1-model-versions-(?:session-cookie|etag|conditional|path|id|region)|search-(?:method-(?:method|path|body|conditional)|path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|id-unread|ids|ids-number|ids-db-error|base-models-empty|query|query-encoding|query-utf8|query-cursor|authed-only|sort|sort-recently-added-query|limit|page-limit|cursor|input-enum|input-enum-array|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|priceMin|priceMax|downloadable|downloadDisabled|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
 
 // unservedRequestReasons are the request-determined reasons no public route produces: `v1-path`
 // (feed.ServeV1's nextPage on a path other than the images route's, which a shadow sample can carry

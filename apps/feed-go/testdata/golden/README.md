@@ -121,7 +121,8 @@ and be joined in every keyset branch). `spec.addons` replaces the system-redis a
 `gen-models.mjs` it runs the REAL Node functions for every pure step (the input schemas, the level
 middleware, the addons, the .com face, the viewer image filter, the minor content rule, metric
 privacy, `isGenerationEligible`, the gate rule schema and its helpers, `superjson`) and transcribes
-the orchestration that reads the database and the caches. Its own format: `request` (the raw input,
+the orchestration that reads the database and the caches, except the picked cover
+(`associatedCardCovers`), which `TestAssocCover` covers instead. Its own format: `request` (the raw input,
 the viewer, the domain cap, whether the host is green), `config` (the coverage and promotions mirrors,
 the viewer's `wildcards` flag: true, false or `unknown`), `world` (the source model, the association
 rows, the approved promotion count, the page-query rows and the image-query rows Node's queries
@@ -289,8 +290,8 @@ on real Postgres over `seed.sql`.
 
 `comment-section-route/cases.json` holds the REAL `commentv3.getSection` handler
 (`getCommentSectionHandler`) on the image and model sections for signed-in sessions, over the
-`comment-section/` seed: per case the input, the viewer, their `music` flag, the masking state and
-hidden-preferences lists, every statement sent (the CommentV3 reads on PGlite, the image visibility
+`comment-section/` seed: per case the input, the viewer, the masking state and hidden-preferences
+lists, every statement sent (the CommentV3 reads on PGlite, the image visibility
 read with its recorded row), the Prisma reads, the cache entries feed-go reads (the hidden-preferences
 hash and the profile-picture, user-cosmetics and cosmetics entries, msgpackr-packed; an author with no
 record holds a notFound marker), and the answer as superjson and devalue, or Node's error.
@@ -445,7 +446,7 @@ TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golde
 ## votable-tags
 
 `votable-tags/*.json` hold `tag.getVotableTags` for an image (DESIGN.md §31), written by
-`gen-votable-tags.mjs`: per fixture the instant, the viewer and their music flag, the image-tags cache
+`gen-votable-tags.mjs`: per fixture the instant, the viewer, the image-tags cache
 entry (`packed:caches:image-tags:<id>`, as JSON with `$date` markers and as msgpackr-packed base64), the
 viewer's blocked-by field, the statements Node sends (the image's visibility statement, whose text is read
 from `comment-section-route/cases.json`; the image-tags lookup for a miss; the viewer's votes: text,
@@ -477,6 +478,80 @@ same fixtures.
 
 ```bash
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-check-notifications.mjs   # from the repo root
+```
+
+## site-chrome
+
+`site-chrome/*.json` hold the page-chrome procedures (DESIGN.md §39; `bug.getLatest` fixtures carry the
+findFirst arguments, the statement's arguments and the row instead of a cache value), written by
+`gen-site-chrome.mjs`: per fixture the procedure, the instant, the cache value it reads (`live-now` as its
+string; `site-status` as JSON and as msgpackr-packed base64) and Node's answer as superjson and devalue.
+getLiveNow's comparison and currentDot are transcriptions;
+`src/server/services/__tests__/site-chrome.feed-go-golden.test.ts` runs the real services over the same
+values at the same instant and requires the same bytes. `internal/server/sitechrome_golden_test.go` holds
+feed-go's public routes to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-site-chrome.mjs   # from the repo root
+```
+
+## viewer-chrome
+
+`viewer-chrome/*.json` hold the signed-in page-chrome reads `chat.getUnreadCount` and
+`announcement.getDismissedAnnouncements` (DESIGN.md §41), written by `gen-viewer-chrome.mjs`: per fixture
+the viewer, the Host and its color (the dismissals), each statement Node sends (exact text and arguments)
+with the rows the replica answers, and Node's answer as superjson and devalue. The statements, the domain
+walk and the handlers' assembly are transcriptions;
+`src/server/services/__tests__/viewer-chrome.feed-go-golden.test.ts` runs the real routers over the same
+rows and requires the same statements and bytes. `internal/server/viewerchrome_golden_test.go` holds
+feed-go's routes to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-viewer-chrome.mjs   # from the repo root
+```
+
+## free-standing and search-hydration
+
+`free-standing/*.json` hold `placement.getFreeStanding` and `search-hydration/*.json`
+`user.getSearchHydration` (DESIGN.md §42), written by `gen-chrome-reads.mjs`: per free-standing fixture
+the viewer, the instant, the input and each count Node sends (exact text and arguments) with the row the
+replica answers; per search-hydration fixture the input and the profile-pictures cache entries
+(msgpackr-packed); and Node's answer as superjson and devalue. The compiled statements, countFreeTier's
+sequence, the day start, imageForViewer's strip and the key order are transcriptions;
+`src/server/services/__tests__/chrome-reads.feed-go-golden.test.ts` runs the real router and handler over
+the same rows and entries and requires the same statements and bytes.
+`internal/server/chromereads_golden_test.go` holds feed-go's routes to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-chrome-reads.mjs   # from the repo root
+```
+
+## entity-collaborators and auctions
+
+`entity-collaborators/*.json` hold `entityCollaborator.get` and `auctions/*.json` `auction.getAll`
+(DESIGN.md §43), written by `gen-signed-in-reads.mjs`: per entity-collaborators fixture the viewer, the
+input and the statement Node sends (exact text and arguments) with the rows the replica answers; per
+auctions fixture the instant and the fetchThroughCache entry (msgpackr-packed); and Node's answer as
+superjson and devalue, or, for a fixture marked `handBack`, the reason feed-go hands it back with.
+`src/server/services/__tests__/signed-in-reads.feed-go-golden.test.ts` runs the real routers over the same
+rows and entries and requires the same statements and bytes (and the hand-back path for a `handBack`
+fixture). `internal/server/signedinreads_golden_test.go` holds feed-go's routes to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-signed-in-reads.mjs   # from the repo root
+```
+
+## sticker-cosmetics
+
+`sticker-cosmetics/*.json` hold `cosmetic.getSticker` (DESIGN.md §40), written by
+`gen-sticker-cosmetics.mjs`: per fixture the input, the cosmetic cache entries
+(`packed:caches:cosmetics2:<id>`, as JSON and as msgpackr-packed base64) and Node's answer as superjson and
+devalue. Every id is answered by the cache. `src/server/services/__tests__/sticker-cosmetics.feed-go-golden.test.ts`
+runs the real service over the same entries; `internal/server/stickercosmetics_golden_test.go` holds the
+route to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-sticker-cosmetics.mjs   # from the repo root
 ```
 
 ## active-sales

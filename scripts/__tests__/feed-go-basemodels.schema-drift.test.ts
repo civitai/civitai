@@ -7,7 +7,7 @@ import {
 } from '../feed-go-basemodels';
 
 // The Go model.getAll port reads its base-model facts from this committed file; a change to the
-// constants or to the functions that decide from them must regenerate it, or the Go service answers
+// catalogue or to the functions that decide from them must regenerate it, or the Go service answers
 // `canGenerate` and the mature-restricted version filter differently from Node.
 describe('apps/feed-go basemodels.json', () => {
   it('is what the Node functions answer today (regenerate: pnpm exec tsx scripts/feed-go-basemodels.ts)', () => {
@@ -21,7 +21,7 @@ describe('apps/feed-go basemodels.json', () => {
     expect(table.modelTypes).toContain('Checkpoint');
     expect(table.generation['SDXL 1.0']).toEqual(expect.arrayContaining(['Checkpoint', 'LORA']));
     expect(table.matureRestrictedModels).toContain('sd 3.5');
-    // isBaseModelGenerationDisabled's answers (getResourceCanGenerate); SD 3 is disabled today.
+    // isGenerationSwitchedOff's answers (getResourceCanGenerate).
     expect(table.generationDisabled).toContain('SD 3');
     expect(table.generationDisabled).not.toContain('SDXL 1.0');
     // isTargetedBy's answers (the associated-resources canGenerate gate): a base model is reached

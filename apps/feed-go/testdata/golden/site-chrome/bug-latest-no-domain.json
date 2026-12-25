@@ -1,0 +1,54 @@
+{
+  "name": "bug-latest-no-domain",
+  "procedure": "bug.getLatest",
+  "now": "2026-12-23T15:00:00.000Z",
+  "serverDomains": {
+    "green": {
+      "primary": "green.example",
+      "aliases": ["www.green.example"]
+    },
+    "blue": {
+      "primary": "civitai-red.example",
+      "aliases": ["blue-alias.example"]
+    },
+    "red": {
+      "primary": "civitai-red.example",
+      "aliases": ["red-alias.example"]
+    }
+  },
+  "host": "other.example",
+  "domain": "",
+  "redis": {},
+  "db": {
+    "findFirstArgs": {
+      "select": {
+        "updatedAt": true
+      },
+      "where": {
+        "disabled": false,
+        "publishedAt": {
+          "lte": {
+            "$date": "2026-12-23T15:00:00.000Z"
+          },
+          "not": null
+        },
+        "resolvedAt": null,
+        "domain": {
+          "hasSome": ["all"]
+        }
+      },
+      "orderBy": {
+        "updatedAt": "desc"
+      }
+    },
+    "sqlArgs": ["2026-12-23T15:00:00.000Z", ["all"]],
+    "row": {
+      "updatedAt": "2026-12-23T14:58:01.123Z"
+    }
+  },
+  "cacheControl": "public, max-age=60, s-maxage=60, stale-while-revalidate=30",
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":1798037881123}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[1798037881123]\"}}"
+  }
+}

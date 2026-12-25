@@ -271,9 +271,9 @@ type assocCard struct {
 // assocCards is getModelsRaw over the associated ids, the shown versions' images and the completed
 // cards by model id; loaded reports whether the page query returned a row.
 func assocCards(ctx context.Context, d *AssocDeps, ids []int, level int, viewer *Viewer, red bool) (map[int]*assocCard, bool, error) {
-	viewerID, isMod, canSeeSongs := 0, false, false
+	viewerID, isMod := 0, false
 	if viewer != nil {
-		viewerID, isMod, canSeeSongs = viewer.ID, viewer.IsModerator, viewer.CanSeeSongs
+		viewerID, isMod = viewer.ID, viewer.IsModerator
 	}
 	// getAllModelsSchema.parse({ browsingLevel, ids, period: AllTime }): the default sort, no take, no
 	// cursor, nothing else; enforceBlockedBrowsingTagsForModels then resolves the addons onto it (no
@@ -326,7 +326,8 @@ func assocCards(ctx context.Context, d *AssocDeps, ids []int, level int, viewer 
 	// `ids` is set, so hidePrivateModels is off: Private versions are listed.
 	items := make([]*feedItem, 0, len(rows))
 	for i := range rows {
-		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, false, face); it != nil {
+		// No `status` on this input: Published versions only.
+		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, false, false, face); it != nil {
 			// getModelsRaw without `include: ['cosmetics']`: `cosmetics[id] ?? null` over {} and
 			// `eventDecorations?.[id] ?? null` over undefined.
 			it.cosmetic, it.decoration = nil, nil
@@ -341,22 +342,28 @@ func assocCards(ctx context.Context, d *AssocDeps, ids []int, level int, viewer 
 	for i, it := range items {
 		versionIDs[i] = it.versionID
 	}
-	images, err := assocImages(ctx, d.DB, assocImageQuery{
-		VersionIDs: versionIDs, ViewerID: viewerID, IsModerator: isMod, CanSeeSongs: canSeeSongs, Level: level,
+	read := assocImageQuery{
+		VersionIDs: versionIDs, ViewerID: viewerID, IsModerator: isMod, Level: level,
 		ExcludedTagIDs: raw.excluded,
-	})
+	}
+	images, err := assocImages(ctx, d.DB, read)
+	if err != nil {
+		return nil, true, err
+	}
+	covers, err := assocCovers(ctx, d.Deps, items, images, read)
 	if err != nil {
 		return nil, true, err
 	}
 	// associatedCardImages: held to a minor or SFW-only model's gallery level except for the viewer's
 	// own models (moderators exempt), then filterImagesForViewer at every level with the resolved poi
 	// and minor switches. The hold reads the gallery settings only when there are images to hold.
-	if !isMod && len(images) > 0 {
+	if !isMod && (len(images) > 0 || len(covers) > 0) {
 		levels, err := showcaseHeldLevels(ctx, d.Gallery, items)
 		if err != nil {
 			return nil, true, err
 		}
 		images = holdForViewer(images, items, levels, viewerID)
+		covers = holdForViewer(covers, items, levels, viewerID)
 	}
 	// Metric privacy: the owners' defaults (read with the page), then the memberships of the owners a
 	// viewer would see something hidden for, over every item.
@@ -378,7 +385,8 @@ func assocCards(ctx context.Context, d *AssocDeps, ids []int, level int, viewer 
 		}
 	}
 	for _, it := range items {
-		shown := filterImagesForViewer(images[it.versionID], table.Levels.All, false, raw.disablePoi, raw.disableMinor, viewer)
+		shown := filterImagesForViewer(slices.Concat(covers[it.versionID], images[it.versionID]), table.Levels.All, false,
+			raw.disablePoi, raw.disableMinor, viewer)
 		// showImageless needs `user || username`, which this input never has: an imageless card is dropped.
 		if len(shown) == 0 {
 			continue
@@ -394,6 +402,79 @@ func assocCards(ctx context.Context, d *AssocDeps, ids []int, level int, viewer 
 		}
 	}
 	return cards, true, nil
+}
+
+// assocCoverImageID is pickCoverImageId as Node has it: a model that is not mature needs no face for its
+// .com cover. pickCoverImageID (model.getAll) does not port that branch.
+func assocCoverImageID(it *feedItem) int {
+	if it.showSfwFace && !it.row.Nsfw && it.row.SfwCoverImageID != nil {
+		return *it.row.SfwCoverImageID
+	}
+	return pickCoverImageID(it)
+}
+
+// assocCovers is associatedCardCovers (src/server/controllers/model.controller.ts) up to its hold and
+// viewer filter, which the caller runs over the covers and the images alike: each model's picked cover,
+// by its shown version's id, within the level and excluded tags the image query applies. A cover that
+// is already the version's image is left there.
+func assocCovers(ctx context.Context, d *Deps, items []*feedItem, images map[int][]map[string]any, read assocImageQuery) (map[int][]map[string]any, error) {
+	var wanted []*feedItem
+	for _, it := range items {
+		if list := images[it.versionID]; len(list) > 0 {
+			if n, _ := hydrate.Int(list[0]["id"]); n == assocCoverImageID(it) {
+				continue
+			}
+		}
+		wanted = append(wanted, it)
+	}
+	covers, err := coverImages(ctx, d, wanted, nil, false, assocCoverImageID)
+	if err != nil {
+		return nil, err
+	}
+	// The cache behind a cover can predate a re-rating, so it is read again as the version's image is.
+	read.VersionIDs = nil
+	for _, it := range wanted {
+		if cover, ok := covers[it.row.ID]; ok {
+			id, _ := hydrate.Int(recField(cover, "id"))
+			versionID, _ := hydrate.Int(recField(cover, "modelVersionId"))
+			read.ImageIDs = append(read.ImageIDs, id)
+			read.VersionIDs = append(read.VersionIDs, versionID)
+		}
+	}
+	rows, err := assocImages(ctx, d.DB, read)
+	if err != nil {
+		return nil, err
+	}
+	live := map[int]map[string]any{}
+	for _, list := range rows {
+		for _, img := range list {
+			id, _ := hydrate.Int(img["id"])
+			live[id] = img
+		}
+	}
+	level := read.Level & table.Levels.All
+	if level == 0 {
+		level = table.Levels.All
+	}
+	out := map[int][]map[string]any{}
+	for _, it := range wanted {
+		cover, ok := covers[it.row.ID]
+		if !ok {
+			continue
+		}
+		id, _ := hydrate.Int(recField(cover, "id"))
+		img, ok := live[id]
+		if !ok {
+			continue
+		}
+		n, _ := hydrate.Int(img["nsfwLevel"])
+		owner, _ := hydrate.Int(img["userId"])
+		if n&level == 0 || (len(read.ExcludedTagIDs) > 0 && owner != read.ViewerID && !imageTagsClear(recField(cover, "tags"), read.ExcludedTagIDs)) {
+			continue
+		}
+		out[it.versionID] = []map[string]any{img}
+	}
+	return out, nil
 }
 
 // resolveCanGenerate is resolveCanGenerateForVersions for the shown cards (the cards it drops change
@@ -502,8 +583,7 @@ func assocBaseCanGenerate(it *feedItem, viewer *Viewer, next bool) bool {
 		// A model-locked checkpoint eligible on its live column alone.
 		return false
 	}
-	// isBaseModelGenerationDisabled: a disabled base model, or any disabled generation override on it
-	// (`.some`), which isGenerationEligible's first-override read does not always see.
+	// isGenerationSwitchedOff: a disabled base model, or one whose generation row is switched off.
 	if generationOff[bm] {
 		return false
 	}

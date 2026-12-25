@@ -148,7 +148,16 @@ import {
 } from '~/server/services/image.service';
 import type { AssertPostOwnedBy, ImagesForModelVersions } from '~/server/services/image.service';
 import { stageGenerationOutputImage } from '~/server/services/blocks/block-image-upload.service';
-import { mediaFromBlobs, type OrchestratorBlobLike } from '~/server/services/blocks/steps/output';
+import {
+  isBlockedBlob,
+  mediaFromBlobs,
+  type OrchestratorBlobLike,
+} from '~/server/services/blocks/steps/output';
+import {
+  normalizeStepOutput,
+  type StepWithOutput,
+} from '~/server/services/orchestrator/step-output';
+import { stepMediaType } from '~/shared/orchestrator/step-media-type';
 import { Flags } from '~/shared/utils/flags';
 import { hasCompleteSfwFace, imagesForFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { bustImageDeliveryMetadataCache } from '~/server/services/image-delivery.service';
@@ -206,8 +215,12 @@ import {
   sanitizeProvenance,
   storedSourceImageIds,
 } from '~/server/services/orchestrator/remix-provenance';
-import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
-import { audioMetadataSchema, lyricLineSchema, type LyricLine } from '~/server/schema/media.schema';
+import {
+  audioMetadataSchema,
+  lyricLineSchema,
+  songDetailsSchema,
+  type LyricLine,
+} from '~/server/schema/media.schema';
 import {
   dropTitleVerdictWithoutLyrics,
   saveGeneratedTrackLyrics,
@@ -221,7 +234,6 @@ import {
 import { alignTrackLyrics } from '~/server/services/audio-scan/lyrics-alignment';
 import { queueSongSearchUpdate } from '~/server/search-index/songs-search-queue';
 import {
-  SONGS_UNAVAILABLE_MESSAGE,
   buildSongDetails,
   readSongConcept,
   readWorkflowLyrics,
@@ -1206,13 +1218,8 @@ export async function getSongCoversForPlayer({
   const { user } = ctx;
   const visible = await getVisibleSongIds({
     ids,
-    viewer: {
-      user,
-      features: getFeatureFlagsLazy({ user }),
-      ownerView: credentialViews(ctx).asOwner,
-    },
+    viewer: { user, ownerView: credentialViews(ctx).asOwner },
   });
-  if (!visible) throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
   if (!visible.size) return [];
   const songs = await dbRead.image.findMany({
     where: { id: { in: [...visible] } },
@@ -1490,6 +1497,10 @@ export const SONG_NOT_GENERATED_MESSAGE =
   'Only songs made with the Civitai generator can be posted.';
 export const SONG_UNVERIFIED_MESSAGE =
   "We couldn't verify this song's generation. Please try again.";
+export const SONG_UNREADABLE_MESSAGE =
+  "We couldn't read this song's length, so it can't be posted.";
+export const SONG_NOT_AN_OUTPUT_MESSAGE =
+  "This song isn't available from its generation any more, so it can't be posted.";
 
 export const SONG_ON_SCHEDULED_POST_MESSAGE =
   'This post is scheduled. Unschedule it to add a song, then pick its genre and schedule it again.';
@@ -2064,14 +2075,172 @@ const parseExternalMetadata = async (src: string | undefined, user: number) => {
 
 const UPLOAD_METADATA_READ_BYTES = 8 * 1024 * 1024;
 
-/** The one rule for who may store a song: the `music` flag. */
-export function assertCanStoreSongs(user: SessionUser) {
-  if (!getFeatureFlagsLazy({ user }).music)
-    throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
-}
-
 // Bounds the workflow read a song post depends on: a slow orchestrator fails the post, not hangs it.
 const SONG_WORKFLOW_READ_TIMEOUT_MS = 5_000;
+const SONG_AUDIO_COPY_TIMEOUT_MS = 30_000;
+
+/** The output `blobId` names, when a song step made it and it is available and unblocked. */
+function readWorkflowSongOutput(steps: UserWorkflow['steps'], blobId: string) {
+  for (const step of steps ?? []) {
+    if (stepMediaType(step.$type) !== 'audio') continue;
+    const blob = normalizeStepOutput(step as StepWithOutput).find((b) => b.id === blobId);
+    if (!blob) continue;
+    if (!blob.available || isBlockedBlob(blob) || !blob.url) return undefined;
+    return {
+      url: blob.url,
+      // An ACE song with a cover comes back as a video.
+      video: blob.type === 'video',
+      duration: blob.type === 'audio' ? blob.duration ?? undefined : undefined,
+    };
+  }
+  return undefined;
+}
+
+/** Copies a generation output within `ms`. Aborting stops the fetch and the store write, so a copy
+ * past the budget leaves no stored bytes. */
+async function stageOutputWithin(
+  ms: number,
+  input: Omit<Parameters<typeof stageGenerationOutputImage>[0], 'signal'>
+) {
+  const budget = new AbortController();
+  const timer = setTimeout(() => budget.abort(), ms);
+  return stageGenerationOutputImage({ ...input, signal: budget.signal }).finally(() =>
+    clearTimeout(timer)
+  );
+}
+
+function stageSongOutput(output: NonNullable<ReturnType<typeof readWorkflowSongOutput>>) {
+  return stageOutputWithin(SONG_AUDIO_COPY_TIMEOUT_MS, {
+    imageUrl: output.url,
+    width: null,
+    height: null,
+    source: 'song-post',
+    ...(output.video ? { video: true } : { audio: true }),
+  });
+}
+
+type PostEditImage = Awaited<ReturnType<typeof combinePostEditImageData>>[number];
+
+/** The post's image as the editor shows it. */
+async function readPostEditImage(imageId: number, user: SessionUser, asModerator: boolean) {
+  // primary: the image may have been written moments ago
+  const result = await dbWrite.image.findUnique({
+    where: { id: imageId },
+    select: editPostImageSelect,
+  });
+  if (!result) return undefined;
+  const [image] = await combinePostEditImageData([result], user, asModerator, dbWrite);
+  return image;
+}
+
+/**
+ * Adds a generated song to a post. Its audio is copied from the output it names in the caller's
+ * own workflow; the post never takes song bytes from the client.
+ */
+export async function addPostSong({
+  user,
+  postId,
+  generatedOutput,
+  metadata,
+  asModerator = false,
+  ...rest
+}: {
+  user: SessionUser;
+  postId: number;
+  generatedOutput?: GeneratedOutputRef;
+  /** The song's title, bpm, key and remix setting; its length and size are the copy's. */
+  metadata?: Record<string, unknown>;
+  index?: number;
+  meta?: ImageSchema['meta'];
+  modelVersionId?: number | null;
+  externalDetailsUrl?: string;
+  hideMeta?: boolean;
+  asModerator?: boolean;
+  assertPostOwnedBy?: AssertPostOwnedBy;
+}): Promise<PostEditImage> {
+  // primary: several callers create the post a moment before (batch scheduler, headless posts).
+  const post = await dbWrite.post.findFirst({
+    where: { id: postId },
+    select: { userId: true, publishedAt: true },
+  });
+  if (!post) throw throwNotFoundError(`No post with id ${postId}`);
+  if (post.userId !== user.id) throw throwAuthorizationError();
+  // A scheduled post goes live by time alone, past the publish-time genre check.
+  if (post.publishedAt && post.publishedAt > new Date())
+    throw throwBadRequestError(SONG_ON_SCHEDULED_POST_MESSAGE);
+
+  const refuse = (reason: string) =>
+    logToAxiom({ name: 'song-post-refused', type: 'info', reason, userId: user.id });
+  if (!generatedOutput) {
+    refuse('missing_id');
+    throw throwBadRequestError(SONG_NOT_GENERATED_MESSAGE);
+  }
+
+  // A retried add: each copy gets a new key, so the song is matched by the output it names.
+  // primary: a retry can arrive before the replica has the song the first add wrote
+  const existing = await dbWrite.image.findFirst({
+    where: { postId, generatedOutput: { is: { blobId: generatedOutput.blobId } } },
+    select: { id: true },
+  });
+  if (existing) {
+    const image = await readPostEditImage(existing.id, user, asModerator);
+    if (image) return image;
+  }
+
+  // Read with the caller's token, so someone else's workflow reads as null.
+  const readStartedAt = Date.now();
+  const workflow = await readUserWorkflow({
+    userId: user.id,
+    workflowId: generatedOutput.workflowId,
+    timeoutMs: SONG_WORKFLOW_READ_TIMEOUT_MS,
+  });
+  if (!workflow) {
+    // A null read cannot tell another user's workflow from an orchestrator failure, so both get the
+    // retry message.
+    if (Date.now() - readStartedAt >= SONG_WORKFLOW_READ_TIMEOUT_MS) {
+      refuse('read_timeout');
+      throw throwServiceUnavailableError(SONG_UNVERIFIED_MESSAGE);
+    }
+    refuse('read_null');
+    throw throwBadRequestError(SONG_UNVERIFIED_MESSAGE);
+  }
+  const output = readWorkflowSongOutput(workflow.steps, generatedOutput.blobId);
+  if (!output) {
+    refuse('not_output');
+    throw throwBadRequestError(SONG_NOT_AN_OUTPUT_MESSAGE);
+  }
+
+  // Refused before the copy, so these refusals leave no copied file behind.
+  const details = songDetailsSchema.safeParse(metadata ?? {});
+  if (!details.success) throw throwBadRequestError('Invalid audio metadata');
+  if (details.data.title)
+    await throwOnBlockedUserContent(details.data.title, {
+      isModerator: user.isModerator,
+      surface: 'post',
+    });
+
+  const staged = await stageSongOutput(output);
+  const duration =
+    ('duration' in staged.metadata ? staged.metadata.duration : undefined) ?? output.duration;
+  if (!duration) {
+    refuse('no_duration');
+    throw throwBadRequestError(SONG_UNREADABLE_MESSAGE);
+  }
+  return addPostImage({
+    ...rest,
+    postId,
+    user,
+    asModerator,
+    type: MediaType.audio,
+    url: staged.url,
+    mimeType: staged.mimeType,
+    metadata: { ...details.data, size: staged.metadata.size, duration },
+    serverMintedUrl: true,
+    songWorkflow: workflow,
+    generationWorkflowId: generatedOutput.workflowId,
+    generatedOutput,
+  });
+}
 
 /**
  * The song's metadata as stored, only its audio fields, and its lyrics. The lyrics come only from
@@ -2121,6 +2290,7 @@ export const addPostImage = async ({
   serverMintedUrl,
   asModerator = false,
   songSource,
+  songWorkflow,
   hideMeta,
   ...props
 }: ImageSchema & {
@@ -2139,15 +2309,27 @@ export const addPostImage = async ({
    * workflow. Honoured only with `serverMintedUrl`.
    */
   songSource?: 'radio-import';
+  /** Server-only: the caller's workflow `addPostSong` copied this song from. */
+  songWorkflow?: UserWorkflow;
   /** Create the image with Hide Prompt on. Not applied to an image the idempotency guard returns. */
   hideMeta?: boolean;
 }) => {
-  // Checked first: nothing below may run for a user who can't post a song.
-  let allowAudio = false;
-  if (props.type === MediaType.audio) {
-    assertCanStoreSongs(user);
-    allowAudio = true;
-  }
+  const allowAudio = props.type === MediaType.audio;
+  // A song from a client (an editor still on the old upload flow): its upload is not used.
+  if (allowAudio && !serverMintedUrl)
+    return addPostSong({
+      user,
+      postId: props.postId,
+      index: props.index,
+      generatedOutput: props.generatedOutput,
+      metadata: props.metadata,
+      meta,
+      modelVersionId,
+      externalDetailsUrl,
+      hideMeta,
+      asModerator,
+      assertPostOwnedBy,
+    });
 
   const externalData = await parseExternalMetadata(externalDetailsUrl, user.id);
   if (externalData) {
@@ -2218,47 +2400,15 @@ export const addPostImage = async ({
       select: { id: true },
     });
     if (existing) {
-      const existingResult = await dbWrite.image.findUnique({
-        where: { id: existing.id },
-        select: editPostImageSelect,
-      });
-      if (existingResult) {
-        const [existingImage] = await combinePostEditImageData(
-          [existingResult],
-          user,
-          asModerator,
-          dbWrite
-        );
-        return existingImage;
-      }
+      const existingImage = await readPostEditImage(existing.id, user, asModerator);
+      if (existingImage) return existingImage;
     }
   }
 
   const { generationWorkflowId, generatedOutput, ...imageProps } = props;
-  // One read serves the song details and the provenance check.
-  const readStartedAt = Date.now();
-  const songWorkflow =
-    allowAudio && generationWorkflowId
-      ? await readUserWorkflow({
-          userId: user.id,
-          workflowId: generationWorkflowId,
-          timeoutMs: SONG_WORKFLOW_READ_TIMEOUT_MS,
-        })
-      : undefined;
-  // A song post must name a generation workflow the caller owns; the read above is made with the
-  // caller's token, so it returns null for anyone else's.
-  if (allowAudio && !songWorkflow && !(songSource === 'radio-import' && serverMintedUrl)) {
-    const reason = !generationWorkflowId
-      ? 'missing_id'
-      : Date.now() - readStartedAt >= SONG_WORKFLOW_READ_TIMEOUT_MS
-      ? 'read_timeout'
-      : 'read_null';
-    logToAxiom({ name: 'song-post-refused', type: 'info', reason, userId: user.id });
-    if (reason === 'missing_id') throw throwBadRequestError(SONG_NOT_GENERATED_MESSAGE);
-    // A null read cannot tell another user's workflow from an orchestrator failure, so it gets the
-    // retry message too.
-    if (reason === 'read_timeout') throw throwServiceUnavailableError(SONG_UNVERIFIED_MESSAGE);
-    throw throwBadRequestError(SONG_UNVERIFIED_MESSAGE);
+  if (allowAudio && !songWorkflow && songSource !== 'radio-import') {
+    logToAxiom({ name: 'song-post-refused', type: 'info', reason: 'missing_id', userId: user.id });
+    throw throwBadRequestError(SONG_NOT_GENERATED_MESSAGE);
   }
   const song = allowAudio ? resolveAudioMetadata(props.metadata, songWorkflow ?? null) : undefined;
   if (song?.metadata.title)
@@ -2303,6 +2453,24 @@ export const addPostImage = async ({
     clientUrl: serverMintedUrl ? undefined : true,
   });
 
+  if (generatedOutput) {
+    const recorded = await dbWrite.generatedImageSource
+      .create({ data: { imageId: partialResult.id, ...generatedOutput } })
+      .then(
+        () => true,
+        async (error) => {
+          if (!allowAudio) {
+            handleLogError(error);
+            return false;
+          }
+          // A retry finds the song by this row; without it the add would duplicate, so the song is removed.
+          await deleteImages([partialResult.id], { actor: { id: user.id } }).catch(handleLogError);
+          throw error;
+        }
+      );
+    if (recorded) await preventReplicationLag('userPostedOutputs', user.id);
+  }
+
   // A song whose lyrics failed to save is kept without them and waits on its audio verdict alone.
   if (song?.lyrics) {
     const saved = await saveGeneratedTrackLyrics({
@@ -2329,18 +2497,9 @@ export const addPostImage = async ({
   // Not awaited: the editor asks again while the tagger runs.
   if (song) tagAndApplySong(partialResult.id).catch(handleLogError);
   await createImageResources({ imageId: partialResult.id }).catch(handleLogError);
-  if (generatedOutput)
-    await dbWrite.generatedImageSource
-      .create({ data: { imageId: partialResult.id, ...generatedOutput } })
-      .then(() => preventReplicationLag('userPostedOutputs', user.id))
-      .catch(handleLogError);
 
-  const result = await dbWrite.image.findUnique({
-    where: { id: partialResult.id },
-    select: editPostImageSelect,
-  });
-  if (!result) throw throwDbError(`Image not found`);
-  const [image] = await combinePostEditImageData([result], user, asModerator, dbWrite);
+  const image = await readPostEditImage(partialResult.id, user, asModerator);
+  if (!image) throw throwDbError(`Image not found`);
 
   const modelVersionIds = image.resourceHelper.map((r) => r.modelVersionId).filter(isDefined);
   // Cache Busting — parallelize independent operations
@@ -2650,7 +2809,6 @@ export async function setSongCover({
   /** The credential's moderator view (`actsAsModerator`), which decides what the cover row shows. */
   asModerator: boolean;
 }): Promise<SongCover> {
-  assertCanStoreSongs(user);
   if (cover.type !== MediaType.image || (cover.mimeType && !cover.mimeType.startsWith('image/')))
     throw throwBadRequestError('A cover must be an image.');
 
@@ -2764,16 +2922,12 @@ async function linkGeneratedSongCover({
   const blob = readWorkflowCover(workflow.steps) ?? readUploadedCover(workflow.steps);
   if (!blob) return;
 
-  // Aborting stops the fetch and the store write, so a copy past the budget leaves no stored bytes.
-  const budget = new AbortController();
-  const timer = setTimeout(() => budget.abort(), GENERATED_COVER_COPY_TIMEOUT_MS);
-  const staged = await stageGenerationOutputImage({
+  const staged = await stageOutputWithin(GENERATED_COVER_COPY_TIMEOUT_MS, {
     imageUrl: blob.url,
     width: blob.width,
     height: blob.height,
     source: 'song-generated-cover',
-    signal: budget.signal,
-  }).finally(() => clearTimeout(timer));
+  });
 
   const cover = await createImage({
     url: staged.url,
@@ -2799,7 +2953,6 @@ async function linkGeneratedSongCover({
 
 /** The song, when the caller owns it or moderates; refuses anything else. */
 async function readEditableSong(id: number, user: SessionUser) {
-  assertCanStoreSongs(user);
   // primary: guards the edit write
   const song = await dbWrite.image.findUnique({
     where: { id },
@@ -2836,11 +2989,7 @@ async function readOwnSongTags(songId: number, genre: SongGenre | undefined) {
 }
 
 /** Suggestions for a song's tag field: only tags an owner may attach. */
-export async function suggestSongTags({
-  query,
-  user,
-}: SearchSongTagsInput & { user: SessionUser }) {
-  assertCanStoreSongs(user);
+export async function suggestSongTags({ query }: SearchSongTagsInput) {
   return (await searchSongTags(query)).filter((tag) => !isSongGenreTagName(tag.name));
 }
 

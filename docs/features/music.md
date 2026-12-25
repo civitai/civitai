@@ -1,22 +1,31 @@
 # Music: songs on Civitai
 
-A song is an `Image` row with `type: audio`, behind the `music` feature flag (`useFeatureFlags().music` on
-the client, `ctx.features.music` on the server). With the flag off, songs are not created and none of the
-surfaces below change anything.
+A song is an `Image` row with `type: audio`. The shared showcase cache (`imagesForModelVersionsCache`)
+is read by every viewer and holds no song, so no song is a model cover or appears in the model-version
+carousel; a gallery read with a viewer includes songs.
 
-Without the flag a viewer gets no song from a generic image read either, except their own (moderators
-see them all): the image feeds (every feed route the app computes loads its rows through
-`getAllImagesUncaptured`, so `image.getInfinite`, `/api/v1/images`, collection, profile and model
-galleries; `image.getImagesAsPostsInfinite` is computed by the Go feed service, which applies the same
-clause, `CanSeeSongs` in `apps/feed-go/internal/feed/query.go`), `image.get` and the by-id reads behind `assertImageVisibleToViewer` (generation data,
-detail, contest details, and a song's comment section and reactions, read or written), entity and
-collection covers, post image lists (`getImagesForPosts`) and model-version showcases. The clause is `songsHiddenSql` (`song-visibility-sql.ts`).
-`assertImageVisibleToViewer` applies it unless the caller passes the viewer's flag (`music`). The shared
-showcase cache (`imagesForModelVersionsCache`) is read by every viewer, so it holds no song: the
-model-version carousel never shows one, and owners see theirs in the gallery. The collections search
-index holds no song cover, and a collection's own cover that is a song is shown only to its owner,
-moderators and `music` flag holders. feed-go reads the
-`music` flag per viewer from Flipt (`internal/server/music.go`) and applies the same rule.
+## Posting a song
+
+A song is posted from the on-site generator, or by the radio import. The post editor adds a
+generated song with `post.addSong`, naming its generation output (`generatedOutput: { workflowId,
+blobId }`) and the song's title, bpm, key and remix setting; the browser never downloads or uploads
+it. `addPostSong` reads the workflow with the poster's own orchestrator token, takes the named
+output only if a song step made it and it is available and unblocked, and copies it into the image
+store (`stageGenerationOutputImage`). The length comes from the copied file, or from the workflow's
+own figure when the file gives none. The row is then written through `addPostImage`, which saves the
+lyrics, links the cover and starts the genre tagger.
+
+- A pick that mixes songs with images and videos keeps its order: the editor reserves a position for
+  every item, uploads the images and videos, and adds the songs at their positions.
+- A song added again after its first add finished returns that song (matched on its
+  `GeneratedImageSource` row).
+- `addPostImage` hands a song that arrives without a server-minted url to `addPostSong` and ignores
+  any uploaded file, for an editor still on the old upload flow. `post.addSong` and a song sent to
+  `post.addImage` count against one hourly limit (`posts.song-adds`). The radio import calls
+  `addPostImage` itself, with files the server copied (`songSource: 'radio-import'`).
+- The batch composer takes no songs: a song needs its genre before its post is scheduled.
+
+## Playing, lyrics and visibility
 
 - **Global player:** `src/store/music-player.store.ts` holds the current song, Up next and playback; one
   `<audio>` element (`MusicPlayerAudio`) plays it. Every surface starts a song with `playFromList`.
@@ -27,7 +36,7 @@ moderators and `music` flag holders. feed-go reads the
   by the orchestrator's `lyricsAlignment` recipe (`alignTrackLyrics`, not awaited), which sets
   `source: aligned`. Labels stay untimed; a song it can't align (204), or whose lyrics changed
   while it ran, keeps them untimed. The text is unchanged, so its scan stands.
-  A song with no lyrics of its own (Sonilo, a post without a generation workflow, a failed save)
+  A song with no lyrics of its own (Sonilo, a radio-imported song, a failed save)
   takes the song scan's transcript once its audio is clean: one line per sentence, `source:
 transcribed`. Those lyrics go through the lyrics scan, so the song stays Pending until they have
   a verdict, and are then aligned the same way. A later rescan that reports no audio for that song
@@ -37,8 +46,7 @@ transcribed`. Those lyrics go through the lyrics scan, so the song stays Pending
 
 ## Discovery
 
-The surfaces where people find songs, all hidden with the flag off (`/music` and `/user/<name>/music`
-are not found, and no music nav entry, chip or tab shows).
+Where people find songs:
 
 | Surface                    | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -53,8 +61,8 @@ are not found, and no music nav entry, chip or tab shows).
 | `/music?query=`            | "Results for “…”" replaces Recently played, Rising this week and All music: `image.searchSongs` in rank order (close text matches first, then semantic matches for `semantic-song-search` holders), paged with "Load more" up to 200 songs, hydrated through the image feed so a song the viewer may not see drops out. Cards or rows as the view switch says; the genre chips still filter; sort and period don't apply and are hidden. A query the server refuses shows the search policy message.                                                                                                                                                                                                                                                                                                                                                                                  |
 | Media filter               | The Filters panel's Media type section offers Audio beside Image and Video.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Profile music tab          | `/user/<name>/music` lists the creator's songs, with the song count on the profile's Music tab; the owner keeps the Published / Draft toggle.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Profile music section      | A "Music" section creators can place on their profile overview (Edit profile → page sections, on by default): the creator's newest published songs as Song Cards in one row, with "View all songs" to the Music tab. Not rendered for a creator with no songs, and neither the section nor its editor row shows without the `music` flag.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Top search bar             | "Songs" in the header search's category picker, offered only with the `music` flag. As you type it matches title, creator username and genre (text only, no semantic matches) through `image.searchSongsAsYouType` (its own limit, `music.search-as-you-type`, 300 a minute), never from the browser's Meilisearch: no browser token or `/api/search` grants `songs_v1`. A row shows the cover (a mature one blurred; one outside the viewer's level, or none, shows the gradient tile), title, creator and length, and opens `/images/<id>`. Hidden users, images and tags, and POI or minor-flagged songs for a viewer who turned those off, drop out as they do on the image feed. A profane query on civitai.com is refused by the server. Enter or "View more results" goes to `/music?query=`, and on `/music` the bar follows the Songs target and searches the page in place. |
+| Profile music section      | A "Music" section creators can place on their profile overview (Edit profile → page sections, on by default): the creator's newest published songs as Song Cards in one row, with "View all songs" to the Music tab. Not rendered for a creator with no songs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Top search bar             | "Songs" in the header search's category picker. As you type it matches title, creator username and genre (text only, no semantic matches) through `image.searchSongsAsYouType` (its own limit, `music.search-as-you-type`, 300 a minute), never from the browser's Meilisearch: no browser token or `/api/search` grants `songs_v1`. A row shows the cover (a mature one blurred; one outside the viewer's level, or none, shows the gradient tile), title, creator and length, and opens `/images/<id>`. Hidden users, images and tags, and POI or minor-flagged songs for a viewer who turned those off, drop out as they do on the image feed. A profane query on civitai.com is refused by the server. Enter or "View more results" goes to `/music?query=`, and on `/music` the bar follows the Songs target and searches the page in place. |
 
 Playing a song from a list starts it with `playFromList` and the list's songs loaded at that moment,
 in display order, so Up next shows the ones after it as "Next from <name>". A page loaded afterwards
@@ -133,8 +141,7 @@ pieces live in `src/components/Music/SongDetail/`.
 
 The lyrics come from `image.getSongLyrics` (`src/server/services/track-lyrics.service.ts`). It returns the
 lines only when the viewer may open the song, the song is reviewed and not blocked, and the lyrics
-have their own clean verdict, for every viewer including the owner and moderators; otherwise null. It refuses an image or video, and refuses everyone
-while the flag is off. It is rate limited like `image.getSongCovers`.
+have their own clean verdict, for every viewer including the owner and moderators; otherwise null. It refuses an image or video. It is rate limited like `image.getSongCovers`.
 
 Covers, the backdrop, the Up next panel and the More-from list read at the viewer's own browsing level
 (`ViewerBrowsingLevelScope`), not the detail page's, which is scoped to the song's own rating.
@@ -146,11 +153,11 @@ Remixes / More-from card (no read of a song's remixes exists yet).
 
 A top-level comment on a song can sit at a time in it. The time is stored in `CommentV3.metadata` as
 `{ "timestampSec": n }` (whole seconds), an object the server builds from the create input's
-`timestampSec`; no client-supplied `metadata` is read. Everything here needs the `music` flag.
+`timestampSec`; no client-supplied `metadata` is read.
 
 | Part                         | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Writing (`commentv3.create`) | `timestampSec` is accepted only on a top-level comment on an image of type audio, from a writer with the flag on, between 0 and the song's stored `metadata.duration`. A reply, another image or surface, a time past the end, or a song with no stored length is refused with a bad request; with the flag off, unauthorized. Edits never touch the time.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Writing (`commentv3.create`) | `timestampSec` is accepted only on a top-level comment on an image of type audio, between 0 and the song's stored `metadata.duration`. A reply, another image or surface, a time past the end, or a song with no stored length is refused with a bad request. Edits never touch the time.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | Composer chip                | On a song's comment section, the top-level composer shows "at m:ss" with the playhead. It is on while the song is the player's current song and sends the playhead's whole second when the comment is posted; off, the comment has no time. While another song (or none) plays it is disabled: "Play the song to comment at a time". It never sends a time past the song's stored length, and a song without one shows no chip, so its comments always post. Replies show no chip.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | List chip                    | A timed comment shows its time; clicking it seeks the current song there and plays it, or, when another song is current, starts this one there with the creator's songs as Up next (as a lyric line does).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | Player bar (desktop)         | The comments' avatars float over the top edge of the waveform at their times (`MusicPlayerTimedComments`), taking no height in the bar. Avatars that would overlap at the waveform's width merge into a stack of up to three with a "+N" count; hovering or focusing it lists them ("Comments around m:ss", N total). When the playhead reaches a comment, its text floats as one label above the bar at its avatar, held inside the window, for 4 s; a later one replaces it, and a reached stack shows its comments one after another. Hovering or focusing an avatar shows its label. Clicking (or Enter on) an avatar seeks there, and a stack seeks to its first comment; clicking the label or a listed comment opens the song's detail view with that comment highlighted (`?highlight=<commentId>`). ArrowDown or ArrowUp moves from an avatar into its label and from a stack into its list; Escape closes them. The detail view unfolds its sidebar and Discussion card for that comment. On a phone they show only in the now-playing sheet (see On a phone). |
@@ -203,15 +210,14 @@ re-read the list at once.
 A playlist is a collection of type `Music` ("Playlist" in the UI). It holds songs only, as
 `imageId` items: `saveItemInCollections` and `upsertCollection` refuse a picture in a playlist and a
 song in an image collection ("Collection type mismatch"), and `bulkSaveItems` adds only the songs.
-Untyped collections still take either. Creating or editing a playlist, and saving into one (or saving
-a song anywhere), needs the `music` flag: without it these refuse with "Songs are not available yet." Saving a song (its ⋯ menu, the player bar, the detail view's
+Untyped collections still take either. Saving a song (its ⋯ menu, the player bar, the detail view's
 share) opens "Add to Playlist". A playlist's page is the image collection page, where songs show as
 Song Cards and play as a list. Playlists cannot be contests and have no review queue, judging or
 collected-content reward. Songs saved to image collections before playlists existed stay there.
 
 ### Liked Songs
 
-Each user who may use music (the `music` flag, or a moderator) has one Liked Songs collection
+Each user has one Liked Songs collection
 (`CollectionMode.Bookmark`, type `Music`), created on the first save or when the user menu loads
 (`ensureBookmarkCollection` in `user.service.ts`, which names each bookmark collection by its type).
 The heart (`SaveSongToggle`: the player bar, the now-playing sheet and the song ⋯ menu) toggles a song
@@ -219,9 +225,7 @@ through `user.toggleBookmarkedSong`; `user.getBookmarkedSongs` lists the saved i
 save, not a reaction, and opens no "Add to Playlist". The user menu links it as "Liked Songs", and the
 entity-moderation job skips it as it skips the other bookmark collections.
 
-The `Music` type is offered in the create form and the type filter only with the `music` flag. Launch
-order: deploy, apply the enum migration (`20271120150000_collection_type_music`) by hand, then turn
-the flag on, so no playlist row exists before every reader can decode the value.
+The `Music` type is offered in the create form and the type filter.
 
 ## On the post page and in the post editor
 
@@ -285,7 +289,7 @@ playhead when the song is the current one and 0:00 otherwise, and editable. The 
 refuses a song report with no time or a time past the song's stored length, a time on anything that is
 not a song, and "Photorealistic depiction of a minor" on a song, which the form does not offer. With no
 stored length, any time is taken. A sticker report on a song is about the placement and takes no time.
-The song rules apply only for a reporter with the music feature who may open the song; otherwise the
+The song rules apply only for a reporter who may open the song; otherwise the
 report is treated as an image's, so a refusal never tells a hidden song from a hidden image. Scanner and
 Knights reports are not checked and carry no time.
 
@@ -534,7 +538,7 @@ A song's owner disputes its rating from the song menu's Dispute rating, which op
 rating-dispute modal (`RatingReviewModal`). The dispute is a `RatingReview` row of entity type `Song`
 whose `entityId` is the song's `Image` id, so a plain image is never disputable. Filing follows the
 shared rules in `docs/features/rating-dispute.md` (owner only, one pending per song, 3 a day), needs
-the `music` flag beside `ratingDispute`, and no text scan: the current level is the song's
+`ratingDispute`, and no text scan: the current level is the song's
 `nsfwLevel`. A song its own scans have not reviewed yet (`ingestion` other than `Scanned`), a removed
 one, or one whose scan gave up (`songNeverReviewable` in `@civitai/shared/rating-review`: the ingest cron's
 retry ceilings, under the failure class the cron itself resolves, `effectiveScanFailureClass`)

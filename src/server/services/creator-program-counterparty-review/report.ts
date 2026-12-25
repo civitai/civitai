@@ -43,7 +43,7 @@ export function renderReason(
     )} ${window} ` +
     `(${describePairs(
       pairs
-    )}). ${total.toLocaleString()} Buzz went both ways and was left out of their bankable earnings.`;
+    )}). ${total.toLocaleString()} Buzz went both ways and is normally left out of their bankable earnings.`;
   const earlier = firstFiledAt
     ? ` First filed on ${day(firstFiledAt)}, and the exchange grew again after that.`
     : '';

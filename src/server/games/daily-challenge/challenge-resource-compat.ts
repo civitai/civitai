@@ -1,53 +1,44 @@
 import { dbRead } from '~/server/db/client';
 import {
-  baseModelByName,
-  crossEcosystemRules,
-  ecosystemById,
-  getRootEcosystem,
-} from '~/shared/constants/basemodel.constants';
+  getBaseModel,
+  getBaseModelAir,
+  getFitLevel,
+  isCatchAllBaseModel,
+} from '@civitai/shared/basemodel2';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 
 /**
- * Whether a challenge's featured resource can run on the checkpoint an entry was made with: the
- * same ecosystem, or a generation `crossEcosystemRules` row (Pony <-> SDXL, Flux1 <-> FluxKrea…).
+ * Whether a challenge's featured resource can run on the checkpoint an entry was made with, by the
+ * catalogue's fit (`getFitLevel`) rather than `getAddonLevel`: that one also says no when the site
+ * does not generate with a base model or model type (Krea 3 LoRAs, say), which would refuse an
+ * off-site entry that is perfectly compatible.
  *
- * This is the rule `getGenerationSupport` applies, without its on-site gates: that function also
- * says no when the site does not generate with an ecosystem or model type (Krea 3 LoRAs, say),
- * which would refuse an off-site entry that is perfectly compatible.
- *
- * A base model the table does not know, or the catch-all 'Other', passes: the rule refuses only a
- * mismatch it can prove. So does a type the rules do not list (ControlNet…) within one model
- * family (an SDXL ControlNet on a Pony checkpoint); across families it is refused.
+ * A base model the catalogue does not know, or the catch-all 'Other', passes: the rule refuses only
+ * a mismatch it can prove. A type fit rows never list (ControlNet…) passes within one AIR family
+ * (an SDXL ControlNet on a Pony checkpoint); across families it is refused.
  */
 export function isFeaturedResourceCompatible(
   checkpointBaseModel: string,
   resourceBaseModel: string,
   resourceType: ModelType
 ): boolean {
-  const checkpoint = baseModelByName.get(checkpointBaseModel);
-  const resource = baseModelByName.get(resourceBaseModel);
-  if (!checkpoint || !resource) return true;
-  if (isOther(checkpoint.ecosystemId) || isOther(resource.ecosystemId)) return true;
-  if (checkpoint.ecosystemId === resource.ecosystemId) return true;
-
-  const rootId = getRootEcosystem(checkpoint.ecosystemId).id;
-  if (!ruledModelTypes.has(resourceType))
-    return rootId === getRootEcosystem(resource.ecosystemId).id;
-  return crossEcosystemRules.some(
-    (rule) =>
-      rule.supportType === 'generation' &&
-      rule.sourceEcosystemId === resource.ecosystemId &&
-      (rule.targetEcosystemId === checkpoint.ecosystemId || rule.targetEcosystemId === rootId) &&
-      (!rule.modelTypes || rule.modelTypes.includes(resourceType))
-  );
+  if (!getBaseModel(checkpointBaseModel) || !getBaseModel(resourceBaseModel)) return true;
+  if (isCatchAllBaseModel(checkpointBaseModel) || isCatchAllBaseModel(resourceBaseModel))
+    return true;
+  if (!FIT_MODEL_TYPES.has(resourceType))
+    return getBaseModelAir(checkpointBaseModel) === getBaseModelAir(resourceBaseModel);
+  return getFitLevel(checkpointBaseModel, resourceBaseModel, resourceType) !== null;
 }
 
-// The types the cross-ecosystem rules list: LoRA-family, embeddings, VAEs and checkpoints.
-const ruledModelTypes = new Set<ModelType>(crossEcosystemRules.flatMap((r) => r.modelTypes ?? []));
-
-function isOther(ecosystemId: number) {
-  return ecosystemById.get(ecosystemId)?.key === 'Other';
-}
+// The types fit rows are written for: LoRA-family, embeddings, VAEs and checkpoints.
+const FIT_MODEL_TYPES = new Set<ModelType>([
+  'Checkpoint',
+  'LORA',
+  'LoCon',
+  'DoRA',
+  'TextualInversion',
+  'VAE',
+]);
 
 export type EntryResourceRow = {
   imageId: number;

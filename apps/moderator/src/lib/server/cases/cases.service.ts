@@ -4,6 +4,7 @@ import { logAxiomError } from '../axiom';
 import { getSysRedis } from '../redis';
 import { exportState, exportUnsent } from './backlog-import';
 import { decisionAtSql, lateInfoSql, partyNotifiedSql } from './case-decide';
+import { owedCountSql } from './case-state';
 import { pauseSends } from './brake';
 import { acquireRunLock, releaseRunLock, renewRunLock, runLockKey } from './run-lock';
 import { casesDb, noticesOfBatch, type CasesDb } from './cases.db';
@@ -61,38 +62,48 @@ export async function listFiledCases({
   db = casesDb(),
   limit = 200,
 }: { db?: CasesDb; limit?: number } = {}) {
-  return db
-    .selectFrom('case_record as c')
-    .innerJoin('process_definition_version as v', 'v.id', 'c.definition_version_id')
-    .select([
-      'c.public_ref as publicRef',
-      sql<string>`v.definition->>'title'`.as('title'),
-      'c.state',
-      'c.received_at as receivedAt',
-      'c.due_at as dueAt',
-      'c.minor_flag as minor',
-      'c.is_test as isTest',
-      'c.decision',
-      decisionAtSql(sql.ref('c.id')).as('decidedAt'),
-      partyNotifiedSql(sql.ref('c.id')).as('partyNotified'),
-      sql<boolean>`${lateInfoSql(sql.ref('c.id'), sql.ref('c.decision'))} IS NOT NULL`.as(
-        'lateInfo'
-      ),
-      sql<
-        string | null
-      >`(SELECT n.status FROM case_notice n WHERE n.case_id = c.id ORDER BY n.id DESC LIMIT 1)`.as(
-        'receipt'
-      ),
-      sql<boolean>`EXISTS (SELECT 1 FROM case_event e WHERE e.case_id = c.id AND e.type = 'receipt-unsent')`.as(
-        'receiptUnsent'
-      ),
-    ])
-    .where('c.import_batch_id', 'is', null)
-    .orderBy('c.minor_flag', 'desc')
-    .orderBy(sql`c.due_at`, sql`asc nulls last`)
-    .orderBy('c.received_at', 'desc')
-    .limit(limit)
-    .execute();
+  return (
+    db
+      .selectFrom('case_record as c')
+      .innerJoin('process_definition_version as v', 'v.id', 'c.definition_version_id')
+      .select([
+        'c.public_ref as publicRef',
+        sql<string>`v.definition->>'title'`.as('title'),
+        'c.state',
+        'c.received_at as receivedAt',
+        'c.due_at as dueAt',
+        'c.warn_at as warnAt',
+        sql<boolean>`c.decided_at IS NOT NULL`.as('closed'),
+        owedCountSql(sql.ref('c.id')).as('owed'),
+        'c.minor_flag as minor',
+        'c.is_test as isTest',
+        'c.decision',
+        decisionAtSql(sql.ref('c.id')).as('decidedAt'),
+        partyNotifiedSql(sql.ref('c.id')).as('partyNotified'),
+        sql<boolean>`${lateInfoSql(sql.ref('c.id'), sql.ref('c.decision'))} IS NOT NULL`.as(
+          'lateInfo'
+        ),
+        sql<
+          string | null
+        >`(SELECT n.status FROM case_notice n WHERE n.case_id = c.id ORDER BY n.id DESC LIMIT 1)`.as(
+          'receipt'
+        ),
+        sql<boolean>`EXISTS (SELECT 1 FROM case_event e WHERE e.case_id = c.id AND e.type = 'receipt-unsent')`.as(
+          'receiptUnsent'
+        ),
+      ])
+      .where('c.import_batch_id', 'is', null)
+      // Finished cases go last, so the limit drops them before one that still needs a person.
+      .orderBy(
+        sql`c.decided_at IS NOT NULL AND ${owedCountSql(sql.ref('c.id'))} = 0
+        AND ${lateInfoSql(sql.ref('c.id'), sql.ref('c.decision'))} IS NULL`
+      )
+      .orderBy('c.minor_flag', 'desc')
+      .orderBy(sql`c.due_at`, sql`asc nulls last`)
+      .orderBy('c.received_at', 'desc')
+      .limit(limit)
+      .execute()
+  );
 }
 
 /**

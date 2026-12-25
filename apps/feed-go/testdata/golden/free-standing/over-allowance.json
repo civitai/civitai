@@ -1,0 +1,79 @@
+{
+  "name": "over-allowance",
+  "procedure": "placement.getFreeStanding",
+  "now": "2026-12-23T15:00:00.000Z",
+  "userId": 7001,
+  "input": {
+    "surface": "sticker",
+    "targetType": "image",
+    "targetId": 504
+  },
+  "statements": [
+    {
+      "name": "today",
+      "sql": "select count(*) as \"count\" from \"Placement\" where \"placerId\" = $1 and \"free\" = $2 and \"createdAt\" >= $3::timestamp",
+      "args": [
+        7001,
+        true,
+        "2026-12-23T00:00:00.000Z"
+      ],
+      "rows": [
+        {
+          "count": "3"
+        }
+      ]
+    },
+    {
+      "name": "today-team",
+      "sql": "select count(*) as \"count\" from \"Placement\" where \"placerId\" = $1 and \"free\" = $2 and \"createdAt\" >= $3::timestamp and \"data\"->>$4 = $5",
+      "args": [
+        7001,
+        true,
+        "2026-12-23T00:00:00.000Z",
+        "waiver",
+        "team"
+      ],
+      "rows": [
+        {
+          "count": "0"
+        }
+      ]
+    },
+    {
+      "name": "today-event",
+      "sql": "select count(*) as \"count\" from \"Placement\" where \"placerId\" = $1 and \"free\" = $2 and \"createdAt\" >= $3::timestamp and \"data\"->>$4 = $5",
+      "args": [
+        7001,
+        true,
+        "2026-12-23T00:00:00.000Z",
+        "waiver",
+        "event"
+      ],
+      "rows": [
+        {
+          "count": "0"
+        }
+      ]
+    },
+    {
+      "name": "here",
+      "sql": "select count(*) as \"count\" from \"Placement\" where \"placerId\" = $1 and \"free\" = $2 and \"surface\" = $3 and \"targetType\" = $4 and \"targetId\" = $5",
+      "args": [
+        7001,
+        true,
+        "sticker",
+        "image",
+        504
+      ],
+      "rows": [
+        {
+          "count": "0"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"used\":3,\"remaining\":0,\"resetsAt\":\"2026-12-24T00:00:00.000Z\",\"usedHere\":false},\"meta\":{\"values\":{\"resetsAt\":[\"Date\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"used\\\":1,\\\"remaining\\\":2,\\\"resetsAt\\\":3,\\\"usedHere\\\":4},3,0,[\\\"Date\\\",\\\"2026-12-24T00:00:00.000Z\\\"],false]\"}}"
+  }
+}

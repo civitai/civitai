@@ -426,7 +426,7 @@ const userRow = (over: { slug?: string; status?: string; authorId?: number } = {
         icon: 'sparkles',
         engine: {
           safe: {
-            ecosystem: REMIX_ENGINES.edit.safe.ecosystemKey,
+            ecosystem: REMIX_ENGINES.edit.safe.baseModel,
             versionId: REMIX_ENGINES.edit.safe.modelVersionId,
           },
         },

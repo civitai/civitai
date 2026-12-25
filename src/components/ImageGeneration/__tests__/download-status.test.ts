@@ -347,6 +347,43 @@ describe('buildDownloadRows', () => {
     expect(rows.map((r) => r.row.progress)).toEqual([0.93]);
   });
 
+  it('reads a picked file from the answer for that file, not its version', () => {
+    const rows = buildDownloadRows({
+      resources: [{ id: 7, file: { id: 70, isDefault: false } }],
+      preparation: undefined,
+      preparing: true,
+      live: [
+        { modelVersionId: 7, availability: { status: 'available' as const, workers: 1 } },
+        {
+          modelVersionId: 7,
+          modelFileId: 70,
+          availability: { status: 'loading' as const, progress: 0.4, workers: 1, lane: 'low' },
+        },
+      ],
+    });
+    expect(rows.map((r) => r.row.progress)).toEqual([0.4]);
+  });
+
+  it('reads a run on the default file from the version answer, not a picked file of it', () => {
+    const rows = buildDownloadRows({
+      resources: [{ id: 7 }],
+      preparation: undefined,
+      preparing: true,
+      live: [
+        {
+          modelVersionId: 7,
+          modelFileId: 70,
+          availability: { status: 'loading' as const, progress: 0.4, workers: 1, lane: 'low' },
+        },
+        {
+          modelVersionId: 7,
+          availability: { status: 'loading' as const, progress: 0.8, workers: 1, lane: 'low' },
+        },
+      ],
+    });
+    expect(rows.map((r) => r.row.progress)).toEqual([0.8]);
+  });
+
   // The poll keeps its last "93%" after it is disabled; building rows from it froze the row there.
   it('reports nothing once the workflow has stopped waiting, whatever the poll last said', () => {
     const rows = buildDownloadRows({

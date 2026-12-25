@@ -82,11 +82,6 @@ const urlOverridableKeys = [
   'includePG13',
 ] as const satisfies readonly (keyof ImagesQueryParamSchema)[];
 
-const getAvailableMediaTypes = (music: boolean) =>
-  Object.values(MediaType).filter(
-    (value) => value === 'image' || value === 'video' || (music && value === 'audio')
-  );
-
 export function MediaFiltersDropdown({
   query,
   onChange,
@@ -105,7 +100,6 @@ export function MediaFiltersDropdown({
 }: Props) {
   const mobile = useIsMobile();
   const isClient = useIsClient();
-  const availableMediaTypes = getAvailableMediaTypes(!!useOptionalFeatureFlags()?.music);
   const currentUser = useCurrentUser();
   const isModerator = currentUser?.isModerator;
   const domainColor = useDomainColor();
@@ -437,7 +431,7 @@ export function MediaFiltersDropdown({
               multiple
             >
               <Group gap={8}>
-                {availableMediaTypes.map((type, index) => (
+                {Object.values(MediaType).map((type, index) => (
                   <FilterChip key={index} value={type}>
                     <span>{titleCase(getDisplayName(type))}</span>
                   </FilterChip>

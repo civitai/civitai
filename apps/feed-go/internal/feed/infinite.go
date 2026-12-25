@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -208,6 +209,11 @@ type InfinitePorts struct {
 	// as absent, as zod strips them, whatever their value. Off, it is the `input-unknown-key` fallback,
 	// as before the port.
 	ClientKeys bool
+	// OwnMediaTab is FEED_GO_INFINITE_SERVE_OWN_MEDIA_TAB: compute the session viewer's own media tab
+	// in Newest or Oldest order (ownMediaTab, Node's isOwnMediaTabRead) on the Postgres path, as Node
+	// reads it with `ownerSeesHeld` (ImagesQuery.OwnTab). Off, and for the sub-shapes not ported
+	// (ownTabServed), it is the `infinite-own-media-tab` fallback, as before the port.
+	OwnMediaTab bool
 }
 
 // maxInputIDs is the `ids` schema's `.max(200)`: a longer list is Node's BAD_REQUEST.
@@ -338,22 +344,24 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 	}
 	// Recently Added and Random order on the collection's items: answered beside a collectionId only
 	// (without one, Node's BAD_REQUEST: the input-sort fallback parseInput raises for it). Random only
-	// with its port on.
-	collectionSort := ""
-	if !isEmpty(m["collectionId"]) {
-		switch {
-		case m["sort"] == SortRecentlyAdded:
-			collectionSort = SortRecentlyAdded
-		case m["sort"] == SortRandom && ports.SortRandom:
-			collectionSort = SortRandom
-		}
+	// with its port on. Most Played is read here rather than in parseInput's sorts because the posts
+	// gallery, which shares them, has no play order.
+	ownSort := ""
+	switch {
+	case m["sort"] == SortMostPlayed:
+		ownSort = SortMostPlayed
+	case isEmpty(m["collectionId"]):
+	case m["sort"] == SortRecentlyAdded:
+		ownSort = SortRecentlyAdded
+	case m["sort"] == SortRandom && ports.SortRandom:
+		ownSort = SortRandom
 	}
 	parsed := withoutUnreadIncludes(m)
 	metaSelect := false
 	if ports.MetaSelect {
 		parsed, metaSelect = withoutInclude(parsed, "metaSelect")
 	}
-	if collectionSort != "" {
+	if ownSort != "" {
 		parsed = without(parsed, "sort")
 	}
 	unsupported := infiniteUnsupported
@@ -397,8 +405,8 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 		return nil, err
 	}
 	in := &InfiniteInput{Input: *base, Hat: hat, MetaSelect: metaSelect}
-	if collectionSort != "" {
-		in.Sort = collectionSort
+	if ownSort != "" {
+		in.Sort = ownSort
 	}
 	if v, ok := m["userId"]; ok && v != nil {
 		n, err := intIn(v, 0, math.MaxInt32)
@@ -908,17 +916,62 @@ func (in *InfiniteInput) dbPath() bool {
 		(in.PublishedOnly && in.UserID != 0)
 }
 
-// ReasonOwnMediaTab is the hand-back for the viewer's own media tab (ownMediaTab): the session's
-// viewer decides it, not the request alone.
+// ReasonOwnMediaTab is the hand-back for the viewer's own media tab (ownMediaTab) where it is not
+// computed (InfinitePorts.OwnMediaTab off, or a sub-shape outside ownTabServed or parseOwnTabCursor):
+// the session's viewer decides it, not the request alone.
 const ReasonOwnMediaTab = "infinite-own-media-tab"
 
 // ownMediaTab is isOwnMediaTabRead (src/server/schema/image.schema.ts): the viewer's own media tab in
 // Newest or Oldest order, which Node reads from Postgres with the owner's held and still-scanning
-// images. This port has no such read, so the shape falls back. viewerID is the session viewer's
-// (req.Viewer), never a key user's: a key has no owner view.
+// images (ImagesQuery.OwnTab, behind InfinitePorts.OwnMediaTab; off, the shape falls back). viewerID
+// is the session viewer's (req.Viewer), never a key user's: a key has no owner view.
 func (in *InfiniteInput) ownMediaTab(viewerID int) bool {
 	return viewerID != 0 && in.UserID == viewerID && (in.Sort == SortNewest || in.Sort == SortOldest) &&
 		in.HubID == 0 && !in.NotPublished && !in.dbPath() && !in.ownMediaTabNarrowed()
+}
+
+// ownTabServed is the part of the own media tab this port computes (InfinitePorts.OwnMediaTab): the
+// shapes getAllImagesUncaptured reads by sortAt (`ownTabBySortAt`). With `pending` (effectivePending;
+// `pendingReviewOnly` falls back at parse) or `prioritizedUserIds` Node keeps the id order and its
+// pending or plain visibility under `ownerSeesHeld`; those stay the fallback.
+func (in *InfiniteInput) ownTabServed() bool {
+	return !in.Pending && !in.prioritized()
+}
+
+// ownTabCursorRE is the one cursor an owner media tab page hands out: Postgres' text of
+// `CONCAT(i."sortAt", '|', i."id")` for a timestamp(3) sortAt (ISO DateStyle, no zone, the fraction's
+// trailing zeros dropped, none when it is zero) and a positive int4 id.
+var ownTabCursorRE = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?\|([1-9]\d{0,9})$`)
+
+// parseOwnTabCursor is getRowCursor's parseCursor for the owner media tab's two fields (`sortAt`,
+// `id`): the timestamp read as dayjs.utc reads it after normalizeCursorTimestamp (the fraction padded
+// to milliseconds), the id by parseInt. nil with ok for no cursor (a falsy one: Node adds no clause).
+// Anything but a cursor this route itself issued (ownTabCursorRE, a real calendar instant, an id
+// within int4) is not ok: Node answers it (a 400, or a date dayjs rolls over), so it falls back.
+func parseOwnTabCursor(in *Input) (*OwnTabCursor, bool) {
+	if in.CursorText == "" {
+		// A number: 0 is no cursor; any other is a scalar for a two-field sort, Node's 400.
+		return nil, in.Cursor == 0
+	}
+	m := ownTabCursorRE.FindStringSubmatch(in.CursorText)
+	if m == nil {
+		return nil, false
+	}
+	n := make([]int, 7)
+	for i := 1; i <= 6; i++ {
+		n[i-1], _ = strconv.Atoi(m[i])
+	}
+	frac := m[7] + "000"
+	n[6], _ = strconv.Atoi(frac[:3])
+	id, err := strconv.ParseInt(m[8], 10, 64)
+	if err != nil || id > math.MaxInt32 || n[0] < 1970 {
+		return nil, false
+	}
+	at := time.Date(n[0], time.Month(n[1]), n[2], n[3], n[4], n[5], n[6]*int(time.Millisecond), time.UTC)
+	if at.Year() != n[0] || int(at.Month()) != n[1] || at.Day() != n[2] || at.Hour() != n[3] || at.Minute() != n[4] || at.Second() != n[5] {
+		return nil, false // out of range: dayjs would roll it over
+	}
+	return &OwnTabCursor{SortAt: at, ID: int(id)}, true
 }
 
 // Twin of ownMediaTabNarrowed (src/server/schema/image.schema.ts); the two lists change together.
@@ -1382,10 +1435,8 @@ type InfiniteRequest struct {
 	// (credentialViews: any key but a full-scope personal key), with Viewer nil: Node's `ctx.user`, read
 	// only where getInfiniteImagesHandler and getAllImages read `user?.id` (`currentUserId`, `userId`)
 	// rather than feedViewer's owner id. Its IsModerator is always false (withModeratorRightsFor withholds a
-	// moderator's rights on such a key), and CanSeeSongs is canSeeSongs for that user. nil for every other request.
+	// moderator's rights on such a key). nil for every other request.
 	KeyUser *Viewer
-	// SignedOutCanSeeSongs is canSeeSongs(undefined); set only when the request has no user at all.
-	SignedOutCanSeeSongs bool
 	// Cap is the domain cap (browsing.DomainCap); 0 = uncapped.
 	Cap int
 	// BoardColor is getRequestBoardDomainColor of the request's host (browsing.HostColors.BoardColorOf):
@@ -1439,12 +1490,12 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	case req.Viewer != nil:
 		user = *req.Viewer
 	case req.KeyUser != nil:
-		user = Viewer{ID: req.KeyUser.ID, CanSeeSongs: req.KeyUser.CanSeeSongs}
-	default:
-		user.CanSeeSongs = req.SignedOutCanSeeSongs
+		user = Viewer{ID: req.KeyUser.ID}
 	}
 	in = in.withPublishedOnlyScoped(user.ID)
-	if req.Viewer != nil && in.ownMediaTab(req.Viewer.ID) {
+	// `ownerSeesHeld`: the owner's own media tab is read from Postgres, whatever the index flag says.
+	ownTab := req.Viewer != nil && in.ownMediaTab(req.Viewer.ID)
+	if ownTab && (!d.Ports.OwnMediaTab || !in.ownTabServed()) {
 		return nil, fallback.New(ReasonOwnMediaTab)
 	}
 	now := clock.Now()
@@ -1460,7 +1511,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	}
 	// A hub is only expressible on the feed path, so it pins it whatever the flag says (parseHub has
 	// refused a hub beside a Postgres-path input).
-	useIndex := in.HubID != 0 || (d.Config.ImageIndexFeed && !in.dbPath())
+	useIndex := in.HubID != 0 || (d.Config.ImageIndexFeed && !in.dbPath() && !ownTab)
 	if useIndex && d.Feed == nil {
 		return nil, fallback.New("index-feed-unconfigured")
 	}
@@ -1624,18 +1675,16 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		ExcludedUsers:  in.ExcludedUserIDs,
 		ViewerID:       viewer.ID,
 		IsModerator:    viewer.IsModerator,
-		// songsHiddenSql's `music: canSeeSongs(user, isModerator)`: the user's flag, a key user's too.
-		CanSeeSongs:  user.CanSeeSongs,
-		PostID:       in.PostID,
-		PostIDs:      in.PostIDs,
-		TargetUserID: userID,
-		TagIDs:       tags,
-		IndexOrder:   in.PostID != 0 && in.ModelID == 0,
-		Pending:      in.Pending,
-		Techniques:   in.Techniques,
-		Tools:        in.Tools,
-		BaseModels:   in.BaseModels,
-		CollectionID: in.CollectionID,
+		PostID:         in.PostID,
+		PostIDs:        in.PostIDs,
+		TargetUserID:   userID,
+		TagIDs:         tags,
+		IndexOrder:     in.PostID != 0 && in.ModelID == 0,
+		Pending:        in.Pending,
+		Techniques:     in.Techniques,
+		Tools:          in.Tools,
+		BaseModels:     in.BaseModels,
+		CollectionID:   in.CollectionID,
 		// The tag filter only beside a collection (ParseInfinite refuses it alone).
 		CollectionTagID:   in.CollectionTagID,
 		IDs:               in.IDs,
@@ -1654,6 +1703,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		PublishedOnly: in.PublishedOnly,
 		ImageID:       in.ImageID,
 		JumpTo:        in.JumpTo,
+		OwnTab:        ownTab,
 	}
 	if user.ID != 0 {
 		// `userId && reactions?.length`: signed out, the input still routes to Postgres but adds no
@@ -1872,13 +1922,21 @@ func feedPageItems(ctx context.Context, d *InfiniteDeps, fq feedsvc.Query, q Ima
 // `{ nextCursor, items, source: 'db' }` by the handler.
 func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q ImagesQuery, viewer Viewer, now time.Time) (*InfiniteAnswer, error) {
 	var random *RandomCursor
-	if in.Sort == SortRandom {
+	switch {
+	case q.OwnTab:
+		// getRowCursor over (sortAt, id): a cursor this route issued, or the fallback.
+		c, ok := parseOwnTabCursor(&in.Input)
+		if !ok {
+			return nil, fallback.Safef(ReasonOwnMediaTab, "cursor")
+		}
+		q.Cursor, q.OwnTabCursor = 0, c
+	case in.Sort == SortRandom:
 		// getAllImages' Random branch reads its own `seed:sortKey:id` cursor and never calls getCursor.
 		var err error
 		if random, err = parseRandomCursor(&in.Input); err != nil {
 			return nil, err
 		}
-	} else if !in.NumericCursor() {
+	case !in.NumericCursor():
 		// getCursor reads a single-field sort's cursor as one integer; anything else is a 400.
 		return nil, fallback.Newf("input-cursor", "%q", in.CursorText)
 	}
@@ -2125,6 +2183,9 @@ func fetchInfiniteRows(ctx context.Context, d *InfiniteDeps, q ImagesQuery, view
 			// The Random page's `concat(seed::text, ':', ct."sortKey"::text, ':', i."id"::text)`: the
 			// query selects the sort key, and the string is built from the seed it bound.
 			next = strconv.FormatInt(q.RandomSeed, 10) + ":" + strconv.Itoa(look.CursorID) + ":" + strconv.Itoa(look.ID)
+		case q.OwnTab:
+			// getRowCursor's prop, `CONCAT(i."sortAt", '|', i."id")`, as the query returned it.
+			next = look.CursorText
 		case look.CursorNull:
 			next = nil
 		default:

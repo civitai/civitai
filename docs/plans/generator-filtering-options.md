@@ -16,16 +16,17 @@ After code analysis, workflows **already include these tags** at submission time
 ```typescript
 // From textToImage.ts and comfy.ts (lines 127-136):
 tags: [
-  WORKFLOW_TAGS.GENERATION,  // 'gen'
-  WORKFLOW_TAGS.IMAGE,       // 'img'
-  params.workflow,           // e.g., 'txt2img', 'img2img-upscale', 'img2img-background-removal'
-  baseModel,                 // e.g., 'Flux1', 'SDXL', 'SD1', 'Pony'
-  process,                   // 'txt2img' or 'img2img'
+  WORKFLOW_TAGS.GENERATION, // 'gen'
+  WORKFLOW_TAGS.IMAGE, // 'img'
+  params.workflow, // e.g., 'txt2img', 'img2img-upscale', 'img2img-background-removal'
+  baseModel, // e.g., 'Flux1', 'SDXL', 'SD1', 'Pony'
+  process, // 'txt2img' or 'img2img'
   ...args.tags,
-]
+];
 ```
 
 **Key Finding:** The `params.workflow` field already contains process type information:
+
 - `'txt2img'` - Text to Image
 - `'img2img'` - Image to Image
 - `'img2img-upscale'` - Upscale
@@ -33,11 +34,13 @@ tags: [
 - `'img2img-background-removal'` - Background Removal
 
 ### Existing Filters in UI
+
 - **Generation Type**: `img` / `vid` tags
 - **Reactions**: `favorite`, `feedback:liked`, `feedback:disliked` tags
 - **Sort**: Newest / Oldest
 
 ### Current Architecture
+
 ```
 MarkerFiltersDropdown.tsx → FiltersProvider.tsx → useGetTextToImageRequests.ts
                                                          ↓
@@ -47,14 +50,15 @@ MarkerFiltersDropdown.tsx → FiltersProvider.tsx → useGetTextToImageRequests.
 ```
 
 ### Key Files
-| File | Purpose |
-|------|---------|
-| `src/shared/constants/generation.constants.ts` | WORKFLOW_TAGS constants |
-| `src/providers/FiltersProvider.tsx` | GenerationFilterSchema definition |
-| `src/components/ImageGeneration/MarkerFiltersDropdown.tsx` | Filter UI |
-| `src/components/ImageGeneration/utils/generationRequestHooks.ts` | Query hooks |
-| `src/server/services/orchestrator/textToImage/textToImage.ts` | Image workflow submission |
-| `src/server/services/orchestrator/comfy/comfy.ts` | ComfyUI workflow submission |
+
+| File                                                             | Purpose                           |
+| ---------------------------------------------------------------- | --------------------------------- |
+| `src/shared/constants/generation.constants.ts`                   | WORKFLOW_TAGS constants           |
+| `src/providers/FiltersProvider.tsx`                              | GenerationFilterSchema definition |
+| `src/components/ImageGeneration/MarkerFiltersDropdown.tsx`       | Filter UI                         |
+| `src/components/ImageGeneration/utils/generationRequestHooks.ts` | Query hooks                       |
+| `src/server/services/orchestrator/textToImage/textToImage.ts`    | Image workflow submission         |
+| `src/server/services/orchestrator/comfy/comfy.ts`                | ComfyUI workflow submission       |
 
 ---
 
@@ -97,12 +101,17 @@ export const WORKFLOW_TAGS = {
 };
 
 // Helper to derive process tag from workflow ID
-export function getProcessTagFromWorkflow(workflow: string, hasSourceImage: boolean): string | undefined {
+export function getProcessTagFromWorkflow(
+  workflow: string,
+  hasSourceImage: boolean
+): string | undefined {
   if (workflow.includes('background-removal')) return WORKFLOW_TAGS.PROCESS.BACKGROUND_REMOVAL;
   if (workflow.includes('upscale')) return WORKFLOW_TAGS.PROCESS.UPSCALE;
-  if (workflow.includes('vid-upscale') || workflow === 'videoUpscaler') return WORKFLOW_TAGS.PROCESS.VID_UPSCALE;
+  if (workflow.includes('vid-upscale') || workflow === 'videoUpscaler')
+    return WORKFLOW_TAGS.PROCESS.VID_UPSCALE;
   if (workflow.includes('interpolation')) return WORKFLOW_TAGS.PROCESS.VID_INTERPOLATION;
-  if (workflow.includes('enhancement') && !workflow.includes('upscale')) return WORKFLOW_TAGS.PROCESS.VID_ENHANCEMENT;
+  if (workflow.includes('enhancement') && !workflow.includes('upscale'))
+    return WORKFLOW_TAGS.PROCESS.VID_ENHANCEMENT;
 
   // Default based on media type and source image
   if (workflow.includes('vid') || workflow.includes('video')) {
@@ -135,7 +144,7 @@ const workflow = await submitWorkflow({
       params.workflow,
       baseModel,
       process,
-      processTag,  // NEW: Explicit process tag
+      processTag, // NEW: Explicit process tag
       ...args.tags,
     ].filter(isDefined),
     // ... rest unchanged
@@ -158,6 +167,7 @@ Update the tag generation to include process tags.
 #### 2.4 Video Generation Submissions
 
 **Files:**
+
 - `src/server/orchestrator/video-enhancement/video-enhancement.ts`
 
 Add appropriate `WORKFLOW_TAGS.PROCESS.*` tags to each video workflow submission
@@ -177,8 +187,8 @@ const generationFilterSchema = z.object({
   tags: z.string().array().optional(),
 
   // NEW filters
-  baseModel: z.string().optional(),      // Single base model filter
-  processType: z.string().optional(),    // Single process type filter
+  baseModel: z.string().optional(), // Single base model filter
+  processType: z.string().optional(), // Single process type filter
 });
 ```
 
@@ -190,9 +200,8 @@ const generationFilterSchema = z.object({
 
 Add new filter sections:
 
-> Written against `base-model.constants.ts`, which has since been removed. The
-> equivalents now live in `basemodel.constants.ts`; `getGenerationBaseModelConfigs`
-> and `baseModelGroupConfig` were dead code and were retired with it.
+> Written against `base-model.constants.ts`, which has since been removed, as has its successor
+> `basemodel.constants.ts` (replaced by the catalogue, `packages/civitai-shared/src/basemodel2/`).
 
 ```tsx
 import { WORKFLOW_TAGS } from '~/shared/constants/generation.constants';
@@ -317,11 +326,7 @@ export function useGetTextToImageRequests(/* ... */) {
 
   // Build complete tags array including new filters
   const queryTags = useMemo(() => {
-    const tags = [
-      WORKFLOW_TAGS.GENERATION,
-      ...reactionTags,
-      ...(filters.tags ?? []),
-    ];
+    const tags = [WORKFLOW_TAGS.GENERATION, ...reactionTags, ...(filters.tags ?? [])];
 
     // Add base model filter if set
     if (filters.baseModel) {
@@ -336,11 +341,13 @@ export function useGetTextToImageRequests(/* ... */) {
     return tags;
   }, [reactionTags, filters.tags, filters.baseModel, filters.processType]);
 
-  const { data, ...rest } = trpc.orchestrator.queryGeneratedImages.useInfiniteQuery({
-    ...input,
-    ascending: filters.sort === GenerationSort.Oldest,
-    tags: queryTags,
-  }, /* ... */);
+  const { data, ...rest } = trpc.orchestrator.queryGeneratedImages.useInfiniteQuery(
+    {
+      ...input,
+      ascending: filters.sort === GenerationSort.Oldest,
+      tags: queryTags,
+    } /* ... */
+  );
 
   // ... rest of hook
 }
@@ -350,16 +357,16 @@ export function useGetTextToImageRequests(/* ... */) {
 
 ## File Changes Summary
 
-| File | Changes |
-|------|---------|
-| `src/shared/constants/generation.constants.ts` | Add `WORKFLOW_TAGS.PROCESS.*` constants + helper function |
-| `src/providers/FiltersProvider.tsx` | Add `baseModel` and `processType` to schema |
-| `src/components/ImageGeneration/MarkerFiltersDropdown.tsx` | Add Base Model and Process Type filter UI sections |
-| `src/components/ImageGeneration/utils/generationRequestHooks.ts` | Include new filters in query tags |
-| `src/server/services/orchestrator/textToImage/textToImage.ts` | Add process tags to workflow submission |
-| `src/server/services/orchestrator/comfy/comfy.ts` | Add process tags to workflow submission |
-| `src/server/services/orchestrator/imageGen/imageGen.ts` | Add process tags to workflow submission |
-| `src/server/orchestrator/video-*/` files | Add process tags to video workflow submissions |
+| File                                                             | Changes                                                   |
+| ---------------------------------------------------------------- | --------------------------------------------------------- |
+| `src/shared/constants/generation.constants.ts`                   | Add `WORKFLOW_TAGS.PROCESS.*` constants + helper function |
+| `src/providers/FiltersProvider.tsx`                              | Add `baseModel` and `processType` to schema               |
+| `src/components/ImageGeneration/MarkerFiltersDropdown.tsx`       | Add Base Model and Process Type filter UI sections        |
+| `src/components/ImageGeneration/utils/generationRequestHooks.ts` | Include new filters in query tags                         |
+| `src/server/services/orchestrator/textToImage/textToImage.ts`    | Add process tags to workflow submission                   |
+| `src/server/services/orchestrator/comfy/comfy.ts`                | Add process tags to workflow submission                   |
+| `src/server/services/orchestrator/imageGen/imageGen.ts`          | Add process tags to workflow submission                   |
+| `src/server/orchestrator/video-*/` files                         | Add process tags to video workflow submissions            |
 
 ---
 
@@ -368,17 +375,20 @@ export function useGetTextToImageRequests(/* ... */) {
 ### Existing Workflows
 
 Existing workflows won't have the new `process:*` tags. However, they DO have:
+
 - **Base model tags** (already present)
 - **Workflow ID tags** (e.g., `'img2img-upscale'`)
 
 **Options:**
 
 1. **Forward-only (Recommended for Phase 1)**
+
    - New `process:*` tags only apply to new generations
    - Base model filtering works immediately (tags already exist)
    - Process type filtering works for new generations only
 
 2. **Use existing workflow ID tags for filtering**
+
    - Filter by `'img2img-upscale'` instead of `'process:upscale'`
    - Works for existing data but less clean/maintainable
 
@@ -393,6 +403,7 @@ Existing workflows won't have the new `process:*` tags. However, they DO have:
 ## Testing Plan
 
 ### Manual Testing Checklist
+
 - [ ] Generate images with different base models (Flux, SDXL, SD1.5)
 - [ ] Perform upscale operation
 - [ ] Perform background removal operation
@@ -408,6 +419,7 @@ Existing workflows won't have the new `process:*` tags. However, they DO have:
 - [ ] Test filter persistence across page refreshes
 
 ### Edge Cases
+
 - [ ] Filter with no matching results shows empty state
 - [ ] Switching between img/vid tabs resets process type filter appropriately
 - [ ] Filter indicator badge shows correct count

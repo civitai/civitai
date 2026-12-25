@@ -46,8 +46,8 @@ func TestKeyThrottleRefusesOnEveryPublicRoute(t *testing.T) {
 	s, _ := throttledServer(t, auth.ThrottleEnforce)
 	mux := PublicMux(s)
 	routes := publicRoutes(s)
-	if len(routes) != 25 {
-		t.Fatalf("%d public routes, want 25", len(routes))
+	if len(routes) != 35 {
+		t.Fatalf("%d public routes, want 35", len(routes))
 	}
 	for _, rt := range routes {
 		t.Run(rt.pattern, func(t *testing.T) {

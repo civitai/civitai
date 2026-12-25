@@ -2,12 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { useFileUploadContext } from '~/components/FileUpload/FileUploadProvider';
 import { useMediaUploadSettingsContext } from '~/components/MediaUploadSettings/MediaUploadSettingsProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useS3Upload } from '~/hooks/useS3Upload';
 import { UploadType } from '~/server/common/enums';
 import { MEDIA_TYPE } from '~/shared/constants/mime-types';
 import type { GeneratedOutputRef } from '~/server/schema/post.schema';
-import type { SongDetails } from '~/shared/form-graph/generation/audio/song-metadata';
 import type { PreprocessFileReturnType } from '~/utils/media-preprocessors';
 import { preprocessFile } from '~/utils/media-preprocessors';
 import { auditPostImageMeta } from '~/utils/metadata/audit';
@@ -50,9 +48,8 @@ export type MediaUploadFile = {
   meta?: Record<string, unknown>;
   generationWorkflowId?: string;
   generatedOutput?: GeneratedOutputRef;
-  /** The file is a generated song, posted as audio even in a video container. Needs the music flag. */
-  mediaType?: 'audio';
-  audioMetadata?: SongDetails;
+  /** A position taken with `reserveIndices`; a file without one goes after the last. */
+  index?: number;
 };
 
 export type UseMediaUploadProps<TContext> = {
@@ -73,7 +70,6 @@ export function useMediaUpload<TContext extends Record<string, unknown>>({
   onUnreadable,
 }: UseMediaUploadProps<TContext>) {
   const currentUser = useCurrentUser();
-  const musicEnabled = !!useOptionalFeatureFlags()?.music;
   // #region [state]
   const [error, setError] = useState<Error>();
   const [loading, setLoading] = useState(false);
@@ -278,114 +274,93 @@ export function useMediaUpload<TContext extends Record<string, unknown>>({
       // process media metadata
       const mapped = (
         await Promise.all(
-          sliced.map(
-            async ({
-              file,
-              meta: fileMeta,
+          sliced.map(async ({ file, meta: fileMeta, generationWorkflowId, generatedOutput }) => {
+            let data: PreprocessFileReturnType | null;
+            try {
+              data = await preprocessFile(file, {
+                allowAnimatedWebP: currentUser?.isModerator,
+              });
+            } catch (e: any) {
+              data = null;
+              if (isReadFailure(e) && onUnreadableRef.current?.(file)) return null;
+              showErrorNotification({
+                title: `Error: ${file.name}`,
+                error: e instanceof Error ? e : { message: e },
+                autoClose: 6000,
+              });
+            }
+            if (!data) return null;
+            // A generated video's file carries the worker's ComfyUI graph, whose Model path and
+            // engine would override the generator's meta and fail the on-site check. The
+            // generator's meta drops empty arrays, so a job with no resources (e.g. an
+            // interpolated video) has no civitaiResources: the workflow id marks it as generated.
+            const isOnSiteVideo =
+              data.type === 'video' && (!!fileMeta?.civitaiResources || !!generationWorkflowId);
+            const embeddedMeta = isOnSiteVideo ? undefined : data.meta;
+            // Merge civitaiResources arrays by modelVersionId instead of overwriting
+            const mergedCivitaiResources = (() => {
+              const fileResources = fileMeta?.civitaiResources as
+                | { modelVersionId: number }[]
+                | undefined;
+              const exifResources = embeddedMeta?.civitaiResources as
+                | { modelVersionId: number }[]
+                | undefined;
+              if (!fileResources?.length) return exifResources;
+              if (!exifResources?.length) return fileResources;
+              const merged = [...fileResources];
+              for (const resource of exifResources) {
+                if (!merged.some((r) => r.modelVersionId === resource.modelVersionId)) {
+                  merged.push(resource);
+                }
+              }
+              return merged;
+            })();
+            // Cast: TS cannot pair each union member's `type` with its own `metadata` through the spread.
+            const processing = {
+              ...data,
               generationWorkflowId,
               generatedOutput,
-              mediaType,
-              audioMetadata,
-            }) => {
-              const asAudio = musicEnabled && mediaType === 'audio';
-              let data: PreprocessFileReturnType | null;
-              try {
-                data = await preprocessFile(file, {
-                  allowAnimatedWebP: currentUser?.isModerator,
-                  asAudio,
-                });
-              } catch (e: any) {
-                data = null;
-                if (isReadFailure(e) && onUnreadableRef.current?.(file)) return null;
-                showErrorNotification({
-                  title: `Error: ${file.name}`,
-                  error: e instanceof Error ? e : { message: e },
-                  autoClose: 6000,
-                });
-              }
-              if (!data) return null;
-              if (data.type === 'audio' && !asAudio) {
-                URL.revokeObjectURL(data.objectUrl);
-                showErrorNotification({
-                  title: `Error: ${file.name}`,
-                  error: new Error('Audio uploads are not supported yet.'),
-                  autoClose: 6000,
-                });
-                return null;
-              }
-              // A generated video's file carries the worker's ComfyUI graph, whose Model path and
-              // engine would override the generator's meta and fail the on-site check. The
-              // generator's meta drops empty arrays, so a job with no resources (e.g. an
-              // interpolated video) has no civitaiResources: the workflow id marks it as generated.
-              const isOnSiteVideo =
-                data.type === 'video' && (!!fileMeta?.civitaiResources || !!generationWorkflowId);
-              const embeddedMeta = isOnSiteVideo ? undefined : data.meta;
-              // Merge civitaiResources arrays by modelVersionId instead of overwriting
-              const mergedCivitaiResources = (() => {
-                const fileResources = fileMeta?.civitaiResources as
-                  | { modelVersionId: number }[]
-                  | undefined;
-                const exifResources = embeddedMeta?.civitaiResources as
-                  | { modelVersionId: number }[]
-                  | undefined;
-                if (!fileResources?.length) return exifResources;
-                if (!exifResources?.length) return fileResources;
-                const merged = [...fileResources];
-                for (const resource of exifResources) {
-                  if (!merged.some((r) => r.modelVersionId === resource.modelVersionId)) {
-                    merged.push(resource);
-                  }
-                }
-                return merged;
-              })();
-              // Cast: TS cannot pair each union member's `type` with its own `metadata` through the spread.
-              const processing = {
-                ...data,
-                generationWorkflowId,
-                generatedOutput,
-                meta: {
-                  ...fileMeta,
-                  ...embeddedMeta,
-                  ...(mergedCivitaiResources ? { civitaiResources: mergedCivitaiResources } : {}),
-                },
-                file,
-              } as ProcessingFile;
-              if (processing.type === 'audio' && audioMetadata)
-                processing.metadata = { ...processing.metadata, ...audioMetadata };
-              const meta = embeddedMeta;
+              meta: {
+                ...fileMeta,
+                ...embeddedMeta,
+                ...(mergedCivitaiResources ? { civitaiResources: mergedCivitaiResources } : {}),
+              },
+              file,
+            } as ProcessingFile;
+            const meta = embeddedMeta;
 
-              if (meta) {
-                const audit = auditPostImageMeta(meta, false);
-                if (audit.blockedFor.length) processing.blockedFor = audit.blockedFor.join(',');
-              }
-
-              // An oversized image comfy graph was already dropped by preprocessImage.
-              if (data.type === 'video') {
-                const { metadata } = data;
-                if (metadata.duration && metadata.duration > uploadSettings.maxVideoDuration)
-                  throw new Error(
-                    `Video duration cannot be longer than ${uploadSettings.maxVideoDuration} seconds. Please trim your video and try again.`
-                  );
-                if (
-                  metadata.width > uploadSettings.maxVideoDimensions ||
-                  metadata.height > uploadSettings.maxVideoDimensions
-                )
-                  throw new Error(
-                    `Videos cannot be larger than ${uploadSettings.maxVideoDimensions}px from either side. Please resize your image or video and try again.`
-                  );
-              }
-              return processing;
+            if (meta) {
+              const audit = auditPostImageMeta(meta, false);
+              if (audit.blockedFor.length) processing.blockedFor = audit.blockedFor.join(',');
             }
-          )
+
+            // An oversized image comfy graph was already dropped by preprocessImage.
+            if (data.type === 'video') {
+              const { metadata } = data;
+              if (metadata.duration && metadata.duration > uploadSettings.maxVideoDuration)
+                throw new Error(
+                  `Video duration cannot be longer than ${uploadSettings.maxVideoDuration} seconds. Please trim your video and try again.`
+                );
+              if (
+                metadata.width > uploadSettings.maxVideoDimensions ||
+                metadata.height > uploadSettings.maxVideoDimensions
+              )
+                throw new Error(
+                  `Videos cannot be larger than ${uploadSettings.maxVideoDimensions}px from either side. Please resize your image or video and try again.`
+                );
+            }
+            return processing;
+          })
         )
       ).filter(isDefined);
 
       setError(undefined);
 
       // begin uploads
+      const reservedIndex = new Map(sliced.map((item) => [item.file, item.index]));
       const jobs: UploadJob[] = [];
       for (const [i, processing] of mapped.entries()) {
-        const index = start + i;
+        const index = reservedIndex.get(processing.file) ?? start + i;
         if (!!processing.blockedFor) {
           const { file, ...data } = processing;
           onCompleteRef.current?.(
@@ -412,6 +387,16 @@ export function useMediaUpload<TContext extends Record<string, unknown>>({
   }
   // #endregion
 
+  /**
+   * Takes `n` positions after everything added so far, for a pick whose items are not all uploaded
+   * here (a song is added by the server); returns the first.
+   */
+  function reserveIndices(n: number) {
+    const first = Math.max(count, lastIndexRef.current) + 1;
+    lastIndexRef.current = first + n - 1;
+    return first;
+  }
+
   // #region [progress]
   const progress = files.reduce((acc, value) => (acc += value.progress), 0) / files.length;
   const timeoutRef = useRef<NodeJS.Timeout>();
@@ -432,6 +417,7 @@ export function useMediaUpload<TContext extends Record<string, unknown>>({
     remaining,
     reserved,
     upload: processFiles,
+    reserveIndices,
     error,
     files,
     progress,

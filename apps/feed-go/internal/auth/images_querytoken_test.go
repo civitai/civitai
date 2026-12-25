@@ -41,6 +41,7 @@ func checkImagesWith(t *testing.T, r *Resolver, opts ImagesOptions, target strin
 	if err != nil && (kv.User != nil || kv.Full) {
 		t.Fatalf("a fallback carries a viewer: %+v", kv)
 	}
+	checkViewerModerator(t, kv.User, want.mod)
 	// What is logged of a fallback is its error text: never a key, or a key's hash.
 	if err != nil {
 		for _, key := range []string{"k-full", "k-read", "k-unknown", "github:x", "orch-service-token", nodeHash("k-full"), nodeHash("k-unknown")} {
@@ -77,7 +78,7 @@ func TestImagesQueryTokenSwitchOn(t *testing.T) {
 		{"a ReadOnly key: its user, neither view", images + "&token=k-read", nil, imagesWant{id: 52}, "scoped", 1},
 		{"a MediaRead key: its user, neither view", images + "&token=k-images", nil, imagesWant{id: 53}, "scoped", 1},
 		{"a full-scope System key: not a personal key", images + "&token=k-system", nil, imagesWant{id: 55}, "scoped", 1},
-		{"a moderator's ReadOnly key: the header path's hand-back", images + "&token=k-mod", nil, imagesWant{reason: "v1-images-key-scoped-moderator"}, "scoped", 1},
+		{"a moderator's ReadOnly key: its user, the moderator flag withheld", images + "&token=k-mod", nil, imagesWant{id: 54}, "scoped", 1},
 		{"a banned user's full key: signed out", images + "&token=k-banned", nil, imagesWant{}, "full", 1},
 		{"a client-credentials key: signed out", images + "&token=k-cc", nil, imagesWant{}, "scoped", 1},
 		{"a key and a session cookie: the bearer wins, the cookie is not read", images + "&token=k-full", [][2]string{cookie}, imagesWant{id: 51, full: true}, "full", 1},

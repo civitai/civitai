@@ -33,3 +33,12 @@ export const HOME_BLOCK_PRIORITY_ITEMS = 4;
 export function isHomeBlockPriorityItem(blockPriority: boolean | undefined, index: number) {
   return !!blockPriority && index < HOME_BLOCK_PRIORITY_ITEMS;
 }
+
+/**
+ * How many home blocks to mount: the first block of cards and at least two blocks up front, then
+ * one more each time the reader nears the end (`nearBlocks`). Mounting every block at once loads
+ * all their cards and images before the first scroll, which stalls a phone.
+ */
+export function homeBlocksToMount(nearBlocks: number, priorityBlockIndex: number) {
+  return Math.max(nearBlocks, priorityBlockIndex + 1, 2);
+}

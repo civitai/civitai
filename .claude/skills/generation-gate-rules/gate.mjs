@@ -10,8 +10,7 @@ import * as gatesModule from '../../../src/shared/generation/gates.ts';
 
 // Under tsx the repo's TypeScript loads as CommonJS, whose exports sit on `default`.
 const { baseModelsOfEcosystem, getBaseModel } = basemodel2Module.default ?? basemodel2Module;
-const { legacyEcosystemsOf, targetBaseModels, UNGATEABLE_BASE_MODELS } =
-  gatesModule.default ?? gatesModule;
+const { legacyEcosystemsOf, targetBaseModels } = gatesModule.default ?? gatesModule;
 
 const OWNED_RULE_PREFIX = 'onboard-';
 export const isOwnedRule = (rule) => rule.id.startsWith(OWNED_RULE_PREFIX);
@@ -102,17 +101,13 @@ export function gateTarget(flags) {
     baseModels = baseModelsOfEcosystem(key);
     if (!baseModels.length)
       throw new Error(
-        `ecosystem ${key} names no base model in the catalogue (case-sensitive; re-render data.ts?)`
+        `ecosystem ${key} names no base model in the catalogue (case-sensitive; is it in data.ts?)`
       );
     ruleKey = `eco-${key}`;
   } else {
     const key = flags['base-model'];
     if (!getBaseModel(key))
-      throw new Error(`no base model "${key}" in the catalogue (re-render data.ts?)`);
-    if (UNGATEABLE_BASE_MODELS.has(key))
-      throw new Error(
-        `${key}'s checkpoints are still filed under their source's label, so a rule on it matches nothing. Gate them with --version.`
-      );
+      throw new Error(`no base model "${key}" in the catalogue (is it in data.ts?)`);
     baseModels = [key];
     ruleKey = `bm-${key.replace(/[^A-Za-z0-9.]+/g, '-')}`;
   }

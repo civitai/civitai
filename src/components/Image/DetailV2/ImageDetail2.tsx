@@ -147,7 +147,6 @@ import { RemixMenu, isRemixMenuVisible } from '~/components/Image/Remix/RemixMen
 import { useRemixTrayClearanceRef } from '~/store/remix-tray-clearance.store';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { ClientOnlySection } from '~/components/ClientOnlySection/ClientOnlySection';
-import { isSongDetail } from '~/components/Music/SongDetail/SongDetailStage';
 import { SongContextMenu } from '~/components/Music/SongContextMenu';
 import { songTitle } from '~/server/services/audio-scan/song-title';
 import { songPageMeta } from '~/components/Music/SongDetail/song-page-meta';
@@ -461,7 +460,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   // Only `image.get` carries it; a feed item never does.
   const deleteAfterReview = 'deleteAfterReview' in image && !!image.deleteAfterReview;
   const canRemix = isRemixMenuVisible(image);
-  const isSong = isSongDetail(image, features);
+  const isSong = image.type === 'audio';
   const downloadTitle = isSong ? songTitle(image.metadata) : undefined;
 
   const IconChevron = !active ? IconChevronUp : IconChevronDown;
@@ -895,6 +894,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           connect={connect}
                           onSettle={handleSettle}
                           loop={!storyline.active}
+                          seamlessLoopVideos
                           {...navigation}
                         />
                         <StorylineStageOverlay

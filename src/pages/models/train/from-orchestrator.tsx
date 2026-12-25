@@ -44,7 +44,6 @@ import {
 } from '~/server/services/training-data-share.service';
 import { OnboardingSteps } from '~/server/common/enums';
 import { getConsumerBlobId } from '~/shared/orchestrator/blob-url';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import type { Session } from '~/types/session';
 import { TrainingStatus } from '~/shared/utils/prisma/enums';
 import { orchestratorMediaTransmitter } from '~/store/post-image-transmitter.store';
@@ -505,7 +504,7 @@ function PrepareModel({
         id: modelVersionId,
         modelId,
         name: versionName,
-        baseModel: baseModel as BaseModel,
+        baseModel,
         trainingStatus: TrainingStatus.Approved,
       });
       await router.replace(wizardUrl(target, modelId, modelVersionId, 2));

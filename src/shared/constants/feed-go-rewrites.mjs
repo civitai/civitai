@@ -24,6 +24,16 @@ export const FEED_GO_REWRITE_PROCEDURES = [
   'user.checkNotifications',
   'user.getEngagedModelsByIds',
   'placement.getSpace',
+  'system.getLiveNow',
+  'system.getSiteStatus',
+  'bug.getLatest',
+  'chat.getUnreadCount',
+  'announcement.getDismissedAnnouncements',
+  'placement.getFreeStanding',
+  'user.getSearchHydration',
+  'entityCollaborator.get',
+  'auction.getAll',
+  'model.getAssociatedResourcesCardData',
 ];
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);

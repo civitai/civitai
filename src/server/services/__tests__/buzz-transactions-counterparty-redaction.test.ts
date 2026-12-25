@@ -161,4 +161,19 @@ describe('buzz transaction views omit the user who triggered a reward', () => {
     expect(purchase[extIdColumn]).toBe(PURCHASE_EXT_ID);
     expect(lines.join('\n')).not.toContain(String(TRIGGERING_USER_ID));
   });
+
+  it('hides who placed a paid-out placement and keeps the image it links to', async () => {
+    const { redactTransactionCounterparty } = await import(
+      '~/server/services/buzz-transaction-redaction'
+    );
+    const row = {
+      type: TransactionType.Fee,
+      details: { entityType: 'Image', entityId: 99, placerId: 20, heldAt: 1 },
+    };
+    expect(redactTransactionCounterparty(row).details).toEqual({
+      entityType: 'Image',
+      entityId: 99,
+      heldAt: 1,
+    });
+  });
 });

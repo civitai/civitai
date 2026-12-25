@@ -7,8 +7,7 @@ import { getDisplayName } from '~/utils/string-helpers';
 import { useFiltersContext } from '~/providers/FiltersProvider';
 import { useCallback } from 'react';
 import { BountyStatus } from '~/server/common/enums';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
-import { activeBaseModels } from '~/shared/constants/basemodel.constants';
+import { getSelectableBaseModels } from '@civitai/shared/basemodel2';
 import { useIsMobile } from '~/hooks/useIsMobile';
 import { PeriodFilter } from '~/components/Filters';
 import { fitDropdownStyle, fitPopoverMiddlewares } from '~/components/Filters/fitPopover';
@@ -16,6 +15,8 @@ import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import { FilterButton } from '~/components/Buttons/FilterButton';
 import { FilterChip } from '~/components/Filters/FilterChip';
+
+const activeBaseModels = getSelectableBaseModels().map((b) => b.key);
 
 const supportsBaseModel = [
   BountyType.ModelCreation,
@@ -150,14 +151,12 @@ export function BountyFiltersDropdown({ ...buttonProps }: Props) {
           />
           <Chip.Group
             value={mergedFilters.baseModels ?? []}
-            onChange={(baseModels: string[]) =>
-              patchPending({ baseModels: baseModels as BaseModel[] })
-            }
+            onChange={(baseModels: string[]) => patchPending({ baseModels })}
             multiple
           >
             <Group gap={8}>
-              {activeBaseModels.map((baseModel, index) => (
-                <FilterChip key={index} value={baseModel}>
+              {activeBaseModels.map((baseModel) => (
+                <FilterChip key={baseModel} value={baseModel}>
                   <span>{baseModel}</span>
                 </FilterChip>
               ))}

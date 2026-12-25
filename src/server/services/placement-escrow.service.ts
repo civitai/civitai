@@ -956,6 +956,7 @@ async function payOutPlacement(placement: PlacementRow) {
 
   const payFromEscrow = (kind: PlacementTransactionKind, toAccountId: number, amount: number) =>
     runLeg(placement.id, kind, amount, async (externalTransactionId, payAmount) => {
+      const { description, details } = placementLedgerEntry(kind, placement);
       const { transactionId } = await createBuzzTransaction(
         {
           amount: payAmount,
@@ -964,7 +965,13 @@ async function payOutPlacement(placement: PlacementRow) {
           toAccountId,
           toAccountType: spendType,
           type: TransactionType.Fee,
-          ...placementLedgerEntry(kind, placement),
+          description,
+          // Who paid and when: Creator Program netting reads both (`PLACEMENT_PAYOUT_SQL`).
+          details: {
+            ...details,
+            placerId: placement.placerId,
+            heldAt: Math.floor(placement.createdAt.getTime() / 1000),
+          },
           externalTransactionId,
         },
         BUZZ_CALL_OPTIONS

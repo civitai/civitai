@@ -279,8 +279,6 @@ type Request struct {
 	// ViewerID is the signed-in session's user (never a moderator, an API key's user or a banned
 	// session: the server hands those back).
 	ViewerID int
-	// Music is the viewer's `music` flag (ctx.features.music).
-	Music bool
 	// Mask is the filter maskProfanityInHtml masks with; nil is masking off.
 	Mask *profanity.Filter
 	// Now is the instant the answer is computed at (clock.Now), for ShowcaseMayBeLive.

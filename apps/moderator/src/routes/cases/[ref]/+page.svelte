@@ -13,12 +13,15 @@
   import { enhance } from '$app/forms';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { RESOLUTION_REASONS } from '@civitai/shared/resolution-reasons';
+  import DueBadge from '$lib/components/DueBadge.svelte';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import RulingForm from '$lib/components/RulingForm.svelte';
   import CdnOrRetractedMedia from '$lib/components/image-queue/CdnOrRetractedMedia.svelte';
   import { dateTime as when, LINK_CLASS } from '$lib/format';
   import { TAKEDOWN_RULING_CHOICES } from '$lib/ruling-choices';
   import type { ActionData, PageData } from './$types';
+  import CaseSteps from './CaseSteps.svelte';
+  import RelatedCases from './RelatedCases.svelte';
   import TargetRemoval from './TargetRemoval.svelte';
   import ValidityRuling from './ValidityRuling.svelte';
 
@@ -26,9 +29,9 @@
   const view = $derived(data.takedownView);
   const showCopy = $derived(!!view?.copyVerdicts);
   const columns = $derived(4 + (view ? 1 : 0) + (showCopy ? 1 : 0));
-  let busy = $state<number | 'case' | null>(null);
+  let busy = $state<number | 'case' | 'link' | null>(null);
   const submitFor =
-    (key: number | 'case'): SubmitFunction =>
+    (key: number | 'case' | 'link'): SubmitFunction =>
     () => {
       busy = key;
       return async ({ update }) => {
@@ -44,6 +47,7 @@
   // A failure naming a target shows in its row; one that can't (an unreadable form) shows above the table.
   const VERDICT_SCOPES = ['verdict', 'retryLabel'];
   const REMOVAL_SCOPES = ['recordRemoval', 'clearRemoval'];
+  const LINK_SCOPES = ['linkCase', 'unlinkCase'];
   const VALIDITY_SCOPES = ['recordValidity', 'clearValidity'];
   const rowError = (targetId: number, scopes: string[]) =>
     form &&
@@ -53,6 +57,8 @@
     scopes.includes(String(form.scope))
       ? String(form.error)
       : null;
+  const scopeError = (scopes: string[]) =>
+    form && 'error' in form && scopes.includes(String(form.scope)) ? String(form.error) : null;
   const reasonLabel = (verdict: keyof typeof VERDICT_TEXT, reason: string) =>
     RESOLUTION_REASONS.takedown[verdict].find((r) => r.value === reason)?.label ?? reason;
   const c = $derived(data.detail);
@@ -71,73 +77,99 @@
   {#if data.storeError}
     <ErrorAlert message={data.storeError} />
   {:else if c}
-    <section class="{PANEL} space-y-2 text-sm">
-      <div class="flex flex-wrap items-center gap-2">
-        <span class="text-white">{c.title ?? c.process}</span>
-        <Badge variant="outline">{c.state.label}</Badge>
-        {#if c.minor}<Badge variant="destructive">minor</Badge>{/if}
-        {#if c.isTest}<Badge variant="secondary">test</Badge>{/if}
-        {#if c.imported}<Badge variant="secondary">imported</Badge>{/if}
-      </div>
-      <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-dark-0">
-        <dt class="text-dark-2">Received</dt><dd>{when(c.receivedAt)}</dd>
-        <dt class="text-dark-2">Valid</dt>
-        <dd>
-          {when(c.validAt)}
-          {#if c.validAt}<code class="ml-1 text-xs text-dark-2">{isoUtc(c.validAt)}</code>{/if}
-        </dd>
-        {#if view}
-          <dd class="col-start-2">
-            {#if form && 'error' in form && VALIDITY_SCOPES.includes(String(form.scope))}
-              <ErrorAlert message={String(form.error)} />
-            {/if}
-            <ValidityRuling
-              validAt={c.validAt}
-              enhancer={submitFor('case')}
-              busy={busy === 'case'}
-              disabled={busy !== null}
-            />
-          </dd>
-        {/if}
-        <dt class="text-dark-2">Due</dt><dd>{when(c.dueAt)}</dd>
-        {#if c.restoreWindow}
-          <dt class="text-dark-2">Restore window</dt>
-          <dd>{when(c.restoreWindow.earliest)} to {when(c.restoreWindow.latest)}</dd>
-        {/if}
-        <dt class="text-dark-2">Decision</dt>
-        <dd>{c.decision ? `${caseDecisionLabel(c.decision)}, ${when(c.decisionAt)}` : 'none yet'}</dd>
-        {#if c.lateInfoEventId}
-          <dt class="text-amber-400">New information</dt>
-          <dd class="space-y-1.5">
-            <p>
-              A party sent something after the Decision.
-              {c.pii ? 'It is in the timeline below.' : 'Reading it needs the cases.pii grant.'} To act
-              on it, reopen the case from <a class={LINK_CLASS} href="/cases">the case list</a>.
-            </p>
-            {#if data.grants['cases.act'] && c.pii}
-              <form method="POST" action="?/reviewLateInfo" use:enhance={submitFor('case')}>
-                <input type="hidden" name="seen" value={c.lateInfoEventId} />
-                <Button type="submit" size="xs" variant="outline" disabled={busy !== null}
-                  >{busy === 'case' ? 'Saving…' : 'Reviewed, the Decision stands'}</Button
-                >
-              </form>
-            {/if}
-          </dd>
-        {/if}
-        {#if form && 'error' in form && form.scope === 'reviewLateInfo'}
-          <dd class="col-start-2"><ErrorAlert message={String(form.error)} /></dd>
-        {/if}
-        {#if c.relatedCaseRef}
-          <dt class="text-dark-2">Possible duplicate</dt>
+    <!-- Remounted per case: a related-case link stays on this route, and typed text must not follow. -->
+    {#key c.ref}
+      <section class="{PANEL} space-y-2 text-sm">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-white">{c.title ?? c.process}</span>
+          <Badge variant="outline">{c.state.label}</Badge>
+          {#if c.minor}<Badge variant="destructive">minor</Badge>{/if}
+          {#if c.isTest}<Badge variant="secondary">test</Badge>{/if}
+          {#if c.imported}<Badge variant="secondary">imported</Badge>{/if}
+        </div>
+        <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-dark-0">
+          <dt class="text-dark-2">Received</dt><dd>{when(c.receivedAt)}</dd>
+          <dt class="text-dark-2">Valid</dt>
           <dd>
-            <a class={LINK_CLASS} href="/cases/{c.relatedCaseRef}" data-sveltekit-preload-data="off"
-              >{c.relatedCaseRef}</a
-            >
-            {#if c.pii}<span class="text-dark-2">(same email and item, email unverified)</span>{/if}
+            {when(c.validAt)}
+            {#if c.validAt}<code class="ml-1 text-xs text-dark-2">{isoUtc(c.validAt)}</code>{/if}
           </dd>
-        {/if}
-      </dl>
-    </section>
+          {#if view}
+            <dd class="col-start-2">
+              {#if scopeError(VALIDITY_SCOPES)}
+                <ErrorAlert message={scopeError(VALIDITY_SCOPES) ?? ''} />
+              {/if}
+              <ValidityRuling
+                validAt={c.validAt}
+                enhancer={submitFor('case')}
+                busy={busy === 'case'}
+                disabled={busy !== null}
+              />
+            </dd>
+          {/if}
+          <dt class="text-dark-2">Due</dt><dd>
+            {when(c.dueAt)}
+            <DueBadge due={c.dueAt} warn={c.warnAt} closed={c.closed} />
+            {#if data.steps?.suitRecorded}Lawsuit recorded, no deadline{/if}
+          </dd>
+          {#if c.restoreWindow}
+            <dt class="text-dark-2">Restore window</dt>
+            <dd>{when(c.restoreWindow.earliest)} to {when(c.restoreWindow.latest)}</dd>
+          {/if}
+          <dt class="text-dark-2">Decision</dt>
+          <dd>{c.decision ? `${caseDecisionLabel(c.decision)}, ${when(c.decisionAt)}` : 'none yet'}</dd>
+          {#if c.lateInfoEventId}
+            <dt class="text-amber-400">New information</dt>
+            <dd class="space-y-1.5">
+              <p>
+                A party sent something after the Decision.
+                {c.pii ? 'It is in the timeline below.' : 'Reading it needs the cases.pii grant.'} To act
+                on it, undo the step that made the Decision, or, if no step did, reopen the case from
+                <a class={LINK_CLASS} href="/cases">the case list</a>.
+              </p>
+              {#if data.grants['cases.act'] && c.pii}
+                <form method="POST" action="?/reviewLateInfo" use:enhance={submitFor('case')}>
+                  <input type="hidden" name="seen" value={c.lateInfoEventId} />
+                  <Button type="submit" size="xs" variant="outline" disabled={busy !== null}
+                    >{busy === 'case' ? 'Saving…' : 'Reviewed, the Decision stands'}</Button
+                  >
+                </form>
+              {/if}
+            </dd>
+          {/if}
+          {#if scopeError(['reviewLateInfo'])}
+            <dd class="col-start-2"><ErrorAlert message={scopeError(['reviewLateInfo']) ?? ''} /></dd>
+          {/if}
+          {#if c.relatedCaseRef}
+            <dt class="text-dark-2">Possible duplicate</dt>
+            <dd>
+              <a class={LINK_CLASS} href="/cases/{c.relatedCaseRef}" data-sveltekit-preload-data="off"
+                >{c.relatedCaseRef}</a
+              >
+              {#if c.pii}<span class="text-dark-2">(same email and item, email unverified)</span>{/if}
+            </dd>
+          {/if}
+          {#if c.linkedCases.length || data.grants['cases.act']}
+            <dt class="text-dark-2">Related cases</dt>
+            <dd class="space-y-2">
+              {#if scopeError(LINK_SCOPES)}
+                <ErrorAlert message={scopeError(LINK_SCOPES) ?? ''} />
+              {/if}
+              <RelatedCases
+                linked={c.linkedCases}
+                canAct={!!data.grants['cases.act']}
+                enhancer={submitFor('link')}
+                disabled={busy !== null}
+              />
+            </dd>
+          {/if}
+        </dl>
+      </section>
+
+      {#if data.steps}
+        <CaseSteps view={data.steps} targets={c.targets} {form} />
+      {/if}
+    {/key}
 
     <section class="{PANEL} space-y-2 text-sm">
       <h2 class="font-semibold text-white">Submitted</h2>
@@ -361,7 +393,9 @@
         {#each c.timeline as e (e.id)}
           <li>
             <span class="text-dark-2">{when(e.at)}</span>
-            {e.type}{e.actorId ? ` by ${e.actorId}` : ''}
+            {e.type}{'subject' in e && e.subject ? ` (${e.subject})` : ''}{e.actorId
+              ? ` by ${e.actorId}`
+              : ''}
             {#if 'enteredAt' in e && e.enteredAt}
               <span class="text-dark-2">
                 for <code>{e.enteredAt}</code>{e.backdated ? ' (backdated)' : ''}

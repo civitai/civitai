@@ -1407,8 +1407,11 @@ approval**, never on a git push:
      `useAgentReviewApproveGate` / `AgentReviewApproveNotice` in
      `components/Apps/AgentReviewApproveGate.tsx`, used by `ReviewActionBar`): Approve is refused
      while the newest agent review report is running, and otherwise needs a typed override reason
-     unless the newest report completed with every analysis producing a result (so a failed,
-     cost-capped or errored-analysis newest report needs one, as does no report at all).
+     unless the newest report completed with every analysis and the impersonation check producing a
+     result and no finding rated medium or worse, or unrated (so a failed, cost-capped or errored-analysis newest report needs
+     one, as does no report at all). The impersonation check writes its result after the report
+     completes, so Approve also waits for it, for up to `IMPERSONATION_CHECK_WAIT_MINUTES`; after
+     that, or if the check failed, a reason is needed. This holds for every approver, the app's owner included.
      The gate is read again when the approve takes its claim, under the per-app lock an agent
      review start also takes, and a start refuses while that claim is live. The reason is stored in
      `app_block_publish_requests.agent_review_override_reason` (never in

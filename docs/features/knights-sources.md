@@ -100,8 +100,9 @@ built-in `default` while none is saved. Fields: `hiddenCheckRate` (0-1, default 
 `hiddenCheckProbationShare` (0-1, default 0: 0 serves no probation checks, takes in no agreement verdicts and pauses their
 promotion; checks already promoted keep serving), and the booleans `inquisitorQueue` (default off: the
 switch for the whole [in-game inquisitor](knights-inquisitor.md) feature and for mod-confirmed skill checks; agreement skill
-checks serve either way), `skillCheckServeJudged` (default off: a player may be
-served a mod-confirmed check on an image they already judged or answered as an Acolyte), `yesNoPlayerDefault` (default off:
+checks serve either way), `skillCheckServeJudged` (default off: a Knight may be
+served a skill check on an image they already judged or answered as an Acolyte, and the same check again once a level has no
+new ones for them, see [hidden checks](knights-hidden-checks-and-smites.md)), `yesNoPlayerDefault` (default off:
 whether a player who never set the questions switch in Knights settings gets yes/no questions), `apprenticeSmites` (default on),
 `restrictDownRating` (default on: a consensus more than one level below the image's level goes to the Inquisitors as `pushed-down`),
 and the kill switches `shopDisabled`, `conversionDisabled` and `signalsDisabled` ([live updates](knights-live-updates.md)), each
@@ -127,7 +128,7 @@ The two kill switches follow the same rule, so a store outage never flips the sh
 
 The moderator Config page (`/knights-of-new-order/config`) is one column: the queue counts and the last change, then cards for
 Queue intake (switch, both rates, the open-item cap, the restricted backlog), Yes/no questions (the yes/no share and `yesNoPlayerDefault`), Paladin tag
-review, Skill checks & smites (the in-game inquisitor queue, the skill check rate, checks on images already seen, the probation share
+review, Skill checks & smites (the in-game inquisitor queue, the skill check rate, repeat checks and images already seen, the probation share
 and Acolyte wrong-answer smites), [Knights vote limits](knights-vote-limits.md#editing-on-the-moderator-config-page), and last the
 "Shop and conversion" danger-zone card. Each setting with a Knights default carries a "Default (…)" or "Custom" badge that names the built-in default
 from `KNIGHTS_GAME_SETTINGS` (its tooltip: Knights' built-in default, used while nothing is saved here); number boxes show the same

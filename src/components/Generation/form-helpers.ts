@@ -63,5 +63,6 @@ export function toResourceData(r: GenerationResourceValue): ResourceData {
       : r.turbo && { samplingMode: 'turbo' as const }),
     ...(r.recommendedSettings && { recommendedSettings: r.recommendedSettings }),
     trainedWords: r.trainedWords && r.trainedWords.length > 0 ? r.trainedWords : undefined,
+    ...(r.fileId != null && { fileId: r.fileId }),
   };
 }

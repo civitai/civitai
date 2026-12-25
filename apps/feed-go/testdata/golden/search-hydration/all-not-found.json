@@ -1,0 +1,36 @@
+{
+  "name": "all-not-found",
+  "procedure": "user.getSearchHydration",
+  "input": {
+    "ids": [
+      61,
+      62
+    ]
+  },
+  "redis": {
+    "packed:caches:profile-pictures:v5:61": {
+      "value": {
+        "userId": 61,
+        "notFound": true,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gADpnVzZXJJZD2obm90Rm91bmTDqGNhY2hlZEF01v9rK9Pg"
+    },
+    "packed:caches:profile-pictures:v5:62": {
+      "value": {
+        "userId": 62,
+        "notFound": true,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gADpnVzZXJJZD6obm90Rm91bmTDqGNhY2hlZEF01v9rK9Pg"
+    }
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"profilePictures\":{}}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"profilePictures\\\":1},{}]\"}}"
+  }
+}

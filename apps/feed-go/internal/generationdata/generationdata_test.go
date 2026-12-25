@@ -442,7 +442,7 @@ func newEnv() *env {
 				"baseModel", "SDXL 1.0", "poi", false, "minor", false),
 		}, "cachedAt", 1.0),
 		prefs: &prefs{ok: true},
-		req: Request{ImageID: image, ViewerID: viewer, Music: true,
+		req: Request{ImageID: image, ViewerID: viewer,
 			ShowSfwFace: func() (bool, error) { return true, nil }},
 	}
 }
@@ -624,7 +624,7 @@ func TestServeHandBacks(t *testing.T) {
 // A KeyUser (an API key that is not a full-scope personal key) is read with neither the owner's nor the
 // moderator's view, as getImageGenerationData reads ownerOrModeratorViewer(ctx) undefined:
 //   - the visibility statement with no viewer (its signed-out shape, every userId argument nil), never
-//     the owner's, under the user's own music flag;
+//     the owner's;
 //   - no owner block check: the blocked-by list is never read, so a missing, failing or blocking list
 //     changes nothing;
 //   - the media rule without the owner's exemption: the key's own image outside the cap is handed back
@@ -644,18 +644,6 @@ func TestServeKeyUser(t *testing.T) {
 	}
 	if owner, signedOut := visibility(e); owner != 0 || signedOut != 1 || e.prefs.n != 0 {
 		t.Errorf("a key user: owner statements %d, no-viewer statements %d, prefs reads %d; want 0, 1, 0", owner, signedOut, e.prefs.n)
-	}
-	// The music flag still decides the songs clause (off: the clause with no owner exception).
-	e = newEnv()
-	e.req.KeyUser, e.req.Music = true, false
-	if _, err := e.serve(t); err != nil || e.sent(` AND i."type" != 'audio'`) != 1 || e.sent(`(i."type" != 'audio' OR`) != 0 {
-		t.Errorf("a key user, music off: %v, songs clauses %d / %d; want served, 1 and 0", err,
-			e.sent(` AND i."type" != 'audio'`), e.sent(`(i."type" != 'audio' OR`))
-	}
-	e = newEnv()
-	e.req.KeyUser = true
-	if _, err := e.serve(t); err != nil || e.sent(`i."type" != 'audio'`) != 0 {
-		t.Errorf("a key user, music on: %v; want no songs clause", err)
 	}
 	// Control: a session on the same image reads the owner's statement and the list.
 	e = newEnv()

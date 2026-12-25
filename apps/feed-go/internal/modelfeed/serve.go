@@ -194,8 +194,6 @@ type Viewer struct {
 	ID          int
 	Username    string
 	IsModerator bool
-	// CanSeeSongs is Node's canSeeSongs: a moderator, or the `music` flag is on for the viewer.
-	CanSeeSongs bool
 	// KeyUser: the viewer is an API key's user read without the owner's view (credentialViews: any key
 	// but a full-scope personal one; withModeratorRightsFor has already cleared IsModerator). As
 	// getModelsFeed reads such a key (modelFeedQueryOptions' `heldViewer: isSessionOrFullUserKey(ctx)`,
@@ -697,6 +695,15 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		Availability: in.Availability, SupportsGeneration: in.SupportsGeneration, FeaturedModelIDs: featuredIDs,
 		Pending: in.Pending, PoiOnly: in.PoiOnly, MinorOnly: in.MinorOnly,
 		PriceMin: in.PriceMin, PriceMax: in.PriceMax, Downloadable: in.Downloadable, NameQuery: in.NameQuery,
+		DownloadDisabled: in.DownloadDisabled, ModelVersionIDs: in.ModelVersionIDs,
+		// `needsReview && sessionUser?.isModerator`: anyone else's adds nothing.
+		NeedsReview: in.NeedsReview && isMod,
+		Statuses:    moderatorStatuses(in.Status, isMod),
+	}
+	// `hasDraftModels`: a status list naming Draft reads the page as `pending` (the level clause only;
+	// the image read stays on `input.pending`), whoever the viewer is, as getModelsRaw does.
+	if slices.Contains(in.Status, "Draft") {
+		q.Pending = true
 	}
 	q.Cursor, q.MergeCursor = parsePageCursor(cursor)
 	// getModelsRaw's `ownerView` (modelFeedQueryOptions' heldViewer): false for a key user.
@@ -770,7 +777,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 	phase.SetInt(tracing.AttrItems, len(rows))
 	items := make([]*feedItem, 0, len(rows))
 	for i := range rows {
-		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, hidePrivateModels, face); it != nil {
+		if it := buildFeedItem(&rows[i], in, raw, hy, gates, showSfwFace, hidePrivateModels, len(q.Statuses) > 0, face); it != nil {
 			items = append(items, it)
 		}
 	}
@@ -780,6 +787,20 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		return nil, err
 	}
 	return out, nil
+}
+
+// moderatorStatuses is getModelsRaw's status filter: a moderator's non-empty `status` list, with
+// UnpublishedViolation added beside Unpublished (`status.push(ModelStatus.UnpublishedViolation)`);
+// nil for anyone else or no list, which keeps the page on Published models.
+func moderatorStatuses(status []string, isMod bool) []string {
+	if !isMod || len(status) == 0 {
+		return nil
+	}
+	out := append([]string(nil), status...)
+	if slices.Contains(out, "Unpublished") {
+		out = append(out, "UnpublishedViolation")
+	}
+	return out
 }
 
 // resolveAddons is applyAddonExclusions over the level the request is served at: the poi and minor
@@ -870,8 +891,10 @@ func paidAccessGates(ctx context.Context, db Querier, modelIDs []int) (map[int]*
 // buildFeedItem is getModelsRaw's per-row transform: the face, the visible versions, the selection
 // filters and the excluded-tag drop. nil = the row is left out.
 //
-// face is the served face's options: red is the site (modelFaceSite of the board color).
-func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, gates map[int]*paidGate, showSfwFace, hidePrivate bool, face faceOptions) *feedItem {
+// face is the served face's options: red is the site (modelFaceSite of the board color). anyStatus is
+// isCardVisibleVersion's (`!!sessionUser?.isModerator && !!status?.length`): a version of any status
+// may be shown; otherwise only Published ones.
+func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, gates map[int]*paidGate, showSfwFace, hidePrivate, anyStatus bool, face faceOptions) *feedItem {
 	data, ok := hy.Data[r.ID]
 	if !ok {
 		return nil
@@ -887,8 +910,8 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 	}
 	var versions []superjson.Object
 	for _, v := range data.Versions {
-		// `!isModerator || !status?.length` (status is not ported): Published only.
-		if s, _ := recField(v, "status").(string); s != "Published" {
+		// `if (!anyStatus && version.status !== ModelStatus.Published) return false`.
+		if s, _ := recField(v, "status").(string); !anyStatus && s != "Published" {
 			continue
 		}
 		level, _ := hydrate.Int(recField(v, "nsfwLevel"))
@@ -927,6 +950,17 @@ func buildFeedItem(r *modelRow, in *Input, raw rawInput, hy *hydrate.ModelPage, 
 		for _, v := range versions {
 			bm, _ := recField(v, "baseModel").(string)
 			if contains(in.BaseModels, bm) {
+				kept = append(kept, v)
+			}
+		}
+		versions = kept
+	}
+	// `if (!!modelVersionIds?.length)`: the card shows only the named versions, after the visibility
+	// filters and the base-model list (so a named version the viewer may not see drops the card).
+	if len(in.ModelVersionIDs) > 0 {
+		kept := versions[:0:0]
+		for _, v := range versions {
+			if id, _ := hydrate.Int(recField(v, "id")); slices.Contains(in.ModelVersionIDs, id) {
 				kept = append(kept, v)
 			}
 		}
@@ -1101,9 +1135,9 @@ func hidden(p metaPrivacy, defaults hydrate.PrivacyDefaults, ownerOrMod, member 
 // finishItems is the rest of getModelsWithImagesAndModelVersions: the showcase images (held for
 // the viewer), the covers, the per-viewer image filters, metric privacy, canGenerate and the wire.
 func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInput, items []*feedItem, hy *hydrate.ModelPage, viewer *Viewer, showSfwFace bool) ([]any, error) {
-	viewerID, isMod, canSeeSongs := 0, false, false
+	viewerID, isMod := 0, false
 	if viewer != nil {
-		viewerID, isMod, canSeeSongs = viewer.ID, viewer.IsModerator, viewer.CanSeeSongs
+		viewerID, isMod = viewer.ID, viewer.IsModerator
 	}
 	// holdExempt (`heldViewer ? user : undefined`): the owner whose own showcase is not held; nobody for
 	// a key user.
@@ -1138,8 +1172,6 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 		if err != nil {
 			return nil, err
 		}
-		// getImagesForModelVersionCache(ids, user): the cache holds songs; this viewer's are dropped.
-		images = hydrate.WithoutHiddenSongs(images, viewerID, canSeeSongs)
 		if !isMod {
 			if levels, err = showcaseHeldLevels(ctx, d.holdGallery(), items); err != nil {
 				return nil, err
@@ -1148,7 +1180,7 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 		}
 	}
 	// sameVersionOnly: `!!input.baseModels?.length || !!input.hidePaid`.
-	covers, err := coverImages(ctx, d, items, images, len(in.BaseModels) > 0 || in.HidePaid)
+	covers, err := coverImages(ctx, d, items, images, len(in.BaseModels) > 0 || in.HidePaid, pickCoverImageID)
 	if err != nil {
 		return nil, err
 	}
@@ -1207,8 +1239,10 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 				}
 			}
 		}
-		// includeDrafts needs `status` (not ported): false.
-		showImageless := (isMod || (viewer != nil && r.UserID == viewerID)) && (in.User != "" || in.Username != "")
+		// `(user?.isModerator || model.user.id === user?.id) && (input.user || input.username ||
+		// includeDrafts)`, includeDrafts being a status list naming Draft.
+		showImageless := (isMod || (viewer != nil && r.UserID == viewerID)) &&
+			(in.User != "" || in.Username != "" || slices.Contains(in.Status, "Draft"))
 		if len(filtered) == 0 && !showImageless {
 			continue
 		}
@@ -1339,8 +1373,8 @@ func holdCovers(covers map[int]superjson.Object, items []*feedItem, levels map[i
 // the replica (the model owner's image on one of the model's versions) and read from that version's
 // cached images. A dangling or foreign id is absent, unless Node's withCommunityCovers could find it
 // (communityCoverGuard).
-func coverImages(ctx context.Context, d *Deps, items []*feedItem, byVersion map[int][]superjson.Object, sameVersionOnly bool) (map[int]superjson.Object, error) {
-	found, pending, err := ownerCovers(ctx, d, items, byVersion, sameVersionOnly)
+func coverImages(ctx context.Context, d *Deps, items []*feedItem, byVersion map[int][]superjson.Object, sameVersionOnly bool, pick func(*feedItem) int) (map[int]superjson.Object, error) {
+	found, pending, err := ownerCovers(ctx, d, items, byVersion, sameVersionOnly, pick)
 	if err != nil {
 		return nil, err
 	}
@@ -1414,11 +1448,11 @@ func communityCoverGuard(ctx context.Context, db Querier, found map[int]superjso
 
 // ownerCovers is getCoverImages up to withCommunityCovers: the covers found on the shown version or
 // as the owner's image on another version, and every chosen cover not on the shown version.
-func ownerCovers(ctx context.Context, d *Deps, items []*feedItem, byVersion map[int][]superjson.Object, sameVersionOnly bool) (map[int]superjson.Object, []coverWant, error) {
+func ownerCovers(ctx context.Context, d *Deps, items []*feedItem, byVersion map[int][]superjson.Object, sameVersionOnly bool, pick func(*feedItem) int) (map[int]superjson.Object, []coverWant, error) {
 	found := map[int]superjson.Object{}
 	var pending []coverWant
 	for _, it := range items {
-		id := pickCoverImageID(it)
+		id := pick(it)
 		if id == 0 {
 			continue
 		}
@@ -1489,8 +1523,6 @@ func ownerCovers(ctx context.Context, d *Deps, items []*feedItem, byVersion map[
 	if err != nil {
 		return nil, nil, err
 	}
-	// Covers are shown to everyone (model-cover.service.ts): no song is one.
-	others = hydrate.WithoutHiddenSongs(others, 0, false)
 	for _, h := range hits {
 		for _, img := range others[h.versionID] {
 			if n, _ := hydrate.Int(recField(img, "id")); n == h.coverID {

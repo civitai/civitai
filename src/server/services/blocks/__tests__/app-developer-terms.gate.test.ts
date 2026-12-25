@@ -88,7 +88,7 @@ describe('App Developer Terms: publishing is refused server-side until accepted'
       submitterIsModerator: false,
     });
     await expect(run).rejects.toThrow(
-      'Accept the App Developer Terms (https://civitai.com/content/app-developer-terms) on the web at https://civitai.com/apps/submit'
+      'Accept the App Developer Terms (civitai.com/content/app-developer-terms) on the web at civitai.com/apps/submit'
     );
   });
 
@@ -253,6 +253,7 @@ describe('App Developer Terms: the listing owner, for an editor or a moderator a
     );
     expect((err as TRPCError).code).toBe('FORBIDDEN');
     expect((err as TRPCError).message).toContain('/content/app-developer-terms');
+    expect((err as TRPCError).message).not.toContain('://');
   });
 
   it('CONTROL: passes once that owner accepts', async () => {

@@ -1,13 +1,28 @@
 import { error, fail } from '@sveltejs/kit';
 import { z } from 'zod';
+import { caseDecision } from '@civitai/moderation';
 import { loadCaseDetail } from '$lib/server/cases/case-detail';
+import { linkCase, unlinkCase } from '$lib/server/cases/case-link';
 import { caseActionFailure, withCaseData } from '$lib/server/cases/case-routes';
 import {
   loadTargetVerdicts,
   recordVerdict,
   retryVerdictLabel,
 } from '$lib/server/cases/case-verdict';
-import { clearValidity, recordValidity, reviewLateInfo } from '$lib/server/cases/case-decide';
+import {
+  clearValidity,
+  decideCase,
+  recordValidity,
+  reviewLateInfo,
+} from '$lib/server/cases/case-decide';
+import {
+  caseStepsView,
+  pressStep,
+  settleOwed,
+  stepInput,
+  treatAsIntimate,
+  undoStep,
+} from '$lib/server/cases/case-steps';
 import { verdictTargetViews } from '$lib/server/cases/case-verdict-view';
 import { peekPendingTargets, readTargetLive } from '$lib/server/cases/case-target-live';
 import { clearTargetRemoval, recordTargetRemoval } from '$lib/server/cases/case-target-removal';
@@ -15,7 +30,7 @@ import { caseDataBlocked } from '$lib/server/cases/cases.service';
 import { PUBLIC_REF_PATTERN } from '$lib/server/cases/public-ref';
 import { dbRead, dbWrite } from '$lib/server/db';
 import { holdsCsamReview } from '$lib/server/held-media';
-import { parseForm } from '$lib/server/query';
+import { jsonField, parseForm } from '$lib/server/query';
 import { listWithheldIds } from '$lib/server/retracted-media';
 import type { Actions, PageServerLoad, RequestEvent } from './$types';
 
@@ -26,11 +41,16 @@ export const load: PageServerLoad = async ({ params, locals, setHeaders }) => {
   const intake = !!locals.grants['cases.act'];
   const read = await withCaseData(async () => {
     const detail = await loadCaseDetail(params.ref, { pii, actorId: locals.user.id, via: 'page' });
-    if (!detail || !intake) return { detail, verdicts: null, removalLive: null };
-    const verdicts = await loadTargetVerdicts(params.ref, { pii });
+    if (!detail || !intake) return { detail, verdicts: null, removalLive: null, steps: null };
+    const [verdicts, steps] = await Promise.all([
+      loadTargetVerdicts(params.ref, { pii }),
+      caseStepsView(params.ref),
+    ]);
     return {
       detail,
       verdicts,
+      // The first read's: anything newer isn't on this page, so a press from it is refused.
+      steps: steps && { ...steps, seen: detail.seen },
       removalLive: verdicts.removals
         ? await peekPendingTargets(params.ref).catch(() => null)
         : null,
@@ -57,6 +77,7 @@ export const load: PageServerLoad = async ({ params, locals, setHeaders }) => {
     ref: params.ref,
     detail,
     takedownView,
+    steps: read.ok ? read.value.steps : null,
     removalLive: read.ok ? read.value.removalLive : null,
     storeError: read.ok ? null : read.message,
   };
@@ -85,6 +106,37 @@ const validitySchema = z.object({
   note: z.string().max(1000).default(''),
 });
 const reviewLateInfoSchema = z.object({ seen: z.coerce.number().int().positive() });
+const linkSchema = z.object({
+  otherRef: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(PUBLIC_REF_PATTERN, 'Enter a case reference like TD-26-XXXXXX.'),
+});
+/** The dialogs send one JSON field: their answers are keyed by item and notice. */
+const dialogInput = <T extends z.ZodType>(schema: T) => z.object({ input: jsonField(schema) });
+const reasonText = z.string().trim().min(1, 'Give a reason.').max(1000);
+const decideSchema = dialogInput(
+  stepInput.pick({ seen: true, copies: true, reason: true, notAccepted: true }).extend({
+    decision: caseDecision,
+  })
+);
+const undoStepSchema = z.object({
+  eventId: z.coerce.number().int().positive(),
+  reason: reasonText,
+});
+const settleSchema = z.union([
+  z.object({ owed: z.coerce.number().int().positive(), reason: reasonText }),
+  z.object({
+    owed: z.coerce.number().int().positive(),
+    doneAt: z.string().min(1).max(64),
+    id: z.string().trim().min(1).max(300),
+  }),
+]);
+const markSchema = z.union([
+  z.object({ on: z.literal('1').transform(() => true as const) }),
+  z.object({ on: z.literal('0').transform(() => false as const), reason: reasonText }),
+]);
 const clearValiditySchema = z.object({ reason: z.string().max(1000).default('') });
 
 async function guarded(
@@ -108,7 +160,60 @@ async function guarded(
   }
 }
 
+const linkAction = (scope: string, run: typeof linkCase) => async (event: RequestEvent) => {
+  const input = parseForm(linkSchema, await event.request.formData());
+  if (typeof input === 'string') return fail(400, { scope, error: input });
+  return guarded(
+    scope,
+    null,
+    event,
+    async () => {
+      await run(event.params.ref, input.otherRef, { actorId: event.locals.user.id });
+      return {};
+    },
+    'Linking cases needs cases.act.'
+  );
+};
+
+const stepAction =
+  <T extends z.ZodType>(
+    scope: string,
+    schema: T,
+    run: (ref: string, input: z.output<T>, actorId: number) => Promise<unknown>
+  ) =>
+  async (event: RequestEvent) => {
+    const input = parseForm(schema, await event.request.formData());
+    if (typeof input === 'string') return fail(400, { scope, error: input });
+    return guarded(
+      scope,
+      null,
+      event,
+      async () => {
+        await run(event.params.ref, input as z.output<T>, event.locals.user.id);
+        return {};
+      },
+      'Working a case needs cases.act.'
+    );
+  };
+
 export const actions: Actions = {
+  step: stepAction('step', dialogInput(stepInput), (ref, { input }, actorId) =>
+    pressStep(ref, input, { actorId, readLive: readTargetLive })
+  ),
+  decide: stepAction('step', decideSchema, (ref, { input }, actorId) =>
+    decideCase(ref, input, { actorId, readLive: readTargetLive })
+  ),
+  undoStep: stepAction('undoStep', undoStepSchema, (ref, input, actorId) =>
+    undoStep(ref, input, { actorId })
+  ),
+  settle: stepAction('settle', settleSchema, (ref, input, actorId) =>
+    settleOwed(ref, input, { actorId })
+  ),
+  markIntimate: stepAction('markIntimate', markSchema, (ref, input, actorId) =>
+    treatAsIntimate(ref, input, { actorId })
+  ),
+  linkCase: linkAction('linkCase', linkCase),
+  unlinkCase: linkAction('unlinkCase', unlinkCase),
   verdict: async (event) => {
     const input = parseForm(verdictSchema, await event.request.formData());
     if (typeof input === 'string') return fail(400, { scope: 'verdict', error: input });

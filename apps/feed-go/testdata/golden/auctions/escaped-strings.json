@@ -1,0 +1,31 @@
+{
+  "name": "escaped-strings",
+  "procedure": "auction.getAll",
+  "now": "2026-12-25T12:00:00.000Z",
+  "redis": {
+    "packed:caches:active-auctions": {
+      "value": {
+        "data": [
+          {
+            "id": 303,
+            "auctionBase": {
+              "id": 13,
+              "type": "Collection",
+              "ecosystem": "Flux.1 \"D\"",
+              "name": "Café \\ naïve",
+              "slug": "cafe-naive",
+              "description": "Line one\nline two — ✨ <b>bold</b>"
+            },
+            "lowestBidRequired": 1
+          }
+        ],
+        "cachedAt": 1798199970001
+      },
+      "packed": "3gACpGRhdGGR3gADomlkzQEvq2F1Y3Rpb25CYXNl3gAGomlkDaR0eXBlqkNvbGxlY3Rpb26pZWNvc3lzdGVtqkZsdXguMSAiRCKkbmFtZa5DYWbDqSBcIG5hw692ZaRzbHVnqmNhZmUtbmFpdmWrZGVzY3JpcHRpb27ZJUxpbmUgb25lCmxpbmUgdHdvIOKAlCDinKggPGI+Ym9sZDwvYj6xbG93ZXN0QmlkUmVxdWlyZWQBqGNhY2hlZEF0y0J6KtEgjRAA"
+    }
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[{\"id\":303,\"auctionBase\":{\"id\":13,\"type\":\"Collection\",\"ecosystem\":\"Flux.1 \\\"D\\\"\",\"name\":\"Café \\\\ naïve\",\"slug\":\"cafe-naive\",\"description\":\"Line one\\nline two — ✨ <b>bold</b>\"},\"lowestBidRequired\":1}]}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[1],{\\\"id\\\":2,\\\"auctionBase\\\":3,\\\"lowestBidRequired\\\":10},303,{\\\"id\\\":4,\\\"type\\\":5,\\\"ecosystem\\\":6,\\\"name\\\":7,\\\"slug\\\":8,\\\"description\\\":9},13,\\\"Collection\\\",\\\"Flux.1 \\\\\\\"D\\\\\\\"\\\",\\\"Café \\\\\\\\ naïve\\\",\\\"cafe-naive\\\",\\\"Line one\\\\nline two — ✨ \\\\u003Cb>bold\\\\u003C/b>\\\",1]\"}}"
+  }
+}

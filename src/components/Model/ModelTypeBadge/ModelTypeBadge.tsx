@@ -5,10 +5,9 @@ import { useState } from 'react';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 import { IconHorse } from '@tabler/icons-react';
 import { IconNose } from '~/components/SVG/IconNose';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import { getDisplayName } from '~/utils/string-helpers';
 
-const BaseModelIndicator: Partial<Record<BaseModel, React.ReactNode | string>> = {
+const BaseModelIndicator: Partial<Record<string, React.ReactNode | string>> = {
   'SDXL 1.0': 'XL',
   'SDXL 0.9': 'XL',
   'SDXL Lightning': 'XL',
@@ -62,7 +61,7 @@ export function ModelTypeBadge({ type, baseModel, baseModels, ...badgeProps }: P
 
   // Dedup by short code (e.g. SD 1.4 + SD 1.5 -> one "SD1"), preserving order.
   const seen = new Set<string>();
-  const codes: { base: BaseModel; node: React.ReactNode | string }[] = [];
+  const codes: { base: string; node: React.ReactNode | string }[] = [];
   for (const base of bases) {
     const node = BaseModelIndicator[base];
     if (node == null) continue;
@@ -167,6 +166,6 @@ export function ModelTypeBadge({ type, baseModel, baseModels, ...badgeProps }: P
 
 type Props = Omit<BadgeProps, 'children'> & {
   type: ModelType;
-  baseModel: BaseModel;
-  baseModels?: BaseModel[];
+  baseModel: string;
+  baseModels?: string[];
 };

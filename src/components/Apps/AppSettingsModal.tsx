@@ -19,7 +19,7 @@ import {
 import { IconAlertTriangle, IconCheck } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ModelType } from '~/shared/utils/prisma/enums';
-import { baseModels as ALL_BASE_MODELS } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 import type {
   AvailableBlock,
   SubscriptionRecord,
@@ -91,7 +91,7 @@ const BASE_MODEL_OPTIONS: string[] = (
     'Hunyuan 1',
     'WanVideo',
   ] as const
-).filter((bm) => (ALL_BASE_MODELS as readonly string[]).includes(bm));
+).filter((bm) => baseModelKeys.includes(bm));
 
 export function AppSettingsModal(props: AppSettingsModalProps) {
   const { block, existingByScope, onClose } = props;

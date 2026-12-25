@@ -173,9 +173,7 @@ describe('engine routing by rating', () => {
   // which looks like a broken generator rather than a routing bug.
   it("never sends a mature image to the safe tier's ecosystem", () => {
     const mature = image({ nsfwLevel: 16 });
-    expect(getRemixEngine('edit', mature).ecosystemKey).not.toBe(
-      REMIX_ENGINES.edit.safe.ecosystemKey
-    );
+    expect(getRemixEngine('edit', mature).baseModel).not.toBe(REMIX_ENGINES.edit.safe.baseModel);
   });
 });
 

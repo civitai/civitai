@@ -1,0 +1,29 @@
+{
+  "name": "none-a-sticker",
+  "request": {
+    "input": "{\"json\":{\"ids\":[71],\"authed\":true}}"
+  },
+  "redis": {
+    "packed:caches:cosmetics2:71": {
+      "value": {
+        "id": 71,
+        "name": "cosmetic 71",
+        "type": "ProfileDecoration",
+        "data": {
+          "slug": "frame",
+          "url": "https://images.example/frame.png"
+        },
+        "source": "Purchase",
+        "flags": 0,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAHomlkR6RuYW1lq2Nvc21ldGljIDcxpHR5cGWxUHJvZmlsZURlY29yYXRpb26kZGF0Yd4AAqRzbHVnpWZyYW1lo3VybNkgaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS9mcmFtZS5wbmemc291cmNlqFB1cmNoYXNlpWZsYWdzAKhjYWNoZWRBdNb/ayvT4A=="
+    }
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[]}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[]]\"}}"
+  }
+}

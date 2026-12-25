@@ -17,6 +17,7 @@ internal/donationgoal 85
 # generationdata: 89.83% measured in CI on its first green run.
 internal/generationdata 89
 internal/apipolicy 88
+internal/auctions 100
 internal/auth 94
 # authhub: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/authhub 80
@@ -33,6 +34,7 @@ internal/config 78
 internal/dbpool 95
 internal/devalue 91
 internal/engagedmodels 95
+internal/entitycollaborators 97
 internal/evalcapture 91
 internal/evalcorpus 90
 # evalharness measured 91.02% and 90.93% on two CI runs of one tree (one timing-dependent statement
@@ -62,10 +64,15 @@ internal/remixgallery 85
 # resourceselect: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/resourceselect 85
 internal/safe 100
+internal/searchhydration 97
 internal/searchkey 96
 internal/server 93
 internal/shadow 95
 internal/sitesearch 70
+# sitechrome: 95.7% measured locally on its own package test (2026-12-23).
+internal/sitechrome 95
+# stickercosmetics: 90.9% measured locally on its own package test (2026-12-23).
+internal/stickercosmetics 90
 # stickerplacements: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/stickerplacements 85
 # storylineposts: 94.8% on a reviewer's local single-package run (go test -cover); raise it if CI measures more.
