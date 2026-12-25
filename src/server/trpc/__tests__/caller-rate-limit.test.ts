@@ -529,10 +529,20 @@ describe('the default limits (no attachment)', () => {
     ['no attachment', null],
     ['an empty attachment', ''],
     ['an attachment naming no limits', '{}'],
+    ['the text "null", which Flipt sends for a variant with no attachment', 'null'],
   ])("%s: an image call carries today's limits", async (_, attachment) => {
     mode('enforce', true, attachment);
     await call(keyCtx, 'image.get');
     expect(limitsOfCall()).toEqual(DEFAULT_IMAGE_CALL);
+    // None of these is malformed, so none is logged. Asserted here and not in a test of its own:
+    // the parsed-attachment cache is module state, so a later test would read this row's cached
+    // answer and log nothing even with the 'null' check removed. This row is the first call that
+    // sees its text, so it is the one that can go red.
+    expect(
+      loggingMock.logToAxiom.mock.calls.filter(
+        ([e]) => (e as { payload?: { attachment?: string } }).payload?.attachment === attachment
+      )
+    ).toEqual([]);
   });
 
   it("no flag answer at all: today's limits, log-only", async () => {
