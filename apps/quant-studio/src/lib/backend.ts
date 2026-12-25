@@ -1,10 +1,14 @@
 // The one way flow code reaches the Studio server. Standalone it is the browser's fetch; inside the
 // web component it is the host's `studioServer`, which forwards to the same routes as the user.
+import type { QuantNotice } from '@civitai/shared/quant-license';
 import type { QuantRow, QuantSource } from './quant-core';
 
 export type SourceAnswer =
   | { ok: true; source: QuantSource }
-  | { ok: false; reason: 'not-found' | 'not-quantizable' | 'not-allowed' };
+  | {
+      ok: false;
+      reason: 'not-found' | 'not-quantizable' | 'not-allowed' | 'no-license' | 'not-available';
+    };
 
 export type StudioFetch = (path: string, init?: RequestInit) => Promise<Response>;
 
@@ -14,7 +18,7 @@ export interface QuantBackend {
   submit(modelVersionId: number, format: string): Promise<QuantRow>;
   list(): Promise<QuantRow[]>;
   get(workflowId: string): Promise<QuantRow>;
-  downloadUrl(workflowId: string): Promise<string>;
+  download(workflowId: string): Promise<{ url: string; notice: QuantNotice | null }>;
   share(workflowId: string): Promise<{ id: number }>;
 }
 
@@ -53,12 +57,8 @@ export function createBackend(studioFetch: StudioFetch): QuantBackend {
       read(await studioFetch('/api/quants', post({ modelVersionId, format }))),
     list: async () => read(await studioFetch('/api/quants')),
     get: async (workflowId) => read(await studioFetch(`/api/quants/${id(workflowId)}`)),
-    downloadUrl: async (workflowId) =>
-      (
-        await read<{ url: string }>(
-          await studioFetch(`/api/quants/${id(workflowId)}/download`, post())
-        )
-      ).url,
+    download: async (workflowId) =>
+      read(await studioFetch(`/api/quants/${id(workflowId)}/download`, post())),
     share: async (workflowId) =>
       read(await studioFetch(`/api/quants/${id(workflowId)}/share`, post())),
   };

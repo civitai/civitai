@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { QuantNotice } from '@civitai/shared/quant-license';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { Progress } from '@civitai/ui/components/ui/progress/index.js';
   import { formatLabel, formatSize, type QuantRow } from '$lib/quant-core';
@@ -25,6 +26,7 @@
 
   let downloading = $state(false);
   let downloadError = $state<string | null>(null);
+  let notice = $state<QuantNotice | null>(null);
   let shareOpen = $state(false);
   let sharing = $state(false);
   let shareResult = $state<{ ok: true } | { ok: false; message: string } | null>(null);
@@ -44,7 +46,9 @@
     downloading = true;
     downloadError = null;
     try {
-      window.location.href = await host.backend.downloadUrl(row.workflowId);
+      const answer = await host.backend.download(row.workflowId);
+      notice = answer.notice;
+      window.location.href = answer.url;
     } catch (err) {
       downloadError = (err as Error).message;
     } finally {
@@ -139,6 +143,21 @@
       <p class="mt-2 text-xs text-dark-2">This quant was blocked, so it can't be downloaded.</p>
     {:else if row.state === 'failed'}
       <p class="mt-2 text-xs text-dark-2">The conversion failed. Retry it to try again.</p>
+    {/if}
+    {#if notice}
+      <p class="mt-3 text-sm text-dark-2" data-testid="quant-notice">
+        {notice.before}<a
+          class="text-blue-400 hover:underline"
+          href={notice.license.url}
+          target="_blank"
+          rel="nofollow noreferrer">{notice.license.name}</a
+        >{notice.after}
+      </p>
+      <a
+        class="mt-1 inline-block text-sm text-blue-400 hover:underline"
+        href={new URL(notice.filePath, host.civitaiUrl).href}
+        download>Download license file</a
+      >
     {/if}
     {#if downloadError}
       <p class="mt-2 text-sm text-red-400" role="alert">{downloadError}</p>

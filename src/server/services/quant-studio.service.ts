@@ -1,5 +1,8 @@
+import { isQuantBaseAllowed } from '@civitai/shared/quant-license';
 import { TRPCError } from '@trpc/server';
 import type { NextApiRequest } from 'next';
+import { constants } from '~/server/common/constants';
+import { dbRead } from '~/server/db/client';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { mayDownloadModelVersion } from '~/server/services/file.service';
 import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
@@ -14,6 +17,12 @@ export async function isQuantStudioOn(user: SessionUser): Promise<boolean> {
 
 async function mayQuantizeModelVersion(modelVersionId: number, user: SessionUser | undefined) {
   if (!user || !(await isQuantStudioOn(user))) return false;
+  const version = await dbRead.modelVersion.findUnique({
+    where: { id: modelVersionId },
+    select: { baseModel: true, model: { select: { userId: true } } },
+  });
+  if (!isQuantBaseAllowed(version?.baseModel)) return false;
+  if (version?.model.userId !== constants.system.officialUserId) return false;
   return mayDownloadModelVersion(modelVersionId, user);
 }
 

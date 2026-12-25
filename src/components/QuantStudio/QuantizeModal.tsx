@@ -30,6 +30,8 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
   );
   const quoteReady = typeof chosen?.quote.data === 'number' && !chosen.quote.isFetching;
 
+  const refusal = priced.every((f) => f.quote.isError) ? (priced[0].quote.error as Error) : null;
+
   const submit = () => {
     if (!chosen) return;
     start.mutate([chosen.format], {
@@ -51,6 +53,13 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
       },
     });
   };
+
+  if (refusal)
+    return (
+      <Modal {...dialog} title="Make a quantized copy" size="md">
+        <Text size="sm">{refusal.message}</Text>
+      </Modal>
+    );
 
   return (
     <Modal {...dialog} title="Make a quantized copy" size="md">
