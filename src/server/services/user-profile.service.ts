@@ -788,7 +788,11 @@ export const updateUserProfile = async ({
                   (sanitizeProvenance(image?.meta as Record<string, unknown> | null | undefined) as
                     | Prisma.JsonObject
                     | undefined) ?? Prisma.JsonNull,
-                metadata: { [purpose]: true, userId },
+                metadata: {
+                  [purpose]: true,
+                  userId,
+                  animated: image.metadata?.animated === true || undefined,
+                },
                 userId,
                 resources: undefined,
               },

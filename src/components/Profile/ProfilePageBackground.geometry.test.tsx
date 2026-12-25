@@ -24,7 +24,7 @@ function ShortProfilePage() {
         <main className="min-w-0 flex-1">
           <div style={{ height: 52 }} />
           <div className="px-6" data-profile-content>
-            <ProfilePageBackground url={LOADABLE_IMAGE_DATA_URI} />
+            <ProfilePageBackground image={{ url: LOADABLE_IMAGE_DATA_URI }} />
             <p>This folder is empty.</p>
           </div>
         </main>

@@ -72,7 +72,7 @@ const EXISTING_KEY = 'existing-banner-key';
  * locator that cannot address it. Assigning `files` + dispatching `change` is exactly
  * what the browser does on a real pick/drop, and is what react-dropzone listens for.
  */
-async function dropFile() {
+async function dropFile(file = new File(['x'], 'banner.png', { type: 'image/png' })) {
   await expect
     .poll(() => document.querySelector('input[type="file"]'), {
       message: 'the dropzone file input should mount',
@@ -81,7 +81,7 @@ async function dropFile() {
 
   const input = document.querySelector('input[type="file"]') as HTMLInputElement;
   const transfer = new DataTransfer();
-  transfer.items.add(new File(['x'], 'banner.png', { type: 'image/png' }));
+  transfer.items.add(file);
   input.files = transfer.files;
   input.dispatchEvent(new Event('change', { bubbles: true }));
 }
@@ -183,6 +183,31 @@ describe('SimpleImageUpload value preservation', () => {
     // Never a null in between — the parent form only ever sees old key -> new key.
     expect(onChange.mock.calls.every(([v]) => v !== null)).toBe(true);
     await vi.waitFor(() => expect(onUploadStateChange.mock.calls.at(-1)?.[0]).toBe('idle'));
+  });
+
+  test('with recordAnimated, an animated upload is sent as metadata.animated', async () => {
+    // A PNG whose first chunk is the APNG animation control chunk.
+    const apng = new File(
+      [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 8]), 'acTL', new Uint8Array(12)],
+      'banner.png',
+      { type: 'image/png' }
+    );
+    const onChange = vi.fn();
+    renderWithProviders(
+      <SimpleImageUpload
+        label="Banner"
+        previewDisabled
+        withNsfwLevel={false}
+        recordAnimated
+        onChange={onChange}
+      />
+    );
+
+    await dropFile(apng);
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalled());
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ url: 'new-key', metadata: { animated: true } })
+    );
   });
 
   test('an explicit remove still clears the value', async () => {

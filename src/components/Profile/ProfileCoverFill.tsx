@@ -1,6 +1,7 @@
 import type { MediaType } from '~/shared/utils/prisma/enums';
 import React from 'react';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+import { profileBannerEdgeOptions } from '~/components/Profile/profile.utils';
 import { constants } from '~/server/common/constants';
 import classes from './ProfileHeader.module.scss';
 
@@ -10,7 +11,11 @@ type CoverImage = {
   name?: string | null;
   type: MediaType;
   width?: number | null;
+  metadata?: unknown;
 };
+
+const coverEdgeOptions = (image: CoverImage) =>
+  profileBannerEdgeOptions(image, Math.min(image.width ?? 1920, 1920));
 
 /** The cover's 4:1 box, bled to the screen edges on phones. */
 export function ProfileCoverFrame({ children }: { children: React.ReactNode }) {
@@ -39,7 +44,7 @@ export function ProfileCoverFill({ image }: { image: CoverImage }) {
         name={image.name ?? image.id.toString()}
         alt={image.name ?? undefined}
         type={image.type}
-        width={Math.min(image.width ?? 1920, 1920)}
+        {...coverEdgeOptions(image)}
         // The cover heads the profile and is usually its largest paint: load it at once.
         priority
         // EdgeMedia caps the media at its requested width with an inline max-width; lift it so the
@@ -59,7 +64,7 @@ export function ProfileCoverImage({ image }: { image: CoverImage }) {
       name={image.name ?? image.id.toString()}
       alt={image.name ?? undefined}
       type={image.type}
-      width={Math.min(image.width ?? 1920, 1920)}
+      {...coverEdgeOptions(image)}
       // The cover heads the profile and is usually its largest paint: load it at once.
       priority
       style={{ maxWidth: '100%' }}

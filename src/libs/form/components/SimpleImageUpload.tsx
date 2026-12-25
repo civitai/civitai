@@ -28,6 +28,7 @@ import { formatByteLimit } from '~/utils/number-helpers';
 import { reportApplicationError } from '~/utils/application-error';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { isAndroidDevice } from '~/utils/device-helpers';
+import { isAnimatedImage } from '~/utils/media-preprocessors/image.preprocessor';
 
 /**
  * `idle`   — nothing in flight; the current value is settled.
@@ -61,6 +62,8 @@ type SimpleImageUploadProps = Omit<InputWrapperProps, 'children' | 'onChange'> &
   /** Only a saved image (one with an id) can be voted on. */
   ratingClickable?: boolean;
   disabled?: boolean;
+  /** Send `metadata.animated: true` for an animated upload, as a cosmetic records `data.animated`. */
+  recordAnimated?: boolean;
 };
 
 export function SimpleImageUpload({
@@ -77,6 +80,7 @@ export function SimpleImageUpload({
   withNsfwLevel = true,
   ratingClickable,
   disabled,
+  recordAnimated,
   ...props
 }: SimpleImageUploadProps) {
   const { uploadToCF, files: imageFiles, resetFiles } = useCFImageUpload();
@@ -86,6 +90,7 @@ export function SimpleImageUpload({
 
   const [error, setError] = useState('');
   const [uploading, setUploading] = useState(false);
+  const animatedRef = useRef(false);
 
   const handleDrop = async (droppedFiles: FileWithPath[]) => {
     const hasLargeFile = droppedFiles.some((file) => file.size > maxSize);
@@ -109,6 +114,7 @@ export function SimpleImageUpload({
     const [file] = droppedFiles;
 
     try {
+      animatedRef.current = !!recordAnimated && (await isAnimatedImage(file));
       await uploadToCF(file);
     } catch (e) {
       const reason = e instanceof Error && e.message ? e.message : '';
@@ -169,7 +175,11 @@ export function SimpleImageUpload({
     setImage({ url: imageFile.url, objectUrl: imageFile.objectUrl });
 
     if (imageFile.status === 'success') {
-      onChange?.(imageFile);
+      onChange?.(
+        animatedRef.current && imageFile.type === MediaType.image
+          ? { ...imageFile, metadata: { ...imageFile.metadata, animated: true } }
+          : imageFile
+      );
     }
     // don't disable the eslint-disable
   }, [imageFile]); // eslint-disable-line
