@@ -1,12 +1,12 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { baseModelRecords } from '../basemodel.constants';
+import { baseModelKeys } from '../basemodel2';
 import { isQuantBaseAllowed, quantNotice } from '../quant-license';
 
 describe('quant licenses', () => {
   it('allows only the two Z-Image base models', () => {
-    const allowed = baseModelRecords.map((r) => r.name).filter(isQuantBaseAllowed);
+    const allowed = baseModelKeys.filter(isQuantBaseAllowed);
     expect(allowed.sort()).toEqual(['ZImageBase', 'ZImageTurbo']);
   });
 

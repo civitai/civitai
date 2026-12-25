@@ -1,4 +1,4 @@
-import { baseModelByName, getBaseModelLicense } from './basemodel.constants';
+import { getBaseModelLicence } from './basemodel2';
 
 export const QUANT_LICENSE_REFUSAL =
   "Paid conversion isn't available for this model's license yet.";
@@ -27,8 +27,7 @@ const QUANT_BASES: ReadonlyMap<string, QuantBase> = new Map([
 ]);
 
 function licenseOf(baseModel: string) {
-  const record = baseModelByName.get(baseModel);
-  const license = record && getBaseModelLicense(record.id);
+  const license = getBaseModelLicence(baseModel);
   return license?.url ? { name: license.name, url: license.url } : null;
 }
 
