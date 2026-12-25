@@ -5,6 +5,7 @@ import { getCacheRedis, sessionCacheKey } from './redis';
 import { now, elapsed, isTimeoutError, safeInvoke } from './timing';
 import type { SessionUser, SessionClaims } from './types';
 import { refusesMemorializedSession } from './memorialized';
+import { isSessionUserFor } from './session-user-check';
 import type { ElevatedRevocationVerdict } from './revocation-check';
 
 // SESSION CLIENT — the consumer-side interface to the auth hub's session-user data (thin-session model;
@@ -103,6 +104,11 @@ export interface SessionClientConfig {
    * (the write still throws, per its contract — the callback is fire-and-forget observability only).
    */
   onHubWriteLeg?: (outcome: 'hit' | 'timeout' | 'error', durationSeconds: number) => void;
+  /**
+   * Called when a cached record's id is not the requested id. The record is read as a miss. `moderator` is
+   * whether that record is a moderator's. Best-effort, like the leg callbacks.
+   */
+  onIdMismatch?: (info: { source: 'cache'; moderator: boolean }) => void;
   /** See AuthVerifierConfig.verifiedTokenCache. */
   verifiedTokenCache?: AuthVerifierConfig['verifiedTokenCache'];
 }
@@ -125,7 +131,8 @@ export function createSessionClient(config: SessionClientConfig = {}): SessionCl
   const inflightById = new Map<number, Promise<SessionUser | null>>();
 
   // Shared-cache read for `session:data2:{userId}`, fail-open (a blip falls through to the hub fetch). The
-  // `clearedAt` tombstone + non-object guard mirror the token path. Returns undefined on miss/blip/timeout.
+  // `clearedAt` tombstone + non-object guard mirror the token path. Returns undefined on miss/blip/timeout, and
+  // for a record whose id is not `userId`: the hub replaces such an entry when it is asked for that user.
   // Bounded because a disconnected redis client queues the command instead of rejecting, so a dead cache would
   // otherwise hang every authenticated request.
   async function readCachedUser(userId: number): Promise<SessionUser | null | undefined> {
@@ -136,7 +143,10 @@ export function createSessionClient(config: SessionClientConfig = {}): SessionCl
         timer = setTimeout(resolve, CACHE_READ_TIMEOUT_MS, undefined);
       });
       const cached = await Promise.race([read, deadline]);
-      return cached && typeof cached === 'object' && !('clearedAt' in cached) ? cached : undefined;
+      if (!cached || typeof cached !== 'object' || 'clearedAt' in cached) return undefined;
+      if (isSessionUserFor(cached, userId)) return cached;
+      safeInvoke(config.onIdMismatch, { source: 'cache', moderator: cached.isModerator === true });
+      return undefined;
     } catch {
       return undefined;
     } finally {
