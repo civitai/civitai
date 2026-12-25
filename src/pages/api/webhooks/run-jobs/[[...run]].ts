@@ -129,6 +129,7 @@ import { handleAuctions } from '~/server/jobs/handle-auctions';
 // import { refreshImageGenerationCoverage } from '~/server/jobs/refresh-image-generation-coverage';
 import { cdnAccessReconcile, cdnAccessSync } from '~/server/jobs/cdn-access-sync';
 import { siteStatusPoll } from '~/server/jobs/site-status-poll';
+import { membershipWeek1Nudge } from '~/server/jobs/membership-week1-nudge';
 import { missedNotificationDigest } from '~/server/jobs/missed-notification-digest';
 import { idempotencyKeyPurge } from '~/server/jobs/idempotency-key-purge';
 import { searchUploadAlertPurge } from '~/server/jobs/search-upload-alert-purge';
@@ -262,6 +263,7 @@ export const jobs: Job[] = [
   deliverLeaderboardCosmetics,
   reindexRecentScheduledImages,
   birthday2026IdleHatNudge,
+  membershipWeek1Nudge,
   pushDiscordMetadata,
   applyVotedTags,
   removeOldDrafts,

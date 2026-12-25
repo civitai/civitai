@@ -82,8 +82,8 @@ const openingTags = (html: string, tag: string) =>
 describe('every email template renders the shared document', () => {
   it('finds every template, in index.ts and on disk', () => {
     // Pinned so a discovery that silently matches fewer files fails here instead of passing the loop.
-    expect(fromFiles.size).toBe(29);
-    expect(indexNames).toHaveLength(21);
+    expect(fromFiles.size).toBe(30);
+    expect(indexNames).toHaveLength(22);
     for (const name of indexNames) expect(fromFiles.has(name), name).toBe(true);
     expect(rendered.map((r) => r.name)).toContain('notificationEmail');
     // Each exemption names a real template, and only it is skipped.
@@ -150,6 +150,7 @@ describe('every email template renders the shared document', () => {
     expect(withButton.map((r) => r.name)).toEqual(
       expect.arrayContaining([
         'emailVerificationEmail',
+        'membershipWeek1Email',
         'missedNotificationsDigestEmail',
         'notificationEmail',
         'strikeIssuedEmail',
@@ -216,6 +217,7 @@ const TAGS: Record<string, [string, string]> = {
   membershipGiftSentEmail: ['membershipGiftSent', 'transactional'],
   merchBuzzCreditedEmail: ['merchBuzzCredited', 'transactional'],
   merchClaimInviteEmail: ['merchClaimInvite', 'transactional'],
+  membershipWeek1Email: ['membershipWeek1', 'lifecycle'],
   missedNotificationsDigestEmail: ['missedNotificationsDigest', 'lifecycle'],
   moderationActionEmail: ['moderationAction', 'transactional'],
   ncEarningsNoticeEmail: ['ncEarningsNotice', 'transactional'],
@@ -396,7 +398,10 @@ describe('every lifecycle email carries its own opt-out', () => {
         .map((s) => [s.template.optOutType, s.template.template])
     );
     expect(lifecycle).toEqual(LIFECYCLE_EMAIL_OPT_OUTS);
-    expect(lifecycle).toEqual({ 'missed-notification-digest': 'missedNotificationsDigest' });
+    expect(lifecycle).toEqual({
+      'membership-tip': 'membershipWeek1',
+      'missed-notification-digest': 'missedNotificationsDigest',
+    });
     for (const type of Object.keys(lifecycle)) expect(isEmailOptOutType(type), type).toBe(true);
     for (const s of sends.filter((s) => s.template.mailClass !== 'lifecycle'))
       expect(s.template.optOutType, s.name).toBeUndefined();

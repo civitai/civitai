@@ -3225,6 +3225,20 @@ export interface UserEmailNotificationOptOut {
   createdAt: Date;
 }
 
+export interface MembershipWeek1Enrollment {
+  userId: number;
+  segment: string;
+  variant: string;
+  grantAt: Date;
+  activeDays: number;
+  activityReadThrough: Date;
+  day1NoticeAt: Date | null;
+  day3NoticeAt: Date | null;
+  day5NoticeAt: Date | null;
+  emailAt: Date | null;
+  createdAt: Date;
+}
+
 export interface Webhook {
   id: number;
   url: string;

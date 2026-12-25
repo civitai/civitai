@@ -1150,7 +1150,6 @@ const featureFlags = createFeatureFlags({
   // Dark until Flipt turns it on: docs/features/model-gift-links.md.
   modelGiftLinks: { availability: [], fliptKey: 'model-gift-links' },
   buzzMemberships: { availability: ['mod'], fliptKey: 'buzz-memberships' },
-  // Shows the "Membership tips" row in notification settings.
   membershipTips: { availability: [], fliptKey: 'membership-tips' },
   coinbasePayments: [],
   emerchantpayPayments: [],

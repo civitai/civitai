@@ -5970,9 +5970,9 @@ model UserPushSetting {
   @@id([userId, type])
 }
 
-// Row = email OFF for this notification type. Only types whose processor sets `defaultEmail` send
-// email at all, so absence means ON for those and is meaningless for every other type. Single
-// polarity, like UserPushSetting (the opposite one) — never add an `enabled` column.
+// Row = email OFF for this type. Absence means ON for the types in `emailOptOutTypeList`
+// (utils.notifications.ts) and is meaningless for every other type. Single polarity, like
+// UserPushSetting (the opposite one) — never add an `enabled` column.
 model UserEmailNotificationOptOut {
   userId    Int
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -5980,6 +5980,28 @@ model UserEmailNotificationOptOut {
   createdAt DateTime @default(now())
 
   @@id([userId, type])
+}
+
+/// One row per member in the week-1 membership nudge test: their arm, what was sent, and which of the
+/// seven days after the grant they were active. Written by the membership-week1-nudge job only.
+model MembershipWeek1Enrollment {
+  userId              Int       @id
+  /// 'new' (no earlier membership found) | 'idle' (renewed, returned or changed plan; spent Buzz the
+  /// month before, inactive days 0-2)
+  segment             String
+  variant             String
+  /// `currentPeriodStart` of the membership period that enrolled them.
+  grantAt             DateTime
+  /// Bit n is set when the member was active on day n (0-6) after `grantAt`.
+  activeDays          Int       @default(0)
+  /// Activity up to here is in `activeDays`; stops at `grantAt` + 7 days.
+  activityReadThrough DateTime
+  day1NoticeAt        DateTime?
+  day3NoticeAt        DateTime?
+  day5NoticeAt        DateTime?
+  /// Set before the send, so a crash loses the email instead of repeating it.
+  emailAt             DateTime?
+  createdAt           DateTime  @default(now())
 }
 
 // The weekly missed-notification digest: when each user was last sent one, so a user gets at most

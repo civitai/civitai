@@ -21,4 +21,5 @@ export {
 } from './personalDataExport.email';
 export { klein9bNoticeEmail } from './klein9bNotice.email';
 export { notificationEmail } from './notification.email';
+export { membershipWeek1Email } from './membershipWeek1.email';
 export { missedNotificationsDigestEmail } from './missedNotificationsDigest.email';

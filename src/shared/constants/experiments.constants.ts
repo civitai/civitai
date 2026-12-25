@@ -1,6 +1,7 @@
-// UI experiments on Flipt variant flags. Code owns each experiment's arms and default: a variant
+// Experiments on Flipt variant flags. Code owns each experiment's arms and default: a variant
 // key Flipt returns that is not listed here renders the default, so a typo in flag state can never
-// render an arm nobody built. Arms change UI only, never scoring, supply or eligibility.
+// render an arm nobody built. Arms change UI or which tips are sent, never scoring, supply or
+// eligibility.
 //
 // Keep a flag's distribution fixed for the life of an experiment: Flipt buckets on
 // hash(flagKey + userId), so editing the split moves users between arms. A new split is a new key.
@@ -20,6 +21,12 @@ export const experiments = {
   trainingCheckoutMembershipOffer: {
     fliptKey: 'exp-training-checkout-membership-offer',
     variants: ['control', 'offer'],
+    defaultVariant: 'control',
+  },
+  // Assigned by the membership-week1-nudge job, which keeps the arm in MembershipWeek1Enrollment.
+  membershipWeek1Nudge: {
+    fliptKey: 'exp-membership-week1-nudge',
+    variants: ['control', 'nudge'],
     defaultVariant: 'control',
   },
 } as const satisfies Record<string, ExperimentDef>;
