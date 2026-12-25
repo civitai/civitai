@@ -231,6 +231,45 @@ export const OS_VARS = [
   'SystemRoot',
 ];
 
+/**
+ * What makes feed-go compute `model.getAll`, which the Node app no longer does: left off, every model
+ * listing is handed back to a Node route that can only answer 503. Production's switches, less the three
+ * that need a primary database pool or API-key auth, on which feed-go exits here.
+ */
+export const MODEL_FEED_VARS = [
+  'FEED_GO_GETALL_NULL_PARITY',
+  'FEED_GO_GETALL_SERVE_CREDENTIAL',
+  'FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS',
+  'FEED_GO_GETALL_SERVE_HIDE_PAID',
+  'FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY',
+  'FEED_GO_GETALL_SERVE_INPUT_COLLECTION_QUERY',
+  'FEED_GO_GETALL_SERVE_INPUT_CREATOR_QUERY',
+  'FEED_GO_GETALL_SERVE_INPUT_DOWNLOADABLE',
+  'FEED_GO_GETALL_SERVE_INPUT_FOLLOWED',
+  'FEED_GO_GETALL_SERVE_INPUT_HIDDEN',
+  'FEED_GO_GETALL_SERVE_INPUT_IDS',
+  'FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED',
+  'FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS',
+  'FEED_GO_GETALL_SERVE_INPUT_PAGE',
+  'FEED_GO_GETALL_SERVE_INPUT_PENDING',
+  'FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY',
+  'FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE',
+  'FEED_GO_GETALL_SERVE_INPUT_QUERY',
+  'FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION',
+  'FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY',
+  'FEED_GO_GETALL_SERVE_LEVEL_ABSENT',
+  'FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS',
+  'FEED_GO_GETALL_SERVE_PENDING_HELD',
+  'FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS',
+  'FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR',
+  'FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED',
+  'FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1',
+  'FEED_GO_GETALL_SERVE_PRICE',
+  'FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED',
+  'FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS',
+  'FEED_GO_SERVE_MODEL_GETALL',
+];
+
 /** Variables feed-go refuses to start without (internal/config Load). */
 export const REQUIRED_VARS = [
   'DATABASE_REPLICA_URL',
@@ -262,7 +301,8 @@ export function buildFeedGoEnv(appEnv, { addr, internalAddr, fallbackUrl }) {
   }
   // The app defaults REDIS_CLUSTER to false, feed-go to true: pass the app's meaning explicitly.
   out.REDIS_CLUSTER = isTrue(appEnv.REDIS_CLUSTER) ? 'true' : 'false';
-  // feed-go's own knobs, if the developer set any.
+  for (const k of MODEL_FEED_VARS) out[k] = 'true';
+  // feed-go's own knobs, if the developer set any: theirs win.
   for (const [k, v] of Object.entries(appEnv)) {
     if (k.startsWith('FEED_GO_') && !k.startsWith('FEED_GO_LOCAL') && !LAUNCHER_OWNED.has(k) && v) {
       out[k] = v;
