@@ -319,6 +319,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
     //   the four `app_block_publish_requests.*_artifact_*` columns and
     //     `app_blocks.current_artifact_digest`: `20280120120000_app_block_artifact_digest` — no-type,
     //     raw SQL in `artifact-digest.service.ts`, which reads them as "nothing recorded" while unapplied.
+    //   `MembershipGift.revertPriceId`: `20280201120000_membership_gift_revert_price`
     const inFlightColumns = new Set([
       'ModActivity.details',
       'CollectionItem.showcasedAt',
@@ -461,6 +462,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
       'CrucibleEntry.referenceAttempts',
       'CrucibleEntry.referenceCheckedAt',
       'CrucibleEntry.referenceDetail',
+      'MembershipGift.revertPriceId',
     ]);
     expect(currentFound('missing-column').filter((c) => !inFlightColumns.has(c))).toEqual([]);
     // Control that the kind still fires against a catalog that is behind the schema.
