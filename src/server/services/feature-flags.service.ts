@@ -227,6 +227,19 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'feed-go-transport-search-hydration',
   },
+  // `entityCollaborator.get` (a post's collaborators, signed in) and `auction.getAll` (the active
+  // auctions, signed in) to `/api/trpc-go`, each behind its own flag. Enable one only once the edge
+  // routes its exact `/api/trpc-go/<procedure>` path to the Go feed service and it serves the procedure
+  // (FEED_GO_SERVE_ENTITY_COLLABORATORS / FEED_GO_SERVE_AUCTIONS). `[]` = DARK, fails CLOSED when absent
+  // or Flipt is down.
+  feedGoTransportEntityCollaborators: {
+    availability: [],
+    fliptKey: 'feed-go-transport-entity-collaborators',
+  },
+  feedGoTransportAuctions: {
+    availability: [],
+    fliptKey: 'feed-go-transport-auctions',
+  },
   // Sends `model.getAssociatedResourcesCardData` (a model page's Suggested Resources, signed in) to
   // `/api/trpc-go`, as the flags above do; its own flag. Enable only once (1) the edge routes
   // `/api/trpc-go/model.getAssociatedResourcesCardData` to the Go feed service, (2) the edge's batch

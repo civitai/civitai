@@ -1,0 +1,31 @@
+{
+  "name": "own-post-without-collaborators",
+  "procedure": "entityCollaborator.get",
+  "userId": 7001,
+  "input": {
+    "entityId": 503,
+    "entityType": "Post"
+  },
+  "statements": [
+    {
+      "sql": "select \"Post\".\"userId\" as \"postUserId\", \"EntityCollaborator\".\"userId\" as \"collaboratorUserId\", \"EntityCollaborator\".\"entityId\", \"EntityCollaborator\".\"entityType\", \"EntityCollaborator\".\"status\" from \"Post\" left join \"EntityCollaborator\" on \"EntityCollaborator\".\"entityId\" = \"Post\".\"id\" and \"EntityCollaborator\".\"entityType\" = $1 where \"Post\".\"id\" = $2",
+      "args": [
+        "Post",
+        503
+      ],
+      "rows": [
+        {
+          "postUserId": 7001,
+          "collaboratorUserId": null,
+          "entityId": null,
+          "entityType": null,
+          "status": null
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[]}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[]]\"}}"
+  }
+}

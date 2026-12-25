@@ -1,0 +1,18 @@
+{
+  "name": "fresh-empty",
+  "procedure": "auction.getAll",
+  "now": "2026-12-25T12:00:00.000Z",
+  "redis": {
+    "packed:caches:active-auctions": {
+      "value": {
+        "data": [],
+        "cachedAt": 1798199999999
+      },
+      "packed": "3gACpGRhdGGQqGNhY2hlZEF0y0J6KtEn3/AA"
+    }
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[]}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[]]\"}}"
+  }
+}

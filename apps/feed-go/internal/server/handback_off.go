@@ -75,6 +75,8 @@ var trpcProcedures = map[string]string{
 	EndpointStickerCosmetics:       ProcedureStickerCosmetics,
 	EndpointFreeStanding:           ProcedureFreeStanding,
 	EndpointSearchHydration:        ProcedureSearchHydration,
+	EndpointEntityCollaborators:    ProcedureEntityCollaborators,
+	EndpointAuctions:               ProcedureAuctions,
 	EndpointGenerationData:         ProcedureGenerationData,
 	EndpointAssociated:             ProcedureAssociated,
 }
@@ -273,6 +275,8 @@ var HandBackOffFallbackEnv = map[string]string{
 	EndpointStickerCosmetics:       "FEED_GO_FALLBACK_URL",
 	EndpointFreeStanding:           "FEED_GO_FALLBACK_URL",
 	EndpointSearchHydration:        "FEED_GO_FALLBACK_URL",
+	EndpointEntityCollaborators:    "FEED_GO_FALLBACK_URL",
+	EndpointAuctions:               "FEED_GO_FALLBACK_URL",
 	EndpointGenerationData:         "FEED_GO_FALLBACK_URL",
 	EndpointAssociated:             "FEED_GO_FALLBACK_URL",
 }

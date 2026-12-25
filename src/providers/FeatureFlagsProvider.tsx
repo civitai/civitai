@@ -24,6 +24,8 @@ import {
   setFeedGoTransportDismissedAnnouncementsEnabled,
   setFeedGoTransportFreeStandingEnabled,
   setFeedGoTransportSearchHydrationEnabled,
+  setFeedGoTransportEntityCollaboratorsEnabled,
+  setFeedGoTransportAuctionsEnabled,
   setFeedGoTransportModelAssociatedEnabled,
   setFeedGoTransportStorylinePostsEnabled,
   setFeedGoTransportStickerPlacementsEnabled,
@@ -126,7 +128,8 @@ export const FeatureFlagsProvider = ({
   // `feedGoTransportGenerationData` / `feedGoTransportLiveNow` / `feedGoTransportSiteStatus` /
   // `feedGoTransportBugLatest` / `feedGoTransportChatUnreadCount` /
   // `feedGoTransportDismissedAnnouncements` / `feedGoTransportFreeStanding` /
-  // `feedGoTransportSearchHydration` / `feedGoTransportModelAssociated` /
+  // `feedGoTransportSearchHydration` / `feedGoTransportEntityCollaborators` /
+  // `feedGoTransportAuctions` / `feedGoTransportModelAssociated` /
   // `clientShadowCompare` to the tRPC link. Written while
   // rendering, so the searches InstantSearch starts from the first commit's effects already go the
   // right way. Browser only: on the server this module flag would be shared across concurrent
@@ -157,6 +160,8 @@ export const FeatureFlagsProvider = ({
     );
     setFeedGoTransportFreeStandingEnabled(!!featureFlags.feedGoTransportFreeStanding);
     setFeedGoTransportSearchHydrationEnabled(!!featureFlags.feedGoTransportSearchHydration);
+    setFeedGoTransportEntityCollaboratorsEnabled(!!featureFlags.feedGoTransportEntityCollaborators);
+    setFeedGoTransportAuctionsEnabled(!!featureFlags.feedGoTransportAuctions);
     setFeedGoTransportModelAssociatedEnabled(!!featureFlags.feedGoTransportModelAssociated);
     setFeedGoTransportStorylinePostsEnabled(!!featureFlags.feedGoTransportStorylinePosts);
     setFeedGoTransportStickerPlacementsEnabled(!!featureFlags.feedGoTransportStickerPlacements);

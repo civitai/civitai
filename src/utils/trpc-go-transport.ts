@@ -9,7 +9,8 @@
  * `feedGoTransportPlacementSpace`, `feedGoTransportGenerationData`, and the page-chrome
  * `feedGoTransportLiveNow`, `feedGoTransportSiteStatus`, `feedGoTransportBugLatest`, and the
  * signed-in `feedGoTransportChatUnreadCount`, `feedGoTransportDismissedAnnouncements`,
- * `feedGoTransportFreeStanding`, `feedGoTransportSearchHydration`, and
+ * `feedGoTransportFreeStanding`, `feedGoTransportSearchHydration`,
+ * `feedGoTransportEntityCollaborators`, `feedGoTransportAuctions`, and
  * `feedGoTransportModelAssociated`),
  * kept out of
  * `~/utils/trpc` so the provider that writes them does not import the tRPC client module (component
@@ -48,6 +49,8 @@ let feedGoTransportChatUnreadCountEnabled = false;
 let feedGoTransportDismissedAnnouncementsEnabled = false;
 let feedGoTransportFreeStandingEnabled = false;
 let feedGoTransportSearchHydrationEnabled = false;
+let feedGoTransportEntityCollaboratorsEnabled = false;
+let feedGoTransportAuctionsEnabled = false;
 let feedGoTransportModelAssociatedEnabled = false;
 let feedGoTransportStorylinePostsEnabled = false;
 let feedGoTransportStickerPlacementsEnabled = false;
@@ -89,6 +92,8 @@ const GO_TRANSPORT_FLAGS: Readonly<Record<string, () => boolean>> = {
   'announcement.getDismissedAnnouncements': () => feedGoTransportDismissedAnnouncementsEnabled,
   'placement.getFreeStanding': () => feedGoTransportFreeStandingEnabled,
   'user.getSearchHydration': () => feedGoTransportSearchHydrationEnabled,
+  'entityCollaborator.get': () => feedGoTransportEntityCollaboratorsEnabled,
+  'auction.getAll': () => feedGoTransportAuctionsEnabled,
   'model.getAssociatedResourcesCardData': () => feedGoTransportModelAssociatedEnabled,
   'storyline.getForPosts': () => feedGoTransportStorylinePostsEnabled,
   'placement.getStickerPlacementsAndCounts': () => feedGoTransportStickerPlacementsEnabled,
@@ -229,6 +234,16 @@ export function setFeedGoTransportFreeStandingEnabled(enabled: boolean) {
 /** `feedGoTransportSearchHydration`: `user.getSearchHydration` (the search pages' avatars). */
 export function setFeedGoTransportSearchHydrationEnabled(enabled: boolean) {
   feedGoTransportSearchHydrationEnabled = enabled;
+}
+
+/** `feedGoTransportEntityCollaborators`: `entityCollaborator.get` (a post's collaborators). */
+export function setFeedGoTransportEntityCollaboratorsEnabled(enabled: boolean) {
+  feedGoTransportEntityCollaboratorsEnabled = enabled;
+}
+
+/** `feedGoTransportAuctions`: `auction.getAll` (the active auctions). */
+export function setFeedGoTransportAuctionsEnabled(enabled: boolean) {
+  feedGoTransportAuctionsEnabled = enabled;
 }
 
 /**

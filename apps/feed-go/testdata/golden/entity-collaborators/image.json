@@ -1,0 +1,14 @@
+{
+  "name": "image",
+  "procedure": "entityCollaborator.get",
+  "userId": 7001,
+  "input": {
+    "entityId": 504,
+    "entityType": "Image"
+  },
+  "statements": [],
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[]}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[]]\"}}"
+  }
+}

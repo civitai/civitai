@@ -1,0 +1,14 @@
+{
+  "name": "model",
+  "procedure": "entityCollaborator.get",
+  "userId": 7001,
+  "input": {
+    "entityId": 505,
+    "entityType": "Model"
+  },
+  "statements": [],
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[]}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[]]\"}}"
+  }
+}

@@ -526,6 +526,21 @@ the same rows and entries and requires the same statements and bytes.
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-chrome-reads.mjs   # from the repo root
 ```
 
+## entity-collaborators and auctions
+
+`entity-collaborators/*.json` hold `entityCollaborator.get` and `auctions/*.json` `auction.getAll`
+(DESIGN.md §43), written by `gen-signed-in-reads.mjs`: per entity-collaborators fixture the viewer, the
+input and the statement Node sends (exact text and arguments) with the rows the replica answers; per
+auctions fixture the instant and the fetchThroughCache entry (msgpackr-packed); and Node's answer as
+superjson and devalue, or, for a fixture marked `handBack`, the reason feed-go hands it back with.
+`src/server/services/__tests__/signed-in-reads.feed-go-golden.test.ts` runs the real routers over the same
+rows and entries and requires the same statements and bytes (and the hand-back path for a `handBack`
+fixture). `internal/server/signedinreads_golden_test.go` holds feed-go's routes to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-signed-in-reads.mjs   # from the repo root
+```
+
 ## sticker-cosmetics
 
 `sticker-cosmetics/*.json` hold `cosmetic.getSticker` (DESIGN.md §40), written by

@@ -55,6 +55,8 @@ const OTHER_TRANSPORT_FLAGS = {
   feedGoTransportBugLatest: 'feed-go-transport-bug-latest',
   feedGoTransportFreeStanding: 'feed-go-transport-free-standing',
   feedGoTransportSearchHydration: 'feed-go-transport-search-hydration',
+  feedGoTransportEntityCollaborators: 'feed-go-transport-entity-collaborators',
+  feedGoTransportAuctions: 'feed-go-transport-auctions',
   feedGoTransportModelAssociated: 'feed-go-transport-model-associated',
 } as const;
 

@@ -1,0 +1,7 @@
+{
+  "name": "missing",
+  "procedure": "auction.getAll",
+  "now": "2026-12-25T12:00:00.000Z",
+  "redis": {},
+  "handBack": "auctions-miss"
+}

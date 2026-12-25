@@ -10285,3 +10285,96 @@ holds the Go routes to the same fixtures; `TestIntegrationFreeStanding` runs the
 Known divergences: Node runs the two count chains in parallel, this service in sequence (the same
 statements); Node computes the day start twice (the allowance's where and its resetsAt), this service
 once, so a call straddling UTC midnight can differ by a day in Node only.
+
+
+## 43. Signed-in public reads: `entityCollaborator.get` and `auction.getAll` (tRPC; served only behind `FEED_GO_SERVE_ENTITY_COLLABORATORS` and `FEED_GO_SERVE_AUCTIONS`, each default off)
+
+Two more high-rate reads, ported dark as §42's were. Neither writes anything; neither carries edgeCacheIt.
+
+### 43.1 What the Node path does
+
+- `entityCollaborator.get` (`entity-collaborator.router.ts`, `publicProcedure`, scope `ModelsRead`):
+  input `getEntityCollaboratorsInput` (`{ entityId: number, entityType: EntityType }`);
+  getEntityCollaborators (`entity-collaborator.service.ts`) answers `[]` for every type but `Post` without
+  a read. For a post, readPostCollaboratorsViaKysely (`hot-reads-5.reads.ts`) sends listPostCollaborators
+  (`packages/civitai-db-queries/src/hot-reads-5.db.ts`) on `kyselyRead`: the post's owner left-joined to
+  its collaborator rows, one statement. No row (no such post) is `[]`; a single row with a null
+  collaborator is `[]`; collaborator rows read their users through Prisma (`userWithCosmeticsSelect`) and
+  are filtered by status against the viewer (an approved one for everyone, a pending one for the owner,
+  the collaborator and a moderator, a rejected one for the owner and a moderator).
+- `auction.getAll` (`auction.router.ts`, `publicProcedure`, scope `BountiesRead`, no input):
+  getAllAuctions (`auction.service.ts`) is one fetchThroughCache entry,
+  `packed:caches:active-auctions` (ttl 30 s, not compressed): a fresh entry answers its `data`; a missing,
+  malformed or expired one takes the refresh lock, reads the active auctions on the primary
+  (getAllAuctionsUncached: `{ id, auctionBase, lowestBidRequired }` each) and writes the entry, or serves
+  the expired entry while another caller holds the lock. The answer is the same for every caller.
+
+### 43.2 What is served, and what is handed back
+
+Both: a GET from a signed-in session that is not banned or an API key's user, a moderator included
+(neither answer served here reads the viewer). The answer always carries the private Cache-Control. A
+signed-out call is handed back (`entity-collaborators-signed-out`, `auctions-signed-out`), unbatched or
+in a batch: the web client sends either procedure to the Go transport only from a signed-in browser, and a
+signed-out answer is the one createContext edge-caches (60/60/30), which Node keeps answering.
+
+`entityCollaborator.get` (`internal/entitycollaborators`, `computeEntityCollaborators` in
+`internal/server/signedinreads.go`): the input as the schema reads it; a type other than `Post` answered
+`[]` with no read; a post answered `[]` when Node's statement (Kysely's compiled text, on the replica pool,
+every call) returns no row or only a row with no collaborator. Handed back: `entity-collaborators-off`,
+`entity-collaborators-unconfigured`, `method`, `input-envelope`, `input-invalid` (no input too),
+`input-unknown-key`, `verified-bot`, the three viewer reasons (`-signed-out`, `-banned`, `-api-key`),
+`entity-collaborators-id` (an id that is not an int4: Postgres refuses it for a post, Node's 500; handed
+back for every type), `entity-collaborators-present` (a collaborator row: the users and the per-viewer
+filter are Node's) and `entity-collaborators-read` (the statement failed).
+
+`auction.getAll` (`internal/auctions`, `computeAuctions` in `internal/server/signedinreads.go`): one GET
+of the entry, answered only while fresh at the request's instant (`now - 30000 > cachedAt` is stale,
+exactly Node's compare; a NaN `cachedAt`, a number to `typeof`, never expires in either). The `data` is
+written as msgpackr unpacks it (jspack.Wire). Handed back: `auctions-off`, `auctions-unconfigured`,
+`method`, `input-envelope`, `verified-bot`, the three viewer reasons, `auctions-miss` (no entry, or one
+fetchThroughCache treats as a miss), `auctions-stale`, `auctions-read` (the cache read failed; Node fails
+open to the primary) and `auctions-value` (a `data` value superjson writes otherwise: a BigInt, NaN, -0).
+
+### 43.3 Flags and settings
+
+`FEED_GO_SERVE_ENTITY_COLLABORATORS`, `FEED_GO_SERVE_AUCTIONS` (each default off; off, the route proxies
+every request to the Node app before anything is read). Client flags, dark (`[]`, fail closed):
+`feedGoTransportEntityCollaborators` (`feed-go-transport-entity-collaborators`) and
+`feedGoTransportAuctions` (`feed-go-transport-auctions`), each moving only its own procedure to
+`/api/trpc-go/<procedure>` for a signed-in browser, with a literal `next.config.mjs` rewrite back to
+`/api/trpc`. Both batch in the cohort while their flag is off, and both are batchRoutes members. No edge
+route is added here.
+
+### 43.4 Not ported (the candidates read for this batch)
+
+- `announcement.getFollowedAnnouncements`: narrowed through a per-process frozen memo of the live authors
+  (behind a Flipt switch), so a Node pod's answer depends on its memo's age; plus the author identity
+  hydration and the per-request cover levels.
+- `resourceReview.getPaged`: hidden and blocked users' caches (filled on a miss), cosmetics and profile
+  pictures, image counts, a hot-reads switch choosing the statement path, and the profanity mask, whose
+  list a pod holds as its last good copy when the row cannot be read.
+- `image.getContestCollectionDetails`: the image's visibility check for the viewer, a per-pod LRU of the
+  contest entries (flag off), collection permissions and rejection fields per viewer.
+- `common.getEntityAccess`: entity permission logic (moderator bypass, owners, paid-access gates from a
+  cached lookup, the primary's EntityAccess rows).
+- `tag.getAll`: cacheIt keyed by the viewer's hidden tags and the `adminTags` feature, the model
+  visibility check, and getTags' search.
+- `resourceReview.getUserResourceReview`: the replica-lag routing (a per-user Redis marker chooses the
+  primary) and the profanity mask over the review text.
+- `user.getEngagedModelVersions`: the downloads come from a ClickHouse-backed cache filled on a miss, with
+  the viewer's settings.
+- `model.getCollectionShowcase`: the replica-lag routing, then the collection's per-viewer permissions and
+  browsing-level rules.
+- `user.getCosmetics`: per-viewer cover images and the withheld-cosmetic read.
+- `cosmetic.getEventDecorationsForSearch`: a usage rate limit (a counter write per call), edgeCacheIt and
+  the per-viewer event visibility.
+
+### 43.5 Parity evidence and known divergences
+
+`testdata/golden/entity-collaborators/` and `testdata/golden/auctions/` (`gen-signed-in-reads.mjs`).
+`src/server/services/__tests__/signed-in-reads.feed-go-golden.test.ts` runs the real routers over the same
+rows and cache entries and requires the same statements (text and arguments) and bytes, and that each
+fixture marked `handBack` takes the path feed-go hands back (a post with collaborators reads their users; a
+stale or missing entry is refetched from the primary). `signedinreads_golden_test.go` holds the Go routes
+to the same fixtures. Known divergence: none in what is served; Node's lock-holder race (a stale entry
+served while another caller refreshes) is answered by the app, since every stale entry is handed back.

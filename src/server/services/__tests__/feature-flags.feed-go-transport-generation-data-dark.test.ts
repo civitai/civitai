@@ -71,6 +71,8 @@ describe('feedGoTransportGenerationData is dark until its own Flipt key turns it
         key === 'feed-go-transport-dismissed-announcements' ||
         key === 'feed-go-transport-free-standing' ||
         key === 'feed-go-transport-search-hydration' ||
+        key === 'feed-go-transport-entity-collaborators' ||
+        key === 'feed-go-transport-auctions' ||
         key === 'feed-go-transport-model-associated' ||
         null
     );
@@ -101,6 +103,8 @@ describe('feedGoTransportGenerationData is dark until its own Flipt key turns it
     expect(flags.feedGoTransportDismissedAnnouncements).toBe(true);
     expect(flags.feedGoTransportFreeStanding).toBe(true);
     expect(flags.feedGoTransportSearchHydration).toBe(true);
+    expect(flags.feedGoTransportEntityCollaborators).toBe(true);
+    expect(flags.feedGoTransportAuctions).toBe(true);
     expect(flags.feedGoTransportModelAssociated).toBe(true);
     expect(flags.feedGoTransportGenerationData).toBeFalsy();
   });
@@ -138,6 +142,8 @@ describe('feedGoTransportGenerationData is dark until its own Flipt key turns it
     expect(flags.feedGoTransportDismissedAnnouncements).toBeFalsy();
     expect(flags.feedGoTransportFreeStanding).toBeFalsy();
     expect(flags.feedGoTransportSearchHydration).toBeFalsy();
+    expect(flags.feedGoTransportEntityCollaborators).toBeFalsy();
+    expect(flags.feedGoTransportAuctions).toBeFalsy();
     expect(flags.feedGoTransportModelAssociated).toBeFalsy();
   });
 });
