@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionUser, SessionUserByIdResolution } from '@civitai/auth';
 import type * as ReviewBatchModule from '../review-batch';
 import { keyHashSlots } from '@civitai/redis';
 
@@ -112,9 +113,14 @@ vi.mock('$lib/server/auth', () => ({
   isRevoked,
   admitsModerator: (u: { isModerator?: boolean }) => u.isModerator === true,
 }));
+const resolveSessionUserById = vi.hoisted(() => vi.fn());
+const resolveFromRead = async (id: number): Promise<SessionUserByIdResolution> => {
+  const user = (await getSessionUserById(id)) as SessionUser | null;
+  return user ? { user } : { user: null, reason: 'none' };
+};
 vi.mock('@civitai/auth', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@civitai/auth')>()),
-  createSessionClient: () => ({ getSessionUserById }),
+  createSessionClient: () => ({ resolveSessionUserById }),
   createAuthVerifier: () => ({ verifyToken }),
 }));
 vi.mock('$lib/server/page-access', () => ({ loadPageAccessGrants: vi.fn(async () => ({})) }));
@@ -302,6 +308,7 @@ beforeEach(() => {
   process.env.REVIEW_BATCHES_ENABLED = 'true';
   store.clear();
   vi.clearAllMocks();
+  resolveSessionUserById.mockImplementation(resolveFromRead);
   verifyToken.mockResolvedValue(CLAIMS);
   getSessionUserById.mockResolvedValue({ ...MOD });
   isRevoked.mockResolvedValue(false);
@@ -383,6 +390,15 @@ describe('one general sign-in a day', () => {
     expect(res.status).toBe(503);
     expect(res.headers.get('set-cookie')).toBeNull();
     isRevoked.confirmElevated.mockResolvedValue('ok');
+    expect(await open('review', GENERAL, token)).toBe(200);
+  });
+
+  it('answers 503 and keeps the cookie while the user cannot be read, then opens the batch again', async () => {
+    const token = (await signIn('review', GENERAL))!;
+    resolveSessionUserById.mockResolvedValueOnce({ user: null, reason: 'unavailable' });
+    const { res } = await hook(`/api/review-media/b/${GENERAL}/0`, `${COOKIE.review}=${token}`);
+    expect(res.status).toBe(503);
+    expect(res.headers.get('set-cookie')).toBeNull();
     expect(await open('review', GENERAL, token)).toBe(200);
   });
 

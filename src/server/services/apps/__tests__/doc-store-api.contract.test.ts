@@ -136,7 +136,11 @@ vi.mock('~/server/services/app-blocks-flag', async (importOriginal) => ({
 }));
 vi.mock('~/server/auth/session-client', async (importOriginal) => ({
   ...(await importOriginal<typeof SessionClientModule>()),
-  sessionClient: { getSessionUserById: vi.fn(async (id: number) => h.users.get(id) ?? null) },
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads(
+      vi.fn(async (id: number) => h.users.get(id) ?? null)
+    ),
+  },
 }));
 vi.mock('~/server/services/apps/doc-store.instance', () => ({ getDocStore: () => h.store }));
 // The App Store card sync is recorded at its entry point (its own effect on the card rows is

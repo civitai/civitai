@@ -11,7 +11,11 @@ import { setSessionCookie, type CookieWritable } from './civ-cookie';
 import { confirmElevatedRevocation, isRevoked } from './session-verifier';
 import { decodeTokenClaim, decodeTokenPayload, decodeTokenStringClaim } from './token-claims';
 import { refuseModerationAccountSession } from './moderation-account';
-import { observeSessionLeg, observeSessionRollFailed } from './session-metrics';
+import {
+  observeSessionIdMismatch,
+  observeSessionLeg,
+  observeSessionRollFailed,
+} from './session-metrics';
 
 // The main app's handle to the centralized auth hub (thin-session model — docs/main-app-auth-cutover.md).
 // Validation routes through this client (getHubSession) instead of next-auth's jwt()/session(); refresh +
@@ -34,18 +38,19 @@ export const sessionClient = createSessionClient({
     observeSessionLeg('identity-by-id', outcome, durationSeconds),
   onHubWriteLeg: (outcome, durationSeconds) =>
     observeSessionLeg('hub-write', outcome, durationSeconds),
+  onIdMismatch: observeSessionIdMismatch,
   // Signature only; isRevoked still runs on every request.
   verifiedTokenCache: { maxEntries: 10_000, maxTtlMs: 60_000 },
 });
 // Session-token lifecycle (rolling refresh / revoke) — the hub contract lives in the package, not inline here.
 const sessionTokenClient = createSessionTokenClient();
 
-// Requests whose moderator or impersonation session could not be confirmed (its revocation read failed): signed
+// Requests whose session could not be confirmed (`unconfirmed` in SessionResolution): signed
 // out for this request only, with the cookie left as it is. /login sends these home rather than to the hub,
 // which would only bounce back.
 const unconfirmedRequests = new WeakSet<object>();
 
-/** Whether getHubSession refused this request's session because its revocation read failed. */
+/** Whether getHubSession refused this request's session because it could not be confirmed. */
 export function isSessionUnconfirmed(req: object): boolean {
   return unconfirmedRequests.has(req);
 }

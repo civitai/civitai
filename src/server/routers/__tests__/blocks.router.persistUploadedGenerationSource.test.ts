@@ -55,8 +55,12 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
     ensureFliptInitialized: async () => undefined,
   };
 });
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: (...a: unknown[]) => h.sessionUser(...a) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...a: unknown[]) =>
+      h.sessionUser(...a)
+    ),
+  },
 }));
 vi.mock('~/server/services/blocks/block-generation-source.service', () => ({
   persistUploadedGenerationSource: (...a: unknown[]) => h.persistUploaded(...a),

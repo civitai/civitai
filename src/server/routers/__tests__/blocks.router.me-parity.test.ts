@@ -180,8 +180,12 @@ vi.mock('~/server/services/blocks/block-bridge-auth.service', () => ({
 // The two dependencies the SHARED gate reads. Mocking them by module specifier is what
 // makes this file agnostic to where `assertAppBlocksEnabledForTokenUser` physically
 // lives — it exercises the real gate on both doors, not a stub of it.
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: (...a: unknown[]) => mockGetSessionUser(...a) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...a: unknown[]) =>
+      mockGetSessionUser(...a)
+    ),
+  },
 }));
 vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksEnabled: (...a: unknown[]) => mockIsAppBlocksEnabled(...a),

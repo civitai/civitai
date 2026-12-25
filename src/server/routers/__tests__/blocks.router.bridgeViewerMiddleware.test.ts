@@ -63,8 +63,12 @@ vi.mock('~/server/services/blocks/consent-revocation.service', async (importOrig
   ...(await importOriginal<typeof ConsentRevocationModule>()),
   ConsentRevocation: { lookup: async () => ({ kind: 'none' }) },
 }));
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: (...a: unknown[]) => h.getSessionUserById(...a) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...a: unknown[]) =>
+      h.getSessionUserById(...a)
+    ),
+  },
 }));
 vi.mock('~/server/utils/block-catalog-rate-limit', async (importOriginal) => ({
   ...(await importOriginal<typeof CatalogRateLimit>()),

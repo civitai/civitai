@@ -1,3 +1,4 @@
+import type * as ConcurrencySlots from '~/server/utils/concurrency-slots';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
 
@@ -52,8 +53,12 @@ vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksAuthorEnabled: vi.fn(),
   isAppBlocksPostCreationEnabled: vi.fn(),
 }));
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: (...a: unknown[]) => mockGetSessionUser(...a) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...a: unknown[]) =>
+      mockGetSessionUser(...a)
+    ),
+  },
 }));
 vi.mock('~/server/utils/block-catalog-rate-limit', () => ({
   checkBlockCatalogRateLimit: (...a: unknown[]) => mockCheckCatalogRate(...a),
@@ -67,7 +72,7 @@ vi.mock('~/server/utils/block-catalog-rate-limit', () => ({
 // `withInFlightLimit` refuses, which is the only way its refusal path (and its counter) runs.
 const pool = vi.hoisted(() => ({ full: false }));
 vi.mock('~/server/utils/concurrency-slots', async (importOriginal) => {
-  const actual = (await importOriginal()) as typeof import('~/server/utils/concurrency-slots');
+  const actual = await importOriginal<typeof ConcurrencySlots>();
   return {
     ...actual,
     acquireConcurrencySlot: (...a: Parameters<typeof actual.acquireConcurrencySlot>) =>

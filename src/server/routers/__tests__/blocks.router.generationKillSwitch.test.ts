@@ -60,8 +60,12 @@ vi.mock('~/server/services/user.service', () => ({ getUserById: mockGetUserById 
 vi.mock('~/server/services/subscriptions.service', () => ({
   getHighestTierSubscription: (...a: unknown[]) => mockGetHighestTierSubscription(...(a as [])),
 }));
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: (...args: unknown[]) => mockGetSessionUser(...args) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...args: unknown[]) =>
+      mockGetSessionUser(...args)
+    ),
+  },
 }));
 vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksEnabled: vi.fn(async () => true),

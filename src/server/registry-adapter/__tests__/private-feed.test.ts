@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type { Principal, VerifiedToken, VerifyToken } from '~/server/registry-adapter/auth';
 import { authenticate } from '~/server/registry-adapter/auth';
@@ -20,7 +20,11 @@ import {
   requestBinding,
   unbindCursor,
 } from '~/server/registry-adapter/subscription';
+import { sessionClient } from '~/server/auth/session-client';
+import { SessionUnconfirmedError } from '~/server/auth/session-unconfirmed';
+import { liveRunGateReadable } from '~/server/registry-adapter/private-feed.live';
 import { createCollectionReadDecider } from '~/server/services/apps/data-read-grant';
+import { assertAppBlocksEnabledForTokenUser } from '~/server/services/blocks/block-token-access.service';
 import type { PrivateFeedDocument } from '~/server/services/apps/doc-store';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { Registry } from 'prom-client';
@@ -165,7 +169,7 @@ const sleep = (_ms: number, signal: AbortSignal) =>
 const wake = () => wakers.splice(0).forEach((w) => w());
 
 /** Whether the run gate's flag reads (false: a Flipt outage, when the gate refuses everyone). */
-let runGateReadable: boolean;
+let runGateReadable: (userId: number) => Promise<boolean>;
 /** The installs whose revocation markers are set (uninstalled, turned off, publisher banned). */
 let revokedInstalls: Set<string>;
 /** Every install-revocation read: [blockInstanceId, userId]. */
@@ -206,7 +210,7 @@ function privateFeed(relays = parsePrivateRelays(RELAY)) {
     },
     resolve: resolvePrivateFromCatalog(async () => catalog()),
     decide,
-    runGateReadable: async () => runGateReadable,
+    runGateReadable: (userId) => runGateReadable(userId),
     instanceRevoked: async (blockInstanceId, userId) => {
       revocationReads.push([blockInstanceId, userId]);
       return revokedInstalls.has(blockInstanceId);
@@ -383,7 +387,7 @@ beforeEach(() => {
   sourceRating = 'pg13';
   approvedManifests = [];
   now = Date.UTC(2026, 10, 19, 12);
-  runGateReadable = true;
+  runGateReadable = async () => true;
   revokedInstalls = new Set();
   revocationReads = [];
   wakers = [];
@@ -648,7 +652,7 @@ describe('🔴 revocation and deletion leave the stream as Deletes', () => {
     runGate.mockRejectedValue(
       new (await import('@trpc/server')).TRPCError({ code: 'UNAUTHORIZED' })
     );
-    runGateReadable = false;
+    runGateReadable = async () => false;
     await poll(run);
     expect(deletes(run.events)).toEqual([]);
     const err = await run.done;
@@ -657,11 +661,50 @@ describe('🔴 revocation and deletion leave the stream as Deletes', () => {
     expect((err as ProtocolError).message).toBe('the App Blocks run gate cannot be read');
   });
 
+  describe('with the site run gate, when the user behind the token', () => {
+    const users = vi.spyOn(sessionClient, 'resolveSessionUserById');
+    afterAll(() => users.mockRestore());
+
+    /** The owner's stream, live, then one poll with the user read answering `reason`. */
+    async function pollWithNoUser(reason: 'none' | 'unavailable' | 'unconfirmed') {
+      const run = await liveStream('owner-own');
+      users.mockResolvedValue({ user: null, reason });
+      runGate.mockImplementation(assertAppBlocksEnabledForTokenUser);
+      runGateReadable = liveRunGateReadable;
+      await poll(run);
+      return run;
+    }
+
+    it.each(['unavailable', 'unconfirmed'] as const)(
+      'could not be read (%s): the stream ends unavailable, with zero Deletes',
+      async (reason) => {
+        const run = await pollWithNoUser(reason);
+        expect(deletes(run.events)).toEqual([]);
+        expect(((await run.done) as ProtocolError).code).toBe('unavailable');
+      }
+    );
+
+    it('no longer exists: a Delete', async () => {
+      const run = await pollWithNoUser('none');
+      expect(deletes(run.events)).toEqual([OWNER_URN]);
+      run.stop();
+      wake();
+    });
+  });
+
+  it('the run gate throwing SessionUnconfirmedError: unavailable, with zero Deletes', async () => {
+    const run = await liveStream('owner-own');
+    runGate.mockRejectedValue(new SessionUnconfirmedError());
+    await poll(run);
+    expect(deletes(run.events)).toEqual([]);
+    expect(((await run.done) as ProtocolError).code).toBe('unavailable');
+  });
+
   it('🔴 a snapshot while the run gate is unreadable is unavailable, not an empty stream', async () => {
     runGate.mockRejectedValue(
       new (await import('@trpc/server')).TRPCError({ code: 'UNAUTHORIZED' })
     );
-    runGateReadable = false;
+    runGateReadable = async () => false;
     const { events, err } = await snapshotOf('owner-own');
     expect(events).toEqual([]);
     expect((err as ProtocolError).code).toBe('unavailable');

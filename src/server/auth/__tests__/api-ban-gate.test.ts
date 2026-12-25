@@ -53,10 +53,12 @@ const {
   createImageIngestionRequest: vi.fn(async () => ({ data: {}, status: 200 })),
   createFreshdeskToken: vi.fn(async () => 'jwt'),
 }));
-vi.mock('~/server/auth/session-client', () => ({
+vi.mock('~/server/auth/session-client', async () => ({
   getHubSession,
   maybeRollHubCookie: vi.fn(),
-  sessionClient: { getSessionUserById },
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads(getSessionUserById),
+  },
 }));
 vi.mock('~/utils/s3-utils', () => ({
   ...storage,

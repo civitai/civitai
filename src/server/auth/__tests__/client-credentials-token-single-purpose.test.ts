@@ -27,17 +27,19 @@ vi.mock('~/server/utils/key-generator', async (importOriginal) => ({
   ...(await importOriginal<typeof KeyGenerator>()),
   generateSecretHash: (key: string) => key,
 }));
-vi.mock('~/server/auth/session-client', () => ({
+vi.mock('~/server/auth/session-client', async () => ({
   getHubSession: vi.fn(async () => null),
   maybeRollHubCookie: vi.fn(async () => undefined),
   sessionClient: {
-    getSessionUserById: vi.fn(async (id: number) => ({
-      id,
-      username: 'owner',
-      isModerator: true,
-      bannedAt: null,
-      permissions: [],
-    })),
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads(
+      vi.fn(async (id: number) => ({
+        id,
+        username: 'owner',
+        isModerator: true,
+        bannedAt: null,
+        permissions: [],
+      }))
+    ),
   },
 }));
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (fn: unknown) => fn }));

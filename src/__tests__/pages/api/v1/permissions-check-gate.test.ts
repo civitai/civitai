@@ -33,7 +33,11 @@ vi.mock('~/server/services/common.service', async (importOriginal) => ({
   ...(await importOriginal<typeof CommonService>()),
   hasEntityAccess: mockHasEntityAccess,
 }));
-vi.mock('~/server/auth/session-client', () => ({ sessionClient: { getSessionUserById } }));
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads(getSessionUserById),
+  },
+}));
 // The download rule's version read, answered from `downloadVersions`; every other Kysely read is empty.
 const { downloadVersions } = vi.hoisted(() => ({
   downloadVersions: new Map<number, Record<string, unknown>>(),

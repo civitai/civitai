@@ -10,8 +10,12 @@ vi.mock('~/server/utils/key-generator', async (importOriginal) => ({
   ...(await importOriginal<typeof KeyGenerator>()),
   generateSecretHash: (key: string) => `hash-of-${key}`,
 }));
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: vi.fn(async (id: number) => ({ id, bannedAt: null })) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads(
+      vi.fn(async (id: number) => ({ id, bannedAt: null }))
+    ),
+  },
 }));
 
 const { getSessionFromBearerToken } = await import('~/server/auth/bearer-token');
@@ -204,6 +208,34 @@ describe('bearer lookup cache: expiry', () => {
     rows = [{ ...personal(), expiresAt: new Date(T0.getTime() + 7_000) }];
     await getSessionFromBearerToken('personal');
     expect(store.get(cacheKey('hash-of-personal'))?.expiresAt).toBe(T0.getTime() + 7_000);
+  });
+});
+
+describe('bearer lookup cache: an entry stored for another key', () => {
+  const planted = { ...personal(), id: 35, userId: 305 };
+  const plant = (entry: object) => store.plant(cacheKey('hash-of-personal'), entry, 3600);
+
+  it.each([
+    ['names another key', { apiKey: planted, keyHash: 'hash-of-other' }],
+    ['names no key', { apiKey: planted }],
+  ])('is not used when it %s: the primary answers', async (_name, entry) => {
+    plant(entry);
+    expect((await getSessionFromBearerToken('personal'))?.apiKeyId).toBe(31);
+    expect(dbReads()).toBe(1);
+  });
+
+  it('is still used while AUTH_SESSION_ID_CHECK is count', async () => {
+    vi.resetModules();
+    vi.stubEnv('AUTH_SESSION_ID_CHECK', 'count');
+    try {
+      const counting = await import('~/server/auth/bearer-token');
+      plant({ apiKey: planted, keyHash: 'hash-of-other' });
+      expect((await counting.getSessionFromBearerToken('personal'))?.apiKeyId).toBe(35);
+      expect(dbReads()).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 });
 

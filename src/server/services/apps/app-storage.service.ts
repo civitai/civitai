@@ -34,6 +34,7 @@ import {
 } from '~/server/services/blocks/block-bridge-auth.service';
 import { isAppBlocksAuthorEnabled, isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
 import { sessionClient } from '~/server/auth/session-client';
+import { throwIfUnconfirmed } from '~/server/auth/session-unconfirmed';
 import type { SessionUser } from '~/types/session';
 import { AppStorageProvisioner } from '~/server/services/apps/storage-provision.service';
 import {
@@ -133,8 +134,8 @@ async function assertViewerIsAppDeveloper(userId: number, op: StorageOp): Promis
  * helper. It also takes `op` and increments `appStorageOpsCounter` on both of its
  * refusals, where blocks.router's `assertAppBlocksEnabledForTokenUser` takes only
  * a userId and counts nothing. Keep all three when reconciling the two. A subject
- * that cannot be hydrated (deleted account, transient session-hub miss) is refused
- * BEFORE any flag evaluation, rather than being passed to `isAppBlocksEnabled` as
+ * with no user (one that could not be read counts as none, unless `throwIfUnconfirmed`
+ * throws) is refused BEFORE any flag evaluation, rather than being passed to `isAppBlocksEnabled` as
  * `undefined`. That overload takes the no-user branch — a GLOBAL eval
  * (entityId `'global'`, empty context; see `isAppBlocksEnabled` in
  * app-blocks-flag.ts) — which refuses today only because `app-blocks-enabled` is
@@ -157,7 +158,9 @@ async function assertViewerIsAppDeveloper(userId: number, op: StorageOp): Promis
  * `op` labels the refusal counter — see assertViewerIsAppDeveloper above.
  */
 async function assertAppBlocksEnabledForTokenUser(userId: number, op: StorageOp): Promise<void> {
-  const user = (await sessionClient.getSessionUserById(userId)) as SessionUser | null;
+  const resolved = await sessionClient.resolveSessionUserById(userId);
+  throwIfUnconfirmed(resolved);
+  const user = resolved.user as SessionUser | null;
   // Structural fail-closed: refuse an unhydratable subject outright. Distinct
   // message so the two refusals below are separable in a log AND in a test —
   // they are different conditions, not one gate spelled twice.
