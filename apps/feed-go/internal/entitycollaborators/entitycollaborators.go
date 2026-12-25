@@ -20,7 +20,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 )
 
-// Hand-back reasons of this package (the route's own are in internal/server/entitycollaborators.go).
+// Hand-back reasons of this package (the route's own are in internal/server/signedinreads.go).
 const (
 	// ReasonID: an `entityId` that is not an int4. The schema takes any finite number; for a post Node
 	// binds it as it is, and Postgres refuses a fraction or a value past int4 (Node's 500). This port

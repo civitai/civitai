@@ -234,7 +234,7 @@ func TestEntityCollaboratorsOffHandsBack(t *testing.T) {
 	if (&Server{}).ServeEntityCollaborators {
 		t.Fatal("ServeEntityCollaborators is on in a zero Server")
 	}
-	fx := collabFixtureNamed(t, "post-without-collaborators")
+	fx := collabFixtureNamed(t, "post-missing")
 	reg := prometheus.NewRegistry()
 	s, up, db := collabServer(t, reg, fx)
 	s.ServeEntityCollaborators = false
@@ -436,7 +436,7 @@ func TestAuctionsOffHandsBack(t *testing.T) {
 	if (&Server{}).ServeAuctions {
 		t.Fatal("ServeAuctions is on in a zero Server")
 	}
-	fx := auctionsFixtureNamed(t, "fresh")
+	fx := auctionsFixtureNamed(t, "fresh-empty")
 	reg := prometheus.NewRegistry()
 	s, rdb, up := auctionsServer(t, reg, fx)
 	s.ServeAuctions = false
