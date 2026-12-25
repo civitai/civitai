@@ -265,4 +265,14 @@ describe('prompt keywords and the rating', () => {
       confidence: 100,
     });
   });
+
+  it.each([
+    ['an adult usher in a waistcoat', false],
+    ['Usher singing on stage', true],
+  ])('stores "usher" as a POI tag only when it names the person: %s', async (prompt, stored) => {
+    vi.mocked(includesPoi).mockImplementation((text) => /usher/i.test(text ?? '') && 'usher');
+    names.set(tagOf('usher').id, 'usher');
+    await scan(prompt);
+    expect(holder.tags.has(tagOf('usher').id)).toBe(stored);
+  });
 });
