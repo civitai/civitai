@@ -37,7 +37,7 @@ RUN apk add --no-cache libc6-compat
 # the slim image ships neither (no libssl3 package). adduser is already in the slim image; it
 # is listed so the runner stage's `addgroup`/`adduser` lines, shared with Alpine, do not rely
 # on that.
-FROM node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS base-glibc
+FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS base-glibc
 RUN apt-get update && \
     apt-get install -y --no-install-recommends openssl ca-certificates adduser && \
     rm -rf /var/lib/apt/lists/*
