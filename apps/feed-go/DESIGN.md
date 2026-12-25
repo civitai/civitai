@@ -3827,7 +3827,7 @@ Node's whichever are on.
   bit; 1 for Notify), a creator's strongest follow or touch; `now` is read once per compute. Both
   sides are pinned by `internal/modelfeed/testdata/personal_lead_vectors.json` (Node's copy stays for
   the models landing For-You shelf, §20.2). The viewer's own, muted, hidden and blocked-owner models and versions
-  outside the browsing level are dropped; the first 6 (`PERSONAL_LEAD_K`). The lead is cached at the
+  outside the browsing level are dropped; the first 7 (`PERSONAL_LEAD_K`). The lead is cached at the
   entry for an hour (`PERSONAL_LEAD_TTL_S`), msgpackr's bytes for the list (so the later-page read,
   Go's or Node's, sees it). Past the budget the page has no lead and `[]` is cached for 60 s
   (`PERSONAL_LEAD_TIMEOUT_TTL_S`), as Node does. The page then fetches the lead alone (take its
