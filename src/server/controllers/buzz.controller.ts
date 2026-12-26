@@ -502,9 +502,11 @@ export async function getBuzzAccountTransactionsHandler({
 }) {
   try {
     input.limit ??= DEFAULT_PAGE_SIZE;
-    input.accountId = ctx.user.id;
-
-    const result = await getUserBuzzTransactions({ ...input });
+    const result = await getUserBuzzTransactions({
+      ...input,
+      accountId: ctx.user.id,
+      includeTipAttribution: true,
+    });
     return result;
   } catch (error) {
     throw getTRPCErrorFromUnknown(error);

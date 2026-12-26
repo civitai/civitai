@@ -23,6 +23,8 @@ import {
   getUserBuzzTransactionsMulti,
   streamUserBuzzTransactionsCsv,
 } from '~/server/services/buzz.service';
+import { buzzRouter } from '~/server/routers/buzz.router';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 loggingMock.logToAxiom.mockResolvedValue(null);
@@ -175,5 +177,135 @@ describe('buzz transaction views omit the user who triggered a reward', () => {
       entityId: 99,
       heldAt: 1,
     });
+  });
+});
+
+describe('tip attribution in account transaction reads', () => {
+  const base = {
+    date: '2026-09-26T16:51:00Z',
+    amount: 25,
+    fromAccountId: 10,
+    toAccountId: ACCOUNT_ID,
+    fromAccountType: 'yellow',
+    toAccountType: 'yellow',
+    description: null,
+  };
+
+  beforeEach(() => {
+    mockGetUsers.mockResolvedValue([
+      { id: 10, username: 'tip-sender' },
+      { id: 20, username: 'tip-recipient' },
+      { id: ACCOUNT_ID, username: 'viewer' },
+    ]);
+  });
+
+  it('attributes the recent dashboard tips using ledger types and a single username lookup', async () => {
+    const ledger = vi.spyOn(buzzService, 'getAccountTransactions').mockResolvedValue({
+      cursor: null,
+      transactions: [
+        { ...base, type: 'Tip' },
+        {
+          ...base,
+          type: 0,
+          fromAccountId: ACCOUNT_ID,
+          toAccountId: 20,
+          amount: -25,
+          fromAccountType: 'green',
+          toAccountType: 'green',
+        },
+        { ...base, type: 'Tip', fromAccountId: 30 },
+        { ...base, type: 'Tip', fromAccountId: 0 },
+        { ...base, type: 'Tip', details: { anonymous: true } },
+        { ...base, type: 999 },
+        { ...base, type: 'Reward' },
+        { ...base },
+      ],
+    } as never);
+    const caller = buzzRouter.createCaller({
+      user: { id: ACCOUNT_ID, username: 'viewer', onboarding: 255 },
+      acceptableOrigin: true,
+      features: { buzz: true },
+      tokenScope: TokenScope.Full,
+      req: { headers: {}, socket: {} },
+      res: { setHeader: () => undefined },
+      track: { userActivity: vi.fn() },
+    } as never);
+
+    const { transactions } = await caller.getAccountTransactions({
+      accountId: 999,
+      accountType: 'yellow',
+    });
+    expect(ledger.mock.calls[0][0]).toBe(ACCOUNT_ID);
+    expect(mockGetUsers).toHaveBeenCalledTimes(1);
+    expect(transactions.map(({ tipAttribution }) => tipAttribution)).toEqual([
+      { direction: 'received', username: 'tip-sender' },
+      { direction: 'sent', username: 'tip-recipient' },
+      { direction: 'received', username: null },
+      { direction: 'received', username: null },
+      { direction: 'received', username: null },
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(transactions[1].amount).toBe(-25);
+    expect(transactions[5].type).toBe(TransactionType.Tip);
+    expect(transactions[0]).not.toHaveProperty('ledgerType');
+
+    const direct = await getUserBuzzTransactions({ accountId: ACCOUNT_ID });
+    expect(direct.transactions[0]).not.toHaveProperty('tipAttribution');
+  });
+
+  it('attributes historical tips using the owned ledger leg and leaves non-tips unchanged', async () => {
+    const common = {
+      ...base,
+      date: '2026-09-26 16:51:00',
+      fromAccountType: 'blue',
+      toAccountType: 'blue',
+    };
+    mockQuery.mockResolvedValueOnce(
+      [
+        { ...common, type: 'tip', details: '' },
+        { ...common, type: 'unknown_0', fromAccountId: ACCOUNT_ID, toAccountId: 20, details: '' },
+        { ...common, type: 'tip', details: '{"anonymous":true}' },
+        { ...common, type: 'unknown_999', details: '' },
+        { ...common, type: 'compensation', details: '' },
+      ].map((row, index) => ({
+        ...row,
+        transactionId: `00000000-0000-0000-0000-00000000000${5 - index}`,
+      }))
+    );
+    const { transactions } = await getUserBuzzTransactionsMulti({
+      accountId: ACCOUNT_ID,
+      ...WINDOW,
+    } as Parameters<typeof getUserBuzzTransactionsMulti>[0]);
+    expect(mockGetUsers).toHaveBeenCalledTimes(1);
+    expect(transactions.map(({ tipAttribution }) => tipAttribution)).toEqual([
+      { direction: 'received', username: 'tip-sender' },
+      { direction: 'sent', username: 'tip-recipient' },
+      { direction: 'received', username: null },
+      undefined,
+      undefined,
+    ]);
+    expect(transactions[1].amount).toBe(-25);
+  });
+
+  it('keeps both transaction reads behind the signed-in account boundary', async () => {
+    const ledger = vi.spyOn(buzzService, 'getAccountTransactions');
+    const caller = buzzRouter.createCaller({
+      acceptableOrigin: true,
+      features: { buzz: true },
+      tokenScope: TokenScope.Full,
+      req: { headers: {}, socket: {} },
+      res: { setHeader: () => undefined },
+      track: { userActivity: vi.fn() },
+    } as never);
+    await expect(caller.getAccountTransactions({ accountId: ACCOUNT_ID })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    await expect(
+      caller.getUserTransactions({ ...WINDOW, accountTypes: [...WINDOW.accountTypes] })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(ledger).not.toHaveBeenCalled();
+    expect(mockQuery).not.toHaveBeenCalled();
   });
 });
