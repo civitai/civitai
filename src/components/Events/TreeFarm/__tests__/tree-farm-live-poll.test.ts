@@ -144,7 +144,7 @@ describe('pausing while every live surface is off screen', () => {
     show([true], { topic: TOPIC, connected: false });
     const down = polls(true);
     expect(polling(down)).toBe(true);
-    expect(polls(false).line).toBeGreaterThan(down.line as number);
+    expect(polls(false).line).toBe(down.line);
     show([true], { topic: TOPIC, connected: true });
     // Live: the goal keeps a slow backstop, since a dropped rung push would leave a reward unclaimable.
     const live = polls(true);
@@ -236,6 +236,25 @@ describe('re-reading the shipped list when the polled count rises', () => {
     show(791, { topic: TOPIC, connected: true });
     vi.advanceTimersByTime(SHIPPED_POLL_REREAD_AGAIN_MS);
     expect(reread).not.toHaveBeenCalled();
+  });
+});
+
+// Off a live connection the line polls every 30 s, signed in or out; it was 15 s signed in, which
+// doubled the line's reads for a list that moves a few trees a minute. Live, only a backstop.
+describe('linePollMs', () => {
+  it('polls every 30 s when not live, signed in or out', () => {
+    expect(linePollMs({ onScreen: true, live: false, signedIn: true })).toBe(30_000);
+    expect(linePollMs({ onScreen: true, live: false, signedIn: false })).toBe(30_000);
+  });
+
+  it('backstops every 60 s when live', () => {
+    expect(linePollMs({ onScreen: true, live: true, signedIn: true })).toBe(60_000);
+    expect(linePollMs({ onScreen: true, live: true, signedIn: false })).toBe(60_000);
+  });
+
+  it('stops off screen', () => {
+    expect(linePollMs({ onScreen: false, live: false, signedIn: true })).toBe(false);
+    expect(linePollMs({ onScreen: false, live: true, signedIn: false })).toBe(false);
   });
 });
 

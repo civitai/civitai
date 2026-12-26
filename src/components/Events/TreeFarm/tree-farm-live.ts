@@ -108,11 +108,12 @@ export function useTreeFarmOnScreen() {
   );
 }
 
-export function linePollMs({ onScreen, live, signedIn }: PollState) {
+export function linePollMs({ onScreen, live }: PollState) {
   if (!onScreen) return false;
   // Live, only a backstop: pushes are fire-and-forget, and pulling a tree for moderation sends none.
   if (live) return 60_000;
-  return signedIn ? 15_000 : 30_000;
+  // Signed in or out alike: the line moves a tree a few times a minute at most.
+  return 30_000;
 }
 export function goalPollMs({ onScreen, live }: PollState) {
   if (!onScreen) return false;
@@ -130,8 +131,10 @@ type PollState = { onScreen: boolean; live: boolean; signedIn: boolean };
  */
 export function profileTreePollMs(status: 'line' | 'full' | undefined, poll: PollState) {
   if (!status) return false;
-  if (status === 'full') return linePollMs({ ...poll, onScreen: true, live: false });
-  return poll.live ? false : linePollMs(poll);
+  // Its own cadence, not the line's: a card watches one tree, so it polls faster signed in.
+  const ms = poll.signedIn ? 15_000 : 30_000;
+  if (status === 'full') return ms;
+  return poll.live || !poll.onScreen ? false : ms;
 }
 
 /** Re-reads once when a surface comes back on screen, since its polls were paused. */

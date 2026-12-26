@@ -100,8 +100,10 @@ export function applyTopHatPoints<
 }
 
 /**
- * While `active`, marks `topics` (hat topic ids, or TEAMS_WATCH) as on screen now and every
- * WATCH_REFRESH_MS, so the server pushes them. Once inactive it stops, and the marks lapse.
+ * While `active` and the tab is visible, marks `topics` (hat topic ids, or TEAMS_WATCH) as on screen
+ * now and every WATCH_REFRESH_MS, so the server pushes them. Once inactive, or while the tab is
+ * hidden, it stops and the marks lapse; a tab coming back marks at once, then every
+ * WATCH_REFRESH_MS again.
  */
 export function useWatchEventPoints(event: string, topics: string[], active: boolean) {
   const { mutate } = trpc.event.watchPoints.useMutation();
@@ -115,9 +117,24 @@ export function useWatchEventPoints(event: string, topics: string[], active: boo
       for (let i = 0; i < all.length; i += WATCH_BATCH)
         mutate({ event, topics: all.slice(i, i + WATCH_BATCH) });
     };
-    mark();
-    const id = setInterval(mark, WATCH_REFRESH_MS);
-    return () => clearInterval(id);
+    let id: ReturnType<typeof setInterval> | undefined;
+    const start = () => {
+      if (id !== undefined) return;
+      mark();
+      id = setInterval(mark, WATCH_REFRESH_MS);
+    };
+    const stop = () => {
+      clearInterval(id);
+      id = undefined;
+    };
+    // A background tab shows nobody the totals: marking it kept the server pushing to no one.
+    const sync = () => (document.visibilityState === 'hidden' ? stop() : start());
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      document.removeEventListener('visibilitychange', sync);
+      stop();
+    };
   }, [event, key, mutate]);
 }
 
