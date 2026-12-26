@@ -71,12 +71,14 @@ export type PublicApiRateLimitFamily =
   | 'comics'
   | 'verify'
   | 'verify-signed-in-ip'
-  | 'images-meta';
+  | 'images-meta'
+  | 'creator-image-reactions';
 
 // /api/v1/verify parses an uploaded file of up to 10 MiB in-process, so it gets a tighter budget.
 // A signed-in verify's limit is `api.v1.verify` in the usage-limit registry.
 const FAMILY_MAX: Partial<Record<PublicApiRateLimitFamily, { unauth: number; auth?: number }>> = {
   verify: { unauth: 10 },
+  'creator-image-reactions': { unauth: 10, auth: 120 },
   // Keyed by IP across signed-in callers, so one address can't multiply its budget with accounts.
   'verify-signed-in-ip': { unauth: 60, auth: 60 },
   // `/api/v1/images?withMeta=true` while `generationDataRequiresLogin` is on: the field stays, but a
