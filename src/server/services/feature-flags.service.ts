@@ -240,6 +240,20 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'feed-go-transport-auctions',
   },
+  // `announcement.getFollowedAnnouncements` (the bell's creator feed, signed in) and
+  // `image.getContestCollectionDetails` (an image's contest entries, signed in) to `/api/trpc-go`, each
+  // behind its own flag; the Go service answers only their empty case and hands the rest back. Enable
+  // one only once the edge routes its exact `/api/trpc-go/<procedure>` path to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS / FEED_GO_SERVE_CONTEST_DETAILS). `[]` =
+  // DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportFollowedAnnouncements: {
+    availability: [],
+    fliptKey: 'feed-go-transport-followed-announcements',
+  },
+  feedGoTransportContestDetails: {
+    availability: [],
+    fliptKey: 'feed-go-transport-contest-details',
+  },
   // Sends `model.getAssociatedResourcesCardData` (a model page's Suggested Resources, signed in) to
   // `/api/trpc-go`, as the flags above do; its own flag. Enable only once (1) the edge routes
   // `/api/trpc-go/model.getAssociatedResourcesCardData` to the Go feed service, (2) the edge's batch

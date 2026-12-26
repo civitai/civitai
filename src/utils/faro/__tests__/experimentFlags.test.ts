@@ -144,6 +144,17 @@ describe('buildRumExperimentAttributes', () => {
     expect(auctions.exp_feed_go_transport_auctions).toBe('true');
   });
 
+  it('carries the followed-announcements and contest-details transport cohorts under their exact Loki field names', () => {
+    // Wire strings: each procedure's Go-vs-Node RUM comparison splits on its own
+    // `session_attr_exp_feed_go_transport_<name>`. Each flag is independent of the other.
+    const followed = buildRumExperimentAttributes({ feedGoTransportFollowedAnnouncements: true });
+    expect(followed.exp_feed_go_transport_followed_announcements).toBe('true');
+    expect(followed.exp_feed_go_transport_contest_details).toBe('false');
+    const contest = buildRumExperimentAttributes({ feedGoTransportContestDetails: true });
+    expect(contest.exp_feed_go_transport_followed_announcements).toBe('false');
+    expect(contest.exp_feed_go_transport_contest_details).toBe('true');
+  });
+
   it('carries the Suggested Resources transport cohort under its exact Loki field name', () => {
     // A wire string: model.getAssociatedResourcesCardData's Go-vs-Node RUM comparison splits on
     // `session_attr_exp_feed_go_transport_model_associated`. Its own flag, independent of the others.

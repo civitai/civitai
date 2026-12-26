@@ -48,6 +48,7 @@ var wantNowReads = map[string]int{
 	"server/donationgoal.go":           1, // modelVersion.donationGoal: the release time and the gate's window
 	"server/freestanding.go":           1, // placement.getFreeStanding: the instant the free-placement day is read at
 	"server/signedinreads.go":          1, // auction.getAll: the instant the cache entry's freshness is read at
+	"server/emptyreads.go":             1, // announcement.getFollowedAnnouncements: the live-window instant
 	"v1models/build.go":                1, // /api/v1/models time filters
 }
 

@@ -1679,6 +1679,12 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// announcement.getFollowedAnnouncements: the `creator-announcements` flag per viewer (nil without
+	// FLIPT_URL: every request there is handed back).
+	creatorAnnouncementsFlag, err := flagReader(cfg, server.CreatorAnnouncementsFlag)
+	if err != nil {
+		return err
+	}
 	spaceReadCache, err := placementSpaceReadCacheSwitch(ctx, cfg, log)
 	if err != nil {
 		return err
@@ -1886,6 +1892,15 @@ func run(log *slog.Logger) error {
 		// refills it). Nothing written.
 		Auctions:      &auctions.Deps{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 		ServeAuctions: cfg.ServeAuctions,
+		// announcement.getFollowedAnnouncements: one statement on the replica, on every call; any live
+		// followed announcement is handed back. Nothing written.
+		FollowedAnnouncements:      pool,
+		ServeFollowedAnnouncements: cfg.ServeFollowedAnnouncements,
+		CreatorAnnouncementsReader: creatorAnnouncementsFlag,
+		// image.getContestCollectionDetails: Node's contest-entries statement on the replica, on every
+		// call; an image with any entry is handed back. Nothing written.
+		ContestDetails:      pool,
+		ServeContestDetails: cfg.ServeContestDetails,
 		// FEED_GO_USER_CREATOR_SERVE_SSR: a page's user.getCreator prefetch, from the same entry.
 		UserCreatorServeSSR: cfg.UserCreatorServeSSR,
 		// FEED_GO_HIDDEN_PREFS_SERVE_SSR: a page's hiddenPreferences.getHidden prefetch, read from the
@@ -2297,7 +2312,7 @@ func run(log *slog.Logger) error {
 		"read-cache flag read", spaceReadCache != nil)
 	log.Info("public user.checkNotifications", "FEED_GO_SERVE_CHECK_NOTIFICATIONS", cfg.ServeCheckNotifications,
 		"notifications_configured", notificationsCount != nil, "flags_read", mysteryBoxFlag != nil && userMenuV2Flag != nil)
-	log.Info("public page chrome", "FEED_GO_SERVE_LIVE_NOW", cfg.ServeLiveNow, "FEED_GO_SERVE_SITE_STATUS", cfg.ServeSiteStatus, "FEED_GO_SERVE_BUG_LATEST", cfg.ServeBugLatest, "FEED_GO_SERVE_CHAT_UNREAD_COUNT", cfg.ServeChatUnreadCount, "FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS", cfg.ServeDismissedAnnouncements, "FEED_GO_SERVE_STICKER_COSMETICS", cfg.ServeStickerCosmetics, "FEED_GO_SERVE_FREE_STANDING", cfg.ServeFreeStanding, "FEED_GO_SERVE_SEARCH_HYDRATION", cfg.ServeSearchHydration, "FEED_GO_SERVE_ENTITY_COLLABORATORS", cfg.ServeEntityCollaborators, "FEED_GO_SERVE_AUCTIONS", cfg.ServeAuctions)
+	log.Info("public page chrome", "FEED_GO_SERVE_LIVE_NOW", cfg.ServeLiveNow, "FEED_GO_SERVE_SITE_STATUS", cfg.ServeSiteStatus, "FEED_GO_SERVE_BUG_LATEST", cfg.ServeBugLatest, "FEED_GO_SERVE_CHAT_UNREAD_COUNT", cfg.ServeChatUnreadCount, "FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS", cfg.ServeDismissedAnnouncements, "FEED_GO_SERVE_STICKER_COSMETICS", cfg.ServeStickerCosmetics, "FEED_GO_SERVE_FREE_STANDING", cfg.ServeFreeStanding, "FEED_GO_SERVE_SEARCH_HYDRATION", cfg.ServeSearchHydration, "FEED_GO_SERVE_ENTITY_COLLABORATORS", cfg.ServeEntityCollaborators, "FEED_GO_SERVE_AUCTIONS", cfg.ServeAuctions, "FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS", cfg.ServeFollowedAnnouncements, "creator_announcements_flag_read", creatorAnnouncementsFlag != nil, "FEED_GO_SERVE_CONTEST_DETAILS", cfg.ServeContestDetails)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
 		"FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", cfg.ResourceSelectServeOfficialPin,
 		"search configured", rawSearch != nil)

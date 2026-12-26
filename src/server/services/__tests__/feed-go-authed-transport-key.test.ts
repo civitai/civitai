@@ -88,6 +88,10 @@ const acceptedElsewhere: Record<string, string> = {
   // golden test serves both with `authed: true`.
   'entityCollaborator.get': 'internal/server/signedinreads_golden_test.go',
   'auction.getAll': 'internal/server/signedinreads_golden_test.go',
+  // Both schemas strip unknown keys; the routes' golden test serves each fixture's input with and
+  // without `authed: true`.
+  'announcement.getFollowedAnnouncements': 'internal/server/emptyreads_golden_test.go',
+  'image.getContestCollectionDetails': 'internal/server/emptyreads_golden_test.go',
 };
 
 function inputsOf(dir: string): { name: string; input: Record<string, unknown> }[] {

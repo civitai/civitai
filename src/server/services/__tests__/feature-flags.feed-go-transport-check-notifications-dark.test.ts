@@ -47,6 +47,8 @@ const OTHER_TRANSPORT_KEYS = [
   'feed-go-transport-search-hydration',
   'feed-go-transport-entity-collaborators',
   'feed-go-transport-auctions',
+  'feed-go-transport-followed-announcements',
+  'feed-go-transport-contest-details',
   'feed-go-transport-model-associated',
 ];
 
@@ -76,7 +78,7 @@ describe('feedGoTransportCheckNotifications is dark until its own Flipt key turn
   });
 
   it('the other transport keys on do not turn it on', async () => {
-    expect(OTHER_TRANSPORT_KEYS).toHaveLength(27);
+    expect(OTHER_TRANSPORT_KEYS).toHaveLength(29);
     mocks.isFliptSync.mockImplementation((key?: string) =>
       key !== undefined && OTHER_TRANSPORT_KEYS.includes(key) ? true : null
     );
@@ -105,6 +107,8 @@ describe('feedGoTransportCheckNotifications is dark until its own Flipt key turn
     expect(flags.feedGoTransportSearchHydration).toBe(true);
     expect(flags.feedGoTransportEntityCollaborators).toBe(true);
     expect(flags.feedGoTransportAuctions).toBe(true);
+    expect(flags.feedGoTransportFollowedAnnouncements).toBe(true);
+    expect(flags.feedGoTransportContestDetails).toBe(true);
     expect(flags.feedGoTransportModelAssociated).toBe(true);
     expect(flags.feedGoTransportCheckNotifications).toBeFalsy();
   });
@@ -144,6 +148,8 @@ describe('feedGoTransportCheckNotifications is dark until its own Flipt key turn
     expect(flags.feedGoTransportSearchHydration).toBeFalsy();
     expect(flags.feedGoTransportEntityCollaborators).toBeFalsy();
     expect(flags.feedGoTransportAuctions).toBeFalsy();
+    expect(flags.feedGoTransportFollowedAnnouncements).toBeFalsy();
+    expect(flags.feedGoTransportContestDetails).toBeFalsy();
     expect(flags.feedGoTransportModelAssociated).toBeFalsy();
   });
 });
