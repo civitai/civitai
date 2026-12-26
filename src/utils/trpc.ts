@@ -329,9 +329,19 @@ export const CACHEABLE_PROCEDURES: ReadonlySet<string> = new Set([
  * served from. A procedure belongs here only when nothing on its path — base procedure,
  * middleware, resolver, the services it calls — reads the caller: `ctx.user`, the session,
  * per-user feature flags, browsing level, hidden preferences, moderator status, IP, cookies, or
- * a header other than the host (the edge keys on the host too). Each entry was reviewed down its
- * whole call graph, and `shared-edge-cache.test.ts` pins that reviewed code by hash: editing any
- * of it fails the test until the entry is reviewed again. A procedure that is merely in
+ * a header other than the host (the edge keys on the host too).
+ *
+ * What `shared-edge-cache.test.ts` pins by hash, per entry (editing any of it fails the test until
+ * the entry is reviewed again): the router block; the middleware it applies; its resolver's
+ * services and their callees down to the store reads (Redis keys, DB rows, KV) including the memo
+ * helpers; the `publicProcedure` chain's composition; `edgeCacheIt` and its cache-key helpers; and
+ * the response-header logic (`buildTrpcCacheHeaders`, the route's `responseMeta` with its
+ * `Set-Cookie` strip). The entry-specific code is also scanned for reads of the caller.
+ * NOT pinned: the bodies of the base chain's middlewares, `createContext`, the Redis/DB clients
+ * and logging below those reads, the CDN's own configuration, and the Go service's port of
+ * `system.getLiveNow` (signed-in browsers reach it at a different URL when its flag is on).
+ *
+ * A procedure that is merely in
  * `CACHEABLE_PROCEDURES` does not qualify — several of those answer moderators or event testers
  * differently, and must keep the marker.
  */

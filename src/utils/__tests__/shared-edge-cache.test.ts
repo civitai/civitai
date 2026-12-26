@@ -147,67 +147,153 @@ function routerFileFor(key: string): string | null {
   return `${m[1].replace(/^~\//, '').replace(/^\.\//, 'server/routers/')}.ts`;
 }
 
-type Unit = { file: string; name: string; kind: 'decl' | 'statement' };
+type Unit =
+  | { file: string; name: string; kind: 'decl' | 'statement' }
+  /** From the line starting with `from` up to (not including) the line starting with `to`. */
+  | { file: string; name: string; kind: 'slice'; from: string; to: string };
+/** Paths are relative to the repo root. */
 const decl = (file: string, name: string): Unit => ({ file, name, kind: 'decl' });
+const readRepo = (file: string) => readFileSync(join(ROOT, file), 'utf8');
+
+function slice(content: string, from: string, to: string): string | null {
+  const lines = content.split('\n');
+  const start = lines.findIndex((l) => l.startsWith(from));
+  if (start === -1) return null;
+  const end = lines.findIndex((l, i) => i > start && l.startsWith(to));
+  return end === -1 ? null : lines.slice(start, end).join('\n');
+}
+
+function unitText(u: Unit): string | null {
+  const content = readRepo(u.file);
+  if (u.kind === 'statement') return statement(content, u.name);
+  if (u.kind === 'slice') return slice(content, u.from, u.to);
+  return declaration(content, u.name);
+}
 
 /**
- * Every entry, the code it runs that was reviewed for viewer dependence, and the hash of that
- * code. The procedure's own router block is always included; it is listed first.
+ * What the hash pins, per entry: the procedure's router block, then BASE, then the entry's units.
+ * The viewer-read scan runs over the router block and the entry's units, NOT over BASE (whose code
+ * reads the caller on purpose — to refuse, rate-limit, or decide cacheability).
+ *
+ * BASE is the code every entry relies on to make a signed-in answer safe to share: the base
+ * procedure chain's composition, `edgeCacheIt` and the cache-key helpers it calls, and the response
+ * header logic (`buildTrpcCacheHeaders`, and `responseMeta`, which strips `Set-Cookie` and the
+ * per-caller headers from a response the edge keeps). Changing any of it re-opens every entry.
+ *
+ * NOT pinned, so a change there does not trip this test:
+ *  - the BODIES of the base chain's middlewares (`recordProcedureDuration`, `isAcceptableOrigin`,
+ *    `enforceClientVersion`, `applyDomainFeature`, `enforceTokenScope`, `callerRateLimit`) — only
+ *    the chain's composition is; they read the caller to refuse or rate-limit, never to change a
+ *    successful body;
+ *  - `createContext` (it seeds `ctx.cache`, which `edgeCacheIt` overwrites for these);
+ *  - generic infrastructure below the pinned callees: the Redis / Prisma / sysRedis clients,
+ *    `withSysReadDeadline`, logging;
+ *  - the CDN's own configuration (cache key, bypass rules);
+ *  - the Go service's port of `system.getLiveNow` (`apps/feed-go`), which a signed-in browser
+ *    reaches instead when that procedure's Go-transport flag is on (a different URL from the
+ *    signed-out one, so it shares no entry with it).
  *
  * Review notes (what was checked, so the next reviewer knows what a re-pin claims):
  *  - none of these resolvers reads `ctx` except `ctx.cache` (to opt OUT of caching on a
  *    fail-open read); none passes `ctx` or anything from it to a service;
- *  - every service called takes no argument, or only the input/the host-derived `domain`;
- *  - the base chain (`publicProcedure`) reads the caller only to time, refuse, rate-limit or
- *    zero the TTL — a refusal is an error response, which is never edge-cached — and
- *    `applyDomainFeature` rewrites browsing-level input fields, which none of these read;
+ *  - every service called takes no argument, or only the input/the host-derived `domain`, and
+ *    the pinned callees below them read only global state (Redis keys, DB rows, KV keys);
+ *  - the base chain reads the caller only to time, refuse, rate-limit or zero the TTL — a
+ *    refusal is an error response, which is never edge-cached — and `applyDomainFeature`
+ *    rewrites browsing-level input fields, which none of these read;
  *  - `changelog.getLatest` reads the Host header (`getRequestDomainColor`), which is part of
  *    the edge cache key.
  */
-const BASE: Unit[] = [{ file: 'server/trpc.ts', name: 'publicProcedure', kind: 'statement' }];
+const BASE: Unit[] = [
+  { file: 'src/server/trpc.ts', name: 'publicProcedure', kind: 'statement' },
+  decl('src/server/middleware.trpc.ts', 'edgeCacheIt'),
+  decl('src/server/middleware.trpc.ts', 'recordTaggedUrl'),
+  decl('src/server/middleware.trpc.ts', 'isCanonicalTrpcGetUrl'),
+  {
+    file: 'src/server/middleware.trpc.ts',
+    name: 'encodeTrpcQuery',
+    kind: 'slice',
+    from: 'const encodeTrpcQuery = ',
+    to: '/**',
+  },
+  decl('src/server/trpc/edge-cache-headers.ts', 'willEdgeCache'),
+  decl('src/server/trpc/edge-cache-headers.ts', 'buildTrpcCacheHeaders'),
+  {
+    file: 'src/pages/api/trpc/[trpc].ts',
+    name: 'responseMeta',
+    kind: 'slice',
+    from: '  responseMeta: (',
+    to: '  onError: ',
+  },
+];
+const MEMO = 'src/server/utils/ttl-memoize.ts';
+const SYSTEM_CACHE = 'src/server/services/system-cache.ts';
+const BLOCKLIST = 'src/server/services/blocklist.service.ts';
 const REVIEWED: Record<string, { units: Unit[]; hash: string }> = {
   'changelog.getLatest': {
     units: [
-      decl('server/middleware.trpc.ts', 'applyRequestDomainColor'),
-      decl('server/utils/server-domain.ts', 'getRequestDomainColor'),
-      decl('server/services/changelog.service.ts', 'getLatestChangelog'),
-      decl('server/services/changelog.service.ts', 'getLatestChangelogMemo'),
+      decl('src/server/middleware.trpc.ts', 'applyRequestDomainColor'),
+      decl('src/server/utils/server-domain.ts', 'getRequestDomainColor'),
+      decl('src/server/services/changelog.service.ts', 'getLatestChangelog'),
+      decl('src/server/services/changelog.service.ts', 'getLatestChangelogMemo'),
+      decl(MEMO, 'createKeyedTtlMemo'),
     ],
-    hash: '434c2776abe34b0a',
+    hash: '16f3ce3432a10fda',
   },
   'generation.getStatus': {
-    units: [decl('server/services/generation/generation.service.ts', 'getGenerationStatusState')],
-    hash: 'b39862b5368493cd',
+    units: [
+      decl('src/server/services/generation/generation.service.ts', 'getGenerationStatusState'),
+      decl('src/server/services/generation/generation.service.ts', 'generationStatusRead'),
+      decl('src/server/services/generation/last-known-good.ts', 'lastKnownGood'),
+    ],
+    hash: '10fade3527f4e037',
   },
   'system.getBenignPhrases': {
-    units: [decl('server/services/blocklist.service.ts', 'getClientBenignLists')],
-    hash: '0f7fa0868d985bcf',
+    units: [
+      decl(BLOCKLIST, 'getClientBenignLists'),
+      decl(BLOCKLIST, 'getBlocklistData'),
+      decl(BLOCKLIST, 'getBlocklistDTO'),
+      decl(BLOCKLIST, 'readBlocklistWithSource'),
+      decl(BLOCKLIST, 'readBlocklistRow'),
+      decl(BLOCKLIST, 'readBlocklistCacheUnavailable'),
+      decl(BLOCKLIST, 'remember'),
+      decl(BLOCKLIST, 'setCache'),
+      decl(BLOCKLIST, 'getBlocklistKey'),
+    ],
+    hash: '74d9fa3fcd753671',
   },
   'system.getLiveNow': {
     units: [
-      decl('server/services/system-cache.ts', 'getLiveNow'),
-      decl('server/services/system-cache.ts', 'getLiveNowMemo'),
+      decl(SYSTEM_CACHE, 'getLiveNow'),
+      decl(SYSTEM_CACHE, 'getLiveNowMemo'),
+      decl(MEMO, 'createTtlMemo'),
     ],
-    hash: 'b855fa6c20f6442f',
+    hash: '657704d05a7cc257',
   },
   'system.getUserMenuDefaultPins': {
-    units: [decl('shared/constants/user-menu.constants.ts', 'parseUserMenuDefaultPins')],
-    hash: '65caf6cc87cbd329',
+    units: [
+      decl('src/shared/constants/user-menu.constants.ts', 'parseUserMenuDefaultPins'),
+      decl('src/server/db/db-helpers.ts', 'dbKV'),
+      decl('packages/civitai-db/src/kv-helpers.ts', 'makeDbKV'),
+    ],
+    hash: 'c9aad7c9a6f501d6',
   },
   'tag.getFeedTagBar': {
     units: [
-      decl('server/services/system-cache.ts', 'getFeedTagBarTags'),
-      decl('server/services/system-cache.ts', 'getFeedTagBarTagsMemo'),
+      decl(SYSTEM_CACHE, 'getFeedTagBarTags'),
+      decl(SYSTEM_CACHE, 'getFeedTagBarTagsMemo'),
+      decl(MEMO, 'createTtlMemo'),
     ],
-    hash: 'ce44688ad2fd08cf',
+    hash: '77d23a22932bf4e6',
   },
   'tag.getHomeExcluded': {
     units: [
-      decl('server/controllers/tag.controller.ts', 'getHomeExcludedTagsHandler'),
-      decl('server/services/system-cache.ts', 'getHomeExcludedTags'),
-      decl('server/services/system-cache.ts', 'getHomeExcludedTagsMemo'),
+      decl('src/server/controllers/tag.controller.ts', 'getHomeExcludedTagsHandler'),
+      decl(SYSTEM_CACHE, 'getHomeExcludedTags'),
+      decl(SYSTEM_CACHE, 'getHomeExcludedTagsMemo'),
+      decl(MEMO, 'createTtlMemo'),
     ],
-    hash: '7899ccf4b0ab1652',
+    hash: '4b3c7041d59c4961',
   },
 };
 
@@ -219,8 +305,7 @@ function reviewedCode(path: string, units: Unit[]): { block: string; texts: stri
   const block = procedureBlock(src(file), name);
   if (!block) throw new Error(`${path}: no "${name}:" block in ${file}`);
   const texts = [...BASE, ...units].map((u) => {
-    const content = src(u.file);
-    const text = u.kind === 'statement' ? statement(content, u.name) : declaration(content, u.name);
+    const text = unitText(u);
     if (!text) throw new Error(`${path}: ${u.name} not found in ${u.file}`);
     return text;
   });
@@ -278,6 +363,19 @@ describe('instrument controls', () => {
     expect(status).toContain('return { status: status as GenerationStatus, known: read.known };');
     expect(statement(src('server/trpc.ts'), 'publicProcedure')).toContain('.use(callerRateLimit)');
     expect(routerFileFor('changelog')).toBe('server/routers/changelog.router.ts');
+    // The slices and the shared memo helper run to their real ends.
+    const meta = unitText(BASE.find((u) => u.name === 'responseMeta')!)!;
+    expect(meta).toContain("removeHeader('Set-Cookie')");
+    expect(meta).toContain('rateLimitHeaders');
+    expect(unitText(BASE.find((u) => u.name === 'encodeTrpcQuery')!)).toContain(
+      'superjson.serialize(input)'
+    );
+    expect(unitText(decl('src/server/middleware.trpc.ts', 'edgeCacheIt'))).toContain(
+      'ctx.cache.edgeTTL = reqTTL;'
+    );
+    expect(
+      unitText(decl('src/server/utils/ttl-memoize.ts', 'createTtlMemo'))!.split('\n').length
+    ).toBeGreaterThan(10);
   });
 
   // POSITIVE controls: procedures that DO answer differently by viewer must be caught by the

@@ -85,7 +85,7 @@ const STICKERS_INPUT = { imageIds: [7, 8, 9] };
 const VOTABLE_TAGS = 'tag.getVotableTags';
 const VOTABLE_TAGS_INPUT = { id: 42, type: 'image' };
 // No input: the procedure takes none, and authedCacheBypassLink sends a signed-in browser's as
-// `{ authed: true }`.
+// `{ authed: true }` (`{}` for a SHARED_EDGE_CACHE_PROCEDURES path).
 const CHECK_NOTIFICATIONS = 'user.checkNotifications';
 const ENGAGED_MODELS = 'user.getEngagedModelsByIds';
 const ENGAGED_MODELS_INPUT = { modelIds: [7, 8, 9] };
@@ -2267,7 +2267,7 @@ describe('the page-chrome transport flags', () => {
   });
 
   for (const [proc, set] of CHROME) {
-    it(`${proc} ON, signed in: only it goes to /api/trpc-go, one GET with the authed input, even in the batch cohort`, async () => {
+    it(`${proc} ON, signed in: only it goes to /api/trpc-go, one GET with the signed-in input, even in the batch cohort`, async () => {
       signIn();
       setTrpcBatchingEnabled(true);
       set(true);
@@ -2279,7 +2279,11 @@ describe('the page-chrome transport flags', () => {
       const go = sent.find((x) => new URL(x.url, 'http://h').pathname === `/api/trpc-go/${proc}`)!;
       expect(go.method).toBe('GET');
       expect(go.url).not.toContain('batch=1');
-      expect(inputOf(go.url)).toEqual({ json: { authed: true } });
+      // system.getLiveNow is in SHARED_EDGE_CACHE_PROCEDURES (the same answer for every viewer), so
+      // a signed-in browser sends it unmarked; the other chrome procedures keep the marker.
+      expect(inputOf(go.url)).toEqual(
+        proc === LIVE_NOW ? { json: {} } : { json: { authed: true } }
+      );
       // Nothing else reached the Go path.
       expect(sent.filter((x) => x.url.includes('/api/trpc-go'))).toHaveLength(1);
     });
