@@ -61,7 +61,9 @@ const USER_FACING_REASONS: Partial<Record<(typeof VIOLATION_TYPES)[number], stri
   schoolNsfw:
     'School settings are moderated more strictly, and this was removed under that stricter standard',
   minorViolence: 'Violence against, or implied harm to, characters who appear young is not allowed',
-  likenessRequest: 'Person depicted has requested to have images taken down',
+  // Covers likeness and copyright requests alike, so it names the rule and not who asked.
+  likenessRequest:
+    "The image uses a real person's likeness or other protected content without the rights our rules require (Terms of Service, sections 9.3 and 9.6)",
 };
 
 export function violationUserMessage(violationType: string): string {
