@@ -183,7 +183,8 @@ describe('SENSITIVE_TOKEN_SCOPES (OAuth sensitive taxonomy)', () => {
     TokenScope.NotificationsWrite |
     TokenScope.VaultRead |
     TokenScope.VaultWrite |
-    TokenScope.AppDataRead;
+    TokenScope.AppDataRead |
+    TokenScope.CreatorCollectionFollowersRead;
 
   it('is EXACTLY the expected sensitive bitmask', () => {
     expect(SENSITIVE_TOKEN_SCOPES).toBe(EXPECTED_SENSITIVE);
@@ -209,6 +210,7 @@ describe('SENSITIVE_TOKEN_SCOPES (OAuth sensitive taxonomy)', () => {
       'VaultRead',
       'VaultWrite',
       'AppDataRead',
+      'CreatorCollectionFollowersRead',
     ]);
   });
 
