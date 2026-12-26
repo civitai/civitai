@@ -11,9 +11,9 @@ export const SHOW_PRE_LAUNCH_REACTIONS_KEY = sharedShowKey satisfies keyof UserS
 export const HIDDEN_REACTOR_ID = 0;
 
 export const HIDE_FROM_REACTION_LISTS_LABEL =
-  "Hide me from 'who reacted' and 'who collected' lists";
+  "Hide me from 'who reacted', 'who collected', and follower lists";
 export const HIDE_FROM_REACTION_LISTS_DESCRIPTION =
-  'Creators and other users will not see your name when you react to or publicly collect their content. Your reactions still count, and you still see your own.';
+  'Creators and other users will not see your name when you react to or publicly collect their content. Collection owners will not see your name in their follower lists. Your reactions still count, and you still see your own.';
 
 export const SHOW_PRE_LAUNCH_REACTIONS_LABEL =
   "Show my older image reactions in 'who reacted' lists";
