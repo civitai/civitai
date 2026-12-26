@@ -113,7 +113,7 @@ describe('pausing while every live surface is off screen', () => {
   const polls = (signedIn: boolean) => {
     const { onScreen, live } = now();
     return {
-      line: linePollMs({ onScreen, live, signedIn }),
+      line: linePollMs({ onScreen, live }),
       goal: goalPollMs({ onScreen, live, signedIn }),
       milestones: milestonePollMs({ onScreen }),
     };
@@ -242,19 +242,18 @@ describe('re-reading the shipped list when the polled count rises', () => {
 // Off a live connection the line polls every 30 s, signed in or out; it was 15 s signed in, which
 // doubled the line's reads for a list that moves a few trees a minute. Live, only a backstop.
 describe('linePollMs', () => {
+  // It takes no signed-in flag at all, so the two cannot drift apart again.
   it('polls every 30 s when not live, signed in or out', () => {
-    expect(linePollMs({ onScreen: true, live: false, signedIn: true })).toBe(30_000);
-    expect(linePollMs({ onScreen: true, live: false, signedIn: false })).toBe(30_000);
+    expect(linePollMs({ onScreen: true, live: false })).toBe(30_000);
   });
 
   it('backstops every 60 s when live', () => {
-    expect(linePollMs({ onScreen: true, live: true, signedIn: true })).toBe(60_000);
-    expect(linePollMs({ onScreen: true, live: true, signedIn: false })).toBe(60_000);
+    expect(linePollMs({ onScreen: true, live: true })).toBe(60_000);
   });
 
   it('stops off screen', () => {
-    expect(linePollMs({ onScreen: false, live: false, signedIn: true })).toBe(false);
-    expect(linePollMs({ onScreen: false, live: true, signedIn: false })).toBe(false);
+    expect(linePollMs({ onScreen: false, live: false })).toBe(false);
+    expect(linePollMs({ onScreen: false, live: true })).toBe(false);
   });
 });
 
