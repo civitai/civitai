@@ -20,7 +20,8 @@ export function useSearchRefusal(
   index: string | undefined,
   via: 'semantic' | 'siteSearch'
 ): { refusal?: SearchRefusal } {
-  const benignPhrases = useBenignPhrases();
+  // No text, nothing to judge: a feed without a search query does not need the lists.
+  const benignPhrases = useBenignPhrases({ enabled: !!text });
   const browsingSettingsAddons = useBrowsingSettingsAddons();
   const domainColor = useDomainColor();
   const { trackAction } = useTrackEvent();

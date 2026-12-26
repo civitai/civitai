@@ -341,7 +341,11 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
   });
 
   // Check for illegal search first
-  const benignPhrases = useBenignPhrases();
+  // This box is in the header of every page, and most visits never touch it: the lists are
+  // requested once it is focused (well before the 300ms debounce produces anything to judge) or
+  // already holds text.
+  const [engaged, setEngaged] = useState(false);
+  const benignPhrases = useBenignPhrases({ enabled: engaged || !!search });
   // Detection reads the whitelisted copy; the query sent to Meili stays the raw text.
   const auditedSearch = useMemo(
     () => benignPhrases.strip(debouncedSearch),
@@ -839,6 +843,10 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
         clearable={query.length > 0}
         maxDropdownHeight={isMobile ? 'calc(90vh - var(--header-height))' : 500}
         {...autocompleteProps}
+        onFocus={(event) => {
+          setEngaged(true);
+          autocompleteProps.onFocus?.(event);
+        }}
       />
       <LegacyActionIcon
         className={classes.searchButton}

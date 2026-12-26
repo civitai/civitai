@@ -48,7 +48,8 @@ export function useCheckProfanity(
 ): ProfanityAnalysis {
   const { enabled = true } = options;
 
-  const { profanityWords } = useBenignPhrases();
+  // Requested only when there is text to check: otherwise the analysis below never reads it.
+  const { profanityWords } = useBenignPhrases({ enabled: enabled && !!text.trim() });
 
   // Analyze the text
   const analysis = useMemo((): ProfanityAnalysis => {
