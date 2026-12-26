@@ -29,8 +29,10 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
  *     followed live author, and the collections' permissions are read for an image with entries.
  *
  * internal/server/emptyreads_golden_test.go holds the Go routes to the same fixtures. Faked: the process
- * boundaries only (the Prisma clients, Flipt) and the clock; the image visibility check, whose answer
- * does not change the empty answer, is answered both ways; the permissions read is recorded.
+ * boundaries only (the Prisma clients, the Kysely pools, Flipt) and the clock. The image visibility read,
+ * whose answer does not change the empty answer, is answered both ways (the image row, or none); the
+ * viewers it is asked for are the image's owner and a moderator (served by the row; neither reaches the
+ * block cache) and another viewer (no row: NOT_FOUND).
  */
 
 type Expect = { superjsonBody: string; devalueBody: string };
@@ -64,7 +66,9 @@ const state = vi.hoisted(() => ({
   statements: [] as { sql: string; args: unknown[]; rows: unknown[] }[],
   sent: 0,
   failures: [] as string[],
-  permissionIds: [] as number[][],
+  // Statements the fixture does not hold, recorded instead of failing on the hand-back path.
+  allowOthers: false,
+  others: [] as { sql: string; values: unknown[] }[],
 }));
 
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
@@ -76,24 +80,13 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ensureFliptInitialized: vi.fn(async () => undefined),
 }));
 
-vi.mock('~/server/services/image-visibility.service', async (importOriginal) => {
-  const { TRPCError } = await import('@trpc/server');
-  return {
-    ...(await importOriginal<object>()),
-    assertImageVisibleToViewer: vi.fn(async ({ id }: { id: number }) => {
-      if (!state.visible) throw new TRPCError({ code: 'NOT_FOUND' });
-      return { id, userId: state.imageOwner, nsfwLevel: 1, postId: null };
-    }),
-  };
-});
-
-vi.mock('~/server/services/collection.service', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  getUserCollectionPermissionsByIds: vi.fn(async ({ ids }: { ids: number[] }) => {
-    state.permissionIds.push(ids);
-    return [];
-  }),
-}));
+// The image visibility read (assertImageVisibleToViewer, through Kysely on the replica): the image row
+// when the fixture's state has it visible, else no row (NOT_FOUND). Every other statement is answered
+// by `answer`.
+const kysely = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn() }));
+vi.mock('~/server/db/kyselyDb.lazy', async () =>
+  (await import('~/test-utils/kysely-raw-fake')).fakeKyselyDbLazy(kysely.read, kysely.write)
+);
 
 // One `$queryRaw` tag call: matched to the fixture's statement by its exact text and arguments.
 async function answer(strings: readonly string[], ...values: unknown[]) {
@@ -101,6 +94,10 @@ async function answer(strings: readonly string[], ...values: unknown[]) {
   const st = state.statements.find(
     (s) => s.sql === sql && JSON.stringify(s.args) === JSON.stringify(values)
   );
+  if (!st && state.allowOthers) {
+    state.others.push({ sql, values });
+    return [];
+  }
   if (!st) {
     state.failures.push(
       `a statement the fixture does not hold:\n${sql}\n${JSON.stringify(values)}`
@@ -124,7 +121,32 @@ beforeEach(() => {
   state.statements = [];
   state.sent = 0;
   state.failures = [];
-  state.permissionIds = [];
+  state.allowOthers = false;
+  state.imageOwner = 7201;
+  state.others = [];
+  kysely.read
+    .mockReset()
+    .mockImplementation(async (strings: readonly string[], ...values: unknown[]) => {
+      const sql = strings.join('$');
+      if (!sql.includes('FROM "Image" i')) return answer(strings, ...values);
+      return state.visible
+        ? [
+            {
+              id: values[0],
+              userId: state.imageOwner,
+              nsfwLevel: 1,
+              postId: null,
+              ingestion: 'Scanned',
+              blockedFor: null,
+              visibleSignedOut: null,
+            },
+          ]
+        : [];
+    });
+  kysely.write.mockReset().mockImplementation(async () => {
+    state.failures.push('a statement sent to the primary');
+    return [];
+  });
   dbMock.dbRead.$queryRaw.mockReset().mockImplementation(answer as never);
   dbMock.dbRead.announcement.findMany.mockReset().mockResolvedValue([] as never);
   dbMock.dbRead.userEngagement.findMany.mockReset().mockResolvedValue([] as never);
@@ -289,25 +311,30 @@ describe('feed-go contest-details golden: the real router over each fixture', ()
       fixture.handBack ? 'the hand-back path' : 'statement and bytes, visible or not'
     }`, async () => {
       state.statements = fixture.statements;
-      const result = await callContest(fixture, viewer(fixture.userId));
-      expect(state.failures).toEqual([]);
-      expect(state.sent).toBe(1);
+      // The viewer owns the image: the visibility read finds it, and no block check runs.
+      state.imageOwner = fixture.userId;
       if (fixture.handBack) {
-        // Node reads the entries' collections' permissions for the viewer: the case feed-go hands back.
+        // Node goes on to read the entries' collections' permissions for the viewer: the case feed-go
+        // hands back.
+        state.allowOthers = true;
+        await callContest(fixture, viewer(fixture.userId + 100, true));
+        expect(state.failures).toEqual([]);
+        expect(state.sent).toBe(1);
         const collections = [
           ...new Set(fixture.statements[0].rows.map((r) => (r.collection as { id: number }).id)),
         ];
-        expect(state.permissionIds).toEqual([collections]);
+        expect(
+          state.others.some((o) =>
+            collections.every((id) => JSON.stringify(o.values).includes(`${id}`))
+          )
+        ).toBe(true);
         return;
       }
-      expect(bodies(result)).toEqual(fixture.expect);
-
-      // The same answer to a moderator, to the image's owner, and for an image the viewer may not open
-      // (no statement then).
+      // Each call builds its modules afresh (rootFor), so the per-pod LRU starts empty every time.
       for (const [user, visible] of [
+        [viewer(fixture.userId), true],
         [viewer(fixture.userId + 100, true), true],
-        [viewer(state.imageOwner), true],
-        [viewer(fixture.userId), false],
+        [viewer(fixture.userId + 200), false],
       ] as const) {
         state.visible = visible;
         state.sent = 0;
@@ -315,6 +342,7 @@ describe('feed-go contest-details golden: the real router over each fixture', ()
         expect(state.sent).toBe(visible ? 1 : 0);
       }
       expect(state.failures).toEqual([]);
+      expect(state.others).toEqual([]);
     });
   }
 });
