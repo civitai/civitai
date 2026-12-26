@@ -67,6 +67,7 @@ const KEY_PREFIX = 'public-api:rate-limit';
 export type PublicApiRateLimitFamily =
   | 'articles'
   | 'collections'
+  | 'creator-image-collections'
   | 'posts'
   | 'comics'
   | 'verify'

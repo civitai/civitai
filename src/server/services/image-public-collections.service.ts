@@ -7,7 +7,7 @@ import { dbRead } from '~/server/db/client';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { isSessionOrFullUserKey } from '~/server/services/oauth/enforce-token-scope';
-import { collectionSemanticEligibleText } from '~/server/services/semantic-collection-eligibility';
+import { publicImageCollectionEligibility } from '~/server/services/image-collection-visibility';
 import { viewerExcludedUserIds } from '~/server/services/semantic-search-client';
 import { getAllHiddenForUser } from '~/server/services/user-preferences.service';
 import { imageSelect } from '~/server/selectors/image.selector';
@@ -22,14 +22,6 @@ import { imageForViewer } from '~/shared/utils/image-blocked';
 export const PUBLIC_COLLECTIONS_LIMIT = 5;
 /** How many candidates are kept per image, so viewer filters rarely empty the list. */
 const CANDIDATES_PER_IMAGE = 50;
-
-/**
- * Which collections may be listed: the semantic search's public rule, plus the spec's
- * `availability = 'Public'` (the shared rule also admits EarlyAccess), never contest-mode (the
- * Contests card shows those) or profile folders.
- */
-const listableCollectionText = `${collectionSemanticEligibleText()}
-  AND c.availability = 'Public' AND c.mode IS DISTINCT FROM 'Contest' AND c.mode IS DISTINCT FROM 'Folder'`;
 
 type PublicCollectionCandidate = {
   id: number;
@@ -64,7 +56,7 @@ async function queryPublicCollectionCandidates(imageIds: number[]) {
       LEFT JOIN "CollectionMetric" cm ON cm."collectionId" = c.id AND cm.timeframe = 'AllTime'
       WHERE ci."imageId" = ids."imageId"
         AND ci.status = 'ACCEPTED'
-        AND ${Prisma.raw(listableCollectionText)}
+        AND ${Prisma.raw(publicImageCollectionEligibility())}
       ORDER BY COALESCE(cm."itemCount", 0) DESC, c.id DESC
       LIMIT ${CANDIDATES_PER_IMAGE}
     ) top
@@ -121,7 +113,7 @@ async function liveCollectionIds(
     FROM "Collection" c
     JOIN "User" u ON u.id = c."userId"
     WHERE c.id = ANY(${ids}::int[])
-      AND ${Prisma.raw(listableCollectionText)}
+      AND ${Prisma.raw(publicImageCollectionEligibility())}
       AND (c."nsfwLevel" & ~${browsingLevel}::int) = 0
       AND ${listedToViewer(Prisma.raw('c."userId"'), viewerId)}
       AND EXISTS (
