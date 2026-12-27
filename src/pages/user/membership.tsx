@@ -1,3 +1,4 @@
+import { clearBuzzBalance } from '~/components/Buzz/buzz-balance-reuse';
 import {
   Alert,
   Anchor,
@@ -180,6 +181,7 @@ export default function UserMembership() {
         await currentUser?.refresh();
       } else if (result.portalUrl) {
         // No card on file: send them to Stripe to add one
+        clearBuzzBalance(); // a credit may land while no tab listens to signals
         window.location.assign(result.portalUrl);
       }
     },

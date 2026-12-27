@@ -1,3 +1,4 @@
+import { clearBuzzBalance } from '~/components/Buzz/buzz-balance-reuse';
 import { Button, Group, Stack } from '@mantine/core';
 import { IconCreditCard } from '@tabler/icons-react';
 import { useMutateEmerchantPay, useEmerchantPayStatus } from '~/components/EmerchantPay/util';
@@ -50,6 +51,7 @@ export const BuzzEmerchantPayButton = ({
     }
 
     if (data?.redirect_url) {
+      clearBuzzBalance(); // a credit may land while no tab listens to signals
       window.location.replace(data.redirect_url);
     } else {
       showErrorNotification({

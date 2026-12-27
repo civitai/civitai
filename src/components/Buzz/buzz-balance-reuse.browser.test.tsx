@@ -94,6 +94,24 @@ describe('buzzBalanceReuse', () => {
     expect(balanceCalls()).toBe(0);
   });
 
+  // #13007: a credit from a hosted checkout can land while no tab listens to signals.
+  test.each(['/payment/success?cid=abc', '/purchase/buzz', '/user/membership'])(
+    'on: a fresh stored balance is not reused on the payment-return page %s; the server is asked',
+    async (path) => {
+      const original = window.location.pathname + window.location.search;
+      window.history.replaceState(null, '', path);
+      try {
+        store(viewer.id, STORED_YELLOW, 30_000);
+        mount(true);
+        await expect.element(balance()).toHaveTextContent('777');
+        expect(balanceCalls()).toBe(1);
+        expect(shown).not.toContain('4321');
+      } finally {
+        window.history.replaceState(null, '', original);
+      }
+    }
+  );
+
   test('on: a balance stored 121 s ago is not reused; the server answer is shown and stored', async () => {
     store(viewer.id, STORED_YELLOW, 121_000);
     const setItem = vi.spyOn(Storage.prototype, 'setItem');

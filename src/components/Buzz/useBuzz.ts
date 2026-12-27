@@ -2,6 +2,7 @@ import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   getBuzzBalanceStorage,
+  isPaymentReturnPath,
   readReusableBuzzBalance,
   writeBuzzBalance,
 } from '~/components/Buzz/buzz-balance-reuse';
@@ -47,7 +48,8 @@ function isBuzzAccountKey(queryKey: readonly unknown[]) {
  * The one `buzz.getBuzzAccount` read every balance reader goes through.
  *
  * Flag `buzzBalanceReuse` on: before the query may run, a balance this browser stored for the same
- * user at most 2 minutes ago (`buzz-balance-reuse.ts`) is put in the cache, and no request is sent.
+ * user at most 2 minutes ago (`buzz-balance-reuse.ts`) is put in the cache, and no request is sent;
+ * never on a payment-return route (`isPaymentReturnPath`), where a credit may have landed unheard.
  * Seeding waits for the first effect, so the hydrating render matches the server's (which has no
  * balance). Every server answer and signal update is written back, stamped with the time the whole
  * balance was last confirmed by the server (`serverConfirmedAt`): a signal changes one account type,
@@ -68,7 +70,12 @@ export function useBuzzAccountQuery({ enabled = true }: { enabled?: boolean } = 
 
   useEffect(() => {
     if (seedChecked) return;
-    if (reuse && userId !== undefined && queryUtils.buzz.getBuzzAccount.getData() === undefined) {
+    if (
+      reuse &&
+      userId !== undefined &&
+      !isPaymentReturnPath(window.location.pathname) &&
+      queryUtils.buzz.getBuzzAccount.getData() === undefined
+    ) {
       const stored = readReusableBuzzBalance(getBuzzBalanceStorage(), userId, Date.now());
       if (stored) {
         queryUtils.buzz.getBuzzAccount.setData(undefined, stored.balance as BuzzAccountData, {

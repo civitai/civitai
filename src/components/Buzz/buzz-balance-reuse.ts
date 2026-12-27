@@ -16,6 +16,17 @@
 export const BUZZ_BALANCE_STORAGE_KEY = 'buzz-balance-reuse';
 export const BUZZ_BALANCE_REUSE_MAX_AGE_MS = 120_000;
 
+/**
+ * Where payment providers send the viewer back (Stripe, Paddle, Coinbase, NowPayments, emerchantpay
+ * success and cancel URLs, the billing portal's return). A credit can land while no tab listens to
+ * signals, so a load here always asks the server.
+ */
+const PAYMENT_RETURN_PATHS = ['/payment', '/purchase', '/user/membership'];
+
+export function isPaymentReturnPath(pathname: string) {
+  return PAYMENT_RETURN_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
+}
+
 export type StoredBuzzBalance = { balance: Record<string, number>; at: number };
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 

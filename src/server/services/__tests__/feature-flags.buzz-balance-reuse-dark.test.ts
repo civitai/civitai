@@ -22,7 +22,7 @@ import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 /**
  * `buzzBalanceReuse` lets a new load reuse a stored Buzz balance instead of calling
  * `buzz.getBuzzAccount`, so it ships dark for everyone, moderators included, and only its own Flipt
- * key turns it on (the calls/h A/B is cut by that key).
+ * key turns it on (the calls/h A/B is cut by that key). Decision: #13007.
  */
 describe('buzzBalanceReuse is dark until its own Flipt key turns it on', () => {
   afterEach(() => {
