@@ -23,7 +23,9 @@ export function EventPointsSelfPops() {
   const showEventCosmetics = useShowEventCosmetics();
   const pops = useBrowsingSettings((x) => x.eventPointPops);
   const on = !!user && showEventCosmetics && pops === 'all';
-  const definition = usePlayableEventDecoration('Image', on);
+  // 'play', not the default 'wear': hats outlast the event, but its points stop once scoring ends,
+  // and the server ignores a watch after that, so an ended event marks nothing.
+  const definition = usePlayableEventDecoration('Image', on, 'play');
   const { data: cosmetic } = trpc.event.getCosmetic.useQuery(
     { event: definition?.event ?? '' },
     { enabled: on && !!definition, staleTime: 5 * 60_000 }
