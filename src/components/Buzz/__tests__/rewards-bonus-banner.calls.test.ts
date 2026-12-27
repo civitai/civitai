@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react';
-import type { ComponentType } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,20 +58,26 @@ function stubFetch() {
   );
 }
 
+// createElement's overloads want `children` inside props for a provider that declares it required;
+// the same helper the other provider harnesses use.
+function wrap<P extends { children?: ReactNode }>(
+  Provider: ComponentType<P>,
+  props: Omit<P, 'children'>,
+  child: ReactNode
+) {
+  return createElement(Provider, props as P, child);
+}
+
 let root: Root | undefined;
 let host: HTMLDivElement;
 
 async function render() {
   queryClient.clear();
   function Surface() {
-    return createElement(
+    return wrap(
       FixedSessionProvider,
       { user: { id: 52 } },
-      createElement(
-        FixedFeatureFlagsProvider,
-        { flags: { buzz: true } },
-        createElement(RewardsBonusBanner)
-      )
+      wrap(FixedFeatureFlagsProvider, { flags: { buzz: true } }, createElement(RewardsBonusBanner))
     );
   }
   const Wrapped = trpc.withTRPC(Surface as never) as unknown as ComponentType<{
