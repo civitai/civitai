@@ -51,9 +51,6 @@ export interface WorkflowConfig {
   /** UI category for grouping */
   category: WorkflowCategory;
 
-  /** Ecosystem IDs that support this workflow */
-  ecosystemIds: number[];
-
   /** Model version IDs that should NOT see this workflow */
   excludeModelVersionIds?: number[];
 
@@ -74,7 +71,7 @@ export interface WorkflowConfig {
 
   /**
    * When true, the workflow header renders a back-button so the user can
-   * leave. Set this for any workflow without an ecosystem picker or other
+   * leave. Set this for any workflow without a base model picker or other
    * obvious in-form navigation path (upscale, remove-bg, preprocess, etc.).
    */
   showBackButton?: boolean;
@@ -121,24 +118,19 @@ export interface WorkflowConfig {
   modeLabel?: string;
 
   /**
-   * How to display steps in the queue item.
-   * - `'inline'` (default) — all step images in a single flat grid (e.g. batch upscale)
-   * - `'separate'` — each step gets its own labeled section (e.g. generate → upscale pipeline)
-   */
-  stepDisplay?: 'inline' | 'separate';
-
-  /**
    * Base workflow this is a variant of. Variants share the same graph branch
-   * and submit as the base workflow, but have their own config (ecosystemIds,
+   * and submit as the base workflow, but have their own config (base model list,
    * excludeModelVersionIds, etc.). Used for mode switcher group resolution.
    */
   variantOf?: string;
 
-  /** UI-only aliases — appear as additional entries in the workflow dropdown, all map to this key */
+  /**
+   * UI-only aliases — appear as additional entries in the workflow dropdown, all map to this key.
+   * Each lists its base models in workflow-base-models.ts under `<key>#<index>`.
+   */
   aliases?: {
     label: string;
     description?: string;
-    ecosystemIds: number[];
     /** Model version IDs that should NOT see this alias (e.g., Q3 doesn't support First/Last Frame) */
     excludeModelVersionIds?: number[];
   }[];
@@ -150,16 +142,10 @@ export interface WorkflowConfig {
 
 /**
  * A workflow group defines workflows that can be toggled between via a segmented control.
- * Overrides allow specific ecosystems to show a different subset of workflows.
  */
 export type WorkflowGroup = {
   /** All workflow keys in this group */
   workflows: string[];
-  /** Ecosystem-specific overrides — show a different subset for certain ecosystems */
-  overrides?: {
-    ecosystemIds: number[];
-    workflows: string[];
-  }[];
 };
 
 // =============================================================================

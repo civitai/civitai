@@ -915,8 +915,7 @@ describe('on a phone', () => {
 });
 
 describe('the Liked Songs heart', () => {
-  // No flags are provided here, so only the moderator half of the music gate can open it.
-  const moderator = { user: { id: 5, username: 'listener', isModerator: true } };
+  const listener = { user: { id: 5, username: 'listener' } };
   const heart = (name: string) =>
     page.getByRole('region', { name: 'Music player' }).getByRole('button', { name, exact: true });
   const precedes = (a: Element, b: Element) =>
@@ -924,7 +923,7 @@ describe('the Liked Songs heart', () => {
 
   test('on the bar, after the song and before the transport, it shows and flips the saved state', async () => {
     savedSongs.set([SONG_ID]);
-    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await renderWithProviders(<MusicPlayerBar />, listener);
 
     const saved = heart('Remove from Liked Songs');
     await expect.element(saved).toHaveAttribute('aria-pressed', 'true');
@@ -937,7 +936,7 @@ describe('the Liked Songs heart', () => {
   });
 
   test('ignores a click before the saved list arrives, so a saved song is not removed', async () => {
-    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await renderWithProviders(<MusicPlayerBar />, listener);
     await heart('Add to Liked Songs').click();
     expect(savedSongs.toggles).toEqual([]);
 
@@ -945,9 +944,9 @@ describe('the Liked Songs heart', () => {
     await expect.element(heart('Remove from Liked Songs')).toHaveAttribute('aria-pressed', 'true');
   });
 
-  test('is not offered without music', async () => {
+  test('is not offered signed out', async () => {
     savedSongs.set([]);
-    await renderWithProviders(<MusicPlayerBar />, { user: { id: 5, username: 'listener' } });
+    await renderWithProviders(<MusicPlayerBar />);
     await expect.element(button('Save')).toBeInTheDocument();
     await expect.element(heart('Add to Liked Songs')).not.toBeInTheDocument();
   });
@@ -955,7 +954,7 @@ describe('the Liked Songs heart', () => {
   test('on the phone bar it sits between the comments and play', async () => {
     await page.viewport(390, 800);
     savedSongs.set([]);
-    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await renderWithProviders(<MusicPlayerBar />, listener);
     await expect.element(heart('Add to Liked Songs')).toBeInTheDocument();
     const controls = [
       ...bar().querySelectorAll<HTMLElement>('button[aria-label], a[aria-label]'),
@@ -970,7 +969,7 @@ describe('the Liked Songs heart', () => {
   test('the now-playing sheet has the heart in place of a reaction', async () => {
     await page.viewport(390, 800);
     savedSongs.set([SONG_ID]);
-    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await renderWithProviders(<MusicPlayerBar />, listener);
     await button('Open now playing').click();
     const sheet = page.getByRole('dialog', { name: 'Now playing' });
     await expect

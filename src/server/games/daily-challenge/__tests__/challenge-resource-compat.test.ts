@@ -4,12 +4,7 @@ import {
   isFeaturedResourceCompatible,
   type EntryResourceRow,
 } from '~/server/games/daily-challenge/challenge-resource-compat';
-import {
-  baseModelRecords,
-  ecosystems,
-  getEcosystemSupport,
-  getGenerationSupport,
-} from '~/shared/constants/basemodel.constants';
+import { allBaseModels, getAddonLevel, isSupported } from '@civitai/shared/basemodel2';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 
 // A Daily Challenge entry qualifies only if the featured resource can run on the entry's checkpoint.
@@ -35,36 +30,23 @@ describe('isFeaturedResourceCompatible', () => {
     expect(isFeaturedResourceCompatible('Other', 'Pony', 'LORA')).toBe(true);
   });
 
-  // For the types the cross-ecosystem rules list, the helper re-states getGenerationSupport's
-  // same-ecosystem + crossEcosystemRules lookup without its on-site gates. Wherever on-site
-  // generation IS enabled, the two must agree, so a new rule cannot reach one and not the other.
-  // Other types (ControlNet…) deliberately differ; keep them out of this loop. If this fails after a
-  // basemodel.constants change, fix the helper, not this test.
-  it('agrees with getGenerationSupport wherever on-site generation is enabled', () => {
-    const sampleBaseModel = new Map<number, string>();
-    for (const record of baseModelRecords) {
-      if (!sampleBaseModel.has(record.ecosystemId))
-        sampleBaseModel.set(record.ecosystemId, record.name);
-    }
+  // For the types fit rows are written for, the helper is getAddonLevel without its on-site gates.
+  // Wherever both base models generate that type on-site, the two must agree, so a new fit row
+  // cannot reach one and not the other. Other types (ControlNet…) deliberately differ.
+  it('agrees with getAddonLevel wherever on-site generation is enabled', () => {
     const types: ModelType[] = ['LORA', 'LoCon', 'DoRA', 'TextualInversion', 'VAE', 'Checkpoint'];
+    const keys = allBaseModels.map((b) => b.key).filter((k) => k !== 'Other');
     let compared = 0;
-    for (const checkpointEco of ecosystems) {
-      const support = getEcosystemSupport(checkpointEco.id, 'generation');
-      if (!support || support.disabled || checkpointEco.key === 'Other') continue;
-      const checkpointBaseModel = sampleBaseModel.get(checkpointEco.id);
-      if (!checkpointBaseModel) continue;
-      for (const resourceEco of ecosystems) {
-        const resourceBaseModel = sampleBaseModel.get(resourceEco.id);
-        if (!resourceBaseModel || resourceEco.key === 'Other') continue;
+    for (const checkpoint of keys) {
+      if (!isSupported(checkpoint, 'generation', 'Checkpoint')) continue;
+      for (const resource of keys) {
         for (const type of types) {
-          // Same ecosystem but a type the site does not generate with: getGenerationSupport says
-          // no for an on-site reason, which is exactly the gate the helper leaves out.
-          if (resourceEco.id === checkpointEco.id && !support.modelTypes.includes(type)) continue;
-          const expected = getGenerationSupport(checkpointEco.id, resourceEco.id, type) !== null;
-          const actual = isFeaturedResourceCompatible(checkpointBaseModel, resourceBaseModel, type);
-          expect({ checkpointBaseModel, resourceBaseModel, type, actual }).toEqual({
-            checkpointBaseModel,
-            resourceBaseModel,
+          if (!isSupported(resource, 'generation', type)) continue;
+          const expected = getAddonLevel(checkpoint, resource, type) !== null;
+          const actual = isFeaturedResourceCompatible(checkpoint, resource, type);
+          expect({ checkpoint, resource, type, actual }).toEqual({
+            checkpoint,
+            resource,
             type,
             actual: expected,
           });
@@ -74,6 +56,11 @@ describe('isFeaturedResourceCompatible', () => {
     }
     // A loop that compares nothing passes. Floor set well below the current count.
     expect(compared).toBeGreaterThan(1000);
+  });
+
+  it('judges a pair whose target does not generate on-site by fit alone', () => {
+    expect(isSupported('Krea 3', 'generation', 'LORA')).toBe(false);
+    expect(isFeaturedResourceCompatible('Krea 3', 'Krea 3', 'LORA')).toBe(true);
   });
 });
 

@@ -2,6 +2,8 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { FeatureFlagsCtx } from '~/providers/FeatureFlagsContext';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type * as Trpc from '~/utils/trpc';
 
 /**
@@ -53,7 +55,8 @@ const { useGenerationPanelStore } = await import('~/store/generation-panel.store
 function queriedInput(element: ReturnType<typeof createElement>) {
   mocks.useInfiniteQuery.mockReturnValue({ data: undefined });
   const root = createRoot(document.createElement('div'));
-  act(() => root.render(element));
+  const flags = {} as FeatureAccess;
+  act(() => root.render(createElement(FeatureFlagsCtx.Provider, { value: flags }, element)));
   act(() => root.unmount());
   expect(mocks.useInfiniteQuery).toHaveBeenCalled();
   return mocks.useInfiniteQuery.mock.calls[0][0] as Record<string, unknown>;

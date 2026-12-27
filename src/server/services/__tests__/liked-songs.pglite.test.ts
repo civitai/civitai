@@ -4,7 +4,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
-import { SONGS_UNAVAILABLE_MESSAGE } from '~/shared/form-graph/generation/audio/song-metadata';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -119,10 +118,7 @@ beforeEach(async () => {
   `);
 });
 
-const caller = (
-  userId: number,
-  { music = true, scopedKey = false }: { music?: boolean; scopedKey?: boolean } = {}
-) =>
+const caller = (userId: number, { scopedKey = false }: { scopedKey?: boolean } = {}) =>
   userRouter.createCaller({
     acceptableOrigin: true,
     user: { id: userId, isModerator: false, username: 'u', muted: false, onboarding: 0xff },
@@ -132,7 +128,7 @@ const caller = (
     req: { headers: {} },
     res: { setHeader: () => undefined },
     cache: { edgeTTL: 0 },
-    features: { music },
+    features: {},
     track: { userActivity: vi.fn() },
   } as never);
 
@@ -174,13 +170,6 @@ describe('user.toggleBookmarkedSong', () => {
     expect(await likedSongIds(LISTENER)).toEqual([]);
   });
 
-  it('refuses a caller without music and writes nothing', async () => {
-    await expect(
-      caller(LISTENER, { music: false }).toggleBookmarkedSong({ id: SONG })
-    ).rejects.toMatchObject({ message: SONGS_UNAVAILABLE_MESSAGE });
-    expect(await collectionTypes(LISTENER)).toEqual([]);
-  });
-
   it('refuses a picture', async () => {
     await expect(caller(LISTENER).toggleBookmarkedSong({ id: PICTURE })).rejects.toThrow(
       'Only songs can be saved to Liked Songs'
@@ -216,7 +205,7 @@ describe('user.getBookmarkedSongs', () => {
 describe('user.getBookmarkCollections', () => {
   const types = (rows: { type: string | null }[]) => rows.map((r) => r.type).sort();
 
-  it('creates Liked Songs for a music user, beside Liked Models and Bookmarked Articles', async () => {
+  it('creates Liked Songs beside Liked Models and Bookmarked Articles', async () => {
     expect(types(await caller(LISTENER).getBookmarkCollections())).toEqual([
       'Article',
       'Model',
@@ -226,13 +215,6 @@ describe('user.getBookmarkCollections', () => {
       { type: 'Model', name: 'Liked Models' },
       { type: 'Article', name: 'Bookmarked Articles' },
       { type: 'Music', name: 'Liked Songs' },
-    ]);
-  });
-
-  it('creates no Liked Songs without music', async () => {
-    expect(types(await caller(LISTENER, { music: false }).getBookmarkCollections())).toEqual([
-      'Article',
-      'Model',
     ]);
   });
 
@@ -274,10 +256,19 @@ describe('user.getBookmarkCollections', () => {
   });
 
   it('still returns the other collections when creating Liked Songs fails', async () => {
-    await caller(LISTENER, { music: false }).getBookmarkCollections();
-    dbMock.dbWrite.collection.create.mockRejectedValueOnce(new Error('primary unavailable'));
+    const create = dbMock.dbWrite.collection.create.getMockImplementation()!;
+    dbMock.dbWrite.collection.create.mockImplementation((async (args: {
+      data: { type: string };
+    }) => {
+      if (args.data.type === 'Music') throw new Error('primary unavailable');
+      return create(args as never);
+    }) as never);
 
-    expect(types(await caller(LISTENER).getBookmarkCollections())).toEqual(['Article', 'Model']);
+    try {
+      expect(types(await caller(LISTENER).getBookmarkCollections())).toEqual(['Article', 'Model']);
+    } finally {
+      dbMock.dbWrite.collection.create.mockImplementation(create);
+    }
     expect(await collectionTypes(LISTENER)).toEqual([
       { type: 'Model', name: 'Liked Models' },
       { type: 'Article', name: 'Bookmarked Articles' },

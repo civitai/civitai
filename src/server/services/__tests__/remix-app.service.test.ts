@@ -106,6 +106,7 @@ import {
   TEAM_REMIX_SLUG,
   type RemixAppDefinition,
 } from '~/shared/constants/remix-apps.constants';
+import { getLegacyEcosystemKey } from '@civitai/shared/basemodel2';
 import { REMIX_ENGINES } from '~/shared/constants/remix.constants';
 import { startRemixRun } from '~/server/services/remix-app-run.service';
 import {
@@ -206,7 +207,7 @@ describe('a menu app run → graph input', () => {
 
     const [args] = submitted();
     expect(args.input).toMatchObject({
-      ecosystem: REMIX_ENGINES.edit.safe.ecosystemKey,
+      ecosystem: getLegacyEcosystemKey(REMIX_ENGINES.edit.safe.baseModel),
       model: { id: REMIX_ENGINES.edit.safe.modelVersionId },
       aspectRatio: '3:2',
       quantity: 1,
@@ -305,7 +306,7 @@ describe('a menu app run → graph input', () => {
     });
 
     expect(submitted()[0].input).toMatchObject({
-      ecosystem: REMIX_ENGINES.edit.mature.ecosystemKey,
+      ecosystem: getLegacyEcosystemKey(REMIX_ENGINES.edit.mature.baseModel),
       model: { id: REMIX_ENGINES.edit.mature.modelVersionId },
       aspectRatio: '9:16',
     });
@@ -666,7 +667,7 @@ describe('team remix', () => {
     expect(prompt).toBe(TEAM_REMIX_APP.prompt.replaceAll('{{team}}', 'Green'));
     expect(prompt).not.toContain('{{');
     expect(args.input).toMatchObject({
-      ecosystem: REMIX_ENGINES.edit.safe.ecosystemKey,
+      ecosystem: getLegacyEcosystemKey(REMIX_ENGINES.edit.safe.baseModel),
       model: { id: REMIX_ENGINES.edit.safe.modelVersionId },
     });
     expect(args.remixOfId).toBe(30);
@@ -813,7 +814,7 @@ describe('a user app in the menu', () => {
         icon: 'sparkles',
         engine: {
           safe: {
-            ecosystem: REMIX_ENGINES.edit.safe.ecosystemKey,
+            ecosystem: getLegacyEcosystemKey(REMIX_ENGINES.edit.safe.baseModel),
             versionId: REMIX_ENGINES.edit.safe.modelVersionId,
           },
         },

@@ -39,7 +39,7 @@ import {
   trainingModelInfo,
   type TrainingBaseModelType,
 } from '~/utils/training';
-import { type BaseModel, canUseBaseModel } from '~/shared/constants/basemodel.constants';
+import { canUseBaseModel } from '@civitai/shared/basemodel2';
 import { truncateModelName } from '~/shared/constants/model-name.constants';
 import {
   Availability,
@@ -206,7 +206,7 @@ export function assertTrainingModerationApproved(workflow: Workflow): void {
   if (!isTrainingModerationApproved(workflow)) refuse(TRAINING_NOT_APPROVED_MESSAGE);
 }
 
-export function assertBaseModelPublishableBy(user: SessionUser, baseModel: BaseModel): void {
+export function assertBaseModelPublishableBy(user: SessionUser, baseModel: string): void {
   if (canUseBaseModel(baseModel, user.isModerator)) return;
   const message = `${baseModel} models can't be created from Training Studio yet.`;
   throw throwBadRequestError(message, new PublishRefusalError('unsupported-base', message));
@@ -233,7 +233,7 @@ export function isTrainingModerationApproved(workflow: Workflow): boolean {
 type TrainingModelInfoEntry = (typeof trainingModelInfo)[TrainingDetailsBaseModelList];
 
 export function mapTrainingBaseModelToBaseModel(workflow: Workflow): {
-  baseModel: BaseModel;
+  baseModel: string;
   trainingBaseModelType: TrainingBaseModelType;
   trainingKey: TrainingDetailsBaseModelList;
   info: TrainingModelInfoEntry;
@@ -283,7 +283,7 @@ export function mapTrainingBaseModelToBaseModel(workflow: Workflow): {
   };
 }
 
-async function customKohyaBaseModel(input: TrainingStepInputLike): Promise<BaseModel | undefined> {
+async function customKohyaBaseModel(input: TrainingStepInputLike): Promise<string | undefined> {
   if (input.engine !== 'kohya' || !input.model) return;
   if (Object.values(trainingModelInfo).some((info) => info.air === input.model)) return;
   const air = Air.parseSafe(input.model);
@@ -302,7 +302,7 @@ async function customKohyaBaseModel(input: TrainingStepInputLike): Promise<BaseM
     select: { baseModel: true },
   });
   if (!checkpoint) throw throwBadRequestError('The custom training checkpoint could not be found.');
-  return checkpoint.baseModel as BaseModel;
+  return checkpoint.baseModel;
 }
 
 function toIso(value?: string | null): string | undefined {

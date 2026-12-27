@@ -158,6 +158,10 @@ func (q pendingImageQuery) build() (string, []any) {
 	}
 	// minorMatureImageVisibleSql({ userId, isModerator }).
 	and = append(and, hydrate.MinorMatureImageVisibleSQL("i", q.ViewerID, q.IsModerator, bind))
+	// getImagesForModelVersion with no user holds no song.
+	if q.ViewerID == 0 {
+		and = append(and, `i."type" != 'audio'`)
+	}
 	// imageNotRestrictedSql({ viewerId: userId }): the uploader carve-out for a positive id only.
 	notRestricted := `((i."nsfwLevel" & ` + strconv.Itoa(browsing.NSFWLevels) + `) = 0 OR NOT i."modelRestricted"`
 	if q.ViewerID > 0 {

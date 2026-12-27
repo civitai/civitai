@@ -29,7 +29,7 @@ import { constants, IMAGE_IDS_BATCH_MAX } from '~/server/common/constants';
 import { ImageSort } from '~/server/common/enums';
 import { Flags } from '~/shared/utils/flags';
 import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 import { usernameSchema } from '~/shared/zod/username.schema';
 import {
   booleanString,
@@ -138,7 +138,7 @@ const blockImagesSchema = z.object({
   tags: commaDelimitedNumberArray().optional(),
   cursor: keysetCursorSchema.optional(),
   type: z.enum(MediaType).optional(),
-  baseModels: commaDelimitedEnumArray([...baseModels]).optional(),
+  baseModels: commaDelimitedEnumArray([...baseModelKeys]).optional(),
   withMeta: booleanString().default(false),
   requiringMeta: booleanString().optional(),
   flatMeta: booleanString().optional(),

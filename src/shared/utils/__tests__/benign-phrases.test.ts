@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { buildBenignPhraseRegex, stripBenignPhrasesWith } from '~/shared/utils/benign-phrases';
+import {
+  buildBenignPhraseRegex,
+  stripBenignPhrasesWith,
+  wantsBenignPhrases,
+} from '~/shared/utils/benign-phrases';
 import { includesPoi } from '~/utils/metadata/audit';
 import { createProfanityFilter, getProfanityFilter } from '~/libs/profanity-simple';
 
@@ -144,5 +148,25 @@ describe('getProfanityFilter keeps "no row" and "emptied" apart', () => {
     // And they behave differently, which is the point of keeping them apart.
     expect(noRow.analyze('cockpit').isProfane).toBe(false);
     expect(emptied.analyze('cockpit').isProfane).toBe(true);
+  });
+});
+
+// The header search box, every feed and every profanity check read these lists, and most page views
+// have no text to judge: the lists are requested only when there is some (PR #13000).
+describe('wantsBenignPhrases', () => {
+  it.each([undefined, '', '   '])('does not request the lists for blank text %j', (text) => {
+    expect(wantsBenignPhrases({ text })).toBe(false);
+  });
+
+  it('CONTROL: requests them when there is text to judge', () => {
+    expect(wantsBenignPhrases({ text: 'cats' })).toBe(true);
+  });
+
+  it('requests them for a focused search box before anything is typed', () => {
+    expect(wantsBenignPhrases({ text: '', engaged: true })).toBe(true);
+  });
+
+  it('does not request them when the check itself is off, text or focus notwithstanding', () => {
+    expect(wantsBenignPhrases({ text: 'cats', engaged: true, enabled: false })).toBe(false);
   });
 });

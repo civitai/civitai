@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  getEcosystemDisplayItems,
-  isBaseModelGenerationSupported,
-  isSelfHostedEcosystem,
-} from '@civitai/shared/basemodel.constants';
+import { getSurfaces, isSupported, selfHostedBaseModels } from '@civitai/shared/basemodel2';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
@@ -266,10 +262,8 @@ it('formats a completed YuE2 song as playable audio', () => {
 });
 
 it('offers YuE2 in the audio picker and applies self-hosted availability', () => {
-  expect(getEcosystemDisplayItems({ outputType: 'audio', compatibleEcosystems: ['YuE2'] })).toEqual(
-    expect.arrayContaining([expect.objectContaining({ key: 'YuE2', compatible: true })])
-  );
-  expect(isSelfHostedEcosystem('YuE2')).toBe(true);
-  expect(isBaseModelGenerationSupported('YuE2', 'Checkpoint')).toBe(true);
-  expect(isBaseModelGenerationSupported('YuE2', 'LORA')).toBe(false);
+  expect(getSurfaces({ outputType: 'audio' }).map((s) => s.key)).toContain('YuE2');
+  expect(selfHostedBaseModels).toContain('YuE2');
+  expect(isSupported('YuE2', 'generation', 'Checkpoint')).toBe(true);
+  expect(isSupported('YuE2', 'generation', 'LORA')).toBe(false);
 });

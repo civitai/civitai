@@ -5,9 +5,7 @@ import { PostsCard } from '~/components/Post/Infinite/PostsCard';
 import { SelectableImageCard } from '~/components/Collections/AddUserContentModal';
 import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { NotificationThumbnail } from '~/components/Notifications/NotificationThumbnail';
-import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
 import { NsfwLevel } from '~/server/common/enums';
-import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { PlayerSongCover } from '~/server/services/post.service';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { recordImageLoadErrors } from '../../../test/image-load-errors';
@@ -65,10 +63,7 @@ const blurredSong = songAt(9, NsfwLevel.R);
 
 type CoverAnswer = 'served' | 'none' | 'unanswered';
 
-function onNetwork(
-  ui: React.ReactElement,
-  { music = true, covers = 'served' }: { music?: boolean; covers?: CoverAnswer } = {}
-) {
+function onNetwork(ui: React.ReactElement, { covers = 'served' }: { covers?: CoverAnswer } = {}) {
   const answer = (path: string, input: unknown) => {
     if (path !== 'image.getSongCovers') return undefined;
     const { ids } = input as { ids: number[] };
@@ -81,19 +76,14 @@ function onNetwork(
   };
   return (
     <ScriptedTrpcNetwork answer={answer}>
-      <FeatureFlagsProvider flags={{ music } as FeatureAccess}>
-        <IntersectionObserverProvider>
-          <div style={{ width: 300 }}>{ui}</div>
-        </IntersectionObserverProvider>
-      </FeatureFlagsProvider>
+      <IntersectionObserverProvider>
+        <div style={{ width: 300 }}>{ui}</div>
+      </IntersectionObserverProvider>
     </ScriptedTrpcNetwork>
   );
 }
 
-function renderOnNetwork(
-  ui: React.ReactElement,
-  options?: { music?: boolean; covers?: CoverAnswer }
-) {
+function renderOnNetwork(ui: React.ReactElement, options?: { covers?: CoverAnswer }) {
   return renderWithProviders(onNetwork(ui, options));
 }
 
@@ -239,27 +229,6 @@ describe('a song on a card built for images', () => {
 
     await expect.poll(() => coverLoaded(12), { timeout: 5000 }).toBe(true);
     expect(coverRequests).toEqual([[7, 8], [12]]);
-  });
-
-  test('without the music flag a song asks for no cover and shows the default art', async () => {
-    renderOnNetwork(
-      <>
-        <NotificationThumbnail image={song as never} />
-        <AspectRatioImageCard href="/posts/1" image={songAt(8)} />
-        {/* A viewer with the flag on the same page: its read proves the batch went out. */}
-        <FeatureFlagsProvider flags={{ music: true } as FeatureAccess}>
-          <NotificationThumbnail image={songAt(12) as never} />
-        </FeatureFlagsProvider>
-      </>,
-      { music: false }
-    );
-
-    await expect.poll(() => coverRequests.flat(), { timeout: 5000 }).toContain(12);
-    expect(coverRequests.flat()).not.toContain(song.id);
-    expect(coverRequests.flat()).not.toContain(8);
-    expect(coverMounted(song.id) || coverMounted(8)).toBe(false);
-    await expect.element(page.getByTestId('music-cover-placeholder').first()).toBeVisible();
-    expect(document.querySelector('audio')).toBeNull();
   });
 
   test('a blurred song shows a plain tile under a guard that names it a song', async () => {

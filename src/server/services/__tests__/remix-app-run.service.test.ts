@@ -1810,7 +1810,7 @@ describe('a row-defined app', () => {
 describe('an image ask', () => {
   const REF_ID = 21;
   const matureEngine = {
-    ecosystem: REMIX_ENGINES.edit.mature.ecosystemKey,
+    ecosystem: REMIX_ENGINES.edit.mature.baseModel,
     versionId: REMIX_ENGINES.edit.mature.modelVersionId,
   };
   /** "Put on this jacket": the viewer's own image goes to the edit beside the source, then an upscale. */
@@ -2074,7 +2074,7 @@ describe('a user app', () => {
     const SECRET = 'r'.repeat(32);
     const MATURE_SOURCE = SOURCE_ID + 1;
     const matureEngine = {
-      ecosystem: REMIX_ENGINES.edit.mature.ecosystemKey,
+      ecosystem: REMIX_ENGINES.edit.mature.baseModel,
       versionId: REMIX_ENGINES.edit.mature.modelVersionId,
     };
     const matureRow = () => {

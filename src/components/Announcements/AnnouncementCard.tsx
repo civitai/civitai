@@ -167,7 +167,7 @@ export function AnnouncementCard({
 
       <div
         className={clsx(
-          'flex flex-1 flex-col justify-center gap-2 p-3',
+          'flex min-w-0 flex-1 flex-col justify-center gap-2 p-3',
           // Gated on the same container query that hides the cover: keyed on the DATA alone
           // this is a second border 1px inside the card's own on a narrow card.
           cover && 'border-l @max-xs:border-l-0'
@@ -186,7 +186,7 @@ export function AnnouncementCard({
           allowedElements={['a', 'p', 'br']}
           unwrapDisallowed
           remarkPlugins={[remarkGfm, remarkBreaks]}
-          className="[&_p+p]:mt-2"
+          className="[overflow-wrap:anywhere] [&_p+p]:mt-2"
           warnOnExternalLinks
         >
           {content}

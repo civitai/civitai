@@ -2,22 +2,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { answerVisibilityRead } from '~/__tests__/mocks/visibility-read.mock';
 import type { VisibilityRead } from '~/__tests__/mocks/visibility-read.mock';
-import type * as FeatureFlags from '~/server/services/feature-flags.service';
 import type * as UserPreferences from '~/server/services/user-preferences.service';
 import { NsfwLevel } from '~/server/common/enums';
 import type { SessionUser } from '~/types/session';
 
-const mocks = vi.hoisted(() => ({ music: true, visible: new Set<number>() }));
+const mocks = vi.hoisted(() => ({ visible: new Set<number>() }));
 // The image visibility rule has its own tests; here it decides which songs the requester sees.
 // A moderator's read has no visibility conditions: every song comes back.
 const visibleRead = vi.fn(async ({ ids, isModerator }: VisibilityRead) => {
   return new Set(ids.filter((id) => isModerator || mocks.visible.has(id)));
 });
 
-vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlags>()),
-  getFeatureFlagsLazy: () => ({ music: mocks.music }),
-}));
 vi.mock('~/server/services/user-preferences.service', async (importOriginal) => {
   const actual = await importOriginal<typeof UserPreferences>();
   return {
@@ -80,7 +75,6 @@ const coverOf = (id: number, songId: number, values: Partial<Row> = {}) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.music = true;
   vi.mocked(dbMock.dbRead.$queryRaw).mockImplementation(answerVisibilityRead(visibleRead));
   vi.mocked(dbMock.dbRead.image.findMany).mockImplementation((async ({
     where,
@@ -220,14 +214,5 @@ describe('the global player reads song covers', () => {
 
     expect(await read([1, 1, 1])).toHaveLength(1);
     expect(visibleRead).toHaveBeenCalledWith(expect.objectContaining({ ids: [1] }));
-  });
-
-  it('refuses without the music flag, before reading anything', async () => {
-    mocks.music = false;
-    table = [song(1, 101), coverOf(101, 1)];
-    mocks.visible = new Set([1]);
-
-    await expect(read([1])).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-    expect(dbMock.dbRead.image.findMany).not.toHaveBeenCalled();
   });
 });

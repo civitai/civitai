@@ -27,6 +27,7 @@ import (
 //	GET …/records/{key}           → {"source":"registry","item":doc}
 //	GET …/records/@me             the viewer's document of a `keyedBy: viewer` collection
 //	GET …/records/@me/{parent}    the viewer's document for parent, `keyedBy: parent+viewer`
+//	GET …/records/@me/{key}       the viewer's document they named key, `keyedBy: author`
 //
 // where doc is {"urn","key","rev","data","version","createdAt","updatedAt","author":{"isViewer"}}.
 // `limit` is 1 to 100 (default 25) and the cursor is the store's own key-sort cursor (`ka~~<key>`,
@@ -422,11 +423,14 @@ func (s *Server) sharedGet(w http.ResponseWriter, r *http.Request, start time.Ti
 }
 
 // parentRE is a viewer-keyed parent (docs/app-storage-generic-core.md, "Key derivation"): the key
-// grammar without `:`, at most 96 characters, not only dots.
+// grammar without `:`, at most 96 characters, not only dots. authorKeyRE is a key a client names
+// under `keyedBy: author` (doc-store.types.ts isAuthorKeySuffix), not only dots either; every parent
+// is one. derivedRE is a derived key, or an author's namespace.
 var (
-	parentRE  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,96}$`)
-	onlyDots  = regexp.MustCompile(`^\.+$`)
-	derivedRE = regexp.MustCompile(`^[a-z2-7]{26}$`)
+	parentRE    = regexp.MustCompile(`^[A-Za-z0-9._-]{1,96}$`)
+	authorKeyRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,101}$`)
+	onlyDots    = regexp.MustCompile(`^\.+$`)
+	derivedRE   = regexp.MustCompile(`^[a-z2-7]{26}$`)
 )
 
 // mine answers GET …/records/@me[/{parent}]: the viewer's own document of a viewer-keyed collection,
@@ -439,7 +443,7 @@ func (s *Server) mine(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "private, no-store")
 	h.Set("Vary", "Authorization")
 	parent, hasParent := r.PathValue("parent"), r.PathValue("parent") != ""
-	if hasParent && (!parentRE.MatchString(parent) || onlyDots.MatchString(parent)) {
+	if hasParent && (!authorKeyRE.MatchString(parent) || onlyDots.MatchString(parent)) {
 		s.write(w, start, http.StatusBadRequest, storeErr("invalid_request", "invalid parent"), "none", "bad_request")
 		return
 	}
@@ -463,6 +467,10 @@ func (s *Server) mine(w http.ResponseWriter, r *http.Request) {
 		reason = "parent_not_allowed"
 	case b.KeyedBy == "parent+viewer" && !hasParent:
 		reason = "parent_required"
+	case b.KeyedBy == "parent+viewer" && !parentRE.MatchString(parent):
+		reason = "invalid_parent"
+	case b.KeyedBy == "author" && !hasParent:
+		reason = "key_required"
 	}
 	if reason != "" {
 		body := map[string]any{"error": "invalid_request", "code": "invalid_request", "message": "not a request this collection takes",
@@ -471,15 +479,15 @@ func (s *Server) mine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, d := range b.Docs {
-		k := d.Key
-		if hasParent {
-			rest, ok := strings.CutPrefix(k, parent+":")
-			if !ok {
-				continue
-			}
-			k = rest
+		k, ok := d.Key, true
+		switch b.KeyedBy {
+		case "parent+viewer":
+			k, ok = strings.CutPrefix(k, parent+":")
+		case "author":
+			// `<namespace>:<key>`: what is left must be exactly a namespace, so `b` never finds `a:b`.
+			k, ok = strings.CutSuffix(k, ":"+parent)
 		}
-		if d.Mine && derivedRE.MatchString(k) {
+		if ok && d.Mine && derivedRE.MatchString(k) {
 			s.write(w, start, http.StatusOK, sharedOne{Source: "registry", Item: present(d)}, "registry", "ok")
 			return
 		}

@@ -1,14 +1,13 @@
 import { IconPlayerPause, IconPlayerPlay } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
-import { createContext, useCallback, useContext } from 'react';
+import { createContext, useCallback, useContext, useRef } from 'react';
 import { ImagesProvider, useImagesContext } from '~/components/Image/Providers/ImagesProvider';
 import { Tooltip } from '~/components/MantineOverlays';
 import type { SongImage, SongList } from '~/components/MusicPlayer/PostSong';
 import { playSongFromList, SongMenuItems } from '~/components/MusicPlayer/PostSong';
 import { useLooseSongCover, useSongListCovers } from '~/components/MusicPlayer/useMusicPlayerCover';
 import { useSongListPlays } from '~/components/Music/useSongPlays';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import type { SongGenreTagIds } from '~/server/services/song-genre.service';
 import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
@@ -24,6 +23,36 @@ const SongListNameContext = createContext<string | undefined>(undefined);
 /** Names the list the songs of the feed below play from ("Next from <name>"). */
 export function SongListNameProvider({ name, children }: { name?: string; children: ReactNode }) {
   return <SongListNameContext.Provider value={name}>{children}</SongListNameContext.Provider>;
+}
+
+const FeedSongsContext = createContext<(() => SongImage[]) | null>(null);
+
+/**
+ * The songs among a feed's `images`, as the list its song cards play from. For a feed with no
+ * `ImagesProvider`, whose batched reads (stickers, hats, storylines) its other cards don't use.
+ */
+export function FeedSongListProvider({
+  name,
+  images,
+  children,
+}: {
+  name: string;
+  images: (SongImage & { type: string })[];
+  children: ReactNode;
+}) {
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
+  const getSongs = useCallback(
+    () => imagesRef.current.filter((image) => image.type === MediaType.audio),
+    []
+  );
+  return (
+    <SongListNameProvider name={name}>
+      <FeedSongsContext.Provider value={getSongs}>
+        <FeedSongsProvider images={images}>{children}</FeedSongsProvider>
+      </FeedSongsContext.Provider>
+    </SongListNameProvider>
+  );
 }
 
 /** A standalone row of songs, played as the list `name` ("Next from <name>"). */
@@ -62,13 +91,11 @@ export function FeedSongsProvider({
   images: { id: number; type: string }[];
   children: ReactNode;
 }) {
-  const features = useFeatureFlags();
   const songIds = images.filter((image) => image.type === MediaType.audio).map((image) => image.id);
   const covers = useSongListCovers(songIds);
   const plays = useSongListPlays(songIds);
-  // `!!`: an off flag is absent from FeatureAccess, and `enabled: undefined` reads as enabled.
   const { data: genreTagIds } = trpc.image.getSongGenreTags.useQuery(undefined, {
-    enabled: !!features.music && songIds.length > 0,
+    enabled: songIds.length > 0,
   });
   return (
     <SongCoversContext.Provider value={covers}>
@@ -100,9 +127,7 @@ export function FeedSongGenresProvider({
  */
 export function useFeedSongCoverState(songId: number) {
   const feedCovers = useContext(SongCoversContext);
-  const features = useFeatureFlags();
-  // Without the music flag the server refuses the read; the song shows the default art.
-  const own = useLooseSongCover(songId, { enabled: !feedCovers && !!features.music });
+  const own = useLooseSongCover(songId, { enabled: !feedCovers });
   return feedCovers
     ? { cover: feedCovers.covers.get(songId), loading: feedCovers.pending.has(songId) }
     : own;
@@ -129,13 +154,14 @@ export function useFeedSongPlays(songId: number): number | undefined {
  */
 export function useFeedSongList() {
   const name = useContext(SongListNameContext) ?? DEFAULT_FEED_SONG_LIST_NAME;
+  const getSongs = useContext(FeedSongsContext);
   const { getImages } = useImagesContext();
   return useCallback(
     (): SongList => ({
       name,
-      songs: (getImages() ?? []).filter((image) => image.type === MediaType.audio),
+      songs: getSongs?.() ?? (getImages() ?? []).filter((image) => image.type === MediaType.audio),
     }),
-    [name, getImages]
+    [name, getSongs, getImages]
   );
 }
 

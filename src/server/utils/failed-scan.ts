@@ -1,6 +1,5 @@
 import type { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
-import { LOADABLE_FILE_TYPES } from '~/server/services/resource-residency.service';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { ScanResultCode } from '~/shared/utils/prisma/enums';
 
@@ -13,23 +12,6 @@ export function hasFailedScan(file: {
   return (
     file.pickleScanResult === ScanResultCode.Danger ||
     file.virusScanResult === ScanResultCode.Danger
-  );
-}
-
-/**
- * GenerationCoverage's file test, stricter than hasFailedScan: a scanner Error on a file the generator
- * loads also uncovers the version. The migration that defines the view states the same rule in SQL.
- */
-export function excludedFromCoverage(file: {
-  type: string;
-  pickleScanResult?: ScanResultCode | null;
-  virusScanResult?: ScanResultCode | null;
-}) {
-  return (
-    hasFailedScan(file) ||
-    (LOADABLE_FILE_TYPES.includes(file.type) &&
-      (file.pickleScanResult === ScanResultCode.Error ||
-        file.virusScanResult === ScanResultCode.Error))
   );
 }
 

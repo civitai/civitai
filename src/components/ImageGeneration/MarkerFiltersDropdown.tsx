@@ -16,11 +16,7 @@ import { overMobileSheetZIndex } from '~/shared/constants/app-layout.constants';
 import type { GenerationFilterSchema } from '~/providers/FiltersProvider';
 import { useFiltersContext } from '~/providers/FiltersProvider';
 import { GenerationReactType } from '~/server/common/enums';
-import {
-  ecosystemFamilyById,
-  ecosystems,
-  getEcosystemSupport,
-} from '~/shared/constants/basemodel.constants';
+import { getBaseModelName, getSurfaces, isSupported } from '@civitai/shared/basemodel2';
 import { workflowConfigsArray } from '~/shared/generation/config/workflows';
 import { WORKFLOW_TAGS } from '~/shared/constants/generation.constants';
 import { titleCase } from '~/utils/string-helpers';
@@ -62,21 +58,19 @@ const workflowSelectData = (() => {
   return groups;
 })();
 
-// Build grouped ecosystem select data
-const ecosystemSelectData = (() => {
-  const genEcosystems = ecosystems
-    .filter((e) => getEcosystemSupport(e.id, 'generation'))
-    .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
-
-  const familyGroups = new Map<string, ComboboxItem[]>();
-  for (const eco of genEcosystems) {
-    const family = eco.familyId ? ecosystemFamilyById.get(eco.familyId) : undefined;
-    const groupName = family?.name ?? 'Other';
-    if (!familyGroups.has(groupName)) familyGroups.set(groupName, []);
-    familyGroups.get(groupName)!.push({ value: eco.key, label: eco.displayName });
+// The generating base models, grouped by family in picker order. A submit is tagged with its base
+// model key, which is what the filter queries.
+const baseModelSelectData = (() => {
+  const groups = new Map<string, ComboboxItem[]>();
+  for (const surface of getSurfaces()) {
+    const items = surface.baseModels
+      .filter((key) => isSupported(key, 'generation'))
+      .map((key) => ({ value: key, label: getBaseModelName(key) }));
+    if (!items.length) continue;
+    const group = surface.family?.name ?? surface.name;
+    groups.set(group, [...(groups.get(group) ?? []), ...items]);
   }
-
-  return Array.from(familyGroups.entries()).map(([group, items]) => ({ group, items }));
+  return Array.from(groups, ([group, items]) => ({ group, items }));
 })();
 
 export function MarkerFiltersDropdown(props: Props) {
@@ -229,10 +223,10 @@ export function DumbMarkerFiltersDropdown({
       )}
 
       {/* Base Model Filter */}
-      <Divider label="Ecosystem" className="text-sm font-bold" />
+      <Divider label="Base Model" className="text-sm font-bold" />
       <SheetSelect
-        sheetTitle="Ecosystem"
-        data={ecosystemSelectData}
+        sheetTitle="Base Model"
+        data={baseModelSelectData}
         value={filters.baseModel ?? null}
         onChange={(value) => setFilters({ baseModel: value ?? undefined })}
         placeholder="All Models"

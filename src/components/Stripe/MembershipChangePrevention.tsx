@@ -1,3 +1,4 @@
+import { clearBuzzBalance } from '~/components/Buzz/buzz-balance-reuse';
 import {
   Alert,
   Box,
@@ -533,6 +534,7 @@ export const MembershipUpgradeModal = ({
         else if (sessionId) {
           const stripe = await getClientStripe();
           if (!stripe) return;
+          clearBuzzBalance(); // a credit may land while no tab listens to signals
           await stripe.redirectToCheckout({ sessionId });
         }
       },

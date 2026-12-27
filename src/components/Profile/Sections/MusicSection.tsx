@@ -13,7 +13,6 @@ import { ProfileSection, ProfileSectionPreview } from '~/components/Profile/Prof
 import classes from '~/components/Profile/ProfileSection.module.css';
 import { ShowcaseGrid } from '~/components/Profile/Sections/ShowcaseGrid';
 import { useResizeObserver } from '~/hooks/useResizeObserver';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { ImageSort } from '~/server/common/enums';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import { trpc } from '~/utils/trpc';
@@ -42,17 +41,16 @@ function SongRow({ songs }: { songs: ImagesInfiniteModel[] }) {
 
 /** The creator's newest songs, one row, playing as the Music tab's list does. */
 export const MusicSection = ({ user }: ProfileSectionProps) => {
-  const features = useFeatureFlags();
   const [ref, inView] = useInViewDynamic({ id: 'profile-music-section' });
   const { data: overview } = trpc.userProfile.overview.useQuery({ username: user.username });
   const hasSongs = (overview?.audioCount ?? 0) > 0;
   const browsingLevel = useBrowsingLevelDebounced();
   const { songs, isLoading: songsLoading } = useSongList(
     { userId: user.id, sort: ImageSort.Newest, limit: MUSIC_SECTION_LIMIT, browsingLevel },
-    { enabled: inView && !!features.music && hasSongs }
+    { enabled: inView && hasSongs }
   );
 
-  if (!features.music || (overview && !hasSongs)) return null;
+  if (overview && !hasSongs) return null;
   // Until the overview says whether there are songs, the list query is off but not empty.
   const isLoading = !overview || songsLoading;
   const isNullState = !isLoading && !songs.length;

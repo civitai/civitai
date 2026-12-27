@@ -17,8 +17,6 @@ import {
 } from '~/components/Image/Detail/ImageDetailProvider';
 import { parseImageQueryParams } from '~/components/Image/image.utils';
 import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
-import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
-import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { renderWithProviders } from '../../../../test/component-setup';
 import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 
@@ -39,7 +37,6 @@ const media = (id: number, type: 'image' | 'video' | 'audio') => ({
 
 const state = {
   type: 'audio' as 'image' | 'video' | 'audio',
-  music: true,
   // The creator's songs, page by page, newest first; a page's cursor is its index.
   pages: [[301, 302, 303]] as number[][],
   /** Every `image.getInfinite` input, in order. */
@@ -135,15 +132,13 @@ async function renderReloaded(
   const result = await renderWithProviders(
     // The app's staleTime: a newly mounted reader of a loaded key reads the cache.
     <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
-      <FeatureFlagsProvider flags={{ music: state.music } as FeatureAccess}>
-        <BrowserSettingsProvider>
-          <HiddenPreferencesProvider>
-            <BrowserRouterProvider>
-              <Detail route={route} />
-            </BrowserRouterProvider>
-          </HiddenPreferencesProvider>
-        </BrowserSettingsProvider>
-      </FeatureFlagsProvider>
+      <BrowserSettingsProvider>
+        <HiddenPreferencesProvider>
+          <BrowserRouterProvider>
+            <Detail route={route} />
+          </BrowserRouterProvider>
+        </HiddenPreferencesProvider>
+      </BrowserSettingsProvider>
     </ScriptedTrpcNetwork>
   );
   // the router provider listens for route changes from an effect
@@ -155,7 +150,6 @@ async function renderReloaded(
 beforeEach(() => {
   Object.assign(state, {
     type: 'audio',
-    music: true,
     pages: [[301, 302, 303]],
     feedInputs: [],
     imageRequests: [],
@@ -255,13 +249,6 @@ describe('a detail with no feed behind it', () => {
       expect(state.feedInputs).toEqual([]);
     }
   );
-
-  test('a song stays on its own while music is off', async () => {
-    state.music = false;
-    await renderReloaded(302);
-    await expect.element(items()).toHaveTextContent(/^302$/);
-    expect(state.feedInputs).toEqual([]);
-  });
 });
 
 describe('a link to the comments', () => {

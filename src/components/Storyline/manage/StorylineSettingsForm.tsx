@@ -24,6 +24,7 @@ export type StorylineSpaceSettings = {
 export function StorylineSettingsForm({
   status,
   maxNsfwLevel,
+  limitedByTitle,
   whoCanContinue,
   space,
   chapterLevels,
@@ -38,6 +39,7 @@ export function StorylineSettingsForm({
 }: {
   status: StorylineStatusValue;
   maxNsfwLevel: number;
+  limitedByTitle?: boolean;
   /** `null` where the storyline does not report it yet. */
   whoCanContinue: StorylineWhoCanContinue | null;
   /** `null` while loading, or where the space cannot be read. */
@@ -108,6 +110,12 @@ export function StorylineSettingsForm({
               : undefined
           }
         />
+        {limitedByTitle && (
+          <Text size="xs" c="yellow">
+            Chapters are limited to PG-13 because of this storyline&apos;s title. Edit the title to
+            have it checked again.
+          </Text>
+        )}
         {hidden > 0 && (
           <Text size="xs" c="yellow">
             {hidden === 1

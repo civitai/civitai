@@ -47,6 +47,7 @@ one wins. What it makes of migration step 1:
 |---|---|---|
 | Write routes, `info`, signature, `504`/`503` semantics | here | built, #10143 |
 | `PUT` / `DELETE …/records/@me[/<parent>]` forwarding | here | #10393 |
+| `keyedBy: "author"`: `@me/<key>` gets, puts and deletes, the key the author named, stored at `<namespace>:<key>` | here | built; the site still routes no app that declares or imports such a collection here (`app-data-writes-routing.ts`) |
 | Private keyed get, record overlay, floors and the bounded reopen | here | built, #10158 |
 | Shared reads: the union of the level streams in the viewer's mask and the per-viewer stream; `@me` gets; `keyPrefix`, `author=me`, key-sorted pages | here | #10393 |
 | Signed-out reads from the level streams | here | #10393 |

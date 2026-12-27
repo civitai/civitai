@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as ImageService from '~/server/services/image.service';
 import type * as BlockedBrowsingTags from '~/server/services/blocked-browsing-tags.service';
-import { baseModels, isModelLockedBaseModel } from '@civitai/shared/basemodel.constants';
+import { baseModelKeys, isModelLocked } from '@civitai/shared/basemodel2';
 import { feedVersionCanGenerate } from '~/server/services/model.service';
 import { coverageAudience } from '~/server/services/generation/coverage-source';
 import { isFlipt } from '~/server/flipt/client';
@@ -49,7 +49,7 @@ const indexed = (id: number, row: Row, modelType: string, readiness: VersionRead
   ...indexedVersionEligibility({ ...row, generationCoverage: row }, modelType as 'Checkpoint'),
 });
 
-const lockedBaseModel = baseModels.find(isModelLockedBaseModel);
+const lockedBaseModel = baseModelKeys.find(isModelLocked);
 // A checkpoint the expansion covers and the live rule does not.
 const expansionOnly: Row = { covered: false, coveredNext: true, baseModel: 'SD 1.5', flags: 0 };
 

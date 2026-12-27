@@ -722,8 +722,8 @@ const LEDGER: Record<string, LedgerEntry> = {
   'image.getStats': {
     status: 'gate-refuses-then-skips',
     why:
-      'getImageStatsHandler forwards `viewer` and `ownerView` (the credential views of ctx.user) and ' +
-      '`features: ctx.features` into getImageStats, which reads them only in assertImageVisibleToViewer, BEFORE the metric read: the viewer ' +
+      'getImageStatsHandler forwards `viewer` and `ownerView` (the credential views of ctx.user) ' +
+      'into getImageStats, which reads them only in assertImageVisibleToViewer, BEFORE the metric read: the viewer ' +
       'gets the same counts or not-found. An image a signed-out viewer may also open answers the ' +
       'same for everyone and stays edge-cached; any other image answers 200 only to a viewer the ' +
       'gate admits, so the handler sets ctx.cache.skip when the same read says it is not ' +
@@ -731,12 +731,8 @@ const LEDGER: Record<string, LedgerEntry> = {
     gate: 'assertImageVisibleToViewer(',
     sharedRead: 'getImageMetricsObject(',
     skipWhen: '!visibleSignedOut',
-    identity: ['ctx.features', 'ctx.user'],
-    forwards: [
-      'getImageStats|features|uses',
-      'getImageStats|ownerView|uses',
-      'getImageStats|viewer|uses',
-    ],
+    identity: ['ctx.user'],
+    forwards: ['getImageStats|ownerView|uses', 'getImageStats|viewer|uses'],
     directUses: 0,
   },
   'homeBlock.getHomeBlock': {

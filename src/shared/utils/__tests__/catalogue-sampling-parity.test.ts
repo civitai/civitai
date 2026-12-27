@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { baseModelRecords } from '~/shared/constants/basemodel.constants';
 import { samplingFromGraph } from './graph-sampling';
 import {
   allDefaultVersionIds,
@@ -12,14 +11,21 @@ describe('sampling follows the generator', () => {
   it('every generating base model carries the sliders its form shows', () => {
     const mismatches: string[] = [];
     let compared = 0;
-    for (const b of baseModelRecords) {
-      const today = samplingFromGraph(b.name);
+    // A sampling-mode build the graphs give no version of its own still shows its source's sliders.
+    const bandOnly = new Set(
+      data.baseModelSamplingMode
+        .map((m) => m.buildId)
+        .filter((id) => !FEW_STEP_BUILDS.some((b) => b.name === catalogue.baseModel(id).key))
+    );
+    for (const b of data.baseModel) {
+      if (bandOnly.has(b.id)) continue;
+      const today = samplingFromGraph(b.key);
       if (today === undefined) continue;
       compared++;
       const derived = catalogue.sampling(b.id);
       if (JSON.stringify(today) !== JSON.stringify(derived))
         mismatches.push(
-          `${b.name}: today ${JSON.stringify(today)}, catalogue ${JSON.stringify(derived)}`
+          `${b.key}: today ${JSON.stringify(today)}, catalogue ${JSON.stringify(derived)}`
         );
     }
     expect(compared).toBeGreaterThan(0);
@@ -31,8 +37,6 @@ describe('sampling follows the generator', () => {
     for (const build of FEW_STEP_BUILDS) {
       const row = data.baseModel.find((b) => b.key === build.name)!;
       const source = data.baseModel.find((b) => b.key === build.source)!;
-      // A build the constants hold keeps its own visibility.
-      if (!baseModelRecords.some((b) => b.name === build.name)) expect(row.hidden).toBe(false);
       expect(catalogue.generationSettings(row.id)?.defaultVersionId).toBe(build.versionIds[0]);
       expect(allDefaultVersionIds).toContain(build.versionIds[0]);
       expect(row.surfaceId).not.toBeNull();
@@ -50,7 +54,7 @@ describe('sampling follows the generator', () => {
   });
 
   it("a few-step label carries its own band, not its family's", () => {
-    const id = (name: string) => baseModelRecords.find((b) => b.name === name)!.id;
+    const id = (key: string) => data.baseModel.find((b) => b.key === key)!.id;
     expect(catalogue.sampling(id('Krea 2 Turbo'))?.steps).toMatchObject({ max: 15 });
     expect(catalogue.sampling(id('Krea 2'))?.steps).toMatchObject({ max: 60 });
     // An API model with no sliders has no sampling.

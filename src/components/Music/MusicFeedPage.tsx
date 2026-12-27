@@ -35,7 +35,6 @@ import {
   type SongFeedView,
 } from '~/components/Music/SongViewToggle';
 import { TagChipRow } from '~/components/Tags/TagChipRow';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { SONG_GENRES } from '~/shared/constants/song-genres';
 import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { constants } from '~/server/common/constants';
@@ -49,14 +48,10 @@ const UNLISTED_TAGS = 'unlisted';
 const MAX_SEARCH_RESULTS = 200;
 
 export function MusicFeedPage() {
-  const features = useFeatureFlags();
   const { hidden: _hidden, ...filters } = useImageFilters('music');
   const { query, replace } = useImageQueryParams();
   const [view, setView] = useSongFeedView();
-  // `!!`: an off flag is absent from FeatureAccess, and `enabled: undefined` reads as enabled.
-  const { data: genreTagIds, isLoading } = trpc.image.getSongGenreTags.useQuery(undefined, {
-    enabled: !!features.music,
-  });
+  const { data: genreTagIds, isLoading } = trpc.image.getSongGenreTags.useQuery();
 
   const tagIds = query.tags ?? [];
   const activeId = tagIds.length > 1 ? UNLISTED_TAGS : tagIds[0];
@@ -221,11 +216,10 @@ function SongSearchResults({
   view: SongFeedView;
   onViewChange: (view: SongFeedView) => void;
 }) {
-  const features = useFeatureFlags();
   const { columnWidth } = useMasonryContext();
   const search = trpc.image.searchSongs.useInfiniteQuery(
     { query, sort: 'relevance', tagIds },
-    { enabled: !!features.music, getNextPageParam: (page) => page.nextCursor }
+    { getNextPageParam: (page) => page.nextCursor }
   );
   const ids = useMemo(
     () =>
@@ -235,11 +229,7 @@ function SongSearchResults({
       ),
     [search.data]
   );
-  const { songs, isLoading, isError } = useSongsInOrder({
-    ids,
-    max: ids.length,
-    enabled: !!features.music,
-  });
+  const { songs, isLoading, isError } = useSongsInOrder({ ids, max: ids.length });
   const title = `Results for “${query}”`;
 
   return (

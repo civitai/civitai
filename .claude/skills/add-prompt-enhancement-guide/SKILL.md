@@ -17,15 +17,15 @@ The guide template below is built entirely around subject / lighting / camera / 
 
 ## Inputs the user must provide
 
-1. **Ecosystem key** — the ecosystem's `key` from `packages/civitai-shared/src/basemodel.constants.ts`, lowercased. `MiniMaxH3` → `minimaxh3`, `Flux1Kontext` → `flux1kontext`, `WanVideo-25-I2V` → `wanvideo-25-i2v`, `HyV1` → `hyv1`. Confirm the key exists in that file before using it. (`src/shared/constants/basemodel.constants.ts` is a one-line re-export shim of the same module, not a stale duplicate — importing from either path is fine.)
+1. **Ecosystem key** — the base model's `air` in `packages/civitai-shared/src/catalogue/explicit/data.ts`: the AIR segment, already lowercase, that appears in `urn:air:<air>:...`. `MiniMax H3` → `minimaxh3`, `Flux.1 Kontext` → `flux1kontext`, `Wan Video 2.5 I2V` → `wanvideo-25-i2v`, `Hunyuan Video` → `hyv1`. Confirm the base model row exists before using it.
 
-   **It is the AIR ecosystem value, lowercased** — the same string that appears in `urn:air:<ecosystem>:...`. `getAirEcosystem` in [air.ts](../../../src/shared/utils/air.ts) is the single source for both: `stringifyAIR` uses it, and so does `createPromptEnhancementStep`. If you know a model's AIR, you know its prompt-analysis key.
+   `getAirSegment` in [air.ts](../../../src/shared/utils/air.ts) is the single source for both: `stringifyAIR` uses it, and so does `createPromptEnhancementStep`, which sends the base model's `air` and refuses an unknown base model with a 400. If you know a model's AIR, you know its prompt-analysis key.
 
-   The consequence to watch: `getRootEcosystem` follows `parentEcosystemId`, so a child ecosystem never appears in an AIR and never reaches prompt analysis. Pony, Illustrious, and NoobAI all arrive as `sdxl`. Check `parentEcosystemId` before writing a guide — if the target has a parent, the guide belongs on the parent and has to serve every sibling.
+   The consequence to watch: several base models share one segment, and the guide on it serves all of them. Pony, Illustrious and NoobAI all arrive as `sdxl`, and the Flux.2 Klein variants as `flux2`. Grep `data.ts` for the target's `air` before writing a guide: if other base models carry it, the guide has to serve every one.
 
-   **Not the engine name.** `engine: 'minimax-h3'` in the handler is a different identifier that happens to coincide with the ecosystem key for `kling`, `seedance`, and `veo3`. Guides filed under an engine name are dead — nothing reads them.
+   **Not the engine name.** `engine: 'minimax-h3'` in the handler is a different identifier that happens to coincide with the segment for `kling`, `seedance`, and `veo3`. Guides filed under an engine name are dead — nothing reads them.
 
-   Handlers that build their own enhancement step (e.g. `ltx.handler.ts`) pass their graph ecosystem raw; `createPromptEnhancementStep` normalizes it, so they land on the same key as the generator.
+   Handlers that build their own enhancement step (e.g. `ltx.handler.ts`) pass the base model key; `createPromptEnhancementStep` turns it into the segment, so they land on the same key as the generator.
 
 2. **Reference material** — at least one of:
    - A URL (HuggingFace model card, official announcement, provider docs page)
@@ -272,4 +272,4 @@ Report success with the ecosystem key and a one-line summary of the guide's main
 - **Don't ship a guide edit on reasoning alone.** Run `measure.mjs` (3b/3c). The edit that looks obviously right is the one most likely to measure as noise.
 - **Don't answer a behaviour problem with more prose.** If the guide already says it and the model still gets it wrong, another sentence will not fix it — write a sample.
 - **Don't plumb a new per-request fact into `buildInstruction` without first asking whether it should be sent at all.** Duration and checkpoint variant were both built and both reverted: the "per-request facts don't belong in guides" rule answers _where_ a fact lives, not whether it earns a line. Every line competes with the user's own instruction.
-- **Don't probe for the right key by GETing candidates.** Every GET registers what it reads, so guessing spellings leaves permanent junk behind. Derive the key from `basemodel.constants.ts` and confirm against one `status` call.
+- **Don't probe for the right key by GETing candidates.** Every GET registers what it reads, so guessing spellings leaves permanent junk behind. Derive the key from the base model's `air` in `data.ts` and confirm against one `status` call.

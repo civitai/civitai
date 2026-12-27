@@ -21,6 +21,7 @@ const (
 	SortMostReactions = "Most Reactions"
 	SortMostComments  = "Most Comments"
 	SortMostCollected = "Most Collected"
+	SortMostPlayed    = "Most Played"
 	SortNewest        = "Newest"
 	SortOldest        = "Oldest"
 )
@@ -173,10 +174,10 @@ func UnsupportedInputKeys() []string { return append([]string(nil), unsupportedK
 var knownSorts = map[string]bool{SortMostReactions: true, SortMostComments: true, SortMostCollected: true, SortNewest: true, SortOldest: true}
 
 // imageSortValues are ImageSort's values (src/server/common/enums.ts), the input schemas'
-// `z.enum(ImageSort)`: knownSorts plus the collection-only Random and Recently Added, and SortHot,
-// which Node answers.
+// `z.enum(ImageSort)`: knownSorts plus the collection-only Random and Recently Added, SortHot, which
+// Node answers, and SortMostPlayed, which only image.getInfinite reads (ParseInfiniteWith).
 var imageSortValues = map[string]bool{SortMostReactions: true, SortMostComments: true, SortMostCollected: true,
-	SortNewest: true, SortOldest: true, SortRandom: true, SortRecentlyAdded: true, SortHot: true}
+	SortNewest: true, SortOldest: true, SortRandom: true, SortRecentlyAdded: true, SortHot: true, SortMostPlayed: true}
 
 // sortRefusal marks an `input-sort` fallback whose value is outside ImageSort: the input schema
 // refuses it (Node's BAD_REQUEST before the handler runs). SortOutsideSchema reads it.

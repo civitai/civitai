@@ -1,0 +1,43 @@
+{
+  "name": "fresh",
+  "procedure": "auction.getAll",
+  "now": "2026-12-25T12:00:00.000Z",
+  "redis": {
+    "packed:caches:active-auctions": {
+      "value": {
+        "data": [
+          {
+            "id": 301,
+            "auctionBase": {
+              "id": 11,
+              "type": "Model",
+              "ecosystem": "SDXL",
+              "name": "Featured SDXL Models",
+              "slug": "featured-sdxl",
+              "description": "Top spots on the SDXL page"
+            },
+            "lowestBidRequired": 5001
+          },
+          {
+            "id": 302,
+            "auctionBase": {
+              "id": 12,
+              "type": "Image",
+              "ecosystem": null,
+              "name": "Featured Images",
+              "slug": "featured-images",
+              "description": null
+            },
+            "lowestBidRequired": 250
+          }
+        ],
+        "cachedAt": 1798199990000
+      },
+      "packed": "3gACpGRhdGGS3gADomlkzQEtq2F1Y3Rpb25CYXNl3gAGomlkC6R0eXBlpU1vZGVsqWVjb3N5c3RlbaRTRFhMpG5hbWW0RmVhdHVyZWQgU0RYTCBNb2RlbHOkc2x1Z61mZWF0dXJlZC1zZHhsq2Rlc2NyaXB0aW9uulRvcCBzcG90cyBvbiB0aGUgU0RYTCBwYWdlsWxvd2VzdEJpZFJlcXVpcmVkzROJ3gADomlkzQEuq2F1Y3Rpb25CYXNl3gAGomlkDKR0eXBlpUltYWdlqWVjb3N5c3RlbcCkbmFtZa9GZWF0dXJlZCBJbWFnZXOkc2x1Z69mZWF0dXJlZC1pbWFnZXOrZGVzY3JpcHRpb27AsWxvd2VzdEJpZFJlcXVpcmVkzPqoY2FjaGVkQXTLQnoq0SVvAAA="
+    }
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[{\"id\":301,\"auctionBase\":{\"id\":11,\"type\":\"Model\",\"ecosystem\":\"SDXL\",\"name\":\"Featured SDXL Models\",\"slug\":\"featured-sdxl\",\"description\":\"Top spots on the SDXL page\"},\"lowestBidRequired\":5001},{\"id\":302,\"auctionBase\":{\"id\":12,\"type\":\"Image\",\"ecosystem\":null,\"name\":\"Featured Images\",\"slug\":\"featured-images\",\"description\":null},\"lowestBidRequired\":250}]}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[1,11],{\\\"id\\\":2,\\\"auctionBase\\\":3,\\\"lowestBidRequired\\\":10},301,{\\\"id\\\":4,\\\"type\\\":5,\\\"ecosystem\\\":6,\\\"name\\\":7,\\\"slug\\\":8,\\\"description\\\":9},11,\\\"Model\\\",\\\"SDXL\\\",\\\"Featured SDXL Models\\\",\\\"featured-sdxl\\\",\\\"Top spots on the SDXL page\\\",5001,{\\\"id\\\":12,\\\"auctionBase\\\":13,\\\"lowestBidRequired\\\":19},302,{\\\"id\\\":14,\\\"type\\\":15,\\\"ecosystem\\\":16,\\\"name\\\":17,\\\"slug\\\":18,\\\"description\\\":16},12,\\\"Image\\\",null,\\\"Featured Images\\\",\\\"featured-images\\\",250]\"}}"
+  }
+}

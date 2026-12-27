@@ -1,7 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { describe, expect, it, vi } from 'vitest';
 import type * as ArticleService from '~/server/services/article.service';
-import { ArticleIngestionStatus } from '~/shared/utils/prisma/enums';
+import { ArticleIngestionStatus, ArticleStatus } from '~/shared/utils/prisma/enums';
 
 /**
  * `/articles/<id>` SSR: which article states reach a crawler as a 200, and which as a 404.
@@ -91,6 +91,34 @@ describe('article detail SSR', () => {
     expect(result.props).toMatchObject({ id: ARTICLE_ID });
     expect(result.suppressAds).toBe(true);
     expect(result.gating).toEqual({ contentNsfwLevel: draft.nsfwLevel });
+  });
+
+  // publishedAt outlives a takedown or re-scan; an owner or moderator viewing one must not get ads.
+  it.each([
+    { status: ArticleStatus.Unpublished, ingestion: ArticleIngestionStatus.Scanned },
+    { status: ArticleStatus.UnpublishedViolation, ingestion: ArticleIngestionStatus.Scanned },
+    { status: ArticleStatus.Published, ingestion: ArticleIngestionStatus.Pending },
+  ])(
+    'serves no ads on a once-published article that is not live ($status, $ingestion)',
+    async (state) => {
+      const result = await run({
+        fetchImpl: async () => ({ ...draft, publishedAt: new Date(), ...state }),
+      });
+
+      expect(result.suppressAds).toBe(true);
+    }
+  );
+
+  it('serves ads on a live article', async () => {
+    const live = {
+      ...draft,
+      publishedAt: new Date(),
+      status: ArticleStatus.Published,
+      ingestion: ArticleIngestionStatus.Scanned,
+    };
+    const result = await run({ fetchImpl: async () => live });
+
+    expect(result.suppressAds).toBe(false);
   });
 
   // Pending is the publish window a notification links into; Rescan is the same window re-entered

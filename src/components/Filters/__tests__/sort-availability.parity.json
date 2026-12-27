@@ -1280,6 +1280,126 @@
       "canViewNsfw": true,
       "showNsfw": true,
       "want": "Most Comments"
+    },
+    {
+      "type": "music",
+      "sort": "Most Played",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Played"
+    },
+    {
+      "type": "music",
+      "sort": "Most Played",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Played"
+    },
+    {
+      "type": "music",
+      "sort": "Most Played",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Played"
+    },
+    {
+      "type": "images",
+      "sort": "Most Played",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "images",
+      "sort": "Most Played",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "images",
+      "sort": "Most Played",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Played",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Played",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "videos",
+      "sort": "Most Played",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Played",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Played",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "modelImages",
+      "sort": "Most Played",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Reactions"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Played",
+      "isModerator": false,
+      "canViewNsfw": false,
+      "showNsfw": false,
+      "want": "Most Played"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Played",
+      "isModerator": false,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Played"
+    },
+    {
+      "type": "posts",
+      "sort": "Most Played",
+      "isModerator": true,
+      "canViewNsfw": true,
+      "showNsfw": true,
+      "want": "Most Played"
     }
   ],
   "exempt": [

@@ -25,7 +25,6 @@ import { useShowCreatePostError } from '~/components/Post/showCreatePostError';
 import { showErrorNotification, showWarningNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import { toPostableMedia } from '~/components/ImageGeneration/utils/toPostableMedia';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import classes from './GeneratedImageActions.module.scss';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { imageGenerationDrawerZIndex } from '~/shared/constants/app-layout.constants';
@@ -50,7 +49,6 @@ export function GeneratedImageActions({
   compact?: boolean;
 }) {
   const router = useRouter();
-  const features = useFeatureFlags();
   const showCreatePostError = useShowCreatePostError();
   const { data, markerTags } = useGetTextToImageRequests(GENERATOR_QUEUE_INPUT);
   const { running, helpers, returnUrl } = useTourContext();
@@ -99,10 +97,8 @@ export function GeneratedImageActions({
   const isMutating = isLoading || createPostMutation.isPending;
 
   const postSelectedImages = async () => {
-    // Songs can be posted only by users with the music flag, and some workflows' outputs can't be posted.
-    const postable = selected.filter(
-      (image) => (image.mediaType !== 'audio' || features.music) && image.canUse('post')
-    );
+    // Some workflows' outputs can't be posted.
+    const postable = selected.filter((image) => image.canUse('post'));
     const skipped = selected.length - postable.length;
 
     if (postable.length === 0) {

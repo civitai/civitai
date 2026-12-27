@@ -126,7 +126,7 @@ afterAll(() => db.close());
 const session = (user: { id: number; isModerator: boolean } | undefined, sfw = false) =>
   ({
     user,
-    features: { music: true, canViewNsfw: !sfw },
+    features: { canViewNsfw: !sfw },
     req: { headers: { host: 'civitai.test' } },
     apiKeyId: undefined,
     apiKeyType: undefined,
@@ -208,13 +208,5 @@ describe('getSongLyrics', () => {
 
   it('refuses an image or video', async () => {
     await expect(read(205)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-  });
-
-  it('refuses everyone while the music flag is off', async () => {
-    await expect(
-      read(201, { ...viewer, features: { music: false } } as typeof viewer)
-    ).rejects.toMatchObject({
-      code: 'UNAUTHORIZED',
-    });
   });
 });

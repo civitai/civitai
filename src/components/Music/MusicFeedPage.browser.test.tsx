@@ -4,7 +4,6 @@ import Router from 'next/router';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type * as Trpc from '~/utils/trpc';
 import type { SpotlightCardItem } from '~/server/schema/landing-spotlight-card.schema';
 
@@ -27,10 +26,6 @@ const landing = vi.hoisted(() => ({
   cards: [] as SpotlightCardItem[],
 }));
 
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({ music: true }),
-}));
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const actual = await importOriginal<typeof Trpc>();
   const { withSongCoversStub } = await import('../MusicPlayer/__tests__/song-covers-trpc-stub');
@@ -47,9 +42,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     searchSongs: {
       useInfiniteQuery: (
         input: { query: string; sort: string; tagIds?: number[] },
-        options: { enabled?: boolean }
+        options?: { enabled?: boolean }
       ) => {
-        if (options.enabled) landing.searchInputs.push(input);
+        if (options?.enabled !== false) landing.searchInputs.push(input);
         return {
           data: { pages: [{ ids: landing.searchIds }] },
           error: landing.searchError,
@@ -97,7 +92,13 @@ vi.mock('~/components/Image/Infinite/ImagesInfinite', () => ({
     songListName,
     emptyState,
   }: {
-    filters: { types?: string[]; tags?: number[]; period?: string; baseModels?: string[] };
+    filters: {
+      types?: string[];
+      tags?: number[];
+      period?: string;
+      baseModels?: string[];
+      sort?: string;
+    };
     filterType?: string;
     listItem?: unknown;
     songListName?: string;
@@ -107,6 +108,7 @@ vi.mock('~/components/Image/Infinite/ImagesInfinite', () => ({
       data-testid="feed"
       data-filter-type={filterType}
       data-period={filters.period}
+      data-sort={filters.sort}
       data-base-models={filters.baseModels?.join(',') ?? ''}
       data-types={filters.types?.join(',')}
       data-tags={filters.tags?.join(',') ?? ''}
@@ -602,6 +604,19 @@ describe('the /music page searched', () => {
     await render();
     await expect.element(page.getByText(SEARCH_POLICY_MESSAGE.title)).toBeVisible();
     expect(page.getByText('Song 3').elements()).toHaveLength(0);
+  });
+});
+
+describe('the /music page sorted by Most Played', () => {
+  test('lists songs from the image feed in Most Played order, like every other sort', async () => {
+    localStorage.setItem('music-filters', JSON.stringify({ sort: 'Most Played', period: 'Month' }));
+    await render();
+
+    const feed = page.getByTestId('feed');
+    await expect.element(feed).toHaveAttribute('data-sort', 'Most Played');
+    await expect.element(feed).toHaveAttribute('data-types', 'audio');
+    await expect.element(feed).toHaveAttribute('data-period', 'Month');
+    expect(landing.searchInputs).toHaveLength(0);
   });
 });
 

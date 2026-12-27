@@ -83,7 +83,7 @@
   the search index document, so nothing new is plumbed.
 
 - **Ecosystem turbo defaults are the opt-in:** `ecosystemSettings[].defaults` in
-  `packages/civitai-shared/src/basemodel.constants.ts` gains
+  `basemodel.constants.ts` gains
   `turbo: { settings: { steps, cfgScale } }` beside `model`, each
   of `steps` and `cfgScale` a `{ min, max, default }`. An ecosystem without the
   entry has no turbo LoRAs: the editor shows neither the Turbo section nor the
@@ -250,7 +250,7 @@ recommendedSettings?: { steps?: Range; cfgScale?: Range };
   band stays the recommendation; the ecosystem presets stay the fallback.
 - The MOSS graph's hard-coded defaults (25 steps, CFG 3) become a checkpoint's
   own recommendation once the editor can save one; that is the first use.
-- `RecommendedRange` is now `Range` (`basemodel.constants.ts`), with one zod form in `src/shared/zod/range.schema.ts` that the graph and the server both use.
+- `RecommendedRange` is now `Range` (`packages/civitai-shared/src/catalogue/explicit/model.ts`), with one zod form in `src/shared/zod/range.schema.ts` that the graph and the server both use.
 - Identity, access, pricing and trained words (content the generator inserts,
   not a setting) stay on the base type; the substitute inherits the shape.
 

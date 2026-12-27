@@ -16,7 +16,6 @@ import { songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { ImageSort } from '~/server/common/enums';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
@@ -29,15 +28,7 @@ const RISING_TILES = 7;
 const RISING_READ = 25;
 
 /** `ids` read through the image feed, which drops songs the viewer may not see; the rest keep the order of `ids`, at most `max`. */
-export function useSongsInOrder({
-  ids,
-  max,
-  enabled,
-}: {
-  ids: number[];
-  max: number;
-  enabled: boolean;
-}) {
+export function useSongsInOrder({ ids, max }: { ids: number[]; max: number }) {
   const browsingLevel = useBrowsingLevelDebounced();
   const {
     songs: images,
@@ -52,7 +43,7 @@ export function useSongsInOrder({
       withMeta: false,
       browsingLevel,
     },
-    { enabled: enabled && ids.length > 0 }
+    { enabled: ids.length > 0 }
   );
   const songs = useMemo(() => {
     const byId = new Map(images.map((image) => [image.id, image]));
@@ -85,13 +76,12 @@ function SongSection({
 
 /** The viewer's last songs started in this browser, newest first. */
 export function RecentlyPlayedSection() {
-  const features = useFeatureFlags();
   const live = useMusicPlayerStore((s) => s.recentlyPlayed);
   // The order as the section first had it: a song played from here moves to the front of the
   // live list, which would reorder the row under the pointer. New plays show on the next visit.
   const [ids, setIds] = useState(live);
   if (!ids.length && live.length) setIds(live);
-  const { songs } = useSongsInOrder({ ids, max: ids.length, enabled: !!features.music });
+  const { songs } = useSongsInOrder({ ids, max: ids.length });
   if (!songs.length) return null;
   return (
     <SongSection title="Recently played" songs={songs}>
@@ -160,12 +150,9 @@ export function risingTilePlacement(count: number): string[] {
 
 /** The songs with the most plays this week. */
 export function RisingSection() {
-  const features = useFeatureFlags();
-  const { data: rising = [] } = trpc.image.getRisingSongs.useQuery(undefined, {
-    enabled: !!features.music,
-  });
+  const { data: rising = [] } = trpc.image.getRisingSongs.useQuery();
   const ids = useMemo(() => rising.slice(0, RISING_READ), [rising]);
-  const { songs } = useSongsInOrder({ ids, max: RISING_TILES, enabled: !!features.music });
+  const { songs } = useSongsInOrder({ ids, max: RISING_TILES });
   const placement = risingTilePlacement(songs.length);
   if (!songs.length) return null;
   const lone = songs.length === 1;

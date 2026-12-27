@@ -2,9 +2,6 @@ import { SONG_KEY_MAX_LENGTH } from '~/server/common/constants';
 import type { AudioMetadata, LyricLine } from '~/server/schema/media.schema';
 import { ACE_KEY_AUTO } from './ace-keys';
 
-/** The refusal when a user without the music flag tries to store a song. */
-export const SONGS_UNAVAILABLE_MESSAGE = 'Songs are not available yet.';
-
 export type SongDetails = Partial<Pick<AudioMetadata, 'title' | 'lyrics' | 'bpm' | 'key'>>;
 
 /** What a song's drafting chat step decided: what a simple-mode form never holds, or a key left on Auto. */

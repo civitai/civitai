@@ -126,7 +126,7 @@ beforeEach(() => {
     JSON.stringify({
       sort: 'Oldest',
       tags: ['stored-tag'],
-      baseModel: 'StoredBaseModel',
+      baseModel: 'Flux.1 D',
       processType: 'StoredProcess',
       excludeFailed: true,
     })
@@ -149,7 +149,7 @@ describe('/generate queue first page', () => {
       excludeAppWorkflows: true,
       ascending: true,
       excludeFailed: true,
-      tags: expect.arrayContaining(['stored-tag', 'StoredBaseModel', 'StoredProcess']),
+      tags: expect.arrayContaining(['stored-tag', 'Flux.1 D', 'StoredProcess']),
     });
 
     await page.getByRole('button', { name: 'Mount queue' }).click();

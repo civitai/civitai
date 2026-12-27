@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { ecosystemByKey, getEcosystemSetting } from '~/shared/constants/basemodel.constants';
+import { getBaseModel, getGenerationSettings } from '@civitai/shared/basemodel2';
 import { REMIX_ENGINES } from '~/shared/constants/remix.constants';
-import { isWorkflowAvailable } from '~/shared/generation/config/workflows';
+import { isWorkflowAvailableFor } from '~/shared/generation/config/workflow-availability';
 import {
   minimaxVersionIds,
   nanoBananaVersionIds,
@@ -9,9 +9,9 @@ import {
 } from '~/shared/generation/version-ids';
 
 /**
- * The Remix button sends the user straight into these workflow/ecosystem pairs
- * with no picker in between. If a pair stops being valid — an ecosystem key is
- * renamed, or an ecosystem is dropped from a workflow's `ecosystemIds` — the
+ * The Remix button sends the user straight into these workflow/base model pairs
+ * with no picker in between. If a pair stops being valid — a base model key is
+ * renamed, or a base model is dropped from a workflow's list — the
  * button still renders and still opens the panel; the user just lands on the
  * compatibility modal instead of the engine we chose. Nothing else fails, so
  * these assertions are the only thing standing between that and production.
@@ -21,10 +21,9 @@ describe('REMIX_ENGINES', () => {
     Object.entries(byTier).map(([tier, engine]) => [`${kind}/${tier}`, engine] as const)
   );
 
-  it.each(entries)('%s pairs a workflow with an ecosystem that supports it', (_kind, engine) => {
-    const ecosystem = ecosystemByKey.get(engine.ecosystemKey);
-    expect(ecosystem).toBeDefined();
-    expect(isWorkflowAvailable(engine.workflow, ecosystem!.id)).toBe(true);
+  it.each(entries)('%s pairs a workflow with a base model that supports it', (_kind, engine) => {
+    expect(getBaseModel(engine.baseModel)).toBeDefined();
+    expect(isWorkflowAvailableFor(engine.workflow, engine.baseModel)).toBe(true);
   });
 
   it.each(entries)('%s pins a checkpoint version', (_kind, engine) => {
@@ -47,22 +46,20 @@ describe('REMIX_ENGINES', () => {
   // "default" means in practice. Ask Justin before changing it — the reason to
   // leave it alone is not visible anywhere in this codebase.
   it('routes Animate to MiniMax H3 on both tiers', () => {
-    expect(REMIX_ENGINES.video.safe.ecosystemKey).toBe('MiniMaxH3');
-    expect(REMIX_ENGINES.video.mature.ecosystemKey).toBe('MiniMaxH3');
+    expect(REMIX_ENGINES.video.safe.baseModel).toBe('MiniMax H3');
+    expect(REMIX_ENGINES.video.mature.baseModel).toBe('MiniMax H3');
     expect(REMIX_ENGINES.video.safe.modelVersionId).toBe(minimaxVersionIds.comfy);
     expect(REMIX_ENGINES.video.mature.modelVersionId).toBe(minimaxVersionIds.comfy);
   });
 
   // `h3-ids-agree`, referenced from remix.constants.ts. The generator resolves
   // H3's variant by version id and falls back to MiniMax's HOSTED API on any id
-  // it doesn't know, so a bump that moves the ecosystem default without moving
+  // it doesn't know, so a bump that moves the base model's default without moving
   // `minimaxVersionIds.comfy` sends both tiers — mature included — off our own
   // orchestrator with nothing red. The assertion above cannot see that: it
   // compares the table against the same constant the table was built from.
-  it('h3-ids-agree: the pinned H3 version is still the ecosystem default', () => {
-    const h3 = ecosystemByKey.get('MiniMaxH3');
-    expect(h3, 'no MiniMaxH3 ecosystem registered').toBeDefined();
-    expect(getEcosystemSetting(h3!.id, 'model')?.id).toBe(minimaxVersionIds.comfy);
+  it("h3-ids-agree: the pinned H3 version is still the base model's default", () => {
+    expect(getGenerationSettings('MiniMax H3')?.defaultVersionId).toBe(minimaxVersionIds.comfy);
   });
 
   // The two video entries are equal today. They are still two OBJECTS, and
@@ -77,7 +74,7 @@ describe('REMIX_ENGINES', () => {
   // engine whose provider will refuse it. If someone collapses these back to one
   // entry, the failure in production is a charged request that returns nothing.
   it('routes mature edits away from the external provider', () => {
-    expect(REMIX_ENGINES.edit.mature.ecosystemKey).not.toBe(REMIX_ENGINES.edit.safe.ecosystemKey);
+    expect(REMIX_ENGINES.edit.mature.baseModel).not.toBe(REMIX_ENGINES.edit.safe.baseModel);
     expect(REMIX_ENGINES.edit.mature.modelVersionId).toBe(qwenVersionIds.imageEdit2511);
   });
 });

@@ -3613,7 +3613,7 @@ async function listingFactsForRequests(
  * FAIL-SOFT: a failed read returns an empty map, and the rows then carry no summary, which the
  * queue renders as "AI: not run". A broken chip must never take the queue down with it.
  */
-async function agentReviewSummariesForRequests(
+export async function agentReviewSummariesForRequests(
   ids: string[],
   db?: typeof DbReadClient
 ): Promise<Map<string, AgentReviewSummary>> {
@@ -3621,21 +3621,13 @@ async function agentReviewSummariesForRequests(
   if (ids.length === 0) return out;
   try {
     const dbRead = db ?? (await import('~/server/db/client')).dbRead;
-    const { agentReportSectionsOkSql } = await import('~/server/services/blocks/agent-report-sql');
+    const { agentReportImpersonationSql, agentReportSectionsOkSql, agentReportSeveritiesSql } =
+      await import('~/server/services/blocks/agent-report-sql');
     const rows = (await dbRead.$queryRaw`
       SELECT DISTINCT ON (r.publish_request_id)
         r.publish_request_id AS "publishRequestId",
         r.status AS "status",
-        ARRAY(
-          SELECT lower(f->>'severity')
-          FROM jsonb_array_elements(
-            (CASE WHEN jsonb_typeof(r.code_review->'findings') = 'array'
-                  THEN r.code_review->'findings' ELSE '[]'::jsonb END)
-            || (CASE WHEN jsonb_typeof(r.security_audit->'findings') = 'array'
-                  THEN r.security_audit->'findings' ELSE '[]'::jsonb END)
-          ) AS f
-          WHERE jsonb_typeof(f) = 'object'
-        ) AS "severities",
+        ${agentReportSeveritiesSql} AS "severities",
         (CASE WHEN jsonb_typeof(r.scope_verdicts->'overBroad') = 'array'
               THEN jsonb_array_length(r.scope_verdicts->'overBroad') ELSE 0 END)::int AS "overBroad",
         (CASE WHEN jsonb_typeof(r.scope_verdicts->'underDeclared') = 'array'
@@ -3648,8 +3640,7 @@ async function agentReviewSummariesForRequests(
           WHERE jsonb_typeof(sv) = 'object'
             AND lower(sv->>'justificationAccurate') = 'no') AS "inaccurate",
         ${agentReportSectionsOkSql} AS "sectionsOk",
-        (CASE WHEN jsonb_typeof(r.security_audit->'impersonationCheck') = 'object'
-              THEN r.security_audit->'impersonationCheck'->>'status' END) AS "impersonationCheck",
+        ${agentReportImpersonationSql} AS "impersonationCheck",
         (CASE WHEN jsonb_typeof(r.security_audit->'impersonationCheck') = 'object'
               THEN r.security_audit->'impersonationCheck'->>'fingerprint' END) AS "impersonationFingerprint"
       FROM app_review_agent_reports r
@@ -4193,9 +4184,10 @@ export type ApproveRequestParams = {
   holdOverrideIds?: number[] | null;
   /**
    * Whether the on-site agentic review lane is on for this reviewer: when it is, the approve needs
-   * the request's newest agent review complete, or {@link agentReviewOverrideReason} when it failed
-   * or none exists. A review still running refuses, reason or not. The caller reads the lane flag
-   * with the session user, which this service does not have.
+   * the request's newest agent review complete with no finding rated medium or worse, or
+   * {@link agentReviewOverrideReason} when it has one, failed or does not exist. A review
+   * still running refuses, reason or not. The caller reads the lane flag with the session user,
+   * which this service does not have.
    */
   agentReviewRequired?: boolean;
   agentReviewOverrideReason?: string | null;

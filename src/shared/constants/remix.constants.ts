@@ -24,13 +24,14 @@ export type RemixTier = 'safe' | 'mature';
 
 export type RemixEngine = {
   workflow: string;
-  ecosystemKey: string;
+  /** A base model key. */
+  baseModel: string;
   /**
-   * Required, not decorative. Several ecosystems pick their variant from the
-   * selected checkpoint version rather than from the ecosystem key: NanoBanana
-   * derives its mode from `model.id` and falls back to `standard`, and Qwen
-   * decides edit-vs-create the same way, so an entry that named only the
-   * ecosystem would quietly land on the wrong engine.
+   * Required, not decorative. Several base models pick their variant from the
+   * selected checkpoint version: Nano Banana derives its mode from `model.id`
+   * and falls back to `standard`, and Qwen decides edit-vs-create the same way,
+   * so an entry that named only the base model would quietly land on the wrong
+   * engine.
    */
   modelVersionId: number;
 };
@@ -39,22 +40,22 @@ export const REMIX_ENGINES: Record<RemixKind, Record<RemixTier, RemixEngine>> = 
   edit: {
     safe: {
       workflow: 'img2img:edit',
-      ecosystemKey: 'NanoBanana',
+      baseModel: 'Nano Banana',
       modelVersionId: nanoBananaVersionIds.v2lite,
     },
     // Qwen Image Edit runs on our own orchestrator, so it has no external
     // provider policy to refuse the request.
     mature: {
       workflow: 'img2img:edit',
-      ecosystemKey: 'Qwen',
+      baseModel: 'Qwen',
       modelVersionId: qwenVersionIds.imageEdit2511,
     },
   },
   /**
-   * `MiniMaxH3` spans two engines — our own weights (`comfy`) and MiniMax's
+   * MiniMax H3 spans two engines — our own weights (`comfy`) and MiniMax's
    * hosted API — and the variant resolver falls back to the API on any version
    * id it does not recognise. So the mature tier's safety rests on the pinned
-   * VERSION, not on the ecosystem key; `h3-ids-agree` pins it.
+   * VERSION, not on the base model; `h3-ids-agree` pins it.
    *
    * Mature routes here with a known cost rather than an absent one: our own
    * moderation can block an output after the job succeeds, and the Buzz is not
@@ -66,12 +67,12 @@ export const REMIX_ENGINES: Record<RemixKind, Record<RemixTier, RemixEngine>> = 
   video: {
     safe: {
       workflow: 'img2vid',
-      ecosystemKey: 'MiniMaxH3',
+      baseModel: 'MiniMax H3',
       modelVersionId: minimaxVersionIds.comfy,
     },
     mature: {
       workflow: 'img2vid',
-      ecosystemKey: 'MiniMaxH3',
+      baseModel: 'MiniMax H3',
       modelVersionId: minimaxVersionIds.comfy,
     },
   },

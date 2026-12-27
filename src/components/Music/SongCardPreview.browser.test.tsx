@@ -35,8 +35,7 @@ describe('the decoration picker’s preview of a song', () => {
     await renderWithProviders(
       <ScriptedTrpcNetwork answer={(path) => (path === 'image.getSongCovers' ? covers : undefined)}>
         <PreviewCard image={song as never} decoration={frame} />
-      </ScriptedTrpcNetwork>,
-      { flags: { music: true } }
+      </ScriptedTrpcNetwork>
     );
 
     const card = page.getByText('Midnight Arcade');

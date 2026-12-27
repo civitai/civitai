@@ -12,7 +12,6 @@ import { MediaType } from '~/shared/utils/prisma/enums';
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
   resolver: async ({ ctx, ssg, features, session }) => {
-    if (!features?.music) return { notFound: true };
     const username = ctx.query.username as string;
     const user = await getUserBannedAtByUsername(username);
 

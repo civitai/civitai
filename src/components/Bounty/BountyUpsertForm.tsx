@@ -90,10 +90,12 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import classes from './BountyUpsertForm.module.scss';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { stringToDate } from '~/utils/zod-helpers';
-import { activeBaseModels } from '~/shared/constants/basemodel.constants';
+import { getSelectableBaseModels } from '@civitai/shared/basemodel2';
 import { useAvailableBuzz } from '../Buzz/useAvailableBuzz';
 
-const sortedBaseModels = [...activeBaseModels].sort((a, b) => a.localeCompare(b));
+const sortedBaseModels = getSelectableBaseModels()
+  .map((b) => b.key)
+  .sort((a, b) => a.localeCompare(b));
 
 const bountyModeDescription: Record<BountyMode, string> = {
   [BountyMode.Individual]:

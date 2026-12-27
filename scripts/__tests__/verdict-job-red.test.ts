@@ -39,6 +39,7 @@ const VERDICT_JOBS: Array<[string, string]> = [
   ['lint.yml', 'full-ci-status'],
   ['lint.yml', 'unit-clock-verdict'],
   ['apps.yml', 'apps-verify'],
+  ['apps.yml', 'full-ci-apps-status'],
 ];
 
 describe('every verdict job: its check-run is red unless the verdict is success', () => {

@@ -35,7 +35,7 @@ model GenerationPreset {
   // Scoping — every preset is owned by exactly one ecosystem
   // Stored as the ecosystem key string (e.g., 'SDXL', 'Flux1') — matches how ecosystems
   // are persisted elsewhere. No FK because ecosystems aren't a DB-bound table yet.
-  // Cross-ecosystem visibility is computed at query time via basemodel.constants helpers.
+  // Cross-ecosystem visibility is computed at query time from the base model catalogue.
   ecosystem   String
 
   // The full generation-graph output at save time. Applied via graph.set(values) on load.
@@ -66,7 +66,7 @@ Default ecosystem preferences (preferred ecosystem per output type) are **not** 
    - Add relation to `User` model in `schema.full.prisma`
 
 2. **Add tRPC router** for preset CRUD
-   - `generationPreset.getForEcosystem({ ecosystem })` — list presets applicable to a given ecosystem (owner's presets only, expanded via cross-ecosystem rules)
+   - `generationPreset.getForEcosystem({ ecosystem })` — list presets applicable to a given ecosystem (owner's presets only, expanded by the catalogue's fit rows)
    - `generationPreset.getOwn` — list current user's presets (all ecosystems)
    - `generationPreset.getById({ id })` — get a single preset (owner only)
    - `generationPreset.create({ name, description?, values })` — server reads `ecosystem` from `values` (guaranteed present in the graph snapshot) and writes it to the column; rejects if missing
@@ -189,15 +189,13 @@ Both save and dirty-check use the same `PRESET_EXCLUDED_KEYS` constant to keep t
 
 Presets are saved against a single `ecosystem`, but a preset can still be **applied** in a different ecosystem when its resources are cross-compatible (e.g., an SDXL LoRA can run inside Pony/Illustrious/NoobAI), or when it's a settings-only preset shared within the same family. The generation form should surface all such presets to the user.
 
-### Helpers in `basemodel.constants.ts`
+### Helpers in `@civitai/shared/basemodel2`
 
-The compatibility layer already exposes everything we need:
+The catalogue answers both questions:
 
-- `crossEcosystemRules` — the rule table keyed by `(sourceEcosystemId, targetEcosystemId, supportType, modelTypes?)`
-- `getGenerationSupport(checkpointEcosystemId, addonEcosystemId, modelType)` — returns `'full' | 'partial' | null`
-- `areResourcesCompatible(ecosystemId, resources)` — returns `true` if **every** resource is compatible with the target ecosystem
-- `getResourceEcosystemCompatibility(ecosystemId, baseModel, modelType)` — single-resource variant
-- `getRootEcosystem(ecosystemId)` — used to bound settings-only preset visibility to a shared family
+- `resolveBaseModel(key)` — the base model a stored or requested ecosystem key names
+- `areResourcesCompatible(baseModelKey, resources)` — `true` if **every** resource generates on that base model (its `fit` rows)
+- `getBaseModelAir(baseModelKey)` — the AIR segment, which bounds settings-only preset visibility to base models sharing one
 
 ### Query flow for `generationPreset.getForEcosystem`
 
@@ -205,16 +203,16 @@ Given the user's current `ecosystem` (and filtered to `userId = ctx.user.id`):
 
 1. **Direct matches** — presets where `preset.ecosystem === currentEcosystem` (no compatibility check needed)
 2. **Cross-compatible matches** — presets where `preset.ecosystem !== currentEcosystem`:
-   - If `preset.values` contains resource refs (`model` / `resources` / `vae`) → visible iff `areResourcesCompatible(currentEcosystem, <extracted resources>)` returns `true`
-   - If `preset.values` has no resource refs (settings / prompt only) → visible iff the two ecosystems share a root via `getRootEcosystem` (keeps SDXL-family settings visible within the family but avoids SDXL settings leaking into Flux)
+   - If `preset.values` contains resource refs (`model` / `resources` / `vae`) → visible iff `areResourcesCompatible(<the base model currentEcosystem resolves to>, <extracted resources>)` returns `true`
+   - If `preset.values` has no resource refs (settings / prompt only) → visible iff the two keys resolve to base models with the same AIR segment (keeps SDXL-family settings visible within the family but avoids SDXL settings leaking into Flux)
 
-Because `values` is a single JSON bag, the server extracts resource refs on the fly when running compatibility checks. Cross-compatibility is a sparse rule table (not a parent-chain inference — see comment at [basemodel.constants.ts:3049](../src/shared/constants/basemodel.constants.ts#L3049)), so it's cheap to expand the user's current ecosystem into a set of "source ecosystems whose resources can run here" and pre-filter candidates by that set before the per-preset check.
+Because `values` is a single JSON bag, the server extracts resource refs on the fly when running compatibility checks. Cross-compatibility is the catalogue's explicit `fit` rows, nothing inferred, so it's cheap to check each candidate preset's resources against the resolved base model.
 
 ## Design Decisions
 
 ### Single-ecosystem storage with cross-ecosystem query expansion
 
-A preset is owned by one ecosystem (`ecosystem`). Broader applicability is **derived at query time** via the cross-ecosystem rules rather than stored on the row. This keeps the row shape simple and guarantees we use the same compatibility rules everywhere (a preset's reach automatically widens when a new cross-ecosystem rule is added to `basemodel.constants.ts`).
+A preset is owned by one ecosystem (`ecosystem`). Broader applicability is **derived at query time** from the catalogue's fit rows rather than stored on the row. This keeps the row shape simple and guarantees we use the same compatibility rules everywhere (a preset's reach automatically widens when a fit row is added to the catalogue's `data.ts`).
 
 ### Save the full graph, not a user-picked subset
 

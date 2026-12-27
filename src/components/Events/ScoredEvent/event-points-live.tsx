@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useSignalConnection, useSignalTopic } from '~/components/Signals/SignalsProvider';
 import { SignalMessages, SignalTopic } from '~/server/common/enums';
 import type { HatCounts } from '~/server/events/points/read';
@@ -24,7 +24,26 @@ export const teamsTopic = (event: string, topicId: string) =>
     ? (`${SignalTopic.EventPoints}:${event}:teams` as const)
     : (`${SignalTopic.EventPoints}:${event}:teams:${topicId}` as const);
 export const WATCH_REFRESH_MS = 30_000;
+// How long a mark lives on the server (watch.ts), pinned by the same test.
+export const WATCH_TTL_MS = 90_000;
+// A tab shown again within this long of its last mark sends none: that mark still has over a minute
+// to live, and the interval renews it. Below the refresh, so the interval's own marks always go out.
+// Rapid tab switching would otherwise spend the shared per-caller rate limit on marks.
+export const WATCH_MIN_GAP_MS = 20_000;
 const WATCH_BATCH = 50;
+
+/** Whether a mark may go out now, `lastMark` being when the last one did (-Infinity for never). */
+export const markDue = (now: number, lastMark: number) => now - lastMark >= WATCH_MIN_GAP_MS;
+
+/**
+ * A tab shown again: whether to mark now, and whether to re-read the scores. `coveredSince` is when
+ * pushes were last known to reach the tab: its last mark, or when it started watching. Once that is
+ * a whole TTL ago the server's mark has lapsed, pushes were missed, and the cached scores are stale.
+ */
+export function onTabShown(now: number, { lastMark, coveredSince }: WatchClock) {
+  return { mark: markDue(now, lastMark), refresh: now - coveredSince >= WATCH_TTL_MS };
+}
+type WatchClock = { lastMark: number; coveredSince: number };
 
 const isPoints = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
 
@@ -100,24 +119,53 @@ export function applyTopHatPoints<
 }
 
 /**
- * While `active`, marks `topics` (hat topic ids, or TEAMS_WATCH) as on screen now and every
- * WATCH_REFRESH_MS, so the server pushes them. Once inactive it stops, and the marks lapse.
+ * While `active` and the tab is visible, marks `topics` (hat topic ids, or TEAMS_WATCH) as on screen
+ * now and every WATCH_REFRESH_MS, so the server pushes them. Once inactive, or while the tab is
+ * hidden, it stops and the marks lapse. A tab coming back marks at once (unless it marked under
+ * WATCH_MIN_GAP_MS ago), then every WATCH_REFRESH_MS again; if its mark had lapsed, so pushes were
+ * missed, it also calls `onLapsed` once to re-read the scores (queries here never refetch on focus).
  */
-export function useWatchEventPoints(event: string, topics: string[], active: boolean) {
+export function useWatchEventPoints(
+  event: string,
+  topics: string[],
+  active: boolean,
+  onLapsed?: () => void
+) {
   const { mutate } = trpc.event.watchPoints.useMutation();
+  const lapsed = useRef(onLapsed);
+  lapsed.current = onLapsed;
   // A stable dependency for the effect: the same topics in any order are the same watch, so a
   // re-ranked list does not mark again (marks share one per-caller rate limit).
   const key = active && topics.length ? [...topics].sort().join(',') : '';
   useEffect(() => {
     if (!key) return;
     const all = key.split(',');
+    const clock: WatchClock = { lastMark: -Infinity, coveredSince: Date.now() };
     const mark = () => {
+      clock.lastMark = clock.coveredSince = Date.now();
       for (let i = 0; i < all.length; i += WATCH_BATCH)
         mutate({ event, topics: all.slice(i, i + WATCH_BATCH) });
     };
-    mark();
-    const id = setInterval(mark, WATCH_REFRESH_MS);
-    return () => clearInterval(id);
+    let id: ReturnType<typeof setInterval> | undefined;
+    const start = () => {
+      if (id !== undefined) return;
+      const shown = onTabShown(Date.now(), clock);
+      if (shown.refresh) lapsed.current?.();
+      if (shown.mark) mark();
+      id = setInterval(mark, WATCH_REFRESH_MS);
+    };
+    const stop = () => {
+      clearInterval(id);
+      id = undefined;
+    };
+    // A background tab shows nobody the totals: marking it kept the server pushing to no one.
+    const sync = () => (document.visibilityState === 'hidden' ? stop() : start());
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      document.removeEventListener('visibilitychange', sync);
+      stop();
+    };
   }, [event, key, mutate]);
 }
 
@@ -131,12 +179,15 @@ function WatchedHatTopics({
   event,
   topicIds,
   active,
+  onLapsed,
 }: {
   event: string;
   topicIds: string[];
   active: boolean;
+  /** Re-reads the scores these topics push to: see useWatchEventPoints. */
+  onLapsed: () => void;
 }) {
-  useWatchEventPoints(event, topicIds, active);
+  useWatchEventPoints(event, topicIds, active, onLapsed);
   if (!active) return null;
   return (
     <>
@@ -176,7 +227,11 @@ export function WornHatLivePoints({
     [utils, event, entityType, entityId, topicId]
   );
   useSignalConnection(SignalMessages.EventPointsHat, onPush);
-  return <WatchedHatTopics event={event} topicIds={[topicId]} active />;
+  const onLapsed = useCallback(
+    () => void utils.event.getWornHat.invalidate({ event, entityType, entityId }),
+    [utils, event, entityType, entityId]
+  );
+  return <WatchedHatTopics event={event} topicIds={[topicId]} active onLapsed={onLapsed} />;
 }
 
 /** While "Your hats" is in view: each hat's total, live. Renders nothing visible. */
@@ -201,7 +256,11 @@ export function MyHatsLivePoints({
     [utils, event]
   );
   useSignalConnection(SignalMessages.EventPointsHat, onPush);
-  return <WatchedHatTopics event={event} topicIds={topicIds} active={inView} />;
+  const onLapsed = useCallback(
+    () => void utils.event.getMyHats.invalidate({ event }),
+    [utils, event]
+  );
+  return <WatchedHatTopics event={event} topicIds={topicIds} active={inView} onLapsed={onLapsed} />;
 }
 
 /** While the top hats are in view: their totals, live. Renders nothing visible. */
@@ -226,7 +285,11 @@ export function TopHatsLivePoints({
     [utils, event]
   );
   useSignalConnection(SignalMessages.EventPointsHat, onPush);
-  return <WatchedHatTopics event={event} topicIds={topicIds} active={inView} />;
+  const onLapsed = useCallback(
+    () => void utils.event.getStandings.invalidate({ event }),
+    [utils, event]
+  );
+  return <WatchedHatTopics event={event} topicIds={topicIds} active={inView} onLapsed={onLapsed} />;
 }
 
 /**
@@ -241,7 +304,12 @@ export function useEventTeamsLivePoints(
   const utils = trpc.useUtils();
   const active = inView && !!topicId;
   useSignalTopic(active && topicId ? teamsTopic(event, topicId) : undefined);
-  useWatchEventPoints(event, topicId ? [topicId] : [], active);
+  useWatchEventPoints(
+    event,
+    topicId ? [topicId] : [],
+    active,
+    useCallback(() => void utils.event.getStandings.invalidate({ event }), [utils, event])
+  );
   const onPush = useCallback(
     (raw: unknown) => {
       const totals = active ? readTeamsPush(raw, event) : null;
@@ -314,7 +382,12 @@ export function RosterLivePoints({
     [utils, event, input]
   );
   useSignalConnection(SignalMessages.EventPointsOwner, onPush);
-  useWatchEventPoints(event, topicIds, topicIds.length > 0);
+  useWatchEventPoints(
+    event,
+    topicIds,
+    topicIds.length > 0,
+    useCallback(() => void utils.event.getTeamRoster.invalidate(input), [utils, input])
+  );
   return (
     <>
       {topicIds.map((id) => (

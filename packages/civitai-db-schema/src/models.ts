@@ -1205,6 +1205,7 @@ export interface ModelVersion {
   licensingSource?: ModelVersion | null;
   monetization?: ModelVersionMonetization | null;
   metrics?: ModelVersionMetric[];
+  mergedSources?: ModelVersionMerge[];
   files?: ModelFile[];
   quantShares?: QuantShare[];
   runStrategies?: RunStrategy[];
@@ -1378,6 +1379,13 @@ export interface ModelVersionMetric {
   thumbsDownCount: number;
   earnedAmount: number;
   updatedAt: Date;
+}
+
+export interface ModelVersionMerge {
+  sourceVersionId: number;
+  targetVersionId: number;
+  target?: ModelVersion;
+  createdAt: Date;
 }
 
 export interface ModelSelfGeneration {

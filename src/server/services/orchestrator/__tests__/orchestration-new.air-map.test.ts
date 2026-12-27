@@ -56,7 +56,12 @@ vi.mock('~/server/services/image.service', () => ({
   imagesForModelVersionsCache: {},
 }));
 
-import { StrictAirMap } from '~/server/services/orchestrator/orchestration-new.service';
+import {
+  asRunResource,
+  refuseUnhonouredFilePicks,
+  StrictAirMap,
+} from '~/server/services/orchestrator/orchestration-new.service';
+import type { GenerationResource } from '~/shared/types/generation.types';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 describe('StrictAirMap.getOrThrow', () => {
@@ -64,7 +69,6 @@ describe('StrictAirMap.getOrThrow', () => {
     const map = new StrictAirMap([[123, 'urn:air:sdxl:model:civitai:123@456']]);
     expect(map.getOrThrow(123)).toBe('urn:air:sdxl:model:civitai:123@456');
   });
-
   it('throws a BAD_REQUEST TRPCError (client fault) for a missing resource id — NOT a plain Error / 500', () => {
     const map = new StrictAirMap();
 
@@ -85,5 +89,45 @@ describe('StrictAirMap.getOrThrow', () => {
       'AIR not found for resource ID 3005242. ' +
         'This indicates a mismatch between form data and enriched resources.'
     );
+  });
+});
+
+describe('refuseUnhonouredFilePicks', () => {
+  it('refuses a request whose picked file the server could not honour', () => {
+    expect(() => refuseUnhonouredFilePicks([{}, { fileRefused: true }])).toThrow(TRPCError);
+  });
+
+  it('lets a request through when every pick was honoured or none was made', () => {
+    expect(() => refuseUnhonouredFilePicks([{}, { fileRefused: undefined }])).not.toThrow();
+  });
+});
+
+describe('asRunResource', () => {
+  const choice = (id: number, label: string, isDefault = false) => ({
+    id,
+    label,
+    name: `model_${label}.safetensors`,
+    sizeKB: 1,
+    isDefault,
+  });
+  const enriched = {
+    id: 3373630,
+    name: 'V4',
+    model: { id: 2735032, name: 'PornMaster', type: 'Checkpoint' },
+    fileChoices: [choice(1, 'bf16', true), choice(3, 'int8')],
+  } as unknown as GenerationResource;
+
+  it('names the file each run stored, so two runs of one version read apart', () => {
+    expect(asRunResource(enriched, 1, 1).file?.label).toBe('bf16');
+    expect(asRunResource(enriched, 1, 3).file?.label).toBe('int8');
+  });
+
+  it('names no file for a run that stored none, or one the version no longer offers', () => {
+    expect(asRunResource(enriched, 1, undefined).file).toBeUndefined();
+    expect(asRunResource(enriched, 1, 99).file).toBeUndefined();
+  });
+
+  it('does not ship the other choices of the version with every run', () => {
+    expect(asRunResource(enriched, 1, 3)).not.toHaveProperty('fileChoices');
   });
 });

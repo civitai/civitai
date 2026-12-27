@@ -1,23 +1,19 @@
 import { constants } from '~/server/common/constants';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import { aDayAgo } from '~/utils/date-helpers';
 
 type CardBaseModelData = {
-  baseModels?: BaseModel[] | null;
-  versions?: { baseModel?: BaseModel | null }[] | null;
-  version?: { baseModel?: BaseModel | null } | null;
+  baseModels?: string[] | null;
+  versions?: { baseModel?: string | null }[] | null;
+  version?: { baseModel?: string | null } | null;
 };
 
-export function getCardBaseModels(
-  data: CardBaseModelData,
-  activeBaseModels?: string[]
-): BaseModel[] {
+export function getCardBaseModels(data: CardBaseModelData, activeBaseModels?: string[]): string[] {
   const source =
     data.baseModels ??
     data.versions?.map((v) => v.baseModel) ??
     (data.version?.baseModel ? [data.version.baseModel] : []);
 
-  const distinct: BaseModel[] = [];
+  const distinct: string[] = [];
   for (const bm of source) {
     if (bm && !distinct.includes(bm)) distinct.push(bm);
   }

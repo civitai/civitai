@@ -893,7 +893,6 @@ export const orchestratorRouter = router({
         id: input.imageId,
         userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: actsAsModerator(ctx),
-        music: !!ctx.features?.music,
         // The mint is a write: a cache "not blocked" is confirmed on the primary.
         confirmBlockOnPrimary: true,
       });

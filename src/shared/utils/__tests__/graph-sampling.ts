@@ -4,13 +4,13 @@ import {
   getDefaultBaseModelForWorkflow,
   getWorkflowsFor,
 } from '~/shared/generation/config/workflow-availability';
-import {
-  baseModelRecords,
-  ecosystemSettings,
-  getEcosystemSupport,
-} from '~/shared/constants/basemodel.constants';
 import type { Sampling } from '../../../../packages/civitai-shared/src/catalogue/explicit/model';
-import { getGenerationSettings } from '../../../../packages/civitai-shared/src/basemodel2';
+import {
+  getBaseModel,
+  getGenerationSettings,
+  getSurfaceFor,
+  isSupported,
+} from '../../../../packages/civitai-shared/src/basemodel2';
 
 const EXT = {
   limits: { maxQuantity: 8, maxResources: 9, vidQuantity: 4 },
@@ -29,22 +29,21 @@ export function samplingFromGraph(
   baseModelName: string,
   versionId?: number
 ): Sampling | null | undefined {
-  const b = baseModelRecords.find((r) => r.name === baseModelName);
-  if (!b || b.disabled || !getEcosystemSupport(b.ecosystemId, 'generation')) return undefined;
-  const flows = getWorkflowsFor(b.name).filter((w) => getDefaultBaseModelForWorkflow(w.id));
+  if (!getBaseModel(baseModelName) || !isSupported(baseModelName, 'generation')) return undefined;
+  const flows = getWorkflowsFor(baseModelName).filter((w) => getDefaultBaseModelForWorkflow(w.id));
   if (!flows.length) return null;
   // The graphs pick sliders by version id: the base model's declared default where it has one.
   const modelId =
     versionId ??
-    getGenerationSettings(b.name)?.defaultVersionId ??
-    ecosystemSettings.find((s) => s.ecosystemId === b.ecosystemId)?.defaults?.model?.id ??
+    getGenerationSettings(baseModelName)?.defaultVersionId ??
+    getGenerationSettings(getSurfaceFor(baseModelName)?.defaultBaseModel ?? '')?.defaultVersionId ??
     1;
   const storeFor = (graphKey: string) => {
     const store = generationHub.createStore({ ext: EXT });
     store.set({
       workflow: graphKey,
-      baseModel: b.name,
-      model: { id: modelId, baseModel: b.name, model: { id: 1, type: 'Checkpoint' } },
+      baseModel: baseModelName,
+      model: { id: modelId, baseModel: baseModelName, model: { id: 1, type: 'Checkpoint' } },
       prompt: 'x',
     } as never);
     return store;

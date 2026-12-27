@@ -223,7 +223,7 @@ export function useSubmitCreatorShopForm({
     : 'available';
 
   const fees = useCreatorShopFees();
-  const { data: buzz } = useQueryBuzz(['yellow', 'green', 'blue']);
+  const { data: buzz } = useQueryBuzz(['yellow', 'green', 'blue'], { spend: true });
   const yellowBalance = buzz.accounts.find((a) => a.type === 'yellow')?.balance ?? 0;
   const greenBalance = buzz.accounts.find((a) => a.type === 'green')?.balance ?? 0;
   const blueBalance = buzz.accounts.find((a) => a.type === 'blue')?.balance ?? 0;

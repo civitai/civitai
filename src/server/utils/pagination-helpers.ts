@@ -73,7 +73,7 @@ export function assertPaginationDepth({
   throwBadRequestError(
     `Page ${page} is past the maximum pagination depth of ${MAX_PAGINATION_OFFSET} results. ` +
       `With limit=${take} the last page you can request is ${maxPage}. ` +
-      `Narrow your query (for example with the query parameter) to reach other results.`
+      `To read the full list, use cursor paging instead: start over with cursor=0 and follow metadata.nextPage.`
   );
 }
 
@@ -90,6 +90,12 @@ export function capPagingDepth<
   const totalPages = Math.min(data.totalPages, maxPage);
   const atLastPage = data.hasMore && data.currentPage >= maxPage ? { hasMore: false } : {};
   return { ...data, totalPages, ...atLastPage };
+}
+
+/** Splits a `limit + 1` read of an id-ordered listing into its page and the next cursor. */
+export function takeIdCursorPage<T extends { id: number }>(rows: T[], limit: number) {
+  const items = rows.slice(0, limit);
+  return { items, nextCursor: rows.length > limit ? items[items.length - 1].id : undefined };
 }
 
 export function getPagingData<T>(
@@ -497,7 +503,7 @@ export function getNextPage({
   nextCursor,
 }: {
   req: NextApiRequest;
-  nextCursor?: string | bigint | Date;
+  nextCursor?: string | number | bigint | Date;
   currentPage?: number;
 }) {
   const baseUrl = new URL(

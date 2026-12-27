@@ -32,6 +32,11 @@ vi.mock('$lib/server/hidden/hidden.service', () => ({
 }));
 vi.mock('$lib/server/queue/queue.service', () => ({ castVote, getFeed: vi.fn() }));
 vi.mock('$lib/server/yesno/vote', () => ({ castYesNoVote }));
+const creditLateJudgment = vi.hoisted(() => vi.fn());
+vi.mock('$lib/server/queue/vote-record', async (original) => ({
+  ...(await original<typeof import('$lib/server/queue/vote-record')>()),
+  creditLateJudgment,
+}));
 vi.mock('$lib/server/yesno/feed', () => ({ pickYesNo: vi.fn() }));
 vi.mock('$lib/server/yesno/runtime', () => ({ yesNoConfig: () => ({ share: 0, stretch: 8 }) }));
 vi.mock('$lib/server/vote-limits/runtime', async () => {
@@ -39,6 +44,7 @@ vi.mock('$lib/server/vote-limits/runtime', async () => {
   const { limitsFromConfig } = await import('$lib/server/vote-limits/config');
   return {
     pauseFor: vi.fn(),
+    trippedPauseFor: async (_db: unknown, _userId: number, _now: Date, tripped: unknown) => tripped,
     voteGate: createVoteGate({
       client: () => redis.current as never,
       limits: async () => limitsFromConfig(live.config),
@@ -133,6 +139,24 @@ describe('vote action Redis limits', () => {
     expect(await submit()).toEqual({ success: true });
     expect(store.values.size).toBeGreaterThan(0);
     expect(store.get('knights:vote-limit:{7}:w60')).toBe('1');
+  });
+
+  it('counts only recorded votes: a vote refused as already judged never uses up the limits', async () => {
+    castVote.mockResolvedValue({ status: 'rejected', reason: 'already-voted' });
+    for (let i = 0; i < 60; i++) expect(await submit()).toMatchObject({ status: 409 });
+
+    castVote.mockResolvedValue(recorded());
+    for (let i = 0; i < 40; i++) expect(await submit()).toEqual({ success: true });
+    expect(await submit()).toMatchObject({ status: 429, data: { lockoutSeconds: 600 } });
+  });
+
+  it('counts a late judgment that counted toward the Watch, as it left a ledger row', async () => {
+    live.config = { perMinute: 2, perHour: 600, perDay: 3000 };
+    castVote.mockResolvedValue({ status: 'rejected', reason: 'not-open' });
+    creditLateJudgment.mockResolvedValue(true);
+    for (let i = 0; i < 2; i++)
+      expect(await submit()).toMatchObject({ status: 409, data: { watchCounted: true } });
+    expect(await submit()).toMatchObject({ status: 429, data: { lockoutSeconds: 600 } });
   });
 
   it('trips where the live config says', async () => {

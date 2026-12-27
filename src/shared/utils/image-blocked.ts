@@ -54,12 +54,16 @@ export function isImageShownBlocked(image: BlockState) {
   return image.ingestion === ImageIngestionStatus.Blocked || !!image.blockedFor;
 }
 
+/** Blocked for a reason the owner cannot clear themselves: a removal, not an owner-actionable hold. */
+export function isHardBlockedImage(image: BlockState) {
+  return image.ingestion === ImageIngestionStatus.Blocked && !isOwnerExemptBlock(image.blockedFor);
+}
+
 /**
  * The post editor's TOS notice. An owner-actionable hold is not one: the owner clears it in the
  * editor. The reason is named to moderators only.
  */
 export function editorBlockNotice(image: BlockState, isModerator: boolean) {
-  const isBlocked =
-    image.ingestion === ImageIngestionStatus.Blocked && !isOwnerExemptBlock(image.blockedFor);
+  const isBlocked = isHardBlockedImage(image);
   return { isBlocked, reason: isBlocked && isModerator ? image.blockedFor ?? null : null };
 }

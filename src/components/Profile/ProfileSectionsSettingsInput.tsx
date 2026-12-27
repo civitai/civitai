@@ -123,7 +123,6 @@ export const ProfileSectionsSettingsInput = ({
                 // Kept in the saved list either way; only the toggle waits for the flag.
                 if (s.key === 'creatorJourney' && !features.creatorJourney) return null;
                 if (s.key === 'recent' && !features.profileRedesign) return null;
-                if (s.key === 'music' && !features.music) return null;
                 if (s.key === 'folders' && !(features.profileRedesign && features.profileFolders))
                   return null;
                 // Toggled only from the Tree Farm page.

@@ -60,5 +60,6 @@ Operational runbooks, security reviews, incident handoffs and content-policy rec
 | Semantic model search (model vectors in Qdrant for the search service) | [docs/features/semantic-model-search.md](semantic-model-search.md) |
 | Models landing (Spotlight hero and shelves above the /models feed) | [docs/features/models-landing.md](models-landing.md) |
 | Semantic video search (video vectors in Qdrant, the `video` content domain) | [docs/features/semantic-video-search.md](semantic-video-search.md) |
+| Seamless video loop (gapless looping in the image detail view) | [docs/features/seamless-video-loop.md](seamless-video-loop.md) |
 | Service Requests page: link sellers to Incoming requests | [docs/features/service-requests-seller-link.md](service-requests-seller-link.md) |
 | Creator Services: deal file retention (30/90 days, holds, purge record) | [docs/features/service-deal-file-retention.md](service-deal-file-retention.md) |

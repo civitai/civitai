@@ -62,8 +62,7 @@ func TestVotableTagsOffAndUnconfigured(t *testing.T) {
 }
 
 // The viewers not answered here are handed back before anything is read: signed out, a verified
-// crawler, a banned session, an API key's user, a moderator, and any viewer whose music flag cannot be
-// read (no reader, or a failed read).
+// crawler, a banned session, an API key's user, and a moderator.
 func TestVotableTagsViewerHandBacks(t *testing.T) {
 	fx := votableCase(t)
 	for _, k := range []struct {
@@ -78,8 +77,6 @@ func TestVotableTagsViewerHandBacks(t *testing.T) {
 		{"banned", &auth.SessionUser{ID: 7001, Banned: true}, nil, nil, "votable-tags-banned"},
 		{"API key", &auth.SessionUser{ID: 7001, APIKey: true}, nil, nil, "votable-tags-api-key"},
 		{"moderator", &auth.SessionUser{ID: 7001, IsModerator: true}, nil, nil, "votable-tags-moderator"},
-		{"no music reader", &auth.SessionUser{ID: 7001}, nil, func(s *Server) { s.Music = nil }, ReasonVotableTagsMusicUnknown},
-		{"music read fails", &auth.SessionUser{ID: 7001}, nil, func(s *Server) { s.Music = &stubUserFlag{err: errors.New("flipt down")} }, ReasonVotableTagsMusicUnknown},
 	} {
 		s, rdb, _, db := votableServer(t, prometheus.NewRegistry(), fx)
 		if k.mutate != nil {

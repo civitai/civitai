@@ -228,13 +228,11 @@ type Request struct {
 	// whose user createContext still sets as ctx.user (assertGenerationDataAccess passes it) with any
 	// moderator rights withheld. getImageGenerationData then reads ownerOrModeratorViewer(ctx) as
 	// undefined: the visibility statement with no viewer and ownerSeesHeld false
-	// (commentv3.ImageVisibleSignedOut, under the user's own music flag), no owner block check
+	// (commentv3.ImageVisibleSignedOut), no owner block check
 	// (amIBlockedByUser runs only with a userId, so the blocked-by list is not read), and
 	// viewerCanSeeImageMedia without the owner's exemption (canViewImageMedia and the collection-manager
 	// read both need isSessionOrFullUserKey): the domain cap alone, for the owner too.
 	KeyUser bool
-	// Music is the viewer's `music` flag (canSeeSongs(ctx.user) for a viewer who is not a moderator).
-	Music bool
 	// Cap is the request's domain cap (domainBrowsingLevelCap: browsing.DomainCap for a signed-in
 	// viewer); 0 is no cap.
 	Cap int
@@ -262,10 +260,10 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	)
 	g.Go(safe.Go(func() (err error) {
 		if req.KeyUser {
-			row, err = commentv3.ImageVisibleSignedOut(gctx, d.Replica, req.ImageID, req.Music)
+			row, err = commentv3.ImageVisibleSignedOut(gctx, d.Replica, req.ImageID)
 			return err
 		}
-		row, err = commentv3.ImageVisible(gctx, d.Replica, req.ImageID, req.ViewerID, req.Music)
+		row, err = commentv3.ImageVisible(gctx, d.Replica, req.ImageID, req.ViewerID)
 		return err
 	}))
 	if !req.KeyUser {

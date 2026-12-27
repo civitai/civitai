@@ -6,10 +6,9 @@ import {
   SFW_ONLY_RESOURCE_TOOLTIP,
   SFW_ONLY_TOOLTIP,
 } from '~/components/SfwOnlyBadge/sfw-only.utils';
-import { getSurfaceBaseModels } from '@civitai/shared/basemodel2';
-import { baseModelByName } from '~/shared/constants/basemodel.constants';
+import { getBaseModel, getSurfaceBaseModels } from '@civitai/shared/basemodel2';
 
-const illustrious = baseModelByName.get('Illustrious')!;
+const illustrious = getBaseModel('Illustrious')!;
 afterEach(() => {
   delete (illustrious as { matureRestricted?: unknown }).matureRestricted;
 });

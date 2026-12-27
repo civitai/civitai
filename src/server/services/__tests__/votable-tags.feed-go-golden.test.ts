@@ -35,7 +35,6 @@ type Fixture = {
   name: string;
   now: string;
   viewer: { id: number };
-  music: boolean;
   request: { input: string };
   redis: {
     packed: Record<string, { value: unknown }>;
@@ -149,7 +148,7 @@ describe('feed-go votable-tags golden: the handler over each fixture', () => {
       const input = getVotableTagsSchema.parse(JSON.parse(fixture.request.input).json);
       const ctx = {
         user: { id: fixture.viewer.id, isModerator: false },
-        features: { music: fixture.music },
+        features: {},
       };
       const run = getVotableTagsHandler({ input, ctx: ctx as never });
       if (fixture.expect.error) {

@@ -126,6 +126,12 @@ describe('checkIntentPublish', () => {
     expect(await check()).toMatchObject({ ok: false, reason: expect.stringMatching(/cleared 1/) });
   });
 
+  it('still counts a passing run after the same text was tried on another model', async () => {
+    const { run } = await passingRun();
+    await draftRun({ model: 'model-b' });
+    expect(await check()).toEqual({ ok: true, runId: run });
+  });
+
   it('refuses a run that also drafted the base prompt', async () => {
     await passingRun({
       promptIds: { base: 1, 'model-com-face-intent': 0 },

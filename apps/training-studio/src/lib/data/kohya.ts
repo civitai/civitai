@@ -1,5 +1,5 @@
 import type { KohyaTrainingInput, KohyaTrainingInputWritable } from '@civitai/orchestration-client';
-import { baseModelSupportsClipSkip } from '@civitai/shared/basemodel.constants';
+import { supportsClipSkip } from '@civitai/shared/basemodel2';
 import { KOHYA_SDXL_ECOSYSTEMS } from '@civitai/shared/training-kohya-replay';
 import {
   TARGET_STEPS,
@@ -128,7 +128,7 @@ export function kohyaClipSkip(
 ): { min: number; max: number; default: number } | undefined {
   const family = kohyaFamily(ecosystem);
   const baseModel = family === 'sd1' ? 'SD 1.5' : family === 'sdxl' ? 'SDXL 1.0' : undefined;
-  if (!baseModelSupportsClipSkip(baseModel)) return undefined;
+  if (!supportsClipSkip(baseModel)) return undefined;
   return { min: 1, max: KOHYA_BOUNDS.clipSkip!.max, default: family === 'sdxl' ? 2 : 1 };
 }
 

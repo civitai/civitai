@@ -25,7 +25,7 @@ describe('a song card’s ⋯ menu in a feed', () => {
     // Nothing the menu reads needs an answer to show its items.
     await renderWithProviders(
       <ScriptedTrpcNetwork answer={() => undefined}>
-        <FeatureFlagsProvider flags={{ music: true } as FeatureAccess}>
+        <FeatureFlagsProvider flags={{} as FeatureAccess}>
           <SongContextMenu image={song} />
         </FeatureFlagsProvider>
       </ScriptedTrpcNetwork>
@@ -41,7 +41,7 @@ describe('a song’s content decoration', () => {
   const renderMenu = (viewerId: number, image = song) =>
     renderWithProviders(
       <ScriptedTrpcNetwork answer={() => undefined}>
-        <FeatureFlagsProvider flags={{ music: true } as FeatureAccess}>
+        <FeatureFlagsProvider flags={{} as FeatureAccess}>
           <SongContextMenu image={image} />
         </FeatureFlagsProvider>
       </ScriptedTrpcNetwork>,

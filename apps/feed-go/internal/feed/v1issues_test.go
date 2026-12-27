@@ -406,8 +406,12 @@ func TestServeV1UnmappedSorts(t *testing.T) {
 		all = append(all, v)
 	}
 	slices.Sort(all)
-	if want := []string{"Hot", "Most Collected", "Most Comments", "Most Reactions", "Newest", "Oldest", "Random", "Recently Added"}; !slices.Equal(all, want) {
+	if want := []string{"Hot", "Most Collected", "Most Comments", "Most Played", "Most Reactions", "Newest", "Oldest", "Random", "Recently Added"}; !slices.Equal(all, want) {
 		t.Errorf("ImageSort %v, want %v", all, want)
+	}
+	// Most Played is served on image.getInfinite only: this route hands it to Node with every switch on.
+	if _, err := ParseV1With("sort=Most+Played&types=audio", v1AllInputPorts("")); v1Outcome(err) != "fallback:v1-sort" {
+		t.Errorf("sort=Most Played, every switch on: %v, want the v1-sort fallback", err)
 	}
 	// Hot is declared ahead of the app's enum and its order served by nothing here: it falls back with
 	// every input switch on (Node answers it), never this build's copy of the schema's 400. Only

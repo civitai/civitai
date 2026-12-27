@@ -10,6 +10,7 @@ const (
 	sortNewest        = "Newest"
 	sortOldest        = "Oldest"
 	sortMostReactions = "Most Reactions"
+	sortMostPlayed    = "Most Played"
 )
 
 // SortAvailability is the viewer as the sort rule reads it: from the session, the host and the region,
@@ -28,6 +29,13 @@ func ResolveFeedSort(feedType, sort string, a SortAvailability) string {
 	case FeedImages, FeedVideos, FeedMusic, FeedModelImages:
 	default:
 		return sort
+	}
+	// Only songs have plays: every other feed serves Most Reactions, moderators included.
+	if sort == sortMostPlayed {
+		if feedType == FeedMusic {
+			return sort
+		}
+		return sortMostReactions
 	}
 	if a.IsModerator {
 		return sort

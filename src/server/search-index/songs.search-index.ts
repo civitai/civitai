@@ -105,7 +105,7 @@ async function transformData(songs: SongRow[]) {
     readSongTags(ids, dbRead),
     getImageMetricsObject(ids.map((id) => ({ id }))),
     // The /music genre filter's own mapping, so a filtered search and the index agree.
-    getSongGenreTagIds({ features: { music: true } }),
+    getSongGenreTagIds(),
   ]);
   return songs.map(({ username, sortAt, publishedAt, ...song }) => {
     const genreTagId = song.genre ? genreTagIds[song.genre as SongGenre] : undefined;

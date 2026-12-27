@@ -247,6 +247,22 @@ export const ORCHESTRATION_RESOURCE = 'https://orchestration.civitai.com';
 const ORCHESTRATION_IN_CLUSTER_ORIGIN =
   'http://orchestration-api.orchestration-poc.svc.cluster.local:8080';
 
+const originOf = (url: string | undefined) => {
+  try {
+    return url ? new URL(url).origin : null;
+  } catch {
+    return null;
+  }
+};
+
+/** Whether `endpoint` is the prod orchestrator, at its public or its in-cluster address. */
+export function isProdOrchestratorEndpoint(endpoint: string | undefined): boolean {
+  const origin = originOf(endpoint);
+  return (
+    origin === new URL(ORCHESTRATION_RESOURCE).origin || origin === ORCHESTRATION_IN_CLUSTER_ORIGIN
+  );
+}
+
 export type SystemOrchestratorEnv = {
   ORCHESTRATOR_CLIENT_ID?: string;
   ORCHESTRATOR_CLIENT_SECRET?: string;
@@ -267,13 +283,6 @@ export type OrchestratorMisconfiguration = {
   resourceOrigin: string;
 };
 
-const originOf = (url: string | undefined) => {
-  try {
-    return url ? new URL(url).origin : null;
-  } catch {
-    return null;
-  }
-};
 const reportedMisconfigurations = new Set<string>();
 
 /**
@@ -292,9 +301,9 @@ export function systemOrchestratorCredential(
   if (clientId && clientSecret && env.ORCHESTRATOR_MODE !== 'dev') {
     // The token's audience is the prod orchestrator: never send it to any other host, and never
     // fall back to the classical key when the client is configured.
-    const endpointOrigin = originOf(env.ORCHESTRATOR_ENDPOINT);
-    const resourceOrigin = new URL(ORCHESTRATION_RESOURCE).origin;
-    if (endpointOrigin !== resourceOrigin && endpointOrigin !== ORCHESTRATION_IN_CLUSTER_ORIGIN) {
+    if (!isProdOrchestratorEndpoint(env.ORCHESTRATOR_ENDPOINT)) {
+      const endpointOrigin = originOf(env.ORCHESTRATOR_ENDPOINT);
+      const resourceOrigin = new URL(ORCHESTRATION_RESOURCE).origin;
       const reportKey = `${clientId}\n${endpointOrigin}`;
       if (!reportedMisconfigurations.has(reportKey)) {
         reportedMisconfigurations.add(reportKey);

@@ -7,7 +7,11 @@ import type * as ImageService from '~/server/services/image.service';
 import type * as VisibilityService from '~/server/services/model-version-visibility.service';
 import type { ProtectedContext } from '~/server/createContext';
 import { toBatchImage, type UploadedMedia } from '~/components/Post/Batch/batch-composer.utils';
-import { scheduleBatchImageSchema, type ScheduleBatchInput } from '~/server/schema/post.schema';
+import {
+  BATCH_SONGS_UNSUPPORTED_MESSAGE,
+  scheduleBatchImageSchema,
+  type ScheduleBatchInput,
+} from '~/server/schema/post.schema';
 
 const {
   createPost,
@@ -419,6 +423,14 @@ describe('scheduleBatch', () => {
     });
 
     expect(addImage.mock.calls[0][0].generatedOutput).toEqual(generatedOutput);
+  });
+
+  it('takes no song: a song needs its genre before its post is scheduled', () => {
+    const song = { url: '6e9c3f1a-2b4d-4c8e-9f1a-3b5d7e9c1a2b', type: 'audio', metadata: {} };
+    const parsed = scheduleBatchImageSchema.safeParse(song);
+    expect(parsed.success).toBe(false);
+    expect(parsed.error?.issues[0].message).toBe(BATCH_SONGS_UNSUPPORTED_MESSAGE);
+    expect(scheduleBatchImageSchema.safeParse({ ...song, type: 'video' }).success).toBe(true);
   });
 
   it('skips tools and techniques when the batch has none, and the version check without a version', async () => {

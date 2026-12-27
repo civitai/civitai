@@ -1,0 +1,115 @@
+{
+  "name": "remix-gallery-model",
+  "procedure": "placement.getFreeStanding",
+  "now": "2026-12-23T15:00:00.000Z",
+  "userId": 7001,
+  "input": {
+    "surface": "remixGallery",
+    "targetType": "model",
+    "targetId": 77
+  },
+  "statements": [
+    {
+      "name": "today",
+      "sql": "select count(*) as \"count\" from \"Placement\" where \"placerId\" = $1 and \"free\" = $2 and \"createdAt\" >= $3::timestamp",
+      "args": [
+        7001,
+        true,
+        "2026-12-23T00:00:00.000Z"
+      ],
+      "rows": [
+        {
+          "count": "1"
+        }
+      ]
+    },
+    {
+      "name": "today-team",
+      "sql": "select count(*) as \"count\" from \"Placement\" where \"placerId\" = $1 and \"free\" = $2 and \"createdAt\" >= $3::timestamp and \"data\"->>$4 = $5",
+      "args": [
+        7001,
+        true,
+        "2026-12-23T00:00:00.000Z",
+        "waiver",
+        "team"
+      ],
+      "rows": [
+        {
+          "count": "0"
+        }
+      ]
+    },
+    {
+      "name": "today-event",
+      "sql": "select count(*) as \"count\" from \"Placement\" where \"placerId\" = $1 and \"free\" = $2 and \"createdAt\" >= $3::timestamp and \"data\"->>$4 = $5",
+      "args": [
+        7001,
+        true,
+        "2026-12-23T00:00:00.000Z",
+        "waiver",
+        "event"
+      ],
+      "rows": [
+        {
+          "count": "0"
+        }
+      ]
+    },
+    {
+      "name": "here",
+      "sql": "select count(*) as \"count\" from \"Placement\" where \"placerId\" = $1 and \"free\" = $2 and \"surface\" = $3 and \"targetType\" = $4 and \"targetId\" = $5",
+      "args": [
+        7001,
+        true,
+        "remixGallery",
+        "model",
+        77
+      ],
+      "rows": [
+        {
+          "count": "1"
+        }
+      ]
+    },
+    {
+      "name": "here-team",
+      "sql": "select count(*) as \"count\" from \"Placement\" where \"placerId\" = $1 and \"free\" = $2 and \"surface\" = $3 and \"targetType\" = $4 and \"targetId\" = $5 and \"data\"->>$6 = $7",
+      "args": [
+        7001,
+        true,
+        "remixGallery",
+        "model",
+        77,
+        "waiver",
+        "team"
+      ],
+      "rows": [
+        {
+          "count": "0"
+        }
+      ]
+    },
+    {
+      "name": "here-event",
+      "sql": "select count(*) as \"count\" from \"Placement\" where \"placerId\" = $1 and \"free\" = $2 and \"surface\" = $3 and \"targetType\" = $4 and \"targetId\" = $5 and \"data\"->>$6 = $7",
+      "args": [
+        7001,
+        true,
+        "remixGallery",
+        "model",
+        77,
+        "waiver",
+        "event"
+      ],
+      "rows": [
+        {
+          "count": "0"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"used\":1,\"remaining\":0,\"resetsAt\":\"2026-12-24T00:00:00.000Z\",\"usedHere\":true},\"meta\":{\"values\":{\"resetsAt\":[\"Date\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"used\\\":1,\\\"remaining\\\":2,\\\"resetsAt\\\":3,\\\"usedHere\\\":4},1,0,[\\\"Date\\\",\\\"2026-12-24T00:00:00.000Z\\\"],true]\"}}"
+  }
+}
