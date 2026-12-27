@@ -62,6 +62,8 @@ export default function RewardsBonusEventsPage() {
     onSuccess: () => {
       queryUtils.rewardsBonusEvent.getPaged.invalidate();
       queryUtils.buzz.getUserMultipliers.invalidate();
+      // Refetches through the edge, so the shared copy can trail an edit by up to a minute.
+      queryUtils.buzz.getRewardsBonus.invalidate();
     },
   });
 

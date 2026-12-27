@@ -1,17 +1,17 @@
 import { IconBolt, IconSparkles } from '@tabler/icons-react';
-import { useUserMultipliers } from '~/components/Buzz/useBuzz';
+import { useRewardsBonus } from '~/components/Buzz/useBuzz';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { openRewardsBonusInfo } from '~/components/Dialog/triggers/rewards-bonus-info';
 import { formatMultiplier } from '~/utils/buzz';
 
 export function RewardsBonusBanner() {
   const currentUser = useCurrentUser();
-  const { multipliers, multipliersLoading } = useUserMultipliers();
+  const { rewardsBonus, rewardsBonusLoading } = useRewardsBonus();
 
-  const bonus = multipliers.globalRewardsBonus;
-  const event = multipliers.rewardsBonusEvent;
+  const bonus = rewardsBonus.globalRewardsBonus;
+  const event = rewardsBonus.rewardsBonusEvent;
 
-  if (!currentUser || multipliersLoading || bonus <= 1) return null;
+  if (!currentUser || rewardsBonusLoading || bonus <= 1) return null;
 
   // For 2x+, show as "2x" (people like the multiplier framing).
   // For fractional like 1.5x, show as "50% more" (reads bigger).

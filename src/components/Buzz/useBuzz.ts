@@ -94,6 +94,22 @@ export const useUserMultipliers = () => {
   };
 };
 
+/**
+ * The site-wide rewards bonus (`buzz.getRewardsBonus`): the same for every viewer and served from
+ * the shared edge cache. Use this where only the bonus is read — anything mounted on every page —
+ * and `useUserMultipliers` only where the caller's own multipliers matter.
+ */
+export const useRewardsBonus = () => {
+  const currentUser = useCurrentUser();
+  const features = useFeatureFlags();
+  const { data = { globalRewardsBonus: 1, rewardsBonusEvent: null }, isLoading } =
+    trpc.buzz.getRewardsBonus.useQuery(undefined, {
+      enabled: !!currentUser && !!features.buzz,
+    });
+
+  return { rewardsBonusLoading: isLoading, rewardsBonus: data };
+};
+
 export const useBuzzTransactions = (
   accountId?: number,
   accountType?: BuzzAccountType,

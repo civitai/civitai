@@ -273,6 +273,7 @@ export const CACHEABLE_PROCEDURES: ReadonlySet<string> = new Set([
   'article.getCivitaiNews',
   'article.getOfficialTag',
   'bug.getLatest',
+  'buzz.getRewardsBonus',
   'changelog.getLatest',
   'cosmetic.getEventDecorationsForSearch',
   'event.getCosmeticScores',
@@ -341,6 +342,7 @@ export const CACHEABLE_PROCEDURES: ReadonlySet<string> = new Set([
  * differently, and must keep the marker.
  */
 export const SHARED_EDGE_CACHE_PROCEDURES: ReadonlySet<string> = new Set([
+  'buzz.getRewardsBonus',
   'changelog.getLatest',
   'generation.getStatus',
   'system.getBenignPhrases',

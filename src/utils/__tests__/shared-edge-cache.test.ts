@@ -197,7 +197,9 @@ function unitText(u: Unit): string | null {
  *    refusal is an error response, which is never edge-cached — and `applyDomainFeature`
  *    rewrites browsing-level input fields, which none of these read;
  *  - `changelog.getLatest` reads the Host header (`getRequestDomainColor`), which is part of
- *    the edge cache key.
+ *    the edge cache key;
+ *  - `buzz.getRewardsBonus` is the site-wide part of `buzz.getUserMultipliers` (which stays
+ *    per-user): the active event from a per-process list of enabled events, nothing else.
  */
 const BASE: Unit[] = [
   { file: 'src/server/trpc.ts', name: 'publicProcedure', kind: 'statement' },
@@ -225,6 +227,15 @@ const MEMO = 'src/server/utils/ttl-memoize.ts';
 const SYSTEM_CACHE = 'src/server/services/system-cache.ts';
 const BLOCKLIST = 'src/server/services/blocklist.service.ts';
 const REVIEWED: Record<string, { units: Unit[]; hash: string }> = {
+  'buzz.getRewardsBonus': {
+    units: [
+      decl('src/server/services/buzz-payout.ts', 'getRewardsBonus'),
+      decl('src/server/services/buzz-payout.ts', 'rewardsBonusOf'),
+      decl('src/server/services/rewards-bonus-event.service.ts', 'getActiveRewardsBonusEvent'),
+      decl('src/server/services/rewards-bonus-event.service.ts', 'getEnabledEvents'),
+    ],
+    hash: 'e8079372cee2562f',
+  },
   'changelog.getLatest': {
     units: [
       decl('src/server/middleware.trpc.ts', 'applyRequestDomainColor'),
