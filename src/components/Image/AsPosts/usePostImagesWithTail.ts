@@ -84,7 +84,10 @@ export function usePostImagesWithTail<T extends { id: number }>({
     browsingLevel,
   });
 
-  const fetched = !!data;
+  // The tail counts as in hand only once it has been filtered: while the viewer's hidden
+  // preferences load, `filteredTail` is empty, so a bare `!!data` would report the post as
+  // seed-sized and the lazy carousel would shrink to the seed (wrapping its arrows early).
+  const fetched = !!data && !loadingPreferences;
   const images = useMemo(
     () =>
       fetched
