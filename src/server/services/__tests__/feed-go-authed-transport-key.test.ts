@@ -14,10 +14,11 @@ import { GO_TRANSPORT_PROCEDURES } from '~/utils/trpc-go-transport';
 /**
  * The site's tRPC client adds `authed: true` to every signed-in browser's object input
  * (`authedCacheBypassLink`, src/utils/trpc.ts) except on `SHARED_EDGE_CACHE_PROCEDURES` paths, so
- * it is on every request the Go transport's signed-in cohort sends for the ports below. The feed-go ports of these procedures accept and ignore it
- * (apps/feed-go: homeblock, remixgallery cards and visibility, storylineposts, placementspace),
- * which is right only while the procedure's input schema strips it: the resolver then receives
- * the same input with or without it.
+ * it is on every request the Go transport's signed-in cohort sends for the ports below. The
+ * feed-go ports of these procedures accept and ignore it (apps/feed-go: homeblock, remixgallery
+ * cards and visibility, storylineposts, placementspace), which is right only while the
+ * procedure's input schema strips it: the resolver then receives the same input with or without
+ * it.
  *
  * Held here for every input in each port's golden fixtures, with the key added and removed. Each
  * directory must hold at least one fixture whose input carries the key, so the Go golden tests

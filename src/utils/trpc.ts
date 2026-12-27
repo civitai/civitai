@@ -332,9 +332,9 @@ export const CACHEABLE_PROCEDURES: ReadonlySet<string> = new Set([
  * a header other than the host (the edge keys on the host too).
  *
  * `shared-edge-cache.test.ts` pins each entry's reviewed code by hash and scans it for reads of
- * the caller, so editing that code fails the test until the entry is reviewed again. Its
- * `REVIEWED` comment is the inventory of what is pinned and what is not — a green run says nothing
- * about the parts it lists as unpinned.
+ * the caller, so editing that code fails the test until the entry is reviewed again. The block
+ * comment above its `BASE` list is the inventory of what is pinned and what is not — a green run
+ * says nothing about the parts it lists as unpinned.
  *
  * A procedure that is merely in
  * `CACHEABLE_PROCEDURES` does not qualify — several of those answer moderators or event testers
