@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import { BUZZ_BALANCE_STORAGE_KEY } from '~/components/Buzz/buzz-balance-reuse';
+import {
+  BUZZ_BALANCE_STORAGE_KEY,
+  readReusableBuzzBalance,
+} from '~/components/Buzz/buzz-balance-reuse';
 import { useBuzzTransaction } from '~/components/Buzz/buzz.utils';
 import { useQueryBuzz } from '~/components/Buzz/useBuzz';
 import { refreshAfterReconnect } from '~/components/Signals/reconnect-refresh';
@@ -29,17 +32,17 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function store(userId: number, yellow: number, ageMs: number) {
+function store(userId: number, yellow: number, ageMs: number, blue = 0) {
   localStorage.setItem(
     BUZZ_BALANCE_STORAGE_KEY,
-    JSON.stringify({ userId, at: Date.now() - ageMs, balance: { yellow, green: 0, blue: 0 } })
+    JSON.stringify({ userId, at: Date.now() - ageMs, balance: { yellow, green: 0, blue } })
   );
 }
 
 function stored() {
   const raw = localStorage.getItem(BUZZ_BALANCE_STORAGE_KEY);
   return raw
-    ? (JSON.parse(raw) as { userId: number; at: number; balance: { yellow: number } })
+    ? (JSON.parse(raw) as { userId: number; at: number; balance: { yellow: number; blue: number } })
     : null;
 }
 
@@ -110,23 +113,32 @@ describe('buzzBalanceReuse', () => {
     await expect.element(balance()).toHaveTextContent('4321');
     expect(balanceCalls()).toBe(0);
 
+    const seededAt = stored()!.at;
     refreshAfterReconnect(utils!, { longDisconnect: false, runWhenVisible: (fn) => fn() });
     await expect.element(balance()).toHaveTextContent('777');
     expect(balanceCalls()).toBe(1);
     expect(stored()).toMatchObject({ userId: viewer.id, balance: { yellow: 777 } });
+    // A server answer is what makes the copy younger.
+    expect(stored()!.at).toBeGreaterThan(seededAt);
   });
 
-  test('on: a signal update rewrites the stored balance', async () => {
-    store(viewer.id, STORED_YELLOW, 30_000);
-    const before = stored()!.at;
+  test('on: a signal for one account type rewrites the stored values but never makes the copy younger', async () => {
+    // Blue was last confirmed by the server 110 s ago; the push below carries only yellow.
+    store(viewer.id, STORED_YELLOW, 110_000, 50);
+    const confirmedAt = stored()!.at;
     mount(true);
     await expect.element(balance()).toHaveTextContent('4321');
 
-    // What `useBuzzSignalUpdate` does with a BuzzUpdate push.
+    // What `useBuzzSignalUpdate` does with a BuzzUpdate push for the yellow account.
     utils!.buzz.getBuzzAccount.setData(undefined, (old) => old && { ...old, yellow: 5000 });
     await expect.poll(() => stored()?.balance.yellow).toBe(5000);
-    expect(stored()!.at).toBeGreaterThan(before);
+    expect(stored()).toMatchObject({ at: confirmedAt, balance: { yellow: 5000, blue: 50 } });
     expect(balanceCalls()).toBe(0);
+    // So 120 s after the server last confirmed blue, no tab reuses the copy, push or not.
+    expect(readReusableBuzzBalance(localStorage, viewer.id, confirmedAt + 120_001)).toBeUndefined();
+    expect(readReusableBuzzBalance(localStorage, viewer.id, confirmedAt + 119_000)).toMatchObject({
+      balance: { yellow: 5000, blue: 50 },
+    });
   });
 
   test('on: the first spend refetches a reused balance and gates on the answer; the next does not', async () => {

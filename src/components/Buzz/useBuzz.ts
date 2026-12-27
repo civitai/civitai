@@ -24,8 +24,19 @@ type BuzzAccountData = RouterOutput['buzz']['getBuzzAccount'];
 /** `getBuzzAccount` queries whose data was seeded from storage and not yet refetched for a spend. */
 const seededBuzzAccountQueries = new WeakSet<object>();
 
+/**
+ * When each `getBuzzAccount` query's data was last confirmed WHOLE: by a server answer, or the stored
+ * time of the copy it was seeded from. A signal updates one account type, so it never moves this.
+ */
+const serverConfirmedAt = new WeakMap<object, number>();
+
 function findBuzzAccountQuery(queryClient: QueryClient) {
   return queryClient.getQueryCache().find({ queryKey: [['buzz', 'getBuzzAccount']], exact: false });
+}
+
+function isBuzzAccountKey(queryKey: readonly unknown[]) {
+  const path = queryKey[0];
+  return Array.isArray(path) && path[0] === 'buzz' && path[1] === 'getBuzzAccount';
 }
 
 /**
@@ -34,7 +45,9 @@ function findBuzzAccountQuery(queryClient: QueryClient) {
  * Flag `buzzBalanceReuse` on: before the query may run, a balance this browser stored for the same
  * user at most 2 minutes ago (`buzz-balance-reuse.ts`) is put in the cache, and no request is sent.
  * Seeding waits for the first effect, so the hydrating render matches the server's (which has no
- * balance). Every server answer and signal update is written back. Signals keep the copy live as
+ * balance). Every server answer and signal update is written back, stamped with the time the whole
+ * balance was last confirmed by the server (`serverConfirmedAt`): a signal changes one account type,
+ * so it rewrites the values but never makes the copy younger. Signals keep the copy live as
  * they keep a fetched one; a signal reconnect invalidates it (`refreshAfterReconnect`) and the first
  * spend refetches it (`useBuzzTransaction`).
  *
@@ -58,7 +71,10 @@ export function useBuzzAccountQuery({ enabled = true }: { enabled?: boolean } = 
           updatedAt: stored.at,
         });
         const query = findBuzzAccountQuery(queryClient);
-        if (query) seededBuzzAccountQueries.add(query);
+        if (query) {
+          seededBuzzAccountQueries.add(query);
+          serverConfirmedAt.set(query, stored.at);
+        }
       }
     }
     setSeedChecked(true);
@@ -67,18 +83,21 @@ export function useBuzzAccountQuery({ enabled = true }: { enabled?: boolean } = 
   const wanted = enabled && !!currentUser;
   const query = trpc.buzz.getBuzzAccount.useQuery(undefined, { enabled: wanted && seedChecked });
 
-  const { data, dataUpdatedAt } = query;
   useEffect(() => {
-    if (!reuse || userId === undefined || !data || !dataUpdatedAt) return;
-    writeBuzzBalance(
-      getBuzzBalanceStorage(),
-      userId,
-      data as Record<string, number>,
-      dataUpdatedAt
-    );
-  }, [reuse, userId, data, dataUpdatedAt]);
+    if (!reuse || userId === undefined) return;
+    // The cache event says whether an update was a server answer (`manual` unset) or a `setData`.
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== 'updated' || event.action.type !== 'success') return;
+      if (!isBuzzAccountKey(event.query.queryKey)) return;
+      const { state } = event.query;
+      if (!event.action.manual) serverConfirmedAt.set(event.query, state.dataUpdatedAt);
+      const at = serverConfirmedAt.get(event.query);
+      if (at === undefined || !state.data) return;
+      writeBuzzBalance(getBuzzBalanceStorage(), userId, state.data as Record<string, number>, at);
+    });
+  }, [reuse, userId, queryClient]);
 
-  return { data, isLoading: query.isLoading || (wanted && !seedChecked) };
+  return { data: query.data, isLoading: query.isLoading || (wanted && !seedChecked) };
 }
 
 /**
@@ -92,15 +111,25 @@ function takeSeededBuzzAccount(queryClient: QueryClient) {
   return true;
 }
 
-/** With `buzzBalanceReuse` on and `active`, refetches a balance seeded from storage, once. */
+/**
+ * With `buzzBalanceReuse` on and `active`, refetches a balance seeded from storage, once; `true`
+ * while that refetch is in flight, so a gate reading the balance waits for the answer.
+ */
 function useRefetchSeededBuzzBalance(active: boolean) {
   const features = useFeatureFlags();
   const queryUtils = trpc.useUtils();
   const queryClient = useQueryClient();
+  const [refetching, setRefetching] = useState(false);
   useEffect(() => {
     if (!active || !features.buzzBalanceReuse) return;
-    if (takeSeededBuzzAccount(queryClient)) void queryUtils.buzz.getBuzzAccount.invalidate();
+    if (!takeSeededBuzzAccount(queryClient)) return;
+    setRefetching(true);
+    queryUtils.buzz.getBuzzAccount
+      .invalidate()
+      .catch(() => undefined)
+      .finally(() => setRefetching(false));
   }, [active, features.buzzBalanceReuse, queryUtils, queryClient]);
+  return refetching;
 }
 
 /** The spend accounts of `accountTypes` with their balances, and their totals. */
@@ -133,13 +162,13 @@ export function summarizeBuzzAccounts(
 export function useQueryBuzz(buzzTypes?: BuzzSpendType[], opts?: { spend?: boolean }) {
   const defaultTypes = useAvailableBuzz(buzzTypes);
   const { data: initialData, isLoading } = useBuzzAccountQuery();
-  useRefetchSeededBuzzBalance(!!opts?.spend && initialData !== undefined);
+  const refetching = useRefetchSeededBuzzBalance(!!opts?.spend && initialData !== undefined);
   const data = useMemo(
     () => summarizeBuzzAccounts(initialData, buzzTypes ?? defaultTypes),
     [initialData, buzzTypes, defaultTypes]
   );
 
-  return { data, isLoading };
+  return { data, isLoading: isLoading || refetching };
 }
 
 /**
