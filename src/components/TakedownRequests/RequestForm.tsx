@@ -9,7 +9,7 @@ import { env } from '~/env/client';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type { RequestForm as Form } from '~/server/services/takedown-requests.service';
 import { trpc } from '~/utils/trpc';
-import { cleanValues, RequestFields, type FieldValues } from './RequestFields';
+import { cleanValues, NOT_SENT, RequestFields, type FieldValues } from './RequestFields';
 
 export function RequestForm({ form }: { form: Form }) {
   // One id per page load: a resubmit after a timeout files nothing new.
@@ -89,6 +89,7 @@ export function RequestForm({ form }: { form: Form }) {
             )}
           </Alert>
         )}
+        {refused?.fieldErrors && <Alert color="red">{NOT_SENT}</Alert>}
         <TurnstileWidget
           ref={turnstile}
           siteKey={env.NEXT_PUBLIC_CLOUDFLARE_TURNSTILE_SITEKEY}

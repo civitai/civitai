@@ -142,6 +142,25 @@ describe('/api/requests/case/[publicRef]', () => {
     expect(sent).toMatchObject({ publicRef: REF, token: TOKEN, actionId: 'add-info' });
   });
 
+  it('names an answer past its limit, and sends the moderator app nothing', async () => {
+    const fetchMock = moderatorAnswers(200, { recorded: 'info-added' });
+    const out = await call({
+      body: {
+        actionId: 'add-info',
+        values: { reply: 'a'.repeat(20_001) },
+        submissionId: crypto.randomUUID(),
+      },
+      cookie: TOKEN,
+    });
+    expect(out).toMatchObject({
+      status: 400,
+      json: {
+        fieldErrors: { reply: 'This answer is too long. The limit is 20,000 characters.' },
+      },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('refuses a cross-site form post', async () => {
     const fetchMock = moderatorAnswers(200, {});
     const out = await call({

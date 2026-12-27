@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { caseDecisionLabel } from '@civitai/moderation/schema';
 import type { CaseView as View } from '~/server/services/takedown-requests.service';
 import { takeCaseLinkToken } from './case-link-token';
-import { cleanValues, RequestFields, type FieldValues } from './RequestFields';
+import { cleanValues, NOT_SENT, RequestFields, type FieldValues } from './RequestFields';
 
 type Load = { view: View } | { error: string; retry?: boolean } | null;
 const NOT_VALID = 'This link has expired or is not valid. Use the latest link we emailed you.';
@@ -134,12 +134,15 @@ function CaseAction({
             setValues({});
             setSubmissionId(crypto.randomUUID());
             await onDone();
-          } else if (!res.body.fieldErrors)
+          } else {
+            const refusal = res.status < 500 ? res.body.message : null;
             setMessage({
               ok: false,
-              text:
-                res.status < 500 ? res.body.message : 'We couldn’t send this. Please try again.',
+              text: res.body.fieldErrors
+                ? NOT_SENT
+                : refusal ?? 'We couldn’t send this. Please try again.',
             });
+          }
         }}
       >
         <Stack gap="md">

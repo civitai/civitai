@@ -1,5 +1,10 @@
 import * as z from 'zod';
-import { caseIntakeInput, createModeratorClient, ModeratorClientError } from '@civitai/moderation';
+import {
+  answerLimitErrors,
+  caseIntakeInput,
+  createModeratorClient,
+  ModeratorClientError,
+} from '@civitai/moderation';
 import type {
   CaseActInput,
   CaseDetailInput,
@@ -207,24 +212,23 @@ function refusal(e: unknown): Extract<SubmitResult, { ok: false }> {
   return { ok: false, message: 'unavailable', status: 503 };
 }
 
-/** Answers past the wire limits, by field, without logging or echoing what they hold. */
-function oversized(values: unknown): Record<string, string> | null {
-  const parsed = caseIntakeInput.shape.values.safeParse(values);
-  if (parsed.success) return null;
-  const errors: Record<string, string> = {};
-  for (const issue of parsed.error.issues) {
-    const id = issue.path[0];
-    if (typeof id === 'string') errors[id] = 'This answer is too long.';
-  }
-  return Object.keys(errors).length ? errors : { form: 'Some answers are too long.' };
+/** Refuses answers past the wire limits, naming each one, or of a shape no form sends. */
+function refusedAnswers(
+  values: Record<string, unknown>
+): Extract<SubmitResult, { ok: false }> | null {
+  const fieldErrors = answerLimitErrors(values);
+  if (Object.keys(fieldErrors).length)
+    return { ok: false, message: 'Some answers are too long.', fieldErrors, status: 400 };
+  return caseIntakeInput.shape.values.safeParse(values).success
+    ? null
+    : { ok: false, message: 'Some answers could not be read.', status: 400 };
 }
 
 export async function submitRequest(
-  input: Omit<CaseIntakeInput, 'values'> & { values: unknown }
+  input: Omit<CaseIntakeInput, 'values'> & { values: Record<string, unknown> }
 ): Promise<SubmitResult> {
-  const tooLong = oversized(input.values);
-  if (tooLong)
-    return { ok: false, message: 'Some answers are too long.', fieldErrors: tooLong, status: 400 };
+  const refused = refusedAnswers(input.values);
+  if (refused) return refused;
   try {
     const res = resultOf(
       z.object({ publicRef: z.string() }),
@@ -247,9 +251,13 @@ export async function viewCase(input: CasePartyViewInput) {
   }
 }
 
-export async function actOnCase(input: CasePartyActionInput) {
+export async function actOnCase(
+  input: Omit<CasePartyActionInput, 'values'> & { values: Record<string, unknown> }
+) {
+  const refused = refusedAnswers(input.values);
+  if (refused) return refused;
   try {
-    await casesClient.casePartyAction(input);
+    await casesClient.casePartyAction(input as CasePartyActionInput);
     return { ok: true as const };
   } catch (e) {
     return refusal(e);
