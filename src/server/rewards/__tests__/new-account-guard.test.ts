@@ -1,3 +1,4 @@
+import type * as BuzzPackage from '@civitai/buzz';
 import type * as PromClient from '~/server/prom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -7,10 +8,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // reward until it is a day old. Driven through the real reward definitions, so the wiring of each
 // reward to its rule is under test too.
 
+type Transaction = { toAccountId: number; amount: number };
+
 const h = vi.hoisted(() => ({
-  createBuzzTransactionMany: vi.fn(async () => ({ transactions: [{}], conflicts: [] })),
-  getMultipliersForUser: vi.fn(async () => ({ rewardsMultiplier: 1 })),
-  createNotification: vi.fn(async () => undefined),
+  createTransactions: vi.fn(async (transactions: Transaction[]) => ({
+    transactions: transactions.map(() => 'tx'),
+    conflicts: [] as string[],
+  })),
+  createNotification: vi.fn(async (_row: Record<string, unknown>) => undefined),
 }));
 
 vi.mock('~/server/clickhouse/client', () => ({
@@ -29,20 +34,17 @@ vi.mock('~/server/prom/client', async (importOriginal) => ({
   userUpdateCounter: { inc: vi.fn() },
 }));
 
-vi.mock('~/server/services/buzz-payout', () => ({
-  createBuzzTransactionMany: (...args: any[]) => h.createBuzzTransactionMany(...args),
-  getTransactionByExternalId: vi.fn(async () => null),
-  getMultipliersForUser: (...args: any[]) => h.getMultipliersForUser(...args),
-}));
-
-vi.mock('~/server/notifications/client', () => ({
-  notifications: { createNotification: (...args: any[]) => h.createNotification(...args) },
+// The Buzz ledger; notifications go to setup.ts's client stub, answered per test below.
+vi.mock('@civitai/buzz', async (importOriginal) => ({
+  ...(await importOriginal<typeof BuzzPackage>()),
+  createBuzzClient: () => ({ createTransactions: h.createTransactions }),
 }));
 
 import { dailyBoostReward } from '~/server/rewards/active/dailyBoost.reward';
 import { encouragementReward } from '~/server/rewards/active/encouragement.reward';
 import { firstDailyFollowReward } from '~/server/rewards/active/firstDailyFollow.reward';
 import { invalidateRewardConfigCache } from '~/server/rewards/reward-config';
+import { notifications } from '~/server/notifications/client';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 
@@ -66,14 +68,6 @@ const givenAccount = ({ ageMs, oauth, eligibility = 'Eligible' }: Account) => {
       accounts: oauth ? [{ id: 1 }] : [],
     },
   ]);
-  dbMock.dbWrite.user.findMany.mockResolvedValue([
-    {
-      id: USER,
-      createdAt: new Date(NOW - ageMs),
-      rewardsEligibility: eligibility,
-      accounts: oauth ? [{ id: 1 }] : [],
-    },
-  ]);
 };
 
 const react = (entityId: number) =>
@@ -84,10 +78,10 @@ const reactTimes = async (count: number) => {
 
 /** Blue Buzz paid to USER, per transaction, in order. */
 const paid = () =>
-  h.createBuzzTransactionMany.mock.calls
-    .flatMap((args: any[]) => args[0] ?? [])
-    .filter((tx: any) => tx.toAccountId === USER)
-    .map((tx: any) => tx.amount);
+  h.createTransactions.mock.calls
+    .flatMap(([transactions]) => transactions)
+    .filter((tx) => tx.toAccountId === USER)
+    .map((tx) => tx.amount);
 
 const flaggedIneligible = () =>
   dbMock.dbWrite.user.updateMany.mock.calls.filter(
@@ -100,10 +94,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   invalidateRewardConfigCache();
   dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null);
+  vi.mocked(notifications.createNotification).mockImplementation(h.createNotification);
   dbMock.dbWrite.user.updateMany.mockClear();
   dbMock.dbWrite.user.updateMany.mockResolvedValue({ count: 1 });
   dbMock.dbWrite.$executeRaw.mockClear();
-  h.getMultipliersForUser.mockResolvedValue({ rewardsMultiplier: 1 });
 
   // The on-demand cap script with no prior entries: it grants the effective award it is handed.
   redisMock.redis.eval.mockImplementation(async (_script: string, opts: any) =>
