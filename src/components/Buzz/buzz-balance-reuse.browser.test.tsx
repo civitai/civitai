@@ -1,3 +1,4 @@
+import { getQueryKey } from '@trpc/react-query';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import {
@@ -8,7 +9,7 @@ import { useBuzzTransaction } from '~/components/Buzz/buzz.utils';
 import { useQueryBuzz } from '~/components/Buzz/useBuzz';
 import { useDialogStore } from '~/components/Dialog/dialogStore';
 import { refreshAfterReconnect } from '~/components/Signals/reconnect-refresh';
-import { trpc } from '~/utils/trpc';
+import { queryClient, trpc } from '~/utils/trpc';
 import { installTrpcWire, renderWithTrpcWire } from '../../../test/trpcWireHarness';
 
 // Flag `buzzBalanceReuse`: a new load or tab reuses the viewer's balance stored at most 2 minutes
@@ -19,6 +20,7 @@ const viewer = { id: 990000101, username: 'buzzer' };
 const otherUserId = 990000102;
 const SERVER_YELLOW = 777;
 const STORED_YELLOW = 4321;
+const ACCOUNT_KEY = getQueryKey(trpc.buzz.getBuzzAccount, undefined, 'query');
 
 let wire: ReturnType<typeof installTrpcWire> | undefined;
 let utils: ReturnType<typeof trpc.useUtils> | undefined;
@@ -187,25 +189,34 @@ describe('buzzBalanceReuse', () => {
   });
 
   test('on: a failed refetch leaves the balance reused, so the next spend refetches it', async () => {
-    store(viewer.id, STORED_YELLOW, 30_000);
-    const onSpend = vi.fn();
-    let failing = true;
-    mount(true, onSpend, {
-      spend: true,
-      account: () => {
-        if (failing) throw new Error('down');
-        return { yellow: SERVER_YELLOW, green: 0, blue: 0 };
-      },
-    });
-    // The spend reader's mount refetch fails (first try and its one retry).
-    await expect.poll(() => balanceCalls(), { timeout: 10_000 }).toBe(2);
-    await expect.element(balance()).toHaveTextContent('4321');
+    // No retry, so the test waits on the failure itself rather than on the app's retry delay.
+    queryClient.setQueryDefaults(ACCOUNT_KEY, { retry: false });
+    try {
+      store(viewer.id, STORED_YELLOW, 30_000);
+      const onSpend = vi.fn();
+      let failing = true;
+      mount(true, onSpend, {
+        spend: true,
+        account: () => {
+          if (failing) throw new Error('down');
+          return { yellow: SERVER_YELLOW, green: 0, blue: 0 };
+        },
+      });
+      // The spend reader's mount refetch has failed and settled before the click.
+      await expect
+        .poll(() => queryClient.getQueryState(ACCOUNT_KEY))
+        .toMatchObject({ status: 'error', fetchStatus: 'idle', fetchFailureCount: 1 });
+      expect(balanceCalls()).toBe(1);
+      await expect.element(balance()).toHaveTextContent('4321');
 
-    failing = false;
-    await page.getByRole('button', { name: 'spend' }).click();
-    await expect.poll(() => onSpend.mock.calls.length).toBe(1);
-    expect(balanceCalls()).toBe(3);
-    await expect.element(balance()).toHaveTextContent('777');
+      failing = false;
+      await page.getByRole('button', { name: 'spend' }).click();
+      await expect.poll(() => onSpend.mock.calls.length).toBe(1);
+      expect(balanceCalls()).toBe(2);
+      await expect.element(balance()).toHaveTextContent('777');
+    } finally {
+      queryClient.setQueryDefaults(ACCOUNT_KEY, {});
+    }
   });
 
   test('on: a spend clicked while the mount refetch is in flight waits for it and gates on the answer', async () => {
@@ -248,5 +259,65 @@ describe('buzzBalanceReuse', () => {
     await page.getByRole('button', { name: 'spend' }).click();
     expect(onSpend).toHaveBeenCalledTimes(1);
     expect(balanceCalls()).toBe(1);
+  });
+});
+
+// Which stored entries a load may reuse. A wrong yes shows a balance the server never confirmed in
+// the last 2 minutes (or another user's); `now` is a literal so the boundary is exact.
+describe('readReusableBuzzBalance', () => {
+  const AT = 1_700_000_000_000;
+  const raw = () => localStorage.getItem(BUZZ_BALANCE_STORAGE_KEY);
+  const put = (entry: unknown) =>
+    localStorage.setItem(BUZZ_BALANCE_STORAGE_KEY, JSON.stringify(entry));
+  const read = (now: number) => readReusableBuzzBalance(localStorage, viewer.id, now);
+
+  test('a copy exactly 120 000 ms old is reused; at 120 001 ms it is not', () => {
+    put({ userId: viewer.id, at: AT, balance: { yellow: 5, blue: 7 } });
+    expect(read(AT + 120_000)).toEqual({ at: AT, balance: { yellow: 5, blue: 7 } });
+    expect(read(AT + 120_001)).toBeUndefined();
+  });
+
+  test('a copy stamped in the future (another clock, or tampered) is not reused', () => {
+    put({ userId: viewer.id, at: AT + 1, balance: { yellow: 5 } });
+    expect(read(AT)).toBeUndefined();
+    put({ userId: viewer.id, at: AT + 60_000, balance: { yellow: 5 } });
+    expect(read(AT)).toBeUndefined();
+  });
+
+  test("another user's copy is not reused and is removed", () => {
+    put({ userId: otherUserId, at: AT, balance: { yellow: 5 } });
+    expect(read(AT + 1_000)).toBeUndefined();
+    expect(raw()).toBeNull();
+  });
+
+  // JSON has no NaN: `JSON.stringify(NaN)` stores null, so the null cases are what a NaN becomes.
+  // An out-of-range literal such as 1e999 does parse, to Infinity: the raw-string table covers it.
+  test.each([
+    ['a string balance value', { yellow: '5' }],
+    ['a null (NaN once stored) balance value', { yellow: null }],
+    ['one bad value among good ones', { yellow: 5, blue: 'NaN' }],
+    ['a balance that is a string', '5'],
+    ['a balance that is a number', 5],
+    ['a balance that is null', null],
+    ['no balance', undefined],
+  ])('%s is not reused and the entry is removed', (_name, balance) => {
+    put({ userId: viewer.id, at: AT, balance });
+    expect(read(AT + 1_000)).toBeUndefined();
+    expect(raw()).toBeNull();
+  });
+
+  test.each([
+    ['malformed JSON', '{"userId":990000101,"at":'],
+    ['a JSON string', '"buzz"'],
+    ['a non-numeric stamp', `{"userId":990000101,"at":"${AT}","balance":{"yellow":5}}`],
+    ['a string user id', `{"userId":"990000101","at":${AT},"balance":{"yellow":5}}`],
+    [
+      'an out-of-range balance value (Infinity once parsed)',
+      `{"userId":990000101,"at":${AT},"balance":{"yellow":1e999}}`,
+    ],
+  ])('%s is not reused and the entry is removed', (_name, stored) => {
+    localStorage.setItem(BUZZ_BALANCE_STORAGE_KEY, stored);
+    expect(read(AT + 1_000)).toBeUndefined();
+    expect(raw()).toBeNull();
   });
 });
