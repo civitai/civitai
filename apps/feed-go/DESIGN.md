@@ -10112,7 +10112,10 @@ The sticker art behind every sticker overlay and the sticker picker: the second 
 `packed:caches:cosmetics2:<id>`, ttl a day, an L1 while `COSMETICS_L1` is on), then the entries whose
 `type` is `Sticker`, in ascending id order (the result's integer keys), mapped to `{ id, name, slug, url,
 animated, anchor: parseStickerAnchor(data), contentScale: parseStickerContentScale(data) }` and kept when
-`slug` and `url` are truthy. No edgeCacheIt: createContext's policy (private for a session).
+`slug` and `url` are truthy. It carries `edgeCacheIt` (an hour) and is in
+`SHARED_EDGE_CACHE_PROCEDURES`, so a signed-in browser sends it unmarked and Node's signed-in answer is
+public; this port still answers a session with createContext's private policy (a known divergence that
+only narrows caching).
 
 Served (`internal/stickercosmetics`, `computeStickerCosmetics`): an unbatched GET or a batch call, from a
 signed-in session that is not banned or an API key's user (a moderator gets the same answer), when the
