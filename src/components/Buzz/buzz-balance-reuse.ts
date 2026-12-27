@@ -68,6 +68,11 @@ export function readReusableBuzzBalance(
   }
 }
 
+function sameBalance(a: Record<string, number>, b: Record<string, number>) {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
+
 /**
  * Stores `balance` for `userId`, stamped `at` (when the server last confirmed the whole balance),
  * unless the stored copy for that user was confirmed later. An equal stamp is a signal's update to a
@@ -82,7 +87,11 @@ export function writeBuzzBalance(
   if (!storage) return;
   try {
     const stored = parse(storage.getItem(BUZZ_BALANCE_STORAGE_KEY));
-    if (stored && stored.userId === userId && stored.at > at) return;
+    if (stored && stored.userId === userId) {
+      if (stored.at > at) return;
+      // Every mounted reader writes the same answer; only the first one changes anything.
+      if (stored.at === at && sameBalance(stored.balance, balance)) return;
+    }
     storage.setItem(BUZZ_BALANCE_STORAGE_KEY, JSON.stringify({ userId, at, balance }));
   } catch {
     // Full or blocked storage: the next load fetches, as with the flag off.

@@ -88,8 +88,7 @@ export const useBuzzTransaction = (opts?: {
 
     if (isLoading || refetchingBalance) return;
 
-    // `buzzBalanceReuse`: a balance reused from another load or tab is refetched before the first
-    // spend gates on it. Off, or once refetched, there is no request and the gate runs at once.
+    // buzzBalanceReuse: refetch a reused balance before the first spend gates on it.
     const pending = getSpendBalance();
     if (!pending) return gate(buzzAmount, onPerformTransaction, total);
     setRefetchingBalance(true);

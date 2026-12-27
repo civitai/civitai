@@ -96,9 +96,14 @@ describe('buzzBalanceReuse', () => {
 
   test('on: a balance stored 121 s ago is not reused; the server answer is shown and stored', async () => {
     store(viewer.id, STORED_YELLOW, 121_000);
+    const setItem = vi.spyOn(Storage.prototype, 'setItem');
     mount(true);
     await expect.element(balance()).toHaveTextContent('777');
     expect(balanceCalls()).toBe(1);
+    // Two readers are mounted (the balance and the spend gate); the answer is written once.
+    await expect.poll(() => stored()?.balance.yellow).toBe(777);
+    expect(setItem.mock.calls.filter(([key]) => key === BUZZ_BALANCE_STORAGE_KEY)).toHaveLength(1);
+    setItem.mockRestore();
     expect(shown).not.toContain('4321');
     expect(stored()).toMatchObject({ userId: viewer.id, balance: { yellow: 777 } });
   });
