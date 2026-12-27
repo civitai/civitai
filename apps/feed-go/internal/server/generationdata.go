@@ -3,12 +3,10 @@ package server
 import (
 	"context"
 	"net/http"
-	"strconv"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
-	"github.com/civitai/civitai/apps/feed-go/internal/fliptuser"
 	"github.com/civitai/civitai/apps/feed-go/internal/generationdata"
 )
 
@@ -39,9 +37,6 @@ const (
 	// ReasonGenerationDataModerator: a moderator, whom Node answers with another visibility statement and
 	// every image's media.
 	ReasonGenerationDataModerator = "generation-data-moderator"
-	// ReasonGenerationDataMusicUnknown: the viewer's `music` flag could not be read (no Flipt configured,
-	// or a failed read). The image's visibility statement depends on it.
-	ReasonGenerationDataMusicUnknown = "generation-data-music-flag-unknown"
 	// ReasonGenerationDataLevelUnread: a resource's model face has to be read and the viewer's saved
 	// browsing level (getRequestBrowsingLevel, where the domain shows mature content) holds a value this
 	// port does not read as JS does.
@@ -142,12 +137,10 @@ func (s *Server) computeGenerationData(ctx context.Context, r *http.Request) (*c
 // actsAsModerator is false and ownerSeesHeld is true), and with FEED_GO_GENERATION_DATA_SERVE_API_KEY
 // an API key's user as generationDataViewer reads it. Handed back by name: `verified-bot`,
 // `generation-data-signed-out`, `generation-data-banned`, `generation-data-api-key` (the switch off),
-// `generation-data-moderator`, `generation-data-music-flag-unknown`,
-// `generation-data-level-prefs-unread`, generationDataViewer's, and generationdata.ParseInput's and
-// generationdata.Serve's. The X-Feed-Go-No-Handback header changes none of these.
+// `generation-data-moderator`, `generation-data-level-prefs-unread`, generationDataViewer's, and
+// generationdata.ParseInput's and generationdata.Serve's. The X-Feed-Go-No-Handback header changes none of these.
 //
-// The viewer's `music` flag (canSeeSongs) is read from Flipt per viewer as Node's feature flags read
-// it. The domain cap, the board color and the browsing level are the request's, as createContext's
+// The domain cap, the board color and the browsing level are the request's, as createContext's
 // features and modelFaceReader derive them. Cache policy is createContext's: nothing in this
 // procedure's chain changes it for a session (keepCrawlerAnswerOutOfEdgeCache touches only signed-out
 // crawlers), so a session's answer carries the private Cache-Control, as Node's does.
@@ -189,13 +182,6 @@ func (s *Server) computeGenerationDataFor(ctx context.Context, r *http.Request, 
 			return nil, err
 		}
 	}
-	if s.Music == nil {
-		return nil, fallback.New(ReasonGenerationDataMusicUnknown)
-	}
-	music, err := s.Music.Enabled(ctx, strconv.Itoa(user.ID), fliptuser.UserContext(personalHotLeadTarget(user), s.FliptDeploymentID))
-	if err != nil {
-		return nil, fallback.Wrap(ReasonGenerationDataMusicUnknown, err)
-	}
 	canViewNsfw := browsing.CanViewNsfw(s.Hosts.ColorOf(r.Host), regionMatches(s.RegionRules, r), false)
 	// requestDomainBrowsingLevelCap: a request with no Host is held to PG.
 	cap := browsing.DomainCap(true, canViewNsfw)
@@ -205,7 +191,6 @@ func (s *Server) computeGenerationDataFor(ctx context.Context, r *http.Request, 
 	v, err := generationdata.Serve(ctx, d, generationdata.Request{
 		ImageID:     imageID,
 		ViewerID:    user.ID,
-		Music:       music,
 		Cap:         cap,
 		Red:         s.Hosts.BoardColorOf(r.Host, s.HostPrimaries) == "red",
 		ShowSfwFace: func() (bool, error) { return generationDataShowsSfwFace(r, user, canViewNsfw) },

@@ -5,7 +5,7 @@ import { trpcVanilla } from '~/utils/trpc';
 
 /**
  * Brings the last song back after a reload, paused where it was, and keeps it saved while the
- * player runs. Mount it with the player only, so nothing loads or is saved without the `music` flag.
+ * player runs. Mount it with the player only.
  */
 export function useMusicPlayerResume() {
   useEffect(() => {

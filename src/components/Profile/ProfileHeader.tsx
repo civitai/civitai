@@ -20,6 +20,7 @@ import { shouldShowProfileMessage } from '~/components/Profile/profile.utils';
 import { hideForBannedOwner } from '~/shared/utils/banned-profile';
 import { DaysFromNow } from '~/components/Dates/DaysFromNow';
 import { CustomMarkdown } from '~/components/Markdown/CustomMarkdown';
+import { ContentClamp } from '~/components/ContentClamp/ContentClamp';
 import rehypeRaw from 'rehype-raw';
 import remarkGfm from 'remark-gfm';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
@@ -109,20 +110,24 @@ export function ProfileHeader({ username }: { username: string }) {
       return;
     }
 
+    const message = (
+      <CustomMarkdown
+        rehypePlugins={[rehypeRaw, remarkGfm]}
+        allowedElements={['a', 'p']}
+        unwrapDisallowed
+      >
+        {profile.message}
+      </CustomMarkdown>
+    );
+
     const content = (
       <Group gap="xs" wrap="nowrap">
         <ThemeIcon size={32} variant="transparent" p={0}>
           <IconBellFilled />
         </ThemeIcon>
-        <Stack gap={0}>
-          <Text component="div">
-            <CustomMarkdown
-              rehypePlugins={[rehypeRaw, remarkGfm]}
-              allowedElements={['a', 'p']}
-              unwrapDisallowed
-            >
-              {profile.message}
-            </CustomMarkdown>
+        <Stack gap={0} className="min-w-0">
+          <Text component="div" className="[overflow-wrap:anywhere]">
+            {isMobile ? <ContentClamp maxHeight={96}>{message}</ContentClamp> : message}
           </Text>
           {profile.messageAddedAt && (
             <Text c="dimmed" size="xs">

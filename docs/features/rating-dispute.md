@@ -12,7 +12,7 @@ Nine, from `@civitai/shared/rating-review` (`RATING_REVIEW_ENTITY_TYPES`): `Arti
 
 A Model's rating is its `nsfw` flag rather than a level. It is shown as SFW/NSFW and stored as PG (`nsfw = false`) or R (`nsfw = true`).
 
-Feature flags: `articleRatingDispute` (Flipt `article-rating-dispute`) for Article, `ratingDispute` (Flipt `rating-dispute`) for the other eight; a Song also needs `music` (`ratingDisputeEnabled`).
+Feature flags: `articleRatingDispute` (Flipt `article-rating-dispute`) for Article, `ratingDispute` (Flipt `rating-dispute`) for the other eight.
 
 ## Data model
 

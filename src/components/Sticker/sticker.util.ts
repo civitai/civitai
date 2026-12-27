@@ -66,6 +66,22 @@ export type ResolvedSticker = {
 
 const STICKER_FETCH_CHUNK = STICKER_OFFER_LIMIT;
 
+/**
+ * The `cosmetic.getSticker` requests for `ids`: deduped, ascending, then cut at the endpoint's cap.
+ *
+ * Sorted so that one set of ids is one URL whatever order a surface collected them in: the
+ * procedure is edge-cached and shared across viewers, so two viewers (or two surfaces) asking for
+ * the same stickers in a different order would otherwise be two cache entries and two origin calls.
+ * The trade, past one chunk only: an id that sorts into an earlier chunk moves the later chunks'
+ * boundaries, so they refetch; `keepResolvedStickers` keeps their artwork drawn meanwhile.
+ */
+export function stickerCosmeticChunks(ids: number[], size = STICKER_FETCH_CHUNK) {
+  return chunkIds(
+    [...new Set(ids)].sort((a, b) => a - b),
+    size
+  );
+}
+
 const obtainedTime = (value?: Date) => {
   const time = value ? new Date(value).getTime() : NaN;
   return Number.isNaN(time) ? 0 : time;
@@ -190,7 +206,7 @@ export function keepResolvedStickers(
  */
 export function useStickerCosmetics(ids: number[]) {
   const chunks = useMemo(
-    () => chunkIds(ids, STICKER_FETCH_CHUNK),
+    () => stickerCosmeticChunks(ids),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [ids.join(',')]
   );

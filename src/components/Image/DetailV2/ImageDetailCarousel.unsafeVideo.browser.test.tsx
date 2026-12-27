@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { act } from 'react';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../../test/component-setup';
 
@@ -20,7 +20,9 @@ const guard = vi.hoisted(() => {
     },
   };
 });
-const mediaRenders = vi.hoisted(() => [] as { autoPlay?: boolean; standby?: boolean }[]);
+const mediaRenders = vi.hoisted(
+  () => [] as { autoPlay?: boolean; standby?: boolean; seamlessLoop?: boolean }[]
+);
 const flags = vi.hoisted(() => ({} as Record<string, boolean>));
 /** How the mocked CDN media fails: through onError, or before it was attached (server-rendered). */
 const cdn = vi.hoisted(() => ({
@@ -40,11 +42,12 @@ vi.mock('~/components/EdgeMedia/EdgeMedia', async (o) => {
     onError,
     mediaRef,
   }: {
-    videoProps?: { autoPlay?: boolean; standby?: boolean };
+    videoProps?: { autoPlay?: boolean; standby?: boolean; seamlessLoop?: object };
     onError?: (e: { target: EventTarget | null }) => void;
     mediaRef?: [HTMLImageElement | null, (img: HTMLImageElement | null) => void];
   }) {
     mediaRenders.push({ autoPlay: videoProps?.autoPlay, standby: videoProps?.standby });
+    if (videoProps?.seamlessLoop) mediaRenders.at(-1)!.seamlessLoop = true;
     useEffect(() => {
       if (cdn.refuses) onError?.({ target: null });
       // As EdgeMedia does: the element, once mounted, whatever already happened to it.
@@ -146,6 +149,38 @@ test('the player holds still while the sticker timeline is open, and autoplays a
   act(() => stickers.getState().setMotion(stickers.getState().selectedDraftId!, false));
   await vi.waitFor(() => expect(mediaRenders.at(-1)?.standby).toBe(false));
   act(() => stickers.getState().close());
+});
+
+// The bounty entry page renders this carousel too; the requester's target is the image page only.
+test('with the flag on, only the image detail view loops its videos through the seamless player', async () => {
+  act(() => guard.set(true));
+  flags.seamlessVideoLoop = true;
+  onTestFinished(() => void delete flags.seamlessVideoLoop);
+  const sized = { ...video, metadata: { size: 1_000_000 } };
+  const render = (seamlessLoopVideos?: boolean) => {
+    mediaRenders.length = 0;
+    return renderWithProviders(
+      <div style={{ width: 400, height: 300, display: 'flex' }}>
+        <ImageDetailCarousel
+          images={[sized]}
+          index={0}
+          next={noop}
+          previous={noop}
+          canNavigate={false}
+          seamlessLoopVideos={seamlessLoopVideos}
+        />
+      </div>
+    );
+  };
+
+  const elsewhere = await render();
+  await expect.element(page.getByTestId('media')).toBeInTheDocument();
+  expect(mediaRenders.at(-1)?.seamlessLoop).toBeUndefined();
+  await elsewhere.unmount();
+
+  await render(true);
+  await expect.element(page.getByTestId('media')).toBeInTheDocument();
+  expect(mediaRenders.at(-1)?.seamlessLoop).toBe(true);
 });
 
 // The image detail page: a moderator's slide for a scanned image moves to the retracted-media route

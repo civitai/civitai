@@ -85,11 +85,8 @@ export function PostImages({
   // "Load more" refetches the first twenty alongside the rest. A post is well
   // inside the provider's 100-id chunk, so this is one query either way.
   const imageIds = useMemo(() => images.map((image) => image.id), [images]);
-  // With the music flag a song plays in the global player, the post's songs as the list.
-  const songs = useMemo(
-    () => (features.music ? images.filter((image) => image.type === MediaType.audio) : []),
-    [features.music, images]
-  );
+  // A song plays in the global player, the post's songs as the list.
+  const songs = useMemo(() => images.filter((image) => image.type === MediaType.audio), [images]);
   const songIds = useMemo(() => songs.map((song) => song.id), [songs]);
   const songList = postSongList(postTitle, songs);
   const items = useMemo(() => mergeDetailItems(images, texts), [images, texts]);
@@ -137,7 +134,7 @@ export function PostImages({
               isModerator ||
               imageCollectionItem.status === CollectionItemStatus.ACCEPTED);
           const vimeoVideoId = (image.metadata as VideoMetadata)?.vimeoVideoId;
-          const isSong = features.music && image.type === MediaType.audio;
+          const isSong = image.type === MediaType.audio;
           const showsControlStrip =
             image.type === MediaType.video &&
             (features.nativeVideoControls || shouldDisplayHtmlControls(image));

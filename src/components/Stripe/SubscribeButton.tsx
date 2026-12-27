@@ -1,3 +1,4 @@
+import { clearBuzzBalance } from '~/components/Buzz/buzz-balance-reuse';
 import { useIsMutating } from '@tanstack/react-query';
 import { cloneElement, useCallback, useEffect } from 'react';
 import { openDialog } from '~/components/Dialog/openDialog';
@@ -46,6 +47,7 @@ function StripeSubscribeButton({
           if (!stripe) {
             return;
           }
+          clearBuzzBalance(); // a credit may land while no tab listens to signals
           await stripe.redirectToCheckout({ sessionId });
         }
       },
@@ -169,6 +171,7 @@ function PaddleSubscribeButton({ children, priceId, onSuccess, disabled }: Props
         return;
       }
 
+      clearBuzzBalance(); // a credit may land while no tab listens to signals
       paddle?.Checkout.open({
         items: [
           {

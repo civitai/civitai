@@ -5,7 +5,6 @@ import { createCommentV3Schema } from '~/server/schema/commentv3.schema';
 import type * as Surfaces from '~/server/services/commentv3/surfaces';
 import type * as WriteService from '~/server/services/commentv3/write.service';
 import type { StoredCommentV3 } from '~/server/services/commentv3/write.service';
-import { SONGS_UNAVAILABLE_MESSAGE } from '~/shared/form-graph/generation/audio/song-metadata';
 
 // Who may write what through the commentv3 router, and what each write checks and triggers. The SQL
 // these call is covered against real Postgres in services/commentv3/__tests__/write.sql.behavior.test.ts,
@@ -144,10 +143,10 @@ const row = (id: number, over: Partial<StoredCommentV3> = {}): StoredCommentV3 =
   ...over,
 });
 
-const ctx = (id: number, isModerator = false, features: { music?: boolean } = {}) =>
+const ctx = (id: number, isModerator = false) =>
   ({
     user: { id, isModerator },
-    features,
+    features: {},
     track: {
       comment: vi.fn(async () => undefined),
       commentEvent: vi.fn(async () => undefined),
@@ -493,13 +492,12 @@ describe('commentv3 create', () => {
 // trust a client value for other keys in `metadata`."
 describe('commentv3 create with a time on a song', () => {
   const SONG = 20;
-  const MUSIC = { music: true };
   beforeEach(() => {
     m.song.mockImplementation(async (imageId) => (imageId === SONG ? { durationSec: 180 } : null));
   });
-  const onSong = (input: Record<string, unknown>, features = MUSIC) =>
+  const onSong = (input: Record<string, unknown>) =>
     createCommentV3Handler({
-      ctx: ctx(STRANGER, false, features),
+      ctx: ctx(STRANGER),
       input: createCommentV3Schema.parse({
         entityType: 'image',
         entityId: SONG,
@@ -580,14 +578,6 @@ describe('commentv3 create with a time on a song', () => {
     await expect(onSong({ timestampSec: 3 })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
       message: 'This song cannot take comments at a time.',
-    });
-    expect(m.insertComment).not.toHaveBeenCalled();
-  });
-
-  it('refuses a time while songs are off for the writer', async () => {
-    await expect(onSong({ timestampSec: 3 }, { music: false })).rejects.toMatchObject({
-      code: 'UNAUTHORIZED',
-      message: SONGS_UNAVAILABLE_MESSAGE,
     });
     expect(m.insertComment).not.toHaveBeenCalled();
   });

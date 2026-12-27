@@ -36,6 +36,7 @@ const ESCALATION_REASONS = [
 const HIDDEN_VERDICTS = ['correct', 'failed', 'inconclusive'] as const;
 /** A check's `source`; `none` for a smite no check cost (an Acolyte's). */
 const CHECK_SOURCES = [...Object.values(REFERENCE_SOURCE), 'none'] as const;
+const CHECK_ANSWERS = ['first', 'repeat'] as const;
 const SKILL_CHECK_RETIRE_REASONS = ['cap', 'failures', 'misses', 'overruled'] as const;
 const REVIEW_OUTCOMES = ['confirmed', 'split', 'excluded', 'expired'] as const;
 const SKILL_CHECK_READ_SITES = [
@@ -160,8 +161,8 @@ const itemsResolved = counter(
 );
 const hiddenChecksGraded = counter(
   'knights_hidden_checks_graded_total',
-  'Hidden checks graded, by verdict and by the source of the check.',
-  { verdict: HIDDEN_VERDICTS, source: CHECK_SOURCES }
+  "Hidden checks graded, by verdict, by the source of the check and by whether it was the player's first answer to it.",
+  { verdict: HIDDEN_VERDICTS, source: CHECK_SOURCES, answer: CHECK_ANSWERS }
 );
 const smites = counter(
   'knights_smites_total',
@@ -256,11 +257,12 @@ export const metrics = {
     safely(() => escalations.inc({ reason: bounded(reason, ESCALATION_REASONS) })),
   itemResolved: (stage: string) =>
     safely(() => itemsResolved.inc({ stage: bounded(stage, KNIGHTS_STAGE_RANKS) })),
-  hiddenCheckGraded: (verdict: string, source: string | null) =>
+  hiddenCheckGraded: (verdict: string, source: string | null, repeat: boolean) =>
     safely(() =>
       hiddenChecksGraded.inc({
         verdict: bounded(verdict, HIDDEN_VERDICTS),
         source: bounded(source ?? 'none', CHECK_SOURCES),
+        answer: repeat ? 'repeat' : 'first',
       })
     ),
   smite: (source: string) => safely(() => smites.inc({ source: bounded(source, CHECK_SOURCES) })),

@@ -2,7 +2,6 @@ import { Anchor, Text } from '@mantine/core';
 import { IconAlertCircle } from '@tabler/icons-react';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { createModelFileDownloadUrl } from '~/server/common/model-helpers';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import { ModelType, ModelUsageControl } from '~/shared/utils/prisma/enums';
 
 export const ModelFileAlert = ({
@@ -82,7 +81,7 @@ export const ModelFileAlert = ({
 
 type ModelFileAlertProps = {
   files: { type: string; metadata: { format?: ModelFileFormat } }[];
-  baseModel: BaseModel;
+  baseModel: string;
   modelType: ModelType;
   versionId: number;
   usageControl: ModelUsageControl;

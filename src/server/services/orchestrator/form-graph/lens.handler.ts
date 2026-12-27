@@ -34,6 +34,7 @@ export const createLensInput = defineHandler<SurfaceData<'Lens'>, [ImageGenStepT
       seed: data.seed,
       quantity: data.quantity ?? 1,
       loras,
+      diffusionModel: data.model ? ctx.airs.getOrThrow(data.model.id) : undefined,
     };
 
     return [

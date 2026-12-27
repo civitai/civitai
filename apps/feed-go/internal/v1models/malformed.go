@@ -41,6 +41,7 @@ var schemaRefusedString = map[string]bool{
 	"browsingLevel": true, "collectionId": true, "collectionTagId": true,
 	"allowNoCredit": true, "allowDerivatives": true, "allowDifferentLicense": true,
 	"pending": true, "disablePoi": true, "disableMinor": true, "isFeatured": true, "poiOnly": true, "minorOnly": true,
+	"downloadDisabled": true,
 	"excludedModelIds": true, "excludedUserIds": true, "excludedTagIds": true, "excludedImageIds": true,
 	"fileFormats": true, "collectionItemStatus": true,
 }

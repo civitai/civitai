@@ -1,4 +1,4 @@
-import { ecosystemById } from '~/shared/constants/basemodel.constants';
+import { getSurface } from '@civitai/shared/basemodel2';
 import {
   HOSTED_MODEL_CATALOG,
   hostedModelUrl,
@@ -38,10 +38,10 @@ export function matchHostedModels(
     .sort((a, b) => b.matched - a.matched || a.order - b.order)
     .slice(0, HOSTED_MODELS_MAX)
     .map(({ entry }) => {
-      const ecosystem = ecosystemById.get(entry.ecosystemId);
-      if (!ecosystem) throw new Error(`hosted model ${entry.modelId}: unknown ecosystem`);
+      if (!getSurface(entry.surface))
+        throw new Error(`hosted model ${entry.modelId}: unknown surface ${entry.surface}`);
       return {
-        key: ecosystem.key,
+        key: entry.surface,
         name: entry.name,
         maker: entry.maker,
         modelId: entry.modelId,

@@ -32,8 +32,9 @@ vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
 // classification + mapping logic runs unmodified.
 
 import handler from '~/pages/api/v1/creators';
+import { NsfwLevel } from '~/server/common/enums';
 import { getCreatorsHandler } from '~/server/controllers/user.controller';
-import { getAllQuerySchema } from '~/server/schema/base.schema';
+import { getCreatorsSchema } from '~/server/schema/user.schema';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 
@@ -221,6 +222,20 @@ describe('/api/v1/creators error-body JSON.parse guard', () => {
   });
 });
 
+async function get(query: Record<string, string>) {
+  const { req, res } = createMocks({ query });
+  await handler(req, res);
+  return { status: res._getStatusCode(), body: res._getJSONData() };
+}
+
+/** Runs the real input schema, controller and service behind the route. */
+function useRealHandler() {
+  mockGetCreators.mockImplementation(async (query: unknown) =>
+    getCreatorsHandler({ input: getCreatorsSchema.parse(query) })
+  );
+  mockPublicApiContext2.mockResolvedValue({ user: { getCreators: mockGetCreators } });
+}
+
 // Deep OFFSET pages are capped at MAX_PAGINATION_OFFSET (10,000 rows). These run the
 // real input schema, controller and service; only the database and Redis are faked
 // (the shared mocks from src/__tests__/setup.ts).
@@ -236,17 +251,8 @@ describe('/api/v1/creators pagination depth cap', () => {
     dbMock.dbRead.user.count.mockResolvedValue(100_000);
     // A cold count cache whose refresh lock is free, so the count reaches the database.
     redisMock.redis.setNxKeepTtlWithEx.mockResolvedValue(true);
-    mockGetCreators.mockImplementation((query: unknown) =>
-      getCreatorsHandler({ input: getAllQuerySchema.partial().parse(query) })
-    );
-    mockPublicApiContext2.mockResolvedValue({ user: { getCreators: mockGetCreators } });
+    useRealHandler();
   });
-
-  async function get(query: Record<string, string>) {
-    const { req, res } = createMocks({ query });
-    await handler(req, res);
-    return { status: res._getStatusCode(), body: res._getJSONData() };
-  }
 
   it('serves the last page under the cap (page 500 at the default limit of 20) and queries it', async () => {
     const { status } = await get({ page: '500' });
@@ -267,7 +273,7 @@ describe('/api/v1/creators pagination depth cap', () => {
       message:
         'Page 501 is past the maximum pagination depth of 10000 results. ' +
         'With limit=20 the last page you can request is 500. ' +
-        'Narrow your query (for example with the query parameter) to reach other results.',
+        'To read the full list, use cursor paging instead: start over with cursor=0 and follow metadata.nextPage.',
     });
     expect(dbMock.dbRead.user.findMany).not.toHaveBeenCalled();
     expect(dbMock.dbRead.user.count).not.toHaveBeenCalled();
@@ -314,5 +320,106 @@ describe('/api/v1/creators pagination depth cap', () => {
     expect(atCap.body.metadata.hasMore).toBe(false);
     expect(atCap.body.metadata.totalPages).toBe(500);
     expect(atCap.body.metadata.nextPage).toBeUndefined();
+  });
+});
+
+describe('/api/v1/creators cursor paging', () => {
+  const picture = (nsfwLevel: NsfwLevel) => ({ url: 'avatar', type: 'image', nsfwLevel });
+  // user3 has a PG avatar; everyone else's is rated R.
+  const creator = (id: number) => ({
+    id,
+    username: `user${id}`,
+    profilePicture: picture(id === 3 ? NsfwLevel.PG : NsfwLevel.R),
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    dbMock.dbRead.user.findMany.mockReset();
+    dbMock.dbRead.user.count.mockClear();
+    dbMock.dbRead.model.groupBy.mockReset();
+    useRealHandler();
+  });
+
+  function mockOwners(ids: number[]) {
+    // Two reads share groupBy: the page of model owners, then their published model counts.
+    dbMock.dbRead.model.groupBy.mockImplementation((async (args: any) =>
+      args._count
+        ? args.where.userId.in
+            .filter((userId: number) => userId !== 5)
+            .map((userId: number) => ({ userId, _count: { _all: userId * 10 } }))
+        : ids.map((userId) => ({ userId }))) as never);
+    dbMock.dbRead.user.findMany.mockImplementation((async (args: any) =>
+      args.where.id.in.map(creator)) as never);
+  }
+
+  it('starts at cursor=0 and links the next page by cursor', async () => {
+    mockOwners([3, 5, 9]);
+
+    const { status, body } = await get({ cursor: '0', limit: '2' });
+
+    expect(status).toBe(200);
+    expect(body.items.map((x: any) => x.username)).toEqual(['user3', 'user5']);
+    // user5 owns no published model.
+    expect(body.items.map((x: any) => x.modelCount)).toEqual([30, undefined]);
+    expect(body.metadata).toEqual({
+      nextCursor: 5,
+      nextPage: 'http://localhost:3000/api/v1/creators?cursor=5&limit=2',
+    });
+    expect(dbMock.dbRead.model.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userId: { gt: 0 }, user: { deletedAt: null, username: undefined } },
+        orderBy: { userId: 'asc' },
+        take: 3,
+      })
+    );
+    expect(dbMock.dbRead.model.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { userId: { in: [3, 5] }, status: 'Published' } })
+    );
+    expect(dbMock.dbRead.user.count).not.toHaveBeenCalled();
+  });
+
+  it('withholds an avatar above PG, from the procedure as well as the route', async () => {
+    mockOwners([3, 5]);
+
+    const { body } = await get({ cursor: '0' });
+    expect(body.items[0].image).toContain('avatar');
+    expect(body.items[1].image).toBeUndefined();
+
+    const { items } = await getCreatorsHandler({ input: { cursor: 0 } });
+    expect(items.map((x) => x.profilePicture?.url)).toEqual(['avatar', undefined]);
+  });
+
+  it('ends without a nextCursor or nextPage when exactly `limit` creators are left', async () => {
+    mockOwners([8, 9]);
+
+    const { body } = await get({ cursor: '5', limit: '2' });
+
+    expect(body.items).toHaveLength(2);
+    expect(body.metadata.nextCursor).toBeUndefined();
+    expect(body.metadata.nextPage).toBeUndefined();
+  });
+
+  it('treats a blank cursor as not sent', async () => {
+    dbMock.dbRead.user.findMany.mockResolvedValue([creator(3)] as never);
+
+    const { body } = await get({ cursor: '', page: '3' });
+
+    expect(body.metadata.currentPage).toBe(3);
+    expect(dbMock.dbRead.model.groupBy).not.toHaveBeenCalled();
+  });
+
+  it('keeps the username filter, and ignores page even past the cap', async () => {
+    mockOwners([3, 5, 9]);
+
+    const { status, body } = await get({ cursor: '1', page: '501', limit: '2', query: 'us' });
+
+    expect(status).toBe(200);
+    expect(body.metadata.nextPage).toContain('cursor=5');
+    expect(body.metadata.nextPage).toContain('query=us');
+    expect(dbMock.dbRead.model.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userId: { gt: 1 }, user: { deletedAt: null, username: { contains: 'us' } } },
+      })
+    );
   });
 });

@@ -45,10 +45,7 @@ import {
 import { TRPCError } from '@trpc/server';
 import { isEqual, uniq } from 'lodash-es';
 import { trackModActivity } from '~/server/services/moderator.service';
-import {
-  assertCanUseMusicCollections,
-  imageCollectionType,
-} from '~/server/services/collection.service';
+import { imageCollectionType } from '~/server/services/collection.service';
 import { assertNotMemorialized, metaWithoutMemorialSql } from '~/server/services/memorial.service';
 import { notifyModAlert } from '~/server/common/mod-alert';
 import {
@@ -229,7 +226,12 @@ import { imageRemovalMode, PRIOR_INGESTION_KEY } from '~/server/utils/image-remo
 import { csamBlockedSql, withoutGraceMarkersSql } from '~/server/common/image-visibility';
 import { strangerCoverPicker } from '~/server/services/collection-cover-visibility';
 import { generateKey, generateSecretHash } from '~/server/utils/key-generator';
-import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
+import {
+  DEFAULT_PAGE_SIZE,
+  getPagination,
+  getPagingData,
+  takeIdCursorPage,
+} from '~/server/utils/pagination-helpers';
 import { invalidateSession, refreshSession } from '~/server/auth/session-invalidation';
 import { revokeUserTokens } from '~/server/services/user-token-revocation.service';
 import { forgetGenerationToken } from '~/server/services/api-key.service';
@@ -1055,6 +1057,59 @@ export const getUserEngagedModelByModelId = ({
   modelId: number;
 }) => {
   return dbRead.modelEngagement.findUnique({ where: { userId_modelId: { userId, modelId } } });
+};
+
+/**
+ * Creators with an id above `cursor`, in id order. Paging the model owners first keeps every page a
+ * short `Model_userId` range scan; ordering `User` by id instead walks every user who owns no model.
+ */
+export const getCreatorsByCursor = async ({
+  cursor,
+  limit,
+  query,
+}: {
+  cursor: number;
+  limit: number;
+  query?: string;
+}) => {
+  const owners = await dbRead.model.groupBy({
+    by: ['userId'],
+    where: {
+      userId: { gt: cursor },
+      user: { deletedAt: null, username: query ? { contains: query } : undefined },
+    },
+    orderBy: { userId: 'asc' },
+    take: limit + 1,
+  });
+  const { items: page, nextCursor } = takeIdCursorPage(
+    owners.map(({ userId }) => ({ id: userId })),
+    limit
+  );
+  const ids = page.map(({ id }) => id);
+
+  const [users, modelCounts] = await Promise.all([
+    dbRead.user.findMany({
+      where: { id: { in: ids } },
+      orderBy: { id: 'asc' },
+      select: {
+        id: true,
+        username: true,
+        profilePicture: { select: { url: true, nsfwLevel: true, type: true } },
+      },
+    }),
+    // Not a relation `_count`: Prisma groups every published model on the site to answer it.
+    dbRead.model.groupBy({
+      by: ['userId'],
+      where: { userId: { in: ids }, status: 'Published' },
+      _count: { _all: true },
+    }),
+  ]);
+  const modelCountById = new Map(modelCounts.map((x) => [x.userId, x._count._all]));
+
+  return {
+    items: users.map((user) => ({ ...user, _count: { models: modelCountById.get(user.id) ?? 0 } })),
+    nextCursor,
+  };
 };
 
 export const getCreators = async <TSelect extends Prisma.UserSelect>({
@@ -3689,14 +3744,12 @@ export const toggleBookmarkedSong = ({
   setTo,
   userId,
   isModerator,
-  canUseMusic,
   ownerView,
 }: {
   songId: number;
   setTo?: boolean;
   userId: number;
   isModerator?: boolean;
-  canUseMusic?: boolean;
   ownerView: boolean;
 }) =>
   toggleBookmarked({
@@ -3705,22 +3758,12 @@ export const toggleBookmarkedSong = ({
     userId,
     isModerator,
     setTo,
-    canUseMusic,
     ownerView,
   });
 
 const BOOKMARKED_SONGS_LIMIT = 2000;
 /** The newest saved song ids, for the save toggle's state. Never creates the collection. */
-export const getUserBookmarkedSongs = async ({
-  userId,
-  isModerator,
-  canUseMusic,
-}: {
-  userId: number;
-  isModerator?: boolean;
-  canUseMusic?: boolean;
-}) => {
-  assertCanUseMusicCollections(canUseMusic, isModerator);
+export const getUserBookmarkedSongs = async ({ userId }: { userId: number }) => {
   const collection = await dbRead.collection.findFirst({
     where: { userId, type: CollectionType.Music, mode: CollectionMode.Bookmark },
     select: { id: true },
@@ -3822,7 +3865,6 @@ export const toggleBookmarked = async ({
   isModerator,
   setTo,
   ownerView = false,
-  canUseMusic,
 }: {
   entityId: number;
   type: CollectionType;
@@ -3831,10 +3873,8 @@ export const toggleBookmarked = async ({
   setTo?: boolean;
   /** `credentialViews(ctx).asOwner`, for `assertCollectionItemsVisibleToViewer`. */
   ownerView?: boolean;
-  canUseMusic?: boolean;
 }) => {
   if (type === CollectionType.Music) {
-    assertCanUseMusicCollections(canUseMusic, isModerator);
     if ((await imageCollectionType(entityId)) !== CollectionType.Music)
       throw throwBadRequestError('Only songs can be saved to Liked Songs');
   }
@@ -4289,13 +4329,7 @@ export async function unequipCosmeticByType({
   await queueWornCosmeticsUpdate([userId]);
 }
 
-export const getUserBookmarkCollections = async ({
-  userId,
-  canUseMusic = false,
-}: {
-  userId: number;
-  canUseMusic?: boolean;
-}) => {
+export const getUserBookmarkCollections = async ({ userId }: { userId: number }) => {
   const collections = await dbRead.collection.findMany({
     where: { userId, mode: CollectionMode.Bookmark },
   });
@@ -4304,7 +4338,7 @@ export const getUserBookmarkCollections = async ({
   for (const type of [CollectionType.Article, CollectionType.Model])
     if (missing(type)) collections.push(await ensureBookmarkCollection({ userId, type }));
 
-  if (canUseMusic && missing(CollectionType.Music)) {
+  if (missing(CollectionType.Music)) {
     try {
       collections.push(await ensureBookmarkCollection({ userId, type: CollectionType.Music }));
     } catch (e) {

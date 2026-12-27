@@ -61,8 +61,7 @@ describe('the folder picker, on a post that opens with a song', () => {
             />
           </HiddenPreferencesProvider>
         </BrowserSettingsProvider>
-      </ScriptedTrpcNetwork>,
-      { flags: { music: true } }
+      </ScriptedTrpcNetwork>
     );
 
     const tile = page.getByRole('button', { name: 'Add to folder: My song post' });

@@ -1,7 +1,7 @@
 import type { PGlite } from '@electric-sql/pglite';
 import { freshPglite } from '../../../test/pglite';
 import { Kysely } from 'kysely';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
 import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
@@ -254,7 +254,6 @@ describe('enqueueing posts on unpublished resources for review', () => {
   // neither refuse a correct count nor let a wrong one through.
   it('counts a real run from the primary, not the replica', async () => {
     const replica = await freshPglite();
-    onTestFinished(() => replica.close());
     await replica.exec(SCHEMA);
     dbHandle.read = new Kysely({ dialect: pgliteDialect(replica) });
 

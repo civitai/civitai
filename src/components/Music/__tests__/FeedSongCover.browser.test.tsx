@@ -54,7 +54,7 @@ function feed(songIds: number[]) {
   return (
     <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
       <CaptureQueryClient />
-      <FeatureFlagsProvider flags={{ music: true } as FeatureAccess}>
+      <FeatureFlagsProvider flags={{} as FeatureAccess}>
         <FeedSongsProvider images={songIds.map((id) => ({ id, type: MediaType.audio }))}>
           {songIds.map((id) => (
             <div key={id} data-song={id} style={{ width: 200, height: 200 }}>

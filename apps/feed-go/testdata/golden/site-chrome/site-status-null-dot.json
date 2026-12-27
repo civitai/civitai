@@ -1,0 +1,21 @@
+{
+  "name": "site-status-null-dot",
+  "procedure": "system.getSiteStatus",
+  "now": "2026-12-23T15:00:00.000Z",
+  "redis": {
+    "site-status": {
+      "value": {
+        "dot": null,
+        "overall": "up",
+        "yellowStreak": 0,
+        "easeStreak": 0,
+        "checkedAt": 1798037940000
+      },
+      "packed": "3gAFo2RvdMCnb3ZlcmFsbKJ1cKx5ZWxsb3dTdHJlYWsAqmVhc2VTdHJlYWsAqWNoZWNrZWRBdMtCeio2mnIAAA=="
+    }
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"dot\":null}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"dot\\\":1},null]\"}}"
+  }
+}

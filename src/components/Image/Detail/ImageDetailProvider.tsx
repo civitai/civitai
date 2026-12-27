@@ -27,7 +27,6 @@ import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
 import { CREATOR_SONGS_PARAM } from '~/components/Dialog/routed-dialog/image-detail.dialog';
 import { creatorSongsFilters } from '~/components/Music/useSongList';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import { useHasClientHistory } from '~/store/ClientHistoryStore';
@@ -104,7 +103,6 @@ export function ImageDetailProvider({
   const browserRouter = useBrowserRouter();
   const hasHistory = useHasClientHistory();
   const currentUser = useCurrentUser();
-  const features = useFeatureFlags();
   const queryUtils = trpc.useUtils();
 
   // Only do this so that we have it pre-fetched
@@ -166,10 +164,7 @@ export function ImageDetailProvider({
   // carries no filters) steps through its creator's songs, as the music tab lists them. Its own
   // query, not the feed's: this one needs `image.get`'s answer, the feed's decides whether to ask.
   const songCreatorId =
-    !shouldFetchMany &&
-    usingQueryImages &&
-    features.music &&
-    prefetchedImage?.type === MediaType.audio
+    !shouldFetchMany && usingQueryImages && prefetchedImage?.type === MediaType.audio
       ? prefetchedImage.user.id
       : undefined;
   const songListQuery = songCreatorId

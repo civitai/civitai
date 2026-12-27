@@ -1164,7 +1164,7 @@ export async function updateStoryline({
         heroImageId,
         heroImagePosition,
       },
-      select: { ...storylineSelect, ...storylinePicksSelect },
+      select: { ...storylineSelect, minorByScan: false, ...storylinePicksSelect },
     }),
   ]);
   // An edited title is how an owner has a title verdict looked at again.
@@ -3116,6 +3116,10 @@ export async function getStoryline({
     // a minor. The owner's own setting, for their settings form, is `ownerMaxNsfwLevel`.
     maxNsfwLevel: storylineCeiling({ maxNsfwLevel: rest.maxNsfwLevel, minorByScan }),
     ownerMaxNsfwLevel: isOwnerView ? rest.maxNsfwLevel : null,
+    // False for an owner's setting already below the title's ceiling: that one is what applies.
+    ...(isOwnerView && {
+      limitedByTitle: minorByScan && rest.maxNsfwLevel >= STORYLINE_MINOR_CEILING,
+    }),
     // A pick this reader may not see falls through to the next, never shown blurred.
     heroImage: banner ?? chosen(id, coverImageId) ?? firstChapter?.firstImage ?? null,
     // Whether heroImage is the banner pick, so the page shows it as a wide banner at its focus

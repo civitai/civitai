@@ -21,7 +21,7 @@ const toHit = (hit: SongSearchHit) => ({ ...hit, objectID: String(hit.id) });
 /**
  * The search bar's songs answer from `image.searchSongsAsYouType`, shaped as a Meilisearch
  * response. Every songs request goes there: the browser's search token and the `/api/search` proxy
- * grant no songs index, and the server applies the `music` flag.
+ * grant no songs index.
  */
 export function createSongSearch({
   search = (input: SearchInput) => trpcVanilla.image.searchSongsAsYouType.query(input),

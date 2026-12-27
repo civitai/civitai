@@ -1,7 +1,7 @@
 import { sql, type Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { caseAlert, caseLabel, filingAlert } from './case-alert';
-import { lateInfoSql } from './case-decide';
+import { isLateInfoSql, lateInfoSql } from './case-decide';
 import { casesDb, onThreshold, type CasesDb } from './cases.db';
 import { retryFilingAlerts } from './filing-alert';
 
@@ -22,6 +22,10 @@ const LATE_INFO_ALERT_GAP_MS = 60 * 60 * 1000;
 
 const ALERT_KINDS = [...CLOCKS, LATE_INFO];
 type AlertKind = (typeof ALERT_KINDS)[number]['kind'];
+
+/** A restarted clock gets a new key, so the same deadline alerts again. The count is per case, not per clock. */
+const clockKey = (kind: AlertKind, restarts: number, when: Date) =>
+  `${kind}${restarts ? `~${restarts}` : ''}@${when.toISOString()}`;
 
 /** `unsent` counts the alert lines that could not be sent this run; they are retried next run. */
 export type CaseTickResult = {
@@ -90,9 +94,12 @@ export async function caseTick({
       'c.warn_at as warn_at',
       'c.restore_earliest_at as restore_earliest_at',
       'c.restore_latest_at as restore_latest_at',
+      sql<number>`(SELECT count(*)::int FROM case_event r WHERE r.case_id = c.id AND r.type = 'clock_restarted')`.as(
+        'restarts'
+      ),
     ])
     .where('c.decided_at', 'is', null)
-    // A party action can move a case to a terminal state without a decision; such a case is closed.
+    // A party action or a step can move a case to a terminal state without a decision; such a case is closed.
     .where(({ not, exists, selectFrom }) =>
       not(
         exists(
@@ -110,10 +117,17 @@ export async function caseTick({
     .execute();
 
   const lateInfo = await filed
-    .innerJoin('case_event as e', 'e.case_id', 'c.id')
-    .select('e.at as sentAt')
+    // Joined on the id alone, so the newest late event is looked up once per case.
+    .innerJoin('case_event as e', (j) =>
+      j.on(sql<boolean>`e.id = ${lateInfoSql(sql.ref('c.id'), sql.ref('c.decision'))}`)
+    )
+    .select([
+      'e.at as sentAt',
+      // By event id, not time: a party's time comes from the app's clock and a Decision's from the database's.
+      sql<string[]>`(SELECT json_agg(p.at) FROM case_event p
+        WHERE ${isLateInfoSql('p', sql.ref('c.id'))})`.as('unread'),
+    ])
     .where('c.decision', 'is not', null)
-    .where(sql<boolean>`e.id = ${lateInfoSql(sql.ref('c.id'), sql.ref('c.decision'))}`)
     .orderBy('c.id')
     .execute();
 
@@ -134,7 +148,7 @@ export async function caseTick({
           .values({
             case_id: c.id,
             type: 'clock',
-            threshold: `${clock.kind}@${when.toISOString()}`,
+            threshold: clockKey(clock.kind, c.restarts, when),
             data: JSON.stringify({ at: at.toISOString(), owed: true }),
           })
           .onConflict(onThreshold)
@@ -184,7 +198,19 @@ export async function caseTick({
   // a sent alert, so they are done. A marker rather than a date cutoff, so no deploy time or clock
   // skew decides it. The rows are claimed for the send, so an overlapping run skips them.
   const cases = new Map([...open, ...lateInfo].map((c) => [Number(c.id), c]));
-  const holdsLateInfo = new Set(lateInfo.map((c) => Number(c.id)));
+  const stillTrue = new Map<number, (threshold: string) => boolean>([
+    ...open.map((c) => {
+      const keys = CLOCKS.flatMap((k) => {
+        const value = c[k.column] as unknown as string | null;
+        return value ? [clockKey(k.kind, c.restarts, new Date(value))] : [];
+      });
+      return [Number(c.id), (t: string) => keys.includes(t)] as const;
+    }),
+    ...lateInfo.map((c) => {
+      const keys = c.unread.map((at) => `${LATE_INFO.kind}@${new Date(at).toISOString()}`);
+      return [Number(c.id), (t: string) => keys.includes(t)] as const;
+    }),
+  ]);
   let alerted = filings.alerted;
   let unsent = filings.unsent;
   // Written on every path, so a failure while recording an alert never makes the clocks look stopped.
@@ -213,15 +239,13 @@ export async function caseTick({
             .skipLocked()
             .execute()
         : [];
-      // A deadline left unsent when the case was decided is moot, and so is late information once the
-      // case is reopened.
-      const pending = owed.filter(
-        (p) =>
-          !!p.threshold?.startsWith(`${LATE_INFO.kind}@`) === holdsLateInfo.has(Number(p.caseId))
-      );
+      // A deadline left unsent is moot once its clock stops or restarts, and so is late information
+      // once a person has read it or reopened the case.
+      const pending = owed.filter((p) => stillTrue.get(Number(p.caseId))?.(p.threshold ?? ''));
       const lines = pending.map((p) => {
         const c = cases.get(Number(p.caseId))!;
-        const [kind, iso] = (p.threshold ?? '').split(/@(.*)/s) as [AlertKind, string];
+        const [key, iso] = (p.threshold ?? '').split(/@(.*)/s);
+        const kind = key.replace(/~\d+$/, '') as AlertKind;
         const clock = ALERT_KINDS.find((k) => k.kind === kind);
         const hours = Math.round(((at.getTime() - new Date(iso).getTime()) / 36e5) * 10) / 10;
         return {

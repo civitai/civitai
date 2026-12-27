@@ -41,10 +41,9 @@ const { BaseModelListContent } = await import('~/components/generation_v2/inputs
 const { SearchableMultiSelectRefinementList } = await import(
   '~/components/Search/CustomSearchComponents'
 );
-const { baseModelSelectData, matureRestrictedBaseModels } = await import(
-  '~/shared/constants/basemodel.constants'
+const { getBaseModelSelectData, getSurfaces, matureRestrictedBaseModels } = await import(
+  '@civitai/shared/basemodel2'
 );
-const { getSurfaces } = await import('@civitai/shared/basemodel2');
 const { getDefaultBaseModelForWorkflow, getWorkflowsFor } = await import(
   '~/shared/generation/config/workflow-availability'
 );
@@ -178,7 +177,7 @@ describe('base model filter (Models and Images)', () => {
     for (const bm of ['Illustrious', 'SDXL 1.0', 'Flux.2 D'])
       expect(optionHasBadge(bm), bm).toBe(false);
     // Hidden bases are not offered, so the count is the restricted ones the filter lists.
-    const offered = new Set(baseModelSelectData.flatMap((g) => g.items.map((i) => i.value)));
+    const offered = new Set(getBaseModelSelectData().flatMap((g) => g.items.map((i) => i.value)));
     expect(badges()).toHaveLength(
       matureRestrictedBaseModels('images').filter((b) => offered.has(b)).length
     );

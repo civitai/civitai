@@ -34,6 +34,31 @@ describe('topics', () => {
     expect(live.WATCH_REFRESH_MS).toBe(serverWatch.WATCH_REFRESH_MS);
     // Two refreshes can be missed before a mark lapses.
     expect(serverWatch.WATCH_TTL_MS).toBeGreaterThanOrEqual(3 * live.WATCH_REFRESH_MS);
+    // A tab back after this long re-reads its scores: it must be when the server's mark lapsed.
+    expect(live.WATCH_TTL_MS).toBe(serverWatch.WATCH_TTL_MS);
+  });
+});
+
+describe('a tab shown again', () => {
+  it('marks only once WATCH_MIN_GAP_MS (20 s) has passed since the last mark', () => {
+    expect(live.WATCH_MIN_GAP_MS).toBe(20_000);
+    expect(live.markDue(100_000, -Infinity)).toBe(true);
+    expect(live.markDue(119_999, 100_000)).toBe(false);
+    expect(live.markDue(120_000, 100_000)).toBe(true);
+    // The interval's own marks are never held back by the gap.
+    expect(live.markDue(100_000 + live.WATCH_REFRESH_MS, 100_000)).toBe(true);
+  });
+
+  it('re-reads the scores only once a whole TTL (90 s) passed without a mark', () => {
+    const at = (now: number, lastMark: number, coveredSince = lastMark) =>
+      live.onTabShown(now, { lastMark, coveredSince });
+    expect(at(105_000, 100_000)).toEqual({ mark: false, refresh: false });
+    expect(at(150_000, 100_000)).toEqual({ mark: true, refresh: false });
+    expect(at(189_999, 100_000)).toEqual({ mark: true, refresh: false });
+    expect(at(190_000, 100_000)).toEqual({ mark: true, refresh: true });
+    // Never marked (mounted hidden): measured from when it started watching.
+    expect(at(150_000, -Infinity, 100_000)).toEqual({ mark: true, refresh: false });
+    expect(at(190_000, -Infinity, 100_000)).toEqual({ mark: true, refresh: true });
   });
 
   it("match the server's, so the client subscribes where the pusher sends", () => {

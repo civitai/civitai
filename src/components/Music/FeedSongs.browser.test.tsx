@@ -6,23 +6,14 @@ import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
 import type * as BrowsingLevelProvider from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import type * as RoutedDialogLinkModule from '~/components/Dialog/RoutedDialogLink';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import type * as Trpc from '~/utils/trpc';
 
 const feed = vi.hoisted(() => ({
   images: [] as unknown[],
-  music: true,
-  /** The `enabled` of each `image.getSongGenreTags` read. */
-  genreReads: [] as (boolean | undefined)[],
 }));
 /** Each genre's mirror tag id, as `image.getSongGenreTags` serves it. */
 const genreTags = vi.hoisted(() => ({ Pop: 11, Synthwave: 29 }));
-
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({ music: feed.music }),
-}));
 
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const actual = await importOriginal<typeof Trpc>();
@@ -31,10 +22,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
   const image = {
     ...stubbed.image,
     getSongGenreTags: {
-      useQuery: (_input: unknown, options?: { enabled?: boolean }) => {
-        feed.genreReads.push(options?.enabled);
-        return { data: options?.enabled === false ? undefined : genreTags };
-      },
+      useQuery: (_input: unknown, options?: { enabled?: boolean }) => ({
+        data: options?.enabled === false ? undefined : genreTags,
+      }),
     },
   };
   const trpc = new Proxy(stubbed, {
@@ -87,7 +77,6 @@ const realPlayFromList = useMusicPlayerStore.getState().playFromList;
 
 beforeEach(() => {
   useMusicPlayerStore.getState().close();
-  feed.music = true;
   songCovers.reset();
   songPlays.reset();
   useMusicPlayheadStore.setState({ currentTime: 0, duration: 0 });
@@ -385,33 +374,6 @@ describe('the Song Row', () => {
       </FeedSongsProvider>
     );
     await expect.element(page.getByText('Synthwave')).toBeInTheDocument();
-  });
-
-  test('with the music flag off, reads no genre map and shows no genre', async () => {
-    feed.music = false;
-    feed.genreReads = [];
-    await renderWithProviders(
-      <FeedSongsProvider images={songs}>
-        <SongRow data={songs[0]} index={0} />
-      </FeedSongsProvider>
-    );
-    await expect.element(page.getByText('Midnight Arcade')).toBeInTheDocument();
-    expect(feed.genreReads.length).toBeGreaterThan(0);
-    expect(feed.genreReads.every((enabled) => enabled === false)).toBe(true);
-    expect(page.getByText('Synthwave').elements()).toHaveLength(0);
-  });
-
-  test('with the music flag off, reads no play count', async () => {
-    feed.music = false;
-    songPlays.served = { 1: 12400 };
-    await renderWithProviders(<SongRow data={songs[0]} index={0} />);
-    await expect.element(page.getByText('Midnight Arcade')).toBeInTheDocument();
-    // The server refuses both reads without the flag, so neither is sent. A row outside a feed reads
-    // its cover in a batch that leaves 80ms after it mounts; wait well past that before looking.
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    expect(songCovers.requests.flat()).toEqual([]);
-    expect(songPlays.requests).toEqual([]);
-    expect(page.getByLabelText(/plays$/).elements()).toHaveLength(0);
   });
 
   test("shows the creator's avatar decoration and badge, linked to their music", async () => {

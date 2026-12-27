@@ -226,11 +226,18 @@ export function isAuthedBrowser() {
 }
 
 /**
- * tRPC procedure paths (`<routerKey>.<procedure>`) that are EDGE-CACHEABLE for
- * AUTHENTICATED sessions and therefore must NEVER be batched — batching appends
- * `?batch=1`, which `edgeCacheIt` (`src/server/middleware.trpc.ts`) refuses to cache, so
- * batching one of these would trade an authed CF edge-hit for extra api-pool load (the
- * opposite of the goal).
+ * tRPC procedure paths (`<routerKey>.<procedure>`) whose origin response is marked
+ * edge-cacheable (`Cache-Control: public, s-maxage=…`) even for AUTHENTICATED sessions, and
+ * which therefore must NEVER be batched — batching appends `?batch=1`, which `edgeCacheIt`
+ * (`src/server/middleware.trpc.ts`) refuses to cache.
+ *
+ * What actually happens at the edge for a signed-in caller: `authedCacheBypassLink` adds
+ * `authed: true` to the input, and the CDN bypasses its cache for any URL carrying that marker.
+ * So a signed-in request for one of these is NOT served from the edge cache — every one reaches
+ * the origin — unless the procedure is also in `SHARED_EDGE_CACHE_PROCEDURES`, whose signed-in
+ * requests drop the marker and share the signed-out URL. Membership here only says the origin
+ * would let the edge keep the answer; it is NOT a claim that the answer is the same for every
+ * viewer.
  *
  * IMPORTANT — this is the FULL set of procedures that apply `edgeCacheIt` and do NOT opt
  * back out for authed sessions. Three spellings count as opting out:
@@ -266,8 +273,10 @@ export const CACHEABLE_PROCEDURES: ReadonlySet<string> = new Set([
   'article.getCivitaiNews',
   'article.getOfficialTag',
   'bug.getLatest',
+  'buzz.getRewardsBonus',
   'changelog.getLatest',
   'cosmetic.getEventDecorationsForSearch',
+  'cosmetic.getSticker',
   'event.getCosmeticScores',
   'event.getDonors',
   'event.getHatCatalog',
@@ -311,6 +320,42 @@ export const CACHEABLE_PROCEDURES: ReadonlySet<string> = new Set([
   'training.getPublicStatus',
   'training.getStatus',
   'user.getCreator',
+]);
+
+/**
+ * Edge-cacheable procedures whose answer is IDENTICAL FOR EVERY VIEWER, so a signed-in request
+ * may use the same URL — and therefore the same edge-cache entry — as a signed-out one.
+ * `authedCacheBypassLink` leaves the `authed` marker off these paths only.
+ *
+ * 🔴 The marker is what stops one viewer's answer being stored under a URL everyone else is
+ * served from. A procedure belongs here only when nothing on its path — base procedure,
+ * middleware, resolver, the services it calls — reads the caller: `ctx.user`, the session,
+ * per-user feature flags, browsing level, hidden preferences, moderator status, IP, cookies, or
+ * a header other than the host (the edge keys on the host too).
+ *
+ * `shared-edge-cache.test.ts` pins each entry's reviewed code by hash and scans it for reads of
+ * the caller, so editing that code fails the test until the entry is reviewed again. The block
+ * comment above its `BASE` list is the inventory of what is pinned and what is not — a green run
+ * says nothing about the parts it lists as unpinned.
+ *
+ * A procedure that is merely in
+ * `CACHEABLE_PROCEDURES` does not qualify — several of those answer moderators or event testers
+ * differently, and must keep the marker.
+ */
+export const SHARED_EDGE_CACHE_PROCEDURES: ReadonlySet<string> = new Set([
+  'bug.getLatest',
+  'buzz.getRewardsBonus',
+  'changelog.getLatest',
+  'cosmetic.getSticker',
+  'generation.getStatus',
+  'system.getBenignPhrases',
+  'system.getLiveNow',
+  'system.getSiteStatus',
+  'system.getUserMenuDefaultPins',
+  'tag.getFeedTagBar',
+  'tag.getHomeExcluded',
+  'technique.getAll',
+  'tool.getAll',
 ]);
 
 /**
@@ -786,17 +831,31 @@ export const queryClient: QueryClient = new Proxy({} as QueryClient, {
   },
 });
 
+/**
+ * Marks a signed-in browser's request with `authed: true` in its input, so its URL differs from
+ * a signed-out visitor's and the edge cache never stores a signed-in answer under the URL
+ * everyone shares (a CDN rule bypasses the cache for any URL carrying the marker).
+ *
+ * Procedures in `SHARED_EDGE_CACHE_PROCEDURES` are the exception: their answer is the same for
+ * every viewer, so a signed-in request for one goes out under the signed-out URL and can be
+ * answered from the shared edge cache. Inputs are otherwise built the same way for both, so the
+ * two URLs match byte for byte (`undefined` becomes `{}` either way).
+ */
+export function withAuthedMarker(path: string, input: unknown, isAuthed: boolean | undefined) {
+  // Spreading into an ARRAY input would turn `[x]` into `{ 0: x, authed: true }`
+  // and corrupt it (e.g. a mutation typed `z.array(...)`), so array inputs pass
+  // through untouched — they just don't get the authed cache-key (fine:
+  // mutations aren't cached). Object/undefined inputs keep the existing merge.
+  if (Array.isArray(input)) return input;
+  const marked = !!isAuthed && !SHARED_EDGE_CACHE_PROCEDURES.has(path);
+  const authed = removeEmpty({ authed: marked || undefined });
+  return { ...(input as any), ...authed };
+}
+
 export const authedCacheBypassLink: TRPCLink<AppRouter> = () => {
   return ({ next, op }) => {
     const isAuthed = typeof window !== 'undefined' ? window.isAuthed : false;
-    const authed = removeEmpty({ authed: isAuthed || undefined });
-    // Spreading into an ARRAY input would turn `[x]` into `{ 0: x, authed: true }`
-    // and corrupt it (e.g. a mutation typed `z.array(...)`), so array inputs pass
-    // through untouched — they just don't get the authed cache-key (fine:
-    // mutations aren't cached). Object/undefined inputs keep the existing merge.
-    const input = Array.isArray(op.input) ? op.input : { ...(op.input as any), ...authed };
-
-    return next({ ...op, input });
+    return next({ ...op, input: withAuthedMarker(op.path, op.input, isAuthed) });
   };
 };
 

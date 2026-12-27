@@ -554,7 +554,7 @@ func readViewerMeta(raw json.RawMessage) viewerMeta {
 	if m.Mask != nil && (*m.Mask < 0 || *m.Mask > selectable) {
 		m.Mask = nil
 	}
-	if m.KeyedBy != "viewer" && m.KeyedBy != "parent+viewer" {
+	if m.KeyedBy != "viewer" && m.KeyedBy != "parent+viewer" && m.KeyedBy != "author" {
 		m.KeyedBy = ""
 	}
 	return viewerMeta{Mask: m.Mask, Levels: m.Levels, KeyedBy: m.KeyedBy}

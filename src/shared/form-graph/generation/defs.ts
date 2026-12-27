@@ -406,6 +406,8 @@ const resourceObjectSchema = z.object({
     .optional(),
   trainedWords: z.array(z.string()).optional(),
   epochDetails: z.object({ epochNumber: z.number().optional() }).optional(),
+  // A cleared pick reaches the request as null.
+  fileId: z.preprocess((v) => v ?? undefined, z.number().int().positive().optional()),
   // Raw orchestrator-blob AIR resources (training epochs without a ModelVersion row):
   // negative id + air + workflowId. The schema must keep them, or the server's StrictAirMap
   // 400s on the synthetic id.

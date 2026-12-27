@@ -1,4 +1,4 @@
-import { DEFAULT_UPSCALER_AIR } from '~/shared/constants/basemodel.constants';
+import { DEFAULT_UPSCALER_AIR } from '~/shared/constants/upscalers.constants';
 import type { VideoEnhancementStepTemplate } from '@civitai/orchestration-client';
 import type { VideoEnhancementSchema } from '~/server/orchestrator/video-enhancement/video-enhancement.schema';
 

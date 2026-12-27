@@ -83,15 +83,8 @@ describe('ProfileSectionsSettingsInput', () => {
     await vi.waitFor(() => expect(firstKey(onChange)).toBe('popularArticles'));
   });
 
-  test.each([
-    { music: true, listed: true },
-    { music: false, listed: false },
-  ])('the Music row is offered only with the music flag ($music)', async ({ music, listed }) => {
-    await renderInput(vi.fn(), {
-      flags: { music },
-      sections: [...value, { key: 'music', enabled: true }],
-    });
-    await expect.element(page.getByText('Most popular articles', { exact: true })).toBeVisible();
-    expect(page.getByText('Music', { exact: true }).elements().length).toBe(listed ? 1 : 0);
+  test('offers the Music row', async () => {
+    await renderInput(vi.fn(), { sections: [...value, { key: 'music', enabled: true }] });
+    await expect.element(page.getByText('Music', { exact: true })).toBeVisible();
   });
 });

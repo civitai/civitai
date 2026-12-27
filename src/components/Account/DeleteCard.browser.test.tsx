@@ -111,6 +111,8 @@ describe('DeleteCard content step', () => {
     // Dismissing the confirm step (rather than cancelling from it) must still count
     // as cancelling the whole flow, or the typed DELETE strands in the box.
     await userEvent.keyboard('{Escape}');
+    // While the modal fades out it covers the button and takes the click.
+    await expect.element(page.getByPlaceholder('Type DELETE to confirm')).not.toBeInTheDocument();
     await userEvent.click(page.getByRole('button', { name: 'Delete your account' }));
 
     await expect.element(page.getByRole('radio', { name: 'Delete them' })).not.toBeChecked();

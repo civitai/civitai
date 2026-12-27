@@ -13,7 +13,6 @@ import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSes
 
 const mocks = vi.hoisted(() => ({
   images: [] as unknown[],
-  music: true,
 }));
 
 vi.mock('~/components/Post/EditV2/PostEditProvider', async (orig) => ({
@@ -24,10 +23,6 @@ vi.mock('~/components/Post/EditV2/PostEditProvider', async (orig) => ({
 }));
 vi.mock('~/components/MediaUploadSettings/MediaUploadSettingsProvider', () => ({
   useMediaUploadSettingsContext: () => ({ maxItems: 20 }),
-}));
-vi.mock('~/providers/FeatureFlagsProvider', async (orig) => ({
-  ...(await orig<object>()),
-  useFeatureFlags: () => ({ music: mocks.music }),
 }));
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const { makeTrpcProxy } = await import('../../../../../test/trpcProxyStub');
@@ -51,7 +46,6 @@ const addSongs = () => page.getByRole('button', { name: 'Add songs from the gene
 describe('adding more songs to a post', () => {
   beforeEach(() => {
     useGenerationPanelStore.setState({ opened: false, view: 'generate' });
-    mocks.music = true;
   });
 
   test('a post with a song opens the generator queue', async () => {
@@ -106,18 +100,6 @@ describe('adding more songs to a post', () => {
       </SignedOutSessionProvider>
     );
     await expect.element(page.getByText('image card')).toBeVisible();
-    await expect.element(addSongs()).not.toBeInTheDocument();
-  });
-
-  test('without the music flag there is no button', async () => {
-    mocks.music = false;
-    mocks.images = [added(2, 'audio')];
-    renderWithProviders(
-      <SignedOutSessionProvider>
-        <PostImageCards />
-      </SignedOutSessionProvider>
-    );
-    await expect.element(page.getByText('song card')).toBeVisible();
     await expect.element(addSongs()).not.toBeInTheDocument();
   });
 });

@@ -34,3 +34,30 @@ export function applyHiddenProfileTabs<T extends { disabled?: boolean }>(
     ])
   );
 }
+
+/**
+ * Disables content tabs with nothing in them, for visitors on the redesign. A tab without a `count`
+ * (Overview, About, Shop, Apps, Storylines) is never touched.
+ */
+export function hideEmptyProfileTabs<T extends { disabled?: boolean; count?: number }>(
+  tabs: Record<string, T>,
+  {
+    viewerSeesAll,
+    enabled,
+  }: {
+    /** The profile's owner and moderators. */
+    viewerSeesAll: boolean;
+    /** `profileRedesign` for the viewer, and the counts have loaded. */
+    enabled: boolean;
+  }
+): Record<string, T> {
+  if (!enabled || viewerSeesAll) return tabs;
+  return Object.fromEntries(
+    Object.entries(tabs).map(([key, tab]) => [
+      key,
+      tab.count === 0 && (key === 'folders' || isProfileHideableTab(key))
+        ? { ...tab, disabled: true }
+        : tab,
+    ])
+  );
+}

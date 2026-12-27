@@ -60,7 +60,7 @@ import { takeFeaturedCollectionCycle } from '~/server/services/featured-collecti
 import { isCollectionReadShared } from '~/server/services/collection-item-access';
 import { getCollectionBlockAudience } from '~/server/services/home-block-collection-access';
 import { fetchThroughCache } from '~/server/utils/cache-helpers';
-import { GET_ALL_IMAGES_PER_MODEL_SLIM } from '~/server/utils/model-getall-images';
+import { SHARED_CACHE_SLIM_IMAGES } from '~/server/utils/model-getall-images';
 import {
   isPrismaRecordNotFound,
   throwAuthorizationError,
@@ -467,16 +467,6 @@ export function newCreatorsPoolFetchLimit(limit: number) {
   return Math.min(limit * NEW_CREATORS_POOL_OVERFETCH, NEW_CREATORS_POOL_FETCH_CEILING);
 }
 
-// Both model-carrying home blocks take this pair. The images come straight from the shared
-// cache, in `postId,index` order and never browsing-level filtered, so a plain cap can leave
-// a mixed-level model with no image a given viewer may see — and the client-side filter then
-// drops the whole model rather than the image. The bit-coverage slice is what makes the cap
-// safe, which is why the two travel together.
-const slimModelImages = {
-  imagesPerModel: GET_ALL_IMAGES_PER_MODEL_SLIM,
-  biasImageSlice: true,
-} as const;
-
 const modelFeedDefaults = {
   period: MetricTimeframe.Week,
   periodMode: 'published',
@@ -775,7 +765,7 @@ export const getHomeBlockData = async ({
         ownerView: asOwner,
         coverage,
         domain: input.domain,
-        ...slimModelImages,
+        ...SHARED_CACHE_SLIM_IMAGES,
       });
 
       return {
@@ -918,7 +908,7 @@ export const getHomeBlockData = async ({
                 faceBrowsingLevel: sfwBrowsingLevelsFlag,
                 // An auction winner whose latest version has no PG image shows one from an older version.
                 otherVersionImagesLevel: publicBrowsingLevelsFlag,
-                ...slimModelImages,
+                ...SHARED_CACHE_SLIM_IMAGES,
               })
             ).items
           : ([] as GetModelsWithImagesAndModelVersions[]);

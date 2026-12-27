@@ -13,12 +13,10 @@
 //     image visibility statement's text, read from comment-section-route/cases.json (written from the real
 //     assertImageVisibleToViewer);
 //   - transcribed: the visibility statement for a viewer with no owner's view (`{ id, userId: undefined,
-//     isModerator: false, ownerSeesHeld: false, music: false }`: the session text above with each viewer
+//     isModerator: false, ownerSeesHeld: false }`: the session text above with each viewer
 //     fragment in its signed-out shape, signedOutVisibilityStatement), enforceTokenScope's refusal of a
 //     key without MediaRead, the visibility statement's arguments for `{ id, userId, isModerator: false,
-//     ownerSeesHeld: true, music: false }` (every fixture's viewer holds no `music` flag: canSeeSongs
-//     reads it from the user's feature flags, which the app test cannot set without mocking a module
-//     of its own; the statement with the flag on is held by comment-section-route and votable-tags), amIBlockedByUser over the blocked-by list, viewerCanSeeImageMedia
+//     ownerSeesHeld: true }`, amIBlockedByUser over the blocked-by list, viewerCanSeeImageMedia
 //     (no block; the owner or a rating within the domain cap; else managesPostCollection's statement for a
 //     session or a full-scope key and an image in a post), withoutMediaReferences and getRemixSourceIds
 //     (copied from their source), imageResourcesCache's read (an entry, a
@@ -58,8 +56,7 @@ const BLOCKED_BY_FIELD = 'blocked-by-users-2';
 
 // ---- the statements ----------------------------------------------------------------------------------
 
-// assertImageVisibleToViewer's statement, as the comment-section-route golden holds it (music on: no
-// songs clause; off: `AND (i."type" != 'audio' OR i."userId" = $31)`).
+// assertImageVisibleToViewer's statement, as the comment-section-route golden holds it.
 const routeGolden = JSON.parse(
   readFileSync(join(HERE, 'comment-section-route', 'cases.json'), 'utf8')
 );
@@ -68,15 +65,12 @@ const visibilityTexts = routeGolden.statements.filter((s) =>
     '\n    SELECT i.id, i."userId", i."nsfwLevel", i."postId", i.ingestion::text AS ingestion,'
   )
 );
-const visibilityText = (music) => {
-  const found = visibilityTexts.filter((s) => s.includes(`i."type" != 'audio'`) !== music);
-  if (found.length !== 1)
-    throw new Error(`${found.length} visibility statements for music=${music}`);
-  return found[0];
-};
+if (visibilityTexts.length !== 1)
+  throw new Error(`${visibilityTexts.length} visibility statements in comment-section-route`);
+const [visibilityText] = visibilityTexts;
 
 // imageVisibilityConditions' arguments for a session that is not a moderator (ownerSeesHeld true).
-function visibilityStatement(imageId, viewerId, music) {
+function visibilityStatement(imageId, viewerId) {
   const v = viewerId;
   const args = [
     imageId,
@@ -110,15 +104,14 @@ function visibilityStatement(imageId, viewerId, music) {
     60,
     v,
   ];
-  if (!music) args.push(v);
-  return { sql: visibilityText(music), args };
+  return { sql: visibilityText, args };
 }
 
 // The same statement for a viewer whose credential carries no owner's view (ownerOrModeratorViewer(ctx)
 // undefined: an API key that is not a full-scope personal key): `{ id, userId: undefined, isModerator:
-// false, ownerSeesHeld: false, music }`. Each viewer fragment of imageVisibilityConditions takes its
+// false, ownerSeesHeld: false }`. Each viewer fragment of imageVisibilityConditions takes its
 // signed-out shape (no `OR i."userId" = …` owner exception: the report-listed rule, the review hold, acceptable
-// minors, the minor-mature rule, blockedFor, the base-model restriction, the songs clause; the poi rule
+// minors, the minor-mature rule, blockedFor, the base-model restriction; the poi rule
 // without its viewer), and every `userId` it still binds is undefined (null here, as pg sends it).
 const SIGNED_OUT_FRAGMENTS = [
   [
@@ -134,12 +127,10 @@ const SIGNED_OUT_FRAGMENTS = [
   ['>= $26)) OR i."userId" = $27)', '>= $26)))'],
   ['(i."blockedFor" IS NULL OR i."userId" = $28)', '(i."blockedFor" IS NULL)'],
   ['OR NOT i."modelRestricted" OR i."userId" = $30)', 'OR NOT i."modelRestricted")'],
-  [`(i."type" != 'audio' OR i."userId" = $31)`, `i."type" != 'audio'`],
 ];
-function signedOutVisibilityStatement(imageId, music) {
-  let sql = visibilityText(music);
+function signedOutVisibilityStatement(imageId) {
+  let sql = visibilityText;
   for (const [from, to] of SIGNED_OUT_FRAGMENTS) {
-    if (music && from.includes(`'audio'`)) continue;
     const n = sql.split(from).length - 1;
     if (n !== 1) throw new Error(`${n} occurrences of a viewer fragment: ${from}`);
     sql = sql.replace(from, to);
@@ -693,7 +684,6 @@ const fixtures = [
     nsfwLevel: 4,
     viewer: MATURE,
     canViewNsfw: true,
-    music: false,
     blockedBy: [9102],
     meta: {
       prompt: 'a lighthouse at dusk, oil painting',
@@ -736,7 +726,6 @@ const fixtures = [
     nsfwLevel: 8,
     viewer: SFW_ONLY,
     canViewNsfw: true,
-    music: false,
     blockedBy: null,
     meta: {
       prompt: 'portrait of a knight',
@@ -780,7 +769,6 @@ const fixtures = [
     nsfwLevel: 2,
     viewer: MATURE,
     canViewNsfw: false,
-    music: false,
     blockedBy: [],
     meta: { prompt: 'kept private', steps: 20 },
     generationProcess: 'txt2img',
@@ -800,7 +788,6 @@ const fixtures = [
     nsfwLevel: 1,
     viewer: SFW_ONLY,
     canViewNsfw: true,
-    music: false,
     blockedBy: [9105, 9106],
     meta: null,
     generationProcess: 'img2img',
@@ -819,7 +806,6 @@ const fixtures = [
     nsfwLevel: 1,
     viewer: MATURE,
     canViewNsfw: true,
-    music: false,
     blockedBy: [],
     meta: ['not', 'an', 'object'],
     generationProcess: null,
@@ -841,7 +827,6 @@ const fixtures = [
     nsfwLevel: 2,
     viewer: SFW_ONLY,
     canViewNsfw: false,
-    music: false,
     blockedBy: [],
     meta: {
       engine: 'openai',
@@ -876,7 +861,6 @@ const fixtures = [
     nsfwLevel: 1,
     viewer: SFW_ONLY,
     canViewNsfw: true,
-    music: false,
     blockedBy: [9112],
     meta: { prompt: 'a red fox in snow', steps: 25, cfgScale: 5, sampler: 'Euler a' },
     generationProcess: 'txt2img',
@@ -900,7 +884,6 @@ const fixtures = [
     nsfwLevel: 4,
     viewer: MATURE,
     canViewNsfw: true,
-    music: false,
     blockedBy: null,
     meta: { prompt: 'abstract shapes', seed: 42 },
     generationProcess: null,
@@ -924,7 +907,6 @@ const fixtures = [
     nsfwLevel: 1,
     viewer: MATURE,
     canViewNsfw: true,
-    music: false,
     blockedBy: [],
     meta: {
       prompt: 'a castle on a hill, comfy',
@@ -973,7 +955,6 @@ const fixtures = [
     nsfwLevel: 1,
     viewer: SFW_ONLY,
     canViewNsfw: false,
-    music: false,
     blockedBy: null,
     meta: {
       prompt: 'river at dawn',
@@ -998,7 +979,6 @@ const fixtures = [
     nsfwLevel: 2,
     viewer: MATURE,
     canViewNsfw: true,
-    music: false,
     blockedBy: [9115],
     meta: {
       prompt: 'stained glass fox',
@@ -1026,7 +1006,6 @@ const fixtures = [
     nsfwLevel: 8,
     viewer: MATURE,
     canViewNsfw: false,
-    music: false,
     blockedBy: null,
     meta: { prompt: 'my private prompt', steps: 30, sampler: 'Euler' },
     generationProcess: 'txt2img',
@@ -1047,7 +1026,6 @@ const fixtures = [
     nsfwLevel: 1,
     viewer: SFW_ONLY,
     canViewNsfw: true,
-    music: false,
     blockedBy: [9122],
     meta: { prompt: 'a quiet harbour', steps: 20, cfgScale: 4 },
     generationProcess: 'txt2img',
@@ -1069,7 +1047,6 @@ const fixtures = [
     nsfwLevel: 2,
     viewer: MATURE,
     canViewNsfw: false,
-    music: false,
     blockedBy: null,
     meta: { prompt: 'neon alley in rain', steps: 24, seed: 7 },
     generationProcess: 'txt2img',
@@ -1093,7 +1070,6 @@ const fixtures = [
     nsfwLevel: 4,
     viewer: MATURE,
     canViewNsfw: true,
-    music: false,
     blockedBy: null,
     meta: { prompt: 'kept to myself' },
     generationProcess: null,
@@ -1113,7 +1089,6 @@ const fixtures = [
     owner: null,
     viewer: MATURE,
     canViewNsfw: true,
-    music: false,
     blockedBy: null,
     error: 'NOT_FOUND',
   },
@@ -1126,7 +1101,6 @@ const fixtures = [
     owner: null,
     viewer: MATURE,
     canViewNsfw: true,
-    music: false,
     blockedBy: null,
     error: 'FORBIDDEN',
   },
@@ -1141,7 +1115,6 @@ const fixtures = [
     nsfwLevel: 1,
     viewer: SFW_ONLY,
     canViewNsfw: true,
-    music: false,
     blockedBy: null,
     meta: { prompt: 'paper cranes', steps: 18 },
     generationProcess: 'img2img',
@@ -1168,7 +1141,6 @@ const fixtures = [
     nsfwLevel: 8,
     viewer: MATURE,
     canViewNsfw: false,
-    music: false,
     blockedBy: [9139],
     manager: false,
     meta: {
@@ -1217,7 +1189,6 @@ const fixtures = [
     nsfwLevel: 16,
     viewer: MATURE,
     canViewNsfw: false,
-    music: false,
     blockedBy: [],
     manager: true,
     meta: {
@@ -1248,7 +1219,6 @@ const fixtures = [
     postId: null,
     viewer: SFW_ONLY,
     canViewNsfw: false,
-    music: false,
     blockedBy: [],
     meta: {
       prompt: 'a quiet lake',
@@ -1273,7 +1243,6 @@ const fixtures = [
     nsfwLevel: 8,
     viewer: MATURE,
     canViewNsfw: false,
-    music: false,
     blockedBy: [9135],
     manager: false,
     meta: { prompt: 'harbour lights', steps: 18, url: 'https://src.example/h.png', strength: 0.5 },
@@ -1298,7 +1267,6 @@ const fixtures = [
     nsfwLevel: 8,
     viewer: MATURE,
     canViewNsfw: false,
-    music: false,
     blockedBy: null,
     meta: {
       prompt: 'my own capped comfy render',
@@ -1324,7 +1292,6 @@ const fixtures = [
     owner: null,
     viewer: MATURE,
     canViewNsfw: true,
-    music: false,
     blockedBy: [],
     error: 'NOT_FOUND',
   },
@@ -1336,7 +1303,6 @@ const fixtures = [
     nsfwLevel: 1,
     viewer: MATURE,
     canViewNsfw: true,
-    music: false,
     blockedBy: [9110, 9109],
     error: 'NOT_FOUND',
   },
@@ -1364,8 +1330,8 @@ for (const spec of fixtures) {
   if (!ownerView && spec.blockedBy)
     throw new Error(`${spec.name}: no owner block check runs without the owner's view`);
   const vis = ownerView
-    ? visibilityStatement(spec.imageId, VIEWER, spec.music)
-    : signedOutVisibilityStatement(spec.imageId, spec.music);
+    ? visibilityStatement(spec.imageId, VIEWER)
+    : signedOutVisibilityStatement(spec.imageId);
   // enforceTokenScope refuses a key without the procedure's requiredScope before the query runs.
   const refused = spec.error === 'FORBIDDEN';
   const statements = refused
@@ -1505,7 +1471,6 @@ for (const spec of fixtures) {
     credential: credentialOf(spec.credential),
     host: spec.canViewNsfw ? 'blue.example' : 'green.example',
     canViewNsfw: spec.canViewNsfw,
-    music: spec.music,
     request: { input: JSON.stringify({ json: input }) },
     redis: { packed: redis, hiddenPrefs },
     blockedBy: spec.blockedBy,

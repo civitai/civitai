@@ -84,7 +84,7 @@ describe('votePause end', () => {
     await vote(LIMITS);
     await vote(LIMITS);
     expect(await voteLockout(db, 1, NOW, { gate: gateWith(null), limits: limits(LIMITS) })).toEqual(
-      at(60)
+      at(600)
     );
   });
 
@@ -92,23 +92,23 @@ describe('votePause end', () => {
     await vote(LIMITS);
     await vote(LIMITS);
     expect(
-      await voteLockout(db, 1, NOW, { gate: gateWith(at(600)), limits: limits(LIMITS) })
-    ).toEqual(at(600));
+      await voteLockout(db, 1, NOW, { gate: gateWith(at(900)), limits: limits(LIMITS) })
+    ).toEqual(at(900));
     expect(
       await voteLockout(db, 1, NOW, { gate: gateWith(at(5)), limits: limits(LIMITS) })
-    ).toEqual(at(60));
+    ).toEqual(at(600));
   });
 
   it('names the window behind the pause: the ledger window, or the cooldown when it ends later', async () => {
     await vote(LIMITS);
     await vote(LIMITS);
     expect(await votePause(db, 1, NOW, { gate: gateWith(null), limits: limits(LIMITS) })).toEqual({
-      until: at(60),
+      until: at(600),
       windowSeconds: 60,
     });
     expect(
-      await votePause(db, 1, NOW, { gate: gateWith(at(600), 86400), limits: limits(LIMITS) })
-    ).toEqual({ until: at(600), windowSeconds: 86400 });
+      await votePause(db, 1, NOW, { gate: gateWith(at(900), 86400), limits: limits(LIMITS) })
+    ).toEqual({ until: at(900), windowSeconds: 86400 });
   });
 
   it('is null for a player nothing holds back, and follows the live limits', async () => {
@@ -121,7 +121,7 @@ describe('votePause end', () => {
         gate: gateWith(null),
         limits: limits([{ windowSeconds: 60, max: 1 }]),
       })
-    ).toEqual(at(60));
+    ).toEqual(at(600));
   });
 });
 
@@ -135,7 +135,7 @@ describe('the ledger limit behind the Redis gate', () => {
 
     expect((await vote(LIMITS, gate)).status).toBe('recorded');
     expect((await vote(LIMITS, gate)).status).toBe('recorded');
-    expect(await vote(LIMITS, gate)).toEqual({ status: 'limited', until: at(60) });
+    expect(await vote(LIMITS, gate)).toEqual({ status: 'limited', until: at(600) });
   });
 
   it('is not reached by a vote the gate already refused', async () => {
@@ -239,18 +239,16 @@ describe('a pause the player is shown', () => {
     expect(await vote(HOUR, gate, at(22 * 60))).toMatchObject({ status: 'recorded' });
   });
 
-  // The sliding limit as configured: when a pause ends the window holds max - 1 votes, so the next
-  // vote fills it and a new, shorter pause runs until the next-oldest vote leaves.
-  it('starts a new, shorter pause after the next vote at the cap', async () => {
+  it('lasts a full hour from the vote that filled the hour, and leaves a fresh window after it', async () => {
     const { redis, gate, shown } = redisGate();
     await vote(HOUR, undefined, at(-50 * 60));
     await vote(HOUR, undefined, at(-40 * 60));
     await vote(HOUR, undefined, at(-30 * 60));
-    expect(await shown()).toEqual(at(10 * 60));
+    expect(await shown()).toEqual(at(30 * 60));
 
-    redis.clock.now = at(10 * 60).getTime();
-    expect(await vote(HOUR, gate, at(10 * 60))).toMatchObject({ status: 'recorded' });
-    expect(await shown(at(10 * 60))).toEqual(at(20 * 60));
+    redis.clock.now = at(30 * 60).getTime();
+    expect(await vote(HOUR, gate, at(30 * 60))).toMatchObject({ status: 'recorded' });
+    expect(await shown(at(30 * 60))).toBeNull();
   });
 
   it('shows the ledger end when Redis is down', async () => {

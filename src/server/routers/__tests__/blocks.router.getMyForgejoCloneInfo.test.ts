@@ -347,6 +347,7 @@ describe('blocks.getMyForgejoCloneInfo: App Developer Terms gate the token', () 
     const err = await caller.getMyForgejoCloneInfo({ appBlockId: 'ab_1' }).catch((e: unknown) => e);
     expect(err).toMatchObject({ code: 'FORBIDDEN' });
     expect((err as Error).message).toContain('/content/app-developer-terms');
+    expect((err as Error).message).not.toContain('://');
     expect(mockEnsureForgejoIdentity).not.toHaveBeenCalled();
   });
 });

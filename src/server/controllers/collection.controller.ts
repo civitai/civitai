@@ -163,7 +163,6 @@ export const getAllCollectionsInfiniteHandler = async ({
       withMeta,
       browsingLevel,
       showsImage,
-      viewer: ctx.user && { ...ctx.user, isModerator: credentialViews(ctx).asModerator },
     });
 
     // Get Item Counts
@@ -374,7 +373,6 @@ export const saveItemHandler = async ({
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
         impersonatedBy: ctx.impersonatedBy,
-        canUseMusic: ctx.features?.music,
         folderAccess: folderAccessFrom(ctx),
         ownerView: credentialViews(ctx).asOwner,
       },
@@ -467,7 +465,6 @@ export const bulkSaveItemsHandler = async ({
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
         impersonatedBy: ctx.impersonatedBy,
-        canUseMusic: ctx.features?.music,
         folderAccess: folderAccessFrom(ctx),
         ownerView: credentialViews(ctx).asOwner,
       },
@@ -512,7 +509,6 @@ export const upsertCollectionHandler = async ({
         isModerator: user.isModerator,
         asModerator: actsAsModerator(ctx),
         isMember: isMemberSessionTier(user.tier),
-        canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
         csamReview: !!ctx.features?.csamReports,
       },
@@ -566,7 +562,6 @@ export const updateCollectionCoverImageHandler = async ({
         userId: user.id,
         isModerator: user.isModerator,
         asModerator: actsAsModerator(ctx),
-        canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
       },
     });
@@ -846,7 +841,6 @@ export const addSimpleImagePostHandler = async ({
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
         impersonatedBy: ctx.impersonatedBy,
-        canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
       },
       permissions,

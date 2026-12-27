@@ -11,8 +11,6 @@ import type * as ModelUtilsMod from '~/components/Model/model.utils';
 import type * as ReviewUtilsMod from '~/components/ResourceReview/resourceReview.utils';
 import type * as TrpcMod from '~/utils/trpc';
 import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
-import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
-import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { MyImagesSection } from './MyImagesSection';
 import { UNTITLED_SONG } from '~/components/Music/SongCard';
 import { songCardHeightForWidth } from '~/components/Music/song-card.constants';
@@ -27,7 +25,6 @@ import { ShowcaseSection } from './ShowcaseSection';
 const h = vi.hoisted(() => ({
   items: [] as any[],
   renderBody: false,
-  flags: {} as Record<string, boolean>,
   audioCount: 1,
   songQueries: [] as (boolean | undefined)[],
   imageFilters: [] as { types?: unknown }[],
@@ -167,7 +164,6 @@ const sections = [
     name: 'MusicSection',
     Section: MusicSection,
     item: { id: 1, type: 'audio' },
-    flags: { music: true },
   },
 ];
 
@@ -175,13 +171,11 @@ let providerCount = 0;
 // A fresh provider id per mount keeps one test's cached size from leaking into the next.
 const mount = (Section: React.ComponentType<any>, providerId: string, top: number, u = user) =>
   renderWithProviders(
-    <FeatureFlagsProvider flags={h.flags as FeatureAccess}>
-      <IntersectionObserverProvider id={providerId}>
-        <div data-testid="host" style={{ position: 'absolute', top, left: 0, width: 600 }}>
-          <Section user={u} />
-        </div>
-      </IntersectionObserverProvider>
-    </FeatureFlagsProvider>
+    <IntersectionObserverProvider id={providerId}>
+      <div data-testid="host" style={{ position: 'absolute', top, left: 0, width: 600 }}>
+        <Section user={u} />
+      </div>
+    </IntersectionObserverProvider>
   );
 
 const host = () => document.querySelector<HTMLElement>('[data-testid="host"]')!;
@@ -190,7 +184,6 @@ const settle = () => new Promise((r) => setTimeout(r, 300));
 beforeEach(() => {
   h.items = [];
   h.renderBody = false;
-  h.flags = {};
   h.audioCount = 1;
   h.songQueries = [];
   h.imageFilters = [];
@@ -217,11 +210,7 @@ async function visitThenReturn(
   await mount(Section, providerId, 20000, returnUser);
 }
 
-describe.each(sections)('$name', ({ Section, item, flags }) => {
-  beforeEach(() => {
-    h.flags = flags ?? {};
-  });
-
+describe.each(sections)('$name', ({ Section, item }) => {
   test('a section that was scrolled away earlier still mounts its observed wrapper, then loads on return', async () => {
     await visitThenReturn(Section, [item], [item]);
     await expect.poll(() => host().firstElementChild, { timeout: 2000 }).not.toBeNull();
@@ -304,16 +293,7 @@ describe.each([
 });
 
 describe('MusicSection', () => {
-  test('renders nothing and reads no songs without the music flag', async () => {
-    h.items = [{ id: 1, type: 'audio' }];
-    await mount(MusicSection, `music-off-${providerCount++}`, 0);
-    await settle();
-    expect(host().firstElementChild).toBeNull();
-    expect(h.songQueries.some(Boolean)).toBe(false);
-  });
-
   test('renders nothing and reads no songs for a creator with none', async () => {
-    h.flags = { music: true };
     h.audioCount = 0;
     h.items = [{ id: 1, type: 'audio' }];
     await mount(MusicSection, `music-none-${providerCount++}`, 0);
@@ -323,7 +303,6 @@ describe('MusicSection', () => {
   });
 
   test("shows one row of the creator's newest songs, with View all songs to the Music tab", async () => {
-    h.flags = { music: true };
     h.renderBody = true;
     h.items = Array.from({ length: 3 }, (_, i) => ({ id: i + 1, type: 'audio', user: user }));
     const screen = await mount(MusicSection, `music-body-${providerCount++}`, 0);
@@ -345,7 +324,6 @@ describe('MusicSection', () => {
   });
 
   test('waits for the overview, then shows the songs', async () => {
-    h.flags = { music: true };
     h.renderBody = true;
     h.items = [{ id: 1, type: 'audio', user: user }];
     let release!: () => void;

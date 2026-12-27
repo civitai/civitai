@@ -145,17 +145,10 @@ describe('a song rating dispute', () => {
 });
 
 describe('ratingDisputeEnabled', () => {
-  it('needs the music flag beside ratingDispute for a song', () => {
-    expect(ratingDisputeEnabled({ ratingDispute: true, music: true }, 'Song')).toBe(true);
-    expect(ratingDisputeEnabled({ ratingDispute: true, music: false }, 'Song')).toBe(false);
-    expect(ratingDisputeEnabled({ ratingDispute: false, music: true }, 'Song')).toBe(false);
-  });
-
-  it('leaves every other type on its own flag alone', () => {
-    expect(ratingDisputeEnabled({ ratingDispute: true, music: false }, 'Post')).toBe(true);
-    expect(ratingDisputeEnabled({ articleRatingDispute: true, music: false }, 'Article')).toBe(
-      true
-    );
-    expect(ratingDisputeEnabled({ ratingDispute: false, music: true }, 'Post')).toBe(false);
+  it('puts a song on ratingDispute and an article on its own flag', () => {
+    expect(ratingDisputeEnabled({ ratingDispute: true }, 'Song')).toBe(true);
+    expect(ratingDisputeEnabled({ ratingDispute: false }, 'Song')).toBe(false);
+    expect(ratingDisputeEnabled({ articleRatingDispute: true }, 'Article')).toBe(true);
+    expect(ratingDisputeEnabled({ ratingDispute: true }, 'Article')).toBe(false);
   });
 });

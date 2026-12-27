@@ -565,8 +565,7 @@ describe('mediaVisibleImageIds', () => {
       {},
       { OTHER: false, SELF: true, MOD: true },
     ],
-    // Signed-in viewers here hold no `music` flag.
-    ['that is a song', { image: { type: `'audio'` } }, {}, { OTHER: false, SELF: true, MOD: true }],
+    ['that is a song', { image: { type: `'audio'` } }, {}, { OTHER: true, SELF: true, MOD: true }],
     [
       'rated above the domain',
       { image: { '"nsfwLevel"': '4' } },

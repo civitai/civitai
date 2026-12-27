@@ -68,7 +68,6 @@ type generationDataFixture struct {
 	} `json:"credential"`
 	Host        string `json:"host"`
 	CanViewNsfw bool   `json:"canViewNsfw"`
-	Music       bool   `json:"music"`
 	Request     struct {
 		Input string `json:"input"`
 	} `json:"request"`
@@ -344,7 +343,7 @@ func (d *generationDataDB) resources(args []any) (*testkit.Rows, error) {
 }
 
 // generationDataServer is a server with the route on over the fixture's cache entries, blocked-by list
-// and replica rows, the viewer's music flag the fixture's.
+// and replica rows.
 func generationDataServer(t *testing.T, reg *prometheus.Registry, fx generationDataFixture) (*Server, *testkit.Redis, *proxyRecorder, *generationDataDB) {
 	t.Helper()
 	rdb := testkit.NewRedis()
@@ -376,7 +375,6 @@ func generationDataServer(t *testing.T, reg *prometheus.Registry, fx generationD
 		AllowedOrigins:      allowed,
 		Fallback:            up,
 		Resolver:            &auth.Resolver{},
-		Music:               &stubUserFlag{on: fx.Music},
 		Hosts:               generationDataHosts,
 		ServeGenerationData: true,
 		WriteDevalue:        true,
@@ -565,12 +563,6 @@ func checkGenerationDataGolden(t *testing.T, fx generationDataFixture, origin st
 		}
 		if after := homeBlockCacheState(rdb); after != before {
 			t.Errorf("%s: the cache changed:\n before %s\n after  %s", f.name, before, after)
-		}
-		// The music flag decides the visibility statement (every fixture holds it off; the
-		// statement with it on is held by the comment-section-route and votable-tags goldens):
-		// read once, for this viewer.
-		if flag := s.Music.(*stubUserFlag); len(flag.calls) != 1 || flag.calls[0].entityID != strconv.Itoa(fx.Viewer.ID) {
-			t.Errorf("%s: music flag reads %+v, want one for %d", f.name, flag.calls, fx.Viewer.ID)
 		}
 		for _, st := range fx.Statements {
 			if db.used[st.Name] != 1 {

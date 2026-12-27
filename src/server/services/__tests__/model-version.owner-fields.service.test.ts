@@ -596,3 +596,31 @@ describe('upsertModelVersion — moderation log for text edits', () => {
     expect(names(resaved)).toHaveLength(0);
   });
 });
+
+describe('upsertModelVersion — a new version stores its trained words, never NULL', () => {
+  const created = async (input: Record<string, unknown>) => {
+    seedExisting();
+    dbMock.dbWrite.modelVersion.findMany.mockResolvedValue([] as never);
+    mockTx.modelVersion.create.mockResolvedValue({ id: VERSION_ID + 1, modelId: MODEL_ID });
+    await upsertModelVersion({
+      modelId: MODEL_ID,
+      name: 'v2',
+      baseModel: 'SD 1.5',
+      isModerator: false,
+      ...input,
+    } as never);
+    return mockTx.modelVersion.create.mock.calls[0]?.[0]?.data;
+  };
+
+  // The input field is optional and the column has no default, so leaving it out stored NULL.
+  it('stores an empty list for a create that leaves trainedWords out', async () => {
+    expect((await created({})).trainedWords).toEqual([]);
+  });
+
+  it('stores the words a create sends', async () => {
+    expect((await created({ trainedWords: ['alpha', 'beta'] })).trainedWords).toEqual([
+      'alpha',
+      'beta',
+    ]);
+  });
+});

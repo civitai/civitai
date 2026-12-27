@@ -104,7 +104,6 @@ export const shouldDisplayUserNullState = ({
   userWithProfile,
   showcaseSections = [],
   withRecentSection = false,
-  withMusicSection = false,
   withFoldersSection = false,
   folderCount,
 }: {
@@ -114,8 +113,6 @@ export const shouldDisplayUserNullState = ({
   showcaseSections?: ShowcaseSectionSchema[];
   /** Only when the viewer has the `profileRedesign` flag: otherwise it renders nothing. */
   withRecentSection?: boolean;
-  /** Only when the viewer has the `music` flag: otherwise it renders nothing. */
-  withMusicSection?: boolean;
   /** Only when the viewer has the `profileRedesign` and `profileFolders` flags. */
   withFoldersSection?: boolean;
   /** The folders the Folders section would show; undefined until they load, like `overview`. */
@@ -126,10 +123,7 @@ export const shouldDisplayUserNullState = ({
     []) as ProfileSectionSchema[];
 
   const sections = getAllAvailableProfileSections(userSections, showcaseSections).filter(
-    (s) =>
-      (withRecentSection || s.key !== 'recent') &&
-      (withMusicSection || s.key !== 'music') &&
-      (withFoldersSection || s.key !== 'folders')
+    (s) => (withRecentSection || s.key !== 'recent') && (withFoldersSection || s.key !== 'folders')
   );
   const sectionEnabled = sections.find((s) => s.enabled);
 

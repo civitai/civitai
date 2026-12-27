@@ -4,7 +4,6 @@ import * as z from 'zod';
 import dayjs from '~/shared/utils/dayjs';
 import type { DownloadHistoryItem } from '~/server/services/download.service';
 import type { ModelType } from '~/shared/utils/prisma/enums';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import { parseStringArray } from '~/utils/query-string-helpers';
 
 // Period options for time-based filtering
@@ -148,7 +147,7 @@ export function getAvailableFilterOptions(downloads: DownloadHistoryItem[]) {
   const modelTypes = new Set<ModelType>();
   const fileTypes = new Set<string>();
   const formats = new Set<string>();
-  const baseModels = new Set<BaseModel>();
+  const baseModels = new Set<string>();
 
   for (const download of downloads) {
     modelTypes.add(download.modelVersion.model.type);

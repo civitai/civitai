@@ -537,13 +537,12 @@ describe('collections search index covers from a banner-only Article item', () =
   });
 });
 
-// The index is read by everyone, and no one without the music flag sees a song.
 describe('collections search index songs', () => {
-  it('drops a song cover, falling through to the item covers', async () => {
-    expect(await pull(9001)).toMatchObject({ cover: null, itemCovers: [9012] });
+  it('keeps a song cover', async () => {
+    expect(await pull(9001)).toMatchObject({ cover: 9011, itemCovers: [] });
   });
 
-  it('takes no song item as a cover', async () => {
-    expect(await pull(9002)).toMatchObject({ cover: null, itemCovers: [] });
+  it('takes a song item as a cover', async () => {
+    expect(await pull(9002)).toMatchObject({ cover: null, itemCovers: [9011] });
   });
 });

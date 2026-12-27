@@ -122,22 +122,14 @@ describe('the sub-navigation gear on /music', () => {
     );
   }
 
-  test('offers "Customize this page" with music on', async () => {
-    renderSubNav({ music: true });
+  test('offers "Customize this page"', async () => {
+    renderSubNav({});
     await userEvent.click(page.getByRole('button', { name: 'Customize page and navigation' }));
     await expect.element(page.getByRole('menuitem', { name: 'Customize this page' })).toBeVisible();
   });
 
-  test('with music off the gear only customizes navigation', async () => {
-    renderSubNav({});
-    await expect.element(page.getByRole('button', { name: 'Customize navigation' })).toBeVisible();
-    expect(
-      page.getByRole('button', { name: 'Customize page and navigation' }).elements()
-    ).toHaveLength(0);
-  });
-
   test('signed out there is no gear', async () => {
-    renderSubNav({ music: true }, false);
+    renderSubNav({}, false);
     await expect.element(page.getByRole('link').first()).toBeInTheDocument();
     expect(page.getByRole('button', { name: /^Customize/ }).elements()).toHaveLength(0);
   });

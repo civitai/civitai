@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isBaseModelGenerationSupported } from '@civitai/shared/basemodel.constants';
+import { isSupported } from '@civitai/shared/basemodel2';
 import { ModelType } from '~/shared/utils/prisma/enums';
 import { generationHub } from '../hub.graph';
 import { normalizeSelection } from '../base-model';
@@ -14,7 +14,7 @@ const EXT = {
 
 describe('Chroma does not accept embeddings', () => {
   it('refuses a TextualInversion but keeps every other addon type', () => {
-    expect(isBaseModelGenerationSupported('Chroma', ModelType.TextualInversion)).toBe(false);
+    expect(isSupported('Chroma', 'generation', ModelType.TextualInversion)).toBe(false);
     for (const t of [
       ModelType.Checkpoint,
       ModelType.LORA,
@@ -22,11 +22,11 @@ describe('Chroma does not accept embeddings', () => {
       ModelType.LoCon,
       ModelType.VAE,
     ]) {
-      expect(isBaseModelGenerationSupported('Chroma', t), t).toBe(true);
+      expect(isSupported('Chroma', 'generation', t), t).toBe(true);
     }
   });
 
-  // 🔴 THE HALF THAT MATTERS. Narrowing the constants alone once left a selected TI in the
+  // 🔴 THE HALF THAT MATTERS. Narrowing the catalogue alone once left a selected TI in the
   // form as a value the output refused and nothing could clear. `resourcesDef`'s `correct`
   // is what makes it recoverable — it drops the resource and says why, rather than wedging.
   it('corrects a stored Chroma TextualInversion out of the form instead of wedging', () => {

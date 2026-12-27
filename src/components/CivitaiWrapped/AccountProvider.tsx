@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { authProxy } from '~/utils/auth-proxy';
 import { useSession } from '~/providers/SessionProvider';
 import { handleSignOut } from '~/utils/auth-helpers';
+import { clearBuzzBalance } from '~/components/Buzz/buzz-balance-reuse';
 import { getLoginLink } from '~/utils/login-helpers';
 import { markAddAccountFlow } from '~/components/Onboarding/new-account-notice';
 import { useRouter } from 'next/router';
@@ -290,12 +291,15 @@ export const AccountProvider = ({ children }: { children: ReactNode }) => {
   // status, mints the session (stamped impersonatedBy), and sets the cookie; we just reload as that user.
   const impersonate = async (userId: number) => {
     await authProxy.impersonate(userId); // throws with the proxy's message on failure
+    // The stored Buzz balance (`buzzBalanceReuse`) belongs to the session that is ending.
+    clearBuzzBalance();
     window.location.reload(); // re-resolve the current page as the impersonated user — keep the mod's place
   };
 
   // Exit impersonation — the hub reads `impersonatedBy` off the current session token and re-mints the mod's.
   const exitImpersonation = async () => {
     await authProxy.exitImpersonation();
+    clearBuzzBalance();
     window.location.reload(); // re-resolve in place as the moderator
   };
 

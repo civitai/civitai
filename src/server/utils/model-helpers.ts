@@ -260,7 +260,7 @@ const quantQualityRank: Record<ModelFileQuantType, number> = {
  * Sorts files by quality (best quality first), per fpQualityRank / quantQualityRank.
  * Full size > pruned size
  */
-function sortByQuality<T extends FileFormatType>(files: T[]): T[] {
+export function sortByQuality<T extends FileFormatType>(files: T[]): T[] {
   return [...files].sort((a, b) => {
     const metaA = a.metadata ?? {};
     const metaB = b.metadata ?? {};

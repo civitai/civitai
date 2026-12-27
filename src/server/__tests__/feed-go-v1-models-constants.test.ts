@@ -12,7 +12,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { matureRestrictedBaseModels } from '~/shared/constants/basemodel.constants';
+import { matureRestrictedBaseModels } from '@civitai/shared/basemodel2';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 
 const GO_CONSTANTS = join(process.cwd(), 'apps/feed-go/internal/v1models/constants.go');
@@ -53,13 +53,14 @@ describe('feed-go v1models constants', () => {
     );
   });
 
-  it('lists exactly nonCommercialBaseModels, in order', async () => {
+  // The Go order is the bind order its golden fixtures froze; `= ANY` gives it no meaning.
+  it('lists exactly nonCommercialBaseModels', async () => {
     const { nonCommercialBaseModels } = await import('~/server/common/constants');
     const src = readFileSync(GO_CONSTANTS, 'utf8');
     const start = src.indexOf('var nonCommercialBaseModels');
     const block = src.slice(start, src.indexOf('\n}\n', start));
     const goNames = [...block.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
     expect(goNames.length).toBeGreaterThan(0);
-    expect(goNames).toEqual([...nonCommercialBaseModels]);
+    expect([...goNames].sort()).toEqual([...nonCommercialBaseModels].sort());
   });
 });

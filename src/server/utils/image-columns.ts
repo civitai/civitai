@@ -50,7 +50,7 @@ export const stillMediaTypeSchema = z
 
 /**
  * {@link pickClientImageColumns} for a cover or profile picture insert, refusing a song for every
- * caller: only `createImage` stores one, behind the music flag, and a row inserted here would skip it.
+ * caller: only `createImage` stores one, and a row inserted here would skip it.
  */
 export function pickClientStillImageColumns<T extends { type?: unknown }>(image: T) {
   if (image.type === MediaType.audio)

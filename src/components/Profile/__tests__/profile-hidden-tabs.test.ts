@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { applyHiddenProfileTabs } from '~/components/Profile/profile-hidden-tabs';
+import {
+  applyHiddenProfileTabs,
+  hideEmptyProfileTabs,
+} from '~/components/Profile/profile-hidden-tabs';
 
 const tabs = {
   '[username]': { disabled: false },
@@ -63,5 +66,30 @@ describe('applyHiddenProfileTabs', () => {
       { hiddenTabs: ['images'], viewerSeesAll: false, enabled: true }
     );
     expect(visibleKeys(result)).toEqual(['[username]', 'shop']);
+  });
+});
+
+describe('hideEmptyProfileTabs', () => {
+  const counted = {
+    '[username]': { disabled: false },
+    folders: { disabled: false, count: 0 },
+    models: { disabled: false, count: 3 },
+    images: { disabled: false, count: 0 },
+    shop: { disabled: false },
+  };
+
+  it('drops empty content tabs from a visitor’s nav, keeping Overview, Shop and non-empty tabs', () => {
+    const result = hideEmptyProfileTabs(counted, { viewerSeesAll: false, enabled: true });
+    expect(visibleKeys(result)).toEqual(['[username]', 'models', 'shop']);
+  });
+
+  it('shows the owner (or a moderator) their empty tabs', () => {
+    const result = hideEmptyProfileTabs(counted, { viewerSeesAll: true, enabled: true });
+    expect(visibleKeys(result)).toEqual(Object.keys(counted));
+  });
+
+  it('hides nothing before the counts load or with the flag off', () => {
+    const result = hideEmptyProfileTabs(counted, { viewerSeesAll: false, enabled: false });
+    expect(visibleKeys(result)).toEqual(Object.keys(counted));
   });
 });

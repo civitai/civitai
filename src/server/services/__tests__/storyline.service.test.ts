@@ -4664,6 +4664,8 @@ describe('title moderation', () => {
       await updateStoryline({ id: 10, status: 'Complete', userId: OWNER });
       expect(scanEntityInBackground).not.toHaveBeenCalled();
       await updateStoryline({ id: 10, title: 'New', userId: OWNER });
+      // The row goes back to the browser, which never gets the check's finding.
+      expect(w.storyline.update.mock.lastCall?.[0].select?.minorByScan).toBe(false);
       expect(scanEntityInBackground.mock.calls).toEqual([
         [{ entityType: 'Storyline', entityId: 10 }],
       ]);
@@ -4883,6 +4885,25 @@ describe('a storyline the title scan holds as about a minor', () => {
       const asReader = await getStoryline({ id: 10, viewer: { id: STRANGER }, browsingLevel: ALL });
       expect(asReader).toMatchObject({ maxNsfwLevel: ceiling, ownerMaxNsfwLevel: null });
 
+      const asModerator = await getStoryline({
+        id: 10,
+        viewer: { id: STRANGER, isModerator: true },
+        browsingLevel: ALL,
+      });
+      for (const manager of [asOwner, asModerator])
+        expect(manager).toHaveProperty('limitedByTitle', minorByScan);
+      expect(asReader).not.toHaveProperty('limitedByTitle');
+      r.storyline.findUnique.mockResolvedValue({
+        ...storylineRow({ maxNsfwLevel: NsfwLevel.X, minorByScan }),
+        collaborators: [
+          { acceptedAt: new Date(), user: { id: COLLABORATOR, username: 'c', ...notBanned } },
+        ],
+      } as never);
+      for (const viewer of [{ id: COLLABORATOR }, undefined])
+        expect(await getStoryline({ id: 10, viewer, browsingLevel: ALL })).not.toHaveProperty(
+          'limitedByTitle'
+        );
+
       // The cast counts only chapters under the ceiling: its mask is a bound value.
       const castMask = ceiling * 2 - 1;
       const counted = r.$queryRaw.mock.calls.find(([s]) =>
@@ -4976,6 +4997,28 @@ describe('the title scan’s minor finding, beyond the scan', () => {
       for (const field of ['minorByScan', 'nsfwLevel', 'moderatorNsfwLevel'])
         expect(storyline).not.toHaveProperty(field);
       expect(storyline.maxNsfwLevel).toBe(ceiling);
+    }
+  );
+
+  it.each([
+    [NsfwLevel.PG, false],
+    [NsfwLevel.PG13, true],
+  ])(
+    'tells the owner the title limits a %s ceiling only if it holds it to PG-13',
+    async (own, limited) => {
+      r.storyline.findUnique.mockResolvedValue({
+        ...storylineRow({ maxNsfwLevel: own, minorByScan: true }),
+        collaborators: [],
+      } as never);
+      r.$queryRaw.mockResolvedValue([] as never);
+      r.user.findMany.mockResolvedValue([] as never);
+      r.post.findMany.mockResolvedValue([] as never);
+      const asOwner = await getStoryline({
+        id: 10,
+        viewer: { id: OWNER },
+        browsingLevel: NsfwLevel.PG,
+      });
+      expect(asOwner).toMatchObject({ maxNsfwLevel: own, limitedByTitle: limited });
     }
   );
 

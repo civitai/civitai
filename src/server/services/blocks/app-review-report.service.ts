@@ -1,7 +1,12 @@
+import type { AgentReviewImpersonationState } from '~/shared/utils/agent-review-approve-gate';
 import semver from 'semver';
 import type { AppReviewAgentReport } from '@prisma/client';
 import { dbRead } from '~/server/db/client';
-import { agentReportSectionsOkSql } from '~/server/services/blocks/agent-report-sql';
+import {
+  agentReportImpersonationSql,
+  agentReportSectionsOkSql,
+  agentReportSeveritiesSql,
+} from '~/server/services/blocks/agent-report-sql';
 import {
   agentReviewLaneFor,
   type ConnectCivitaiChecksView,
@@ -65,7 +70,7 @@ export const AGENT_REPORT_LIST_LIMIT = 50;
 
 /**
  * Every run for a review (publish request), newest first, in the report picker's shape: enough
- * to tell the runs apart (model, status, when, cost), none of the report content.
+ * to tell the runs apart (model, status, when, cost), and what the approve gate reads.
  */
 export async function listAgentReports(publishRequestId: string): Promise<AgentReportListItem[]> {
   if (!publishRequestId) return [];
@@ -73,7 +78,9 @@ export async function listAgentReports(publishRequestId: string): Promise<AgentR
     (Omit<AgentReportListItem, 'costUsd'> & { costUsd: unknown })[]
   >`
     SELECT r.id, r.model, r.status, r.started_at AS "startedAt", r.completed_at AS "completedAt",
-           r.cost_usd AS "costUsd", ${agentReportSectionsOkSql} AS "sectionsOk"
+           r.cost_usd AS "costUsd", ${agentReportSectionsOkSql} AS "sectionsOk",
+           ${agentReportSeveritiesSql} AS "severities",
+           ${agentReportImpersonationSql} AS "impersonation"
     FROM app_review_agent_reports r
     WHERE r.publish_request_id = ${publishRequestId}
     ORDER BY r.started_at DESC
@@ -89,6 +96,8 @@ export type AgentReportListItem = {
   completedAt: Date | null;
   costUsd: number | null;
   sectionsOk: boolean;
+  severities: (string | null)[];
+  impersonation: AgentReviewImpersonationState | null;
 };
 
 /** A report row, plus (connect lane only) what Civitai checked itself. */

@@ -118,6 +118,7 @@ const state = (over: Partial<FileState> = {}): FileState => ({
   pickle: 'Success',
   virus: 'Success',
   raw: 'r0',
+  unread: true,
   scanRequestedAt: '2026-01-01T00:00:00.000Z',
   ...over,
 });
@@ -136,7 +137,8 @@ describe('reading a submitted file back', () => {
     ['danger', state({ pickle: 'Danger' })],
     ['danger', state({ virus: 'Danger' })],
     ['error', state({ pickle: 'Error' })],
-    ['clean', state({ raw: 'r1' })],
+    ['clean', state({ raw: 'r1', unread: false })],
+    ['unread', state({ raw: 'r1' })],
     ['scan-failed', state({ scanRequestedAt: '2026-01-01T00:05:00.000Z' })],
     ['changed', state({ pickle: 'Pending' })],
     ['changed', undefined],

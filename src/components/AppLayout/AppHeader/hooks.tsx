@@ -234,7 +234,7 @@ export function useGetMenuItems(): UserMenuItemGroup[] {
         {
           id: 'liked-songs',
           href: `/collections/${likedSongsCollection?.id}`,
-          visible: !!likedSongsCollection && (!!features.music || !!currentUser?.isModerator),
+          visible: !!likedSongsCollection,
           icon: IconHeart,
           color: theme.colors.pink[getPrimaryShade(theme, colorScheme ?? 'dark')],
           label: 'Liked Songs',

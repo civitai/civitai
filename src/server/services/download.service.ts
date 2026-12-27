@@ -6,7 +6,6 @@ import type { HideDownloadInput } from '~/server/schema/download.schema';
 import { imagesForModelVersionsCache } from '~/server/services/image.service';
 import { getUserSettings, setUserSetting } from '~/server/services/user.service';
 import type { MediaType, ModelType } from '~/shared/utils/prisma/enums';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import type { ImageMetadata, VideoMetadata } from '~/server/schema/media.schema';
 
 type FileMetadata = {
@@ -20,7 +19,7 @@ export type DownloadHistoryItem = {
   modelVersion: {
     id: number;
     name: string;
-    baseModel: BaseModel;
+    baseModel: string;
     model: {
       id: number;
       name: string;
@@ -208,7 +207,7 @@ export const getUserDownloads = async ({
       modelVersion: {
         id: dh.modelVersionId,
         name: version.name,
-        baseModel: version.baseModel as BaseModel,
+        baseModel: version.baseModel,
         model: {
           id: version.model.id,
           name: version.model.name,

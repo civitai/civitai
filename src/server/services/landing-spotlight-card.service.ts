@@ -226,13 +226,11 @@ const byPosition = [{ position: 'asc' }, { id: 'asc' }] as const satisfies objec
 /**
  * A surface's spotlight cards as every viewer sees them: no viewer or domain in the key, since every
  * card is PG and its site links resolve on the viewer's domain. Fails open to [].
- * `music` is the viewer's music flag: /music is still behind it, so its hero is too.
  */
 export async function getSpotlightCards(
-  { surface, music }: { surface: Surface; music: boolean },
+  { surface }: { surface: Surface },
   db: Db = dbRead
 ): Promise<SpotlightCardItem[]> {
-  if (surface === 'Music' && !music) return [];
   return readSpotlight(surface, async () => {
     const cards = await db.landingSpotlightCard.findMany({
       where: { surface, enabled: true },

@@ -5,8 +5,8 @@ const MusicPlayerMount = dynamic(() => import('~/components/MusicPlayer/MusicPla
 });
 
 /**
- * The global player's place in the site chrome. Its code loads only while `enabled` (the `music`
- * flag), so pages without it pay nothing; turning it off closes an active player.
+ * The global player's place in the site chrome. Its code loads only while `enabled`; turning it off
+ * closes an active player.
  */
 export function MusicPlayerSlot({ enabled }: { enabled: boolean }) {
   return enabled ? <MusicPlayerMount /> : null;

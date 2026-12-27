@@ -127,11 +127,14 @@ export function useSemanticImageFeed(
   });
   const { data, ...rest } = videos ? videoSearch : imageSearch;
 
-  const { items } = useFeedImageItems(data?.pages, { isRefetching: rest.isRefetching });
+  const { items, loadingPreferences } = useFeedImageItems(data?.pages, {
+    isRefetching: rest.isRefetching,
+  });
 
   return {
     ...rest,
     images: items,
+    isLoading: rest.isLoading || loadingPreferences,
     correctedQuery: data?.pages[0]?.correctedQuery,
     serverRefusal: pageRefusal(data?.pages[0], rest.isPlaceholderData),
   };
@@ -158,10 +161,13 @@ export function useSearchUploadFeed(input: ImageSearchUploadSearchInput | undefi
       trpc: { abortOnUnmount: true },
     }
   );
-  const { items } = useFeedImageItems(data?.pages, { isRefetching: rest.isRefetching });
+  const { items, loadingPreferences } = useFeedImageItems(data?.pages, {
+    isRefetching: rest.isRefetching,
+  });
   return {
     ...rest,
     images: items,
+    isLoading: rest.isLoading || loadingPreferences,
     serverRefusal: pageRefusal(data?.pages[0]),
     uploadRefusal: pageUploadRefusal(data?.pages[0]),
   };

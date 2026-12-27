@@ -4,7 +4,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as DbLagHelpers from '~/server/db/db-lag-helpers';
 import type * as Caches from '~/server/redis/caches';
-import type * as FeatureFlags from '~/server/services/feature-flags.service';
 import type * as ImageService from '~/server/services/image.service';
 import type * as UrlOwnership from '~/server/services/image-url-ownership';
 import type * as Orchestrator from '~/server/services/orchestrator/orchestrator.service';
@@ -18,15 +17,10 @@ import type { SessionUser } from '~/types/session';
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 const mocks = vi.hoisted(() => ({
-  music: true,
   deleteImages: vi.fn(),
   createImageIngestionRequest: vi.fn(),
 }));
 
-vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlags>()),
-  getFeatureFlagsLazy: () => ({ music: mocks.music }),
-}));
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageService>()),
   deleteImages: mocks.deleteImages,
@@ -148,7 +142,6 @@ afterAll(() => db.close());
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  mocks.music = true;
   mocks.createImageIngestionRequest.mockResolvedValue({
     data: { id: 'wf-cover' },
     useImageScanning: false,
@@ -301,13 +294,6 @@ describe('setSongCover', () => {
       code: 'BAD_REQUEST',
     });
 
-    expect(await rows('id <> $1', [SONG])).toEqual([]);
-  });
-
-  it('refuses a user without the music flag', async () => {
-    mocks.music = false;
-
-    await expect(setCover(owner)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(await rows('id <> $1', [SONG])).toEqual([]);
   });
 

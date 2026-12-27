@@ -58,6 +58,9 @@ type RawImage struct {
 	// CursorNull: the cursor column was NULL (only an index-ordered query's, ImagesQuery.IndexOrder,
 	// can be: `i."index"` is nullable).
 	CursorNull bool `json:"cursorNull,omitempty"`
+	// CursorText is a text cursor column's value (Built.TextCursor: an owner media tab page's
+	// `CONCAT(i."sortAt", '|', i."id")`); CursorID is then 0.
+	CursorText string `json:"cursorText,omitempty"`
 	// Collection is the row's collection item columns: set exactly on a collection page's rows
 	// (ImagesQuery.CollectionID), nil on every other query's.
 	Collection *CollectionItem `json:"collection,omitempty"`
@@ -127,7 +130,7 @@ func FetchRows(ctx context.Context, db Querier, cache *QueryCache, b Built) ([]R
 	if err != nil {
 		return onError(err)
 	}
-	out, err := scanRows(rows, b.Collection)
+	out, err := scanRows(rows, b.Collection, b.TextCursor)
 	if err != nil {
 		return onError(err)
 	}
@@ -148,20 +151,25 @@ func FetchRows(ctx context.Context, db Querier, cache *QueryCache, b Built) ([]R
 }
 
 // scanRows reads the page query's rows. collection: the query selects the three collection item
-// columns after "cursorId" (Built.Collection).
-func scanRows(rows pgx.Rows, collection bool) ([]RawImage, error) {
+// columns after "cursorId" (Built.Collection). textCursor: "cursorId" is text (Built.TextCursor).
+func scanRows(rows pgx.Rows, collection, textCursor bool) ([]RawImage, error) {
 	defer rows.Close()
 	var out []RawImage
 	for rows.Next() {
 		var r RawImage
 		var remix, meta []byte
 		var cursorID *int
+		var cursorText *string
+		var cursorDest any = &cursorID
+		if textCursor {
+			cursorDest = &cursorText
+		}
 		dest := []any{
 			&r.ID, &r.Name, &r.URL, &r.NsfwLevel, &r.Width, &r.Height, &r.Hash, &r.HideMeta, &r.HasMeta,
 			&r.HasPositivePrompt, &r.OnSite, &remix, &r.CreatedAt, &r.SortAt, &r.MimeType, &r.Type, &meta,
 			&r.Ingestion, &r.BlockedFor, &r.ScannedAt, &r.NeedsReview, &r.UserID, &r.PostID, &r.PostTitle,
 			&r.Index, &r.PublishedAt, &r.UnpublishedAt, &r.ModelVersionID, &r.Model3DID, &r.Availability,
-			&r.Minor, &r.Poi, &r.AcceptableMinor, &r.Restricted, &cursorID,
+			&r.Minor, &r.Poi, &r.AcceptableMinor, &r.Restricted, cursorDest,
 		}
 		var item CollectionItem
 		if collection {
@@ -173,9 +181,12 @@ func scanRows(rows pgx.Rows, collection bool) ([]RawImage, error) {
 		if collection {
 			r.Collection = &item
 		}
-		if cursorID != nil {
+		switch {
+		case textCursor && cursorText != nil:
+			r.CursorText = *cursorText
+		case cursorID != nil:
 			r.CursorID = *cursorID
-		} else {
+		default:
 			r.CursorNull = true
 		}
 		if remix != nil {
@@ -227,8 +238,6 @@ type Page struct {
 type Viewer struct {
 	ID          int
 	IsModerator bool // moderatorView: a moderator on a cookie session
-	// CanSeeSongs is Node's canSeeSongs: a moderator, or the `music` flag is on for the viewer.
-	CanSeeSongs bool
 }
 
 // Hydrator is the hydration surface FetchImages needs (implemented by *hydrate.Sources).
