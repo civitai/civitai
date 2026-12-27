@@ -177,11 +177,12 @@ func (s *Server) siteChromeConfigured() bool {
 // Served: a GET from a signed-out visitor or a signed-in session that is not banned or an API key's
 // user. The procedures read no viewer, so everyone served gets the same answer. Neither takes an input
 // (no `.input()`, so the app never parses one): an absent `input` and any envelope trpc.ParseInput
-// reads (the web client sends `{"json":{}}`, or `{"json":{"authed":true}}` from a signed-in browser)
-// are served alike; anything else is `input-envelope`, which the app answers. Handed back by name:
-// `verified-bot` (the verified-crawler header while this service does not serve crawlers), banned
-// (a banned session's context is not modelled), an API key (the procedures' `Full` scope check is
-// not modelled). The X-Feed-Go-No-Handback header changes none of these.
+// reads (the web client sends `{"json":{}}`, or `{"json":{"authed":true}}` from a signed-in browser;
+// system.getLiveNow is in SHARED_EDGE_CACHE_PROCEDURES, so a signed-in browser sends `{"json":{}}`
+// for it) are served alike; anything else is `input-envelope`, which the app answers. Handed back
+// by name: `verified-bot` (the verified-crawler header while this service does not serve
+// crawlers), banned (a banned session's context is not modelled), an API key (the procedures'
+// `Full` scope check is not modelled). The X-Feed-Go-No-Handback header changes none of these.
 func (s *Server) siteChromeGates(ctx context.Context, r *http.Request, configured bool, banned, apiKey string) (map[string]any, error) {
 	if !configured || s.Resolver == nil {
 		return nil, fallback.New("site-chrome-unconfigured")

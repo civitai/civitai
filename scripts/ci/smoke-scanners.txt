@@ -394,4 +394,5 @@ src/utils/__tests__/application-error-fire-and-forget.test.ts
 src/utils/__tests__/buzz-transaction-label.test.ts
 src/utils/__tests__/is-viewer.test.ts
 src/utils/__tests__/resolve-caller-seam.test.ts
+src/utils/__tests__/shared-edge-cache.test.ts
 src/utils/__tests__/trpc-batching.test.ts
