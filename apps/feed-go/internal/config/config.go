@@ -283,10 +283,40 @@ type Config struct {
 	// ServeBugLatest is FEED_GO_SERVE_BUG_LATEST (default off): compute `bug.getLatest` on the public route
 	// (DESIGN.md §39). Off, every request there is the `bug-latest-off` fallback.
 	ServeBugLatest bool
+	// ServeChatUnreadCount is FEED_GO_SERVE_CHAT_UNREAD_COUNT (default off): compute `chat.getUnreadCount`
+	// on the public route (DESIGN.md §41). Off, every request there is the `chat-unread-count-off`
+	// fallback.
+	ServeChatUnreadCount bool
+	// ServeDismissedAnnouncements is FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS (default off): compute
+	// `announcement.getDismissedAnnouncements` on the public route (DESIGN.md §41). Off, every request
+	// there is the `dismissed-announcements-off` fallback.
+	ServeDismissedAnnouncements bool
 	// ServeStickerCosmetics is FEED_GO_SERVE_STICKER_COSMETICS (default off): compute
 	// `cosmetic.getSticker` on the public route (DESIGN.md §40). Off, every request there is the
 	// `sticker-cosmetics-off` fallback.
 	ServeStickerCosmetics bool
+	// ServeFreeStanding is FEED_GO_SERVE_FREE_STANDING (default off): compute `placement.getFreeStanding`
+	// on the public route (DESIGN.md §42). Off, every request there is the `free-standing-off` fallback.
+	ServeFreeStanding bool
+	// ServeSearchHydration is FEED_GO_SERVE_SEARCH_HYDRATION (default off): compute
+	// `user.getSearchHydration` on the public route (DESIGN.md §42). Off, every request there is the
+	// `search-hydration-off` fallback.
+	ServeSearchHydration bool
+	// ServeEntityCollaborators is FEED_GO_SERVE_ENTITY_COLLABORATORS (default off): compute
+	// `entityCollaborator.get` on the public route (DESIGN.md §43). Off, every request there is the
+	// `entity-collaborators-off` fallback.
+	ServeEntityCollaborators bool
+	// ServeAuctions is FEED_GO_SERVE_AUCTIONS (default off): compute `auction.getAll` on the public route
+	// (DESIGN.md §43). Off, every request there is the `auctions-off` fallback.
+	ServeAuctions bool
+	// ServeFollowedAnnouncements is FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS (default off): compute
+	// `announcement.getFollowedAnnouncements` on the public route (DESIGN.md §44). Off, every request
+	// there is the `followed-announcements-off` fallback.
+	ServeFollowedAnnouncements bool
+	// ServeContestDetails is FEED_GO_SERVE_CONTEST_DETAILS (default off): compute
+	// `image.getContestCollectionDetails` on the public route (DESIGN.md §44). Off, every request there is
+	// the `contest-details-off` fallback.
+	ServeContestDetails bool
 	// NotificationsEndpoint and NotificationsToken are NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN
 	// (the same vars as the Node app): the notification service user.checkNotifications reads its
 	// unread counts from, and its shared producer token. Only the count is ever called with them
@@ -545,6 +575,12 @@ type Config struct {
 	// whatever its value (feed.InfinitePorts.ClientKeys). Off, such a request is the
 	// `input-unknown-key` fallback, as before the port.
 	InfiniteServeInputClientKeys bool
+	// InfiniteServeOwnMediaTab is FEED_GO_INFINITE_SERVE_OWN_MEDIA_TAB (default off): compute the
+	// session viewer's own media tab in Newest or Oldest order (isOwnMediaTabRead) on the Postgres path,
+	// with their held, acceptableMinor, unrated and still-scanning images, sortAt order and row cursor
+	// (feed.InfinitePorts.OwnMediaTab). Off, such a request is the `infinite-own-media-tab` fallback, as
+	// before the port.
+	InfiniteServeOwnMediaTab bool
 	// InfiniteNullParity is FEED_GO_INFINITE_NULL_PARITY (default off): read an `image.getInfinite`
 	// input's JSON nulls as getInfiniteImagesSchema does (feed.InfiniteNullRefused): a null the
 	// schema refuses is the app's 400 BAD_REQUEST, answered here with this service's message once the
@@ -1278,7 +1314,15 @@ func Load() (*Config, error) {
 		ServeLiveNow:                     boolEnv("FEED_GO_SERVE_LIVE_NOW", false),
 		ServeSiteStatus:                  boolEnv("FEED_GO_SERVE_SITE_STATUS", false),
 		ServeBugLatest:                   boolEnv("FEED_GO_SERVE_BUG_LATEST", false),
+		ServeChatUnreadCount:             boolEnv("FEED_GO_SERVE_CHAT_UNREAD_COUNT", false),
+		ServeDismissedAnnouncements:      boolEnv("FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS", false),
 		ServeStickerCosmetics:            boolEnv("FEED_GO_SERVE_STICKER_COSMETICS", false),
+		ServeFreeStanding:                boolEnv("FEED_GO_SERVE_FREE_STANDING", false),
+		ServeSearchHydration:             boolEnv("FEED_GO_SERVE_SEARCH_HYDRATION", false),
+		ServeEntityCollaborators:         boolEnv("FEED_GO_SERVE_ENTITY_COLLABORATORS", false),
+		ServeAuctions:                    boolEnv("FEED_GO_SERVE_AUCTIONS", false),
+		ServeFollowedAnnouncements:       boolEnv("FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS", false),
+		ServeContestDetails:              boolEnv("FEED_GO_SERVE_CONTEST_DETAILS", false),
 		NotificationsEndpoint:            os.Getenv("NOTIFICATIONS_ENDPOINT"),
 		NotificationsToken:               os.Getenv("NOTIFICATIONS_TOKEN"),
 		UserCreatorServeSSR:              boolEnv("FEED_GO_USER_CREATOR_SERVE_SSR", false),
@@ -1305,6 +1349,7 @@ func Load() (*Config, error) {
 		InfiniteServeInputNextCursor:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", false),
 		InfiniteServeInputWithTags:         boolEnv("FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", false),
 		InfiniteServeInputClientKeys:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS", false),
+		InfiniteServeOwnMediaTab:           boolEnv("FEED_GO_INFINITE_SERVE_OWN_MEDIA_TAB", false),
 		InfiniteNullParity:                 boolEnv("FEED_GO_INFINITE_NULL_PARITY", false),
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),

@@ -1,7 +1,8 @@
 export const DMCA_NOTICE = 'dmca-notice';
 export const INTIMATE_IMAGE_REMOVAL = 'intimate-image-removal';
 export const LIKENESS_CLAIM = 'likeness-claim';
-const DMCA_COUNTER_NOTICE = 'dmca-counter-notice';
+export const CONTENT_REMOVAL = 'content-removal';
+export const DMCA_COUNTER_NOTICE = 'dmca-counter-notice';
 /** Imported DMCA cases carry this key; filed ones carry the form's key. */
 const DMCA_IMPORTED = 'dmca';
 
@@ -14,6 +15,7 @@ const REMOVAL_CLAIM_PROCESSES: ReadonlySet<string> = new Set([
   ...COPY_CLAIM_PROCESSES,
   INTIMATE_IMAGE_REMOVAL,
   LIKENESS_CLAIM,
+  CONTENT_REMOVAL,
 ]);
 export const isRemovalClaimProcess = (key: string) => REMOVAL_CLAIM_PROCESSES.has(key);
 

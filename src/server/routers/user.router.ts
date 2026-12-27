@@ -84,6 +84,7 @@ import {
   validateEmailTokenSchema,
   getUserSearchHydrationSchema,
   toggleBookmarkedSongSchema,
+  getCreatorsSchema,
 } from '~/server/schema/user.schema';
 import {
   cosmeticStatus,
@@ -262,7 +263,7 @@ export const userRouter = router({
     .query(getUserTagsHandler),
   getCreators: publicProcedure
     .meta({ requiredScope: TokenScope.UserRead })
-    .input(getAllQuerySchema.partial())
+    .input(getCreatorsSchema)
     .query(getCreatorsHandler),
   getNotificationSettings: protectedProcedure
     .meta({ requiredScope: TokenScope.NotificationsRead })

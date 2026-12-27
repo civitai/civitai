@@ -16,6 +16,7 @@ const act = (React as unknown as { act: typeof actType }).act;
 
 const mutate = vi.fn();
 const setStandings = vi.fn();
+const invalidateStandings = vi.fn();
 // The tRPC proxy hands every hook the same utils object.
 const topics: (string | undefined)[] = [];
 const handlers = new Map<string, (raw: unknown) => void>();
@@ -28,7 +29,10 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
       { 'event.watchPoints': { useMutation: () => ({ mutate }) } },
       {
         useUtils: () => ({
-          event: { getStandings: { setData: setStandings }, getMyHats: { setData: vi.fn() } },
+          event: {
+            getStandings: { setData: setStandings, invalidate: invalidateStandings },
+            getMyHats: { setData: vi.fn() },
+          },
         }),
       }
     ),
@@ -49,6 +53,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   mutate.mockClear();
   setStandings.mockClear();
+  invalidateStandings.mockClear();
   topics.length = 0;
   handlers.clear();
   container = document.createElement('div');
@@ -211,6 +216,139 @@ describe('hat sections', () => {
     renderHats(false);
     act(() => vi.advanceTimersByTime(live.WATCH_REFRESH_MS * 2));
     expect(topics.filter(Boolean)).toEqual([]);
+    expect(mutate).not.toHaveBeenCalled();
+  });
+});
+
+// A background tab shows nobody the totals: it marks nothing until it is visible again, then marks
+// at once and every WATCH_REFRESH_MS from there.
+describe('hidden tab', () => {
+  let visibility: DocumentVisibilityState = 'visible';
+  const setVisibility = (next: DocumentVisibilityState) =>
+    act(() => {
+      visibility = next;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+  beforeEach(() => {
+    visibility = 'visible';
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibility,
+    });
+  });
+  afterEach(() => {
+    delete (document as { visibilityState?: unknown }).visibilityState;
+  });
+
+  it('stops marking while hidden', () => {
+    renderTeams(true);
+    expect(mutate).toHaveBeenCalledTimes(1);
+    setVisibility('hidden');
+    act(() => vi.advanceTimersByTime(live.WATCH_REFRESH_MS * 4));
+    expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks at once on return, then every WATCH_REFRESH_MS from the return', () => {
+    renderTeams(true);
+    setVisibility('hidden');
+    act(() => vi.advanceTimersByTime(live.WATCH_REFRESH_MS * 2 + 7_000));
+    mutate.mockClear();
+    setVisibility('visible');
+    expect(mutate.mock.calls).toEqual([[{ event: 'birthday2026', topics: ['teams'] }]]);
+    act(() => vi.advanceTimersByTime(live.WATCH_REFRESH_MS - 1));
+    expect(mutate).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(1));
+    expect(mutate).toHaveBeenCalledTimes(2);
+  });
+
+  it('mounted hidden: marks nothing until visible', () => {
+    visibility = 'hidden';
+    renderTeams(true);
+    act(() => vi.advanceTimersByTime(live.WATCH_REFRESH_MS * 2));
+    expect(mutate).not.toHaveBeenCalled();
+    setVisibility('visible');
+    expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
+  // A visibilitychange that stays visible (or repeats) must not start a second interval.
+  it('a repeated visible event does not double the cadence', () => {
+    renderTeams(true);
+    setVisibility('visible');
+    setVisibility('visible');
+    expect(mutate).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(live.WATCH_REFRESH_MS));
+    expect(mutate).toHaveBeenCalledTimes(2);
+  });
+
+  it('out of view: a tab switch does not start marking', () => {
+    renderTeams(false);
+    setVisibility('hidden');
+    setVisibility('visible');
+    act(() => vi.advanceTimersByTime(live.WATCH_REFRESH_MS * 2));
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
+  // Queries here never refetch on focus, and a hidden tab's mark lapses after WATCH_TTL_MS: the
+  // pushes it missed must be made up by one re-read on return.
+  it('back after the mark lapsed: re-reads the scores once, and marks', () => {
+    renderTeams(true);
+    setVisibility('hidden');
+    act(() => vi.advanceTimersByTime(live.WATCH_TTL_MS));
+    mutate.mockClear();
+    setVisibility('visible');
+    expect(invalidateStandings.mock.calls).toEqual([[{ event: 'birthday2026' }]]);
+    expect(mutate).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(live.WATCH_REFRESH_MS * 3));
+    expect(invalidateStandings).toHaveBeenCalledTimes(1);
+  });
+
+  it('back after a short hide: marks, but re-reads nothing', () => {
+    renderTeams(true);
+    setVisibility('hidden');
+    act(() => vi.advanceTimersByTime(live.WATCH_TTL_MS - 1));
+    setVisibility('visible');
+    expect(invalidateStandings).not.toHaveBeenCalled();
+    expect(mutate).toHaveBeenCalledTimes(2);
+  });
+
+  it('mounted hidden for a whole TTL: re-reads on first show', () => {
+    visibility = 'hidden';
+    renderTeams(true);
+    act(() => vi.advanceTimersByTime(live.WATCH_TTL_MS));
+    setVisibility('visible');
+    expect(invalidateStandings).toHaveBeenCalledTimes(1);
+    expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
+  // Rapid tab switching must not spend the shared per-caller rate limit on marks.
+  it('back within WATCH_MIN_GAP_MS of the last mark: no mark until the interval', () => {
+    renderTeams(true);
+    act(() => vi.advanceTimersByTime(live.WATCH_MIN_GAP_MS - 1));
+    setVisibility('hidden');
+    setVisibility('visible');
+    setVisibility('hidden');
+    setVisibility('visible');
+    expect(mutate).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(live.WATCH_REFRESH_MS));
+    expect(mutate).toHaveBeenCalledTimes(2);
+  });
+
+  it('back WATCH_MIN_GAP_MS after the last mark: marks at once', () => {
+    renderTeams(true);
+    setVisibility('hidden');
+    act(() => vi.advanceTimersByTime(live.WATCH_MIN_GAP_MS));
+    setVisibility('visible');
+    expect(mutate).toHaveBeenCalledTimes(2);
+  });
+
+  it('after unmount, a tab switch marks nothing', () => {
+    renderTeams(true);
+    act(() => root?.unmount());
+    root = undefined;
+    mutate.mockClear();
+    setVisibility('hidden');
+    setVisibility('visible');
+    act(() => vi.advanceTimersByTime(live.WATCH_REFRESH_MS * 2));
     expect(mutate).not.toHaveBeenCalled();
   });
 });

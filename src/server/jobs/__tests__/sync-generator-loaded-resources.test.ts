@@ -227,6 +227,36 @@ describe('syncGeneratorLoadedResources', () => {
     expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
   });
 
+  it('keeps a version whose default file is listed and unloads one with only another file listed', async () => {
+    mockGetLoadedResourceAirs.mockResolvedValue([`${civitai(10)}+100`, `${civitai(20)}+201`]);
+    dbMock.dbRead.modelFile.findMany.mockResolvedValue([
+      { id: 100, modelVersionId: 10, type: 'Model', metadata: {}, visibility: 'Public' },
+      { id: 200, modelVersionId: 20, type: 'Model', metadata: {}, visibility: 'Public' },
+      { id: 201, modelVersionId: 20, type: 'Model', metadata: {}, visibility: 'Public' },
+    ] as never);
+    database([
+      { id: 10, modelId: 1 },
+      { id: 20, modelId: 2 },
+    ]);
+
+    await syncGeneratorLoadedResources.run();
+
+    expect(writes().map(([, loaded, ids]) => [loaded, ids])).toEqual([[false, [20]]]);
+  });
+
+  it('refuses to clear when most of the list resolves to no model version', async () => {
+    mockGetLoadedResourceAirs.mockResolvedValue([
+      civitai(10),
+      `${civitai(11)}+1`,
+      `${civitai(12)}+2`,
+    ]);
+    dbMock.dbRead.modelFile.findMany.mockResolvedValue([]);
+    database([{ id: 99, modelId: 2 }]);
+
+    await expect(syncGeneratorLoadedResources.run()).rejects.toThrow('refusing to clear');
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+  });
+
   it('costs one read and nothing else when the resident set has not changed', async () => {
     mockGetLoadedResourceAirs.mockResolvedValue([civitai(10)]);
     database([{ id: 10, modelId: 1 }]);

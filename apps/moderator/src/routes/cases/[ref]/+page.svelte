@@ -13,12 +13,14 @@
   import { enhance } from '$app/forms';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { RESOLUTION_REASONS } from '@civitai/shared/resolution-reasons';
+  import DueBadge from '$lib/components/DueBadge.svelte';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import RulingForm from '$lib/components/RulingForm.svelte';
   import CdnOrRetractedMedia from '$lib/components/image-queue/CdnOrRetractedMedia.svelte';
   import { dateTime as when, LINK_CLASS } from '$lib/format';
   import { TAKEDOWN_RULING_CHOICES } from '$lib/ruling-choices';
   import type { ActionData, PageData } from './$types';
+  import CaseSteps from './CaseSteps.svelte';
   import RelatedCases from './RelatedCases.svelte';
   import TargetRemoval from './TargetRemoval.svelte';
   import ValidityRuling from './ValidityRuling.svelte';
@@ -105,7 +107,11 @@
               />
             </dd>
           {/if}
-          <dt class="text-dark-2">Due</dt><dd>{when(c.dueAt)}</dd>
+          <dt class="text-dark-2">Due</dt><dd>
+            {when(c.dueAt)}
+            <DueBadge due={c.dueAt} warn={c.warnAt} closed={c.closed} />
+            {#if data.steps?.suitRecorded}Lawsuit recorded, no deadline{/if}
+          </dd>
           {#if c.restoreWindow}
             <dt class="text-dark-2">Restore window</dt>
             <dd>{when(c.restoreWindow.earliest)} to {when(c.restoreWindow.latest)}</dd>
@@ -118,7 +124,8 @@
               <p>
                 A party sent something after the Decision.
                 {c.pii ? 'It is in the timeline below.' : 'Reading it needs the cases.pii grant.'} To act
-                on it, reopen the case from <a class={LINK_CLASS} href="/cases">the case list</a>.
+                on it, undo the step that made the Decision, or, if no step did, reopen the case from
+                <a class={LINK_CLASS} href="/cases">the case list</a>.
               </p>
               {#if data.grants['cases.act'] && c.pii}
                 <form method="POST" action="?/reviewLateInfo" use:enhance={submitFor('case')}>
@@ -158,6 +165,10 @@
           {/if}
         </dl>
       </section>
+
+      {#if data.steps}
+        <CaseSteps view={data.steps} targets={c.targets} {form} />
+      {/if}
     {/key}
 
     <section class="{PANEL} space-y-2 text-sm">
@@ -382,7 +393,9 @@
         {#each c.timeline as e (e.id)}
           <li>
             <span class="text-dark-2">{when(e.at)}</span>
-            {e.type}{e.actorId ? ` by ${e.actorId}` : ''}
+            {e.type}{'subject' in e && e.subject ? ` (${e.subject})` : ''}{e.actorId
+              ? ` by ${e.actorId}`
+              : ''}
             {#if 'enteredAt' in e && e.enteredAt}
               <span class="text-dark-2">
                 for <code>{e.enteredAt}</code>{e.backdated ? ' (backdated)' : ''}

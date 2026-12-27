@@ -2,7 +2,7 @@ import { TagsOnTagsType, TagTarget, TagType } from '~/shared/utils/prisma/enums'
 import * as z from 'zod';
 import { taggableEntitySchema, tagVotableEntitySchema } from '~/libs/tags';
 import { TagSort } from '~/server/common/enums';
-import { getAllQuerySchema } from '~/server/schema/base.schema';
+import { getAllQuerySchema, idCursorSchema } from '~/server/schema/base.schema';
 
 export type GetTagByNameInput = z.infer<typeof getTagByNameSchema>;
 export const getTagByNameSchema = z.object({
@@ -24,6 +24,8 @@ export const isNotTag = (
 ): tag is Omit<TagUpsertSchema, 'id'> & { id: undefined } => !tag.id;
 
 export const getTagsInput = getAllQuerySchema.extend({
+  /** Lists by tag id instead of `sort`, and overrides `page`. */
+  cursor: idCursorSchema,
   withModels: z
     .preprocess((val) => {
       return val === 'true' || val === true;

@@ -67,6 +67,15 @@ describe('feedGoTransportPlacementSpace is dark until its own Flipt key turns it
         key === 'feed-go-transport-live-now' ||
         key === 'feed-go-transport-site-status' ||
         key === 'feed-go-transport-bug-latest' ||
+        key === 'feed-go-transport-chat-unread-count' ||
+        key === 'feed-go-transport-dismissed-announcements' ||
+        key === 'feed-go-transport-free-standing' ||
+        key === 'feed-go-transport-search-hydration' ||
+        key === 'feed-go-transport-entity-collaborators' ||
+        key === 'feed-go-transport-auctions' ||
+        key === 'feed-go-transport-followed-announcements' ||
+        key === 'feed-go-transport-contest-details' ||
+        key === 'feed-go-transport-model-associated' ||
         null
     );
     const tester = { id: 9452, isModerator: false, tier: 'free' } as SessionUser;
@@ -92,6 +101,15 @@ describe('feedGoTransportPlacementSpace is dark until its own Flipt key turns it
     expect(flags.feedGoTransportLiveNow).toBe(true);
     expect(flags.feedGoTransportSiteStatus).toBe(true);
     expect(flags.feedGoTransportBugLatest).toBe(true);
+    expect(flags.feedGoTransportChatUnreadCount).toBe(true);
+    expect(flags.feedGoTransportDismissedAnnouncements).toBe(true);
+    expect(flags.feedGoTransportFreeStanding).toBe(true);
+    expect(flags.feedGoTransportSearchHydration).toBe(true);
+    expect(flags.feedGoTransportEntityCollaborators).toBe(true);
+    expect(flags.feedGoTransportAuctions).toBe(true);
+    expect(flags.feedGoTransportFollowedAnnouncements).toBe(true);
+    expect(flags.feedGoTransportContestDetails).toBe(true);
+    expect(flags.feedGoTransportModelAssociated).toBe(true);
     expect(flags.feedGoTransportPlacementSpace).toBeFalsy();
   });
 
@@ -117,5 +135,14 @@ describe('feedGoTransportPlacementSpace is dark until its own Flipt key turns it
     expect(flags.feedGoTransportLiveNow).toBeFalsy();
     expect(flags.feedGoTransportSiteStatus).toBeFalsy();
     expect(flags.feedGoTransportBugLatest).toBeFalsy();
+    expect(flags.feedGoTransportChatUnreadCount).toBeFalsy();
+    expect(flags.feedGoTransportDismissedAnnouncements).toBeFalsy();
+    expect(flags.feedGoTransportFreeStanding).toBeFalsy();
+    expect(flags.feedGoTransportSearchHydration).toBeFalsy();
+    expect(flags.feedGoTransportEntityCollaborators).toBeFalsy();
+    expect(flags.feedGoTransportAuctions).toBeFalsy();
+    expect(flags.feedGoTransportFollowedAnnouncements).toBeFalsy();
+    expect(flags.feedGoTransportContestDetails).toBeFalsy();
+    expect(flags.feedGoTransportModelAssociated).toBeFalsy();
   });
 });

@@ -1,3 +1,4 @@
+import { clearBuzzBalance } from '~/components/Buzz/buzz-balance-reuse';
 import type { GroupProps } from '@mantine/core';
 import {
   Accordion,
@@ -235,6 +236,7 @@ const PaddlePaymentMethods = ({ flat }: { flat?: boolean }) => {
     }
 
     if (!!managementUrls?.freeSubscriptionPriceId) {
+      clearBuzzBalance();
       paddle.Checkout.open({
         customer: {
           id: customerId,
@@ -272,6 +274,7 @@ const PaddlePaymentMethods = ({ flat }: { flat?: boolean }) => {
             component="a"
             classNames={{ label: 'text-white' }}
             href={managementUrls?.updatePaymentMethod}
+            onClick={() => clearBuzzBalance()}
           >
             Update your default payment method
           </Button>

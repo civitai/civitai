@@ -34,16 +34,20 @@ const ReasonV1HotSortFlag = "v1-sort-hot-flag"
 // getApiAuthSession resolved; a banned one is no user (`whenBanned: 'anonymous'`). full: its
 // credential holds the full scope (a cookie session always does).
 //
+// A moderator on a credential short of the full scope is evaluated as a plain user, `isModerator`
+// false: the session getApiAuthSession hands getFeatureFlags is applySessionScope's, which withholds
+// the flag (auth.SessionUser.WithoutModerator; auth.Resolver.ImagesCredentialWith already returns such
+// a user withheld, so this only restates it for any other caller).
+//
 // ok is false where this service does not reproduce Node's context: a targeting property of a type
-// Node's session does not carry (fliptuser.TargetFromSession's doubt), and a moderator on a credential
-// short of the full scope, whose `isModerator` applySessionScope may withhold from the context.
+// Node's session does not carry (fliptuser.TargetFromSession's doubt).
 func (s *Server) restFlagSubject(r *http.Request, user *auth.SessionUser, full bool) (entity string, evalCtx map[string]string, ok bool) {
 	color := GenerationDataColor(r.Host, s.Hosts, s.HostPrimaries)
 	if user == nil || user.Banned {
 		return fliptuser.AnonymousEntityID, GenerationDataContext(color, s.FliptDeploymentID), true
 	}
-	if user.IsModerator && !full {
-		return "", nil, false
+	if !full {
+		user = user.WithoutModerator()
 	}
 	target, doubt := user.FliptTarget()
 	if doubt != "" {

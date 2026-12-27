@@ -119,7 +119,7 @@ type PageQuery struct {
 	// Published version whose usageControl is Download, held to Public versions under HidePrivate.
 	Downloadable bool
 	// DownloadDisabled is `downloadDisabled` (Input.DownloadDisabled): with IsModerator the page is held
-	// to the models with a Published version whose usageControl is not Download, held to Public versions
+	// to the models with Published versions, none with usageControl Download, held to Public versions
 	// under HidePrivate; without it, it adds nothing.
 	DownloadDisabled bool
 	// NameQuery is getModelsRaw's `nameQuery` (Input.NameQuery): the creator's or the collection's models
@@ -254,19 +254,20 @@ func downloadableSQL(publicOnly bool) string {
 }
 
 // downloadDisabledSQL is getModelsRaw's Download Disabled clause (`if (downloadDisabled && isModerator)`,
-// after downloadable): a Published version of the model whose usageControl is not Download, held to
-// Public versions when publicOnly, as downloadableSQL is. It binds nothing.
+// after downloadable): the model has Published versions and none has usageControl Download, held to
+// Public versions when publicOnly, as downloadableSQL is. With no version to check bool_and is NULL, which
+// drops the model. It binds nothing.
 func downloadDisabledSQL(publicOnly bool) string {
 	public := ""
 	if publicOnly {
 		public = `
           AND ddmv.availability = 'Public'::"Availability"`
 	}
-	return `EXISTS (
-        SELECT 1 FROM "ModelVersion" ddmv
+	return `(
+        SELECT bool_and(ddmv."usageControl" != 'Download'::"ModelUsageControl")
+        FROM "ModelVersion" ddmv
         WHERE ddmv."modelId" = m.id
-          AND ddmv.status = 'Published'::"ModelStatus"
-          AND ddmv."usageControl" != 'Download'::"ModelUsageControl"` + public + `
+          AND ddmv.status = 'Published'::"ModelStatus"` + public + `
       )`
 }
 

@@ -1,0 +1,22 @@
+{
+  "name": "no-entries-negative-id",
+  "procedure": "image.getContestCollectionDetails",
+  "userId": 7001,
+  "input": {
+    "id": -5
+  },
+  "statements": [
+    {
+      "name": "contest-entries",
+      "sql": "\n    SELECT\n      ci.id,\n      ci.\"imageId\",\n      ci.\"addedById\",\n      ci.status,\n      ci.\"rejectionReason\"::text as \"rejectionReason\",\n      ci.\"rejectionDetail\",\n      CASE WHEN t.id IS NOT NULL\n        THEN jsonb_build_object('id', t.id, 'name', t.name)\n        ELSE NULL\n      END as tag,\n      jsonb_build_object('id', c.id, 'name', c.name, 'metadata', c.metadata, 'mode', c.mode) as collection,\n      COALESCE(\n        (SELECT jsonb_agg(jsonb_build_object('userId', cis.\"userId\", 'score', cis.score))\n         FROM \"CollectionItemScore\" cis\n         WHERE cis.\"collectionItemId\" = ci.id),\n        '[]'::jsonb\n      ) as scores\n    FROM \"CollectionItem\" ci\n    JOIN \"Collection\" c ON c.id = ci.\"collectionId\"\n    LEFT JOIN \"Tag\" t ON t.id = ci.\"tagId\"\n    WHERE ci.\"imageId\" IN ($1)\n      AND c.mode = 'Contest'\n  ",
+      "args": [
+        -5
+      ],
+      "rows": []
+    }
+  ],
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"collectionItems\":[],\"post\":null}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"collectionItems\\\":1,\\\"post\\\":2},[],null]\"}}"
+  }
+}

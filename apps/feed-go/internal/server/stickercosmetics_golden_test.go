@@ -18,6 +18,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
+	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/stickercosmetics"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
@@ -27,6 +28,9 @@ import (
 // written by testdata/golden/gen-sticker-cosmetics.mjs and checked against the running service by
 // src/server/services/__tests__/sticker-cosmetics.feed-go-golden.test.ts.
 const stickerCosmeticsGoldenDir = "../../testdata/golden/sticker-cosmetics"
+
+// stickerCosmeticsNow is an hour after the fixtures' cachedAt, inside the entries' one-day TTL.
+var stickerCosmeticsNow = time.Date(2026, 12, 23, 15, 0, 0, 0, time.UTC)
 
 type stickerCosmeticsFixture struct {
 	Name    string `json:"name"`
@@ -80,9 +84,12 @@ func stickerCosmeticsFixtureNamed(t *testing.T, name string) stickerCosmeticsFix
 	return stickerCosmeticsFixture{}
 }
 
-// stickerCosmeticsServer is a server with the route on over the fixture's cache entries.
+// stickerCosmeticsServer is a server with the route on over the fixture's cache entries, with the clock
+// at stickerCosmeticsNow until the test ends.
 func stickerCosmeticsServer(t *testing.T, reg *prometheus.Registry, fx stickerCosmeticsFixture) (*Server, *testkit.Redis, *proxyRecorder) {
 	t.Helper()
+	clock.Freeze(stickerCosmeticsNow)
+	t.Cleanup(clock.Reset)
 	rdb := testkit.NewRedis()
 	for k, v := range fx.Redis {
 		b, err := base64.StdEncoding.DecodeString(v.Packed)
@@ -202,7 +209,7 @@ func TestStickerCosmeticsHandsBack(t *testing.T) {
 		{"an id the cache does not answer", viewer, in(`{"json":{"ids":[11,999]}}`), stickercosmetics.ReasonMiss},
 		{"a debounce marker", viewer, set(map[string]any{"id": 11, "debounce": true}), stickercosmetics.ReasonMiss},
 		{"an entry past the day's TTL", viewer, set(map[string]any{"id": 11, "type": "Sticker", "data": map[string]any{"slug": "s", "url": "u"},
-			"cachedAt": time.Now().Add(-25 * time.Hour)}), stickercosmetics.ReasonMiss},
+			"cachedAt": stickerCosmeticsNow.Add(-25 * time.Hour)}), stickercosmetics.ReasonMiss},
 		{"an entry under another id", viewer, set(map[string]any{"id": 12, "type": "Sticker", "data": map[string]any{}}), stickercosmetics.ReasonCacheID},
 		{"a slug that is a number", viewer, set(sticker(map[string]any{"slug": 5, "url": "u"})), stickercosmetics.ReasonValue},
 		{"animated that is a string", viewer, set(sticker(map[string]any{"slug": "s", "url": "u", "animated": "yes"})), stickercosmetics.ReasonValue},

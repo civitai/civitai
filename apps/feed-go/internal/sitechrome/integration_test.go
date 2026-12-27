@@ -46,7 +46,7 @@ func TestIntegrationLatestBug(t *testing.T) {
 		{"green", ms("2026-12-21 08:00:00.000")},
 		{"blue", ms("2026-12-21 08:00:00.000")},
 	} {
-		got, err := LatestBug(ctx, &BugDeps{Replica: pool}, c.domain, now)
+		got, err := LatestBug(ctx, &BugDeps{Replica: pool, ReadTimeout: time.Minute}, c.domain, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -55,7 +55,7 @@ func TestIntegrationLatestBug(t *testing.T) {
 		}
 	}
 	integtest.Exec(t, pool, `DELETE FROM "Bug"`)
-	if got, err := LatestBug(ctx, &BugDeps{Replica: pool}, "", now); err != nil || got != 0 {
+	if got, err := LatestBug(ctx, &BugDeps{Replica: pool, ReadTimeout: time.Minute}, "", now); err != nil || got != 0 {
 		t.Errorf("no bugs: %d, %v; want 0", got, err)
 	}
 }

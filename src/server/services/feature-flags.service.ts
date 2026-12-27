@@ -123,6 +123,10 @@ const featureFlags = createFeatureFlags({
   // Off: the minor-flag review button stays hidden past the free daily requests. `[]` = DARK, fails
   // CLOSED when absent or Flipt is down.
   paidMinorReviewRequests: { availability: [], fliptKey: 'paid-minor-review-requests' },
+  // A new page load or tab reuses the viewer's last Buzz balance (localStorage, keyed by user id) for
+  // up to 2 minutes instead of calling `buzz.getBuzzAccount`; signal reconnects and spends still
+  // refetch (`~/components/Buzz/buzz-balance-reuse`). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  buzzBalanceReuse: { availability: [], fliptKey: 'buzz-balance-reuse' },
   // Sends `homeBlock.getHomeBlock` (signed in) to `/api/trpc-go`, as `feedGoTransport` does for the
   // gallery feed; its own flag, so it can be turned on or killed alone. Enable only once the edge
   // routes `/api/trpc-go/homeBlock.getHomeBlock`. `[]` = DARK, fails CLOSED when absent or Flipt is down.
@@ -200,6 +204,72 @@ const featureFlags = createFeatureFlags({
   feedGoTransportBugLatest: {
     availability: [],
     fliptKey: 'feed-go-transport-bug-latest',
+  },
+  // The signed-in page chrome: `chat.getUnreadCount` (the header chat badge) and
+  // `announcement.getDismissedAnnouncements` (the account-level dismissals) to `/api/trpc-go`, each
+  // behind its own flag. Enable one only once the edge routes its exact `/api/trpc-go/<procedure>` path
+  // to the Go feed service and it serves the procedure (FEED_GO_SERVE_CHAT_UNREAD_COUNT /
+  // FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportChatUnreadCount: {
+    availability: [],
+    fliptKey: 'feed-go-transport-chat-unread-count',
+  },
+  feedGoTransportDismissedAnnouncements: {
+    availability: [],
+    fliptKey: 'feed-go-transport-dismissed-announcements',
+  },
+  // `placement.getFreeStanding` (the sticker bar's free-placement allowance, signed in) and
+  // `user.getSearchHydration` (the search pages' current avatars) to `/api/trpc-go`, each behind its
+  // own flag. Enable one only once the edge routes its exact `/api/trpc-go/<procedure>` path to the Go
+  // feed service and it serves the procedure (FEED_GO_SERVE_FREE_STANDING /
+  // FEED_GO_SERVE_SEARCH_HYDRATION). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportFreeStanding: {
+    availability: [],
+    fliptKey: 'feed-go-transport-free-standing',
+  },
+  feedGoTransportSearchHydration: {
+    availability: [],
+    fliptKey: 'feed-go-transport-search-hydration',
+  },
+  // `entityCollaborator.get` (a post's collaborators, signed in) and `auction.getAll` (the active
+  // auctions, signed in) to `/api/trpc-go`, each behind its own flag. Enable one only once the edge
+  // routes its exact `/api/trpc-go/<procedure>` path to the Go feed service and it serves the procedure
+  // (FEED_GO_SERVE_ENTITY_COLLABORATORS / FEED_GO_SERVE_AUCTIONS). `[]` = DARK, fails CLOSED when absent
+  // or Flipt is down.
+  feedGoTransportEntityCollaborators: {
+    availability: [],
+    fliptKey: 'feed-go-transport-entity-collaborators',
+  },
+  feedGoTransportAuctions: {
+    availability: [],
+    fliptKey: 'feed-go-transport-auctions',
+  },
+  // `announcement.getFollowedAnnouncements` (the bell's creator feed, signed in) and
+  // `image.getContestCollectionDetails` (an image's contest entries, signed in) to `/api/trpc-go`, each
+  // behind its own flag; the Go service answers only their empty case and hands the rest back. Enable
+  // one only once the edge routes its exact `/api/trpc-go/<procedure>` path to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS / FEED_GO_SERVE_CONTEST_DETAILS). `[]` =
+  // DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportFollowedAnnouncements: {
+    availability: [],
+    fliptKey: 'feed-go-transport-followed-announcements',
+  },
+  feedGoTransportContestDetails: {
+    availability: [],
+    fliptKey: 'feed-go-transport-contest-details',
+  },
+  // Sends `model.getAssociatedResourcesCardData` (a model page's Suggested Resources, signed in) to
+  // `/api/trpc-go`, as the flags above do; its own flag. Enable only once (1) the edge routes
+  // `/api/trpc-go/model.getAssociatedResourcesCardData` to the Go feed service, (2) the edge's batch
+  // route lists the procedure too (the client batches it with the page's other Go calls; a batch the
+  // edge does not recognise goes whole to this app, siblings included), (3) a Go feed service release
+  // that serves it inside a batch is live, and (4) it serves the procedure for a session
+  // (FEED_GO_SERVE_ASSOCIATED and FEED_GO_SERVE_ASSOCIATED_SIGNED_IN; with the first alone every call it
+  // moves, and every batch containing one, is handed back to this app). `[]` = DARK, fails CLOSED when
+  // absent or Flipt is down.
+  feedGoTransportModelAssociated: {
+    availability: [],
+    fliptKey: 'feed-go-transport-model-associated',
   },
   // Sends `storyline.getForPosts` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
   // Enable only once the edge routes `/api/trpc-go/storyline.getForPosts` to the Go feed service and it

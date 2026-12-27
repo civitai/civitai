@@ -2,6 +2,21 @@
   "name": "bug-latest-blue",
   "procedure": "bug.getLatest",
   "now": "2026-12-23T15:00:00.000Z",
+  "serverDomains": {
+    "green": {
+      "primary": "green.example",
+      "aliases": ["www.green.example"]
+    },
+    "blue": {
+      "primary": "civitai-red.example",
+      "aliases": ["blue-alias.example"]
+    },
+    "red": {
+      "primary": "civitai-red.example",
+      "aliases": ["red-alias.example"]
+    }
+  },
+  "host": "blue-alias.example",
   "domain": "blue",
   "redis": {},
   "db": {
@@ -31,6 +46,7 @@
       "updatedAt": "2026-12-01T00:00:00.001Z"
     }
   },
+  "cacheControl": "public, max-age=60, s-maxage=60, stale-while-revalidate=30",
   "expect": {
     "superjsonBody": "{\"result\":{\"data\":{\"json\":1796083200001}}}",
     "devalueBody": "{\"result\":{\"data\":\"[1796083200001]\"}}"

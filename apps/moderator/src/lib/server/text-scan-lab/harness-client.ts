@@ -180,7 +180,11 @@ function toLabScanResult(r: HarnessScanResult): LabScanResult {
 }
 
 /** `labels` replaces the profile's labels; only the pinned intent set's runs send it. */
-export type LabOverrides = { prompts?: Record<string, string>; labels?: readonly LabLabel[] };
+export type LabOverrides = {
+  prompts?: Record<string, string>;
+  labels?: readonly LabLabel[];
+  model?: string;
+};
 export type LabRun = {
   results: LabScanResult[];
   system: string | null;
@@ -215,6 +219,7 @@ export async function scanTexts(
         texts: batch,
         promptOverrides: overrides.prompts,
         ...(overrides.labels ? { labels: overrides.labels } : {}),
+        ...(overrides.model ? { model: overrides.model } : {}),
         concurrency: SCAN_CONCURRENCY,
         wait: SCAN_WAIT_SECONDS,
       },
@@ -253,7 +258,7 @@ export type LabQuote = { count: number; quoted: number; maxCostTotal: number | n
 export const quoteTexts = (
   entityType: LabEntityType,
   texts: LabText[],
-  prompts: Record<string, string> | undefined,
+  { prompts, model }: Pick<LabOverrides, 'prompts' | 'model'>,
   credential?: string
 ) =>
   callHarness<LabQuote>(
@@ -262,6 +267,7 @@ export const quoteTexts = (
       entityType,
       texts,
       ...(prompts && Object.keys(prompts).length ? { promptOverrides: prompts } : {}),
+      ...(model ? { model } : {}),
       concurrency: SCAN_CONCURRENCY,
     },
     'Text-scan quote',

@@ -58,6 +58,17 @@ export const INT4_MAX = 2147483647;
 export const CURSOR_MIN = 0;
 
 /**
+ * Pages an id-ordered listing: rows with an id above the cursor, so 0 starts from the first row.
+ * A blank value means "not sent"; coercing it to 0 would switch a `?page=3&cursor=` request to cursor paging.
+ */
+export const idCursorSchema = z
+  .preprocess(
+    (value) => (value === '' || value === null ? undefined : value),
+    z.coerce.number().int().min(CURSOR_MIN).max(INT4_MAX).optional()
+  )
+  .optional();
+
+/**
  * Keyset-pagination cursor, as issued by a previous page's `nextCursor` (the
  * row's `cursorId`): either a single column value, for a single-field sort, or a
  * `CONCAT(col, '|', …)` string, for a multi-field sort.

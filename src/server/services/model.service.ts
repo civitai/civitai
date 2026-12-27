@@ -1339,11 +1339,11 @@ export const getModelsRaw = async ({
 
   if (downloadDisabled && isModerator) {
     AND.push(
-      Prisma.sql`EXISTS (
-        SELECT 1 FROM "ModelVersion" ddmv
+      Prisma.sql`(
+        SELECT bool_and(ddmv."usageControl" != 'Download'::"ModelUsageControl")
+        FROM "ModelVersion" ddmv
         WHERE ddmv."modelId" = m.id
           AND ddmv.status = 'Published'::"ModelStatus"
-          AND ddmv."usageControl" != 'Download'::"ModelUsageControl"
           ${
             hidePrivateModels || publicVersionsOnly
               ? Prisma.sql`AND ddmv.availability = 'Public'::"Availability"`

@@ -92,8 +92,26 @@ for (const [name, value] of [
 }
 
 // ---- bug.getLatest ---------------------------------------------------------------------------------
-// getLatestBugUpdate's findFirst arguments (src/server/services/bug.service.ts) for the request's
-// domain color ('' = none), and the row the replica answers (null = no bug): `updatedAt.getTime()`.
+// The request's Host goes through applyRequestDomainColor (getRequestDomainColor: lower-case the host,
+// then the first of green, blue, red whose primary or an alias equals it) under SERVER_DOMAINS, then
+// getLatestBugUpdate's findFirst for that color ('' = none), the row the replica answers (null = no
+// bug), `updatedAt.getTime()`, and the Cache-Control edgeCacheIt({ ttl: CacheTTL.xs }) gives it in
+// production (buildTrpcCacheHeaders). SERVER_DOMAINS mirrors production's shape: red's primary is also
+// blue's, so the walk reads it as blue.
+const SERVER_DOMAINS = {
+  green: { primary: 'green.example', aliases: ['www.green.example'] },
+  blue: { primary: 'civitai-red.example', aliases: ['blue-alias.example'] },
+  red: { primary: 'civitai-red.example', aliases: ['red-alias.example'] },
+};
+function requestDomainColor(host) {
+  const h = host.toLowerCase();
+  for (const color of ['green', 'blue', 'red']) {
+    const cfg = SERVER_DOMAINS[color];
+    if (cfg.primary === h || cfg.aliases.includes(h)) return color;
+  }
+  return '';
+}
+const EDGE_CACHE_CONTROL = 'public, max-age=60, s-maxage=60, stale-while-revalidate=30';
 function bugArgs(domain) {
   return {
     select: { updatedAt: true },
@@ -106,16 +124,21 @@ function bugArgs(domain) {
     orderBy: { updatedAt: 'desc' },
   };
 }
-for (const [name, domain, updatedAt] of [
-  ['bug-latest-no-domain', '', '2026-12-23T14:58:01.123Z'],
-  ['bug-latest-red', 'red', '2026-12-22T09:00:00.000Z'],
-  ['bug-latest-green-none', 'green', null],
-  ['bug-latest-blue', 'blue', '2026-12-01T00:00:00.001Z'],
+for (const [name, host, updatedAt] of [
+  ['bug-latest-no-domain', 'other.example', '2026-12-23T14:58:01.123Z'],
+  ['bug-latest-red', 'red-alias.example', '2026-12-22T09:00:00.000Z'],
+  ['bug-latest-green-none', 'WWW.Green.example', null],
+  ['bug-latest-blue', 'blue-alias.example', '2026-12-01T00:00:00.001Z'],
+  // Production's civitai.red shape: the red primary walks to blue.
+  ['bug-latest-red-primary-walks-blue', 'civitai-red.example', '2026-12-10T12:00:00.000Z'],
 ]) {
+  const domain = requestDomainColor(host);
   fixtures.push({
     name,
     procedure: 'bug.getLatest',
     now: NOW,
+    serverDomains: SERVER_DOMAINS,
+    host,
     domain,
     redis: {},
     db: {
@@ -123,6 +146,7 @@ for (const [name, domain, updatedAt] of [
       sqlArgs: [NOW, domain ? ['all', domain] : ['all']],
       row: updatedAt === null ? null : { updatedAt },
     },
+    cacheControl: EDGE_CACHE_CONTROL,
     answer: updatedAt === null ? 0 : new Date(updatedAt).getTime(),
   });
 }

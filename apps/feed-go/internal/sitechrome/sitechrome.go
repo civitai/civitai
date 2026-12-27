@@ -16,7 +16,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
@@ -49,7 +51,7 @@ const (
 )
 
 // Reasons are every hand-back reason this package returns, for the route's seeded series.
-var Reasons = []string{ReasonLiveNowRead, ReasonSiteStatusRead, ReasonSiteStatusValue, ReasonBugLatestRead}
+var Reasons = []string{ReasonLiveNowRead, ReasonSiteStatusRead, ReasonSiteStatusValue, ReasonBugLatestRead, ReasonBugLatestUnconfigured}
 
 // Deps reads the cache cluster. Prefix is CACHE_KEY_PREFIX (empty in production; the same prefix the
 // packed reader takes): REDIS_KEYS is prefixed as a whole (applyCacheKeyPrefix).
@@ -169,12 +171,22 @@ const LatestBugTTL = 60 * time.Second
 // ReasonBugLatestRead: the statement failed. Node's findFirst rejects (500); the app answers it.
 const ReasonBugLatestRead = "bug-latest-read"
 
-// BugDeps reads the replica, behind a per-process memo per domain.
+// ReasonBugLatestUnconfigured: a BugDeps without a ReadTimeout.
+const ReasonBugLatestUnconfigured = "bug-latest-unconfigured"
+
+// BugDeps reads the replica, behind a per-process memo per domain with one read in flight per domain
+// (createKeyedTtlMemo / createTtlMemo, src/server/utils/ttl-memoize.ts).
 type BugDeps struct {
 	Replica Querier
+	// ReadTimeout bounds the one shared read of an expiry: the request budget (FEED_GO_REQUEST_BUDGET_MS,
+	// config.Config.RequestBudget), the longest any caller waiting on it is allowed to take. The read runs
+	// detached from every caller's context (context.WithoutCancel), so this is its only bound. Zero: the
+	// route is unconfigured (ReasonBugLatestUnconfigured), never an unbounded read.
+	ReadTimeout time.Duration
 
-	mu   sync.Mutex
-	memo map[string]bugMemo
+	mu      sync.Mutex
+	memo    map[string]bugMemo
+	flights singleflight.Group
 }
 
 type bugMemo struct {
@@ -182,21 +194,68 @@ type bugMemo struct {
 	until time.Time
 }
 
+// cached is domain's memoized answer while it is current.
+func (d *BugDeps) cached(domain string) (int64, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	m, ok := d.memo[domain]
+	if !ok || !clock.Now().Before(m.until) {
+		return 0, false
+	}
+	return m.v, true
+}
+
 // LatestBug is getLatestBugUpdate({ domain }) at now: the newest qualifying bug's `updatedAt` in epoch
 // milliseconds, 0 when there is none. domain is "" (no color: the statement matches `all` only) or a
-// DomainColor. A successful answer is memoized for LatestBugTTL per domain; a failure is not.
+// DomainColor.
+//
+// As Node's createKeyedTtlMemo: callers share one read per domain; a success is memoized for
+// LatestBugTTL from when the read finished, a failure never. The read is detached from every caller's
+// context (bounded by d.ReadTimeout), so one caller leaving does not fail the others.
 func LatestBug(ctx context.Context, d *BugDeps, domain string, now time.Time) (int64, error) {
-	d.mu.Lock()
-	if m, ok := d.memo[domain]; ok && now.Before(m.until) {
-		d.mu.Unlock()
-		return m.v, nil
+	if d.ReadTimeout <= 0 {
+		return 0, fallback.New(ReasonBugLatestUnconfigured)
 	}
-	d.mu.Unlock()
+	if v, ok := d.cached(domain); ok {
+		return v, nil
+	}
+	ch := d.flights.DoChan(domain, func() (any, error) {
+		if v, ok := d.cached(domain); ok {
+			return v, nil
+		}
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.ReadTimeout)
+		defer cancel()
+		v, err := readLatestBug(rctx, d.Replica, domain, now)
+		if err != nil {
+			return nil, err
+		}
+		d.mu.Lock()
+		if d.memo == nil {
+			d.memo = map[string]bugMemo{}
+		}
+		d.memo[domain] = bugMemo{v: v, until: clock.Now().Add(LatestBugTTL)}
+		d.mu.Unlock()
+		return v, nil
+	})
+	select {
+	case r := <-ch:
+		if r.Err != nil {
+			return 0, r.Err
+		}
+		v, _ := r.Val.(int64)
+		return v, nil
+	case <-ctx.Done():
+		return 0, fallback.Wrap(ReasonBugLatestRead, ctx.Err())
+	}
+}
+
+// readLatestBug sends LatestBugSQL once.
+func readLatestBug(ctx context.Context, q Querier, domain string, now time.Time) (int64, error) {
 	domains := []string{"all"}
 	if domain != "" {
 		domains = append(domains, domain)
 	}
-	rows, err := d.Replica.Query(ctx, LatestBugSQL, now.UTC(), domains)
+	rows, err := q.Query(ctx, LatestBugSQL, now.UTC(), domains)
 	if err != nil {
 		return 0, fallback.Wrap(ReasonBugLatestRead, err)
 	}
@@ -212,11 +271,5 @@ func LatestBug(ctx context.Context, d *BugDeps, domain string, now time.Time) (i
 	if err := rows.Err(); err != nil {
 		return 0, fallback.Wrap(ReasonBugLatestRead, err)
 	}
-	d.mu.Lock()
-	if d.memo == nil {
-		d.memo = map[string]bugMemo{}
-	}
-	d.memo[domain] = bugMemo{v: v, until: now.Add(LatestBugTTL)}
-	d.mu.Unlock()
 	return v, nil
 }

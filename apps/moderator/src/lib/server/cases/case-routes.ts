@@ -2,6 +2,7 @@ import { fail } from '@sveltejs/kit';
 import { z } from 'zod';
 import { ImportRefusedError, importIssuePath } from './backlog-import';
 import { CaseDecideRefusedError, CaseValidityRefusedError } from './case-decide';
+import { CaseStepRefusedError } from './case-state';
 import { CaseTargetRefusedError } from './case-target-removal';
 import { CaseVerdictRefusedError } from './case-verdict';
 import { caseDataBlocked, casesStoreMessage } from './cases.service';
@@ -31,7 +32,8 @@ export function caseActionFailure(scope: string, e: unknown) {
     e instanceof CaseDecideRefusedError ||
     e instanceof CaseValidityRefusedError ||
     e instanceof CaseVerdictRefusedError ||
-    e instanceof CaseTargetRefusedError
+    e instanceof CaseTargetRefusedError ||
+    e instanceof CaseStepRefusedError
   )
     return fail(e.status, { scope, error: e.message });
   if (e instanceof z.ZodError) {

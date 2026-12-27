@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
+	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/sitechrome"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 )
@@ -36,7 +38,15 @@ type siteChromeFixture struct {
 	Procedure string `json:"procedure"`
 	Now       string `json:"now"`
 	Domain    string `json:"domain"`
-	DB        *struct {
+	// bug.getLatest: the SERVER_DOMAIN_* configuration, the request's Host and the Cache-Control Node's
+	// real edgeCacheIt and buildTrpcCacheHeaders give the answer (bug-latest-route.feed-go-golden.test.ts).
+	ServerDomains map[string]struct {
+		Primary string   `json:"primary"`
+		Aliases []string `json:"aliases"`
+	} `json:"serverDomains"`
+	Host         string `json:"host"`
+	CacheControl string `json:"cacheControl"`
+	DB           *struct {
 		SQLArgs []any `json:"sqlArgs"`
 		Row     *struct {
 			UpdatedAt string `json:"updatedAt"`
@@ -87,12 +97,38 @@ func loadSiteChromeFixtures(t *testing.T) []siteChromeFixture {
 // siteChromeHosts are the test's host colors: <color>.example for each color; any other host has none.
 var siteChromeHosts = browsing.HostColors{"green": {"green.example"}, "blue": {"blue.example"}, "red": {"red.example"}}
 
-// siteChromeHost is the Host a request for fx's domain color carries.
+// siteChromeHost is the Host a request for fx carries: the fixture's own, else one for its domain color.
 func siteChromeHost(fx siteChromeFixture) string {
+	if fx.Host != "" {
+		return fx.Host
+	}
 	if fx.Domain == "" {
 		return "other.example"
 	}
 	return fx.Domain + ".example"
+}
+
+// siteChromeHostsOf is fx's SERVER_DOMAIN_* configuration read the way production reads it (config.Load
+// over the same environment variables Node's serverDomainMap reads), else siteChromeHosts.
+func siteChromeHostsOf(t *testing.T, fx siteChromeFixture) (browsing.HostColors, map[string]string) {
+	t.Helper()
+	if len(fx.ServerDomains) == 0 {
+		return siteChromeHosts, nil
+	}
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for _, color := range []string{"green", "blue", "red"} {
+		up := strings.ToUpper(color)
+		d := fx.ServerDomains[color]
+		t.Setenv("SERVER_DOMAIN_"+up, d.Primary)
+		t.Setenv("SERVER_DOMAIN_"+up+"_ALIASES", strings.Join(d.Aliases, ","))
+	}
+	c, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Hosts, c.HostPrimaries
 }
 
 // bugLatestDB answers LatestBugSQL with the fixture's row after checking its text and arguments.
@@ -157,19 +193,21 @@ func siteChromeServerDB(t *testing.T, reg *prometheus.Registry, fx siteChromeFix
 	}
 	up := &proxyRecorder{}
 	db := &bugLatestDB{t: t, fx: fx}
+	hosts, primaries := siteChromeHostsOf(t, fx)
 	s := &Server{
 		Metrics:         NewMetrics(reg),
 		Log:             quietLog(),
 		AllowedOrigins:  allowed,
 		Fallback:        up,
 		Resolver:        &auth.Resolver{},
-		Hosts:           siteChromeHosts,
+		Hosts:           hosts,
+		HostPrimaries:   primaries,
 		ServeLiveNow:    true,
 		ServeSiteStatus: true,
 		ServeBugLatest:  true,
 		WriteDevalue:    true,
 		SiteChrome:      &sitechrome.Deps{Redis: rdb},
-		BugLatest:       &sitechrome.BugDeps{Replica: &testkit.DB{Routes: []testkit.Route{db.route()}}},
+		BugLatest:       &sitechrome.BugDeps{Replica: &testkit.DB{Routes: []testkit.Route{db.route()}}, ReadTimeout: DefaultRequestBudget},
 	}
 	return s, rdb, up, db
 }
@@ -243,8 +281,12 @@ func TestSiteChromeGolden(t *testing.T) {
 					if string(body) != fx.Expect.SuperjsonBody {
 						t.Errorf("%s %v body:\n got %s\nwant %s", v.name, hdr, body, fx.Expect.SuperjsonBody)
 					}
-					if cc := w.Header().Get("Cache-Control"); cc != siteChromePublicCacheControl {
-						t.Errorf("%s: Cache-Control %q, want %q", v.name, cc, siteChromePublicCacheControl)
+					wantCC := siteChromePublicCacheControl
+					if fx.CacheControl != "" {
+						wantCC = fx.CacheControl // Node's, from its real header code
+					}
+					if cc := w.Header().Get("Cache-Control"); cc != wantCC {
+						t.Errorf("%s: Cache-Control %q, want %q", v.name, cc, wantCC)
 					}
 					if w.Header().Get(ServedByHeader) != ServedByGo || up.calls != 0 {
 						t.Errorf("%s: served by %q, proxied %d times; want go and 0", v.name, w.Header().Get(ServedByHeader), up.calls)
@@ -572,7 +614,7 @@ func TestBugLatestMemoAndFailure(t *testing.T) {
 			return nil, errors.New("replica down")
 		}
 		return inner.SQLRows(sql, args)
-	}}}}}
+	}}}}, ReadTimeout: DefaultRequestBudget}
 	do := func() *httptest.ResponseRecorder {
 		r := siteChromeRequest(ProcedureBugLatest, `{"json":{}}`, nil, nil)
 		r.Host = siteChromeHost(fx)

@@ -398,11 +398,8 @@ names the file each run loaded while that file is still one of the version's cho
   picker only on a live-covered checkpoint. Picking starts that file's own download, which the members
   gate keeps for members.
 - **The AIR** — only a non-default pick is pinned (`@v+<fileId>`), so picking the default sends the
-  same AIR as no pick. Since 2026-12-18 the orchestrator resolves `@v` and `@v+<defaultFileId>` to
-  one resource (a stale cache entry can still split them until it is invalidated). It plans to make the
-  pinned form canonical, with `@v` resolving to `@v+<defaultFileId>`: the AIR sent stays correct
-  after that, but the webhook and the sync job would then need to read `@v+<defaultFileId>` as the
-  version itself (`unpinnedVersionIdFromAir`).
+  same AIR as no pick. The orchestrator resolves `@v` to `@v+<defaultFileId>` and reports every
+  file it holds under its pinned AIR, the default included.
 - **A pick that is no longer a choice** is cleared by the form once the version's choices load, and
   refused by whatIf and submit alike with one message — never replaced by the default, because the
   quote the user saw named the file they picked. A pick on a checkpoint the job does not load is
@@ -412,8 +409,8 @@ names the file each run loaded while that file is still one of the version's cho
 - **Residency** — a picked file has its own residency cache, keyed by file id (`getResidency` in
   `resource-residency.service.ts`), answered only for files that are one of their version's choices.
   The card badge and submit's download estimate read that cache; the queue's download poll asks about
-  the same file uncached (`live`). The webhook and the sync job read pinned AIRs as saying nothing
-  about the version's own `generatorLoaded` (`unpinnedVersionIdFromAir`).
+  the same file uncached (`live`). The webhook and the sync job set the version's
+  `generatorLoaded` from its default file's AIR and ignore any other file's (`getResidentVersionIds`).
 - **Price** — the orchestrator prices the pinned file; the generator's cost re-quotes after a pick.
 
 The creator cannot set a version's default file; that was not built.
