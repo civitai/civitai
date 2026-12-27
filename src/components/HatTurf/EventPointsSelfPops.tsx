@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { usePlayableEventDecoration } from '~/components/Decorations/usePlayableEventDecoration';
 import { useTeamColor } from '~/components/Events/events.utils';
+import { markDue, WATCH_REFRESH_MS } from '~/components/Events/ScoredEvent/event-points-live';
 import { showPointPop } from '~/components/HatTurf/PointPop';
 import { useSignalConnection } from '~/components/Signals/SignalsProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -8,12 +9,8 @@ import { useBrowsingSettings, useShowEventCosmetics } from '~/providers/BrowserS
 import { SignalMessages } from '~/server/common/enums';
 import { trpc } from '~/utils/trpc';
 
-// Matches the server's interest-set refresh (watch.ts WATCH_REFRESH_MS).
-const SELF_WATCH_REFRESH_MS = 30_000;
-// A tab shown again within this long of its last mark sends none: that mark still has over a minute
-// to live (watch.ts WATCH_TTL_MS), and the interval renews it. Below the refresh, so the interval's
-// own marks always go out.
-const SELF_WATCH_MIN_GAP_MS = 20_000;
+// The refresh and the minimum gap between marks are the section watches' (event-points-live): one
+// rule for every hidden-tab mark loop.
 
 /**
  * "All" point pops: whenever the viewer's own event total rises, from anyone's action, pops the rise.
@@ -68,12 +65,12 @@ function SelfPops({ event }: { event: string }) {
     const mark = () => {
       if (document.visibilityState !== 'visible') return;
       const now = Date.now();
-      if (now - lastMark.current < SELF_WATCH_MIN_GAP_MS) return;
+      if (!markDue(now, lastMark.current)) return;
       lastMark.current = now;
       mutate({ event, topics: [], self: true });
     };
     mark();
-    const id = setInterval(mark, SELF_WATCH_REFRESH_MS);
+    const id = setInterval(mark, WATCH_REFRESH_MS);
     document.addEventListener('visibilitychange', mark);
     return () => {
       clearInterval(id);
