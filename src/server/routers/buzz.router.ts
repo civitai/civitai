@@ -33,11 +33,14 @@ import {
   getPoolForecast,
   getUserBuzzAccountsForDisplay,
 } from '~/server/services/buzz.service';
-import { rateLimit } from '~/server/middleware.trpc';
+import { edgeCacheIt, rateLimit } from '~/server/middleware.trpc';
+import { getRewardsBonus } from '~/server/services/buzz-payout';
+import { CacheTTL } from '~/server/common/constants';
 import {
   guardedProcedure,
   isFlagProtected,
   protectedProcedure,
+  publicProcedure,
   router,
   refuseImpersonatedMoney,
 } from '~/server/trpc';
@@ -92,6 +95,13 @@ export const buzzRouter = router({
   getUserMultipliers: buzzProcedure
     .meta({ requiredScope: TokenScope.BuzzRead })
     .query(getUserMultipliersHandler),
+  // The site-wide rewards bonus alone, the same for every viewer: cached at the edge for a minute
+  // and shared across viewers (SHARED_EDGE_CACHE_PROCEDURES). The per-user multipliers stay on
+  // getUserMultipliers.
+  getRewardsBonus: publicProcedure
+    .meta({ requiredScope: TokenScope.BuzzRead })
+    .use(edgeCacheIt({ ttl: CacheTTL.xs }))
+    .query(() => getRewardsBonus()),
   claimDailyBoostReward: buzzProcedure
     .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.UserWrite })

@@ -200,7 +200,9 @@ function unitText(u: Unit): string | null {
  *    which is part of the edge cache key;
  *  - `cosmetic.getSticker` reads the shared cosmetic cache by the input ids only; the cache's
  *    `createCachedObject` machinery is generic infrastructure and not pinned. The client sorts and
- *    dedupes the ids (`stickerCosmeticChunks`) so one set is one URL; the server takes any order.
+ *    dedupes the ids (`stickerCosmeticChunks`) so one set is one URL; the server takes any order;
+ *  - `buzz.getRewardsBonus` is the site-wide part of `buzz.getUserMultipliers` (which stays
+ *    per-user): the active event from a per-process list of enabled events, nothing else.
  */
 const BASE: Unit[] = [
   { file: 'src/server/trpc.ts', name: 'publicProcedure', kind: 'statement' },
@@ -228,6 +230,15 @@ const MEMO = 'src/server/utils/ttl-memoize.ts';
 const SYSTEM_CACHE = 'src/server/services/system-cache.ts';
 const BLOCKLIST = 'src/server/services/blocklist.service.ts';
 const REVIEWED: Record<string, { units: Unit[]; hash: string }> = {
+  'buzz.getRewardsBonus': {
+    units: [
+      decl('src/server/services/buzz-payout.ts', 'getRewardsBonus'),
+      decl('src/server/services/buzz-payout.ts', 'rewardsBonusOf'),
+      decl('src/server/services/rewards-bonus-event.service.ts', 'getActiveRewardsBonusEvent'),
+      decl('src/server/services/rewards-bonus-event.service.ts', 'getEnabledEvents'),
+    ],
+    hash: 'e8079372cee2562f',
+  },
   'changelog.getLatest': {
     units: [
       decl('src/server/middleware.trpc.ts', 'applyRequestDomainColor'),

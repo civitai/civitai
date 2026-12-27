@@ -273,6 +273,7 @@ export const CACHEABLE_PROCEDURES: ReadonlySet<string> = new Set([
   'article.getCivitaiNews',
   'article.getOfficialTag',
   'bug.getLatest',
+  'buzz.getRewardsBonus',
   'changelog.getLatest',
   'cosmetic.getEventDecorationsForSearch',
   'cosmetic.getSticker',
@@ -343,6 +344,7 @@ export const CACHEABLE_PROCEDURES: ReadonlySet<string> = new Set([
  */
 export const SHARED_EDGE_CACHE_PROCEDURES: ReadonlySet<string> = new Set([
   'bug.getLatest',
+  'buzz.getRewardsBonus',
   'changelog.getLatest',
   'cosmetic.getSticker',
   'generation.getStatus',
