@@ -16,7 +16,7 @@ import { IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 import { PageLoader } from '~/components/PageLoader/PageLoader';
 import { PopConfirm } from '~/components/PopConfirm/PopConfirm';
-import { useRewardsBonus } from '~/components/Buzz/useBuzz';
+import { useUserMultipliers } from '~/components/Buzz/useBuzz';
 import type { Draft } from '~/components/Rewards/reward-config-panel.utils';
 import {
   applySavedRewardConfig,
@@ -35,8 +35,8 @@ export function RewardConfigPanel() {
   // The live value the grant path uses, not one derived from the events table on
   // this page — that is paginated and not ordered by multiplier, so the active
   // event can be on another page.
-  const { rewardsBonus } = useRewardsBonus();
-  const bonusMultiplier = rewardsBonus.globalRewardsBonus;
+  const { multipliers } = useUserMultipliers();
+  const bonusMultiplier = multipliers.globalRewardsBonus;
   const [drafts, setDrafts] = useState<Record<string, Draft> | null>(null);
   const [conflict, setConflict] = useState<string | null>(null);
   // The two CONFLICT causes are distinguished by which one reloading can fix.

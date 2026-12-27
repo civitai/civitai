@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 /**
  * Every component that reads the caller's own Buzz multipliers (`useUserMultipliers`, a per-user
  * `buzz.getUserMultipliers` call that always reaches the origin). Each is on a Buzz surface (buy,
- * dashboard, claim, the bonus details dialog). Anything mounted on every page and needing only
+ * dashboard, claim, the bonus details dialog) or the moderator reward config panel, which must
+ * show the bonus a save just changed rather than a copy the edge or browser cache may still hold. Anything mounted on every page and needing only
  * the site-wide bonus reads `useRewardsBonus`, which the shared edge cache answers.
  *
  * The ledger fails when the set grows (a new caller: is it on every page? then it wants
@@ -18,6 +19,7 @@ const CALLERS = [
   'src/components/Buzz/BuzzPurchase/BuzzPurchaseImproved.tsx',
   'src/components/Buzz/RewardsBonusInfoModal.tsx',
   'src/components/Buzz/useBuzzPurchaseCalculation.ts',
+  'src/components/Rewards/RewardConfigPanel.tsx',
   'src/components/Subscriptions/SubscriptionFeature.tsx',
   'src/pages/claim/buzz/[id].tsx',
   'src/pages/user/buzz-dashboard.tsx',
@@ -47,7 +49,6 @@ describe('useUserMultipliers callers', () => {
   it('the scan finds the site-wide readers of useRewardsBonus', () => {
     expect(callersOf(/\buseRewardsBonus\s*\(/)).toEqual([
       'src/components/Buzz/RewardsBonusBanner.tsx',
-      'src/components/Rewards/RewardConfigPanel.tsx',
       'src/components/Signals/SignalsNotifications.tsx',
     ]);
   });
