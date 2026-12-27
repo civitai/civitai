@@ -1,3 +1,4 @@
+import { clearBuzzBalance } from '~/components/Buzz/buzz-balance-reuse';
 import { cloneElement } from 'react';
 import { getClientStripe } from '~/utils/get-client-stripe';
 import { trpc } from '~/utils/trpc';
@@ -13,6 +14,7 @@ export function DonateButton({ children }: { children: React.ReactElement }) {
         if (!stripe) {
           return;
         }
+        clearBuzzBalance(); // a credit may land while no tab listens to signals
         await stripe.redirectToCheckout({ sessionId });
       }
     },

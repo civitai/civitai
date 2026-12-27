@@ -164,4 +164,24 @@ describe('handleSignOut', () => {
     await handleSignOut();
     expect(loc.href).toBe(logoutUrl);
   });
+
+  // `buzzBalanceReuse` stores the viewer's last Buzz balance for reuse across loads; the next person on
+  // a shared browser must not start from it.
+  it('clears the stored Buzz balance and leaves other storage alone', async () => {
+    vi.stubGlobal('indexedDB', undefined);
+    const items = new Map<string, string>([
+      ['buzz-balance-reuse', JSON.stringify({ userId: 7, at: 1, balance: { yellow: 10 } })],
+      ['unrelated', 'kept'],
+    ]);
+    (
+      window as unknown as { localStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> }
+    ).localStorage = {
+      getItem: (key) => items.get(key) ?? null,
+      setItem: (key, value) => void items.set(key, value),
+      removeItem: (key) => void items.delete(key),
+    };
+    await handleSignOut();
+    expect([...items.keys()]).toEqual(['unrelated']);
+    expect(loc.href).toBe(logoutUrl);
+  });
 });

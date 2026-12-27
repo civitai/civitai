@@ -350,7 +350,7 @@ export function CrucibleUpsertWizard(props: Props) {
 
   const {
     data: { accounts: buzzAccounts },
-  } = useQueryBuzz([buzzType]);
+  } = useQueryBuzz([buzzType], { spend: true });
   const buzzBalance = buzzAccounts.find((account) => account.type === buzzType)?.balance;
   const maxSeed =
     buzzBalance === undefined
