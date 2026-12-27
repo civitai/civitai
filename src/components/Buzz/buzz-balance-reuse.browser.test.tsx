@@ -6,6 +6,7 @@ import {
 } from '~/components/Buzz/buzz-balance-reuse';
 import { useBuzzTransaction } from '~/components/Buzz/buzz.utils';
 import { useQueryBuzz } from '~/components/Buzz/useBuzz';
+import { useDialogStore } from '~/components/Dialog/dialogStore';
 import { refreshAfterReconnect } from '~/components/Signals/reconnect-refresh';
 import { trpc } from '~/utils/trpc';
 import { installTrpcWire, renderWithTrpcWire } from '../../../test/trpcWireHarness';
@@ -46,12 +47,12 @@ function stored() {
     : null;
 }
 
-function Balance({ onSpend }: { onSpend?: () => void }) {
+function Balance({ onSpend, spend }: { onSpend?: () => void; spend?: boolean }) {
   utils = trpc.useUtils();
   const {
     data: { total },
     isLoading,
-  } = useQueryBuzz();
+  } = useQueryBuzz(undefined, { spend });
   const { conditionalPerformTransaction } = useBuzzTransaction();
   const text = isLoading ? 'loading' : String(total);
   shown.push(text);
@@ -67,13 +68,17 @@ function Balance({ onSpend }: { onSpend?: () => void }) {
   );
 }
 
-function mount(buzzBalanceReuse: boolean, onSpend?: () => void) {
+function mount(
+  buzzBalanceReuse: boolean,
+  onSpend?: () => void,
+  opts: { spend?: boolean; account?: () => unknown } = {}
+) {
   wire = installTrpcWire({
-    'buzz.getBuzzAccount': () => ({ yellow: SERVER_YELLOW, green: 0, blue: 0 }),
+    'buzz.getBuzzAccount': opts.account ?? (() => ({ yellow: SERVER_YELLOW, green: 0, blue: 0 })),
   });
-  renderWithTrpcWire(<Balance onSpend={onSpend} />, {
+  renderWithTrpcWire(<Balance onSpend={onSpend} spend={opts.spend} />, {
     viewer,
-    flags: { buzz: true, buzzBalanceReuse },
+    flags: { buzz: true, canBuyBuzz: true, buzzBalanceReuse },
   });
   return wire;
 }
@@ -156,6 +161,55 @@ describe('buzzBalanceReuse', () => {
     await page.getByRole('button', { name: 'spend' }).click();
     await expect.poll(() => onSpend.mock.calls.length).toBe(2);
     expect(balanceCalls()).toBe(1);
+  });
+
+  test('on: a failed refetch leaves the balance reused, so the next spend refetches it', async () => {
+    store(viewer.id, STORED_YELLOW, 30_000);
+    const onSpend = vi.fn();
+    let failing = true;
+    mount(true, onSpend, {
+      spend: true,
+      account: () => {
+        if (failing) throw new Error('down');
+        return { yellow: SERVER_YELLOW, green: 0, blue: 0 };
+      },
+    });
+    // The spend reader's mount refetch fails (first try and its one retry).
+    await expect.poll(() => balanceCalls(), { timeout: 10_000 }).toBe(2);
+    await expect.element(balance()).toHaveTextContent('4321');
+
+    failing = false;
+    await page.getByRole('button', { name: 'spend' }).click();
+    await expect.poll(() => onSpend.mock.calls.length).toBe(1);
+    expect(balanceCalls()).toBe(3);
+    await expect.element(balance()).toHaveTextContent('777');
+  });
+
+  test('on: a spend clicked while the mount refetch is in flight waits for it and gates on the answer', async () => {
+    // Reused 50 is under the 100 the spend costs; the server has 777.
+    store(viewer.id, 50, 30_000);
+    const onSpend = vi.fn();
+    let release!: () => void;
+    const answered = new Promise<void>((resolve) => (release = resolve));
+    mount(true, onSpend, {
+      spend: true,
+      account: async () => {
+        await answered;
+        return { yellow: SERVER_YELLOW, green: 0, blue: 0 };
+      },
+    });
+    await expect.poll(() => balanceCalls()).toBe(1);
+
+    await page.getByRole('button', { name: 'spend' }).click();
+    // Not gated on the reused 50: nothing ran, and no buy-Buzz prompt opened.
+    expect(onSpend).not.toHaveBeenCalled();
+    expect(useDialogStore.getState().dialogs).toHaveLength(0);
+
+    release();
+    await expect.poll(() => onSpend.mock.calls.length).toBe(1);
+    // It joined the refetch in flight rather than sending its own.
+    expect(balanceCalls()).toBe(1);
+    expect(useDialogStore.getState().dialogs).toHaveLength(0);
   });
 
   test('off: a fresh stored balance is ignored; the balance is fetched as before and not stored', async () => {

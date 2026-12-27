@@ -92,7 +92,5 @@ export function writeBuzzBalance(
 export function clearBuzzBalance(storage: StorageLike | undefined = getBuzzBalanceStorage()) {
   try {
     storage?.removeItem(BUZZ_BALANCE_STORAGE_KEY);
-  } catch {
-    // Blocked storage holds nothing to clear.
-  }
+  } catch {}
 }

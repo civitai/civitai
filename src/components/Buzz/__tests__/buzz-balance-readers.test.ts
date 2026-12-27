@@ -16,8 +16,6 @@ import path from 'path';
  * It pins every `useQueryBuzz(` call (in file order) as `spend` or `display`, and every other
  * balance reader, and fails when a reader is added, removed or reclassified. A new reader that gates
  * a spend on the balance must pass `{ spend: true }` and be listed as `spend`.
- *
- * The table is hand-typed, not derived from the source it checks.
  */
 
 const SRC = path.resolve(__dirname, '../../../../src');

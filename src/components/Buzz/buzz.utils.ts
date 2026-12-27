@@ -96,7 +96,6 @@ export const useBuzzTransaction = (opts?: {
     pending
       .then(
         (fresh) => gate(buzzAmount, onPerformTransaction, fresh),
-        // The server still refuses a spend the balance cannot cover.
         () => gate(buzzAmount, onPerformTransaction, total)
       )
       .finally(() => setRefetchingBalance(false));
