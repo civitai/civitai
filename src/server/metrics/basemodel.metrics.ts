@@ -286,30 +286,61 @@ const STALE_SWEEP_SLICE = 10_000;
 const STALE_SWEEP_CURSOR_KEY = 'basemodel-metrics:stale-sweep-cursor';
 
 /**
- * Runs `deleteStaleBaseModelRows` over the next slice of models in the table, so a model is cleaned
- * even when nothing moves its metrics: versions are relabelled and unpublished on many write paths,
- * raw SQL among them, and none of them queue this job. The cursor wraps to the start after the last
- * slice; a missing cursor starts the pass over.
+ * Runs `deleteStaleBaseModelRows` over the next slice of models, and queues the ones that lack a row
+ * for a base they do have, so a model is corrected even when nothing moves its metrics: versions are
+ * relabelled and unpublished on many write paths, raw SQL among them, and none of them queue this
+ * job. The slice comes from "Model", as a model whose only base was relabelled has no row left to be
+ * found by. The cursor wraps to the start after the last slice; a missing cursor starts the pass over.
  */
 export async function sweepStaleBaseModelRows(
   ctx: Pick<BaseModelMetricContext, 'pg' | 'jobContext'>,
   sliceSize = STALE_SWEEP_SLICE
-) {
+): Promise<void> {
   const after = Number(await dbKV.get<number>(STALE_SWEEP_CURSOR_KEY, 0)) || 0;
-  const query = await ctx.pg.cancellableQuery<{ modelId: number }>(
+  const query = await ctx.pg.cancellableQuery<{ id: number }>(
     `-- next slice of models for the stale base model sweep
-    SELECT DISTINCT "modelId" FROM "ModelBaseModelMetric"
-    WHERE "modelId" > $1
-    ORDER BY "modelId"
+    SELECT id FROM "Model"
+    WHERE id > $1
+    ORDER BY id
     LIMIT $2`,
     [after, sliceSize]
   );
   ctx.jobContext.on('cancel', query.cancel);
-  const ids = (await query.result()).map((r) => r.modelId);
+  const ids = (await query.result()).map((r) => r.id);
 
   await deleteStaleBaseModelRows(ctx, ids);
+  const missing = await getModelsMissingBaseModelRows(ctx, ids);
+  if (missing.length) await baseModelMetrics.queueUpdate(missing);
   await dbKV.set(STALE_SWEEP_CURSOR_KEY, ids.length < sliceSize ? 0 : ids[ids.length - 1]);
-  log(`stale sweep: ${ids.length} models after ${after}`);
+  log(
+    `stale sweep: ${ids.length} models after ${after}, ${missing.length} queued for a missing row`
+  );
+}
+
+/**
+ * The models among these with a Published version whose base has no row. Only versions that have
+ * stats count: the aggregation writes no row without them, so the model would be queued every pass.
+ */
+async function getModelsMissingBaseModelRows(
+  ctx: Pick<BaseModelMetricContext, 'pg' | 'jobContext'>,
+  ids: number[]
+) {
+  if (!ids.length) return [];
+  const query = await ctx.pg.cancellableQuery<{ modelId: number }>(
+    `-- models missing a base model metrics row
+    SELECT DISTINCT mv."modelId"
+    FROM "ModelVersion" mv
+    WHERE mv."modelId" = ANY($1::int[])
+      AND mv."status" = 'Published'
+      AND EXISTS (SELECT 1 FROM "ModelVersionMetric" mvm WHERE mvm."modelVersionId" = mv.id)
+      AND NOT EXISTS (
+        SELECT 1 FROM "ModelBaseModelMetric" mbm
+        WHERE mbm."modelId" = mv."modelId" AND mbm."baseModel" = mv."baseModel"
+      )`,
+    [ids]
+  );
+  ctx.jobContext.on('cancel', query.cancel);
+  return (await query.result()).map((r) => r.modelId);
 }
 
 async function getVersionStatsForBatch(
