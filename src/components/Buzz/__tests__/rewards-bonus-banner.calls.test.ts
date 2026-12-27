@@ -10,14 +10,8 @@ import { FixedFeatureFlagsProvider } from '~/providers/FeatureFlagsContext';
 import { queryClient, trpc } from '~/utils/trpc';
 
 /**
- * 🔴 THE BANNER ON EVERY PAGE ASKS THE SHARED QUESTION, NOT THE PER-USER ONE.
- *
- * The rewards-bonus banner is mounted site-wide for signed-in viewers. It needs only the
- * site-wide bonus, which `buzz.getRewardsBonus` answers from the shared edge cache; it used to read
- * `buzz.getUserMultipliers`, a per-user call that reached the origin on every page. The REAL tRPC
- * client runs (nothing in `~/utils/trpc` is mocked) with only `fetch` stubbed, inside the fixed
- * session and feature-flag providers the harnesses use, so what is asserted is what the browser
- * sends and what the viewer sees.
+ * The site-wide banner asks `buzz.getRewardsBonus` (shared edge cache), never the per-user
+ * `buzz.getUserMultipliers`. Real tRPC client; only `fetch` is stubbed.
  */
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -88,9 +82,6 @@ async function render() {
   await act(async () => {
     root?.render(createElement(Wrapped, { pageProps: {} }));
   });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  });
 }
 
 const pathOf = (url: string) => new URL(url, 'http://test').pathname;
@@ -111,6 +102,7 @@ describe('RewardsBonusBanner on the wire', () => {
 
   it('asks buzz.getRewardsBonus, unmarked, and never the per-user multipliers', async () => {
     await render();
+    await vi.waitFor(() => expect(host.textContent).toContain('DOUBLE BUZZ WEEKEND'));
     const buzz = urls.filter((url) => pathOf(url).includes('/api/trpc/buzz.'));
     expect(buzz.map(pathOf)).toEqual(['/api/trpc/buzz.getRewardsBonus']);
     expect(JSON.stringify(inputOf(buzz[0]))).not.toContain('authed');
@@ -118,7 +110,7 @@ describe('RewardsBonusBanner on the wire', () => {
 
   it('shows the bonus it was answered', async () => {
     await render();
-    expect(host.textContent).toContain('DOUBLE BUZZ WEEKEND');
+    await vi.waitFor(() => expect(host.textContent).toContain('DOUBLE BUZZ WEEKEND'));
     expect(host.textContent).toContain('2x BUZZ');
   });
 });

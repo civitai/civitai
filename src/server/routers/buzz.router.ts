@@ -95,11 +95,9 @@ export const buzzRouter = router({
   getUserMultipliers: buzzProcedure
     .meta({ requiredScope: TokenScope.BuzzRead })
     .query(getUserMultipliersHandler),
-  // The site-wide rewards bonus alone (`getUserMultipliers` without the caller's own multipliers):
-  // the same for every viewer, so it is edge-cached and shared with signed-in viewers through
-  // SHARED_EDGE_CACHE_PROCEDURES. Read by the banner and Buzz notifications on every page; the
-  // per-user call stays on the Buzz surfaces that need it. A minute at the edge, so an event's
-  // start or end shows within a minute of the per-process event list (itself up to five).
+  // The site-wide rewards bonus alone, the same for every viewer: cached at the edge for a minute
+  // and shared across viewers (SHARED_EDGE_CACHE_PROCEDURES). The per-user multipliers stay on
+  // getUserMultipliers.
   getRewardsBonus: publicProcedure
     .meta({ requiredScope: TokenScope.BuzzRead })
     .use(edgeCacheIt({ ttl: CacheTTL.xs }))
