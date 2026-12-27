@@ -1,5 +1,8 @@
 import type { GetServerSidePropsContext } from 'next';
-import { modelVersionAccessInput } from '~/components/Model/ModelVersions/model-version.utils';
+import {
+  isPaidAccessActive,
+  modelVersionAccessInput,
+} from '~/components/Model/ModelVersions/model-version.utils';
 import { CAROUSEL_LIMIT } from '~/server/common/constants';
 import { ImageSort } from '~/server/common/enums';
 import { hasEntityAccess } from '~/server/services/common.service';
@@ -314,18 +317,24 @@ export async function resolveModelDetailPageData({
       return pageResult(true);
     }
 
+    // The client reads the viewer's entity access only for a version behind a live paid-access
+    // gate (`useModelVersionPermission`), and the showcase only for a model that names a showcase
+    // collection (`ModelVersionDetails`; the procedure answers null otherwise), so neither is
+    // prefetched when the page cannot read it.
+    const prefetchedVersion = model?.modelVersions?.find((v) => v.id === modelVersionIdParsed);
+
     // No redirect — fire the remaining prefetches in parallel. They have no
     // mutual dependencies, so SSR latency drops from sum(latencies) to
     // max(latency).
     await Promise.all(
       [
         prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
-        modelVersionIdParsed
+        modelVersionIdParsed && isPaidAccessActive(prefetchedVersion?.paidAccess)
           ? ssg.common.getEntityAccess.prefetch(
               modelVersionAccessInput(modelVersionIdParsed as number)
             )
           : null,
-        ssg.model.getCollectionShowcase.prefetch({ id }),
+        model?.meta?.showcaseCollectionId ? ssg.model.getCollectionShowcase.prefetch({ id }) : null,
         // Creator-card CLS fix: SSR-prefetch user.getCreator (the SmartCreatorCard
         // query, keyed by `{ id }`) so it hydrates with the real creator — stats,
         // rank, links, badges — instead of rendering the zeroed fallback and
