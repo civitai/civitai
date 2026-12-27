@@ -111,6 +111,8 @@ func testEvalModeStubsEveryPublicRoute(t *testing.T, upstreams bool) {
 		"/api/trpc/" + ProcedureSearchHydration:        "search-hydration-off",
 		"/api/trpc/" + ProcedureEntityCollaborators:    "entity-collaborators-off",
 		"/api/trpc/" + ProcedureAuctions:               "auctions-off",
+		"/api/trpc/" + ProcedureFollowedAnnouncements:  "followed-announcements-off",
+		"/api/trpc/" + ProcedureContestDetails:         "contest-details-off",
 		trpcBatchPattern:                               ReasonTRPCBatchOff,
 	}
 	got := make([]string, 0, len(want))

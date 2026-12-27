@@ -309,6 +309,14 @@ type Config struct {
 	// ServeAuctions is FEED_GO_SERVE_AUCTIONS (default off): compute `auction.getAll` on the public route
 	// (DESIGN.md §43). Off, every request there is the `auctions-off` fallback.
 	ServeAuctions bool
+	// ServeFollowedAnnouncements is FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS (default off): compute
+	// `announcement.getFollowedAnnouncements` on the public route (DESIGN.md §44). Off, every request
+	// there is the `followed-announcements-off` fallback.
+	ServeFollowedAnnouncements bool
+	// ServeContestDetails is FEED_GO_SERVE_CONTEST_DETAILS (default off): compute
+	// `image.getContestCollectionDetails` on the public route (DESIGN.md §44). Off, every request there is
+	// the `contest-details-off` fallback.
+	ServeContestDetails bool
 	// NotificationsEndpoint and NotificationsToken are NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN
 	// (the same vars as the Node app): the notification service user.checkNotifications reads its
 	// unread counts from, and its shared producer token. Only the count is ever called with them
@@ -1313,6 +1321,8 @@ func Load() (*Config, error) {
 		ServeSearchHydration:             boolEnv("FEED_GO_SERVE_SEARCH_HYDRATION", false),
 		ServeEntityCollaborators:         boolEnv("FEED_GO_SERVE_ENTITY_COLLABORATORS", false),
 		ServeAuctions:                    boolEnv("FEED_GO_SERVE_AUCTIONS", false),
+		ServeFollowedAnnouncements:       boolEnv("FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS", false),
+		ServeContestDetails:              boolEnv("FEED_GO_SERVE_CONTEST_DETAILS", false),
 		NotificationsEndpoint:            os.Getenv("NOTIFICATIONS_ENDPOINT"),
 		NotificationsToken:               os.Getenv("NOTIFICATIONS_TOKEN"),
 		UserCreatorServeSSR:              boolEnv("FEED_GO_USER_CREATOR_SERVE_SSR", false),

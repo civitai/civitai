@@ -123,6 +123,10 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 		// No input schema: any key is read past, to the request's next gate.
 		{ProcedureAuctions, func(s *Server, r *http.Request) error { _, err := s.computeAuctions(ctx, r); return err },
 			"x", "verified-bot", "other"},
+		{ProcedureFollowedAnnouncements, func(s *Server, r *http.Request) error { _, err := s.computeFollowedAnnouncements(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
+		{ProcedureContestDetails, func(s *Server, r *http.Request) error { _, err := s.computeContestDetails(ctx, r); return err },
+			"x", "input-unknown-key", "other"},
 	}
 	request := func(procedure, input string) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/trpc/"+procedure+"?input="+url.QueryEscape(input), nil)
@@ -144,16 +148,18 @@ func TestNestedUndefinedSwitchOnEveryTRPCRoute(t *testing.T) {
 			DonationGoal:      &donationgoal.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
 			PlacementSpace:    &placementspace.Deps{Primary: &testkit.DB{}, Replica: &testkit.DB{}},
 			AllowedOrigins:    allowed, TRPCAnswerMalformed: true, TRPCHandBackNestedUndefined: on,
-			CheckNotifications:  &checknotifications.Deps{Notifications: unusedCountClient(), Replica: &testkit.DB{}},
-			GenerationDataRoute: &generationdata.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}, Prefs: &modelfeed.PackedHiddenPrefs{Redis: testkit.NewRedis()}},
-			SiteChrome:          &sitechrome.Deps{Redis: testkit.NewRedis()},
-			BugLatest:           &sitechrome.BugDeps{Replica: &testkit.DB{}, ReadTimeout: DefaultRequestBudget},
-			StickerCosmetics:    &stickercosmetics.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}},
-			ViewerChrome:        &testkit.DB{},
-			FreeStanding:        &testkit.DB{},
-			SearchHydration:     &hydrate.Sources{Packed: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
-			EntityCollaborators: &testkit.DB{},
-			Auctions:            &auctions.Deps{Redis: testkit.NewRedis()},
+			CheckNotifications:    &checknotifications.Deps{Notifications: unusedCountClient(), Replica: &testkit.DB{}},
+			GenerationDataRoute:   &generationdata.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}, Prefs: &modelfeed.PackedHiddenPrefs{Redis: testkit.NewRedis()}},
+			SiteChrome:            &sitechrome.Deps{Redis: testkit.NewRedis()},
+			BugLatest:             &sitechrome.BugDeps{Replica: &testkit.DB{}, ReadTimeout: DefaultRequestBudget},
+			StickerCosmetics:      &stickercosmetics.Deps{Cache: &hydrate.PackedReader{Redis: testkit.NewRedis()}},
+			ViewerChrome:          &testkit.DB{},
+			FreeStanding:          &testkit.DB{},
+			SearchHydration:       &hydrate.Sources{Packed: &hydrate.PackedReader{Redis: testkit.NewRedis()}, Replica: &testkit.DB{}},
+			EntityCollaborators:   &testkit.DB{},
+			Auctions:              &auctions.Deps{Redis: testkit.NewRedis()},
+			FollowedAnnouncements: &testkit.DB{},
+			ContestDetails:        &testkit.DB{},
 		}
 	}
 	for _, rt := range routes {
@@ -253,6 +259,7 @@ func TestTRPCInputReadersLedger(t *testing.T) {
 		"internal/server/votabletags.go":        1,
 		"internal/server/engagedmodels.go":      1,
 		"internal/server/donationgoal.go":       1,
+		"internal/server/emptyreads.go":         2, // announcement.getFollowedAnnouncements, image.getContestCollectionDetails
 		"internal/server/placementspace.go":     1,
 		"internal/server/associated.go":         1,
 		"internal/server/empty_hydrate.go":      1, // requestFilterKeys (the empty-hydrate note's keys)

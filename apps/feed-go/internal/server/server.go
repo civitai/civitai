@@ -32,6 +32,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/commentv3"
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
+	"github.com/civitai/civitai/apps/feed-go/internal/contestdetails"
 	"github.com/civitai/civitai/apps/feed-go/internal/dbpool"
 	"github.com/civitai/civitai/apps/feed-go/internal/devalue"
 	"github.com/civitai/civitai/apps/feed-go/internal/donationgoal"
@@ -40,6 +41,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
+	"github.com/civitai/civitai/apps/feed-go/internal/followedannouncements"
 	"github.com/civitai/civitai/apps/feed-go/internal/generationdata"
 	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
 	"github.com/civitai/civitai/apps/feed-go/internal/homeblock"
@@ -665,6 +667,23 @@ type Server struct {
 	// ServeAuctions is FEED_GO_SERVE_AUCTIONS (default off): compute `auction.getAll` on the public
 	// route. Off, every request there is the `auctions-off` fallback.
 	ServeAuctions bool
+	// FollowedAnnouncements is the replica `announcement.getFollowedAnnouncements` sends its statement to
+	// (emptyreads.go); nil = every request there is the `followed-announcements-unconfigured` fallback.
+	FollowedAnnouncements followedannouncements.Querier
+	// ServeFollowedAnnouncements is FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS (default off): compute
+	// `announcement.getFollowedAnnouncements` on the public route. Off, every request there is the
+	// `followed-announcements-off` fallback (proxied to the Node app) before anything is read.
+	ServeFollowedAnnouncements bool
+	// CreatorAnnouncementsReader reads the `creator-announcements` flag per viewer (the
+	// procedure's isFlagProtected); nil = every request there is handed back.
+	CreatorAnnouncementsReader UserFlagReader
+	// ContestDetails is the replica `image.getContestCollectionDetails` sends its statement to
+	// (emptyreads.go); nil = every request there is the `contest-details-unconfigured` fallback.
+	ContestDetails contestdetails.Querier
+	// ServeContestDetails is FEED_GO_SERVE_CONTEST_DETAILS (default off): compute
+	// `image.getContestCollectionDetails` on the public route. Off, every request there is the
+	// `contest-details-off` fallback.
+	ServeContestDetails bool
 	// MysteryBoxReader and UserMenuV2Reader read the `mystery-box` and `user-menu-v2` flags per viewer
 	// (user.checkNotifications' box and prize counts); nil = every request there is handed back.
 	MysteryBoxReader UserFlagReader
@@ -1218,6 +1237,10 @@ type Server struct {
 	// computeAuctions (tests only).
 	computeEntityCollaboratorsFn func(context.Context, *http.Request) (*computed, error)
 	computeAuctionsFn            func(context.Context, *http.Request) (*computed, error)
+	// computeFollowedAnnouncementsFn and computeContestDetailsFn replace computeFollowedAnnouncements and
+	// computeContestDetails (tests only).
+	computeFollowedAnnouncementsFn func(context.Context, *http.Request) (*computed, error)
+	computeContestDetailsFn        func(context.Context, *http.Request) (*computed, error)
 	// computeGenerationDataFn replaces computeGenerationData (tests only).
 	computeGenerationDataFn func(context.Context, *http.Request) (*computed, error)
 	// computeHiddenPrefsFn replaces computeHiddenPrefs (tests only).

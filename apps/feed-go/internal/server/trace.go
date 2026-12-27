@@ -169,6 +169,10 @@ func PublicEndpoint(path string) string {
 		return EndpointEntityCollaborators
 	case ProcedureAuctions:
 		return EndpointAuctions
+	case ProcedureFollowedAnnouncements:
+		return EndpointFollowedAnnouncements
+	case ProcedureContestDetails:
+		return EndpointContestDetails
 	case ProcedureGenerationData:
 		return EndpointGenerationData
 	case ProcedureAssociated:
