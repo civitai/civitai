@@ -30,7 +30,7 @@ afterEach(() => {
 
 describe('redirectToPayment', () => {
   test.each(['replace', 'assign'] as const)(
-    '%s: removes the stored balance, then leaves with window.location.%s',
+    '%s: removes the stored balance before leaving through window.location',
     (how) => {
       const navigations = stubWindow();
       redirectToPayment(PAY_URL, how);
