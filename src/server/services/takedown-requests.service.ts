@@ -6,6 +6,7 @@ import {
   ModeratorClientError,
 } from '@civitai/moderation';
 import type {
+  AnswersFor,
   CaseActInput,
   CaseDetailInput,
   CaseIntakeInput,
@@ -214,9 +215,10 @@ function refusal(e: unknown): Extract<SubmitResult, { ok: false }> {
 
 /** Refuses answers past the wire limits, naming each one, or of a shape no form sends. */
 function refusedAnswers(
-  values: Record<string, unknown>
+  values: Record<string, unknown>,
+  sending: AnswersFor
 ): Extract<SubmitResult, { ok: false }> | null {
-  const fieldErrors = answerLimitErrors(values);
+  const fieldErrors = answerLimitErrors(values, sending);
   if (Object.keys(fieldErrors).length)
     return { ok: false, message: 'Some answers are too long.', fieldErrors, status: 400 };
   return caseIntakeInput.shape.values.safeParse(values).success
@@ -227,7 +229,7 @@ function refusedAnswers(
 export async function submitRequest(
   input: Omit<CaseIntakeInput, 'values'> & { values: Record<string, unknown> }
 ): Promise<SubmitResult> {
-  const refused = refusedAnswers(input.values);
+  const refused = refusedAnswers(input.values, 'request');
   if (refused) return refused;
   try {
     const res = resultOf(
@@ -254,7 +256,7 @@ export async function viewCase(input: CasePartyViewInput) {
 export async function actOnCase(
   input: Omit<CasePartyActionInput, 'values'> & { values: Record<string, unknown> }
 ) {
-  const refused = refusedAnswers(input.values);
+  const refused = refusedAnswers(input.values, 'update');
   if (refused) return refused;
   try {
     await casesClient.casePartyAction(input as CasePartyActionInput);

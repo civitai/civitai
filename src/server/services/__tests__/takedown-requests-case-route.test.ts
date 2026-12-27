@@ -147,7 +147,7 @@ describe('/api/requests/case/[publicRef]', () => {
     const out = await call({
       body: {
         actionId: 'add-info',
-        values: { reply: 'a'.repeat(20_001) },
+        values: { reply: 'a'.repeat(20_001), urls: Array(201).fill('https://civitai.com/') },
         submissionId: crypto.randomUUID(),
       },
       cookie: TOKEN,
@@ -155,7 +155,10 @@ describe('/api/requests/case/[publicRef]', () => {
     expect(out).toMatchObject({
       status: 400,
       json: {
-        fieldErrors: { reply: 'This answer is too long. The limit is 20,000 characters.' },
+        fieldErrors: {
+          reply: 'This answer is too long. The limit is 20,000 characters.',
+          urls: 'Too many links. The limit is 200 per update. Please send the rest in another update.',
+        },
       },
     });
     expect(fetchMock).not.toHaveBeenCalled();

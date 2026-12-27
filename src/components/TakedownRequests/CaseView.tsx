@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { caseDecisionLabel } from '@civitai/moderation/schema';
 import type { CaseView as View } from '~/server/services/takedown-requests.service';
 import { takeCaseLinkToken } from './case-link-token';
-import { cleanValues, NOT_SENT, RequestFields, type FieldValues } from './RequestFields';
+import { cleanValues, RequestFields, type FieldValues } from './RequestFields';
 
 type Load = { view: View } | { error: string; retry?: boolean } | null;
 const NOT_VALID = 'This link has expired or is not valid. Use the latest link we emailed you.';
@@ -97,7 +97,13 @@ export function CaseView({ publicRef }: { publicRef: string }) {
       )}
       {view.decided && view.actions.length > 0 && <Text fw={600}>Steps after the decision</Text>}
       {view.actions.map((a) => (
-        <CaseAction key={a.id} publicRef={publicRef} action={a} onDone={refresh} />
+        <CaseAction
+          key={a.id}
+          publicRef={publicRef}
+          action={a}
+          closed={!!view.decided || view.state.terminal}
+          onDone={refresh}
+        />
       ))}
     </Stack>
   );
@@ -106,10 +112,12 @@ export function CaseView({ publicRef }: { publicRef: string }) {
 function CaseAction({
   publicRef,
   action,
+  closed,
   onDone,
 }: {
   publicRef: string;
   action: View['actions'][number];
+  closed: boolean;
   onDone: () => Promise<void>;
 }) {
   const [values, setValues] = useState<FieldValues>({});
@@ -139,7 +147,9 @@ function CaseAction({
             setMessage({
               ok: false,
               text: res.body.fieldErrors
-                ? NOT_SENT
+                ? `This update was not sent. ${
+                    closed ? '' : 'Your case is still open. '
+                  }Please fix the answers marked above and submit again.`
                 : refusal ?? 'We couldn’t send this. Please try again.',
             });
           }
@@ -152,6 +162,7 @@ function CaseAction({
             values={values}
             errors={errors}
             disabled={pending}
+            sending="update"
             onChange={(id, v) => setValues((s) => ({ ...s, [id]: v }))}
           />
           {message && <Alert color={message.ok ? 'green' : 'red'}>{message.text}</Alert>}

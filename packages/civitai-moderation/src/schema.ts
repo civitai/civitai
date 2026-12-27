@@ -518,8 +518,14 @@ const fieldValue = z.union([
 
 const shown = (n: number) => n.toLocaleString('en-US');
 
+/** What the person is sending: a new request, or an update to their case. */
+export type AnswersFor = 'request' | 'update';
+
 /** The answers past a limit, by field id, in words Legal settled. Never echoes an answer. */
-export function answerLimitErrors(values: Record<string, unknown>): Record<string, string> {
+export function answerLimitErrors(
+  values: Record<string, unknown>,
+  sending: AnswersFor
+): Record<string, string> {
   const errors: Record<string, string> = {};
   for (const [id, v] of Object.entries(values)) {
     if (typeof v === 'string' && v.length > ANSWER_LIMITS.text)
@@ -529,7 +535,7 @@ export function answerLimitErrors(values: Record<string, unknown>): Record<strin
     if (v.length > ANSWER_LIMITS.links)
       errors[
         id
-      ] = `Too many links. The limit is ${ANSWER_LIMITS.links} per request. Please send the rest in another request.`;
+      ] = `Too many links. The limit is ${ANSWER_LIMITS.links} per ${sending}. Please send the rest in another ${sending}.`;
     else if (long >= 0)
       errors[id] = `Link number ${long + 1} is too long. The limit is ${shown(
         ANSWER_LIMITS.link

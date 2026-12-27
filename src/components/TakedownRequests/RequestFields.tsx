@@ -1,15 +1,12 @@
 import { Checkbox, Select, Stack, Textarea, TextInput } from '@mantine/core';
-import { ANSWER_LIMITS } from '@civitai/moderation/schema';
+import { ANSWER_LIMITS, type AnswersFor } from '@civitai/moderation/schema';
 import type { RequestField } from '~/server/services/takedown-requests.service';
 
 export type FieldValue = string | string[] | boolean;
 export type FieldValues = Record<string, FieldValue>;
 
-const LINKS_HELP = `Up to ${ANSWER_LIMITS.links} links, one per line. If you have more, send us another request for the rest.`;
-
-/** Shown beside the submit button whenever an answer is marked. */
-export const NOT_SENT =
-  'Your request was not sent. Please fix the answers marked above and submit again.';
+const linksHelp = (sending: AnswersFor) =>
+  `Up to ${ANSWER_LIMITS.links} links, one per line. If you have more, send us another ${sending} for the rest.`;
 
 /** What a form sends: empty answers left out, a URL list one entry per non-blank line. */
 export function cleanValues(fields: RequestField[], values: FieldValues): FieldValues {
@@ -35,12 +32,14 @@ export function RequestFields({
   errors,
   onChange,
   disabled,
+  sending,
 }: {
   fields: RequestField[];
   values: FieldValues;
   errors?: Record<string, string>;
   onChange: (id: string, value: FieldValue) => void;
   disabled?: boolean;
+  sending: AnswersFor;
 }) {
   return (
     <Stack gap="md">
@@ -71,7 +70,9 @@ export function RequestFields({
                 key={f.id}
                 {...common}
                 description={
-                  f.kind === 'urlList' ? [f.help, LINKS_HELP].filter(Boolean).join(' ') : f.help
+                  f.kind === 'urlList'
+                    ? [f.help, linksHelp(sending)].filter(Boolean).join(' ')
+                    : f.help
                 }
                 autosize
                 maxRows={20}
