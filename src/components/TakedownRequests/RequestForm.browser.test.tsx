@@ -37,7 +37,6 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
     },
   }),
 }));
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
 vi.mock('~/components/TurnstileWidget/TurnstileWidget', async (importOriginal) => ({
   ...(await importOriginal<typeof TurnstileModule>()),
   TurnstileWidget: ({ onSuccess }: { onSuccess: (token: string) => void }) => (
@@ -47,6 +46,9 @@ vi.mock('~/components/TurnstileWidget/TurnstileWidget', async (importOriginal) =
   ),
 }));
 
+const { SignedOutSessionProvider } = await import(
+  '~/components/CivitaiWrapped/CivitaiSessionProvider'
+);
 const { RequestForm } = await import('./RequestForm');
 
 const form: Form = {
@@ -72,7 +74,9 @@ function paste(label: string, text: string) {
 test('a long paste reaches the server whole, and a refusal says nothing was sent', async () => {
   render(
     <MantineProvider theme={theme}>
-      <RequestForm form={form} />
+      <SignedOutSessionProvider>
+        <RequestForm form={form} />
+      </SignedOutSessionProvider>
     </MantineProvider>
   );
   await expect

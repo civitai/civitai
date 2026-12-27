@@ -109,4 +109,13 @@ describe('submitRequest', () => {
     });
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('refuses an answer of a shape no form sends, and files nothing', async () => {
+    await expect(submit({ answer: { nested: 'x' } })).resolves.toEqual({
+      ok: false,
+      status: 400,
+      message: 'Some answers could not be read.',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
