@@ -44,8 +44,9 @@ func (s *Server) ServeStickerCosmeticsHTTP(w http.ResponseWriter, r *http.Reques
 // ReasonStickerCosmeticsAPIKey (the CollectionsRead scope check is not modelled), and
 // stickercosmetics.ParseInput's and Serve's (any id the cache does not answer among them).
 //
-// Cache policy is createContext's: nothing in the procedure's chain changes it, so a session's answer
-// carries the private Cache-Control, as Node's does.
+// Cache policy is createContext's: a session's answer carries the private Cache-Control. Node's
+// procedure is now edge-cached (edgeCacheIt) and in SHARED_EDGE_CACHE_PROCEDURES, so its signed-in
+// answer is public; this route stays private, which is a narrower policy and never a wrong answer.
 func (s *Server) computeStickerCosmetics(ctx context.Context, r *http.Request) (*computed, error) {
 	if s.StickerCosmetics == nil || s.StickerCosmetics.Cache == nil || s.Resolver == nil {
 		return nil, fallback.New("sticker-cosmetics-unconfigured")
