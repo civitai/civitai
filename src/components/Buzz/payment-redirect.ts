@@ -7,11 +7,10 @@ import { clearBuzzBalance } from '~/components/Buzz/buzz-balance-reuse';
  *
  * It clears the Buzz balance stored for `buzzBalanceReuse` first. A credit from that page can land
  * while no tab listens to signals, and a load within 2 minutes of the return would otherwise show
- * the balance from before the purchase. Every such redirect goes through here; the ledger in
- * `__tests__/payment-redirects.test.ts` fails when one navigates on its own.
+ * the balance from before the purchase. Server-returned payment URLs go through here; payment SDK
+ * calls and payment links clear on their own. `__tests__/payment-redirects.test.ts` lists all three.
  *
- * `how` keeps each caller's navigation as it was: `push` is `Router.push` (an external URL is a full
- * page load), `replace` leaves no history entry for the page that started the payment.
+ * `replace` leaves no history entry for the page that started the payment.
  */
 export function redirectToPayment(url: string, how: 'push' | 'replace' | 'assign' = 'push') {
   clearBuzzBalance();
