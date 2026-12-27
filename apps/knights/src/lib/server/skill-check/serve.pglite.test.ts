@@ -14,7 +14,7 @@ import {
   getApprenticeProgress,
 } from '../apprenticeship/apprenticeship.service';
 import { ACOLYTE_WRONG_ANSWER_SMITE } from '../smites/config';
-import { DEFAULT_HIDDEN_CHECKS } from '../hidden/config';
+import { DEFAULT_HIDDEN_CHECKS, REPEAT_FLOOR_MS } from '../hidden/config';
 import { metrics } from '../metrics';
 import { noticeTone } from '../../chrome';
 import { counterValue } from '../../../test/metrics';
@@ -76,7 +76,7 @@ async function hiddenRef(imageId: number, answer = '4') {
   );
   return row.rows[0].id;
 }
-const pick = (userId: number, serveJudged = false, skillChecks = true) =>
+const pick = (userId: number, serveJudged = false, skillChecks = true, now = NOW) =>
   pickHiddenCheck(db, {
     userId,
     rank: 'Knight',
@@ -85,18 +85,21 @@ const pick = (userId: number, serveJudged = false, skillChecks = true) =>
     rate: 1,
     serveJudged,
     skillChecks,
+    now,
   });
 const answer = (
   userId: number,
   referenceId: number,
   value: string,
   serveJudged = false,
-  skillChecks = true
+  skillChecks = true,
+  now = NOW,
+  servedAt: Date | null = now
 ) =>
   answerHiddenCheck(
     db,
-    { userId, referenceId, answer: value, serveJudged, skillChecks },
-    { now: () => NOW, grade: { settings, resetPlayer } }
+    { userId, referenceId, answer: value, serveJudged, skillChecks, servedAt },
+    { now: () => now, grade: { settings, resetPlayer } }
   );
 /** The player judged the image in the queue: a ledger vote on a real queue item. */
 async function judgedInQueue(userId: number, imageId: number) {
@@ -165,7 +168,7 @@ describe('serving mod-confirmed checks to Knights', () => {
     expect((await ledger(1)).filter((v) => v.itemId < 0)).toEqual([]);
   });
 
-  it('with the toggle on, offers and grades it, but never the same check twice, and never a judged hidden-check row', async () => {
+  it('with the toggle on, offers and grades it, but not the same check again right away, and never a judged hidden-check row', async () => {
     await seedPlayer(pg, 1);
     const id = await skillCheck(10);
     await judgedInQueue(1, 10);
@@ -343,24 +346,183 @@ const answeredAsAcolyte = (userId: number, referenceId: number, imageId: number)
     [userId, referenceId, imageId, Q, NOW]
   );
 
+describe.each([
+  ['agreement', agreementCheck],
+  ['inquisitor', skillCheck],
+] as const)('a skill check of source %s for a Knight who saw its image', (source, seedCheck) => {
+  const after = (ms: number) => new Date(NOW.getTime() + ms);
+  const LATER = after(REPEAT_FLOOR_MS + 1);
+  const seen = {
+    'voted on in the queue': (_id: number) => judgedInQueue(1, 10),
+    'answered as an Acolyte': (id: number) => answeredAsAcolyte(1, id, 10),
+  };
+
+  it.each(Object.entries(seen))(
+    'is served and accepted on an image %s with the setting on, neither with it off',
+    async (_label, see) => {
+      await seedPlayer(pg, 1);
+      const id = await seedCheck(10);
+      await see(id);
+
+      expect(await pick(1)).toBeNull();
+      expect(await answer(1, id, '4')).toEqual({ status: 'rejected', reason: 'already-voted' });
+
+      expect((await pick(1, true))?.referenceId).toBe(id);
+      expect(await answer(1, id, '4', true)).toMatchObject({
+        status: 'recorded',
+        check: { verdict: 'correct' },
+      });
+    }
+  );
+
+  it('offers a check never answered before one due a repeat', async () => {
+    await seedPlayer(pg, 1);
+    await answer(1, await seedCheck(10), '4', true);
+    const fresh = await seedCheck(11);
+    expect((await pick(1, true, true, LATER))?.referenceId).toBe(fresh);
+  });
+
+  it('repeats the check answered longest ago, once its last answer is over the floor', async () => {
+    await seedPlayer(pg, 1);
+    const [a, b] = [await seedCheck(10), await seedCheck(11)];
+    await answer(1, b, '4', true);
+    await answer(1, a, '4', true, true, after(1000));
+
+    expect(await pick(1, true, true, after(REPEAT_FLOOR_MS))).toBeNull();
+    expect((await pick(1, true, true, after(REPEAT_FLOOR_MS + 5000)))?.referenceId).toBe(b);
+
+    await answer(1, b, '4', true, true, after(REPEAT_FLOOR_MS + 5000));
+    expect((await pick(1, true, true, after(REPEAT_FLOOR_MS + 6000)))?.referenceId).toBe(a);
+  });
+
+  it('waits two days, and passes over a repeat the player skipped', async () => {
+    await seedPlayer(pg, 1);
+    const [a, b] = [await seedCheck(10), await seedCheck(11)];
+    await answer(1, a, '4', true);
+    await answer(1, b, '4', true, true, after(1000));
+    const HOUR = 3_600_000;
+    expect(await pick(1, true, true, after(47 * HOUR))).toBeNull();
+    const offer = await pickHiddenCheck(db, {
+      userId: 1,
+      rank: 'Knight',
+      secret: SECRET,
+      questionKey: Q,
+      rate: 1,
+      exclude: [a],
+      serveJudged: true,
+      skillChecks: true,
+      now: after(49 * HOUR),
+    });
+    expect(offer?.referenceId).toBe(b);
+  });
+
+  it('refuses an answer inside the floor and a double post of the repeat, and grades the repeat', async () => {
+    await seedPlayer(pg, 1);
+    const id = await seedCheck(10);
+    const counted = () =>
+      Promise.all(
+        ['first', 'repeat'].map((answer) =>
+          counterValue('knights_hidden_checks_graded_total', { verdict: 'correct', source, answer })
+        )
+      );
+    const [firsts, repeats] = await counted();
+    const refused = { status: 'rejected', reason: 'already-voted' };
+    await answer(1, id, '4', true);
+    expect(await answer(1, id, '4', true, true, after(REPEAT_FLOOR_MS))).toEqual(refused);
+    expect(await answer(1, id, '4', true, true, LATER)).toMatchObject({
+      status: 'recorded',
+      check: { verdict: 'correct' },
+    });
+    expect(await answer(1, id, '4', true, true, after(REPEAT_FLOOR_MS + 50))).toEqual(refused);
+    expect(await ledger(1)).toHaveLength(2);
+    expect(await counted()).toEqual([firsts + 1, repeats + 1]);
+  });
+
+  it('refuses a repeat sent with a token from before it was due, or one that names no time', async () => {
+    await seedPlayer(pg, 1);
+    const id = await seedCheck(10);
+    const refused = { status: 'rejected', reason: 'already-voted' };
+    await answer(1, id, '4', true, true, NOW, null);
+    for (const servedAt of [null, NOW, after(REPEAT_FLOOR_MS)])
+      expect(await answer(1, id, '4', true, true, after(5 * REPEAT_FLOOR_MS), servedAt)).toEqual(
+        refused
+      );
+    expect(await answer(1, id, '4', true, true, after(5 * REPEAT_FLOOR_MS), LATER)).toMatchObject({
+      status: 'recorded',
+    });
+  });
+
+  it('never repeats with the setting off', async () => {
+    await seedPlayer(pg, 1);
+    const id = await seedCheck(10);
+    await answer(1, id, '4');
+    expect(await pick(1, false, true, LATER)).toBeNull();
+    expect(await answer(1, id, '4', false, true, LATER)).toEqual({
+      status: 'rejected',
+      reason: 'already-voted',
+    });
+  });
+
+  it('repeats on a level that has run out while another level still has new checks', async () => {
+    await seedPlayer(pg, 1);
+    const old = await seedCheck(10, '4');
+    await answer(1, old, '4', true);
+    for (let i = 0; i < 5; i++) await seedCheck(20 + i, '1');
+    let repeats = 0;
+    for (let slot = 0; slot < 40; slot++) {
+      const offer = await pickHiddenCheck(db, {
+        userId: 1,
+        rank: 'Knight',
+        secret: SECRET,
+        questionKey: Q,
+        rate: 1,
+        slot,
+        serveJudged: true,
+        skillChecks: true,
+        now: LATER,
+      });
+      if (offer?.referenceId === old) repeats++;
+    }
+    expect(repeats).toBeGreaterThan(5);
+    expect(repeats).toBeLessThan(35);
+  });
+});
+
+describe('checks that never repeat', () => {
+  it.each([
+    ['an active hidden-check row', 'active', 'harvested'],
+    ['a check in probation', 'probation', 'agreement'],
+  ])('%s, with the setting on', async (_label, status, source) => {
+    await seedPlayer(pg, 1);
+    const id = await hiddenRef(10);
+    await pg.query(`UPDATE "KnightsReferenceImage" SET status=$2, source=$3 WHERE id=$1`, [
+      id,
+      status,
+      source,
+    ]);
+    expect(await answer(1, id, '4', true)).toMatchObject({ status: 'recorded' });
+
+    const now = new Date(NOW.getTime() + 3 * REPEAT_FLOOR_MS);
+    const offer = await pickHiddenCheck(db, {
+      userId: 1,
+      rank: 'Knight',
+      secret: SECRET,
+      questionKey: Q,
+      rate: 1,
+      probationShare: 1,
+      serveJudged: true,
+      skillChecks: true,
+      now,
+    });
+    expect(offer).toBeNull();
+    expect(await answer(1, id, '4', true, true, now)).toEqual({
+      status: 'rejected',
+      reason: 'already-voted',
+    });
+  });
+});
+
 describe('agreement skill checks for Knights', () => {
-  it('never serves or accepts one from a player who voted on its image, even with serveJudged on', async () => {
-    await seedPlayer(pg, 1);
-    const id = await agreementCheck(10);
-    await judgedInQueue(1, 10);
-    expect(await pick(1, true)).toBeNull();
-    expect(await answer(1, id, '4', true)).toMatchObject({ status: 'rejected' });
-    expect((await ledger(1)).filter((v) => v.itemId < 0)).toEqual([]);
-  });
-
-  it('never serves or accepts one from a player who answered its image as an Acolyte, even with serveJudged on', async () => {
-    await seedPlayer(pg, 1);
-    const id = await agreementCheck(10);
-    await answeredAsAcolyte(1, id, 10);
-    expect(await pick(1, true)).toBeNull();
-    expect(await answer(1, id, '4', true)).toMatchObject({ status: 'rejected' });
-  });
-
   it('serves and grades agreement checks with the inquisitor queue off, while mod-confirmed ones stay out', async () => {
     await seedPlayer(pg, 1);
     await seedPlayer(pg, 2);

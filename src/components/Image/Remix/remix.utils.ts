@@ -160,7 +160,7 @@ export async function startRemix({
     params: {
       ...data.params,
       workflow: engine.workflow,
-      ecosystem: engine.ecosystemKey,
+      baseModel: engine.baseModel,
       images: [{ url: sourceUrl, width, height }],
       // `data.params` describes the engine's model version, not this image, so
       // nothing else here carries the source's shape. Workflows whose graph has

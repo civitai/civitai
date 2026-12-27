@@ -1,0 +1,10 @@
+{
+  "name": "site-status-missing",
+  "procedure": "system.getSiteStatus",
+  "now": "2026-12-23T15:00:00.000Z",
+  "redis": {},
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"dot\":null}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"dot\\\":1},null]\"}}"
+  }
+}

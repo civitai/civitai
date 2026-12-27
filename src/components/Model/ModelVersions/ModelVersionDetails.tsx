@@ -152,22 +152,21 @@ import { useIsMobile } from '~/hooks/useIsMobile';
 import useIsClient from '~/hooks/useIsClient';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import {
-  baseModelLicenses,
   CAROUSEL_LIMIT,
   constants,
   getEffectiveCommercialUse,
   getDisplayedBaseModelLicense,
   hasAdditionalLicensePermissions,
-  isNonCommercialBaseModel,
   NOT_COMMERCIALLY_AVAILABLE_LABEL,
   notCommerciallyAvailableMessage,
 } from '~/server/common/constants';
 import { createModelFileDownloadUrl } from '~/server/common/model-helpers';
 import {
-  type BaseModel,
-  getBaseModelGroup,
+  getBaseModelLicence,
+  getLegacyEcosystemKey,
   isMatureRestricted,
-} from '~/shared/constants/basemodel.constants';
+  isNonCommercialBaseModel,
+} from '@civitai/shared/basemodel2';
 import { SfwOnlyBadge } from '~/components/SfwOnlyBadge/SfwOnlyBadge';
 import { getEcosystemSeoPageForKey } from '~/shared/constants/ecosystem-seo.constants';
 import { ReportEntity } from '~/shared/utils/report-helpers';
@@ -349,7 +348,8 @@ function ModelVersionDetailsContent({
 
   // Shared active-file selection: the download variant picker drives it, and the
   // Tensors panel and the details rows below follow it (instead of each having
-  // its own file selector).
+  // its own file selector). Generate sends only this explicit pick, never the download-preference
+  // fallback `activeFile` resolves to.
   const [selectedFileId, setSelectedFileId] = useState<number | null>(null);
   // modelFilesVisible is empty for component-only and ExternalGeneration
   // versions, which still need a file for the Hash/AIR rows below.
@@ -608,9 +608,10 @@ function ModelVersionDetailsContent({
   const deleted = !!model.deletedAt && model.status === ModelStatus.Deleted;
   const showEditButton = isOwnerOrMod && !deleted && !showRequestReview;
   const license = getDisplayedBaseModelLicense(version.baseModel);
-  const baseLicense = baseModelLicenses[version.baseModel as BaseModel];
+  const baseLicense = getBaseModelLicence(version.baseModel);
   // Link the base model to its ecosystem SEO landing page when one is live (SEO internal linking).
-  const ecosystemSeoPage = getEcosystemSeoPageForKey(getBaseModelGroup(version.baseModel));
+  const ecosystemKey = getLegacyEcosystemKey(version.baseModel);
+  const ecosystemSeoPage = ecosystemKey ? getEcosystemSeoPageForKey(ecosystemKey) : undefined;
   // Base model can restrict mature content (e.g. Ideogram) and/or commercial use.
   // Both are derived per displayed version rather than stored on the model.
   const baseModelRestrictsMature = isMatureRestricted(version.baseModel, 'images');
@@ -789,6 +790,7 @@ function ModelVersionDetailsContent({
                   versionId={version.id}
                   modelId={model.id}
                   wildcardSetId={version.wildcardSetId}
+                  fileId={selectedFileId ?? undefined}
                   data-tour="model:create"
                   data-activity="create:model"
                   py={8}
@@ -1109,6 +1111,7 @@ function ModelVersionDetailsContent({
                         versionId={version.id}
                         modelId={model.id}
                         wildcardSetId={version.wildcardSetId}
+                        fileId={selectedFileId ?? undefined}
                         data-tour="model:create"
                         data-activity="create:model"
                         disabled={

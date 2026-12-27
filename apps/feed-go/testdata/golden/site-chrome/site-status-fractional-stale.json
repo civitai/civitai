@@ -1,0 +1,21 @@
+{
+  "name": "site-status-fractional-stale",
+  "procedure": "system.getSiteStatus",
+  "now": "2026-12-23T15:00:00.000Z",
+  "redis": {
+    "site-status": {
+      "value": {
+        "dot": "red",
+        "overall": "down",
+        "yellowStreak": 0,
+        "easeStreak": 0,
+        "checkedAt": 1798037399999.5
+      },
+      "packed": "3gAFo2RvdKNyZWSnb3ZlcmFsbKRkb3durHllbGxvd1N0cmVhawCqZWFzZVN0cmVhawCpY2hlY2tlZEF0y0J6KjYWm/gA"
+    }
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"dot\":null}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"dot\\\":1},null]\"}}"
+  }
+}

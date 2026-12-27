@@ -1,0 +1,54 @@
+{
+  "name": "bug-latest-red-primary-walks-blue",
+  "procedure": "bug.getLatest",
+  "now": "2026-12-23T15:00:00.000Z",
+  "serverDomains": {
+    "green": {
+      "primary": "green.example",
+      "aliases": ["www.green.example"]
+    },
+    "blue": {
+      "primary": "civitai-red.example",
+      "aliases": ["blue-alias.example"]
+    },
+    "red": {
+      "primary": "civitai-red.example",
+      "aliases": ["red-alias.example"]
+    }
+  },
+  "host": "civitai-red.example",
+  "domain": "blue",
+  "redis": {},
+  "db": {
+    "findFirstArgs": {
+      "select": {
+        "updatedAt": true
+      },
+      "where": {
+        "disabled": false,
+        "publishedAt": {
+          "lte": {
+            "$date": "2026-12-23T15:00:00.000Z"
+          },
+          "not": null
+        },
+        "resolvedAt": null,
+        "domain": {
+          "hasSome": ["all", "blue"]
+        }
+      },
+      "orderBy": {
+        "updatedAt": "desc"
+      }
+    },
+    "sqlArgs": ["2026-12-23T15:00:00.000Z", ["all", "blue"]],
+    "row": {
+      "updatedAt": "2026-12-10T12:00:00.000Z"
+    }
+  },
+  "cacheControl": "public, max-age=60, s-maxage=60, stale-while-revalidate=30",
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":1796904000000}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[1796904000000]\"}}"
+  }
+}

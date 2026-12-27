@@ -265,8 +265,9 @@ const encodeTrpcQuery = (input: unknown) =>
 
 /**
  * Exactly a URL the site's tRPC client sends for this parsed input, and no other form of it. The
- * client spreads every object input and adds `authed: true` when signed in (see
- * `authedCacheBypassLink` in `src/utils/trpc.ts`), so no input arrives as `{}`.
+ * client spreads every object input (an absent one becomes `{}`) and adds `authed: true` when
+ * signed in, except on `SHARED_EDGE_CACHE_PROCEDURES` paths, where a signed-in request is the
+ * signed-out URL (see `authedCacheBypassLink` in `src/utils/trpc.ts`). Both forms are accepted.
  */
 export function isCanonicalTrpcGetUrl(url: string, input: unknown) {
   const q = url.indexOf('?');

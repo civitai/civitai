@@ -3,7 +3,7 @@ import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { isDatasetEditable } from '~/shared/constants/training.constants';
 import type { TrainingStatus } from '~/shared/utils/prisma/enums';
 import { ModelStatus, ModelUploadType, ScanResultCode } from '~/shared/utils/prisma/enums';
-import { LOADABLE_FILE_TYPES } from '~/server/services/resource-residency.service';
+import { LOADABLE_FILE_TYPES } from '~/server/utils/loadable-weight-file';
 import { getModelFileFormat, unscannedFile } from '~/utils/file-helpers';
 import { getFileExtension } from '~/utils/string-helpers';
 

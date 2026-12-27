@@ -28,7 +28,6 @@ import { InputSegmentedControl } from '~/libs/form/inputs/InputSegmentedControl'
 import { InputText } from '~/libs/form/inputs/InputText';
 import { useForm } from '~/libs/form/hooks/useForm';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import { isDatasetEditable } from '~/shared/constants/training.constants';
 import { constants } from '~/server/common/constants';
 import type {
@@ -231,9 +230,7 @@ export function TrainingFormBasic({ model }: { model?: TrainingModelData }) {
         ...(versionId && { id: versionId }),
         modelId: modelId,
         name: modelName,
-        baseModel: thisModelVersion
-          ? (thisModelVersion.baseModel as BaseModel)
-          : ('SD 1.5' as const), // this is not really correct, but it needs something there
+        baseModel: thisModelVersion ? thisModelVersion.baseModel : ('SD 1.5' as const), // this is not really correct, but it needs something there
         trainedWords: thisModelVersion ? thisModelVersion.trainedWords : [],
         // Once a run has started the status is the run's; a rename here must not reset it.
         ...((!thisModelVersion || isDatasetEditable(thisModelVersion.trainingStatus)) && {

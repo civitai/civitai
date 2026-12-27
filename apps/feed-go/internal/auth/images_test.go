@@ -20,7 +20,25 @@ func TestImagesScopeConstantsAreTheAppsValues(t *testing.T) {
 type imagesWant struct {
 	id     int    // 0 = signed out
 	full   bool   // ImagesViewer.Full
+	mod    bool   // the viewer reads as a moderator (its IsModerator and its Flipt context alike)
 	reason string // a fallback reason; "" = none
+}
+
+// checkViewerModerator fails unless u (nil: signed out, no moderator) reads as a moderator exactly when
+// want: its IsModerator, and the `isModerator` FliptTarget reads from its session entry, which is what
+// the route's flag reads are evaluated with.
+func checkViewerModerator(t *testing.T, u *SessionUser, want bool) {
+	t.Helper()
+	if u == nil {
+		if want {
+			t.Fatal("signed out, want a moderator")
+		}
+		return
+	}
+	target, doubt := u.FliptTarget()
+	if u.IsModerator != want || target.IsModerator != want || doubt != "" {
+		t.Fatalf("user %d IsModerator %v, Flipt isModerator %v (doubt %q), want %v", u.ID, u.IsModerator, target.IsModerator, doubt, want)
+	}
 }
 
 func checkImages(t *testing.T, r *Resolver, req *http.Request, want imagesWant) {
@@ -46,6 +64,7 @@ func checkImages(t *testing.T, r *Resolver, req *http.Request, want imagesWant) 
 	if err != nil && (kv.User != nil || kv.Full) {
 		t.Fatalf("a fallback carries a viewer: %+v", kv)
 	}
+	checkViewerModerator(t, kv.User, want.mod)
 }
 
 // ImagesCredential is getApiAuthSession on /api/v1/images (readRequestBearerToken, then
@@ -96,7 +115,7 @@ func TestImagesCredentialAsNodeReadsIt(t *testing.T) {
 		want    imagesWant
 	}{
 		{"full-scope personal key: its user, the session's views", B("Bearer k-full"), "/api/v1/images", imagesWant{id: 45, full: true}},
-		{"full-scope key of a moderator: the session's views", B("Bearer k-full-mod"), "/api/v1/images", imagesWant{id: 42, full: true}},
+		{"full-scope key of a moderator: the session's views, a moderator's", B("Bearer k-full-mod"), "/api/v1/images", imagesWant{id: 42, full: true, mod: true}},
 		{"any scheme: the second space-separated part", B("Token k-full"), "/api/v1/images", imagesWant{id: 45, full: true}},
 		{"MediaRead key: its user, neither view", B("Bearer k-media-read"), "/api/v1/images", imagesWant{id: 45}},
 		{"AIServicesRead key: its user, neither view", B("Bearer k-ai-read"), "/api/v1/images", imagesWant{id: 45}},
@@ -104,7 +123,7 @@ func TestImagesCredentialAsNodeReadsIt(t *testing.T) {
 		{"full scope plus an opt-in bit is not Full", B("Bearer k-full-plus-opt-in"), "/api/v1/images", imagesWant{id: 45}},
 		{"a full-scope System key is not a personal key", B("Bearer k-system-type"), "/api/v1/images", imagesWant{id: 45}},
 		{"short of the route's scope (REST_SCOPE_ENFORCE not read)", B("Bearer k-user-read"), "/api/v1/images", imagesWant{reason: "v1-images-key-scope"}},
-		{"scoped key of a moderator (the withheld flag not read)", B("Bearer k-media-read-mod"), "/api/v1/images", imagesWant{reason: "v1-images-key-scoped-moderator"}},
+		{"scoped key of a moderator: its user, the moderator flag withheld", B("Bearer k-media-read-mod"), "/api/v1/images", imagesWant{id: 42}},
 		{"revoked key", B("Bearer k-revoked"), "/api/v1/images", imagesWant{reason: "bearer-key-revoked"}},
 		{"expired key", B("Bearer k-expired"), "/api/v1/images", imagesWant{reason: "bearer-key-expiry"}},
 		{"key not in the principal cache", B("Bearer k-unknown"), "/api/v1/images", imagesWant{reason: "bearer-key-cache-miss"}},
@@ -184,4 +203,45 @@ func TestResolveBearerStillRefusesScopedKeys(t *testing.T) {
 	f.principal(t, "k-media-read", f.apiKeyRow(45, func(m map[string]any) { m["tokenScope"], m["tokenScopeWide"] = 32, 32 }))
 	checkResolve(t, f.r, request(map[string]string{"Authorization": "Bearer k-full"}, "/x"), bearerWant{id: 45, key: true})
 	checkResolve(t, f.r, request(map[string]string{"Authorization": "Bearer k-media-read"}, "/x"), bearerWant{reason: "bearer-scoped-key"})
+}
+
+// Regression: a moderator's key that is not a full-scope personal key (MediaRead here, as an OAuth
+// access token or any narrower personal key holds) was handed back `v1-images-key-scoped-moderator`,
+// which, with the Node implementation of the route deleted, is a 503 every time. Node's
+// applySessionScope withholds the moderator flag from such a key in every REST_SCOPE_ENFORCE mode
+// (src/server/auth/session-scope.ts), so the request is answered as the plain user: served here, and
+// the viewer must never read as a moderator (its field, or the Flipt context of its flag reads). The
+// cached session user is shared, so the same user's full-scope key must still read as a moderator
+// afterwards.
+func TestImagesScopedModeratorKeyIsServedWithoutModeratorRights(t *testing.T) {
+	f := newBearerFixture(t)
+	f.session(t, 42, map[string]any{"id": 42, "username": "mod-a", "isModerator": true})
+	f.principal(t, "k-media-read-mod", f.apiKeyRow(42, func(m map[string]any) { m["tokenScope"], m["tokenScopeWide"] = 32, 32 }))
+	f.principal(t, "k-full-mod", f.apiKeyRow(42, nil))
+	B := func(k string) *http.Request {
+		return request(map[string]string{"Authorization": "Bearer " + k}, "/api/v1/images")
+	}
+
+	kv, err := f.r.ImagesCredential(context.Background(), B("k-media-read-mod"))
+	if err != nil {
+		t.Fatalf("scoped moderator key: %v (reason %q), want served", err, fallback.Reason(err))
+	}
+	if kv.User == nil || kv.User.ID != 42 || kv.Full {
+		t.Fatalf("scoped moderator key: %+v, want user 42, not Full", kv)
+	}
+	if kv.User.IsModerator {
+		t.Fatal("scoped moderator key: the viewer is a moderator, want the flag withheld")
+	}
+	if target, _ := kv.User.FliptTarget(); target.IsModerator {
+		t.Fatal("scoped moderator key: the Flipt context reads isModerator true, want false")
+	}
+
+	// The shared cached user is untouched: the full-scope key still carries the moderator's rights.
+	full, err := f.r.ImagesCredential(context.Background(), B("k-full-mod"))
+	if err != nil || full.User == nil || !full.Full || !full.User.IsModerator {
+		t.Fatalf("full-scope moderator key after the scoped one: %+v %v, want user 42 Full moderator", full, err)
+	}
+	if target, _ := full.User.FliptTarget(); !target.IsModerator {
+		t.Fatal("full-scope moderator key: the Flipt context lost isModerator")
+	}
 }

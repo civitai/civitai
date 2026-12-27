@@ -1,4 +1,4 @@
-import { isNonCommercialBaseModel } from '~/server/common/constants';
+import { isNonCommercialBaseModel } from '@civitai/shared/basemodel2';
 import { dbWrite } from '~/server/db/client';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 

@@ -33,15 +33,13 @@ no other skill covers.
 Ask the user or infer from the model card / an orchestrator sample. Do **not** touch any file until all
 three are answered — each one changes what you do:
 
-1. **Does the base model / ecosystem already exist?**
+1. **Does the base model already exist?**
    ```bash
-   grep -niE "<name>" packages/civitai-shared/src/basemodel.constants.ts
+   grep -niE "<name>" packages/civitai-shared/src/catalogue/explicit/data.ts
    ```
-   The definitions live in the `@civitai/shared` package — `src/shared/constants/basemodel.constants.ts`
-   is a 4-line re-export shim (grepping it finds nothing, for every model). Look for `ECO.<Name>`, an
-   `EcosystemRecord`, and a `BaseModelRecord`. **If any are missing → run the
-   `add-ecosystem` skill first** (it creates the ECO/BM constants, ecosystem, family, license and base
-   model). This skill assumes they exist.
+   Look for a `BM.<Name>` id and a `baseModel` row with that `key`. **If it is missing → run the
+   `add-ecosystem` skill first** (it adds the base model, its licence, surface and fit rows). This
+   skill assumes it exists.
 
 2. **Is it the same ecosystem as a model that is already trainable, or a genuinely new one?**
    - **New version of an existing trainable ecosystem** (e.g. another Wan version, another SDXL
@@ -78,7 +76,7 @@ State the whole plan back before editing, across both trainers:
 
 ```
 Add trainer model: <Name>
-  Base model exists in basemodel.constants.ts:  yes | NO → run add-ecosystem first
+  Base model exists in data.ts:  yes | NO → run add-ecosystem first
   Relationship:  new ecosystem | new version of <existing ecosystem>
   @civitai/orchestration-client:  ships <Name>AiToolkitTrainingInput | needs bump to <v> | untyped (cast)
   Engine:  ai-toolkit  (or imageResourceTraining/<engine> for a Flux.2-style model)
@@ -111,9 +109,8 @@ The `add-training-support` skill is the authoritative, current file-by-file reci
 - `src/components/Training/Form/TrainingParams.tsx` — per-base `overrides` (keyed by `<key>`).
 - `src/components/Training/Form/TrainingSubmitModelSelect.tsx` — the `<ModelSelector>` block + the
   experimental-build alert.
-- `packages/civitai-shared/src/basemodel.constants.ts` — `ecosystemSupport` training entry (`loraOnly`).
-  (The main app imports this via the `src/shared/constants/basemodel.constants.ts` re-export shim; edit
-  the real file in the package, not the shim.)
+- `packages/civitai-shared/src/catalogue/explicit/data.ts` — the base model's `training` support row
+  (`['LORA']`), with `trainingAirs` where the trainers' ecosystem name is not its `air`.
 
 **Fact 2 tells you how much of this applies:** a *new version of an existing ecosystem* usually needs
 only the `trainingModelInfo` key, the `TrainingParams` overrides and the schema aggregate — the union
@@ -195,14 +192,13 @@ Edit `trainingModels.ts`:
 6. **Update the mirror-date comment** at the top of `trainingModels.ts` (and the `PARAM_DEFAULTS`
    comment if numbers changed) so the next re-mirror knows the snapshot moved.
 
-## Step 4 — Re-render the catalogue, typecheck both trainers, then the gate tests
+## Step 4 — Check the catalogue's training row, typecheck both trainers, then the gate tests
 
-The catalogue's training rows are rendered from both trainers' offers, so render after Step 3 (the
-render `add-training-support` ran in Step 2 predates the Training Studio entry):
+`catalogue-training-parity.test.ts` holds the catalogue's training rows to both trainers' offers, so
+run it after Step 3: a model only the Training Studio offers needs the training row too, and a Studio
+`ecosystem` that differs from the main app's needs adding to that row's `trainingAirs`.
 
 ```bash
-pnpm exec tsx scripts/catalogue/render-explicit-catalogue.ts
-pnpm run prettier:write
 pnpm exec vitest run --project 'unit*' src/shared/utils/__tests__/catalogue-training-parity.test.ts
 pnpm run typecheck                                            # main app (TS 7, authoritative)
 pnpm --filter @civitai/training-studio-app run typecheck      # Training Studio (svelte-check; NEVER `check`)
@@ -214,7 +210,7 @@ pnpm exec vitest run --project 'unit*' src/utils/__tests__/new-training-models.t
 change touches only a data module and not the route tree, `sync` is not needed. Read `svelte-check`'s
 **WARNING** lines too, not just errors. Common failures: a `baseType`/`key` typo that misses the
 `TrainingBaseModelType` union, a missing spread in a schema aggregate, a `baseModel` string that is not a
-valid `BaseModel`, or a `PARAM_DEFAULTS` key that does not match its `ModelVersionInfo.key`. Iterate until
+base model key, or a `PARAM_DEFAULTS` key that does not match its `ModelVersionInfo.key`. Iterate until
 both are clean.
 
 ## Step 5 — Verify (optional)

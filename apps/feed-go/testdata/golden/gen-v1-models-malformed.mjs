@@ -48,6 +48,7 @@ const queries = [
   'isFeatured=true',
   'poiOnly=true',
   'minorOnly=true',
+  'downloadDisabled=true',
   'excludedModelIds=1',
   'excludedUserIds=1&excludedUserIds=2',
   'excludedTagIds=5',

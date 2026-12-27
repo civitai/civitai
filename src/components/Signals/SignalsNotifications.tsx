@@ -2,7 +2,7 @@ import { Badge, Text, VisuallyHidden } from '@mantine/core';
 import { IconSparkles } from '@tabler/icons-react';
 import { useCallback } from 'react';
 import { useSignalConnection } from '~/components/Signals/SignalsProvider';
-import { useUserMultipliers } from '~/components/Buzz/useBuzz';
+import { useRewardsBonus } from '~/components/Buzz/useBuzz';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { SignalMessages } from '~/server/common/enums';
 import { BuzzTypes, type BuzzSpendType } from '~/shared/constants/buzz.constants';
@@ -53,8 +53,8 @@ function BuzzDeltaAnnouncer() {
 
 export const SignalNotifications = () => {
   const { buzzSpendPop } = useFeatureFlags();
-  const { multipliers } = useUserMultipliers();
-  const globalBonus = multipliers.globalRewardsBonus;
+  const { rewardsBonus } = useRewardsBonus();
+  const globalBonus = rewardsBonus.globalRewardsBonus;
 
   const onBalanceUpdate = useCallback(
     (updated: BuzzUpdateSignalSchema) => {

@@ -79,6 +79,13 @@ export const nsfwBrowsingLevelsArray: NsfwLevel[] = [
   NsfwLevel.Blocked,
 ];
 
+/** The levels a base model's mature restriction covers. */
+export const MATURE_RESTRICTED_LEVELS: readonly number[] = [
+  NsfwLevel.R,
+  NsfwLevel.X,
+  NsfwLevel.XXX,
+];
+
 // Order matters: highest-severity bit first. `getHighestBrowsingLevelBit`
 // returns the most severe single-bit value contained in a composite, which
 // is what `getBrowsingLevelLabel` uses to label aggregate levels (e.g.

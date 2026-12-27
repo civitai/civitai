@@ -1,6 +1,6 @@
 import type { InstantSearchProps } from 'react-instantsearch';
 import { IMAGES_SEARCH_INDEX } from '~/server/common/constants';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 import { Flags } from '~/shared/utils/flags';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { trpcVanilla } from '~/utils/trpc';
@@ -105,7 +105,7 @@ function facetValues(attribute: string, refined: Map<string, string[]>) {
   const chosen = refined.get(attribute) ?? [];
   const values =
     attribute === 'baseModel'
-      ? [...new Set([...baseModels, ...chosen])]
+      ? [...new Set([...baseModelKeys, ...chosen])]
       : attribute === 'type'
       ? [...new Set([...MEDIA_TYPES, ...chosen])]
       : chosen;
@@ -267,7 +267,7 @@ async function searchFacetValues(facetName: string, facetQuery: string) {
     return users.map((user) => user.username).filter((name): name is string => !!name);
   }
   if (facetName === 'baseModel')
-    return baseModels.filter((name) => name.toLowerCase().includes(text.toLowerCase()));
+    return baseModelKeys.filter((name) => name.toLowerCase().includes(text.toLowerCase()));
   return [];
 }
 

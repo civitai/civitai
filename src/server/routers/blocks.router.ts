@@ -449,7 +449,7 @@ import {
   ConsentRevocation,
   CONSENT_REVOKE_MARKER_DEGRADED_MESSAGE,
 } from '~/server/services/blocks/consent-revocation.service';
-import { getResourceGenerationSupport } from '~/shared/constants/basemodel.constants';
+import { getAddonLevel, getBaseModel, isCatchAllBaseModel } from '@civitai/shared/basemodel2';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 import { canMountModelSlot, isAppReviewer } from '~/shared/utils/app-blocks-access';
 import { redactDeployDetailForAuthor } from '~/shared/utils/review-boot-check';
@@ -462,7 +462,7 @@ import {
   orderBlockCurrencyTypes,
 } from '~/server/utils/buzz-helpers';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
-import { getBaseModelSetType, WORKFLOW_TAGS } from '~/shared/constants/generation.constants';
+import { WORKFLOW_TAGS } from '~/shared/constants/generation.constants';
 import {
   AppBlockPromptRefusalError,
   auditAppBlockPrompt,
@@ -1903,37 +1903,9 @@ function buildGateVersion(gate: {
 // ignored (or degraded) their LoRA. This explicit check is what prevents such a
 // LoRA from being sent (and charged) at all.
 //
-// GA change: this previously collapsed both sides to a coarse base-model FAMILY
-// (getBaseModelSetType, e.g. all SDXL variants → 'SDXL') and required exact
-// equality — which rejected platform-VALID cross-ecosystem LoRAs (e.g. a Pony
-// LoRA on an SDXL checkpoint). It now defers to the platform's own
-// generation-compatibility model via `getResourceGenerationSupport`, the SAME
-// function the generation form / orchestrator pipeline uses
-// (getResourceEcosystemCompatibility, areResourcesCompatible). A non-null
-// SupportLevel ('full' | 'partial') = the platform considers this LoRA
-// generatable against this checkpoint (same-ecosystem OR an explicit
-// cross-ecosystem rule); `null` = NOT compatible → reject. This widens what's
-// accepted to exactly the platform's definition while staying FAIL-CLOSED.
-//
-// FAIL-CLOSED on unknown: `getResourceGenerationSupport` does
-// `baseModelByName.get(...)` for BOTH the checkpoint and the LoRA baseModel and
-// returns `null` when either is unrecognized (an UNKNOWN baseModel STRING) — so
-// an unknown checkpoint baseModel OR an unknown LoRA baseModel → null → reject.
-//
-// BUT the null check ALONE does NOT cover one case the old family collapse did:
-// the platform's RECOGNIZED baseModel record literally named 'Other'
-// (basemodel.constants.ts BM.Other → ecosystemId ECO.Other). For that record
-// `baseModelByName.get('Other')` SUCCEEDS, so a ('Other' checkpoint, 'Other'
-// LoRA) pair resolves both sides to the SAME ECO.Other ecosystem and
-// getGenerationSupport returns 'full' at its same-ecosystem short-circuit
-// (BEFORE the disabled/coverage checks) → non-null → ACCEPT. That is a
-// fail-OPEN on a billing boundary against the platform's "unclassified" bucket.
-// The old `getBaseModelSetType(...) === 'Other'` guard caught it because that
-// helper maps BOTH unknown strings AND the literal-'Other' record to the
-// 'Other' ecosystem key. We therefore RE-ADD an explicit 'Other'-group reject
-// (below, before/independent of the support call) so BOTH the literal-'Other'
-// and unrecognized-string cases stay FAIL-CLOSED — fail-closed is mandatory on
-// this gate.
+// Fit is `getAddonLevel` (the generator's rule), so cross-family pairs the platform allows
+// (Pony LoRA on SDXL) pass. Unknown and 'Other' base models are refused first: 'Other' fits
+// nothing provably, and this gate bills.
 //
 // `checkpointBaseModel` MUST be the baseModel of the ACTUAL checkpoint
 // resolveBlockCheckpoint resolves (the anchor buildTextToImageInput uses), NOT
@@ -1947,6 +1919,10 @@ function buildGateVersion(gate: {
 // (`resourceSchema` requires `model:{type}` — issue #4159). Throws BAD_REQUEST
 // (non-LoRA / not platform-compatible incl. unknown baseModel), NOT_FOUND
 // (missing/unpublished version) — all BEFORE any cost/spend.
+function isUnknownOrOtherBaseModel(key: string): boolean {
+  return !getBaseModel(key) || isCatchAllBaseModel(key);
+}
+
 async function resolvePageLoraGates(opts: {
   additionalResources: { modelVersionId: number; strength: number }[] | undefined;
   checkpointBaseModel: string;
@@ -1957,15 +1933,7 @@ async function resolvePageLoraGates(opts: {
   const { additionalResources, checkpointBaseModel } = opts;
   const resourceTypes = new Map<number, string>();
   if (!additionalResources?.length) return { gates: [], resourceTypes };
-  // FAIL-CLOSED on the 'Other' ecosystem group. getResourceGenerationSupport's
-  // null check does NOT catch the platform's recognized 'Other' baseModel
-  // record (it resolves to a real ECO.Other ecosystem and short-circuits to
-  // 'full' same-ecosystem), so a ('Other', 'Other') pair would fail OPEN. If
-  // the resolved CHECKPOINT baseModel is in the 'Other' group we can't
-  // establish compatibility for ANY LoRA — reject up front, before/independent
-  // of the support call. getBaseModelSetType maps BOTH unknown strings and the
-  // literal-'Other' record to 'Other', closing both holes.
-  if (getBaseModelSetType(checkpointBaseModel) === 'Other') {
+  if (isUnknownOrOtherBaseModel(checkpointBaseModel)) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: 'a selected LoRA is not compatible with the checkpoint base model',
@@ -1982,29 +1950,13 @@ async function resolvePageLoraGates(opts: {
         message: 'additional resources must be LoRA models',
       });
     }
-    // Platform generation-compatibility check (correctness boundary; the belt
-    // filters by type, not compatibility, so it would PASS an incompatible LoRA
-    // and bill for it). `null` = NOT generatable against this checkpoint per the
-    // platform's own model — including when EITHER baseModel is unrecognized
-    // (fail-closed on unknown). A non-null SupportLevel ('full'|'partial') means
-    // the platform permits it, which now allows same-ecosystem AND platform-
-    // defined cross-ecosystem LoRAs (e.g. a Pony LoRA on an SDXL checkpoint).
-    // FAIL-CLOSED on the 'Other' ecosystem group for the LoRA side too — same
-    // reasoning as the checkpoint guard above: the support call would return
-    // 'full' for a literal-'Other' LoRA against an 'Other' checkpoint, so reject
-    // an 'Other'-group LoRA before/independent of the support call.
-    if (getBaseModelSetType(lora.baseModel) === 'Other') {
+    if (isUnknownOrOtherBaseModel(lora.baseModel)) {
       throw new TRPCError({
         code: 'BAD_REQUEST',
         message: 'a selected LoRA is not compatible with the checkpoint base model',
       });
     }
-    const support = getResourceGenerationSupport(
-      checkpointBaseModel,
-      lora.baseModel,
-      lora.modelType as ModelType
-    );
-    if (support === null) {
+    if (getAddonLevel(checkpointBaseModel, lora.baseModel, lora.modelType as ModelType) === null) {
       throw new TRPCError({
         code: 'BAD_REQUEST',
         message: 'a selected LoRA is not compatible with the checkpoint base model',

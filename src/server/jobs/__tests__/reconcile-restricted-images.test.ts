@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import type * as BaseModelConstants from '~/shared/constants/basemodel.constants';
+import { getBaseModel, matureRestrictedBaseModels } from '@civitai/shared/basemodel2';
 import { logToAxiom } from '~/server/logging/client';
 
 const queryRaw = dbMock.dbWrite.$queryRaw;
@@ -25,17 +25,11 @@ import {
   restrictedImageReconcileLastSuccessGauge,
 } from '~/server/prom/client';
 
-// Synthetic, so a base model gaining or losing the restriction doesn't rewrite these tests.
-const restricted = vi.hoisted(() => ({ list: ['Alpha', 'Beta'] }));
+const restricted = matureRestrictedBaseModels('images');
 
 vi.mock('~/server/services/post.service', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   bustCachesForPosts: (postIds: number[]) => bustCachesForPosts(postIds),
-}));
-
-vi.mock('~/shared/constants/basemodel.constants', async (importOriginal) => ({
-  ...(await importOriginal<typeof BaseModelConstants>()),
-  matureRestrictedBaseModels: () => restricted.list,
 }));
 
 const sqlOf = (call: unknown[]) =>
@@ -73,7 +67,6 @@ const run = () =>
 beforeEach(() => {
   vi.clearAllMocks();
   versionIds = [1, 2, 3];
-  restricted.list = ['Alpha', 'Beta'];
   overhidden = 0;
   chunkPostIds = [];
   chunkImageIds = [];
@@ -179,9 +172,9 @@ describe('reconcile-restricted-images', () => {
     await run();
 
     const versionQuery = queryRaw.mock.calls.find(isVersionQuery);
-    expect(versionQuery && valuesOf(versionQuery)).toEqual(restricted.list);
+    expect(versionQuery && valuesOf(versionQuery)).toEqual(restricted);
     const overhiddenQuery = queryRaw.mock.calls.find(isOverhiddenQuery);
-    expect(overhiddenQuery && valuesOf(overhiddenQuery)).toEqual(restricted.list);
+    expect(overhiddenQuery && valuesOf(overhiddenQuery)).toEqual(restricted);
   });
 
   // DELIBERATE, DO NOT UNCHUNK: the whole-table anti-join measured 22.4 s, then
@@ -222,9 +215,12 @@ describe('reconcile-restricted-images', () => {
   // `Prisma.join([])` throws, so a chunking rewrite that yields a trailing empty chunk
   // would turn an empty restricted list into a job that fails every hour.
   it('issues no statement when nothing is restricted', async () => {
-    restricted.list = [];
-
-    const result = await run();
+    const rows = restricted.map((key) => getBaseModel(key)!);
+    const surfaces = rows.map((row) => row.matureRestricted);
+    for (const row of rows) row.matureRestricted = undefined;
+    const result = await run().finally(() =>
+      rows.forEach((row, i) => (row.matureRestricted = surfaces[i]))
+    );
 
     expect(queryRaw.mock.calls.filter((call) => !isOverhiddenQuery(call))).toEqual([]);
     expect(executeRaw).not.toHaveBeenCalled();

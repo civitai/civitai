@@ -101,19 +101,28 @@ export const GET_ALL_IMAGES_PER_MODEL = 12;
  * threshold while watching `feed_noimages_drop`; instant rollback = drop the
  * threshold to 0. Tune here.
  *
- * 🔴 The two HOME BLOCK callers take it UNFLAGGED, paired with `biasImageSlice`
- * (`home-block.service.ts`, `slimModelImages`). A per-user Flipt evaluation cannot
- * reach them: `getHomeBlockCached` keys on `type:identifier:domain` with no user
- * segment and calls `getHomeBlockData` with no user, so whichever request missed the
- * cache would pick the payload for every viewer of that domain until it expires.
- * Consequences to know before changing this number: those blocks have NO flag
- * rollback — only revert, deploy, and wait out a 10 min (Feed) / 1 hr
- * (FeaturedModelVersion) cache TTL — and `emitFeedNoImagesDrop` carries no block or
- * source discriminator, so a rise in `feed_noimages_drop` cannot be attributed to
- * them. Their safety rests entirely on `biasImageSlice`'s bit-coverage guarantee,
- * which needs this cap to stay >= the number of browsing levels.
+ * 🔴 The callers whose cache has no user segment take it UNFLAGGED, as
+ * `SHARED_CACHE_SLIM_IMAGES`: the two HOME BLOCKS (`getHomeBlockCached` keys on
+ * `type:identifier:domain` and calls `getHomeBlockData` with no user) and the `/models`
+ * Hot shelf (`getLandingHot`, keyed on domain and browsing level). A per-user Flipt
+ * evaluation cannot reach them: whichever request missed the cache would pick the
+ * payload for every viewer of that key until it expires. Consequences to know before
+ * changing this number: they have NO flag rollback — only revert, deploy, and wait
+ * out the cache TTL — and `emitFeedNoImagesDrop` carries no block or source
+ * discriminator, so a rise in `feed_noimages_drop` cannot be attributed to them.
+ * Their safety rests entirely on `biasImageSlice`'s bit-coverage guarantee, which
+ * needs this cap to stay >= the number of browsing levels.
  */
 export const GET_ALL_IMAGES_PER_MODEL_SLIM = 6;
+
+// The images come straight from the shared cache, in `postId,index` order and never
+// browsing-level filtered, so a plain cap can leave a mixed-level model with no image a
+// given viewer may see — and the client-side filter then drops the whole model rather than
+// the image. The bit-coverage slice is what makes the cap safe, so the two travel together.
+export const SHARED_CACHE_SLIM_IMAGES = {
+  imagesPerModel: GET_ALL_IMAGES_PER_MODEL_SLIM,
+  biasImageSlice: true,
+} as const;
 
 /**
  * Cap a per-model images array to `limit`. Returns the SAME array when already

@@ -6,7 +6,8 @@ import {
   BaseModelLicense,
   LicenseUsageTerms,
 } from '~/components/Model/ModelVersions/BaseModelLicense';
-import { baseModelLicenses, getDisplayedBaseModelLicense } from '~/server/common/constants';
+import { getBaseModelLicence } from '@civitai/shared/basemodel2';
+import { getDisplayedBaseModelLicense } from '~/server/common/constants';
 
 const H3_PUBLIC = 'MiniMax H3 Community License Agreement';
 const ON_CIVITAI = 'On Civitai (generation, training, sharing LoRAs):';
@@ -51,7 +52,7 @@ describe('base-model license shown on the model page', () => {
     it('states the public licence for downloaded weights, linked', () => {
       expect(scoped(html, 'Downloaded weights:')).toEqual({
         text: H3_PUBLIC,
-        href: baseModelLicenses['MiniMax H3']!.url,
+        href: getBaseModelLicence('MiniMax H3')!.url,
       });
     });
 
@@ -62,17 +63,17 @@ describe('base-model license shown on the model page', () => {
     it('keeps the territory caveat in place of the notice the two lines replace', () => {
       const notice = getDisplayedBaseModelLicense('MiniMax H3')?.notice ?? '';
       expect(notice).toContain('excludes the European Union');
-      expect(notice).not.toBe(baseModelLicenses['MiniMax H3']!.notice);
+      expect(notice).not.toBe(getBaseModelLicence('MiniMax H3')!.notice);
     });
   });
 
   it('shows the public licence unchanged for a base model it does not cover', () => {
     const html = render('Flux.1 D');
     expect(inlineLicense(html)).toBe('FLUX.1 [dev] Non-Commercial License');
-    expect(html).toContain(`href="${baseModelLicenses['Flux.1 D']!.url}"`);
+    expect(html).toContain(`href="${getBaseModelLicence('Flux.1 D')!.url}"`);
     expect(html).not.toContain('Downloaded weights:');
     expect(getDisplayedBaseModelLicense('Flux.1 D')?.notice).toBe(
-      baseModelLicenses['Flux.1 D']!.notice
+      getBaseModelLicence('Flux.1 D')!.notice
     );
   });
 

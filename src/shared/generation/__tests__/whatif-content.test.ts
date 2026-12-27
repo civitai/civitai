@@ -1,8 +1,8 @@
 import { omit } from 'lodash-es';
 import { describe, expect, it } from 'vitest';
-import { ecosystemById } from '~/shared/constants/basemodel.constants';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { reconcileSelectors } from '~/shared/form-graph/generation/reconcile';
+import { getBaseModelsForWorkflow } from '~/shared/generation/config/workflow-availability';
 import { workflowConfigsArray } from '~/shared/generation/config/workflows';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { WHAT_IF_CONTENT_DEFAULTS, WHAT_IF_CONTENT_KEYS } from '../whatif-content';
@@ -16,16 +16,16 @@ const EXT: GenerationCtx = {
 
 const audio = workflowConfigsArray
   .filter((w) => w.category === 'audio')
-  .flatMap((w) => w.ecosystemIds.map((id) => [w.key, ecosystemById.get(id)!.key] as const));
+  .flatMap((w) => getBaseModelsForWorkflow(w.key).map((baseModel) => [w.key, baseModel] as const));
 
 // The client drops the content keys from a cost estimate; the server must put back every one a
 // graph requires, or the estimate fails to parse and the form shows no price.
 describe('whatIf content defaults', () => {
   it.each(audio)(
     '%s on %s parses with its content left out, in every mode',
-    (workflow, ecosystem) => {
+    (workflow, baseModel) => {
       const store = generationHub.createStore({ ext: EXT });
-      store.set({ workflow, ecosystem });
+      store.set({ workflow, baseModel });
       const modes = store.getSnapshot().keys.includes('musicMode') ? ['simple', 'custom'] : [];
       for (const patch of [{}, ...modes.map((musicMode) => ({ musicMode }))]) {
         store.set(patch);

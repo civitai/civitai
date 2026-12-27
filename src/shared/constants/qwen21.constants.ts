@@ -1,4 +1,4 @@
-import { ECO, getEcosystemDefaults } from '~/shared/constants/basemodel.constants';
+import { getGenerationSettings } from '@civitai/shared/basemodel2';
 
 /** Qwen 2.1 create dimensions must be multiples of 32 and at most 2048 per side. */
 export const qwen21ResolutionOptions = ['1K', '2K'] as const;
@@ -25,20 +25,6 @@ export const qwen21AspectRatios = {
 export const QWEN21_TURBO_BASE_MODEL = 'Qwen 2.1 Turbo';
 
 export const qwen21VersionIds = {
-  standard: getEcosystemDefaults(ECO.Qwen21)?.model?.id,
-  turbo: 3400828,
+  standard: getGenerationSettings('Qwen 2.1')?.defaultVersionId,
+  turbo: getGenerationSettings(QWEN21_TURBO_BASE_MODEL)?.defaultVersionId,
 } as const;
-
-/**
- * The AIR to submit as `diffusionModel`, or `undefined` for the official 2.1 and 2.1-turbo
- * versions: the orchestrator already holds those weights, and naming them makes it fetch our copy.
- */
-export function qwen21DiffusionModel(
-  model: { id: number } | null | undefined,
-  airs: { getOrThrow: (id: number) => string }
-) {
-  if (!model) return undefined;
-  return model.id === qwen21VersionIds.standard || model.id === qwen21VersionIds.turbo
-    ? undefined
-    : airs.getOrThrow(model.id);
-}

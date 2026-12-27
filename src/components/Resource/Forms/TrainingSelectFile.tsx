@@ -52,7 +52,6 @@ import { TrainingReviewNotice } from '~/components/Training/TrainingReviewNotice
 import { TrainingRunSummary } from '~/components/Training/TrainingRunSummary/TrainingRunSummary';
 import { trainingArchitectureKey } from '~/utils/training/run-summary';
 import { epochsCompletedForRun } from '~/shared/utils/training-epochs';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import { stringifyAIR } from '~/shared/utils/air';
 import { ModelType, ModelUploadType, TrainingStatus } from '~/shared/utils/prisma/enums';
 import { orchestratorMediaTransmitter } from '~/store/post-image-transmitter.store';
@@ -578,7 +577,7 @@ export default function TrainingSelectFile({
       const versionData: ModelVersionUpsertInput = {
         modelId: model.id,
         name: `${modelVersion.name} (from epoch ${epoch.epochNumber})`,
-        baseModel: modelVersion.baseModel as BaseModel,
+        baseModel: modelVersion.baseModel,
         trainedWords: (modelVersion as { trainedWords?: string[] }).trainedWords ?? [],
         trainingStatus: TrainingStatus.Pending,
         trainingDetails: {

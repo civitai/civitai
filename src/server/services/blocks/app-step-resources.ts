@@ -18,7 +18,6 @@ import {
   canAccessGenerationResource,
   isRestrictedGenerationResource,
 } from '~/server/utils/resource-access';
-import { getEcosystemByAirSegment } from '~/shared/utils/air';
 
 // The resource rule for an orchestrator step an app builds itself: a pass-through `kind:'step'`,
 // every step of a `kind:'workflow'`, and a customComfy graph. Apps load weights only from Civitai
@@ -483,9 +482,7 @@ const capsEcosystem = (spelling: unknown) => {
   const trimmed = spelling.trim();
   return capsGenerationOutput({
     baseModels: [],
-    ecosystem:
-      ECOSYSTEM_BY_ORCHESTRATOR_SPELLING.get(trimmed.toLowerCase()) ??
-      getEcosystemByAirSegment(trimmed)?.key,
+    ecosystem: ECOSYSTEM_BY_ORCHESTRATOR_SPELLING.get(trimmed.toLowerCase()) ?? trimmed,
   });
 };
 

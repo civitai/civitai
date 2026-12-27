@@ -107,11 +107,18 @@ vi.mock('./ResourceItemContent', async (importOriginal) => {
     ResourceItemContent: ({
       resource,
       actions,
+      onFileChange,
     }: {
-      resource: { id: number; model: { name: string } };
+      resource: { id: number; model: { name: string }; fileId?: number };
       actions: React.ReactNode;
+      onFileChange?: unknown;
     }) => (
-      <div data-testid="resource-item" data-resource-id={resource.id}>
+      <div
+        data-testid="resource-item"
+        data-resource-id={resource.id}
+        data-file-id={resource.fileId ?? ''}
+        data-file-pick={onFileChange ? 'on' : 'off'}
+      >
         <span data-testid="resource-name">{resource.model.name}</span>
         {actions}
       </div>
@@ -122,6 +129,8 @@ vi.mock('./ResourceItemContent', async (importOriginal) => {
 import { ResourceSelectInput } from '~/components/generation_v2/inputs/ResourceSelectInput';
 import { useResourceDataContext, useResourceData } from './ResourceDataProvider';
 import { openResourceSelectModal } from '~/components/Dialog/triggers/resource-select';
+import { QuotedResourceUseContext } from './file-pick';
+import type { ReactNode } from 'react';
 
 const contextMock = vi.mocked(useResourceDataContext);
 const useResourceDataMock = vi.mocked(useResourceData);
@@ -224,6 +233,99 @@ describe('ResourceSelectInput (required-context-backed)', () => {
     // ...the ResourceCardSkeleton uses Mantine <Skeleton> elements (no role/text,
     // so query the live DOM for the Mantine Skeleton class).
     await vi.waitFor(() => expect(document.querySelector('.mantine-Skeleton-root')).not.toBeNull());
+  });
+
+  test('the card carries the file the user picked, not the fetched default', async () => {
+    const choices = [
+      { id: 1, label: 'bf16', name: 'a.safetensors', sizeKB: 1, isDefault: true },
+      { id: 2, label: 'int8', name: 'b.safetensors', sizeKB: 1, isDefault: false },
+    ];
+    useResourceDataMock.mockReturnValue(
+      useResourceDataResult({ data: makeResource({ fileChoices: choices }) })
+    );
+    const onChange = vi.fn();
+
+    renderWithProviders(<ResourceSelectInput value={{ id: 555, fileId: 2 }} onChange={onChange} />);
+
+    await expect.element(page.getByTestId('resource-item')).toHaveAttribute('data-file-id', '2');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  test('a saved pick the version no longer offers is dropped once its choices load', async () => {
+    const choices = [{ id: 1, label: 'bf16', name: 'a.safetensors', sizeKB: 1, isDefault: true }];
+    useResourceDataMock.mockReturnValue(
+      useResourceDataResult({ data: makeResource({ fileChoices: choices }) })
+    );
+    const onChange = vi.fn();
+
+    renderWithProviders(<ResourceSelectInput value={{ id: 555, fileId: 9 }} onChange={onChange} />);
+
+    await vi.waitFor(() =>
+      expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ id: 555, fileId: undefined }))
+    );
+  });
+
+  describe('the quote decides whether a pick applies', () => {
+    const choices = [
+      { id: 1, label: 'bf16', name: 'a.safetensors', sizeKB: 1, isDefault: true },
+      { id: 2, label: 'int8', name: 'b.safetensors', sizeKB: 1, isDefault: false },
+    ];
+    beforeEach(() => {
+      useResourceDataMock.mockReturnValue(
+        useResourceDataResult({ data: makeResource({ fileChoices: choices }) })
+      );
+    });
+
+    // The last settled quote's answer for resource 555; undefined when no quote covers it.
+    const quoted = (used: boolean | undefined, children: ReactNode) => (
+      <QuotedResourceUseContext.Provider
+        value={used === undefined ? undefined : new Map([[555, used]])}
+      >
+        {children}
+      </QuotedResourceUseContext.Provider>
+    );
+
+    test('offers the file chip only once the quote says the generation uses this resource', async () => {
+      const onChange = vi.fn();
+      const input = (used?: boolean) =>
+        quoted(used, <ResourceSelectInput value={{ id: 555 }} onChange={onChange} />);
+      const { rerender } = await renderWithProviders(input());
+      await expect
+        .element(page.getByTestId('resource-item'))
+        .toHaveAttribute('data-file-pick', 'off');
+
+      await rerender(input(true));
+      await expect
+        .element(page.getByTestId('resource-item'))
+        .toHaveAttribute('data-file-pick', 'on');
+
+      await rerender(input(false));
+      await expect
+        .element(page.getByTestId('resource-item'))
+        .toHaveAttribute('data-file-pick', 'off');
+      // No pick to drop, so an unused resource writes nothing back.
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    test('drops a pick the generation would not use, and keeps one it uses or no quote has answered', async () => {
+      const onChange = vi.fn();
+      const input = (used?: boolean) =>
+        quoted(used, <ResourceSelectInput value={{ id: 555, fileId: 2 }} onChange={onChange} />);
+      const { rerender } = await renderWithProviders(input());
+      await expect.element(page.getByTestId('resource-item')).toHaveAttribute('data-file-id', '2');
+      expect(onChange).not.toHaveBeenCalled();
+
+      await rerender(input(true));
+      await expect.element(page.getByTestId('resource-item')).toHaveAttribute('data-file-id', '2');
+      expect(onChange).not.toHaveBeenCalled();
+
+      await rerender(input(false));
+      await vi.waitFor(() =>
+        expect(onChange).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 555, fileId: undefined })
+        )
+      );
+    });
   });
 
   test('remove (X) handler calls onChange(undefined)', async () => {

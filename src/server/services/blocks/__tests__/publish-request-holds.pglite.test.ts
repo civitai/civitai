@@ -90,7 +90,8 @@ beforeAll(async () => {
     CREATE TABLE app_listing_publish_requests (id TEXT PRIMARY KEY, slug TEXT, status TEXT);
     CREATE TABLE app_review_agent_reports (
       id TEXT PRIMARY KEY, publish_request_id TEXT NOT NULL, status TEXT NOT NULL,
-      started_at TIMESTAMPTZ NOT NULL, code_review JSONB, security_audit JSONB, scope_verdicts JSONB
+      started_at TIMESTAMPTZ NOT NULL, completed_at TIMESTAMPTZ,
+      code_review JSONB, security_audit JSONB, scope_verdicts JSONB
     );
     CREATE TABLE "ModActivity" (
       id SERIAL PRIMARY KEY, "userId" INT, activity TEXT, "entityType" TEXT, "entityId" INT,
@@ -398,8 +399,16 @@ describe('approve claim (on-site approves past their hold check)', () => {
     await addRequest('pubreq_a', 'app-a');
     await db.query(
       `INSERT INTO app_review_agent_reports
-         (id, publish_request_id, status, started_at, code_review, security_audit, scope_verdicts)
-       VALUES ('arar_1', 'pubreq_a', 'complete', now(), '{}', '{}', '{}')`
+         (id, publish_request_id, status, started_at, completed_at, code_review, security_audit, scope_verdicts)
+       VALUES ('arar_1', 'pubreq_a', 'complete', now(), now(), '{}', $1, '{}')`,
+      [
+        JSON.stringify({
+          impersonationCheck: {
+            status: 'complete',
+            ranAt: new Date(Date.now() + 1000).toISOString(),
+          },
+        }),
+      ]
     );
     await expect(
       claim({ agentReview: { overrideReason: 'Reviewed the code by hand instead' } })

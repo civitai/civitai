@@ -132,6 +132,7 @@ export function DumbModelFiltersDropdown({
       allowNoCredit: undefined,
       supportsGeneration: false,
       downloadable: false,
+      downloadDisabled: undefined,
       hidden: undefined,
       fileFormats: undefined,
       fromPlatform: false,
@@ -236,6 +237,7 @@ export function DumbModelFiltersDropdown({
     (showPublishedRange && (mergedFilters.publishedFrom || mergedFilters.publishedTo) ? 1 : 0) +
     (mergedFilters.poiOnly ? 1 : 0) +
     (mergedFilters.minorOnly ? 1 : 0) +
+    (localMode && isModerator && mergedFilters.downloadDisabled ? 1 : 0) +
     (isModerator && mergedFilters.disablePoi ? 1 : 0) +
     (isModerator && mergedFilters.disableMinor ? 1 : 0);
 
@@ -588,6 +590,15 @@ export function DumbModelFiltersDropdown({
               >
                 <span>Disable Minor</span>
               </FilterChip>
+              {/* Not in the URL, which is all a query-mode page reads. */}
+              {localMode && (
+                <FilterChip
+                  checked={mergedFilters.downloadDisabled}
+                  onChange={(checked) => patchPending({ downloadDisabled: checked })}
+                >
+                  <span>Download Disabled</span>
+                </FilterChip>
+              )}
             </>
           )}
         </Group>

@@ -209,6 +209,7 @@ const MODELS_ENDPOINT_TYPED_KEYS = [
   'isFeatured',
   'poiOnly',
   'minorOnly',
+  'downloadDisabled',
   'excludedModelIds',
   'excludedUserIds',
   'excludedTagIds',

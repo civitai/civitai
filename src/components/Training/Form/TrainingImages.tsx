@@ -85,7 +85,6 @@ import { constants } from '~/server/common/constants';
 import { UploadType } from '~/server/common/enums';
 import { createModelFileDownloadUrl } from '~/server/common/model-helpers';
 import type { TrainingDetailsObj } from '~/server/schema/model-version.schema';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import {
   AUDIO_MIME_TYPE,
   ENGINE_INPUT_IMAGE_MIME_TYPE,
@@ -1178,7 +1177,7 @@ export const TrainingFormImages = ({ model }: { model: NonNullable<TrainingModel
         id: thisModelVersion.id,
         name: thisModelVersion.name,
         modelId: model.id,
-        baseModel: thisModelVersion.baseModel as BaseModel,
+        baseModel: thisModelVersion.baseModel,
         trainedWords: triggerWord.length ? [triggerWord] : [],
       });
     } catch (e: unknown) {

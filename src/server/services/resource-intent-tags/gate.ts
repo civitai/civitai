@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 
-import { baseModelByName, getCompatibleBaseModels } from '~/shared/constants/basemodel.constants';
+import { getCompatibleAddonBaseModels, makesMediaType } from '@civitai/shared/basemodel2';
 import type { MediaType, ModelType } from '~/shared/utils/prisma/enums';
 import { TAG_SCORE_PARAMS, type TagIndex, type TagKind } from './score';
 
@@ -8,9 +8,9 @@ import { TAG_SCORE_PARAMS, type TagIndex, type TagKind } from './score';
 export type BaseModelGate = ReadonlyMap<ModelType, readonly string[]>;
 
 /**
- * The base models whose resources of each type generate on a checkpoint of `baseModel`'s ecosystem,
- * fully or partially, as the generation form's resource picker accepts them. `baseModel` itself
- * always passes, so a name with no record gates exactly as an exact-name filter would.
+ * The base models whose resources of each type generate on a checkpoint of `baseModel`, fully or
+ * partially, as the generation form's resource picker accepts them. `baseModel` itself always
+ * passes, so a name with no record gates exactly as an exact-name filter would.
  */
 export function ecosystemBaseModelGate(
   baseModel: string,
@@ -32,15 +32,10 @@ export function ecosystemBaseModelGate(
 const gateCache = new Map<string, BaseModelGate>();
 
 function buildGate(baseModel: string, modelTypes: readonly ModelType[]): BaseModelGate {
-  const record = baseModelByName.get(baseModel);
   return new Map(
     modelTypes.map((type) => {
-      const names = new Set([baseModel]);
-      if (record) {
-        const { full, partial } = getCompatibleBaseModels(record.ecosystemId, type);
-        for (const m of [...full, ...partial]) names.add(m.name);
-      }
-      return [type, [...names]];
+      const { full, partial } = getCompatibleAddonBaseModels(baseModel, type);
+      return [type, [...new Set([baseModel, ...full, ...partial])]];
     })
   );
 }
@@ -130,14 +125,12 @@ export function gateEligibleEcosystems(
 export const V1_TAGS_REQUEST_MEDIA_TYPE: MediaType = 'image';
 
 /**
- * Whether `baseModel` generates `mediaType`, read from its base-model record's `type` (one media
- * type, or several for a model that generates more than one). A name with no record has no known
- * media type and is not excluded. The one modality predicate of the tag-chosen ecosystem.
+ * Whether `baseModel` generates `mediaType` (any of several counts). A name with no record, or one
+ * listing no media type (Other), is not excluded. The one modality predicate of the tag-chosen
+ * ecosystem.
  */
 export function baseModelGeneratesMediaType(baseModel: string, mediaType: MediaType): boolean {
-  const type = baseModelByName.get(baseModel)?.type;
-  if (type === undefined) return true;
-  return Array.isArray(type) ? type.includes(mediaType) : type === mediaType;
+  return makesMediaType(baseModel, mediaType) ?? true;
 }
 
 const modalityCache = new WeakMap<object, Map<MediaType, ReadonlySet<number>>>();

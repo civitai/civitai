@@ -4,6 +4,29 @@ A song is an `Image` row with `type: audio`. The shared showcase cache (`imagesF
 is read by every viewer and holds no song, so no song is a model cover or appears in the model-version
 carousel; a gallery read with a viewer includes songs.
 
+## Posting a song
+
+A song is posted from the on-site generator, or by the radio import. The post editor adds a
+generated song with `post.addSong`, naming its generation output (`generatedOutput: { workflowId,
+blobId }`) and the song's title, bpm, key and remix setting; the browser never downloads or uploads
+it. `addPostSong` reads the workflow with the poster's own orchestrator token, takes the named
+output only if a song step made it and it is available and unblocked, and copies it into the image
+store (`stageGenerationOutputImage`). The length comes from the copied file, or from the workflow's
+own figure when the file gives none. The row is then written through `addPostImage`, which saves the
+lyrics, links the cover and starts the genre tagger.
+
+- A pick that mixes songs with images and videos keeps its order: the editor reserves a position for
+  every item, uploads the images and videos, and adds the songs at their positions.
+- A song added again after its first add finished returns that song (matched on its
+  `GeneratedImageSource` row).
+- `addPostImage` hands a song that arrives without a server-minted url to `addPostSong` and ignores
+  any uploaded file, for an editor still on the old upload flow. `post.addSong` and a song sent to
+  `post.addImage` count against one hourly limit (`posts.song-adds`). The radio import calls
+  `addPostImage` itself, with files the server copied (`songSource: 'radio-import'`).
+- The batch composer takes no songs: a song needs its genre before its post is scheduled.
+
+## Playing, lyrics and visibility
+
 - **Global player:** `src/store/music-player.store.ts` holds the current song, Up next and playback; one
   `<audio>` element (`MusicPlayerAudio`) plays it. Every surface starts a song with `playFromList`.
   The bar's cover and title open the song's detail view, and the creator's name opens the music tab
@@ -13,7 +36,7 @@ carousel; a gallery read with a viewer includes songs.
   by the orchestrator's `lyricsAlignment` recipe (`alignTrackLyrics`, not awaited), which sets
   `source: aligned`. Labels stay untimed; a song it can't align (204), or whose lyrics changed
   while it ran, keeps them untimed. The text is unchanged, so its scan stands.
-  A song with no lyrics of its own (Sonilo, a post without a generation workflow, a failed save)
+  A song with no lyrics of its own (Sonilo, a radio-imported song, a failed save)
   takes the song scan's transcript once its audio is clean: one line per sentence, `source:
 transcribed`. Those lyrics go through the lyrics scan, so the song stays Pending until they have
   a verdict, and are then aligned the same way. A later rescan that reports no audio for that song

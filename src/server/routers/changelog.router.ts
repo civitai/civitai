@@ -3,9 +3,9 @@ import { applyRequestDomainColor, edgeCacheIt } from '~/server/middleware.trpc';
 import {
   createChangelogInput,
   deleteChangelogInput,
-  getChangelogsInput,
   updateChangelogInput,
 } from '~/server/schema/changelog.schema';
+import { getChangelogsInput } from '~/server/schema/changelog-query.schema';
 import {
   createChangelog,
   deleteChangelog,

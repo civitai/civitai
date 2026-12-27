@@ -3,8 +3,9 @@ import { openItem, sealItem } from './feed-token';
 
 describe('feed tokens', () => {
   it('round-trips an item for its player', () => {
-    const token = sealItem('s', 7, { kind: 'hidden', id: 42 });
-    expect(openItem('s', 7, token)).toEqual({ kind: 'hidden', id: 42 });
+    const sealedAt = new Date('2026-12-15T12:00:00.123Z');
+    const token = sealItem('s', 7, { kind: 'hidden', id: 42 }, sealedAt);
+    expect(openItem('s', 7, token)).toEqual({ kind: 'hidden', id: 42, sealedAt });
   });
 
   it('refuses another player, another secret and a tampered token', () => {
@@ -24,7 +25,7 @@ describe('feed tokens', () => {
     const a = sealItem('s', 7, { kind: 'hidden', id: 5 });
     const b = sealItem('s', 7, { kind: 'queue', id: 12345 });
     const c = sealItem('s', 7, { kind: 'yesno', id: 12345 });
-    expect(openItem('s', 7, c)).toEqual({ kind: 'yesno', id: 12345 });
+    expect(openItem('s', 7, c)).toMatchObject({ kind: 'yesno', id: 12345 });
     expect(a).toHaveLength(c.length);
     expect(a).toHaveLength(b.length);
     expect(a).toMatch(/^[A-Za-z0-9_-]+$/);

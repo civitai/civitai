@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import '~/__tests__/mocks/db.mock';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import type * as ModelService from '~/server/services/model.service';
 import { NsfwLevel } from '~/server/common/enums';
@@ -20,11 +20,13 @@ vi.hoisted(() => {
   vi.stubEnv('SERVER_DOMAIN_RED_ALIASES', '');
 });
 
-const { getModelsRaw, getImagesForModelVersion, modelRow } = vi.hoisted(() => ({
-  getModelsRaw: vi.fn(),
-  getImagesForModelVersion: vi.fn(),
-  modelRow: { minor: false, sfwOnly: false },
-}));
+const { getModelsRaw, getImagesForModelVersion, getImagesForModelVersionCache, modelRow } =
+  vi.hoisted(() => ({
+    getModelsRaw: vi.fn(),
+    getImagesForModelVersion: vi.fn(),
+    getImagesForModelVersionCache: vi.fn(),
+    modelRow: { minor: false, sfwOnly: false },
+  }));
 
 // The real holdShowcaseImages; only the model read is stubbed.
 vi.mock('~/server/services/model.service', async (importOriginal) => ({
@@ -34,6 +36,7 @@ vi.mock('~/server/services/model.service', async (importOriginal) => ({
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getImagesForModelVersion,
+  getImagesForModelVersionCache,
 }));
 vi.mock('~/server/services/hot-reads-6.reads', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -80,7 +83,8 @@ const scopedKey = {
 
 async function cardImages(
   ctx: { user?: { id: number; isModerator?: boolean } } & Record<string, unknown>,
-  addons: { disablePoi?: boolean; disableMinor?: boolean } = {}
+  addons: { disablePoi?: boolean; disableMinor?: boolean; excludedTagIds?: number[] } = {},
+  { browsingLevel = 31, cover = {} as Record<string, unknown> } = {}
 ) {
   getModelsRaw.mockImplementation(async ({ input }: { input: Record<string, unknown> }) => {
     // Stands in for the addon resolution getModelsRaw runs on the input it is given.
@@ -106,6 +110,7 @@ async function cardImages(
           nsfwLevel: 31,
           mode: null,
           ...modelRow,
+          ...cover,
           user: { id: OWNER },
           modelVersions: [{ id: VERSION }],
           hashes: [],
@@ -117,7 +122,7 @@ async function cardImages(
     };
   });
   const result = await getAssociatedResourcesCardDataHandler({
-    input: { fromId: 1, type: 'model', browsingLevel: 31 },
+    input: { fromId: 1, type: 'model', browsingLevel },
     ctx: { features: {}, req: { headers: {} }, ...ctx },
   } as never);
   const cards = result as { id: number; images: { id: number }[] }[];
@@ -132,6 +137,8 @@ describe('associated-resource card images', () => {
     modelRow.minor = false;
     modelRow.sfwOnly = false;
     redisMock.redis.get.mockResolvedValue(null);
+    dbMock.dbRead.$queryRaw.mockResolvedValue([]);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([]);
     getImagesForModelVersion.mockResolvedValue([
       image(1, NsfwLevel.PG),
       image(2, NsfwLevel.PG13),
@@ -204,6 +211,128 @@ describe('associated-resource card images', () => {
       expect(await cardImages({ user: { id: 5, isModerator: true }, ...scopedKey })).toEqual([
         1, 4, 5,
       ]);
+    });
+  });
+
+  describe('the cover the creator picked', () => {
+    const COVER = 50;
+    const SFW_COVER = 51;
+    const OLD_VERSION = 199;
+    const viewer = { user: { id: 99 } };
+
+    /** The newest version's own image is 1; both covers sit on an older version. */
+    function covers(extra: Record<string, unknown> = {}) {
+      const older = [COVER, SFW_COVER].map((id) => ({
+        ...image(id, NsfwLevel.PG),
+        modelVersionId: OLD_VERSION,
+        tags: [],
+        ...extra,
+      }));
+      getImagesForModelVersion.mockImplementation(async ({ imageIds }: { imageIds?: number[] }) =>
+        imageIds ? older.filter(({ id }) => imageIds.includes(id)) : [image(1, NsfwLevel.PG)]
+      );
+      getImagesForModelVersionCache.mockResolvedValue({ [OLD_VERSION]: { images: older } });
+      dbMock.dbRead.image.findMany.mockResolvedValue(
+        older.map(({ id }) => ({
+          id,
+          post: { userId: OWNER, modelVersionId: OLD_VERSION, modelVersion: { modelId: MODEL } },
+        })) as never
+      );
+    }
+    /** The version showcase's reads, answered as if `featured` were in it on the red site. */
+    function featureCommunityImage(featured: ReturnType<typeof image>, tagId: number) {
+      const row = { modelVersionId: OLD_VERSION, imageId: featured.id, site: 'red' };
+      const answer = async (query: unknown) => {
+        const sql = (
+          Array.isArray(query) ? query : (query as { strings?: string[] })?.strings ?? []
+        ).join('?');
+        if (sql.includes('SELECT DISTINCT s."modelVersionId", mv."modelId", s."imageId"'))
+          return [{ ...row, modelId: MODEL }];
+        if (sql.includes('SELECT s."modelVersionId", s."imageId", s.site, s.source'))
+          return [{ ...row, source: 'Community', position: null, excluded: false }];
+        if (sql.includes('u.username AS "authorUsername"')) return [{ ...featured, ...row }];
+        if (sql.includes('FROM "TagsOnImageDetails"')) return [{ imageId: featured.id, tagId }];
+        if (sql.includes('SELECT i.id, i."nsfwLevel" FROM "Image" i')) return [featured];
+        return [];
+      };
+      dbMock.dbRead.$queryRaw.mockImplementation(answer as never);
+      dbMock.dbWrite.$queryRaw.mockImplementation(answer as never);
+    }
+    const picked = { cover: { coverImageId: COVER } };
+
+    it("leads the card, ahead of the newest version's first image", async () => {
+      covers();
+      expect(await cardImages(viewer, {}, picked)).toEqual([COVER, 1]);
+    });
+
+    it('is not shown above the browsing level', async () => {
+      covers({ nsfwLevel: NsfwLevel.X });
+      expect(await cardImages(viewer, {}, { ...picked, browsingLevel: 3 })).toEqual([1]);
+      expect(await cardImages(viewer, {}, picked)).toEqual([COVER, 1]);
+    });
+
+    it('follows the live rating, not the cached one', async () => {
+      covers();
+      getImagesForModelVersion.mockImplementation(async ({ imageIds }: { imageIds?: number[] }) => [
+        imageIds ? image(COVER, NsfwLevel.X) : image(1, NsfwLevel.PG),
+      ]);
+      expect(await cardImages(viewer, {}, { ...picked, browsingLevel: 3 })).toEqual([1]);
+      getImagesForModelVersion.mockImplementation(async ({ imageIds }: { imageIds?: number[] }) =>
+        imageIds ? [] : [image(1, NsfwLevel.PG)]
+      );
+      expect(await cardImages(viewer, {}, picked)).toEqual([1]);
+    });
+
+    it('is not shown with an excluded tag, except to its uploader', async () => {
+      covers({ tags: [77] });
+      expect(await cardImages(viewer, { excludedTagIds: [77] }, picked)).toEqual([1]);
+      expect(await cardImages(viewer, { excludedTagIds: [78] }, picked)).toEqual([COVER, 1]);
+      expect(await cardImages({ user: { id: OWNER } }, { excludedTagIds: [77] }, picked)).toEqual([
+        COVER,
+        1,
+      ]);
+    });
+
+    it('is not shown when the poi or minor setting hides it', async () => {
+      covers({ poi: true });
+      expect(await cardImages(viewer, { disablePoi: true }, picked)).toEqual([1]);
+      covers({ minor: true });
+      expect(await cardImages(viewer, { disableMinor: true }, picked)).toEqual([1]);
+    });
+
+    it("is held at an SFW-only model's gallery level", async () => {
+      modelRow.sfwOnly = true;
+      covers({ nsfwLevel: NsfwLevel.X });
+      expect(await cardImages(viewer, {}, picked)).toEqual([1]);
+    });
+
+    it('can be a featured community image, held to the same level and excluded tags', async () => {
+      covers();
+      dbMock.dbRead.image.findMany.mockResolvedValue([]);
+      featureCommunityImage({ ...image(COVER, NsfwLevel.R), userId: 8 }, 77);
+      expect(await cardImages(viewer, {}, picked)).toEqual([COVER, 1]);
+      expect(await cardImages(viewer, {}, { ...picked, browsingLevel: 3 })).toEqual([1]);
+      expect(await cardImages(viewer, { excludedTagIds: [77] }, picked)).toEqual([1]);
+    });
+
+    it('is the .com cover at a safe browsing level', async () => {
+      covers();
+      const cover = { coverImageId: COVER, sfwCoverImageId: SFW_COVER, nsfw: false };
+      expect(await cardImages(viewer, {}, { cover, browsingLevel: 3 })).toEqual([SFW_COVER, 1]);
+      expect(await cardImages(viewer, {}, { cover })).toEqual([COVER, 1]);
+    });
+
+    it('is the .com cover of a mature model with a face, and only PG or PG-13', async () => {
+      const cover = {
+        coverImageId: COVER,
+        sfwCoverImageId: SFW_COVER,
+        nsfw: true,
+        hasSfwFace: true,
+      };
+      covers({ nsfwLevel: NsfwLevel.PG13 });
+      expect(await cardImages(viewer, {}, { cover, browsingLevel: 3 })).toEqual([SFW_COVER, 1]);
+      covers({ nsfwLevel: NsfwLevel.R });
+      expect(await cardImages(viewer, {}, { cover, browsingLevel: 3 })).toEqual([1]);
     });
   });
 });

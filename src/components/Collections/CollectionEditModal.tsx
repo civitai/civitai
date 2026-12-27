@@ -47,7 +47,7 @@ import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
 import { useForm } from '~/libs/form/hooks/useForm';
 import type { UpsertCollectionInput } from '~/server/schema/collection.schema';
 import { upsertCollectionInput } from '~/server/schema/collection.schema';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 import {
   CollectionMode,
   CollectionType,
@@ -343,7 +343,7 @@ function CollectionEditForm({ collectionId }: { collectionId?: number }) {
                         placeholder="Leave empty to allow all base models"
                         // Full list, not activeBaseModels — hidden base models are still valid
                         // contest targets, and this field is moderator-only.
-                        data={baseModels}
+                        data={[...baseModelKeys]}
                         searchable
                         clearable
                       />

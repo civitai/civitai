@@ -22,8 +22,8 @@ describe('formatLicensingFee', () => {
   });
 
   it('names the unit after the base model media type', () => {
-    expect(formatLicensingFee(0.1, 'WanVideo1_3B_T2V')).toBe('1 / 10 videos');
-    expect(formatLicensingFee(1, 'WanVideo1_3B_T2V')).toBe('1 / 1 video');
+    expect(formatLicensingFee(0.1, 'Wan Video 1.3B t2v')).toBe('1 / 10 videos');
+    expect(formatLicensingFee(1, 'Wan Video 1.3B t2v')).toBe('1 / 1 video');
     expect(formatLicensingFee(1, 'SDXL 1.0')).toBe('1 / 1 image');
   });
 

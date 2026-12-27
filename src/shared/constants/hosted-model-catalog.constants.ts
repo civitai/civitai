@@ -1,8 +1,6 @@
-import { ECO } from '~/shared/constants/basemodel.constants';
-
 /**
  * Curated hosted (single-model, API-only) generators, matched by capability for block callers that
- * recommend resources. These ecosystems have no add-ons, so the add-on/checkpoint lists never
+ * recommend resources. These surfaces have no add-ons, so the add-on/checkpoint lists never
  * surface them. Deliberately separate from `ECOSYSTEM_SEO`: that copy is written for SEO pages, and
  * this list is matched against programmatically, so neither should move when the other is edited.
  */
@@ -21,7 +19,8 @@ export const HOSTED_MODEL_CAPABILITIES = [
 export type HostedModelCapability = (typeof HOSTED_MODEL_CAPABILITIES)[number];
 
 export type HostedModelCatalogEntry = {
-  ecosystemId: number;
+  /** The surface key the API returns as `key`. */
+  surface: string;
   name: string;
   maker: string;
   modelId: number;
@@ -32,7 +31,7 @@ export type HostedModelCatalogEntry = {
 // Array order is the tie-break when two entries match the same number of needs.
 export const HOSTED_MODEL_CATALOG: readonly HostedModelCatalogEntry[] = [
   {
-    ecosystemId: ECO.OpenAI,
+    surface: 'OpenAI',
     name: 'GPT Image',
     maker: 'OpenAI',
     modelId: 1532032,
@@ -41,7 +40,7 @@ export const HOSTED_MODEL_CATALOG: readonly HostedModelCatalogEntry[] = [
     capabilities: ['legible_text', 'image_editing'],
   },
   {
-    ecosystemId: ECO.NanoBanana,
+    surface: 'NanoBanana',
     name: 'Nano Banana',
     maker: 'Google',
     modelId: 1903424,
@@ -50,7 +49,7 @@ export const HOSTED_MODEL_CATALOG: readonly HostedModelCatalogEntry[] = [
     capabilities: ['character_consistency', 'image_editing'],
   },
   {
-    ecosystemId: ECO.Seedream,
+    surface: 'Seedream',
     name: 'Seedream',
     maker: 'ByteDance',
     modelId: 1951069,
@@ -59,7 +58,7 @@ export const HOSTED_MODEL_CATALOG: readonly HostedModelCatalogEntry[] = [
     capabilities: ['high_resolution', 'legible_text'],
   },
   {
-    ecosystemId: ECO.Grok,
+    surface: 'Grok',
     name: 'Grok Imagine',
     maker: 'xAI',
     modelId: 2435474,
@@ -67,7 +66,7 @@ export const HOSTED_MODEL_CATALOG: readonly HostedModelCatalogEntry[] = [
     capabilities: ['reference_images'],
   },
   {
-    ecosystemId: ECO.MAI,
+    surface: 'MAI',
     name: 'MAI Image',
     maker: 'Microsoft',
     modelId: 2673730,
@@ -76,7 +75,7 @@ export const HOSTED_MODEL_CATALOG: readonly HostedModelCatalogEntry[] = [
     capabilities: ['photoreal', 'legible_text', 'image_editing'],
   },
   {
-    ecosystemId: ECO.MuseImage,
+    surface: 'MuseImage',
     name: 'Muse Image',
     maker: 'Meta',
     modelId: 2909814,
@@ -85,7 +84,7 @@ export const HOSTED_MODEL_CATALOG: readonly HostedModelCatalogEntry[] = [
     capabilities: ['image_editing', 'reference_images'],
   },
   {
-    ecosystemId: ECO.Ideogram,
+    surface: 'Ideogram',
     name: 'Ideogram 4.6',
     maker: 'Ideogram',
     modelId: 2872974,
@@ -94,7 +93,7 @@ export const HOSTED_MODEL_CATALOG: readonly HostedModelCatalogEntry[] = [
     capabilities: ['legible_text', 'design_layout', 'image_editing', 'reference_images'],
   },
   {
-    ecosystemId: ECO.Ming,
+    surface: 'Ming',
     name: 'Ming Image Design',
     maker: 'inclusionAI',
     modelId: 2961930,
@@ -103,7 +102,7 @@ export const HOSTED_MODEL_CATALOG: readonly HostedModelCatalogEntry[] = [
     capabilities: ['design_layout', 'legible_text', 'transparent_background'],
   },
   {
-    ecosystemId: ECO.WanImage27,
+    surface: 'WanImage',
     name: 'Wan 2.7 Image',
     maker: 'Alibaba',
     modelId: 2516180,
@@ -112,7 +111,7 @@ export const HOSTED_MODEL_CATALOG: readonly HostedModelCatalogEntry[] = [
     capabilities: ['legible_text', 'design_layout', 'image_editing'],
   },
   {
-    ecosystemId: ECO.Flux3,
+    surface: 'Flux3',
     name: 'FLUX 3 Image',
     maker: 'Black Forest Labs',
     modelId: 2839203,
@@ -120,7 +119,7 @@ export const HOSTED_MODEL_CATALOG: readonly HostedModelCatalogEntry[] = [
     capabilities: ['image_editing'],
   },
   {
-    ecosystemId: ECO.Ernie,
+    surface: 'Ernie',
     name: 'ERNIE-Image',
     maker: 'Baidu',
     modelId: 2548387,
@@ -128,7 +127,7 @@ export const HOSTED_MODEL_CATALOG: readonly HostedModelCatalogEntry[] = [
     capabilities: [],
   },
   {
-    ecosystemId: ECO.Lens,
+    surface: 'Lens',
     name: 'Microsoft Lens',
     maker: 'Microsoft',
     modelId: 2655865,
@@ -137,7 +136,7 @@ export const HOSTED_MODEL_CATALOG: readonly HostedModelCatalogEntry[] = [
     capabilities: [],
   },
   {
-    ecosystemId: ECO.MageFlow,
+    surface: 'MageFlow',
     name: 'Mage Flow',
     maker: 'Microsoft',
     modelId: 2812690,
@@ -146,7 +145,7 @@ export const HOSTED_MODEL_CATALOG: readonly HostedModelCatalogEntry[] = [
     capabilities: ['image_editing', 'high_resolution'],
   },
   {
-    ecosystemId: ECO.HiDreamO1,
+    surface: 'HiDream-O1',
     name: 'HiDream O1 Image',
     maker: 'HiDream',
     modelId: 2618495,

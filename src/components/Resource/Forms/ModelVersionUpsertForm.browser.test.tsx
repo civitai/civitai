@@ -1491,7 +1491,7 @@ describe("ModelVersionUpsertForm — a checkpoint's default turbo LoRA", () => {
     name: 'turbo-v1',
     baseModel: 'Anima',
     canGenerate: true,
-    model: { id: 900, name: 'Anima Turbo', type: 'LORA' },
+    model: { id: 900, name: 'Anima Turbo Speed LoRA', type: 'LORA' },
     settings: { strength: { min: 0, max: 2, default: 1 } },
   };
   const checkpoint = { ...(model as object), type: 'Checkpoint' } as typeof model;
@@ -1556,7 +1556,7 @@ describe("ModelVersionUpsertForm — a checkpoint's default turbo LoRA", () => {
   test('the card slider shows the stored strength and saves a new one', async () => {
     renderCheckpointForm({ id: turboLora.id, strength: 0.6 });
 
-    await expect.element(page.getByText('Anima Turbo')).toBeVisible();
+    await expect.element(page.getByText(turboLora.model.name)).toBeVisible();
     await userEvent.fill(await cardStrengthInputShowing('0.6'), '0.8');
     await userEvent.click(page.getByRole('button', { name: 'Save' }));
 
@@ -1575,7 +1575,7 @@ describe("ModelVersionUpsertForm — a checkpoint's default turbo LoRA", () => {
   test('there is no second strength box', async () => {
     renderCheckpointForm({ id: turboLora.id });
 
-    await expect.element(page.getByText('Anima Turbo')).toBeVisible();
+    await expect.element(page.getByText(turboLora.model.name)).toBeVisible();
     await expect.element(page.getByLabelText('Turbo LoRA strength')).not.toBeInTheDocument();
   });
 });
