@@ -2316,11 +2316,9 @@ describe('the page-chrome transport flags', () => {
       const go = sent.find((x) => new URL(x.url, 'http://h').pathname === `/api/trpc-go/${proc}`)!;
       expect(go.method).toBe('GET');
       expect(go.url).not.toContain('batch=1');
-      // system.getLiveNow is in SHARED_EDGE_CACHE_PROCEDURES (the same answer for every viewer), so
-      // a signed-in browser sends it unmarked; the other chrome procedures keep the marker.
-      expect(inputOf(go.url)).toEqual(
-        proc === LIVE_NOW ? { json: {} } : { json: { authed: true } }
-      );
+      // All three chrome procedures are in SHARED_EDGE_CACHE_PROCEDURES (the same answer for every
+      // viewer), so a signed-in browser sends each unmarked.
+      expect(inputOf(go.url)).toEqual({ json: {} });
       // Nothing else reached the Go path.
       expect(sent.filter((x) => x.url.includes('/api/trpc-go'))).toHaveLength(1);
     });

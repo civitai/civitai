@@ -196,8 +196,11 @@ function unitText(u: Unit): string | null {
  *  - the base chain reads the caller only to time, refuse, rate-limit or zero the TTL — a
  *    refusal is an error response, which is never edge-cached — and `applyDomainFeature`
  *    rewrites browsing-level input fields, which none of these read;
- *  - `changelog.getLatest` reads the Host header (`getRequestDomainColor`), which is part of
- *    the edge cache key.
+ *  - `changelog.getLatest` and `bug.getLatest` read the Host header (`getRequestDomainColor`),
+ *    which is part of the edge cache key;
+ *  - `cosmetic.getSticker` reads the shared cosmetic cache by the input ids only; the cache's
+ *    `createCachedObject` machinery is generic infrastructure and not pinned. The client sorts and
+ *    dedupes the ids (`stickerCosmeticChunks`) so one set is one URL; the server takes any order.
  */
 const BASE: Unit[] = [
   { file: 'src/server/trpc.ts', name: 'publicProcedure', kind: 'statement' },
@@ -235,6 +238,25 @@ const REVIEWED: Record<string, { units: Unit[]; hash: string }> = {
     ],
     hash: '16f3ce3432a10fda',
   },
+  'bug.getLatest': {
+    units: [
+      decl('src/server/middleware.trpc.ts', 'applyRequestDomainColor'),
+      decl('src/server/utils/server-domain.ts', 'getRequestDomainColor'),
+      decl('src/server/services/bug.service.ts', 'getLatestBugUpdate'),
+      decl('src/server/services/bug.service.ts', 'getLatestBugUpdateMemo'),
+      decl(MEMO, 'createKeyedTtlMemo'),
+    ],
+    hash: '97a02dd0ff519e4a',
+  },
+  'cosmetic.getSticker': {
+    units: [
+      decl('src/server/services/cosmetic.service.ts', 'getStickerCosmetics'),
+      decl('src/shared/utils/sticker-anchor.ts', 'parseStickerAnchor'),
+      decl('src/shared/utils/sticker-anchor.ts', 'parseStickerContentScale'),
+      decl('src/server/redis/caches.ts', 'cosmeticCache'),
+    ],
+    hash: '63ed7a52433f3a94',
+  },
   'generation.getStatus': {
     units: [
       decl('src/server/services/generation/generation.service.ts', 'getGenerationStatusState'),
@@ -265,6 +287,14 @@ const REVIEWED: Record<string, { units: Unit[]; hash: string }> = {
     ],
     hash: '657704d05a7cc257',
   },
+  'system.getSiteStatus': {
+    units: [
+      decl('src/server/services/site-status.service.ts', 'getSiteStatus'),
+      decl('src/server/services/site-status.service.ts', 'readState'),
+      decl('src/shared/utils/site-status.ts', 'currentDot'),
+    ],
+    hash: 'd33c88ed5c6d8f54',
+  },
   'system.getUserMenuDefaultPins': {
     units: [
       decl('src/shared/constants/user-menu.constants.ts', 'parseUserMenuDefaultPins'),
@@ -289,6 +319,14 @@ const REVIEWED: Record<string, { units: Unit[]; hash: string }> = {
       decl(MEMO, 'createTtlMemo'),
     ],
     hash: '4b3c7041d59c4961',
+  },
+  'technique.getAll': {
+    units: [decl('src/server/services/technique.service.ts', 'getAllTechniques')],
+    hash: '186395e9fad18928',
+  },
+  'tool.getAll': {
+    units: [decl('src/server/services/tool.service.ts', 'getAllTools')],
+    hash: 'b9676fdab7d2ffd0',
   },
 };
 
