@@ -34,7 +34,7 @@ function open(buzzBalanceReuse: boolean) {
     'buzz.getBuzzAccount': () => ({ yellow: 0, green: 0, blue: 5000 }),
     'treeFarm.getPrivatePlantPrice': () => ({ price: PRICE, farmFull: false }),
   });
-  dialogStore.trigger({ component: TreeFarmPlantDialog, props: {} });
+  dialogStore.trigger({ component: TreeFarmPlantDialog });
   renderWithTrpcWire(<></>, {
     viewer,
     flags: { buzz: true, treeFarm2026Private: true, buzzBalanceReuse },
