@@ -331,15 +331,10 @@ export const CACHEABLE_PROCEDURES: ReadonlySet<string> = new Set([
  * per-user feature flags, browsing level, hidden preferences, moderator status, IP, cookies, or
  * a header other than the host (the edge keys on the host too).
  *
- * What `shared-edge-cache.test.ts` pins by hash, per entry (editing any of it fails the test until
- * the entry is reviewed again): the router block; the middleware it applies; its resolver's
- * services and their callees down to the store reads (Redis keys, DB rows, KV) including the memo
- * helpers; the `publicProcedure` chain's composition; `edgeCacheIt` and its cache-key helpers; and
- * the response-header logic (`buildTrpcCacheHeaders`, the route's `responseMeta` with its
- * `Set-Cookie` strip). The entry-specific code is also scanned for reads of the caller.
- * NOT pinned: the bodies of the base chain's middlewares, `createContext`, the Redis/DB clients
- * and logging below those reads, the CDN's own configuration, and the Go service's port of
- * `system.getLiveNow` (signed-in browsers reach it at a different URL when its flag is on).
+ * `shared-edge-cache.test.ts` pins each entry's reviewed code by hash and scans it for reads of
+ * the caller, so editing that code fails the test until the entry is reviewed again. Its
+ * `REVIEWED` comment is the inventory of what is pinned and what is not — a green run says nothing
+ * about the parts it lists as unpinned.
  *
  * A procedure that is merely in
  * `CACHEABLE_PROCEDURES` does not qualify — several of those answer moderators or event testers

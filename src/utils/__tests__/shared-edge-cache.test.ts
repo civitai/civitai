@@ -28,9 +28,6 @@ import {
 const ROOT = process.cwd();
 const src = (rel: string) => readFileSync(join(ROOT, 'src', rel), 'utf8');
 
-// ─── 1. behaviour ────────────────────────────────────────────────────────────
-
-// The rule, as a pure function of its inputs.
 const sent = withAuthedMarker;
 
 describe('withAuthedMarker', () => {
@@ -102,8 +99,6 @@ describe('authedCacheBypassLink', () => {
     expect(viaLink('model.getInfinite', undefined)).toEqual({});
   });
 });
-
-// ─── 2. reviewed code ────────────────────────────────────────────────────────
 
 /** A procedure's block in its router: from `  name:` to the next sibling or the router's end. */
 function procedureBlock(content: string, name: string): string | null {
