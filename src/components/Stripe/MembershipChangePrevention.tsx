@@ -1,4 +1,5 @@
 import { clearBuzzBalance } from '~/components/Buzz/buzz-balance-reuse';
+import { redirectToPayment } from '~/components/Buzz/payment-redirect';
 import {
   Alert,
   Box,
@@ -18,7 +19,6 @@ import {
   Badge,
 } from '@mantine/core';
 import { IconAlertTriangle, IconChevronDown, IconChevronUp } from '@tabler/icons-react';
-import Router from 'next/router';
 import { useState } from 'react';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
@@ -247,7 +247,7 @@ export const StripeCancelMembershipButton = ({
       async onSuccess(data) {
         if (data.type === 'redirect') {
           onClose();
-          Router.push(data.url);
+          redirectToPayment(data.url);
         } else {
           onClose();
           showSuccessNotification({
@@ -530,7 +530,7 @@ export const MembershipUpgradeModal = ({
         await currentUser?.refresh();
         await queryUtils.subscriptions.getUserSubscription.reset();
         handleClose();
-        if (url) Router.push(url);
+        if (url) redirectToPayment(url);
         else if (sessionId) {
           const stripe = await getClientStripe();
           if (!stripe) return;

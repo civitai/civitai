@@ -1,4 +1,4 @@
-import { clearBuzzBalance } from '~/components/Buzz/buzz-balance-reuse';
+import { redirectToPayment } from '~/components/Buzz/payment-redirect';
 import { Button } from '@mantine/core';
 import { IconBrandCoinbase } from '@tabler/icons-react';
 import type { BuzzPurchaseImprovedProps } from '~/components/Buzz/BuzzPurchase/BuzzPurchaseImproved';
@@ -32,8 +32,7 @@ export const BuzzCoinbaseButton = ({
     });
 
     if (data?.hosted_url) {
-      clearBuzzBalance(); // a credit may land while no tab listens to signals
-      window.location.replace(data.hosted_url);
+      redirectToPayment(data.hosted_url, 'replace');
     }
   };
 
