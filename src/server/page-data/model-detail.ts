@@ -1,8 +1,6 @@
 import type { GetServerSidePropsContext } from 'next';
-import {
-  isPaidAccessActive,
-  modelVersionAccessInput,
-} from '~/components/Model/ModelVersions/model-version.utils';
+import { isPaidAccessActive } from '@civitai/buzz';
+import { modelVersionAccessInput } from '~/components/Model/ModelVersions/model-version.utils';
 import { CAROUSEL_LIMIT } from '~/server/common/constants';
 import { ImageSort } from '~/server/common/enums';
 import { hasEntityAccess } from '~/server/services/common.service';
@@ -317,10 +315,7 @@ export async function resolveModelDetailPageData({
       return pageResult(true);
     }
 
-    // The client reads the viewer's entity access only for a version behind a live paid-access
-    // gate (`useModelVersionPermission`), and the showcase only for a model that names a showcase
-    // collection (`ModelVersionDetails`; the procedure answers null otherwise), so neither is
-    // prefetched when the page cannot read it.
+    // Prefetched only when the client would ask (useModelVersionPermission, ModelVersionDetails).
     const prefetchedVersion = model?.modelVersions?.find((v) => v.id === modelVersionIdParsed);
 
     // No redirect — fire the remaining prefetches in parallel. They have no
@@ -329,7 +324,9 @@ export async function resolveModelDetailPageData({
     await Promise.all(
       [
         prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
-        modelVersionIdParsed && isPaidAccessActive(prefetchedVersion?.paidAccess)
+        modelVersionIdParsed &&
+        !!prefetchedVersion?.paidAccess &&
+        isPaidAccessActive(prefetchedVersion.paidAccess)
           ? ssg.common.getEntityAccess.prefetch(
               modelVersionAccessInput(modelVersionIdParsed as number)
             )

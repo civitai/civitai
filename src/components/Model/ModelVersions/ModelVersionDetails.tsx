@@ -290,7 +290,6 @@ function ModelVersionDetailsContent({
   const { collection, setShowcaseCollection, settingShowcase } = useModelShowcaseCollection({
     modelId: model.id,
     withModels: false,
-    // The showcase accordion renders only for a model with a showcase collection (below).
     enabled: !!model.meta?.showcaseCollectionId,
   });
 

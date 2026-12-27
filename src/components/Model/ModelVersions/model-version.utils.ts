@@ -1,3 +1,4 @@
+import { isPaidAccessActive } from '@civitai/buzz';
 import dayjs from '~/shared/utils/dayjs';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { EntityAccessPermission } from '~/server/common/enums';
@@ -82,15 +83,6 @@ export const toModelVersionPermissionData = (
 });
 
 /**
- * Whether a version's paid-access gate is live: permanent (`endsAt` null) or a timed window that is
- * still open. The model page's SSR prefetch of `common.getEntityAccess` and the permission hook's
- * own query both ask only behind a live gate, the only case the answer is read.
- */
-export const isPaidAccessActive = (
-  paidAccess: Pick<ModelVersionPaidAccessDto, 'endsAt'> | null | undefined
-) => !!paidAccess && (paidAccess.endsAt == null || paidAccess.endsAt > new Date());
-
-/**
  * Pass `modelVersion` whenever the caller already has it (the model page does, from `model.getById`):
  * `modelVersion.getById` is then never requested. Without it — e.g. the purchase modal opened from the
  * generator — the hook fetches the version itself.
@@ -109,10 +101,9 @@ export const useModelVersionPermission = ({
     { enabled: !!modelVersionId && !onHand }
   );
   const modelVersion: ModelVersionPermissionData | undefined = onHand ?? fetched;
-  const isEarlyAccess = isPaidAccessActive(modelVersion?.paidAccess);
-  // The viewer's access is read only behind a live gate (`canDownload`, `canGenerate` and
-  // `generationRequiresPurchase` below): without one, every viewer may download and generate. A
-  // disabled query is not loading (`isLoading` is false), so nothing waits on it.
+  const paidAccess = modelVersion?.paidAccess;
+  const isEarlyAccess = !!paidAccess && isPaidAccessActive(paidAccess);
+  // Disabled without a live gate; a disabled query is not loading, so nothing waits on it.
   const { data: entities, isLoading: isLoadingAccess } = trpc.common.getEntityAccess.useQuery(
     modelVersionAccessInput(modelVersionId as number),
     { enabled: !!modelVersion && isEarlyAccess }
@@ -134,7 +125,6 @@ export const useModelVersionPermission = ({
   }
 
   const [access] = entities ?? [];
-  const paidAccess = modelVersion?.paidAccess;
   const paidAccessTerms = paidAccess?.terms as ModelVersionTerms | undefined;
   const hasBoughtGeneration =
     !!access?.hasAccess &&
