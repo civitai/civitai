@@ -1,0 +1,163 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import { BUZZ_BALANCE_STORAGE_KEY } from '~/components/Buzz/buzz-balance-reuse';
+import { useBuzzTransaction } from '~/components/Buzz/buzz.utils';
+import { useQueryBuzz } from '~/components/Buzz/useBuzz';
+import { refreshAfterReconnect } from '~/components/Signals/reconnect-refresh';
+import { trpc } from '~/utils/trpc';
+import { installTrpcWire, renderWithTrpcWire } from '../../../test/trpcWireHarness';
+
+// Flag `buzzBalanceReuse`: a new load or tab reuses the viewer's balance stored at most 2 minutes
+// ago instead of calling `buzz.getBuzzAccount`; a reconnect and the first spend still refetch.
+// The fakes are the network (the tRPC wire) and the browser's real localStorage.
+
+const viewer = { id: 990000101, username: 'buzzer' };
+const otherUserId = 990000102;
+const SERVER_YELLOW = 777;
+const STORED_YELLOW = 4321;
+
+let wire: ReturnType<typeof installTrpcWire> | undefined;
+let utils: ReturnType<typeof trpc.useUtils> | undefined;
+const shown: string[] = [];
+
+beforeEach(() => {
+  localStorage.clear();
+  shown.length = 0;
+});
+afterEach(() => {
+  wire?.restore();
+  localStorage.clear();
+});
+
+function store(userId: number, yellow: number, ageMs: number) {
+  localStorage.setItem(
+    BUZZ_BALANCE_STORAGE_KEY,
+    JSON.stringify({ userId, at: Date.now() - ageMs, balance: { yellow, green: 0, blue: 0 } })
+  );
+}
+
+function stored() {
+  const raw = localStorage.getItem(BUZZ_BALANCE_STORAGE_KEY);
+  return raw
+    ? (JSON.parse(raw) as { userId: number; at: number; balance: { yellow: number } })
+    : null;
+}
+
+function Balance({ onSpend }: { onSpend?: () => void }) {
+  utils = trpc.useUtils();
+  const {
+    data: { total },
+    isLoading,
+  } = useQueryBuzz();
+  const { conditionalPerformTransaction } = useBuzzTransaction();
+  const text = isLoading ? 'loading' : String(total);
+  shown.push(text);
+  return (
+    <div>
+      <span data-testid="balance">{text}</span>
+      {onSpend && (
+        <button type="button" onClick={() => conditionalPerformTransaction(100, onSpend)}>
+          spend
+        </button>
+      )}
+    </div>
+  );
+}
+
+function mount(buzzBalanceReuse: boolean, onSpend?: () => void) {
+  wire = installTrpcWire({
+    'buzz.getBuzzAccount': () => ({ yellow: SERVER_YELLOW, green: 0, blue: 0 }),
+  });
+  renderWithTrpcWire(<Balance onSpend={onSpend} />, {
+    viewer,
+    flags: { buzz: true, buzzBalanceReuse },
+  });
+  return wire;
+}
+
+const balance = () => page.getByTestId('balance');
+const balanceCalls = () => wire?.callsTo('buzz.getBuzzAccount').length;
+
+describe('buzzBalanceReuse', () => {
+  test('on: a balance stored 30 s ago for this user is shown with no getBuzzAccount request', async () => {
+    store(viewer.id, STORED_YELLOW, 30_000);
+    mount(true);
+    await expect.element(balance()).toHaveTextContent('4321');
+    expect(balanceCalls()).toBe(0);
+  });
+
+  test('on: a balance stored 121 s ago is not reused; the server answer is shown and stored', async () => {
+    store(viewer.id, STORED_YELLOW, 121_000);
+    mount(true);
+    await expect.element(balance()).toHaveTextContent('777');
+    expect(balanceCalls()).toBe(1);
+    expect(shown).not.toContain('4321');
+    expect(stored()).toMatchObject({ userId: viewer.id, balance: { yellow: 777 } });
+  });
+
+  test("on: another user's stored balance is never shown and is replaced by this user's", async () => {
+    store(otherUserId, STORED_YELLOW, 30_000);
+    mount(true);
+    await expect.element(balance()).toHaveTextContent('777');
+    expect(balanceCalls()).toBe(1);
+    expect(shown).not.toContain('4321');
+    expect(stored()).toMatchObject({ userId: viewer.id, balance: { yellow: 777 } });
+  });
+
+  test('on: a signal reconnect refetches a reused balance and stores the answer', async () => {
+    store(viewer.id, STORED_YELLOW, 30_000);
+    mount(true);
+    await expect.element(balance()).toHaveTextContent('4321');
+    expect(balanceCalls()).toBe(0);
+
+    refreshAfterReconnect(utils!, { longDisconnect: false, runWhenVisible: (fn) => fn() });
+    await expect.element(balance()).toHaveTextContent('777');
+    expect(balanceCalls()).toBe(1);
+    expect(stored()).toMatchObject({ userId: viewer.id, balance: { yellow: 777 } });
+  });
+
+  test('on: a signal update rewrites the stored balance', async () => {
+    store(viewer.id, STORED_YELLOW, 30_000);
+    const before = stored()!.at;
+    mount(true);
+    await expect.element(balance()).toHaveTextContent('4321');
+
+    // What `useBuzzSignalUpdate` does with a BuzzUpdate push.
+    utils!.buzz.getBuzzAccount.setData(undefined, (old) => old && { ...old, yellow: 5000 });
+    await expect.poll(() => stored()?.balance.yellow).toBe(5000);
+    expect(stored()!.at).toBeGreaterThan(before);
+    expect(balanceCalls()).toBe(0);
+  });
+
+  test('on: the first spend refetches a reused balance and gates on the answer; the next does not', async () => {
+    store(viewer.id, STORED_YELLOW, 30_000);
+    const onSpend = vi.fn();
+    mount(true, onSpend);
+    await expect.element(balance()).toHaveTextContent('4321');
+    expect(balanceCalls()).toBe(0);
+
+    await page.getByRole('button', { name: 'spend' }).click();
+    await expect.poll(() => onSpend.mock.calls.length).toBe(1);
+    expect(balanceCalls()).toBe(1);
+    await expect.element(balance()).toHaveTextContent('777');
+
+    await page.getByRole('button', { name: 'spend' }).click();
+    await expect.poll(() => onSpend.mock.calls.length).toBe(2);
+    expect(balanceCalls()).toBe(1);
+  });
+
+  test('off: a fresh stored balance is ignored; the balance is fetched as before and not stored', async () => {
+    store(viewer.id, STORED_YELLOW, 30_000);
+    const onSpend = vi.fn();
+    mount(false, onSpend);
+    await expect.element(balance()).toHaveTextContent('777');
+    expect(balanceCalls()).toBe(1);
+    expect(shown).not.toContain('4321');
+    expect(stored()).toMatchObject({ userId: viewer.id, balance: { yellow: STORED_YELLOW } });
+
+    // A spend gates on the cached balance at once, with no request.
+    await page.getByRole('button', { name: 'spend' }).click();
+    expect(onSpend).toHaveBeenCalledTimes(1);
+    expect(balanceCalls()).toBe(1);
+  });
+});

@@ -3,7 +3,7 @@ import { useRouter } from 'next/router';
 import type React from 'react';
 import { useState } from 'react';
 import { onPurchaseSuccessAction } from '~/components/Buzz/purchase-success';
-import { useQueryBuzz } from '~/components/Buzz/useBuzz';
+import { useQueryBuzz, useSpendBalance } from '~/components/Buzz/useBuzz';
 import { useAvailableBuzz } from '~/components/Buzz/useAvailableBuzz';
 import { openDialog } from '~/components/Dialog/openDialog';
 import type { BuyBuzzModalProps } from '~/components/Modals/BuyBuzzModal';
@@ -80,14 +80,30 @@ export const useBuzzTransaction = (opts?: {
   });
 
   const hasRequiredAmount = (buzzAmount: number) => total >= buzzAmount;
+  const getSpendBalance = useSpendBalance(accountTypes);
+  const [refetchingBalance, setRefetchingBalance] = useState(false);
 
   const conditionalPerformTransaction = (buzzAmount: number, onPerformTransaction: () => void) => {
     if (!features.buzz) return onPerformTransaction();
 
-    if (isLoading) return;
+    if (isLoading || refetchingBalance) return;
 
-    const balance = total;
-    const meetsRequirement = hasRequiredAmount(buzzAmount);
+    // `buzzBalanceReuse`: a balance reused from another load or tab is refetched before the first
+    // spend gates on it. Off, or once refetched, there is no request and the gate runs at once.
+    const pending = getSpendBalance();
+    if (!pending) return gate(buzzAmount, onPerformTransaction, total);
+    setRefetchingBalance(true);
+    pending
+      .then(
+        (fresh) => gate(buzzAmount, onPerformTransaction, fresh),
+        // The server still refuses a spend the balance cannot cover.
+        () => gate(buzzAmount, onPerformTransaction, total)
+      )
+      .finally(() => setRefetchingBalance(false));
+  };
+
+  const gate = (buzzAmount: number, onPerformTransaction: () => void, balance: number) => {
+    const meetsRequirement = balance >= buzzAmount;
 
     if (!meetsRequirement) {
       trackAction({ type: 'NotEnoughFunds', details: { amount: buzzAmount } }).catch(
@@ -127,7 +143,7 @@ export const useBuzzTransaction = (opts?: {
     hasRequiredAmount,
     conditionalPerformTransaction,
     tipUserMutation,
-    isLoadingBalance: isLoading,
+    isLoadingBalance: isLoading || refetchingBalance,
     canPurchase: !purchasableValue,
   };
 };

@@ -1,4 +1,11 @@
-import { useCallback, useMemo } from 'react';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  getBuzzBalanceStorage,
+  readReusableBuzzBalance,
+  writeBuzzBalance,
+} from '~/components/Buzz/buzz-balance-reuse';
+import type { RouterOutput } from '~/types/router';
 import { useSignalConnection } from '~/components/Signals/SignalsProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -12,32 +19,150 @@ import type { GetTransactionsReportSchema } from '~/server/schema/buzz.schema';
 import { getBuzzTypeDistribution } from '~/utils/buzz';
 import { useAvailableBuzz } from './useAvailableBuzz';
 
-export function useQueryBuzz(buzzTypes?: BuzzSpendType[]) {
-  const defaultTypes = useAvailableBuzz(buzzTypes);
-  const currentUser = useCurrentUser();
-  const { data: initialData, isLoading } = trpc.buzz.getBuzzAccount.useQuery(undefined, {
-    enabled: !!currentUser,
-  });
-  const data = useMemo(() => {
-    if (!initialData) return { accounts: [], total: 0, nsfwTotal: 0 };
-    let total = 0;
-    let nsfwTotal = 0;
-    const accountTypes = buzzTypes ?? defaultTypes;
-    const accounts = accountTypes
-      .map((type) => {
-        const config = BuzzTypes.getConfig(type);
-        if (!config || config.type !== 'spend') return null;
-        const balance = initialData[type];
-        total += balance;
-        if (config.nsfw) nsfwTotal += balance;
-        return { ...config, balance, type };
-      })
-      .filter(isDefined);
+type BuzzAccountData = RouterOutput['buzz']['getBuzzAccount'];
 
-    return { accounts, total, nsfwTotal };
-  }, [initialData, buzzTypes, defaultTypes]);
+/** `getBuzzAccount` queries whose data was seeded from storage and not yet refetched for a spend. */
+const seededBuzzAccountQueries = new WeakSet<object>();
+
+function findBuzzAccountQuery(queryClient: QueryClient) {
+  return queryClient.getQueryCache().find({ queryKey: [['buzz', 'getBuzzAccount']], exact: false });
+}
+
+/**
+ * The one `buzz.getBuzzAccount` read every balance reader goes through.
+ *
+ * Flag `buzzBalanceReuse` on: before the query may run, a balance this browser stored for the same
+ * user at most 2 minutes ago (`buzz-balance-reuse.ts`) is put in the cache, and no request is sent.
+ * Seeding waits for the first effect, so the hydrating render matches the server's (which has no
+ * balance). Every server answer and signal update is written back. Signals keep the copy live as
+ * they keep a fetched one; a signal reconnect invalidates it (`refreshAfterReconnect`) and the first
+ * spend refetches it (`useBuzzTransaction`).
+ *
+ * Flag off: exactly the plain query, enabled when signed in.
+ */
+export function useBuzzAccountQuery({ enabled = true }: { enabled?: boolean } = {}) {
+  const currentUser = useCurrentUser();
+  const features = useFeatureFlags();
+  const queryUtils = trpc.useUtils();
+  const queryClient = useQueryClient();
+  const userId = currentUser?.id;
+  const reuse = !!features.buzzBalanceReuse && userId !== undefined;
+  const [seedChecked, setSeedChecked] = useState(!reuse);
+
+  useEffect(() => {
+    if (seedChecked) return;
+    if (reuse && userId !== undefined && queryUtils.buzz.getBuzzAccount.getData() === undefined) {
+      const stored = readReusableBuzzBalance(getBuzzBalanceStorage(), userId, Date.now());
+      if (stored) {
+        queryUtils.buzz.getBuzzAccount.setData(undefined, stored.balance as BuzzAccountData, {
+          updatedAt: stored.at,
+        });
+        const query = findBuzzAccountQuery(queryClient);
+        if (query) seededBuzzAccountQueries.add(query);
+      }
+    }
+    setSeedChecked(true);
+  }, [seedChecked, reuse, userId, queryUtils, queryClient]);
+
+  const wanted = enabled && !!currentUser;
+  const query = trpc.buzz.getBuzzAccount.useQuery(undefined, { enabled: wanted && seedChecked });
+
+  const { data, dataUpdatedAt } = query;
+  useEffect(() => {
+    if (!reuse || userId === undefined || !data || !dataUpdatedAt) return;
+    writeBuzzBalance(
+      getBuzzBalanceStorage(),
+      userId,
+      data as Record<string, number>,
+      dataUpdatedAt
+    );
+  }, [reuse, userId, data, dataUpdatedAt]);
+
+  return { data, isLoading: query.isLoading || (wanted && !seedChecked) };
+}
+
+/**
+ * With `buzzBalanceReuse` on, whether the cached balance came from storage and has not been
+ * refetched for a spend yet; answers `true` once per seeded query, so only the first spend pays.
+ */
+function takeSeededBuzzAccount(queryClient: QueryClient) {
+  const query = findBuzzAccountQuery(queryClient);
+  if (!query || !seededBuzzAccountQueries.has(query)) return false;
+  seededBuzzAccountQueries.delete(query);
+  return true;
+}
+
+/** With `buzzBalanceReuse` on and `active`, refetches a balance seeded from storage, once. */
+function useRefetchSeededBuzzBalance(active: boolean) {
+  const features = useFeatureFlags();
+  const queryUtils = trpc.useUtils();
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (!active || !features.buzzBalanceReuse) return;
+    if (takeSeededBuzzAccount(queryClient)) void queryUtils.buzz.getBuzzAccount.invalidate();
+  }, [active, features.buzzBalanceReuse, queryUtils, queryClient]);
+}
+
+/** The spend accounts of `accountTypes` with their balances, and their totals. */
+export function summarizeBuzzAccounts(
+  raw: Partial<Record<BuzzSpendType, number>> | undefined,
+  accountTypes: BuzzSpendType[]
+) {
+  if (!raw) return { accounts: [], total: 0, nsfwTotal: 0 };
+  let total = 0;
+  let nsfwTotal = 0;
+  const accounts = accountTypes
+    .map((type) => {
+      const config = BuzzTypes.getConfig(type);
+      if (!config || config.type !== 'spend') return null;
+      const balance = raw[type] as number;
+      total += balance;
+      if (config.nsfw) nsfwTotal += balance;
+      return { ...config, balance, type };
+    })
+    .filter(isDefined);
+
+  return { accounts, total, nsfwTotal };
+}
+
+/**
+ * @param opts.spend - The caller gates a spend on the balance itself (disables a submit, caps an
+ *   amount) rather than through `conditionalPerformTransaction`: with `buzzBalanceReuse` on, a
+ *   balance reused from storage is refetched when it mounts.
+ */
+export function useQueryBuzz(buzzTypes?: BuzzSpendType[], opts?: { spend?: boolean }) {
+  const defaultTypes = useAvailableBuzz(buzzTypes);
+  const { data: initialData, isLoading } = useBuzzAccountQuery();
+  useRefetchSeededBuzzBalance(!!opts?.spend && initialData !== undefined);
+  const data = useMemo(
+    () => summarizeBuzzAccounts(initialData, buzzTypes ?? defaultTypes),
+    [initialData, buzzTypes, defaultTypes]
+  );
 
   return { data, isLoading };
+}
+
+/**
+ * For a spend gate: with `buzzBalanceReuse` on and a balance seeded from storage, a promise of the
+ * refetched total (once per seeded query). Otherwise `undefined`, synchronously: the gate reads the
+ * cached total as before.
+ */
+export function useSpendBalance(accountTypes: BuzzSpendType[]) {
+  const features = useFeatureFlags();
+  const queryUtils = trpc.useUtils();
+  const queryClient = useQueryClient();
+  return useCallback((): Promise<number> | undefined => {
+    if (!features.buzzBalanceReuse || !takeSeededBuzzAccount(queryClient)) return undefined;
+    return queryUtils.buzz.getBuzzAccount.fetch(undefined, { staleTime: 0 }).then(
+      (fresh) => summarizeBuzzAccounts(fresh, accountTypes).total,
+      (error: unknown) => {
+        // Not refetched: the next spend tries again.
+        const query = findBuzzAccountQuery(queryClient);
+        if (query) seededBuzzAccountQueries.add(query);
+        throw error;
+      }
+    );
+  }, [features.buzzBalanceReuse, queryUtils, queryClient, accountTypes]);
 }
 
 /**

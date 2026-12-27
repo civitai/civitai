@@ -123,6 +123,10 @@ const featureFlags = createFeatureFlags({
   // Off: the minor-flag review button stays hidden past the free daily requests. `[]` = DARK, fails
   // CLOSED when absent or Flipt is down.
   paidMinorReviewRequests: { availability: [], fliptKey: 'paid-minor-review-requests' },
+  // A new page load or tab reuses the viewer's last Buzz balance (localStorage, keyed by user id) for
+  // up to 2 minutes instead of calling `buzz.getBuzzAccount`; signal reconnects and spends still
+  // refetch (`~/components/Buzz/buzz-balance-reuse`). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  buzzBalanceReuse: { availability: [], fliptKey: 'buzz-balance-reuse' },
   // Sends `homeBlock.getHomeBlock` (signed in) to `/api/trpc-go`, as `feedGoTransport` does for the
   // gallery feed; its own flag, so it can be turned on or killed alone. Enable only once the edge
   // routes `/api/trpc-go/homeBlock.getHomeBlock`. `[]` = DARK, fails CLOSED when absent or Flipt is down.
