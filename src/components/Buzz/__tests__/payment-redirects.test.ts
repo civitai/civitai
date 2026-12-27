@@ -74,7 +74,7 @@ const EXPECTED_PAYMENT_LINKS: Record<string, number> = {
 const PAYMENT_FILE =
   /trpc\.(stripe|paddle|coinbase|emerchantpay|nowPayments|membershipGift)\.|getClientStripe\(|usePaddle\(|useStripe\(|useMutateCoinbase\(|useMutateEmerchantPay\(|\b(hosted_url|redirect_url|portalUrl|invoiceUrl|updatePaymentMethod|checkoutUrl)\b/;
 const NAVIGATION =
-  /\b((?:Router|router)\.(?:push|replace)|(?:window\.)?location\.(?:assign|replace)|window\.open)\(\s*([^(),\s]*)|\b(?:window\.)?location\.href\s*=\s*([^(;\s]*)/g;
+  /\b((?:Router|router)\.(?:push|replace)|(?:window\.)?location\.(?:assign|replace)|window\.open)\(\s*([^(),\s]*)|(?:\b(?:window|document)\.location(?:\.href)?|\blocation\.href)\s*=(?!=)\s*([^(;\s]*)/g;
 const SDK_CALL =
   /\.(redirectToCheckout|confirmPayment|confirmSetup|confirmCardPayment|confirmCardSetup|handleNextAction|handleCardAction|Checkout\.open)\(/g;
 const PAYMENT_HREF =
