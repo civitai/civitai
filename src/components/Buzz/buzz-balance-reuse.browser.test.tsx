@@ -291,6 +291,7 @@ describe('readReusableBuzzBalance', () => {
   });
 
   // JSON has no NaN: `JSON.stringify(NaN)` stores null, so the null cases are what a NaN becomes.
+  // An out-of-range literal such as 1e999 does parse, to Infinity: the raw-string table covers it.
   test.each([
     ['a string balance value', { yellow: '5' }],
     ['a null (NaN once stored) balance value', { yellow: null }],
@@ -310,6 +311,10 @@ describe('readReusableBuzzBalance', () => {
     ['a JSON string', '"buzz"'],
     ['a non-numeric stamp', `{"userId":990000101,"at":"${AT}","balance":{"yellow":5}}`],
     ['a string user id', `{"userId":"990000101","at":${AT},"balance":{"yellow":5}}`],
+    [
+      'an out-of-range balance value (Infinity once parsed)',
+      `{"userId":990000101,"at":${AT},"balance":{"yellow":1e999}}`,
+    ],
   ])('%s is not reused and the entry is removed', (_name, stored) => {
     localStorage.setItem(BUZZ_BALANCE_STORAGE_KEY, stored);
     expect(read(AT + 1_000)).toBeUndefined();
