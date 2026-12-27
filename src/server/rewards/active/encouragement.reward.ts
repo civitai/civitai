@@ -10,6 +10,7 @@ export const encouragementReward = createBuzzEvent({
   awardAmount: 2,
   cap: 100,
   onDemand: true,
+  engagement: 'reaction',
   getKey: async (input: ReactionEvent) => {
     if (input.ownerId === input.reactorId) return false;
 

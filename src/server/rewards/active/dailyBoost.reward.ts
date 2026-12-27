@@ -9,6 +9,7 @@ export const dailyBoostReward = createBuzzEvent({
   awardAmount: 25,
   cap: 25,
   onDemand: true,
+  engagement: 'action',
   getKey: async (input: DailyBoostInput) => {
     const date = +dayjs().startOf('day').format('YYYYMMDD');
     return {

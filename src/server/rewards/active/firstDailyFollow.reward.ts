@@ -8,6 +8,7 @@ export const firstDailyFollowReward = createBuzzEvent({
   awardAmount: 10,
   cap: 30,
   onDemand: true,
+  engagement: 'action',
   getKey: async (input: FollowEvent) => {
     return {
       toUserId: input.userId,

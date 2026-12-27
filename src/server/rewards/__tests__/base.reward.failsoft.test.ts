@@ -1,3 +1,5 @@
+import type * as StringHelpers from '~/utils/string-helpers';
+import type * as BuzzConstants from '~/shared/constants/buzz.constants';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // ---------------------------------------------------------------------------
@@ -69,11 +71,13 @@ vi.mock('~/server/services/buzz-payout', () => ({
   getMultipliersForUser: (...args: any[]) => h.getMultipliersForUser(...args),
 }));
 
-vi.mock('~/shared/constants/buzz.constants', () => ({
+vi.mock('~/shared/constants/buzz.constants', async (importOriginal) => ({
+  ...(await importOriginal<typeof BuzzConstants>()),
   TransactionType: { Reward: 'Reward' },
 }));
 
-vi.mock('~/utils/string-helpers', () => ({
+vi.mock('~/utils/string-helpers', async (importOriginal) => ({
+  ...(await importOriginal<typeof StringHelpers>()),
   hashifyObject: (o: any) => `hash:${JSON.stringify(o)}`,
   hashify: (str: string) => str.length,
 }));

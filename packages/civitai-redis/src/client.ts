@@ -3328,6 +3328,8 @@ const REDIS_KEYS_UNPREFIXED = {
     SWITCH_FOLLOW: 'session:switch-follow',
   },
   BUZZ_EVENTS: 'buzz-events',
+  // `<prefix>:<userId>` — reactions in an account's first minutes (new-account-guard.ts). Expires.
+  SIGNUP_REACTIONS: 'buzz-events:signup-reactions',
   GENERATION: {
     RESOURCE_DATA: 'packed:generation:resource-data-5',
     /** @deprecated Bare-token orchestrator bearers. Superseded by TOKENS_OWNED; drains by TTL (~1h). */
@@ -3543,6 +3545,7 @@ const REDIS_KEYS_UNPREFIXED = {
     IS_THIS_AI_CHECK_REF: 'packed:caches:is-this-ai-check-ref',
     FILES_FOR_MODEL_VERSION: 'packed:caches:files-for-model-version-2',
     MULTIPLIERS_FOR_USER: 'packed:caches:multipliers-for-user',
+    REWARD_ACCOUNT: 'packed:caches:reward-account',
     TAG_IDS_FOR_IMAGES: 'packed:caches:tag-ids-for-images',
     PAID_ACCESS: 'packed:caches:paid-access',
     PAID_ACCESS_CAP_TIER: 'packed:caches:paid-access-cap-tier',

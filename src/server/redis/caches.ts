@@ -89,7 +89,7 @@ import {
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import dayjs from '~/shared/utils/dayjs';
-import type { Availability, CosmeticSource } from '~/shared/utils/prisma/enums';
+import type { Availability, CosmeticSource, RewardsEligibility } from '~/shared/utils/prisma/enums';
 import {
   CosmeticEntity,
   CosmeticType,
@@ -635,6 +635,46 @@ export const userMultipliersCache = createCachedObject<CachedUserMultiplier>({
     `;
 
     return foldUserMultipliers(rows);
+  },
+});
+
+export type RewardAccount = {
+  userId: number;
+  /** Epoch ms. */
+  createdAt: number;
+  rewardsEligibility: RewardsEligibility;
+  /** A linked sign-in provider (a row in `Account`); email magic-link sign-in creates none. */
+  hasOAuth: boolean;
+};
+/** What `new-account-guard` decides on. `setRewardsEligibility` refreshes it. */
+export const rewardAccountCache = createCachedObject<RewardAccount>({
+  key: REDIS_KEYS.CACHES.REWARD_ACCOUNT,
+  idKey: 'userId',
+  ttl: CacheTTL.day,
+  lookupFn: async (ids, fromWrite) => {
+    const goodIds = ids.filter(isDefined);
+    if (!goodIds.length) return {};
+    const db = fromWrite ? dbWrite : dbRead;
+    const users = await db.user.findMany({
+      where: { id: { in: goodIds } },
+      select: {
+        id: true,
+        createdAt: true,
+        rewardsEligibility: true,
+        accounts: { select: { id: true }, take: 1 },
+      },
+    });
+    return Object.fromEntries(
+      users.map((user) => [
+        user.id,
+        {
+          userId: user.id,
+          createdAt: user.createdAt.getTime(),
+          rewardsEligibility: user.rewardsEligibility,
+          hasOAuth: user.accounts.length > 0,
+        },
+      ])
+    );
   },
 });
 
