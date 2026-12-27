@@ -116,7 +116,8 @@ export function RewardsBonusEventEditModal({
     onSuccess: () => {
       queryUtils.rewardsBonusEvent.getPaged.invalidate();
       queryUtils.buzz.getUserMultipliers.invalidate();
-      // Refetches through the edge, so the shared copy can trail an edit by up to a minute.
+      // Refetches through the edge (a minute) and other pods' enabled-event cache (five), so the
+      // shared copy can trail an edit by several minutes.
       queryUtils.buzz.getRewardsBonus.invalidate();
       showSuccessNotification({ message: 'Rewards bonus event saved' });
       dialog.onClose();

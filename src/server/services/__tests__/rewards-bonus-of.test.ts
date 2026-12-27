@@ -5,7 +5,7 @@ import type { ActiveRewardsBonusEvent } from '~/server/services/rewards-bonus-ev
 /**
  * `rewardsBonusOf` is the site-wide half of `getMultipliersForUser`, served on its own by the
  * edge-cached `buzz.getRewardsBonus` and still folded into the per-user answer. Both read it from
- * here, so the banner and the payout can never disagree about the bonus.
+ * here, so the banner and the payout share one rule for the bonus.
  */
 
 const event = (multiplier: number): ActiveRewardsBonusEvent => ({

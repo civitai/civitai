@@ -100,17 +100,12 @@ describe('RewardsBonusBanner on the wire', () => {
     delete (window as unknown as { isAuthed?: boolean }).isAuthed;
   });
 
-  it('asks buzz.getRewardsBonus, unmarked, and never the per-user multipliers', async () => {
+  it('asks buzz.getRewardsBonus, unmarked, never the per-user multipliers, and shows its bonus', async () => {
     await render();
     await vi.waitFor(() => expect(host.textContent).toContain('DOUBLE BUZZ WEEKEND'));
     const buzz = urls.filter((url) => pathOf(url).includes('/api/trpc/buzz.'));
     expect(buzz.map(pathOf)).toEqual(['/api/trpc/buzz.getRewardsBonus']);
     expect(JSON.stringify(inputOf(buzz[0]))).not.toContain('authed');
-  });
-
-  it('shows the bonus it was answered', async () => {
-    await render();
-    await vi.waitFor(() => expect(host.textContent).toContain('DOUBLE BUZZ WEEKEND'));
     expect(host.textContent).toContain('2x BUZZ');
   });
 });
