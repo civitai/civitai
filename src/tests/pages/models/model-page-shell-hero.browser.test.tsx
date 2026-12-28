@@ -327,9 +327,7 @@ describe("model page — the signed-in viewer's model state is one request", () 
 
     // Not retried: the two reads are the fallback, and they retry as usual.
     await expect
-      .poll(() => loadedPage.wire.callsTo('user.getEngagedModelVersions').map((c) => c.input), {
-        timeout: 8000,
-      })
+      .poll(() => loadedPage.wire.callsTo('user.getEngagedModelVersions').map((c) => c.input))
       .toEqual([{ id: F.MODEL_ID, authed: true }]);
     await expect
       .poll(() =>

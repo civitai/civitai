@@ -465,7 +465,7 @@ function ModelVersionDetailsContent({
     });
   };
   // Both viewer reads below come from one `model.getViewerState` request, which seeds their caches;
-  // each fetches on its own only if its half of that request fails.
+  // each fetches on its own only when that request is not wanted or its half failed.
   const viewerStateReady = useModelViewerStateReady(model.id);
   const { currentUserReview } = useQueryUserResourceReview(
     { modelId: model.id, modelVersionId: version.id },
