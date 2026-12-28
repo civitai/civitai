@@ -177,3 +177,44 @@ describe('buzz transaction views omit the user who triggered a reward', () => {
     });
   });
 });
+
+describe('getUserBuzzTransactionsMulti names only members', () => {
+  // The bank's account id is its month, and a member has the same number as their user id.
+  const BANK_ID = 202612;
+  const row = (id: number, from: [number, string], to: [number, string]) => ({
+    transactionId: `00000000-0000-0000-0000-00000000000${id}`,
+    date: `2026-09-26 16:51:0${id}`,
+    type: 'bank',
+    amount: 100,
+    fromAccountId: from[0],
+    fromAccountType: from[1],
+    toAccountId: to[0],
+    toAccountType: to[1],
+    description: '',
+    details: '',
+    externalTransactionId: '',
+  });
+
+  it('leaves a Creator Program bank unnamed on either side, also next to that member', async () => {
+    mockGetUsers.mockImplementation(async ({ ids }: { ids: number[] }) =>
+      ids.map((id) => ({ id, username: `user-${id}` }))
+    );
+    mockQuery.mockResolvedValueOnce([
+      row(3, [ACCOUNT_ID, 'yellow'], [BANK_ID, 'creatorProgramBank']),
+      row(2, [BANK_ID, 'creatorProgramBank'], [ACCOUNT_ID, 'yellow']),
+      row(1, [BANK_ID, 'yellow'], [ACCOUNT_ID, 'yellow']),
+    ]);
+
+    const { transactions } = await getUserBuzzTransactionsMulti({
+      accountId: ACCOUNT_ID,
+      ...WINDOW,
+    } as Parameters<typeof getUserBuzzTransactionsMulti>[0]);
+
+    const me = `user-${ACCOUNT_ID}`;
+    expect(transactions.map((t) => [t.fromUser?.username, t.toUser?.username])).toEqual([
+      [me, undefined],
+      [undefined, me],
+      [`user-${BANK_ID}`, me],
+    ]);
+  });
+});

@@ -440,22 +440,26 @@ async function queryCounts(query: string) {
   }
 }
 
+// Only a spend account's id is a user id: a Creator Program bank's is its month (202612), which is
+// also some member's id.
+const isUserAccount = (accountType: string) => buzzSpendTypes.some((t) => t === accountType);
+
 async function hydrateTransactions(rows: ClickhouseBuzzTransaction[], accountId: number) {
-  const counterpartyIds = new Set<number>();
-  for (const row of rows) {
-    if (row.fromAccountId !== 0) counterpartyIds.add(row.fromAccountId);
-    if (row.toAccountId !== 0) counterpartyIds.add(row.toAccountId);
+  const userIds = new Set<number>();
+  for (const { fromAccountId, fromAccountType, toAccountId, toAccountType } of rows) {
+    if (fromAccountId !== 0 && isUserAccount(fromAccountType)) userIds.add(fromAccountId);
+    if (toAccountId !== 0 && isUserAccount(toAccountType)) userIds.add(toAccountId);
   }
 
-  const users = counterpartyIds.size ? await getUsers({ ids: [...counterpartyIds] }) : [];
+  const users = userIds.size ? await getUsers({ ids: [...userIds] }) : [];
   const usersById = new Map(users.map((u) => [u.id, u]));
 
   return rows.map((row) =>
     redactTransactionCounterparty({
       ...toSignedTransaction(row, accountId),
       bankable: row.bankable || null,
-      fromUser: usersById.get(row.fromAccountId),
-      toUser: usersById.get(row.toAccountId),
+      fromUser: isUserAccount(row.fromAccountType) ? usersById.get(row.fromAccountId) : undefined,
+      toUser: isUserAccount(row.toAccountType) ? usersById.get(row.toAccountId) : undefined,
     })
   );
 }
