@@ -649,6 +649,9 @@ export const rewardAccountCache = createCachedObject<RewardAccount>({
   key: REDIS_KEYS.CACHES.REWARD_ACCOUNT,
   idKey: 'userId',
   ttl: CacheTTL.day,
+  // Every id asked for is a signed-in user, so an empty answer is replica lag on a brand-new
+  // account, the one this cache exists to see. A not-found marker would hide it for the whole ttl.
+  cacheNotFound: false,
   lookupFn: async (ids, fromWrite) => {
     const goodIds = ids.filter(isDefined);
     if (!goodIds.length) return {};

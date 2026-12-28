@@ -114,6 +114,10 @@ beforeEach(() => {
   });
   redisMock.redis.sCard.mockImplementation(async (key: string) => sets.get(key)?.size ?? 0);
   redisMock.redis.expire.mockResolvedValue(true);
+  // A cold cache on every read, unless a test installs a store.
+  redisMock.redis.packed.mGet.mockImplementation(async (keys: string[]) => keys.map(() => null));
+  redisMock.redis.packed.set.mockResolvedValue('OK');
+  dbMock.dbWrite.user.findUnique.mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -193,14 +197,49 @@ describe('signup reaction burst', () => {
     expect(paid()).toEqual(Array(25).fill(2));
   });
 
-  it('runs nothing else when the account turned Protected after it was cached', async () => {
+  it('pays, and runs nothing else, when the account turned Protected after it was cached', async () => {
     givenAccount({ ageMs: 1 * MINUTE });
     dbMock.dbWrite.user.updateMany.mockResolvedValue({ count: 0 });
+    dbMock.dbWrite.user.findUnique.mockResolvedValue({ rewardsEligibility: 'Protected' });
 
-    await reactTimes(20);
+    await reactTimes(21);
 
+    expect(paid()).toEqual(Array(21).fill(2));
     expect(h.createNotification).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('pays nothing when a concurrent reaction already flagged the account', async () => {
+    givenAccount({ ageMs: 1 * MINUTE });
+    dbMock.dbWrite.user.updateMany.mockResolvedValue({ count: 0 });
+    dbMock.dbWrite.user.findUnique.mockResolvedValue({ rewardsEligibility: 'Ineligible' });
+
+    await reactTimes(21);
+
+    expect(paid()).toEqual(Array(19).fill(2));
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('counts a brand-new account the replica has not caught up with yet', async () => {
+    // A real cache store, so a not-found marker written on the first miss would be served after.
+    const store = new Map<string, unknown>();
+    redisMock.redis.packed.mGet.mockImplementation(async (keys: string[]) =>
+      keys.map((key) => store.get(key) ?? null)
+    );
+    redisMock.redis.packed.set.mockImplementation(
+      async (key: string, value: unknown, opts?: { NX?: boolean }) => {
+        if (opts?.NX && store.has(key)) return null;
+        store.set(key, value);
+        return 'OK';
+      }
+    );
+    dbMock.dbRead.user.findMany.mockResolvedValueOnce([]);
+    givenAccount({ ageMs: 1 * MINUTE });
+
+    await react(999);
+    await reactTimes(20);
+
+    expect(flaggedIneligible()).toHaveLength(1);
   });
 
   it('pays as usual when the image set cannot be reached', async () => {

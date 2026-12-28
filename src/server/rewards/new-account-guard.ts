@@ -1,3 +1,4 @@
+import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { rewardAccountCache } from '~/server/redis/caches';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
@@ -13,7 +14,8 @@ export const SIGNUP_BURST_IMAGES = 20;
 /**
  * Counts an image reaction toward the signup burst and, once the account has reacted to
  * `SIGNUP_BURST_IMAGES` distinct images inside its first minutes, makes it rewards-ineligible.
- * Returns whether the account has reached the burst. Fails open: a Redis error pays as usual.
+ * Returns whether to withhold this reaction's reward: true once the account is flagged or already
+ * Ineligible. Fails open: a Redis error pays as usual.
  */
 export async function recordSignupImageReaction(userId: number, imageId: number) {
   const account = (await rewardAccountCache.fetch([userId]))[userId];
@@ -48,7 +50,16 @@ export async function recordSignupImageReaction(userId: number, imageId: number)
     onlyFrom: 'Eligible',
     location: 'rewards:signup-burst',
   });
-  if (flagged)
+  if (flagged) {
     logToAxiom({ name: 'buzz-rewards', type: 'info', message: 'Signup burst flagged', userId });
-  return true;
+    return true;
+  }
+  // Nothing written: the account left Eligible since it was cached. Withhold only if it is now
+  // Ineligible (a concurrent reaction flagged it); a moderator's Protected is paid as usual.
+  // primary: the write above just missed, so a replica may still answer the cached state.
+  const current = await dbWrite.user.findUnique({
+    where: { id: userId },
+    select: { rewardsEligibility: true },
+  });
+  return current?.rewardsEligibility === 'Ineligible';
 }
