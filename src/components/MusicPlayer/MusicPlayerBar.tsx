@@ -44,7 +44,7 @@ import {
   saveSongLabel,
   SongHeartIcon,
 } from '~/components/MusicPlayer/SaveSongToggle';
-import { GuardedSongArt } from '~/components/Music/GuardedSongArt';
+import { GuardedSongArt, SongArtEye } from '~/components/Music/GuardedSongArt';
 import type { PlayerSongCover } from '~/server/services/post.service';
 import { useMusicPlayerCover } from '~/components/MusicPlayer/useMusicPlayerCover';
 import { useIsMobile } from '~/hooks/useIsMobile';
@@ -112,49 +112,55 @@ function CompactBar({ track }: { track: MusicTrack }) {
     >
       <CompactProgress track={track} onColour={onColour} />
       <div className="flex min-h-0 min-w-0 flex-1 items-center gap-3 px-4">
-        <button
-          type="button"
-          aria-label="Open now playing"
-          aria-haspopup="dialog"
-          aria-expanded={sheetOpen}
-          onClick={() => setSheetOpen(true)}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
-        >
-          <GuardedSongArt
-            cover={cover ?? undefined}
-            width={40}
-            iconSize={20}
-            className="size-10 rounded-lg"
-          />
-          <span className="flex min-w-0 flex-1 flex-col gap-px">
-            <span
-              className={clsx(
-                'truncate text-sm font-bold leading-tight',
-                onColour ? 'text-white' : 'text-black dark:text-white'
-              )}
-            >
-              {track.title || 'Untitled song'}
-            </span>
-            {error ? (
+        <div className="relative flex min-w-0 flex-1">
+          <button
+            type="button"
+            aria-label="Open now playing"
+            aria-haspopup="dialog"
+            aria-expanded={sheetOpen}
+            onClick={() => setSheetOpen(true)}
+            className="flex min-w-0 flex-1 items-center gap-3 text-left"
+          >
+            <GuardedSongArt
+              cover={cover ?? undefined}
+              width={40}
+              iconSize={20}
+              className="size-10 rounded-lg"
+            />
+            <span className="flex min-w-0 flex-1 flex-col gap-px">
               <span
                 className={clsx(
-                  'truncate text-xs font-semibold',
-                  onColour ? 'text-white/90' : dimmed
+                  'truncate text-sm font-bold leading-tight',
+                  onColour ? 'text-white' : 'text-black dark:text-white'
                 )}
               >
-                Couldn&apos;t play this song
+                {track.title || 'Untitled song'}
               </span>
-            ) : (
-              <PlayerCreator
-                creator={track.creator}
-                size="xs"
-                avatarSize={16}
-                badgeSize={14}
-                className={onColour ? 'text-white/90' : dimmed}
-              />
-            )}
-          </span>
-        </button>
+              {error ? (
+                <span
+                  className={clsx(
+                    'truncate text-xs font-semibold',
+                    onColour ? 'text-white/90' : dimmed
+                  )}
+                >
+                  Couldn&apos;t play this song
+                </span>
+              ) : (
+                <PlayerCreator
+                  creator={track.creator}
+                  size="xs"
+                  avatarSize={16}
+                  badgeSize={14}
+                  className={onColour ? 'text-white/90' : dimmed}
+                />
+              )}
+            </span>
+          </button>
+          <SongArtEye
+            cover={cover ?? undefined}
+            className="left-0 top-1/2 size-10 -translate-y-1/2 rounded-lg"
+          />
+        </div>
         <div className="flex shrink-0 items-center gap-1">
           <RoutedDialogLink
             underline="never"
@@ -263,9 +269,12 @@ function Bar({ track }: { track: MusicTrack }) {
       <IconButton label="Minimize player" onClick={() => store().minimize()}>
         <IconArrowsDiagonalMinimize2 size={18} />
       </IconButton>
-      <SongDetailLink track={track} className="shrink-0">
-        <Cover cover={cover ?? undefined} accent={accent} playing={playing} />
-      </SongDetailLink>
+      <div className="relative shrink-0">
+        <SongDetailLink track={track}>
+          <Cover cover={cover ?? undefined} accent={accent} playing={playing} />
+        </SongDetailLink>
+        <SongArtEye cover={cover ?? undefined} className="inset-0 rounded-xl" />
+      </div>
       <div className="flex w-[120px] shrink-0 flex-col gap-0.5 lg:w-[200px]">
         <SongDetailLink
           track={track}

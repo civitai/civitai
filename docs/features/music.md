@@ -73,8 +73,9 @@ the cover shows. Title, creator, stats and menu stay as they are. Songs in a mod
 whole, by the song's level.
 
 The player blurs the same covers (`GuardedSongArt`) on the bar, in Up next, minimized and in the
-phone's Now playing sheet. Only the sheet has a Show button; elsewhere the art sits inside a link or
-play button, or is a thumbnail. The song page, its "More from" card and the search bar's song rows blur them too.
+phone's Now playing sheet. The bar and Up next show the same
+centred eye as a row (`SongArtEye`), gone once the cover shows; the sheet has a Show button; minimized
+has no toggle, since its play button sits on the cover. The song page, its "More from" card and the search bar's song rows blur them too.
 
 A cover shown in one place is shown everywhere until the page reloads or a card hides it again. The
 song page still hides an R song's lyrics and play button by the song's own level; showing the song

@@ -1005,15 +1005,49 @@ describe('a cover the viewer blurs', () => {
   };
   const blurred = () => page.getByTestId('song-cover-blurred').elements().length;
 
-  test('is blurred on the bar, in Up next and on the minimized player', async () => {
+  test('minimized, it is blurred with no toggle', async () => {
     await renderPlayer();
     await expect.poll(blurred).toBe(1);
-    await button('Up next').click();
-    await expect.poll(blurred).toBe(2);
     await button('Minimize player').click();
     await expect.element(button('Minimize player')).not.toBeInTheDocument();
     await expect.poll(blurred).toBe(1);
+    await expect.element(button('Show cover')).not.toBeInTheDocument();
     expect(failedCovers).toEqual([]);
+  });
+
+  test("the bar's eye shows it without opening the song, then goes", async () => {
+    await renderPlayer();
+    const path = window.location.pathname;
+    await button('Show cover').click();
+    await expect.poll(blurred).toBe(0);
+    await expect.poll(() => failedCovers.length).toBeGreaterThan(0);
+    await expect.element(page.getByRole('button', { name: /cover$/ })).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe(path);
+  });
+
+  test("a queued song's eye shows its cover without playing it or closing Up next", async () => {
+    await renderPlayer();
+    songCovers.served = [...songCovers.served, { ...coverRated(R), songId: 2, id: coverId++ }];
+    player().addToUpNext({ ...song, id: 2, title: 'Palm Static' });
+    await button('Up next').click();
+    // The playing song on the bar and in the panel, and the queued one.
+    await expect.poll(blurred).toBe(3);
+    const upNext = page.getByRole('region', { name: 'Up next' });
+    await upNext.getByRole('button', { name: 'Show cover' }).nth(1).click();
+    await expect.poll(blurred).toBe(2);
+    expect(player().current?.id).toBe(SONG_ID);
+    await expect.element(upNext).toBeInTheDocument();
+    // The playing song's eye is the same cover as the bar's.
+    await upNext.getByRole('button', { name: 'Show cover' }).click();
+    await expect.poll(blurred).toBe(0);
+  });
+
+  test("on a phone, the bar's eye shows it without opening the player", async () => {
+    await page.viewport(390, 800);
+    await renderPlayer();
+    await button('Show cover').click();
+    await expect.poll(blurred).toBe(0);
+    await expect.element(page.getByRole('dialog', { name: 'Now playing' })).not.toBeInTheDocument();
   });
 
   test('on a phone, Show in the open player shows it on the bar too', async () => {

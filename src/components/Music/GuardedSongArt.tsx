@@ -34,3 +34,26 @@ export function GuardedSongArt({
     </CoverGuard>
   );
 }
+
+/**
+ * The eye over a blurred `GuardedSongArt`, gone once the cover shows. For art inside a link or a
+ * button, which can't hold another button: render it beside that element, in a positioned parent,
+ * with `className` giving it the art's place and size.
+ */
+export function SongArtEye({ cover, className }: { cover?: PlayerSongCover; className?: string }) {
+  return (
+    <CoverGuard cover={cover} compact>
+      {({ toggle }) =>
+        toggle ? (
+          <div
+            className={clsx('absolute flex items-center justify-center overflow-hidden', className)}
+          >
+            {toggle}
+          </div>
+        ) : (
+          <></>
+        )
+      }
+    </CoverGuard>
+  );
+}

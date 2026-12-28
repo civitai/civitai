@@ -43,7 +43,7 @@ import {
   MUSIC_PLAYER_BAR_HEIGHT,
 } from '~/components/MusicPlayer/MusicPlayerLayers';
 import { accentAt, dimmed, Equalizer } from '~/components/MusicPlayer/MusicPlayerParts';
-import { GuardedSongArt } from '~/components/Music/GuardedSongArt';
+import { GuardedSongArt, SongArtEye } from '~/components/Music/GuardedSongArt';
 import { useMusicPlayerCovers } from '~/components/MusicPlayer/useMusicPlayerCover';
 import type { PlayerSongCover } from '~/server/services/post.service';
 import { useShallow } from 'zustand/react/shallow';
@@ -384,8 +384,9 @@ function NowPlaying({
         className="absolute inset-y-0 left-0 w-[3px]"
         style={{ backgroundColor: ACCENT_FILL }}
       />
-      <div className="rounded-[10px]" style={{ boxShadow: `0 3px 14px ${accentAt(60)}` }}>
+      <div className="relative rounded-[10px]" style={{ boxShadow: `0 3px 14px ${accentAt(60)}` }}>
         <GuardedSongArt cover={cover} width={48} iconSize={22} className="size-12 rounded-[10px]" />
+        <SongArtEye cover={cover} className="inset-0 rounded-[10px]" />
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className={clsx('truncate text-[17px] font-bold leading-tight', brightText)}>
@@ -518,10 +519,16 @@ function RowContent({
       </span>
     </>
   );
+  const eye = (
+    <SongArtEye cover={cover} className="left-0 top-1/2 size-11 -translate-y-1/2 rounded-lg" />
+  );
   if (still)
     return (
       <div className={clsx('flex items-center gap-3 rounded-[10px] p-2 px-11', className)}>
-        {body}
+        <div className="relative flex min-w-0 flex-1 items-center gap-3">
+          {body}
+          {eye}
+        </div>
       </div>
     );
   return (
@@ -536,14 +543,17 @@ function RowContent({
           <IconGripVertical size={16} />
         </span>
       )}
-      <button
-        type="button"
-        aria-label={`Play ${title}`}
-        onClick={() => store().playFromUpNext(track.id)}
-        className="flex min-w-0 flex-1 items-center gap-3 text-left"
-      >
-        {body}
-      </button>
+      <div className="relative flex min-w-0 flex-1">
+        <button
+          type="button"
+          aria-label={`Play ${title}`}
+          onClick={() => store().playFromUpNext(track.id)}
+          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+        >
+          {body}
+        </button>
+        {eye}
+      </div>
       {remove ?? <span className="size-6 shrink-0" />}
     </div>
   );
