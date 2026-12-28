@@ -1,75 +1,73 @@
 import '~/styles/globals.css';
 import '@mantine/core/styles.layer.css';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
-import { renderWithProviders } from '../../../test/component-setup';
-import { makeTrpcProxy } from '../../../test/trpcProxyStub';
+import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../test/component-setup';
+import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
+import { StickerPicker } from '~/components/Sticker/StickerPicker';
 
 /**
  * The picker is mounted closed wherever there is a composer (every open chat, the rich-text
- * toolbar), and draws nothing it fetches until it opens. Its ownership and balance queries now wait
- * for the first open and stay on after it closes.
+ * toolbar) and draws nothing it fetches until it opens, so its ownership and balance requests wait
+ * for the first open. The real `useOwnedSticker` and tRPC hooks run; only the network is scripted.
+ *
+ * The scripted client's `staleTime` is 0, so a query that turned off on close and back on at the
+ * next open would refetch: one request across two opens means the latch stays on.
  */
 
-const calls = vi.hoisted(() => ({ owned: [] as boolean[], balances: [] as boolean[] }));
-
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  useFeatureFlags: () => ({ stickers: true }),
-}));
-vi.mock('~/components/Sticker/sticker.util', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  useOwnedSticker: (opts?: { enabled?: boolean }) => {
-    calls.owned.push(opts?.enabled ?? true);
-    return { sticker: [], isLoading: false };
-  },
-}));
-vi.mock('~/utils/trpc', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  trpc: makeTrpcProxy({
-    'cosmetic.getStickerBalances': {
-      useQuery: (_input: unknown, opts?: { enabled?: boolean }) => {
-        calls.balances.push(opts?.enabled ?? true);
-        return { data: undefined, isLoading: false };
-      },
-    },
-  }),
-}));
-
-const { StickerPicker } = await import('~/components/Sticker/StickerPicker');
-
+const sent: string[] = [];
+const answer = (path: string): unknown => {
+  sent.push(path);
+  if (path === 'user.getCosmetics')
+    return {
+      sticker: [
+        {
+          id: 1,
+          name: 'Happy Frog',
+          data: { slug: 'happy_frog', url: LOADABLE_IMAGE_DATA_URI },
+          obtainedAt: new Date(),
+          createdById: null,
+          flags: 0,
+        },
+      ],
+    };
+  if (path === 'cosmetic.getStickerBalances') return [{ cosmeticId: 1, remaining: 3 }];
+  return undefined;
+};
+const reads = (path: string) => sent.filter((p) => p === path).length;
 const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const last = (xs: boolean[]) => xs[xs.length - 1];
+const tile = () => document.querySelector('button[aria-label^=":happy_frog:"]');
 
 beforeEach(() => {
-  calls.owned.length = 0;
-  calls.balances.length = 0;
+  sent.length = 0;
 });
 
 describe('StickerPicker data', () => {
-  test('waits for the first open, then stays on after closing', async () => {
+  test('is requested on the first open only, and stays loaded after closing', async () => {
     renderWithProviders(
-      <div style={{ padding: '330px 8px 0' }}>
-        <StickerPicker surface="comment" position="top-start" onSelect={vi.fn()} />
-      </div>,
-      { user: { id: 1, username: 'tester' } }
+      <ScriptedTrpcNetwork answer={answer}>
+        <div style={{ padding: '330px 8px 0' }}>
+          <StickerPicker surface="comment" position="top-start" onSelect={() => undefined} />
+        </div>
+      </ScriptedTrpcNetwork>,
+      { user: { id: 1, username: 'tester' }, flags: { stickers: true } }
     );
-    await settle(200);
-    // Positive control: the hooks ran closed, held back.
-    expect(calls.owned.length).toBeGreaterThan(0);
-    expect(calls.balances.length).toBeGreaterThan(0);
-    expect(calls.owned).not.toContain(true);
-    expect(calls.balances).not.toContain(true);
+    await settle(300);
+    expect(reads('user.getCosmetics')).toBe(0);
+    expect(reads('cosmetic.getStickerBalances')).toBe(0);
 
-    await page.getByLabelText('Insert sticker').click();
-    await vi.waitFor(() => {
-      expect(last(calls.owned)).toBe(true);
-      expect(last(calls.balances)).toBe(true);
-    });
+    const toggle = page.getByLabelText('Insert sticker');
+    await toggle.click();
+    await expect.poll(() => reads('user.getCosmetics')).toBe(1);
+    await expect.poll(() => reads('cosmetic.getStickerBalances')).toBe(1);
+    await expect.poll(tile).not.toBeNull();
 
-    await page.getByLabelText('Insert sticker').click(); // closes
+    await toggle.click(); // close
     await settle(200);
-    expect(last(calls.owned)).toBe(true);
-    expect(last(calls.balances)).toBe(true);
+    await toggle.click(); // reopen
+    await expect.poll(tile).not.toBeNull();
+    await settle(300);
+    expect(reads('user.getCosmetics')).toBe(1);
+    expect(reads('cosmetic.getStickerBalances')).toBe(1);
   });
 });
