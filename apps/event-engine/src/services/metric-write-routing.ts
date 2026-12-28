@@ -71,12 +71,14 @@ export const REVERSE_COPY_MIN_QUEUE_ROWS = 2 * METRIC_BATCHER_MAX_QUEUE_SIZE;
  * failure keeps the batcher's existing re-queue / no-commit / backpressure path. The forward tee
  * (METRICS_SECONDARY_TEE_ENABLED) is never built while swapped: the swap flag is the only switch.
  *
- * Handler rows (METRICS_TEE_HANDLER_INSERTS) are NOT inverted by the swap. Handlers write them to
- * the default store through the shared client and read that table back (sync-song-plays resumes
- * from it), so the default store stays their primary. Their tee keeps pointing at the secondary
- * store: off, it is the forward tee exactly as before; swapped, it is a tee of its own toward the
- * secondary store (the forward tee is not built), drained by close(). Never the copy to the
- * default store, which would write those rows there twice and leave the secondary without them.
+ * Handler rows are NOT inverted by the swap. Handlers write them to the default store through the
+ * shared client and read that table back (sync-song-plays resumes from it), so the default store
+ * stays their primary. Their tee keeps pointing at the secondary store: off, it is the forward tee
+ * exactly as before, behind METRICS_TEE_HANDLER_INSERTS; swapped, it is a tee of its own toward
+ * the secondary store (the forward tee is not built), drained by close(), and built whatever
+ * METRICS_TEE_HANDLER_INSERTS says: the secondary store is then the batcher's primary, so leaving
+ * handler rows out of it would silently lose them there. Never the copy to the default store,
+ * which would write those rows there twice and leave the secondary without them.
  *
  * Any problem building the swapped primary leaves the routing exactly as it is when off.
  */
@@ -150,10 +152,13 @@ export function createMetricWriteRouting(
     );
   }
 
-  // Built only behind the handler switch: off, the swap creates no client for it.
-  const handlerTee = teeHandlerInserts
-    ? createSecondaryMetricTee({ ...secondaryCfg, enabled: true }, table, makeClient)
-    : null;
+  // Always built while swapped, whatever the handler switch: the secondary store is the batcher's
+  // primary now, so it must receive handler rows too.
+  const handlerTee = createSecondaryMetricTee(
+    { ...secondaryCfg, enabled: true },
+    table,
+    makeClient
+  );
 
   logger.info(
     {
@@ -170,7 +175,7 @@ export function createMetricWriteRouting(
     primary,
     primaryInsert: { table: `${secondaryCfg.database}.${table}` },
     secondary,
-    handlerRows: createHandlerMetricTee(teeHandlerInserts, handlerTee),
+    handlerRows: createHandlerMetricTee(true, handlerTee),
     close: async () => {
       // Never throws: a time-bounded drain, then its own client is closed.
       await handlerTee?.stop();

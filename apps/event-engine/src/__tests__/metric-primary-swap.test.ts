@@ -241,7 +241,8 @@ describe('swap on', () => {
   test('a new write client from the secondary settings, request_timeout 180s', () => {
     const r = routed(SWAP_ON);
     expect(r.routing.swapped).toBe(true);
-    expect(r.make).toHaveBeenCalledTimes(2);
+    // The primary, the copy to the default store, and the handler-row tee (always built swapped).
+    expect(r.make).toHaveBeenCalledTimes(3);
     expect(r.make.mock.calls[0][0]).toStrictEqual({
       url: 'http://selfhosted.example:8123',
       username: 'writer_user',
@@ -379,7 +380,8 @@ describe('swap on', () => {
         primaryInsert: { table: string };
       };
     };
-    expect(vi.mocked(createClient)).toHaveBeenCalledTimes(3);
+    // Processor client, swapped primary, copy to the default store, handler-row tee.
+    expect(vi.mocked(createClient)).toHaveBeenCalledTimes(4);
     expect(p.metricBatcher.chClient).not.toBe(p.chClient);
     expect(p.metricBatcher.chClient).toBe(vi.mocked(createClient).mock.results[1].value);
     expect(p.metricBatcher.secondary).toBeInstanceOf(SecondaryMetricTee);
@@ -390,9 +392,10 @@ describe('swap on', () => {
 
   test('with the forward tee ALSO enabled, no forward tee is built and nothing is double-written', async () => {
     const r = routed(SWAP_ON, { ...secondaryCfg, enabled: true });
-    // Exactly the swapped primary and the copy to the default store.
-    expect(r.make).toHaveBeenCalledTimes(2);
-    expect(r.make.mock.calls.filter(([o]) => o.url === secondaryCfg.url)).toHaveLength(1);
+    // Exactly the swapped primary, the copy to the default store and the handler-row tee: no
+    // forward tee. The handler-row tee is the only other client toward the secondary store.
+    expect(r.make).toHaveBeenCalledTimes(3);
+    expect(r.make.mock.calls.filter(([o]) => o.url === secondaryCfg.url)).toHaveLength(2);
     expect(r.routing.secondary).toBeInstanceOf(SecondaryMetricTee);
 
     for (const e of events(3, 8)) r.batcher.add(e);
@@ -417,7 +420,8 @@ describe('swap on', () => {
       if (down) throw new Error('self-hosted down');
     });
     const copy = fakeClient();
-    const created = [primary, copy];
+    const handlerTee = fakeClient();
+    const created = [primary, copy, handlerTee];
     const make = vi.fn(() => created.shift()!.client);
     const routing = createMetricWriteRouting(
       shared.client as never,
@@ -484,11 +488,48 @@ describe('swap on', () => {
     expect(r.shared.client.close).not.toHaveBeenCalled();
   });
 
-  test('handler rows with the handler switch off: no tee, no extra client', () => {
+  test('handler rows with the handler switch OFF still reach the secondary store under the swap', async () => {
+    // The secondary store is the batcher's primary while swapped: without handler rows it would
+    // silently miss them, so the handler switch does not gate the tee here.
     const r = routed(SWAP_ON, { ...secondaryCfg, enabled: true }, false);
-    expect(r.routing.handlerRows).toBeUndefined();
-    expect(r.make).toHaveBeenCalledTimes(2);
+    expect(r.routing.handlerRows).toBeTypeOf('function');
+    expect(r.make).toHaveBeenCalledTimes(3);
+    const handlerRows = rows(2, 33);
+    r.routing.handlerRows!(handlerRows);
+    await r.routing.close();
+    expect(r.made[2].inserts.map((i) => [i.table, i.values])).toEqual([
+      ['swap_db.swap_events_table', handlerRows],
+    ]);
+    expect(r.made[1].inserts).toHaveLength(0);
+    expect(r.made[0].inserts).toHaveLength(0);
+    expect(r.shared.inserts).toHaveLength(0);
   });
+
+  // swap x handler switch, tee configured on. Literal expectations: [handlerRows teed, clients made].
+  for (const [swap, handlerSwitch, teed, clients] of [
+    [SWAP_OFF, false, false, 1],
+    [SWAP_OFF, true, true, 1],
+    [SWAP_ON, false, true, 3],
+    [SWAP_ON, true, true, 3],
+  ] as const) {
+    test(`routing matrix: swap ${swap.enabled ? 'on' : 'off'} x handler switch ${
+      handlerSwitch ? 'on' : 'off'
+    }`, async () => {
+      const r = routed(swap, { ...secondaryCfg, enabled: true }, handlerSwitch);
+      expect(r.make).toHaveBeenCalledTimes(clients);
+      expect(r.routing.handlerRows !== undefined).toBe(teed);
+      if (!teed) return;
+      const handlerRows = rows(1, 34);
+      r.routing.handlerRows!(handlerRows);
+      if (swap.enabled) await r.routing.close();
+      else await (r.routing.secondary as SecondaryMetricTee).idle();
+      // Always the secondary store's client (the last one made), never the default store.
+      expect(r.made[clients - 1].inserts.map((i) => [i.table, i.values])).toEqual([
+        ['swap_db.swap_events_table', handlerRows],
+      ]);
+      expect(r.shared.inserts).toHaveLength(0);
+    });
+  }
 
   test('EventProcessor: handler rows go to the secondary store, never into the copy to the default store', () => {
     // Handlers insert their rows into the default store themselves (they also read that table
@@ -545,6 +586,27 @@ describe('swap on', () => {
     await p.stop();
     expect(writeClose).toHaveBeenCalledTimes(1);
     expect(sharedClose).toHaveBeenCalledTimes(1);
+  });
+
+  test('EventProcessor.stop(): a failed final flush still closes the routing, and the error propagates', async () => {
+    config.clickhouse.secondary = { ...secondaryCfg, enabled: false };
+    config.clickhouse.primarySwap = SWAP_ON;
+    const p = new EventProcessor(1);
+    const internals = p as unknown as {
+      metricBatcher: { stop(): Promise<void> };
+      writeRouting: { close(): Promise<void> };
+      pgPool: unknown;
+      redisCache: unknown;
+      excludedUsers: unknown;
+    };
+    internals.pgPool = { end: vi.fn(async () => undefined) };
+    internals.redisCache = { disconnect: vi.fn(async () => undefined) };
+    internals.excludedUsers = { stop: vi.fn() };
+    vi.spyOn(internals.metricBatcher, 'stop').mockRejectedValue(new Error('final flush failed'));
+    const routingClose = vi.spyOn(internals.writeRouting, 'close');
+
+    await expect(p.stop()).rejects.toThrow('final flush failed');
+    expect(routingClose).toHaveBeenCalledTimes(1);
   });
 });
 

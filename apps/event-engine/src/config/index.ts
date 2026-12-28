@@ -108,8 +108,10 @@ export function primarySwapConfig(env: NodeJS.ProcessEnv = process.env): Primary
 
 /**
  * Whether rows that handlers write to the metric events table themselves (rather than through
- * the metric batcher) are also handed to the secondary tee. Off unless exactly 'true', and has
- * no effect while the tee itself is off.
+ * the metric batcher) are also handed to the secondary tee. Off unless exactly 'true'. Without
+ * the primary swap it has no effect while the tee itself is off. Under the primary swap
+ * (METRICS_PRIMARY_SWAP_ENABLED) it is ignored: handler rows always go to the secondary store,
+ * which is then the batcher's primary.
  */
 export function teeHandlerInsertsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.METRICS_TEE_HANDLER_INSERTS === 'true';
