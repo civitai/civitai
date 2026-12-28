@@ -16,11 +16,10 @@ import {
   getBrowsingLevelLabel,
   getIsSafeBrowsingLevel,
 } from '~/shared/constants/browsingLevel.constants';
-import { Flags } from '~/shared/utils/flags';
 import { useImageStore } from '~/store/image.store';
 import classes from './ImageGuard.module.css';
 import { isViewer } from '~/utils/is-viewer';
-import { isImageGuardNsfw } from '~/components/ImageGuard/image-guard-level';
+import { isBlurredLevel, isImageGuardNsfw } from '~/components/ImageGuard/image-guard-level';
 
 type ImageProps = {
   id: number;
@@ -99,7 +98,6 @@ function useImageGuard({ image, connectId, connectType }: UseImageGuardProps) {
   const showImage = useShowImagesStore(useCallback((state) => state[image.id], [image.id]));
   const key = getConnectionKey({ connectType, connectId });
   const { nsfwLevel = 0, tosViolation, needsReview } = useImageStore(image);
-  const blurNsfw = Flags.hasFlag(blurLevels, nsfwLevel);
 
   const showConnect = useShowConnectionStore(
     useCallback((state) => (key ? state[key] : undefined), [key])
@@ -108,8 +106,7 @@ function useImageGuard({ image, connectId, connectType }: UseImageGuardProps) {
   const userId = image.userId ?? image.user?.id;
   const showUnprocessed = !nsfwLevel && (currentUser?.isModerator || isViewer(currentUser, userId));
   const nsfw = isImageGuardNsfw(nsfwLevel);
-  const shouldBlur = blurNsfw && !showUnprocessed;
-  const safe = !nsfw ? true : !shouldBlur;
+  const safe = !(isBlurredLevel(nsfwLevel, blurLevels) && !showUnprocessed);
   const show = safe || (showConnect ?? showImage);
 
   return useMemo(

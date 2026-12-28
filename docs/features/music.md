@@ -68,7 +68,7 @@ Song Cards, Song Rows and the Rising tiles show moderators and the song's owner 
 (`SongLevelBadge`); a click opens the song's rating dialog. Separately, a cover whose own level is one
 the viewer blurs (R or higher) is blurred for everyone (`SongCoverGuard`), whatever the song's level:
 the art shows "Cover rated" and a Show button, or on a row's thumbnail a centred eye in the play
-button's place. Title, creator, stats and menu stay as they are. Songs in a model gallery still blur
+button's place. A Rising tile under 180px also hides play until the cover shows. Title, creator, stats and menu stay as they are. Songs in a model gallery still blur
 whole, by the song's level.
 
 Playing a song from a list starts it with `playFromList` and the list's songs loaded at that moment,

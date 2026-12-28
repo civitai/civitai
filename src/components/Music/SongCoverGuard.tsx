@@ -2,10 +2,12 @@ import clsx from 'clsx';
 import type { ReactElement, ReactNode } from 'react';
 import { useBrowsingLevelContext } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
-import { isImageGuardNsfw } from '~/components/ImageGuard/image-guard-level';
+import { isBlurredLevel } from '~/components/ImageGuard/image-guard-level';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { useFeedSongCoverState } from '~/components/Music/FeedSongList';
-import { Flags } from '~/shared/utils/flags';
+import { useImageStore } from '~/store/image.store';
+
+const NO_COVER = { id: 0, nsfwLevel: 0 };
 
 type CoverGuard = {
   /** False while the cover is blurred. */
@@ -32,12 +34,14 @@ export function SongCoverGuard({
 }) {
   const { cover } = useFeedSongCoverState(songId);
   const { blurLevels } = useBrowsingLevelContext();
-  if (!cover || !isImageGuardNsfw(cover.nsfwLevel) || !Flags.hasFlag(blurLevels, cover.nsfwLevel))
+  // The live level: a moderator's rating, or its rollback, reaches the store and not always the covers read.
+  const { nsfwLevel } = useImageStore(cover ?? NO_COVER);
+  if (!cover || !isBlurredLevel(nsfwLevel, blurLevels))
     return children({ shown: true, blurredArt: null, toggle: null });
 
   return (
     <ImageGuard2
-      image={{ id: cover.id, nsfwLevel: cover.nsfwLevel }}
+      image={{ id: cover.id, nsfwLevel }}
       explain={!compact}
       // A non-breaking space: the guard gives the label half the art's width, and it wrapped on narrow tiles.
       explainLabel={'Cover\u00a0rated'}
