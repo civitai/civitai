@@ -58,8 +58,8 @@
     /** Which queue this is. Not inferred from `reportId`: they agree only by accident today, and a
      *  second report-carrying call site would then label the same gesture two different ways. */
     reported?: boolean;
-    /** The image is removed and only its review flag is left (`isFlagOnlyRemaining`), so clearing
-     *  the flag is the only verdict offered. */
+    /** The image is removed and only its review flag is left (`isFlagOnlyRemaining`), so
+     *  dismissing it or restoring it are the only verdicts offered. */
     dismissFlag?: boolean;
     /** The PoI queue's "Dismiss": published with the flag, rating and review tags kept. */
     dismissFromQueue?: boolean;
@@ -117,13 +117,30 @@
     flags={offersImageFlags(item)}
     {onrated}
   />
-  <!-- Dismiss is per card only, so it stays on the card even while the card is selected. -->
+  <!-- Dismiss and Restore are per card only, so they stay on the card even while the card is selected. -->
   {#if dismissFlag}
     <form method="POST" action="?/dismissFlag" use:enhance={submit}>
       <input type="hidden" name="imageId" value={item.id} />
       <input type="hidden" name="version" value={item.version} />
       <Button type="submit" variant="outline" size="sm" class="text-amber-400 hover:text-amber-300">
         Dismiss, keep removed
+      </Button>
+    </form>
+    <form
+      method="POST"
+      action="?/restoreFlagged"
+      use:enhance={(input) => {
+        if (!confirm(`Put image #${item.id} back on the site and take it out of this review?`)) {
+          input.cancel();
+          return;
+        }
+        return submit(input);
+      }}
+    >
+      <input type="hidden" name="imageId" value={item.id} />
+      <input type="hidden" name="version" value={item.version} />
+      <Button type="submit" variant="outline" size="sm" class="text-teal-400 hover:text-teal-300">
+        Restore this image
       </Button>
     </form>
   {:else if selected.has(reportId ?? item.id)}

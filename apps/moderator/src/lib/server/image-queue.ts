@@ -27,6 +27,7 @@ import {
   acceptImage,
   blockImage,
   closedAppellants,
+  CsamRestoreRefusedError,
   dismissFromCsamQueue,
   dismissFromPoiQueue,
   dismissUserFromCsamQueue,
@@ -39,6 +40,9 @@ import {
   AppealRestoreRefusedError,
   resolveImageAppeal,
   sendBulkAppealEmails,
+  ImageNotFoundError,
+  restoreFromCsamQueue,
+  type RestoreRefusal,
 } from '$lib/server/image-moderation.service';
 import {
   CSAM_BLOCKLIST_RETRY,
@@ -94,6 +98,13 @@ const alreadyRemovedNotice = (imageIds: number[]) =>
     .join(', ')}. ${
     imageIds.length === 1 ? 'Its report was' : 'Their reports were'
   } closed as actioned.`;
+const RESTORE_REFUSED: Record<RestoreRefusal, string> = {
+  changed: 'This image changed or left this queue since it was shown. Reload.',
+  reported: 'This image is on a CSAM report, so Legal decides it.',
+  ownerReported: 'The owner of this image is on a CSAM report, so Legal decides it.',
+  keptBlocked:
+    'This image would stay removed: its owner deleted their account, or an automated rule blocks it.',
+};
 const REMOVED_REMEDY =
   'Dismiss a flagged image from its review queue, or restore the image explicitly. Reload.';
 
@@ -748,6 +759,33 @@ export const imageQueueActions = {
             : 'This image changed or left this queue since it was shown. Nothing was dismissed. Reload.',
         imageId,
       });
+    return { success: true, imageId };
+  },
+
+  // Puts back one removed image. Gated like `dismissFlag`, and held to the CSAM review grant.
+  restoreFlagged: async ({ request, locals, params }) => {
+    if (params.slug !== FLAG_KEPT_THROUGH_BLOCK || !holdsCsamReview(locals.user))
+      return fail(403, { error: 'Not available here.' });
+    const input = parseForm(
+      z.object({ imageId: int4Id, version: z.string().min(1) }),
+      await request.formData()
+    );
+    if (typeof input === 'string') return fail(400, { error: input });
+    const { imageId } = input;
+    const withheld = await withheldRefusal(locals.user, [imageId]);
+    if (withheld) return fail(403, { error: withheld, imageId });
+    try {
+      await restoreFromCsamQueue({
+        ...input,
+        userId: locals.user.id,
+        csamReview: holdsCsamReview(locals.user),
+      });
+    } catch (e) {
+      if (e instanceof ImageNotFoundError)
+        return fail(404, { error: 'This image no longer exists.', imageId });
+      if (!(e instanceof CsamRestoreRefusedError)) throw e;
+      return fail(409, { error: `${RESTORE_REFUSED[e.reason]} Nothing was restored.`, imageId });
+    }
     return { success: true, imageId };
   },
 

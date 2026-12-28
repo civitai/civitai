@@ -201,6 +201,8 @@
     const a = action.search;
     const verdict = a.includes('dismissFlag')
       ? 'Dismissed'
+      : a.includes('restoreFlagged')
+        ? 'Restored'
       : a.includes('dismissFromQueue')
         ? 'Dismissed, flag kept'
         : a.includes('accept')

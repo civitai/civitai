@@ -82,6 +82,8 @@ const {
   dismissFromCsamQueue,
   dismissUserFromCsamQueue,
   ImageNotRestoredError,
+  RESTORE_FROM_CSAM_QUEUE_ACTIVITY,
+  restoreFromCsamQueue,
 } = await import('../image-moderation.service');
 const { clearUserCsamFlags } = await import('../csam-flag-clear');
 const { DEFERRED_NOTICE_LOG } = await import('../deferred-block-effects');
@@ -617,5 +619,166 @@ describe('an unblock of it', () => {
     expect(await deferredRows()).toEqual([]);
     expect(notices()).toEqual([]);
     expect(actioned()).toEqual([]);
+  });
+});
+
+describe('restoring it from the review queue', () => {
+  const versionOf = async (imageId: number) => {
+    const { v } = await kysely()
+      .selectFrom('Image as i')
+      .select(imageVersion('i').as('v'))
+      .where('i.id', '=', imageId)
+      .executeTakeFirstOrThrow();
+    return v;
+  };
+  const restore = async (imageId: number) =>
+    restoreFromCsamQueue({
+      imageId,
+      userId: 3,
+      version: await versionOf(imageId),
+      csamReview: true,
+    });
+  const state = async (imageId: number) =>
+    (
+      await db.query<{ needsReview: string | null; ingestion: string; blockedFor: string | null }>(
+        `SELECT "needsReview", ingestion, "blockedFor" FROM "Image" WHERE id = $1`,
+        [imageId]
+      )
+    ).rows[0];
+  const activities = async () =>
+    (
+      await db.query<{ activity: string; userId: number }>(
+        `SELECT activity, "userId" FROM "ModActivity" WHERE "entityId" = ${FLAGGED} ORDER BY id`
+      )
+    ).rows;
+  const REMOVED = { needsReview: 'csam', ingestion: 'Blocked', blockedFor: 'moderated' };
+  const LIVE = { needsReview: null, ingestion: 'Scanned', blockedFor: null };
+  /** Refused with `reason`, and nothing about the image or its stored notice changed. */
+  const expectRefused = async (attempt: () => Promise<void>, reason: string) => {
+    const before = await state(FLAGGED);
+    const deferred = await deferredRows();
+    await expect(attempt()).rejects.toMatchObject({ reason });
+    expect(await state(FLAGGED)).toEqual(before);
+    expect(await deferredRows()).toEqual(deferred);
+    expect((await activities()).map((a) => a.activity)).not.toContain(
+      RESTORE_FROM_CSAM_QUEUE_ACTIVITY
+    );
+    expect(notices()).toEqual([]);
+  };
+
+  beforeEach(async () => {
+    await db.exec(`TRUNCATE "User"; INSERT INTO "User" ("id") VALUES (${OWNER})`);
+    await block(FLAGGED, 'realPerson');
+    expect(await state(FLAGGED)).toEqual(REMOVED);
+  });
+
+  it('puts that image back, unflagged, and no other', async () => {
+    await block(OTHER);
+    await restore(FLAGGED);
+
+    expect(await state(FLAGGED)).toEqual(LIVE);
+    expect(await state(OTHER)).toEqual(REMOVED);
+    expect(await deferredRows()).toEqual([{ imageId: OTHER }]);
+  });
+
+  it('never leaves the image removed without its flag', async () => {
+    await db.exec(`
+      CREATE TABLE "Seen" ("needsReview" TEXT, "ingestion" TEXT);
+      CREATE FUNCTION see() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN
+        INSERT INTO "Seen" VALUES (NEW."needsReview", NEW."ingestion"); RETURN NEW; END $$;
+      CREATE TRIGGER see AFTER UPDATE ON "Image" FOR EACH ROW EXECUTE FUNCTION see();
+    `);
+    try {
+      await restore(FLAGGED);
+      const { rows } = await db.query<{ needsReview: string | null; ingestion: string }>(
+        `SELECT * FROM "Seen"`
+      );
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.filter((r) => r.ingestion === 'Blocked' && r.needsReview !== 'csam')).toEqual([]);
+    } finally {
+      await db.exec(`DROP TRIGGER see ON "Image"; DROP FUNCTION see(); DROP TABLE "Seen"`);
+    }
+  });
+
+  it('drops the stored owner notice unsent and leaves the reports open', async () => {
+    await restore(FLAGGED);
+
+    expect(await deferredRows()).toEqual([]);
+    expect(notices()).toEqual([]);
+    expect(actioned()).toEqual([]);
+  });
+
+  it('logs the restore as the acting moderator, and not as a takedown', async () => {
+    const before = (await activities()).length;
+    await restore(FLAGGED);
+
+    expect((await activities()).slice(before)).toEqual([
+      { activity: RESTORE_FROM_CSAM_QUEUE_ACTIVITY, userId: 3 },
+    ]);
+  });
+
+  it('restores nothing when the stored notice cannot be dropped', async () => {
+    const version = await versionOf(FLAGGED);
+    await db.exec(`ALTER TABLE "ImageDeferredBlockEffect" RENAME TO "IDBE_gone"`);
+    try {
+      await expect(
+        restoreFromCsamQueue({ imageId: FLAGGED, userId: 3, version, csamReview: true })
+      ).rejects.toThrow();
+      expect(await state(FLAGGED)).toEqual(REMOVED);
+    } finally {
+      await db.exec(`ALTER TABLE "IDBE_gone" RENAME TO "ImageDeferredBlockEffect"`);
+    }
+  });
+
+  it.each([
+    ['not sent yet', 'NULL'],
+    ['sent', 'now()'],
+  ])('refuses an image on a report %s', async (_, sentAt) => {
+    await db.exec(`INSERT INTO "CsamReport" ("userId", "images", "reportSentAt")
+      VALUES (999, '[{"id": ${FLAGGED}}]', ${sentAt})`);
+
+    await expectRefused(() => restore(FLAGGED), 'reported');
+  });
+
+  it.each([
+    ['subject', `(${OWNER}, '{}')`],
+    ['second account', `(999, '{"secondaryUserId": ${OWNER}}')`],
+  ])('refuses an image whose owner is the %s of a report', async (_, values) => {
+    await db.exec(`INSERT INTO "CsamReport" ("userId", "details") VALUES ${values}`);
+
+    await expectRefused(() => restore(FLAGGED), 'ownerReported');
+  });
+
+  it('refuses an image that changed since it was shown', async () => {
+    const version = await versionOf(FLAGGED);
+    await db.exec(`UPDATE "Image" SET "nsfwLevel" = "nsfwLevel" WHERE id = ${FLAGGED}`);
+
+    await expectRefused(
+      () => restoreFromCsamQueue({ imageId: FLAGGED, userId: 3, version, csamReview: true }),
+      'changed'
+    );
+  });
+
+  it.each([
+    ['removed for CSAM', `"blockedFor" = 'CSAM'`],
+    ['not removed', `ingestion = 'Scanned', "blockedFor" = NULL`],
+    ['no longer flagged', `"needsReview" = NULL`],
+  ])('refuses an image %s', async (_, set) => {
+    await db.exec(`UPDATE "Image" SET ${set} WHERE id = ${FLAGGED}`);
+
+    await expectRefused(() => restore(FLAGGED), 'changed');
+  });
+
+  it('refuses an image already dismissed', async () => {
+    await dismiss(FLAGGED);
+    createNotification.mockClear();
+
+    await expectRefused(() => restore(FLAGGED), 'changed');
+  });
+
+  it('keeps the flag on an image that would stay removed', async () => {
+    await db.exec(`UPDATE "User" SET "deletedAt" = now() WHERE id = ${OWNER}`);
+
+    await expectRefused(() => restore(FLAGGED), 'keptBlocked');
   });
 });
