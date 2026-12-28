@@ -148,6 +148,7 @@
             >
             {#if c.minor}<Badge variant="destructive">Minor</Badge>{/if}
             {#if c.isTest}<Badge variant="outline">Test</Badge>{/if}
+            {#if c.noAddress}<Badge variant="destructive">No email, contact by hand</Badge>{/if}
             {#if c.lateInfo}<Badge variant="destructive">New information since the Decision</Badge>{/if}
           </TableCell>
           <TableCell class="whitespace-normal">{c.title}</TableCell>
