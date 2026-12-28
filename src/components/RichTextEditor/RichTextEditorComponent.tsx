@@ -182,9 +182,15 @@ export function RichTextEditor({
   // they answer to the same flag. StickerPicker gates itself at its own mount
   // point; this is the equivalent for the two that don't go through it.
   const stickersEnabled = !!useFeatureFlags().stickers && addStickers;
-  const { sticker: ownedStickers } = useOwnedSticker();
+  // Ownership and balances feed autocomplete and the `:slug:` input rule, and neither can fire
+  // before the author is in the editor. Every comment section mounts an editor, so fetching on
+  // mount paid two calls per page view for readers who never write; this latches on first focus
+  // (see the effect below `useEditor`) and stays on, so everything after that is unchanged.
+  const [stickerDataWanted, setStickerDataWanted] = useState(false);
+  const loadStickerData = stickersEnabled && stickerDataWanted;
+  const { sticker: ownedStickers } = useOwnedSticker({ enabled: loadStickerData });
   const { data: stickerBalances } = trpc.cosmetic.getStickerBalances.useQuery(undefined, {
-    enabled: stickersEnabled,
+    enabled: loadStickerData,
   });
   // Exhausted stickers stay out of autocomplete and the input rule — offering
   // one from a menu that never mentions the balance just fails at submit.
@@ -369,6 +375,21 @@ export function RichTextEditor({
   useEffect(() => {
     if (editor && autoFocus) editor.commands.focus('end', { scrollIntoView: true });
   }, [editor, autoFocus]);
+
+  // The latch for the sticker queries above. `isFocused` covers an editor focused before this ran
+  // (autoFocus); the listener covers the first focus after it.
+  useEffect(() => {
+    if (!editor || !stickersEnabled || stickerDataWanted) return;
+    if (editor.isFocused) {
+      setStickerDataWanted(true);
+      return;
+    }
+    const want = () => setStickerDataWanted(true);
+    editor.on('focus', want);
+    return () => {
+      editor.off('focus', want);
+    };
+  }, [editor, stickersEnabled, stickerDataWanted]);
 
   useEffect(() => {
     if (editor && !editorRef.current) editorRef.current = editor;
