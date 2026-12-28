@@ -135,7 +135,8 @@ beforeEach(() => {
   // it is handed, a repeat is "already awarded" (-1). The cap is not modelled.
   const granted = new Set<string>();
   redisMock.redis.eval.mockImplementation(async (script: string, opts: any) => {
-    if (script.includes("redis.call('SADD'")) return signupSAdd(opts.keys[0], ...opts.arguments);
+    if (script.includes("redis.call('SADD'"))
+      return signupSAdd(opts.keys[0], opts.arguments[0], opts.arguments[1]);
     const [hashField, cacheKey, award] = opts.arguments;
     if (granted.has(`${hashField}|${cacheKey}`)) return -1;
     granted.add(`${hashField}|${cacheKey}`);
