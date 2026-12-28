@@ -40,7 +40,7 @@ const run = (hiddenTagIds: number[]) =>
     canViewNsfw: true,
   });
 
-const ids = (r: ReturnType<typeof run>) => r.items.map((t) => t.id);
+const ids = (r: ReturnType<typeof run>) => (r.items as { id: number }[]).map((t) => t.id);
 
 describe("filterPreferences 'tags': the viewer's hidden tags", () => {
   it('keeps every tag when nothing is hidden', () => {

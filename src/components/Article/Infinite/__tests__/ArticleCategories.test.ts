@@ -95,11 +95,10 @@ function render() {
       createElement(
         MantineProvider,
         { forceColorScheme: 'light' },
-        createElement(
-          FixedFeatureFlagsProvider,
-          { flags: { adminTags: mocks.adminTags } },
-          createElement(ArticleCategories)
-        )
+        createElement(FixedFeatureFlagsProvider, {
+          flags: { adminTags: mocks.adminTags },
+          children: createElement(ArticleCategories),
+        })
       )
     );
   });
