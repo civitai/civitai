@@ -1,9 +1,27 @@
-import type { ButtonProps, StackProps, TooltipProps } from '@mantine/core';
-import { Alert, Anchor, Button, Group, Input, Paper, Stack, Text, Title } from '@mantine/core';
+import type { ButtonProps, TooltipProps } from '@mantine/core';
+import {
+  Alert,
+  Anchor,
+  Badge,
+  Button,
+  Group,
+  Input,
+  Paper,
+  Stack,
+  Tabs,
+  Text,
+  Title,
+} from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
 import { aspectRatioMap } from '~/components/CardTemplates/AspectRatioCard';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
-import { IconLink, IconQuestionMark, IconSparkles, IconTrash } from '@tabler/icons-react';
+import {
+  IconClock,
+  IconLink,
+  IconQuestionMark,
+  IconSparkles,
+  IconTrash,
+} from '@tabler/icons-react';
 import { useRouter } from 'next/router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as z from 'zod';
@@ -12,6 +30,10 @@ import { ARTICLE_ATTACHMENT_ACCEPT } from '~/components/Article/article-attachme
 import { ArticleEditEventCard } from '~/components/Article/ArticleEditEventCard';
 import { articleEditEventCard } from '~/components/Article/article-edit-event-card.utils';
 import { openArticleReframeModal } from '~/components/Article/ArticleReframeModal';
+import { ArticleMarkdownExport } from '~/components/Article/ArticleMarkdownExport';
+import { ArticleShowcaseCard } from '~/components/Article/ArticleShowcaseCard';
+import { ArticleImageFields } from '~/components/Article/ArticleImageFields';
+import { InputArticleTags } from '~/components/Article/ArticleTagsInput';
 import { ArticleScanStatus } from '~/components/Article/ArticleScanStatus';
 import { ArticleUnshownImagesAlert } from '~/components/Article/ArticleUnshownImagesAlert';
 import { openArticleShareDraftModal } from '~/components/Article/ArticleShareDraftModal';
@@ -40,6 +62,7 @@ import { InputSelect } from '~/libs/form/inputs/InputSelect';
 import { InputSimpleImageUpload } from '~/libs/form/inputs/InputSimpleImageUpload';
 import { InputTags } from '~/libs/form/inputs/InputTags';
 import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
 import { useForm } from '~/libs/form/hooks/useForm';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { constants } from '~/server/common/constants';
@@ -53,7 +76,7 @@ import { extractImagesFromArticle } from '~/utils/article-helpers';
 import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification } from '~/utils/notifications';
 import { parseNumericString } from '~/utils/query-string-helpers';
-import { titleCase } from '~/utils/string-helpers';
+import { getDisplayName, titleCase } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 import { MatureRestrictedBadge } from '~/components/Image/MatureRestrictedBadge/MatureRestrictedBadge';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
@@ -72,7 +95,7 @@ const tooltipProps: Partial<TooltipProps> = {
   withinPortal: true,
 };
 
-const lockableProperties = ['userNsfwLevel'];
+const lockableProperties = [{ value: 'userNsfwLevel', label: 'Maturity Level' }];
 
 export const browsingLevelSelectOptions = browsingLevels.map((level) => ({
   label: browsingLevelLabels[level],
@@ -143,7 +166,7 @@ export function ArticleUpsertForm({ article }: Props) {
       (name !== 'coverImage' && name !== 'bannerImage') ||
       !persistedValueLostIdentity(storedValue, currentValue),
   });
-  const [userNsfwLevel, content] = form.watch(['userNsfwLevel', 'content']);
+  const [userNsfwLevel, content, title] = form.watch(['userNsfwLevel', 'content', 'title']);
   const [watchedCover, watchedBanner] = form.watch(['coverImage', 'bannerImage']);
   // The saved image, while it is still selected: its owner and moderators see it, its readers don't.
   const isSavedRestricted = (
@@ -343,6 +366,9 @@ export function ArticleUpsertForm({ article }: Props) {
     });
   const handleCancelSchedule = () => submitWithSchedule(null);
 
+  const facelift = !!features.articleEditorTools;
+  const isCategoryName = (name: string) => !!data?.items.some((cat) => cat.name === name);
+
   return (
     <Form form={form} onSubmit={handleSubmit}>
       <ReadOnlyAlert
@@ -350,26 +376,57 @@ export function ArticleUpsertForm({ article }: Props) {
           "Civitai is currently in read-only mode and you won't be able to publish or see changes made to this article."
         }
       />
-      <ContainerGrid2 gutter="xl">
-        <ContainerGrid2.Col span={{ base: 12, md: 8 }}>
-          <Stack gap="xl">
-            <Group gap={8} wrap="nowrap">
-              <BackButton url="/articles" />
-              <Title>{article?.id ? 'Editing article' : 'Create an Article'}</Title>
-              <FeatureIntroductionHelpButton
-                feature="article-create"
-                contentSlug={['feature-introduction', 'article-create']}
-              />
-            </Group>
-            <InputText
-              name="title"
-              label="Title"
-              placeholder="e.g.: How to create your own LoRA"
-              withAsterisk
-            />
+      <ContainerGrid2 gutter={facelift ? 'lg' : 'xl'}>
+        <ContainerGrid2.Col span={{ base: 12, md: facelift ? 9 : 8 }}>
+          <Stack gap={facelift ? 'md' : 'xl'}>
+            {facelift ? (
+              <>
+                <Group gap={8} wrap="nowrap" align="flex-start">
+                  <div className="flex h-11 items-center">
+                    <BackButton url="/articles" />
+                  </div>
+                  <InputTextArea
+                    name="title"
+                    aria-label="Title"
+                    placeholder="Add a title..."
+                    size="xl"
+                    variant="unstyled"
+                    className="flex-1"
+                    // `min-height` in `styles` makes the autosizing textarea throw.
+                    classNames={{ input: '!min-h-0' }}
+                    styles={{
+                      input: { fontWeight: 600, fontSize: 28, lineHeight: 1.3, padding: 0 },
+                    }}
+                    autosize
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') e.preventDefault();
+                    }}
+                  />
+                </Group>
+                <InputArticleTags name="tags" filter={(name) => !isCategoryName(name)} />
+              </>
+            ) : (
+              <>
+                <Group gap={8} wrap="nowrap">
+                  <BackButton url="/articles" />
+                  <Title>{article?.id ? 'Editing article' : 'Create an Article'}</Title>
+                  <FeatureIntroductionHelpButton
+                    feature="article-create"
+                    contentSlug={['feature-introduction', 'article-create']}
+                  />
+                </Group>
+                <InputText
+                  name="title"
+                  label="Title"
+                  placeholder="e.g.: How to create your own LoRA"
+                  withAsterisk
+                />
+              </>
+            )}
             <InputRTE
               name="content"
-              label="Content"
+              label={facelift ? undefined : 'Content'}
+              placeholder={facelift ? 'Write your article...' : undefined}
               editorSize="xl"
               includeControls={[
                 'heading',
@@ -388,19 +445,22 @@ export function ArticleUpsertForm({ article }: Props) {
                 'civitaiEmbed',
                 'spoiler',
                 'markdown',
+                'articleBlocks',
               ]}
-              withAsterisk
+              headingLevels={[1, 2, 3, 4]}
+              articleTools={facelift}
+              withAsterisk={!facelift}
               stickyToolbar
             />
           </Stack>
         </ContainerGrid2.Col>
-        <ContainerGrid2.Col span={{ base: 12, md: 4 }}>
+        <ContainerGrid2.Col span={{ base: 12, md: facelift ? 3 : 4 }}>
           <Stack
             style={{
               position: 'sticky',
               top: 'calc(var(--header-height) + var(--mantine-spacing-md))',
             }}
-            gap="xl"
+            gap={facelift ? 'sm' : 'xl'}
           >
             {article?.id && article.status === ArticleStatus.Processing && (
               <ArticleScanStatus
@@ -436,238 +496,295 @@ export function ArticleUpsertForm({ article }: Props) {
               className="hidden @sm:flex"
             />
             {eventCard && <ArticleEditEventCard {...eventCard} />}
-            <InputSelect
-              name="userNsfwLevel"
-              data={browsingLevelSelectOptions}
-              label={
-                <Group gap={4} wrap="nowrap">
-                  Maturity Level
-                  <LegacyActionIcon
-                    radius="xl"
-                    size="xs"
-                    variant="outline"
-                    color="gray"
-                    onClick={openBrowsingLevelGuide}
-                  >
-                    <IconQuestionMark size={18} />
-                  </LegacyActionIcon>
-                  <ContentPolicyLink size="xs" variant="text" c="dimmed" td="underline" />
-                </Group>
-              }
-              description="Your preferred rating. The final rating is the max of your choice, cover and content images, text moderation, and any actioned NSFW reports. Updates automatically when those signals change."
-            />
-            {currentUser?.isModerator && (
-              <InputSelect
-                name="moderatorNsfwLevel"
-                data={moderatorNsfwLevelSelectOptions}
-                label={
-                  <Group gap={4} wrap="nowrap">
-                    <Text span fw={600}>
-                      Moderator Override
-                    </Text>
-                    <Text span c="dimmed" size="xs">
-                      (mod-only)
-                    </Text>
-                  </Group>
-                }
-                description="Pin the article to a specific rating regardless of scans, user preference, or reports. Select Auto to clear the override and return to content-derived rating."
-              />
-            )}
-            {article?.moderatorNsfwLevel != null &&
-              browsingLevelLabels[
-                article.moderatorNsfwLevel as keyof typeof browsingLevelLabels
-              ] && (
-                <Alert color="blue" py="xs">
-                  <Text size="xs">
-                    A moderator has set this article&apos;s rating to{' '}
-                    <Text span fw={600}>
-                      {
-                        browsingLevelLabels[
-                          article.moderatorNsfwLevel as keyof typeof browsingLevelLabels
-                        ]
+            <ModeratorTabs
+              isModerator={!!currentUser?.isModerator}
+              moderatorPanel={
+                <>
+                  <SettingsCard>
+                    <InputSelect
+                      name="moderatorNsfwLevel"
+                      data={moderatorNsfwLevelSelectOptions}
+                      label={
+                        <Group gap={4} wrap="nowrap">
+                          <Text span fw={600}>
+                            Moderator Override
+                          </Text>
+                          <Text span c="dimmed" size="xs">
+                            (mod-only)
+                          </Text>
+                        </Group>
                       }
-                    </Text>
-                    . Your preferred rating is saved and will apply again if the override is
-                    cleared.
-                  </Text>
-                </Alert>
-              )}
-            {article?.moderatorNsfwLevel == null &&
-              article?.nsfwLevel != null &&
-              article.nsfwLevel > (article.userNsfwLevel ?? 0) &&
-              browsingLevelLabels[article.nsfwLevel as keyof typeof browsingLevelLabels] && (
-                <Alert color="yellow" py="xs">
-                  <Text size="xs">
-                    This article is currently rated{' '}
-                    <Text span fw={600}>
-                      {browsingLevelLabels[article.nsfwLevel as keyof typeof browsingLevelLabels]}
-                    </Text>{' '}
-                    because an image, text-moderation scan, or an actioned NSFW report raised it
-                    above your preference
-                    {article.userNsfwLevel &&
-                    browsingLevelLabels[
-                      article.userNsfwLevel as keyof typeof browsingLevelLabels
-                    ] ? (
-                      <>
-                        {' '}
-                        of{' '}
+                      description="Pin the article to a specific rating regardless of scans, user preference, or reports. Select Auto to clear the override and return to content-derived rating."
+                    />
+                  </SettingsCard>
+                  <SettingsCard>
+                    <InputSwitch
+                      name="isOfficial"
+                      label="Official Civitai article"
+                      description="Shows the Official badge on the card and the article page. Moderators only."
+                    />
+                  </SettingsCard>
+                  <SettingsCard>
+                    <InputMultiSelect
+                      name="lockedProperties"
+                      label="Locked properties"
+                      data={lockableProperties}
+                    />
+                  </SettingsCard>
+                </>
+              }
+            >
+              <SettingsCard>
+                <InputSelect
+                  name="userNsfwLevel"
+                  data={browsingLevelSelectOptions}
+                  label={
+                    <Group gap={4} wrap="nowrap">
+                      Maturity Level
+                      <LegacyActionIcon
+                        radius="xl"
+                        size="xs"
+                        variant="outline"
+                        color="gray"
+                        onClick={openBrowsingLevelGuide}
+                      >
+                        <IconQuestionMark size={18} />
+                      </LegacyActionIcon>
+                      <ContentPolicyLink size="xs" variant="text" c="dimmed" td="underline" />
+                    </Group>
+                  }
+                  description="Your preferred rating. The final rating is the max of your choice, cover and content images, text moderation, and any actioned NSFW reports. Updates automatically when those signals change."
+                />
+                {article?.moderatorNsfwLevel != null &&
+                  browsingLevelLabels[
+                    article.moderatorNsfwLevel as keyof typeof browsingLevelLabels
+                  ] && (
+                    <Alert color="blue" py="xs">
+                      <Text size="xs">
+                        A moderator has set this article&apos;s rating to{' '}
                         <Text span fw={600}>
                           {
                             browsingLevelLabels[
-                              article.userNsfwLevel as keyof typeof browsingLevelLabels
+                              article.moderatorNsfwLevel as keyof typeof browsingLevelLabels
                             ]
                           }
                         </Text>
-                      </>
-                    ) : null}
-                    . Your selection is saved and will apply again if those signals clear.
-                  </Text>
-                </Alert>
-              )}
-            <InputSimpleImageUpload
-              name="coverImage"
-              label="Cover Image"
-              description={
-                features.articleTypography
-                  ? 'Portrait 7:9, e.g. 1400 x 1800. Cards crop it from the top. Optional if you add a banner.'
-                  : 'Portrait 7:9, e.g. 1400 x 1800. Cards crop it from the top; keep the subject near the top center.'
-              }
-              cardCrop={aspectRatioMap.portrait}
-              previewWidth={constants.article.coverImageWidth}
-              ratingClickable
-              withAsterisk={!features.articleTypography}
-            />
-            <MatureRestrictedBadge
-              restricted={isSavedRestricted(article?.coverImage, watchedCover)}
-            />
-            {features.articleTypography && (
-              <ReframeButton
-                source={watchedCover}
-                target="banner"
-                onKeep={(image) => form.setValue('bannerImage', image, { shouldDirty: true })}
-              />
-            )}
-            {features.articleTypography && (
-              <InputSimpleImageUpload
-                name="bannerImage"
-                label="Banner Image"
-                description="Optional. Wide 4:1, e.g. 2400 x 600, across the top of your article. Cards use it when there is no cover."
-                aspectRatio={
-                  constants.article.bannerImageHeight / constants.article.bannerImageWidth
-                }
-                ratingClickable
-              />
-            )}
-            {features.articleTypography && (
-              <MatureRestrictedBadge
-                restricted={isSavedRestricted(article?.bannerImage, watchedBanner)}
-              />
-            )}
-            {features.articleTypography && (
-              <ReframeButton
-                source={watchedBanner}
-                target="cover"
-                onKeep={(image) => form.setValue('coverImage', image, { shouldDirty: true })}
-              />
-            )}
-            <InputSelect
-              name="categoryId"
-              label={
-                <Group gap={4} wrap="nowrap">
-                  <Input.Label required>Category</Input.Label>
-                  <InfoPopover type="hover" size="xs" iconProps={{ size: 14 }}>
-                    <Text>
-                      Categories determine what kind of article you&apos;re making. Selecting a
-                      category that&apos;s the closest match to your subject helps users find your
-                      article
-                    </Text>
-                  </InfoPopover>
-                </Group>
-              }
-              placeholder="Select a category"
-              data={categories}
-              nothingFoundMessage="Nothing found"
-              loading={loadingCategories}
-            />
-            <InputTags
-              name="tags"
-              label={
-                <Group gap={4} wrap="nowrap">
-                  <Input.Label>Tags</Input.Label>
-                  <InfoPopover type="hover" size="xs" iconProps={{ size: 14 }}>
-                    <Text>
-                      Tags are how users filter content on the site. It&apos;s important to
-                      correctly tag your content so it can be found by interested users
-                    </Text>
-                  </InfoPopover>
-                </Group>
-              }
-              target={[TagTarget.Article]}
-              filter={(tag) =>
-                data && tag.name ? !data.items.map((cat) => cat.name).includes(tag.name) : true
-              }
-            />
-            <InputMultiFileUpload
-              name="attachments"
-              label={
-                <Group gap={4} wrap="nowrap">
-                  <Input.Label>Attachments</Input.Label>
-                  <InfoPopover type="hover" size="xs" iconProps={{ size: 14 }}>
-                    <Text>
-                      Attachments may be additional context for your article, training data, or
-                      larger files that don&apos;t make sense to post as a model
-                    </Text>
-                  </InfoPopover>
-                </Group>
-              }
-              dropzoneProps={{
-                maxSize: 30 * 1024 ** 2, // 30MB
-                maxFiles: 10,
-                accept: ARTICLE_ATTACHMENT_ACCEPT,
-              }}
-              renderItem={(file, onRemove) => (
-                <Paper key={file.id} radius="sm" p={0} w="100%">
-                  <Group justify="space-between">
-                    {article && file.id ? (
-                      <Anchor href={`/api/download/attachments/${file.id}`} lineClamp={1} download>
-                        {file.name}
-                      </Anchor>
-                    ) : (
-                      <Text size="sm" fw={500} lineClamp={1}>
-                        {file.name}
+                        . Your preferred rating is saved and will apply again if the override is
+                        cleared.
                       </Text>
-                    )}
-                    <Tooltip label="Remove">
-                      <LegacyActionIcon
-                        size="sm"
-                        color="red"
-                        variant="transparent"
-                        onClick={onRemove}
-                      >
-                        <IconTrash />
-                      </LegacyActionIcon>
-                    </Tooltip>
-                  </Group>
-                </Paper>
+                    </Alert>
+                  )}
+                {article?.moderatorNsfwLevel == null &&
+                  article?.nsfwLevel != null &&
+                  article.nsfwLevel > (article.userNsfwLevel ?? 0) &&
+                  browsingLevelLabels[article.nsfwLevel as keyof typeof browsingLevelLabels] && (
+                    <Alert color="yellow" py="xs">
+                      <Text size="xs">
+                        This article is currently rated{' '}
+                        <Text span fw={600}>
+                          {
+                            browsingLevelLabels[
+                              article.nsfwLevel as keyof typeof browsingLevelLabels
+                            ]
+                          }
+                        </Text>{' '}
+                        because an image, text-moderation scan, or an actioned NSFW report raised it
+                        above your preference
+                        {article.userNsfwLevel &&
+                        browsingLevelLabels[
+                          article.userNsfwLevel as keyof typeof browsingLevelLabels
+                        ] ? (
+                          <>
+                            {' '}
+                            of{' '}
+                            <Text span fw={600}>
+                              {
+                                browsingLevelLabels[
+                                  article.userNsfwLevel as keyof typeof browsingLevelLabels
+                                ]
+                              }
+                            </Text>
+                          </>
+                        ) : null}
+                        . Your selection is saved and will apply again if those signals clear.
+                      </Text>
+                    </Alert>
+                  )}
+              </SettingsCard>
+              {facelift ? (
+                <SettingsCard>
+                  <ArticleImageFields
+                    cover={watchedCover}
+                    banner={watchedBanner}
+                    withBanner={!!features.articleTypography}
+                    coverRestricted={isSavedRestricted(article?.coverImage, watchedCover)}
+                    bannerRestricted={isSavedRestricted(article?.bannerImage, watchedBanner)}
+                    onKeep={(target, image) =>
+                      form.setValue(`${target}Image`, image, { shouldDirty: true })
+                    }
+                  />
+                </SettingsCard>
+              ) : (
+                <>
+                  <InputSimpleImageUpload
+                    name="coverImage"
+                    label="Cover Image"
+                    description={
+                      features.articleTypography
+                        ? 'Portrait 7:9, e.g. 1400 x 1800. Cards crop it from the top. Optional if you add a banner.'
+                        : 'Portrait 7:9, e.g. 1400 x 1800. Cards crop it from the top; keep the subject near the top center.'
+                    }
+                    cardCrop={aspectRatioMap.portrait}
+                    previewWidth={constants.article.coverImageWidth}
+                    ratingClickable
+                    withAsterisk={!features.articleTypography}
+                  />
+                  <MatureRestrictedBadge
+                    restricted={isSavedRestricted(article?.coverImage, watchedCover)}
+                  />
+                  {features.articleTypography && (
+                    <ReframeButton
+                      source={watchedCover}
+                      target="banner"
+                      onKeep={(image) => form.setValue('bannerImage', image, { shouldDirty: true })}
+                    />
+                  )}
+                  {features.articleTypography && (
+                    <>
+                      <InputSimpleImageUpload
+                        name="bannerImage"
+                        label="Banner Image"
+                        description="Optional. Wide 4:1, e.g. 2400 x 600, across the top of your article. Cards use it when there is no cover."
+                        aspectRatio={
+                          constants.article.bannerImageHeight / constants.article.bannerImageWidth
+                        }
+                        ratingClickable
+                      />
+                      <MatureRestrictedBadge
+                        restricted={isSavedRestricted(article?.bannerImage, watchedBanner)}
+                      />
+                      <ReframeButton
+                        source={watchedBanner}
+                        target="cover"
+                        onKeep={(image) =>
+                          form.setValue('coverImage', image, { shouldDirty: true })
+                        }
+                      />
+                    </>
+                  )}
+                </>
               )}
-            />
-            <UploadNotice className="-mt-2" />
-            {currentUser?.isModerator && (
-              <Paper radius="md" p="xl" withBorder>
-                <Stack gap="md">
-                  <InputSwitch
-                    name="isOfficial"
-                    label="Official Civitai article"
-                    description="Shows the Official badge on the card and the article page. Moderators only."
-                  />
-                  <InputMultiSelect
-                    name="lockedProperties"
-                    label="Locked properties"
-                    data={lockableProperties}
-                  />
-                </Stack>
-              </Paper>
-            )}
+              <SettingsCard>
+                <InputSelect
+                  name="categoryId"
+                  label={
+                    <Group gap={4} wrap="nowrap">
+                      <Input.Label required>Category</Input.Label>
+                      <InfoPopover type="hover" size="xs" iconProps={{ size: 14 }}>
+                        <Text>
+                          Categories determine what kind of article you&apos;re making. Selecting a
+                          category that&apos;s the closest match to your subject helps users find
+                          your article
+                        </Text>
+                      </InfoPopover>
+                    </Group>
+                  }
+                  placeholder="Select a category"
+                  data={categories}
+                  nothingFoundMessage="Nothing found"
+                  loading={loadingCategories}
+                />
+              </SettingsCard>
+              {!facelift && (
+                <InputTags
+                  name="tags"
+                  label={
+                    <Group gap={4} wrap="nowrap">
+                      <Input.Label>Tags</Input.Label>
+                      <InfoPopover type="hover" size="xs" iconProps={{ size: 14 }}>
+                        <Text>
+                          Tags are how users filter content on the site. It&apos;s important to
+                          correctly tag your content so it can be found by interested users
+                        </Text>
+                      </InfoPopover>
+                    </Group>
+                  }
+                  target={[TagTarget.Article]}
+                  filter={(tag) =>
+                    data && tag.name ? !data.items.map((cat) => cat.name).includes(tag.name) : true
+                  }
+                />
+              )}
+              <SettingsCard>
+                <InputMultiFileUpload
+                  name="attachments"
+                  label={
+                    <Group gap={4} wrap="nowrap">
+                      <Input.Label>Attachments</Input.Label>
+                      <InfoPopover type="hover" size="xs" iconProps={{ size: 14 }}>
+                        <Text>
+                          Attachments may be additional context for your article, training data, or
+                          larger files that don&apos;t make sense to post as a model
+                        </Text>
+                      </InfoPopover>
+                    </Group>
+                  }
+                  dropzoneProps={{
+                    maxSize: 30 * 1024 ** 2, // 30MB
+                    maxFiles: 10,
+                    accept: ARTICLE_ATTACHMENT_ACCEPT,
+                  }}
+                  renderItem={(file, onRemove) => (
+                    <Paper key={file.id} radius="sm" p={0} w="100%">
+                      <Group justify="space-between">
+                        {article && file.id ? (
+                          <Anchor
+                            href={`/api/download/attachments/${file.id}`}
+                            lineClamp={1}
+                            download
+                          >
+                            {file.name}
+                          </Anchor>
+                        ) : (
+                          <Text size="sm" fw={500} lineClamp={1}>
+                            {file.name}
+                          </Text>
+                        )}
+                        <Tooltip label="Remove">
+                          <LegacyActionIcon
+                            size="sm"
+                            color="red"
+                            variant="transparent"
+                            onClick={onRemove}
+                          >
+                            <IconTrash />
+                          </LegacyActionIcon>
+                        </Tooltip>
+                      </Group>
+                    </Paper>
+                  )}
+                />
+              </SettingsCard>
+              <UploadNotice className={facelift ? undefined : '-mt-2'} />
+              {facelift &&
+                features.profileShowcases &&
+                article?.id &&
+                article.user?.id === currentUser?.id &&
+                currentUser?.username && (
+                  <SettingsCard>
+                    <ArticleShowcaseCard
+                      articleId={article.id}
+                      username={currentUser.username}
+                      published={article.status === ArticleStatus.Published}
+                    />
+                  </SettingsCard>
+                )}
+              {facelift && (
+                <SettingsCard>
+                  <ArticleMarkdownExport title={title as string} content={content as string} />
+                </SettingsCard>
+              )}
+            </ModeratorTabs>
             <ActionButtons
               article={article}
               currentContent={content as string}
@@ -701,14 +818,59 @@ export function ArticleUpsertForm({ article }: Props) {
 
 type Props = { article?: ArticleGetById };
 
+/** One group of settings. A card in the new editor layout; as before without it. */
+function SettingsCard({ children }: { children: React.ReactNode }) {
+  const features = useFeatureFlags();
+  if (!features.articleEditorTools) return <>{children}</>;
+  return (
+    <Paper
+      withBorder
+      radius="md"
+      p="sm"
+      className="flex w-full flex-col gap-3 bg-gray-0 dark:bg-dark-6"
+    >
+      {children}
+    </Paper>
+  );
+}
+
+/** Both panels stay mounted, so a save sends the same fields whichever tab is open. */
+function ModeratorTabs({
+  isModerator,
+  moderatorPanel,
+  children,
+}: {
+  isModerator: boolean;
+  moderatorPanel: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const gap = useFeatureFlags().articleEditorTools ? 'sm' : 'xl';
+  if (!isModerator) return <>{children}</>;
+  return (
+    <Tabs defaultValue="settings" keepMounted>
+      <Tabs.List grow mb="sm">
+        <Tabs.Tab value="settings">Settings</Tabs.Tab>
+        <Tabs.Tab value="moderator">Moderator</Tabs.Tab>
+      </Tabs.List>
+      <Tabs.Panel value="settings">
+        <Stack gap={gap}>{children}</Stack>
+      </Tabs.Panel>
+      <Tabs.Panel value="moderator">
+        <Stack gap={gap}>{moderatorPanel}</Stack>
+      </Tabs.Panel>
+    </Tabs>
+  );
+}
+
 function ActionButtons({
   article,
   currentContent,
   saveButtonProps,
   publishButtonProps,
   scheduleProps,
-  ...stackProps
+  className,
 }: ActionButtonProps) {
+  const facelift = !!useFeatureFlags().articleEditorTools;
   // Get scan status for articles in Processing state
   const { status: scanStatus } = useArticleScanStatus({
     articleId: article?.id ?? 0,
@@ -755,96 +917,143 @@ function ActionButtons({
     return `Cannot publish: ${parts.join(' and ')}. Please remove or replace these images.`;
   }, [hasProblematicImages, scanStatus]);
 
-  return (
-    <Stack {...stackProps} gap={8}>
-      {article?.publishedAt ? (
-        <Tooltip
-          label={publishTooltipLabel}
-          disabled={!hasProblematicImages || article.status === ArticleStatus.Published}
-          {...tooltipProps}
+  const isPublished = article?.status === ArticleStatus.Published;
+  const saveDraftButton = (
+    <Button {...saveButtonProps} type="submit" variant="default" fullWidth>
+      Save Draft
+    </Button>
+  );
+  const publishButton = (
+    <Tooltip
+      label={publishTooltipLabel}
+      disabled={!hasProblematicImages || isPublished}
+      {...tooltipProps}
+    >
+      <Button
+        {...(isPublished ? saveButtonProps : publishButtonProps)}
+        disabled={isPublished ? saveButtonProps.disabled : publishDisabled}
+        type="submit"
+        fullWidth={!facelift}
+        className={facelift ? 'flex-1' : undefined}
+      >
+        {isPublished
+          ? 'Save'
+          : !article?.publishedAt && article?.scheduledAt
+          ? 'Publish now'
+          : 'Publish'}
+      </Button>
+    </Tooltip>
+  );
+  const scheduleLabel = article?.scheduledAt ? 'Reschedule' : 'Schedule';
+  const scheduleDisabled = scheduleProps?.disabled || hasProblematicImages;
+  const shareDraftButton = article?.id &&
+    (article.status === ArticleStatus.Draft || article.status === ArticleStatus.Unpublished) && (
+      <Button
+        variant={facelift ? 'subtle' : 'default'}
+        size={facelift ? 'compact-sm' : undefined}
+        type="button"
+        fullWidth
+        leftSection={<IconLink size={16} />}
+        onClick={() => openArticleShareDraftModal(article.id)}
+      >
+        Share draft
+      </Button>
+    );
+  const statusText = article?.publishedAt ? (
+    <Text size="xs" c="dimmed">
+      Published at {formatDate(article.publishedAt)}
+    </Text>
+  ) : article?.scheduledAt ? (
+    <Text size="xs" c="dimmed">
+      Scheduled to publish {formatDate(article.scheduledAt, 'lll')} your time (
+      {formatDate(article.scheduledAt, 'MMM D, HH:mm', true)} UTC).{' '}
+      {scheduleProps && (
+        <Anchor
+          component="button"
+          type="button"
+          size="xs"
+          disabled={scheduleProps.disabled}
+          onClick={scheduleProps.onCancelSchedule}
         >
-          <Button
-            {...(article.status !== ArticleStatus.Published ? publishButtonProps : saveButtonProps)}
-            disabled={
-              article.status !== ArticleStatus.Published
-                ? publishDisabled
-                : saveButtonProps.disabled
-            }
-            type="submit"
-            fullWidth
-          >
-            {article.status !== ArticleStatus.Published ? 'Publish' : 'Save'}
-          </Button>
-        </Tooltip>
-      ) : (
-        <>
-          <Button {...saveButtonProps} type="submit" variant="default" fullWidth>
-            Save Draft
-          </Button>
-          <Tooltip label={publishTooltipLabel} disabled={!hasProblematicImages} {...tooltipProps}>
-            <Button {...publishButtonProps} disabled={publishDisabled} type="submit" fullWidth>
-              {article?.scheduledAt ? 'Publish now' : 'Publish'}
-            </Button>
-          </Tooltip>
-          {scheduleProps && (
-            <Button
-              variant="light"
-              type="button"
-              fullWidth
-              disabled={scheduleProps.disabled || hasProblematicImages}
-              onClick={scheduleProps.onSchedule}
-            >
-              {article?.scheduledAt ? 'Reschedule' : 'Schedule'}
-            </Button>
-          )}
-        </>
+          Cancel schedule
+        </Anchor>
       )}
-      {article?.id &&
-        (article.status === ArticleStatus.Draft ||
-          article.status === ArticleStatus.Unpublished) && (
-          <Button
-            variant="default"
-            type="button"
-            fullWidth
-            leftSection={<IconLink size={16} />}
-            onClick={() => openArticleShareDraftModal(article.id)}
-          >
-            Share draft
-          </Button>
-        )}
-      {article?.publishedAt ? (
-        <Text size="xs" c="dimmed">
-          Published at {formatDate(article.publishedAt)}
+    </Text>
+  ) : (
+    <Text size="xs" c="dimmed">
+      Your article is currently{' '}
+      <Tooltip
+        label="Click the publish button to make your article public to share with the Civitai community for comments and reactions."
+        {...tooltipProps}
+      >
+        <Text td="underline" span inherit>
+          hidden
         </Text>
-      ) : article?.scheduledAt ? (
-        <Text size="xs" c="dimmed">
-          Scheduled to publish {formatDate(article.scheduledAt, 'lll')} your time (
-          {formatDate(article.scheduledAt, 'MMM D, HH:mm', true)} UTC).{' '}
-          {scheduleProps && (
-            <Anchor
-              component="button"
-              type="button"
-              size="xs"
-              disabled={scheduleProps.disabled}
-              onClick={scheduleProps.onCancelSchedule}
-            >
-              Cancel schedule
-            </Anchor>
-          )}
-        </Text>
-      ) : (
-        <Text size="xs" c="dimmed">
-          Your article is currently{' '}
-          <Tooltip
-            label="Click the publish button to make your article public to share with the Civitai community for comments and reactions."
-            {...tooltipProps}
-          >
-            <Text td="underline" span inherit>
-              hidden
-            </Text>
-          </Tooltip>
-        </Text>
+      </Tooltip>
+    </Text>
+  );
+
+  if (facelift) {
+    const status = article?.status ?? ArticleStatus.Draft;
+    const scheduled = status === ArticleStatus.Draft && !!article?.scheduledAt;
+    return (
+      <div className={className}>
+        <SettingsCard>
+          <Group justify="space-between" wrap="nowrap">
+            <Group gap={4} wrap="nowrap">
+              <Text size="sm" fw={600}>
+                Article
+              </Text>
+              <FeatureIntroductionHelpButton
+                feature="article-create"
+                contentSlug={['feature-introduction', 'article-create']}
+              />
+            </Group>
+            <Badge variant="light" color={isPublished ? 'green' : scheduled ? 'blue' : 'yellow'}>
+              {scheduled ? 'Scheduled' : getDisplayName(status)}
+            </Badge>
+          </Group>
+          {statusText}
+          <Button.Group>
+            {publishButton}
+            {!article?.publishedAt && scheduleProps && (
+              <Tooltip label={`${scheduleLabel} Publish`} withArrow>
+                <Button
+                  aria-label={`${scheduleLabel} Publish`}
+                  variant="outline"
+                  type="button"
+                  disabled={scheduleDisabled}
+                  onClick={scheduleProps.onSchedule}
+                >
+                  <IconClock size={20} />
+                </Button>
+              </Tooltip>
+            )}
+          </Button.Group>
+          {!article?.publishedAt && saveDraftButton}
+          {shareDraftButton}
+        </SettingsCard>
+      </div>
+    );
+  }
+
+  return (
+    <Stack className={className} gap={8}>
+      {!article?.publishedAt && saveDraftButton}
+      {publishButton}
+      {!article?.publishedAt && scheduleProps && (
+        <Button
+          variant="light"
+          type="button"
+          fullWidth
+          disabled={scheduleDisabled}
+          onClick={scheduleProps.onSchedule}
+        >
+          {scheduleLabel}
+        </Button>
       )}
+      {shareDraftButton}
+      {statusText}
     </Stack>
   );
 }
@@ -853,7 +1062,8 @@ type FormButtonProps = Pick<ButtonProps, 'disabled' | 'loading'> & {
   onClick: React.MouseEventHandler<HTMLButtonElement>;
 };
 
-type ActionButtonProps = StackProps & {
+type ActionButtonProps = {
+  className?: string;
   saveButtonProps: FormButtonProps;
   publishButtonProps: FormButtonProps;
   scheduleProps?: { disabled: boolean; onSchedule: () => void; onCancelSchedule: () => void };

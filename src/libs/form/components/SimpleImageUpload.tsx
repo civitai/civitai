@@ -5,6 +5,7 @@ import type { DropzoneProps, FileWithPath } from '@mantine/dropzone';
 import { Dropzone } from '@mantine/dropzone';
 import { useDidUpdate } from '@mantine/hooks';
 import { IconPhoto, IconTrash, IconUpload, IconX } from '@tabler/icons-react';
+import clsx from 'clsx';
 import { isEqual } from 'lodash-es';
 import type { DragEvent } from 'react';
 import { useEffect, useRef, useState } from 'react';
@@ -57,6 +58,18 @@ type SimpleImageUploadProps = Omit<InputWrapperProps, 'children' | 'onChange'> &
   children?: React.ReactNode;
   dropzoneProps?: Omit<DropzoneProps, 'children' | 'onDrop'>;
   previewDisabled?: boolean;
+  /** Lays out a set image in place of the default preview and its corner remove button. */
+  renderPreview?: (parts: {
+    preview: React.ReactNode;
+    url: string;
+    /** Keeps the current value until the new file is uploaded. */
+    replace: (file: File) => void;
+    remove: () => void;
+  }) => React.ReactNode;
+  /** Replaces the text of the empty dropzone. */
+  dropLabel?: string;
+  /** Another way to fill the empty slot, shown under the dropzone in the same frame. */
+  emptyAction?: React.ReactNode;
   withNsfwLevel?: boolean;
   /** Only a saved image (one with an id) can be voted on. */
   ratingClickable?: boolean;
@@ -73,6 +86,9 @@ export function SimpleImageUpload({
   cardCrop,
   children,
   previewDisabled,
+  renderPreview,
+  dropLabel,
+  emptyAction,
   dropzoneProps,
   withNsfwLevel = true,
   ratingClickable,
@@ -186,6 +202,84 @@ export function SimpleImageUpload({
     onUploadStateChangeRef.current?.(uploadState);
   }, [uploadState]);
 
+  const hasError = !!(props.error || error);
+  const preview = image && (
+    <div
+      style={
+        cardCrop
+          ? { aspectRatio: cardCrop }
+          : aspectRatio
+          ? ({
+              '--aspect-ratio': `${(aspectRatio * 100).toFixed(3)}%`,
+            } as React.CSSProperties)
+          : undefined
+      }
+      className={
+        cardCrop
+          ? classes.imageContainerCardCrop
+          : aspectRatio
+          ? classes.imageContainerAspectRatio
+          : classes.imageContainer
+      }
+    >
+      {withNsfwLevel &&
+        !!value &&
+        typeof value !== 'string' &&
+        (ratingClickable && !disabled && value.id ? (
+          <VotableRatingBadge image={{ ...value, id: value.id }} />
+        ) : (
+          <BrowsingLevelBadge
+            browsingLevel={value.nsfwLevel}
+            className="absolute left-2 top-2 z-10"
+          />
+        ))}
+      <EdgeMedia
+        src={image.objectUrl ?? image.url}
+        type={MediaType.image}
+        width={previewWidth}
+        style={{ maxWidth: aspectRatio ? '100%' : undefined }}
+        anim
+      />
+    </div>
+  );
+  const dropzone = (
+    <Dropzone
+      mt={emptyAction ? 0 : 5}
+      classNames={{
+        root: emptyAction ? 'border-0' : hasError ? 'border-red-6 mb-[5px]' : undefined,
+      }}
+      accept={IMAGE_MIME_TYPE}
+      {...dropzoneProps}
+      onDrop={handleDrop}
+      onDropCapture={handleDropCapture}
+      maxFiles={1}
+      disabled={disabled}
+      useFsAccessApi={!isAndroidDevice()}
+      // maxSize={maxSize}
+    >
+      <Dropzone.Accept>
+        <Group justify="center" gap="xs">
+          <IconUpload size={32} stroke={1.5} className="text-blue-6 dark:text-blue-4" />
+          <Text c="dimmed">Drop image here</Text>
+        </Group>
+      </Dropzone.Accept>
+      <Dropzone.Reject>
+        <Group justify="center" gap="xs">
+          <IconX size={32} stroke={1.5} className="text-red-6 dark:text-red-4" />
+          <Text>File not accepted</Text>
+        </Group>
+      </Dropzone.Reject>
+      <Dropzone.Idle>
+        <Group justify="center" gap="xs">
+          <IconPhoto size={32} stroke={1.5} />
+          <Text c="dimmed">
+            {dropLabel ?? `Drop image here, should not exceed ${formatByteLimit(maxSize)}`}
+          </Text>
+        </Group>
+      </Dropzone.Idle>
+    </Dropzone>
+  );
+
   return (
     <Input.Wrapper {...props} error={props.error ?? error}>
       {showLoading ? (
@@ -195,6 +289,13 @@ export function SimpleImageUpload({
         >
           <LoadingOverlay visible />
         </Paper>
+      ) : !previewDisabled && image && renderPreview && !disabled ? (
+        renderPreview({
+          preview,
+          url: image.objectUrl ?? image.url,
+          replace: (file) => handleDrop([file]),
+          remove: handleRemove,
+        })
       ) : !previewDisabled && image ? (
         <div
           style={{ position: 'relative', width: '100%', marginTop: 5 }}
@@ -214,80 +315,20 @@ export function SimpleImageUpload({
             </Tooltip>
           )}
 
-          <div
-            style={
-              cardCrop
-                ? { aspectRatio: cardCrop }
-                : aspectRatio
-                ? ({
-                    '--aspect-ratio': `${(aspectRatio * 100).toFixed(3)}%`,
-                  } as React.CSSProperties)
-                : undefined
-            }
-            className={
-              cardCrop
-                ? classes.imageContainerCardCrop
-                : aspectRatio
-                ? classes.imageContainerAspectRatio
-                : classes.imageContainer
-            }
-          >
-            {withNsfwLevel &&
-              !!value &&
-              typeof value !== 'string' &&
-              (ratingClickable && !disabled && value.id ? (
-                <VotableRatingBadge image={{ ...value, id: value.id }} />
-              ) : (
-                <BrowsingLevelBadge
-                  browsingLevel={value.nsfwLevel}
-                  className="absolute left-2 top-2 z-10"
-                />
-              ))}
-            <EdgeMedia
-              src={image.objectUrl ?? image.url}
-              type={MediaType.image}
-              width={previewWidth}
-              style={{ maxWidth: aspectRatio ? '100%' : undefined }}
-              anim
-            />
-          </div>
+          {preview}
+        </div>
+      ) : emptyAction ? (
+        <div
+          className={clsx(
+            'mt-[5px] overflow-hidden rounded border border-dashed bg-white dark:bg-dark-6',
+            hasError ? 'mb-[5px] border-red-6' : 'border-gray-4 dark:border-dark-4'
+          )}
+        >
+          {dropzone}
+          <div className="flex justify-center px-2 pb-2">{emptyAction}</div>
         </div>
       ) : (
-        <Dropzone
-          mt={5}
-          classNames={{
-            root: props.error || error ? 'border-red-6 mb-[5px]' : undefined,
-          }}
-          accept={IMAGE_MIME_TYPE}
-          {...dropzoneProps}
-          onDrop={handleDrop}
-          onDropCapture={handleDropCapture}
-          maxFiles={1}
-          disabled={disabled}
-          useFsAccessApi={!isAndroidDevice()}
-          // maxSize={maxSize}
-        >
-          <Dropzone.Accept>
-            <Group justify="center" gap="xs">
-              <IconUpload size={32} stroke={1.5} className="text-blue-6 dark:text-blue-4" />
-              <Text c="dimmed">Drop image here</Text>
-            </Group>
-          </Dropzone.Accept>
-          <Dropzone.Reject>
-            <Group justify="center" gap="xs">
-              <IconX size={32} stroke={1.5} className="text-red-6 dark:text-red-4" />
-              <Text>File not accepted</Text>
-            </Group>
-          </Dropzone.Reject>
-          <Dropzone.Idle>
-            <Group justify="center" gap="xs">
-              <IconPhoto size={32} stroke={1.5} />
-              <Text c="dimmed">{`Drop image here, should not exceed ${formatByteLimit(
-                maxSize
-              )}`}</Text>
-            </Group>
-          </Dropzone.Idle>
-        </Dropzone>
+        dropzone
       )}
       {children}
     </Input.Wrapper>
