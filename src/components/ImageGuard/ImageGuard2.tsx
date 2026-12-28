@@ -24,6 +24,7 @@ import { isImageGuardNsfw } from '~/components/ImageGuard/image-guard-level';
 
 type ImageProps = {
   id: number;
+  type?: string;
   nsfwLevel?: number;
   userId?: number;
   user?: { id: number };
@@ -77,6 +78,7 @@ const ImageGuardCtx = createContext<{
   key: string | null;
   nsfw: boolean;
   userId?: number;
+  isSong: boolean;
   imageFlag?: string;
   needsReview?: string | null;
 } | null>(null);
@@ -119,6 +121,7 @@ function useImageGuard({ image, connectId, connectType }: UseImageGuardProps) {
       key,
       nsfw,
       userId,
+      isSong: image.type === 'audio',
       imageFlag: image.minor ? 'Minor' : image.poi ? 'POI' : undefined,
       tosViolation,
       needsReview: needsReview ?? null,
@@ -131,6 +134,7 @@ function useImageGuard({ image, connectId, connectType }: UseImageGuardProps) {
       key,
       nsfw,
       userId,
+      image.type,
       image.minor,
       image.poi,
       tosViolation,
@@ -267,7 +271,7 @@ function BlurToggle({
   alwaysVisible?: boolean;
 }) {
   const currentUser = useCurrentUser();
-  const { safe, show, browsingLevel, imageId, key, nsfw, userId, imageFlag, needsReview } =
+  const { safe, show, browsingLevel, imageId, key, nsfw, userId, isSong, imageFlag, needsReview } =
     useImageGuardContext();
 
   const toggle = (event: React.MouseEvent<HTMLElement, MouseEvent>) =>
@@ -280,6 +284,7 @@ function BlurToggle({
       imageId,
       nsfwLevel: browsingLevel,
       isOwner: !!currentUser && currentUser.id === userId,
+      subject: isSong ? 'song' : 'image',
     });
   };
 
