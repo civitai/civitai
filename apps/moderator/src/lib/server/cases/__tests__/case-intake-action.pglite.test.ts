@@ -245,6 +245,11 @@ describe('caseIntake', () => {
       await pg.query<{ type: string }>("SELECT type FROM case_event WHERE type <> 'received'")
     ).rows;
     expect(ev).toEqual([{ type: 'receipt-unsent' }]);
+    // A resubmit must not read as an emailed receipt either.
+    expect(await caseIntake(input(), deps())).toEqual({
+      publicRef: out.publicRef,
+      receipt: 'error',
+    });
   });
 
   const fillReceipts = async () => {
@@ -271,6 +276,7 @@ describe('caseIntake', () => {
       const out = await caseIntake(contactInput(contact), deps());
       await settled();
       expect(out.receipt).toBe('no-address');
+      expect((await caseIntake(contactInput(contact), deps())).receipt).toBe('error');
       expect(send).not.toHaveBeenCalled();
       const { rows } = await pg.query(
         'SELECT submitter, extract(epoch FROM due_at - received_at)::int / 3600 AS hours FROM case_record'
@@ -302,6 +308,7 @@ describe('caseIntake', () => {
     await fillReceipts();
     const out = await caseIntake(input(), deps());
     expect(out.receipt).toBe('capped');
+    expect((await caseIntake(input(), deps())).receipt).toBe('duplicate');
     expect(send).not.toHaveBeenCalled();
     expect(await count('case_record')).toBe(RECEIPTS_PER_ADDRESS_PER_DAY + 1);
   });
