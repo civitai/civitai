@@ -44,6 +44,7 @@ import { firstDailyFollowReward } from '~/server/rewards/active/firstDailyFollow
 import { invalidateRewardConfigCache } from '~/server/rewards/reward-config';
 import { notifications } from '~/server/notifications/client';
 import { setRewardsEligibility } from '~/server/services/rewards-eligibility.service';
+import { rewardAccountCache } from '~/server/redis/caches';
 import setRewardsEligibilityHandler from '~/server/api-routes/mod/set-rewards-eligibility';
 import { env } from '~/env/server';
 import {
@@ -98,6 +99,21 @@ const flaggedIneligible = () =>
   dbMock.dbWrite.user.updateMany.mock.calls.filter(
     (args: any[]) => args[0]?.data?.rewardsEligibility === 'Ineligible'
   );
+
+/** Backs the cache layer with a real store, so what one read or refresh writes, the next one sees. */
+const useCacheStore = () => {
+  const store = new Map<string, unknown>();
+  redisMock.redis.packed.mGet.mockImplementation(async (keys: string[]) =>
+    keys.map((key) => store.get(key) ?? null)
+  );
+  redisMock.redis.packed.set.mockImplementation(
+    async (key: string, value: unknown, opts?: { NX?: boolean }) => {
+      if (opts?.NX && store.has(key)) return null;
+      store.set(key, value);
+      return 'OK';
+    }
+  );
+};
 
 let sets: Map<string, Set<string>>;
 /** The signup image set's SADD, reached through `sAddWithExpireGe`'s script. */
@@ -255,17 +271,7 @@ describe('signup reaction burst', () => {
 
   it('counts a brand-new account the replica has not caught up with yet', async () => {
     // A real cache store, so a not-found marker written on the first miss would be served after.
-    const store = new Map<string, unknown>();
-    redisMock.redis.packed.mGet.mockImplementation(async (keys: string[]) =>
-      keys.map((key) => store.get(key) ?? null)
-    );
-    redisMock.redis.packed.set.mockImplementation(
-      async (key: string, value: unknown, opts?: { NX?: boolean }) => {
-        if (opts?.NX && store.has(key)) return null;
-        store.set(key, value);
-        return 'OK';
-      }
-    );
+    useCacheStore();
     dbMock.dbRead.user.findMany.mockResolvedValueOnce([]);
     givenAccount({ ageMs: 1 * MINUTE });
 
@@ -283,6 +289,31 @@ describe('signup reaction burst', () => {
 
     expect(paid()).toEqual(Array(N + 5).fill(2));
     expect(flaggedIneligible()).toHaveLength(0);
+  });
+
+  it('rewrites the cached account when it flags it, and when a moderator changes it', async () => {
+    useCacheStore();
+    givenAccount({ ageMs: 1 * MINUTE }); // the replica, which keeps answering Eligible
+    const primaryAnswers = (rewardsEligibility: string) =>
+      dbMock.dbWrite.user.findMany.mockResolvedValue([
+        { id: USER, createdAt: new Date(NOW - MINUTE), rewardsEligibility },
+      ]);
+    const cached = async () => (await rewardAccountCache.fetch([USER]))[USER]?.rewardsEligibility;
+
+    expect(await cached()).toBe('Eligible');
+    primaryAnswers('Ineligible');
+    await reactTimes(N);
+    expect(flaggedIneligible()).toHaveLength(1);
+    expect(await cached()).toBe('Ineligible');
+
+    primaryAnswers('Eligible');
+    await setRewardsEligibility({
+      userId: USER,
+      eligibility: 'Eligible',
+      actorId: MODERATOR,
+      location: 'api:mod/set-rewards-eligibility',
+    });
+    expect(await cached()).toBe('Eligible');
   });
 
   it('does not flag again an account a moderator re-enabled, on its next image in the window', async () => {

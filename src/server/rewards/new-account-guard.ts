@@ -66,14 +66,10 @@ export function invalidateSignupBurstConfig() {
 }
 
 /**
- * Counts an image reaction toward the signup burst and, once the account has reacted to the
- * configured number of distinct images within the configured window after signup, makes it
- * rewards-ineligible. Off, paying as usual, while the config row is missing, malformed or unreadable.
- * Returns whether to withhold this reaction's reward: true when this call, or a concurrent one,
- * flagged the account. An account already Ineligible in the cache returns false (the reward's own
- * eligibility check withholds it). Fails open when the burst counter's Redis call fails: the
- * reaction is paid as usual. A failure reading the account or writing the flag throws, and
- * base.reward's fail-soft envelope skips this reaction's reward.
+ * Counts an image reaction toward the signup burst; flags the account Ineligible once it reaches the
+ * configured distinct images inside the window. Returns whether to withhold this reaction's reward
+ * (true when this call or a concurrent one flagged it). Fails open if the burst counter's Redis call
+ * fails; other failures throw.
  */
 export async function recordSignupImageReaction(userId: number, imageId: number) {
   const burst = await getSignupBurstConfig();

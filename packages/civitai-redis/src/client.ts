@@ -3328,7 +3328,7 @@ const REDIS_KEYS_UNPREFIXED = {
     SWITCH_FOLLOW: 'session:switch-follow',
   },
   BUZZ_EVENTS: 'buzz-events',
-  // `<prefix>:<userId>` — set of images an account reacted to inside the signup burst window (new-account-guard.ts). Expires.
+  // `<prefix>:<userId>` — images reacted to in the signup burst window (new-account-guard.ts).
   SIGNUP_REACTED_IMAGES: 'buzz-events:signup-reacted-images',
   GENERATION: {
     RESOURCE_DATA: 'packed:generation:resource-data-5',
