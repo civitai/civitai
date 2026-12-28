@@ -446,7 +446,7 @@ export function readRealisticFlagMatch({
   level,
 }: {
   frames: ScanFrameFlags[];
-  /** The level the scan rates the media at. */
+  /** The rating the media ends up with: a locked one, else the scan's, at least a judge's minimum. */
   level: number;
 }): RealisticFlagMatch | undefined {
   if (level < NsfwLevel.X) return;

@@ -548,8 +548,8 @@ const IMAGE_SCANNING_AUDIT_VERSION = '2';
 
 type ImageScanningBaseRow = Omit<LabelRowSeed, 'label' | 'labelValue' | 'score' | 'triggered'>;
 
-/** The minor decision's rows, written in both modes. It runs before the verdict's side effects, so
- *  it never throws: a row it cannot build is skipped. */
+/** The minor decision's rows, written whether its flags are on or off. It runs before the verdict's
+ *  side effects, so it never throws: a row it cannot build is skipped. */
 export function minorDecisionAuditRows(
   baseRow: ImageScanningBaseRow,
   decision: MinorAuditDecision | undefined,
@@ -647,7 +647,7 @@ export async function recordImageScanningResult({
     },
   ];
 
-  // Nothing acts on this label yet.
+  // The realistic-flag review rule reads this flag per frame (`readRealisticFlagMatch`).
   if (scan.csam !== null) {
     labels.push({
       ...baseRow,

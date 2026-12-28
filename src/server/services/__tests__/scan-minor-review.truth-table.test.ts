@@ -671,6 +671,7 @@ describe('with the age-verdict flag on, the age classifier decides', () => {
   });
 });
 
+// The rule and its scope: civitai/civitai#13036.
 describe('with the realistic-flag review on', () => {
   const MINOR_TAG = tagsNeedingReview[0];
   const flagged = (flags: ScanReviewFlag[], realistic: boolean | null = true): ScanFrameFlags => ({

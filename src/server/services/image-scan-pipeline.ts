@@ -1411,11 +1411,12 @@ async function auditScanResults(args: {
   userId: number;
   prompt?: string;
   negativePrompt?: string;
-  /** A collection judge's level: every check below runs at no less than it. */
+  /** A collection judge's level: every check below runs at no less than it, except that the
+   *  realistic-flag rule reads a locked rating as it is. */
   floorLevel?: number;
   ageFrames: AgeVerdict[];
   flagFrames: ScanFrameFlags[];
-  /** The rating a moderator locked, which this scan does not replace. */
+  /** The image's locked rating, which this scan does not replace. */
   lockedLevel?: number;
   isVideo: boolean;
 }) {
@@ -1434,8 +1435,8 @@ async function auditScanResults(args: {
     WHERE toi."imageId" = ${args.imageId} AND toi.automated AND NOT toi.disabled
   `;
   const ratingLevel = Math.max(...[...imageTags.map((x) => x.nsfwLevel), 0]);
-  // Prompt keywords no longer rate the image, but every check below still reads them, so no image
-  // is checked less than when they did.
+  // Prompt keywords no longer rate the image, but the checks below still read them, so no image is
+  // checked less than when they did. The realistic-flag rule does not read them.
   const tags = await withPromptKeywordTags(imageTags, args.prompt);
   const nsfwLevel = Math.max(...[...tags.map((x) => x.nsfwLevel), 0], args.floorLevel ?? 0);
   const nsfw = nsfwLevel > sfwBrowsingLevelsFlag;
@@ -1556,7 +1557,7 @@ async function auditScanResults(args: {
   return {
     tags,
     nsfwLevel: ratingLevel,
-    /** The level the checks above ran at. */
+    /** The level the checks above ran at, the realistic-flag rule aside. */
     checkedLevel: nsfwLevel,
     nsfw,
     minorTags,
