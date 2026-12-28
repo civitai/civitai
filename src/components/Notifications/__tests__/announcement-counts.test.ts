@@ -20,7 +20,12 @@ describe('withAnnouncementCounts', () => {
   const followed = [{ id: 10 }, { id: 11 }, { id: 12 }];
 
   it('counts undismissed followed announcements alongside the platform ones', () => {
-    const counts = withAnnouncementCounts(base, { platform: 2, followed, dismissedIds: [] });
+    const counts = withAnnouncementCounts(base, {
+      platform: 2,
+      followed,
+      dismissedIds: [],
+      readIds: [],
+    });
 
     expect(counts.announcements).toBe(5);
     expect(counts.all).toBe(10);
@@ -29,14 +34,24 @@ describe('withAnnouncementCounts', () => {
   it('counts the creator set when there are no platform announcements', () => {
     // The reported shape once the two official cards expired: drop the creator half and
     // this reads 0, which is the bug rather than an empty tab.
-    const counts = withAnnouncementCounts(base, { platform: 0, followed, dismissedIds: [] });
+    const counts = withAnnouncementCounts(base, {
+      platform: 0,
+      followed,
+      dismissedIds: [],
+      readIds: [],
+    });
 
     expect(counts.announcements).toBe(3);
     expect(counts.all).toBe(8);
   });
 
   it('excludes dismissed followed announcements', () => {
-    const counts = withAnnouncementCounts(base, { platform: 0, followed, dismissedIds: [11] });
+    const counts = withAnnouncementCounts(base, {
+      platform: 0,
+      followed,
+      dismissedIds: [11],
+      readIds: [],
+    });
 
     expect(counts.announcements).toBe(2);
     expect(counts.all).toBe(7);
@@ -49,14 +64,31 @@ describe('withAnnouncementCounts', () => {
       platform: 0,
       followed,
       dismissedIds: [10, 11, 12],
+      readIds: [],
     });
 
     expect(counts.announcements).toBe(0);
     expect(counts.all).toBe(5);
   });
 
+  it('excludes a followed announcement once, whether it is read, dismissed or both', () => {
+    const counts = withAnnouncementCounts(base, {
+      platform: 0,
+      followed,
+      dismissedIds: [10, 11],
+      readIds: [11, 12],
+    });
+
+    expect(counts.announcements).toBe(0);
+  });
+
   it('leaves the other counts alone', () => {
-    const counts = withAnnouncementCounts(base, { platform: 1, followed, dismissedIds: [] });
+    const counts = withAnnouncementCounts(base, {
+      platform: 1,
+      followed,
+      dismissedIds: [],
+      readIds: [],
+    });
 
     expect(counts.comment).toBe(3);
     expect(counts.pendingPlacements).toBe(2);
@@ -95,7 +127,7 @@ describe('resolveMarkAsRead', () => {
 describe('clearAnnouncements', () => {
   const spies = () => ({ platform: vi.fn(), creator: vi.fn() });
 
-  it('dismisses both sets', () => {
+  it('clears both sets', () => {
     // Dropping either call is the "badge goes up and will not come down" bug, and both
     // dismissers write to browser storage and return nothing — so the call is the only
     // observable there is.

@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
   platformLoading: false,
   followed: [] as { id: number }[],
   dismissedCreatorIds: [] as number[],
+  readCreatorIds: [] as number[],
   followedEnabled: undefined as boolean | undefined,
 }));
 
@@ -40,6 +41,7 @@ vi.mock('~/components/Announcements/creator-announcements.utils', () => ({
 vi.mock('~/components/Announcements/creator-announcement-dismissals', async (importOriginal) => ({
   ...(await importOriginal<typeof DismissalsModule>()),
   useDismissedCreatorAnnouncements: () => state.dismissedCreatorIds,
+  useReadCreatorAnnouncements: () => state.readCreatorIds,
 }));
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcModule>()),
@@ -78,6 +80,7 @@ beforeEach(() => {
   state.platformLoading = false;
   state.followed = [];
   state.dismissedCreatorIds = [];
+  state.readCreatorIds = [];
   state.followedEnabled = undefined;
 });
 
@@ -101,6 +104,13 @@ describe('useQueryNotificationsCount', () => {
   it('drops a dismissed creator announcement from the count', () => {
     state.followed = [{ id: 10 }, { id: 11 }];
     state.dismissedCreatorIds = [10];
+
+    expect(counts().announcements).toBe(1);
+  });
+
+  it('drops a creator announcement marked as read from the count', () => {
+    state.followed = [{ id: 10 }, { id: 11 }];
+    state.readCreatorIds = [10];
 
     expect(counts().announcements).toBe(1);
   });

@@ -13,6 +13,7 @@ import type * as Trpc from '~/utils/trpc';
 import type * as ReportTrigger from '~/components/Dialog/triggers/report';
 import {
   clearDismissedCreatorAnnouncements,
+  markCreatorAnnouncementsRead,
   CREATOR_ANNOUNCEMENTS_DISMISSED_KEY,
 } from '~/components/Announcements/creator-announcement-dismissals';
 
@@ -280,6 +281,12 @@ describe('AnnouncementsPanel', () => {
     await expect.element(page.getByText('Creator says hello')).not.toBeInTheDocument();
     // The control: dismissal is targeted, not a panel-wide clear.
     await expect.element(page.getByText('Civitai says hello')).toBeInTheDocument();
+  });
+
+  test('a creator announcement marked as read stays in the panel', async () => {
+    markCreatorAnnouncementsRead([creatorAnnouncement.id]);
+    await renderPanel(['civitai', 'creators']);
+    await expect.element(page.getByText('Creator says hello')).toBeInTheDocument();
   });
 
   // The prune's whole contract is the early return on an empty live set: `pruneDismissals`
