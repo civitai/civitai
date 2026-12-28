@@ -1,3 +1,4 @@
+import type { ComponentProps } from 'react';
 import cardClasses from '~/components/Cards/Cards.module.css';
 import { FeedCard } from '~/components/Cards/FeedCard';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
@@ -40,12 +41,14 @@ export function GenericImageCard({
   entityId,
   disabled,
   hideEventDecoration,
+  aspectRatio = 'portrait',
 }: {
   image: ImageProps;
   entityId: number;
   entityType?: string;
   disabled?: boolean;
   hideEventDecoration?: boolean;
+  aspectRatio?: ComponentProps<typeof FeedCard>['aspectRatio'];
 }) {
   const url = (() => {
     if (!entityType || !entityId) return undefined;
@@ -103,7 +106,7 @@ export function GenericImageCard({
       frameDecoration={image.cosmetic}
       eventDecoration={hideEventDecoration ? undefined : image.eventDecoration?.data}
       eventDecorationOn={getGenericCardWornOn(image.id, entityType, entityId)}
-      aspectRatio="portrait"
+      aspectRatio={aspectRatio}
       useCSSAspectRatio
     >
       <div className={cardClasses.root}>

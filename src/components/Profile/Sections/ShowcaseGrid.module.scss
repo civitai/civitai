@@ -12,6 +12,8 @@ $carousel-peek: 24px;
   );
   grid-template-rows: repeat(var(--rows, 2), auto);
   grid-auto-rows: 0;
+  // A two-column tile that doesn't fit at a row's end leaves a hole a later card fills.
+  grid-auto-flow: row dense;
   overflow: hidden;
   // Hat room (ITEM_BLEED less the items' 8px margin) as padding undone by negative margin, so no card
   // moves. The clip crops a hat that grows on hover, hence the fixed scale.
@@ -141,5 +143,20 @@ $carousel-peek: 24px;
 
   &::-webkit-scrollbar-thumb {
     border-radius: 4px;
+  }
+}
+
+// A wide image spans two columns at the height of a portrait card, whether or not a portrait card
+// in its row sets that height. Percentage padding reads the grid area's width, which includes the
+// cards' 8px margins: two columns hold two cards and four margins.
+.wide-tile {
+  grid-column: span 2;
+  position: relative;
+  padding-top: calc((100% - 32px) * 9 / 14);
+
+  // The phone carousel is one track per item.
+  @container (max-width: theme('screens.sm')) {
+    grid-column: auto;
+    padding-top: calc((100% - 16px) * 9 / 7);
   }
 }

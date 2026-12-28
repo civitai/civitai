@@ -2,6 +2,7 @@ import type { CSSProperties } from 'react';
 import { Button } from '@mantine/core';
 import React, { useEffect, useRef, useState } from 'react';
 import { RemixFlyoutLayoutProvider } from '~/components/RemixGallery/remix-flyout-layout';
+import { isWideShowcaseImage } from '~/components/Profile/Sections/showcase-grid.utils';
 import classes from './ShowcaseGrid.module.scss';
 import sectionClasses from '~/components/Profile/ProfileSection.module.css';
 import clsx from 'clsx';
@@ -91,6 +92,22 @@ export function ShowcaseGrid({
   return (
     <div style={styleVars} ref={ref} className={clsx(classes.grid, className)}>
       {content}
+    </div>
+  );
+}
+
+/** A wide image spans two columns at the row's height; its card fills the tile instead of keeping 7:9. */
+export function ShowcaseImageTile({
+  image,
+  children,
+}: {
+  image: { width?: number | null; height?: number | null };
+  children: (aspectRatio: 'fill' | 'portrait') => React.ReactNode;
+}) {
+  if (!isWideShowcaseImage(image)) return <>{children('portrait')}</>;
+  return (
+    <div className={classes.wideTile}>
+      <div className="absolute inset-0">{children('fill')}</div>
     </div>
   );
 }
