@@ -1,6 +1,6 @@
 import type * as BuzzPackage from '@civitai/buzz';
 import type * as PromClient from '~/server/prom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 // Automated new accounts farming engagement rewards right after signup. Driven through the real
 // reward definitions, so the wiring of each reward to the rule is under test too. The rule and its
@@ -117,7 +117,7 @@ const useCacheStore = () => {
 
 let sets: Map<string, Set<string>>;
 /** The signup image set's SADD, reached through `sAddWithExpireGe`'s script. */
-let signupSAdd: ReturnType<typeof vi.fn>;
+let signupSAdd: Mock<(key: string, member: string, ttl?: string) => Promise<number>>;
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -335,7 +335,7 @@ describe('signup reaction burst', () => {
 
   const burstOffLogs = () =>
     loggingMock.logToAxiom.mock.calls.filter(
-      ([row]: [{ message?: string }]) => row?.message === 'Signup burst rule is off'
+      ([row]: any[]) => row?.message === 'Signup burst rule is off'
     );
 
   it.each([
