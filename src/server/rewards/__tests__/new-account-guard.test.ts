@@ -2,11 +2,10 @@ import type * as BuzzPackage from '@civitai/buzz';
 import type * as PromClient from '~/server/prom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Automated new accounts farming engagement rewards: signing up, then within seconds following,
-// reacting and claiming the daily boost for Blue Buzz. Two rules stop it — a reaction burst right
-// after signup makes the account rewards-ineligible, and an email-only account earns no engagement
-// reward until it is a day old. Driven through the real reward definitions, so the wiring of each
-// reward to its rule is under test too.
+// Automated new accounts farming engagement rewards: signing up, then within seconds reacting to
+// image after image for Blue Buzz. Reacting to 20 distinct images in an account's first five minutes
+// makes it rewards-ineligible, silently. Driven through the real reward definitions, so the wiring of
+// each reward to the rule is under test too.
 
 type Transaction = { toAccountId: number; amount: number };
 
@@ -45,6 +44,7 @@ import { encouragementReward } from '~/server/rewards/active/encouragement.rewar
 import { firstDailyFollowReward } from '~/server/rewards/active/firstDailyFollow.reward';
 import { invalidateRewardConfigCache } from '~/server/rewards/reward-config';
 import { notifications } from '~/server/notifications/client';
+import { setRewardsEligibility } from '~/server/services/rewards-eligibility.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 
@@ -53,27 +53,21 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const USER = 7;
 const OTHER_USER = 99;
+const MODERATOR = 5;
 
-type Account = {
-  ageMs: number;
-  oauth: boolean;
-  eligibility?: 'Eligible' | 'Ineligible' | 'Protected';
-};
-const givenAccount = ({ ageMs, oauth, eligibility = 'Eligible' }: Account) => {
+type Account = { ageMs: number; eligibility?: 'Eligible' | 'Ineligible' | 'Protected' };
+const givenAccount = ({ ageMs, eligibility = 'Eligible' }: Account) => {
   dbMock.dbRead.user.findMany.mockResolvedValue([
-    {
-      id: USER,
-      createdAt: new Date(NOW - ageMs),
-      rewardsEligibility: eligibility,
-      accounts: oauth ? [{ id: 1 }] : [],
-    },
+    { id: USER, createdAt: new Date(NOW - ageMs), rewardsEligibility: eligibility },
   ]);
 };
 
-const react = (entityId: number) =>
-  encouragementReward.apply({ type: 'image', reactorId: USER, entityId, ownerId: OTHER_USER });
-const reactTimes = async (count: number) => {
-  for (let i = 1; i <= count; i++) await react(1000 + i);
+type EntityType = 'image' | 'post' | 'article' | 'comment';
+const react = (entityId: number, type: EntityType = 'image') =>
+  encouragementReward.apply({ type, reactorId: USER, entityId, ownerId: OTHER_USER });
+/** Reacts to `count` distinct entities of `type`. */
+const reactTimes = async (count: number, type: EntityType = 'image') => {
+  for (let i = 1; i <= count; i++) await react(1000 + i, type);
 };
 
 /** Blue Buzz paid to USER, per transaction, in order. */
@@ -88,6 +82,8 @@ const flaggedIneligible = () =>
     (args: any[]) => args[0]?.data?.rewardsEligibility === 'Ineligible'
   );
 
+let sets: Map<string, Set<string>>;
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW);
@@ -99,16 +95,25 @@ beforeEach(() => {
   dbMock.dbWrite.user.updateMany.mockResolvedValue({ count: 1 });
   dbMock.dbWrite.$executeRaw.mockClear();
 
-  // The on-demand cap script with no prior entries: it grants the effective award it is handed.
-  redisMock.redis.eval.mockImplementation(async (_script: string, opts: any) =>
-    Number(opts.arguments[2])
-  );
-  const counters = new Map<string, number>();
-  redisMock.redis.incrBy.mockImplementation(async (key: string, by: number) => {
-    counters.set(key, (counters.get(key) ?? 0) + by);
-    return counters.get(key);
+  // The on-demand reward script: the first grant per (user, reward, key) pays the effective award
+  // it is handed, a repeat is "already awarded" (-1). The cap is not modelled.
+  const granted = new Set<string>();
+  redisMock.redis.eval.mockImplementation(async (_script: string, opts: any) => {
+    const [hashField, cacheKey, award] = opts.arguments;
+    if (granted.has(`${hashField}|${cacheKey}`)) return -1;
+    granted.add(`${hashField}|${cacheKey}`);
+    return Number(award);
   });
-  redisMock.redis.ttl.mockResolvedValue(300);
+  sets = new Map();
+  redisMock.redis.sAdd.mockImplementation(async (key: string, member: string) => {
+    const set = sets.get(key) ?? new Set<string>();
+    sets.set(key, set);
+    const added = set.has(member) ? 0 : 1;
+    set.add(member);
+    return added;
+  });
+  redisMock.redis.sCard.mockImplementation(async (key: string) => sets.get(key)?.size ?? 0);
+  redisMock.redis.expire.mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -116,8 +121,8 @@ afterEach(() => {
 });
 
 describe('signup reaction burst', () => {
-  it('pays the first 19 reactions in the first minutes and flags the account on the 20th, paying it nothing', async () => {
-    givenAccount({ ageMs: 1 * MINUTE, oauth: true });
+  it('pays the first 19 images in the first minutes and flags the account on the 20th, paying it nothing', async () => {
+    givenAccount({ ageMs: 1 * MINUTE });
 
     await reactTimes(19);
     expect(paid()).toEqual(Array(19).fill(2));
@@ -129,38 +134,67 @@ describe('signup reaction burst', () => {
     expect(flaggedIneligible()).toHaveLength(1);
     // Conditional on the account still being Eligible: a moderator's Protected is never overridden.
     expect(flaggedIneligible()[0][0].where).toEqual({ id: USER, rewardsEligibility: 'Eligible' });
-    expect(h.createNotification).toHaveBeenCalledTimes(1);
-    expect(h.createNotification.mock.calls[0][0]).toMatchObject({
-      userId: USER,
-      details: { message: 'Your Buzz rewards have been disabled due to suspicious activity.' },
-    });
     // The ModActivity row, attributed to the system actor.
     expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledTimes(1);
     expect(dbMock.dbWrite.$executeRaw.mock.calls[0]).toContain(-1);
   });
 
-  it('does not count reactions made after the first five minutes', async () => {
-    givenAccount({ ageMs: 6 * MINUTE, oauth: true });
+  it('tells the user nothing when it flags the account', async () => {
+    givenAccount({ ageMs: 1 * MINUTE });
 
-    await reactTimes(25);
+    await reactTimes(20);
 
-    expect(paid()).toEqual(Array(25).fill(2));
-    expect(flaggedIneligible()).toHaveLength(0);
+    expect(flaggedIneligible()).toHaveLength(1);
+    expect(h.createNotification).not.toHaveBeenCalled();
   });
+
+  it('counts each image once, however many times it is reacted to', async () => {
+    givenAccount({ ageMs: 1 * MINUTE });
+
+    // 25 reactions on 5 images: toggling off and on, and a different emoji each time.
+    for (let round = 0; round < 5; round++)
+      for (let image = 1; image <= 5; image++) await react(image);
+
+    expect(flaggedIneligible()).toHaveLength(0);
+    expect(paid()).toEqual([2, 2, 2, 2, 2]);
+  });
+
+  it.each(['post', 'article', 'comment'] as const)(
+    'does not count reactions to a %s',
+    async (type) => {
+      givenAccount({ ageMs: 1 * MINUTE });
+
+      await reactTimes(25, type);
+
+      expect(flaggedIneligible()).toHaveLength(0);
+      expect(paid()).toEqual(Array(25).fill(2));
+    }
+  );
+
+  it.each([5 * MINUTE, 6 * MINUTE])(
+    'does not count images reacted to by an account %i ms old',
+    async (ageMs) => {
+      givenAccount({ ageMs });
+
+      await reactTimes(25);
+
+      expect(paid()).toEqual(Array(25).fill(2));
+      expect(flaggedIneligible()).toHaveLength(0);
+      expect(redisMock.redis.sAdd).not.toHaveBeenCalled();
+    }
+  );
 
   it('never flags a Protected account', async () => {
-    givenAccount({ ageMs: 1 * MINUTE, oauth: false, eligibility: 'Protected' });
+    givenAccount({ ageMs: 1 * MINUTE, eligibility: 'Protected' });
 
     await reactTimes(25);
 
     expect(flaggedIneligible()).toHaveLength(0);
-    expect(h.createNotification).not.toHaveBeenCalled();
-    // Protected is exempt from the new-account hold too.
     expect(paid()).toEqual(Array(25).fill(2));
   });
 
-  it('sends nothing when the account turned Protected after it was cached', async () => {
-    givenAccount({ ageMs: 1 * MINUTE, oauth: true });
+  it('runs nothing else when the account turned Protected after it was cached', async () => {
+    givenAccount({ ageMs: 1 * MINUTE });
     dbMock.dbWrite.user.updateMany.mockResolvedValue({ count: 0 });
 
     await reactTimes(20);
@@ -168,44 +202,52 @@ describe('signup reaction burst', () => {
     expect(h.createNotification).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
   });
+
+  it('pays as usual when the image set cannot be reached', async () => {
+    givenAccount({ ageMs: 1 * MINUTE });
+    redisMock.redis.sAdd.mockRejectedValue(new Error('redis down'));
+
+    await reactTimes(25);
+
+    expect(paid()).toEqual(Array(25).fill(2));
+    expect(flaggedIneligible()).toHaveLength(0);
+  });
 });
 
-describe('new-account hold on engagement rewards', () => {
-  const engage = async () => {
+describe("a new account's other engagement rewards", () => {
+  it('pays a one-hour-old account its follow, daily boost and reaction rewards', async () => {
+    givenAccount({ ageMs: 1 * HOUR });
+
     await firstDailyFollowReward.apply({ userId: USER, followingId: OTHER_USER });
     await dailyBoostReward.apply({ userId: USER });
     await react(3000);
-  };
 
-  it('pays nothing to an email-only account inside its first day', async () => {
-    givenAccount({ ageMs: 23 * HOUR, oauth: false });
-
-    await engage();
-
-    expect(paid()).toEqual([]);
+    expect(paid()).toEqual([10, 25, 2]);
   });
 
-  it('advertises the daily boost at 0 to an email-only account inside its first day', async () => {
-    givenAccount({ ageMs: 23 * HOUR, oauth: false });
+  it('advertises the full daily boost to a one-minute-old account', async () => {
+    givenAccount({ ageMs: 1 * MINUTE });
 
     const details = await dailyBoostReward.getUserRewardDetails(USER);
 
-    expect(details).toMatchObject({ awardAmount: 0 });
+    expect(details).toMatchObject({ awardAmount: 25 });
   });
+});
 
-  it('pays an email-only account once it is a day old', async () => {
-    givenAccount({ ageMs: 25 * HOUR, oauth: false });
+describe('a moderator changing rewards eligibility', () => {
+  it('still tells the user', async () => {
+    await setRewardsEligibility({
+      userId: USER,
+      eligibility: 'Ineligible',
+      actorId: MODERATOR,
+      location: 'api:mod/set-rewards-eligibility',
+    });
 
-    await engage();
-
-    expect(paid()).toEqual([10, 25, 2]);
-  });
-
-  it('pays an account that signed up with a sign-in provider inside its first day', async () => {
-    givenAccount({ ageMs: 1 * HOUR, oauth: true });
-
-    await engage();
-
-    expect(paid()).toEqual([10, 25, 2]);
+    expect(h.createNotification).toHaveBeenCalledTimes(1);
+    expect(h.createNotification.mock.calls[0][0]).toMatchObject({
+      userId: USER,
+      details: { message: 'Your Buzz rewards have been disabled due to suspicious activity.' },
+    });
+    expect(dbMock.dbWrite.$executeRaw.mock.calls[0]).toContain(MODERATOR);
   });
 });

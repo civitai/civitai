@@ -3328,8 +3328,8 @@ const REDIS_KEYS_UNPREFIXED = {
     SWITCH_FOLLOW: 'session:switch-follow',
   },
   BUZZ_EVENTS: 'buzz-events',
-  // `<prefix>:<userId>` — reactions in an account's first minutes (new-account-guard.ts). Expires.
-  SIGNUP_REACTIONS: 'buzz-events:signup-reactions',
+  // `<prefix>:<userId>` — set of images an account reacted to in its first minutes (new-account-guard.ts). Expires.
+  SIGNUP_REACTED_IMAGES: 'buzz-events:signup-reacted-images',
   GENERATION: {
     RESOURCE_DATA: 'packed:generation:resource-data-5',
     /** @deprecated Bare-token orchestrator bearers. Superseded by TOKENS_OWNED; drains by TTL (~1h). */

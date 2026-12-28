@@ -18,8 +18,9 @@ const eligibilityMessage: Record<RewardsEligibility, string> = {
 
 /**
  * Sets a user's rewards eligibility and runs what follows from it: the multiplier and reward-account
- * caches, the user's notification and the ModActivity row. With `onlyFrom`, the write applies only
- * while the user is in that state, and nothing else runs when it did not apply.
+ * caches, the user's notification (none for a system change) and the ModActivity row. With
+ * `onlyFrom`, the write applies only while the user is in that state, and nothing else runs when it
+ * did not apply.
  * Returns whether the eligibility was written.
  */
 export async function setRewardsEligibility({
@@ -44,9 +45,22 @@ export async function setRewardsEligibility({
   userUpdateCounter?.inc({ location });
 
   await Promise.all([userMultipliersCache.refresh(userId), rewardAccountCache.refresh(userId)]);
-  // The notifications client rather than notification.service, whose type registry this would pull
-  // into every module that imports a reward.
-  await notifications
+  // Silent for the system actor: a notice tells an automated account the moment it was caught.
+  if (actorId !== SYSTEM_ACTOR_ID) await notifyEligibilityChange(userId, eligibility);
+
+  await trackModActivity(actorId, {
+    entityType: 'user',
+    entityId: userId,
+    activity: 'setRewardsEligibility',
+  });
+
+  return true;
+}
+
+// The notifications client rather than notification.service, whose type registry this would pull
+// into every module that imports a reward.
+function notifyEligibilityChange(userId: number, eligibility: RewardsEligibility) {
+  return notifications
     .createNotification({
       userId,
       category: NotificationCategory.System,
@@ -65,12 +79,4 @@ export async function setRewardsEligibility({
         message: error.message,
       })
     );
-
-  await trackModActivity(actorId, {
-    entityType: 'user',
-    entityId: userId,
-    activity: 'setRewardsEligibility',
-  });
-
-  return true;
 }

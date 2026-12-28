@@ -16,8 +16,6 @@ import { TransactionType } from '~/shared/constants/buzz.constants';
 import type { ResolvedRewardConfig, RewardConfig } from '~/server/rewards/reward-config';
 import { resolveFromConfig, resolveRewardConfig } from '~/server/rewards/reward-config';
 import { clampRewardMultiplier } from '~/server/rewards/multiplier';
-import type { EngagementKind } from '~/server/rewards/new-account-guard';
-import { isNewAccountRewardHeld, recordSignupReaction } from '~/server/rewards/new-account-guard';
 import { hashify, hashifyObject } from '~/utils/string-helpers';
 import { isClickHouseConnectionError, withRetries } from '../utils/errorHandling';
 // Not buzz.service: it reaches this module back through its imports (docs/dev/import-cycles.md).
@@ -133,7 +131,6 @@ export function createBuzzEvent<T>({
   awardAmount,
   getKey,
   visible = true,
-  engagement,
 
   ...buzzEvent
 }: ProcessableBuzzEventDefinition<T> | OnEventBuzzEventDefinition<T>) {
@@ -155,14 +152,6 @@ export function createBuzzEvent<T>({
   // a required field.
   const configDefaults = { awardAmount, cap: defaultCap, capOverridable };
   const resolveConfig = () => resolveRewardConfig(type, configDefaults);
-
-  // 0 while the new-account hold withholds this reward: the same "earns nothing" an ineligible
-  // user's multiplier already means to every reader below.
-  const getRewardsMultiplier = async (userId: number) => {
-    const { rewardsMultiplier } = await getMultipliersForUser(userId);
-    if (engagement && (await isNewAccountRewardHeld(userId))) return 0;
-    return rewardsMultiplier;
-  };
 
   const getUserRewardDetails = async (userId: number) => {
     const config = await resolveConfig();
@@ -195,7 +184,8 @@ export function createBuzzEvent<T>({
     // Display rather than money, but `getMultipliersForUser` can return a non-finite product, and
     // an advertised award of `Infinity` is still a bug. Not a complete census of readers: `claimBuzz`
     // is a fourth, in buzz.service.ts, and it pays.
-    const multiplier = clampRewardMultiplier(await getRewardsMultiplier(userId));
+    const { rewardsMultiplier } = await getMultipliersForUser(userId);
+    const multiplier = clampRewardMultiplier(rewardsMultiplier);
     if (multiplier !== 1) {
       data.awardAmount = Math.ceil(multiplier * data.awardAmount);
       if (data.cap) data.cap = Math.ceil(multiplier * data.cap);
@@ -343,9 +333,7 @@ export function createBuzzEvent<T>({
     const resolved = await (async () => {
       const definedKey = await getKey(input, { ch: clickhouse, db: dbWrite });
       if (!definedKey) return null;
-      if (engagement === 'reaction' && (await recordSignupReaction(definedKey.toUserId)))
-        return null;
-      const rewardsMultiplier = await getRewardsMultiplier(definedKey.toUserId);
+      const { rewardsMultiplier } = await getMultipliersForUser(definedKey.toUserId);
       const transactionDetails = buzzEvent.getTransactionDetails
         ? await buzzEvent.getTransactionDetails(input, { ch: clickhouse, db: dbWrite })
         : undefined;
@@ -913,8 +901,6 @@ type BuzzEventDefinitionBase<T> = {
   getKey: (input: T, ctx: GetKeyContext) => Promise<GetKeyOutput | false>;
   getTransactionDetails?: (input: T, ctx: GetKeyContext) => Promise<MixedObject | undefined>;
   toAccountType?: BuzzSpendType;
-  /** Withheld from new email-only accounts (`new-account-guard`). */
-  engagement?: EngagementKind;
 };
 
 type CapInterval = 'day' | 'week' | 'month';

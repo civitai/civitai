@@ -643,8 +643,6 @@ export type RewardAccount = {
   /** Epoch ms. */
   createdAt: number;
   rewardsEligibility: RewardsEligibility;
-  /** A linked sign-in provider (a row in `Account`); email magic-link sign-in creates none. */
-  hasOAuth: boolean;
 };
 /** What `new-account-guard` decides on. `setRewardsEligibility` refreshes it. */
 export const rewardAccountCache = createCachedObject<RewardAccount>({
@@ -657,12 +655,7 @@ export const rewardAccountCache = createCachedObject<RewardAccount>({
     const db = fromWrite ? dbWrite : dbRead;
     const users = await db.user.findMany({
       where: { id: { in: goodIds } },
-      select: {
-        id: true,
-        createdAt: true,
-        rewardsEligibility: true,
-        accounts: { select: { id: true }, take: 1 },
-      },
+      select: { id: true, createdAt: true, rewardsEligibility: true },
     });
     return Object.fromEntries(
       users.map((user) => [
@@ -671,7 +664,6 @@ export const rewardAccountCache = createCachedObject<RewardAccount>({
           userId: user.id,
           createdAt: user.createdAt.getTime(),
           rewardsEligibility: user.rewardsEligibility,
-          hasOAuth: user.accounts.length > 0,
         },
       ])
     );
