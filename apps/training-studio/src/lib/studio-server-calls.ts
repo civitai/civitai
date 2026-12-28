@@ -3,6 +3,7 @@
 // routes. The shell reaches them with a relative fetch; the web component reaches them through its
 // host's `studioServer` hook.
 import type { StudioBackend, SubmittedBatch, TrainingRunPayload } from '$lib/backend';
+import type { DatasetLimitResult } from '$lib/dataset-limit';
 import type { DatasetRatingCount, SubmitRating } from '$lib/dataset-rating';
 import type { EpochArchive } from '$lib/orchestrator-core';
 import { FILES_PROCESSING_CODE, FilesProcessingError } from '$lib/files-processing';
@@ -69,6 +70,7 @@ export function studioServerCalls(
   StudioBackend,
   | 'submitTraining'
   | 'datasetRating'
+  | 'datasetLimit'
   | 'pendingLicenses'
   | 'acceptLicense'
   | 'continueQuote'
@@ -102,6 +104,12 @@ export function studioServerCalls(
       const res = await server('/api/dataset-rating', postJson({ blobIds }));
       if (!res.ok) throw new Error(`Dataset rating failed (${res.status})`);
       return (await res.json()) as DatasetRatingCount;
+    },
+
+    datasetLimit: async (run, blobIds) => {
+      const res = await server('/api/dataset-limit', postJson({ run, blobIds }));
+      if (!res.ok) throw new Error(`Dataset limit check failed (${res.status})`);
+      return ((await res.json()) as DatasetLimitResult).limit;
     },
 
     pendingLicenses: async () => {

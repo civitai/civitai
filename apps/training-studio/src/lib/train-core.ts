@@ -183,7 +183,13 @@ export interface SubmitOptions {
    *  published unless it is the user's own). The orchestrator still resolves versions the site has
    *  removed, which then fail on the worker after the charge. Omitted, no such check runs. */
   customModelTrainable?: (modelVersionId: number) => Promise<boolean>;
+  /** Sends the workflow as experimental, which opts it in to orchestrator behaviour not yet on for
+   *  everyone (today: limiting a run to its dataset's rating). */
+  experimental?: boolean;
 }
+
+const experimentalField = (experimental: boolean | undefined) =>
+  experimental ? { experimental: true } : {};
 
 export const KOHYA_UNAVAILABLE = 'Kohya training is not available right now.';
 export const FLUX2_UNAVAILABLE = `Flux.2 is ${UNAVAILABLE_LABEL.toLowerCase()} for training. ${FLUX2_UNAVAILABLE_REASON}`;
@@ -373,7 +379,7 @@ async function findSubmittedRun(client: OrchestratorClient, key: string) {
 export async function submitTraining(
   client: OrchestratorClient,
   run: TrainingRunInput,
-  { callbacks, traceMode = 'events' }: SubmitOptions = {},
+  { callbacks, traceMode = 'events', experimental }: SubmitOptions = {},
   /** The server's rating found the dataset mature: the charge stays out of Green. */
   mature = false
 ): Promise<string> {
@@ -409,6 +415,7 @@ export async function submitTraining(
         tags,
         metadata: metadata as Record<string, unknown>,
         ...trainingSteps(run, traceMode, mature),
+        ...experimentalField(experimental),
         ...(callbacks ? { callbacks } : {}),
       },
       query: { wait: 0 },
@@ -462,6 +469,26 @@ export async function trainingDataReady(
   });
   if (data) return true;
   return isTrainingDataNotReady(error, response?.status) ? false : null;
+}
+
+/** The rating the orchestrator would limit this run to, from a whatif of the submit body an experimental
+ *  run sends (never charges); null when it would not limit it, or gave no answer. */
+export async function trainingNsfwLimit(
+  client: OrchestratorClient,
+  run: TrainingRunInput
+): Promise<string | null> {
+  try {
+    validateRun(run, 'run');
+  } catch {
+    return null;
+  }
+  const { data } = await submitWorkflow({
+    client,
+    body: { ...trainingSteps(run, 'events', false), ...experimentalField(true) },
+    query: { whatif: true },
+    signal: AbortSignal.timeout(READINESS_WHATIF_TIMEOUT_MS),
+  });
+  return data?.nsfwLevel ?? null;
 }
 
 // Unauthorized (expired token), request timeout, rate limited.
@@ -1010,6 +1037,7 @@ async function buildContinuation(
     datasetRating,
     onMatureCount,
     kohyaAllowed,
+    experimental,
   }: SubmitOptions
 ): Promise<{
   body: WorkflowTemplate;
@@ -1177,6 +1205,7 @@ async function buildContinuation(
       steps: [continuedStep],
       // A quote that showed mature keeps it out of Green, even if this count has a failed lookup.
       ...chargeFields(opts.currencies, matureCount > 0 || (opts.quotedMatureCount ?? 0) > 0),
+      ...experimentalField(experimental),
       ...(callbacks ? { callbacks } : {}),
     },
     steps,
