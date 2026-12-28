@@ -7,11 +7,9 @@ import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 import type { RichTextEditor as RichTextEditorType } from '~/components/RichTextEditor/RichTextEditorComponent';
 
 /**
- * Every comment section mounts a rich-text editor with the sticker control, and the editor used
- * to fetch the viewer's owned stickers (`user.getCosmetics`) and balances
- * (`cosmetic.getStickerBalances`) on mount, for every signed-in reader. Both feed only
- * autocomplete and the `:slug:` input rule, so the fetch now waits for the first focus and stays
- * on after it. The real editor, `useOwnedSticker` and tRPC hooks run; only the network is scripted.
+ * Every comment section mounts a rich-text editor with the sticker control. Owned stickers
+ * (`user.getCosmetics`) and balances (`cosmetic.getStickerBalances`) feed only autocomplete and
+ * the `:slug:` input rule, so they are fetched on first focus and stay on after it. The real editor, `useOwnedSticker` and tRPC hooks run; only the network is scripted.
  *
  * "Stays on" is observable because the scripted client's `staleTime` is 0: a query that turned
  * off on blur and back on at the next focus would refetch, so a second request means the latch let go.

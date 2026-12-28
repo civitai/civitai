@@ -622,8 +622,7 @@ describe('StickerPlacementBar — free slots', () => {
 
   /**
    * The user-cosmetics query behind `useOwnsSticker` only feeds the free hint,
-   * which needs `canPlace`. On an image page this bar is its only caller, so a
-   * bar that cannot place must not ask. Signed in here on purpose: signed-out
+   * which needs `canPlace`, so a bar that cannot place must not ask. Signed in here on purpose: signed-out
    * viewers never had the query, so only a signed-in viewer who cannot place
    * (the image's owner) can show the guard doing anything.
    */
