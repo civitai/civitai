@@ -1,4 +1,4 @@
-import type { GroupProps } from '@mantine/core';
+import type { BadgeProps, GroupProps } from '@mantine/core';
 import { Center, Group, Loader } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import { IconChevronDown, IconChevronUp } from '@tabler/icons-react';
@@ -162,12 +162,21 @@ export const showsImageRating = (nsfwLevel: number | undefined, isModerator?: bo
   !!nsfwLevel || !!isModerator;
 
 /** The image's rating; a signed-in viewer's click opens the rating vote. */
-export function ImageRatingBadge({ imageId, nsfwLevel }: { imageId: number; nsfwLevel?: number }) {
+export function ImageRatingBadge({
+  imageId,
+  nsfwLevel,
+  size,
+}: {
+  imageId: number;
+  nsfwLevel?: number;
+  size?: BadgeProps['size'];
+}) {
   const currentUser = useCurrentUser();
   if (!showsImageRating(nsfwLevel, currentUser?.isModerator)) return null;
   return (
     <BrowsingLevelBadge
       radius="xs"
+      size={size}
       browsingLevel={nsfwLevel}
       className="cursor-pointer"
       onClick={() =>

@@ -8,7 +8,7 @@ import { useResizeObserver } from '~/hooks/useResizeObserver';
 import type { VotableTagModel } from '~/libs/tags';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 
-const GAP = 4;
+const GAP = 6;
 
 /**
  * The tags as one row of pills linking to their feeds: the rating badge, then the tags, cut to the
@@ -69,6 +69,7 @@ export function VotableTagsLine({
           ref={(element) => {
             pillRefs.current[index] = element;
           }}
+          size="lg"
           radius="sm"
           color="gray"
           variant="light"
