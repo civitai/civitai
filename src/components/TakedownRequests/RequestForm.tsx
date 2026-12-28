@@ -34,10 +34,19 @@ export function RequestForm({ form }: { form: Form }) {
     return (
       <Stack gap="sm">
         <Title order={2}>We received your request</Title>
-        <Text>
-          Your case number is <strong>{result.publicRef}</strong>. We have emailed you a private
-          link where you can check its status and add information. Keep that link private.
-        </Text>
+        {result.receiptUnsent ? (
+          <Text>
+            Your case number is <strong>{result.publicRef}</strong>. Please write it down. We saved
+            your request, but we couldn&apos;t email you a receipt. To check on your request or add
+            information, write to <Anchor href={`mailto:${mailbox}`}>{mailbox}</Anchor> and include
+            your case number.
+          </Text>
+        ) : (
+          <Text>
+            Your case number is <strong>{result.publicRef}</strong>. We have emailed you a private
+            link where you can check its status and add information. Keep that link private.
+          </Text>
+        )}
       </Stack>
     );
 
