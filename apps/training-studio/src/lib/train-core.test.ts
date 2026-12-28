@@ -1848,8 +1848,10 @@ describe('Kohya training', () => {
         expect(input).toMatchObject({ noiseOffset: 0, minSnrGamma: 0, clipSkip: 1 });
         expect(input).not.toHaveProperty('vParameterization');
       }
-      if (family === 'flux1' || family === 'chroma')
-        expect(input).toMatchObject({ fp8Base: true, blocksToSwap: 18 });
+      if (family === 'flux1' || family === 'chroma') {
+        expect(input).toMatchObject({ fp8Base: true });
+        expect(input).not.toHaveProperty('blocksToSwap');
+      }
       if (family === 'anima') expect(input).not.toHaveProperty('fp8Base');
       if (family === 'chroma')
         expect(input).toMatchObject({ textEncoderLR: 0, trainTextEncoder: false });

@@ -746,7 +746,7 @@ export const PARAM_HELP: Record<keyof RunParams, string> = {
   seed: 'Random seed for training and preview samples.',
   fp8Base: 'Stores the frozen base weights in FP8 to reduce GPU memory use.',
   blocksToSwap:
-    'Transformer blocks moved between CPU and GPU to reduce GPU memory use. More swapping can be slower.',
+    'Transformer blocks moved between CPU and GPU to reduce GPU memory use. More swapping can be slower. Leave blank to swap only when the run needs it.',
   vParameterization:
     'Auto detects checkpoint metadata, including compatible NoobAI checkpoints. Override only if you know how the checkpoint was trained.',
   zeroTerminalSnr:
@@ -965,7 +965,7 @@ export function defaultRunParams(
     lrSchedulerNumCycles: '3',
     seed: '42',
     fp8Base: true,
-    blocksToSwap: '18',
+    blocksToSwap: '',
     vParameterization: version.vPrediction ? 'true' : 'auto',
     zeroTerminalSnr: version.vPrediction ? 'true' : 'auto',
     lrWarmupSteps: '',
@@ -1464,7 +1464,7 @@ export function runTrainingParams(
             lrSchedulerNumCycles: num(params.lrSchedulerNumCycles, d.lrSchedulerNumCycles),
             seed: num(params.seed, d.seed),
             fp8Base: params.fp8Base,
-            blocksToSwap: num(params.blocksToSwap, d.blocksToSwap),
+            blocksToSwap: optionalNumber(params.blocksToSwap),
             vParameterization:
               params.vParameterization === 'auto' ? undefined : params.vParameterization === 'true',
             zeroTerminalSnr:

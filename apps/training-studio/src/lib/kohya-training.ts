@@ -78,7 +78,7 @@ export function buildKohyaInput(
     keepTokens: run.keepTokens ?? 0,
     minSnrGamma: flow ? 0 : run.minSnrGamma ?? 5,
     noiseOffset: flow ? 0 : run.noiseOffset ?? 0,
-    blocksToSwap: flux ? settings?.blocksToSwap ?? 18 : 0,
+    blocksToSwap: flux ? settings?.blocksToSwap ?? 0 : 0,
   };
   for (const [name, value] of Object.entries(numeric)) {
     const { min, max, step } = kohyaBound(name, family)!;
@@ -133,7 +133,10 @@ export function buildKohyaInput(
     seed: settings?.seed ?? 42,
     trace: trace === 'logs' || trace === 'none' ? trace : 'events',
     ...(flux
-      ? { fp8Base: settings?.fp8Base ?? true, blocksToSwap: settings?.blocksToSwap ?? 18 }
+      ? {
+          fp8Base: settings?.fp8Base ?? true,
+          ...(settings?.blocksToSwap != null ? { blocksToSwap: settings.blocksToSwap } : {}),
+        }
       : {}),
     ...(!flow && settings?.vParameterization != null
       ? { vParameterization: settings.vParameterization }
