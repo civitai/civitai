@@ -28,6 +28,8 @@ const PASS = `<script>const props = $props();</script>{@render props?.children?.
 const STUBS: Record<string, string> = {
   Empty: '',
   Pass: PASS,
+  // How many cards "Select all" would pick.
+  Header: `<script>const props = $props();</script><i data-select-all={props.itemKeys.length}></i>`,
   // Draws the media url a card would load, so a test can see whose media reached the page.
   Media: `<script>const props = $props();</script><img alt="" src={props.item.url} data-unprocessed={props.unprocessed ? 'yes' : 'no'} />`,
 };
@@ -82,6 +84,7 @@ function stubImports(source: string): string {
       /import CdnOrRetractedMedia from '[^']+';/,
       "import CdnOrRetractedMedia from './Media.js';"
     )
+    .replace(/import QueueHeader from '[^']+';/, "import QueueHeader from './Header.js';")
     .replace(
       /import ReviewActions from '[^']+';/,
       "import ReviewActions from './ReviewActions.js';"
@@ -201,7 +204,12 @@ const QUEUES = [
   ['modRule', 'review'],
 ] as const;
 
-function show(view: string, kind: string, items: object[] = [card(NORMAL), withheld(WITHHELD)]) {
+function show(
+  view: string,
+  kind: string,
+  items: object[] = [card(NORMAL), withheld(WITHHELD)],
+  extra: object = {}
+) {
   const body = render(Page, {
     props: {
       data: {
@@ -222,6 +230,9 @@ function show(view: string, kind: string, items: object[] = [card(NORMAL), withh
         agentFilter: null,
         capturesOnly: false,
         userId: null,
+        secondOnly: false,
+        marksUnread: false,
+        ...extra,
       },
       form: null,
     },
@@ -252,6 +263,34 @@ describe('the review-highlight queues', () => {
       expect(prompts()).toBe(alone);
     }
   );
+});
+
+describe('an image marked for a second reviewer', () => {
+  const MARK = 'Second reviewer only';
+  const badges = () => (document.body.textContent ?? '').split(MARK).length - 1;
+
+  it.each([
+    ['minor', 'review-highlight'],
+    ['reported', 'reported'],
+  ])('carries the badge on the %s queue, and offers no selection', (view, kind) => {
+    const selectAll = () =>
+      document.querySelector<HTMLElement>('[data-select-all]')?.dataset.selectAll;
+    show(view, kind, [card(NORMAL)]);
+    const without = badges();
+    expect(selectAll()).toBe('1');
+    expect(document.querySelectorAll('[aria-label="Select image"]').length).toBeGreaterThan(0);
+    show(view, kind, [{ ...card(NORMAL), secondReview: true }]);
+    expect(badges()).toBe(without + 1);
+    expect(document.querySelectorAll('[aria-label="Select image"]').length).toBe(0);
+    expect(selectAll()).toBe('0');
+  });
+
+  it('says so when the marks could not be read', () => {
+    show('minor', 'review-highlight', [], { marksUnread: true });
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('lists nothing');
+    show('minor', 'review-highlight', []);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+  });
 });
 
 describe('the ingestion errors page', () => {

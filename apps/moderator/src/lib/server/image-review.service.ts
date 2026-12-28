@@ -2,6 +2,7 @@ import { sql } from '@civitai/db/kysely';
 import { isAgentReporter, type AgentReportWhere } from './agent-reporters';
 import { dbRead } from './db';
 import { listWithheldIds, withheldRow } from './retracted-media';
+import { secondReviewIdsSql } from './second-review';
 import { getClickhouse } from './clickhouse';
 import { takePage } from './keyset-page';
 import { getFlagClearHolds, type FlagClearHoldLeg } from './csam-flag-clear';
@@ -93,6 +94,7 @@ export async function getImageReviewQueue({
   userId,
   modelId,
   capturesOnly,
+  secondReview,
   cursor,
   limit,
 }: {
@@ -106,6 +108,8 @@ export async function getImageReviewQueue({
   modelId?: number | 'none';
   /** Feedback page captures only. */
   capturesOnly?: boolean;
+  /** Only the images marked for a second reviewer, or none of them; left out, both. */
+  secondReview?: 'only' | 'none';
   cursor?: number;
   limit: number;
 }): Promise<{ items: ImageReviewItem[]; nextCursor?: number }> {
@@ -194,6 +198,13 @@ export async function getImageReviewQueue({
       qb.where(modelId === 'none' ? NO_MODEL_RESOURCE : madeWithModel(modelId!))
     )
     .$if(!!capturesOnly, (qb) => qb.where('i.userId', '=', FEEDBACK_CAPTURE_OWNER_ID))
+    .$if(!!secondReview, (qb) =>
+      qb.where(
+        secondReview === 'only'
+          ? sql<boolean>`i.id IN ${secondReviewIdsSql}`
+          : sql<boolean>`i.id NOT IN ${secondReviewIdsSql}`
+      )
+    )
     .$if(setAside != null, (qb) => qb.where(sql<boolean>`not ${setAsideCounts('i', setAside!)}`))
     .$if(cursor != null, (qb) => qb.where('i.id', '<', cursor!))
     .orderBy('i.id', 'desc')

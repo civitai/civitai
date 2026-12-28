@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { IMAGE_WRITE_TABLES_SQL, withholdImageSql } from '~/__tests__/pglite-image-writes';
+import { SECOND_REVIEW_KEY } from '@civitai/shared/minor-review-activity';
 import { imageMayLeaveSiteSql } from '~/server/common/image-visibility';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
@@ -26,16 +27,18 @@ beforeAll(async () => {
     ALTER TABLE "Image" ALTER "updatedAt" TYPE timestamp(3), ADD "tosViolation" boolean NOT NULL DEFAULT false;
     CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text,
       activity text, "entityId" int, details jsonb, credential text, "reviewBatchId" text,
-      "createdAt" timestamp(3) NOT NULL DEFAULT now());`);
+      "createdAt" timestamp(3) NOT NULL DEFAULT now());
+    CREATE TABLE IF NOT EXISTS "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);`);
   const raw = pgliteRaw(db);
   dbMock.dbWrite.$queryRaw.mockImplementation(raw.queryRaw as never);
+  dbMock.dbWrite.$executeRaw.mockImplementation(raw.executeRaw as never);
 });
 
 beforeEach(async () => {
   vi.clearAllMocks();
   order.length = 0;
   loggingMock.logToAxiom.mockImplementation(async () => void order.push('log'));
-  await db.exec(`DELETE FROM "Image"; DELETE FROM "ModActivity";
+  await db.exec(`DELETE FROM "Image"; DELETE FROM "ModActivity"; DELETE FROM "KeyValue";
     INSERT INTO "Image" (id, url, "nsfwLevel", "updatedAt")
     SELECT n, 'u' || n, 4, now() - interval '1 day' FROM generate_series(1, 5) n;`);
 });
@@ -44,6 +47,12 @@ const write = { dryRun: false, refresh };
 const reviewOf = async (id: number) =>
   (await db.query<{ r: string | null }>(`SELECT "needsReview" AS r FROM "Image" WHERE id = ${id}`))
     .rows[0].r;
+const markedIds = async () =>
+  (
+    await db.query<{ id: string }>(
+      `SELECT jsonb_object_keys(value) AS id FROM "KeyValue" WHERE key = '${SECOND_REVIEW_KEY}' ORDER BY 1`
+    )
+  ).rows.map((r) => Number(r.id));
 const publicIds = async () => {
   const { text, values } = imageMayLeaveSiteSql('i');
   return (
@@ -130,6 +139,37 @@ describe('holding images for review', () => {
     expect(images[0]).toEqual({ id: 1, nsfwLevel: 4, heldAt: expect.any(Number) });
     await releaseImages(images as never, write);
     expect(refresh.mock.calls).toEqual([[[1]], [[1]]]);
+  });
+});
+
+describe('the second reviewer mark', () => {
+  it('is added to the ones there by a hold, and only for the images it held', async () => {
+    await holdImages([1], write);
+    await db.exec(`UPDATE "Image" SET "needsReview" = 'tag' WHERE id = 3`);
+    await holdImages([2, 3], write);
+    expect(await markedIds()).toEqual([1, 2]);
+  });
+
+  it('goes with a release, and stays on an image the release skips', async () => {
+    const { images } = await holdImages([1, 2, 3], write);
+    await rule('setNsfwLevel', 2);
+    await releaseImages(images.slice(0, 2) as never, write);
+    expect(await markedIds()).toEqual([2, 3]);
+  });
+
+  it('is not written on a dry run', async () => {
+    await holdImages([1], { dryRun: true, refresh });
+    expect(await markedIds()).toEqual([]);
+    const { images } = await holdImages([1], write);
+    await releaseImages(images as never, { dryRun: true, refresh });
+    expect(await markedIds()).toEqual([1]);
+  });
+
+  it('is written inside the transaction that holds the image', async () => {
+    dbMock.dbWrite.$transaction.mockClear();
+    const { images } = await holdImages([1], write);
+    await releaseImages(images as never, write);
+    expect(dbMock.dbWrite.$transaction).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -4,6 +4,7 @@ import {
   MINOR_REVIEW_QUEUE,
   minorClearedSql,
   minorKeptSql,
+  SECOND_REVIEW_KEY,
   standingMinorClearSql,
 } from '@civitai/shared/minor-review-activity';
 import { notWithheldTargetSql } from '@civitai/shared/retracted-media-tier';
@@ -23,6 +24,9 @@ import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
  *   POST /api/admin/temp/image-review-hold   (Authorization: Bearer $WEBHOOK_TOKEN)
  *   { "action": "hold", "ids": [1, 2], "dryRun": false }
  *   { "action": "release", "images": [<entries a hold returned>], "dryRun": false }
+ *
+ * A held image is marked for a second reviewer in the same transaction (`SECOND_REVIEW_KEY`, read by
+ * the moderator app's queue), and a release takes the mark off.
  *
  * `dryRun` defaults to true and reports what a write would match. Every image not written is in
  * `skipped`. No ModActivity row is written: the site reads those as a moderator's rulings.
@@ -75,8 +79,8 @@ const holdableSql = (ids: number[]) => Prisma.sql`
 
 /**
  * The row is still as the hold wrote it: a later hold or edit moves `updatedAt`, and a re-rating by
- * tags, which can set the same review flag, moves only `nsfwLevel`. Any later moderator or owner
- * action skips it too; a row for a media view is not one.
+ * tags, which can set the same review flag, moves only `nsfwLevel`. A later ModActivity row skips it
+ * too, except one that only records a media view (it carries a credential or a review batch).
  */
 const releasableSql = (images: HeldImage[]) => Prisma.sql`
   "Image".id = ANY(${images.map((i) => i.id)}::int[])
@@ -107,11 +111,20 @@ export async function holdImages(ids: number[], { dryRun, refresh = refreshImage
     return report(ids, rows, dryRun);
   }
   // Whole milliseconds: the release compares the stored value with the one returned here.
-  const rows = await dbWrite.$queryRaw<HeldImage[]>`
-    UPDATE "Image"
-    SET "needsReview" = ${MINOR_REVIEW_QUEUE}, "updatedAt" = date_trunc('milliseconds', now())
-    WHERE ${where}
-    RETURNING "Image".id, "Image"."nsfwLevel", ${heldAtSql} AS "heldAt"`;
+  const rows = await dbWrite.$transaction(async (tx) => {
+    const held = await tx.$queryRaw<HeldImage[]>`
+      UPDATE "Image"
+      SET "needsReview" = ${MINOR_REVIEW_QUEUE}, "updatedAt" = date_trunc('milliseconds', now())
+      WHERE ${where}
+      RETURNING "Image".id, "Image"."nsfwLevel", ${heldAtSql} AS "heldAt"`;
+    if (held.length)
+      await tx.$executeRaw`
+        INSERT INTO "KeyValue" (key, value)
+        SELECT ${SECOND_REVIEW_KEY}, jsonb_object_agg(id::text, true)
+        FROM unnest(${held.map((i) => i.id)}::int[]) id
+        ON CONFLICT (key) DO UPDATE SET value = "KeyValue".value || EXCLUDED.value`;
+    return held;
+  });
   return afterWrite('hold', report(ids, rows, dryRun), refresh);
 }
 
@@ -125,10 +138,17 @@ export async function releaseImages(
   const rows = dryRun
     ? await dbWrite.$queryRaw<{ id: number }[]>`
         SELECT "Image".id FROM "Image" WHERE ${where}`
-    : await dbWrite.$queryRaw<{ id: number }[]>`
-        UPDATE "Image" SET "needsReview" = NULL, "updatedAt" = now()
-        WHERE ${where}
-        RETURNING "Image".id`;
+    : await dbWrite.$transaction(async (tx) => {
+        const released = await tx.$queryRaw<{ id: number }[]>`
+          UPDATE "Image" SET "needsReview" = NULL, "updatedAt" = now()
+          WHERE ${where}
+          RETURNING "Image".id`;
+        if (released.length)
+          await tx.$executeRaw`
+            UPDATE "KeyValue" SET value = value - ${released.map((i) => String(i.id))}::text[]
+            WHERE key = ${SECOND_REVIEW_KEY}`;
+        return released;
+      });
   const result = report(ids, rows, dryRun);
   return dryRun ? result : afterWrite('release', result, refresh);
 }
@@ -155,8 +175,8 @@ async function afterWrite<T extends { images: { id: number }[]; skipped: number[
 
 /**
  * The refreshes a minor flag write needs are the ones a change of hold needs: the image, post,
- * profile picture and home block caches, and the documents showing the image. The image's own
- * search entry follows its database row.
+ * profile picture and home block caches, and the documents showing the image. The second call adds the
+ * songs search. The image's own search entry follows its database row.
  */
 async function refreshImages(ids: number[]) {
   await afterImagesFlagWritten({ ids, flag: 'minor' });
