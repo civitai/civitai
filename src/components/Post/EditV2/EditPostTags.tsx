@@ -174,13 +174,11 @@ export type TagPickerProps = {
   tags: TagProps[];
   onAdd: (tag: TagProps) => void;
   autosuggest?: boolean;
-  /** Leaves out suggestions the caller would refuse. */
-  accepts?: (name: string) => boolean;
 };
 
 /** The "+ Tag" chip with its trending/recommended dropdown. Controlled: the caller owns the tag
  *  list and whatever persisting a pick means. */
-export function TagPicker({ tags, onAdd: handleAddTag, autosuggest, accepts }: TagPickerProps) {
+export function TagPicker({ tags, onAdd: handleAddTag, autosuggest }: TagPickerProps) {
   const colorScheme = useComputedColorScheme('dark');
 
   const [active, setActive] = useState<number>();
@@ -194,7 +192,7 @@ export function TagPicker({ tags, onAdd: handleAddTag, autosuggest, accepts }: T
   const browsingLevel = useBrowsingLevelDebounced();
   const { data, isFetching } = trpc.post.getTags.useQuery(
     { query: debounced, nsfwLevel: browsingLevel },
-    { placeholderData: keepPreviousData }
+    { placeholderData: keepPreviousData, enabled: !!autosuggest }
   );
 
   useEffect(() => {
@@ -204,11 +202,8 @@ export function TagPicker({ tags, onAdd: handleAddTag, autosuggest, accepts }: T
   const label = query.length > 1 ? 'Recommended' : 'Trending';
 
   const filteredData = useMemo(
-    () =>
-      data?.filter(
-        (x) => !tags.some((tag) => tag.name === x.name) && (!accepts || accepts(x.name))
-      ) ?? [],
-    [data, tags, accepts]
+    () => data?.filter((x) => !tags.some((tag) => tag.name === x.name)) ?? [],
+    [data, tags]
   );
 
   const handleUp = useCallback(() => {
@@ -271,13 +266,26 @@ export function TagPicker({ tags, onAdd: handleAddTag, autosuggest, accepts }: T
         style={{ minHeight: 32, display: 'flex', alignItems: 'center', cursor: 'pointer' }}
       >
         {!editing ? (
-          <Group gap={4} data-tour="post:tag">
+          // On the group: Alert always sets its own role.
+          <Group
+            gap={4}
+            data-tour="post:tag"
+            role="button"
+            tabIndex={0}
+            aria-label="Add tag"
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' && e.key !== ' ') return;
+              e.preventDefault();
+              setEditing(true);
+            }}
+          >
             <IconPlus size={16} />
             <Text>Tag</Text>
           </Group>
         ) : (
           <TextInput
             ref={setControl}
+            aria-label="Tag name"
             variant="unstyled"
             value={query}
             onChange={(e) => setQuery(e.target.value)}

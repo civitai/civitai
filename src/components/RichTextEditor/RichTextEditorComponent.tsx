@@ -58,6 +58,7 @@ import {
 } from '~/components/RichTextEditor/InsertSpoilerControl';
 
 import { CleanPaste } from '~/components/RichTextEditor/article-tools/clean-paste';
+import { useArticleToolLabels } from '~/components/RichTextEditor/article-tools/article-tool-labels';
 import { withRemoveButton } from '~/components/RichTextEditor/article-tools/removable-embed';
 
 const ArticleToolbar = dynamic(() =>
@@ -168,6 +169,7 @@ export function RichTextEditor({
   articleTools = false,
   ...props
 }: Props) {
+  const articleToolLabels = useArticleToolLabels();
   const addHeading = includeControls.includes('heading');
   const addFormatting = includeControls.includes('formatting');
   const addColors = addFormatting && includeControls.includes('colors');
@@ -493,6 +495,7 @@ export function RichTextEditor({
       >
         <RTE
           {...props}
+          {...(articleTools && { labels: articleToolLabels })}
           editor={editor}
           id={id}
           classNames={{

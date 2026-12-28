@@ -51,7 +51,10 @@ describe('keyboard use of the article edit form', () => {
       );
     }
     renderWithTrpcWire(<Harness />, { viewer, flags: {} });
-    await userEvent.click(page.getByText('Tag', { exact: true }));
+    const add = page.getByRole('button', { name: 'Add tag' });
+    await expect.element(add).toBeVisible();
+    (add.element() as HTMLElement).focus();
+    await userEvent.keyboard('{Enter}');
     await userEvent.keyboard('robots{Shift>}{Enter}{/Shift}');
     await expect.element(page.getByText('robots')).toBeVisible();
     expect(document.querySelector('form form')).toBeNull();

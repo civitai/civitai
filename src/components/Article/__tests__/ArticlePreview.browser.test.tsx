@@ -17,7 +17,7 @@ test('🔴 previews what is not saved yet, and a link in it does not leave the p
         author: { id: 1, username: 'author' },
         title: 'Not saved',
         content:
-          '<div data-type="callout" data-kind="tip"><p>a tip</p></div><p><a href="#left-the-page">a link</a></p>',
+          '<div data-type="callout" data-kind="tip"><p>a tip</p></div><div data-type="columns"><div data-type="column"><p>one</p></div><div data-type="column"><p>two</p></div></div><p><a href="#left-the-page">a link</a></p>',
         tags: ['robots'],
         attachments: [],
         isOfficial: false,
@@ -33,4 +33,14 @@ test('🔴 previews what is not saved yet, and a link in it does not leave the p
 
   await userEvent.click(page.getByText('a link'));
   expect(window.location.hash).toBe('');
+
+  // The phone view is a narrow frame on this wide screen, and still gets the phone layout.
+  const flow = () =>
+    getComputedStyle(document.querySelector('article [data-type="columns"]')!).gridAutoFlow;
+  expect(flow()).toBe('column');
+  await userEvent.click(page.getByText('Phone', { exact: true }));
+  await expect.poll(flow).toBe('row');
+
+  await userEvent.click(page.getByRole('button', { name: 'Close preview' }));
+  await expect.element(page.getByRole('button', { name: 'Preview as a reader' })).toHaveFocus();
 });

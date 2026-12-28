@@ -13,7 +13,7 @@ import { NodeSelection } from '@tiptap/pm/state';
 import type { Editor } from '@tiptap/react';
 import { useEditorState } from '@tiptap/react';
 import { BubbleMenu } from '@tiptap/react/menus';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ImageAlign, ImageWidth } from '~/shared/tiptap/image-width';
 import { parseImageAlign, parseImageWidth, snapImageWidth } from '~/shared/tiptap/image-width';
 import classes from './RichTextEditorComponent.module.scss';
@@ -55,6 +55,22 @@ export function ImageSizeMenu({ editor }: { editor: Editor }) {
       parseImageWidth(editor ? getSelectedImage(editor.state)?.attrs.size : null),
   });
 
+  // The menu is not next to the image in the page's tab order, so Tab from the image leads to it.
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab' || event.shiftKey || !getSelectedImage(editor.state)) return;
+      const control = menuRef.current?.querySelector<HTMLElement>('input:checked, button');
+      if (!control) return;
+      event.preventDefault();
+      event.stopPropagation();
+      control.focus();
+    };
+    const dom = editor.view.dom;
+    dom.addEventListener('keydown', onKeyDown, true);
+    return () => dom.removeEventListener('keydown', onKeyDown, true);
+  }, [editor]);
+
   const update = (attrs: Record<string, unknown>) => {
     const node = getSelectedImage(editor.state);
     if (!node) return;
@@ -75,7 +91,7 @@ export function ImageSizeMenu({ editor }: { editor: Editor }) {
       shouldShow={({ state }) => !!getSelectedImage(state)}
       className={classes.bubbleTooltip}
     >
-      <Group gap={4} wrap="nowrap">
+      <Group gap={4} wrap="nowrap" ref={menuRef}>
         <SegmentedControl
           size="xs"
           aria-label="Image alignment"
@@ -122,32 +138,36 @@ function ImageWidthInput({
   const [value, setValue] = useState<string | number>(Number(width ?? 100));
 
   const apply = () => {
+    // Untouched: an older 33% is not a step, and must not become 35% on a passing focus.
+    if (Number(value) === Number(width ?? 100)) return;
     const size = value === '' ? width : snapImageWidth(Number(value));
     setValue(Number(size ?? 100));
     if (size !== width) onChange(size);
   };
 
   return (
-    <NumberInput
-      size="xs"
-      w={72}
-      aria-label="Image width in percent"
-      suffix="%"
-      min={10}
-      max={100}
-      step={5}
-      allowDecimal={false}
-      allowNegative={false}
-      hideControls
-      value={value}
-      onChange={setValue}
-      onBlur={apply}
-      onKeyDown={(e) => {
-        if (e.key !== 'Enter') return;
-        // The editor sits in a form, which Enter would submit.
-        e.preventDefault();
-        apply();
-      }}
-    />
+    <Tooltip label="Width: 10 to 100%, in steps of 5" withinPortal>
+      <NumberInput
+        size="xs"
+        w={72}
+        aria-label="Image width in percent"
+        suffix="%"
+        min={10}
+        max={100}
+        step={5}
+        allowDecimal={false}
+        allowNegative={false}
+        hideControls
+        value={value}
+        onChange={setValue}
+        onBlur={apply}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter') return;
+          // The editor sits in a form, which Enter would submit.
+          e.preventDefault();
+          apply();
+        }}
+      />
+    </Tooltip>
   );
 }

@@ -58,6 +58,7 @@ export function SharedArticleView({ article }: { article: SharedArticle }) {
                 fallbackHtml={article.content}
                 imageGuard={{ images: article.contentImages, nsfwLevel: article.nsfwLevel }}
                 loopVideos
+                className="[overflow:clip]"
               />
             </article>
           )}

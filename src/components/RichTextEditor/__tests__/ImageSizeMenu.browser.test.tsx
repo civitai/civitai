@@ -101,6 +101,17 @@ describe('image placement menu', () => {
     await expect.poll(() => editor!.getHTML()).not.toContain('data-width');
   });
 
+  test('Tab from a selected image leads to its menu', async () => {
+    await mount(`<p>text <img src="${IMAGE}"></p>`);
+    selectFirst('image');
+    await expect.element(alignControl()).toBeVisible();
+    editor!.view.focus();
+    await userEvent.keyboard('{Tab}');
+    await expect
+      .poll(() => !!document.activeElement?.closest('[aria-label="Image alignment"]'))
+      .toBe(true);
+  });
+
   test.each([
     [
       'an uploaded image (edge-media)',

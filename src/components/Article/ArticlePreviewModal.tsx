@@ -29,6 +29,7 @@ import { NsfwLevel } from '~/server/common/enums';
 import type { ImageSchema } from '~/server/schema/image.schema';
 import type { ArticleGetAllRecord, ArticleGetById } from '~/server/services/article.service';
 import { tiptapExtensions } from '~/shared/tiptap/extensions';
+import { isRestrictedImage } from '~/shared/utils/restricted-image';
 import { ArticleStatus, MediaType } from '~/shared/utils/prisma/enums';
 import { formatDate } from '~/utils/date-helpers';
 import {
@@ -54,10 +55,13 @@ export type ArticlePreviewDraft = {
   isOfficial: boolean;
 };
 
-/** The image in the form: the saved one while it is still selected, else the new upload, unrated. */
+/**
+ * The image in the form as readers get it: the saved one while it is still selected, unless it is
+ * restricted, which only its owner and moderators see. Else the new upload, not rated yet.
+ */
 function shownImage(image: ImageSchema | null | undefined, saved: Image | null | undefined) {
   if (!image?.url) return undefined;
-  if (saved && image.url === saved.url) return saved;
+  if (saved && image.url === saved.url) return isRestrictedImage(saved) ? undefined : saved;
   return {
     id: image.id ?? 0,
     url: image.url,
@@ -69,20 +73,34 @@ function shownImage(image: ImageSchema | null | undefined, saved: Image | null |
   } as unknown as Image;
 }
 
+function isReveal(target: Element) {
+  const control = target.closest('button, [role="button"], video, audio');
+  return (
+    !!control &&
+    (control.matches(
+      'video, audio, .mantine-Accordion-control, [data-type="spoiler"], [data-type="spoiler"] > button, [aria-label="Show content"], [aria-label="Hide content"]'
+    ) ||
+      control.textContent?.trim() === 'Show')
+  );
+}
+
 type View = 'desktop' | 'phone' | 'card';
 
 export function ArticlePreviewModal({ draft }: { draft: ArticlePreviewDraft }) {
   const dialog = useDialogContext();
+  const features = useFeatureFlags();
   const small = useIsMobile({ type: 'media' });
   const [view, setView] = useState<View>(small ? 'phone' : 'desktop');
 
-  // A link would leave the page, and with it what is not saved yet. Contents links scroll instead.
-  const holdLinks = (event: MouseEvent<HTMLDivElement>) => {
-    const link = (event.target as Element).closest('a');
-    if (!link) return;
+  // Links would leave the page and lose what is not saved, and buttons such as Follow or a reaction
+  // would really act. Only what reveals or unfolds content works; contents links scroll.
+  const holdClicks = (event: MouseEvent<HTMLDivElement>) => {
+    const target = event.target as Element;
+    const link = target.closest('a');
+    if (!link && isReveal(target)) return;
     event.preventDefault();
     event.stopPropagation();
-    const hash = link.getAttribute('href')?.match(/^#(.+)/)?.[1];
+    const hash = link?.getAttribute('href')?.match(/^#(.+)/)?.[1];
     if (hash)
       event.currentTarget
         .querySelector(`#${CSS.escape(hash)}`)
@@ -90,9 +108,13 @@ export function ArticlePreviewModal({ draft }: { draft: ArticlePreviewDraft }) {
   };
 
   return (
-    <Modal {...dialog} fullScreen title="Preview">
-      <Stack gap="md">
-        <Group justify="center">
+    <Modal
+      {...dialog}
+      fullScreen
+      closeButtonProps={{ 'aria-label': 'Close preview' }}
+      title={
+        <Group gap="md">
+          <span>Preview</span>
           <SegmentedControl
             aria-label="Preview as"
             value={view}
@@ -104,25 +126,34 @@ export function ArticlePreviewModal({ draft }: { draft: ArticlePreviewDraft }) {
             ]}
           />
         </Group>
-        <div onClickCapture={holdLinks}>
-          {view === 'card' ? (
-            <PreviewCard draft={draft} />
-          ) : (
-            <ContainerProvider
-              key={view}
-              containerName="article-preview"
-              className={
-                view === 'phone'
-                  ? // Readers on a phone get no contents list; the site hides it by screen width.
-                    'mx-auto w-full max-w-[390px] rounded-md border border-solid border-gray-3 py-3 dark:border-dark-4 [&_.mantine-Accordion-item:has([data-toc-list])]:hidden'
-                  : undefined
-              }
-            >
-              <PreviewPage draft={draft} />
-            </ContainerProvider>
-          )}
-        </div>
-      </Stack>
+      }
+    >
+      {/* Looking at your own preview is not a view of anything in it. */}
+      <FixedFeatureFlagsProvider
+        flags={{ ...features, feedImpressions: false, liveMetrics: false }}
+      >
+        <Stack gap="md">
+          <div onClickCapture={holdClicks}>
+            {view === 'card' ? (
+              <PreviewCard draft={draft} />
+            ) : (
+              <ContainerProvider
+                key={view}
+                containerName="article-preview"
+                data-phone-preview={view === 'phone' || undefined}
+                className={
+                  view === 'phone'
+                    ? // Readers on a phone get no contents list; the site hides it by screen width.
+                      'mx-auto w-full max-w-[390px] rounded-md border border-solid border-gray-3 py-3 dark:border-dark-4 [&_.mantine-Accordion-item:has([data-toc-list])]:hidden'
+                    : undefined
+                }
+              >
+                <PreviewPage draft={draft} />
+              </ContainerProvider>
+            )}
+          </div>
+        </Stack>
+      </FixedFeatureFlagsProvider>
     </Modal>
   );
 }
@@ -189,8 +220,8 @@ function PreviewPage({ draft }: { draft: ArticlePreviewDraft }) {
             <RenderRichText
               content={content}
               fallbackHtml={draft.content}
-              // The guard's own markup sizes the media, so it is kept with nothing to cover.
-              imageGuard={{ images: [], nsfwLevel: NsfwLevel.PG }}
+              // An image added since the last save has no rating yet, so it shows uncovered.
+              imageGuard={{ images: article?.contentImages ?? [], nsfwLevel: NsfwLevel.PG }}
               loopVideos
               className={
                 features.articleTypography ? articleBodyClasses.articleBody : '[overflow:clip]'
@@ -218,7 +249,6 @@ function PreviewPage({ draft }: { draft: ArticlePreviewDraft }) {
 
 function PreviewCard({ draft }: { draft: ArticlePreviewDraft }) {
   const { article, author, title, category, isOfficial } = draft;
-  const features = useFeatureFlags();
   // Cards use the banner when there is no cover.
   const image =
     shownImage(draft.coverImage, article?.coverImage) ??
@@ -237,12 +267,9 @@ function PreviewCard({ draft }: { draft: ArticlePreviewDraft }) {
   } as unknown as ArticleGetAllRecord;
 
   return (
-    // Looking at your own preview is not a view of the card.
-    <FixedFeatureFlagsProvider flags={{ ...features, feedImpressions: false }}>
-      {/* React 18 has no `inert` prop, so it is set as an attribute. */}
-      <div className="mx-auto w-full max-w-80" {...({ inert: '' } as object)}>
-        <ArticleCard data={data} priority />
-      </div>
-    </FixedFeatureFlagsProvider>
+    // React 18 has no `inert` prop, so it is set as an attribute.
+    <div className="mx-auto w-full max-w-80" {...({ inert: '' } as object)}>
+      <ArticleCard data={data} priority />
+    </div>
   );
 }

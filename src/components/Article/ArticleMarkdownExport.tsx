@@ -7,11 +7,18 @@ import { slugitOr } from '~/utils/string-helpers';
 import { showErrorNotification } from '~/utils/notifications';
 
 /** Exports what is in the editor now, saved or not. */
-export function ArticleMarkdownExport({ title, content }: { title: string; content: string }) {
+export function ArticleMarkdownExport({
+  getTitle,
+  content,
+}: {
+  getTitle: () => string;
+  content: string;
+}) {
   const [loading, setLoading] = useState(false);
 
   const open = async () => {
     setLoading(true);
+    const title = getTitle();
     try {
       const { articleHtmlToMarkdown } = await import('./article-markdown');
       const markdown = articleHtmlToMarkdown(content, title);

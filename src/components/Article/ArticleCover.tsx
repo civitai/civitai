@@ -24,7 +24,8 @@ export function ArticleCover({
         <ImageGuard2 image={image} connectType="article" connectId={articleId}>
           {(safe) => (
             <div className="relative size-full">
-              <ImageGuard2.BlurToggle className="absolute left-2 top-2 z-10" />
+              {/* An image that is not saved yet has no rating to show. */}
+              {!!image.id && <ImageGuard2.BlurToggle className="absolute left-2 top-2 z-10" />}
               {!safe ? (
                 <div className="relative h-full overflow-hidden rounded-lg object-cover">
                   <MediaHash {...image} />

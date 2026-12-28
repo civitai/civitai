@@ -41,7 +41,13 @@ function renderEditor(value: string, articleTools = true) {
   );
   return () => onChange.mock.lastCall?.[0] ?? '';
 }
-const tool = (name: string) => page.getByRole('button', { name, exact: true }).first();
+// A name may carry its shortcut, such as "Bold (Ctrl+B)".
+const tool = (name: string) =>
+  page
+    .getByRole('button', {
+      name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( \\(.*\\))?$`),
+    })
+    .first();
 async function insert(name: string) {
   // Named after the box the cursor is in, such as "Insert: Note".
   await userEvent.click(page.getByRole('button', { name: /^Insert(: \w+)?$/ }).first());
@@ -115,6 +121,23 @@ describe('article toolbar', () => {
     await expect.poll(html).toContain('<table');
     expect(html().match(/<tr/g)).toHaveLength(2);
     expect(html().match(/<th/g)).toHaveLength(3);
+  });
+
+  test('a table gets its tools over it, and the toolbar stays as it was', async () => {
+    const html = renderEditor(
+      '<p>hello</p><table><tbody><tr><td><p>cell</p></td></tr></tbody></table>'
+    );
+    await userEvent.click(page.getByText('hello'));
+    const bar = page.getByRole('group', { name: 'Table tools' });
+    await expect.element(bar).not.toBeInTheDocument();
+    const toolbar = document.querySelector('.mantine-RichTextEditor-toolbar')!;
+    const buttons = toolbar.querySelectorAll('button').length;
+    await userEvent.click(page.getByText('cell'));
+    await userEvent.click(bar.getByRole('button', { name: 'Add row below' }));
+    await expect.poll(() => html().match(/<tr/g)?.length).toBe(2);
+    expect(toolbar.querySelectorAll('button')).toHaveLength(buttons);
+    await userEvent.click(bar.getByRole('button', { name: 'Remove table' }));
+    await expect.poll(html).not.toContain('<table');
   });
 
   test('types into new columns, and removing them keeps the text', async () => {

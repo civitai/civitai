@@ -207,10 +207,27 @@
 
   iframe {
     pointer-events: none;
+    // Or a dark page paints a white backdrop behind a see-through player.
+    color-scheme: normal;
   }
 }
 
 .sizedImages {
+  // The article editor draws these as the article page does.
+  :global(.ProseMirror) {
+    blockquote:not([data-variant='pull']) {
+      @include blocks.quote;
+    }
+
+    th {
+      @include blocks.table-header;
+    }
+
+    div[data-layout='images'] img {
+      border-radius: var(--mantine-radius-md);
+    }
+  }
+
   // A plain img is the selected node itself; an uploaded image sits inside its node view.
   img:global(.ProseMirror-selectednode),
   :global(.ProseMirror-selectednode) img {
@@ -234,6 +251,7 @@
   // Remove border from iframes
   iframe {
     border: none;
+    color-scheme: normal;
   }
 
   // Code block styling

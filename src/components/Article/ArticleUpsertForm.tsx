@@ -168,7 +168,7 @@ export function ArticleUpsertForm({ article }: Props) {
       (name !== 'coverImage' && name !== 'bannerImage') ||
       !persistedValueLostIdentity(storedValue, currentValue),
   });
-  const [userNsfwLevel, content, title] = form.watch(['userNsfwLevel', 'content', 'title']);
+  const [userNsfwLevel, content] = form.watch(['userNsfwLevel', 'content']);
   const [watchedCover, watchedBanner] = form.watch(['coverImage', 'bannerImage']);
   // The saved image, while it is still selected: its owner and moderators see it, its readers don't.
   const isSavedRestricted = (
@@ -511,7 +511,7 @@ export function ArticleUpsertForm({ article }: Props) {
                     }
                   : undefined
               }
-              className="hidden @sm:flex"
+              className={facelift ? undefined : 'hidden @sm:flex'}
             />
             {eventCard && <ArticleEditEventCard {...eventCard} />}
             <ModeratorTabs
@@ -564,6 +564,7 @@ export function ArticleUpsertForm({ article }: Props) {
                         size="xs"
                         variant="outline"
                         color="gray"
+                        aria-label="About maturity levels"
                         onClick={openBrowsingLevelGuide}
                       >
                         <IconQuestionMark size={18} />
@@ -698,7 +699,12 @@ export function ArticleUpsertForm({ article }: Props) {
                   label={
                     <Group gap={4} wrap="nowrap">
                       <Input.Label required>Category</Input.Label>
-                      <InfoPopover type="hover" size="xs" iconProps={{ size: 14 }}>
+                      <InfoPopover
+                        type="hover"
+                        size="xs"
+                        iconProps={{ size: 14 }}
+                        buttonProps={{ 'aria-label': 'About categories' }}
+                      >
                         <Text>
                           Categories determine what kind of article you&apos;re making. Selecting a
                           category that&apos;s the closest match to your subject helps users find
@@ -739,7 +745,12 @@ export function ArticleUpsertForm({ article }: Props) {
                   label={
                     <Group gap={4} wrap="nowrap">
                       <Input.Label>Attachments</Input.Label>
-                      <InfoPopover type="hover" size="xs" iconProps={{ size: 14 }}>
+                      <InfoPopover
+                        type="hover"
+                        size="xs"
+                        iconProps={{ size: 14 }}
+                        buttonProps={{ 'aria-label': 'About attachments' }}
+                      >
                         <Text>
                           Attachments may be additional context for your article, training data, or
                           larger files that don&apos;t make sense to post as a model
@@ -799,35 +810,40 @@ export function ArticleUpsertForm({ article }: Props) {
                 )}
               {facelift && (
                 <SettingsCard>
-                  <ArticleMarkdownExport title={title as string} content={content as string} />
+                  <ArticleMarkdownExport
+                    getTitle={() => (form.getValues('title') as string) ?? ''}
+                    content={content as string}
+                  />
                 </SettingsCard>
               )}
             </ModeratorTabs>
-            <ActionButtons
-              article={article}
-              currentContent={content as string}
-              getPreview={getPreview}
-              saveButtonProps={{
-                loading: upsertArticleMutation.isPending && !publishing,
-                disabled: upsertArticleMutation.isPending || !features.canWrite,
-                onClick: () => setPublishing(false),
-              }}
-              publishButtonProps={{
-                loading: upsertArticleMutation.isPending && publishing,
-                disabled: upsertArticleMutation.isPending || !features.canWrite,
-                onClick: () => setPublishing(true),
-              }}
-              scheduleProps={
-                features.articleScheduling
-                  ? {
-                      disabled: upsertArticleMutation.isPending || !features.canWrite,
-                      onSchedule: handleSchedule,
-                      onCancelSchedule: handleCancelSchedule,
-                    }
-                  : undefined
-              }
-              className="@sm:hidden"
-            />
+            {!facelift && (
+              <ActionButtons
+                article={article}
+                currentContent={content as string}
+                getPreview={getPreview}
+                saveButtonProps={{
+                  loading: upsertArticleMutation.isPending && !publishing,
+                  disabled: upsertArticleMutation.isPending || !features.canWrite,
+                  onClick: () => setPublishing(false),
+                }}
+                publishButtonProps={{
+                  loading: upsertArticleMutation.isPending && publishing,
+                  disabled: upsertArticleMutation.isPending || !features.canWrite,
+                  onClick: () => setPublishing(true),
+                }}
+                scheduleProps={
+                  features.articleScheduling
+                    ? {
+                        disabled: upsertArticleMutation.isPending || !features.canWrite,
+                        onSchedule: handleSchedule,
+                        onCancelSchedule: handleCancelSchedule,
+                      }
+                    : undefined
+                }
+                className="@sm:hidden"
+              />
+            )}
           </Stack>
         </ContainerGrid2.Col>
       </ContainerGrid2>

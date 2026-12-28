@@ -10,10 +10,7 @@ import {
   IconBrandYoutube,
   IconBulb,
   IconColumns2,
-  IconColumnInsertRight,
-  IconColumnRemove,
   IconColumns3,
-  IconColumnsOff,
   IconHighlight,
   IconIndentDecrease,
   IconIndentIncrease,
@@ -25,12 +22,8 @@ import {
   IconListCheck,
   IconPhoto,
   IconPlus,
-  IconRowInsertBottom,
-  IconRowRemove,
   IconSubscript,
   IconSuperscript,
-  IconTableOff,
-  IconTableRow,
   IconSeparatorHorizontal,
 } from '@tabler/icons-react';
 import type { Editor } from '@tiptap/core';
@@ -51,6 +44,9 @@ import { constants } from '~/server/common/constants';
 import type { CalloutKind, LineSpacing } from '~/shared/tiptap/article-block-values';
 import { changeIndent, setParagraphStyle, toggleQuote } from '~/shared/tiptap/article-blocks';
 import type { MediaType } from '~/shared/utils/prisma/enums';
+import { shortcutKeys } from './article-tool-labels';
+import type { BlockTool } from './BlockBar';
+import { BlockBar, columnTools, TABLE_TOOLS } from './BlockBar';
 import type { Choice } from './ToolControls';
 import {
   ChoiceMenu,
@@ -152,7 +148,7 @@ export function ArticleToolbar({
   const isMac = ['macos', 'ios'].includes(useOs());
   const [showAll, setShowAll] = useState(false);
 
-  const keys = (shortcut: string) => shortcut.replace('Mod', isMac ? 'Cmd' : 'Ctrl');
+  const keys = (shortcut: string) => shortcutKeys(shortcut, isMac);
   const isActive = (name: string, attributes?: Record<string, unknown>) =>
     !!editor?.isActive(name, attributes);
   const button = (
@@ -283,7 +279,6 @@ export function ArticleToolbar({
 
   const inTable = isActive('table');
   const inColumns = isActive('columns');
-  const inRow = isActive('columns', { layout: 'images' });
   const insertColumns = (count: number) =>
     editor
       ?.chain()
@@ -326,6 +321,13 @@ export function ArticleToolbar({
   const listed = (choices: Choice[]): Tool[] =>
     choices.map(({ label, icon, active, disabled, run }) => ({
       ...button(label, icon, run, { active, disabled }),
+      place: 'item',
+    }));
+
+  // Over the block itself (BlockBar), so here they are only in the list.
+  const blockTools = (tools: BlockTool[]): Tool[] =>
+    tools.map(({ label, Icon, run }) => ({
+      ...button(label, <Icon size={16} stroke={1.5} />, run),
       place: 'item',
     }));
 
@@ -452,14 +454,18 @@ export function ArticleToolbar({
     {
       name: 'Links',
       tools: [
-        { label: 'Link', quick: true, control: <RTE.Link /> },
+        { label: 'Link', shortcut: 'Mod+K', quick: true, control: <RTE.Link /> },
         { label: 'Remove link', control: <RTE.Unlink /> },
       ],
     },
     {
       name: 'Media',
       tools: [
-        { label: 'Image or video', quick: true, control: <InsertImageControl accepts={accepts} /> },
+        {
+          label: 'Image or video',
+          quick: true,
+          control: <InsertImageControl accepts={accepts} label="Image or video" />,
+        },
         button('Images side by side', <IconLibraryPhoto size={16} stroke={1.5} />, insertImageRow, {
           disabled: inColumns,
         }),
@@ -486,16 +492,7 @@ export function ArticleToolbar({
           ),
         },
         ...listed(columnChoices),
-        ...(inColumns
-          ? [
-              button(
-                inRow ? 'Remove row, keep images' : 'Remove columns, keep content',
-                <IconColumnsOff size={16} stroke={1.5} />,
-                (e) => e.chain().focus().unsetColumns().run(),
-                { quick: true }
-              ),
-            ]
-          : []),
+        ...(editor && inColumns ? blockTools(columnTools(editor)) : []),
         {
           label: 'Insert',
           place: 'menu',
@@ -517,46 +514,7 @@ export function ArticleToolbar({
     },
     {
       name: 'This table',
-      tools: inTable
-        ? [
-            button(
-              'Add row below',
-              <IconRowInsertBottom size={16} stroke={1.5} />,
-              (e) => e.chain().focus().addRowAfter().run(),
-              { quick: true }
-            ),
-            button(
-              'Add column after',
-              <IconColumnInsertRight size={16} stroke={1.5} />,
-              (e) => e.chain().focus().addColumnAfter().run(),
-              { quick: true }
-            ),
-            button(
-              'Delete row',
-              <IconRowRemove size={16} stroke={1.5} />,
-              (e) => e.chain().focus().deleteRow().run(),
-              { quick: true }
-            ),
-            button(
-              'Delete column',
-              <IconColumnRemove size={16} stroke={1.5} />,
-              (e) => e.chain().focus().deleteColumn().run(),
-              { quick: true }
-            ),
-            button(
-              'Toggle header row',
-              <IconTableRow size={16} stroke={1.5} />,
-              (e) => e.chain().focus().toggleHeaderRow().run(),
-              { quick: true }
-            ),
-            button(
-              'Delete table',
-              <IconTableOff size={16} stroke={1.5} />,
-              (e) => e.chain().focus().deleteTable().run(),
-              { quick: true }
-            ),
-          ]
-        : [],
+      tools: inTable ? blockTools(TABLE_TOOLS) : [],
     },
     {
       name: 'Spoilers',
@@ -634,6 +592,7 @@ export function ArticleToolbar({
           </div>
         </div>
       )}
+      {editor && <BlockBar editor={editor} />}
     </RTE.Toolbar>
   );
 }
