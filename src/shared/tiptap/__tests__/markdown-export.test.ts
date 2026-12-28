@@ -54,4 +54,14 @@ describe('docToMarkdown', () => {
       )
     ).toMatch(/^my \*\*words\*\*\n\n.*youtube\.com\/embed\/abc/);
   });
+
+  it('writes uploaded images and videos', () => {
+    const image = '4f1c1f0e-1111-4222-8333-444455556666';
+    const video = '5f1c1f0e-1111-4222-8333-444455556666';
+    const markdown = toMarkdown(
+      `<p><edge-media url="${image}" type="image" filename="a.png"></edge-media></p><p><edge-media url="${video}" type="video" filename="b.mp4"></edge-media></p>`
+    );
+    expect(markdown).toMatch(new RegExp(`!\\[[^\\]]*\\]\\([^)]*${image}`));
+    expect(markdown).toContain(video);
+  });
 });

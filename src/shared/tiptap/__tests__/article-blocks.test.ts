@@ -22,6 +22,12 @@ describe('article blocks, from the editor to the reader', () => {
   it.each([
     ['heading 4', '<h4 id="a">a</h4>', 'heading', { level: 4 }],
     ['justify', '<p style="text-align:justify">a</p>', 'paragraph', { textAlign: 'justify' }],
+    [
+      'a justified heading 4',
+      '<h4 id="a" style="text-align:justify">a</h4>',
+      'heading',
+      { level: 4, textAlign: 'justify' },
+    ],
     ['lead', '<p data-variant="lead">a</p>', 'paragraph', { variant: 'lead' }],
     ['small print', '<p data-variant="small">a</p>', 'paragraph', { variant: 'small' }],
     ['caption', '<p data-variant="caption">a</p>', 'paragraph', { variant: 'caption' }],

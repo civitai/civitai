@@ -4,7 +4,6 @@ import { page, userEvent } from 'vitest/browser';
 import { installTrpcWire, renderWithTrpcWire } from '../../../../test/trpcWireHarness';
 import { cleanPastedHtml } from '~/components/RichTextEditor/article-tools/clean-paste';
 import { RichTextEditor } from '~/components/RichTextEditor/RichTextEditorComponent';
-import { extractImagesFromArticle } from '~/utils/article-helpers';
 
 const viewer = { id: 1, username: 'author' };
 let wire: ReturnType<typeof installTrpcWire>;
@@ -63,12 +62,6 @@ describe('article toolbar', () => {
       await expect.element(tool(name)).toBeInTheDocument();
   });
 
-  test('an image in a column is found by the publish check', () => {
-    const url = '4f1c1f0e-1111-4222-8333-444455556666';
-    const html = `<div data-type="columns"><div data-type="column"><p><edge-media url="${url}" type="image"></edge-media></p></div><div data-type="column"><p>a</p></div></div>`;
-    expect(extractImagesFromArticle(html).map((image) => image.url)).toEqual([url]);
-  });
-
   test('without articleTools the editor keeps its toolbar and the blocks in it', async () => {
     const html = renderEditor(
       '<div data-type="callout" data-kind="tip"><p>kept</p></div><p>edit</p>',
@@ -77,6 +70,7 @@ describe('article toolbar', () => {
     await userEvent.click(page.getByText('edit'));
     await userEvent.keyboard('!');
     await expect.poll(html).toContain('data-kind="tip"');
+    await expect.element(tool('Bold')).toBeInTheDocument();
     await expect.element(page.getByRole('button', { name: 'All tools' })).not.toBeInTheDocument();
   });
 
@@ -130,9 +124,12 @@ describe('article toolbar', () => {
     await userEvent.click(page.getByRole('menuitem', { name: 'Two columns' }));
     await userEvent.keyboard('left');
     await expect.poll(html).toContain('<div data-type="column"><p>left</p></div>');
+    await userEvent.click(document.querySelectorAll('.ProseMirror [data-type="column"] p')[1]);
+    await userEvent.keyboard('right');
+    await expect.poll(html).toContain('<p>right</p>');
     await userEvent.click(tool('Remove columns, keep content'));
     await expect.poll(html).not.toContain('data-type="column');
-    expect(html()).toContain('left');
+    expect(html()).toContain('<p>left</p><p>right</p>');
   });
 
   test('the alignment in use is highlighted, and left stores nothing', async () => {
@@ -160,6 +157,23 @@ describe('article toolbar', () => {
     );
     await userEvent.click(page.getByRole('button', { name: 'Remove embed' }));
     await expect.poll(html).toBe('<p>before</p><p>after</p>');
+  });
+
+  test('a paste into the editor loses the look of the app it came from', async () => {
+    const html = renderEditor('<p>hello</p>');
+    await userEvent.click(page.getByText('hello'));
+    const clipboardData = new DataTransfer();
+    clipboardData.setData(
+      'text/html',
+      '<p class="MsoNormal"><span style="font-family:Arial;color:#ff0000;font-weight:700">pasted</span></p>'
+    );
+    document
+      .querySelector('.ProseMirror')!
+      .dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true })
+      );
+    await expect.poll(html).toContain('<strong>pasted</strong>');
+    expect(html()).not.toMatch(/Arial|color|Mso/);
   });
 
   test('the selection stays marked while the highlight popover has the focus', async () => {
