@@ -66,6 +66,7 @@ import {
 import type { GenerationResourceValue } from '~/shared/types/generation.types';
 import { capsAsPrivateGeneration } from '~/shared/utils/resource.utils';
 import { type WorkflowData } from '~/server/services/orchestrator';
+import { trpc } from '~/utils/trpc';
 import {
   orchestratorCompletedStatuses,
   orchestratorPendingStatuses,
@@ -881,6 +882,7 @@ function SubmitBlockedImagesForReviewButton({
 }) {
   const currentUser = useCurrentUser();
   const disputes = useGenerationDisputesContext();
+  const noteReviewRequest = trpc.orchestrator.noteBlockedReviewRequest.useMutation();
   if (!request.blockedCount || !currentUser?.username) return null;
 
   const action = blockedOutputsAction(request, disputes);
@@ -908,6 +910,14 @@ function SubmitBlockedImagesForReviewButton({
     : songPromptOf(request.params as Record<string, unknown>).text ?? '';
   const negativePrompt = hideDetails ? '' : (request.params?.negativePrompt as string) ?? '';
 
+  // Middle-click opens the form too; a context-menu "open in new tab" is not counted.
+  const noteReviewOpen = () =>
+    noteReviewRequest.mutate({
+      workflowId: request.id,
+      createdAt: request.createdAt,
+      blockedReasons: request.blockedReasons,
+    });
+
   return (
     <ButtonTooltip {...tooltipProps} label="Submit blocked images for review">
       <LegacyActionIcon
@@ -917,6 +927,8 @@ function SubmitBlockedImagesForReviewButton({
         p={4}
         radius={0}
         color="orange"
+        onClick={noteReviewOpen}
+        onAuxClick={noteReviewOpen}
         href={`https://forms.clickup.com/8459928/f/825mr-9671/KRFFR2BFKJCROV3B8Q?Civitai%20Username=${encodeURIComponent(
           currentUser.username
         )}&Prompt=${encodeURIComponent(prompt)}&Negative%20Prompt=${encodeURIComponent(

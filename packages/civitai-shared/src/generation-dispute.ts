@@ -70,6 +70,22 @@ export function disputableOutputs<
     : { ok: false, reason: 'nothingDisputable' };
 }
 
+/**
+ * What a dispute of a request with these block reasons would be: the filing rule (window, then
+ * `disputableOutputs`), for callers that hold only the reasons.
+ */
+export function disputeOutcome(
+  createdAt: Date | string,
+  blockedReasons: readonly string[],
+  now: Date = new Date()
+): 'disputable' | 'childSafety' | 'nothingDisputable' | 'windowClosed' {
+  if (!withinDisputeWindow(createdAt, now)) return 'windowClosed';
+  const covered = disputableOutputs(
+    blockedReasons.map((blockedReason, i) => ({ id: String(i), blockedReason }))
+  );
+  return covered.ok ? 'disputable' : covered.reason;
+}
+
 /** Whether a request made at `createdAt` is still inside the dispute window at `now`. */
 export const withinDisputeWindow = (createdAt: Date | string, now: Date = new Date()): boolean => {
   const made = new Date(createdAt).getTime();

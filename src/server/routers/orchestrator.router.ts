@@ -81,6 +81,7 @@ import {
   GENERATION_DISPUTE_STATE_MAX_IDS,
 } from '@civitai/shared/generation-dispute';
 import {
+  blockedReviewDemand,
   fileGenerationDispute,
   getGenerationDisputeRevocation,
   getGenerationDisputeStates,
@@ -551,6 +552,21 @@ export const orchestratorRouter = router({
         }
       )
     ),
+  /** The owner opened the old external review form for a blocked request: logged as dispute demand. */
+  noteBlockedReviewRequest: protectedProcedure
+    .meta({ requiredScope: TokenScope.AIServicesWrite })
+    .input(
+      z.object({
+        workflowId: z.string().min(1).max(128),
+        createdAt: z.coerce.date(),
+        blockedReasons: z.array(z.string().max(64)).max(GENERATION_DISPUTE_STATE_MAX_IDS),
+      })
+    )
+    .use(rateLimit({ limit: 30, period: 60 * 60 }))
+    .mutation(({ ctx, input }) => {
+      const demand = blockedReviewDemand({ userId: ctx.user.id, ...input });
+      if (demand) logToAxiom(demand);
+    }),
   /**
    * The owner's disputes among these requests, whether they are turned off, and the disputes left
    * today (from the bucket that enforces the cap). Nothing with the flag off. The client asks only

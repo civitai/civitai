@@ -184,8 +184,9 @@ The orchestrator owner adds items 1–3. Item 4 is a product decision they cost.
 4. **Retention.** Answered: the orchestrator keeps requests and their outputs 30 days (the project
    lead, December 2026). The dispute window is the policy's 6 months capped by it, so 30 days, and the
    queue lists the soonest-expiring disputes first, each with when its request expires.
-5. **Volume.** Blocked outputs per day by reason are **unmeasured**: ClickHouse and the replica were
-   not reachable while writing this. That number sets the cap and the queue's depth.
+5. **Volume.** Disputable blocked requests per day are still **unmeasured** (that number sets the cap
+   and the queue's depth). A lower bound is now logged: opens of the old review form, in "How it
+   ships" → Measured gate.
 
 ## Slice (a): request view (read-only)
 
@@ -484,7 +485,25 @@ Studio page grants and permissions are given by the moderation lead.
 
 **Measured gate before the flag targets anyone beyond moderators:** disputable blocked requests per day
 and their peak hour (ClickHouse, or the orchestrator owner). The cap of 3 and the queue's depth rest on
-that number.
+that number, and it is **still open**. What exists:
+
+- **Filings.** Moderators-only, almost nothing is filed (none on prod by 2026-12-28), so filings cannot
+  size the gate. Re-check them with
+  `SELECT "createdAt"::date, status, count(*), count(DISTINCT "userId") FROM "GenerationDispute" GROUP BY 1, 2 ORDER BY 1`.
+- **A lower bound on demand.** Each open of the old external review form from the generator logs
+  `generation-dispute-demand` to Axiom with what a dispute would have been (`outcome`: `disputable`,
+  `nothingDisputable`, `childSafety`, `windowClosed`, by the same rule the generator offers disputes
+  with). Disputable requests and users per hour:
+
+  ```
+  ['civitai-prod'] | where name == 'generation-dispute-demand' and outcome == 'disputable'
+  | summarize requests = dcount(workflowId), users = dcount(userId) by bin(_time, 1h)
+  ```
+
+  It counts only users who chose to open a form that costs more effort than the in-app dispute (and
+  not a context-menu "open in new tab"), so filings will run above it and it cannot close the gate on
+  its own: the count of all disputable blocked requests still has to come from ClickHouse or the
+  orchestrator owner.
 
 **After release (owner: the builder, on the first overturn and daily for two weeks):** the row reached
 `Overturned`; the ledger's refund rows for the request carry that overturn's attempt id and match the
