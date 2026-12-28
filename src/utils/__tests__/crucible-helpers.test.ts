@@ -947,10 +947,10 @@ describe('getCrucibleEditEngine', () => {
   const pg = { id: 1, url: 'u', type: 'image', nsfwLevel: 1 } as const;
   const r = { ...pg, nsfwLevel: 4 } as const;
 
-  it('edits on the required model when its ecosystem can edit', () => {
+  it('edits on the required model when its base model can edit', () => {
     expect(getCrucibleEditEngine([{ baseModel: 'Fibo 2.0', modelVersionId: 77 }], pg)).toEqual({
       workflow: 'img2img:edit',
-      ecosystemKey: 'Fibo2',
+      baseModel: 'Fibo 2.0',
       modelVersionId: 77,
     });
   });

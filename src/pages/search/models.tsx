@@ -23,7 +23,7 @@ import { MODELS_SEARCH_INDEX } from '~/server/common/constants';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { modelFeedUrlFromLegacySearch } from '~/components/Model/Infinite/model-feed-search';
 import { feedSearchPathname } from '~/components/Search/search-target';
-import { matureRestrictedBaseModels } from '~/shared/constants/basemodel.constants';
+import { matureRestrictedBaseModels } from '@civitai/shared/basemodel2';
 import { ModelSearchIndexSortBy } from '~/components/Search/parsers/model.parser';
 import { useRouter } from 'next/router';
 import { InViewLoader } from '~/components/InView/InViewLoader';

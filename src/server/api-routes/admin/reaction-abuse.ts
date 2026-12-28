@@ -58,15 +58,9 @@ import {
   getMetricsSecondaryWriter,
   insertMetricsSecondary,
 } from '~/server/services/metrics-secondary-dual-write';
+import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
-
-/**
- * `ModActivity.userId` when the caller asserts no acting moderator — the same sentinel
- * `autoMuteScam` uses (`~/server/services/scam-auto-mute.service.ts`). The moderator app's board filters
- * `userId > 0`, so a sentinel row can never be mistaken for a person working a queue.
- */
-const SYSTEM_ACTOR_ID = -1;
 
 /**
  * How long the audit write may take before it is abandoned as failed.

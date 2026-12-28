@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import type { GenerationCtx } from '~/shared/generation/context';
-import { ECO, ecosystemSettings } from '~/shared/constants/basemodel.constants';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { createVideoEnhancementStep } from '~/server/orchestrator/video-enhancement/video-enhancement';
 import { createStableDiffusionInput } from '~/server/services/orchestrator/form-graph/stable-diffusion.handler';
@@ -193,10 +192,5 @@ describe('Remacri stays the default upscaler elsewhere', () => {
       params: {},
     } as Parameters<typeof createVideoEnhancementStep>[0]);
     expect(step.input.upscaler?.model).toBe(OFFICIAL_REMACRI_AIR);
-  });
-
-  it('is the default model of the upscaler ecosystem', () => {
-    const settings = ecosystemSettings.find((s) => s.ecosystemId === ECO.Other);
-    expect(settings?.defaults?.model?.id).toBe(OFFICIAL_REMACRI_VERSION);
   });
 });

@@ -41,7 +41,10 @@ vi.mock('$lib/server/text-check', async (importOriginal) => ({
   requestTextCheck: () => async () => undefined,
 }));
 vi.mock('$lib/server/service-status', () => ({ getTrainingServiceStatus: async () => null }));
-vi.mock('$lib/server/flipt', () => ({ isKohyaAllowed: async () => false }));
+vi.mock('$lib/server/flipt', () => ({
+  isKohyaAllowed: async () => false,
+  isTrainingExperimental: async () => false,
+}));
 vi.mock('$lib/server/signals', () => ({ workflowSignalCallbacks: () => undefined }));
 vi.mock('$lib/server/axiom', () => ({ logToAxiom: () => undefined, safeError: (e: unknown) => e }));
 

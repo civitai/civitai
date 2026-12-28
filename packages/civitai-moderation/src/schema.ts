@@ -579,6 +579,10 @@ export const caseActInput = z.discriminatedUnion('action', [
     ref: casePublicRef,
     ...actingModerator,
     decision: caseDecision,
+    /** Both are required for a case filed through a form; the moderator app refuses one without them. */
+    reason: z.string().trim().min(1).max(1000).optional(),
+    /** The case read's `seen`, so a Decision made from an older view is refused. */
+    seen: z.number().int().nonnegative().optional(),
   }),
   z.object({
     action: z.literal('reopen'),

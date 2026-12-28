@@ -258,7 +258,7 @@ function classifyEngine(engine) {
 }
 
 async function evidence() {
-  if (!flags.ecosystem && !flags['base-model']) fail('pass --ecosystem <key> and/or --base-model <name>');
+  if (!flags.ecosystem && !flags['base-model']) fail('pass --ecosystem <surface key> and/or --base-model <base model key>');
   const votes = new Set();
 
   console.log('Evidence for API-only vs hosted weights\n');
@@ -266,7 +266,7 @@ async function evidence() {
   if (flags.ecosystem) {
     const handler = handlerFor(flags.ecosystem);
     if (!handler) {
-      console.log(`Handler: none for ecosystem "${flags.ecosystem}" in form-graph/index.ts (new ecosystem?).`);
+      console.log(`Handler: none for ecosystem "${flags.ecosystem}" in form-graph/index.ts (new surface?).`);
       console.log('  Check @civitai/orchestration-client instead: a Comfy* input type means hosted weights;');
       console.log('  a provider-specific input with a provider engine means API-only.');
     } else {
@@ -336,7 +336,7 @@ async function createVersion() {
     if (/Unknown base model/i.test(err.message))
       fail(
         `${err.message}\nThe server at ${API_URL} does not know this base model yet. ` +
-          `The constants PR that adds it must be deployed there first.`
+          `The data.ts change that adds it must be deployed there first.`
       );
     throw err;
   }
@@ -529,7 +529,7 @@ const HELP = `Usage: node .claude/skills/official-model-admin/model.mjs <command
   create-model        --name <n> --description-file <html> [--type Checkpoint] [--owner-id <id>] [--writable --approved <hash>]
   update-description  --model-id <id> --description-file <html> [--name <n>] [--writable --approved <hash>]
   transfer            --model-id <id> [--owner-id <id>] [--writable]
-  evidence            [--ecosystem <key>] [--base-model <name>]      API-only or hosted weights?
+  evidence            [--ecosystem <surface key>] [--base-model <key>] API-only or hosted weights?
   create-version      --model-id <id> --name <n> --base-model <name> --kind <api-only|hosted-weights>
                       [--no-download] [--writable]
   partner             --version <id> [--trains] [--writable]         mark it a partner service (and partner trains)

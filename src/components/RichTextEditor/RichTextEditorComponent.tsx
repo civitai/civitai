@@ -182,9 +182,13 @@ export function RichTextEditor({
   // they answer to the same flag. StickerPicker gates itself at its own mount
   // point; this is the equivalent for the two that don't go through it.
   const stickersEnabled = !!useFeatureFlags().stickers && addStickers;
-  const { sticker: ownedStickers } = useOwnedSticker();
+  // Latched on first focus: autocomplete and the `:slug:` input rule need the author in the
+  // editor, and every comment section mounts one.
+  const [stickerDataWanted, setStickerDataWanted] = useState(false);
+  const loadStickerData = stickersEnabled && stickerDataWanted;
+  const { sticker: ownedStickers } = useOwnedSticker({ enabled: loadStickerData });
   const { data: stickerBalances } = trpc.cosmetic.getStickerBalances.useQuery(undefined, {
-    enabled: stickersEnabled,
+    enabled: loadStickerData,
   });
   // Exhausted stickers stay out of autocomplete and the input rule — offering
   // one from a menu that never mentions the balance just fails at submit.
@@ -369,6 +373,20 @@ export function RichTextEditor({
   useEffect(() => {
     if (editor && autoFocus) editor.commands.focus('end', { scrollIntoView: true });
   }, [editor, autoFocus]);
+
+  // isFocused: autoFocus can focus the editor before this listener attaches.
+  useEffect(() => {
+    if (!editor || !stickersEnabled || stickerDataWanted) return;
+    if (editor.isFocused) {
+      setStickerDataWanted(true);
+      return;
+    }
+    const want = () => setStickerDataWanted(true);
+    editor.on('focus', want);
+    return () => {
+      editor.off('focus', want);
+    };
+  }, [editor, stickersEnabled, stickerDataWanted]);
 
   useEffect(() => {
     if (editor && !editorRef.current) editorRef.current = editor;

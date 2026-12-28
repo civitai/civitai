@@ -5,7 +5,7 @@ import { FEATURE_NOTICES } from '~/components/Alerts/notice-registry';
 import { useFeatureNotice } from '~/components/Alerts/useFeatureNotice';
 import { useFeatureFlags, useFeatureFlagsReady } from '~/providers/FeatureFlagsProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { trpc } from '~/utils/trpc';
+import { useBuzzAccountQuery } from '~/components/Buzz/useBuzz';
 import { BuzzBoltSvg } from '~/components/User/BuzzBoltSvg';
 import { abbreviateNumber } from '~/utils/number-helpers';
 import { useRedHref } from '~/hooks/useRedHref';
@@ -23,7 +23,7 @@ export function YellowBuzzMigrationNotice({ children }: { children: React.ReactN
   const ready = useFeatureFlagsReady();
   // Shares the `getBuzzAccount` cache with the global buzz display (signal-kept
   // live) — no need to force a refetch here.
-  const { data: buzzAccounts } = trpc.buzz.getBuzzAccount.useQuery(undefined, { enabled });
+  const { data: buzzAccounts } = useBuzzAccountQuery({ enabled });
   const { isDismissed, hasSettings, dismiss } = useFeatureNotice(
     FEATURE_NOTICES.yellowBuzzMigration,
     // `useFeatureNotice` ANDs in "is signed in" itself, so pass only the extra

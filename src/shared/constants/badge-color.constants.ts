@@ -1,6 +1,5 @@
 import type { MantineColor } from '@mantine/core';
 import type { ModelType } from '~/shared/utils/prisma/enums';
-import type { BaseModel } from './basemodel.constants';
 
 // Color mapping for model types (used in badges)
 export const modelTypeColors: Partial<Record<ModelType, MantineColor>> = {
@@ -27,7 +26,7 @@ export function getModelTypeColor(type: ModelType | string): MantineColor {
 
 // Color mapping for base models (used in badges)
 // Note: We only define colors for common base models; others fall back to gray
-export const baseModelColors: Partial<Record<BaseModel, MantineColor>> = {
+export const baseModelColors: Partial<Record<string, MantineColor>> = {
   'SD 1.5': 'cyan',
   'SD 2.1': 'blue',
   'SDXL 1.0': 'indigo',
@@ -38,10 +37,10 @@ export const baseModelColors: Partial<Record<BaseModel, MantineColor>> = {
   Other: 'gray',
 };
 
-export function getBaseModelColor(baseModel: BaseModel | string): MantineColor {
+export function getBaseModelColor(baseModel: string): MantineColor {
   // Check for exact match first
   if (baseModel in baseModelColors) {
-    return baseModelColors[baseModel as BaseModel] ?? 'gray';
+    return baseModelColors[baseModel] ?? 'gray';
   }
   // Check for family prefix matches (e.g., "Flux.1 Krea" → grape)
   if (baseModel.startsWith('Flux')) return 'grape';

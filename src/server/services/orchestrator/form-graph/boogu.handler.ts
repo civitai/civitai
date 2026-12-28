@@ -48,6 +48,7 @@ export const createBooguInput = defineHandler<SurfaceData<'Boogu'>, [ImageGenSte
           quantity: data.quantity ?? 1,
           seed: data.seed,
           loras,
+          diffusionModel: data.model ? ctx.airs.getOrThrow(data.model.id) : undefined,
         }) as BooguInput,
       },
     ];

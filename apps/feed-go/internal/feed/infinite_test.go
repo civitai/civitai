@@ -408,7 +408,10 @@ func infRows(rows []RawImage, collection bool) *testkit.Rows {
 		if r.Metadata != nil {
 			meta = string(r.Metadata)
 		}
-		if !r.CursorNull {
+		switch {
+		case r.CursorText != "":
+			cursor = r.CursorText // an owner media tab page's text cursor (Built.TextCursor)
+		case !r.CursorNull:
 			cursor = r.CursorID
 		}
 		var published any

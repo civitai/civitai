@@ -163,4 +163,15 @@ describe('magic-link sign-in that may not create an account', () => {
     await findOrCreateUserByEmail('new@example.test');
     expect(await userCount()).toBe(1);
   });
+
+  it('reports the account it creates, and not one that already had the address', async () => {
+    await seedAccount({});
+    const onCreate = vi.fn();
+
+    await findOrCreateUserByEmail(EMAIL, { onCreate });
+    expect(onCreate).not.toHaveBeenCalled();
+
+    await findOrCreateUserByEmail('new@example.test', { onCreate });
+    expect(onCreate).toHaveBeenCalledTimes(1);
+  });
 });

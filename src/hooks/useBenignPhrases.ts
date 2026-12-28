@@ -6,8 +6,13 @@ import { trpc } from '~/utils/trpc';
  * The moderator benign lists for gates that run in the browser: the POI / minor checks, and the
  * profanity check where the server runs none (see `getClientBenignLists`). Edge-cached and
  * refetched, so an addition and a removal both reach an open search box within minutes.
+ *
+ * Pass `enabled: false` while there is no text to judge. The search box mounts in the header of
+ * every page, and a list that only matters once someone types is not worth a request on every page
+ * load. Disabled, the hook still returns a list another caller already loaded; with none loaded it
+ * strips nothing and `settled` stays false, exactly the state before the fetch lands.
  */
-export function useBenignPhrases() {
+export function useBenignPhrases({ enabled = true }: { enabled?: boolean } = {}) {
   // Finite staleTime, deliberately. The reason a moderator DELETES a benign phrase is that it
   // stripped too much — under `staleTime: Infinity` that deletion never reaches an open tab,
   // so a revocation had no propagation bound at all while an addition was capped at the
@@ -15,6 +20,7 @@ export function useBenignPhrases() {
   const { data, isFetched } = trpc.system.getBenignPhrases.useQuery(undefined, {
     staleTime: 10 * 60 * 1000,
     gcTime: Infinity,
+    enabled,
   });
 
   const promptPattern = useMemo(() => buildBenignPhraseRegex(data?.prompt ?? []), [data?.prompt]);

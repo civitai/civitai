@@ -72,10 +72,10 @@ export const useQueryCosmetic = ({ id }: { id: number }) => {
   return { cosmetic: null, ...rest };
 };
 
-export const useQueryUserCosmetics = () => {
+export const useQueryUserCosmetics = ({ enabled = true }: { enabled?: boolean } = {}) => {
   const currentUser = useCurrentUser();
 
-  return trpc.user.getCosmetics.useQuery(undefined, { enabled: !!currentUser });
+  return trpc.user.getCosmetics.useQuery(undefined, { enabled: enabled && !!currentUser });
 };
 
 export const useQueryStickerBalances = ({ enabled = true } = {}) => {

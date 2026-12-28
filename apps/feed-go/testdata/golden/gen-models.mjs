@@ -60,7 +60,7 @@ const { isGenerationEligible } = await repo(
 const { toPublicApiVersionFlags } = await repo(
   'packages/civitai-shared/src/model-version-flags.constants.ts'
 );
-const { isMatureRestricted } = await repo('src/shared/constants/basemodel.constants.ts');
+const { isMatureRestricted } = await repo('packages/civitai-shared/src/basemodel2/index.ts');
 const levels = await repo('src/shared/constants/browsingLevel.constants.ts');
 const { resolveBrowsingSettingsAddons } = await repo(
   'src/shared/constants/browsing-settings-addons.ts'
@@ -119,10 +119,7 @@ function servedFace(rawModel, meta, versions, site, showSfwFace, modelNsfwLevel)
       name: text.name,
       ...('description' in rawModel ? { description: text.description } : {}),
     },
-    versions: (vs) =>
-      served === 'own'
-        ? vs
-        : vs.map((v) => ({ ...v, description: '' })),
+    versions: (vs) => (served === 'own' ? vs : vs.map((v) => ({ ...v, description: '' }))),
   };
 }
 const CACHED_AT = new Date('2026-06-15T11:55:00.000Z');

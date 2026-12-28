@@ -87,7 +87,7 @@ func integRun(t *testing.T, pool *pgxpool.Pool, q ImagesQuery) []RawImage {
 	if err != nil {
 		t.Fatalf("query: %v\n%s", err, b.SQL)
 	}
-	out, err := scanRows(rows, b.Collection)
+	out, err := scanRows(rows, b.Collection, b.TextCursor)
 	if err != nil {
 		t.Fatalf("scan: %v\n%s", err, b.SQL)
 	}

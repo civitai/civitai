@@ -42,21 +42,22 @@ export const liveCommentCreatedOrEditedSince = (lastSent: string) =>
 export const modelDescriptionPublishedOrEditedSince = (lastSent: string) =>
   `(m."publishedAt" > ${since(lastSent)} OR m."updatedAt" > ${since(lastSent)})`;
 
+// Bounds how many people one article or post can notify. civitai/civitai#12970 has the counts it was chosen from.
+export const MENTION_CAP = 100;
+
 /**
- * The people a document names who may be told, each once: the first `cap` in document order.
+ * The people a document names who may be told, each once: the first `MENTION_CAP` in document order.
  * Recipient filters run before the cap, so names that can't be told don't use it up.
  */
 const mentionRecipients = ({
   text,
   authorId,
   nsfwLevel,
-  cap,
   andWhere = '',
 }: {
   text: string;
   authorId: string;
   nsfwLevel: string;
-  cap: number;
   andWhere?: string;
 }) => `
           SELECT x.id "ownerId"
@@ -73,16 +74,15 @@ const mentionRecipients = ({
             AND NOT EXISTS (SELECT 1 FROM "UserNotificationSettings" WHERE "userId" = ru.id AND type = 'new-mention')
             AND ${notBlockedBetween('ru.id', authorId)}${andWhere}
           ORDER BY x.first_at
-          LIMIT ${cap}`;
+          LIMIT ${MENTION_CAP}`;
 
-export const ARTICLE_MENTION_CAP = 10;
 export const ARTICLE_MENTION_EDIT_WINDOW = '30 days';
 // GREATEST skips NULLs, so a never-scanned article still counts its publish and edit times.
 const ARTICLE_TOUCHED_AT = `GREATEST(a."publishedAt", a."updatedAt", a."contentScannedAt")`;
 
 /**
- * People named in a live article, each once: the first `ARTICLE_MENTION_CAP` who would be notified,
- * in document order (`mentionRecipients`). The cap is per run, not per article lifetime: nothing
+ * People named in a live article, each once: the first `MENTION_CAP` who would be notified, in
+ * document order (`mentionRecipients`). The cap is per run, not per article lifetime: nothing
  * outside the notification rows records who was told.
  *
  * Re-read when the article goes live or is edited since the last run. Like comment edits, it
@@ -111,7 +111,6 @@ export const articleMentionsSql = (lastSent: string) => `
           text: 'a.content',
           authorId: 'a."userId"',
           nsfwLevel: 'a."nsfwLevel"',
-          cap: ARTICLE_MENTION_CAP,
         })}
         ) am
         -- Matches "Article_mention_scan_idx" exactly (expression and partial predicate), or this is
@@ -142,13 +141,12 @@ const postTextScannedAndNotHeld = (p: string) => `EXISTS (
           )
           AND NOT ${csamQueueHeldText('Post', `${p}."id"`)}`;
 
-export const POST_MENTION_CAP = 10;
 export const POST_MENTION_EDIT_WINDOW = '30 days';
 const POST_TOUCHED_AT = `GREATEST(p."publishedAt", p."updatedAt")`;
 
 /**
  * People named in a live post's description, as `articleMentionsSql` does for articles: each once,
- * the first `POST_MENTION_CAP` who would be notified, in document order, re-read on publish or edit.
+ * the first `MENTION_CAP` who would be notified, in document order, re-read on publish or edit.
  *
  * Re-read when `publishedAt` or `updatedAt` moves: an edit or a republish stamps `updatedAt`, and so
  * do the post's text-scan verdict and its first rating (`updatePostNsfwLevels`), the two things a
@@ -173,7 +171,6 @@ export const postMentionsSql = (lastSent: string) => `
           text: 'p.detail',
           authorId: 'p."userId"',
           nsfwLevel: 'p."nsfwLevel"',
-          cap: POST_MENTION_CAP,
           andWhere: `
             AND ${postModelVisibleToColumnSql('p', 'ru.id')}`,
         })}

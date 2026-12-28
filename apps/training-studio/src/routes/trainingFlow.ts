@@ -322,6 +322,7 @@ const STATUS_FILTERS = [
   'not-mature',
   'not-rated',
   'failed',
+  'real-photo',
 ] as const;
 /** `rating:<level>` shows the images the upload scan gave that one rating. `not-mature` and `not-rated`
  *  are by the v2 verdict. */

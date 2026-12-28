@@ -5,6 +5,7 @@ import { limitsFromConfig } from './config';
 import { fakeRedis } from './fake-redis';
 import type { Pause } from './gate';
 import { createVoteGate, type VoteGate } from './gate';
+import { pauseMsOf } from '../queue/vote-rate';
 
 const T0 = new Date('2026-12-15T12:00:00Z').getTime();
 const MIN = 60_000;
@@ -47,10 +48,15 @@ vi.mock('$lib/server/yesno/runtime', () => ({ yesNoConfig: () => ({ share: 0, st
 function ledgerLock(now: number, limits: { windowSeconds: number; max: number }[]) {
   let latest: { until: Date; windowSeconds: number } | null = null;
   for (const { windowSeconds, max } of limits) {
-    const filling = ledger.rows.filter((t) => t > now - windowSeconds * 1000).sort((a, b) => b - a)[
-      max - 1
-    ];
-    const end = filling === undefined ? null : filling + windowSeconds * 1000;
+    const pause = pauseMsOf(windowSeconds);
+    const sorted = [...ledger.rows].sort((a, b) => b - a);
+    const filling = sorted.find(
+      (t, i) =>
+        t > now - pause &&
+        i + max - 1 < sorted.length &&
+        sorted[i + max - 1] > t - windowSeconds * 1000
+    );
+    const end = filling === undefined ? null : filling + pause;
     if (end !== null && (!latest || end > latest.until.getTime()))
       latest = { until: new Date(end), windowSeconds };
   }
@@ -70,7 +76,7 @@ vi.mock('$lib/server/queue/vote-rate', async (original) => ({
   },
 }));
 vi.mock('$lib/server/vote-limits/runtime', async () => {
-  const { votePause } = await import('$lib/server/vote-limits/lockout');
+  const { trippedPause, votePause } = await import('$lib/server/vote-limits/lockout');
   const { limitsFromConfig } = await import('$lib/server/vote-limits/config');
   const deps = () => ({
     gate: gate.current,
@@ -79,6 +85,8 @@ vi.mock('$lib/server/vote-limits/runtime', async () => {
   return {
     pauseFor: (db: unknown, userId: number, now: Date, floor: Pause | null = null) =>
       votePause(db as never, userId, now, deps(), floor),
+    trippedPauseFor: (db: unknown, userId: number, now: Date, tripped: Pause) =>
+      trippedPause(db as never, userId, now, deps(), tripped),
     voteGate: new Proxy({}, { get: (_, key) => gate.current[key as keyof VoteGate] }),
   };
 });
@@ -205,14 +213,14 @@ describe('the countdown never moves later during a pause', () => {
     expect(Math.max(...ends)).toBeLessThanOrEqual(first + SLACK);
   });
 
-  it('answers every refused vote with the first refusal’s end, and stops counting them', async () => {
+  it('answers every refused vote with the first refusal’s end, and counts none of them', async () => {
     live.config = HOUR3;
     seedFullHour();
     for (let i = 0; i < 6; i++) {
       expect(await submit()).toMatchObject({ status: 429, data: { lockoutSeconds: 22 * 60 } });
     }
     expect(castVote).toHaveBeenCalledOnce();
-    expect(store.get(COUNTER('w3600'))).toBe('1');
+    expect(store.get(COUNTER('w3600'))).toBe('0');
   });
 
   it.each([0, 1, 2, 3])(
@@ -342,6 +350,19 @@ describe('voting resumes when the pause ends', () => {
       expect(accepted!).toBeLessThanOrEqual(first + SLACK + 1000);
     }
   );
+
+  it('dates a pause the Redis gate trips from the vote that filled the window, as the ledger does', async () => {
+    live.config = { perMinute: 3, perHour: 600, perDay: 3000 };
+    for (let i = 0; i < 3; i++) {
+      setNow(T0 + i * 1000);
+      expect(await submit()).toEqual({ success: true });
+    }
+    setNow(T0 + 55_000);
+    const end = T0 + 2000 + 10 * MIN;
+    expect(endOf(await submit())).toBe(end);
+    expect(await show()).toBe(end);
+    expect(endOf(await submit())).toBe(end);
+  });
 
   it('resumes after a minute-window cooldown', async () => {
     live.config = { perMinute: 2, perHour: 600, perDay: 3000 };

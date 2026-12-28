@@ -88,3 +88,28 @@ describe('StepData.suppressOutput', () => {
     expect(wf.steps[1].suppressOutput).toBe(true);
   });
 });
+
+describe('StepData.failedWithoutOutput', () => {
+  const unavailable = () => ({ ...image(), available: false });
+  it.each([
+    ['failed with no output', step('seedAudioGen', 'failed', { output: [] }), true],
+    ['expired with no output', step('seedAudioGen', 'expired', { output: [] }), true],
+    // The output's own slot shows the failure.
+    [
+      'failed with an output that never landed',
+      step('aceStepAudio', 'failed', { output: [unavailable()] }),
+      false,
+    ],
+    ['canceled with no output', step('seedAudioGen', 'canceled', { output: [] }), false],
+    ['succeeded with no output', step('seedAudioGen', 'succeeded', { output: [] }), false],
+    [
+      'a hidden step that failed with no output',
+      step('chatCompletion', 'failed', { suppressOutput: true, output: [] }),
+      false,
+    ],
+  ])('%s', (_, failedStep, expected) => {
+    const wf = workflow([failedStep]);
+    expect(wf.steps[0].failedWithoutOutput).toBe(expected);
+    expect(wf.failedWithoutOutput).toBe(expected);
+  });
+});

@@ -5735,6 +5735,7 @@ export type ImagesForModelVersions = {
  */
 export function imagesForModelVersionStatement({
   modelVersionIds: askedModelVersionIds,
+  imageIds,
   excludedTagIds: askedExcludedTagIds,
   excludedIds: askedExcludedIds,
   excludedUserIds,
@@ -5750,6 +5751,7 @@ export function imagesForModelVersionStatement({
   kyselyOn,
 }: {
   modelVersionIds: number[];
+  imageIds?: number[];
   excludedTagIds?: number[];
   excludedIds?: number[];
   excludedUserIds?: number[];
@@ -5785,6 +5787,7 @@ export function imagesForModelVersionStatement({
     Prisma.sql`p."publishedAt" IS NOT NULL`,
     Prisma.sql`i."tosViolation" = FALSE`,
   ];
+  if (imageIds?.length) imageWhere.push(Prisma.sql`i.id IN (${Prisma.join(imageIds)})`);
 
   if (!!excludedTagIds?.length) {
     const excludedTagsOr: Prisma.Sql[] = [
@@ -5901,6 +5904,7 @@ export function imagesForModelVersionStatement({
 
 export const getImagesForModelVersion = async ({
   modelVersionIds,
+  imageIds,
   excludedTagIds,
   excludedIds,
   excludedUserIds,
@@ -5916,6 +5920,8 @@ export const getImagesForModelVersion = async ({
   db,
 }: {
   modelVersionIds: number | number[];
+  /** Only these images: whether they pass the read's rules now. */
+  imageIds?: number[];
   excludedTagIds?: number[];
   excludedIds?: number[];
   excludedUserIds?: number[];
@@ -5941,6 +5947,7 @@ export const getImagesForModelVersion = async ({
   const kyselyOn = hotReads13On();
   const query = imagesForModelVersionStatement({
     modelVersionIds,
+    imageIds,
     excludedTagIds,
     excludedIds,
     excludedUserIds,

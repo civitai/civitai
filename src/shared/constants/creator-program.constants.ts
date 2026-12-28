@@ -53,6 +53,13 @@ export const PEAK_EARNING_WINDOW = 12;
  * mid-month cutover would subtract pre-cutover deposits the snapshot already reflects.
  */
 export const BANKABLE_CUTOVER = new Date('2026-11-01T00:00:00Z');
+/**
+ * Placements made from here on are subtracted from the placer's bankable Buzz once they pay a
+ * creator. Earlier ones are not. The Creator Program FAQ, bank info window and history badge show
+ * this date. Keep it after every server runs the release that ships it: payouts written before that
+ * do not name their placer. Once it has passed, moving it needs a `SPENT_VERSION` bump.
+ */
+export const PLACEMENT_NETTING_START = new Date('2027-01-05T00:00:00Z');
 export const MIN_CAP = 100000;
 export const CAP_DEFINITIONS: CapDefinition[] = [
   { tier: 'founder', limit: MIN_CAP, hidden: true },

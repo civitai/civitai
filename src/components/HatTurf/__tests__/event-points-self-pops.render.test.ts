@@ -14,6 +14,9 @@ const { act } = React;
 const h = vi.hoisted(() => ({
   cosmetics: true,
   joined: true,
+  // The event's access for this viewer: open while it scores; ended once over, when its hats can
+  // still be worn but no longer score.
+  access: 'open' as 'open' | 'ended',
   pops: 'all' as 'all' | 'active',
   watch: vi.fn(),
   onWatched: undefined as undefined | ((data: unknown) => void),
@@ -40,8 +43,8 @@ vi.mock('~/providers/BrowserSettingsProvider', () => ({
 }));
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ id: 5 }) }));
 vi.mock('~/components/Decorations/usePlayableEventDecoration', () => ({
-  usePlayableEventDecoration: (_t: string, enabled: boolean) =>
-    enabled ? { event: 'birthday2026' } : undefined,
+  usePlayableEventDecoration: (_t: string, enabled: boolean, use: 'wear' | 'play' = 'wear') =>
+    enabled && (use === 'wear' || h.access === 'open') ? { event: 'birthday2026' } : undefined,
 }));
 vi.mock('~/components/Events/events.utils', () => ({ useTeamColor: () => () => undefined }));
 vi.mock('~/components/Signals/SignalsProvider', () => ({
@@ -55,6 +58,7 @@ let root: ReturnType<typeof createRoot> | undefined;
 beforeEach(() => {
   h.cosmetics = true;
   h.joined = true;
+  h.access = 'open';
   h.pops = 'all';
   h.watch.mockClear();
   h.handlers.clear();
@@ -118,6 +122,7 @@ describe('EventPointsSelfPops', () => {
     ['event cosmetics off', () => (h.cosmetics = false)],
     ['the setting on Active only', () => (h.pops = 'active')],
     ['a viewer who has not joined the event', () => (h.joined = false)],
+    ['the event over (its hats still worn, no longer scoring)', () => (h.access = 'ended')],
   ])('with %s, watches nothing and listens for nothing', (_name, set) => {
     set();
     mount();

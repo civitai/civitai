@@ -1,13 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { getGenerationEcosystemsForMediaType } from '~/shared/constants/basemodel.constants';
+import { getGeneratingBaseModels, getLegacyEcosystemKey } from '@civitai/shared/basemodel2';
 import {
   ON_SITE_AUDIO_ECOSYSTEMS,
   ON_SITE_SOURCE_WORKFLOWS,
   isImageMetaOnSite,
 } from '~/server/utils/image-onsite';
-import { MediaType } from '~/shared/utils/prisma/enums';
 
 describe('isImageMetaOnSite', () => {
   it('reads image meta with civitaiResources as on-site', () => {
@@ -83,8 +82,8 @@ describe('feed-go reads the same on-site lists', () => {
   });
 });
 
+// Song meta records the previous release's ecosystem key, so the set holds those.
 it('knows every audio ecosystem the generator offers (mirror it in apps/feed-go/internal/generationdata)', () => {
-  expect([...ON_SITE_AUDIO_ECOSYSTEMS].sort()).toEqual(
-    getGenerationEcosystemsForMediaType(MediaType.audio).sort()
-  );
+  const legacyKeys = getGeneratingBaseModels('audio').map(getLegacyEcosystemKey);
+  expect([...ON_SITE_AUDIO_ECOSYSTEMS].sort()).toEqual([...new Set(legacyKeys)].sort());
 });

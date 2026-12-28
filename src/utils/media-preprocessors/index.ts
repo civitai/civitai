@@ -1,5 +1,5 @@
 import { MEDIA_TYPE } from '~/shared/constants/mime-types';
-import { preprocessAudio } from '~/utils/media-preprocessors/audio.preprocessor';
+import type { AudioMetadata } from '~/server/schema/media.schema';
 import { preprocessImage } from '~/utils/media-preprocessors/image.preprocessor';
 import { preprocessVideo } from '~/utils/media-preprocessors/video.preprocessor';
 
@@ -9,19 +9,19 @@ export { getVideoData } from './video.preprocessor';
 type SharedProps = { name: string; mimeType: string };
 type ProcessedImage = { type: 'image' } & AsyncReturnType<typeof preprocessImage>;
 type ProcessedVideo = { type: 'video' } & AsyncReturnType<typeof preprocessVideo>;
-type ProcessedAudio = { type: 'audio' } & AsyncReturnType<typeof preprocessAudio>;
+/** A song's placeholder in the post editor: songs are added by the server, never prepared here. */
+type ProcessedAudio = {
+  type: 'audio';
+  objectUrl: string;
+  metadata: AudioMetadata;
+  meta: undefined;
+};
 
 export type PreprocessFileReturnType = SharedProps &
   (ProcessedImage | ProcessedVideo | ProcessedAudio);
 
 export type PreprocessFileOptions = {
   allowAnimatedWebP?: boolean;
-  /**
-   * The file is a generated song. It is probed as audio even in a video container (ACE muxes the
-   * cover into the file). Without it audio is refused before it is probed: nothing uploads audio
-   * as a free-standing file.
-   */
-  asAudio?: boolean;
 };
 
 /** The mime type a file is uploaded as: an untyped download is read as an mp4. */
@@ -34,25 +34,20 @@ export async function preprocessFile(
 ): Promise<PreprocessFileReturnType> {
   const fileType = uploadMimeType(file);
   const mediaType = MEDIA_TYPE[fileType];
-  const type =
-    options?.asAudio && (mediaType === 'audio' || mediaType === 'video') ? 'audio' : mediaType;
-  if (type === 'audio' && !options?.asAudio)
-    throw new Error('Audio uploads are not supported yet.');
+  // Songs are added by `post.addSong`, never as a file.
+  if (mediaType === 'audio') throw new Error('Audio uploads are not supported yet.');
   const data = {
     name: file.name,
     mimeType: fileType,
   };
 
-  switch (type) {
+  switch (mediaType) {
     case 'image':
       const imageData = await preprocessImage(file, options);
-      return { type, ...data, ...imageData };
+      return { type: mediaType, ...data, ...imageData };
     case 'video':
       const videoData = await preprocessVideo(file);
-      return { type, ...data, ...videoData };
-    case 'audio':
-      const audioData = await preprocessAudio(file);
-      return { type, ...data, ...audioData };
+      return { type: mediaType, ...data, ...videoData };
     default:
       throw new Error(`Unhandled file type: ${file.name.split('.').pop() as string}`);
   }

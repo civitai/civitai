@@ -64,6 +64,8 @@ export type FileState = {
   virus: string;
   /** md5 of rawScanResult: any written result replaces it. */
   raw: string | null;
+  /** The stored scan is an orchestrator one that read nothing in the file. */
+  unread: boolean;
   scanRequestedAt: string | null;
 };
 export type LedgerEntry = {
@@ -92,6 +94,7 @@ export function addLedgerLine(entries: Map<number, LedgerEntry>, line: LedgerLin
 
 export type Outcome =
   | 'clean'
+  | 'unread'
   | 'danger'
   | 'error'
   | 'submit-failed'
@@ -102,9 +105,10 @@ export type Outcome =
 
 /**
  * What a submitted file's row says now. A scan-only result writes Danger or Error over the Success
- * the file was selected with, or replaces rawScanResult on a clean one; a failed workflow bumps
- * scanRequestedAt. A Pending result writes nothing, so it reads as in flight until `timeoutMs`
- * passes and then as missing.
+ * the file was selected with, or replaces rawScanResult on a Success; a Success whose scan read
+ * nothing (some zips keep it) is unread, not clean. A failed workflow bumps scanRequestedAt. A
+ * Pending result writes nothing, so it reads as in flight until `timeoutMs` passes and then as
+ * missing.
  */
 export function outcomeOf(
   entry: LedgerEntry,
@@ -117,7 +121,7 @@ export function outcomeOf(
   if (now.pickle === 'Danger' || virusDanger) return 'danger';
   if (now.pickle === 'Error') return 'error';
   if (now.pickle !== 'Success') return 'changed';
-  if (now.raw !== entry.before.raw) return 'clean';
+  if (now.raw !== entry.before.raw) return now.unread ? 'unread' : 'clean';
   // Checked after the verdicts: a submit can throw after its workflow was made, and its result counts.
   if (entry.submitError) return 'submit-failed';
   // A submit that threw after its workflow was made has no acceptedAt; time it from the before line.
@@ -138,6 +142,7 @@ export function tally(outcomes: Outcome[]) {
     error: by('error'),
     failures: by('submit-failed') + by('scan-failed') + by('missing') + by('changed'),
     clean: by('clean'),
+    unread: by('unread'),
     inFlight: by('in-flight'),
     missing: by('missing'),
     submitFailed: by('submit-failed'),

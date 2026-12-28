@@ -183,6 +183,14 @@ export const usageLimitDefs = [
     message: dailyPostLimitMessage,
   },
   {
+    id: 'posts.song-adds',
+    area: 'posts',
+    kind: 'abuse',
+    label: 'Songs added per hour',
+    window: rolling(HOUR),
+    base: 120,
+  },
+  {
     id: 'articles.first-day',
     area: 'articles',
     kind: 'abuse',

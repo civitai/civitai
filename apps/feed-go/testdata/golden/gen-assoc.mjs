@@ -10,7 +10,7 @@
 //     (stripBlockedForNonModerator, clampRequestBrowsingLevels), the browsing-settings addons, the
 //     .com face, the version flags, isMatureRestricted, isModelWithheld, canViewPoiModel, the
 //     per-viewer image filter, heldGalleryLevel, the minor content rule, metric privacy,
-//     isGenerationEligible, isBaseModelGenerationDisabled, the gate rule schema and its
+//     isGenerationEligible, isGenerationSwitchedOff, the gate rule schema and its
 //     applicableRulesFor / canGenerateBlockedTargets / isTargetedBy, fromJson, superjson;
 //   - the orchestration that reads the database and the caches is transcribed below from
 //     getAssociatedResourcesCardDataHandler and associatedCardImages
@@ -25,6 +25,8 @@
 // The page query and the image query are external systems here: the fixture records the rows each
 // returned and the values Node bound for them (`binds`), which the Go harness requires feed-go to
 // bind. The SQL itself is pinned by internal/modelfeed's unit tests.
+// associatedCardCovers is not transcribed: no fixture's expected answer carries a picked cover beyond the
+// version's own image. internal/modelfeed's TestAssocCover covers it.
 process.env.TZ = 'UTC';
 
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -51,9 +53,8 @@ const face = await repo('src/shared/utils/model-sfw-face.ts');
 const { toPublicApiVersionFlags, isGenerationDisabled } = await repo(
   'packages/civitai-shared/src/model-version-flags.constants.ts'
 );
-const { isMatureRestricted } = await repo('src/shared/constants/basemodel.constants.ts');
-const { isBaseModelGenerationDisabled } = await repo(
-  'packages/civitai-shared/src/basemodel.constants.ts'
+const { isMatureRestricted, isGenerationSwitchedOff } = await repo(
+  'packages/civitai-shared/src/basemodel2/index.ts'
 );
 const { isGenerationEligible } = await repo(
   'packages/civitai-shared/src/generation-eligibility.ts'
@@ -93,10 +94,7 @@ function servedFace(rawModel, meta, versions, site, showSfwFace, modelNsfwLevel)
       name: text.name,
       ...('description' in rawModel ? { description: text.description } : {}),
     },
-    versions: (vs) =>
-      served === 'own'
-        ? vs
-        : vs.map((v) => ({ ...v, description: '' })),
+    versions: (vs) => (served === 'own' ? vs : vs.map((v) => ({ ...v, description: '' }))),
   };
 }
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -572,7 +570,9 @@ function handler(world, spec) {
   // whose reader feed-go has none of), ctx.features.isGreen (sfwOnly).
   const wildcardsEnabled = world.wildcards === true;
   const wildcardVersionIds = wildcardsEnabled
-    ? models.flatMap((m) => (m.modelVersions[0] && m.type === 'Wildcards' ? [m.modelVersions[0].id] : []))
+    ? models.flatMap((m) =>
+        m.modelVersions[0] && m.type === 'Wildcards' ? [m.modelVersions[0].id] : []
+      )
     : [];
   const visibleWildcardSets = visibleSystemWildcardSets(world, wildcardVersionIds, {
     sfwOnly: world.green,
@@ -603,7 +603,7 @@ function handler(world, spec) {
       ['Draft', 'Training', 'Published'].includes(v.status) || (v.status === 'Scheduled' && isMod);
     const isPrivate = v.availability === 'Private' || ['Draft', 'Training'].includes(v.status);
     let can = !!(coveredR && validStatus && (!isPrivate || isOwned || isMod));
-    if (isBaseModelGenerationDisabled(v.baseModel)) can = false;
+    if (isGenerationSwitchedOff(v.baseModel)) can = false;
     // `getResourceCanGenerate(...) && isGenerationEligible(...)`: the gate rules only turn a true
     // false, so taking eligibility first changes no answer; it is what feed-go reads the rules for.
     can =
@@ -620,7 +620,7 @@ function handler(world, spec) {
       const subject = { id: v.id, baseModel: v.baseModel };
       const hasTestingAccess = isMod ? true : viewer?.id ? null : false;
       // feed-go's fallback: a hidden testers rule (testing access is a per-user Flipt answer there)
-      // that names this version, by id or through its base model's ecosystem.
+      // that names this version, by id or by base model (an older rule's through its ecosystems).
       const testers = rules.filter(
         (r) => r.availableTo === 'testers' && r.presentation === 'hidden'
       );
@@ -628,7 +628,7 @@ function handler(world, spec) {
         hasTestingAccess === null &&
         testers.some((r) =>
           gates.isTargetedBy(subject, {
-            ecosystems: new Set(r.ecosystems),
+            baseModels: new Set(gates.targetBaseModels(r)),
             versionIds: new Set(r.modelVersionIds),
           })
         )

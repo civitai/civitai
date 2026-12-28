@@ -20,10 +20,8 @@ import {
   assertSellableInDomainCurrency,
   bustMvCache,
 } from '~/server/services/model-version.service';
-import {
-  isNonCommercialBaseModel,
-  notCommerciallyAvailableMessage,
-} from '~/server/common/constants';
+import { isNonCommercialBaseModel } from '@civitai/shared/basemodel2';
+import { notCommerciallyAvailableMessage } from '~/server/common/constants';
 import { queueModelEarlyAccessReindex } from '~/server/services/model.service';
 import { logToAxiom } from '~/server/logging/client';
 import { chargeByPrefix, prefixWasRefunded } from '~/server/services/buzz-keyed-charge';

@@ -9,19 +9,15 @@ import type {
   ImageGenStepTemplate,
 } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
-import type { Flux2KleinMode } from '~/shared/form-graph/generation/image/flux2-klein.graph';
+import {
+  flux2KleinModeOf,
+  type Flux2KleinMode,
+} from '~/shared/form-graph/generation/image/flux2-klein.graph';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
 import type { SurfaceData } from './types';
 
 type Flux2KleinInput = Flux2KleinCreateImageInput | Flux2KleinEditImageInput;
-
-const baseModelToVariant: Record<string, Flux2KleinMode> = {
-  'Flux.2 Klein 9B': '9b',
-  'Flux.2 Klein 9B-base': '9b-base',
-  'Flux.2 Klein 4B': '4b',
-  'Flux.2 Klein 4B-base': '4b-base',
-};
 
 const variantDefaults: Record<Flux2KleinMode, { steps: number; cfgScale: number }> = {
   '9b': { steps: 8, cfgScale: 1 },
@@ -34,7 +30,7 @@ export const createFlux2KleinInput = defineHandler<
   SurfaceData<'Flux2Klein'>,
   [ImageGenStepTemplate]
 >((data, ctx) => {
-  const modelVersion = baseModelToVariant[data.baseModel] ?? '9b';
+  const modelVersion = flux2KleinModeOf(data.baseModel);
   const isDistilled = modelVersion === '9b' || modelVersion === '4b';
   // fal (9B) takes no sampler/scheduler; distilled 9B also ignores the negative prompt.
   const onFal = modelVersion === '9b' || modelVersion === '9b-base';

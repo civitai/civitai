@@ -106,7 +106,18 @@ export async function caseIntake(
     deps.log({ name: 'case-intake', processKey: def.key, publicRef: filed.publicRef, receipt });
     return { publicRef: filed.publicRef, receipt };
   };
-  if (filed.duplicate) return done('duplicate');
+  if (filed.duplicate) {
+    const unsent = await deps.db
+      .selectFrom('case_event')
+      .select('id')
+      .where('case_id', '=', filed.caseId)
+      .where('type', '=', 'receipt-unsent')
+      // A resubmit must not reveal the per-address cap either.
+      .where(sql<string>`data->>'reason'`, '!=', 'capped')
+      .executeTakeFirst()
+      .catch(() => undefined);
+    return done(unsent ? 'error' : 'duplicate');
+  }
   // The case reference only: nothing the submitter wrote goes in an alert.
   const alert =
     alertKind === 'minor'

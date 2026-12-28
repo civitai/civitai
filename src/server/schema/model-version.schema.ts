@@ -6,12 +6,11 @@ import * as z from 'zod';
 // The catalogue-free path: the barrel builds the whole catalogue, and client bundles import this schema.
 import { samplingModes } from '@civitai/shared/basemodel2/model';
 import { MAX_DONATION_GOAL, MIN_DONATION_GOAL } from '~/shared/constants/donation-goal.constants';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import {
   LORA_STRENGTH_BOUNDS,
   TURBO_VARIANT_MODEL_TYPES,
 } from '~/shared/constants/generation.constants';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { isKnownBaseModel } from '@civitai/shared/basemodel2';
 import { constants } from '~/server/common/constants';
 import { imageInputSchema } from '~/server/schema/image.schema';
 import { modelFileSchema } from '~/server/schema/model-file.schema';
@@ -162,7 +161,7 @@ export type TrainingDetailsBaseModel =
   | TrainingDetailsBaseModelCustom;
 
 export const baseModelToTraningDetailsBaseModelMap: Partial<
-  Record<BaseModel, TrainingDetailsBaseModelList>
+  Record<string, TrainingDetailsBaseModelList>
 > = {
   'Wan Video 14B i2v 720p': 'wan_2_1_i2v_14b_720p',
   'Wan Video 14B i2v 480p': 'wan_2_1_i2v_14b_720p',
@@ -316,11 +315,9 @@ export const trainingDetailsObj = z.object({
     .optional(),
 });
 
-const canonicalBaseModels = new Set(baseModels);
-
-// Every name, not `activeBaseModels`: deprecated models must stay editable, and hidden ones are
-// moderator-only in the UI but legitimate on the wire.
-const baseModelSchema = z.string().refine((value) => canonicalBaseModels.has(value), {
+// Every key, not only the selectable ones: deprecated models must stay editable, and hidden ones
+// are moderator-only in the UI but legitimate on the wire.
+const baseModelSchema = z.string().refine((value) => isKnownBaseModel(value), {
   error: (issue) => `Unknown base model: ${issue.input}`,
 });
 

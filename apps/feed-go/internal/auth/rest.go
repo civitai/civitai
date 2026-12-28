@@ -302,6 +302,16 @@ type ListOptions struct {
 	// (`v1-models-key-provider`, `v1-models-key-service`). resolveSession reads no cookie once there is
 	// a bearer, so the request is Node's signed-out one.
 	NoSessionToken bool
+	// MalformedKey is FEED_GO_V1_MODELS_ANSWER_MALFORMED_KEY: an Authorization bearer holding a tab or a
+	// byte above 0x7e (the only bytes outside printable ASCII an HTTP header value delivers here) is
+	// decided as the key no ApiKey row matches (class ListKeyMiss, UnknownKey), instead of
+	// `bearer-malformed`, when it is still malformed after JS's trim (jsTrimLatin1): Node hashed
+	// `key.trim()` and read the principal cache and the primary like any key; an API key is generated
+	// printable ASCII, so no row holds that hash, and getSessionFromBearerToken answered no session. A
+	// tab or NBSP only AROUND a well-formed key is trimmed there, so that key authenticates: still
+	// `bearer-malformed`, handed back. A `?token=` is not decided so (the query is echoed in
+	// metadata.nextPage).
+	MalformedKey bool
 }
 
 // ListKey is ListCredentialKey's reading of a list request's API credential.
@@ -397,7 +407,7 @@ func (r *Resolver) ListCredentialWith(ctx context.Context, req *http.Request, op
 // `bearer-system-account`, ...) is returned as the error, with the class.
 func (r *Resolver) ListCredentialKey(ctx context.Context, req *http.Request, opts ListOptions) (ListKey, error) {
 	ctx = r.withSignalClient(ctx, req)
-	class, apiKey, err := r.listPrincipal(ctx, req, opts.Uncacheable, opts.NoSessionToken)
+	class, apiKey, err := r.listPrincipal(ctx, req, opts.Uncacheable, opts.NoSessionToken, opts.MalformedKey)
 	if err != nil {
 		return ListKey{Class: class}, err
 	}
@@ -441,11 +451,11 @@ func (r *Resolver) ListCredentialKey(ctx context.Context, req *http.Request, opt
 // decided as signed out (ListKeyScoped, or ListKeyUncacheable with uncacheable) or a full-scope
 // personal key (ListKeyFull) or a scoped key (ListKeyScoped), each with its entry; otherwise the class
 // and the fallback.
-func (r *Resolver) listPrincipal(ctx context.Context, req *http.Request, uncacheable, noSessionToken bool) (class string, apiKey *cachedAPIKey, err error) {
+func (r *Resolver) listPrincipal(ctx context.Context, req *http.Request, uncacheable, noSessionToken, malformedKey bool) (class string, apiKey *cachedAPIKey, err error) {
 	if r == nil || r.APIKeys == nil || credentialsRedacted(ctx) {
 		return ListKeyOther, nil, fallback.New("bearer-token")
 	}
-	key, err := listBearer(req)
+	key, fromHeader, err := listToken(req)
 	if err != nil {
 		return ListKeyOther, nil, err
 	}
@@ -454,6 +464,12 @@ func (r *Resolver) listPrincipal(ctx context.Context, req *http.Request, uncache
 		return ListKeyOther, nil, fallback.New("bearer-unconfigured")
 	}
 	if !plainToken(key) {
+		// ListOptions.MalformedKey: getSessionFromBearerToken hashes `key.trim()`, so only a key still
+		// malformed once JS-trimmed (jsTrimLatin1) matches no ApiKey row. A tab or NBSP around a
+		// well-formed key is trimmed away there and the key authenticates: handed back here.
+		if trimmed := jsTrimLatin1(key); malformedKey && fromHeader && headerDeliveredToken(key) && !plainToken(trimmed) {
+			return ListKeyMiss, nil, unknownKeyError{fallback.New("bearer-malformed")}
+		}
 		return ListKeyOther, nil, fallback.New("bearer-malformed")
 	}
 	// getSessionFromBearerToken answers these two without a lookup: no session.
@@ -500,6 +516,37 @@ const (
 // CollectionsRead scope. A credentialed request naming one, whatever its value, is handed back unless
 // FEED_GO_V1_MODELS_SERVE_OWN_LIST answers it (the route's scopedOwnList).
 var ListOwnListKeys = []string{"favorites", "hidden", "followed"}
+
+// jsTrimLatin1 is String.prototype.trim over a header value's bytes as Node reads them (latin-1, one
+// character per byte): of that range JS trims tab, LF, VT, FF, CR, space and NBSP (0xa0) from both
+// ends (0x85 is no JS whitespace). A multi-byte UTF-8 NBSP (0xc2 0xa0) loses only its 0xa0 there, as
+// here.
+func jsTrimLatin1(s string) string {
+	isJSSpace := func(c byte) bool {
+		return c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r' || c == ' ' || c == 0xa0
+	}
+	start, end := 0, len(s)
+	for start < end && isJSSpace(s[start]) {
+		start++
+	}
+	for end > start && isJSSpace(s[end-1]) {
+		end--
+	}
+	return s[start:end]
+}
+
+// headerDeliveredToken reports whether a bearer read from the Authorization header holds only bytes a
+// header value delivers to a handler: printable ASCII, tab, and bytes above 0x7e (obs-text). Any other
+// control byte or DEL is refused by the HTTP parser before a handler runs, in Node as here; such a token
+// is not decided by ListOptions.MalformedKey.
+func headerDeliveredToken(token string) bool {
+	for i := 0; i < len(token); i++ {
+		if c := token[i]; c != '\t' && (c < 0x21 || c == 0x7f) {
+			return false
+		}
+	}
+	return true
+}
 
 // ListKeyNone reports whether readRequestBearerToken reads no token from a list request that carries
 // an Authorization header or a `?token=` (listBearer's `v1-models-key-none`): a header with no token

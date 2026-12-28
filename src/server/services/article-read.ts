@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { canViewOwnerOnly } from '~/server/utils/poi-model-visibility';
 import { Flags } from '~/shared/utils/flags';
+import { isArticleLive } from '~/shared/utils/article-live';
 import { ArticleIngestionStatus, ArticleStatus, Availability } from '~/shared/utils/prisma/enums';
 
 export type ArticleReader = { id?: number; isModerator?: boolean } | undefined;
@@ -22,6 +23,7 @@ export function canViewArticle(
   return canViewOwnerOnly(article.userId, viewer);
 }
 
+// The query form of `isArticleLive`: change the two together.
 const liveArticleWhere = {
   publishedAt: { not: null },
   status: ArticleStatus.Published,
@@ -49,11 +51,7 @@ export const articleReadSelect = {
 /** Whether a viewer may read an article at all: live and available, or theirs, or a moderator. */
 export function canReadArticle(article: ReadableArticle, viewer: ArticleReader) {
   if (canViewOwnerOnly(article.userId, viewer)) return true;
-  const isLive =
-    article.publishedAt !== null &&
-    article.status === ArticleStatus.Published &&
-    article.ingestion === ArticleIngestionStatus.Scanned;
-  return isLive && canViewArticle(article, viewer);
+  return isArticleLive(article) && canViewArticle(article, viewer);
 }
 
 /**

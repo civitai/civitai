@@ -122,11 +122,12 @@ export const DialogProvider = () => {
   const dialogs = useDialogStore((state) => state.dialogs);
   const closing = useDialogStore((state) => state.closing);
   // One keyed list, so a dialog keeps its state (and its Modal its transition) as it moves from
-  // open to closing.
+  // open to closing. In opening order, so closing one never moves another's DOM node: a moved node
+  // loses its scroll position.
   const entries = [
     ...closing.map((dialog) => ({ dialog, index: 0, closing: true })),
     ...dialogs.map((dialog, index) => ({ dialog, index, closing: false })),
-  ];
+  ].sort((a, b) => (a.dialog.instance ?? 0) - (b.dialog.instance ?? 0));
   return (
     <>
       {entries.map(({ dialog, index, closing }) => (

@@ -80,6 +80,11 @@ const (
 	// `availability=Private` when the listed user is not the viewer, as handleEndpointError writes it.
 	// FEED_GO_V1_MODELS_SERVE_AVAILABILITY.
 	V1ModelsAvailabilityPrivate Kind = "v1-models-availability-private"
+	// V1ModelsSearchOverloaded: the 503 `/api/v1/models` answers a text query whose model search could
+	// not be made (the handler's TextSearchError for a transient search failure: `Cache-Control:
+	// no-store`, `Retry-After: 2`), here for a search this service's own guard refused before making it
+	// (v1models.ErrSearchRejected). FEED_GO_V1_MODELS_ANSWER_SEARCH_BUSY.
+	V1ModelsSearchOverloaded Kind = "v1-models-search-overloaded"
 	// V1ImagesPageLimit: the 429 of `/api/v1/images`' paging guard. FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT.
 	V1ImagesPageLimit Kind = "v1-images-page-limit"
 	// V1ImagesFeedRefused: the 400 `/api/v1/images` answers a query the feed service refuses (a feed
@@ -205,6 +210,10 @@ const (
 	PageLimitBody = `{"error":"You've requested too many pages, please use cursors instead"}`
 	// QueryPageBody is `/api/v1/models`' 400 to a text query with `page`.
 	QueryPageBody = `{"error":"Cannot use page param with query search. Use cursor-based pagination."}`
+	// SearchOverloadedBody is `/api/v1/models`' 503 to a text query whose search failed transiently
+	// (src/pages/api/v1/models/index.ts before civitai#11218: `{ error: 'Model search is temporarily
+	// overloaded — please retry.' }`, written by res.json: the em dash as UTF-8, not escaped).
+	SearchOverloadedBody = `{"error":"Model search is temporarily overloaded — please retry."}`
 	// UnauthorizedBody is `/api/v1/models`' authedOnlyOptions 401.
 	UnauthorizedBody = `{"error":"Unauthorized"}`
 	// ServerErrorBody is handleEndpointError's genericized 500 (src/server/utils/endpoint-helpers.ts:

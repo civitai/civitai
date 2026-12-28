@@ -1,3 +1,4 @@
+import { clearBuzzBalance } from '~/components/Buzz/buzz-balance-reuse';
 import { useElements, useStripe } from '@stripe/react-stripe-js';
 import { useState } from 'react';
 import { env } from '~/env/client';
@@ -18,6 +19,8 @@ export const useStripePaymentMethodSetup = ({ redirectUrl }: { redirectUrl?: str
 
     setProcessingSetup(true);
 
+    // confirmSetup may redirect to the bank and back.
+    clearBuzzBalance();
     const { error } = await stripe.confirmSetup({
       elements,
       confirmParams: {

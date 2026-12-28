@@ -164,6 +164,23 @@ export const carouselQueries = () =>
       observers: q.getObserversCount(),
     }));
 
+/**
+ * One query procedure's entries in the query cache: input, status, fetch status and how many
+ * components read them. As with `carouselQueries`, a mounted component's query has its entry from
+ * its first render, so after mount a disabled query is an entry that is idle with no data, and an
+ * enabled one is fetching or has data.
+ */
+export const procedureQueries = (path: [string, string]) =>
+  queryClient
+    .getQueryCache()
+    .findAll({ queryKey: [path] })
+    .map((q) => ({
+      input: (q.queryKey[1] as { input?: unknown } | undefined)?.input,
+      status: q.state.status,
+      fetchStatus: q.state.fetchStatus,
+      observers: q.getObserversCount(),
+    }));
+
 export type LoadedPage = {
   html: string;
   host: HTMLElement;
@@ -180,7 +197,9 @@ export type LoadedPage = {
  */
 export async function loadModelPage(
   props: PageProps,
-  onPainted?: (host: HTMLElement) => Promise<void> | void
+  onPainted?: (host: HTMLElement) => Promise<void> | void,
+  /** The `model.getById` payload the server left in the cache; the fixture's when omitted. */
+  { model = F.MODEL }: { model?: typeof F.MODEL } = {}
 ): Promise<LoadedPage> {
   // The setup file's one router object, which `useRouter` returns.
   Object.assign(Router, {
@@ -197,7 +216,7 @@ export async function loadModelPage(
   // What getServerSideProps prefetched, dehydrated into the cache.
   queryClient.setQueryData(
     getQueryKey(trpc.model.getById, { id: F.MODEL_ID, excludeTrainingData: true }, 'query'),
-    F.MODEL
+    model
   );
   queryClient.setQueryData(getQueryKey(trpc.hiddenPreferences.getHidden, undefined, 'query'), {});
   // The carousel's image list, under the key built from the server's own prefetch input (pinned in

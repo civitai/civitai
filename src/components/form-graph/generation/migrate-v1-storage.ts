@@ -1,5 +1,5 @@
 import { scopedAddress } from 'form-graph';
-import { ecosystemByKey, ecosystemGroups } from '~/shared/constants/basemodel.constants';
+import { getSurfaces, legacyEcosystemKeys } from '@civitai/shared/basemodel2';
 
 /**
  * One-time carry-over of a user's v1 generation-form state into the
@@ -58,11 +58,10 @@ export function buildV1MigrationIntent(
     take(record, 'ecosystem', scopedAddress('baseModel', output));
   }
 
-  // Same bucket keys on both sides: grouped ecosystems store under the group
-  // id, standalone ones under their own key, matching `familyScope`.
+  // Same bucket keys on both sides: v1 stored grouped ecosystems under the group id (a surface key), standalone ones under their own key.
   const familyKeys = new Set<string>([
-    ...ecosystemGroups.map((group) => group.id),
-    ...ecosystemByKey.keys(),
+    ...getSurfaces().map((surface) => surface.key),
+    ...legacyEcosystemKeys,
   ]);
   for (const familyKey of familyKeys) {
     const record = readRecord(read, `${V1_KEY}.ecosystem.${familyKey}`);

@@ -35,11 +35,14 @@ export async function submitTrainingBatch(
   /** From `isKohyaAllowed`; a Kohya run is refused without it. */
   kohyaAllowed = false,
   /** Where Review's rating stood at Start, for the log only. */
-  rating?: SubmitRating
+  rating?: SubmitRating,
+  /** From `isTrainingExperimental`. */
+  experimental = false
 ): Promise<SubmittedBatch> {
   return core.submitTrainingBatch(orchestratorClient(token), runs, {
     status: await getTrainingServiceStatus(),
     kohyaAllowed,
+    experimental,
     checkText: requestTextCheck(cookie, userId),
     customModelTrainable: cookie ? mainAppCustomModelTrainable(cookie) : undefined,
     datasetRating,
@@ -72,11 +75,13 @@ export async function continueTraining(
   /** null in the dev-login preview, which has no session to send the check with. */
   cookie: string | null,
   datasetRating?: DatasetRating,
-  kohyaAllowed = false
+  kohyaAllowed = false,
+  experimental = false
 ): Promise<string> {
   return core.continueTraining(orchestratorClient(token), opts, {
     status: await getTrainingServiceStatus(),
     kohyaAllowed,
+    experimental,
     datasetRating,
     checkText: requestTextCheck(cookie, userId),
     callbacks: workflowSignalCallbacks(userId),
