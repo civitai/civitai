@@ -10,7 +10,8 @@ import { signInByEmail } from '$lib/server/auth/email-sign-in';
 import { userExistsByEmail } from '$lib/server/auth/users';
 import { emailSignupConfirmTotal } from '$lib/server/metrics';
 
-// Magic-link landing: validate the token, then sign in, or send a new address to the captcha confirm step.
+// Magic-link landing: validate the token, then sign in, or (when the managed signup step is on) send a
+// new address to the captcha confirm step.
 export const GET: RequestHandler = async ({ url, cookies }) => {
   const token = url.searchParams.get('token');
   // Must be the same normalizer the send path stores with: `VerificationToken.identifier` is plain
@@ -25,8 +26,9 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
   const valid = await consumeVerificationToken(email, token);
   if (!valid) redirect(302, '/login?error=Verification');
 
-  // A new account is created only after the managed captcha. Decided here, after the inbox owner
-  // opened the link, so the send step answers the same whether or not the address has an account.
+  // When isManagedCaptchaRequired(), a new account is created only after the managed captcha; otherwise
+  // it is created here. Decided here, after the inbox owner opened the link, so the send step answers
+  // the same whether or not the address has an account.
   if (
     isManagedCaptchaRequired() &&
     parsePlainEmailAddress(email, addressparser) !== null &&

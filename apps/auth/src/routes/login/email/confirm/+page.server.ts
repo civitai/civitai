@@ -30,7 +30,11 @@ async function readLink(params: { get(name: string): unknown }) {
 export const load: PageServerLoad = async ({ url }) => {
   const link = await readLink(url.searchParams);
   if (!link) redirect(302, '/login?error=Verification');
-  return { link, turnstileManagedSiteKey: captchaManagedSiteKey() ?? null };
+  // Same decision as the action below: no widget when the action would not check its token.
+  const turnstileManagedSiteKey = isManagedCaptchaRequired()
+    ? captchaManagedSiteKey() ?? null
+    : null;
+  return { link, turnstileManagedSiteKey };
 };
 
 export const actions: Actions = {

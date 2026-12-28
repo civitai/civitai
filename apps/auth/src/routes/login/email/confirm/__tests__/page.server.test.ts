@@ -88,6 +88,8 @@ beforeEach(() => {
   process.env.CF_INVISIBLE_TURNSTILE_SITEKEY = 'invisible-sitekey';
   process.env.CF_MANAGED_TURNSTILE_SECRET = SECRET.managed;
   process.env.CF_MANAGED_TURNSTILE_SITEKEY = 'managed-sitekey';
+  // The signup step is opt-in; these cases exercise it switched on. The off cases delete it.
+  process.env.AUTH_SIGNUP_MANAGED_CAPTCHA = 'true';
   vi.stubGlobal('fetch', siteverify);
   mocks.consumeVerificationToken.mockResolvedValue(true);
   // A new address: the account is created by this call.
@@ -110,21 +112,22 @@ afterEach(() => {
     'CF_INVISIBLE_TURNSTILE_SITEKEY',
     'CF_MANAGED_TURNSTILE_SECRET',
     'CF_MANAGED_TURNSTILE_SITEKEY',
+    'AUTH_SIGNUP_MANAGED_CAPTCHA',
   ])
     delete process.env[name];
 });
 
-describe('opening the confirm page', () => {
-  const open = async (query: string) => {
-    try {
-      return await load({
-        url: new URL(`https://auth.civitai.com/login/email/confirm?${query}`),
-      } as never);
-    } catch (e) {
-      return e as { status: number; location: string };
-    }
-  };
+const open = async (query: string) => {
+  try {
+    return await load({
+      url: new URL(`https://auth.civitai.com/login/email/confirm?${query}`),
+    } as never);
+  } catch (e) {
+    return e as { status: number; location: string };
+  }
+};
 
+describe('opening the confirm page', () => {
   it('sends a link that does not verify back to sign-in', async () => {
     mocks.consumeVerificationToken.mockResolvedValue(false);
 
@@ -213,6 +216,34 @@ describe('creating an account from a magic link', () => {
     const result = await submit({});
 
     expect(result).toMatchObject({ status: 303, location: '/' });
+    expect(mocks.findOrCreateUserByEmail).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Both widgets configured, as wherever the login fallback runs, but the signup flag not set to exactly
+// 'true': the page renders no widget and the action creates the account without asking for a token.
+describe.each([
+  ['unset', undefined],
+  ['TRUE', 'TRUE'],
+  ['1', '1'],
+])('with both widgets configured and the signup flag %s', (_label, value) => {
+  beforeEach(() => {
+    if (value === undefined) delete process.env.AUTH_SIGNUP_MANAGED_CAPTCHA;
+    else process.env.AUTH_SIGNUP_MANAGED_CAPTCHA = value;
+  });
+
+  it('opens the page without the managed widget', async () => {
+    expect(await open('token=link-token&email=new%40ok.test')).toEqual({
+      link: { token: 'link-token', email: 'new@ok.test', returnUrl: '/', sync: null },
+      turnstileManagedSiteKey: null,
+    });
+  });
+
+  it('creates the account without checking a captcha', async () => {
+    const result = await submit({});
+
+    expect(result).toMatchObject({ status: 303, location: '/' });
+    expect(siteverify).not.toHaveBeenCalled();
     expect(mocks.findOrCreateUserByEmail).toHaveBeenCalledTimes(1);
   });
 });

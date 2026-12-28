@@ -80,10 +80,15 @@ export function captchaManagedSiteKey(): string | undefined {
   return env.CF_MANAGED_TURNSTILE_SITEKEY || (devCaptcha() ? TEST_MANAGED_SITEKEY : undefined);
 }
 
-/** Whether a new email account must solve the managed widget before it is created. Off when either
- *  widget is unconfigured, so dev and partial configs create accounts as before. */
+/** Whether a new email account must solve the managed widget before it is created. True only when
+ *  AUTH_SIGNUP_MANAGED_CAPTCHA is exactly 'true' AND captcha is enabled AND the managed widget is
+ *  configured (its sitekey and secret). Any other flag value (unset, empty, 'TRUE', '1') is false,
+ *  so the managed keys alone, which the login fallback already uses, never switch this step on.
+ *  When false, a new address is created at the magic link as it was before the confirm step. */
 export function isManagedCaptchaRequired(): boolean {
-  return isCaptchaEnabled() && !!captchaManagedSiteKey();
+  return (
+    env.AUTH_SIGNUP_MANAGED_CAPTCHA === 'true' && isCaptchaEnabled() && !!captchaManagedSiteKey()
+  );
 }
 
 /** The verify secret for a given widget mode, with the CF dummy-pass secret as the dev default. */

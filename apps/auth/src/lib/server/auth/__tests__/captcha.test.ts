@@ -19,6 +19,7 @@ import {
   isCaptchaEnabled,
   captchaSiteKey,
   captchaManagedSiteKey,
+  isManagedCaptchaRequired,
   verifyCaptchaToken,
 } from '../captcha';
 import { register, captchaVerificationsTotal } from '$lib/server/metrics';
@@ -36,6 +37,7 @@ beforeEach(() => {
   delete process.env.CF_INVISIBLE_TURNSTILE_SITEKEY;
   delete process.env.CF_MANAGED_TURNSTILE_SECRET;
   delete process.env.CF_MANAGED_TURNSTILE_SITEKEY;
+  delete process.env.AUTH_SIGNUP_MANAGED_CAPTCHA;
   delete process.env.ORIGIN;
   vi.restoreAllMocks();
 });
@@ -43,6 +45,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   delete process.env.CF_MANAGED_TURNSTILE_SECRET;
   delete process.env.CF_MANAGED_TURNSTILE_SITEKEY;
+  delete process.env.AUTH_SIGNUP_MANAGED_CAPTCHA;
   delete process.env.ORIGIN;
 });
 
@@ -116,6 +119,60 @@ describe('captchaManagedSiteKey', () => {
       'a token was sent to Cloudflare with no secret to verify it against'
     ).not.toHaveBeenCalled();
     expect(rejectRow()).toMatchObject({ reason: 'no-secret', mode: 'managed' });
+  });
+});
+
+// The managed keys are already set wherever the login fallback runs, so they alone must not switch
+// the signup step on: it takes the explicit flag, matched exactly.
+describe('isManagedCaptchaRequired', () => {
+  const configureBothWidgets = () => {
+    process.env.CF_INVISIBLE_TURNSTILE_SECRET = 'inv-secret';
+    process.env.CF_MANAGED_TURNSTILE_SECRET = 'man-secret';
+    process.env.CF_MANAGED_TURNSTILE_SITEKEY = 'managed-site-key';
+  };
+
+  it('is off with both widgets configured but the flag unset', () => {
+    configureBothWidgets();
+    expect(isManagedCaptchaRequired()).toBe(false);
+  });
+
+  it('is off with both widgets configured and the flag empty', () => {
+    configureBothWidgets();
+    process.env.AUTH_SIGNUP_MANAGED_CAPTCHA = '';
+    expect(isManagedCaptchaRequired()).toBe(false);
+  });
+
+  it('is on with the flag exactly true and both widgets configured', () => {
+    configureBothWidgets();
+    process.env.AUTH_SIGNUP_MANAGED_CAPTCHA = 'true';
+    expect(isManagedCaptchaRequired()).toBe(true);
+  });
+
+  it.each(['TRUE', 'True', '1', 'yes', ' true'])('is off with the flag set to %j', (value) => {
+    configureBothWidgets();
+    process.env.AUTH_SIGNUP_MANAGED_CAPTCHA = value;
+    expect(isManagedCaptchaRequired()).toBe(false);
+  });
+
+  it('is off with the flag true but no managed sitekey', () => {
+    configureBothWidgets();
+    delete process.env.CF_MANAGED_TURNSTILE_SITEKEY;
+    process.env.AUTH_SIGNUP_MANAGED_CAPTCHA = 'true';
+    expect(isManagedCaptchaRequired()).toBe(false);
+  });
+
+  it('is off with the flag true but no managed secret', () => {
+    configureBothWidgets();
+    delete process.env.CF_MANAGED_TURNSTILE_SECRET;
+    process.env.AUTH_SIGNUP_MANAGED_CAPTCHA = 'true';
+    expect(isManagedCaptchaRequired()).toBe(false);
+  });
+
+  it('is off with the flag true but captcha disabled (no invisible secret)', () => {
+    configureBothWidgets();
+    delete process.env.CF_INVISIBLE_TURNSTILE_SECRET;
+    process.env.AUTH_SIGNUP_MANAGED_CAPTCHA = 'true';
+    expect(isManagedCaptchaRequired()).toBe(false);
   });
 });
 
