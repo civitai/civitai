@@ -6,7 +6,7 @@ import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
 import { setRewardsEligibility } from '~/server/services/rewards-eligibility.service';
 
-/** Reacting to this many distinct images this soon after signup makes an account rewards-ineligible. */
+/** A signup burst: SIGNUP_BURST_IMAGES distinct images within SIGNUP_BURST_WINDOW_MS of account creation. */
 export const SIGNUP_BURST_WINDOW_MS = 5 * 60 * 1000;
 export const SIGNUP_BURST_IMAGES = 20;
 
@@ -15,7 +15,9 @@ export const SIGNUP_BURST_IMAGES = 20;
  * `SIGNUP_BURST_IMAGES` distinct images inside its first minutes, makes it rewards-ineligible.
  * Returns whether to withhold this reaction's reward: true when this call, or a concurrent one,
  * flagged the account. An account already Ineligible in the cache returns false (the reward's own
- * eligibility check withholds it). Fails open: a Redis error pays as usual.
+ * eligibility check withholds it). Fails open when the burst counter's Redis call fails: the
+ * reaction is paid as usual. A failure reading the account or writing the flag throws, and
+ * base.reward's fail-soft envelope skips this reaction's reward.
  */
 export async function recordSignupImageReaction(userId: number, imageId: number) {
   const account = (await rewardAccountCache.fetch([userId]))[userId];
