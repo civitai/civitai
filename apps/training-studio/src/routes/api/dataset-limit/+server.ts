@@ -3,6 +3,7 @@ import type { RequestHandler } from './$types';
 import { requireToken } from '$lib/server/token';
 import { blobHead, orchestratorClient } from '$lib/server/orchestrator';
 import { claimDailyReturnable } from '$lib/server/dataset-rating';
+import { isTrainingExperimental } from '$lib/server/flipt';
 import { isDatasetBlobIds } from '$lib/orchestrator-core';
 import { trainingNsfwLimit, type TrainingRunInput } from '$lib/train-core';
 import { limitingBlobs, type DatasetLimitResult } from '$lib/dataset-limit';
@@ -17,6 +18,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
   if (!body?.run || typeof body.run !== 'object' || !isDatasetBlobIds(body.blobIds))
     error(400, 'Bad dataset limit request.');
 
+  if (!(await isTrainingExperimental(locals.user)))
+    return json({ limit: null } satisfies DatasetLimitResult);
   if ((await claimDailyReturnable('probes', locals.user.id, 1)).granted === 0)
     return json({ limit: null } satisfies DatasetLimitResult);
   const token = await requireToken(locals, 'Training is unavailable right now.');

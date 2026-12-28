@@ -98,3 +98,20 @@ export async function isUploadReadinessOn(user: SessionUser): Promise<boolean> {
     return true;
   }
 }
+
+/** The cohort whose runs go to the orchestrator as experimental, like the generator's
+ *  `generation-experimental`. Off unless the flag exists and is on for this user. */
+export const TRAINING_EXPERIMENTAL_FLAG = 'training-experimental';
+
+export async function isTrainingExperimental(user: SessionUser): Promise<boolean> {
+  try {
+    const flipt = getFlipt();
+    await flipt.ensureInitialized();
+    return (
+      flipt.isEnabledSync(TRAINING_EXPERIMENTAL_FLAG, String(user.id), fliptContext(user)) ?? false
+    );
+  } catch (error) {
+    console.warn('[training-studio] experimental flag eval failed', error);
+    return false;
+  }
+}
