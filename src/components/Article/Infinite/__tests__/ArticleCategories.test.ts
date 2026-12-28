@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   loadingPreferences: false,
   tagsLoading: false,
   getAll: vi.fn(),
+  getCategories: vi.fn(),
+  adminTags: false,
   officialTag: undefined as { id: number; name: string } | undefined,
   officialTagLoading: false,
 }));
@@ -29,14 +31,26 @@ vi.mock('next/router', () => ({
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcModule>()),
   trpc: makeTrpcProxy({
-    'tag.getAll': {
+    'tag.getCategories': {
       // Records the input so the tests can assert WHICH tags this bar asks for. That is
       // the whole point of the component: `CategoryTags` next door asks the same
       // procedure for `TagTarget.Model`, and a copy-paste that kept the model entity
       // type would still render a plausible-looking row of chips.
-      useQuery: (input: unknown) => {
-        mocks.getAll(input);
-        return { data: { items: mocks.tags }, isLoading: mocks.tagsLoading };
+      useQuery: (input: unknown, opts?: { enabled?: boolean }) => {
+        mocks.getCategories(input, opts);
+        return opts?.enabled === false
+          ? { data: undefined, isLoading: true }
+          : { data: { items: mocks.tags }, isLoading: mocks.tagsLoading };
+      },
+    },
+    // Only viewers with the `adminTags` flag read the per-viewer listing (it can hold
+    // `adminOnly` tags, which `tag.getCategories` never does).
+    'tag.getAll': {
+      useQuery: (input: unknown, opts?: { enabled?: boolean }) => {
+        mocks.getAll(input, opts);
+        return opts?.enabled === false
+          ? { data: undefined, isLoading: true }
+          : { data: { items: mocks.tags }, isLoading: mocks.tagsLoading };
       },
     },
     'article.getOfficialTag': {
@@ -68,6 +82,7 @@ vi.mock('~/components/HiddenPreferences/useApplyHiddenPreferences', async (impor
 import { MantineProvider } from '@mantine/core';
 
 import { ArticleCategories } from '~/components/Article/Infinite/ArticleCategories';
+import { FixedFeatureFlagsProvider } from '~/providers/FeatureFlagsContext';
 import { TagTarget } from '~/shared/utils/prisma/enums';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -80,7 +95,11 @@ function render() {
       createElement(
         MantineProvider,
         { forceColorScheme: 'light' },
-        createElement(ArticleCategories)
+        createElement(
+          FixedFeatureFlagsProvider,
+          { flags: { adminTags: mocks.adminTags } },
+          createElement(ArticleCategories)
+        )
       )
     );
   });
@@ -127,6 +146,8 @@ describe('ArticleCategories', () => {
   beforeEach(() => {
     mocks.replace.mockClear();
     mocks.getAll.mockClear();
+    mocks.getCategories.mockClear();
+    mocks.adminTags = false;
     mocks.pathname = '/articles';
     mocks.query = {};
     mocks.hiddenTagIds = [];
@@ -155,10 +176,30 @@ describe('ArticleCategories', () => {
   // is testing a hook's arguments; it is testing which taxonomy the page shows.
   it('asks for article categories, not model ones', () => {
     render();
-    expect(mocks.getAll).toHaveBeenCalledTimes(1);
-    expect(mocks.getAll).toHaveBeenCalledWith(
-      expect.objectContaining({ entityType: [TagTarget.Article], categories: true, limit: 100 })
+    expect(mocks.getCategories).toHaveBeenCalledTimes(1);
+    expect(mocks.getCategories).toHaveBeenCalledWith(
+      { entityType: TagTarget.Article },
+      { enabled: true }
     );
+    // The per-viewer listing stays off: its signed-in responses cannot be shared at the edge.
+    expect(mocks.getAll).toHaveBeenCalledWith(expect.anything(), { enabled: false });
+  });
+
+  it('reads the per-viewer listing instead for a viewer with adminTags', () => {
+    mocks.adminTags = true;
+    const container = render();
+    expect(mocks.getCategories).toHaveBeenCalledWith(expect.anything(), { enabled: false });
+    expect(mocks.getAll).toHaveBeenCalledWith(
+      {
+        entityType: [TagTarget.Article],
+        unlisted: false,
+        categories: true,
+        limit: 100,
+        include: ['nsfwLevel'],
+      },
+      { enabled: true }
+    );
+    expect(buttonLabels(container)).toEqual(['All', 'announcement', 'story', 'musing']);
   });
 
   it('writes ?tags=<id> on select and leaves the rest of the query alone', () => {

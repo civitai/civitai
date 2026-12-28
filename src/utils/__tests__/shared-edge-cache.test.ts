@@ -203,6 +203,11 @@ function unitText(u: Unit): string | null {
  *    dedupes the ids (`stickerCosmeticChunks`) so one set is one URL; the server takes any order;
  *  - `buzz.getRewardsBonus` is the site-wide part of `buzz.getUserMultipliers` (which stays
  *    per-user): the active event from a per-process list of enabled events, nothing else.
+ *  - `tag.getCategories` is the category listing `tag.getAll` serves `useCategoryTags`, without
+ *    the viewer's hidden tags (the client drops those, and any tag whose `Parent` is hidden, from
+ *    `parentIds`) and with `includeAdminTags` never set, so no `adminOnly` tag is in it. With no
+ *    `query`, `getTags` fixes `nsfwLevel` to PG for every caller. The query-cache machinery behind
+ *    `getTagsListingCache` (`queryCache`) is generic infrastructure and not pinned.
  */
 const BASE: Unit[] = [
   { file: 'src/server/trpc.ts', name: 'publicProcedure', kind: 'statement' },
@@ -229,6 +234,7 @@ const BASE: Unit[] = [
 const MEMO = 'src/server/utils/ttl-memoize.ts';
 const SYSTEM_CACHE = 'src/server/services/system-cache.ts';
 const BLOCKLIST = 'src/server/services/blocklist.service.ts';
+const TAG_SERVICE = 'src/server/services/tag.service.ts';
 const REVIEWED: Record<string, { units: Unit[]; hash: string }> = {
   'buzz.getRewardsBonus': {
     units: [
@@ -313,6 +319,19 @@ const REVIEWED: Record<string, { units: Unit[]; hash: string }> = {
       decl('packages/civitai-db/src/kv-helpers.ts', 'makeDbKV'),
     ],
     hash: 'c9aad7c9a6f501d6',
+  },
+  'tag.getCategories': {
+    units: [
+      decl(TAG_SERVICE, 'getCategoryTagsForTarget'),
+      decl(TAG_SERVICE, 'getTags'),
+      decl(TAG_SERVICE, 'getTagsListingCache'),
+      decl(SYSTEM_CACHE, 'getReplacedTagIds'),
+      decl(SYSTEM_CACHE, 'getTagRules'),
+      decl(SYSTEM_CACHE, 'getSystemTags'),
+      decl(SYSTEM_CACHE, 'getSystemTagsMemo'),
+      decl(MEMO, 'createTtlMemo'),
+    ],
+    hash: 'ff424c323b795e69',
   },
   'tag.getFeedTagBar': {
     units: [
