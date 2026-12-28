@@ -11,6 +11,7 @@ import { showSuccessNotification, showErrorNotification } from '~/utils/notifica
 import { getDisplayName } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 import { useQueryModelVersionDonationGoal } from '../ModelVersions/model-version.utils';
+import { useModelViewerStateReady } from '~/components/Model/ModelVersions/useModelViewerState';
 import { constants, EARLY_ACCESS_CONFIG } from '~/server/common/constants';
 
 export function EarlyAccessAlert({ modelId, versionId, modelType, deadline }: Props) {
@@ -22,12 +23,14 @@ export function EarlyAccessAlert({ modelId, versionId, modelType, deadline }: Pr
   });
 
   const inEarlyAccess = features.earlyAccessModel && !!deadline && isFutureDate(deadline);
+  // Filled by the model page's one viewer-state request; this read waits for it rather than racing it.
+  const viewerStateReady = useModelViewerStateReady(modelId);
 
   const { data: { Notify: notifying = [] } = { Notify: [] } } =
     trpc.user.getEngagedModelVersions.useQuery(
       { id: modelId },
       {
-        enabled: !!currentUser && inEarlyAccess,
+        enabled: !!currentUser && inEarlyAccess && viewerStateReady,
         gcTime: Infinity,
         staleTime: Infinity,
       }

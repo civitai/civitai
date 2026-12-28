@@ -87,6 +87,15 @@ const LEFT_TO_THE_CLIENT: Record<string, () => unknown> = {
   'resourceReview.getUserResourceReview': () => [],
 };
 
+/**
+ * The viewer's reviews of the model and their engagement with its versions, as the full render
+ * prefetches them one by one (above) and the client asks for them in one call.
+ */
+export const VIEWER_STATE = {
+  resourceReviews: [] as unknown[],
+  engagedModelVersions: { Notify: [] as number[], Downloaded: [] as number[] },
+};
+
 function tree(props: PageProps): ReactElement {
   const page = createElement(ModelPage as never, { id: F.MODEL_ID, ...props });
   // `_app`'s providers between the session and the page, in its order.
@@ -198,8 +207,14 @@ export type LoadedPage = {
 export async function loadModelPage(
   props: PageProps,
   onPainted?: (host: HTMLElement) => Promise<void> | void,
-  /** The `model.getById` payload the server left in the cache; the fixture's when omitted. */
-  { model = F.MODEL }: { model?: typeof F.MODEL } = {}
+  /**
+   * The `model.getById` payload the server left in the cache; the fixture's when omitted.
+   * `responses` answers procedures in place of the harness's own answers.
+   */
+  {
+    model = F.MODEL,
+    responses = {},
+  }: { model?: typeof F.MODEL; responses?: Parameters<typeof installTrpcWire>[0] } = {}
 ): Promise<LoadedPage> {
   // The setup file's one router object, which `useRouter` returns.
   Object.assign(Router, {
@@ -212,6 +227,8 @@ export async function loadModelPage(
     'hiddenPreferences.getHidden': () => ({}),
     'image.getInfinite': () => ({ items: IMAGES, nextCursor: undefined }),
     ...LEFT_TO_THE_CLIENT,
+    'model.getViewerState': () => VIEWER_STATE,
+    ...responses,
   });
   // What getServerSideProps prefetched, dehydrated into the cache.
   queryClient.setQueryData(
