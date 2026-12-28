@@ -43,8 +43,11 @@ export function RequestForm({ form }: { form: Form }) {
           </Text>
         ) : (
           <Text>
-            Your case number is <strong>{result.publicRef}</strong>. We have emailed you a private
-            link where you can check its status and add information. Keep that link private.
+            Your case number is <strong>{result.publicRef}</strong>. Please write it down.
+            We&apos;re emailing you a private link where you can check the status and add
+            information. Keep that link private. If the email doesn&apos;t arrive within an hour,
+            check your spam folder, then write to{' '}
+            <Anchor href={`mailto:${mailbox}`}>{mailbox}</Anchor> and include your case number.
           </Text>
         )}
       </Stack>
