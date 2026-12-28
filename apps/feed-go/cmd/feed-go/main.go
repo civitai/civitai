@@ -1830,6 +1830,10 @@ func run(log *slog.Logger) error {
 			Replica:   pool,
 			Resources: generationDataResources(cfg, sources, resourcesSwitch),
 			Comfy:     cfg.GenerationDataComfy,
+			// FEED_GO_GENERATION_DATA_ON_SITE: an on-site generation answered with displayKeys left out
+			// (the web client computes them), instead of the hand-back; off, its shadow is counted.
+			OnSite:        cfg.GenerationDataOnSite,
+			ObserveOnSite: metrics.ObserveGenerationDataOnSite,
 			// FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED: a capped image's collection-manager read and
 			// its meta without media references, instead of the hand-back.
 			MediaCapped: cfg.GenerationDataServeMediaCapped,
@@ -2304,6 +2308,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", cfg.ServeAssociatedSignedIn, "wildcards_flag_read", wildcards != nil)
 	log.Info("public image.getGenerationData", "FEED_GO_SERVE_GENERATION_DATA", cfg.ServeGenerationData,
 		"FEED_GO_GENERATION_DATA_COMFY", cfg.GenerationDataComfy,
+		"FEED_GO_GENERATION_DATA_ON_SITE", cfg.GenerationDataOnSite,
 		"FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED", cfg.GenerationDataServeMediaCapped,
 		"FEED_GO_GENERATION_DATA_SERVE_API_KEY", cfg.GenerationDataServeAPIKey,
 		"FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY", cfg.GenerationDataServeOAuthKey,

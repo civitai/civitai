@@ -269,6 +269,13 @@ type Metrics struct {
 	// `image.getGenerationData` call that reached it (feed_go_generation_data_resources_cache_total:
 	// endpoint generation-data, outcome: generationdata.CacheOutcomes). `miss` is handed back. Seeded.
 	GenerationDataResourcesCache *prometheus.CounterVec
+	// GenerationDataOnSite counts the on-site generations `image.getGenerationData` reached the on-site
+	// check with (feed_go_generation_data_on_site_total: endpoint generation-data, switch:
+	// generationdata.OnSiteSwitchOff|On, outcome: generationdata.OnSiteOutcomes, the route's
+	// generation-data-level-prefs-unread, or another hand-back reason past the check). Off, the outcome is
+	// what the call would have come to with FEED_GO_GENERATION_DATA_ON_SITE on (no read made for it);
+	// on, how it ended. Seeded on both switch states for every outcome.
+	GenerationDataOnSite *prometheus.CounterVec
 	// CommentSectionEntityOther counts the `commentv3.getSection` requests handed back as
 	// comment-entity-other, by the entity type they named (feed_go_comment_section_entity_other_total:
 	// endpoint comment-section, entity_type: commentv3.OtherEntityTypes or commentv3.EntityInvalid).
@@ -377,6 +384,11 @@ func (m *Metrics) ObserveCheckNotificationsDegraded(part string) {
 // ObserveGenerationDataResourcesCache is generationdata.Deps.Observe.
 func (m *Metrics) ObserveGenerationDataResourcesCache(outcome string) {
 	m.GenerationDataResourcesCache.WithLabelValues(EndpointGenerationData, outcome).Inc()
+}
+
+// ObserveGenerationDataOnSite is generationdata.Deps.ObserveOnSite.
+func (m *Metrics) ObserveGenerationDataOnSite(switchState, outcome string) {
+	m.GenerationDataOnSite.WithLabelValues(EndpointGenerationData, switchState, outcome).Inc()
 }
 
 // ObserveHiddenPrefsFill is hiddenprefs.Deps.Observe.
@@ -823,6 +835,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_generation_data_resources_cache_total",
 			Help: "image.getGenerationData calls that reached the image-resources cache, by how it answered: hit (an entry with resources), not_found (a notFound marker: no resources), lookup (a miss looked up on the replica with FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP, rows or none; nothing written back), miss (no key, a debounce marker, an unreadable value or a failed read, not looked up or its lookup failed: handed back generation-data-resources-miss or generation-data-resources-lookup-failed, Node looks it up and writes it back).",
 		}, []string{EndpointLabel, "outcome"}),
+		GenerationDataOnSite: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_generation_data_on_site_total",
+			Help: "image.getGenerationData calls (public route and SSR prefetch) whose meta is an on-site generation, past every hand-back before the on-site check, by switch (FEED_GO_GENERATION_DATA_ON_SITE: off, the call was handed back generation-data-on-site and outcome is what it would have come to with the switch on, decided with no read of its own; on, outcome is how it ended) and outcome: served, lookup-unread (off only: an image-resources miss the replica lookup would read, not read for this), error (a failed statement), or the hand-back reason reached past the on-site check (generation-data-resources-miss, generation-data-resources-lookup-failed, generation-data-cache-value, generation-data-meta-value, generation-data-value, generation-data-level-prefs-unread). Off, served over all is the share the switch would answer.",
+		}, []string{EndpointLabel, "switch", "outcome"}),
 		CommentSectionEntityOther: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_comment_section_entity_other_total",
 			Help: "commentv3.getSection requests handed back as comment-entity-other (feed_go_fallback_total's reason), by the entity type they named: one of CommentEntityType's members other than image and model, or invalid (any other value). Counted only where the input is parsed: with FEED_GO_SERVE_COMMENT_SECTION on, on a GET whose tRPC envelope decodes.",
@@ -1047,7 +1063,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.PersonalLeadCompute, m.PersonalLeadTimeout, m.MultiBaseMerge, m.HiddenPrefsFill, m.HiddenPrefsFillDuration, m.UserCreatorFill, m.UserCreatorFillDuration, m.CacheWrites, m.BearerLastUsed, m.BearerKeyHash, m.APIKeyClientSignal, m.APIKeyClientSignalReports, m.TRPCCallerLimit, m.APIKeyAuthFailures, m.APIKeyAuthThrottle, m.APIKeyAuthThrottleErrors, m.PersonalKeyAuth, m.PersonalKeyQueryHLL, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesMetaViewerUnread, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.CommentSectionEntityOther, m.V1ImagesUsernameMiss, m.V1ModelVersionsEtagChecks, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList, m.OAuthAuditWrites)
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesMetaViewerUnread, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.VotableTagsCache, m.CheckNotificationsDegraded, m.GenerationDataResourcesCache, m.GenerationDataOnSite, m.CommentSectionEntityOther, m.V1ImagesUsernameMiss, m.V1ModelVersionsEtagChecks, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList, m.OAuthAuditWrites)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite, EndpointHomeBlock, EndpointResourceSelect, EndpointRemixCards, EndpointCommentSection, EndpointRemixVisibility, EndpointUserCreator, EndpointActiveSales, EndpointStorylinePosts, EndpointStickerPlacements, EndpointVotableTags, EndpointEngagedModels, EndpointDonationGoal, EndpointPlacementSpace, EndpointCheckNotifications, EndpointGenerationData, EndpointAssociated, EndpointLiveNow, EndpointSiteStatus, EndpointBugLatest, EndpointChatUnreadCount, EndpointDismissedAnnouncements, EndpointStickerCosmetics, EndpointFreeStanding, EndpointSearchHydration, EndpointEntityCollaborators, EndpointAuctions, EndpointFollowedAnnouncements, EndpointContestDetails} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
@@ -1089,6 +1105,11 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	for _, o := range generationdata.CacheOutcomes {
 		m.GenerationDataResourcesCache.WithLabelValues(EndpointGenerationData, o)
+	}
+	for _, sw := range []string{generationdata.OnSiteSwitchOff, generationdata.OnSiteSwitchOn} {
+		for _, o := range append(slices.Clone(generationdata.OnSiteOutcomes), ReasonGenerationDataLevelUnread) {
+			m.GenerationDataOnSite.WithLabelValues(EndpointGenerationData, sw, o)
+		}
 	}
 	for _, e := range append(slices.Clone(commentv3.OtherEntityTypes), commentv3.EntityInvalid) {
 		m.CommentSectionEntityOther.WithLabelValues(EndpointCommentSection, e)
