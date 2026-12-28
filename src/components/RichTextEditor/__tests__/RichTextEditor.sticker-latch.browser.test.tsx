@@ -10,6 +10,8 @@ import type { RichTextEditor as RichTextEditorType } from '~/components/RichText
  * Every comment section mounts a rich-text editor with the sticker control. Owned stickers
  * (`user.getCosmetics`) and balances (`cosmetic.getStickerBalances`) feed only autocomplete and
  * the `:slug:` input rule, so they are fetched on first focus and stay on after it. The real editor, `useOwnedSticker` and tRPC hooks run; only the network is scripted.
+ * The toolbar is shown, so its closed sticker picker is mounted too: "nothing before focus" covers
+ * the editor's latch and the picker's together.
  *
  * "Stays on" is observable because the scripted client's `staleTime` is 0: a query that turned
  * off on blur and back on at the next focus would refetch, so a second request means the latch let go.
@@ -39,7 +41,7 @@ const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 async function mountEditor(props: { autoFocus?: boolean } = {}) {
   renderWithProviders(
     <ScriptedTrpcNetwork answer={answer}>
-      <RichTextEditor includeControls={['sticker']} hideToolbar value="" {...props} />
+      <RichTextEditor includeControls={['sticker']} value="" {...props} />
     </ScriptedTrpcNetwork>,
     { user: { id: 1, username: 'tester' }, flags: { stickers: true } }
   );
