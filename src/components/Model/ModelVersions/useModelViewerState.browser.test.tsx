@@ -92,7 +92,10 @@ function Seeded({ children }: { children: ReactNode }) {
 }
 
 const STATE_ANSWERS: Answers = {
-  'model.getViewerState': () => ({ resourceReviews: REVIEWS, engagedModelVersions: ENGAGED }),
+  'model.getViewerState': () => ({
+    resourceReviews: { status: 'ok', data: REVIEWS },
+    engagedModelVersions: { status: 'ok', data: ENGAGED },
+  }),
   'resourceReview.getPaged': () => ({ items: [], totalItems: 0, currentPage: 1, pageSize: 4 }),
 };
 
@@ -125,6 +128,57 @@ describe('the model viewer state', () => {
     // `ModelVersionWrittenReviews` never fetches the viewer's reviews itself (the version panel's
     // read does), so with only these readers mounted the review row stays closed.
     expect(calls('resourceReview.getUserResourceReview')).toEqual([]);
+  });
+
+  test('one half failed: only that read is sent on its own; the other is seeded', async () => {
+    const calls = mount({
+      ...STATE_ANSWERS,
+      'model.getViewerState': () => ({
+        resourceReviews: { status: 'ok', data: REVIEWS },
+        engagedModelVersions: { status: 'error', code: 'INTERNAL_SERVER_ERROR' },
+      }),
+      'user.getEngagedModelVersions': () => ENGAGED,
+    });
+
+    await expect.element(page.getByText(REMOVE_ME)).toBeInTheDocument();
+    // The answered half was seeded: the written-reviews row saw the viewer's review.
+    await expect.poll(() => calls('resourceReview.getPaged').length).toBe(1);
+    await settle();
+    expect(calls('model.getViewerState')).toEqual([{ modelId: MODEL_ID }]);
+    expect(calls('user.getEngagedModelVersions')).toEqual([{ id: MODEL_ID }]);
+    expect(calls('resourceReview.getUserResourceReview')).toEqual([]);
+  });
+
+  test('one half failed with a code that would repeat (FORBIDDEN): it is not re-sent', async () => {
+    const calls = mount({
+      ...STATE_ANSWERS,
+      'model.getViewerState': () => ({
+        resourceReviews: { status: 'ok', data: REVIEWS },
+        engagedModelVersions: { status: 'error', code: 'FORBIDDEN' },
+      }),
+      'user.getEngagedModelVersions': () => ENGAGED,
+    });
+
+    await expect.poll(() => calls('resourceReview.getPaged').length).toBe(1);
+    await settle();
+    expect(calls('user.getEngagedModelVersions')).toEqual([]);
+    expect(page.getByText(REMOVE_ME).query()).toBeNull();
+  });
+
+  test('model.getViewerState refused as UNAUTHORIZED: neither read is sent, once', async () => {
+    const calls = mount({
+      ...STATE_ANSWERS,
+      'model.getViewerState': () => scriptedError('UNAUTHORIZED'),
+      'user.getEngagedModelVersions': () => ENGAGED,
+      'resourceReview.getUserResourceReview': () => REVIEWS,
+    });
+
+    await expect.poll(() => calls('model.getViewerState').length).toBe(1);
+    await settle();
+    expect(calls('model.getViewerState')).toEqual([{ modelId: MODEL_ID }]);
+    expect(calls('user.getEngagedModelVersions')).toEqual([]);
+    expect(calls('resourceReview.getUserResourceReview')).toEqual([]);
+    expect(page.getByText(REMOVE_ME).query()).toBeNull();
   });
 
   test('both keys already filled (a server prefetch): nothing is sent', async () => {

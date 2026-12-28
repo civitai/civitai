@@ -258,6 +258,11 @@ describe("model page — the signed-in viewer's model state is one request", () 
     resourceReviews: [REVIEW],
     engagedModelVersions: { Notify: [F.VERSION_IDS[1]], Downloaded: [F.VERSION_IDS[0]] },
   };
+  // `model.getViewerState`'s reply: each read's answer, or the error it failed with.
+  const REPLY = {
+    resourceReviews: { status: 'ok', data: STATE.resourceReviews },
+    engagedModelVersions: { status: 'ok', data: STATE.engagedModelVersions },
+  };
   // The keys every reader and optimistic update of the two reads uses.
   const reviewsKey = getQueryKey(
     trpc.resourceReview.getUserResourceReview,
@@ -271,7 +276,7 @@ describe("model page — the signed-in viewer's model state is one request", () 
       { deferredSsr: true, shellHero: true, initialMobile: false },
       undefined,
       {
-        responses: { 'model.getViewerState': () => STATE },
+        responses: { 'model.getViewerState': () => REPLY },
       }
     );
 
@@ -320,7 +325,7 @@ describe("model page — the signed-in viewer's model state is one request", () 
       }
     );
 
-    // The app's query retry runs first (one retry, ~1 s), then the readers fetch on their own.
+    // Not retried: the two reads are the fallback, and they retry as usual.
     await expect
       .poll(() => loadedPage.wire.callsTo('user.getEngagedModelVersions').map((c) => c.input), {
         timeout: 8000,
@@ -333,5 +338,34 @@ describe("model page — the signed-in viewer's model state is one request", () 
       .toEqual([{ modelId: F.MODEL_ID, authed: true }]);
     await expect.poll(() => queryClient.getQueryData(reviewsKey)).toEqual(STATE.resourceReviews);
     expect(queryClient.getQueryData(engagedKey)).toEqual(STATE.engagedModelVersions);
+    expect(loadedPage.wire.callsTo('model.getViewerState')).toHaveLength(1);
+  });
+
+  test('if one half of model.getViewerState failed, only that read is sent; the other is seeded', async () => {
+    const loadedPage = await load(
+      { deferredSsr: true, shellHero: true, initialMobile: false },
+      undefined,
+      {
+        responses: {
+          'model.getViewerState': () => ({
+            resourceReviews: { status: 'error', code: 'INTERNAL_SERVER_ERROR' },
+            engagedModelVersions: { status: 'ok', data: STATE.engagedModelVersions },
+          }),
+          'resourceReview.getUserResourceReview': () => STATE.resourceReviews,
+          'user.getEngagedModelVersions': () => STATE.engagedModelVersions,
+        },
+      }
+    );
+
+    await expect
+      .poll(() =>
+        loadedPage.wire.callsTo('resourceReview.getUserResourceReview').map((c) => c.input)
+      )
+      .toEqual([{ modelId: F.MODEL_ID, authed: true }]);
+    await expect.poll(() => queryClient.getQueryData(reviewsKey)).toEqual(STATE.resourceReviews);
+    expect(queryClient.getQueryData(engagedKey)).toEqual(STATE.engagedModelVersions);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(loadedPage.wire.callsTo('model.getViewerState')).toHaveLength(1);
+    expect(loadedPage.wire.callsTo('user.getEngagedModelVersions')).toEqual([]);
   });
 });

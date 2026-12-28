@@ -24,7 +24,7 @@ export function EarlyAccessAlert({ modelId, versionId, modelType, deadline }: Pr
 
   const inEarlyAccess = features.earlyAccessModel && !!deadline && isFutureDate(deadline);
   // Filled by the model page's one viewer-state request; this read waits for it rather than racing it.
-  const viewerStateReady = useModelViewerStateReady(modelId);
+  const viewerStateReady = useModelViewerStateReady(modelId).engaged;
 
   const { data: { Notify: notifying = [] } = { Notify: [] } } =
     trpc.user.getEngagedModelVersions.useQuery(

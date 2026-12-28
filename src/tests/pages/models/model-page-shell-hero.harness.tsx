@@ -92,8 +92,11 @@ const LEFT_TO_THE_CLIENT: Record<string, () => unknown> = {
  * prefetches them one by one (above) and the client asks for them in one call.
  */
 export const VIEWER_STATE = {
-  resourceReviews: [] as unknown[],
-  engagedModelVersions: { Notify: [] as number[], Downloaded: [] as number[] },
+  resourceReviews: { status: 'ok', data: [] as unknown[] },
+  engagedModelVersions: {
+    status: 'ok',
+    data: { Notify: [] as number[], Downloaded: [] as number[] },
+  },
 };
 
 function tree(props: PageProps): ReactElement {

@@ -465,17 +465,17 @@ function ModelVersionDetailsContent({
     });
   };
   // Both viewer reads below come from one `model.getViewerState` request, which seeds their caches;
-  // they fetch on their own only if it fails.
+  // each fetches on its own only if its half of that request fails.
   const viewerStateReady = useModelViewerStateReady(model.id);
   const { currentUserReview } = useQueryUserResourceReview(
     { modelId: model.id, modelVersionId: version.id },
-    { enabled: viewerStateReady }
+    { enabled: viewerStateReady.reviews }
   );
   const isFavorite = currentUserReview?.recommended;
 
   const { alreadyDownloaded } = useQueryModelVersionsEngagement(
     { modelId: model.id, versionId: version.id },
-    { enabled: viewerStateReady }
+    { enabled: viewerStateReady.engaged }
   );
 
   // Notification toggle state

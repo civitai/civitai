@@ -100,13 +100,16 @@ describe('model.getViewerState', () => {
       .createCaller(ctxFor(VIEWER))
       .getEngagedModelVersions({ id: MODEL_ID });
 
-    expect(state).toEqual({ resourceReviews: reviews, engagedModelVersions: engaged });
+    expect(state).toEqual({
+      resourceReviews: { status: 'ok', data: reviews },
+      engagedModelVersions: { status: 'ok', data: engaged },
+    });
     // Pinned, so the equality above is not two empty answers agreeing.
-    expect(state.engagedModelVersions).toEqual({ Notify: [9302, 9303], Downloaded: [9301] });
-    expect(state.resourceReviews).toEqual([
+    expect(engaged).toEqual({ Notify: [9302, 9303], Downloaded: [9301] });
+    expect(reviews).toEqual([
       expect.objectContaining({ id: 7701, modelVersionId: 9301, recommended: true }),
     ]);
-    expect(state.resourceReviews?.[0]).toHaveProperty('maskedDetails');
+    expect(reviews?.[0]).toHaveProperty('maskedDetails');
     // Both reads ran for this viewer and model.
     expect(vi.mocked(reads5.listUserResourceReviews).mock.calls[0][1]).toEqual({
       modelId: MODEL_ID,
@@ -114,6 +117,27 @@ describe('model.getViewerState', () => {
       userId: VIEWER.id,
     });
     expect(vi.mocked(reads5.listModelVersionIds).mock.calls[0][1]).toBe(MODEL_ID);
+  });
+
+  it('one read failing does not fail the other: the failed half carries its error code', async () => {
+    vi.mocked(reads6.listModelVersionEngagements).mockRejectedValue(new Error('engagements down'));
+    const reviews = await resourceReviewRouter
+      .createCaller(ctxFor(VIEWER))
+      .getUserResourceReview({ modelId: MODEL_ID });
+
+    const state = await modelRouter.createCaller(ctxFor(VIEWER)).getViewerState({
+      modelId: MODEL_ID,
+    });
+
+    expect(state).toEqual({
+      resourceReviews: { status: 'ok', data: reviews },
+      engagedModelVersions: { status: 'error', code: 'INTERNAL_SERVER_ERROR' },
+    });
+    expect(reviews).toHaveLength(1);
+    // The same failure, through its own procedure.
+    await expect(
+      userRouter.createCaller(ctxFor(VIEWER)).getEngagedModelVersions({ id: MODEL_ID })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
   });
 
   it('refuses a signed-out caller', async () => {
