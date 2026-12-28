@@ -65,8 +65,13 @@ function SongDetailStageContent({ image, revealed }: { image: SongImage; reveale
   const { cover, accent } = useMusicPlayerCover(image.id);
   const { blurLevels } = useBrowsingLevelContext();
   const { nsfwLevel } = useImageStore({ id: image.id, nsfwLevel: image.nsfwLevel });
-  // The viewer chose to show this blurred song, so its cover doesn't ask again.
-  const songShown = revealed && !!nsfwLevel && isBlurredLevel(nsfwLevel, blurLevels);
+  // The viewer chose to show this blurred song, so a cover rated no higher doesn't ask again. A
+  // locked song can sit below its cover.
+  const songShown =
+    revealed &&
+    !!nsfwLevel &&
+    isBlurredLevel(nsfwLevel, blurLevels) &&
+    (cover?.nsfwLevel ?? 0) <= nsfwLevel;
   const art = {
     width: 400,
     iconSize: 72,

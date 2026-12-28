@@ -73,14 +73,16 @@ the cover shows. Title, creator, stats and menu stay as they are. Songs in a mod
 whole, by the song's level.
 
 The player blurs the same covers (`GuardedSongArt`) on the bar, in Up next, minimized and in the
-phone's Now playing sheet. The bar and Up next show the same
-centred eye as a row (`SongArtEye`), gone once the cover shows; the sheet has a Show button; minimized
-has no toggle, since its play button sits on the cover. The song page, its "More from" card and the search bar's song rows blur them too.
+phone's Now playing sheet. The bar and Up next show the same centred eye as a row (`SongArtEye`),
+gone once the cover shows; the sheet has a Show button; minimized has no toggle, since its play
+button sits on the cover. The song page, its "More from" card and the search bar's song rows blur
+them too.
 
 A cover shown in one place is shown everywhere until the page reloads or a card hides it again. The
 song page still hides an R song's lyrics and play button by the song's own level; showing the song
-there shows its cover everywhere, while showing only the cover leaves the lyrics hidden. A post page
-hides and shows its songs with the whole post, apart from this.
+there shows its cover everywhere unless the cover is rated higher (a locked song can sit below its
+cover), while showing only the cover leaves the lyrics hidden. A post page hides and shows its songs
+with the whole post, apart from this.
 
 Playing a song from a list starts it with `playFromList` and the list's songs loaded at that moment,
 in display order, so Up next shows the ones after it as "Next from <name>". A page loaded afterwards

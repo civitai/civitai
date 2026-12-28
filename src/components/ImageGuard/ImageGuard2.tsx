@@ -30,8 +30,8 @@ type ImageProps = {
   url?: string | null;
   minor?: boolean;
   poi?: boolean;
-  /** Another image whose reveal also reveals this one, until this one is toggled itself. */
-  revealedWithId?: number;
+  /** A cover's song: showing it shows a cover rated no higher, until the cover is toggled itself. */
+  coverOfSongId?: number;
 };
 
 type ConnectId = string | number;
@@ -58,6 +58,8 @@ export type ConnectProps =
 
 const useShowConnectionStore = create<Record<string, boolean>>(() => ({}));
 const useShowImagesStore = create<Record<number, boolean>>(() => ({}));
+/** The level each shown song was rated when the viewer chose to show it. */
+const useShownSongLevelStore = create<Record<number, number>>(() => ({}));
 const useLimitedToggleCountStore = create<number>(() => 0);
 
 function getConnectionKey({
@@ -97,12 +99,9 @@ type UseImageGuardProps = {
 function useImageGuard({ image, connectId, connectType }: UseImageGuardProps) {
   const currentUser = useCurrentUser();
   const { blurLevels } = useBrowsingLevelContext();
-  const { id, revealedWithId } = image;
-  const showImage = useShowImagesStore(
-    useCallback(
-      (state) => state[id] ?? (revealedWithId ? state[revealedWithId] : undefined),
-      [id, revealedWithId]
-    )
+  const showImage = useShowImagesStore(useCallback((state) => state[image.id], [image.id]));
+  const shownSongLevel = useShownSongLevelStore((state) =>
+    image.coverOfSongId ? state[image.coverOfSongId] ?? 0 : 0
   );
   const key = getConnectionKey({ connectType, connectId });
   const { nsfwLevel = 0, tosViolation, needsReview } = useImageStore(image);
@@ -115,7 +114,7 @@ function useImageGuard({ image, connectId, connectType }: UseImageGuardProps) {
   const showUnprocessed = !nsfwLevel && (currentUser?.isModerator || isViewer(currentUser, userId));
   const nsfw = isImageGuardNsfw(nsfwLevel);
   const safe = !(isBlurredLevel(nsfwLevel, blurLevels) && !showUnprocessed);
-  const show = safe || (showConnect ?? showImage);
+  const show = safe || (showConnect ?? showImage ?? (!!nsfwLevel && nsfwLevel <= shownSongLevel));
 
   return useMemo(
     () => ({
@@ -281,7 +280,14 @@ function BlurToggle({
     useImageGuardContext();
 
   const toggle = (event: React.MouseEvent<HTMLElement, MouseEvent>) =>
-    toggleShow({ event, isAuthed: !!currentUser, key, imageId, show, isSong });
+    toggleShow({
+      event,
+      isAuthed: !!currentUser,
+      key,
+      imageId,
+      show,
+      songLevel: isSong ? browsingLevel : undefined,
+    });
 
   const handleBrowsingLevelClick = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -393,14 +399,15 @@ function toggleShow({
   key,
   imageId,
   show,
-  isSong,
+  songLevel,
 }: {
   event: React.MouseEvent<HTMLElement, MouseEvent>;
   isAuthed: boolean;
   key: string | null;
   imageId: number;
   show: boolean;
-  isSong: boolean;
+  /** Set for a song. */
+  songLevel?: number;
 }) {
   event.preventDefault();
   event.stopPropagation();
@@ -423,8 +430,8 @@ function toggleShow({
 
   if (!hasHitLimit) {
     if (key) useShowConnectionStore.setState(() => ({ [key]: !show }));
-    // A song's cover follows the song's own id (`revealedWithId`), whatever key its page opened with.
-    if (!key || isSong) useShowImagesStore.setState(() => ({ [imageId]: !show }));
+    else useShowImagesStore.setState(() => ({ [imageId]: !show }));
+    if (songLevel) useShownSongLevelStore.setState(() => ({ [imageId]: show ? 0 : songLevel }));
   }
 
   // increment unauthed user toggle count

@@ -275,4 +275,14 @@ describe('a cover on a row and on its song page', () => {
     await page.getByRole('button', { name: 'Hide cover' }).click();
     await expect.element(showCover().first()).toBeInTheDocument();
   });
+
+  test('showing a song leaves a cover rated higher than it blurred', async () => {
+    await renderSong(rowAndPage, { ...mature, coverLevel: NsfwLevel.X });
+    await pageEye('Show content').click();
+    await expect.element(pageEye('Hide content')).toBeInTheDocument();
+    // The row still has its eye, and the page asks for the cover by itself.
+    await expect.element(showCover()).toBeInTheDocument();
+    await expect.element(page.getByText(/Cover.rated/)).toBeInTheDocument();
+    expect(blurredArt().elements()).toHaveLength(1);
+  });
 });
