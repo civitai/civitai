@@ -351,10 +351,11 @@ export function isImgMature(img: Img): boolean {
   return isTrainable(img) && (img.v2Mature ?? isMatureNsfwLevel(img.nsfwLevel));
 }
 
-/** A tile's rating label: the v2 verdict when the image has one, else its upload rating. */
-export function imgRatingLabel(img: Img): string | undefined {
+/** A tile's rating label, on one scale per dataset: under the v2 rating the verdict, or "Not rated yet"
+ *  until it lands (never the upload letter beside a verdict); otherwise the upload rating. */
+export function imgRatingLabel(img: Img, ratingV2: boolean): string | undefined {
   if (img.v2Mature !== undefined) return img.v2Mature ? 'Mature' : 'Not mature';
-  return nsfwLevelLabel(img.nsfwLevel);
+  return ratingV2 ? 'Not rated yet' : nsfwLevelLabel(img.nsfwLevel);
 }
 
 /** Under a v2 filter, whether a trainable image matches it; undefined for any other filter. */

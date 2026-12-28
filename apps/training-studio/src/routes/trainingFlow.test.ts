@@ -1362,25 +1362,31 @@ describe('v2 verdicts on tiles', () => {
   // A restricted verdict reaches the Studio as mature (the main app folds it in), so mature it shows.
   it('a mature verdict shows Mature and counts mature, whatever the upload rating said', () => {
     const shown = rated(img('a', 'pg'), { a: true });
-    expect(imgRatingLabel(shown)).toBe('Mature');
+    expect(imgRatingLabel(shown, true)).toBe('Mature');
     expect(isImgMature(shown)).toBe(true);
     expect(matchesVerdictFilter(shown, 'not-mature')).toBe(false);
   });
 
   it('a not-mature verdict replaces a mature upload rating', () => {
     const shown = rated(img('a', 'r'), { a: false });
-    expect(imgRatingLabel(shown)).toBe('Not mature');
+    expect(imgRatingLabel(shown, true)).toBe('Not mature');
     expect(isImgMature(shown)).toBe(false);
     expect(matchesVerdictFilter(shown, 'not-mature')).toBe(true);
   });
 
-  it('an image with no verdict keeps its upload rating and shows as not rated yet', () => {
+  // One scale per grid: an upload letter beside a verdict reads as two ratings.
+  it('an image with no verdict shows Not rated yet, but still counts mature by its upload rating', () => {
     const [a, b] = [img('a', 'r'), img('b', 'pg')];
     setVerdicts([a, b], { b: false });
-    expect(imgRatingLabel(a)).toBe('R');
+    expect(imgRatingLabel(a, true)).toBe('Not rated yet');
+    expect(imgRatingLabel(b, true)).toBe('Not mature');
     expect(isImgMature(a)).toBe(true);
     expect(matchesVerdictFilter(a, 'not-rated')).toBe(true);
     expect(matchesVerdictFilter(b, 'not-rated')).toBe(false);
+  });
+
+  it('with the v2 rating off, a tile shows its upload rating', () => {
+    expect(imgRatingLabel(img('a', 'pg13'), false)).toBe('PG-13');
   });
 
   it('a blocked image never counts, and an unchanged dataset reports no change', () => {
@@ -1405,7 +1411,7 @@ describe('v2 verdicts on tiles', () => {
     expect(
       applyRatingAnswer([tile], { matureCount: null, verdicts: { a: false } })
     ).toBeUndefined();
-    expect(imgRatingLabel(tile)).toBe('Not mature');
+    expect(imgRatingLabel(tile, true)).toBe('Not mature');
     expect(applyRatingAnswer([], { matureCount: 0, verdicts: {} })).toBe(0);
     // An answer from a server without verdicts changes nothing, rather than throwing.
     expect(applyRatingAnswer([tile], { matureCount: 1 })).toBe(1);
@@ -1420,7 +1426,7 @@ describe('v2 verdicts on tiles', () => {
       levels: { a: 'r', b: 'x', c: 'pg' },
     });
     expect([unrated, pg, verdict].filter(isImgMature)).toHaveLength(3);
-    expect(imgRatingLabel(pg)).toBe('X');
+    expect(imgRatingLabel(pg, false)).toBe('X');
   });
 });
 

@@ -1050,25 +1050,30 @@
 </script>
 
 {#snippet ratingBadge(img: Img)}
-  {@const rating = imgRatingLabel(img)}
+  {@const rating = imgRatingLabel(img, ratingV2)}
   {#if rating}
     {@const badgeClass = 'absolute bottom-1.5 left-1.5 rounded px-1.5 py-0.5 font-mono text-xs font-semibold'}
+    {@const unrated = ratingV2 && img.v2Mature === undefined}
+    {@const status = unrated ? rating : `Rated ${rating}`}
     {#if isMature(img)}
       <studio-popover class="absolute bottom-1.5 left-1.5">
         <button
           slot="trigger"
           type="button"
-          aria-label="Rated {rating}"
+          aria-label={status}
           class="rounded bg-buzz px-1.5 py-0.5 font-mono text-xs font-semibold text-black">{rating}</button
         >
         <p class="max-w-[240px] text-xs">
+          {unrated
+            ? 'Not rated yet. Its upload scan read it as mature, so it counts as mature until it is rated.'
+            : `Rated ${rating}.`}
           {buzzMode.blueFirst
-            ? `Rated ${rating}. Mature content can't be paid with Green Buzz, so anything beyond your Blue Buzz is charged in Yellow.`
-            : `Rated ${rating}. Mature content can't be paid with Green Buzz, so it is charged in Yellow.`}
+            ? "Mature content can't be paid with Green Buzz, so anything beyond your Blue Buzz is charged in Yellow."
+            : "Mature content can't be paid with Green Buzz, so it is charged in Yellow."}
         </p>
       </studio-popover>
     {:else}
-      <span class="{badgeClass} bg-black/60 text-on-accent" title="Rated {rating}">{rating}</span>
+      <span class="{badgeClass} bg-black/60 text-on-accent" title={status}>{rating}</span>
     {/if}
   {/if}
 {/snippet}
@@ -2012,6 +2017,7 @@
   position={{ index: editorIndex, total: editorSteps.length }}
   onStep={stepEditor}
   repeatsEnabled={takesRepeats}
+  {ratingV2}
 />
 
 <GenerationPickerModal bind:open={genPickerOpen} {media} onAdd={addFromGenerations} />
