@@ -98,6 +98,8 @@ export function ArticleImageFields({
               {reframe('cover', 'Remake')}
             </Stack>
           )}
+          // An upload has no rating until it is saved and scanned.
+          withNsfwLevel={!!cover?.id}
           ratingClickable
           withAsterisk={!withBanner}
         />
@@ -123,6 +125,7 @@ export function ArticleImageFields({
                 </Group>
               </Stack>
             )}
+            withNsfwLevel={!!banner?.id}
             ratingClickable
           />
           <MatureRestrictedBadge restricted={bannerRestricted} />

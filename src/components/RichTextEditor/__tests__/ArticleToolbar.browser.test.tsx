@@ -136,6 +136,10 @@ describe('article toolbar', () => {
     await userEvent.click(bar.getByRole('button', { name: 'Add row below' }));
     await expect.poll(() => html().match(/<tr/g)?.length).toBe(2);
     expect(toolbar.querySelectorAll('button')).toHaveLength(buttons);
+    const header = bar.getByRole('button', { name: 'Header row' });
+    await expect.element(header).toHaveAttribute('aria-pressed', 'false');
+    await userEvent.click(header);
+    await expect.element(header).toHaveAttribute('aria-pressed', 'true');
     await userEvent.click(bar.getByRole('button', { name: 'Remove table' }));
     await expect.poll(html).not.toContain('<table');
   });

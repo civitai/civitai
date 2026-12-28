@@ -310,6 +310,7 @@ export function TagPicker({ tags, onAdd: handleAddTag, autosuggest }: TagPickerP
                 getHotkeyHandler([
                   ['ArrowUp', handleUp],
                   ['ArrowDown', handleDown],
+                  ['Escape', handleClose],
                 ])(e);
             }}
             autoFocus

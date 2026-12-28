@@ -223,8 +223,18 @@
       @include blocks.table-header;
     }
 
-    div[data-layout='images'] img {
+    :is(img, video):where(:not([data-type='civitaiEmbed'] *)) {
       border-radius: var(--mantine-radius-md);
+    }
+
+    // Room for the block's tools (BlockBar), which would cover the line above.
+    [data-type='markdown-table'],
+    div[data-type='columns'] {
+      margin-top: 48px;
+
+      @media (max-width: 640px) {
+        margin-top: 56px;
+      }
     }
   }
 

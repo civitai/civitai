@@ -1,4 +1,4 @@
-import { Button, Group } from '@mantine/core';
+import { ActionIcon, Button, Group } from '@mantine/core';
 import {
   IconColumnInsertRight,
   IconColumnRemove,
@@ -8,6 +8,7 @@ import {
   IconTableOff,
   IconTableRow,
 } from '@tabler/icons-react';
+import { useMediaQuery } from '@mantine/hooks';
 import { findParentNode, type Editor } from '@tiptap/core';
 import { BubbleMenu } from '@tiptap/react/menus';
 import rteClasses from '~/components/RichTextEditor/RichTextEditorComponent.module.scss';
@@ -17,8 +18,15 @@ export type BlockTool = {
   /** What the bar shows, when shorter than the name. */
   text?: string;
   Icon: typeof IconTableRow;
+  isOn?: (editor: Editor) => boolean;
   run: (editor: Editor) => unknown;
 };
+
+function hasHeaderRow(editor: Editor) {
+  const row = findParentNode((node) => node.type.name === 'table')(editor.state.selection)?.node
+    .firstChild;
+  return !!row?.childCount && row.children.every((cell) => cell.type.name === 'tableHeader');
+}
 
 export const TABLE_TOOLS: BlockTool[] = [
   {
@@ -46,6 +54,7 @@ export const TABLE_TOOLS: BlockTool[] = [
   {
     label: 'Header row',
     Icon: IconTableRow,
+    isOn: hasHeaderRow,
     run: (e) => e.chain().focus().toggleHeaderRow().run(),
   },
   {
@@ -96,6 +105,9 @@ function Bar({
   shown: () => boolean;
   tools: BlockTool[];
 }) {
+  const isPhone = useMediaQuery('(max-width: 640px)');
+  // Six names would take three rows on a phone.
+  const iconsOnly = isPhone && tools.length > 1;
   return (
     <BubbleMenu
       editor={editor}
@@ -116,21 +128,34 @@ function Bar({
         aria-label={name === 'table' ? 'Table tools' : 'Column tools'}
         className="max-w-[calc(100vw-4.5rem)] rounded-md border border-solid border-gray-3 p-1 dark:border-dark-4"
       >
-        {tools.map(({ label, text, Icon, run }) => (
-          <Button
-            key={label}
-            type="button"
-            size="compact-xs"
-            variant="subtle"
-            color="gray"
-            aria-label={label}
-            title={label}
-            leftSection={<Icon size={14} stroke={1.5} />}
-            onClick={() => run(editor)}
-          >
-            {text ?? label}
-          </Button>
-        ))}
+        {tools.map(({ label, text, Icon, isOn, run }) => {
+          const on = isOn?.(editor);
+          const props = {
+            type: 'button' as const,
+            variant: on ? 'light' : 'subtle',
+            color: on ? 'blue' : 'gray',
+            c: on ? undefined : 'var(--mantine-color-text)',
+            'aria-label': label,
+            'aria-pressed': on,
+            title: label,
+            onClick: () => run(editor),
+          };
+          return iconsOnly ? (
+            <ActionIcon key={label} {...props} size={36}>
+              <Icon size={18} stroke={1.5} />
+            </ActionIcon>
+          ) : (
+            <Button
+              key={label}
+              {...props}
+              size="compact-sm"
+              fz="xs"
+              leftSection={<Icon size={14} stroke={1.5} />}
+            >
+              {text ?? label}
+            </Button>
+          );
+        })}
       </Group>
     </BubbleMenu>
   );

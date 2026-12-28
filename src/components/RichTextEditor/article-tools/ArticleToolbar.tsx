@@ -326,8 +326,10 @@ export function ArticleToolbar({
 
   // Over the block itself (BlockBar), so here they are only in the list.
   const blockTools = (tools: BlockTool[]): Tool[] =>
-    tools.map(({ label, Icon, run }) => ({
-      ...button(label, <Icon size={16} stroke={1.5} />, run),
+    tools.map(({ label, Icon, isOn, run }) => ({
+      ...button(label, <Icon size={16} stroke={1.5} />, run, {
+        active: !!editor && isOn?.(editor),
+      }),
       place: 'item',
     }));
 
@@ -527,12 +529,12 @@ export function ArticleToolbar({
       name: 'Text to insert',
       tools: [
         { label: 'Insert Markdown', control: <InsertMarkdownControl /> },
-        { label: 'Timestamp', control: <InsertTimestampControl /> },
+        { label: 'Insert local timestamp', control: <InsertTimestampControl /> },
       ],
     },
     {
       name: 'Snippets',
-      tools: snippets ? [{ label: 'Snippets', control: snippets }] : [],
+      tools: snippets ? [{ label: 'Insert snippet', control: snippets }] : [],
     },
   ];
 
