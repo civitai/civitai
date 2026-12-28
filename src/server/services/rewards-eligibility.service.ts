@@ -64,11 +64,11 @@ async function clearSignupBurst(userId: number) {
     await redis.del(`${REDIS_KEYS.SIGNUP_REACTED_IMAGES}:${userId}`);
   } catch (error) {
     logToAxiom({
+      ...safeError(error),
       name: 'buzz-rewards',
       type: 'warning',
       message: 'Signup burst count not cleared',
       userId,
-      ...safeError(error),
     });
   }
 }

@@ -63,11 +63,13 @@ const MODERATOR = 5;
 /** Arbitrary burst config for these tests; production's lives in the KeyValue row, not the code. */
 const BURST = { images: 7, windowMs: 11 * MINUTE };
 
-/** Answers the signup burst's KeyValue row with `row` (null: no row), every other key with none. */
-const givenBurstConfig = (row: { value: unknown } | null) => {
-  dbMock.dbRead.keyValue.findUnique.mockImplementation(async (args: any) =>
-    args?.where?.key === SIGNUP_BURST_CONFIG_KEY ? row : null
-  );
+/** Answers the signup burst's KeyValue row with `row` (null: no row; 'read fails': rejects), every other key with none. */
+const givenBurstConfig = (row: { value: unknown } | null | 'read fails') => {
+  dbMock.dbRead.keyValue.findUnique.mockImplementation(async (args: any) => {
+    if (args?.where?.key !== SIGNUP_BURST_CONFIG_KEY) return null;
+    if (row === 'read fails') throw new Error('db down');
+    return row;
+  });
 };
 
 type Account = { ageMs: number; eligibility?: 'Eligible' | 'Ineligible' | 'Protected' };
@@ -308,6 +310,7 @@ describe('signup reaction burst', () => {
   it.each([
     ['there is no config row', null],
     ['the config row does not parse', { value: { images: N } }],
+    ['the config row cannot be read', 'read fails' as const],
   ])('is off, pays as usual and says so once, when %s', async (_label, row) => {
     givenBurstConfig(row);
     givenAccount({ ageMs: 1 * MINUTE });

@@ -47,12 +47,13 @@ async function getSignupBurstConfig(): Promise<SignupBurstConfig | null> {
   if (loaded.reason !== loggedOffReason) {
     loggedOffReason = loaded.reason;
     logToAxiom({
+      // First, so the error's own `message` cannot replace this line's.
+      ...safeError(readError),
       name: 'buzz-rewards',
       type: 'warning',
       message: 'Signup burst rule is off',
       reason: loaded.reason,
       key: SIGNUP_BURST_CONFIG_KEY,
-      ...safeError(readError),
     });
   }
   return null;
@@ -91,11 +92,11 @@ export async function recordSignupImageReaction(userId: number, imageId: number)
     images = await redis.sCard(key);
   } catch (error) {
     logToAxiom({
+      ...safeError(error),
       name: 'buzz-rewards',
       type: 'warning',
       message: 'Signup burst counter unavailable',
       userId,
-      ...safeError(error),
     });
     return false;
   }
