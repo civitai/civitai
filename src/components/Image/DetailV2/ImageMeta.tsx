@@ -10,6 +10,7 @@ import { useMetadataCopy } from '~/hooks/useMetadataCopy';
 import { getSurface } from '@civitai/shared/basemodel2';
 import { surfaceOfParams } from '~/shared/form-graph/generation/base-model';
 import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
+import { useClientDisplayKeys } from '~/components/Image/DetailV2/useClientDisplayKeys';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 
 /** The picker name of the surface a song's saved base model (an older one's ecosystem key) is under. */
@@ -20,8 +21,16 @@ function surfaceNameOf(params: Record<string, unknown>): string | undefined {
 
 export function ImageMeta({ imageId }: { imageId: number }) {
   const { data } = useImageGenerationData(imageId);
+  return <GenerationMeta data={data} />;
+}
+
+type GenerationData = ReturnType<typeof useImageGenerationData>['data'];
+
+/** An image's generation data (`image.getGenerationData`): prompts, generator and other metadata. */
+export function GenerationMeta({ data }: { data: GenerationData }) {
   const { meta, onSite, process } = data ?? {};
   const { copy: copyAll, copied: copiedAll } = useMetadataCopy(meta);
+  const clientDisplayKeys = useClientDisplayKeys(data);
 
   const simpleMeta = useMemo(() => {
     if (!data) return null;
@@ -30,11 +39,20 @@ export function ImageMeta({ imageId }: { imageId: number }) {
     if (!meta) return null;
     const { prompt, negativePrompt, ...restMeta } = meta;
 
-    // On-site generations: the server resolves which keys are real generator
-    // inputs via the generation graph (`displayKeys`). Off-site/foreign
-    // metadata has no graph mapping, so show all of it.
-    const candidateKeys =
-      data.onSite && data.displayKeys ? data.displayKeys : Object.keys(restMeta);
+    // On-site generations: only the keys that are real generator inputs, as the
+    // generation graph resolves them (`displayKeys`). The server sends them, or
+    // the client computes them with the same function when the response omits
+    // them; until that module loads, no badges (badges that then vanish would
+    // shift the layout, and the server render shows none either, so hydration
+    // matches). Off-site/foreign metadata has no graph mapping, so show all of it.
+    const allKeys = Object.keys(restMeta);
+    let candidateKeys: string[];
+    if (!data.onSite) candidateKeys = allKeys;
+    else if (data.displayKeys) candidateKeys = data.displayKeys;
+    else if (clientDisplayKeys.status === 'loading') candidateKeys = [];
+    else if (clientDisplayKeys.status === 'ready')
+      candidateKeys = clientDisplayKeys.keys ?? allKeys;
+    else candidateKeys = allKeys;
 
     // The comfy workflow chip is display-only (not a graph input node) — always
     // surface it when present.
@@ -86,7 +104,7 @@ export function ImageMeta({ imageId }: { imageId: number }) {
     return keys
       .map((key) => ({ label: key, content: getSimpleMetaContent(key) }))
       .filter(({ content }) => content !== null);
-  }, [data]);
+  }, [data, clientDisplayKeys]);
 
   if (!meta || !simpleMeta) return null;
   if (data?.type === 'audio')
