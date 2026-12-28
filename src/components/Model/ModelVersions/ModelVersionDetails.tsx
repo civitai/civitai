@@ -132,6 +132,7 @@ import {
   UserResourceReviewComposite,
 } from '~/components/ResourceReview/EditUserResourceReview';
 import { useQueryUserResourceReview } from '~/components/ResourceReview/resourceReview.utils';
+import { useModelViewerStateReady } from '~/components/Model/ModelVersions/useModelViewerState';
 import { ResourceReviewThumbActions } from '~/components/ResourceReview/ResourceReviewThumbActions';
 import { GenerateButton } from '~/components/RunStrategy/GenerateButton';
 import { ShareButton } from '~/components/ShareButton/ShareButton';
@@ -463,16 +464,19 @@ function ModelVersionDetailsContent({
       props: { modelVersionId: version.id, reason, modelVersion: permissionData },
     });
   };
-  const { currentUserReview } = useQueryUserResourceReview({
-    modelId: model.id,
-    modelVersionId: version.id,
-  });
+  // Both viewer reads below come from one `model.getViewerState` request, which seeds their caches;
+  // each fetches on its own only when that request is not wanted or its half failed.
+  const viewerStateReady = useModelViewerStateReady(model.id);
+  const { currentUserReview } = useQueryUserResourceReview(
+    { modelId: model.id, modelVersionId: version.id },
+    { enabled: viewerStateReady.reviews }
+  );
   const isFavorite = currentUserReview?.recommended;
 
-  const { alreadyDownloaded } = useQueryModelVersionsEngagement({
-    modelId: model.id,
-    versionId: version.id,
-  });
+  const { alreadyDownloaded } = useQueryModelVersionsEngagement(
+    { modelId: model.id, versionId: version.id },
+    { enabled: viewerStateReady.engaged }
+  );
 
   // Notification toggle state
   // PR2: per-visible-set membership for this single model (Notify/Mute).
