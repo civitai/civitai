@@ -23,12 +23,15 @@ export async function signInByEmail(
     sync,
     origin,
     status,
+    onCreate,
   }: {
     cookies: Cookies;
     returnUrl: string;
     sync: string | null;
     origin: string;
     status: 302 | 303;
+    /** Called once when this sign-in created the account. */
+    onCreate?: () => void;
   }
 ): Promise<never> {
   // Same rule as the send path: only a plain address may start a new account.
@@ -36,6 +39,7 @@ export async function signInByEmail(
   const user = await findOrCreateUserByEmail(email, {
     allowCreate,
     lastMethod: readLastMethod(cookies),
+    onCreate,
   }).catch((e) => {
     if (e instanceof SystemAccountSignInError) redirect(status, '/login?error=SystemAccount');
     if (e instanceof NoAccountForEmailError) redirect(status, '/login?error=Verification');

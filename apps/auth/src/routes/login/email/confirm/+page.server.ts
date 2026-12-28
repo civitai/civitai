@@ -10,6 +10,7 @@ import {
 import { consumeVerificationToken } from '$lib/server/auth/email-tokens';
 import { signInByEmail } from '$lib/server/auth/email-sign-in';
 import { getClientIp } from '$lib/server/auth/request';
+import { emailSignupConfirmTotal } from '$lib/server/metrics';
 
 /** The verified link's fields, or null when its token does not check out. */
 async function readLink(params: { get(name: string): unknown }) {
@@ -41,7 +42,7 @@ export const actions: Actions = {
     if (isManagedCaptchaRequired()) {
       const token = data.get('cf-turnstile-response')?.toString();
       const ip = getClientIp(request) ?? undefined;
-      if (!(await verifyCaptchaToken(token, ip, { mode: 'managed' }))) {
+      if (!(await verifyCaptchaToken(token, ip, { mode: 'managed', flow: 'confirm' }))) {
         return fail(400, { captcha: true });
       }
     }
@@ -52,6 +53,7 @@ export const actions: Actions = {
       sync: link.sync,
       origin: url.origin,
       status: 303,
+      onCreate: () => emailSignupConfirmTotal.inc({ step: 'created' }),
     });
   },
 };

@@ -1,6 +1,6 @@
 import { dev } from '$app/environment';
 import { env } from '$env/dynamic/private';
-import { captchaVerificationsTotal } from '$lib/server/metrics';
+import { captchaVerificationsTotal, type CaptchaFlow } from '$lib/server/metrics';
 import { outboundTimeoutSignal } from './outbound-timeout';
 import { logToAxiom } from '$lib/server/axiom';
 
@@ -108,12 +108,13 @@ const SITEVERIFY_TIMEOUT_MS = 5_000;
 export async function verifyCaptchaToken(
   token: string | undefined,
   ip?: string,
-  opts: { mode?: CaptchaMode; failReason?: string } = {}
+  opts: { mode?: CaptchaMode; flow?: CaptchaFlow; failReason?: string } = {}
 ): Promise<boolean> {
   const mode = opts.mode ?? 'invisible';
+  const flow = opts.flow ?? 'login';
   // Pass-through when captcha is disabled — NOT counted (no verification actually happened).
   if (!isCaptchaEnabled()) return true;
-  // Single assembly site for the label pair, so `mode` cannot be left off one branch (see the
+  // Single assembly site for the labels, so `mode` or `flow` cannot be left off one branch (see the
   // counter's declaration for why an omission is silent). One verification is one increment: the outer
   // catch counts too, so anything throwing after a branch has already counted — an Axiom writer, a
   // console hitting EPIPE — would otherwise record the same verification twice under two results.
@@ -121,7 +122,7 @@ export async function verifyCaptchaToken(
   const count = (result: string) => {
     if (counted) return;
     counted = true;
-    captchaVerificationsTotal.inc({ result, mode });
+    captchaVerificationsTotal.inc({ result, mode, flow });
   };
   if (!token) {
     count('no_token');

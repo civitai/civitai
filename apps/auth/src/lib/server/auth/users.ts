@@ -259,7 +259,16 @@ export class NoAccountForEmailError extends Error {
 // created (or matched) with emailVerified set. `allowCreate: false` matches an existing user only.
 export async function findOrCreateUserByEmail(
   email: string,
-  { allowCreate = true, lastMethod }: { allowCreate?: boolean; lastMethod?: string | null } = {}
+  {
+    allowCreate = true,
+    lastMethod,
+    onCreate,
+  }: {
+    allowCreate?: boolean;
+    lastMethod?: string | null;
+    /** Called once when this call created the account. */
+    onCreate?: () => void;
+  } = {}
 ): Promise<SessionUser> {
   const existing = await db
     .selectFrom('User')
@@ -279,6 +288,7 @@ export async function findOrCreateUserByEmail(
     userId = created.id;
     await assignUsername(userId, [email]);
     logNewAccountMethodSwitch(lastMethod, 'email');
+    onCreate?.();
   } else {
     // Mark verified if it wasn't already.
     await db

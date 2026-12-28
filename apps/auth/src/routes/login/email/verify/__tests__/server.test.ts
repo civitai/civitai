@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   establishSession: vi.fn(),
   userExistsByEmail: vi.fn(),
   isManagedCaptchaRequired: vi.fn(),
+  signupConfirmInc: vi.fn(),
 }));
 
 vi.mock('$lib/server/db/db', () => ({ db: {} }));
@@ -29,7 +30,10 @@ vi.mock('$lib/server/auth/session', () => ({ establishSession: mocks.establishSe
 vi.mock('$lib/server/oauth/first-party', () => ({
   buildPostLoginOriginCheck: vi.fn(async () => () => false),
 }));
-vi.mock('$lib/server/metrics', () => ({ loginsTotal: { inc: vi.fn() } }));
+vi.mock('$lib/server/metrics', () => ({
+  loginsTotal: { inc: vi.fn() },
+  emailSignupConfirmTotal: { inc: mocks.signupConfirmInc },
+}));
 
 import { NoAccountForEmailError, SystemAccountSignInError } from '$lib/server/auth/users';
 import { lastMethodCookieName } from '$lib/server/auth/last-method';
@@ -102,6 +106,7 @@ describe('magic-link landing when new accounts must pass the managed captcha', (
     });
     expect(mocks.findOrCreateUserByEmail).not.toHaveBeenCalled();
     expect(mocks.establishSession).not.toHaveBeenCalled();
+    expect(mocks.signupConfirmInc.mock.calls).toEqual([[{ step: 'sent_to_confirm' }]]);
   });
 
   it('signs an address that already has an account straight in', async () => {
@@ -114,6 +119,7 @@ describe('magic-link landing when new accounts must pass the managed captcha', (
       lastMethod: null,
     });
     expect(mocks.establishSession).toHaveBeenCalledTimes(1);
+    expect(mocks.signupConfirmInc).not.toHaveBeenCalled();
   });
 });
 

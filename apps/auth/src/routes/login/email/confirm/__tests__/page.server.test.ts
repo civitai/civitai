@@ -34,7 +34,15 @@ vi.mock('$lib/server/oauth/first-party', () => ({
   buildPostLoginOriginCheck: vi.fn(async () => () => false),
 }));
 
+import { captchaVerificationsTotal, emailSignupConfirmTotal, register } from '$lib/server/metrics';
 import { actions } from '../+page.server';
+
+async function samples(name: string) {
+  const metric = (await register.getMetricsAsJSON()).find((m) => m.name === name);
+  return (metric?.values ?? [])
+    .filter((v) => v.value > 0)
+    .map((v) => ({ ...v.labels, value: v.value }));
+}
 
 const SECRET = { invisible: 'invisible-secret', managed: 'managed-secret' };
 const ISSUED_BY: Record<string, string> = {
@@ -82,8 +90,16 @@ beforeEach(() => {
   process.env.CF_MANAGED_TURNSTILE_SITEKEY = 'managed-sitekey';
   vi.stubGlobal('fetch', siteverify);
   mocks.consumeVerificationToken.mockResolvedValue(true);
-  mocks.findOrCreateUserByEmail.mockResolvedValue({ id: 1 });
+  // A new address: the account is created by this call.
+  mocks.findOrCreateUserByEmail.mockImplementation(
+    async (_email: string, opts: { onCreate?: () => void }) => {
+      opts.onCreate?.();
+      return { id: 1 };
+    }
+  );
   mocks.establishSession.mockResolvedValue(undefined);
+  captchaVerificationsTotal.reset();
+  emailSignupConfirmTotal.reset();
 });
 
 afterEach(() => {
@@ -104,6 +120,10 @@ describe('creating an account from a magic link', () => {
 
     expect(result).toMatchObject({ status: 400, data: { captcha: true } });
     expect(mocks.findOrCreateUserByEmail).not.toHaveBeenCalled();
+    expect(await samples('hub_email_signup_confirm_total')).toEqual([]);
+    expect(await samples('hub_captcha_verifications_total')).toEqual([
+      { result: 'siteverify_failed', mode: 'managed', flow: 'confirm', value: 1 },
+    ]);
   });
 
   it('refuses a submit with no token', async () => {
@@ -123,7 +143,14 @@ describe('creating an account from a magic link', () => {
     expect(mocks.findOrCreateUserByEmail).toHaveBeenCalledWith('new@ok.test', {
       allowCreate: true,
       lastMethod: null,
+      onCreate: expect.any(Function),
     });
+    expect(await samples('hub_email_signup_confirm_total')).toEqual([
+      { step: 'created', value: 1 },
+    ]);
+    expect(await samples('hub_captcha_verifications_total')).toEqual([
+      { result: 'success', mode: 'managed', flow: 'confirm', value: 1 },
+    ]);
     expect(mocks.establishSession).toHaveBeenCalledWith(
       expect.anything(),
       { id: 1 },
@@ -131,6 +158,15 @@ describe('creating an account from a magic link', () => {
         returnUrl: '/models',
       }
     );
+  });
+
+  it('does not count an account that already existed by the time the captcha passed', async () => {
+    mocks.findOrCreateUserByEmail.mockResolvedValue({ id: 1 });
+
+    const result = await submit({ 'cf-turnstile-response': 'managed-widget-token' });
+
+    expect(result).toMatchObject({ status: 303, location: '/' });
+    expect(await samples('hub_email_signup_confirm_total')).toEqual([]);
   });
 
   it('sends a link that does not verify back to sign-in without checking the captcha', async () => {

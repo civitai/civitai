@@ -8,6 +8,7 @@ import { isManagedCaptchaRequired } from '$lib/server/auth/captcha';
 import { consumeVerificationToken } from '$lib/server/auth/email-tokens';
 import { signInByEmail } from '$lib/server/auth/email-sign-in';
 import { userExistsByEmail } from '$lib/server/auth/users';
+import { emailSignupConfirmTotal } from '$lib/server/metrics';
 
 // Magic-link landing: validate + consume the token, establish the session, honor returnUrl/sync.
 export const GET: RequestHandler = async ({ url, cookies }) => {
@@ -31,6 +32,7 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
     parsePlainEmailAddress(email, addressparser) !== null &&
     !(await userExistsByEmail(email))
   ) {
+    emailSignupConfirmTotal.inc({ step: 'sent_to_confirm' });
     redirect(302, `/login/email/confirm?${url.searchParams}`);
   }
 
