@@ -30,10 +30,12 @@ import { ARTICLE_ATTACHMENT_ACCEPT } from '~/components/Article/article-attachme
 import { ArticleEditEventCard } from '~/components/Article/ArticleEditEventCard';
 import { articleEditEventCard } from '~/components/Article/article-edit-event-card.utils';
 import { openArticleReframeModal } from '~/components/Article/ArticleReframeModal';
+import { ArticlePreviewButton } from '~/components/Article/ArticlePreviewButton';
 import { ArticleMarkdownExport } from '~/components/Article/ArticleMarkdownExport';
 import { ArticleShowcaseCard } from '~/components/Article/ArticleShowcaseCard';
 import { ArticleImageFields } from '~/components/Article/ArticleImageFields';
 import { InputArticleTags } from '~/components/Article/ArticleTagsInput';
+import type { ArticlePreviewDraft } from '~/components/Article/ArticlePreviewModal';
 import { ArticleScanStatus } from '~/components/Article/ArticleScanStatus';
 import { ArticleUnshownImagesAlert } from '~/components/Article/ArticleUnshownImagesAlert';
 import { openArticleShareDraftModal } from '~/components/Article/ArticleShareDraftModal';
@@ -367,6 +369,21 @@ export function ArticleUpsertForm({ article }: Props) {
   const handleCancelSchedule = () => submitWithSchedule(null);
 
   const facelift = !!features.articleEditorTools;
+  const getPreview = () => {
+    const values = form.getValues();
+    return {
+      article,
+      author: article?.user ?? currentUser,
+      title: (values.title as string) ?? '',
+      content: (values.content as string) ?? '',
+      coverImage: values.coverImage,
+      bannerImage: features.articleTypography ? values.bannerImage : null,
+      category: data?.items.find((cat) => cat.id === values.categoryId)?.name,
+      tags: (values.tags ?? []).map((tag) => tag.name),
+      attachments: values.attachments ?? [],
+      isOfficial: !!values.isOfficial,
+    };
+  };
   const isCategoryName = (name: string) => !!data?.items.some((cat) => cat.name === name);
 
   return (
@@ -474,6 +491,7 @@ export function ArticleUpsertForm({ article }: Props) {
             <ActionButtons
               article={article}
               currentContent={content as string}
+              getPreview={getPreview}
               saveButtonProps={{
                 loading: upsertArticleMutation.isPending && !publishing,
                 disabled: upsertArticleMutation.isPending || !features.canWrite,
@@ -788,6 +806,7 @@ export function ArticleUpsertForm({ article }: Props) {
             <ActionButtons
               article={article}
               currentContent={content as string}
+              getPreview={getPreview}
               saveButtonProps={{
                 loading: upsertArticleMutation.isPending && !publishing,
                 disabled: upsertArticleMutation.isPending || !features.canWrite,
@@ -865,6 +884,7 @@ function ModeratorTabs({
 export function ActionButtons({
   article,
   currentContent,
+  getPreview,
   saveButtonProps,
   publishButtonProps,
   scheduleProps,
@@ -1032,7 +1052,10 @@ export function ActionButtons({
               </Tooltip>
             )}
           </Button.Group>
-          {shareDraftButton && <div className="order-1">{shareDraftButton}</div>}
+          <div className="order-1 flex flex-col gap-1">
+            {getPreview && <ArticlePreviewButton getDraft={getPreview} />}
+            {shareDraftButton}
+          </div>
         </SettingsCard>
       </div>
     );
@@ -1070,6 +1093,7 @@ type ActionButtonProps = {
   scheduleProps?: { disabled: boolean; onSchedule: () => void; onCancelSchedule: () => void };
   article?: ArticleGetById;
   currentContent?: string;
+  getPreview?: () => ArticlePreviewDraft;
 };
 
 /** Only beside a saved image: the source must be an Image row the server can check. */

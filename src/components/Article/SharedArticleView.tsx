@@ -1,17 +1,14 @@
-import { AspectRatio, Container, Divider, Group, Stack, Text, Title } from '@mantine/core';
+import { Container, Divider, Group, Stack, Text, Title } from '@mantine/core';
 import { IconEye } from '@tabler/icons-react';
 import { useMemo } from 'react';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
+import { ArticleCover } from '~/components/Article/ArticleCover';
 import { ArticleBanner } from '~/components/Article/Detail/ArticleBanner';
 import { ArticleDetailComments } from '~/components/Article/Detail/ArticleDetailComments';
-import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { Gated } from '~/components/Gated/Gated';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
-import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
-import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { RenderRichText } from '~/components/RichTextEditor/RenderRichText';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
-import { constants } from '~/server/common/constants';
 import type { SharedArticle } from '~/server/services/article-share.service';
 import { formatDate } from '~/utils/date-helpers';
 import { removeSpoilers } from '~/utils/html-sanitize-helpers';
@@ -53,36 +50,7 @@ export function SharedArticleView({ article }: { article: SharedArticle }) {
               Draft, last edited {formatDate(article.updatedAt)}
             </Text>
           </Group>
-          {image && (
-            <AspectRatio
-              ratio={constants.article.coverImageWidth / constants.article.coverImageHeight}
-            >
-              <div className="relative size-full">
-                <ImageGuard2 image={image} connectType="article" connectId={article.id}>
-                  {(safe) => (
-                    <div className="relative size-full">
-                      <ImageGuard2.BlurToggle className="absolute left-2 top-2 z-10" />
-                      {!safe ? (
-                        <div className="relative h-full overflow-hidden rounded-lg object-cover">
-                          <MediaHash {...image} />
-                        </div>
-                      ) : (
-                        <EdgeMedia
-                          src={image.url}
-                          className="h-full rounded-lg object-cover"
-                          name={image.name}
-                          alt={article.title}
-                          type={image.type}
-                          width={1320}
-                          anim={safe}
-                        />
-                      )}
-                    </div>
-                  )}
-                </ImageGuard2>
-              </div>
-            </AspectRatio>
-          )}
+          {image && <ArticleCover image={image} articleId={article.id} title={article.title} />}
           {article.contentJson && (
             <article>
               <RenderRichText

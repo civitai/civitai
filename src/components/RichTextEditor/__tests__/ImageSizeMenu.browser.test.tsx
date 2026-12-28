@@ -87,6 +87,20 @@ describe('image placement menu', () => {
   // Desktop: below 640px small widths are bumped to 60%, which would move the measured sizes.
   beforeEach(() => page.viewport(1280, 800));
 
+  test('takes a typed width, rounded to the steps we store', async () => {
+    await mount(`<p>text <edge-media url="${IMAGE}" type="image"></edge-media></p>`);
+    selectFirst('media');
+    const width = page.getByRole('textbox', { name: 'Image width in percent' });
+    await expect.element(width).toHaveValue('100%');
+    await userEvent.fill(width, '42');
+    await userEvent.keyboard('{Enter}');
+    await expect.poll(() => editor!.getHTML()).toContain('data-width="40"');
+    await expect.element(width).toHaveValue('40%');
+    await userEvent.fill(width, '100');
+    await userEvent.keyboard('{Enter}');
+    await expect.poll(() => editor!.getHTML()).not.toContain('data-width');
+  });
+
   test.each([
     [
       'an uploaded image (edge-media)',
