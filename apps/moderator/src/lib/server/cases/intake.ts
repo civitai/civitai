@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 import type { ProcessDefinition } from '@civitai/moderation/process-definition';
 import type { CasePartyRole } from './cases-tables';
+import { logAxiomError } from '../axiom';
 import { caseClocks } from './case-clocks';
 import { casesDb, type CasesDb } from './cases.db';
 import type { FilingAlertKind } from './filing-alert';
@@ -193,16 +194,24 @@ export async function fileIntakeCase(
         }),
       })
       .execute();
-    // With the case, not after it: this event is what marks the case for contact by hand.
-    if (!address)
-      await tx
-        .insertInto('case_event')
-        .values({
-          case_id: record.id,
-          type: 'receipt-unsent',
-          data: JSON.stringify({ reason: NO_ADDRESS }),
-        })
-        .execute();
+    if (!address) {
+      // The savepoint keeps a refused mark from taking the case with it.
+      await sql`SAVEPOINT no_address_mark`.execute(tx);
+      try {
+        await tx
+          .insertInto('case_event')
+          .values({
+            case_id: record.id,
+            type: 'receipt-unsent',
+            data: JSON.stringify({ reason: NO_ADDRESS }),
+          })
+          .execute();
+        await sql`RELEASE SAVEPOINT no_address_mark`.execute(tx);
+      } catch (e) {
+        await sql`ROLLBACK TO SAVEPOINT no_address_mark`.execute(tx);
+        void logAxiomError(e, { name: 'case-no-address-mark', publicRef: record.public_ref });
+      }
+    }
     if (input.owedAlert)
       await tx
         .insertInto('case_event')
