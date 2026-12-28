@@ -120,8 +120,9 @@ export function resolveOwnedStickers(owned: OwnedStickerRow[], includeOrnaments:
   return uniqBy(resolved, 'id');
 }
 
-export function useOwnedSticker({ includeOrnaments = false } = {}) {
-  const { data, isLoading } = useQueryUserCosmetics();
+/** `enabled: false` holds the `user.getCosmetics` fetch back; data already cached is still returned. */
+export function useOwnedSticker({ includeOrnaments = false, enabled = true } = {}) {
+  const { data, isLoading } = useQueryUserCosmetics({ enabled });
 
   const sticker = useMemo(
     () => resolveOwnedStickers(data?.sticker ?? [], includeOrnaments),
