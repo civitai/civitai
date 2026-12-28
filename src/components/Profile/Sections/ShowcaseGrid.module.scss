@@ -149,7 +149,7 @@ $carousel-peek: 24px;
 // A wide image spans two columns at the height of a portrait card, whether or not a portrait card
 // in its row sets that height. Percentage padding reads the grid area's width, which includes the
 // cards' 8px margins: two columns hold two cards and four margins.
-.wide-tile {
+.wideTile {
   grid-column: span 2;
   position: relative;
   padding-top: calc((100% - 32px) * 9 / 14);

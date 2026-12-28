@@ -1,13 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-
-// Next camel-cases a stylesheet's class names (`wide-tile` is `wideTile`); this runner does not.
-vi.mock('~/components/Profile/Sections/ShowcaseGrid.module.scss', async (importOriginal) => {
-  const { default: classes } = await importOriginal<{ default: Record<string, string> }>();
-  const camel = (name: string) => name.replace(/-(\w)/g, (_, c: string) => c.toUpperCase());
-  const byCamel = Object.fromEntries(Object.entries(classes).map(([k, v]) => [camel(k), v]));
-  return { default: { ...classes, ...byCamel } };
-});
-
+import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup } from 'vitest-browser-react';
 import { IconHeart } from '@tabler/icons-react';
 import type { ComponentProps } from 'react';
@@ -81,8 +72,8 @@ describe('a wide image in the profile Showcase', () => {
       [portrait(0), wide(1, decoration), portrait(2)],
       1172
     );
-    expect(wides[0].height).toBeGreaterThan(portraits[0].height - 20);
-    expect(wides[0].width).toBeGreaterThan(portraits[0].width * 2 - 20);
+    expect(Math.abs(wides[0].height - portraits[0].height)).toBeLessThan(20);
+    expect(Math.abs(wides[0].width - (portraits[0].width * 2 + 16))).toBeLessThan(20);
   });
 
   it('fills the hole it leaves at a row end with a later card', async () => {
