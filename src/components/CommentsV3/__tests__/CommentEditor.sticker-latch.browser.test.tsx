@@ -6,12 +6,9 @@ import { renderWithProviders } from '../../../../test/component-setup';
 import { makeTrpcProxy } from '../../../../test/trpcProxyStub';
 
 /**
- * Every comment section mounts an editor, and the editor used to fetch the viewer's owned stickers
- * (`user.getCosmetics`) and their balances (`cosmetic.getStickerBalances`) on mount — two calls per
- * page view for every signed-in reader, almost none of whom write a comment. Both feed only
- * autocomplete and the `:slug:` input rule, which need the author in the editor, so the fetch now
- * waits for the first focus. This pins both halves: nothing enabled before focus, both enabled
- * after it. The real editor and the real `useOwnedSticker` run; only the network layer is a spy.
+ * Sticker ownership (`user.getCosmetics`) and balance (`cosmetic.getStickerBalances`) queries stay
+ * disabled until the editor is first focused (or opens autofocused), then stay on. The real editor
+ * and the real `useOwnedSticker` run; only the network layer is a spy.
  */
 
 const calls = vi.hoisted(() => ({

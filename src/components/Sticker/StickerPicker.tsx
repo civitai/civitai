@@ -53,9 +53,8 @@ export function StickerPicker({
   // The sticker the author just tried to place with nothing left. Offering the
   // top-up here is the whole point — a link to the shop loses the composer.
   const [topUp, setTopUp] = useState<ResolvedSticker | null>(null);
-  // Latched on first open: the picker is mounted closed wherever a composer is (every chat, the
-  // RTE toolbar), and nothing it fetches is drawn until it opens. Data another surface already
-  // loaded is still read from the cache while this is false.
+  // Latched on first open: nothing fetched is drawn while closed. Data another surface already
+  // cached is still read while this is false.
   const [everOpened, setEverOpened] = useState(false);
   if (opened && !everOpened) setEverOpened(true);
   const { sticker, isLoading } = useOwnedSticker({ enabled: everOpened });

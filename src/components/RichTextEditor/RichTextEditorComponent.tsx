@@ -182,10 +182,8 @@ export function RichTextEditor({
   // they answer to the same flag. StickerPicker gates itself at its own mount
   // point; this is the equivalent for the two that don't go through it.
   const stickersEnabled = !!useFeatureFlags().stickers && addStickers;
-  // Ownership and balances feed autocomplete and the `:slug:` input rule, and neither can fire
-  // before the author is in the editor. Every comment section mounts an editor, so fetching on
-  // mount paid two calls per page view for readers who never write; this latches on first focus
-  // (see the effect below `useEditor`) and stays on, so everything after that is unchanged.
+  // Latched on first focus: autocomplete and the `:slug:` input rule need the author in the
+  // editor, and every comment section mounts one.
   const [stickerDataWanted, setStickerDataWanted] = useState(false);
   const loadStickerData = stickersEnabled && stickerDataWanted;
   const { sticker: ownedStickers } = useOwnedSticker({ enabled: loadStickerData });
@@ -376,8 +374,7 @@ export function RichTextEditor({
     if (editor && autoFocus) editor.commands.focus('end', { scrollIntoView: true });
   }, [editor, autoFocus]);
 
-  // The latch for the sticker queries above. `isFocused` covers an editor focused before this ran
-  // (autoFocus); the listener covers the first focus after it.
+  // isFocused: autoFocus can focus the editor before this listener attaches.
   useEffect(() => {
     if (!editor || !stickersEnabled || stickerDataWanted) return;
     if (editor.isFocused) {

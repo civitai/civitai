@@ -120,11 +120,7 @@ export function resolveOwnedStickers(owned: OwnedStickerRow[], includeOrnaments:
   return uniqBy(resolved, 'id');
 }
 
-/**
- * `enabled: false` holds the `user.getCosmetics` fetch back without dropping data already in the
- * cache — a surface that only needs ownership once the viewer reaches for it (a comment editor
- * that hasn't been focused, a picker that hasn't been opened) passes its latch here.
- */
+/** `enabled: false` holds the `user.getCosmetics` fetch back; data already cached is still returned. */
 export function useOwnedSticker({ includeOrnaments = false, enabled = true } = {}) {
   const { data, isLoading } = useQueryUserCosmetics({ enabled });
 
