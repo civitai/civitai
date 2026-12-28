@@ -647,7 +647,6 @@ export async function recordImageScanningResult({
     },
   ];
 
-  // The realistic-flag review rule reads this flag per frame (`readRealisticFlagMatch`).
   if (scan.csam !== null) {
     labels.push({
       ...baseRow,

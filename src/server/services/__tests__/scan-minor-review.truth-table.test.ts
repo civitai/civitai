@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import type * as Audit from '~/utils/metadata/audit';
@@ -753,6 +753,7 @@ describe('with the realistic-flag review on', () => {
   });
 
   it("a prompt's keywords do not raise the rating it reads", async () => {
+    onTestFinished(() => void vi.mocked(dbMock.dbWrite.tag.findMany).mockReset());
     vi.mocked(dbMock.dbWrite.tag.findMany).mockImplementation((async ({
       where,
     }: {
@@ -771,7 +772,6 @@ describe('with the realistic-flag review on', () => {
         prompt: 'nude, sex, penis, vaginal',
       })
     ).toMatchObject({ checkedLevel: X, level: PG, reviewKey: null, recorded: undefined });
-    vi.mocked(dbMock.dbWrite.tag.findMany).mockReset();
   });
 
   it("reads a collection judge's minimum as the rating", async () => {
