@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type * as DisplayKeys from '~/shared/generation/display-keys';
 import type { DisplayResource } from '~/shared/generation/display-keys';
 
@@ -6,6 +6,7 @@ type DisplayKeysModule = typeof DisplayKeys;
 
 /** The fields of `image.getGenerationData` that on-site display keys are computed from. */
 export type ClientDisplayKeysInput = {
+  type?: string;
   onSite?: boolean;
   meta?: Record<string, unknown> | null;
   displayKeys?: string[] | null;
@@ -34,9 +35,14 @@ export function toDisplayResources(
   }));
 }
 
-/** Whether the client has to compute display keys: an on-site generation whose response has none. */
+/**
+ * Whether the client has to compute display keys: an on-site generation whose response did not
+ * compute them (`undefined`; the Go feed service omits them). `null` means the server computed them
+ * and the graph could not resolve the meta: show all keys, nothing to compute. Songs never list
+ * display keys.
+ */
 export function needsClientDisplayKeys(data: ClientDisplayKeysInput | undefined) {
-  return !!data?.onSite && data.displayKeys == null && !!data.meta;
+  return !!data?.onSite && data.displayKeys === undefined && !!data.meta && data.type !== 'audio';
 }
 
 let loadedModule: DisplayKeysModule | undefined;
@@ -82,9 +88,18 @@ const LOADING: ClientDisplayKeys = { status: 'loading' };
 export function useClientDisplayKeys(data: ClientDisplayKeysInput | undefined): ClientDisplayKeys {
   const needed = needsClientDisplayKeys(data);
   const [result, setResult] = useState<{ for: unknown; value: ClientDisplayKeys } | undefined>();
+  // Once an earlier mount has loaded the module, compute during render: no empty frame. Never on
+  // the server render or at hydration, where nothing has loaded it yet.
+  const cached = useMemo<ClientDisplayKeys | undefined>(
+    () =>
+      needed && data && loadedModule
+        ? { status: 'ready', keys: compute(loadedModule, data) }
+        : undefined,
+    [needed, data]
+  );
 
   useEffect(() => {
-    if (!needed || !data) return;
+    if (!needed || !data || cached) return;
     let cancelled = false;
     const settle = (value: ClientDisplayKeys) => {
       if (!cancelled) setResult({ for: data, value });
@@ -98,9 +113,10 @@ export function useClientDisplayKeys(data: ClientDisplayKeysInput | undefined): 
     return () => {
       cancelled = true;
     };
-  }, [needed, data]);
+  }, [needed, data, cached]);
 
   if (!needed) return NOT_NEEDED;
+  if (cached) return cached;
   if (result && result.for === data) return result.value;
   return LOADING;
 }

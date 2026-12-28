@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
-import { renderWithProviders } from '../../../../test/component-setup';
+import type { ReactElement } from 'react';
+import { renderToString } from 'react-dom/server';
+import { renderWithProviders, viewerWrapper } from '../../../../test/component-setup';
 import { GenerationMeta } from '~/components/Image/DetailV2/ImageMeta';
 
 /**
@@ -53,6 +55,16 @@ const generationData = (overrides: Record<string, unknown>) =>
 
 const badge = (label: string) => page.getByText(`${label}:`, { exact: true });
 
+/** The badge labels of a component's first render alone: no effect has run, nothing re-rendered. */
+function firstRenderLabels(ui: ReactElement) {
+  const Viewer = viewerWrapper({});
+  const doc = new DOMParser().parseFromString(renderToString(<Viewer>{ui}</Viewer>), 'text/html');
+  return [...doc.querySelectorAll('span')]
+    .map((span) => span.textContent ?? '')
+    .filter((text) => /^\w+:$/.test(text))
+    .map((text) => text.slice(0, -1));
+}
+
 describe('on-site generation metadata', () => {
   test('computes the display keys on the client when the response has none', async () => {
     renderWithProviders(<GenerationMeta data={generationData({ displayKeys: undefined })} />);
@@ -64,6 +76,32 @@ describe('on-site generation metadata', () => {
     // Stored, but not generator inputs: listed only when every key is shown.
     await expect.element(badge('width')).not.toBeInTheDocument();
     await expect.element(badge('height')).not.toBeInTheDocument();
+  });
+
+  test('lists every key at once when the server computed null', async () => {
+    // No lazy load: the keys are there on the very first render.
+    const first = firstRenderLabels(
+      <GenerationMeta data={generationData({ displayKeys: null })} />
+    );
+    expect(first).toEqual(expect.arrayContaining(['width', 'height', 'seed']));
+
+    renderWithProviders(<GenerationMeta data={generationData({ displayKeys: null })} />);
+    await expect.element(badge('width')).toBeVisible();
+    await expect.element(badge('height')).toBeVisible();
+  });
+
+  test('once the module has loaded, a new mount lists the computed keys on its first render', async () => {
+    const first = await renderWithProviders(
+      <GenerationMeta data={generationData({ displayKeys: undefined })} />
+    );
+    await expect.element(badge('seed')).toBeVisible();
+    first.unmount();
+
+    const second = firstRenderLabels(
+      <GenerationMeta data={generationData({ displayKeys: undefined })} />
+    );
+    expect(second).toContain('seed');
+    expect(second).not.toContain('width');
   });
 
   test("uses the server's display keys when the response has them", async () => {

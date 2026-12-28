@@ -41,8 +41,9 @@ export function GenerationMeta({ data }: { data: GenerationData }) {
 
     // On-site generations: only the keys that are real generator inputs, as the
     // generation graph resolves them (`displayKeys`). The server sends them, or
-    // the client computes them with the same function when the response omits
-    // them; until that module loads, no badges (badges that then vanish would
+    // `null` when the graph cannot resolve the meta (show all keys); when the
+    // response omits them (`undefined`) the client computes them with the same
+    // function. Until that module loads, no badges (badges that then vanish would
     // shift the layout, and the server render shows none either, so hydration
     // matches). Off-site/foreign metadata has no graph mapping, so show all of it.
     const allKeys = Object.keys(restMeta);

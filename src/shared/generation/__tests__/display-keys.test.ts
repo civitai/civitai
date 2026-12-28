@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getGenerationDisplayKeys } from '~/shared/generation/display-keys';
 import { getGenerationDisplayKeys as getServerGenerationDisplayKeys } from '~/server/services/orchestrator/legacy-metadata-mapper';
-import { toDisplayResources } from '~/components/Image/DetailV2/useClientDisplayKeys';
+import {
+  needsClientDisplayKeys,
+  toDisplayResources,
+} from '~/components/Image/DetailV2/useClientDisplayKeys';
 
 /**
  * The client computes on-site display keys itself when `image.getGenerationData` omits them. It
@@ -223,5 +226,28 @@ describe('getGenerationDisplayKeys (shared)', () => {
     expect(
       getGenerationDisplayKeys(txt2img.meta, toDisplayResources(responseResources(withNull)))
     ).toEqual(txt2img.keys);
+  });
+});
+
+describe('needsClientDisplayKeys', () => {
+  const meta = { prompt: 'a cat', seed: 1 };
+  it.each([
+    [
+      'on-site, keys not computed (undefined)',
+      { onSite: true, meta, displayKeys: undefined },
+      true,
+    ],
+    ['on-site, keys absent from the response', { onSite: true, meta }, true],
+    [
+      'on-site, the server computed null (show all keys)',
+      { onSite: true, meta, displayKeys: null },
+      false,
+    ],
+    ['on-site, the server sent keys', { onSite: true, meta, displayKeys: ['seed'] }, false],
+    ['off-site', { onSite: false, meta, displayKeys: undefined }, false],
+    ['on-site with no meta', { onSite: true, meta: null, displayKeys: undefined }, false],
+    ['an on-site song', { type: 'audio', onSite: true, meta, displayKeys: undefined }, false],
+  ])('%s → %s', (_label, data, expected) => {
+    expect(needsClientDisplayKeys(data)).toBe(expected);
   });
 });
