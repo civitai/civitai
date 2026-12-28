@@ -8,17 +8,21 @@ import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 
-const song = (username: string) =>
+const TITLE = "Crate Digger's Crisis Level";
+/** Wider than the title's cell at either viewport. */
+const LONG_TITLE = Array(12).fill(TITLE).join(' ');
+
+const song = (username: string, title: string) =>
   ({
     id: 1,
     url: 'song-1.mp3',
     type: 'audio',
-    metadata: { title: "Crate Digger's Crisis Level", duration: 185 },
+    metadata: { title, duration: 185 },
     user: { id: 101, username },
     stats: { likeCountAllTime: 3, commentCountAllTime: 1 },
   } as unknown as ImagesInfiniteModel);
 
-const renderRow = (username: string, viewport: { width: number; height: number }) =>
+const renderRow = (username: string, viewport: { width: number; height: number }, title = TITLE) =>
   renderAtViewport(
     <ScriptedTrpcNetwork
       answer={(path) => (path === 'image.getSongPlays' ? { 1: 12400 } : undefined)}
@@ -26,7 +30,7 @@ const renderRow = (username: string, viewport: { width: number; height: number }
       <SignedOutSessionProvider>
         <FeatureFlagsProvider flags={{} as FeatureAccess}>
           <div style={{ padding: '0 16px' }}>
-            <SongRow data={song(username)} index={0} />
+            <SongRow data={song(username, title)} index={0} />
           </div>
         </FeatureFlagsProvider>
       </SignedOutSessionProvider>
@@ -43,13 +47,18 @@ const byText = (tag: string, text: string) =>
     .find((el) => el.textContent === text)!
     .getBoundingClientRect();
 
+/** The title's link, only as wide as its text, and the cell that holds the title's room. */
+const titleLink = (title: string) =>
+  [...document.querySelectorAll('a')].find((el) => el.textContent === title)!;
+const titleCell = (title: string) => titleLink(title).parentElement!.getBoundingClientRect();
+
 describe('the Song Row at phone width (Pencil `HGCfv`)', () => {
   test('puts the stats under the title, beside the creator, and leaves the title its room', async () => {
     await renderRow('CivitaiRadio', PHONE_VIEWPORT);
     await vi.waitFor(() =>
       expect(document.querySelector('[aria-label="12400 plays"]')).toBeTruthy()
     );
-    const title = byText('a', "Crate Digger's Crisis Level");
+    const title = titleCell(TITLE);
     const plays = box('[aria-label="12400 plays"]');
     expect(plays.top).toBeGreaterThanOrEqual(title.bottom);
     expect(title.width).toBeGreaterThanOrEqual(200);
@@ -80,10 +89,7 @@ describe('the Song Row at phone width (Pencil `HGCfv`)', () => {
 
 test('a hovered title stays plain, as every link in the music feed does', async () => {
   await renderRow('CivitaiRadio', { width: 1440, height: 900 });
-  const title = () =>
-    [...document.querySelectorAll('a')].find(
-      (a) => a.textContent === "Crate Digger's Crisis Level"
-    )!;
+  const title = () => titleLink(TITLE);
   await vi.waitFor(() => expect(title()).toBeTruthy());
   await page.elementLocator(title()).hover();
   expect(getComputedStyle(title()).textDecorationLine).toBe('none');
@@ -92,7 +98,7 @@ test('a hovered title stays plain, as every link in the music feed does', async 
 test('on desktop the stats stay beside the title (Pencil `VQ3N0`)', async () => {
   await renderRow('CivitaiRadio', { width: 1440, height: 900 });
   await vi.waitFor(() => expect(document.querySelector('[aria-label="12400 plays"]')).toBeTruthy());
-  const title = byText('a', "Crate Digger's Crisis Level");
+  const title = titleCell(TITLE);
   const plays = box('[aria-label="12400 plays"]');
   expect(plays.top).toBeLessThan(title.bottom);
   expect(plays.left).toBeGreaterThan(title.right);
@@ -103,4 +109,18 @@ test('on desktop the stats stay beside the title (Pencil `VQ3N0`)', async () => 
   expect(rank.getBoundingClientRect().right).toBeLessThanOrEqual(title.left);
   expect(title.left).toBeGreaterThanOrEqual(cover);
   expect(title.width).toBeGreaterThan(300);
+});
+
+test.each([
+  { name: 'phone', viewport: PHONE_VIEWPORT, room: 200 },
+  { name: 'desktop', viewport: { width: 1440, height: 900 }, room: 300 },
+])('a long title takes all its room before it is cut off ($name)', async ({ viewport, room }) => {
+  await renderRow('CivitaiRadio', viewport, LONG_TITLE);
+  await vi.waitFor(() => expect(document.querySelector('[aria-label="12400 plays"]')).toBeTruthy());
+  const link = titleLink(LONG_TITLE);
+  const { width, right } = link.getBoundingClientRect();
+  expect(link.scrollWidth).toBeGreaterThan(link.clientWidth);
+  expect(width).toBeGreaterThan(room);
+  expect(right).toBeCloseTo(titleCell(LONG_TITLE).right, 0);
+  expect(right).toBeLessThanOrEqual(byText('span', '3:05').left);
 });
