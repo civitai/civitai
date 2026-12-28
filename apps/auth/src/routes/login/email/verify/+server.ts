@@ -10,7 +10,7 @@ import { signInByEmail } from '$lib/server/auth/email-sign-in';
 import { userExistsByEmail } from '$lib/server/auth/users';
 import { emailSignupConfirmTotal } from '$lib/server/metrics';
 
-// Magic-link landing: validate + consume the token, establish the session, honor returnUrl/sync.
+// Magic-link landing: validate the token, then sign in, or send a new address to the captcha confirm step.
 export const GET: RequestHandler = async ({ url, cookies }) => {
   const token = url.searchParams.get('token');
   // Must be the same normalizer the send path stores with: `VerificationToken.identifier` is plain
