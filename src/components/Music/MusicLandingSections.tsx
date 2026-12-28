@@ -123,8 +123,9 @@ const RISING_DESKTOP_COLUMNS: Record<number, string> = {
 };
 /**
  * The desktop row height for `small` small tiles: the design's 210px, and past the design width
- * half the large column less a gap, so the large tile stays square and a wide screen scales the
- * mosaic up instead of stretching each cover across a 210px-tall row.
+ * (large column − 20px gap) / 2, so two rows and the gap between them span the large column's
+ * width. The large tile stays square, and a wide screen scales the mosaic up instead of stretching
+ * each cover across a 210px-tall row.
  */
 export function risingDesktopRow(small: number): string {
   const fractions = RISING_DESKTOP_COLUMNS[small].split(' ').map((column) => parseFloat(column));
