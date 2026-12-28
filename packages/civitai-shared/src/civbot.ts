@@ -67,6 +67,7 @@ export const CIVBOT_TOOLS = {
   open_generator: 'generation',
   start_post: 'posting',
   fill_post_draft: 'posting',
+  publish_post: 'posting',
 } as const satisfies Record<string, CivBotCapability | null>;
 export type CivBotToolName = keyof typeof CIVBOT_TOOLS;
 

@@ -2,7 +2,11 @@ import { useMemo } from 'react';
 import { useRouter } from 'next/router';
 import type { SiteTool } from '~/components/Assistant/webmcp';
 import { useSiteTool } from '~/components/Assistant/webmcp';
+import type { PostableGeneratedMedia } from '~/components/ImageGeneration/utils/postGeneratedMedia';
 import { postGeneratedMedia } from '~/components/ImageGeneration/utils/postGeneratedMedia';
+import { toPostableMedia } from '~/components/ImageGeneration/utils/toPostableMedia';
+import { useAppContext } from '~/providers/AppProvider';
+import { WorkflowData } from '~/shared/orchestrator/workflow-data';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { isOrchestratorUrl } from '~/server/common/constants';
 import { generationGraphPanel } from '~/store/generation-graph.store';
@@ -15,6 +19,8 @@ export function SiteAssistantTools() {
   const router = useRouter();
   const signedIn = !!useCurrentUser();
   const { mutateAsync: createPost } = trpc.post.create.useMutation();
+  const queryUtils = trpc.useUtils();
+  const { domain } = useAppContext();
 
   useSiteTool(
     useMemo<SiteTool>(
@@ -119,7 +125,7 @@ export function SiteAssistantTools() {
         name: 'start_post',
         naturalLanguageProperties: {
           description:
-            "Opens the site's post editor with pictures or videos made in this chat, when the user asks to post or share them. The user adds the title and tags and publishes there; never say it is posted.",
+            "Opens the site's post editor with pictures or videos, when the user asks to post or share them: ones made in this chat (`files`), or the results of a generation they made before (`workflowId`, from the generator or a link they give you, optionally narrowed to some of its `outputIds`). The user publishes there, or asks you to with publish_post; never say it is posted.",
           inputSchema: {
             type: 'object',
             properties: {
@@ -131,8 +137,17 @@ export function SiteAssistantTools() {
                 description:
                   'Ids of pictures or videos made in this chat, in the order they should appear.',
               },
+              workflowId: {
+                type: 'string',
+                description: "A generation of the user's, by its workflow id.",
+              },
+              outputIds: {
+                type: 'array',
+                maxItems: 10,
+                items: { type: 'string' },
+                description: 'Only these results of that workflow; all of them when left out.',
+              },
             },
-            required: ['files'],
           },
           outputSchema: {
             type: 'object',
@@ -140,21 +155,36 @@ export function SiteAssistantTools() {
           },
         },
         // The chat hands a tool its files' ids as their URLs.
-        execute: async ({ files }) => {
+        execute: async ({ files, workflowId, outputIds }) => {
           if (!signedIn) throw new Error('The user has to sign in before they can post.');
-          const urls = (Array.isArray(files) ? files : []).filter(
-            (file): file is string => typeof file === 'string' && isOrchestratorUrl(file)
-          );
-          if (!urls.length) throw new Error('Only what was made in this chat can be posted.');
-          await postGeneratedMedia({
-            media: urls.map((url) => ({ url })),
-            router,
-            createPost: () => createPost({}),
-          });
-          return { editing: router.asPath, files: urls.length };
+          let media: PostableGeneratedMedia[];
+          if (typeof workflowId === 'string' && workflowId.trim()) {
+            const found = await queryUtils.orchestrator.getGeneratedWorkflow.fetch({
+              workflowId: workflowId.trim(),
+            });
+            if (!found) throw new Error('There is no generation of the user with that id.');
+            const wanted = Array.isArray(outputIds)
+              ? new Set(outputIds.filter((id): id is string => typeof id === 'string'))
+              : null;
+            // Only what the user can see of it: blocked, hidden and unrated results stay out.
+            media = new WorkflowData(found, { domain, holdUnrated: true }).succeededOutput
+              .filter((output) => !wanted || wanted.has(output.id))
+              .slice(0, 10)
+              .map(toPostableMedia);
+            if (!media.length)
+              throw new Error('That generation has no finished results the user can post.');
+          } else {
+            const urls = (Array.isArray(files) ? files : []).filter(
+              (file): file is string => typeof file === 'string' && isOrchestratorUrl(file)
+            );
+            if (!urls.length) throw new Error('Only what was made in this chat can be posted.');
+            media = urls.map((url) => ({ url }));
+          }
+          await postGeneratedMedia({ media, router, createPost: () => createPost({}) });
+          return { editing: router.asPath, files: media.length };
         },
       }),
-      [router, signedIn, createPost]
+      [router, signedIn, createPost, queryUtils, domain]
     )
   );
 

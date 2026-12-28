@@ -53,6 +53,17 @@ Configuration (a deployment without it shows "not configured"). There is no stag
 
 **The store is not behind the flag.** Other chat apps already read it, so a save on these pages is a live edit from the day the page ships.
 
+## Posting
+
+All three posting tools need the Posting capability.
+- `start_post` (every page) opens the post editor with media made in the chat, or with a past generation by workflow id (`orchestrator.getGeneratedWorkflow`, formatted like the generator feed, so posts keep their prompt, resources and provenance). Only outputs the user can see are posted.
+- `fill_post_draft` (post editor) sets the title only when there is none, unless the user asked for a new one (`replaceTitle`), writes an empty description, and adds tags. Tags the site refuses come back with the reason.
+- `publish_post` (post editor) publishes in two steps:
+  1. Called without a confirmation, it returns a summary (title, description, tags, media, images held for review) and a one-time code, and CivBot asks "Everything look good?".
+  2. It publishes only with that code, in a later reply than the summary's: a new reply starts only when the user sends a message. A change to the draft voids the code.
+
+  It publishes through the editor's own Publish button (`post-publish-handle.ts`): the same checks, given to CivBot as reasons when they fail, and the same call.
+
 ## Adding a tool
 
 A page registers a tool with `useSiteTool` (`src/components/Assistant/webmcp.ts`). The tool's `name` must be a key of `CIVBOT_TOOLS` in `packages/civitai-shared/src/civbot.ts`, which records the capability that gates it, or `null` for a read-only tool. A tool missing from that map fails typecheck.

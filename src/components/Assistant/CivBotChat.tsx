@@ -30,7 +30,7 @@ import {
 } from '~/components/Assistant/knowledge';
 import { CIVBOT_CHAT_MODEL } from '@civitai/shared/civbot-knowledge';
 import { usePageSuggestions } from '~/components/Assistant/suggestions';
-import { useSiteTools } from '~/components/Assistant/webmcp';
+import { siteToolDecision, useSiteTools } from '~/components/Assistant/webmcp';
 import {
   CIVBOT_DAILY_BUZZ_CAP,
   CIVBOT_TOKEN_ROUTE,
@@ -163,7 +163,10 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
       const el = ref.current as CivitaiChat;
       el.systemPrompt = (rules: string) => speakingAs(voice, rules);
       // Read on every call, so a switch turned off reaches a chat that is already open.
-      el.beforeToolCall = (name, input) => civBotToolDecision(name, input, capabilitiesRef.current);
+      el.beforeToolCall = (name, input, { reply }) => {
+        const decision = civBotToolDecision(name, input, capabilitiesRef.current);
+        return 'refuse' in decision ? decision : siteToolDecision(name, input, { reply });
+      };
       setQuestions(voice.questions);
       // Posting goes through the page's own editor (`start_post`), not the site MCP's post card.
       el.mcp = { site: false };

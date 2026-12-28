@@ -19,7 +19,14 @@ export interface SiteTool {
   };
   /** Its result has to serialize to JSON. */
   execute(input: Record<string, unknown>, options: { signal: AbortSignal }): unknown;
+  /**
+   * Asked by CivBot before each call, with the number of the reply it is in (a new number for each
+   * message the user sends): a refusal stops the call. A browser's own agent is not asked.
+   */
+  beforeCall?(input: Record<string, unknown>, context: { reply: number }): SiteToolDecision;
 }
+
+export type SiteToolDecision = { allow: true } | { refuse: string };
 
 interface ToolManager {
   registerTool(tool: SiteTool, options?: { signal?: AbortSignal }): Promise<void>;
@@ -60,6 +67,18 @@ export function registerSiteTool(tool: SiteTool): () => void {
     registered.delete(tool.name);
     changed();
   };
+}
+
+/** What the page's own tool says about this call; a tool without `beforeCall` allows it. */
+export function siteToolDecision(
+  name: string,
+  input: unknown,
+  context: { reply: number }
+): SiteToolDecision {
+  const tool = registered.get(name);
+  return tool?.beforeCall
+    ? tool.beforeCall((input ?? {}) as Record<string, unknown>, context)
+    : { allow: true };
 }
 
 /** Offers `tool` while the component is mounted. Keep `tool` the same object between renders. */
