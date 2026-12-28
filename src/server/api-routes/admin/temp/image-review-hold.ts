@@ -10,7 +10,7 @@ import { notWithheldTargetSql } from '@civitai/shared/retracted-media-tier';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { hasBlockMarkerSql } from '~/server/common/image-visibility';
 import { dbWrite } from '~/server/db/client';
-import { logToAxiom } from '~/server/logging/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
 import {
   afterImagesFlagWritten,
   queueImageSearchIndexUpdate,
@@ -96,8 +96,10 @@ const releasableSql = (images: HeldImage[]) => Prisma.sql`
   )
   AND ${Prisma.raw(notWithheldTargetSql({ csamReview: false }))}`;
 
+type WriteOptions = { dryRun: boolean; refresh?: typeof refreshImages };
+
 /** Holds the images that qualify. The entries returned are what `releaseImages` takes. */
-export async function holdImages(ids: number[], { dryRun }: { dryRun: boolean }) {
+export async function holdImages(ids: number[], { dryRun, refresh = refreshImages }: WriteOptions) {
   const where = holdableSql(ids);
   if (dryRun) {
     const rows = await dbWrite.$queryRaw<{ id: number }[]>`
@@ -110,11 +112,14 @@ export async function holdImages(ids: number[], { dryRun }: { dryRun: boolean })
     SET "needsReview" = ${MINOR_REVIEW_QUEUE}, "updatedAt" = date_trunc('milliseconds', now())
     WHERE ${where}
     RETURNING "Image".id, "Image"."nsfwLevel", ${heldAtSql} AS "heldAt"`;
-  return afterWrite('hold', report(ids, rows, dryRun));
+  return afterWrite('hold', report(ids, rows, dryRun), refresh);
 }
 
 /** Releases the images whose hold is still the one `holdImages` wrote. */
-export async function releaseImages(images: HeldImage[], { dryRun }: { dryRun: boolean }) {
+export async function releaseImages(
+  images: HeldImage[],
+  { dryRun, refresh = refreshImages }: WriteOptions
+) {
   const ids = images.map((i) => i.id);
   const where = releasableSql(images);
   const rows = dryRun
@@ -125,7 +130,7 @@ export async function releaseImages(images: HeldImage[], { dryRun }: { dryRun: b
         WHERE ${where}
         RETURNING "Image".id`;
   const result = report(ids, rows, dryRun);
-  return dryRun ? result : afterWrite('release', result);
+  return dryRun ? result : afterWrite('release', result, refresh);
 }
 
 function report<T extends { id: number }>(ids: number[], rows: T[], dryRun: boolean) {
@@ -135,27 +140,35 @@ function report<T extends { id: number }>(ids: number[], rows: T[], dryRun: bool
 
 async function afterWrite<T extends { images: { id: number }[]; skipped: number[] }>(
   action: 'hold' | 'release',
-  result: T
+  result: T,
+  refresh: typeof refreshImages
 ) {
   // First, so an answer the caller never gets still leaves the list a release needs.
-  logToAxiom({ name: 'image-review-hold', type: 'info', action, ...result });
-  const ids = result.images.map((i) => i.id);
-  if (!ids.length) return result;
-  // The refreshes a minor flag write needs are the ones a change of hold needs: the image, post,
-  // profile picture and home block caches, and the documents showing the image. The image's own
-  // search entry follows its database row.
+  logToAxiom({
+    name: 'image-review-hold',
+    type: 'info',
+    payload: { action, images: result.images, skipped: result.skipped },
+  });
+  if (result.images.length) await refresh(result.images.map((i) => i.id));
+  return result;
+}
+
+/**
+ * The refreshes a minor flag write needs are the ones a change of hold needs: the image, post,
+ * profile picture and home block caches, and the documents showing the image. The image's own
+ * search entry follows its database row.
+ */
+async function refreshImages(ids: number[]) {
   await afterImagesFlagWritten({ ids, flag: 'minor' });
   await queueImageSearchIndexUpdate({ ids, action: SearchIndexUpdateQueueAction.Update }).catch(
     (error: Error) =>
       logToAxiom({
         name: 'image-review-hold',
         type: 'error',
-        action,
-        ids,
-        message: error.message,
+        imageIds: ids,
+        error: safeError(error),
       })
   );
-  return result;
 }
 
 export default WebhookEndpoint(async (req, res) => {
@@ -168,7 +181,7 @@ export default WebhookEndpoint(async (req, res) => {
   const input = parsed.data;
   const result =
     input.action === 'hold'
-      ? await holdImages(input.ids, input)
-      : await releaseImages(input.images, input);
+      ? await holdImages(input.ids, { dryRun: input.dryRun })
+      : await releaseImages(input.images, { dryRun: input.dryRun });
   return res.status(200).json(result);
 });

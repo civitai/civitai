@@ -1,42 +1,16 @@
 import { PGlite } from '@electric-sql/pglite';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
-import type * as ImageService from '~/server/services/image.service';
-import type * as LoggingClient from '~/server/logging/client';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { IMAGE_WRITE_TABLES_SQL, withholdImageSql } from '~/__tests__/pglite-image-writes';
 import { imageMayLeaveSiteSql } from '~/server/common/image-visibility';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
-const { afterImagesFlagWritten, queueImageSearchIndexUpdate, logToAxiom, order } = vi.hoisted(
-  () => {
-    const order: string[] = [];
-    return {
-      order,
-      afterImagesFlagWritten: vi.fn(async () => void order.push('refresh')),
-      queueImageSearchIndexUpdate: vi.fn(async () => undefined),
-      logToAxiom: vi.fn<(data: Record<string, unknown>) => Promise<void>>(
-        async () => void order.push('log')
-      ),
-    };
-  }
-);
-vi.mock('~/server/services/image.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof ImageService>()),
-  afterImagesFlagWritten,
-  queueImageSearchIndexUpdate,
-}));
-vi.mock('~/server/logging/client', async (importOriginal) => ({
-  ...(await importOriginal<typeof LoggingClient>()),
-  logToAxiom,
-}));
-vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
-  ...(await importOriginal<typeof EndpointHelpers>()),
-  WebhookEndpoint: (handler: unknown) => handler,
-}));
+const order: string[] = [];
+const refresh = vi.fn<(ids: number[]) => Promise<void>>(async () => void order.push('refresh'));
 
 const {
   default: handler,
@@ -60,12 +34,13 @@ beforeAll(async () => {
 beforeEach(async () => {
   vi.clearAllMocks();
   order.length = 0;
+  loggingMock.logToAxiom.mockImplementation(async () => void order.push('log'));
   await db.exec(`DELETE FROM "Image"; DELETE FROM "ModActivity";
     INSERT INTO "Image" (id, url, "nsfwLevel", "updatedAt")
     SELECT n, 'u' || n, 4, now() - interval '1 day' FROM generate_series(1, 5) n;`);
 });
 
-const write = { dryRun: false };
+const write = { dryRun: false, refresh };
 const reviewOf = async (id: number) =>
   (await db.query<{ r: string | null }>(`SELECT "needsReview" AS r FROM "Image" WHERE id = ${id}`))
     .rows[0].r;
@@ -134,25 +109,27 @@ describe('holding images for review', () => {
   });
 
   it('writes, logs and refreshes nothing on a dry run', async () => {
-    expect((await holdImages([1], { dryRun: true })).images).toEqual([{ id: 1 }]);
+    expect((await holdImages([1], { dryRun: true, refresh })).images).toEqual([{ id: 1 }]);
     expect(await reviewOf(1)).toBeNull();
     const { images } = await holdImages([1], write);
     vi.clearAllMocks();
-    expect((await releaseImages(images as never, { dryRun: true })).images).toEqual([{ id: 1 }]);
+    expect((await releaseImages(images as never, { dryRun: true, refresh })).images).toEqual([
+      { id: 1 },
+    ]);
     expect(await reviewOf(1)).toBe('minor');
-    expect(logToAxiom).not.toHaveBeenCalled();
-    expect(afterImagesFlagWritten).not.toHaveBeenCalled();
+    expect(order.length).toBe(2);
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it('logs what a release needs before it refreshes anything', async () => {
     const { images } = await holdImages([1], write);
     expect(order).toEqual(['log', 'refresh']);
-    expect(logToAxiom.mock.calls[0][0]).toMatchObject({ action: 'hold', images, skipped: [] });
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ payload: { action: 'hold', images, skipped: [] } })
+    );
     expect(images[0]).toEqual({ id: 1, nsfwLevel: 4, heldAt: expect.any(Number) });
-    expect(afterImagesFlagWritten).toHaveBeenCalledWith({ ids: [1], flag: 'minor' });
     await releaseImages(images as never, write);
-    expect(afterImagesFlagWritten).toHaveBeenCalledTimes(2);
-    expect(queueImageSearchIndexUpdate).toHaveBeenCalledTimes(2);
+    expect(refresh.mock.calls).toEqual([[[1]], [[1]]]);
   });
 });
 
@@ -194,10 +171,23 @@ describe('releasing only what the hold still owns', () => {
 });
 
 describe('the request', () => {
+  const TEST_TOKEN = 'test-webhook-token';
   const call = async (req: Partial<NextApiRequest>) => {
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() };
+    const res = {
+      status: vi.fn().mockReturnThis(),
+      json: vi.fn().mockReturnThis(),
+      on: vi.fn(),
+      once: vi.fn(),
+      setHeader: vi.fn(),
+    };
     await (handler as (q: NextApiRequest, s: NextApiResponse) => Promise<void>)(
-      { method: 'POST', url: '/api/admin/temp/image-review-hold', ...req } as NextApiRequest,
+      {
+        method: 'POST',
+        url: '/api/admin/temp/image-review-hold',
+        headers: { authorization: `Bearer ${TEST_TOKEN}` },
+        query: {},
+        ...req,
+      } as unknown as NextApiRequest,
       res as unknown as NextApiResponse
     );
     return res.status.mock.calls[0][0] as number;
@@ -205,6 +195,7 @@ describe('the request', () => {
   const body = { action: 'hold', ids: [1], dryRun: false };
 
   it.each([
+    ['a call without the token', { headers: {}, body }, 401],
     ['a GET', { method: 'GET', body }, 405],
     ['a query string', { url: '/api/admin/temp/image-review-hold?token=x', body }, 400],
     [
@@ -220,7 +211,13 @@ describe('the request', () => {
   it('writes only when dryRun is false', async () => {
     expect(await call({ body: { action: 'hold', ids: [1] } })).toBe(200);
     expect(await reviewOf(1)).toBeNull();
+    dbMock.dbWrite.$queryRaw.mockClear();
     expect(await call({ body })).toBe(200);
     expect(await reviewOf(1)).toBe('minor');
+    // The post caches are refreshed too: the default refresh looks up the image's post.
+    const sql = dbMock.dbWrite.$queryRaw.mock.calls.map(([q]) =>
+      String((q as string[]).join?.(''))
+    );
+    expect(sql.some((q) => q.includes('SELECT DISTINCT "postId"'))).toBe(true);
   });
 });
