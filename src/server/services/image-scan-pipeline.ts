@@ -37,10 +37,12 @@ import {
   getConditionalTagsForReview,
   isMinorRestrictedScanLevel,
   isMinorTagName,
+  readRealisticFlagMatch,
   scanTagsNeedMinorReview,
   type AgeVerdict,
   type MinorAuditDecision,
   type MinorExplicitHit,
+  type ScanFrameFlags,
 } from '~/server/utils/tag-rules';
 import { explicitMinorTagIds } from '@civitai/shared';
 import { MINOR_REVIEW_QUEUE, standingMinorClearSql } from '@civitai/shared/minor-review-activity';
@@ -807,6 +809,7 @@ export async function resolveScanOutcome({
   fixed,
   axes,
   ageFrames,
+  flagFrames,
   log = LEGACY_SCAN_LOG,
 }: {
   image: ScanImage;
@@ -831,6 +834,8 @@ export async function resolveScanOutcome({
   axes?: RatingAxes;
   /** The age classifier's verdict per frame; none reads as unknown. */
   ageFrames?: AgeVerdict[];
+  /** The flags the scan set, per frame. */
+  flagFrames?: ScanFrameFlags[];
   log?: ScanLog;
 }): Promise<ScanOutcome> {
   const updatedAt = new Date();
@@ -873,6 +878,7 @@ export async function resolveScanOutcome({
     : await dbWrite.$queryRaw<{ judgeFloor: number }[]>`
         SELECT ${judgeRatingFloorSql()} AS "judgeFloor" FROM "Image" WHERE id = ${image.id}
       `.then(([row]) => (typeof row?.judgeFloor === 'number' ? row.judgeFloor : 0));
+  const ratingLocked = image.nsfwLevelLocked && image.nsfwLevel !== 0;
   const audit = fixed
     ? fixedAudit(fixed)
     : await auditScanResults({
@@ -882,6 +888,8 @@ export async function resolveScanOutcome({
         negativePrompt,
         floorLevel,
         ageFrames: ageFrames ?? [],
+        flagFrames: flagFrames ?? [],
+        lockedLevel: ratingLocked ? image.nsfwLevel : undefined,
         isVideo: image.type === MediaType.video,
       });
   let reviewKey = audit.reviewKey ?? null;
@@ -901,7 +909,6 @@ export async function resolveScanOutcome({
     toUpdate.scannedAt = now;
   else toUpdate.scannedAt = image.scannedAt;
 
-  const ratingLocked = image.nsfwLevelLocked && image.nsfwLevel !== 0;
   if (audit.blockedFor) {
     // A block outranks a locked rating: it is a ToS decision, not a rating.
     toUpdate.ingestion = ImageIngestionStatus.Blocked;
@@ -1407,6 +1414,9 @@ async function auditScanResults(args: {
   /** A collection judge's level: every check below runs at no less than it. */
   floorLevel?: number;
   ageFrames: AgeVerdict[];
+  flagFrames: ScanFrameFlags[];
+  /** The rating a moderator locked, which this scan does not replace. */
+  lockedLevel?: number;
   isVideo: boolean;
 }) {
   // Moderator-managed benign phrases (proper nouns / technical terms that coincidentally
@@ -1460,6 +1470,7 @@ async function auditScanResults(args: {
         newOnly: !explicitTags.some((tag) => isMinorTagName(tag.name)),
       }
     : undefined;
+  const standingClearRuling = ageVerdictOn && (await hasStandingMinorClear(args.imageId));
   const minorDecision = decideMinor({
     on: ageVerdictOn,
     ageFrames: args.ageFrames,
@@ -1467,9 +1478,20 @@ async function auditScanResults(args: {
     tagRule,
     checkedLevel: nsfwLevel,
     isVideo: args.isVideo,
-    standingClearRuling: ageVerdictOn && (await hasStandingMinorClear(args.imageId)),
+    standingClearRuling,
   });
   let minorReview = minorDecision.review;
+
+  // Read at the rating the image ends up with, which prompt keywords do not raise.
+  const realisticMatch = readRealisticFlagMatch({
+    frames: args.flagFrames,
+    level: args.lockedLevel ?? Math.max(ratingLevel, args.floorLevel ?? 0),
+  });
+  const realisticApplied =
+    !!realisticMatch?.flags.length &&
+    (await isFlipt(FLIPT_FEATURE_FLAGS.SCAN_REALISTIC_FLAG_REVIEW, String(args.imageId))) &&
+    !(ageVerdictOn ? standingClearRuling : await hasStandingMinorClear(args.imageId));
+  if (realisticApplied) minorReview = true;
   let newUserReview = false;
 
   const inappropriate = includesInappropriate(
@@ -1552,6 +1574,7 @@ async function auditScanResults(args: {
       record: minorDecision.record,
       tagRuleMinor: tagRule.minor,
       explicit,
+      realisticFlags: realisticMatch && { ...realisticMatch, applied: realisticApplied },
     } as MinorAuditDecision | undefined,
   };
 }

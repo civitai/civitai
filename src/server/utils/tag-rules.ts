@@ -1,4 +1,4 @@
-import type { NsfwLevel } from '~/server/common/enums';
+import { NsfwLevel } from '~/server/common/enums';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { TagSource } from '~/shared/utils/prisma/enums';
 import { isMinorRestrictedLevel } from '@civitai/shared/minor-content-gate';
@@ -424,11 +424,49 @@ export type MinorDecision = {
 /** An explicit-tag hit, for measurement only. `newOnly`: no hit tag already sets minor by name. */
 export type MinorExplicitHit = { stored: boolean; prompt: boolean; newOnly: boolean };
 
+export const SCAN_REVIEW_FLAGS = ['csam', 'minor', 'child'] as const;
+export type ScanReviewFlag = (typeof SCAN_REVIEW_FLAGS)[number];
+
+/** The flags the scan set on one image or video frame. */
+export type ScanFrameFlags = {
+  flags: ScanReviewFlag[];
+  /** Whether the scan read this frame as realistic; null when it gave no reading. */
+  realistic: boolean | null;
+};
+
+/** `flags`: what matched. Empty when a flagged frame had no realism reading, so nothing could match. */
+export type RealisticFlagMatch = { flags: ScanReviewFlag[] };
+
+/**
+ * The flags set on a realistic frame of an image or video rated X or above. A frame's flags count
+ * only with that frame's own realism reading. Undefined when the rule has nothing to say.
+ */
+export function readRealisticFlagMatch({
+  frames,
+  level,
+}: {
+  frames: ScanFrameFlags[];
+  /** The level the scan rates the media at. */
+  level: number;
+}): RealisticFlagMatch | undefined {
+  if (level < NsfwLevel.X) return;
+  const flagged = frames.filter((frame) => frame.flags.length > 0);
+  const flags = SCAN_REVIEW_FLAGS.filter((flag) =>
+    flagged.some((frame) => frame.realistic && frame.flags.includes(flag))
+  );
+  if (flags.length || flagged.some((frame) => frame.realistic === null)) return { flags };
+}
+
+/** Codes for the realistic-flag rule's audit row. */
+export const REALISTIC_FLAG_ROUTE = { matched: 'md_f1', unread: 'md_f0' } as const;
+
 /** What a scan's minor decision recorded, for its audit rows. */
 export type MinorAuditDecision = {
   record: MinorDecision;
   tagRuleMinor: boolean;
   explicit?: MinorExplicitHit;
+  /** `applied`: the rule was on and no standing ruling stopped it. */
+  realisticFlags?: RealisticFlagMatch & { applied: boolean };
 };
 
 /**

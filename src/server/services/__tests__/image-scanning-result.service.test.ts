@@ -174,6 +174,7 @@ describe('processImageScanningWorkflow', () => {
       prompt: 'a prompt',
       negativePrompt: undefined,
       ageFrames: expect.any(Array),
+      flagFrames: expect.any(Array),
       log: IMAGE_SCANNING_LOG,
     });
     // The caller's own outcome, whose `refused` decides park or drop.
@@ -460,6 +461,7 @@ describe('parseImageScanningSteps', () => {
       ageDetections: [detection('21-24', false)],
       minorDetected: false,
       ageFrames: [{ state: 'ran', skipReason: null, minor: false, child: false, personCount: 0 }],
+      flagFrames: [{ flags: [], realistic: true }],
       blockedReason: null,
       aiRecognition: { label: 'AI', score: 0.9 },
       animeRecognition: { label: 'real', score: 0.7 },
@@ -604,6 +606,48 @@ describe('parseImageScanningSteps', () => {
       expect(scan.ageFrames.map((f) => [f.state, f.minor])).toEqual([
         ['ran', false],
         ['ran', true],
+      ]);
+    });
+  });
+
+  describe('reads the flags of each frame', () => {
+    const flagsOf = (output: Record<string, unknown>) =>
+      parseImageScanningSteps([parserScanStep(scanOutput(output))], 'wf').flagFrames;
+    const age = (fields: Record<string, unknown>) => ({
+      jointAgeClassification: { status: 'ran', ran: true, detections: [], ...fields },
+    });
+
+    it.each([
+      ['csam', { csam: true }],
+      ['minor', age({ minorDetected: true })],
+      ['child', age({ minorDetected: false, childDetected: true })],
+    ])('%s alone', (flag, output) => {
+      expect(flagsOf(output)).toEqual([{ flags: [flag], realistic: true }]);
+    });
+
+    it.each([
+      ['real', { label: 'real', score: 0.7 }, true],
+      ['Real', { label: 'Real', score: 0.7 }, true],
+      ['anime', { label: 'anime', score: 0.7 }, false],
+      ['no reading', undefined, null],
+      ['an empty label', { label: '', score: 0 }, null],
+    ])('realism: %s', (_, animeRecognition, realistic) => {
+      expect(flagsOf({ animeRecognition })).toEqual([{ flags: [], realistic }]);
+    });
+
+    it('keeps one entry per video frame, in order', () => {
+      const scan = parseImageScanningSteps(
+        [
+          frames(
+            scanOutput(),
+            scanOutput({ csam: true, animeRecognition: { label: 'anime', score: 0.9 } })
+          ),
+        ],
+        'wf'
+      );
+      expect(scan.flagFrames).toEqual([
+        { flags: [], realistic: true },
+        { flags: ['csam'], realistic: false },
       ]);
     });
   });
