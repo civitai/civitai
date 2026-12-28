@@ -31,7 +31,7 @@ import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.ser
 import { fanOutArticleImageUpdates } from '~/server/utils/webhook-debounce';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import { NO_HUMAN_LABEL, skippedForNoHuman } from '~/server/services/search-upload-gate';
-import type { AgeVerdict } from '~/server/utils/tag-rules';
+import type { AgeVerdict, ScanFrameFlags } from '~/server/utils/tag-rules';
 import {
   extractedNoFrames,
   framesOfType,
@@ -62,6 +62,8 @@ export type ImageScanningResult = {
   minorDetected: boolean;
   /** The age classifier's verdict, one per frame. */
   ageFrames: AgeVerdict[];
+  /** The flags the scan set, one entry per frame. */
+  flagFrames: ScanFrameFlags[];
   /** Set when the orchestrator refuses the image; null when it passes. */
   blockedReason: string | null;
   aiRecognition?: Recognition;
@@ -102,6 +104,15 @@ function readAgeVerdict({
   return { state: 'unknown', ...verdict };
 }
 
+function readFrameFlags(output: ImageScanningOutput, age: AgeVerdict): ScanFrameFlags {
+  const flags: ScanFrameFlags['flags'] = [];
+  if (output.csam === true) flags.push('csam');
+  if (age.minor) flags.push('minor');
+  if (age.child) flags.push('child');
+  const label = output.animeRecognition?.label?.trim().toLowerCase();
+  return { flags, realistic: label ? label === 'real' : null };
+}
+
 function readScan(output: ImageScanningOutput, workflowId: string): ImageScanningResult {
   const { tagging, jointAgeClassification } = output;
   // An unmapped level ('na', or one added upstream) would write a rating with no NSFW level.
@@ -116,13 +127,15 @@ function readScan(output: ImageScanningOutput, workflowId: string): ImageScannin
     if (INGESTED_TAG_CATEGORIES.has(category)) tags[tag] = Math.max(score, tags[tag] ?? 0);
   }
 
+  const ageVerdict = readAgeVerdict(output);
   return {
     nsfwLevel: output.nsfwLevel,
     tags,
     csam: output.csam ?? null,
     ageDetections: jointAgeClassification?.detections ?? [],
     minorDetected: !!jointAgeClassification?.minorDetected,
-    ageFrames: [readAgeVerdict(output)],
+    ageFrames: [ageVerdict],
+    flagFrames: [readFrameFlags(output, ageVerdict)],
     blockedReason: output.blockedReason || null,
     aiRecognition: output.aiRecognition,
     animeRecognition: output.animeRecognition,
@@ -149,6 +162,7 @@ function combineFrames(frames: ImageScanningResult[]): ImageScanningResult {
       ageDetections: [...acc.ageDetections, ...frame.ageDetections],
       minorDetected: acc.minorDetected || frame.minorDetected,
       ageFrames: [...acc.ageFrames, ...frame.ageFrames],
+      flagFrames: [...acc.flagFrames, ...frame.flagFrames],
       blockedReason: acc.blockedReason ?? frame.blockedReason,
       aiRecognition: higher(acc.aiRecognition, frame.aiRecognition),
       animeRecognition: higher(acc.animeRecognition, frame.animeRecognition),
@@ -332,6 +346,7 @@ export async function processImageScanningWorkflow({
       negativePrompt,
       axes: scan.axes,
       ageFrames: scan.ageFrames,
+      flagFrames: scan.flagFrames,
       log: IMAGE_SCANNING_LOG,
     });
   } catch (error) {
