@@ -13,6 +13,7 @@ import {
   CIVBOT_CAPABILITY_LABELS,
   CIVBOT_TOOLS,
   civBotOffInstructions,
+  civBotSiteInstructions,
   civBotToolDecision,
   type CivBotCapability,
   type CivBotToolName,
@@ -104,7 +105,9 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
   const ref = useRef<HTMLElement>(null);
   const tokens = useMemo(() => createAssistantTokenProvider({ route: CIVBOT_TOKEN_ROUTE }), []);
   const [state, setState] = useState<'checking' | 'off' | 'on' | 'failed' | 'disabled'>('checking');
-  const isModerator = !!useCurrentUser()?.isModerator;
+  const currentUser = useCurrentUser();
+  const isModerator = !!currentUser?.isModerator;
+  const username = currentUser?.username;
   // Refetched while the chat is open, so a switch a moderator flips reaches open chats within minutes.
   const settingsQuery = trpc.system.getCivBotSettings.useQuery(undefined, {
     refetchInterval: 60_000,
@@ -213,10 +216,14 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
     if (!ready || !ref.current) return;
     const el = ref.current as CivitaiChat;
     el.tools = { ...allowedTools(siteTools, capabilities), ...knowledgeTools(site) };
-    el.instructions = [knowledgeInstructions(site), civBotOffInstructions(capabilities)]
+    el.instructions = [
+      knowledgeInstructions(site),
+      civBotSiteInstructions(username),
+      civBotOffInstructions(capabilities),
+    ]
       .filter(Boolean)
       .join('\n\n');
-  }, [ready, siteTools, site, capabilities]);
+  }, [ready, siteTools, site, capabilities, username]);
 
   if (state === 'disabled' || brakePulled)
     return (

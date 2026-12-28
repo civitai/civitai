@@ -53,9 +53,17 @@ Configuration (a deployment without it shows "not configured"). There is no stag
 
 **The store is not behind the flag.** Other chat apps already read it, so a save on these pages is a live edit from the day the page ships.
 
+## Getting around
+
+- CivBot's instructions carry a map of the site's main pages (`CIVBOT_SITE_MAP` in `packages/civitai-shared/src/civbot.ts`) with the signed-in user's own paths filled in, such as their profile at `/user/<username>`.
+- `go_to_page` refuses a path that matches none of the router's pages, so a guessed path comes back to CivBot as an error instead of sending the user to a 404.
+- The chat panel's open state is kept for the tab, so a full page load reopens the chat on its conversation.
+- CivBot's knowledge reads go through `/api/assistant/registry/subscribe` on the site's own origin, because the registry sends browsers no CORS headers. The relay forwards only reads of the knowledge namespace (`knowledgeReadParams`).
+
 ## Posting
 
-All three posting tools need the Posting capability.
+Every posting tool except `list_my_generations`, which only reads, needs the Posting capability.
+- `list_my_generations` (every page) lists the user's latest generations the way the generator's feed does (`orchestrator.queryGeneratedImages`), with only the outputs they can see, so CivBot can show them and post the picked ones.
 - `start_post` (every page) opens the post editor with media made in the chat, or with a past generation by workflow id (`orchestrator.getGeneratedWorkflow`, formatted like the generator feed, so posts keep their prompt, resources and provenance). Only outputs the user can see are posted.
 - `fill_post_draft` (post editor) sets the title only when there is none, unless the user asked for a new one (`replaceTitle`), writes an empty description, and adds tags. Tags the site refuses come back with the reason.
 - `publish_post` (post editor) publishes in two steps:

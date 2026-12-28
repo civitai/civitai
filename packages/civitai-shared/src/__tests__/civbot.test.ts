@@ -8,6 +8,7 @@ import {
   writeKnowledgeDocument,
   type CivBotCapability,
 } from '../civbot';
+import { knowledgeReadParams } from '../civbot-knowledge';
 
 const caps = (on: CivBotCapability[]) =>
   ({
@@ -116,5 +117,30 @@ describe('knowledge files', () => {
     expect(knowledgePath('personaSite', 'civbot', 'civitai.red')).toBe(
       'personas/civbot/civitai.red.md'
     );
+  });
+});
+
+describe('knowledge relay', () => {
+  it('forwards reads of the knowledge namespace only', () => {
+    const search = [
+      ['schema', 'urn:schema:knowledge.civitai.com:match@v1'],
+      ['view', 'urn:knowledge.civitai.com:view/search'],
+      ['view_args', '{"q":"buzz","site":"civitai.com"}'],
+    ] as [string, string][];
+    expect(knowledgeReadParams(search)?.toString()).toContain('view=urn%3Aknowledge.civitai.com');
+    expect(knowledgeReadParams([['schema', 'urn:schema:other.civitai.com:secret@v1']])).toBeNull();
+    expect(
+      knowledgeReadParams([
+        ['schema', 'urn:schema:knowledge.civitai.com:document@v1'],
+        ['urn', 'urn:other.civitai.com:documents/x'],
+      ])
+    ).toBeNull();
+    expect(
+      knowledgeReadParams([
+        ['schema', 'urn:schema:knowledge.civitai.com:document@v1'],
+        ['callback', 'https://evil.example'],
+      ])
+    ).toBeNull();
+    expect(knowledgeReadParams([['urn', 'urn:knowledge.civitai.com:personas/civbot']])).toBeNull();
   });
 });

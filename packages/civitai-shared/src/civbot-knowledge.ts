@@ -32,6 +32,31 @@ export interface RegistryMatch {
   score: number;
 }
 
+/** The registry most deployments read: `CIVBOT_KNOWLEDGE_REGISTRY_URL` / `NEXT_PUBLIC_KNOWLEDGE_REGISTRY_URL` override it. */
+export const DEFAULT_KNOWLEDGE_REGISTRY = 'https://registry-exp.civitai.com';
+
+const KNOWLEDGE_READ_PARAMS: Record<string, string> = {
+  schema: `urn:schema:${KNOWLEDGE_NAMESPACE}:`,
+  urn: `urn:${KNOWLEDGE_NAMESPACE}:`,
+  view: `urn:${KNOWLEDGE_NAMESPACE}:view/`,
+  view_args: '',
+};
+
+/**
+ * The query of a registry read a same-origin relay may forward: one schema, urn or view of the
+ * knowledge namespace and nothing else, or null. The registry sends browsers no CORS headers, so
+ * CivBot's reads go through the app's own server.
+ */
+export function knowledgeReadParams(query: Iterable<[string, string]>): URLSearchParams | null {
+  const forwarded = new URLSearchParams();
+  for (const [key, value] of query) {
+    const prefix = KNOWLEDGE_READ_PARAMS[key];
+    if (prefix === undefined || !value.startsWith(prefix)) return null;
+    forwarded.set(key, value);
+  }
+  return forwarded.has('schema') ? forwarded : null;
+}
+
 export function createKnowledgeRegistry(baseUrl: string, fetcher: typeof fetch = fetch) {
   const registry = baseUrl.replace(/\/$/, '');
 

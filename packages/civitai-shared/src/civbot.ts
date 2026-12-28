@@ -63,6 +63,7 @@ export const CIVBOT_TOOLS = {
   get_current_page: null,
   go_to_page: null,
   search_site: null,
+  list_my_generations: null,
   get_post_draft: null,
   open_generator: 'generation',
   start_post: 'posting',
@@ -86,6 +87,53 @@ export function civBotOffInstructions(capabilities: Record<CivBotCapability, boo
     .join(
       ', '
     )}. When the user asks for one of these, tell them it is turned off for now instead of trying.`;
+}
+
+/**
+ * The site's main pages, for `go_to_page`: CivBot guessed paths without it (`/user/me` is not a
+ * profile). `{username}` is the signed-in user's.
+ */
+export const CIVBOT_SITE_MAP: readonly (readonly [path: string, what: string])[] = [
+  ['/', 'the home feed'],
+  ['/generate', "the generator, with the user's queue and feed of everything they generated"],
+  ['/models', 'browse models'],
+  ['/models/create', 'upload and publish a model'],
+  ['/models/train', 'train a LoRA'],
+  ['/images', 'browse images'],
+  ['/videos', 'browse videos'],
+  ['/posts', 'browse posts'],
+  ['/posts/create', 'make a new post'],
+  ['/articles', 'browse articles'],
+  ['/collections', 'browse collections'],
+  ['/bounties', 'browse bounties'],
+  ['/challenges', 'daily challenges'],
+  ['/user/{username}', "the user's own profile"],
+  ['/user/{username}/images', "the user's images"],
+  ['/user/{username}/posts', "the user's posts, drafts included"],
+  ['/user/{username}/models', "the user's models"],
+  ['/user/{username}/collections', "the user's collections"],
+  ['/user/account', 'account settings'],
+  ['/user/notifications', 'notifications'],
+  ['/user/buzz-dashboard', 'Buzz balance and history'],
+  ['/user/membership', "the user's membership"],
+  ['/user/vault', "the user's Vault"],
+  ['/pricing', 'membership plans'],
+  ['/purchase/buzz', 'buy Buzz'],
+  ['/support', 'help and support'],
+];
+
+/** The site map in CivBot's instructions, with the signed-in user's own paths filled in. */
+export function civBotSiteInstructions(username?: string | null): string {
+  const pages = CIVBOT_SITE_MAP.filter(([path]) => !!username || !path.includes('{username}')).map(
+    ([path, what]) => `- ${username ? path.replace('{username}', username) : path}: ${what}`
+  );
+  return [
+    username
+      ? `The signed-in user is ${username}; their profile is /user/${username}.`
+      : 'The user is signed out.',
+    'Pages you can take them to with go_to_page (a model, image or post has its own page under these, like /models/123):',
+    ...pages,
+  ].join('\n');
 }
 
 /** Orchestrator step types that train a model. */

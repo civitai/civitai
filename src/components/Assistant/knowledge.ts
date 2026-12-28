@@ -6,13 +6,11 @@ import {
   relatedQuestions as sharedRelatedQuestions,
   type Voice,
 } from '@civitai/shared/civbot-knowledge';
-import { env } from '~/env/client';
 
 export { knowledgeInstructions, speakingAs, type Voice } from '@civitai/shared/civbot-knowledge';
 
-const registry = createKnowledgeRegistry(
-  env.NEXT_PUBLIC_KNOWLEDGE_REGISTRY_URL || 'https://registry-exp.civitai.com'
-);
+// Same origin: the registry sends browsers no CORS headers (`/api/assistant/registry/subscribe`).
+const registry = createKnowledgeRegistry('/api/assistant/registry');
 
 export const knowledgeTools = (site: string): Record<string, ChatTool> =>
   sharedKnowledgeTools(registry, site);

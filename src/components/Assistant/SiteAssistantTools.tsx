@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useRouter } from 'next/router';
 import type { SiteTool } from '~/components/Assistant/webmcp';
+import { isSitePage } from '~/components/Assistant/site-pages';
 import { useSiteTool } from '~/components/Assistant/webmcp';
 import type { PostableGeneratedMedia } from '~/components/ImageGeneration/utils/postGeneratedMedia';
 import { postGeneratedMedia } from '~/components/ImageGeneration/utils/postGeneratedMedia';
@@ -48,7 +49,7 @@ export function SiteAssistantTools() {
         name: 'go_to_page',
         naturalLanguageProperties: {
           description:
-            "Takes the user to another page of this site, such as '/models', '/user/account' or '/pricing'. Say where you are taking them.",
+            'Takes the user to another page of this site: one from the site map in your instructions, or a model, image or post page under them. Say where you are taking them.',
           inputSchema: {
             type: 'object',
             properties: {
@@ -61,6 +62,12 @@ export function SiteAssistantTools() {
         execute: async ({ path }) => {
           if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//'))
             throw new Error("Only a path on this site, starting with '/'.");
+          const pages = (window as { __BUILD_MANIFEST?: { sortedPages?: string[] } })
+            .__BUILD_MANIFEST?.sortedPages;
+          if (isSitePage(path, pages) === false)
+            throw new Error(
+              `${path} is not a page of this site. Use a page from the site map in your instructions.`
+            );
           await router.push(path);
           return { path: router.asPath };
         },
@@ -116,6 +123,62 @@ export function SiteAssistantTools() {
         },
       }),
       []
+    )
+  );
+
+  useSiteTool(
+    useMemo<SiteTool>(
+      () => ({
+        name: 'list_my_generations',
+        naturalLanguageProperties: {
+          description:
+            "Lists the user's latest generations, newest first: each workflow's id, when it was made, its prompt, and its finished pictures and videos with their ids and URLs. Show them as images the user can pick from; post the picked ones with start_post (workflowId and outputIds).",
+          inputSchema: {
+            type: 'object',
+            properties: {
+              limit: {
+                type: 'number',
+                minimum: 1,
+                maximum: 20,
+                description: 'How many generations; 8 when left out.',
+              },
+            },
+          },
+          outputSchema: { type: 'object', properties: { generations: { type: 'array' } } },
+          annotations: { readOnlyHint: true },
+        },
+        execute: async ({ limit }) => {
+          if (!signedIn) throw new Error('The user has to sign in to see their generations.');
+          const take = typeof limit === 'number' ? Math.min(Math.max(1, Math.round(limit)), 20) : 8;
+          const page = await queryUtils.orchestrator.queryGeneratedImages.fetch({
+            take,
+            tags: [],
+            excludeFailed: true,
+            excludeAppWorkflows: true,
+          });
+          const generations = (page.items ?? []).flatMap((item) => {
+            // As the generator shows them: blocked, hidden and unrated results stay out.
+            const workflow = new WorkflowData(item, { domain, holdUnrated: true });
+            const outputs = workflow.succeededOutput.map((output) => ({
+              id: output.id,
+              url: output.url,
+              type: output.mediaType,
+            }));
+            if (!outputs.length) return [];
+            const prompt = workflow.params?.prompt;
+            return [
+              {
+                workflowId: workflow.id,
+                createdAt: workflow.createdAt,
+                prompt: typeof prompt === 'string' ? prompt.slice(0, 200) : undefined,
+                outputs,
+              },
+            ];
+          });
+          return { generations };
+        },
+      }),
+      [signedIn, queryUtils, domain]
     )
   );
 
