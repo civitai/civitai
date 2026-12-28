@@ -35,7 +35,7 @@ vi.mock('$lib/server/oauth/first-party', () => ({
 }));
 
 import { captchaVerificationsTotal, emailSignupConfirmTotal, register } from '$lib/server/metrics';
-import { actions } from '../+page.server';
+import { actions, load } from '../+page.server';
 
 async function samples(name: string) {
   const metric = (await register.getMetricsAsJSON()).find((m) => m.name === name);
@@ -112,6 +112,34 @@ afterEach(() => {
     'CF_MANAGED_TURNSTILE_SITEKEY',
   ])
     delete process.env[name];
+});
+
+describe('opening the confirm page', () => {
+  const open = async (query: string) => {
+    try {
+      return await load({
+        url: new URL(`https://auth.civitai.com/login/email/confirm?${query}`),
+      } as never);
+    } catch (e) {
+      return e as { status: number; location: string };
+    }
+  };
+
+  it('sends a link that does not verify back to sign-in', async () => {
+    mocks.consumeVerificationToken.mockResolvedValue(false);
+
+    expect(await open('token=bad&email=new%40ok.test')).toMatchObject({
+      status: 302,
+      location: '/login?error=Verification',
+    });
+  });
+
+  it('shows the link and the managed widget for a link that verifies', async () => {
+    expect(await open('token=link-token&email=new%40ok.test&returnUrl=%2Fmodels')).toEqual({
+      link: { token: 'link-token', email: 'new@ok.test', returnUrl: '/models', sync: null },
+      turnstileManagedSiteKey: 'managed-sitekey',
+    });
+  });
 });
 
 describe('creating an account from a magic link', () => {

@@ -4,11 +4,9 @@ import { logToAxiom } from '~/server/logging/client';
 import { notifications } from '~/server/notifications/client';
 import { userUpdateCounter } from '~/server/prom/client';
 import { rewardAccountCache, userMultipliersCache } from '~/server/redis/caches';
+import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
 import { trackModActivity } from '~/server/services/moderator.service';
 import type { RewardsEligibility } from '~/shared/utils/prisma/enums';
-
-/** The ModActivity actor for an eligibility change no moderator made. */
-export const SYSTEM_ACTOR_ID = -1;
 
 const eligibilityMessage: Record<RewardsEligibility, string> = {
   Eligible: 're-enabled',

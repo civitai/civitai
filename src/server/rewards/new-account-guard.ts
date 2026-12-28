@@ -1,11 +1,10 @@
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
+import { sAddWithExpireGe } from '~/server/redis/atomic';
 import { rewardAccountCache } from '~/server/redis/caches';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
-import {
-  setRewardsEligibility,
-  SYSTEM_ACTOR_ID,
-} from '~/server/services/rewards-eligibility.service';
+import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
+import { setRewardsEligibility } from '~/server/services/rewards-eligibility.service';
 
 /** Reacting to this many distinct images this soon after signup makes an account rewards-ineligible. */
 export const SIGNUP_BURST_WINDOW_MS = 5 * 60 * 1000;
@@ -27,8 +26,8 @@ export async function recordSignupImageReaction(userId: number, imageId: number)
   const key = `${REDIS_KEYS.SIGNUP_REACTED_IMAGES}:${userId}` as const;
   let images: number;
   try {
-    await redis.sAdd(key, String(imageId));
-    await redis.expire(key, Math.ceil((windowEndsAt - now) / 1000));
+    // The window's end is fixed, so the never-shorten TTL only ever sets or keeps it.
+    await sAddWithExpireGe(redis, key, String(imageId), Math.ceil((windowEndsAt - now) / 1000));
     images = await redis.sCard(key);
   } catch (error) {
     logToAxiom({

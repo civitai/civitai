@@ -58,8 +58,8 @@ export const blockedEmailDomainSignupsTotal = new Counter({
  * The email sign-up confirm step, by funnel step:
  *   sent_to_confirm — a magic link for an address with no account was sent on to the confirm page
  *   created         — the confirm page created the account (after its captcha, when one is required)
- * `created` well below `sent_to_confirm` is people stopped at the captcha; the confirm step's own
- * captcha outcomes are `hub_captcha_verifications_total{flow="confirm"}`.
+ * `created` below `sent_to_confirm` is people who did not finish the confirm step; its captcha
+ * outcomes are `hub_captcha_verifications_total{flow="confirm"}`.
  */
 export const EMAIL_SIGNUP_CONFIRM_STEPS = ['sent_to_confirm', 'created'] as const;
 export type EmailSignupConfirmStep = (typeof EMAIL_SIGNUP_CONFIRM_STEPS)[number];

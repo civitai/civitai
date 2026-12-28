@@ -10,6 +10,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
 import { Tracker } from '~/server/clickhouse/client';
 import { logToAxiom } from '~/server/logging/client';
+import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { overturnPendingReviewMute } from '~/server/services/user-restriction-resolve.service';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
@@ -19,8 +20,6 @@ const schema = z.object({
   reason: z.string().trim().min(1).max(500),
   source: z.string().trim().min(1).max(100).default('orchestrator'),
 });
-
-const SYSTEM_ACTOR_ID = -1;
 
 export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse) => {
   if (req.method !== 'POST') {

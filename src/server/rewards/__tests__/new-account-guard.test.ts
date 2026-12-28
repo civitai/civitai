@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // Automated new accounts farming engagement rewards: signing up, then within seconds reacting to
 // image after image for Blue Buzz. Reacting to 20 distinct images in an account's first five minutes
 // makes it rewards-ineligible, silently. Driven through the real reward definitions, so the wiring of
-// each reward to the rule is under test too.
+// each reward to the rule is under test too. The 20-image / five-minute thresholds pin the decision in
+// PR #13017.
 
 type Transaction = { toAccountId: number; amount: number };
 
@@ -45,6 +46,8 @@ import { firstDailyFollowReward } from '~/server/rewards/active/firstDailyFollow
 import { invalidateRewardConfigCache } from '~/server/rewards/reward-config';
 import { notifications } from '~/server/notifications/client';
 import { setRewardsEligibility } from '~/server/services/rewards-eligibility.service';
+import setRewardsEligibilityHandler from '~/server/api-routes/mod/set-rewards-eligibility';
+import { env } from '~/env/server';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 
@@ -83,6 +86,8 @@ const flaggedIneligible = () =>
   );
 
 let sets: Map<string, Set<string>>;
+/** The signup image set's SADD, reached through `sAddWithExpireGe`'s script. */
+let signupSAdd: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -98,14 +103,15 @@ beforeEach(() => {
   // The on-demand reward script: the first grant per (user, reward, key) pays the effective award
   // it is handed, a repeat is "already awarded" (-1). The cap is not modelled.
   const granted = new Set<string>();
-  redisMock.redis.eval.mockImplementation(async (_script: string, opts: any) => {
+  redisMock.redis.eval.mockImplementation(async (script: string, opts: any) => {
+    if (script.includes("redis.call('SADD'")) return signupSAdd(opts.keys[0], opts.arguments[0]);
     const [hashField, cacheKey, award] = opts.arguments;
     if (granted.has(`${hashField}|${cacheKey}`)) return -1;
     granted.add(`${hashField}|${cacheKey}`);
     return Number(award);
   });
   sets = new Map();
-  redisMock.redis.sAdd.mockImplementation(async (key: string, member: string) => {
+  signupSAdd = vi.fn(async (key: string, member: string) => {
     const set = sets.get(key) ?? new Set<string>();
     sets.set(key, set);
     const added = set.has(member) ? 0 : 1;
@@ -113,7 +119,6 @@ beforeEach(() => {
     return added;
   });
   redisMock.redis.sCard.mockImplementation(async (key: string) => sets.get(key)?.size ?? 0);
-  redisMock.redis.expire.mockResolvedValue(true);
   // A cold cache on every read, unless a test installs a store.
   redisMock.redis.packed.mGet.mockImplementation(async (keys: string[]) => keys.map(() => null));
   redisMock.redis.packed.set.mockResolvedValue('OK');
@@ -184,7 +189,7 @@ describe('signup reaction burst', () => {
 
       expect(paid()).toEqual(Array(25).fill(2));
       expect(flaggedIneligible()).toHaveLength(0);
-      expect(redisMock.redis.sAdd).not.toHaveBeenCalled();
+      expect(signupSAdd).not.toHaveBeenCalled();
     }
   );
 
@@ -244,7 +249,7 @@ describe('signup reaction burst', () => {
 
   it('pays as usual when the image set cannot be reached', async () => {
     givenAccount({ ageMs: 1 * MINUTE });
-    redisMock.redis.sAdd.mockRejectedValue(new Error('redis down'));
+    signupSAdd.mockRejectedValue(new Error('redis down'));
 
     await reactTimes(25);
 
@@ -287,6 +292,47 @@ describe('a moderator changing rewards eligibility', () => {
       userId: USER,
       details: { message: 'Your Buzz rewards have been disabled due to suspicious activity.' },
     });
+    expect(dbMock.dbWrite.$executeRaw.mock.calls[0]).toContain(MODERATOR);
+  });
+
+  /** POSTs to /api/mod/set-rewards-eligibility with the webhook token; returns status and body. */
+  const post = async (body: Record<string, unknown>) => {
+    const state = { status: 0, body: undefined as unknown };
+    const res = {
+      status: (code: number) => ((state.status = code), res),
+      json: (json: unknown) => ((state.body = json), res),
+      setHeader: () => undefined,
+      on: () => undefined,
+    };
+    await (setRewardsEligibilityHandler as (req: unknown, res: unknown) => Promise<unknown>)(
+      {
+        method: 'POST',
+        query: { token: env.WEBHOOK_TOKEN },
+        body,
+        headers: {},
+        url: '/api/mod/set-rewards-eligibility',
+        socket: {},
+      },
+      res
+    );
+    return state;
+  };
+
+  it('answers 404 for an unknown user, telling and recording nothing', async () => {
+    dbMock.dbWrite.user.updateMany.mockResolvedValue({ count: 0 });
+
+    const res = await post({ userId: 404404, eligibility: 'Ineligible', modId: MODERATOR });
+
+    expect(res.status).toBe(404);
+    expect(h.createNotification).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('sets a known user, recording the moderator as the actor', async () => {
+    const res = await post({ userId: USER, eligibility: 'Ineligible', modId: MODERATOR });
+
+    expect(res).toEqual({ status: 200, body: { eligibility: 'Ineligible', userId: USER } });
+    expect(flaggedIneligible()[0][0].where).toEqual({ id: USER });
     expect(dbMock.dbWrite.$executeRaw.mock.calls[0]).toContain(MODERATOR);
   });
 });

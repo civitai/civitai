@@ -48,7 +48,6 @@ export async function signInByEmail(
   await establishSession(cookies, user, { returnUrl });
   rememberLastMethod(cookies, 'email');
 
-  // Count the successful email login (best-effort; never blocks the redirect).
   loginsTotal.inc({ provider: 'email' });
 
   const isAllowedOrigin = await buildPostLoginOriginCheck();
