@@ -6,6 +6,8 @@ type Value = string | string[] | boolean;
 export type IntakeValues = Record<string, Value>;
 
 const email = z.email();
+export const isEmail = (v: unknown): v is string =>
+  typeof v === 'string' && email.safeParse(v.trim()).success;
 
 /**
  * Checks a public submission against its definition's fields. Every problem is reported by field id,
@@ -45,8 +47,7 @@ export function checkIntakeValues(def: ProcessDefinition, values: IntakeValues) 
         if (typeof v !== 'string' || !isWebUrl(v.trim())) errors[f.id] = 'Expected a web address.';
         break;
       case 'email':
-        if (typeof v !== 'string' || !email.safeParse(v.trim()).success)
-          errors[f.id] = 'Expected an email address.';
+        if (!isEmail(v)) errors[f.id] = 'Expected an email address.';
         break;
       case 'select':
         if (typeof v !== 'string' || !(f.options ?? []).some((o) => o.value === v))

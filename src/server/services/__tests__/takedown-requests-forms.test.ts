@@ -50,6 +50,32 @@ describe('getRequestForms', () => {
   });
 });
 
+describe('submitRequest', () => {
+  it.each([
+    ['queued', false],
+    ['duplicate', false],
+    ['error', true],
+    ['capped', false],
+    ['no-address', true],
+    ['no-notice', true],
+    [undefined, false],
+  ])('receipt %s: receiptUnsent %s', async (receipt, receiptUnsent) => {
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(JSON.stringify(modActionResponse({ publicRef: 'TD-26-AAAAAA', receipt })))
+    );
+    await expect(
+      submitRequest({
+        processKey: 'likeness-claim',
+        submissionId: 'a3f1c1de-7f4c-4b53-9d0c-2f2f0f3a9b11',
+        turnstileToken: 'token',
+        ip: '203.0.113.1',
+        values: {},
+      })
+    ).resolves.toEqual({ ok: true, publicRef: 'TD-26-AAAAAA', receiptUnsent });
+  });
+});
+
 describe('runCaseTick', () => {
   it('reads the counts from inside the moderator app answer', async () => {
     fetchMock.mockImplementation(
@@ -85,7 +111,7 @@ describe('submitRequest', () => {
 
   it('files answers at every limit whole', async () => {
     const values = { urls: Array(200).fill(link(2_000)), statement: 'a'.repeat(20_000) };
-    await expect(submit(values)).resolves.toEqual({ ok: true, publicRef: 'TD-26-ABC123' });
+    await expect(submit(values)).resolves.toMatchObject({ ok: true, publicRef: 'TD-26-ABC123' });
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).values).toEqual(values);
   });
 

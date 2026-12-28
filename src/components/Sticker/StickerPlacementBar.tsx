@@ -158,7 +158,7 @@ export function StickerPlacementBar({
 
   // "Free" here means placing a sticker you already own. Without one, the hint
   // leads into the paid shop, so it waits until ownership is known to be non-zero.
-  const ownsSticker = useOwnsSticker();
+  const ownsSticker = useOwnsSticker(canPlace);
   const hint = canPlace && ownsSticker ? freeHintText(space ?? undefined, standing) : null;
   const [dismissedDay, setDismissedDay] = useState(readDismissedDay);
   const dismissHint = useCallback(() => {

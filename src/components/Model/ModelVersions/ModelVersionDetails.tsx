@@ -290,6 +290,7 @@ function ModelVersionDetailsContent({
   const { collection, setShowcaseCollection, settingShowcase } = useModelShowcaseCollection({
     modelId: model.id,
     withModels: false,
+    enabled: !!model.meta?.showcaseCollectionId,
   });
 
   const canDownload = version.canDownload || hasDownloadPermissions;
