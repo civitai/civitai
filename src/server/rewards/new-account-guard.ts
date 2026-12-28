@@ -10,8 +10,7 @@ import { createTtlMemo } from '~/server/utils/ttl-memoize';
 
 /**
  * The KeyValue row that configures the signup burst: `images` distinct images reacted to within
- * `windowMs` of account creation. Kept out of the code on purpose. No row, or a row that does not
- * parse, leaves the rule off.
+ * `windowMs` of account creation. No row, or a row that does not parse, leaves the rule off.
  */
 export const SIGNUP_BURST_CONFIG_KEY = 'rewards:signup-burst';
 const signupBurstSchema = z
@@ -68,7 +67,7 @@ export function invalidateSignupBurstConfig() {
 /**
  * Counts an image reaction toward the signup burst and, once the account has reacted to the
  * configured number of distinct images within the configured window after signup, makes it
- * rewards-ineligible. Off, paying as usual, while `SIGNUP_BURST_CONFIG_KEY` is unset.
+ * rewards-ineligible. Off, paying as usual, while the config row is missing, malformed or unreadable.
  * Returns whether to withhold this reaction's reward: true when this call, or a concurrent one,
  * flagged the account. An account already Ineligible in the cache returns false (the reward's own
  * eligibility check withholds it). Fails open when the burst counter's Redis call fails: the

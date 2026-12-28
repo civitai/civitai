@@ -60,8 +60,8 @@ const HOUR = 60 * MINUTE;
 const USER = 7;
 const OTHER_USER = 99;
 const MODERATOR = 5;
-/** The test's own burst config; production's lives in the KeyValue row, not in the code. */
-const BURST = { images: 6, windowMs: 3 * MINUTE };
+/** Arbitrary burst config for these tests; production's lives in the KeyValue row, not the code. */
+const BURST = { images: 7, windowMs: 11 * MINUTE };
 
 /** Answers the signup burst's KeyValue row with `row` (null: no row), every other key with none. */
 const givenBurstConfig = (row: { value: unknown } | null) => {
@@ -132,6 +132,7 @@ beforeEach(() => {
     return added;
   });
   redisMock.redis.sCard.mockImplementation(async (key: string) => sets.get(key)?.size ?? 0);
+  redisMock.redis.del.mockImplementation(async (key: string) => (sets.delete(key) ? 1 : 0));
   // A cold cache on every read, unless a test installs a store.
   redisMock.redis.packed.mGet.mockImplementation(async (keys: string[]) => keys.map(() => null));
   redisMock.redis.packed.set.mockResolvedValue('OK');
@@ -169,7 +170,7 @@ describe('signup reaction burst', () => {
 
     await react(1);
 
-    expect(signupSAdd.mock.calls[0][2]).toBe('90');
+    expect(signupSAdd.mock.calls[0][2]).toBe('570');
   });
 
   it('tells the user nothing when it flags the account', async () => {
@@ -280,6 +281,23 @@ describe('signup reaction burst', () => {
 
     expect(paid()).toEqual(Array(N + 5).fill(2));
     expect(flaggedIneligible()).toHaveLength(0);
+  });
+
+  it('does not flag again an account a moderator re-enabled, on its next image in the window', async () => {
+    givenAccount({ ageMs: 1 * MINUTE });
+    await reactTimes(N);
+    expect(flaggedIneligible()).toHaveLength(1);
+
+    await setRewardsEligibility({
+      userId: USER,
+      eligibility: 'Eligible',
+      actorId: MODERATOR,
+      location: 'api:mod/set-rewards-eligibility',
+    });
+    await react(3000);
+
+    expect(flaggedIneligible()).toHaveLength(1);
+    expect(paid()).toEqual(Array(N).fill(2));
   });
 
   const burstOffLogs = () =>

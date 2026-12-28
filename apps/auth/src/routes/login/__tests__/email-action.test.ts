@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Blocklist from '$lib/server/auth/blocklist';
 
 const mocks = vi.hoisted(() => ({
@@ -125,12 +125,15 @@ describe('magic-link sign-in accepts only plain email addresses', () => {
 // Invariant guard: whether an address has an account is decided after the emailed link is opened
 // (login/email/verify), so the send step must answer both the same way.
 describe('magic-link sign-in does not reveal whether an address has an account', () => {
+  const defaultUserExists = mocks.userExistsByEmail.getMockImplementation();
+  afterEach(() => {
+    if (defaultUserExists) mocks.userExistsByEmail.mockImplementation(defaultUserExists);
+  });
+
   it('answers an address with an account exactly as one without', async () => {
-    const original = mocks.userExistsByEmail.getMockImplementation();
     mocks.userExistsByEmail.mockImplementation(async (email: string) => email === 'ada@ok.test');
     const existing = await submit('ada@ok.test');
     const fresh = await submit('new@ok.test');
-    if (original) mocks.userExistsByEmail.mockImplementation(original);
 
     expect(existing).toEqual({ sent: true, email: 'ada@ok.test' });
     expect(fresh).toEqual({ sent: true, email: 'new@ok.test' });

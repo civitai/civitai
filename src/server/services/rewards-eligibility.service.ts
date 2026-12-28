@@ -1,9 +1,10 @@
 import { NotificationCategory } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
-import { logToAxiom } from '~/server/logging/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
 import { notifications } from '~/server/notifications/client';
 import { userUpdateCounter } from '~/server/prom/client';
 import { rewardAccountCache, userMultipliersCache } from '~/server/redis/caches';
+import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
 import { trackModActivity } from '~/server/services/moderator.service';
 import type { RewardsEligibility } from '~/shared/utils/prisma/enums';
@@ -43,6 +44,9 @@ export async function setRewardsEligibility({
   userUpdateCounter?.inc({ location });
 
   await Promise.all([userMultipliersCache.refresh(userId), rewardAccountCache.refresh(userId)]);
+  // A moderator's decision starts the signup burst count over, so an account they re-enable is not
+  // flagged again by the images it reacted to before.
+  if (actorId !== SYSTEM_ACTOR_ID) await clearSignupBurst(userId);
   // No notice for the system actor: it would tell an automated account it was caught.
   if (actorId !== SYSTEM_ACTOR_ID) await notifyEligibilityChange(userId, eligibility);
 
@@ -53,6 +57,20 @@ export async function setRewardsEligibility({
   });
 
   return true;
+}
+
+async function clearSignupBurst(userId: number) {
+  try {
+    await redis.del(`${REDIS_KEYS.SIGNUP_REACTED_IMAGES}:${userId}`);
+  } catch (error) {
+    logToAxiom({
+      name: 'buzz-rewards',
+      type: 'warning',
+      message: 'Signup burst count not cleared',
+      userId,
+      ...safeError(error),
+    });
+  }
 }
 
 // The notifications client rather than notification.service, whose type registry this would pull
