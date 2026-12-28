@@ -15,31 +15,46 @@ const ROOT = resolve(__dirname, '../../../../..'); // apps/auth
 const LOGIN_ROUTES = [
   'src/routes/invite/+page.server.ts',
   'src/routes/login/[provider]/callback/+server.ts',
+];
+// The magic-link routes sign in through `signInByEmail`, which makes the establishSession call.
+const EMAIL_SIGN_IN = 'src/lib/server/auth/email-sign-in.ts';
+const EMAIL_LOGIN_ROUTES = [
+  'src/routes/login/email/confirm/+page.server.ts',
   'src/routes/login/email/verify/+server.ts',
 ];
 
 const read = (rel: string) => readFileSync(resolve(ROOT, rel), 'utf-8');
 
-describe('every login route hands establishSession its returnUrl', () => {
-  it.each(LOGIN_ROUTES)('%s', (rel) => {
-    const src = read(rel);
-    const calls = src.match(/establishSession\([^)]*\)/gs) ?? [];
+function expectEveryCallPassesReturnUrl(rel: string, fn: string) {
+  const calls = read(rel).match(new RegExp(`${fn}\\([^)]*\\)`, 'gs')) ?? [];
 
-    expect(calls.length).toBeGreaterThan(0);
-    for (const call of calls) expect(call).toMatch(/returnUrl/);
+  expect(calls.length).toBeGreaterThan(0);
+  for (const call of calls) expect(call).toMatch(/returnUrl/);
+}
+
+describe('every login route hands establishSession its returnUrl', () => {
+  it.each([...LOGIN_ROUTES, EMAIL_SIGN_IN])('%s', (rel) => {
+    expectEveryCallPassesReturnUrl(rel, 'establishSession');
+  });
+
+  it.each(EMAIL_LOGIN_ROUTES)('%s (through signInByEmail)', (rel) => {
+    expectEveryCallPassesReturnUrl(rel, 'signInByEmail');
   });
 });
 
 describe('no OTHER route establishes a session without one', () => {
   // A new login path that forgets the argument re-opens the bug silently. Enumerating callers here means
   // adding one shows up as a failure naming the file, rather than as a fix that quietly stops working.
-  it('the set of establishSession callers is exactly the known login routes', () => {
+  it.each([
+    ['establishSession', LOGIN_ROUTES],
+    ['signInByEmail', EMAIL_LOGIN_ROUTES],
+  ])('the set of %s callers is exactly the known login routes', (fn, routes) => {
     const callers = listRouteFiles(resolve(ROOT, 'src/routes')).filter((f) =>
-      readFileSync(f, 'utf-8').includes('establishSession(')
+      readFileSync(f, 'utf-8').includes(`${fn}(`)
     );
     const relative = callers.map((f) => f.slice(ROOT.length + 1).replace(/\\/g, '/')).sort();
 
-    expect(relative).toEqual([...LOGIN_ROUTES].sort());
+    expect(relative).toEqual([...routes].sort());
   });
 });
 

@@ -114,14 +114,23 @@ describe('creating an account from a magic link', () => {
   });
 
   it('creates the account and signs it in with a managed-widget token', async () => {
-    const result = await submit({ 'cf-turnstile-response': 'managed-widget-token' });
+    const result = await submit({
+      'cf-turnstile-response': 'managed-widget-token',
+      returnUrl: '/models',
+    });
 
-    expect(result).toMatchObject({ status: 303, location: '/' });
+    expect(result).toMatchObject({ status: 303, location: '/models' });
     expect(mocks.findOrCreateUserByEmail).toHaveBeenCalledWith('new@ok.test', {
       allowCreate: true,
       lastMethod: null,
     });
-    expect(mocks.establishSession).toHaveBeenCalledTimes(1);
+    expect(mocks.establishSession).toHaveBeenCalledWith(
+      expect.anything(),
+      { id: 1 },
+      {
+        returnUrl: '/models',
+      }
+    );
   });
 
   it('sends a link that does not verify back to sign-in without checking the captcha', async () => {
