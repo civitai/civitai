@@ -1003,7 +1003,7 @@ describe('a cover the viewer blurs', () => {
       </BrowsingModeOverrideCtx.Provider>
     );
   };
-  const blurred = () => page.getByTestId('player-cover-blurred').elements().length;
+  const blurred = () => page.getByTestId('song-cover-blurred').elements().length;
 
   test('is blurred on the bar, in Up next and on the minimized player', async () => {
     await renderPlayer();

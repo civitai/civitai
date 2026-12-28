@@ -30,6 +30,8 @@ type ImageProps = {
   url?: string | null;
   minor?: boolean;
   poi?: boolean;
+  /** Another image whose reveal also reveals this one, until this one is toggled itself. */
+  revealedWithId?: number;
 };
 
 type ConnectId = string | number;
@@ -95,7 +97,13 @@ type UseImageGuardProps = {
 function useImageGuard({ image, connectId, connectType }: UseImageGuardProps) {
   const currentUser = useCurrentUser();
   const { blurLevels } = useBrowsingLevelContext();
-  const showImage = useShowImagesStore(useCallback((state) => state[image.id], [image.id]));
+  const { id, revealedWithId } = image;
+  const showImage = useShowImagesStore(
+    useCallback(
+      (state) => state[id] ?? (revealedWithId ? state[revealedWithId] : undefined),
+      [id, revealedWithId]
+    )
+  );
   const key = getConnectionKey({ connectType, connectId });
   const { nsfwLevel = 0, tosViolation, needsReview } = useImageStore(image);
 
@@ -273,7 +281,7 @@ function BlurToggle({
     useImageGuardContext();
 
   const toggle = (event: React.MouseEvent<HTMLElement, MouseEvent>) =>
-    toggleShow({ event, isAuthed: !!currentUser, key, imageId });
+    toggleShow({ event, isAuthed: !!currentUser, key, imageId, show });
 
   const handleBrowsingLevelClick = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -384,11 +392,13 @@ function toggleShow({
   isAuthed,
   key,
   imageId,
+  show,
 }: {
   event: React.MouseEvent<HTMLElement, MouseEvent>;
   isAuthed: boolean;
   key: string | null;
   imageId: number;
+  show: boolean;
 }) {
   event.preventDefault();
   event.stopPropagation();
@@ -411,7 +421,7 @@ function toggleShow({
 
   if (!hasHitLimit) {
     if (key) useShowConnectionStore.setState((state) => ({ [key]: !state[key] }));
-    else useShowImagesStore.setState((state) => ({ [imageId]: !state[imageId] }));
+    else useShowImagesStore.setState(() => ({ [imageId]: !show }));
   }
 
   // increment unauthed user toggle count

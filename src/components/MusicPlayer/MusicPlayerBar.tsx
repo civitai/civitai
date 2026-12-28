@@ -44,7 +44,7 @@ import {
   saveSongLabel,
   SongHeartIcon,
 } from '~/components/MusicPlayer/SaveSongToggle';
-import { PlayerSongArt } from '~/components/MusicPlayer/PlayerSongArt';
+import { GuardedSongArt } from '~/components/Music/GuardedSongArt';
 import type { PlayerSongCover } from '~/server/services/post.service';
 import { useMusicPlayerCover } from '~/components/MusicPlayer/useMusicPlayerCover';
 import { useIsMobile } from '~/hooks/useIsMobile';
@@ -120,7 +120,7 @@ function CompactBar({ track }: { track: MusicTrack }) {
           onClick={() => setSheetOpen(true)}
           className="flex min-w-0 flex-1 items-center gap-3 text-left"
         >
-          <PlayerSongArt
+          <GuardedSongArt
             cover={cover ?? undefined}
             width={40}
             iconSize={20}
@@ -371,7 +371,7 @@ function Cover({
     : undefined;
   return (
     <div className="shrink-0 rounded-xl" style={{ boxShadow: glow }}>
-      <PlayerSongArt cover={cover} width={48} iconSize={22} className="size-12 rounded-xl" />
+      <GuardedSongArt cover={cover} width={48} iconSize={22} className="size-12 rounded-xl" />
     </div>
   );
 }

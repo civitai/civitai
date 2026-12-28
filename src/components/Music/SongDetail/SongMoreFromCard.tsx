@@ -1,8 +1,9 @@
 import { IconMusic } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { CollapsibleCard } from '~/components/Image/DetailV2/CollapsibleCard';
+import { GuardedSongArt } from '~/components/Music/GuardedSongArt';
 import { useMoreFromCreator } from '~/components/Music/SongDetail/useMoreFromCreator';
-import { dimmed, SongArt } from '~/components/MusicPlayer/MusicPlayerParts';
+import { dimmed } from '~/components/MusicPlayer/MusicPlayerParts';
 import type { SongImage } from '~/components/MusicPlayer/PostSong';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { useMusicPlayerCovers } from '~/components/MusicPlayer/useMusicPlayerCover';
@@ -49,8 +50,8 @@ function SongMoreFromCardContent({ song }: { song: SongImage }) {
                     href={`/images/${other.id}`}
                     className="flex flex-col items-center gap-1.5 rounded-lg px-1 pb-1.5 pt-2 text-center hover:bg-gray-1 dark:hover:bg-dark-5"
                   >
-                    <SongArt
-                      url={covers.get(other.id)?.url}
+                    <GuardedSongArt
+                      cover={covers.get(other.id)}
                       width={56}
                       iconSize={24}
                       className="size-14 rounded-[10px]"

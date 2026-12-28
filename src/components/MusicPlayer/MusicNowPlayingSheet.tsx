@@ -24,7 +24,7 @@ import {
   MUSIC_UP_NEXT_SHEET_Z_INDEX,
 } from '~/components/MusicPlayer/MusicPlayerLayers';
 import { PlayerCreator, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
-import { PlayerSongArt } from '~/components/MusicPlayer/PlayerSongArt';
+import { GuardedSongArt } from '~/components/Music/GuardedSongArt';
 import type { PlayerSongCover } from '~/server/services/post.service';
 import { Timeline, Transport } from '~/components/MusicPlayer/MusicPlayerTransport';
 import { MusicUpNextSheet } from '~/components/MusicPlayer/MusicUpNextSheet';
@@ -154,7 +154,7 @@ export function MusicNowPlayingSheet({
               {/* The spare height goes to the cover, up to the content's width, and what is left is
                   split above and below it rather than pooled under it. */}
               <div className="relative flex min-h-[120px] flex-1 items-center justify-center">
-                <PlayerSongArt
+                <GuardedSongArt
                   cover={cover}
                   explain
                   width={342}

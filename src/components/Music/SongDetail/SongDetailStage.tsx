@@ -6,17 +6,13 @@ import { useState } from 'react';
 import { ViewerBrowsingLevelScope } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { Tooltip } from '~/components/MantineOverlays';
 import { NextLink } from '~/components/NextLink/NextLink';
+import { GuardedSongArt } from '~/components/Music/GuardedSongArt';
 import { SongCoverLevelBadge } from '~/components/Music/SongDetail/SongCoverLevelBadge';
 import { SongLyrics } from '~/components/Music/SongDetail/SongLyrics';
 import { hasSungLines } from '~/components/Music/SongDetail/song-lyrics';
 import { ACCENT_FILL, musicAccentVars } from '~/components/MusicPlayer/music-accent';
 import { useMoreFromCreator } from '~/components/Music/SongDetail/useMoreFromCreator';
-import {
-  accentAt,
-  Equalizer,
-  SongArt,
-  songCreatorHref,
-} from '~/components/MusicPlayer/MusicPlayerParts';
+import { accentAt, Equalizer, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import type { SongImage } from '~/components/MusicPlayer/PostSong';
 import { playSongWithCreatorList, songTrack } from '~/components/MusicPlayer/PostSong';
 import { useMusicPlayerCover } from '~/components/MusicPlayer/useMusicPlayerCover';
@@ -41,8 +37,8 @@ const BIG_EQ_HEIGHTS = [48, 80, 36, 64, 96, 52, 72, 40];
  * It plays through the global player with the creator's other songs as Up next, and opening it never
  * starts playback. On a stage narrower than 728px (a phone, or beside the open sidebar on a small
  * window) a song with lyrics shows the cover or the lyrics in the same spot, with a toggle between
- * them, so the lyrics are not a scroll away. `revealed` is the image guard's verdict: until then neither cover nor lyrics show,
- * and it cannot be played from here.
+ * them, so the lyrics are not a scroll away. `revealed` is the image guard's verdict: until then the lyrics don't show and it
+ * cannot be played from here. The cover blurs by its own level, as on the song's cards.
  */
 export function SongDetailStage(props: { image: SongImage; revealed: boolean }) {
   // The viewer's level, not the detail page's: the page scopes its tree to the song's own rating.
@@ -103,8 +99,10 @@ function SongDetailStageContent({ image, revealed }: { image: SongImage; reveale
             )}
             style={{ boxShadow: `0 20px 60px ${accentAt(40)}` }}
           >
-            <SongArt
-              url={revealed ? cover?.url : undefined}
+            {/* Unrevealed, the header's eye shows the song and its cover together. */}
+            <GuardedSongArt
+              cover={cover ?? undefined}
+              explain={revealed}
               width={400}
               iconSize={72}
               className="size-full rounded-2xl @[728px]/song-stage:rounded-3xl"

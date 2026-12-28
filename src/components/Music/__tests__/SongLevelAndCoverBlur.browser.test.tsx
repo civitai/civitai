@@ -7,7 +7,9 @@ import { SongListProviders } from '~/components/Music/FeedSongList';
 import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import { RisingSection } from '~/components/Music/MusicLandingSections';
+import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { SongCard } from '~/components/Music/SongCard';
+import { SongDetailStage } from '~/components/Music/SongDetail/SongDetailStage';
 import { SongRow } from '~/components/Music/SongRow';
 import { NsfwLevel } from '~/server/common/enums';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
@@ -99,6 +101,7 @@ async function renderSong(
     ],
     'image.getSongPlays': () => ({}),
     'hiddenPreferences.getHidden': () => NOTHING_HIDDEN,
+    'image.getSongLyrics': () => null,
     'image.updateImageNsfwLevel': () => ({ applied: true }),
   });
   // Wide enough for the Rising mosaic; a phone gets Song Cards instead.
@@ -203,5 +206,43 @@ describe.each(surfaces)('%s', (name, surface) => {
     imageStore.setImage(id + 1000, { nsfwLevel: NsfwLevel.R });
 
     await expect.element(showCover()).toBeInTheDocument();
+  });
+});
+
+// The song's page guards the whole song by its own level, so its eye is a different image's toggle.
+describe('a cover on a row and on its song page', () => {
+  const rowAndPage = (song: ImagesInfiniteModel) => (
+    <>
+      <SongRow data={song} index={0} />
+      <ImageGuard2 image={song} explain={false}>
+        {(show) => (
+          <div style={{ width: 900, height: 600 }}>
+            <ImageGuard2.BlurToggle />
+            <SongDetailStage image={song} revealed={show} />
+          </div>
+        )}
+      </ImageGuard2>
+    </>
+  );
+  const blurredArt = () => page.getByTestId('song-cover-blurred');
+  const pageEye = (name: 'Show content' | 'Hide content') => page.getByRole('button', { name });
+  const mature = { viewer: member, songLevel: NsfwLevel.R, coverLevel: NsfwLevel.R };
+
+  test('showing it on the row shows it on the page, and leaves the song itself hidden', async () => {
+    await renderSong(rowAndPage, mature);
+    await expect.element(blurredArt()).toBeInTheDocument();
+
+    await showCover().click();
+    await expect.element(blurredArt()).not.toBeInTheDocument();
+    await expect.element(pageEye('Show content')).toBeInTheDocument();
+  });
+
+  test('showing the song on its page shows the cover on the row', async () => {
+    await renderSong(rowAndPage, mature);
+    await expect.element(showCover()).toBeInTheDocument();
+
+    await pageEye('Show content').click();
+    await expect.element(showCover()).not.toBeInTheDocument();
+    await expect.element(blurredArt()).not.toBeInTheDocument();
   });
 });

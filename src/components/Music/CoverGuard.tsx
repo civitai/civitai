@@ -20,7 +20,7 @@ type CoverGuardState = {
 /**
  * Blurs a song's cover by the cover's own level, not the song's: a song can be rated R for its
  * lyrics under a PG cover. Only the art is guarded, so the song still plays and opens. A cover shown
- * in one place is shown everywhere.
+ * in one place is shown everywhere, and showing the whole song (its page) shows its cover.
  */
 export function CoverGuard({
   cover,
@@ -43,7 +43,7 @@ export function CoverGuard({
 
   return (
     <ImageGuard2
-      image={{ id: cover.id, nsfwLevel }}
+      image={{ id: cover.id, nsfwLevel, revealedWithId: cover.songId }}
       explain={!compact}
       // A non-breaking space: the guard gives the label half the art's width, and it wrapped on narrow tiles.
       explainLabel={'Cover\u00a0rated'}

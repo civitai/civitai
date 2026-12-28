@@ -27,7 +27,7 @@ const hit = (cover?: { nsfwLevel: number }) =>
 const renderRow = (cover?: { nsfwLevel: number }) =>
   renderWithProviders(<SongsSearchItem value="5" label="Night Drive" hit={hit(cover)} />);
 
-// The rule every dropdown row follows: a cover above PG-13 shows only as its blur hash.
+// A cover the viewer blurs (R or higher by default) shows only as its blur hash.
 describe('SongsSearchItem', () => {
   test('blurs a mature cover, and shows a safe one', async () => {
     renderRow({ nsfwLevel: R });

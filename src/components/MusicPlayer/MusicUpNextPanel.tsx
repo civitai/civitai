@@ -43,7 +43,7 @@ import {
   MUSIC_PLAYER_BAR_HEIGHT,
 } from '~/components/MusicPlayer/MusicPlayerLayers';
 import { accentAt, dimmed, Equalizer } from '~/components/MusicPlayer/MusicPlayerParts';
-import { PlayerSongArt } from '~/components/MusicPlayer/PlayerSongArt';
+import { GuardedSongArt } from '~/components/Music/GuardedSongArt';
 import { useMusicPlayerCovers } from '~/components/MusicPlayer/useMusicPlayerCover';
 import type { PlayerSongCover } from '~/server/services/post.service';
 import { useShallow } from 'zustand/react/shallow';
@@ -385,7 +385,7 @@ function NowPlaying({
         style={{ backgroundColor: ACCENT_FILL }}
       />
       <div className="rounded-[10px]" style={{ boxShadow: `0 3px 14px ${accentAt(60)}` }}>
-        <PlayerSongArt cover={cover} width={48} iconSize={22} className="size-12 rounded-[10px]" />
+        <GuardedSongArt cover={cover} width={48} iconSize={22} className="size-12 rounded-[10px]" />
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className={clsx('truncate text-[17px] font-bold leading-tight', brightText)}>
@@ -506,7 +506,7 @@ function RowContent({
   const title = track.title || 'Untitled song';
   const body = (
     <>
-      <PlayerSongArt cover={cover} width={44} iconSize={20} className="size-11 rounded-lg" />
+      <GuardedSongArt cover={cover} width={44} iconSize={20} className="size-11 rounded-lg" />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className={clsx('truncate text-[15px] font-semibold leading-tight', brightText)}>
           {title}
