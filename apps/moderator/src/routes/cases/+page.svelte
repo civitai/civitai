@@ -152,8 +152,8 @@
               <Badge variant="destructive"
                 >{c.decision ? 'New information since the Decision' : 'New information'}</Badge
               >
-              {#if c.infoAlertUnsent}<Badge variant="destructive">Alert email not sent</Badge>{/if}
             {/if}
+            {#if c.infoAlertUnsent}<Badge variant="destructive">Latest alert email failed</Badge>{/if}
           </TableCell>
           <TableCell class="whitespace-normal">{c.title}</TableCell>
           <TableCell>{c.state}</TableCell>

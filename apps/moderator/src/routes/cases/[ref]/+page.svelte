@@ -130,7 +130,7 @@
                   To act on it, undo the step that made the Decision, or, if no step did, reopen the
                   case from <a class={LINK_CLASS} href="/cases">the case list</a>.
                 {:else}
-                  Marking it reviewed doesn't change the deadline.
+                  Marking it reviewed leaves the Due time above as it is.
                 {/if}
               </p>
               {#if data.grants['cases.act'] && c.pii}

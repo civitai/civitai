@@ -51,7 +51,6 @@ export type CaseTickDeps = {
  * (the unique case_event threshold key makes a rerun a no-op). Alerts on every recorded threshold not
  * yet alerted, plus a note when the schedule has a gap. Thresholds whose alert failed are retried on the
  * next run; the gap note is not, though a failed one counts in `unsent`.
- * Filing alerts still owed, and what parties sent to a case, go in their own emails.
  * `evaluated` counts the open cases read, so a run that saw nothing reports 0 instead of looking healthy.
  */
 export async function caseTick({

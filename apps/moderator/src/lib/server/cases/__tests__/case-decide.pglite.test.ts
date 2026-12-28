@@ -375,14 +375,15 @@ describe('information sent after the Decision', () => {
     expect(await tick(at(75), alerts)).toMatchObject({ alerted: 1 });
   });
 
-  it('retries an alert that did not go, unless it was reviewed first', async () => {
+  it('retries an alert that did not go, reviewed since or not', async () => {
     const [c, reviewed] = [await decided(), await decided()];
     await add(c, 8, 1);
     await add(reviewed, 8, 1);
     expect(await tick(at(15), alerts, true)).toMatchObject({ alerted: 0, unsent: 2 });
     await reviewLateInfo(reviewed.publicRef, { seen: (await flag(reviewed.publicRef))! }, actor());
-    expect(await tick(at(30), alerts)).toMatchObject({ alerted: 1, unsent: 0 });
+    expect(await tick(at(30), alerts)).toMatchObject({ alerted: 2, unsent: 0 });
     expect(alerts[0]).toContain(c.publicRef);
+    expect(alerts[0]).toContain(reviewed.publicRef);
   });
 
   it('drops an unsent deadline at a Decision, and keeps unsent information through a Reopen', async () => {

@@ -167,7 +167,7 @@ describe('information a party adds to an open case', () => {
       `${c.publicRef} (intimate-image-removal): 2 entries from a party. Earliest received ${at(
         1
       )}. Possible second deadline: ${at(49)}. The case tool will not remind you.\n` +
-        'Read it on the case page, then mark it reviewed there.'
+        'Read it on the case page, and mark it reviewed there if nobody has.'
     );
   });
 
@@ -262,6 +262,32 @@ describe('marking it reviewed', () => {
     expect(mails[1].text).toContain(`1 entry from a party. Earliest received ${at(4)}`);
   });
 
+  it('does not stop the first email, which Legal may be copied on', async () => {
+    const c = await file('dmca-counter-notice', 'forwarded');
+    await act(c, 'report-suit', 1);
+    await review(c);
+    expect(await tick(1.25, () => true)).toMatchObject({ unsent: 1 });
+    expect((await listed(c)).infoAlertUnsent).toBe(true);
+    await tick(1.5);
+    await tick(3);
+    expect(mails).toHaveLength(1);
+    expect(mails[0]).toMatchObject({
+      copyLegal: true,
+      text: expect.stringContaining(c.publicRef),
+    });
+    expect((await listed(c)).infoAlertUnsent).toBe(false);
+  });
+
+  it('emails an entry stored without the owed mark only while it is unread', async () => {
+    const [unread, read] = [await file('dmca-notice'), await file('dmca-notice')];
+    for (const c of [unread, read]) await add(c, 1);
+    await pg.query("UPDATE case_event SET data = data - 'alertOwed'");
+    await review(read);
+    await tick(1.25);
+    expect(mails[0].text).toContain(unread.publicRef);
+    expect(mails[0].text).not.toContain(read.publicRef);
+  });
+
   it('is not done by another step on the case', async () => {
     const c = await file('dmca-notice');
     await add(c, 1);
@@ -318,5 +344,15 @@ describe('the second alert, 24 hours after an entry', () => {
     expect(await tick(25, () => true)).toMatchObject({ alerted: 0, unsent: 1 });
     expect((await listed(c)).infoAlertUnsent).toBe(true);
     expect(await tick(25.25)).toMatchObject({ alerted: 1 });
+  });
+
+  it('leaves no failure on the case list once a review makes it moot', async () => {
+    const c = await file('intimate-image-removal');
+    await add(c, 1);
+    await tick(1);
+    await tick(25, () => true);
+    await review(c);
+    expect((await listed(c)).infoAlertUnsent).toBe(false);
+    expect(await tick(25.25)).toMatchObject({ alerted: 0 });
   });
 });
