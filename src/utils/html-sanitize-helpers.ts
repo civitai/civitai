@@ -9,6 +9,14 @@ import {
   isAllowedPlayerUrl,
   isEmbedPlayerHost,
 } from '~/shared/utils/embed-providers';
+import {
+  CALLOUT_KINDS,
+  COLUMNS_LAYOUTS,
+  INDENTS,
+  LINE_SPACINGS,
+  PARAGRAPH_VARIANTS,
+  QUOTE_VARIANTS,
+} from '~/shared/tiptap/article-block-values';
 import { IMAGE_ALIGNS, IMAGE_WIDTHS } from '~/shared/tiptap/image-width';
 
 const DEFAULT_ALLOWED_TAGS = [
@@ -128,6 +136,32 @@ export const DEFAULT_ALLOWED_ATTRIBUTES = {
     IMAGE_ALIGN_ATTRIBUTE,
   ],
 };
+
+const oneOf = (name: string, values: readonly string[]) => ({
+  name,
+  multiple: false,
+  values: [...values],
+});
+const ARTICLE_BLOCK_TAGS = ['h4', 'sup', 'sub'];
+// What `allowArticleBlocks` adds per tag. Listed values only, so none of these can carry CSS.
+const ARTICLE_BLOCK_ATTRIBUTES: Record<string, sanitize.AllowedAttribute[]> = {
+  h4: ['style'],
+  p: [
+    oneOf('data-variant', PARAGRAPH_VARIANTS),
+    oneOf('data-indent', INDENTS),
+    oneOf('data-line-spacing', LINE_SPACINGS),
+  ],
+  blockquote: [oneOf('data-variant', QUOTE_VARIANTS)],
+  div: [oneOf('data-kind', CALLOUT_KINDS), oneOf('data-layout', COLUMNS_LAYOUTS)],
+  ul: [oneOf('data-type', ['taskList'])],
+  li: [oneOf('data-type', ['taskItem']), oneOf('data-checked', ['true', 'false'])],
+};
+const ARTICLE_TEXT_ALIGN_STYLES = Object.fromEntries(
+  ['p', 'h1', 'h2', 'h3', 'h4'].map((tag) => [
+    tag,
+    { 'text-align': [/^(left|center|right|justify)$/] },
+  ])
+);
 
 // What may appear INSIDE a blurb.
 //
@@ -271,13 +305,30 @@ export type santizeHtmlOptions = sanitize.IOptions & {
   allowStickers?: boolean;
   /** Opt-in for surfaces registered with the blurb fan-out. */
   allowBlurbs?: boolean;
+  /** Opt-in for article bodies: heading 4, super/subscript, justify, paragraph styles, boxes, checklists. */
+  allowArticleBlocks?: boolean;
 };
+
+/** Every pass over an article body uses these, so a re-sanitize keeps what the input allowed. */
+export const ARTICLE_BODY_SANITIZE_OPTIONS = {
+  allowBlurbs: true,
+  allowTables: true,
+  allowArticleBlocks: true,
+} satisfies santizeHtmlOptions;
+
 // The hostname allowlist admits any path on a player host. A new-provider iframe must also
 // match its provider's player URL shape (isAllowedPlayerUrl), or it is dropped whole.
 function isRefusedEmbedIframe(frame: sanitize.IFrame) {
   if (frame.tag !== 'iframe') return false;
   const src = frame.attribs.src;
   return isEmbedPlayerHost(src) && !isAllowedPlayerUrl(src);
+}
+
+function withArticleBlockAttributes(base: Record<string, sanitize.AllowedAttribute[]>) {
+  const merged = { ...base };
+  for (const [tag, attributes] of Object.entries(ARTICLE_BLOCK_ATTRIBUTES))
+    merged[tag] = [...(base[tag] ?? []), ...attributes];
+  return merged;
 }
 
 export function sanitizeHtml(html: string, args?: santizeHtmlOptions) {
@@ -287,6 +338,7 @@ export function sanitizeHtml(html: string, args?: santizeHtmlOptions) {
     allowedTags = DEFAULT_ALLOWED_TAGS,
     allowStickers = false,
     allowBlurbs = false,
+    allowArticleBlocks = false,
     transformTags,
     // Composed rather than passed through: `...options` spreads last, so a
     // caller-supplied filter would otherwise silently drop the sticker strip.
@@ -298,7 +350,11 @@ export function sanitizeHtml(html: string, args?: santizeHtmlOptions) {
   // allowedStyles is set, so `style` is dropped from every tag and allowedStyles is omitted.
   // `allowedAttributes: false` (allow everything) stays the caller's explicit choice.
   const parsesStyles = options.parseStyleAttributes !== false;
-  const suppliedAttributes = options.allowedAttributes ?? DEFAULT_ALLOWED_ATTRIBUTES;
+  const baseAttributes = options.allowedAttributes ?? DEFAULT_ALLOWED_ATTRIBUTES;
+  const suppliedAttributes =
+    allowArticleBlocks && baseAttributes
+      ? withArticleBlockAttributes(baseAttributes)
+      : baseAttributes;
   const allowedAttributes =
     parsesStyles || !suppliedAttributes
       ? suppliedAttributes
@@ -334,7 +390,13 @@ export function sanitizeHtml(html: string, args?: santizeHtmlOptions) {
 
   return sanitize(html, {
     allowedTags:
-      allowTables && allowedTags !== false ? [...allowedTags, ...TABLE_TAGS] : allowedTags,
+      allowedTags === false
+        ? allowedTags
+        : [
+            ...allowedTags,
+            ...(allowTables ? TABLE_TAGS : []),
+            ...(allowArticleBlocks ? ARTICLE_BLOCK_TAGS : []),
+          ],
     exclusiveFilter: (frame) =>
       (!allowStickers && isStickerSpan(frame)) ||
       (stripEmpty && frame.tag === 'p' && !frame.text.trim()) ||
@@ -375,7 +437,13 @@ export function sanitizeHtml(html: string, args?: santizeHtmlOptions) {
     // fixed empty, after the spread, because sanitize-html merges it into every tag's rule; it
     // drops style on any tag without its own entry.
     allowedStyles: parsesStyles
-      ? { span: SPAN_ALLOWED_STYLES, ...TEXT_ALIGN_STYLES, ...options.allowedStyles, '*': {} }
+      ? {
+          span: SPAN_ALLOWED_STYLES,
+          ...TEXT_ALIGN_STYLES,
+          ...(allowArticleBlocks && ARTICLE_TEXT_ALIGN_STYLES),
+          ...options.allowedStyles,
+          '*': {},
+        }
       : undefined,
   });
 }

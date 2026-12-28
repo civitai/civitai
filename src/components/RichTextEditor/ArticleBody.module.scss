@@ -1,3 +1,5 @@
+@use './article-blocks' as blocks;
+
 // div.articleBody <el> is (0,1,2), so it beats the shared .htmlRenderer <el> rules without
 // depending on stylesheet order.
 div.articleBody {
@@ -60,10 +62,8 @@ div.articleBody {
   }
 
   h4 {
-    font-size: 1.1em;
-    line-height: 1.4;
-    margin: 1.5em 0 0.3em;
-    font-weight: 650;
+    @include blocks.heading-4;
+    margin: 1.7em 0 0.4em;
   }
 
   :is(h1, h2, h3, h4):first-child {
@@ -145,6 +145,19 @@ div.articleBody {
 
   table {
     margin: 1.6em 0;
-    font-size: 0.9em;
+    border-collapse: collapse;
+    font-size: 0.85em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  :is(th, td) {
+    min-width: 70px;
+    border: 1px solid var(--mantine-color-default-border);
+    padding: 8px 10px;
+    vertical-align: top;
+  }
+
+  th {
+    background-color: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-6));
   }
 }

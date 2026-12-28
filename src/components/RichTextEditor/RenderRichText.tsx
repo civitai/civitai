@@ -34,6 +34,7 @@ import { EmbedNode, embedIframeAttrs } from '~/shared/tiptap/embed.node';
 import { isAllowedPlayerUrl } from '~/shared/utils/embed-providers';
 import { useMaybeAppContext } from '~/providers/AppProvider';
 import { TextAlignExtension } from '~/shared/tiptap/text-align';
+import { articleBlockExtensions } from '~/shared/tiptap/article-blocks';
 import { markdownTableExtensions } from '~/shared/tiptap/markdown-table';
 import { CivitaiEmbedNode } from '~/shared/tiptap/civitai-embed.node';
 import { collectCivitaiEmbedIds } from '~/shared/tiptap/civitai-embed.utils';
@@ -73,6 +74,7 @@ export const renderExtensions = [
   SpoilerMark,
   SpoilerBlockNode,
   SpoilerRunNode,
+  ...articleBlockExtensions,
   ...markdownTableExtensions,
   AdSlotNode,
 ];
@@ -208,6 +210,12 @@ export function RenderRichText({
               />
             ),
             [AD_SLOT]: () => adSlot ?? null,
+            taskItem: ({ node, children }) => (
+              <li data-type="taskItem" data-checked={!!node.attrs.checked}>
+                <input type="checkbox" checked={!!node.attrs.checked} disabled readOnly />
+                <div>{children}</div>
+              </li>
+            ),
             spoilerRun: ({ children }) => <SpoilerText>{children}</SpoilerText>,
             spoilerBlock: ({ children }) => <SpoilerBlock>{children}</SpoilerBlock>,
             civitaiEmbed: ({ node }) => (

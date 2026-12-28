@@ -2,7 +2,7 @@ import { rateLimitMetaUntil, throwRateLimited } from '~/server/utils/rate-limit-
 import { queueImageDeletes } from '@civitai/db-queries/content-deletion';
 import { keptHiddenSqlText } from '@civitai/db-queries/pending-deletes';
 import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
-import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
+import { ARTICLE_BODY_SANITIZE_OPTIONS, sanitizeHtml } from '~/utils/html-sanitize-helpers';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { mayDropWithheld, servedBody, withheldOnSave } from '~/server/utils/content-served-body';
 import type { EventViewer } from '~/server/events/event-access';
@@ -1264,8 +1264,7 @@ export const upsertArticle = async ({
       });
       // What was put back skipped the input sanitizer, so the whole body goes through it again.
       // The same options as `articleContentSchema`, so a re-sanitize keeps what the input allowed.
-      data.content =
-        kept === sent ? sent : sanitizeHtml(kept, { allowBlurbs: true, allowTables: true });
+      data.content = kept === sent ? sent : sanitizeHtml(kept, ARTICLE_BODY_SANITIZE_OPTIONS);
     }
 
     if (data.content) {
