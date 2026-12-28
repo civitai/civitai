@@ -12,17 +12,25 @@ import {
 } from '~/shared/constants/browsingLevel.constants';
 import { imageStore } from '~/store/image.store';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
+import { capitalize } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 import classes from './SetBrowsingLevelModal.module.scss';
 import type { NsfwLevel } from '~/server/common/enums';
 import { BrowsingLevelBadge } from '~/components/BrowsingLevel/BrowsingLevelBadge';
 import { PopConfirm } from '~/components/PopConfirm/PopConfirm';
 
+/** What a moderator's rating does, shown to moderators only. */
+const MODERATOR_EFFECT: Partial<Record<RatingSubject, string>> = {
+  song: "Rates the whole song and locks it. Later scans and cover ratings won't change it. To rate only the artwork, use the cover badge on the song page.",
+  cover:
+    "Rates only the cover art. The song's level is then recalculated, unless a moderator has locked it.",
+};
+
 export default function SetBrowsingLevelModal({
   imageId,
   nsfwLevel,
   isOwner,
-  isSong = false,
+  subject = 'image',
   hideLevelSelect = false,
   skipImageUpdate = false,
   onSubmit,
@@ -30,8 +38,7 @@ export default function SetBrowsingLevelModal({
   const currentUser = useCurrentUser();
   const dialog = useDialogContext();
   const isModerator = currentUser?.isModerator;
-  const noun = isSong ? 'song' : 'image';
-  const Noun = isSong ? 'Song' : 'Image';
+  const Noun = capitalize(subject);
 
   const [selectedNsfwLevel, setSelectedNsfwLevel] = useState<NsfwLevel>(nsfwLevel);
 
@@ -47,7 +54,7 @@ export default function SetBrowsingLevelModal({
       if (isModerator) {
         imageStore.setImage(imageId, { nsfwLevel });
         showErrorNotification({
-          title: `There was an error updating the ${noun} nsfwLevel`,
+          title: `There was an error updating the ${subject} nsfwLevel`,
           error,
         });
       } else {
@@ -98,11 +105,16 @@ export default function SetBrowsingLevelModal({
 
   return (
     <Modal
-      title={isModerator ? `${Noun} ratings` : `Vote for ${noun} rating`}
+      title={isModerator ? `${Noun} ratings` : `Vote for ${subject} rating`}
       {...dialog}
       zIndex={zIndex}
     >
       <Stack mt={4} gap="md">
+        {isModerator && MODERATOR_EFFECT[subject] && (
+          <Text size="sm" c="dimmed">
+            {MODERATOR_EFFECT[subject]}
+          </Text>
+        )}
         {!hideLevelSelect && (
           <Paper
             withBorder
@@ -119,8 +131,8 @@ export default function SetBrowsingLevelModal({
                 width={280}
                 message={
                   <Text size="sm">
-                    Raise this {noun} to {browsingLevelLabels[level]}? This applies right away, and
-                    lowering it again goes to review.
+                    Raise this {subject} to {browsingLevelLabels[level]}? This applies right away,
+                    and lowering it again goes to review.
                   </Text>
                 }
                 onConfirm={() => handleClick(level)}
@@ -186,13 +198,15 @@ export default function SetBrowsingLevelModal({
   );
 }
 
+type RatingSubject = 'image' | 'song' | 'cover';
+
 export interface SetBrowsingLevelModalProps {
   imageId: number;
   nsfwLevel: NsfwLevel;
   /** The viewer owns the image: raising its rating applies immediately, so it asks first. */
   isOwner?: boolean;
-  /** The rated item is a song, so the dialog says "song" instead of "image". */
-  isSong?: boolean;
+  /** What `imageId` is, so the dialog names it: a song and its cover are rated separately. */
+  subject?: RatingSubject;
   hideLevelSelect?: boolean;
   /** When true, only calls onSubmit without updating the image nsfwLevel via the image mutation. */
   skipImageUpdate?: boolean;

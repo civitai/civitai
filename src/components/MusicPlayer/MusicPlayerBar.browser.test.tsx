@@ -51,6 +51,7 @@ import {
   timedComments,
 } from '~/components/MusicPlayer/__tests__/song-covers-trpc-stub';
 import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
+import { BrowsingModeOverrideCtx } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { DialogProvider, useDialogContext } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import {
@@ -60,7 +61,12 @@ import {
   PRIMARY_TEXT,
 } from '~/components/MusicPlayer/music-accent';
 import { MusicPlayerBar } from '~/components/MusicPlayer/MusicPlayerBar';
+import { MusicPlayerMinimized } from '~/components/MusicPlayer/MusicPlayerMinimized';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
+import {
+  allBrowsingLevelsFlag,
+  nsfwBrowsingLevelsFlag,
+} from '~/shared/constants/browsingLevel.constants';
 import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
 
 // A cover's <img> that rendered, recorded when its load fails (see the helper).
@@ -511,14 +517,14 @@ describe('the global player bar', () => {
   });
 
   test('shows the placeholder and no accent for a cover above the browsing level', async () => {
-    songCovers.served = [coverRated(4)];
+    songCovers.served = [coverRated(2)];
     mocks.browsingLevel = 1;
     const { rerender } = await renderWithProviders(<MusicPlayerBar />);
     await expect.element(page.getByTestId('music-cover-placeholder')).toBeInTheDocument();
     expect(bar().querySelector('img')).toBeNull();
     expect(bar().style.getPropertyValue('--music-accent')).toBe('');
 
-    mocks.browsingLevel = 1 | 4;
+    mocks.browsingLevel = 1 | 2;
     failedCovers.length = 0;
     await rerender(<MusicPlayerBar />);
     await expect
@@ -978,5 +984,92 @@ describe('the Liked Songs heart', () => {
     await expect
       .element(sheet.getByRole('button', { name: 'Like', exact: true }))
       .not.toBeInTheDocument();
+  });
+});
+
+describe('a cover the viewer blurs', () => {
+  const R = 4;
+  // Ids per test: the guard's reveal store outlives a test.
+  let coverId = 9500;
+  const renderPlayer = async (blurLevels = nsfwBrowsingLevelsFlag) => {
+    mocks.browsingLevel = allBrowsingLevelsFlag;
+    songCovers.served = [{ ...coverRated(R), id: coverId++ }];
+    await renderWithProviders(
+      <BrowsingModeOverrideCtx.Provider
+        value={{ userBrowsingLevel: allBrowsingLevelsFlag, blurLevels }}
+      >
+        <MusicPlayerBar />
+        <MusicPlayerMinimized />
+      </BrowsingModeOverrideCtx.Provider>
+    );
+  };
+  const blurred = () => page.getByTestId('song-cover-blurred').elements().length;
+
+  test('minimized, it is blurred with no toggle', async () => {
+    await renderPlayer();
+    await expect.poll(blurred).toBe(1);
+    await button('Minimize player').click();
+    await expect.element(button('Minimize player')).not.toBeInTheDocument();
+    await expect.poll(blurred).toBe(1);
+    await expect.element(button('Show cover')).not.toBeInTheDocument();
+    await expect.element(button('Show')).not.toBeInTheDocument();
+    expect(failedCovers).toEqual([]);
+  });
+
+  test("the bar's eye shows it without opening the song, then goes", async () => {
+    await renderPlayer();
+    const pushState = vi.spyOn(window.history, 'pushState');
+    await button('Show cover').click();
+    await expect.poll(blurred).toBe(0);
+    await expect.poll(() => failedCovers.length).toBeGreaterThan(0);
+    await expect.element(page.getByRole('button', { name: /cover$/ })).not.toBeInTheDocument();
+    expect(pushState).not.toHaveBeenCalled();
+    pushState.mockRestore();
+  });
+
+  test("a queued song's eye shows its cover without playing it or closing Up next", async () => {
+    await renderPlayer();
+    songCovers.served = [...songCovers.served, { ...coverRated(R), songId: 2, id: coverId++ }];
+    player().addToUpNext({ ...song, id: 2, title: 'Palm Static' });
+    await button('Up next').click();
+    // The playing song on the bar and in the panel, and the queued one.
+    await expect.poll(blurred).toBe(3);
+    const upNext = page.getByRole('region', { name: 'Up next' });
+    await upNext.getByRole('button', { name: 'Show cover' }).nth(1).click();
+    await expect.poll(blurred).toBe(2);
+    expect(player().current?.id).toBe(SONG_ID);
+    await expect.element(upNext).toBeInTheDocument();
+    // The playing song's eye is the same cover as the bar's.
+    await upNext.getByRole('button', { name: 'Show cover' }).click();
+    await expect.poll(blurred).toBe(0);
+  });
+
+  test("on a phone, the bar's eye shows it without opening the player", async () => {
+    await page.viewport(390, 800);
+    await renderPlayer();
+    await button('Show cover').click();
+    await expect.poll(blurred).toBe(0);
+    await expect.element(button('Open now playing')).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  test('on a phone, Show in the open player shows it on the bar too', async () => {
+    await page.viewport(390, 800);
+    await renderPlayer();
+    await expect.poll(blurred).toBe(1);
+    await button('Open now playing').click();
+    const sheet = page.getByRole('dialog', { name: 'Now playing' });
+    await expect.element(sheet.getByText(/Cover.rated/)).toBeVisible();
+    await expect.poll(blurred).toBe(2);
+    expect(failedCovers).toEqual([]);
+
+    await sheet.getByRole('button', { name: 'Show', exact: true }).click();
+    await expect.poll(blurred).toBe(0);
+    await expect.poll(() => failedCovers.length).toBeGreaterThan(0);
+  });
+
+  test('shows when the viewer turned blurring off', async () => {
+    await renderPlayer(0);
+    await expect.poll(() => failedCovers.length).toBeGreaterThan(0);
+    expect(blurred()).toBe(0);
   });
 });
