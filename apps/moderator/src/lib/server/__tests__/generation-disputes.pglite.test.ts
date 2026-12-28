@@ -62,6 +62,7 @@ const fetchMock = vi.fn();
 /** What the orchestrator, ledger and notifications service were asked, in order. */
 let blobMeta: Record<string, Record<string, string>>;
 let workflowGone: boolean;
+let workflowStatus: string;
 let legs: unknown[];
 let ledger: Map<string, { date: string; amount: number; details?: unknown }>;
 let notifyStatus: number;
@@ -75,7 +76,7 @@ let notifications: {
 const workflow = () => ({
   id: ID,
   createdAt: '2026-12-06T18:30:12.345Z',
-  status: 'Succeeded',
+  status: workflowStatus,
   allowMatureContent: false,
   metadata: { params: { prompt: 'a dig site' } },
   transactions: { list: legs },
@@ -136,6 +137,7 @@ beforeEach(async () => {
   process.env.NOTIFICATIONS_TOKEN = 'notify-token';
   blobMeta = { 'a.png': { 'nsfw-level': 'X' }, 'b.png': { 'nsfw-level': 'X' } };
   workflowGone = false;
+  workflowStatus = 'Succeeded';
   legs = [{ type: 'Debit', amount: 300, accountType: 'Blue', id: BLUE }];
   ledger = new Map();
   notifyStatus = 200;
@@ -1076,6 +1078,26 @@ describe('overturning a generation dispute', () => {
       data: { error: expect.stringMatching(/no such transaction.*BUZZ_ENDPOINT/) },
     });
     expect(await row()).toMatchObject({ status: 'Resolving', refunded: null });
+  });
+
+  it('refuses to refund a request still running, before re-rating or claiming anything', async () => {
+    workflowStatus = 'Processing';
+    expect(await overturn()).toMatchObject({
+      status: 409,
+      data: { error: expect.stringMatching(/still running/) },
+    });
+    expect(await row()).toMatchObject({ status: 'Pending', resolvingById: null });
+    expect(rerates()).toEqual([]);
+    expect(refunds()).toEqual([]);
+    // Overturned without a refund, it closes: there is nothing to give back twice.
+    expect(
+      await overturnWith({
+        resolvedReason: 'generation-misrated',
+        refundChoice: 'none',
+        noRefundReason: 'Still running',
+      })
+    ).toMatchObject({ done: 'Overturned' });
+    expect(refunds()).toEqual([]);
   });
 
   it('overturns a request it cannot refund without a refund, and says why', async () => {

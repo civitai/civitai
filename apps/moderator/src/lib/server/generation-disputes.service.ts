@@ -40,7 +40,13 @@ import { asModerator, orchestratorSignInFailure } from './moderator-orchestrator
 import { getNotifications } from './notifications';
 import { getUserWorkflowWithLegs, hasBlobId, requestOutputCount } from './user-workflows.service';
 import { usersByIds } from './users.service';
-import { getRefundState, refundWorkflow, type RefundRequest } from './workflow-refund';
+import {
+  getRefundState,
+  isTerminalWorkflowStatus,
+  refundWorkflow,
+  UNFINISHED_REFUND_ERROR,
+  type RefundRequest,
+} from './workflow-refund';
 import { parseWorkflowId } from './workflow-id';
 
 /**
@@ -545,23 +551,22 @@ async function runOverturn(input: {
       );
   }
 
-  let legs;
+  let charges;
   try {
-    legs = (
-      await getUserWorkflowWithLegs(
-        dispute.userId,
-        dispute.workflowId,
-        asModerator(input.moderatorId)
-      )
-    )?.legs;
+    charges = await getUserWorkflowWithLegs(
+      dispute.userId,
+      dispute.workflowId,
+      asModerator(input.moderatorId)
+    );
   } catch (e) {
     const signIn = orchestratorSignInFailure(e);
     if (signIn) return { ok: false, ...signIn };
     console.error('[generation-disputes] charge read failed', e);
     return refuse(502, 'Could not reach the orchestrator.');
   }
-  if (legs === undefined)
+  if (!charges)
     return refuse(409, 'The orchestrator no longer has this request: close it as expired.');
+  const { legs, workflow } = charges;
   // A read that carried no charges says nothing about the refund: never close on it.
   if (legs === null)
     return refuse(502, "The orchestrator's answer carried no charges; run Overturn again.");
@@ -592,6 +597,9 @@ async function runOverturn(input: {
       ? { kind: 'custom', amount: input.refund!.amount! }
       : { kind: 'whole' };
   const refundRequest = started ? started.request : asked;
+  // Refused before the claim and re-rate, so nothing has changed when the moderator comes back later.
+  if (refundRequest && !isTerminalWorkflowStatus(workflow.status))
+    return refuse(409, UNFINISHED_REFUND_ERROR);
   const choice: RefundChoice = refundRequest?.kind ?? 'none';
   const choiceKept =
     started && !sameRefundRequest(started.request, asked)
@@ -736,6 +744,7 @@ async function runOverturn(input: {
       moderatorId: input.moderatorId,
       ownerId: dispute.userId,
       workflowId: dispute.workflowId,
+      workflowStatus: workflow.status,
       reason: `Dispute #${dispute.id} overturned: ${reason}`,
       legs,
       request: refundRequest,
@@ -744,7 +753,8 @@ async function runOverturn(input: {
       via: 'dispute',
     });
     if (!refund.ok) {
-      const unrefundable = refund.status === 409 && !refund.raced && !refund.choiceChanged;
+      const unrefundable =
+        refund.status === 409 && !refund.raced && !refund.choiceChanged && !refund.unfinished;
       if (!unrefundable)
         return refuse(refund.status, `${refund.error} Run Overturn again to resume.`);
       refundNote = refund.error;

@@ -61,6 +61,7 @@ export async function refundAction(event: Event) {
     moderatorId,
     ownerId,
     workflowId,
+    workflowStatus: found.workflow.status,
     reason,
     legs: found.legs,
     request: custom ? { kind: 'custom', amount: custom } : { kind: 'whole' },

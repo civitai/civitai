@@ -1209,6 +1209,17 @@ describe("refunding a request's Buzz", () => {
     expect(await logged()).toHaveLength(1);
   });
 
+  it('refuses a request still running, which the orchestrator may yet credit back', async () => {
+    WORKFLOW_REFUND.ready = true;
+    workflow = { ...(workflow as object), status: 'Processing' };
+    expect(await refund()).toMatchObject({
+      status: 409,
+      data: { error: expect.stringMatching(/still running/) },
+    });
+    expect(refundPosts()).toEqual([]);
+    expect(await logged()).toEqual([]);
+  });
+
   it('refunds a set amount split by each charge, then only what is left, never past the charge', async () => {
     WORKFLOW_REFUND.ready = true;
     // 70 of 350 charged: 300 blue and 50 yellow, so 60 blue and 10 yellow.
