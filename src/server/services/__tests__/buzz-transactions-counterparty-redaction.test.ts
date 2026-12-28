@@ -208,7 +208,8 @@ describe('getUserBuzzTransactionsMulti names only members', () => {
     const { transactions } = await getUserBuzzTransactionsMulti({
       accountId: ACCOUNT_ID,
       ...WINDOW,
-    } as Parameters<typeof getUserBuzzTransactionsMulti>[0]);
+      accountTypes: [...WINDOW.accountTypes],
+    });
 
     const me = `user-${ACCOUNT_ID}`;
     expect(transactions.map((t) => [t.fromUser?.username, t.toUser?.username])).toEqual([
