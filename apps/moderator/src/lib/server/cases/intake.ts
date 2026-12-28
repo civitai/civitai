@@ -6,6 +6,7 @@ import { casesDb, type CasesDb } from './cases.db';
 import type { FilingAlertKind } from './filing-alert';
 import {
   checkIntakeValues,
+  isEmail,
   submittedUrls,
   targetsFromUrls,
   type IntakeValues,
@@ -36,6 +37,18 @@ export const isMinorFlagged = (values: IntakeValues) => values[MINOR_FIELD] === 
 
 /** Contact details: held apart so erasure and the read-only lockdown can find them. */
 const CONTACT_IDS = new Set(['name', 'email', 'contact', 'address', 'phone']);
+
+/**
+ * Where the receipt goes: the form's email field, else a free-text `contact` that is an email address.
+ * Null files the case without one, for a person to contact by hand.
+ */
+function submitterAddress(def: ProcessDefinition, values: IntakeValues) {
+  const field =
+    def.fields.find((f) => f.kind === 'email' && typeof values[f.id] === 'string') ??
+    def.fields.find((f) => f.id === 'contact');
+  const value = field && values[field.id];
+  return isEmail(value) ? value.trim() : null;
+}
 
 /** The case an earlier call with this submission id filed. Its receipt was that call's to send. */
 async function existingSubmission(db: Pick<CasesDb, 'selectFrom'>, submissionId: string) {
@@ -94,8 +107,7 @@ export async function fileIntakeCase(
     else if (f.kind === 'email' || CONTACT_IDS.has(f.id)) submitter[f.id] = v;
     else details[f.id] = v;
   }
-  const email = def.fields.find((f) => f.kind === 'email' && typeof values[f.id] === 'string');
-  const address = email ? (values[email.id] as string).trim() : null;
+  const address = submitterAddress(def, values);
   const receivedAt = input.receivedAt ?? new Date();
   const { due, warn } = caseClocks(def, {
     receivedAt,

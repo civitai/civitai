@@ -11,6 +11,7 @@ import { filingAlertKind, markFilingAlerted } from './filing-alert';
 import { fileIntakeCase, IntakeRefusedError, submitterRole } from './intake';
 import { checkIntakeValues } from './intake-values';
 import { createIntakeRateLimit } from './intake-rate-limit';
+import { NO_ADDRESS } from './no-address';
 import { noticeTime, renderNotice } from './notice-render';
 import { defaultSendDeps, hashAddress, sendNotice, type SendDeps } from './send-notice';
 import { verifyTurnstile } from './turnstile';
@@ -131,7 +132,10 @@ export async function caseIntake(
         (e) => recordEvent(deps.db, filed.caseId, alert.unsent, (e as Error)?.name || 'Error')
       )
     );
-  if (!filed.address) return done('no-address');
+  if (!filed.address) {
+    await recordUnsent(deps.db, filed.caseId, NO_ADDRESS).catch(() => undefined);
+    return done('no-address');
+  }
 
   const role = submitterRole(def.key);
   const template = def.notices.find((n) => n.id === 'receipt' && n.recipientRole === role);

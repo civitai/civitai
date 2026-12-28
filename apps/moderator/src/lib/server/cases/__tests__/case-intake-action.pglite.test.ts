@@ -10,10 +10,14 @@ import { freshPglite } from '../../../../test/pglite';
 import { pgliteDialect } from '../../__tests__/abuse-detection-pglite.harness';
 
 vi.mock('../../redis', () => ({ getSysRedis: () => ({}) }));
+// The main-app database: importing its client needs a connection string.
+vi.mock('../../db', () => ({ dbRead: {}, dbWrite: {} }));
 const { caseIntake, RECEIPTS_PER_ADDRESS_PER_DAY, receiptCapFromEnv } = await import(
   '../case-intake-action'
 );
 const { caseTick } = await import('../case-tick');
+const { loadCaseDetail } = await import('../case-detail');
+const { listFiledCases } = await import('../cases.service');
 const { IntakeRefusedError } = await import('../intake');
 const { TurnstileRefusedError } = await import('../turnstile');
 const { hashAddress } = await import('../send-notice');
@@ -41,6 +45,14 @@ const definition = processDefinitionSchema.parse({
   ],
 });
 const intimate = { ...definition, key: 'intimate-image-removal', title: 'Intimate image removal' };
+// The intimate-image form with its contact as free text, which is what lets a phone number through.
+const textContact = {
+  ...intimate,
+  key: 'content-removal',
+  fields: intimate.fields.map((f) =>
+    f.id === 'email' ? { ...f, id: 'contact', kind: 'text' as const } : f
+  ),
+};
 const values = {
   urls: ['https://civitai.com/images/7'],
   email: 'A@Example.com',
@@ -113,6 +125,8 @@ const deps = () => ({
       ? { versionId, definition }
       : key === intimate.key
       ? { versionId, definition: intimate }
+      : key === textContact.key
+      ? { versionId, definition: textContact }
       : null,
   verifyTurnstile: verify,
   rateLimit: () => undefined,
@@ -245,6 +259,44 @@ describe('caseIntake', () => {
       );
     }
   };
+
+  const contactInput = (contact: string) => {
+    const { email: _email, ...rest } = values;
+    return input({ processKey: textContact.key, values: { ...rest, contact } });
+  };
+
+  it.each(['+1 555 010 0000', '1 Test Street, Testville'])(
+    'files a case with its deadline when the contact is %s, marked for contact by hand',
+    async (contact) => {
+      const out = await caseIntake(contactInput(contact), deps());
+      await settled();
+      expect(out.receipt).toBe('no-address');
+      expect(send).not.toHaveBeenCalled();
+      const { rows } = await pg.query(
+        'SELECT submitter, extract(epoch FROM due_at - received_at)::int / 3600 AS hours FROM case_record'
+      );
+      expect(rows).toEqual([{ submitter: { contact }, hours: 48 }]);
+      const [listed] = await listFiledCases({ db });
+      expect(listed).toMatchObject({ noAddress: true, receiptUnsent: true });
+      const detail = await loadCaseDetail(out.publicRef, {
+        pii: false,
+        actorId: 1,
+        via: 'page',
+        db,
+      });
+      expect(detail?.noAddress).toBe(true);
+    }
+  );
+
+  it('emails the receipt when a free-text contact is an email address', async () => {
+    const out = await caseIntake(contactInput(' A@Example.com '), deps());
+    await settled();
+    expect(out.receipt).toBe('queued');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0].to).toBe('A@Example.com');
+    const [listed] = await listFiledCases({ db });
+    expect(listed).toMatchObject({ noAddress: false, receiptUnsent: false });
+  });
 
   it('stops emailing one address past the daily cap, still filing the case', async () => {
     await fillReceipts();
