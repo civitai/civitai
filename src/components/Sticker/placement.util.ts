@@ -357,10 +357,12 @@ export function useFreePlacementStanding(imageId?: number, enabled = true) {
 
 /**
  * Whether the viewer is known to own at least one sticker — false while that is
- * still loading. Reads the cached user-cosmetics query, so it costs no new call.
+ * still loading, or while `enabled` is false. With `enabled` false it only reads
+ * what is already cached and sends no request; on an image page this hook is the
+ * only caller of the user-cosmetics query until an editor is focused.
  */
-export function useOwnsSticker() {
-  const { sticker, isLoading } = useOwnedSticker();
+export function useOwnsSticker(enabled = true) {
+  const { sticker, isLoading } = useOwnedSticker({ enabled });
   return !isLoading && sticker.length > 0;
 }
 
