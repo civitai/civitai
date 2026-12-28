@@ -245,6 +245,12 @@ type Config struct {
 	// answer an image whose meta carries ComfyUI meta (`comfy`) as imageMetaOutput reads it
 	// (generationdata.Deps.Comfy). Off, it is the `generation-data-comfy` hand-back, as before.
 	GenerationDataComfy bool
+	// GenerationDataOnSite is FEED_GO_GENERATION_DATA_ON_SITE (default off): with ServeGenerationData,
+	// answer an on-site generation (generationdata.Deps.OnSite) with `onSite: true` and displayKeys left
+	// out, which the web client then computes in the browser; every check after the on-site one still
+	// hands back where it applies. Off, it is the `generation-data-on-site` hand-back, as before, and
+	// feed_go_generation_data_on_site_total{switch="off"} counts what each would have come to on.
+	GenerationDataOnSite bool
 	// GenerationDataServeMediaCapped is FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED (default off): with
 	// ServeGenerationData, answer an image rated outside the domain cap as viewerCanSeeImageMedia and
 	// withoutMediaReferences decide it (generationdata.Deps.MediaCapped): a session or a full-scope personal
@@ -1306,6 +1312,7 @@ func Load() (*Config, error) {
 		ServeAssociatedSignedIn:          boolEnv("FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", false),
 		GenerationDataResourcesLookup:    boolEnv("FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP", false),
 		GenerationDataComfy:              boolEnv("FEED_GO_GENERATION_DATA_COMFY", false),
+		GenerationDataOnSite:             boolEnv("FEED_GO_GENERATION_DATA_ON_SITE", false),
 		GenerationDataServeMediaCapped:   boolEnv("FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED", false),
 		GenerationDataServeAPIKey:        boolEnv("FEED_GO_GENERATION_DATA_SERVE_API_KEY", false),
 		GenerationDataServeOAuthKey:      boolEnv("FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY", false),
