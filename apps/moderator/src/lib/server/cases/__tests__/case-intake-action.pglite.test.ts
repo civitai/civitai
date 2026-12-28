@@ -294,6 +294,20 @@ describe('caseIntake', () => {
     }
   );
 
+  it('still files the case when the mark for contact by hand is refused', async () => {
+    await pg.exec(`CREATE FUNCTION refuse_mark() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN RAISE EXCEPTION 'mark refused'; END $$;
+      CREATE TRIGGER refuse_mark BEFORE INSERT ON case_event FOR EACH ROW
+        WHEN (NEW.type = 'receipt-unsent') EXECUTE FUNCTION refuse_mark();`);
+    const out = await caseIntake(contactInput('+1 555 010 0000'), deps());
+    await settled();
+    expect(out.receipt).toBe('no-address');
+    const { rows } = await pg.query(
+      'SELECT public_ref, due_at IS NOT NULL AS due, (SELECT count(*)::int FROM case_target) AS targets FROM case_record'
+    );
+    expect(rows).toEqual([{ public_ref: out.publicRef, due: true, targets: 1 }]);
+  });
+
   it('emails the receipt when a free-text contact is an email address', async () => {
     const out = await caseIntake(contactInput(' A@Example.com '), deps());
     await settled();
