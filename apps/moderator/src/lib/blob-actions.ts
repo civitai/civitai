@@ -7,14 +7,14 @@ import {
 /**
  * The write actions on a withheld output, in ONE place so turning them on is a small change.
  *
- * Both are the orchestrator's manager blob routes, made with the moderator's own (exchanged) token so
- * the orchestrator can attribute them to the caller. The shapes below were read from the API's own
- * validation errors (no manager spec is published): `PATCH /v1/manager/blobs/{id}` takes
- * `UpdateBlobRequest { nsfwCeiling: NSFWLevel | null }`, and `PUT …/review` takes
- * `SetReviewRequest { verdict: BlobReviewVerdict }` with verdicts unreviewed, csam, notCsam, flagged.
- * No note field exists. `PUT …/nsfw-level` takes `{ nsfwLevel }` in lowercase, records the caller as
- * the blob's `nsfw-level-rated-by`, and leaves the ceiling and any child-safety block alone. Each
- * action is off until its own `ready` is set.
+ * All three are the orchestrator's manager blob routes, made with the moderator's own (exchanged)
+ * token so the orchestrator can attribute them to the caller. The shapes below were read from the
+ * API's own validation errors (no manager spec is published). Release is
+ * `PATCH /v1/manager/blobs/{id}` with `UpdateBlobRequest { nsfwCeiling: NSFWLevel | null }`. Review
+ * is `PUT …/review` with `SetReviewRequest { verdict: BlobReviewVerdict }`, verdicts unreviewed,
+ * csam, notCsam, flagged; no note field exists. Rerate is `PUT …/nsfw-level` with `{ nsfwLevel }` in
+ * lowercase; it records the caller as the blob's `nsfw-level-rated-by` and leaves the ceiling and
+ * any child-safety block alone. Each action is off until its own `ready` is set.
  */
 export const BLOB_ACTIONS: Record<
   'release' | 'review' | 'rerate',
