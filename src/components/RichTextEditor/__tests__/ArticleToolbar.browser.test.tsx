@@ -1,28 +1,17 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
-import { renderWithProviders } from '../../../../test/component-setup';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
-import type * as StickerUtil from '~/components/Sticker/sticker.util';
-import type * as Trpc from '~/utils/trpc';
+import { installTrpcWire, renderWithTrpcWire } from '../../../../test/trpcWireHarness';
+import { cleanPastedHtml } from '~/components/RichTextEditor/article-tools/clean-paste';
+import { RichTextEditor } from '~/components/RichTextEditor/RichTextEditorComponent';
 import { extractImagesFromArticle } from '~/utils/article-helpers';
 
-vi.mock('~/utils/trpc', async (importOriginal) => {
-  const { makeTrpcProxy } = await import('../../../../test/trpcProxyStub');
-  return { ...(await importOriginal<typeof Trpc>()), trpc: makeTrpcProxy({}) };
+const viewer = { id: 1, username: 'author' };
+let wire: ReturnType<typeof installTrpcWire>;
+beforeEach(() => {
+  wire = installTrpcWire({});
 });
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({}),
-}));
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => undefined }));
-vi.mock('~/components/Sticker/sticker.util', async (importOriginal) => ({
-  ...(await importOriginal<typeof StickerUtil>()),
-  useOwnedSticker: () => ({ sticker: [] }),
-}));
-
-const { RichTextEditor } = await import('~/components/RichTextEditor/RichTextEditorComponent');
-const { cleanPastedHtml } = await import('~/components/RichTextEditor/article-tools/clean-paste');
+afterEach(() => wire.restore());
 
 const controls = [
   'heading',
@@ -41,14 +30,15 @@ const controls = [
 
 function renderEditor(value: string, articleTools = true) {
   const onChange = vi.fn<(html: string) => void>();
-  renderWithProviders(
+  renderWithTrpcWire(
     <RichTextEditor
       value={value}
       onChange={onChange}
       includeControls={[...controls]}
       headingLevels={[1, 2, 3, 4]}
       articleTools={articleTools}
-    />
+    />,
+    { viewer, flags: {} }
   );
   return () => onChange.mock.lastCall?.[0] ?? '';
 }
@@ -143,6 +133,17 @@ describe('article toolbar', () => {
     await userEvent.click(tool('Remove columns, keep content'));
     await expect.poll(html).not.toContain('data-type="column');
     expect(html()).toContain('left');
+  });
+
+  test('the alignment in use is highlighted, and left stores nothing', async () => {
+    const html = renderEditor('<p>hello</p>');
+    await userEvent.click(page.getByText('hello'));
+    await expect.element(tool('Align left')).toHaveAttribute('data-active', 'true');
+    await userEvent.click(tool('Center'));
+    await expect.poll(html).toContain('text-align: center');
+    await expect.element(tool('Center')).toHaveAttribute('data-active', 'true');
+    await userEvent.click(tool('Align left'));
+    await expect.poll(html).toBe('<p>hello</p>');
   });
 
   test('a tool runs from its name under All tools', async () => {

@@ -6,9 +6,8 @@ import type { Editor } from '@tiptap/core';
 import type { CSSProperties, ReactNode } from 'react';
 import { useState } from 'react';
 import { Menu, Popover } from '~/components/MantineOverlays';
-import { getRichTextMaxFileSize } from '~/components/RichTextEditor/rich-text-media-limits';
+import { toMediaContent } from '~/components/TipTap/EdgeMediaNode';
 import { getMimeTypesFromMediaTypes } from '~/shared/constants/mime-types';
-import { formatByteLimit } from '~/utils/number-helpers';
 import { showWarningNotification } from '~/utils/notifications';
 import classes from './ArticleToolbar.module.scss';
 
@@ -105,27 +104,16 @@ function pickImages(min: number, max: number, onPick: (images: ImageBlock[]) => 
   input.accept = IMAGE_MIME_TYPES.join(',');
   input.onchange = () => {
     const files = Array.from(input.files ?? []);
-    const maxSize = getRichTextMaxFileSize('image');
     if (!files.length) return;
     if (files.length < min || files.length > max)
       return showWarningNotification({ message: `Pick ${min} to ${max} images.` });
-    if (files.some((file) => !IMAGE_MIME_TYPES.includes(file.type)))
-      return showWarningNotification({ message: 'Only images can be added here.' });
-    if (files.some((file) => file.size > maxSize))
-      return showWarningNotification({
-        message: `An image is too big. Max file size is ${formatByteLimit(maxSize)}`,
-      });
-    onPick(
-      files.map((file) => ({
-        type: 'paragraph',
-        content: [
-          {
-            type: 'media',
-            attrs: { url: URL.createObjectURL(file), type: 'image', filename: file.name },
-          },
-        ],
-      }))
-    );
+    const images: ImageBlock[] = [];
+    for (const file of files) {
+      const media = toMediaContent(file, ['image']);
+      if (!media) return;
+      images.push({ type: 'paragraph', content: [media] });
+    }
+    onPick(images);
   };
   input.click();
 }

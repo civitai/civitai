@@ -525,7 +525,7 @@ export function RichTextEditor({
           {!hideToolbar && articleTools && (
             <ArticleToolbar
               accepts={accepts}
-              withSnippets={blurbsEnabled}
+              snippets={blurbsEnabled && <InsertBlurbControl />}
               stickyToolbar={stickyToolbar}
               toolbarOffset={toolbarOffset}
             />

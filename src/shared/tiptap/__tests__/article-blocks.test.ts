@@ -124,10 +124,10 @@ describe('article blocks, from the editor to the reader', () => {
   it('is stripped from bodies that did not opt in', () => {
     expect(
       sanitizeHtml(
-        '<h4>a</h4><p data-variant="lead" data-indent="1" style="text-align:justify">b<sup>2</sup></p><ul data-type="taskList"><li data-checked="true">c</li></ul>',
+        '<h4>a</h4><p data-variant="lead" data-indent="1" style="text-align:justify">b<sup>2</sup></p><ul data-type="taskList"><li data-checked="true">c</li></ul><div data-type="callout" data-kind="tip"><p>d</p></div><div data-type="columns"><div data-type="column"><p>e</p></div></div>',
         { allowBlurbs: true, allowTables: true }
       )
-    ).toBe('a<p>b2</p><ul><li>c</li></ul>');
+    ).toBe('a<p>b2</p><ul><li>c</li></ul><div><p>d</p></div><div><div><p>e</p></div></div>');
   });
 
   it('🔴 an image and its caption in a column are still scanned', () => {

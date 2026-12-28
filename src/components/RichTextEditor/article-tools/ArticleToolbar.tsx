@@ -3,6 +3,10 @@ import { useMediaQuery, useOs } from '@mantine/hooks';
 import { RichTextEditor as RTE, useRichTextEditorContext } from '@mantine/tiptap';
 import {
   IconAlertTriangle,
+  IconAlignCenter,
+  IconAlignJustified,
+  IconAlignLeft,
+  IconAlignRight,
   IconBrandYoutube,
   IconBulb,
   IconColumns2,
@@ -32,8 +36,9 @@ import {
 import type { Editor } from '@tiptap/core';
 import dynamic from 'next/dynamic';
 import type { ReactNode } from 'react';
+import { setAlignment } from '~/components/RichTextEditor/TextAlignControl';
+import type { TextAlignment } from '~/shared/tiptap/text-align';
 import { Fragment, useMemo, useState } from 'react';
-import { InsertBlurbControl } from '~/components/RichTextEditor/InsertBlurbControl';
 import { InsertEmbedControl } from '~/components/RichTextEditor/InsertEmbedControl';
 import { InsertImageControl } from '~/components/RichTextEditor/InsertImageControl';
 import {
@@ -85,6 +90,12 @@ const LINE_SPACING_LABELS: { value: LineSpacing | null; label: string }[] = [
   { value: 'relaxed', label: 'Relaxed' },
   { value: 'double', label: 'Double' },
 ];
+const ALIGNMENTS = [
+  { value: 'left', label: 'Align left', shortcut: 'Mod+Shift+L', Icon: IconAlignLeft },
+  { value: 'center', label: 'Center', shortcut: 'Mod+Shift+E', Icon: IconAlignCenter },
+  { value: 'right', label: 'Align right', shortcut: 'Mod+Shift+R', Icon: IconAlignRight },
+  { value: 'justify', label: 'Justify', shortcut: 'Mod+Shift+J', Icon: IconAlignJustified },
+] satisfies { value: TextAlignment; label: string; shortcut: string; Icon: typeof IconBulb }[];
 const CALLOUTS: { kind: CalloutKind; label: string; Icon: typeof IconBulb }[] = [
   { kind: 'note', label: 'Note', Icon: IconInfoCircle },
   { kind: 'tip', label: 'Tip', Icon: IconBulb },
@@ -126,12 +137,13 @@ type Tool = {
 /** The article editor's toolbar, and the same tools listed by name under "All tools". */
 export function ArticleToolbar({
   accepts,
-  withSnippets,
+  snippets,
   stickyToolbar,
   toolbarOffset,
 }: {
   accepts: MediaType[];
-  withSnippets: boolean;
+  /** The snippets button, when they are on. Passed in: it opens an editor, so importing it here would be a cycle. */
+  snippets?: ReactNode;
   stickyToolbar?: boolean;
   toolbarOffset?: number;
 }) {
@@ -256,6 +268,18 @@ export function ArticleToolbar({
     active: lineSpacing === value,
     run: () => editor?.chain().focus().updateAttributes('paragraph', { lineSpacing: value }).run(),
   }));
+
+  const isAligned = (value: TextAlignment) => !!editor?.isActive({ textAlign: value });
+  const alignments = ALIGNMENTS.map(({ value, label, shortcut, Icon }) =>
+    button(label, <Icon size={16} stroke={1.5} />, (e) => setAlignment(e, value), {
+      shortcut,
+      // Unaligned text reads as left.
+      active:
+        value === 'left'
+          ? !ALIGNMENTS.some((other) => other.value !== 'left' && isAligned(other.value))
+          : isAligned(value),
+    })
+  );
 
   const inTable = isActive('table');
   const inColumns = isActive('columns');
@@ -388,10 +412,7 @@ export function ArticleToolbar({
     {
       name: 'Paragraph',
       tools: [
-        { label: 'Align left', shortcut: 'Mod+Shift+L', control: <RTE.AlignLeft /> },
-        { label: 'Center', shortcut: 'Mod+Shift+E', control: <RTE.AlignCenter /> },
-        { label: 'Align right', shortcut: 'Mod+Shift+R', control: <RTE.AlignRight /> },
-        { label: 'Justify', shortcut: 'Mod+Shift+J', control: <RTE.AlignJustify /> },
+        ...alignments,
         {
           label: 'Line spacing',
           control: (
@@ -553,7 +574,7 @@ export function ArticleToolbar({
     },
     {
       name: 'Snippets',
-      tools: withSnippets ? [{ label: 'Snippets', control: <InsertBlurbControl /> }] : [],
+      tools: snippets ? [{ label: 'Snippets', control: snippets }] : [],
     },
   ];
 

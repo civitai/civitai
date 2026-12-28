@@ -298,6 +298,11 @@ const isStickerSpan = (frame: { tag: string; attribs: Record<string, string> }) 
 const isBlurbAttribs = (attribs: Record<string, string>) =>
   attribs['data-type']?.trim().toLowerCase() === 'blurb';
 
+// Boxes and columns are article-only, but every surface shares the renderer that styles them.
+const ARTICLE_BLOCK_TYPES = ['callout', 'columns', 'column'];
+const isArticleBlockAttribs = (attribs: Record<string, string>) =>
+  ARTICLE_BLOCK_TYPES.includes(attribs['data-type']?.trim().toLowerCase());
+
 export type santizeHtmlOptions = sanitize.IOptions & {
   stripEmpty?: boolean;
   allowTables?: boolean;
@@ -383,6 +388,10 @@ export function sanitizeHtml(html: string, args?: santizeHtmlOptions) {
       display !== undefined && applied.attribs?.['data-type'] === 'civitaiEmbed'
         ? { ...others, 'data-display': display }
         : others;
+    if (!allowArticleBlocks && isArticleBlockAttribs(next)) {
+      const { 'data-type': _type, ...rest } = next;
+      return { ...applied, attribs: rest };
+    }
     if (allowBlurbs || !isBlurbAttribs(next)) return { ...applied, attribs: next };
     const { 'data-type': _type, 'data-id': _id, ...rest } = next;
     return { ...applied, attribs: rest };

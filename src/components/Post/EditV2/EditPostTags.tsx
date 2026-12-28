@@ -174,11 +174,13 @@ export type TagPickerProps = {
   tags: TagProps[];
   onAdd: (tag: TagProps) => void;
   autosuggest?: boolean;
+  /** Leaves out suggestions the caller would refuse. */
+  accepts?: (name: string) => boolean;
 };
 
 /** The "+ Tag" chip with its trending/recommended dropdown. Controlled: the caller owns the tag
  *  list and whatever persisting a pick means. */
-export function TagPicker({ tags, onAdd: handleAddTag, autosuggest }: TagPickerProps) {
+export function TagPicker({ tags, onAdd: handleAddTag, autosuggest, accepts }: TagPickerProps) {
   const colorScheme = useComputedColorScheme('dark');
 
   const [active, setActive] = useState<number>();
@@ -202,8 +204,11 @@ export function TagPicker({ tags, onAdd: handleAddTag, autosuggest }: TagPickerP
   const label = query.length > 1 ? 'Recommended' : 'Trending';
 
   const filteredData = useMemo(
-    () => data?.filter((x) => !tags.some((tag) => tag.name === x.name)) ?? [],
-    [data, tags]
+    () =>
+      data?.filter(
+        (x) => !tags.some((tag) => tag.name === x.name) && (!accepts || accepts(x.name))
+      ) ?? [],
+    [data, tags, accepts]
   );
 
   const handleUp = useCallback(() => {
@@ -271,37 +276,36 @@ export function TagPicker({ tags, onAdd: handleAddTag, autosuggest }: TagPickerP
             <Text>Tag</Text>
           </Group>
         ) : (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleEnter();
+          <TextInput
+            ref={setControl}
+            variant="unstyled"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onBlur={handleClose}
+            styles={{
+              input: {
+                fontSize: 16,
+                padding: 0,
+                lineHeight: 1,
+                height: 'auto',
+                minHeight: 0,
+                minWidth: 42,
+                width: !query.length ? '1ch' : `${query.length}ch`,
+              },
             }}
-          >
-            <TextInput
-              ref={setControl}
-              variant="unstyled"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onBlur={handleClose}
-              styles={{
-                input: {
-                  fontSize: 16,
-                  padding: 0,
-                  lineHeight: 1,
-                  height: 'auto',
-                  minHeight: 0,
-                  minWidth: 42,
-                  width: !query.length ? '1ch' : `${query.length}ch`,
-                },
-              }}
-              onKeyDown={getHotkeyHandler([
-                ['Enter', handleEnter],
-                ['ArrowUp', handleUp],
-                ['ArrowDown', handleDown],
-              ])}
-              autoFocus
-            />
-          </form>
+            onKeyDown={(e) => {
+              // With any modifier: inside a form, an Enter left alone submits it.
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleEnter();
+              } else
+                getHotkeyHandler([
+                  ['ArrowUp', handleUp],
+                  ['ArrowDown', handleDown],
+                ])(e);
+            }}
+            autoFocus
+          />
         )}
       </Alert>
     ),

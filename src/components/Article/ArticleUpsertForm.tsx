@@ -862,7 +862,7 @@ function ModeratorTabs({
   );
 }
 
-function ActionButtons({
+export function ActionButtons({
   article,
   currentContent,
   saveButtonProps,
@@ -1014,6 +1014,8 @@ function ActionButtons({
             </Badge>
           </Group>
           {statusText}
+          {/* First in the DOM: Enter in any field clicks a form's first submit button. */}
+          {!article?.publishedAt && <div className="order-1">{saveDraftButton}</div>}
           <Button.Group>
             {publishButton}
             {!article?.publishedAt && scheduleProps && (
@@ -1030,8 +1032,7 @@ function ActionButtons({
               </Tooltip>
             )}
           </Button.Group>
-          {!article?.publishedAt && saveDraftButton}
-          {shareDraftButton}
+          {shareDraftButton && <div className="order-1">{shareDraftButton}</div>}
         </SettingsCard>
       </div>
     );

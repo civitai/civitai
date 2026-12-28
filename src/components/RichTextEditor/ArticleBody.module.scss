@@ -5,6 +5,9 @@
 div.articleBody {
   font-size: 17px;
   line-height: 1.65;
+  // Nothing an author writes draws over the rest of the page.
+  overflow: clip;
+  overflow-clip-margin: 8px;
 
   @media (min-width: 768px) {
     font-size: 18px;

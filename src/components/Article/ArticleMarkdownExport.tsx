@@ -1,8 +1,9 @@
 import { Button, CopyButton, Group, Input, Stack, Textarea } from '@mantine/core';
 import { IconMarkdown } from '@tabler/icons-react';
 import { useState } from 'react';
-import slugify from 'slugify';
 import { openContentDialog } from '~/components/Dialog/Common/ContentDialog';
+import { downloadBlob } from '~/utils/file-utils';
+import { slugitOr } from '~/utils/string-helpers';
 import { showErrorNotification } from '~/utils/notifications';
 
 /** Exports what is in the editor now, saved or not. */
@@ -52,14 +53,11 @@ export function ArticleMarkdownExport({ title, content }: { title: string; conte
 }
 
 function MarkdownPreview({ markdown, title }: { markdown: string; title: string }) {
-  const download = () => {
-    const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown' }));
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `${slugify(title, { lower: true, strict: true }) || 'article'}.md`;
-    anchor.click();
-    URL.revokeObjectURL(url);
-  };
+  const download = () =>
+    downloadBlob(
+      new Blob([markdown], { type: 'text/markdown' }),
+      `${slugitOr(title, 'article')}.md`
+    );
 
   return (
     <Stack>

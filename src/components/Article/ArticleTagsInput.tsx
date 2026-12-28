@@ -30,6 +30,7 @@ function ArticleTagsInput({
         ))}
         <TagPicker
           tags={tags}
+          accepts={filter}
           onAdd={(tag) => {
             const name = tag.name.trim().toLowerCase();
             if (!name || tags.some((x) => x.name.toLowerCase() === name)) return;

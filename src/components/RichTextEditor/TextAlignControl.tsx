@@ -6,6 +6,7 @@ import {
   IconAlignRight,
   IconChevronDown,
 } from '@tabler/icons-react';
+import type { Editor } from '@tiptap/core';
 import type { TextAlignment } from '~/shared/tiptap/text-align';
 
 const OPTIONS = [
@@ -13,6 +14,12 @@ const OPTIONS = [
   { value: 'center', label: 'Center', Icon: IconAlignCenter },
   { value: 'right', label: 'Right', Icon: IconAlignRight },
 ] satisfies { value: TextAlignment; label: string; Icon: typeof IconAlignLeft }[];
+
+/** Left is the unaligned state, so it clears the attribute instead of writing one. */
+export function setAlignment(editor: Editor, value: TextAlignment) {
+  const chain = editor.chain().focus();
+  return (value === 'left' ? chain.unsetTextAlign() : chain.setTextAlign(value)).run();
+}
 
 export function TextAlignControl() {
   const { editor } = useRichTextEditorContext();
@@ -41,11 +48,7 @@ export function TextAlignControl() {
               data-active={active || undefined}
               bg={active ? 'var(--mantine-primary-color-light)' : undefined}
               leftSection={<Icon size={16} stroke={1.5} />}
-              onClick={() => {
-                const chain = editor?.chain().focus();
-                // Left is the unaligned state, so it clears the attribute instead of writing one.
-                (value === 'left' ? chain?.unsetTextAlign() : chain?.setTextAlign(value))?.run();
-              }}
+              onClick={() => editor && setAlignment(editor, value)}
             >
               {label}
             </Menu.Item>

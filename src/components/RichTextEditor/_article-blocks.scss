@@ -64,6 +64,11 @@
     line-height: 1.35;
   }
 
+  // One inside another keeps its size, or each level would multiply it.
+  blockquote[data-variant='pull'] blockquote[data-variant='pull'][data-variant] {
+    font-size: 1em;
+  }
+
   div[data-type='callout'] {
     --callout-color: var(--mantine-color-blue-5);
     display: flow-root;

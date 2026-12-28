@@ -26,7 +26,9 @@ const link = (url: string): PhrasingContent => ({ type: 'link', url, children: [
 function textNode({ text: value = '', marks = [] }: DocNode): PhrasingContent[] {
   const mark = (type: string) => marks.find((m) => m.type === type);
   // Markdown emphasis cannot start or end with a space, so the spaces go outside it.
-  const [, before, core, after] = value.match(/^(\s*)([\s\S]*?)(\s*)$/) ?? ['', '', value, ''];
+  const core = value.trim();
+  const before = value.slice(0, value.length - value.trimStart().length);
+  const after = value.slice(value.trimEnd().length);
   if (!core) return [text(value)];
   let nodes: PhrasingContent[] = [mark('code') ? { type: 'inlineCode', value: core } : text(core)];
   if (mark('superscript') || mark('subscript')) {
