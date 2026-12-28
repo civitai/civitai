@@ -5,6 +5,7 @@ import { OnboardingComplete } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { usernameInputSchema } from '~/server/schema/user.schema';
+import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { isSystemAccountMeta, SYSTEM_ACCOUNT_META } from '@civitai/auth';
@@ -24,8 +25,6 @@ import { UserFlag } from '~/shared/constants/user-flags.constants';
  */
 
 const SYSTEM_ACCOUNT_EMAIL_DOMAIN = 'civitai.com';
-const SYSTEM_ACTOR_ID = -1;
-
 const schema = z.object({
   email: z
     .string()
