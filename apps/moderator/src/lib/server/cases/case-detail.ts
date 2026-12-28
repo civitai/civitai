@@ -9,6 +9,7 @@ import { linkedCases } from './case-link';
 import { withCaseData } from './case-routes';
 import { casesDb, type CasesDb } from './cases.db';
 import { IMPORTED_TEXT, shownEntity, showsStoredText } from './cases-tables';
+import { noAddressSql } from './no-address';
 import { DMCA_NOTICE, LIKENESS_CLAIM } from './process-keys';
 
 /**
@@ -92,6 +93,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
       sql<
         string | null
       >`(SELECT r.public_ref FROM case_record r WHERE r.id = c.related_case_id)`.as('related_ref'),
+      noAddressSql(sql.ref('c.id')).as('no_address'),
       'c.submitter',
       'c.statements',
       'c.details',
@@ -179,6 +181,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
         },
     source: c.source,
     imported: c.import_batch_id !== null,
+    noAddress: c.no_address,
     receivedAt: iso(c.received_at),
     validAt: iso(c.valid_at),
     dueAt: iso(c.due_at),

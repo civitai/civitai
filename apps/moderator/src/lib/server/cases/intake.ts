@@ -3,8 +3,10 @@ import type { ProcessDefinition } from '@civitai/moderation/process-definition';
 import type { CasePartyRole } from './cases-tables';
 import { casesDb, type CasesDb } from './cases.db';
 import type { FilingAlertKind } from './filing-alert';
+import { NO_ADDRESS } from './no-address';
 import {
   checkIntakeValues,
+  isEmail,
   submittedUrls,
   targetsFromUrls,
   type IntakeValues,
@@ -69,6 +71,21 @@ export function receiptDeadline(def: ProcessDefinition, receivedAt: Date) {
   return { due, warn };
 }
 
+/**
+ * Where the receipt goes: the form's email field or, on a form without one, a `contact` that is an
+ * email address.
+ * Null files the case without one, for a person to contact by hand.
+ */
+function submitterAddress(def: ProcessDefinition, values: IntakeValues) {
+  const field =
+    def.fields.find((f) => f.kind === 'email' && typeof values[f.id] === 'string') ??
+    (def.fields.some((f) => f.kind === 'email')
+      ? undefined
+      : def.fields.find((f) => f.id === 'contact'));
+  const value = field && values[field.id];
+  return isEmail(value) ? value.trim() : null;
+}
+
 /** The case an earlier call with this submission id filed. Its receipt was that call's to send. */
 async function existingSubmission(db: Pick<CasesDb, 'selectFrom'>, submissionId: string) {
   const row = await db
@@ -126,8 +143,7 @@ export async function fileIntakeCase(
     else if (f.kind === 'email' || CONTACT_IDS.has(f.id)) submitter[f.id] = v;
     else details[f.id] = v;
   }
-  const email = def.fields.find((f) => f.kind === 'email' && typeof values[f.id] === 'string');
-  const address = email ? (values[email.id] as string).trim() : null;
+  const address = submitterAddress(def, values);
   const receivedAt = input.receivedAt ?? new Date();
   const { due, warn } = receiptDeadline(def, receivedAt);
   const targets = targetsFromUrls(submittedUrls(def, values));
@@ -203,6 +219,16 @@ export async function fileIntakeCase(
         }),
       })
       .execute();
+    // With the case, not after it: this event is what marks the case for contact by hand.
+    if (!address)
+      await tx
+        .insertInto('case_event')
+        .values({
+          case_id: record.id,
+          type: 'receipt-unsent',
+          data: JSON.stringify({ reason: NO_ADDRESS }),
+        })
+        .execute();
     if (input.owedAlert)
       await tx
         .insertInto('case_event')
