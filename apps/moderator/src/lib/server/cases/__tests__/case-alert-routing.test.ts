@@ -22,7 +22,6 @@ beforeEach(() => {
 
 const sent = () => (sendEmailStrict.mock.calls as unknown as [Record<string, unknown>][])[0][0];
 
-// Legal is copied on a minor-flagged filing's alert; clock alerts go to Moderation only.
 describe('case alert routing', () => {
   it('copies the minor-flag intake alert to the configured address', async () => {
     const deps = defaultCaseIntakeDeps({
@@ -38,6 +37,14 @@ describe('case alert routing', () => {
   it("copies Legal on a filing alert's retry too", async () => {
     await defaultCaseTickDeps({} as Kysely<DB>).filingAlert('s', 't');
     expect(sent()).toMatchObject({ to: 'mods@example.test', cc: 'legal@example.test' });
+  });
+
+  it.each([
+    [true, 'legal@example.test'],
+    [false, null],
+  ])('copies Legal on added information when asked: %s', async (copyLegal, cc) => {
+    await defaultCaseTickDeps({} as Kysely<DB>).infoAlert('s', 't', { copyLegal });
+    expect(sent()).toMatchObject({ to: 'mods@example.test', cc });
   });
 
   it('sends clock alerts to Moderation only', async () => {

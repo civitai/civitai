@@ -150,6 +150,10 @@ const tick = (now: string, alerts: string[], fail = false) =>
       alerts.push(text);
     },
     filingAlert: async () => undefined,
+    infoAlert: async (_subject, text) => {
+      if (fail) throw new Error('webhook down');
+      alerts.push(text);
+    },
     heartbeat: { read: async () => null, write: async () => undefined },
   });
 
@@ -271,7 +275,7 @@ describe('decideCase', () => {
 
     const alerts: string[] = [];
     expect(await tick(OVERDUE, alerts)).toMatchObject({ evaluated: 0, overdue: 0, alerted: 1 });
-    expect(alerts).toEqual([expect.stringMatching(/^[^\n]*sent after its Decision[^\n]*$/)]);
+    expect(alerts).toEqual([expect.stringContaining('2 entries from a party, sent after its')]);
   });
 });
 
@@ -362,14 +366,6 @@ describe('information sent after the Decision', () => {
     expect(await tick(at(120), alerts)).toMatchObject({ alerted: 0 });
   });
 
-  it('leaves an open case to its clocks', async () => {
-    const c = await fileCase();
-    await add(c, 9, 1);
-    await tick(at(15), alerts);
-    expect(alerts.join()).not.toContain('sent after its Decision');
-    expect(await flag(c.publicRef)).toBeNull();
-  });
-
   it('holds a second addition to the hour, then alerts it', async () => {
     const c = await decided();
     await add(c, 8, 1);
@@ -389,7 +385,7 @@ describe('information sent after the Decision', () => {
     expect(alerts[0]).toContain(c.publicRef);
   });
 
-  it('drops what was left unsent once a Decision or a Reopen makes it moot', async () => {
+  it('drops an unsent deadline at a Decision, and keeps unsent information through a Reopen', async () => {
     const c = await fileCase();
     expect(await tick(at(0), alerts, true)).toMatchObject({ overdue: 1, alerted: 0 });
     await decide(c.publicRef, 'rejected');
@@ -402,8 +398,8 @@ describe('information sent after the Decision', () => {
     await tick(at(90), alerts, true);
     await reopenCase(c.publicRef, 'new item', actor());
     await tick(at(105), alerts);
-    expect(alerts.join()).toContain('deadline');
-    expect(alerts.join()).not.toContain('sent after its Decision');
+    expect(alerts.join()).toContain('past its deadline');
+    expect(alerts.join()).toContain('1 entry from a party. Earliest');
   });
 
   it('is cleared by a review of the newest item only', async () => {
@@ -425,11 +421,11 @@ describe('information sent after the Decision', () => {
     expect(await flag(c.publicRef)).not.toBeNull();
   });
 
-  it('is dropped by Reopen, and a second Decision starts clean', async () => {
+  it('stays unread through a Reopen, and a second Decision starts clean', async () => {
     const c = await decided();
     await add(c, 8, 1);
     await reopenCase(c.publicRef, 'new item', actor());
-    expect(await flag(c.publicRef)).toBeNull();
+    expect(await flag(c.publicRef)).not.toBeNull();
     await decide(c.publicRef, 'rejected');
     expect(await flag(c.publicRef)).toBeNull();
   });

@@ -4,6 +4,7 @@ import { logAxiomError } from '../axiom';
 import { getSysRedis } from '../redis';
 import { exportState, exportUnsent } from './backlog-import';
 import { decisionAtSql, lateInfoSql, partyNotifiedSql } from './case-decide';
+import { infoAlertUnsentSql } from './info-alert';
 import { owedCountSql } from './case-state';
 import { pauseSends } from './brake';
 import { acquireRunLock, releaseRunLock, renewRunLock, runLockKey } from './run-lock';
@@ -80,9 +81,8 @@ export async function listFiledCases({
         'c.decision',
         decisionAtSql(sql.ref('c.id')).as('decidedAt'),
         partyNotifiedSql(sql.ref('c.id')).as('partyNotified'),
-        sql<boolean>`${lateInfoSql(sql.ref('c.id'), sql.ref('c.decision'))} IS NOT NULL`.as(
-          'lateInfo'
-        ),
+        sql<boolean>`${lateInfoSql(sql.ref('c.id'))} IS NOT NULL`.as('lateInfo'),
+        infoAlertUnsentSql(sql.ref('c.id')).as('infoAlertUnsent'),
         sql<
           string | null
         >`(SELECT n.status FROM case_notice n WHERE n.case_id = c.id ORDER BY n.id DESC LIMIT 1)`.as(
@@ -96,7 +96,7 @@ export async function listFiledCases({
       // Finished cases go last, so the limit drops them before one that still needs a person.
       .orderBy(
         sql`c.decided_at IS NOT NULL AND ${owedCountSql(sql.ref('c.id'))} = 0
-        AND ${lateInfoSql(sql.ref('c.id'), sql.ref('c.decision'))} IS NULL`
+        AND ${lateInfoSql(sql.ref('c.id'))} IS NULL`
       )
       .orderBy('c.minor_flag', 'desc')
       .orderBy(sql`c.due_at`, sql`asc nulls last`)

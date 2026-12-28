@@ -148,7 +148,12 @@
             >
             {#if c.minor}<Badge variant="destructive">Minor</Badge>{/if}
             {#if c.isTest}<Badge variant="outline">Test</Badge>{/if}
-            {#if c.lateInfo}<Badge variant="destructive">New information since the Decision</Badge>{/if}
+            {#if c.lateInfo}
+              <Badge variant="destructive"
+                >{c.decision ? 'New information since the Decision' : 'New information'}</Badge
+              >
+              {#if c.infoAlertUnsent}<Badge variant="destructive">Alert email not sent</Badge>{/if}
+            {/if}
           </TableCell>
           <TableCell class="whitespace-normal">{c.title}</TableCell>
           <TableCell>{c.state}</TableCell>
