@@ -5,7 +5,7 @@ import type { RichTextEditorProps } from '@mantine/tiptap';
 import { Link, RichTextEditor as RTE } from '@mantine/tiptap';
 import { IconAlertTriangle, IconUnlink } from '@tabler/icons-react';
 import { TextStyleKit } from '@tiptap/extension-text-style';
-import { Placeholder } from '@tiptap/extensions';
+import { Placeholder, Selection } from '@tiptap/extensions';
 import type { Editor, Extensions } from '@tiptap/react';
 import { Extension, nodePasteRule, useEditor } from '@tiptap/react';
 import { BubbleMenu } from '@tiptap/react/menus';
@@ -44,6 +44,7 @@ import { InsertTimestampControl } from '~/components/RichTextEditor/InsertTimest
 import { TextColorControl } from './TextColorControl';
 import { TextAlignControl } from '~/components/RichTextEditor/TextAlignControl';
 import { markdownTableExtensions } from '~/shared/tiptap/markdown-table';
+import { articleBlockExtensions } from '~/shared/tiptap/article-blocks';
 import { TextAlignExtension } from '~/shared/tiptap/text-align';
 import { InsertBlurbControl } from '~/components/RichTextEditor/InsertBlurbControl';
 import { openBlurbManager } from '~/components/Dialog/triggers/blurb-manager';
@@ -56,6 +57,15 @@ import {
   SpoilerTextControl,
 } from '~/components/RichTextEditor/InsertSpoilerControl';
 
+import { CleanPaste } from '~/components/RichTextEditor/article-tools/clean-paste';
+import { withRemoveButton } from '~/components/RichTextEditor/article-tools/removable-embed';
+
+const ArticleToolbar = dynamic(() =>
+  import('./article-tools/ArticleToolbar').then((m) => m.ArticleToolbar)
+);
+const ArticleStatusBar = dynamic(() =>
+  import('./article-tools/ArticleToolbar').then((m) => m.ArticleStatusBar)
+);
 const InsertMarkdownControl = dynamic(() =>
   import('./InsertMarkdownControl').then((m) => m.InsertMarkdownControl)
 );
@@ -155,6 +165,7 @@ export function RichTextEditor({
   inputClasses,
   compactToolbar = false,
   headingLevels = [1, 2, 3],
+  articleTools = false,
   ...props
 }: Props) {
   const addHeading = includeControls.includes('heading');
@@ -175,6 +186,7 @@ export function RichTextEditor({
   const addAlign = includeControls.includes('align');
   const addMarkdown = includeControls.includes('markdown');
   const addSpoilers = includeControls.includes('spoiler');
+  const addArticleBlocks = includeControls.includes('articleBlocks');
   const civitaiCardPaste =
     !!useFeatureFlags().articleCivitaiCards && includeControls.includes('civitaiEmbed');
 
@@ -225,6 +237,7 @@ export function RichTextEditor({
   // A key, not the array: callers pass a fresh array each render, and the editor rebuilds on change.
   const headingLevelsKey = headingLevels.join(',');
   const extensions = useMemo(() => {
+    const embed = articleTools ? withRemoveButton : <T,>(node: T) => node;
     const arr: Extensions = [
       Placeholder.configure({ placeholder }),
       StarterKit.configure({
@@ -272,24 +285,26 @@ export function RichTextEditor({
     }
     if (addMedia) {
       arr.push(
-        CustomYoutubeNode.extend({
-          addPasteRules() {
-            return [
-              nodePasteRule({
-                find: /^(https?:\/\/)?(www\.|music\.)?(youtube\.com|youtu\.be)(?!.*\/channel\/)(?!\/@)(.+)?$/g,
-                type: this.type,
-                getAttributes: (match) => ({ src: match.input }),
-              }),
-            ];
-          },
-        }),
-        InstagramNode,
-        EmbedNode
+        embed(
+          CustomYoutubeNode.extend({
+            addPasteRules() {
+              return [
+                nodePasteRule({
+                  find: /^(https?:\/\/)?(www\.|music\.)?(youtube\.com|youtu\.be)(?!.*\/channel\/)(?!\/@)(.+)?$/g,
+                  type: this.type,
+                  getAttributes: (match) => ({ src: match.input }),
+                }),
+              ];
+            },
+          })
+        ),
+        embed(InstagramNode),
+        embed(EmbedNode)
       );
     }
     if (addMentions)
       arr.push(MentionNode.configure({ suggestion: getSuggestions({ defaultSuggestions }) }));
-    if (addPolls) arr.push(StrawPollNode);
+    if (addPolls) arr.push(embed(StrawPollNode));
     // Always register the timestamp node so pasting/typing `<t:...>` converts
     // anywhere; the toolbar insert button is gated by the `timestamp` control.
     arr.push(TimestampEditNode, WithheldMediaEditNode);
@@ -304,6 +319,10 @@ export function RichTextEditor({
     if (addAlign) arr.push(TextAlignExtension);
     if (addMarkdown) arr.push(...markdownTableExtensions);
     if (addSpoilers) arr.push(SpoilerMark, SpoilerBlockNode);
+    // Registered with or without `articleTools`, so a save without them keeps the blocks.
+    if (addArticleBlocks) arr.push(...articleBlockExtensions);
+    // Selection: keeps the selected text marked while a toolbar popover has the focus.
+    if (articleTools) arr.push(CleanPaste, Selection);
     // Registered everywhere, like the timestamp node, so content holding cards survives a save.
     arr.push(CivitaiEmbedEditNode.configure({ pasteToCard: civitaiCardPaste }));
 
@@ -315,6 +334,8 @@ export function RichTextEditor({
     addAlign,
     addMarkdown,
     addSpoilers,
+    addArticleBlocks,
+    articleTools,
     addList,
     addFormatting,
     withoutBlockContainers,
@@ -501,7 +522,15 @@ export function RichTextEditor({
             } as React.CSSProperties
           }
         >
-          {!hideToolbar && (
+          {!hideToolbar && articleTools && (
+            <ArticleToolbar
+              accepts={accepts}
+              withSnippets={blurbsEnabled}
+              stickyToolbar={stickyToolbar}
+              toolbarOffset={toolbarOffset}
+            />
+          )}
+          {!hideToolbar && !articleTools && (
             <RTE.Toolbar sticky={stickyToolbar} stickyOffset={toolbarOffset}>
               {addHeading && (
                 <RTE.ControlsGroup>
@@ -630,6 +659,7 @@ export function RichTextEditor({
           {editor && addImageSize && <ImageSizeMenu editor={editor} />}
 
           <RTE.Content />
+          {articleTools && <ArticleStatusBar />}
 
           {hasOrphanedBlurb && (
             <Group gap={8} wrap="nowrap" className="m-3 rounded-sm bg-red-1 p-2.5 dark:bg-red-8/20">
@@ -668,7 +698,8 @@ type ControlType =
   | 'align'
   | 'markdown'
   | 'civitaiEmbed'
-  | 'spoiler';
+  | 'spoiler'
+  | 'articleBlocks';
 export type Props = Omit<RichTextEditorProps, 'editor' | 'children' | 'onChange'> &
   Pick<InputWrapperProps, 'label' | 'labelProps' | 'description' | 'withAsterisk' | 'error'> & {
     value?: string;
@@ -698,5 +729,7 @@ export type Props = Omit<RichTextEditorProps, 'editor' | 'children' | 'onChange'
      */
     compactToolbar?: boolean;
     /** The heading levels `heading` offers, for a surface whose stored allowlist omits some. */
-    headingLevels?: Array<1 | 2 | 3>;
+    headingLevels?: Array<1 | 2 | 3 | 4>;
+    /** The article editor's own toolbar, with paste cleanup. Expects every article control. */
+    articleTools?: boolean;
   };

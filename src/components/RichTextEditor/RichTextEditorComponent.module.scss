@@ -1,4 +1,5 @@
 @use './image-layout' as layout;
+@use './article-blocks' as blocks;
 
 .mention {
   color: var(--mantine-color-blue-4);
@@ -70,6 +71,34 @@
     min-height: var(--editor-min-height, 50px);
     word-break: break-word;
 
+    @include blocks.article-blocks;
+
+    div[data-type='column'] {
+      min-height: 3em;
+      border: 1px dashed var(--mantine-color-default-border);
+      border-radius: var(--mantine-radius-sm);
+      padding: var(--mantine-spacing-xs);
+    }
+
+    div[data-layout='images'] > div[data-type='column'] {
+      border: 0;
+      padding: 0;
+    }
+
+    // ProseMirror's separator and line break after an image are an empty line above its caption.
+    p:has(+ p[data-variant='caption'])
+      > :global(.node-media)
+      ~ :is(:global(.ProseMirror-separator), :global(.ProseMirror-trailingBreak)) {
+      // Over ProseMirror's own !important.
+      display: none !important;
+    }
+
+    // The selection, while a toolbar popover has the focus.
+    :global(.selection) {
+      background-color: Highlight;
+      color: HighlightText;
+    }
+
     [data-type='markdown-table'] {
       overflow-x: auto;
 
@@ -98,10 +127,11 @@
     // unlike the published article — isn't wrapped in TypographyStylesWrapper.
     // Without this an H1 and a paragraph look identical while writing and only
     // diverge once published. Mirrors the same Mantine variables that wrapper
-    // uses so the two views agree. Only h1-h3 exist here (see CustomHeading).
+    // uses so the two views agree. h4 is the article editor's only (see article-blocks).
     h1,
     h2,
-    h3 {
+    h3,
+    h4 {
       margin-bottom: var(--mantine-spacing-xs);
       text-wrap: var(--mantine-heading-text-wrap);
       font-family: var(--mantine-font-family-headings);
@@ -126,6 +156,10 @@
       font-size: var(--mantine-h3-font-size);
       line-height: var(--mantine-h3-line-height);
       font-weight: var(--mantine-h3-font-weight);
+    }
+
+    h4 {
+      margin-top: calc(0.8 * var(--mantine-spacing-xl));
     }
 
     // Same gap for blockquote: StarterKit enables it wherever `formatting` is on,
@@ -185,6 +219,8 @@
 }
 
 .htmlRenderer {
+  @include blocks.article-blocks;
+
   // Remove margin from the last paragraph
   & p:last-of-type {
     margin-bottom: 0;
