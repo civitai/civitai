@@ -5,8 +5,10 @@ import {
   METRIC_BATCHER_MAX_QUEUE_SIZE,
   type PrimaryInsertTarget,
 } from '@/services/metric-event-batcher';
+import { createHandlerMetricTee } from '@/services/handler-metric-tee';
 import {
   createSecondaryMetricTee,
+  MetricEventRow,
   MetricRowSink,
   SECONDARY_INSERT_TIMEOUT_MS,
   SecondaryMetricTee,
@@ -18,11 +20,20 @@ export type MetricWriteRouting = {
   swapped: boolean;
   /** Client for the batcher's primary insert. The shared default client unless swapped. */
   primary: ClickHouseClient;
-  /** Table and settings of the swapped primary insert; undefined means the batcher's default. */
+  /** Table of the swapped primary insert; undefined means the batcher's default. */
   primaryInsert: PrimaryInsertTarget | undefined;
   /** Best-effort copy of every inserted batch, or null. */
   secondary: MetricRowSink | null;
-  /** Closes the client this routing created for a swapped primary. Never the shared client. */
+  /**
+   * Hands rows handlers inserted into the default store themselves to the secondary store
+   * (HandlerContext.teeMetricRows), or undefined. Always toward the secondary store, swapped or not:
+   * see createMetricWriteRouting.
+   */
+  handlerRows: ((rows: MetricEventRow[]) => void) | undefined;
+  /**
+   * Drains the handler-row tee this routing created while swapped, then closes the client it
+   * created for a swapped primary. Never the shared client.
+   */
   close(): Promise<void>;
 };
 
@@ -60,6 +71,13 @@ export const REVERSE_COPY_MIN_QUEUE_ROWS = 2 * METRIC_BATCHER_MAX_QUEUE_SIZE;
  * failure keeps the batcher's existing re-queue / no-commit / backpressure path. The forward tee
  * (METRICS_SECONDARY_TEE_ENABLED) is never built while swapped: the swap flag is the only switch.
  *
+ * Handler rows (METRICS_TEE_HANDLER_INSERTS) are NOT inverted by the swap. Handlers write them to
+ * the default store through the shared client and read that table back (sync-song-plays resumes
+ * from it), so the default store stays their primary. Their tee keeps pointing at the secondary
+ * store: off, it is the forward tee exactly as before; swapped, it is a tee of its own toward the
+ * secondary store (the forward tee is not built), drained by close(). Never the copy to the
+ * default store, which would write those rows there twice and leave the secondary without them.
+ *
  * Any problem building the swapped primary leaves the routing exactly as it is when off.
  */
 export function createMetricWriteRouting(
@@ -68,15 +86,21 @@ export function createMetricWriteRouting(
   secondaryCfg: SecondaryClickhouseConfig = config.clickhouse.secondary,
   table: string = config.clickhouse.metricEventsTable,
   defaultUrl: string = config.clickhouse.url,
-  makeClient: ClientFactory = createClient
+  makeClient: ClientFactory = createClient,
+  teeHandlerInserts: boolean = config.clickhouse.teeHandlerInserts
 ): MetricWriteRouting {
-  const unswapped = (): MetricWriteRouting => ({
-    swapped: false,
-    primary: shared,
-    primaryInsert: undefined,
-    secondary: createSecondaryMetricTee(secondaryCfg, table, makeClient),
-    close: async () => undefined,
-  });
+  const unswapped = (): MetricWriteRouting => {
+    const secondary = createSecondaryMetricTee(secondaryCfg, table, makeClient);
+    return {
+      swapped: false,
+      primary: shared,
+      primaryInsert: undefined,
+      secondary,
+      // The batcher owns this tee's shutdown; after it stops, enqueue is a no-op.
+      handlerRows: createHandlerMetricTee(teeHandlerInserts, secondary),
+      close: async () => undefined,
+    };
+  };
 
   if (!swap.enabled) return unswapped();
 
@@ -126,12 +150,18 @@ export function createMetricWriteRouting(
     );
   }
 
+  // Built only behind the handler switch: off, the swap creates no client for it.
+  const handlerTee = teeHandlerInserts
+    ? createSecondaryMetricTee({ ...secondaryCfg, enabled: true }, table, makeClient)
+    : null;
+
   logger.info(
     {
       database: secondaryCfg.database,
       table,
       requestTimeoutMs: PRIMARY_SWAP_REQUEST_TIMEOUT_MS,
       copyToDefault: secondary !== null,
+      handlerRowsToSecondary: handlerTee !== null,
     },
     'Metric batcher primary SWAPPED to the secondary destination'
   );
@@ -140,7 +170,10 @@ export function createMetricWriteRouting(
     primary,
     primaryInsert: { table: `${secondaryCfg.database}.${table}` },
     secondary,
+    handlerRows: createHandlerMetricTee(teeHandlerInserts, handlerTee),
     close: async () => {
+      // Never throws: a time-bounded drain, then its own client is closed.
+      await handlerTee?.stop();
       try {
         await primary.close();
       } catch (err) {

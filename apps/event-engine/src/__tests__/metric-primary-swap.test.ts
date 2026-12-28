@@ -24,7 +24,7 @@ import { secondaryTeeMetrics } from '@/metrics';
 import { EventProcessor } from '@/services/event-processor';
 import { BatcherBackpressureError, MetricEventBatcher } from '@/services/metric-event-batcher';
 import { createMetricWriteRouting } from '@/services/metric-write-routing';
-import { SecondaryMetricTee } from '@/services/secondary-metric-tee';
+import { MetricEventRow, SecondaryMetricTee } from '@/services/secondary-metric-tee';
 import type { MetricEvent } from '@/types/events';
 
 type InsertArgs = Record<string, unknown> & { values: unknown[] };
@@ -55,14 +55,15 @@ function events(n: number, seed: number): MetricEvent[] {
   }));
 }
 
-function rows(n: number, seed: number) {
+function rows(n: number, seed: number): MetricEventRow[] {
+  // events() sets every field, so none of these is ever null or undefined.
   return events(n, seed).map((e) => ({
-    entityId: e.entityId,
+    entityId: e.entityId!,
     entityType: e.entityType,
     metricType: e.metricType,
     metricValue: e.metricValue,
-    userId: e.userId,
-    createdAt: e.timestamp,
+    userId: e.userId!,
+    createdAt: e.timestamp!,
   }));
 }
 
@@ -81,7 +82,11 @@ const TABLE = 'swap_events_table';
 const DEFAULT_URL = 'http://default.example:8123';
 
 /** A routing whose created clients are fakes, in creation order: when swapped, [0] the primary, [1] the copy. */
-function routed(swap: PrimarySwapConfig, cfg: SecondaryClickhouseConfig = secondaryCfg) {
+function routed(
+  swap: PrimarySwapConfig,
+  cfg: SecondaryClickhouseConfig = secondaryCfg,
+  teeHandlerInserts = false
+) {
   const shared = fakeClient();
   const made: ReturnType<typeof fakeClient>[] = [];
   const make = vi.fn((_opts: Record<string, unknown>) => {
@@ -95,7 +100,8 @@ function routed(swap: PrimarySwapConfig, cfg: SecondaryClickhouseConfig = second
     cfg,
     TABLE,
     DEFAULT_URL,
-    make as never
+    make as never,
+    teeHandlerInserts
   );
   const batcher = new MetricEventBatcher(
     routing.primary,
@@ -113,9 +119,11 @@ function routed(swap: PrimarySwapConfig, cfg: SecondaryClickhouseConfig = second
 
 const originalSecondary = config.clickhouse.secondary;
 const originalSwap = config.clickhouse.primarySwap;
+const originalTeeHandlerInserts = config.clickhouse.teeHandlerInserts;
 afterEach(() => {
   config.clickhouse.secondary = originalSecondary;
   config.clickhouse.primarySwap = originalSwap;
+  config.clickhouse.teeHandlerInserts = originalTeeHandlerInserts;
   vi.mocked(createClient).mockClear();
 });
 
@@ -175,6 +183,23 @@ describe('swap off: inserts exactly as before', () => {
     expect(r.made[0].inserts).toHaveLength(1);
     expect(r.made[0].inserts[0].table).toBe('swap_db.swap_events_table');
     expect(r.made[0].inserts[0]).not.toHaveProperty('clickhouse_settings');
+  });
+
+  test("handler rows go to the batcher's own forward tee, behind the handler switch", async () => {
+    expect(routed(SWAP_OFF, { ...secondaryCfg, enabled: true }, false).routing.handlerRows).toBe(
+      undefined
+    );
+    expect(routed(SWAP_OFF, secondaryCfg, true).routing.handlerRows).toBeUndefined();
+
+    const r = routed(SWAP_OFF, { ...secondaryCfg, enabled: true }, true);
+    expect(r.make).toHaveBeenCalledTimes(1);
+    const handlerRows = rows(2, 32);
+    r.routing.handlerRows!(handlerRows);
+    await (r.routing.secondary as SecondaryMetricTee).idle();
+    expect(r.made[0].inserts.map((i) => [i.table, i.values])).toEqual([
+      ['swap_db.swap_events_table', handlerRows],
+    ]);
+    expect(r.shared.inserts).toHaveLength(0);
   });
 
   test('EventProcessor: the batcher inserts through the processor client', () => {
@@ -429,6 +454,73 @@ describe('swap on', () => {
     expect(
       (await counter(secondaryTeeMetrics.rowsDropped, { reason: 'overflow' })) - droppedBefore
     ).toBe(0);
+  });
+
+  test('handler rows: a tee of their own toward the secondary store; the copy to the default store gets none', async () => {
+    const r = routed(SWAP_ON, secondaryCfg, true);
+    // The swapped primary, the copy to the default store, then the handler-row tee.
+    expect(r.make).toHaveBeenCalledTimes(3);
+    expect(r.make.mock.calls[2][0]).toMatchObject({
+      url: 'http://selfhosted.example:8123',
+      username: 'writer_user',
+      password: 'writer_pass',
+      database: 'swap_db',
+    });
+    const handlerRows = rows(3, 31);
+    r.routing.handlerRows!(handlerRows);
+    await (r.routing.secondary as SecondaryMetricTee).idle();
+    await r.routing.close();
+
+    expect(r.made[2].inserts.map((i) => [i.table, i.values])).toEqual([
+      ['swap_db.swap_events_table', handlerRows],
+    ]);
+    expect(r.made[2].inserts[0]).not.toHaveProperty('clickhouse_settings');
+    expect(r.made[1].inserts).toHaveLength(0);
+    expect(r.made[0].inserts).toHaveLength(0);
+    expect(r.shared.inserts).toHaveLength(0);
+    // close() drained and closed the handler-row tee's client and the primary, not the shared one.
+    expect(r.made[2].client.close).toHaveBeenCalledTimes(1);
+    expect(r.made[0].client.close).toHaveBeenCalledTimes(1);
+    expect(r.shared.client.close).not.toHaveBeenCalled();
+  });
+
+  test('handler rows with the handler switch off: no tee, no extra client', () => {
+    const r = routed(SWAP_ON, { ...secondaryCfg, enabled: true }, false);
+    expect(r.routing.handlerRows).toBeUndefined();
+    expect(r.make).toHaveBeenCalledTimes(2);
+  });
+
+  test('EventProcessor: handler rows go to the secondary store, never into the copy to the default store', () => {
+    // Handlers insert their rows into the default store themselves (they also read that table
+    // back), so under the swap their tee must still point at the secondary store: the copy to the
+    // default store would write those rows there a second time and the secondary would get none.
+    config.clickhouse.secondary = { ...secondaryCfg, enabled: false };
+    config.clickhouse.primarySwap = SWAP_ON;
+    config.clickhouse.teeHandlerInserts = true;
+    const sinks: { sink: unknown; rows: unknown }[] = [];
+    const enqueue = vi
+      .spyOn(SecondaryMetricTee.prototype, 'enqueue')
+      .mockImplementation(function (this: unknown, r) {
+        sinks.push({ sink: this, rows: r });
+      });
+    try {
+      const p = new EventProcessor(1) as unknown as {
+        teeMetricRows: ((r: unknown[]) => void) | undefined;
+        metricBatcher: { secondary: unknown };
+      };
+      expect(p.teeMetricRows).toBeTypeOf('function');
+      const handlerRows = rows(2, 21);
+      p.teeMetricRows!(handlerRows);
+
+      expect(sinks).toHaveLength(1);
+      expect(sinks[0].rows).toBe(handlerRows);
+      expect(sinks[0].sink).not.toBe(p.metricBatcher.secondary);
+      expect((sinks[0].sink as { opts: { table: string } }).opts.table).toBe(
+        `swap_db.${config.clickhouse.metricEventsTable}`
+      );
+    } finally {
+      enqueue.mockRestore();
+    }
   });
 
   test('EventProcessor.stop() closes the swapped write client and the shared client', async () => {

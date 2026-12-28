@@ -16,7 +16,6 @@ import {
 import { MetricEventBatcher } from '@/services/metric-event-batcher';
 import { createMetricWriteRouting, MetricWriteRouting } from '@/services/metric-write-routing';
 import type { MetricEventRow } from '@/services/secondary-metric-tee';
-import { createHandlerMetricTee } from '@/services/handler-metric-tee';
 import { RedisCache } from '@/services/redis-cache';
 import { QueryCacheManager } from '@/services/query-cache-manager';
 import { metricSignals } from '@/services/metric-signals';
@@ -100,12 +99,9 @@ export class EventProcessor {
       undefined,
       this.writeRouting.primaryInsert
     );
-    // Rows handlers insert themselves reach the same tee only behind their own switch. The
-    // batcher owns the tee's shutdown; after it stops, enqueue is a no-op.
-    this.teeMetricRows = createHandlerMetricTee(
-      config.clickhouse.teeHandlerInserts,
-      this.writeRouting.secondary
-    );
+    // Rows handlers insert themselves reach the secondary store only behind their own switch
+    // (METRICS_TEE_HANDLER_INSERTS); the routing decides through which tee.
+    this.teeMetricRows = this.writeRouting.handlerRows;
     this.outboxService = new OutboxService(this.pgPool);
 
     this.buildHandlerMap();
