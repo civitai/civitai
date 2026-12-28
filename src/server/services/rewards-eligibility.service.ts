@@ -43,7 +43,7 @@ export async function setRewardsEligibility({
   userUpdateCounter?.inc({ location });
 
   await Promise.all([userMultipliersCache.refresh(userId), rewardAccountCache.refresh(userId)]);
-  // Silent for the system actor: a notice tells an automated account the moment it was caught.
+  // No notice for the system actor: it would tell an automated account it was caught.
   if (actorId !== SYSTEM_ACTOR_ID) await notifyEligibilityChange(userId, eligibility);
 
   await trackModActivity(actorId, {

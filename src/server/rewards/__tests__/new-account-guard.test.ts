@@ -2,11 +2,9 @@ import type * as BuzzPackage from '@civitai/buzz';
 import type * as PromClient from '~/server/prom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Automated new accounts farming engagement rewards: signing up, then within seconds reacting to
-// image after image for Blue Buzz. Reacting to 20 distinct images in an account's first five minutes
-// makes it rewards-ineligible, silently. Driven through the real reward definitions, so the wiring of
-// each reward to the rule is under test too. The 20-image / five-minute thresholds pin the decision in
-// PR #13017.
+// Automated new accounts farming engagement rewards right after signup. Driven through the real
+// reward definitions, so the wiring of each reward to the rule is under test too. The thresholds
+// these cases pin are the decision in PR #13017.
 
 type Transaction = { toAccountId: number; amount: number };
 

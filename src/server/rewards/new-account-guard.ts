@@ -13,8 +13,9 @@ export const SIGNUP_BURST_IMAGES = 20;
 /**
  * Counts an image reaction toward the signup burst and, once the account has reacted to
  * `SIGNUP_BURST_IMAGES` distinct images inside its first minutes, makes it rewards-ineligible.
- * Returns whether to withhold this reaction's reward: true once the account is flagged or already
- * Ineligible. Fails open: a Redis error pays as usual.
+ * Returns whether to withhold this reaction's reward: true when this call, or a concurrent one,
+ * flagged the account. An account already Ineligible in the cache returns false (the reward's own
+ * eligibility check withholds it). Fails open: a Redis error pays as usual.
  */
 export async function recordSignupImageReaction(userId: number, imageId: number) {
   const account = (await rewardAccountCache.fetch([userId]))[userId];
