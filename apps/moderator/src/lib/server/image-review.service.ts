@@ -525,7 +525,8 @@ export async function getImageReviewCounts(): Promise<Record<string, number>> {
     )
     .where('needsReview', 'is not', null)
     .where('needsReview', '!=', 'appeal')
-    // Counted as their queues list them: songs and own covers are Audio review's Held tab's.
+    // Songs and own covers are left out: they are Audio review's Held tab's. The minor count includes
+    // images marked "Second reviewer only", which that queue's default view leaves out.
     .where(
       sql<boolean>`("needsReview" = ${FLAG_KEPT_THROUGH_BLOCK} OR NOT ${sql.raw(
         onHeldTabText('"Image"')

@@ -80,7 +80,8 @@ const holdableSql = (ids: number[]) => Prisma.sql`
 /**
  * The row is still as the hold wrote it: a later hold or edit moves `updatedAt`, and a re-rating by
  * tags, which can set the same review flag, moves only `nsfwLevel`. A later ModActivity row skips it
- * too, except one that only records a media view (it carries a credential or a review batch).
+ * too, unless it carries a credential or a review batch: media views do, and so does the
+ * routing-miss job's row.
  */
 const releasableSql = (images: HeldImage[]) => Prisma.sql`
   "Image".id = ANY(${images.map((i) => i.id)}::int[])
@@ -175,8 +176,8 @@ async function afterWrite<T extends { images: { id: number }[]; skipped: number[
 
 /**
  * The refreshes a minor flag write needs are the ones a change of hold needs: the image, post,
- * profile picture and home block caches, and the documents showing the image. The second call adds the
- * songs search. The image's own search entry follows its database row.
+ * profile picture and home block caches, the image's search entry and the documents showing it. The
+ * second call adds the songs search.
  */
 async function refreshImages(ids: number[]) {
   await afterImagesFlagWritten({ ids, flag: 'minor' });

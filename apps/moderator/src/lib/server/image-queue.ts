@@ -234,7 +234,8 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
   }
 
   if (view === 'minor' || view === 'remixSource') {
-    // Read first: with the marks unreadable the queue lists nothing, not marked images as normal ones.
+    // Read first: the queue's own query throws on an unreadable row, which would fail the page
+    // instead of showing the alert.
     const marksUnread = view === 'minor' && !(await secondReviewMarks(dbRead, []));
     const { items, nextCursor } = marksUnread
       ? { items: [], nextCursor: undefined }

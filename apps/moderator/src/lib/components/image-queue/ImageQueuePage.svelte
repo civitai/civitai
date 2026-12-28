@@ -299,7 +299,7 @@
   >
     Could not read which images are for a second reviewer only.
     {data.view === 'minor'
-      ? 'The queue is not empty: it lists nothing until this works again.'
+      ? 'This queue may not be empty: it lists nothing until this works again.'
       : 'Any image here may be one.'}
     Please tell the dev team.
   </div>

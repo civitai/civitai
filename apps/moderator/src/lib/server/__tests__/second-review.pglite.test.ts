@@ -170,7 +170,8 @@ describe('bulk actions', () => {
     }))
       form.set(k, v);
     return imageQueueActions[name]!({
-      request: { formData: async () => form },
+      request: { formData: async () => form, headers: new Headers() },
+      getClientAddress: () => '127.0.0.1',
       locals: { user: { id: 9 }, grants: {} },
       params: { slug: 'minor' },
     } as never);
@@ -198,6 +199,12 @@ describe('bulk actions', () => {
   it('runs on a selection with no marked image', async () => {
     await act('bulkAccept', '1,3');
     expect(writes.acceptImage).toHaveBeenCalledTimes(2);
+    writes.blockImage.mockResolvedValue({});
+    await act('bulkBlock', '1,3');
+    expect(writes.blockImage).toHaveBeenCalledTimes(2);
+    writes.setImageFlag.mockResolvedValue({ ok: true });
+    await act('setFlag', '1,3');
+    expect(writes.setImageFlag).toHaveBeenCalledTimes(1);
     await act('setRating', '1,3');
     expect(writes.rateImages).toHaveBeenCalledTimes(1);
   });

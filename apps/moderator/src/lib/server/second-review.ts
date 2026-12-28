@@ -4,10 +4,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { MINOR_REVIEW_QUEUE, SECOND_REVIEW_KEY } from '@civitai/shared/minor-review-activity';
 import { logAxiomError } from './axiom';
 
-/**
- * Images in the minor queue marked "Second reviewer only". The main app's `image-review-hold` route
- * writes the marks to one `KeyValue` row, as `{ "<image id>": true }`.
- */
+/** "Second reviewer only" marks, written by the main app's `image-review-hold` route. */
 
 /** Every marked id, for `IN` / `NOT IN` inside the queue's own statement, so a mark written with its
  *  hold is seen with it. */

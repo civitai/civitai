@@ -32,6 +32,12 @@ beforeAll(async () => {
   const raw = pgliteRaw(db);
   dbMock.dbWrite.$queryRaw.mockImplementation(raw.queryRaw as never);
   dbMock.dbWrite.$executeRaw.mockImplementation(raw.executeRaw as never);
+  // A real transaction, so a write that fails takes the others with it.
+  dbMock.dbWrite.$transaction.mockImplementation(((run: (tx: unknown) => Promise<unknown>) =>
+    db.transaction((tx) => {
+      const { queryRaw, executeRaw } = pgliteRaw(tx as unknown as PGlite);
+      return run({ $queryRaw: queryRaw, $executeRaw: executeRaw });
+    })) as never);
 });
 
 beforeEach(async () => {
@@ -165,11 +171,17 @@ describe('the second reviewer mark', () => {
     expect(await markedIds()).toEqual([1]);
   });
 
-  it('is written inside the transaction that holds the image', async () => {
-    dbMock.dbWrite.$transaction.mockClear();
+  it('and the hold or release it belongs to are written together or not at all', async () => {
     const { images } = await holdImages([1], write);
-    await releaseImages(images as never, write);
-    expect(dbMock.dbWrite.$transaction).toHaveBeenCalledTimes(2);
+    await db.exec(`ALTER TABLE "KeyValue" RENAME TO "KeyValueGone"`);
+    try {
+      await expect(holdImages([2], write)).rejects.toThrow();
+      await expect(releaseImages(images as never, write)).rejects.toThrow();
+    } finally {
+      await db.exec(`ALTER TABLE "KeyValueGone" RENAME TO "KeyValue"`);
+    }
+    expect([await reviewOf(1), await reviewOf(2)]).toEqual(['minor', null]);
+    expect(await markedIds()).toEqual([1]);
   });
 });
 

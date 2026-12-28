@@ -288,7 +288,7 @@ describe('an image marked for a second reviewer', () => {
   it('says so when the marks could not be read', () => {
     show('minor', 'review-highlight', [], { marksUnread: true });
     const alert = document.querySelector('[role="alert"]')?.textContent;
-    expect(alert).toContain('The queue is not empty');
+    expect(alert).toContain('This queue may not be empty');
     expect(alert).toContain('tell the dev team');
     show('minor', 'review-highlight', []);
     expect(document.querySelector('[role="alert"]')).toBeNull();
