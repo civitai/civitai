@@ -166,7 +166,7 @@ describe.each(surfaces)('%s', (name, surface) => {
     await expect.element(showCover()).not.toBeInTheDocument();
   });
 
-  test('an R cover is blurred until the member shows it, and can be hidden again', async () => {
+  test('an R cover is blurred until the member shows it', async () => {
     const { id } = await renderSong(surface, { viewer: member, coverLevel: NsfwLevel.R });
 
     await expect.element(showCover()).toBeInTheDocument();
@@ -176,7 +176,13 @@ describe.each(surfaces)('%s', (name, surface) => {
     await showCover().click();
     await expect.poll(() => coverRequested(id)).toBe(true);
     await expect.element(playButton()).toBeInTheDocument();
-    await page.getByRole('button', { name: 'Hide cover' }).click();
+    const hideCover = page.getByRole('button', { name: 'Hide cover' });
+    // The play button has taken the eye's place on a row, so a row has no way to hide it again.
+    if (name === 'a Song Row') {
+      await expect.element(hideCover).not.toBeInTheDocument();
+      return;
+    }
+    await hideCover.click();
     await expect.element(showCover()).toBeInTheDocument();
   });
 

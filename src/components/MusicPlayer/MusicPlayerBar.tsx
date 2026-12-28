@@ -30,12 +30,7 @@ import {
   MUSIC_PLAYER_Z_INDEX,
   PlayerTooltip,
 } from '~/components/MusicPlayer/MusicPlayerLayers';
-import {
-  dimmed,
-  PlayerCreator,
-  SongArt,
-  songCreatorHref,
-} from '~/components/MusicPlayer/MusicPlayerParts';
+import { dimmed, PlayerCreator, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { MusicNowPlayingSheet } from '~/components/MusicPlayer/MusicNowPlayingSheet';
 import {
   hoverSurface,
@@ -49,6 +44,8 @@ import {
   saveSongLabel,
   SongHeartIcon,
 } from '~/components/MusicPlayer/SaveSongToggle';
+import { PlayerSongArt } from '~/components/MusicPlayer/PlayerSongArt';
+import type { PlayerSongCover } from '~/server/services/post.service';
 import { useMusicPlayerCover } from '~/components/MusicPlayer/useMusicPlayerCover';
 import { useIsMobile } from '~/hooks/useIsMobile';
 import type { MusicTrack } from '~/store/music-player.store';
@@ -123,7 +120,12 @@ function CompactBar({ track }: { track: MusicTrack }) {
           onClick={() => setSheetOpen(true)}
           className="flex min-w-0 flex-1 items-center gap-3 text-left"
         >
-          <SongArt url={cover?.url} width={40} iconSize={20} className="size-10 rounded-lg" />
+          <PlayerSongArt
+            cover={cover ?? undefined}
+            width={40}
+            iconSize={20}
+            className="size-10 rounded-lg"
+          />
           <span className="flex min-w-0 flex-1 flex-col gap-px">
             <span
               className={clsx(
@@ -200,7 +202,7 @@ function CompactBar({ track }: { track: MusicTrack }) {
       <MusicNowPlayingSheet
         track={track}
         accent={accent}
-        coverUrl={cover?.url}
+        cover={cover ?? undefined}
         opened={sheetOpen}
         onClose={closeSheet}
       />
@@ -262,7 +264,7 @@ function Bar({ track }: { track: MusicTrack }) {
         <IconArrowsDiagonalMinimize2 size={18} />
       </IconButton>
       <SongDetailLink track={track} className="shrink-0">
-        <Cover url={cover?.url} accent={accent} playing={playing} />
+        <Cover cover={cover ?? undefined} accent={accent} playing={playing} />
       </SongDetailLink>
       <div className="flex w-[120px] shrink-0 flex-col gap-0.5 lg:w-[200px]">
         <SongDetailLink
@@ -354,11 +356,11 @@ function Wash({ accent, playing }: { accent: MusicAccent; playing: boolean }) {
 }
 
 function Cover({
-  url,
+  cover,
   accent,
   playing,
 }: {
-  url?: string;
+  cover?: PlayerSongCover;
   accent: MusicAccent | null;
   playing: boolean;
 }) {
@@ -369,7 +371,7 @@ function Cover({
     : undefined;
   return (
     <div className="shrink-0 rounded-xl" style={{ boxShadow: glow }}>
-      <SongArt url={url} width={48} iconSize={22} className="size-12 rounded-xl" />
+      <PlayerSongArt cover={cover} width={48} iconSize={22} className="size-12 rounded-xl" />
     </div>
   );
 }

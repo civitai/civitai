@@ -96,14 +96,7 @@ export const SongRow = memo(function SongRow({
                   />
                 )}
                 {toggle && (
-                  <div
-                    className={clsx(
-                      'absolute flex',
-                      shown ? 'right-0.5 top-0.5' : 'inset-0 items-center justify-center'
-                    )}
-                  >
-                    {toggle}
-                  </div>
+                  <div className="absolute inset-0 flex items-center justify-center">{toggle}</div>
                 )}
               </div>
               <div className="col-start-2 row-start-1 flex min-w-0 items-center gap-1.5 sm:col-start-3">

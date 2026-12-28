@@ -66,10 +66,15 @@ Where people find songs:
 
 Song Cards, Song Rows and the Rising tiles show moderators and the song's owner the song's own level
 (`SongLevelBadge`); a click opens the song's rating dialog. Separately, a cover whose own level is one
-the viewer blurs (R or higher) is blurred for everyone (`SongCoverGuard`), whatever the song's level:
-the art shows "Cover rated" and a Show button, or on a row's thumbnail a centred eye in the play
-button's place. A Rising tile under 180px also hides play until the cover shows. Title, creator, stats and menu stay as they are. Songs in a model gallery still blur
+the viewer blurs (R or higher) is blurred for everyone (`CoverGuard`), whatever the song's level: the
+art shows "Cover rated" and a Show button, or on a row's thumbnail a centred eye in the play button's
+place, which gives way to play once the cover shows. A Rising tile under 180px also hides play until
+the cover shows. Title, creator, stats and menu stay as they are. Songs in a model gallery still blur
 whole, by the song's level.
+
+The player blurs the same covers (`PlayerSongArt`) on the bar, in Up next, minimized and in the
+phone's Now playing sheet. Only the sheet has a Show button; elsewhere the art sits inside a link or
+play button, or is a thumbnail. A cover shown in one place is shown everywhere until the page reloads.
 
 Playing a song from a list starts it with `playFromList` and the list's songs loaded at that moment,
 in display order, so Up next shows the ones after it as "Next from <name>". A page loaded afterwards

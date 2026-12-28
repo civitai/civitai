@@ -266,6 +266,7 @@ function BlurToggle({
   sfwClassName?: string;
   nsfwClassName?: string;
   alwaysVisible?: boolean;
+  title?: string;
 }) {
   const currentUser = useCurrentUser();
   const { safe, show, browsingLevel, imageId, key, nsfw, userId, isSong, imageFlag, needsReview } =
