@@ -162,7 +162,8 @@ const KEPT_BY_REMOVE = sql<boolean>`(NOT COALESCE("metadata" ? ${KEPT_HIDE_MARKE
 
 /** Listed on any CsamReport, sent or not. */
 const ON_CSAM_REPORT = sql<boolean>`${sql.raw(csamReportListsImageSql('"Image".id'))}`;
-/** The owner is the subject or the second account of any CsamReport, sent or not. */
+/** The owner is the subject or the second account of any CsamReport, sent or not: `ownerReportedText`,
+ *  which takes no quoted table name. */
 const OWNER_ON_CSAM_REPORT = sql<boolean>`EXISTS (SELECT 1 FROM "CsamReport" cr
   WHERE cr."userId" = "Image"."userId" OR cr."details" ->> 'secondaryUserId' = "Image"."userId"::text)`;
 /** Under the review flag, removed by a moderator and not dismissed. A dismissed image is left alone:

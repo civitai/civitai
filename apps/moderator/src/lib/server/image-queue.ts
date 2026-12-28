@@ -762,7 +762,6 @@ export const imageQueueActions = {
     return { success: true, imageId };
   },
 
-  // Puts back one removed image. Gated like `dismissFlag`, and held to the CSAM review grant.
   restoreFlagged: async ({ request, locals, params }) => {
     if (params.slug !== FLAG_KEPT_THROUGH_BLOCK || !holdsCsamReview(locals.user))
       return fail(403, { error: 'Not available here.' });

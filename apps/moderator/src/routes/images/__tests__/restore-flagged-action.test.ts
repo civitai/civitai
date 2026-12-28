@@ -1,21 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ImageModeration from '$lib/server/image-moderation.service';
-import type * as HeldMedia from '$lib/server/held-media';
 
 /** Every image queue posts to the same `[slug]` route, so the action itself refuses any other queue. */
 
-const { restoreFromCsamQueue, holdsCsamReview } = vi.hoisted(() => ({
-  restoreFromCsamQueue: vi.fn(),
-  holdsCsamReview: vi.fn(),
-}));
+const { restoreFromCsamQueue } = vi.hoisted(() => ({ restoreFromCsamQueue: vi.fn() }));
 
 vi.mock('$lib/server/db', () => ({ dbRead: {}, dbWrite: {} }));
 // Pulls in `$app/server`, which only resolves inside a SvelteKit build.
 vi.mock('$lib/server/user-actions.service', () => ({ setImageFlag: vi.fn() }));
-vi.mock('$lib/server/held-media', async (importOriginal) => ({
-  ...(await importOriginal<typeof HeldMedia>()),
-  holdsCsamReview,
-}));
 vi.mock('$lib/server/image-moderation.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageModeration>()),
   restoreFromCsamQueue,
@@ -23,23 +15,25 @@ vi.mock('$lib/server/image-moderation.service', async (importOriginal) => ({
 
 const { actions } = await import('../[slug]/+page.server');
 const { CsamRestoreRefusedError } = await import('$lib/server/image-moderation.service');
+const { applyGrants } = await import('$lib/server/access');
 
 const restore = (
   slug: string,
-  fields: Record<string, string> = { imageId: '52', version: '901' }
+  fields: Record<string, string> = { imageId: '52', version: '901' },
+  roles = ['test-review']
 ) => {
   const form = new FormData();
   for (const [k, v] of Object.entries(fields)) form.set(k, v);
   return actions.restoreFlagged({
     request: { formData: async () => form },
-    locals: { user: { id: 7, roles: ['moderator:admin'] } },
+    locals: { user: { id: 7, roles } },
     params: { slug },
   } as never);
 };
 
 beforeEach(() => {
   vi.resetAllMocks();
-  holdsCsamReview.mockReturnValue(true);
+  applyGrants({ '/images/csam': ['test-review'], '/images/minor': ['test-queue'] });
 });
 
 describe('restoreFlagged', () => {
@@ -59,9 +53,7 @@ describe('restoreFlagged', () => {
   });
 
   it('refuses a moderator without the review grant', async () => {
-    holdsCsamReview.mockReturnValue(false);
-
-    expect(await restore('csam')).toMatchObject({ status: 403 });
+    expect(await restore('csam', undefined, ['test-queue'])).toMatchObject({ status: 403 });
     expect(restoreFromCsamQueue).not.toHaveBeenCalled();
   });
 
