@@ -4,6 +4,7 @@ import type { CasePartyRole } from './cases-tables';
 import { caseClocks } from './case-clocks';
 import { casesDb, type CasesDb } from './cases.db';
 import type { FilingAlertKind } from './filing-alert';
+import { NO_ADDRESS } from './no-address';
 import {
   checkIntakeValues,
   isEmail,
@@ -39,13 +40,16 @@ export const isMinorFlagged = (values: IntakeValues) => values[MINOR_FIELD] === 
 const CONTACT_IDS = new Set(['name', 'email', 'contact', 'address', 'phone']);
 
 /**
- * Where the receipt goes: the form's email field, else a free-text `contact` that is an email address.
+ * Where the receipt goes: the form's email field or, on a form without one, a `contact` that is an
+ * email address.
  * Null files the case without one, for a person to contact by hand.
  */
 function submitterAddress(def: ProcessDefinition, values: IntakeValues) {
   const field =
     def.fields.find((f) => f.kind === 'email' && typeof values[f.id] === 'string') ??
-    def.fields.find((f) => f.id === 'contact');
+    (def.fields.some((f) => f.kind === 'email')
+      ? undefined
+      : def.fields.find((f) => f.id === 'contact'));
   const value = field && values[field.id];
   return isEmail(value) ? value.trim() : null;
 }
@@ -189,6 +193,16 @@ export async function fileIntakeCase(
         }),
       })
       .execute();
+    // With the case, not after it: this event is what marks the case for contact by hand.
+    if (!address)
+      await tx
+        .insertInto('case_event')
+        .values({
+          case_id: record.id,
+          type: 'receipt-unsent',
+          data: JSON.stringify({ reason: NO_ADDRESS }),
+        })
+        .execute();
     if (input.owedAlert)
       await tx
         .insertInto('case_event')
