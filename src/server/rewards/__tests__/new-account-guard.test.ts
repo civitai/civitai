@@ -3,8 +3,8 @@ import type * as PromClient from '~/server/prom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Automated new accounts farming engagement rewards right after signup. Driven through the real
-// reward definitions, so the wiring of each reward to the rule is under test too. The thresholds
-// these cases pin are the decision in PR #13017.
+// reward definitions, so the wiring of each reward to the rule is under test too. The rule and its
+// runtime-config thresholds are the decision in PR #13017; these cases inject their own values.
 
 type Transaction = { toAccountId: number; amount: number };
 
@@ -46,7 +46,12 @@ import { notifications } from '~/server/notifications/client';
 import { setRewardsEligibility } from '~/server/services/rewards-eligibility.service';
 import setRewardsEligibilityHandler from '~/server/api-routes/mod/set-rewards-eligibility';
 import { env } from '~/env/server';
+import {
+  invalidateSignupBurstConfig,
+  SIGNUP_BURST_CONFIG_KEY,
+} from '~/server/rewards/new-account-guard';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 const NOW = new Date('2026-06-15T12:00:00Z').getTime();
@@ -55,6 +60,15 @@ const HOUR = 60 * MINUTE;
 const USER = 7;
 const OTHER_USER = 99;
 const MODERATOR = 5;
+/** The test's own burst config; production's lives in the KeyValue row, not in the code. */
+const BURST = { images: 6, windowMs: 3 * MINUTE };
+
+/** Answers the signup burst's KeyValue row with `row` (null: no row), every other key with none. */
+const givenBurstConfig = (row: { value: unknown } | null) => {
+  dbMock.dbRead.keyValue.findUnique.mockImplementation(async (args: any) =>
+    args?.where?.key === SIGNUP_BURST_CONFIG_KEY ? row : null
+  );
+};
 
 type Account = { ageMs: number; eligibility?: 'Eligible' | 'Ineligible' | 'Protected' };
 const givenAccount = ({ ageMs, eligibility = 'Eligible' }: Account) => {
@@ -92,7 +106,8 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
   vi.clearAllMocks();
   invalidateRewardConfigCache();
-  dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null);
+  invalidateSignupBurstConfig();
+  givenBurstConfig({ value: BURST });
   vi.mocked(notifications.createNotification).mockImplementation(h.createNotification);
   dbMock.dbWrite.user.updateMany.mockClear();
   dbMock.dbWrite.user.updateMany.mockResolvedValue({ count: 1 });
@@ -102,7 +117,7 @@ beforeEach(() => {
   // it is handed, a repeat is "already awarded" (-1). The cap is not modelled.
   const granted = new Set<string>();
   redisMock.redis.eval.mockImplementation(async (script: string, opts: any) => {
-    if (script.includes("redis.call('SADD'")) return signupSAdd(opts.keys[0], opts.arguments[0]);
+    if (script.includes("redis.call('SADD'")) return signupSAdd(opts.keys[0], ...opts.arguments);
     const [hashField, cacheKey, award] = opts.arguments;
     if (granted.has(`${hashField}|${cacheKey}`)) return -1;
     granted.add(`${hashField}|${cacheKey}`);
@@ -128,16 +143,18 @@ afterEach(() => {
 });
 
 describe('signup reaction burst', () => {
-  it('pays the first 19 images in the first minutes and flags the account on the 20th, paying it nothing', async () => {
+  const N = BURST.images;
+
+  it('pays the images before the Nth in the window and flags the account on the Nth, paying it nothing', async () => {
     givenAccount({ ageMs: 1 * MINUTE });
 
-    await reactTimes(19);
-    expect(paid()).toEqual(Array(19).fill(2));
+    await reactTimes(N - 1);
+    expect(paid()).toEqual(Array(N - 1).fill(2));
     expect(flaggedIneligible()).toHaveLength(0);
 
     await react(2000);
 
-    expect(paid()).toHaveLength(19);
+    expect(paid()).toHaveLength(N - 1);
     expect(flaggedIneligible()).toHaveLength(1);
     // Conditional on the account still being Eligible: a moderator's Protected is never overridden.
     expect(flaggedIneligible()[0][0].where).toEqual({ id: USER, rewardsEligibility: 'Eligible' });
@@ -146,10 +163,19 @@ describe('signup reaction burst', () => {
     expect(dbMock.dbWrite.$executeRaw.mock.calls[0]).toContain(-1);
   });
 
+  it('expires the image set when the window ends, in seconds', async () => {
+    // 1m30.5s into the window: the set lives for the rest of it, rounded up to a whole second.
+    givenAccount({ ageMs: 90_500 });
+
+    await react(1);
+
+    expect(signupSAdd.mock.calls[0][2]).toBe('90');
+  });
+
   it('tells the user nothing when it flags the account', async () => {
     givenAccount({ ageMs: 1 * MINUTE });
 
-    await reactTimes(20);
+    await reactTimes(N);
 
     expect(flaggedIneligible()).toHaveLength(1);
     expect(h.createNotification).not.toHaveBeenCalled();
@@ -157,13 +183,14 @@ describe('signup reaction burst', () => {
 
   it('counts each image once, however many times it is reacted to', async () => {
     givenAccount({ ageMs: 1 * MINUTE });
+    const images = N - 1;
 
-    // 25 reactions on 5 images: toggling off and on, and a different emoji each time.
+    // Many reactions on fewer than N images: toggling off and on, and a different emoji each time.
     for (let round = 0; round < 5; round++)
-      for (let image = 1; image <= 5; image++) await react(image);
+      for (let image = 1; image <= images; image++) await react(image);
 
     expect(flaggedIneligible()).toHaveLength(0);
-    expect(paid()).toEqual([2, 2, 2, 2, 2]);
+    expect(paid()).toEqual(Array(images).fill(2));
   });
 
   it.each(['post', 'article', 'comment'] as const)(
@@ -171,33 +198,33 @@ describe('signup reaction burst', () => {
     async (type) => {
       givenAccount({ ageMs: 1 * MINUTE });
 
-      await reactTimes(25, type);
+      await reactTimes(N + 5, type);
 
       expect(flaggedIneligible()).toHaveLength(0);
-      expect(paid()).toEqual(Array(25).fill(2));
+      expect(paid()).toEqual(Array(N + 5).fill(2));
     }
   );
 
-  it.each([5 * MINUTE, 6 * MINUTE])(
-    'does not count images reacted to by an account %i ms old',
-    async (ageMs) => {
-      givenAccount({ ageMs });
+  it.each([
+    ['at the end of the window', BURST.windowMs],
+    ['past the window', BURST.windowMs + MINUTE],
+  ])('does not count images reacted to by an account %s', async (_label, ageMs) => {
+    givenAccount({ ageMs });
 
-      await reactTimes(25);
+    await reactTimes(N + 5);
 
-      expect(paid()).toEqual(Array(25).fill(2));
-      expect(flaggedIneligible()).toHaveLength(0);
-      expect(signupSAdd).not.toHaveBeenCalled();
-    }
-  );
+    expect(paid()).toEqual(Array(N + 5).fill(2));
+    expect(flaggedIneligible()).toHaveLength(0);
+    expect(signupSAdd).not.toHaveBeenCalled();
+  });
 
   it('never flags a Protected account', async () => {
     givenAccount({ ageMs: 1 * MINUTE, eligibility: 'Protected' });
 
-    await reactTimes(25);
+    await reactTimes(N + 5);
 
     expect(flaggedIneligible()).toHaveLength(0);
-    expect(paid()).toEqual(Array(25).fill(2));
+    expect(paid()).toEqual(Array(N + 5).fill(2));
   });
 
   it('pays, and runs nothing else, when the account turned Protected after it was cached', async () => {
@@ -205,9 +232,9 @@ describe('signup reaction burst', () => {
     dbMock.dbWrite.user.updateMany.mockResolvedValue({ count: 0 });
     dbMock.dbWrite.user.findUnique.mockResolvedValue({ rewardsEligibility: 'Protected' });
 
-    await reactTimes(21);
+    await reactTimes(N + 1);
 
-    expect(paid()).toEqual(Array(21).fill(2));
+    expect(paid()).toEqual(Array(N + 1).fill(2));
     expect(h.createNotification).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
   });
@@ -217,9 +244,9 @@ describe('signup reaction burst', () => {
     dbMock.dbWrite.user.updateMany.mockResolvedValue({ count: 0 });
     dbMock.dbWrite.user.findUnique.mockResolvedValue({ rewardsEligibility: 'Ineligible' });
 
-    await reactTimes(21);
+    await reactTimes(N + 1);
 
-    expect(paid()).toEqual(Array(19).fill(2));
+    expect(paid()).toEqual(Array(N - 1).fill(2));
     expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
   });
 
@@ -240,7 +267,7 @@ describe('signup reaction burst', () => {
     givenAccount({ ageMs: 1 * MINUTE });
 
     await react(999);
-    await reactTimes(20);
+    await reactTimes(N);
 
     expect(flaggedIneligible()).toHaveLength(1);
   });
@@ -249,10 +276,30 @@ describe('signup reaction burst', () => {
     givenAccount({ ageMs: 1 * MINUTE });
     signupSAdd.mockRejectedValue(new Error('redis down'));
 
-    await reactTimes(25);
+    await reactTimes(N + 5);
 
-    expect(paid()).toEqual(Array(25).fill(2));
+    expect(paid()).toEqual(Array(N + 5).fill(2));
     expect(flaggedIneligible()).toHaveLength(0);
+  });
+
+  const burstOffLogs = () =>
+    loggingMock.logToAxiom.mock.calls.filter(
+      ([row]: [{ message?: string }]) => row?.message === 'Signup burst rule is off'
+    );
+
+  it.each([
+    ['there is no config row', null],
+    ['the config row does not parse', { value: { images: N } }],
+  ])('is off, pays as usual and says so once, when %s', async (_label, row) => {
+    givenBurstConfig(row);
+    givenAccount({ ageMs: 1 * MINUTE });
+
+    await reactTimes(N + 5);
+
+    expect(paid()).toEqual(Array(N + 5).fill(2));
+    expect(flaggedIneligible()).toHaveLength(0);
+    expect(signupSAdd).not.toHaveBeenCalled();
+    expect(burstOffLogs()).toHaveLength(1);
   });
 });
 

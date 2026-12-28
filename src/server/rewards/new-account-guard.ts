@@ -1,18 +1,74 @@
-import { dbWrite } from '~/server/db/client';
+import { z } from 'zod';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { sAddWithExpireGe } from '~/server/redis/atomic';
 import { rewardAccountCache } from '~/server/redis/caches';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
 import { setRewardsEligibility } from '~/server/services/rewards-eligibility.service';
-
-/** A signup burst: SIGNUP_BURST_IMAGES distinct images within SIGNUP_BURST_WINDOW_MS of account creation. */
-export const SIGNUP_BURST_WINDOW_MS = 5 * 60 * 1000;
-export const SIGNUP_BURST_IMAGES = 20;
+import { createTtlMemo } from '~/server/utils/ttl-memoize';
 
 /**
- * Counts an image reaction toward the signup burst and, once the account has reacted to
- * `SIGNUP_BURST_IMAGES` distinct images inside its first minutes, makes it rewards-ineligible.
+ * The KeyValue row that configures the signup burst: `images` distinct images reacted to within
+ * `windowMs` of account creation. Kept out of the code on purpose. No row, or a row that does not
+ * parse, leaves the rule off.
+ */
+export const SIGNUP_BURST_CONFIG_KEY = 'rewards:signup-burst';
+const signupBurstSchema = z
+  .object({ images: z.number().int().min(2), windowMs: z.number().int().positive() })
+  .strict();
+export type SignupBurstConfig = z.infer<typeof signupBurstSchema>;
+
+type Loaded = { config: SignupBurstConfig } | { config: null; reason: string };
+async function loadSignupBurstConfig(): Promise<Loaded> {
+  const row = await dbRead.keyValue.findUnique({ where: { key: SIGNUP_BURST_CONFIG_KEY } });
+  if (!row) return { config: null, reason: 'no config row' };
+  const parsed = signupBurstSchema.safeParse(row.value);
+  return parsed.success
+    ? { config: parsed.data }
+    : { config: null, reason: 'malformed config row' };
+}
+const configMemo = createTtlMemo(loadSignupBurstConfig, 60 * 1000, () => Date.now());
+
+// The reason last logged for the rule being off, so it is logged once per change, not per reaction.
+let loggedOffReason: string | null = null;
+async function getSignupBurstConfig(): Promise<SignupBurstConfig | null> {
+  let loaded: Loaded;
+  let readError: unknown;
+  try {
+    loaded = await configMemo();
+  } catch (error) {
+    readError = error;
+    loaded = { config: null, reason: 'config read failed' };
+  }
+  if (loaded.config) {
+    loggedOffReason = null;
+    return loaded.config;
+  }
+  if (loaded.reason !== loggedOffReason) {
+    loggedOffReason = loaded.reason;
+    logToAxiom({
+      name: 'buzz-rewards',
+      type: 'warning',
+      message: 'Signup burst rule is off',
+      reason: loaded.reason,
+      key: SIGNUP_BURST_CONFIG_KEY,
+      ...safeError(readError),
+    });
+  }
+  return null;
+}
+
+/** For tests: forget the cached config and the last logged reason. */
+export function invalidateSignupBurstConfig() {
+  configMemo.clear();
+  loggedOffReason = null;
+}
+
+/**
+ * Counts an image reaction toward the signup burst and, once the account has reacted to the
+ * configured number of distinct images within the configured window after signup, makes it
+ * rewards-ineligible. Off, paying as usual, while `SIGNUP_BURST_CONFIG_KEY` is unset.
  * Returns whether to withhold this reaction's reward: true when this call, or a concurrent one,
  * flagged the account. An account already Ineligible in the cache returns false (the reward's own
  * eligibility check withholds it). Fails open when the burst counter's Redis call fails: the
@@ -20,9 +76,11 @@ export const SIGNUP_BURST_IMAGES = 20;
  * base.reward's fail-soft envelope skips this reaction's reward.
  */
 export async function recordSignupImageReaction(userId: number, imageId: number) {
+  const burst = await getSignupBurstConfig();
+  if (!burst) return false;
   const account = (await rewardAccountCache.fetch([userId]))[userId];
   if (!account || account.rewardsEligibility !== 'Eligible') return false;
-  const windowEndsAt = account.createdAt + SIGNUP_BURST_WINDOW_MS;
+  const windowEndsAt = account.createdAt + burst.windowMs;
   const now = Date.now();
   if (now >= windowEndsAt) return false;
 
@@ -42,7 +100,7 @@ export async function recordSignupImageReaction(userId: number, imageId: number)
     });
     return false;
   }
-  if (images < SIGNUP_BURST_IMAGES) return false;
+  if (images < burst.images) return false;
 
   const flagged = await setRewardsEligibility({
     userId,
