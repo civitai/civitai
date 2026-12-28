@@ -4,7 +4,7 @@
   import * as Card from '@civitai/ui/components/ui/card/index.js';
   import { Switch } from '@civitai/ui/components/ui/switch/index.js';
   import { toast } from '@civitai/ui/components/ui/sonner/index.js';
-  import SettingRow from './SettingRow.svelte';
+  import SettingRow from '$lib/components/config/SettingRow.svelte';
 
   let { on }: { on: boolean } = $props();
 

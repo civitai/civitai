@@ -19,6 +19,8 @@
     "./generation-license": "./src/generation-license.ts",
     "./clickhouse-ip-filters": "./src/clickhouse-ip-filters.ts",
     "./clickup-url": "./src/clickup-url.ts",
+    "./civbot": "./src/civbot.ts",
+    "./civbot-knowledge": "./src/civbot-knowledge.ts",
     "./lazy": "./src/lazy.ts",
     "./marketplace-categories": "./src/marketplace-categories.ts",
     "./log-window-cap": "./src/log-window-cap.ts",

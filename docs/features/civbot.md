@@ -1,0 +1,62 @@
+# CivBot
+
+**Status:** in progress (2026-12-22). This lands with the CivBot replacement PR (civitai/civitai#12534). The PR stays a draft until CivBot can publish models, post images, generate and train. It ships with the Flipt flag `civbot` off, and launch is turning that flag on.
+
+CivBot is the site's own assistant: `<civitai-chat>` in the help menu and on `/support`. It answers from the knowledge store and acts on the site through tools that pages register. Moderators control it from the moderator app at `/civbot`.
+
+## What moderators control
+
+### Capabilities (`/civbot/capabilities`)
+
+Five switches are stored as one JSON value in Postgres `KeyValue['civbot:capabilities']`. The schema, the parser and the tool map live in `packages/civitai-shared/src/civbot.ts`.
+
+| Switch | When off |
+|---|---|
+| **CivBot** (the brake) | The token route refuses to mint for non-moderators, opening the chat shows "CivBot is off right now", and an open chat closes on its next refresh. Only an explicit `false` pulls it: a missing row leaves CivBot on. |
+| **Posting images** | `start_post` and `fill_post_draft` are not offered, and calls to them are refused. |
+| **Generation** | `open_generator` is not offered. Orchestrator `run_step` / `run_workflow` calls whose steps make media are refused. |
+| **Training** | Orchestrator calls with a training step (`training`, `imageResourceTraining`) are refused. |
+| **Publishing models** | No tools yet. |
+
+A capability with no tools is shown to moderators as "No tools yet" and is never shown to users. A missing or unreadable capability counts as off.
+
+How the switches are enforced:
+- The chat (`src/components/Assistant/CivBotChat.tsx`) reads them through `system.getCivBotSettings`. That procedure has a 60s server cache, and the chat refetches it every 60s while open, so a change reaches open chats within about 2 minutes.
+- Tools whose capability is off are filtered out of what the chat is given.
+- `beforeToolCall` refuses any call by the latest values, using `civBotToolDecision`. For orchestrator jobs it checks every step's type: a type on neither the training list nor the generation list runs only when both are on.
+- The model is told which capabilities are off, so it says so instead of trying.
+- The empty chat shows a strip of what CivBot can do, each capability on or off.
+- **Moderators keep every capability.** For them, the strip marks an off one "off for users".
+
+**What the switches are not:** a spend control. The chat's token carries `ai:write:budgeted`, so the user's consent and daily Buzz cap bound spend. A modified client can call the orchestrator directly. Web search and microphone transcription aren't covered by any switch.
+
+Every save is a compare-and-set on the row, and keys a newer version stored are kept. Each save is audited in `ModActivity` (`CivBotSettings` / `civbot.settings.update`).
+
+### Knowledge and personas (`/civbot/knowledge`, `/civbot/personas`)
+
+The knowledge store is a Git repository of Markdown files: `documents/{id}.md` and `personas/{id}.md`, plus `personas/{id}/{host}.md` for a per-site prompt. Civitai's registry serves it as the `knowledge.civitai.com` namespace within about a minute of a commit to `main`. CivBot reads it from the browser: search, documents and personas.
+
+The moderator app edits the repository through the GitHub API:
+- Each save is one commit on `main`, made with the file's blob sha, so a file changed by someone else is caught instead of overwritten.
+- Paths are built on the server from the file kind and an id matching `^[a-z0-9][a-z0-9-]*$`, never taken from the client.
+- Documents need `civbot.knowledge.edit`. Personas and site prompts need `civbot.personas.edit`, because a persona is the system prompt of an agent that acts and spends.
+- Removing a document is how moderators take it away from CivBot. Every file has a history, and "Restore this version" shows a diff before it commits, which is also the undo for a bad edit.
+- After every save, a live check polls the registry until it serves the saved version: the same title, body, sites and link, or nothing after a delete. It then searches each site and reports where the document is found against where it should be.
+- The front matter is written and read by `packages/civitai-shared/src/civbot.ts`, with JSON-quoted values as the existing files use. A file that doesn't parse, or breaks the store's rules, is flagged as invalid in the list.
+
+Configuration (a deployment without it shows "not configured"). There is no staging copy of the store: wherever this is set, a save is a live edit.
+- `CIVBOT_KNOWLEDGE_REPO`: the repository as `owner/name`.
+- Auth, one of:
+  - a GitHub App installed on that repository alone: `CIVBOT_KNOWLEDGE_GITHUB_APP_ID`, `CIVBOT_KNOWLEDGE_GITHUB_APP_PRIVATE_KEY`, `CIVBOT_KNOWLEDGE_GITHUB_INSTALLATION_ID`. It wins when both are set.
+  - `CIVBOT_KNOWLEDGE_GITHUB_TOKEN`: a token that can write to the repository, such as a fine-grained token scoped to it, or `gh auth token` for a developer working locally.
+- `CIVBOT_KNOWLEDGE_REGISTRY_URL`: optional; defaults to `https://registry-exp.civitai.com`.
+
+**The store is not behind the flag.** Other chat apps already read it, so a save on these pages is a live edit from the day the page ships.
+
+## Adding a tool
+
+A page registers a tool with `useSiteTool` (`src/components/Assistant/webmcp.ts`). The tool's `name` must be a key of `CIVBOT_TOOLS` in `packages/civitai-shared/src/civbot.ts`, which records the capability that gates it, or `null` for a read-only tool. A tool missing from that map fails typecheck.
+
+## Access
+
+The pages are reachable only once granted on `/admin` (`/civbot/*` page grants), along with the three permissions above. Until then only `moderator:admin` sees them.

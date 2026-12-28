@@ -20,7 +20,7 @@ import {
   getLastConfigChange,
   type ConfigChange,
   type SaveOutcome,
-} from './config-audit';
+} from '../config-audit';
 import { countInquisitorQueue } from './inquisitor.service';
 
 /** One audit stream for the one key: `ModActivity` rows with this entity pair, newest first. */

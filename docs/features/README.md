@@ -14,6 +14,7 @@ Operational runbooks, security reviews, incident handoffs and content-policy rec
 | Holiday Tree Farm (December event) | [docs/features/holiday-tree-farm.md](holiday-tree-farm.md) |
 | Version showcase (per-site carousel, community images, covers) | [docs/features/version-showcase.md](version-showcase.md) |
 | Text Scan (LLM moderation of user text) | [docs/features/text-scan.md](text-scan.md) |
+| CivBot (site assistant: capability switches, knowledge and personas) | [docs/features/civbot.md](civbot.md) |
 | Moderator app: Model Flags (appeals, flagged, file matches) | [docs/features/moderator-model-flags.md](moderator-model-flags.md) |
 | CSAM text holds queue (moderator app) | [docs/features/text-scan-csam-holds.md](text-scan-csam-holds.md) |
 | Pending deletes (deletes a child-safety case keeps) | [docs/features/pending-deletes.md](pending-deletes.md) |

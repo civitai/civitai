@@ -1,6 +1,6 @@
 <script lang="ts" generics="T">
   import * as Collapsible from '@civitai/ui/components/ui/collapsible/index.js';
-  import type { ConfigChange } from '$lib/server/knights/config-audit';
+  import type { ConfigChange } from '$lib/server/config-audit';
 
   let {
     lastChange,

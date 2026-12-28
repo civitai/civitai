@@ -20,6 +20,7 @@ const scope = () => oauthScopeBitsFor([...CIVBOT_SCOPES]);
  */
 export async function enableCivBot(userId: number, clientId: string): Promise<void> {
   const wanted = scope();
+  // primary: decides whether the write below is needed, so it must see the latest consent.
   const existing = await dbWrite.oauthConsent.findUnique({
     where: { userId_clientId: { userId, clientId } },
     select: { scope: true },

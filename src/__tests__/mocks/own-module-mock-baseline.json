@@ -390,7 +390,6 @@
   "src/components/Article/__tests__/article-cover-hat.render.test.ts": 4,
   "src/components/Article/__tests__/article-edit-event-card.render.test.ts": 5,
   "src/components/Assistant/FloatingHelpMenu.browser.test.tsx": 7,
-  "src/components/Assistant/useAssistantAvailable.browser.test.tsx": 4,
   "src/components/AssociatedModels/AssociateModels.browser.test.tsx": 3,
   "src/components/AutocompleteSearch/AutocompleteSearch.imageSubmit.browser.test.tsx": 7,
   "src/components/AutocompleteSearch/renderItems/images.browser.test.tsx": 2,

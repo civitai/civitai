@@ -30,7 +30,6 @@ vi.mock('~/components/IsClient/IsClient', () => ({
 vi.mock('~/components/Assistant/AssistantChat', () => ({
   AssistantChat: () => <div data-testid="assistant-chat">chat</div>,
 }));
-vi.mock('~/components/Assistant/SiteAssistantTools', () => ({ SiteAssistantTools: () => null }));
 vi.mock('~/components/Feedback/FeedbackDrawer', () => ({
   default: () => <div data-testid="feedback-drawer">drawer</div>,
 }));

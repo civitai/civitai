@@ -18,7 +18,7 @@
     id: string;
     label: string;
     description: string;
-    /** Null for a row with no Knights default (it is always saved). */
+    /** Null for a row with no built-in default (it is always saved). */
     custom?: boolean | null;
     /** The built-in default as the control shows it, e.g. "5%", read on the badge. */
     defaultValue?: string;
@@ -34,7 +34,7 @@
   const tip = $derived(
     custom
       ? 'Saved on this page.'
-      : (defaultHint ?? "Knights' built-in default, used while nothing is saved here.")
+      : (defaultHint ?? 'The built-in default, used while nothing is saved here.')
   );
 </script>
 

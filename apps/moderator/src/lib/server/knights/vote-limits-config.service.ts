@@ -16,7 +16,7 @@ import {
   getLastConfigChange,
   type ConfigChange,
   type SaveOutcome,
-} from './config-audit';
+} from '../config-audit';
 
 /**
  * The page owns the three vote limits; every other stored field, the abuse scan's included, is carried over on save. No

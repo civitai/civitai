@@ -1,4 +1,5 @@
 import { escapeHtml } from '@civitai/shared/html-escape';
+import { basicInline, renderMarkdownBlocks } from '../markdown';
 import type { TurnSource } from './types';
 
 // The assistant's answer as the moderator reads it. Client-safe and dependency-free: the answer is
@@ -23,18 +24,15 @@ export function unverifiedCitations(answer: string, known: Iterable<string>): st
 const safeHref = (href: string) => /^\/[a-z0-9/_?=&%.,:-]*$/i.test(href) && !href.startsWith('//');
 
 function inline(text: string, sources: Map<string, TurnSource>): string {
-  return escapeHtml(text)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(CITATION, (whole, kind: string, id: string) => {
-      const ref = `${kind}:${id}`;
-      const source = sources.get(ref);
-      if (source && safeHref(source.href))
-        return `<a class="cite" href="${escapeHtml(
-          source.href
-        )}" target="_blank" rel="noopener">${ref}</a>`;
-      return `<span class="cite-unverified" title="No tool returned this record in this chat">${ref}?</span>`;
-    });
+  return basicInline(text).replace(CITATION, (whole, kind: string, id: string) => {
+    const ref = `${kind}:${id}`;
+    const source = sources.get(ref);
+    if (source && safeHref(source.href))
+      return `<a class="cite" href="${escapeHtml(
+        source.href
+      )}" target="_blank" rel="noopener">${ref}</a>`;
+    return `<span class="cite-unverified" title="No tool returned this record in this chat">${ref}?</span>`;
+  });
 }
 
 /**
@@ -45,69 +43,5 @@ function inline(text: string, sources: Map<string, TurnSource>): string {
  */
 export function renderAnswer(answer: string, sources: TurnSource[]): string {
   const byRef = new Map(sources.map((s) => [s.ref, s]));
-  const out: string[] = [];
-  const open: {
-    list: { tag: 'ul' | 'ol'; items: string[] } | null;
-    paragraph: string[];
-    fence: string[] | null;
-  } = { list: null, paragraph: [], fence: null };
-
-  const flushParagraph = () => {
-    if (open.paragraph.length)
-      out.push(`<p>${open.paragraph.map((l) => inline(l, byRef)).join('<br>')}</p>`);
-    open.paragraph = [];
-  };
-  const flushList = () => {
-    const list = open.list;
-    if (list)
-      out.push(`<${list.tag}>${list.items.map((i) => `<li>${i}</li>`).join('')}</${list.tag}>`);
-    open.list = null;
-  };
-  const flushFence = () => {
-    if (open.fence) out.push(`<pre><code>${escapeHtml(open.fence.join('\n'))}</code></pre>`);
-    open.fence = null;
-  };
-
-  for (const raw of answer.replace(/\r\n/g, '\n').split('\n')) {
-    const line = raw.trimEnd();
-    if (/^\s*```/.test(line)) {
-      if (open.fence) flushFence();
-      else {
-        flushParagraph();
-        flushList();
-        open.fence = [];
-      }
-      continue;
-    }
-    if (open.fence) {
-      open.fence.push(line);
-      continue;
-    }
-    const bullet = /^\s*[-*]\s+(.*)$/.exec(line);
-    const numbered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
-    const heading = /^#{1,4}\s+(.*)$/.exec(line);
-    if (!line.trim()) {
-      flushParagraph();
-      flushList();
-    } else if (heading) {
-      flushParagraph();
-      flushList();
-      out.push(`<h4>${inline(heading[1], byRef)}</h4>`);
-    } else if (bullet || numbered) {
-      flushParagraph();
-      const tag = bullet ? 'ul' : 'ol';
-      if (open.list?.tag !== tag) {
-        flushList();
-        open.list = { tag, items: [] };
-      }
-      open.list.items.push(inline((bullet ?? numbered)![1], byRef));
-    } else {
-      flushList();
-      open.paragraph.push(line);
-    }
-  }
-  flushFence();
-  flushParagraph();
-  flushList();
-  return out.join('');
+  return renderMarkdownBlocks(answer, (line) => inline(line, byRef));
 }

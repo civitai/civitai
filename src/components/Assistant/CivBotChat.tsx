@@ -1,8 +1,22 @@
 import type { FC, ReactNode, Ref } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/router';
-import { Alert, Button, Center, Loader, Stack, Text } from '@mantine/core';
-import type { ChatToolCallsMode, CivitaiChat } from '@civitai/components-chat/civitai-chat';
+import { Alert, Badge, Button, Center, Group, Loader, Stack, Text } from '@mantine/core';
+import type {
+  ChatTool,
+  ChatToolCallsMode,
+  CivitaiChat,
+} from '@civitai/components-chat/civitai-chat';
+import {
+  CIVBOT_CAPABILITIES,
+  CIVBOT_CAPABILITIES_WITH_TOOLS,
+  CIVBOT_CAPABILITY_LABELS,
+  CIVBOT_TOOLS,
+  civBotOffInstructions,
+  civBotToolDecision,
+  type CivBotCapability,
+  type CivBotToolName,
+} from '@civitai/shared/civbot';
 import {
   AssistantTokenError,
   createAssistantTokenProvider,
@@ -14,6 +28,7 @@ import {
   relatedQuestions,
   speakingAs,
 } from '~/components/Assistant/knowledge';
+import { CIVBOT_CHAT_MODEL } from '@civitai/shared/civbot-knowledge';
 import { usePageSuggestions } from '~/components/Assistant/suggestions';
 import { useSiteTools } from '~/components/Assistant/webmcp';
 import {
@@ -24,6 +39,30 @@ import {
 import type { UserAssistantPersonality } from '~/server/schema/user.schema';
 import classes from '~/components/Apps/AppAssistant/AppAssistant.module.scss';
 import { isDev } from '~/env/other';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { trpc } from '~/utils/trpc';
+
+const ALL_OFF = Object.fromEntries(CIVBOT_CAPABILITIES.map((key) => [key, false])) as Record<
+  CivBotCapability,
+  boolean
+>;
+const ALL_ON = Object.fromEntries(CIVBOT_CAPABILITIES.map((key) => [key, true])) as Record<
+  CivBotCapability,
+  boolean
+>;
+
+/** The page's tools CivBot may use with these capabilities on. */
+function allowedTools(
+  tools: Record<string, ChatTool>,
+  capabilities: Record<CivBotCapability, boolean>
+) {
+  return Object.fromEntries(
+    Object.entries(tools).filter(([name]) => {
+      const capability = CIVBOT_TOOLS[name as CivBotToolName];
+      return !capability || capabilities[capability];
+    })
+  );
+}
 
 const ChatTag = 'civitai-chat' as unknown as FC<{
   ref: Ref<HTMLElement>;
@@ -37,7 +76,7 @@ const ChatTag = 'civitai-chat' as unknown as FC<{
 
 // App Assistant narrows these for its own page, and the chat's configuration is page-wide and never reset.
 const CIVBOT_CHAT_CONFIG = {
-  model: 'civitai/qwen3.8',
+  model: CIVBOT_CHAT_MODEL,
   models: [],
   modelsOnly: false,
   maxSteps: 10,
@@ -64,7 +103,20 @@ function pageSubject(): string {
 export function CivBotChat({ personality }: { personality: UserAssistantPersonality }) {
   const ref = useRef<HTMLElement>(null);
   const tokens = useMemo(() => createAssistantTokenProvider({ route: CIVBOT_TOKEN_ROUTE }), []);
-  const [state, setState] = useState<'checking' | 'off' | 'on' | 'failed'>('checking');
+  const [state, setState] = useState<'checking' | 'off' | 'on' | 'failed' | 'disabled'>('checking');
+  const isModerator = !!useCurrentUser()?.isModerator;
+  // Refetched while the chat is open, so a switch a moderator flips reaches open chats within minutes.
+  const settingsQuery = trpc.system.getCivBotSettings.useQuery(undefined, {
+    refetchInterval: 60_000,
+    retry: 1,
+  });
+  const settings = settingsQuery.data;
+  // Moderators keep every capability so they can test one before users get it; while the switches are
+  // loading or unreadable, users get none.
+  const capabilities = isModerator ? ALL_ON : settings?.capabilities ?? ALL_OFF;
+  const capabilitiesRef = useRef(capabilities);
+  capabilitiesRef.current = capabilities;
+  const brakePulled = !isModerator && settings?.enabled === false;
   const [ready, setReady] = useState(false);
   const site = useMemo(siteHost, []);
   const siteTools = useSiteTools();
@@ -81,6 +133,8 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
         setState(
           error instanceof AssistantTokenError && error.code === 'consent_required'
             ? 'off'
+            : error instanceof AssistantTokenError && error.code === 'civbot_off'
+            ? 'disabled'
             : 'failed'
         )
     );
@@ -108,7 +162,8 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
       // Set after upgrade: a property assigned before would shadow the element's accessor.
       const el = ref.current as CivitaiChat;
       el.systemPrompt = (rules: string) => speakingAs(voice, rules);
-      el.instructions = knowledgeInstructions(site);
+      // Read on every call, so a switch turned off reaches a chat that is already open.
+      el.beforeToolCall = (name, input) => civBotToolDecision(name, input, capabilitiesRef.current);
       setQuestions(voice.questions);
       // Posting goes through the page's own editor (`start_post`), not the site MCP's post card.
       el.mcp = { site: false };
@@ -150,10 +205,24 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
     ];
   }, [ready, pageSuggestions, questions, related, page]);
 
+  const userCapabilities = settings?.capabilities ?? ALL_OFF;
   useEffect(() => {
     if (!ready || !ref.current) return;
-    (ref.current as CivitaiChat).tools = { ...siteTools, ...knowledgeTools(site) };
-  }, [ready, siteTools, site]);
+    const el = ref.current as CivitaiChat;
+    el.tools = { ...allowedTools(siteTools, capabilities), ...knowledgeTools(site) };
+    el.instructions = [knowledgeInstructions(site), civBotOffInstructions(capabilities)]
+      .filter(Boolean)
+      .join('\n\n');
+  }, [ready, siteTools, site, capabilities]);
+
+  if (state === 'disabled' || brakePulled)
+    return (
+      <Center h="100%" p="md">
+        <Text ta="center" size="sm">
+          CivBot is off right now. Please try again later.
+        </Text>
+      </Center>
+    );
 
   if (state === 'failed')
     return (
@@ -188,6 +257,24 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
 
   return (
     <div className="relative flex h-full min-h-0 flex-col">
+      {CIVBOT_CAPABILITIES_WITH_TOOLS.length > 0 && (
+        <Group gap={4} px="xs" py={4} aria-label="What CivBot can do">
+          {CIVBOT_CAPABILITIES_WITH_TOOLS.map((capability) => {
+            const on = userCapabilities[capability];
+            return (
+              <Badge
+                key={capability}
+                size="xs"
+                variant="light"
+                color={on ? 'green' : isModerator ? 'yellow' : 'gray'}
+              >
+                {CIVBOT_CAPABILITY_LABELS[capability]}:{' '}
+                {on ? 'on' : isModerator ? 'off for users' : 'off'}
+              </Badge>
+            );
+          })}
+        </Group>
+      )}
       {!ready && (
         <Center className="absolute inset-0">
           <Loader size="sm" />

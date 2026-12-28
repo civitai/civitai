@@ -1,7 +1,7 @@
 <script lang="ts">
   import ConfigEditor from './ConfigEditor.svelte';
   import { changeSummary } from './config-draft';
-  import RecentChanges from './RecentChanges.svelte';
+  import RecentChanges from '$lib/components/config/RecentChanges.svelte';
   import StatusStrip from './StatusStrip.svelte';
   import TagReviewSwitch from './TagReviewSwitch.svelte';
   import VoteLimitsSection from './VoteLimitsSection.svelte';

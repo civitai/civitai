@@ -4,14 +4,14 @@
   import { Separator } from '@civitai/ui/components/ui/separator/index.js';
   import { toast } from '@civitai/ui/components/ui/sonner/index.js';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
-  import type { ConfigChange } from '$lib/server/knights/config-audit';
+  import type { ConfigChange } from '$lib/server/config-audit';
   import type { VoteLimitsSettings } from '$lib/server/knights/vote-limits-config.service';
   import { editable } from './editable.svelte';
   import NumberInput from './NumberInput.svelte';
   import { postForResult } from './post-action';
-  import RecentChanges from './RecentChanges.svelte';
+  import RecentChanges from '$lib/components/config/RecentChanges.svelte';
   import SaveActions from './SaveActions.svelte';
-  import SettingRow from './SettingRow.svelte';
+  import SettingRow from '$lib/components/config/SettingRow.svelte';
   import {
     changedLimitLabels,
     LIMIT_KEYS,

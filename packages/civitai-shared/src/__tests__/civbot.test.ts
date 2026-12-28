@@ -1,0 +1,120 @@
+import { describe, expect, it } from 'vitest';
+import {
+  civBotToolDecision,
+  knowledgePath,
+  parseCivBotSettings,
+  readKnowledgeDocument,
+  serializeCivBotSettings,
+  writeKnowledgeDocument,
+  type CivBotCapability,
+} from '../civbot';
+
+const caps = (on: CivBotCapability[]) =>
+  ({
+    posting: on.includes('posting'),
+    modelCreation: on.includes('modelCreation'),
+    generation: on.includes('generation'),
+    training: on.includes('training'),
+  } as Record<CivBotCapability, boolean>);
+
+describe('civBotToolDecision', () => {
+  it('gates training apart from generation in orchestrator jobs', () => {
+    const generationOnly = caps(['generation']);
+    expect(civBotToolDecision('run_step', { stepType: 'imageGen' }, generationOnly)).toEqual({
+      allow: true,
+    });
+    expect(civBotToolDecision('run_step', { stepType: 'training' }, generationOnly)).toHaveProperty(
+      'refuse'
+    );
+    expect(
+      civBotToolDecision('run_step', { stepType: 'videoGen' }, caps(['training']))
+    ).toHaveProperty('refuse');
+  });
+
+  it('checks every step of a workflow, not just the last', () => {
+    const input = { steps: [{ $type: 'training' }, { $type: 'imageGen' }] };
+    expect(civBotToolDecision('run_workflow', input, caps(['generation']))).toHaveProperty(
+      'refuse'
+    );
+    expect(civBotToolDecision('run_workflow', input, caps(['generation', 'training']))).toEqual({
+      allow: true,
+    });
+  });
+
+  it('runs a step type on neither list only when generation and training are both on', () => {
+    const input = { stepType: 'someNewStep' };
+    expect(civBotToolDecision('run_step', input, caps(['generation']))).toHaveProperty('refuse');
+    expect(civBotToolDecision('run_step', input, caps(['generation', 'training']))).toEqual({
+      allow: true,
+    });
+  });
+
+  it('gates page tools by their capability and passes read-only and unknown tools', () => {
+    expect(civBotToolDecision('start_post', { files: [] }, caps([]))).toHaveProperty('refuse');
+    expect(civBotToolDecision('start_post', { files: [] }, caps(['posting']))).toEqual({
+      allow: true,
+    });
+    expect(civBotToolDecision('get_current_page', {}, caps([]))).toEqual({ allow: true });
+    expect(civBotToolDecision('search_knowledge', {}, caps([]))).toEqual({ allow: true });
+  });
+});
+
+describe('CivBot settings', () => {
+  it('reads a missing row as CivBot on with every capability off', () => {
+    expect(parseCivBotSettings(undefined)).toEqual({ enabled: true, capabilities: caps([]) });
+    expect(parseCivBotSettings({ civbot: false, posting: 'true' })).toEqual({
+      enabled: false,
+      capabilities: caps([]),
+    });
+  });
+
+  it('keeps keys a newer version stored when an older one saves', () => {
+    const stored = { civbot: true, posting: false, futureCapability: true };
+    const saved = serializeCivBotSettings(
+      { enabled: true, capabilities: caps(['posting']) },
+      stored
+    );
+    expect(saved).toMatchObject({ futureCapability: true, posting: true });
+  });
+});
+
+describe('knowledge files', () => {
+  it('writes a document the parser reads back unchanged, quotes and unknown hosts included', () => {
+    const document = {
+      title: 'What is "Copy Job ID"?',
+      sites: ['civitai.red', 'comfy.civitai.com'],
+      url: 'https://civitai.com/a, b',
+      tags: ['buzz, colors'],
+      body: 'Line one\n\n---\n\nLine two',
+    };
+    const read = readKnowledgeDocument(writeKnowledgeDocument(document));
+    expect(read).toEqual({
+      ok: true,
+      document: { ...document, source: undefined, fetched: undefined },
+    });
+  });
+
+  it('reads the README plain style: unquoted values and lists', () => {
+    const read = readKnowledgeDocument(
+      '---\ntitle: What can I use Blue Buzz for?\nsites: [civitai.red, comfy.civitai.com]\n---\n\nBlue Buzz pays.\n'
+    );
+    expect(read).toMatchObject({
+      ok: true,
+      document: {
+        title: 'What can I use Blue Buzz for?',
+        sites: ['civitai.red', 'comfy.civitai.com'],
+      },
+    });
+  });
+
+  it('builds paths only from a checked id', () => {
+    expect(knowledgePath('document', 'what-is-buzz-1a2b3c4d')).toBe(
+      'documents/what-is-buzz-1a2b3c4d.md'
+    );
+    expect(knowledgePath('document', '../personas/civbot')).toBeNull();
+    expect(knowledgePath('personaSite', 'civbot', 'evil.com')).toBeNull();
+    expect(knowledgePath('personaSite', 'civbot', 'civitai.red')).toBe(
+      'personas/civbot/civitai.red.md'
+    );
+  });
+});

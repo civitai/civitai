@@ -1,9 +1,11 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import type { ChatTool } from '@civitai/components-chat/civitai-chat';
+import type { CivBotToolName } from '@civitai/shared/civbot';
 
 /** A tool the page offers to an agent: WebMCP's `ToolManagerTool` (https://webmachinelearning.github.io/webmcp/). */
 export interface SiteTool {
-  name: string;
+  /** One of `CIVBOT_TOOLS`, which says the capability a moderator can switch it off with. */
+  name: CivBotToolName;
   naturalLanguageProperties: {
     title?: string;
     description: string;
