@@ -3,7 +3,11 @@ import { IconPlayerPauseFilled, IconPlayerPlayFilled } from '@tabler/icons-react
 import clsx from 'clsx';
 import type { CSSProperties } from 'react';
 import { useState } from 'react';
-import { ViewerBrowsingLevelScope } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import {
+  useBrowsingLevelContext,
+  ViewerBrowsingLevelScope,
+} from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { isBlurredLevel } from '~/components/ImageGuard/image-guard-level';
 import { Tooltip } from '~/components/MantineOverlays';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { GuardedSongArt } from '~/components/Music/GuardedSongArt';
@@ -12,11 +16,17 @@ import { SongLyrics } from '~/components/Music/SongDetail/SongLyrics';
 import { hasSungLines } from '~/components/Music/SongDetail/song-lyrics';
 import { ACCENT_FILL, musicAccentVars } from '~/components/MusicPlayer/music-accent';
 import { useMoreFromCreator } from '~/components/Music/SongDetail/useMoreFromCreator';
-import { accentAt, Equalizer, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
+import {
+  accentAt,
+  Equalizer,
+  SongArt,
+  songCreatorHref,
+} from '~/components/MusicPlayer/MusicPlayerParts';
 import type { SongImage } from '~/components/MusicPlayer/PostSong';
 import { playSongWithCreatorList, songTrack } from '~/components/MusicPlayer/PostSong';
 import { useMusicPlayerCover } from '~/components/MusicPlayer/useMusicPlayerCover';
 import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
+import { useImageStore } from '~/store/image.store';
 import { formatPlaybackTime } from '~/utils/audio-player';
 import { trpc } from '~/utils/trpc';
 import { UNTITLED_SONG } from '~/components/Music/song-card.constants';
@@ -53,6 +63,15 @@ function SongDetailStageContent({ image, revealed }: { image: SongImage; reveale
   const track = songTrack(image);
   const title = track.title || UNTITLED_SONG;
   const { cover, accent } = useMusicPlayerCover(image.id);
+  const { blurLevels } = useBrowsingLevelContext();
+  const { nsfwLevel } = useImageStore({ id: image.id, nsfwLevel: image.nsfwLevel });
+  // The viewer chose to show this blurred song, so its cover doesn't ask again.
+  const songShown = revealed && !!nsfwLevel && isBlurredLevel(nsfwLevel, blurLevels);
+  const art = {
+    width: 400,
+    iconSize: 72,
+    className: 'size-full rounded-2xl @[728px]/song-stage:rounded-3xl',
+  };
   const moreFrom = useMoreFromCreator(image, { enabled: revealed });
   const {
     data: lyrics,
@@ -99,14 +118,12 @@ function SongDetailStageContent({ image, revealed }: { image: SongImage; reveale
             )}
             style={{ boxShadow: `0 20px 60px ${accentAt(40)}` }}
           >
-            {/* Unrevealed, the header's eye shows the song and its cover together. */}
-            <GuardedSongArt
-              cover={cover ?? undefined}
-              explain={revealed}
-              width={400}
-              iconSize={72}
-              className="size-full rounded-2xl @[728px]/song-stage:rounded-3xl"
-            />
+            {songShown ? (
+              <SongArt url={cover?.url} {...art} />
+            ) : (
+              // Unrevealed, the song's own Show also shows its cover.
+              <GuardedSongArt cover={cover ?? undefined} explain={revealed} {...art} />
+            )}
             {revealed && cover && <SongCoverLevelBadge cover={cover} />}
             {isCurrent && (
               <span className="absolute bottom-3.5 left-3.5 flex items-center gap-2 rounded-[18px] bg-[#141517CC] px-3 py-[7px] text-xs font-semibold">

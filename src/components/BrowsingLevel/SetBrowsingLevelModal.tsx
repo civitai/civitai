@@ -19,7 +19,7 @@ import type { NsfwLevel } from '~/server/common/enums';
 import { BrowsingLevelBadge } from '~/components/BrowsingLevel/BrowsingLevelBadge';
 import { PopConfirm } from '~/components/PopConfirm/PopConfirm';
 
-/** What a moderator's rating does; an owner's or member's click votes and locks nothing. */
+/** What a moderator's rating does, shown to moderators only. */
 const MODERATOR_EFFECT: Partial<Record<RatingSubject, string>> = {
   song: "Rates the whole song and locks it. Later scans and cover ratings won't change it. To rate only the artwork, use the cover badge on the song page.",
   cover:

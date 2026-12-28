@@ -7,6 +7,7 @@ import { SongListProviders } from '~/components/Music/FeedSongList';
 import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import { RisingSection } from '~/components/Music/MusicLandingSections';
+import type { ConnectProps } from '~/components/ImageGuard/ImageGuard2';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { SongCard } from '~/components/Music/SongCard';
 import { SongDetailStage } from '~/components/Music/SongDetail/SongDetailStage';
@@ -211,10 +212,11 @@ describe.each(surfaces)('%s', (name, surface) => {
 
 // The song's page guards the whole song by its own level, so its eye is a different image's toggle.
 describe('a cover on a row and on its song page', () => {
-  const rowAndPage = (song: ImagesInfiniteModel) => (
+  // Opened from a profile or a post, the page's guard is keyed by that instead of the song.
+  const rowAndPage = (song: ImagesInfiniteModel, connect: ConnectProps = {}) => (
     <>
       <SongRow data={song} index={0} />
-      <ImageGuard2 image={song} explain={false}>
+      <ImageGuard2 image={song} explain={false} {...connect}>
         {(show) => (
           <div style={{ width: 900, height: 600 }}>
             <ImageGuard2.BlurToggle />
@@ -244,5 +246,33 @@ describe('a cover on a row and on its song page', () => {
     await pageEye('Show content').click();
     await expect.element(showCover()).not.toBeInTheDocument();
     await expect.element(blurredArt()).not.toBeInTheDocument();
+  });
+
+  test('so does a page opened from a profile, and hiding the song hides both again', async () => {
+    await renderSong(
+      (song) => rowAndPage(song, { connectType: 'user', connectId: `artist-${song.id}` }),
+      mature
+    );
+    await pageEye('Show content').click();
+    await expect.element(showCover()).not.toBeInTheDocument();
+    await expect.element(blurredArt()).not.toBeInTheDocument();
+
+    await pageEye('Hide content').click();
+    await expect.element(showCover()).toBeInTheDocument();
+  });
+
+  test('a card can hide a cover that showing the song revealed', async () => {
+    await renderSong(
+      (song) => (
+        <>
+          <SongCard data={song} height={340} />
+          {rowAndPage(song)}
+        </>
+      ),
+      mature
+    );
+    await pageEye('Show content').click();
+    await page.getByRole('button', { name: 'Hide cover' }).click();
+    await expect.element(showCover().first()).toBeInTheDocument();
   });
 });

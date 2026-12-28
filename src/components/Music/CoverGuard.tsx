@@ -36,7 +36,7 @@ export function CoverGuard({
   children: (guard: CoverGuardState) => ReactElement;
 }) {
   const { blurLevels } = useBrowsingLevelContext();
-  // The live level: a moderator's rating, or its rollback, reaches the store and not always the covers read.
+  // The store, not `cover.nsfwLevel`: a moderator's rating, or its rollback, may reach only the store.
   const { nsfwLevel } = useImageStore(cover ?? NO_COVER);
   if (!cover || !isBlurredLevel(nsfwLevel, blurLevels))
     return children({ shown: true, blurredArt: null, toggle: null });

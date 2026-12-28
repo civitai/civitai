@@ -39,6 +39,7 @@ export type SongImage = {
   id: number;
   url: string;
   metadata?: unknown;
+  nsfwLevel?: number;
   user: SongCreator;
 };
 

@@ -281,7 +281,7 @@ function BlurToggle({
     useImageGuardContext();
 
   const toggle = (event: React.MouseEvent<HTMLElement, MouseEvent>) =>
-    toggleShow({ event, isAuthed: !!currentUser, key, imageId, show });
+    toggleShow({ event, isAuthed: !!currentUser, key, imageId, show, isSong });
 
   const handleBrowsingLevelClick = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -393,12 +393,14 @@ function toggleShow({
   key,
   imageId,
   show,
+  isSong,
 }: {
   event: React.MouseEvent<HTMLElement, MouseEvent>;
   isAuthed: boolean;
   key: string | null;
   imageId: number;
   show: boolean;
+  isSong: boolean;
 }) {
   event.preventDefault();
   event.stopPropagation();
@@ -420,8 +422,9 @@ function toggleShow({
   }
 
   if (!hasHitLimit) {
-    if (key) useShowConnectionStore.setState((state) => ({ [key]: !state[key] }));
-    else useShowImagesStore.setState(() => ({ [imageId]: !show }));
+    if (key) useShowConnectionStore.setState(() => ({ [key]: !show }));
+    // A song's cover follows the song's own id (`revealedWithId`), whatever key its page opened with.
+    if (!key || isSong) useShowImagesStore.setState(() => ({ [imageId]: !show }));
   }
 
   // increment unauthed user toggle count

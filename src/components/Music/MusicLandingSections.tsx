@@ -252,7 +252,7 @@ function RisingTile({
                 className={clsx(
                   'pointer-events-auto focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100',
                   playing ? 'opacity-100' : 'opacity-0',
-                  // A narrower tile has no room for it beside the blurred cover's Show button.
+                  // Under 180px the play button doesn't fit beside the blurred cover's Show button.
                   !shown && '@max-[180px]:hidden'
                 )}
               />

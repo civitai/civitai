@@ -1012,17 +1012,19 @@ describe('a cover the viewer blurs', () => {
     await expect.element(button('Minimize player')).not.toBeInTheDocument();
     await expect.poll(blurred).toBe(1);
     await expect.element(button('Show cover')).not.toBeInTheDocument();
+    await expect.element(button('Show')).not.toBeInTheDocument();
     expect(failedCovers).toEqual([]);
   });
 
   test("the bar's eye shows it without opening the song, then goes", async () => {
     await renderPlayer();
-    const path = window.location.pathname;
+    const pushState = vi.spyOn(window.history, 'pushState');
     await button('Show cover').click();
     await expect.poll(blurred).toBe(0);
     await expect.poll(() => failedCovers.length).toBeGreaterThan(0);
     await expect.element(page.getByRole('button', { name: /cover$/ })).not.toBeInTheDocument();
-    expect(window.location.pathname).toBe(path);
+    expect(pushState).not.toHaveBeenCalled();
+    pushState.mockRestore();
   });
 
   test("a queued song's eye shows its cover without playing it or closing Up next", async () => {
@@ -1047,7 +1049,7 @@ describe('a cover the viewer blurs', () => {
     await renderPlayer();
     await button('Show cover').click();
     await expect.poll(blurred).toBe(0);
-    await expect.element(page.getByRole('dialog', { name: 'Now playing' })).not.toBeInTheDocument();
+    await expect.element(button('Open now playing')).toHaveAttribute('aria-expanded', 'false');
   });
 
   test('on a phone, Show in the open player shows it on the bar too', async () => {
