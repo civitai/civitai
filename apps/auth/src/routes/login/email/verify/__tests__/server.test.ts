@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ findOrCreateUserByEmail: vi.fn(), establishSession: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  findOrCreateUserByEmail: vi.fn(),
+  establishSession: vi.fn(),
+  userExistsByEmail: vi.fn(),
+  isManagedCaptchaRequired: vi.fn(),
+}));
 
 vi.mock('$lib/server/db/db', () => ({ db: {} }));
 vi.mock('$lib/server/redis', () => ({ getRedis: () => null }));
@@ -12,10 +17,14 @@ vi.mock('$lib/server/auth/users', () => {
   class SystemAccountSignInError extends Error {}
   return {
     findOrCreateUserByEmail: mocks.findOrCreateUserByEmail,
+    userExistsByEmail: mocks.userExistsByEmail,
     NoAccountForEmailError,
     SystemAccountSignInError,
   };
 });
+vi.mock('$lib/server/auth/captcha', () => ({
+  isManagedCaptchaRequired: mocks.isManagedCaptchaRequired,
+}));
 vi.mock('$lib/server/auth/session', () => ({ establishSession: mocks.establishSession }));
 vi.mock('$lib/server/oauth/first-party', () => ({
   buildPostLoginOriginCheck: vi.fn(async () => () => false),
@@ -46,6 +55,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.findOrCreateUserByEmail.mockResolvedValue({ id: 1 });
   mocks.establishSession.mockResolvedValue(undefined);
+  mocks.userExistsByEmail.mockResolvedValue(false);
+  mocks.isManagedCaptchaRequired.mockReturnValue(false);
 });
 
 describe('magic-link landing', () => {
@@ -76,6 +87,33 @@ describe('magic-link landing', () => {
     const result = await visit('"new"@ok.test');
 
     expect(result).toMatchObject({ status: 302, location: '/login?error=Verification' });
+  });
+});
+
+describe('magic-link landing when new accounts must pass the managed captcha', () => {
+  beforeEach(() => mocks.isManagedCaptchaRequired.mockReturnValue(true));
+
+  it('sends a new address to the captcha step without creating its account', async () => {
+    const result = await visit('new@ok.test');
+
+    expect(result).toMatchObject({
+      status: 302,
+      location: '/login/email/confirm?token=t&email=new%40ok.test',
+    });
+    expect(mocks.findOrCreateUserByEmail).not.toHaveBeenCalled();
+    expect(mocks.establishSession).not.toHaveBeenCalled();
+  });
+
+  it('signs an address that already has an account straight in', async () => {
+    mocks.userExistsByEmail.mockResolvedValue(true);
+
+    await visit('ada@ok.test');
+
+    expect(mocks.findOrCreateUserByEmail).toHaveBeenCalledWith('ada@ok.test', {
+      allowCreate: true,
+      lastMethod: null,
+    });
+    expect(mocks.establishSession).toHaveBeenCalledTimes(1);
   });
 });
 

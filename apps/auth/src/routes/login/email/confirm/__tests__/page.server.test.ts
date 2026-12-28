@@ -1,0 +1,145 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// The real captcha module against a fake Cloudflare: a token verifies only with the secret of the
+// widget that issued it, which is what makes an invisible-widget token useless where managed is required.
+vi.mock('$app/environment', () => ({ dev: false }));
+
+const mocks = vi.hoisted(() => ({
+  consumeVerificationToken: vi.fn(),
+  findOrCreateUserByEmail: vi.fn(),
+  establishSession: vi.fn(),
+}));
+
+vi.mock('$lib/server/db/db', () => ({ db: {} }));
+vi.mock('$lib/server/redis', () => ({ getRedis: () => null }));
+vi.mock('$lib/server/axiom', () => ({
+  logToAxiom: async () => undefined,
+  logAxiomError: async () => undefined,
+  safeError: (e: unknown) => ({ message: String(e) }),
+}));
+vi.mock('$lib/server/auth/email-tokens', () => ({
+  consumeVerificationToken: mocks.consumeVerificationToken,
+}));
+vi.mock('$lib/server/auth/users', () => {
+  class NoAccountForEmailError extends Error {}
+  class SystemAccountSignInError extends Error {}
+  return {
+    findOrCreateUserByEmail: mocks.findOrCreateUserByEmail,
+    NoAccountForEmailError,
+    SystemAccountSignInError,
+  };
+});
+vi.mock('$lib/server/auth/session', () => ({ establishSession: mocks.establishSession }));
+vi.mock('$lib/server/oauth/first-party', () => ({
+  buildPostLoginOriginCheck: vi.fn(async () => () => false),
+}));
+
+import { actions } from '../+page.server';
+
+const SECRET = { invisible: 'invisible-secret', managed: 'managed-secret' };
+const ISSUED_BY: Record<string, string> = {
+  'invisible-widget-token': SECRET.invisible,
+  'managed-widget-token': SECRET.managed,
+};
+
+const siteverify = vi.fn(async (_url: string, init: RequestInit) => {
+  const { secret, response } = JSON.parse(String(init.body));
+  return new Response(
+    JSON.stringify({
+      success: ISSUED_BY[response] === secret,
+      hostname: 'auth.civitai.com',
+      action: 'login',
+    })
+  );
+});
+
+async function submit(fields: Record<string, string>) {
+  const form = new FormData();
+  form.set('token', 'link-token');
+  form.set('email', 'new@ok.test');
+  form.set('returnUrl', '/');
+  for (const [name, value] of Object.entries(fields)) form.set(name, value);
+  try {
+    return await actions.default({
+      request: new Request('https://auth.civitai.com/login/email/confirm', {
+        method: 'POST',
+        body: form,
+      }),
+      url: new URL('https://auth.civitai.com/login/email/confirm'),
+      cookies: { get: vi.fn(), set: vi.fn() },
+    } as never);
+  } catch (e) {
+    return e as { status: number; location: string };
+  }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  process.env.ORIGIN = 'https://auth.civitai.com';
+  process.env.CF_INVISIBLE_TURNSTILE_SECRET = SECRET.invisible;
+  process.env.CF_INVISIBLE_TURNSTILE_SITEKEY = 'invisible-sitekey';
+  process.env.CF_MANAGED_TURNSTILE_SECRET = SECRET.managed;
+  process.env.CF_MANAGED_TURNSTILE_SITEKEY = 'managed-sitekey';
+  vi.stubGlobal('fetch', siteverify);
+  mocks.consumeVerificationToken.mockResolvedValue(true);
+  mocks.findOrCreateUserByEmail.mockResolvedValue({ id: 1 });
+  mocks.establishSession.mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  for (const name of [
+    'ORIGIN',
+    'CF_INVISIBLE_TURNSTILE_SECRET',
+    'CF_INVISIBLE_TURNSTILE_SITEKEY',
+    'CF_MANAGED_TURNSTILE_SECRET',
+    'CF_MANAGED_TURNSTILE_SITEKEY',
+  ])
+    delete process.env[name];
+});
+
+describe('creating an account from a magic link', () => {
+  it('refuses a token from the invisible widget and creates nothing', async () => {
+    const result = await submit({ 'cf-turnstile-response': 'invisible-widget-token' });
+
+    expect(result).toMatchObject({ status: 400, data: { captcha: true } });
+    expect(mocks.findOrCreateUserByEmail).not.toHaveBeenCalled();
+  });
+
+  it('refuses a submit with no token', async () => {
+    const result = await submit({});
+
+    expect(result).toMatchObject({ status: 400, data: { captcha: true } });
+    expect(mocks.findOrCreateUserByEmail).not.toHaveBeenCalled();
+  });
+
+  it('creates the account and signs it in with a managed-widget token', async () => {
+    const result = await submit({ 'cf-turnstile-response': 'managed-widget-token' });
+
+    expect(result).toMatchObject({ status: 303, location: '/' });
+    expect(mocks.findOrCreateUserByEmail).toHaveBeenCalledWith('new@ok.test', {
+      allowCreate: true,
+      lastMethod: null,
+    });
+    expect(mocks.establishSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends a link that does not verify back to sign-in without checking the captcha', async () => {
+    mocks.consumeVerificationToken.mockResolvedValue(false);
+
+    const result = await submit({ 'cf-turnstile-response': 'managed-widget-token' });
+
+    expect(result).toMatchObject({ status: 303, location: '/login?error=Verification' });
+    expect(siteverify).not.toHaveBeenCalled();
+    expect(mocks.findOrCreateUserByEmail).not.toHaveBeenCalled();
+  });
+
+  it('creates the account without a captcha when the managed widget is not configured', async () => {
+    delete process.env.CF_MANAGED_TURNSTILE_SECRET;
+
+    const result = await submit({});
+
+    expect(result).toMatchObject({ status: 303, location: '/' });
+    expect(mocks.findOrCreateUserByEmail).toHaveBeenCalledTimes(1);
+  });
+});

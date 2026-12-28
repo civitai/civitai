@@ -80,6 +80,12 @@ export function captchaManagedSiteKey(): string | undefined {
   return env.CF_MANAGED_TURNSTILE_SITEKEY || (devCaptcha() ? TEST_MANAGED_SITEKEY : undefined);
 }
 
+/** Whether a new email account must solve the managed widget before it is created. Off when either
+ *  widget is unconfigured, so dev and partial configs create accounts as before. */
+export function isManagedCaptchaRequired(): boolean {
+  return isCaptchaEnabled() && !!captchaManagedSiteKey();
+}
+
 /** The verify secret for a given widget mode, with the CF dummy-pass secret as the dev default. */
 function secretFor(mode: CaptchaMode): string | undefined {
   const real =
