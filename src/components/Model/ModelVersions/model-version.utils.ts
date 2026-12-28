@@ -1,3 +1,4 @@
+import { isPaidAccessActive } from '@civitai/buzz';
 import dayjs from '~/shared/utils/dayjs';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { EntityAccessPermission } from '~/server/common/enums';
@@ -100,9 +101,12 @@ export const useModelVersionPermission = ({
     { enabled: !!modelVersionId && !onHand }
   );
   const modelVersion: ModelVersionPermissionData | undefined = onHand ?? fetched;
+  const paidAccess = modelVersion?.paidAccess;
+  const isEarlyAccess = !!paidAccess && isPaidAccessActive(paidAccess);
+  // Disabled without a live gate; a disabled query is not loading, so nothing waits on it.
   const { data: entities, isLoading: isLoadingAccess } = trpc.common.getEntityAccess.useQuery(
     modelVersionAccessInput(modelVersionId as number),
-    { enabled: !!modelVersion }
+    { enabled: !!modelVersion && isEarlyAccess }
   );
   const currentUser = useCurrentUser();
 
@@ -121,14 +125,10 @@ export const useModelVersionPermission = ({
   }
 
   const [access] = entities ?? [];
-  const paidAccess = modelVersion?.paidAccess;
   const paidAccessTerms = paidAccess?.terms as ModelVersionTerms | undefined;
   const hasBoughtGeneration =
     !!access?.hasAccess &&
     ((access.permissions ?? 0) & EntityAccessPermission.EarlyAccessGeneration) !== 0;
-  // Active gate ⇔ permanent (endsAt null) or the timed window is still open.
-  const isEarlyAccess =
-    !!paidAccess && (paidAccess.endsAt == null || paidAccess.endsAt > new Date());
   const isOwnerOrMod =
     modelVersion?.model?.user?.id === currentUser?.id || currentUser?.isModerator;
   const isDownloadable =

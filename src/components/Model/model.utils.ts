@@ -477,15 +477,21 @@ const SHOWCASE_PAGE_SIZE = 50;
 export const useModelShowcaseCollection = ({
   modelId,
   withModels = true,
+  enabled = true,
 }: {
   modelId: number;
   /** False reads only the collection: its models are a feed load, so fetch them where shown. */
   withModels?: boolean;
+  /**
+   * False skips the request. The model page passes whether the model names a showcase collection
+   * (`meta.showcaseCollectionId`): without one the procedure answers null and nothing renders.
+   */
+  enabled?: boolean;
 }) => {
   const queryUtils = trpc.useUtils();
 
   const { data: showcase, isLoading: loadingCollection } =
-    trpc.model.getCollectionShowcase.useQuery({ id: modelId });
+    trpc.model.getCollectionShowcase.useQuery({ id: modelId }, { enabled });
 
   const {
     data,

@@ -172,10 +172,11 @@ async function run({
   };
 }
 
+// No `common.getEntityAccess`: `F.MODEL`'s versions have no paid-access gate, and it is prefetched
+// only behind a live one (`model-page-entity-access-prefetch.test.ts`).
 const FULL_SIGNED_IN = [
   'fetch model.getById',
   'prefetch blocks.listForModel',
-  'prefetch common.getEntityAccess',
   'prefetch hiddenPreferences.getHidden',
   'prefetch model.getCollectionShowcase',
   'prefetch resourceReview.getUserResourceReview',

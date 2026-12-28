@@ -9,6 +9,7 @@ import {
   loadModelPage,
   parse,
   pictures,
+  procedureQueries,
 } from './model-page-shell-hero.harness';
 
 /**
@@ -128,5 +129,115 @@ describe('model page — ssrModelShellHero shell', () => {
     await expect.poll(() => pictures(loadedPage.host)[0]?.getAttribute('src')).toContain(HERO_URL);
     // Control for `carouselImageRequests`: here the client does ask for the carousel.
     expect(carouselImageRequests(loadedPage.wire).length).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * Two of the page's client queries go out only when the page can read the answer: the viewer's
+ * `common.getEntityAccess` for a version behind a live paid-access gate (the permission hook reads
+ * it nowhere else), and `model.getCollectionShowcase` for a model that names a showcase collection
+ * (the procedure answers null otherwise, and the accordion needs the id). Neither is in the cache
+ * the server leaves here, so whatever the client asks for goes over the wire.
+ */
+describe('model page — client queries that cannot change the page are not sent', () => {
+  const SELECTED = F.VERSION_IDS[0];
+  const ACCESS_INPUT = { entityId: [SELECTED], entityType: 'ModelVersion' };
+
+  /** The fixture model with the selected version's paid-access gate and the model's meta set. */
+  const modelWith = ({
+    paidAccess,
+    meta,
+  }: {
+    paidAccess: { endsAt: Date | null } | null;
+    meta: Record<string, unknown>;
+  }) =>
+    ({
+      ...F.MODEL,
+      meta,
+      modelVersions: F.MODEL.modelVersions.map((v) =>
+        v.id === SELECTED
+          ? {
+              ...v,
+              paidAccess: paidAccess && {
+                ...paidAccess,
+                timeframeDays: 7,
+                terms: { download: { price: 500 }, generation: { price: 200, trialLimit: 0 } },
+                sale: null,
+              },
+            }
+          : v
+      ),
+    } as unknown as typeof F.MODEL);
+
+  /** The selected version's download links, rendered only once its access is not loading. */
+  const downloadLinks = (host: HTMLElement) =>
+    host.querySelectorAll(`a[href^="/api/download/models/${SELECTED}"]`).length;
+
+  test('an ungated version of a model with no showcase sends neither, and its download is not held', async () => {
+    const loadedPage = await load({ deferredSsr: false, initialMobile: false }, undefined, {
+      model: modelWith({ paidAccess: null, meta: {} }),
+    });
+
+    // Not a quiet window: the page has mounted, so each hook's query has its cache entry. A
+    // disabled one is idle with no data; an enabled one would be fetching or answered.
+    expect(procedureQueries(['common', 'getEntityAccess'])).toEqual([
+      {
+        input: ACCESS_INPUT,
+        status: 'pending',
+        fetchStatus: 'idle',
+        observers: expect.any(Number),
+      },
+    ]);
+    expect(procedureQueries(['model', 'getCollectionShowcase'])).toEqual([
+      {
+        input: { id: F.MODEL_ID },
+        status: 'pending',
+        fetchStatus: 'idle',
+        observers: expect.any(Number),
+      },
+    ]);
+    expect(procedureQueries(['common', 'getEntityAccess'])[0].observers).toBeGreaterThan(0);
+    expect(procedureQueries(['model', 'getCollectionShowcase'])[0].observers).toBeGreaterThan(0);
+    expect(loadedPage.wire.callsTo('common.getEntityAccess')).toEqual([]);
+    expect(loadedPage.wire.callsTo('model.getCollectionShowcase')).toEqual([]);
+
+    // A disabled query is not loading, so the download links (withheld while access loads) render.
+    // Invariant guard: before the gate they rendered too, once the access answer arrived.
+    await expect.poll(() => downloadLinks(loadedPage.host)).toBeGreaterThan(0);
+  });
+
+  test('an ended timed gate is no gate: entity access is not sent', async () => {
+    const loadedPage = await load({ deferredSsr: false, initialMobile: false }, undefined, {
+      model: modelWith({
+        paidAccess: { endsAt: new Date('2020-01-01T00:00:00.000Z') },
+        meta: {},
+      }),
+    });
+
+    expect(procedureQueries(['common', 'getEntityAccess'])).toEqual([
+      {
+        input: ACCESS_INPUT,
+        status: 'pending',
+        fetchStatus: 'idle',
+        observers: expect.any(Number),
+      },
+    ]);
+    expect(loadedPage.wire.callsTo('common.getEntityAccess')).toEqual([]);
+  });
+
+  test('a live gate and a showcase collection: both are sent, with the inputs the server prefetches', async () => {
+    const loadedPage = await load({ deferredSsr: false, initialMobile: false }, undefined, {
+      model: modelWith({ paidAccess: { endsAt: null }, meta: { showcaseCollectionId: 5501 } }),
+    });
+
+    await expect
+      .poll(() => loadedPage.wire.callsTo('common.getEntityAccess').map((c) => c.input))
+      // The client's links add the viewer's `authed` to the wire input.
+      .toContainEqual(expect.objectContaining(ACCESS_INPUT));
+    await expect
+      .poll(() => loadedPage.wire.callsTo('model.getCollectionShowcase').map((c) => c.input))
+      .toContainEqual(expect.objectContaining({ id: F.MODEL_ID }));
+    // The showcase accordion renders from the answer.
+    await expect.poll(() => loadedPage.host.textContent).toContain(F.SHOWCASE_COLLECTION_NAME);
   });
 });
