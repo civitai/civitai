@@ -639,8 +639,11 @@ async function formatExportBatch(
 ) {
   const missing = new Set<number>();
   for (const row of rows) {
-    for (const id of [row.fromAccountId, row.toAccountId])
-      if (id !== 0 && !usernames.has(id)) missing.add(id);
+    for (const [id, type] of [
+      [row.fromAccountId, row.fromAccountType],
+      [row.toAccountId, row.toAccountType],
+    ] as const)
+      if (id !== 0 && isUserAccount(type) && !usernames.has(id)) missing.add(id);
   }
   if (missing.size) {
     for (const user of await getUsers({ ids: [...missing] })) {
@@ -663,8 +666,8 @@ async function formatExportBatch(
         // Signed in `toSignedTransaction`; a folded workflow row carries its net here.
         row.amount,
         isDebit ? row.fromAccountType : row.toAccountType,
-        counterpartyName(row.fromAccountId, usernames.get(row.fromAccountId)),
-        counterpartyName(row.toAccountId, usernames.get(row.toAccountId)),
+        counterpartyName(row.fromAccountId, row.fromAccountType, usernames),
+        counterpartyName(row.toAccountId, row.toAccountType, usernames),
         row.description,
         entityUrl,
         redactTransactionCounterparty({ type, externalTransactionId: row.externalTransactionId })
@@ -718,9 +721,10 @@ export async function* streamUserBuzzTransactionsCsv({
   if (!started) yield header;
 }
 
-function counterpartyName(accountId: number, username?: string) {
+function counterpartyName(accountId: number, accountType: string, usernames: Map<number, string>) {
   if (accountId === 0) return 'Civitai';
-  return username ?? `User ${accountId}`;
+  if (!isUserAccount(accountType)) return '';
+  return usernames.get(accountId) ?? `User ${accountId}`;
 }
 
 export async function createBuzzTransaction(
