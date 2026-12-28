@@ -104,11 +104,11 @@ function readAgeVerdict({
   return { state: 'unknown', ...verdict };
 }
 
-function readFrameFlags(output: ImageScanningOutput): ScanFrameFlags {
+function readFrameFlags(output: ImageScanningOutput, age: AgeVerdict): ScanFrameFlags {
   const flags: ScanFrameFlags['flags'] = [];
   if (output.csam === true) flags.push('csam');
-  if (output.jointAgeClassification?.minorDetected === true) flags.push('minor');
-  if (output.jointAgeClassification?.childDetected === true) flags.push('child');
+  if (age.minor) flags.push('minor');
+  if (age.child) flags.push('child');
   const label = output.animeRecognition?.label?.trim().toLowerCase();
   return { flags, realistic: label ? label === 'real' : null };
 }
@@ -127,14 +127,15 @@ function readScan(output: ImageScanningOutput, workflowId: string): ImageScannin
     if (INGESTED_TAG_CATEGORIES.has(category)) tags[tag] = Math.max(score, tags[tag] ?? 0);
   }
 
+  const ageVerdict = readAgeVerdict(output);
   return {
     nsfwLevel: output.nsfwLevel,
     tags,
     csam: output.csam ?? null,
     ageDetections: jointAgeClassification?.detections ?? [],
     minorDetected: !!jointAgeClassification?.minorDetected,
-    ageFrames: [readAgeVerdict(output)],
-    flagFrames: [readFrameFlags(output)],
+    ageFrames: [ageVerdict],
+    flagFrames: [readFrameFlags(output, ageVerdict)],
     blockedReason: output.blockedReason || null,
     aiRecognition: output.aiRecognition,
     animeRecognition: output.animeRecognition,

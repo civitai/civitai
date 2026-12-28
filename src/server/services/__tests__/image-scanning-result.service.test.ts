@@ -174,7 +174,7 @@ describe('processImageScanningWorkflow', () => {
       prompt: 'a prompt',
       negativePrompt: undefined,
       ageFrames: expect.any(Array),
-      flagFrames: expect.any(Array),
+      flagFrames: [{ flags: [], realistic: null }],
       log: IMAGE_SCANNING_LOG,
     });
     // The caller's own outcome, whose `refused` decides park or drop.

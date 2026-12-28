@@ -465,7 +465,7 @@ export type MinorAuditDecision = {
   record: MinorDecision;
   tagRuleMinor: boolean;
   explicit?: MinorExplicitHit;
-  /** `applied`: the rule was on and no standing ruling stopped it. */
+  /** `applied`: a flag matched, the rule was on and no standing ruling stopped it. */
   realisticFlags?: RealisticFlagMatch & { applied: boolean };
 };
 

@@ -406,7 +406,7 @@ describe('below R, a minor tag routes to review on the tagger signal list', () =
 // Golden: the scan's minor outputs with both scan-review flags off, which no verdict or flag the scan
 // carries may change. To change the off path on purpose, write `results` over the fixture once and say why
 // in the PR; never hand-edit it.
-describe('with the age-verdict flag off, the scan decides as before', () => {
+describe('with both scan-review flags off, the scan decides as before', () => {
   const GOLDEN = path.join(__dirname, '__fixtures__', 'scan-minor-decision.golden.json');
   const SIGNAL = 'listed signal';
   const EXPLICIT_ONLY_ID = 124418;
@@ -706,6 +706,7 @@ describe('with the realistic-flag review on', () => {
       reviewKey: outcome.reviewKey,
       blockedFor: outcome.audit?.blockedFor,
       level: outcome.audit?.nsfwLevel,
+      checkedLevel: outcome.audit?.checkedLevel,
       recorded: outcome.audit?.minorDecision?.realisticFlags,
     };
   }
@@ -724,6 +725,7 @@ describe('with the realistic-flag review on', () => {
           reviewKey: 'minor',
           blockedFor: undefined,
           level,
+          checkedLevel: level,
           recorded: { flags: [flag], applied: true },
         });
     }
@@ -750,13 +752,25 @@ describe('with the realistic-flag review on', () => {
   });
 
   it("a prompt's keywords do not raise the rating it reads", async () => {
+    vi.mocked(dbMock.dbWrite.tag.findMany).mockImplementation((async ({
+      where,
+    }: {
+      where: { name: { in: string[] } };
+    }) =>
+      where.name.in.map((name, i) => ({
+        id: 900 + i,
+        name,
+        nsfwLevel: X,
+        type: 'Label',
+      }))) as never);
     expect(
       await decide({
         level: PG,
         flagFrames: [flagged(['minor'])],
         prompt: 'nude, sex, penis, vaginal',
       })
-    ).toMatchObject({ reviewKey: null, recorded: undefined });
+    ).toMatchObject({ checkedLevel: X, level: PG, reviewKey: null, recorded: undefined });
+    vi.mocked(dbMock.dbWrite.tag.findMany).mockReset();
   });
 
   it("reads a collection judge's minimum as the rating", async () => {
