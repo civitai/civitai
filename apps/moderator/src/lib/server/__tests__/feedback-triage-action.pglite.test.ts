@@ -22,6 +22,12 @@ import {
 const { dbHandle } = vi.hoisted(() => ({ dbHandle: { current: null as unknown } }));
 
 vi.mock('$env/dynamic/private', () => ({ env: {} }));
+// The acting moderator's own check is pinned in mod-actions/__tests__/moderator.pglite.test.ts; this
+// schema has no moderator columns.
+vi.mock('../mod-actions/moderator', () => ({
+  moderatorById: async (id: number) => ({ id, roles: [] }),
+  activeUserById: async () => undefined,
+}));
 vi.mock('../db', () => ({
   get dbRead() {
     if (!dbHandle.current) throw new Error('the pglite client was not installed for this test');

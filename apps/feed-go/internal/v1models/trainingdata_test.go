@@ -261,9 +261,9 @@ func TestWithListableTrainingData(t *testing.T) {
 		// No `files` key (removeEmpty dropped an empty list): the version as it is.
 		meta("id", int64(6003), "images", []any{}),
 	}, "tail", true)
-	out, err := d.withListableTrainingData(ctx, body, nodeAt(greenHost))
-	if err != nil {
-		t.Fatal(err)
+	out, omitted, err := d.withListableTrainingData(ctx, body, nodeAt(greenHost))
+	if err != nil || omitted {
+		t.Fatal(err, omitted)
 	}
 	got, _ := superjson.Plain(out)
 	want := `{"id":5001,"modelVersions":[{"id":6001,"files":[{"id":1,"type":"Model","visibility":"Public"},` +
@@ -286,7 +286,7 @@ func TestWithListableTrainingData(t *testing.T) {
 		{meta("id", int64(1)), `{"id":1,"modelVersions":[]}`},
 		{meta("modelVersions", nil, "id", int64(1)), `{"modelVersions":[],"id":1}`},
 	} {
-		out, err := d.withListableTrainingData(ctx, c.body, nodeAt(greenHost))
+		out, _, err := d.withListableTrainingData(ctx, c.body, nodeAt(greenHost))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -295,7 +295,7 @@ func TestWithListableTrainingData(t *testing.T) {
 		}
 	}
 	for _, b := range []superjson.Object{meta("modelVersions", "x"), meta("modelVersions", []any{"x"})} {
-		if _, err := d.withListableTrainingData(ctx, b, nodeAt(greenHost)); reason(err) != "v1-models-training-data" {
+		if _, _, err := d.withListableTrainingData(ctx, b, nodeAt(greenHost)); reason(err) != "v1-models-training-data" {
 			t.Errorf("%v: %v", b, err)
 		}
 	}

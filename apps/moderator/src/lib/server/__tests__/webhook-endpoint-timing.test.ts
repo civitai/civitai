@@ -12,11 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * the real `node:crypto` binding the module under test imports, not from a re-implementation: a model
  * of the loop written in the test file would go on passing after a `break` was added to production.
  *
- * Two classes are accepted everywhere (MOD_INBOUND_TOKEN and the scoped MOD_CASES_TOKEN), so the
- * property is observable: a loop that stopped at the first match would compare once when the FIRST class
- * matches and twice otherwise. The 'no early exit' block below is the case that tells the two loops apart;
- * its two controls only mean something beside it. On the tag write-back path KNIGHTS_TAG_REVIEW_TOKEN is a
- * third candidate (and is none elsewhere), which the scoped-path block pins the same way.
+ * The scopes are disjoint, so a request has one candidate and the count is 1 whichever class matches;
+ * the block below pins that, and the no-`break` loop stays for any future overlap.
  *
  * 🔴 EVERY FIXTURE SECRET BELOW IS THE SAME LENGTH. The loop checks length before calling
  * timingSafeEqual (that function throws on a length mismatch), so a shorter second secret would be
@@ -52,8 +49,8 @@ const SCOPED_PATH = '/api/mod/image-tag-moderate';
 
 function requestPresenting(token: string, path = '/api/mod/abuse-report') {
   const url = new URL(`https://moderator.civitai.com${path}`);
-  url.searchParams.set('token', token);
-  return { url, request: new Request(url, { method: 'POST' }) };
+  const headers = new Headers({ authorization: `Bearer ${token}` });
+  return { url, request: new Request(url, { method: 'POST', headers }) };
 }
 
 function setEnv(vars: {
@@ -141,36 +138,10 @@ describe('the token comparison loop', () => {
   });
 });
 
-describe('no early exit, with both classes configured', () => {
-  beforeEach(() => setEnv({ MOD_INBOUND_TOKEN: INBOUND_SECRET, MOD_CASES_TOKEN: CASES_SECRET }));
-
-  it('a match on the FIRST candidate STILL compares the second', () => {
-    // The discriminating case: a loop with a `break` answers 1 here and 2 in both controls below.
-    const result = authenticateWebhookToken(requestPresenting(INBOUND_SECRET));
-    expect(result).toEqual({ kind: 'authenticated', credential: 'MOD_INBOUND_TOKEN' });
-    expect(timingSafeEqualSpy).toHaveBeenCalledTimes(2);
-  });
-
-  it('CONTROL: a match on the LAST candidate compares both', () => {
-    const result = authenticateWebhookToken(requestPresenting(CASES_SECRET));
-    expect(result).toEqual({ kind: 'authenticated', credential: 'MOD_CASES_TOKEN' });
-    expect(timingSafeEqualSpy).toHaveBeenCalledTimes(2);
-  });
-
-  it('CONTROL: no match compares both', () => {
-    const result = authenticateWebhookToken(requestPresenting('wrong-secret-value-cccccc'));
-    expect(result.kind).toBe('refused');
-    expect(timingSafeEqualSpy).toHaveBeenCalledTimes(2);
-  });
-
-  it('a value shared by both variables resolves to the narrower scoped class', () => {
-    setEnv({ MOD_INBOUND_TOKEN: INBOUND_SECRET, MOD_CASES_TOKEN: INBOUND_SECRET });
-    const result = authenticateWebhookToken(requestPresenting(INBOUND_SECRET));
-    expect(result).toEqual({ kind: 'authenticated', credential: 'MOD_CASES_TOKEN' });
-  });
-});
-
-describe('the token comparison loop on the tag write-back path (three candidates)', () => {
+// Every credential's scope is disjoint from every other's (CREDENTIAL_SCOPE), so one request has at most
+// one candidate however many are configured: which credential matched cannot change how many comparisons
+// run. Pinned by counting them with every class configured.
+describe('one candidate per request, with several classes configured', () => {
   beforeEach(() =>
     setEnv({
       MOD_INBOUND_TOKEN: INBOUND_SECRET,
@@ -179,29 +150,28 @@ describe('the token comparison loop on the tag write-back path (three candidates
     })
   );
 
-  it('a match on the FIRST candidate STILL compares the other two', () => {
-    const result = authenticateWebhookToken(requestPresenting(INBOUND_SECRET, SCOPED_PATH));
-    expect(result).toEqual({ kind: 'authenticated', credential: 'MOD_INBOUND_TOKEN' });
-    expect(timingSafeEqualSpy).toHaveBeenCalledTimes(3);
+  it.each([
+    ['/api/mod/abuse-report', INBOUND_SECRET, 'MOD_INBOUND_TOKEN'],
+    ['/api/mod/case-intake', CASES_SECRET, 'MOD_CASES_TOKEN'],
+    [SCOPED_PATH, KNIGHTS_SECRET, 'KNIGHTS_TAG_REVIEW_TOKEN'],
+  ])('on %s a match compares once', (path, secret, credential) => {
+    const result = authenticateWebhookToken(requestPresenting(secret, path));
+    expect(result).toEqual({ kind: 'authenticated', credential });
+    expect(timingSafeEqualSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('CONTROL: a match on the LAST candidate compares all three', () => {
-    const result = authenticateWebhookToken(requestPresenting(KNIGHTS_SECRET, SCOPED_PATH));
-    expect(result).toEqual({ kind: 'authenticated', credential: 'KNIGHTS_TAG_REVIEW_TOKEN' });
-    expect(timingSafeEqualSpy).toHaveBeenCalledTimes(3);
-  });
+  it.each(['/api/mod/abuse-report', '/api/mod/case-intake', SCOPED_PATH])(
+    'CONTROL: on %s no match compares once too',
+    (path) => {
+      const result = authenticateWebhookToken(requestPresenting('wrong-secret-value-cccccc', path));
+      expect(result.kind).toBe('refused');
+      expect(timingSafeEqualSpy).toHaveBeenCalledTimes(1);
+    }
+  );
 
-  it('CONTROL: no match compares all three', () => {
-    const result = authenticateWebhookToken(
-      requestPresenting('wrong-secret-value-cccccc', SCOPED_PATH)
-    );
-    expect(result.kind).toBe('refused');
-    expect(timingSafeEqualSpy).toHaveBeenCalledTimes(3);
-  });
-
-  it('off the scoped path the scoped secret is not a candidate', () => {
+  it("another class's secret is not a candidate outside its scope", () => {
     const result = authenticateWebhookToken(requestPresenting(KNIGHTS_SECRET));
     expect(result.kind).toBe('refused');
-    expect(timingSafeEqualSpy).toHaveBeenCalledTimes(2);
+    expect(timingSafeEqualSpy).toHaveBeenCalledTimes(1);
   });
 });

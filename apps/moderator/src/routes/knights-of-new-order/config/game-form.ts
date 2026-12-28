@@ -4,7 +4,7 @@ import {
   type KnightsGameSettingKey,
 } from '@civitai/shared/new-order';
 
-/** Form field that asks to remove a stored setting, so Knights falls back to its environment. */
+/** Form field that asks to remove a stored setting, so Knights falls back to its built-in default. */
 export const defaultField = (key: KnightsGameSettingKey) => `default.${key}`;
 
 export const CONFIRM_FIELD = 'confirmKillSwitches';
@@ -43,17 +43,21 @@ export function parseGameForm(
   return { ok: true, changes, confirmed: form.get(CONFIRM_FIELD) === 'true' };
 }
 
-/** A toggle's three choices: nothing saved (Knights follows its environment), or an explicit on or off. */
-export type ToggleChoice = 'default' | 'on' | 'off';
-
-export const toggleChoice = (saved: boolean | undefined): ToggleChoice =>
-  saved === undefined ? 'default' : saved ? 'on' : 'off';
+/**
+ * A toggle's draft is what it would store: a boolean, or undefined to store nothing (Knights uses its default). Choosing
+ * the default value on a toggle that stores nothing keeps it storing nothing, so switching back and forth is no change.
+ */
+export const chooseToggle = (
+  saved: boolean | undefined,
+  value: boolean,
+  builtIn: boolean
+): boolean | undefined => (saved === undefined && value === builtIn ? undefined : value);
 
 /** What a save posts for a toggle: a value to store, `clear` to remove the saved one, or null when nothing changes. */
 export function toggleSubmission(
   saved: boolean | undefined,
-  choice: ToggleChoice
+  draft: boolean | undefined
 ): { set: boolean } | 'clear' | null {
-  if (choice === toggleChoice(saved)) return null;
-  return choice === 'default' ? 'clear' : { set: choice === 'on' };
+  if (draft === saved) return null;
+  return draft === undefined ? 'clear' : { set: draft };
 }

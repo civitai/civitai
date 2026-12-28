@@ -55,6 +55,7 @@ import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { useAvailableBuzz } from '~/components/Buzz/useAvailableBuzz';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { openDialog } from '~/components/Dialog/openDialog';
+import { openGeneratorImageSelect } from '~/components/Training/Form/openGeneratorImageSelect';
 import { showErrorNotification } from '~/utils/notifications';
 import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -63,6 +64,7 @@ import { getMetadata } from '~/utils/metadata';
 import { trpc } from '~/utils/trpc';
 import { useComicsQueueStatus } from '~/components/Comics/hooks/useComicsQueueStatus';
 import styles from '~/pages/comics/project/[id]/ProjectWorkspace.module.scss';
+import { retryUnlessPaused } from '~/utils/trpc-requests-paused';
 
 function ReferencePanelPicker({
   panels,
@@ -298,7 +300,11 @@ export function PanelModal({
           }
         : undefined,
     },
-    { enabled: !!enhanceSourceImage, staleTime: 30_000, retry: 2 }
+    {
+      enabled: !!enhanceSourceImage,
+      staleTime: 30_000,
+      retry: retryUnlessPaused(2),
+    }
   );
   const enhanceGenCost = enhanceSourceImage ? enhanceImgCost?.cost ?? null : panelCost;
 
@@ -380,14 +386,11 @@ export function PanelModal({
   };
 
   const handleOpenImageSelector = () => {
-    openDialog(() => import('~/components/Training/Form/ImageSelectModal'), {
+    openGeneratorImageSelect({
       title: 'Select from Generator',
-      selectSource: 'generation' as const,
-      videoAllowed: false,
-      importedUrls: [],
-      onSelect: async (selected: { url: string; meta?: Record<string, unknown> }[]) => {
-        if (selected.length === 0) return;
-        const img = selected[0];
+      single: true,
+      onSelect: async ([img]) => {
+        if (!img) return;
         const width = (img.meta?.width as number) ?? 512;
         const height = (img.meta?.height as number) ?? 512;
 

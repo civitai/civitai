@@ -1,3 +1,4 @@
+import { clearBuzzBalance } from '~/components/Buzz/buzz-balance-reuse';
 import { useElements, useStripe } from '@stripe/react-stripe-js';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useInterval } from '@mantine/hooks';
@@ -122,6 +123,8 @@ export const useStripeTransaction = ({
 
     setProcessingPayment(true);
     retries.current = 0;
+    // confirmPayment may redirect to the bank and back to /purchase/buzz.
+    clearBuzzBalance();
 
     const { error, paymentIntent } = paymentMethodId
       ? await stripe.confirmPayment({

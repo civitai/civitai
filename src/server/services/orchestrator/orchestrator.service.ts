@@ -3,8 +3,8 @@ import type {
   MediaHashStepTemplate,
   MediaHashType,
   Priority,
-  WorkflowStepTemplate,
-  WorkflowTemplate,
+  WorkflowStepTemplateWritable,
+  WorkflowTemplateWritable,
   XGuardModerationStepTemplate,
 } from '@civitai/orchestration-client';
 import { submitWorkflow } from '@civitai/orchestration-client';
@@ -15,7 +15,10 @@ import { getEdgeUrl } from '~/client-utils/edge-url';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { env } from '~/env/server';
 import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
-import type { SCAN_ONLY_RESCAN_OP } from '~/server/services/orchestrator/model-scan-ops';
+import type {
+  MAINTENANCE_RESCAN_OP,
+  SCAN_ONLY_RESCAN_OP,
+} from '~/server/services/orchestrator/model-scan-ops';
 import { isProd } from '~/env/other';
 import { constants } from '~/server/common/constants';
 import { logToAxiom, safeError } from '~/server/logging/client';
@@ -85,6 +88,7 @@ type MediaUrlRef = { $ref: string; path: string };
 
 const VIDEO_FRAME_EXTRACTION = { frameRate: 1, uniqueThreshold: 0.9, maxFrames: 50 } as const;
 const MAX_FRAMES_KEPT = 100;
+const SHORT_CLIP_FRAME_RATE = 10;
 // Keeps every frame: the extractor drops a frame only when it is MORE than uniqueThreshold similar
 // to a kept one, or past maxFrames.
 const KEEP_EVERY_FRAME = { uniqueThreshold: 1, maxFrames: MAX_FRAMES_KEPT } as const;
@@ -140,10 +144,18 @@ export function videoFrameSampling(
   const coverage = coverageBeyond(
     Math.max(durationSeconds + REPORTED_LONGER_TOLERANCE_SECONDS, SPREAD_MIN_DURATION_SECONDS)
   );
-  if (durationSeconds <= SPREAD_MIN_DURATION_SECONDS)
+  if (durationSeconds <= SPREAD_MIN_DURATION_SECONDS) {
+    // Beside the usual passes, never in place of one, so a probe that under-reads a longer stream
+    // keeps all of their coverage.
+    const shortClip =
+      durationSeconds < 1 / VIDEO_FRAME_EXTRACTION.frameRate ? [SHORT_CLIP_FRAME_RATE] : [];
     return coverage.length
-      ? { first: { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME }, spreadRates: coverage }
-      : { first: VIDEO_FRAME_EXTRACTION, spreadRates: [] };
+      ? {
+          first: { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME },
+          spreadRates: [...coverage, ...shortClip],
+        }
+      : { first: VIDEO_FRAME_EXTRACTION, spreadRates: shortClip };
+  }
   return {
     first: VIDEO_FRAME_EXTRACTION,
     spreadRates: [spreadRateOver(durationSeconds), ...coverage],
@@ -244,15 +256,14 @@ export async function submitSearchUploadScan({ blobUrl }: { blobUrl: string }) {
   // Backstop: the caller has already checked it is an uploaded blob; nothing else is scanned here.
   if (!isTrustedOrchestratorUrl(blobUrl))
     throw new Error('search upload scan refused: not an orchestrator blob'); // never the URL
-  const body: WorkflowTemplate = {
+  const body: WorkflowTemplateWritable = {
     externalId: randomUUID(),
     metadata: { searchUpload: true },
     arguments: {},
     currencies: [],
-    // WorkflowTemplate is @civitai/orchestration-client's, which predates the imageScanning step.
     steps: [
       { $type: 'imageScanning', name: 'scan', priority: 'normal', input: { image: blobUrl } },
-    ] as unknown as WorkflowStepTemplate[],
+    ],
   };
   const result = await submitWorkflowWithRetry(
     { client: internalOrchestratorClient, body },
@@ -409,15 +420,16 @@ export async function createImageIngestionRequest({
           ]),
         ];
 
-  const body: WorkflowTemplate = {
+  const body: WorkflowTemplateWritable = {
     externalId,
     metadata,
     arguments: {
       mediaUrl: edgeUrl,
     },
     currencies: [],
-    // WorkflowTemplate is @civitai/orchestration-client's, which predates the imageScanning step.
-    steps: steps as unknown as WorkflowStepTemplate[],
+    // mediaRating still sends its old input (`mediaUrl` and `engine`, without the newer required
+    // `include*` flags), which the typed input does not describe, so these steps are asserted.
+    steps: steps as unknown as WorkflowStepTemplateWritable[],
     callbacks: callbackUrl
       ? [
           {
@@ -668,7 +680,7 @@ type XGuardModerationArgs = {
   labels?: string[];
   /** Per-label policy/threshold/action overrides for this single request.
    * Merges with the orchestrator's default registry. Lets a debug path
-   * (`/api/testing/xguard-test`) or a single surface run a candidate policy
+   * or a single surface run a candidate policy
    * without editing the registry every text consumer shares. */
   labelOverrides?: XGuardLabelOverride[];
   /** Override the default audit-result callback URL. Omit to use the standard
@@ -983,6 +995,7 @@ export async function createModelFileScanRequest({
   preflight = true,
   priority = 'normal',
   op,
+  expectedSha256,
 }: {
   fileId: number;
   modelVersionId: number;
@@ -999,8 +1012,13 @@ export async function createModelFileScanRequest({
   preflight?: boolean;
   priority?: Priority;
   /** Read back from the workflow, never from the callback, so only a submitter can set it. */
-  op?: typeof SCAN_ONLY_RESCAN_OP;
+  op?: typeof SCAN_ONLY_RESCAN_OP | typeof MAINTENANCE_RESCAN_OP;
+  /** Required with MAINTENANCE_RESCAN_OP: the SHA256 the served file must hash to. */
+  expectedSha256?: string;
 }) {
+  if (op === 'maintenance-rescan' && !expectedSha256)
+    throw new Error('A maintenance rescan needs the expected SHA256');
+
   // Dev skip: only when BOTH (a) we're in non-prod AND (b) no token is
   // configured. In prod a missing token MUST surface as a real submitWorkflow
   // failure — we never silently fake-success virus scans. In non-prod with a
@@ -1106,7 +1124,12 @@ export async function createModelFileScanRequest({
 
   const air = modelFileScanAir({ fileId, modelVersionId, modelId, modelType, baseModel });
 
-  const metadata = { fileId, modelVersionId, ...(op && { op }) };
+  const metadata = {
+    fileId,
+    modelVersionId,
+    ...(op && { op }),
+    ...(op === 'maintenance-rescan' && { expectedUrl: url, expectedSha256 }),
+  };
   const callbackUrl = `${env.NEXTAUTH_URL}/api/webhooks/model-file-scan-result?token=${env.WEBHOOK_TOKEN}`;
 
   const { data, error, response } = await submitWorkflow({
@@ -1123,28 +1146,28 @@ export async function createModelFileScanRequest({
           metadata,
           priority,
           input: { model: air },
-        } as WorkflowStepTemplate,
+        },
         {
           $type: 'modelPickleScan',
           name: 'pickleScan',
           metadata,
           priority,
           input: { model: air },
-        } as WorkflowStepTemplate,
+        },
         {
           $type: 'modelHash',
           name: 'hash',
           metadata,
           priority,
           input: { model: air },
-        } as WorkflowStepTemplate,
+        },
         {
           $type: 'modelParseMetadata',
           name: 'parseMetadata',
           metadata,
           priority,
           input: { model: air },
-        } as WorkflowStepTemplate,
+        },
       ],
       callbacks: [
         {

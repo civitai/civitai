@@ -8,7 +8,7 @@ import type * as ModelVersionController from '~/server/controllers/model-version
 /**
  * A file's training epoch URLs (`selectedEpochUrl`, `trainingResults`) on the procedures that use
  * `ownerOnlyFileUrls`: the version's owner and moderators get them, nobody else does, whatever the
- * request asks for.
+ * request asks for. A weights-locked version's file rows reach moderators only, without hashes.
  */
 
 const { getFilesByVersionIdHandler, getModelVersionHandler, getModelHandler } = vi.hoisted(() => ({
@@ -39,13 +39,22 @@ import { modelFileRouter } from '~/server/routers/model-file.router';
 import { modelVersionRouter } from '~/server/routers/model-version.router';
 import { modelRouter } from '~/server/routers/model.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 
 const OWNER = 7;
 const OTHER = 8;
 const VERSION = 10;
 const EPOCH_URL = 'https://orchestration.example.test/blobs/epoch-3.safetensors';
 
-type File = { id: number; type: string; visibility: string; metadata: Record<string, unknown> };
+const SHA256 = 'A'.repeat(64);
+
+type File = {
+  id: number;
+  type: string;
+  visibility: string;
+  metadata: Record<string, unknown>;
+  hashes: { type: string; hash: string }[];
+};
 // A trained model's weights file, as stored.
 const weights = (): File => ({
   id: 1,
@@ -57,6 +66,7 @@ const weights = (): File => ({
     selectedEpochUrl: EPOCH_URL,
     trainingResults: { version: 2, epochs: [{ epochNumber: 3, modelUrl: EPOCH_URL }] },
   },
+  hashes: [{ type: 'SHA256', hash: SHA256 }],
 });
 
 type Viewer = { id: number; isModerator: boolean } | undefined;
@@ -75,16 +85,16 @@ function ctx(user: Viewer) {
   } as never;
 }
 
-const SURFACES: [string, (user: Viewer) => Promise<File[]>][] = [
+const SURFACES: [string, (user: Viewer, flags?: number) => Promise<File[]>][] = [
   [
     'model.getById',
-    async (user) => {
+    async (user, flags = 0) => {
       getModelHandler.mockResolvedValue({
         id: 1,
         user: { id: OWNER },
         status: 'Published',
         mode: null,
-        modelVersions: [{ id: VERSION, files: [weights()] }],
+        modelVersions: [{ id: VERSION, flags, files: [weights()] }],
       });
       // No excludeTrainingData: the caller does not opt out.
       const res = await modelRouter.createCaller(ctx(user)).getById({ id: 1 });
@@ -93,9 +103,10 @@ const SURFACES: [string, (user: Viewer) => Promise<File[]>][] = [
   ],
   [
     'modelVersion.getById',
-    async (user) => {
+    async (user, flags = 0) => {
       getModelVersionHandler.mockResolvedValue({
         id: VERSION,
+        flags,
         model: { user: { id: OWNER }, status: 'Published', mode: null },
         files: [weights()],
       });
@@ -107,8 +118,9 @@ const SURFACES: [string, (user: Viewer) => Promise<File[]>][] = [
   ],
   [
     'modelFile.getByVersionId',
-    async (user) => {
+    async (user, flags = 0) => {
       dbMock.dbRead.modelVersion.findUnique.mockResolvedValue({
+        flags,
         model: { userId: OWNER },
       } as never);
       getFilesByVersionIdHandler.mockResolvedValue({
@@ -143,5 +155,50 @@ describe.each(SURFACES)('%s', (_, read) => {
     const [file] = await read(user);
 
     expect(file.metadata).toEqual(weights().metadata);
+  });
+
+  it.each([
+    ['an anonymous caller', undefined],
+    ['a signed-in non-owner', { id: OTHER, isModerator: false }],
+    ['the owner', { id: OWNER, isModerator: false }],
+  ])('gives %s no file rows of a weights-locked version', async (__, user) => {
+    expect(await read(user)).toHaveLength(1);
+
+    expect(await read(user, ModelVersionFlag.WeightsLocked)).toEqual([]);
+  });
+
+  it('gives a moderator the rows of a weights-locked version without hashes or epoch URLs', async () => {
+    const moderator = { id: 1, isModerator: true };
+    expect((await read(moderator))[0].hashes).toEqual(weights().hashes);
+
+    const [file] = await read(moderator, ModelVersionFlag.WeightsLocked);
+
+    expect(JSON.stringify(file)).not.toContain(EPOCH_URL);
+    expect(JSON.stringify(file)).not.toContain(SHA256);
+    expect(file.metadata).toMatchObject({ format: 'SafeTensor', fp: 'fp16' });
+  });
+});
+
+describe('model.getById version hashes', () => {
+  const versionHashes = async (user: Viewer, flags = 0) => {
+    getModelHandler.mockResolvedValue({
+      id: 1,
+      user: { id: OWNER },
+      status: 'Published',
+      mode: null,
+      modelVersions: [{ id: VERSION, flags, files: [weights()], hashes: [SHA256.toLowerCase()] }],
+    });
+    const res = await modelRouter.createCaller(ctx(user)).getById({ id: 1 });
+    return (res.modelVersions[0] as unknown as { hashes: string[] }).hashes;
+  };
+
+  it.each([
+    ['an anonymous caller', undefined],
+    ['the owner', { id: OWNER, isModerator: false }],
+    ['a moderator', { id: 1, isModerator: true }],
+  ])('gives %s none for a weights-locked version', async (__, user) => {
+    expect(await versionHashes(user)).toEqual([SHA256.toLowerCase()]);
+
+    expect(await versionHashes(user, ModelVersionFlag.WeightsLocked)).toEqual([]);
   });
 });

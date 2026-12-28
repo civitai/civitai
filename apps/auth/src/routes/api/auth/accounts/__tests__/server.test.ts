@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const h = vi.hoisted(() => ({
   listAccounts: vi.fn(),
   isLinkedAndFresh: vi.fn(),
+  wasSignedOutSince: vi.fn(),
   removeAccount: vi.fn(),
   getOrProduceSessionUser: vi.fn(),
 }));
@@ -13,6 +14,7 @@ const h = vi.hoisted(() => ({
 vi.mock('$lib/server/auth/device', () => ({
   listAccounts: h.listAccounts,
   isLinkedAndFresh: h.isLinkedAndFresh,
+  wasSignedOutSince: h.wasSignedOutSince,
   canSwitch: async (d: string, p: number, t: number) =>
     (await h.isLinkedAndFresh(d, p)) && (await h.isLinkedAndFresh(d, t)),
   removeAccount: h.removeAccount,
@@ -20,6 +22,7 @@ vi.mock('$lib/server/auth/device', () => ({
 vi.mock('$lib/server/auth/session-producer', () => ({
   getOrProduceSessionUser: h.getOrProduceSessionUser,
 }));
+vi.mock('$lib/server/auth/mod-activity', () => ({ trackImpersonation: vi.fn() }));
 
 import { GET } from '../+server';
 
@@ -48,6 +51,7 @@ beforeEach(() => {
     id,
     username: `u${id}`,
   }));
+  h.wasSignedOutSince.mockResolvedValue(false);
 });
 
 describe('GET /api/auth/accounts', () => {
@@ -71,6 +75,12 @@ describe('GET /api/auth/accounts', () => {
     expect(await listedIds(makeEvent({ user: { id: ACTIVE }, impersonatedBy: MODERATOR }))).toEqual(
       []
     );
+  });
+
+  it('leaves out an account signed out everywhere since this browser last used it', async () => {
+    deviceSet(ACTIVE, 200, 300);
+    h.wasSignedOutSince.mockImplementation(async (id: number) => id === 200);
+    expect(await listedIds(makeEvent())).toEqual([ACTIVE, 300]);
   });
 
   it('returns an empty list when signed out', async () => {

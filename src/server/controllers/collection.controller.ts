@@ -1,8 +1,10 @@
 import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
+import { presentsBearerCredential } from '~/server/auth/full-user-credential';
 import { readCollectionForViewer } from '~/server/services/collection-viewer';
 import { omit } from 'lodash-es';
 import { TRPCError } from '@trpc/server';
+import { CollectionSubmissionLimitError } from '~/server/services/collection-submission-limit';
 import { coverageAudience } from '~/server/services/generation/coverage-source';
 import { constants } from '~/server/common/constants';
 import type { Context, ProtectedContext } from '~/server/createContext';
@@ -38,6 +40,7 @@ import type {
 } from '~/server/schema/collection.schema';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { imageSelect } from '~/server/selectors/image.selector';
+import { filterCollectionCovers } from '~/server/services/collection-cover-filter';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
@@ -72,11 +75,7 @@ import {
   upsertCollection,
   validateContestCollectionEntry,
 } from '~/server/services/collection.service';
-import {
-  getServableCoverCollectionIds,
-  isCoverWithinBrowsingLevel,
-  withServableCovers,
-} from '~/server/services/collection-cover-visibility';
+import { getServableCoverCollectionIds } from '~/server/services/collection-cover-visibility';
 import { enableCollectionYoutubeSupport } from '~/server/services/collection-youtube.service';
 import type { Collaborator } from '~/server/services/collection-collaborator.service';
 import { getCollectionRoster } from '~/server/services/collection-collaborator.service';
@@ -107,6 +106,8 @@ import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constant
 import { isDefined } from '~/utils/type-guards';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { dbRead } from '../db/client';
+import { withoutImageMetaIf } from '~/server/utils/generation-data-access';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 
 export const getAllCollectionsInfiniteHandler = async ({
   input,
@@ -117,6 +118,11 @@ export const getAllCollectionsInfiniteHandler = async ({
 }) => {
   input.limit = input.limit ?? constants.collectionFilterDefaults.limit;
   const limit = input.limit + 1;
+  // Images' generation data (`meta`) is sent only to a bearer-credential caller (API key, OAuth or
+  // app token). The site's collection card never reads it, and it is most of the response: a
+  // ComfyUI workflow is stored in it as one long string, for the cover and for each of up to ten
+  // fallback covers per collection. A session caller gets `meta: null`, as when it is withheld.
+  const withMeta = presentsBearerCredential(ctx);
 
   try {
     const rows = await getAllCollections({
@@ -129,7 +135,9 @@ export const getAllCollectionsInfiniteHandler = async ({
         userId: true,
         user: { select: userWithCosmeticsSelect },
         nsfwLevel: true,
-        image: { select: { ...imageSelect, tosViolation: true, poi: true, minor: true } },
+        image: {
+          select: { ...imageSelect, meta: withMeta, tosViolation: true, poi: true, minor: true },
+        },
         mode: true,
         createdAt: true,
         metadata: true,
@@ -139,14 +147,7 @@ export const getAllCollectionsInfiniteHandler = async ({
     const browsingLevel = relatedPostsBrowsingLevel(ctx, input.browsingLevel);
     const showsImage = await getRequestImageFilter(ctx, input.browsingLevel);
     // A cover the viewer may not see falls through to the item covers below.
-    const coverViewer = credentialViews(ctx).asOwner ? ctx.user : undefined;
-    const items = (await withServableCovers(rows, coverViewer)).map((row) =>
-      row.image &&
-      (!isCoverWithinBrowsingLevel(row.image, browsingLevel) ||
-        !showsImage({ ...row.image, tags: row.image.tags.map((t) => t.tag) }))
-        ? { ...row, image: null }
-        : row
-    );
+    const items = await filterCollectionCovers(rows, ctx, input.browsingLevel, showsImage);
 
     let nextCursor: number | undefined;
     if (items.length > input.limit) {
@@ -159,9 +160,9 @@ export const getAllCollectionsInfiniteHandler = async ({
     const collectionImages = await getCollectionCoverImages({
       collectionIds: collectionRequiringImages,
       imagesPerCollection: 10, // Some fallbacks
+      withMeta,
       browsingLevel,
       showsImage,
-      viewer: ctx.user && { ...ctx.user, isModerator: credentialViews(ctx).asModerator },
     });
 
     // Get Item Counts
@@ -180,6 +181,12 @@ export const getAllCollectionsInfiniteHandler = async ({
       (await getContributorCount({ collectionIds })).map((c) => [c.id, Number(c.count)])
     );
 
+    const metaWithheld =
+      !withMeta ||
+      generationDataSignInRequired({
+        signedIn: !!ctx.user,
+        features: ctx.features,
+      });
     return {
       nextCursor,
       items: items.map((item) => {
@@ -194,13 +201,16 @@ export const getAllCollectionsInfiniteHandler = async ({
             ? imageForViewer(
                 {
                   ...omit(item.image, 'tosViolation'),
-                  meta: item.image.meta as ImageMetaProps | null,
+                  meta: metaWithheld ? null : (item.image.meta as ImageMetaProps | null),
                   tags: item.image.tags.map((t) => t.tag),
                 },
                 false
               )
             : null,
-          images: collectionImageItems.map((ci) => ci.image).filter(isDefined) ?? [],
+          images:
+            collectionImageItems
+              .map((ci) => ci.image && withoutImageMetaIf(metaWithheld, ci.image))
+              .filter(isDefined) ?? [],
           srcs: collectionImageItems.map((ci) => ci.src).filter(isDefined) ?? [],
           metadata: (item.metadata ?? {}) as CollectionMetadataSchema,
         };
@@ -320,7 +330,13 @@ export const getCollectionByIdHandler = async ({
         // The header's review badge moderates from the raw state.
         image:
           coverShown && collection.image
-            ? imageForViewer(collection.image, credentialViews(ctx).asModerator)
+            ? imageForViewer(
+                withoutImageMetaIf(
+                  generationDataSignInRequired({ signedIn: !!ctx.user, features: ctx.features }),
+                  collection.image
+                ),
+                credentialViews(ctx).asModerator
+              )
             : null,
         coverHidden: permissions.manage && (collection.coverHidden || !coverShown),
       },
@@ -356,7 +372,7 @@ export const saveItemHandler = async ({
         isModerator: user.isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
-        canUseMusic: ctx.features?.music,
+        impersonatedBy: ctx.impersonatedBy,
         folderAccess: folderAccessFrom(ctx),
         ownerView: credentialViews(ctx).asOwner,
       },
@@ -448,7 +464,7 @@ export const bulkSaveItemsHandler = async ({
         isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
-        canUseMusic: ctx.features?.music,
+        impersonatedBy: ctx.impersonatedBy,
         folderAccess: folderAccessFrom(ctx),
         ownerView: credentialViews(ctx).asOwner,
       },
@@ -493,8 +509,8 @@ export const upsertCollectionHandler = async ({
         isModerator: user.isModerator,
         asModerator: actsAsModerator(ctx),
         isMember: isMemberSessionTier(user.tier),
-        canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
+        csamReview: !!ctx.features?.csamReports,
       },
       // Read without the owner's view, the editor saw a hidden cover as none; an image: null keeps it.
       coverViewer: credentialViews(ctx).asOwner ? undefined : {},
@@ -546,7 +562,6 @@ export const updateCollectionCoverImageHandler = async ({
         userId: user.id,
         isModerator: user.isModerator,
         asModerator: actsAsModerator(ctx),
-        canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
       },
     });
@@ -751,6 +766,7 @@ export const addSimpleImagePostHandler = async ({
         userId,
         isModerator,
         canAccessUserChallenges: ctx.features.userChallenges,
+        impersonatedBy: ctx.impersonatedBy,
         deferEntryFeeCharge: true,
       });
     }
@@ -762,9 +778,21 @@ export const addSimpleImagePostHandler = async ({
       publishedAt: collection.read === CollectionReadConfiguration.Public ? new Date() : undefined,
     });
 
-    // Everything that can refuse an entry without having charged anything runs inside this try.
-    // Once bulkSaveItems starts, fee legs may be on the ledger (never refunded, keyed on the
-    // image id), so from there the post and its images stay whatever happens.
+    const rollbackPost = () =>
+      deletePost({
+        id: post.id,
+        isModerator,
+        actor: { system: 'add-simple-image-post-rollback' },
+      }).catch((rollbackError) =>
+        logToAxiom({
+          type: 'error',
+          name: 'add-simple-image-post-rollback-failed',
+          message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+          postId: post.id,
+          collectionId,
+        })
+      );
+
     let imageIds: number[];
     try {
       // createImage's own primary-DB post-owner check runs once per request per post;
@@ -793,25 +821,14 @@ export const addSimpleImagePostHandler = async ({
           userId,
           isModerator,
           canAccessUserChallenges: ctx.features.userChallenges,
+          impersonatedBy: ctx.impersonatedBy,
           imageIds,
           deferEntryFeeCharge: true,
         });
       }
     } catch (error) {
       // The refusal is what the user needs to see; a failed cleanup must not replace it.
-      await deletePost({
-        id: post.id,
-        isModerator,
-        actor: { system: 'add-simple-image-post-rollback' },
-      }).catch((rollbackError) =>
-        logToAxiom({
-          type: 'error',
-          name: 'add-simple-image-post-rollback-failed',
-          message: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
-          postId: post.id,
-          collectionId,
-        })
-      );
+      await rollbackPost();
       throw error;
     }
 
@@ -823,10 +840,14 @@ export const addSimpleImagePostHandler = async ({
         isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
-        canUseMusic: ctx.features?.music,
+        impersonatedBy: ctx.impersonatedBy,
         ownerView: credentialViews(ctx).asOwner,
       },
       permissions,
+    }).catch(async (error) => {
+      // Roll back only a pre-write quota refusal. Other failures may leave charges keyed to these images.
+      if (error instanceof CollectionSubmissionLimitError) await rollbackPost();
+      throw error;
     });
 
     // The entry is saved; a reward error must not surface as a failed entry and invite a resubmit.

@@ -47,6 +47,12 @@ beforeAll(async () => {
       (2, 10, ${OWNER}, 'pending', 'Pending', false),
       (3, 10, ${OWNER}, 'error', 'Error', false),
       (4, 10, ${OWNER}, 'pending-mod-rated', 'Pending', true);
+    -- A collection post's images: a block as a moderator writes it, a block marker alone on an
+    -- otherwise servable row, and a clean control.
+    INSERT INTO "Image" (id, "postId", "userId", url, ingestion, "nsfwLevel", "blockedFor") VALUES
+      (11, 20, ${OWNER}, 'clean', 'Scanned', 1, NULL),
+      (12, 20, ${OWNER}, 'blocked', 'Blocked', 32, 'CSAM'),
+      (13, 20, ${OWNER}, 'block-marker-only', 'Scanned', 1, 'CSAM');
   `);
 });
 afterAll(() => pg.close());
@@ -72,6 +78,16 @@ describe('getImagesForPosts outside the pending view', () => {
     expect(await urls({ postIds: [10], browsingLevel: PG, user: user as never })).toEqual([
       'pending-mod-rated',
       'scanned',
+    ]);
+  });
+
+  it.each([
+    ['signed out', undefined, false],
+    ['signed in', { id: VISITOR }, false],
+    ['signed in, in the pending view', { id: VISITOR }, true],
+  ])("never serves another user's blocked image to a viewer %s", async (_, user, pending) => {
+    expect(await urls({ postIds: [20], browsingLevel: PG, pending, user: user as never })).toEqual([
+      'clean',
     ]);
   });
 

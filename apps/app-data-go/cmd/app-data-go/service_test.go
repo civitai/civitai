@@ -69,8 +69,7 @@ func TestTheServiceTokenIsMintedAsTheServiceClient(t *testing.T) {
 			reg := prometheus.NewRegistry()
 			m := metrics.New(reg, func() (int, int, int, int) { return 0, 0, 0, 0 })
 			logs := &syncBuf{}
-			tok, refused := serviceSource(t.Context(), cfg, m, slog.New(slog.NewJSONHandler(logs, nil)))
-			if tok == nil || refused == nil {
+			if svc := serviceSource(t.Context(), cfg, m, slog.New(slog.NewJSONHandler(logs, nil))); svc == nil {
 				t.Fatal("no token source with a service client")
 			}
 			deadline := time.Now().Add(2 * time.Second)
@@ -99,8 +98,7 @@ func TestNoServiceClientIsNoTokenSource(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := metrics.New(reg, func() (int, int, int, int) { return 0, 0, 0, 0 })
 	cfg := &config.Config{Relay: &config.Relay{TokenURL: "http://127.0.0.1:1/token", ClientID: "relay-client", ClientSecret: "x"}} //nolint:gosec // G101: a synthetic test fixture, not a credential
-	tok, refused := serviceSource(context.Background(), cfg, m, slog.New(slog.DiscardHandler))
-	if tok != nil || refused != nil {
+	if svc := serviceSource(context.Background(), cfg, m, slog.New(slog.DiscardHandler)); svc != nil {
 		t.Fatal("🔴 a token source without a service client (it would be the relay client's)")
 	}
 }

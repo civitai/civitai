@@ -4,7 +4,7 @@ import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
 import { ownerCsamMarkedSql } from '@civitai/shared/retracted-media-tier';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
-import { BlockedReason } from '~/server/common/enums';
+import { BlockedReason, NsfwLevel } from '~/server/common/enums';
 import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import {
   ownerCsamMarkedColumnSql,
@@ -12,6 +12,7 @@ import {
   ownerMediaAllowedWhere,
   ownerMediaSql,
 } from '~/server/common/image-visibility';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Blocked images show their owner the block notice, not the media (civitai/civitai#10505), except
@@ -191,11 +192,13 @@ let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 let csamMarked: Map<number, boolean>;
 
 beforeAll(async () => {
-  h = await startPglitePrisma(`
+  h = await startPglitePrisma(
+    `
     CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int NOT NULL DEFAULT ${OWNER}, url text,
-      ingestion "ImageIngestionStatus" NOT NULL, "blockedFor" text, "needsReview" text, "pHash" bigint
+      ingestion "ImageIngestionStatus" NOT NULL, "blockedFor" text, "needsReview" text, "pHash" bigint,
+      "nsfwLevel" int NOT NULL DEFAULT ${NsfwLevel.PG}
     );
     CREATE TABLE "BlockedImage" (hash bigint, reason text);
     CREATE TABLE "ScanLabelItem" (id int PRIMARY KEY, "imageId" int, "voidReason" text);
@@ -204,7 +207,8 @@ beforeAll(async () => {
     CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb NOT NULL DEFAULT '{}',
       images jsonb NOT NULL DEFAULT '[]', "reportSentAt" timestamp);
     CREATE TABLE "ImageCdnModeratorDelete" ("imageId" int, url text, "userId" int, "csamReview" boolean);
-  `);
+  ` + csamReportListingSql()
+  );
   for (const { id, url, ingestion, blockedFor } of MATRIX)
     await h.prisma.$executeRaw`INSERT INTO "Image" (id, url, ingestion, "blockedFor")
       VALUES (${id}, ${url}, ${ingestion}::"ImageIngestionStatus", ${blockedFor})`;
@@ -344,6 +348,91 @@ describe('ownerMediaAllowed, reviewedBlocks on', () => {
       SELECT ${cell.id}::text IN (${PrismaNs.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)}) AS listed`;
     expect(listed).toBe(true);
     expect(csamMarked.get(cell.id)).toBe(false);
+  });
+});
+
+/**
+ * A non-exempt `blockedFor` or a Blocked `ingestion` withholds media from its owner; a Blocked
+ * `nsfwLevel` alone does not (civitai/civitai#12312, replacing the civitai/civitai#11509 rule that
+ * the Prisma filter alone refused that level). Each cell is stored twice, at
+ * PG and at Blocked, under another owner so the matrix above stays as it is: every encoding must
+ * answer both copies alike.
+ */
+describe('a Blocked level, with or without a block marker', () => {
+  const owner = 3;
+  const LEVEL_CELLS = INGESTIONS.flatMap((ingestion) =>
+    [null, BlockedReason.AiNotVerified, BlockedReason.TOS].map((blockedFor) => ({
+      ingestion,
+      blockedFor,
+    }))
+  ).flatMap((cell, i) => [
+    { ...cell, id: 9200 + 2 * i, nsfwLevel: NsfwLevel.PG },
+    { ...cell, id: 9201 + 2 * i, nsfwLevel: NsfwLevel.Blocked },
+  ]);
+  // Each Blocked-level id mapped to its PG twin's, so the two answers compare as one list.
+  const asPgTwin = (ids: number[]) => ids.map((id) => id - (id % 2)).sort((a, b) => a - b);
+  const levelIds = (ids: number[], level: number) =>
+    ids.filter((id) => LEVEL_CELLS.find((c) => c.id === id)!.nsfwLevel === level);
+
+  beforeAll(async () => {
+    for (const { id, ingestion, blockedFor, nsfwLevel } of LEVEL_CELLS)
+      await h.prisma
+        .$executeRaw`INSERT INTO "Image" (id, "userId", url, ingestion, "blockedFor", "nsfwLevel")
+        VALUES (${id}, ${owner}, ${`u-${id}`}, ${ingestion}::"ImageIngestionStatus", ${blockedFor}, ${nsfwLevel})`;
+  });
+
+  const ownersSql = async (where: Prisma.Sql) =>
+    (
+      await h.prisma.$queryRaw<
+        { id: number }[]
+      >`SELECT i.id FROM "Image" i WHERE i."userId" = ${owner} AND ${where} ORDER BY i.id`
+    ).map((r) => r.id);
+  const ownersPrisma = async () =>
+    (
+      await h.prisma.image.findMany({
+        where: { AND: [{ userId: owner }, ownerMediaAllowedWhere()] },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+      })
+    ).map((r) => r.id);
+  const ownersTs = () =>
+    LEVEL_CELLS.filter((cell) => ownerMediaAllowed(cell)).map((cell) => cell.id);
+
+  it.each([
+    ['ownerMediaAllowed', async () => ownersTs()],
+    ['ownerMediaAllowedSql', () => ownersSql(ownerMediaAllowedSql())],
+    [
+      'ownerMediaAllowedSql, reviewedBlocks',
+      () => ownersSql(ownerMediaAllowedSql('i', { reviewedBlocks: true })),
+    ],
+    ['ownerMediaAllowedWhere', ownersPrisma],
+  ])('%s answers a Blocked level as it answers PG', async (_, read) => {
+    const ids = await read();
+    expect(asPgTwin(levelIds(ids, NsfwLevel.Blocked))).toEqual(levelIds(ids, NsfwLevel.PG));
+  });
+
+  it('all three encodings agree on every level cell', async () => {
+    const ts = ownersTs();
+    expect(await ownersSql(ownerMediaAllowedSql())).toEqual(ts);
+    expect(await ownersPrisma()).toEqual(ts);
+  });
+
+  // The comics workspace thumbnail reads through ownerMediaAllowedWhere.
+  it('shows the owner an unmarked Blocked-level image and hides a marked one', async () => {
+    const at = (ingestion: string, blockedFor: string | null) =>
+      LEVEL_CELLS.find(
+        (c) =>
+          c.ingestion === ingestion &&
+          c.blockedFor === blockedFor &&
+          c.nsfwLevel === NsfwLevel.Blocked
+      )!.id;
+    const ids = await ownersPrisma();
+    expect(ids).toContain(at('Rescan', null));
+    expect(ids).toContain(at('Scanned', null));
+    expect(ids).toContain(at('Blocked', BlockedReason.AiNotVerified));
+    expect(ids).not.toContain(at('Blocked', null));
+    expect(ids).not.toContain(at('Scanned', BlockedReason.TOS));
+    expect(ids).not.toContain(at('Blocked', BlockedReason.TOS));
   });
 });
 

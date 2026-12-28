@@ -52,18 +52,6 @@ class CoinbaseCaller extends HttpCaller {
     return json.data as Coinbase.CreateChargeResponseSchema;
   }
 
-  async getCharge(chargeOrOrderId: string | number) {
-    const response = await this.getRaw(`/charges/${chargeOrOrderId}`);
-
-    if (!response.ok) {
-      throw new Error(`Failed to get charge: ${response.statusText}`);
-    }
-
-    const json = await response.json();
-
-    return json.data as Coinbase.CreateChargeResponseSchema;
-  }
-
   /**
    * Verifies a Coinbase webhook signature.
    * @param signature The value of the X-CC-Webhook-Signature header

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { setEnv } from '~/__tests__/mocks/env.mock';
 
 /**
  * Coverage for `apps.storage.{get,set,delete,list,getQuota}`. Mocks the
@@ -62,6 +63,14 @@ const {
     mockGetUserQuota: vi.fn(),
   };
 });
+
+const { brake } = vi.hoisted(() => ({
+  brake: vi.fn<(...args: unknown[]) => Promise<boolean | null>>(async () => true),
+}));
+vi.mock('~/server/flipt/client', async (orig) => ({
+  ...(await orig<object>()),
+  readFliptBoolean: brake,
+}));
 
 vi.mock('~/server/services/block-revocation.service', () => ({
   BlockRevocation: { isRevoked: (...args: unknown[]) => mockIsRevoked(...args) },
@@ -1877,15 +1886,23 @@ describe('apps.mod.* mount seam', () => {
     expect(modProcedurePaths()).toEqual([
       // Document-store moderation; behaviour through this mount is in
       // `apps-mod-doc-store.router.test.ts`.
+      // The per-app browse behind "Moderate this app": `appCollections`, `bulkHideByAuthor`,
+      // `listByApp`, `modActions` (same file).
+      'mod.docStore.appCollections',
+      'mod.docStore.bulkHideByAuthor',
       'mod.docStore.delete',
       'mod.docStore.dismissReports',
       'mod.docStore.get',
+      'mod.docStore.listByApp',
+      'mod.docStore.listClosed',
       'mod.docStore.listReported',
       // The data-migration run records, read only; behaviour in
       // `apps-mod-doc-store-maintenance.router.test.ts`. The rollout step 4 tooling
       // (`migrateMarks`, `rollbackMarks`, `purgeCollection`) is removed.
       'mod.docStore.maintenance.purgeDump',
       'mod.docStore.maintenance.status',
+      'mod.docStore.modActions',
+      'mod.docStore.release',
       'mod.docStore.setHidden',
       'mod.purgeSharedRow',
       'mod.userStorage.preview',
@@ -1921,5 +1938,63 @@ describe('apps.mod.* mount seam', () => {
     await expect(
       caller.mod.userStorage.purgeAccount({ userId: 42, reason: 'abuse' })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
+
+describe('apps.storage writes under staff act-as', () => {
+  const MOD = 5;
+  const poolQuery = () => vi.mocked(mockPool.query as (sql: string) => Promise<unknown>);
+  const staff = () => validClaims({ impersonatedBy: MOD, staffActAs: true });
+  const write = (op: 'set' | 'delete') => {
+    const caller = appsRouter.createCaller(fakeCtx() as never);
+    return op === 'set'
+      ? caller.storage.set({ blockToken: 't', key: 'k', value: { a: 1 } })
+      : caller.storage.delete({ blockToken: 't', key: 'k' });
+  };
+
+  beforeEach(() => {
+    setEnv({ STAFF_ACT_AS_MODERATORS: [MOD], STAFF_ACT_AS_ACCOUNTS: [42] });
+    brake.mockReset();
+    brake.mockResolvedValue(true);
+    mockGetSessionUser.mockResolvedValue({ id: 42, isModerator: false });
+    mockIsAppBlocksAuthorEnabled.mockResolvedValue(false);
+  });
+
+  it.each([
+    ['the brake is off', () => brake.mockResolvedValue(false)],
+    ['the brake read throws', () => brake.mockRejectedValue(new Error('flipt down'))],
+    ['the moderator is off the list', () => setEnv({ STAFF_ACT_AS_MODERATORS: [] })],
+    ['the account is off the list', () => setEnv({ STAFF_ACT_AS_ACCOUNTS: [] })],
+  ])('set and delete are refused at use when %s', async (_n, arrange) => {
+    arrange();
+    mockVerifyBlockToken.mockResolvedValue(staff());
+    for (const op of ['set', 'delete'] as const)
+      await expect(write(op)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockPool.connect).not.toHaveBeenCalled();
+    expect(mockPool.query).not.toHaveBeenCalled();
+  });
+
+  it('an impersonated token without the staff marker is refused a write', async () => {
+    mockVerifyBlockToken.mockResolvedValue(validClaims({ impersonatedBy: MOD }));
+    await expect(write('set')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(brake).not.toHaveBeenCalled();
+  });
+
+  it('a write runs while the pair holds and the brake is on', async () => {
+    mockVerifyBlockToken.mockResolvedValue(staff());
+    poolQuery()
+      .mockResolvedValueOnce({ rows: [{ used_bytes: '0', row_count: '0' }], rowCount: 1 })
+      .mockResolvedValueOnce(sizeProbe());
+    expect((await write('set')).ok).toBe(true);
+    expect(brake).toHaveBeenCalled();
+  });
+
+  it('a write without impersonation never reads the brake', async () => {
+    mockVerifyBlockToken.mockResolvedValue(validClaims());
+    poolQuery()
+      .mockResolvedValueOnce({ rows: [{ used_bytes: '0', row_count: '0' }], rowCount: 1 })
+      .mockResolvedValueOnce(sizeProbe());
+    expect((await write('set')).ok).toBe(true);
+    expect(brake).not.toHaveBeenCalled();
   });
 });

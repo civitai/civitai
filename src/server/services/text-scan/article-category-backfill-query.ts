@@ -24,3 +24,34 @@ WHERE
   AND u."deletedAt" IS NULL AND u."bannedAt" IS NULL AND u.id > 0
 ORDER BY a.id
 LIMIT $2`;
+
+/**
+ * Articles to send the category call again now that it sees where media was: story-categorised,
+ * scorable by the Story Writers board, with a picture or video in the body and under $3 characters of
+ * text once tags are stripped. $1 = id to page after, $2 = limit. Apart from those, its WHERE is the
+ * live board query's; story-writer-leaderboard.migration.behavior.test.ts fails when they drift.
+ */
+export const SHORT_MEDIA_STORY_RESCAN_SQL = `
+SELECT a.id
+FROM "Article" a
+JOIN "User" u ON u.id = a."userId"
+WHERE
+  a."systemCategoryId" = (
+    SELECT t.id FROM "Tag" t
+    JOIN "TagsOnTags" tt ON tt."toTagId" = t.id
+    JOIN "Tag" p ON p.id = tt."fromTagId" AND p.name = 'article category'
+    WHERE t.name = 'story'
+  )
+  AND a.id > $1
+  AND a.status = 'Published'
+  AND a."publishedAt" BETWEEN current_date - INTERVAL '30 days' AND now()
+  AND a.ingestion = 'Scanned'
+  AND NOT a."tosViolation"
+  AND NOT a.unlisted
+  AND a.availability <> 'Private'
+  AND a."nsfwLevel" <> 0
+  AND u."deletedAt" IS NULL AND u."bannedAt" IS NULL AND u.id > 0
+  AND a.content ~* '<(edge-media|img)\\M'
+  AND length(btrim(regexp_replace(regexp_replace(a.content, '<[^>]*>', ' ', 'g'), '\\s+', ' ', 'g'))) < $3
+ORDER BY a.id
+LIMIT $2`;

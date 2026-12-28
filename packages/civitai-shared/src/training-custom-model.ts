@@ -32,3 +32,38 @@ export function isBlockedCustomModel(air: string): boolean {
 
 export const BLOCKED_CUSTOM_MODEL_MESSAGE =
   'This custom model is blocked from training. Pick another.';
+
+/** The AIR names no version, or names a version of another model than the one it says. */
+export const MISSING_CUSTOM_MODEL_MESSAGE =
+  'Custom model could not be found. Check that the AIR names an existing model version.';
+
+export const NOT_CHECKPOINT_CUSTOM_MODEL_MESSAGE =
+  'Custom model is not a checkpoint. Pick a checkpoint to train on.';
+
+/** The version a custom base AIR's version id names, as the caller's lookup read it. */
+export interface ResolvedCustomModel {
+  modelId: number;
+  isCheckpoint: boolean;
+  format: string | null | undefined;
+}
+
+/**
+ * Why a custom base can't be trained on, or null when it can: the one decision both trainers make,
+ * each off its own lookup (the main app's ModelVersion row, the studio's orchestrator resource).
+ * `resolved` is undefined when the version id names nothing.
+ */
+export function customModelRefusal(
+  requestedModelId: number,
+  resolved: ResolvedCustomModel | undefined
+): string | null {
+  if (
+    isBlockedCustomModelId(requestedModelId) ||
+    (resolved && isBlockedCustomModelId(resolved.modelId))
+  )
+    return BLOCKED_CUSTOM_MODEL_MESSAGE;
+  // A version id paired with another model's id names nothing that exists.
+  if (!resolved || resolved.modelId !== requestedModelId) return MISSING_CUSTOM_MODEL_MESSAGE;
+  if (!resolved.isCheckpoint) return NOT_CHECKPOINT_CUSTOM_MODEL_MESSAGE;
+  if (!isSafeTensorFormat(resolved.format)) return NON_SAFETENSOR_CUSTOM_MODEL_MESSAGE;
+  return null;
+}

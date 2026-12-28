@@ -126,6 +126,7 @@ describe('contest entry resource gate (Task 11)', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         // These cases enter a User-source challenge, which is behind the `userChallenges` flag.
@@ -157,6 +158,7 @@ describe('contest entry resource gate (Task 11)', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         canAccessUserChallenges: true,
@@ -184,6 +186,7 @@ describe('contest entry resource gate (Task 11)', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         canAccessUserChallenges: true,
@@ -208,6 +211,7 @@ describe('contest entry resource gate (Task 11)', () => {
         : []) as never);
 
     await validateContestCollectionEntry({
+      impersonatedBy: null,
       collectionId: COLLECTION_ID,
       userId: USER_ID,
       canAccessUserChallenges: true,
@@ -223,6 +227,7 @@ describe('contest entry resource gate (Task 11)', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         // These cases enter a User-source challenge, which is behind the `userChallenges` flag.
@@ -240,6 +245,7 @@ describe('contest entry resource gate (Task 11)', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         // These cases enter a User-source challenge, which is behind the `userChallenges` flag.
@@ -259,6 +265,7 @@ describe('contest entry resource gate (Task 11)', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         // These cases enter a User-source challenge, which is behind the `userChallenges` flag.
@@ -277,6 +284,7 @@ describe('contest entry resource gate (Task 11)', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         canAccessUserChallenges: true,
@@ -308,6 +316,7 @@ describe('validateContestCollectionEntry — creator block gate', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         imageIds: [IMAGE_ID],
@@ -332,6 +341,7 @@ describe('validateContestCollectionEntry — creator block gate', () => {
 
     await expect(
       validateContestCollectionEntry({
+        impersonatedBy: null,
         collectionId: COLLECTION_ID,
         userId: USER_ID,
         imageIds: [IMAGE_ID],
@@ -353,6 +363,7 @@ describe('validateContestCollectionEntry — model-restricted mature images', ()
 
   const enter = (isModerator = false) =>
     validateContestCollectionEntry({
+      impersonatedBy: null,
       collectionId: COLLECTION_ID,
       userId: USER_ID,
       isModerator,
@@ -363,7 +374,9 @@ describe('validateContestCollectionEntry — model-restricted mature images', ()
   it.each([false, true])(
     'refuses a mature image whose model restricts mature images (moderator: %s)',
     async (isModerator) => {
-      mockImageFindMany.mockResolvedValue([{ nsfwLevel: NsfwLevel.R, modelRestricted: true }]);
+      mockImageFindMany.mockResolvedValue([
+        { userId: USER_ID, nsfwLevel: NsfwLevel.R, modelRestricted: true },
+      ]);
 
       await expect(enter(isModerator)).rejects.toThrow("doesn't allow mature images");
       expect(mockChargeEntryFees).not.toHaveBeenCalled();
@@ -371,14 +384,61 @@ describe('validateContestCollectionEntry — model-restricted mature images', ()
   );
 
   it.each([
-    ['a SFW image from a restricting model', { nsfwLevel: NsfwLevel.PG, modelRestricted: true }],
+    [
+      'a SFW image from a restricting model',
+      { userId: USER_ID, nsfwLevel: NsfwLevel.PG, modelRestricted: true },
+    ],
     [
       'a mature image from an unrestricted model',
-      { nsfwLevel: NsfwLevel.X, modelRestricted: false },
+      { userId: USER_ID, nsfwLevel: NsfwLevel.X, modelRestricted: false },
     ],
   ])('accepts %s', async (_label, image) => {
     mockImageFindMany.mockResolvedValue([image]);
 
     await expect(enter()).resolves.toBeUndefined();
+  });
+});
+
+describe('validateContestCollectionEntry — contest entries must be your own images', () => {
+  const OTHERS_IMAGE = IMAGE_ID + 1;
+  const owners: Record<number, number> = { [IMAGE_ID]: USER_ID, [OTHERS_IMAGE]: USER_ID + 1 };
+  const NOT_YOURS = 'You can only submit your own images to a contest.';
+
+  beforeEach(() => {
+    wireChallengeFindFirst({ hasResourceChallenge: false, hasFeeChallenge: true });
+    mockDbRead.image.findMany.mockImplementation(
+      async ({ where }: { where: { id: { in: number[] } } }) =>
+        where.id.in.map((id) => ({ id, userId: owners[id], nsfwLevel: 1, modelRestricted: false }))
+    );
+  });
+
+  const enter = (imageIds: number[], isModerator = false) =>
+    validateContestCollectionEntry({
+      impersonatedBy: null,
+      collectionId: COLLECTION_ID,
+      userId: USER_ID,
+      isModerator,
+      canAccessUserChallenges: true,
+      imageIds,
+      metadata: {},
+    });
+
+  it("refuses another user's image, before charging", async () => {
+    await expect(enter([OTHERS_IMAGE])).rejects.toThrow(NOT_YOURS);
+    expect(mockChargeEntryFees).not.toHaveBeenCalled();
+  });
+
+  it('refuses a batch with one image that is not yours', async () => {
+    await expect(enter([IMAGE_ID, OTHERS_IMAGE])).rejects.toThrow(NOT_YOURS);
+    expect(mockChargeEntryFees).not.toHaveBeenCalled();
+  });
+
+  it('accepts your own image', async () => {
+    await expect(enter([IMAGE_ID])).resolves.toBeUndefined();
+    expect(mockChargeEntryFees).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a moderator enter another user's image", async () => {
+    await expect(enter([OTHERS_IMAGE], true)).resolves.toBeUndefined();
   });
 });

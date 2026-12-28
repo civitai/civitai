@@ -134,6 +134,10 @@ beforeAll(async () => {
     CREATE TYPE "CosmeticType" AS ENUM ('Badge', 'Sticker');
     CREATE TYPE "CosmeticShopItemStatus" AS ENUM ('Draft', 'PendingReview', 'Published', 'Rejected', 'RequestedChanges', 'Archived');
     CREATE TABLE "User" (id int PRIMARY KEY);
+    CREATE TABLE "UserCosmetic" (
+      "userId" int, "cosmeticId" int, "claimKey" text, remaining int, data jsonb,
+      PRIMARY KEY ("userId", "cosmeticId", "claimKey")
+    );
     CREATE TABLE "Cosmetic" (
       id int PRIMARY KEY, name text NOT NULL, type "CosmeticType" NOT NULL, data jsonb, "createdById" int
     );
@@ -942,7 +946,7 @@ describe('takedownCosmeticShopItem paying box refunds still owed', () => {
     const boxId = await seedBox();
     const first = await seedOpening(boxId);
     const second = await seedOpening(boxId, { userId: 103 });
-    const { result, hits } = await withFailing('$executeRaw', 'jsonb_set', takedown);
+    const { result, hits } = await withFailing('$executeRaw', '{takedownRefund,paidAt}', takedown);
 
     expect(hits).toBe(2);
     expect(refundedPrefixes()).toEqual([first.sourceKey, second.sourceKey]);

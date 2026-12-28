@@ -3,6 +3,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { collectionItemCoversSql } from '~/server/services/collection-cover-visibility';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * A collection's cover drawn from its items skips images on a taken-down model, whichever way
@@ -129,6 +130,7 @@ beforeAll(async () => {
     ${serverCopyTablesSql};
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
 });
 
 const coverOf = async (collectionId: number) => {

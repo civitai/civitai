@@ -92,6 +92,19 @@ describe('writeTrainingDataRating', () => {
     expect(await metadata(8)).toEqual({ fullyRated: false });
   });
 
+  it("keeps a Studio dataset's archive rating against a mature rating from the extraction", async () => {
+    await db.pg.exec(`
+      INSERT INTO "ModelFile" VALUES
+        (9, '${ZIP}', 'Training Data', '{"datasetArchive": {}, "nsfwLevel": 1, "fullyRated": true}');
+    `);
+    await writeTrainingDataRating(db.prisma, {
+      fileId: 9,
+      url: ZIP,
+      rating: { nsfwLevel: 16, fullyRated: true },
+    });
+    expect(await metadata(9)).toEqual({ datasetArchive: {}, nsfwLevel: 1, fullyRated: true });
+  });
+
   it('skips a Studio dataset row and a row whose zip was swapped', async () => {
     const rating = { nsfwLevel: 1, fullyRated: true };
     await writeTrainingDataRating(db.prisma, { fileId: 4, url: ZIP, rating });

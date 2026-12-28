@@ -16,7 +16,6 @@ export type OrchestratorEngine2 =
   | 'lightricks'
   | 'ltx2'
   | 'haiper'
-  | 'mochi'
   | 'hunyuan'
   | 'wan'
   | 'sora';

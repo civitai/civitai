@@ -122,6 +122,8 @@ export const createNotificationRow = z.object({
   category: notificationCategory,
   users: z.array(z.number()),
   details: z.record(z.string(), z.any()),
+  // Debounced sends drop every recipient with a settings row for the type, so an opt-in type
+  // (row = subscribed) must not set this.
   debounceSeconds: z.number().optional(),
   dedupeKey,
 });
@@ -179,6 +181,7 @@ export const systemNoticeTypes = [
   'system-message',
   'system-announcement',
   'event-reminder',
+  'membership-tip',
 ] as const;
 export type SystemNoticeType = (typeof systemNoticeTypes)[number];
 export const MAX_NOTICE_RECIPIENTS = 50_000;

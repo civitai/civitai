@@ -48,7 +48,7 @@ export const minimaxH3ImageResolutionScale: Record<MinimaxH3ImageResolution, num
 export const minimaxH3Image = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       defaultModelId: minimaxH3ImageVersionId,

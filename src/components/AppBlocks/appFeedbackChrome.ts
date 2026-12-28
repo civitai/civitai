@@ -8,7 +8,9 @@ import type {
 import { APP_FEEDBACK_RECENT_ERRORS_MAX } from '~/server/schema/app-feedback.schema';
 import { FEEDBACK_MESSAGE_MAX_LENGTH } from '~/shared/constants/feedback.constants';
 import { isPageSlot } from '~/shared/constants/slot-registry';
+import { isSafeAppReportRoute } from '~/shared/utils/app-report-route';
 import { sanitizeAppChromeName } from './appChromeName';
+import { appRelativeRoute } from './appFeedbackDiagnostics';
 import type { BlockHostSurface } from './blockInitFragmentGate';
 
 /**
@@ -93,6 +95,51 @@ export function appFeedbackEntryRequest({
   if (!isSignedIn || !hasStoreAccess) return null;
   if (!hostSurface || !APP_FEEDBACK_HOST_SURFACES[hostSurface]) return null;
   return request;
+}
+
+/**
+ * Does this host offer the chrome's Report item? The Feedback surfaces minus `private-run`: that
+ * host serves a delisted or suspended app, which the report path refuses (it takes approved
+ * listings only), so the item would only ever fail there.
+ */
+export function isAppReportHostSurface(hostSurface: BlockHostSurface | undefined): boolean {
+  if (!hostSurface || hostSurface === 'private-run') return false;
+  return APP_FEEDBACK_HOST_SURFACES[hostSurface];
+}
+
+/**
+ * The target the chrome's Report item reports, or `null` when it must not render. Synchronous:
+ * the item asks the server nothing on mount. Every term only hides: a signed-out viewer, a viewer
+ * without store access (the server's store scope would refuse the target), the flag off (the
+ * server refuses then too), a host that does not offer it, or no target.
+ */
+export function appReportEntryTarget({
+  isSignedIn,
+  hasStoreAccess,
+  flagOn,
+  hostSurface,
+  target,
+}: {
+  isSignedIn: boolean;
+  hasStoreAccess: boolean;
+  flagOn: boolean;
+  hostSurface: BlockHostSurface | undefined;
+  target: AppFeedbackTarget | null;
+}): AppFeedbackTarget | null {
+  if (!isSignedIn || !hasStoreAccess || !flagOn) return null;
+  if (!isAppReportHostSurface(hostSurface)) return null;
+  return target;
+}
+
+/**
+ * The app route a report carries, taken when the Report item is clicked: Feedback's
+ * `appRelativeRoute` (no query, no fragment, at most 200 characters), and then only if it passes
+ * the server's own check, so an odd route drops the line rather than failing the report.
+ */
+export function appReportRoute(appRoute: string | undefined): string | undefined {
+  if (appRoute === undefined) return undefined;
+  const route = appRelativeRoute(appRoute);
+  return isSafeAppReportRoute(route) ? route : undefined;
 }
 
 /**

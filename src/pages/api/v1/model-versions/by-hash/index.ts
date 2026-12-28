@@ -3,13 +3,14 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { restOwnerOrModeratorViewer } from '~/server/auth/rest-viewer';
 import { isRedCapableHost } from '~/server/utils/server-domain';
 import * as z from 'zod';
+import { getServedModelNamesForResponse } from '~/server/services/model-sfw-face.service';
 import { isProd } from '~/env/other';
 import {
   getVersionShowcaseImages,
   prepareModelVersionResponse,
   showcaseVariesByRegion,
 } from '~/pages/api/v1/model-versions/[id]';
-import { apiBrowsingLevel } from '~/server/utils/browsing-level';
+import { apiBrowsingLevel, downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
@@ -22,6 +23,7 @@ import {
 import { getPublicPaidAccessForModelVersions } from '~/server/services/paid-access.service';
 import { PublicEndpoint } from '~/server/utils/endpoint-helpers';
 import { MODEL_VIEW_SCOPE } from '~/server/auth/route-scopes';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 
 const schema = z
   .array(
@@ -54,8 +56,13 @@ export default PublicEndpoint(
 
     const browsingLevel = apiBrowsingLevel(req);
     // Versions the caller may not see are left out, as if their hashes had not matched: those above
-    // the request's level, as `[id]` refuses them, and those the visibility rules hide.
-    const atLevel = matched.filter((file) => (file.modelVersion.nsfwLevel & browsingLevel) !== 0);
+    // the request's level, as `[id]` refuses them, weights-locked ones, and those the visibility
+    // rules hide.
+    const atLevel = matched.filter(
+      (file) =>
+        (file.modelVersion.nsfwLevel & browsingLevel) !== 0 &&
+        !isWeightsLocked(file.modelVersion.flags)
+    );
     const hidden = await getHiddenModelVersionIds(
       atLevel.map((file) => file.modelVersion),
       async () =>
@@ -83,6 +90,12 @@ export default PublicEndpoint(
       isProd && req.headers.host ? `https://${req.headers.host}` : 'http://localhost:3000'
     );
     const showSfwFace = showsSfwFace(browsingLevel);
+    const fileShowSfwFace = downloadNameShowsSfwFace(req);
+    const servedNames = await getServedModelNamesForResponse(
+      files.map((file) => file.modelVersion.modelId),
+      showSfwFace,
+      fileShowSfwFace
+    );
     const imagesOf = (versionId: number) => images.filter((x) => x.modelVersionId === versionId);
     const modelVersions = await Promise.all(
       files.map((file) =>
@@ -93,7 +106,10 @@ export default PublicEndpoint(
           paidAccess[file.modelVersion.id] ?? null,
           showSfwFace,
           isRedCapableHost(req.headers.host),
-          browsingLevel
+          browsingLevel,
+          undefined,
+          fileShowSfwFace,
+          servedNames
         )
       )
     );
@@ -108,7 +124,9 @@ export default PublicEndpoint(
       browsingLevel !== allBrowsingLevelsFlag ||
       files.some(
         (file) =>
-          isPrivateModelVersion(file.modelVersion) || file.modelVersion.model.sfwName != null
+          isPrivateModelVersion(file.modelVersion) ||
+          file.modelVersion.model.sfwName != null ||
+          file.modelVersion.model.nsfw
       ) ||
       variesByRegion.some(Boolean) ||
       (await hasCuratedShowcase(modelVersionIds))

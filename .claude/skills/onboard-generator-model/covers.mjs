@@ -6,7 +6,8 @@
  *   node .claude/skills/onboard-generator-model/covers.mjs whatif <spec.json>
  *   node .claude/skills/onboard-generator-model/covers.mjs submit <spec.json>
  *
- * spec.json: [{ "dir": "<Version name> (<versionId>)", "name": "main", "stepType": "imageGen"|"videoGen",
+ * spec.json: [{ "dir": "<Version name> (<versionId>)", "name": "main",
+ *               "stepType": "imageGen"|"videoGen"|"imageUpscaler",
  *               "input": { ...step input } }, ...]   (stepType defaults to imageGen)
  * Each entry is one imageGen/videoGen workflow; its outputs land in <launch-covers>/<dir>/<name>-<n>.<ext>.
  */
@@ -69,6 +70,7 @@ while (pending.size && Date.now() < deadline) {
       ...(st.output?.images ?? []),
       ...(st.output?.video ? [st.output.video] : []),
       ...(st.output?.videos ?? []),
+      ...(st.output?.blob ? [st.output.blob] : []),
     ]);
     console.log(`${s.dir} ${s.name}: ${wf.status}, ${media.length} file(s)`);
     const dir = path.join(COVERS_ROOT, s.dir);
@@ -81,7 +83,7 @@ while (pending.size && Date.now() < deadline) {
       const ext = type.includes('mp4') ? 'mp4' : type.includes('png') ? 'png' : type.includes('webp') ? 'webp' : 'jpg';
       const file = path.join(dir, `${s.name}-${n++}.${ext}`);
       fs.writeFileSync(file, Buffer.from(await r.arrayBuffer()));
-      console.log(`  saved ${file}`);
+      console.log(`  saved ${file}\n    from ${m.url}`);
     }
     if (wf.status !== 'succeeded') console.log(`  workflow ${s.id} ended ${wf.status}`);
   }

@@ -541,3 +541,29 @@ func TestEventLogKeysAreBounded(t *testing.T) {
 		t.Fatal("no overflow bucket")
 	}
 }
+
+// Shape 5's failure line: Warn, limited per (outcome, legs) at the error rate, its attrs built only
+// for a line that is written.
+func TestEventLogMultiBaseMerge(t *testing.T) {
+	var buf bytes.Buffer
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	l := &EventLog{Log: slog.New(slog.NewJSONHandler(&buf, nil)), ErrorPerMinute: 2, Now: func() time.Time { return now }}
+	built := 0
+	attrs := func() []slog.Attr { built++; return []slog.Attr{slog.Int("legs", 2)} }
+	for range 4 {
+		l.MultiBaseMerge(context.Background(), "timeout", "2-3", attrs)
+	}
+	l.MultiBaseMerge(context.Background(), "timeout", "4-10", attrs) // another key (legs)
+	l.MultiBaseMerge(context.Background(), "error", "2-3", attrs)    // another key (outcome)
+	if lines := logLines(t, &buf); len(lines) != 4 || built != 4 {
+		t.Fatalf("%d lines, %d attr builds; want 2 + 1 + 1 of each:\n%s", len(lines), built, buf.String())
+	}
+	buf.Reset()
+	now = now.Add(time.Minute)
+	l.MultiBaseMerge(context.Background(), "timeout", "2-3", attrs)
+	lines := logLines(t, &buf)
+	if len(lines) != 1 {
+		t.Fatalf("after the refill: %d lines, want 1", len(lines))
+	}
+	checkLine(t, lines[0], map[string]any{"level": "WARN", "msg": "multi-base-merge-failed", "legs": float64(2), "suppressed": float64(2)})
+}

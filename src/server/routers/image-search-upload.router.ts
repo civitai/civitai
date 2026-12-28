@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { timeSemanticSearch } from '~/server/metrics/semantic-search.metrics';
 import { countSearchUpload } from '~/server/metrics/semantic-search.metrics';
 import { TRPCError } from '@trpc/server';
@@ -10,6 +11,7 @@ import {
 import {
   claimSearchUploadSearchSlot,
   claimSearchUploadUserDay,
+  getNoSourceRefusalAlerts,
   getSearchUploadStatus,
   withSearchUploadSearch,
   prepareSearchUpload,
@@ -17,7 +19,15 @@ import {
 } from '~/server/services/image-search-upload.service';
 import { searchSemanticImages } from '~/server/services/semantic-image-search.service';
 import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
-import { isFlagProtected, protectedProcedure, router } from '~/server/trpc';
+import {
+  guardFlagEnabled,
+  isFlagProtected,
+  isModeratorView,
+  moderatorProcedure,
+  protectedProcedure,
+  router,
+} from '~/server/trpc';
+import { requestServableLevels } from '~/server/utils/browsing-level';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 
 const imageSearchUploadProcedure = protectedProcedure
@@ -25,19 +35,16 @@ const imageSearchUploadProcedure = protectedProcedure
   .use(isFlagProtected('imageSearchUpload'))
   .use(isFlagProtected('moreLikeThis'))
   // Moderator-only until further gates, whatever the flag says.
-  .use(({ ctx, next }) => {
-    if (!credentialViews(ctx).asModerator) throw new TRPCError({ code: 'FORBIDDEN' });
-    return next();
-  });
+  .use(isModeratorView);
 
 export const imageSearchUploadRouter = router({
+  noSourceRefusalAlerts: moderatorProcedure
+    .meta({ blockApiKeys: true })
+    .use(isModeratorView)
+    .query(() => getNoSourceRefusalAlerts()),
+
   prepare: imageSearchUploadProcedure
-    .use(
-      rateLimit([
-        { limit: 10, period: 10 * 60 },
-        { limit: 50, period: 24 * 60 * 60 },
-      ])
-    )
+    .use(rateLimit(usageLimits('search.image-uploads-ten-minutes', 'search.image-uploads-daily')))
     .input(prepareImageSearchUploadSchema)
     .mutation(({ input, ctx }) =>
       prepareSearchUpload({
@@ -49,42 +56,47 @@ export const imageSearchUploadRouter = router({
     ),
 
   status: imageSearchUploadProcedure
-    .use(rateLimit({ limit: 120, period: 60 }))
+    .use(rateLimit(usageLimits('search.image-upload-status')))
     .input(imageSearchUploadStatusSchema)
     .query(({ input, ctx }) =>
       getSearchUploadStatus({
         userId: ctx.user.id,
         uploadId: input.uploadId,
-        isModerator: credentialViews(ctx).asModerator && !!ctx.user.isModerator,
       })
     ),
 
   search: imageSearchUploadProcedure
     .use(timeSemanticSearch('images'))
-    .use(rateLimit({ limit: 60, period: 60 }))
+    .use(rateLimit(usageLimits('search.image-upload-search')))
     .input(imageSearchUploadSearchSchema)
     .query(async ({ input, ctx }) => {
       // A GET puts the upload URL in the query string, where access logs keep it.
       if (ctx.req.method === 'GET') throw new TRPCError({ code: 'METHOD_NOT_SUPPORTED' });
+      // As the feed search refuses it: the resource filter has its own flag.
+      if (input.modelVersionIds?.length && !guardFlagEnabled(ctx, 'imageSearchResources'))
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Searching by resource is not available yet',
+        });
       return withSearchUploadSearch(ctx.user.id, async () => {
         await claimSearchUploadUserDay({ userId: ctx.user.id, action: 'search', req: ctx.req });
-        const views = credentialViews(ctx);
         const uploadAnchor = await resolveSearchUploadAnchor({
           userId: ctx.user.id,
           uploadId: input.uploadId,
           url: input.uploadUrl,
-          isModerator: views.asModerator && !!ctx.user.isModerator,
         });
         // After the anchor: an upload that is refused or gone costs no site-wide page.
         await claimSearchUploadSearchSlot(ctx.req);
         const started = Date.now();
+        const { uploadId: _uploadId, uploadUrl: _uploadUrl, ...filters } = input;
         const result = await searchSemanticImages({
-          input: { browsingLevel: input.browsingLevel, limit: input.limit, cursor: input.cursor },
+          input: filters,
           user: ctx.user,
-          ...views,
+          ...credentialViews(ctx),
           domain: getRequestBoardDomainColor(ctx.req),
           track: ctx.track,
           uploadAnchor,
+          servableBrowsingLevels: requestServableLevels(ctx),
         });
         if (!input.cursor) countSearchUpload('embedded');
         return { ...result, latencyMs: Date.now() - started };

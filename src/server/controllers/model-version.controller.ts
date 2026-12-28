@@ -1,3 +1,7 @@
+import {
+  ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+  assertNotImpersonating,
+} from '~/server/auth/refuse-while-impersonating';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { TRPCError } from '@trpc/server';
 import { FLIPT_FEATURE_FLAGS, readFliptBoolean } from '~/server/flipt/client';
@@ -31,16 +35,13 @@ import type {
   LicensingSourceRejection,
 } from '~/server/schema/model-version.schema';
 import {
-  type BaseModel,
-  DEPRECATED_BASE_MODELS,
-  isHiddenBaseModel,
-} from '~/shared/constants/basemodel.constants';
-import {
-  baseModelLicenses,
-  constants,
-  hasAdditionalLicensePermissions,
+  canUseBaseModel,
+  disabledBaseModelKeys,
+  getBaseModelLicence,
+  isBaseModelDisabled,
   isNonCommercialBaseModel,
-} from '~/server/common/constants';
+} from '@civitai/shared/basemodel2';
+import { constants, hasAdditionalLicensePermissions } from '~/server/common/constants';
 import type { Context, ProtectedContext } from '~/server/createContext';
 import { eventEngine } from '~/server/events';
 import { dataForModelsCache } from '~/server/redis/caches';
@@ -123,9 +124,10 @@ import {
   servedModelFace,
   servedModelText,
   showsSfwFace,
+  withServedModelNames,
 } from '~/shared/utils/model-sfw-face';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
-import { getDisplayName } from '~/utils/string-helpers';
 import {
   Availability,
   LicensingFeeSettlementCurrency,
@@ -141,7 +143,10 @@ import { modelFileSelect } from '../selectors/modelFile.selector';
 import { getDownloadFilename, getFilesByEntity } from '../services/file.service';
 import { createFile } from '../services/model-file.service';
 import { getLinkedFileData } from '~/server/services/linked-file-data.service';
-import { assertBountyEntryFileUrlAllowed } from '~/server/utils/model-file-url-bound';
+import {
+  assertBountyEntryFileUrlAllowed,
+  assertNotWeightsLockedElsewhere,
+} from '~/server/utils/model-file-url-bound';
 import { getResourceData } from './../services/generation/generation.service';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 import { assertBaseModelAttestations } from '~/server/services/base-model-attestation.service';
@@ -186,6 +191,7 @@ export const getVersionsByIdsHandler = ({
   getVersionsByIds({
     ...input,
     browsingLevel: getRequestBrowsingLevel(ctx),
+    site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
     viewer: ownerOrModeratorViewer(ctx),
   });
 
@@ -267,12 +273,20 @@ const loadModelVersion = async ({
             // ordinary.
             poi: true,
             uploadType: true,
+            // The Usage Control select follows the model's on-site generation permission (RentCivit).
+            allowCommercialUse: true,
             user: { select: { id: true } },
             availability: true,
             meta: true,
           },
         },
-        files: withFiles ? { select: modelFileSelect, where: { replacedAt: null } } : false,
+        files: withFiles
+          ? {
+              // Not in modelFileSelect: the editor needs it to label a file whose bytes were purged.
+              select: { ...modelFileSelect, dataPurged: true },
+              where: { replacedAt: null, deletedAt: ctx.user?.isModerator ? undefined : null },
+            }
+          : false,
         posts: withFiles ? { select: { id: true, userId: true } } : false,
         requireAuth: true,
         settings: true,
@@ -333,7 +347,8 @@ const loadModelVersion = async ({
           fileId: (r.settings as LinkedComponentSettings).fileId,
           modelVersionId: r.resource.id,
         }))
-        .filter((l) => !!l.fileId)
+        .filter((l) => !!l.fileId),
+      ctx.user
     );
 
     const linkedComponents = selectLiveLinkedComponents(
@@ -363,6 +378,7 @@ const loadModelVersion = async ({
     const generationResources = await getResourceData(recommendedResourceIds, {
       user: ctx?.user,
       browsingLevel,
+      site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
     }).then((data) =>
       data.map((item) => {
         return withPairedStrength(
@@ -444,14 +460,26 @@ const loadModelVersion = async ({
       { kind: 'viewer', showSfwFace: showsSfwFace(browsingLevel), editorRead: isOwnerOrMod }
     );
 
-    return {
+    // The editor keeps what the owner linked.
+    const servedLinkedComponents = isOwnerOrMod
+      ? linkedComponents
+      : withServedModelNames(
+          linkedComponents,
+          await getServedModelNames(
+            linkedComponents.map((c) => c.modelId),
+            modelFaceSite(getRequestBoardDomainColor(ctx.req)),
+            showsSfwFace(browsingLevel)
+          )
+        );
+
+    const served = {
       ...version,
       flags: ctx?.user?.isModerator ? version.flags : toPublicApiVersionFlags(version.flags),
       // Only the stored .red pair shows version notes.
       description: servedFace === 'own' ? version.description : null,
       model: {
         ...resolveModelFace(model, servedFace === 'face'),
-        name: servedModelText(model, servedFace, getDisplayName(model.type)).name,
+        name: servedModelText(model, servedFace).name,
         meta: editorModelMeta,
         ownerMetricPrivacyDefaults,
       },
@@ -460,7 +488,7 @@ const loadModelVersion = async ({
       wildcardSetId,
       paidAccess: toModelVersionPaidAccessDto(paidAccess, sale),
       donationGoal: eaDonationGoal ? { goalAmount: eaDonationGoal.goalAmount } : null,
-      baseModel: version.baseModel as BaseModel,
+      baseModel: version.baseModel,
       baseModelType: version.baseModelType as BaseModelType,
       trainingDetails: version.trainingDetails as TrainingDetailsObj | undefined,
       // Training data keeps its own public view (the router's strip); other non-Public files are the
@@ -479,12 +507,20 @@ const loadModelVersion = async ({
         : version.files?.filter(
             (file) => file.visibility === 'Public' || file.type === 'Training Data'
           )) as unknown as Array<
-        Omit<ModelFileModel, 'metadata'> & { metadata: FileMetadata; downloadName?: string }
+        Omit<ModelFileModel, 'metadata'> & {
+          metadata: FileMetadata;
+          downloadName?: string;
+          dataPurged?: boolean;
+        }
       >,
       settings: version.settings as RecommendedSettingsSchema | undefined,
       recommendedResources: generationResources,
-      linkedComponents,
+      linkedComponents: servedLinkedComponents,
     };
+    // The owner's download name would show the stored name to a viewer served another one.
+    if (servedFace === 'face')
+      return { ...served, files: served.files?.map((file) => ({ ...file, overrideName: null })) };
+    return served;
   } catch (e) {
     if (e instanceof TRPCError) throw e;
     else throw throwDbError(e);
@@ -542,13 +578,15 @@ async function getAwardedEntryFiles({ bountyId, userId }: { bountyId: number; us
     return null;
 
   const files = await getFilesByEntity({ id: entry.id, type: 'BountyEntry' });
-  for (const file of files)
+  for (const file of files) {
     assertBountyEntryFileUrlAllowed({
       url: file.url,
       authorId: entry.userId,
       userId,
       bountyEntryId: entry.id,
     });
+    await assertNotWeightsLockedElsewhere(file.url);
+  }
   return { entry, files };
 }
 
@@ -563,9 +601,9 @@ export const upsertModelVersionHandler = async ({
     const { id: userId } = ctx.user;
 
     // Check if using deprecated base model
-    if (input.baseModel && DEPRECATED_BASE_MODELS.includes(input.baseModel as any)) {
+    if (isBaseModelDisabled(input.baseModel)) {
       throw throwBadRequestError(
-        `Cannot create or update model versions using deprecated base models: ${DEPRECATED_BASE_MODELS.join(
+        `Cannot create or update model versions using deprecated base models: ${disabledBaseModelKeys.join(
           ', '
         )}`
       );
@@ -602,9 +640,8 @@ export const upsertModelVersionHandler = async ({
     // The form only offers hidden base models to moderators; this holds API clients to the same rule.
     // A version already on a hidden base model can still be edited.
     if (
-      !ctx.user.isModerator &&
       input.baseModel !== storedVersion?.baseModel &&
-      isHiddenBaseModel(input.baseModel)
+      !canUseBaseModel(input.baseModel, ctx.user.isModerator)
     ) {
       throw throwBadRequestError(`${input.baseModel} is not available for new models yet`);
     }
@@ -925,6 +962,7 @@ export const upsertModelVersionHandler = async ({
       tracker: ctx.track,
       actorUserId: userId,
       isModerator: ctx.user.isModerator,
+      impersonatedBy: ctx.impersonatedBy,
       licensingSourceCoercedReason,
     });
     if (!version) throw throwNotFoundError(`No model version with id ${input.id as number}`);
@@ -1052,9 +1090,9 @@ export const publishModelVersionHandler = async ({
     if (!version) throw throwNotFoundError(`No model version with id ${input.id}`);
 
     // Check if using deprecated base model
-    if (DEPRECATED_BASE_MODELS.includes(version.baseModel as any)) {
+    if (isBaseModelDisabled(version.baseModel)) {
       throw throwBadRequestError(
-        `Cannot publish model versions using deprecated base models: ${DEPRECATED_BASE_MODELS.join(
+        `Cannot publish model versions using deprecated base models: ${disabledBaseModelKeys.join(
           ', '
         )}`
       );
@@ -1182,6 +1220,8 @@ export const unpublishModelVersionHandler = async ({
   input: UnpublishModelSchema;
   ctx: ProtectedContext;
 }) => {
+  // The refund debits the creator's own account, so an impersonated session may not consent to it.
+  if (input.refundEarlyAccess) assertNotImpersonating(ctx, ACTION_UNAVAILABLE_WHILE_IMPERSONATING);
   try {
     const { id } = input;
     const version = await getVersionById({ id, select: { meta: true, modelId: true } });
@@ -1311,7 +1351,7 @@ export const requestReviewHandler = async ({ input }: { input: GetByIdInput }) =
     const meta = (version.meta as ModelVersionMeta | null) || {};
     const updatedModel = await upsertModelVersion({
       ...version,
-      baseModel: version.baseModel as BaseModel,
+      baseModel: version.baseModel,
       meta: { ...meta, needsReview: true },
     });
 
@@ -1356,7 +1396,7 @@ export const declineReviewHandler = async ({
 
     const updatedModel = await upsertModelVersion({
       ...version,
-      baseModel: version.baseModel as BaseModel,
+      baseModel: version.baseModel,
       meta: {
         ...meta,
         declinedReason: input.reason,
@@ -1455,7 +1495,7 @@ export async function getVersionLicenseHandler({
 
     if (!hasAdditionalPermissions) throw throwBadRequestError('No additional permissions');
 
-    const licenseSlug = baseModelLicenses[version.baseModel as BaseModel]?.name ?? '';
+    const licenseSlug = getBaseModelLicence(version.baseModel)?.name ?? '';
     // `getStaticContent` returns its cached object by reference — assigning to `.content`
     // here would append Attachment B onto what the next request reads.
     const staticLicense = await getStaticContent({ slug: ['licenses', licenseSlug] });
@@ -1624,6 +1664,7 @@ export async function publishPrivateModelVersionHandler({
         },
       },
       files: {
+        where: { deletedAt: null },
         select: {
           id: true,
           metadata: true,

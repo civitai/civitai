@@ -47,7 +47,8 @@ var forwardingHeaders = []string{"Forwarded", "X-Forwarded-Host", "X-Forwarded-P
 //     names (it is hop-by-hop);
 //   - the client address is appended to the inbound X-Forwarded-For chain (not SetXForwarded, which
 //     would also overwrite X-Forwarded-Host/-Proto with this hop's own values);
-//   - server.NoHandbackHeader is never forwarded.
+//   - server.NoHandbackHeader is never forwarded;
+//   - server.HandedBackHeader is set to 1, whatever the client sent.
 //
 // ReverseProxy itself sends an empty User-Agent when the inbound request has none.
 //
@@ -69,6 +70,15 @@ func fallbackProxy(target *url.URL, idle time.Duration, onError func(r *http.Req
 		// Never sent upstream: it marks a request as never to be handed back, which only this service
 		// reads, and a request carrying it is never handed back at all (server.handBackOff).
 		pr.Out.Header.Del(server.NoHandbackHeader)
+		// Marks the request as handed back, replacing a client's own value (server.HandedBackHeader).
+		pr.Out.Header.Set(server.HandedBackHeader, "1")
+		// The key-replay proof (server.ParityReplayAuthHeader) only this service makes: set from its own
+		// replay's context, and a client's removed from every other request, so the Node app never sees
+		// one that did not come from this service's signed replay.
+		pr.Out.Header.Del(server.ParityReplayAuthHeader)
+		if proof := server.ReplayProof(pr.In.Context()); proof != "" {
+			pr.Out.Header.Set(server.ParityReplayAuthHeader, proof)
+		}
 		hop := connectionTokens(pr.In.Header)
 		for _, h := range forwardingHeaders {
 			if v, ok := pr.In.Header[h]; ok && !hop[h] {

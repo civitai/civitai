@@ -1,5 +1,6 @@
 import type * as EventShopItem from '~/server/events/event-shop-item';
 import { computeBoxOdds, drawWithRolls } from '@civitai/shared/box-odds';
+import { packBoxSourceKey } from '@civitai/shared/mystery-box';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // What the event page shows of an event's mystery boxes: which boxes, what each holds for the
@@ -111,7 +112,13 @@ let world: {
     rewardDefinitionId: number;
     rewardStatus?: string;
   }[];
-  items: { id: bigint; itemDefinitionId: number; holderType: string; holderId: number }[];
+  items: {
+    id: bigint;
+    itemDefinitionId: number;
+    holderType: string;
+    holderId: number;
+    sourceKey: string;
+  }[];
   blocked: unknown;
 };
 
@@ -268,11 +275,18 @@ const box = (id: number, params: unknown, version = 3) => ({
   name: `Box ${id}`,
   description: `About box ${id}`,
 });
-const held = (id: bigint, itemDefinitionId = BOX, holderId = VIEWER, holderType = 'user') => ({
+const held = (
+  id: bigint,
+  itemDefinitionId = BOX,
+  holderId = VIEWER,
+  holderType = 'user',
+  sourceKey = `tx-${id}`
+) => ({
   id,
   itemDefinitionId,
   holderType,
   holderId,
+  sourceKey,
 });
 
 // The region list is cached for a minute per pod; each case starts past the last one's cache.
@@ -565,6 +579,21 @@ describe('getMysteryBoxesForEvent', () => {
     expect(view.heldBoxItemIds).toEqual(['501', '503']);
   });
 
+  it("counts the viewer's unopened pack first boxes as guarantees the pack already owes", async () => {
+    world.listings.push(
+      listing({ id: 43, title: 'Pack', meta: { pack: { size: 2, guaranteedTierIds: [RARE] } } })
+    );
+    world.items.push(
+      held(501n, BOX, VIEWER, 'user', packBoxSourceKey('tx-a', 1)),
+      held(502n, BOX, VIEWER, 'user', packBoxSourceKey('tx-a', 2)),
+      held(503n)
+    );
+
+    const [view] = await read();
+
+    expect(view.packListing).toMatchObject({ shopItemId: 43, owedGuaranteeBoxItemIds: ['501'] });
+  });
+
   it("keeps each box's listing, tiers and held boxes to itself", async () => {
     world.boxes.push(box(SECOND_BOX, { event: EVENT }, 7));
     world.tiers.push(tier(SECOND_TIER, SECOND_BOX, 1, 0));
@@ -713,6 +742,32 @@ describe('getMysteryBoxesForEvent', () => {
     mocks.boxViewer.mockResolvedValue({ team: 'Green', playable: true });
     expect((await read())[0].art).toBeNull();
   });
+
+  it('draws the default art for a viewer with no team, or a team without its own', async () => {
+    world.boxes[0].params = {
+      event: EVENT,
+      art: { Pink: { closed: 'pink.png' }, default: { closed: 'tree.png', open: 'tree-open.png' } },
+    };
+    mocks.boxViewer.mockResolvedValue({ team: undefined, playable: true });
+    expect((await read())[0].art).toEqual({ closed: 'tree.png', open: 'tree-open.png' });
+    mocks.boxViewer.mockResolvedValue({ team: 'Green', playable: true });
+    expect((await read())[0].art).toEqual({ closed: 'tree.png', open: 'tree-open.png' });
+    mocks.boxViewer.mockResolvedValue({ team: 'Pink', playable: true });
+    expect((await read())[0].art).toEqual({ closed: 'pink.png', open: undefined });
+  });
+
+  it('draws the pack pile from params.art.pack, for every team, and none without one', async () => {
+    world.boxes[0].params = {
+      event: EVENT,
+      art: { default: { closed: 'tree.png' }, pack: { closed: 'pile.png' } },
+    };
+    expect((await read())[0].packArt).toEqual({ closed: 'pile.png', open: undefined });
+    mocks.boxViewer.mockResolvedValue({ team: 'Pink', playable: true });
+    expect((await read())[0].packArt).toEqual({ closed: 'pile.png', open: undefined });
+
+    world.boxes[0].params = { event: EVENT, art: { default: { closed: 'tree.png' } } };
+    expect((await read())[0].packArt).toBeNull();
+  });
 });
 
 describe('getMysteryBoxCatalogForEvent', () => {
@@ -746,8 +801,17 @@ describe('getMysteryBoxCatalogForEvent', () => {
       { contentId: 5, tierId: RARE, team: null },
     ]);
     expect(view.teams).toEqual(['Pink', 'Blue']);
+    expect(view.art).toBeNull();
     expect(mocks.boxViewer).not.toHaveBeenCalled();
     expect(mocks.catalogAccess).toHaveBeenCalledWith(EVENT, undefined);
+  });
+
+  it("carries the box's default art, never a team's", async () => {
+    world.boxes[0].params = {
+      event: EVENT,
+      art: { Pink: { closed: 'pink.png' }, default: { closed: 'tree.png' } },
+    };
+    expect((await catalog())[0].art).toEqual({ closed: 'tree.png', open: undefined });
   });
 
   it('asks the event about a signed-in viewer', async () => {

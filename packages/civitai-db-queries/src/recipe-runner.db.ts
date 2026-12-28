@@ -97,8 +97,73 @@ export interface RunnerMintReads {
   runsSince(authorizationId: string, since: Date): Promise<number>;
 }
 
+async function readOne<T>(db: Kysely<DB>, query: RawBuilder<T>): Promise<T | null> {
+  const { rows } = await query.execute(db);
+  return (rows[0] as T | undefined) ?? null;
+}
+
+/** Pass a primary client. */
+export function readAppBlock(db: Kysely<DB>, appBlockId: string) {
+  return readOne<RunnerAppBlockRow>(
+    db,
+    sql`SELECT id, app_id AS "appId", block_id AS "blockId", status
+        FROM app_blocks WHERE id = ${appBlockId}`
+  );
+}
+
+/** The offline grant and Buzz cap a user gave a client. Pass a primary client. */
+export function readOfflineConsent(db: Kysely<DB>, userId: number, clientId: string) {
+  return readOne<RunnerConsentRow>(
+    db,
+    sql`SELECT ("offlineGrantedAt" AT TIME ZONE 'UTC') AS "offlineGrantedAt",
+               "offlineBuzzLimit", "offlineBuzzPeriod"
+        FROM "OauthConsent" WHERE "userId" = ${userId} AND "clientId" = ${clientId}`
+  );
+}
+
+/** An attempts table metered against an OauthConsent offline cap. */
+export interface OfflineCapLedger {
+  /** The attempts table, as a literal `sql` fragment. */
+  table: RawBuilder<unknown>;
+  /** Its client id column, as a literal `sql` fragment. */
+  clientColumn: RawBuilder<unknown>;
+  /** States that hold or spent budget at `COALESCE(charged, reserved)`; `failed` counts at its charge. */
+  capStates: readonly string[];
+}
+
+/**
+ * Spend counted against the offline cap since `since`, for (user, client). The one copy of how
+ * spend is counted: both ledgers meter one OauthConsent cap.
+ */
+export async function readOfflineCapUsed(
+  db: Kysely<DB>,
+  ledger: OfflineCapLedger,
+  userId: number,
+  clientId: string,
+  since: Date
+): Promise<number> {
+  const row = await readOne<{ used: string | number | null }>(
+    db,
+    sql`SELECT COALESCE(SUM(
+          CASE WHEN state = 'failed' THEN COALESCE(charged_amount, 0)
+               ELSE COALESCE(charged_amount, reserved_amount) END
+        ), 0) AS used
+        FROM ${ledger.table}
+        WHERE user_id = ${userId} AND ${ledger.clientColumn} = ${clientId}
+          AND created_at > ${since}
+          AND (state = ANY(${[...ledger.capStates]}) OR state = 'failed')`
+  );
+  // A missing row is not "nothing spent": refuse by counting the cap as used.
+  return row ? Number(row.used) : Number.POSITIVE_INFINITY;
+}
+
 /** Attempt states that hold or spent budget; also a run's live states. `failed` is counted separately in `capUsed`. */
 export const RUNNER_CAP_STATES = ['reserved', 'submitting', 'unknown', 'submitted', 'settled'];
+export const RUNNER_CAP_LEDGER: OfflineCapLedger = {
+  table: sql`runner_run_attempts`,
+  clientColumn: sql`runner_client_id`,
+  capStates: RUNNER_CAP_STATES,
+};
 
 /** An attempt whose workflow ended without success: a failure that was charged, or a refund of one that ran. */
 const spentAttempt = sql`((state = 'failed' AND charged_amount > 0)
@@ -119,15 +184,8 @@ export function runnerMintReads(db: Kysely<DB>): RunnerMintReads {
       one<RunnerBindingRow>(sql`
         SELECT app_block_id AS "appBlockId", status
         FROM runner_client_bindings WHERE runner_client_id = ${clientId}`),
-    appBlock: (appBlockId) =>
-      one<RunnerAppBlockRow>(sql`
-        SELECT id, app_id AS "appId", block_id AS "blockId", status
-        FROM app_blocks WHERE id = ${appBlockId}`),
-    consent: (userId, clientId) =>
-      one<RunnerConsentRow>(sql`
-        SELECT ("offlineGrantedAt" AT TIME ZONE 'UTC') AS "offlineGrantedAt",
-               "offlineBuzzLimit", "offlineBuzzPeriod"
-        FROM "OauthConsent" WHERE "userId" = ${userId} AND "clientId" = ${clientId}`),
+    appBlock: (appBlockId) => readAppBlock(db, appBlockId),
+    consent: (userId, clientId) => readOfflineConsent(db, userId, clientId),
     authorization: (id) =>
       one<RunnerAuthorizationRow>(sql`
         SELECT id, user_id AS "userId", runner_client_id AS "runnerClientId", kind,
@@ -152,19 +210,8 @@ export function runnerMintReads(db: Kysely<DB>): RunnerMintReads {
           WHERE run_id = ${runId} AND ${spentAttempt}
         ) AS spent`)
       )?.spent !== false,
-    capUsed: async (userId, clientId, since) => {
-      const row = await one<{ used: string | number | null }>(sql`
-        SELECT COALESCE(SUM(
-          CASE WHEN state = 'failed' THEN COALESCE(charged_amount, 0)
-               ELSE COALESCE(charged_amount, reserved_amount) END
-        ), 0) AS used
-        FROM runner_run_attempts
-        WHERE user_id = ${userId} AND runner_client_id = ${clientId}
-          AND created_at > ${since}
-          AND (state = ANY(${RUNNER_CAP_STATES}) OR state = 'failed')`);
-      // A missing row is not "nothing spent": refuse by counting the cap as used.
-      return row ? Number(row.used) : Number.POSITIVE_INFINITY;
-    },
+    capUsed: (userId, clientId, since) =>
+      readOfflineCapUsed(db, RUNNER_CAP_LEDGER, userId, clientId, since),
     runsSince: async (authorizationId, since) => {
       const row = await one<{ runs: string | number }>(sql`
         SELECT COUNT(DISTINCT run_id) AS runs

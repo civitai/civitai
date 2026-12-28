@@ -167,21 +167,21 @@ var ownListCases = []ownListCase{
 	{"full key, hidden, enforce", ownListPath + "&hidden=true", "k-full", 0, "enforce", 200, "", &v1models.ListViewer{ID: 61, Username: "full-a"}, false, "full-key", "answered"},
 	{"full key, favorites", ownListPath + "&favorites=true", "k-full", 0, "off", 200, "", &v1models.ListViewer{ID: 61, Username: "full-a"}, false, "full-key", "answered"},
 	// A scoped key holding CollectionsRead and ModelsRead (the read-only preset).
-	{"scoped key with CollectionsRead, hidden, enforce", ownListPath + "&hidden=true", "k-read", 0, "enforce", 200, "", &v1models.ListViewer{ID: 62, Username: "read-b"}, false, "scoped-key", "answered"},
-	{"scoped key with CollectionsRead, followed, enforce", ownListPath + "&followed=yes", "k-read", 0, "enforce", 200, "", &v1models.ListViewer{ID: 62, Username: "read-b"}, false, "scoped-key", "answered"},
+	{"scoped key with CollectionsRead, hidden, enforce", ownListPath + "&hidden=true", "k-read", 0, "enforce", 200, "", &v1models.ListViewer{ID: 62, Username: "read-b", NoOwnerView: true}, false, "scoped-key", "answered"},
+	{"scoped key with CollectionsRead, followed, enforce", ownListPath + "&followed=yes", "k-read", 0, "enforce", 200, "", &v1models.ListViewer{ID: 62, Username: "read-b", NoOwnerView: true}, false, "scoped-key", "answered"},
 	{"scoped key, hidden=false: signed out, own keys read", ownListPath + "&hidden=false", "k-read", 0, "enforce", 200, "", nil, true, "scoped-key", "answered"},
-	{"a moderator's scoped key: the user, rights withheld", ownListPath + "&hidden=true", "k-mod", 0, "enforce", 200, "", &v1models.ListViewer{ID: 64, Username: "mod-d"}, false, "scoped-key", "answered"},
+	{"a moderator's scoped key: the user, rights withheld", ownListPath + "&hidden=true", "k-mod", 0, "enforce", 200, "", &v1models.ListViewer{ID: 64, Username: "mod-d", NoOwnerView: true}, false, "scoped-key", "answered"},
 	// A scoped key with ModelsRead but no CollectionsRead.
 	{"no CollectionsRead, favorites, enforce: 401", ownListPath + "&favorites=true", "k-models", 0, "enforce", 401, "v1-models-own-list-key-scope", nil, false, "scoped-key", "unauthorized"},
 	{"no CollectionsRead, hidden=false, enforce: 401 (the key is named)", ownListPath + "&hidden=false", "k-models", 0, "enforce", 401, "v1-models-own-list-key-scope", nil, false, "scoped-key", "unauthorized"},
-	{"no CollectionsRead, favorites, report: the user", ownListPath + "&favorites=true", "k-models", 0, "report", 200, "", &v1models.ListViewer{ID: 66, Username: "models-g"}, false, "scoped-key", "answered"},
-	{"no CollectionsRead, favorites, off: the user", ownListPath + "&favorites=true", "k-models", 0, "off", 200, "", &v1models.ListViewer{ID: 66, Username: "models-g"}, false, "scoped-key", "answered"},
-	{"no CollectionsRead, followed, enforce: no 401 for followed", ownListPath + "&followed=true", "k-models", 0, "enforce", 200, "", &v1models.ListViewer{ID: 66, Username: "models-g"}, false, "scoped-key", "answered"},
+	{"no CollectionsRead, favorites, report: the user", ownListPath + "&favorites=true", "k-models", 0, "report", 200, "", &v1models.ListViewer{ID: 66, Username: "models-g", NoOwnerView: true}, false, "scoped-key", "answered"},
+	{"no CollectionsRead, favorites, off: the user", ownListPath + "&favorites=true", "k-models", 0, "off", 200, "", &v1models.ListViewer{ID: 66, Username: "models-g", NoOwnerView: true}, false, "scoped-key", "answered"},
+	{"no CollectionsRead, followed, enforce: no 401 for followed", ownListPath + "&followed=true", "k-models", 0, "enforce", 200, "", &v1models.ListViewer{ID: 66, Username: "models-g", NoOwnerView: true}, false, "scoped-key", "answered"},
 	// A key with AIServicesRead and CollectionsRead (MODEL_VIEW_SCOPE's other bit).
-	{"AIServicesRead and CollectionsRead, hidden, enforce", ownListPath + "&hidden=true", "k-ai", 0, "enforce", 200, "", &v1models.ListViewer{ID: 67, Username: "ai-h"}, false, "scoped-key", "answered"},
+	{"AIServicesRead and CollectionsRead, hidden, enforce", ownListPath + "&hidden=true", "k-ai", 0, "enforce", 200, "", &v1models.ListViewer{ID: 67, Username: "ai-h", NoOwnerView: true}, false, "scoped-key", "answered"},
 	// A key short of MODEL_VIEW_SCOPE: no session under enforce.
 	{"MediaRead only, hidden, enforce: no session, 401", ownListPath + "&hidden=true", "k-images", 0, "enforce", 401, "v1-models-own-list-key-no-session", nil, false, "scoped-key", "unauthorized"},
-	{"MediaRead only, hidden, off: the user", ownListPath + "&hidden=true", "k-images", 0, "off", 200, "", &v1models.ListViewer{ID: 63, Username: "images-c"}, false, "scoped-key", "answered"},
+	{"MediaRead only, hidden, off: the user", ownListPath + "&hidden=true", "k-images", 0, "off", 200, "", &v1models.ListViewer{ID: 63, Username: "images-c", NoOwnerView: true}, false, "scoped-key", "answered"},
 	{"MediaRead only, followed, enforce: signed-out followed, handed back", ownListPath + "&followed=true", "k-images", 0, "enforce", 418, "v1-models-own-list-signed-out", nil, false, "scoped-key", "handed-back"},
 	// A banned user's scoped key stands for no session, whatever REST_SCOPE_ENFORCE says.
 	{"a banned user's scoped key, favorites, off: 401", ownListPath + "&favorites=true", "k-banned-read", 0, "off", 401, "v1-models-own-list-key-no-session", nil, false, "scoped-key", "unauthorized"},

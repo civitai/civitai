@@ -34,7 +34,7 @@ const {
   getObject,
   csamBucketObject,
   generatedFile,
-  getFileForModelVersion,
+  getReportPackTrainingDataFile,
   cyberTipXmlProblem,
   escape,
   spoolCap,
@@ -47,7 +47,7 @@ const {
   getObject: vi.fn(),
   csamBucketObject: vi.fn(),
   generatedFile: vi.fn(),
-  getFileForModelVersion: vi.fn(),
+  getReportPackTrainingDataFile: vi.fn(),
   cyberTipXmlProblem: vi.fn(),
   escape: { off: false },
   // The bytes one report's send may write to disk, when a test sets it.
@@ -115,7 +115,7 @@ vi.mock('~/utils/s3-utils', async (importOriginal) => ({
 
 vi.mock('~/server/services/file.service', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  getFileForModelVersion,
+  getReportPackTrainingDataFile,
 }));
 
 import { buildReport, buildSubmitFileDetails } from '@civitai/cybertipline-tools';
@@ -185,14 +185,13 @@ const lines = (subType: string) =>
     .filter((line) => line.subType === subType);
 const fileDetailsSent = () => submitFileDetails.mock.calls.map(([details]) => details);
 /** Each file's details as sent, but for the ids, were among those checked before the CyberTip opened. */
-function expectSentDetailsChecked() {
+function expectSentDetailsChecked(notedFiles = 0) {
   const checked = cyberTipXmlProblem.mock.calls.flatMap(([, fileDetails]) => fileDetails);
   const sent = fileDetailsSent().map(({ reportId, fileId, ...details }) => details);
   expect(sent.length).toBeGreaterThan(0);
   expect(checked).toEqual(expect.arrayContaining(sent));
   // A file with a view record is checked in both variants it may be sent with.
-  expect(checked.length).toBeGreaterThanOrEqual(sent.length);
-  expect(checked.length).toBeLessThanOrEqual(sent.length * 2);
+  expect(checked).toHaveLength(sent.length + notedFiles);
 }
 
 async function zipOf(names: string[]) {
@@ -221,7 +220,7 @@ function serveCsamBucket(zips: Record<string, Buffer>) {
 }
 
 function serveTrainingData(zip: Buffer) {
-  getFileForModelVersion.mockResolvedValue({
+  getReportPackTrainingDataFile.mockResolvedValue({
     status: 'success',
     url: 'https://example.invalid/td.zip',
   });
@@ -400,10 +399,14 @@ describe('a file name and location holding markup', () => {
       `INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", "createdAt")
        VALUES (10, 'image', 'reportMedia:select:original', 501, CURRENT_TIMESTAMP - interval '1 second')`
     );
-    await processCsamReport(report('Image', {}, [{ id: 501 }]));
+    try {
+      await processCsamReport(report('Image', {}, [{ id: 501 }]));
+    } finally {
+      await db.pg.exec(`DELETE FROM "ModActivity" WHERE "entityId" = 501`);
+    }
 
     expect(fileDetailsSent()[0]?.fileViewedByEsp).toBe(false);
-    expectSentDetailsChecked();
+    expectSentDetailsChecked(1);
   });
 
   it('is sent escaped on a training data report', async () => {

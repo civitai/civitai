@@ -24,13 +24,20 @@ import {
   type SessionUser,
 } from '@civitai/auth';
 import { sessions } from './registry';
-import { getOrCreateDeviceId, linkAccount, rotateDeviceId } from './device';
+import { assertSessionUserFor } from './session-user-check';
+import {
+  deleteActivePointer,
+  getOrCreateDeviceId,
+  linkAccount,
+  rotateDeviceId,
+  writeActivePointer,
+} from './device';
 import { clearOtherCookieNames, cookieDomain } from './cookie';
 import { cookieJar } from './cookie-jar';
 import { verifier } from './verifier';
 import { isUnconfirmedSession } from './unconfirmed-session';
 import { acceptHubSession } from './lineage';
-import { issuePendingAuthz } from './pending-authz';
+import { clearPendingAuthz, issuePendingAuthz } from './pending-authz';
 import { registrableDomain } from './domain';
 import { isRefusedModerationAccount } from './moderation-account';
 import { refuseAccountSession } from './account-refusal';
@@ -132,11 +139,15 @@ export interface MintOptions {
  * Mint the THIN ES256 session token (identity only — `sub`/`jti`/`signedAt`, NO embedded user; the rich user is
  * resolved per-request from the shared cache) + track it for invalidation. Returns the token and its family; does
  * NOT touch any cookie — callers that own the HTTP response set it themselves.
+ * `expectedUserId` is the account the caller set out to sign in; a `user` with any other id is refused
+ * before anything is signed or tracked.
  */
 export async function mintSession(
   user: SessionUser,
+  expectedUserId: number,
   opts: MintOptions = {}
 ): Promise<{ token: string; family: string }> {
+  assertSessionUserFor(user, expectedUserId, 'mint');
   refuseModerationAccount(user, opts.impersonatedBy ? 'impersonate' : 'mint');
   requireLiveSession(opts.parent);
   const now = Date.now();
@@ -149,6 +160,7 @@ export async function mintSession(
   if (opts.impersonatedBy) {
     lineage.impersonatedBy = opts.impersonatedBy;
     lineage.impExp = now + IMPERSONATION_MAX_AGE_MS;
+    lineage.impId = randomUUID();
   }
   // Decided on the lineage being minted: a switch or sign-in from an impersonation clears it, so it is refused.
   await refuseAccountSession(user.id, opts.impersonatedBy ? 'impersonate' : 'mint', {
@@ -181,8 +193,12 @@ export async function reissueSession(
   return token;
 }
 
-export async function mintUserSession(user: SessionUser, opts?: MintOptions): Promise<string> {
-  return (await mintSession(user, opts)).token;
+export async function mintUserSession(
+  user: SessionUser,
+  expectedUserId: number,
+  opts?: MintOptions
+): Promise<string> {
+  return (await mintSession(user, expectedUserId, opts)).token;
 }
 
 /** The hub session token this request carries, and which slot it was read from. */
@@ -311,7 +327,11 @@ export async function establishSession(
   // session's family, so one sign-out ends both.
   let family: string | undefined;
   if (!handedOff) {
-    const minted = await mintSession(user, {
+    // This sign-in is the browser's identity now; an earlier hand-off left unspent (its record unreadable
+    // then) would otherwise be spent for its own account by the spoke's next authorization.
+    clearPendingAuthz(cookies);
+    // The account this sign-in just found or created: there is no other id to compare with.
+    const minted = await mintSession(user, user.id, {
       parent: confirmedPrior ?? null,
       iat0: Date.now(),
       clearImpersonation: true,
@@ -333,9 +353,15 @@ export async function establishSession(
   const families = family || proofFamily ? { family, proofFamily } : undefined;
   const link = (id: string) =>
     linkAccount(id, user.id, priorPrincipal, families).catch(() => 'none' as const);
-  if ((await link(getOrCreateDeviceId(cookies))) === 'rotate') {
-    await link(rotateDeviceId(cookies));
+  let deviceId = getOrCreateDeviceId(cookies);
+  let linked = await link(deviceId);
+  if (linked === 'rotate') {
+    await deleteActivePointer(deviceId);
+    deviceId = rotateDeviceId(cookies);
+    linked = await link(deviceId);
   }
+  if (!handedOff && linked !== 'none' && linked !== 'rotate')
+    await writeActivePointer(deviceId, user.id);
 }
 
 /**

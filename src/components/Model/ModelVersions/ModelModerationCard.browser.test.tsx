@@ -208,3 +208,31 @@ describe('ModelModerationCard — latest scan per label', () => {
       .toBeInTheDocument();
   });
 });
+
+describe('ModelModerationCard — unpublish reason', () => {
+  const unpublished = (unpublishedReason: string) => ({
+    ...base,
+    unpublishedAt: new Date('2026-12-01T00:00:00Z'),
+    unpublishedReason,
+  });
+
+  test.each([
+    ['mature-underage', 'Minors displayed in a mature context'],
+    ['photo-real-underage', 'Photorealistic depiction of a minor'],
+  ])('shows the label for %s, not the key', async (key, label) => {
+    mocks.data = unpublished(key);
+    renderWithProviders(<ModelModerationCard modelId={7} />);
+    await openCard();
+
+    await expect.element(page.getByText(new RegExp(label))).toBeInTheDocument();
+    expect(page.getByText(new RegExp(key)).elements()).toHaveLength(0);
+  });
+
+  test('shows an unknown or legacy key as stored', async () => {
+    mocks.data = unpublished('retired-reason');
+    renderWithProviders(<ModelModerationCard modelId={7} />);
+    await openCard();
+
+    await expect.element(page.getByText(/retired-reason/)).toBeInTheDocument();
+  });
+});

@@ -6,6 +6,7 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { NsfwLevel } from '~/server/common/enums';
 import type { CandidateFilter, CandidateSource } from '~/server/services/semantic-search-client';
 import type { SessionUser } from '~/types/session';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 import { describeSemanticAuditContract } from './semantic-audit.harness';
@@ -69,7 +70,8 @@ const { searchSemanticStorylines, MAX_HITS_PER_USER } = await import(
   '~/server/services/semantic-storyline-search.service'
 );
 
-const SCHEMA = `
+const SCHEMA =
+  `
   CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp, "deletedAt" timestamp);
   CREATE TABLE "Storyline" (id int PRIMARY KEY, "userId" int, "tosViolation" boolean DEFAULT false,
     "maxNsfwLevel" int DEFAULT 16, "nsfwLevel" int DEFAULT 0, "moderatorNsfwLevel" int,
@@ -88,7 +90,7 @@ const SCHEMA = `
   CREATE TABLE "PostText" (id serial PRIMARY KEY, "postId" int, "csamHeld" boolean NOT NULL);
   CREATE TABLE "TextScanHold" (id serial PRIMARY KEY, "entityType" text, "entityId" int,
     label text, status text);
-`;
+` + csamReportListingSql();
 
 const { PG, R } = NsfwLevel;
 
@@ -142,14 +144,17 @@ const search = (
     user,
     status,
     correctedQuery,
+    asModerator = true,
   }: {
     browsingLevel?: number;
     user?: SessionUser;
+    asModerator?: boolean;
     status?: 'Ongoing' | 'Complete';
     correctedQuery?: string;
   } = {}
 ) =>
   searchSemanticStorylines({
+    asModerator,
     input: { query: 'dragon heist', browsingLevel, status, limit: 10 },
     user,
     candidateSource: ranking(ids, correctedQuery),
@@ -202,6 +207,7 @@ describe('semantic storyline search', () => {
     try {
       const pages = ranking(Array.from({ length: 40 }, (_, i) => i + 1));
       await searchSemanticStorylines({
+        asModerator: true,
         input: { query: 'dragon heist', browsingLevel: PG, limit: 10 },
         candidateSource: async (args) => {
           const page = await pages(args);
@@ -294,6 +300,16 @@ describe('semantic storyline search', () => {
     expect(sent[0].gate).toMatchObject({ nsfwLevels: expect.not.arrayContaining([R]) });
   });
 
+  it('holds a moderator without the moderator view (a scoped key) to the safe levels', async () => {
+    await storyline(1);
+    await storyline(2, { level: R });
+    expect(shown(await search([2, 1], { browsingLevel: PG | R, user: MOD }))).toEqual([2, 1]);
+    expect(
+      shown(await search([2, 1], { browsingLevel: PG | R, user: MOD, asModerator: false }))
+    ).toEqual([1]);
+    expect(sent[1].gate).toMatchObject({ nsfwLevels: [PG] });
+  });
+
   it('refuses a refused query before asking the index', async () => {
     h.includesInappropriate.mockReturnValue('poi');
     await storyline(1);
@@ -316,6 +332,7 @@ describeSemanticAuditContract({
   run: async ({ source, user, cursor }) => {
     for (const id of [1, 2]) await storyline(id);
     return searchSemanticStorylines({
+      asModerator: true,
       input: { query: 'dragon heist', browsingLevel: PG, limit: 10, cursor },
       user,
       candidateSource: source,

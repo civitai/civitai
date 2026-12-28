@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Group, Loader, Paper, Stack, Text } from '@mantine/core';
 import { useRouter } from 'next/router';
 
-import { isAppBlockId } from '~/components/Apps/AppAssistant/appKey';
+import { appSlugFromQuery } from '~/components/Apps/AppAssistant/appKey';
 import type { Sandbox } from '~/components/Apps/AppAssistant/sandboxClient';
 import {
   SandboxApiError,
@@ -54,11 +54,6 @@ export type ForkProblem =
 
 type ForkParent = { parentName: string; parentListingId: string };
 
-/** The fork slug in the page's address, when it is one. */
-function forkSlugFromQuery(value: unknown): string | null {
-  return typeof value === 'string' && isAppBlockId(value) ? value : null;
-}
-
 function seedErrorCode(error: unknown): ForkSeedErrorCode | null {
   const code =
     error instanceof SandboxApiError || error instanceof SandboxSeedNotAppliedError
@@ -80,7 +75,7 @@ export interface AppForkOptions {
 
 export function useAppFork({ sandboxes, active, onOpened }: AppForkOptions) {
   const router = useRouter();
-  const forkSlug = forkSlugFromQuery(router.query[FORK_QUERY_PARAM]);
+  const forkSlug = appSlugFromQuery(router.query[FORK_QUERY_PARAM]);
   const session = trpc.appListings.getForkSession.useQuery(
     { forkSlug: forkSlug ?? '' },
     { enabled: !!forkSlug, retry: false }
@@ -227,26 +222,58 @@ export function ForkStatus({
   retry,
   retrying,
 }: Pick<ReturnType<typeof useAppFork>, 'creating' | 'problem' | 'retry' | 'retrying'>) {
-  if (creating)
+  return (
+    <AppLoadStatus
+      testId="app-fork"
+      loading={creating ? FORK_CREATING_MESSAGE : null}
+      problem={
+        !problem
+          ? null
+          : problem.kind === 'limit'
+          ? problem
+          : problem.kind === 'seed'
+          ? FORK_SEED_ERROR_MESSAGES[problem.code]
+          : problem.kind === 'missing'
+          ? FORK_SESSION_MISSING_MESSAGE
+          : FORK_CREATE_FAILED_MESSAGE
+      }
+      retry={retry}
+      retrying={retrying}
+    />
+  );
+}
+
+/**
+ * A fork's or a "Work on this app" load's progress, or what went wrong with Try again, above the
+ * chat. `testId` prefixes `-creating` / `-problem`.
+ */
+export function AppLoadStatus({
+  testId,
+  loading,
+  problem,
+  retry,
+  retrying,
+}: {
+  testId: string;
+  loading: string | null;
+  problem: string | { kind: 'limit'; error: unknown } | null;
+  retry: (() => void) | null;
+  retrying?: boolean;
+}) {
+  if (loading)
     return (
-      <Group gap="xs" data-testid="app-fork-creating">
+      <Group gap="xs" data-testid={`${testId}-creating`}>
         <Loader size="xs" />
-        <Text size="sm">{FORK_CREATING_MESSAGE}</Text>
+        <Text size="sm">{loading}</Text>
       </Group>
     );
   if (!problem) return null;
   // The keep-limit has its own message, the same one the rest of the page shows.
-  if (problem.kind === 'limit') return <AppError error={problem.error} />;
-  const message =
-    problem.kind === 'seed'
-      ? FORK_SEED_ERROR_MESSAGES[problem.code]
-      : problem.kind === 'missing'
-      ? FORK_SESSION_MISSING_MESSAGE
-      : FORK_CREATE_FAILED_MESSAGE;
+  if (typeof problem !== 'string') return <AppError error={problem.error} />;
   return (
-    <Alert color="red" variant="light" data-testid="app-fork-problem">
+    <Alert color="red" variant="light" data-testid={`${testId}-problem`}>
       <Group justify="space-between" wrap="nowrap" gap="sm">
-        <Text size="sm">{message}</Text>
+        <Text size="sm">{problem}</Text>
         {retry && (
           <Button
             size="compact-sm"

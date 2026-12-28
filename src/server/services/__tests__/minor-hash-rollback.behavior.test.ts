@@ -4,13 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type * as ModelService from '~/server/services/model.service';
+import type * as ModelPoiMinor from '~/server/services/text-scan/actions/model-poi-minor';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 
 // What a minor hash rollback writes to the model row, against real Postgres.
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
-const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+const holder = vi.hoisted(() => ({
+  db: null as unknown as PGlite,
+  realStamp: null as unknown as (...args: never[]) => Promise<number>,
+}));
 const {
   mockSetModelMinor,
   mockRestoreOwnerFlagOverride,
@@ -33,11 +37,15 @@ vi.mock('~/server/services/model.service', async (importOriginal) => ({
   restoreOwnerFlagOverride: mockRestoreOwnerFlagOverride,
 }));
 // A no-op, so a test sees the restore write alone, not the reassert that would repair it.
-vi.mock('~/server/services/text-scan/actions/model-poi-minor', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  reassertModelPoiRestrictions: mockReassertPoi,
-  stampModelTextScanAppeal: mockStampAppeal,
-}));
+vi.mock('~/server/services/text-scan/actions/model-poi-minor', async (importOriginal) => {
+  const actual = await importOriginal<typeof ModelPoiMinor>();
+  holder.realStamp = actual.stampModelTextScanAppeal as never;
+  return {
+    ...actual,
+    reassertModelPoiRestrictions: mockReassertPoi,
+    stampModelTextScanAppeal: mockStampAppeal,
+  };
+});
 // The text-scan side of a ruling: the flag stands on the scanned text, and the ruling records.
 vi.mock('~/server/services/text-scan/flag-snapshot', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -85,9 +93,12 @@ dbMock.dbWrite.$executeRaw.mockImplementation(
 dbMock.dbRead.$queryRaw.mockImplementation(query);
 dbMock.dbWrite.$queryRaw.mockImplementation(query);
 
-const { rollbackMinorHashAutoFlags, revertMinorHashAutoFlag, findMinorHashMatches } = await import(
-  '~/server/services/minor-hash.service'
-);
+const {
+  rollbackMinorHashAutoFlags,
+  revertMinorHashAutoFlag,
+  confirmMinorHashAutoFlag,
+  findMinorHashMatches,
+} = await import('~/server/services/minor-hash.service');
 const { ruleModelTextScanFlag } = await import('~/server/services/text-scan/actions/flag-ruling');
 const { queueDocumentsForImageMinorChanges } = await import(
   '~/server/services/image-models-reindex.service'
@@ -426,6 +437,8 @@ describe('a moderator revert of a minor flag', () => {
   it.each([
     ['refuses', 'after', '+ 1 hour', true],
     ['still undoes', 'before', '- 1 hour', false],
+    // The snapshot clock is strict: a set at the same instant as the flag is not a later decision.
+    ['still undoes', 'at the same instant as', '+ 0 hours', false],
   ])('%s an automated flag a moderator set minor on %s it', async (_, __, offset, refused) => {
     await seed({ snapshot: { ...mature, prevMinor: false, at: '2020-01-01T00:00:00Z' } });
     await holder.db.query(
@@ -440,6 +453,202 @@ describe('a moderator revert of a minor flag', () => {
     else await revert();
 
     expect(await row()).toMatchObject({ minor: refused });
+  });
+
+  const confirm = () => confirmMinorHashAutoFlag({ modelId: MODEL_ID, userId: MODERATOR_ID });
+  const setMinorRows = async () =>
+    (await holder.db.query(`SELECT 1 FROM "ModActivity" WHERE activity = 'setMinor'`)).rows.length;
+
+  it.each([
+    ['refuses', false],
+    ['keeps minor for a lift', true],
+  ])(
+    '🔴 %s when a moderator confirms between the refusal check and the write',
+    async (_, keepWhenRefused) => {
+      await seed({ snapshot: { ...mature, prevMinor: false } });
+      // The refusal check reads through dbWrite.$queryRaw; the confirm lands right after it.
+      dbMock.dbWrite.$queryRaw.mockImplementationOnce((async (
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ) => {
+        const rows = (await run(strings, values)).rows;
+        await confirm();
+        return rows;
+      }) as never);
+
+      const reverting = revertMinorHashAutoFlag({
+        modelId: MODEL_ID,
+        userId: MODERATOR_ID,
+        keepWhenRefused,
+      });
+      if (keepWhenRefused) expect(await reverting).toMatchObject({ rolledBack: 0, keptMinor: 1 });
+      else await expect(reverting).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      expect(await row()).toMatchObject({ minor: true });
+      expect(mockSetModelMinor).not.toHaveBeenCalled();
+    }
+  );
+
+  it('🔴 refuses a confirm that lands while a revert is writing, and the revert completes', async () => {
+    await seed({ snapshot: { ...mature, prevMinor: false } });
+    let confirmed: Promise<unknown> | undefined;
+    const unset = mockSetModelMinor.getMockImplementation()!;
+    mockSetModelMinor.mockImplementationOnce(async (args: { id: number }) => {
+      confirmed = confirm().then(
+        () => 'confirmed',
+        (e: { code?: string }) => e.code
+      );
+      await confirmed;
+      return unset(args);
+    });
+
+    expect(
+      await revertMinorHashAutoFlag({ modelId: MODEL_ID, userId: MODERATOR_ID })
+    ).toMatchObject({ rolledBack: 1 });
+    expect(await confirmed).toBe('BAD_REQUEST');
+    expect(await setMinorRows()).toBe(0);
+    expect(await row()).toMatchObject({ minor: false });
+  });
+
+  it("🔴 refuses once a keep's ruling is stamped, before its confirm lands", async () => {
+    await seed({
+      snapshot: { ...mature, prevMinor: false },
+      meta: { textScanFlags: { minor: { appealUpheld: { at: '2020-01-02T00:00:00Z' } } } },
+    });
+
+    await expect(
+      revertMinorHashAutoFlag({ modelId: MODEL_ID, userId: MODERATOR_ID })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(await row()).toMatchObject({ minor: true });
+  });
+
+  it('🔴 refuses a keep that lands while a revert is writing, leaving no kept ruling', async () => {
+    await seed({
+      snapshot: { ...mature, prevMinor: false },
+      meta: { textScanFlags: { minor: { textHash: SCANNED_HASH } } },
+    });
+    // The real stamp and its UPDATE, run against the row.
+    mockStampAppeal.mockImplementationOnce(holder.realStamp);
+    dbMock.dbWrite.$transaction.mockImplementationOnce(((fn: (tx: unknown) => unknown) =>
+      fn(dbMock.dbWrite)) as never);
+    let kept: Promise<unknown> | undefined;
+    const unset = mockSetModelMinor.getMockImplementation()!;
+    mockSetModelMinor.mockImplementationOnce(async (args: { id: number }) => {
+      kept = ruleModelTextScanFlag({
+        modelId: MODEL_ID,
+        label: 'minor',
+        keep: true,
+        textHash: SCANNED_HASH,
+        userId: MODERATOR_ID,
+      }).then(
+        () => 'kept',
+        (e: { code?: string }) => e.code
+      );
+      await kept;
+      return unset(args);
+    });
+
+    expect(
+      await revertMinorHashAutoFlag({ modelId: MODEL_ID, userId: MODERATOR_ID })
+    ).toMatchObject({ rolledBack: 1 });
+    expect(await kept).toBe('BAD_REQUEST');
+    // The kept ruling never landed: the stamp's WHERE refused it.
+    expect(await mockStampAppeal.mock.results[0].value).toBe(0);
+    expect((await row()).meta).not.toHaveProperty('textScanFlags.minor.appealUpheld');
+    expect(await setMinorRows()).toBe(0);
+  });
+
+  it.each([
+    ['clearing minor', { ...mature, prevMinor: false }],
+    ["dropping the flag's locks on a model minor before it", { ...sfwOnlyBefore, prevMinor: true }],
+  ])('🔴 stops before %s when its claim lapsed and a confirm landed', async (_, snapshot) => {
+    await seed({ snapshot });
+    // Between the claim and the rollback's first write: the claim lapses and a confirm promotes.
+    const read = dbMock.dbRead.$queryRaw.getMockImplementation()!;
+    dbMock.dbRead.$queryRaw.mockImplementationOnce((async (...args: never[]) => {
+      await holder.db.query(
+        `UPDATE "Model" SET meta = jsonb_set(meta, '{minorFlagSnapshot,revertClaim,at}',
+           to_jsonb(now() - interval '1 hour')) WHERE id = $1`,
+        [MODEL_ID]
+      );
+      await confirm();
+      return (read as (...a: never[]) => unknown)(...args);
+    }) as never);
+
+    expect(
+      await revertMinorHashAutoFlag({ modelId: MODEL_ID, userId: MODERATOR_ID })
+    ).toMatchObject({ rolledBack: 0, failed: 1 });
+    expect(mockSetModelMinor).not.toHaveBeenCalled();
+    expect(await row()).toMatchObject({ minor: true, lockedProperties: MINOR_LOCKS });
+    expect((await row()).meta).toMatchObject({ minorFlagSnapshot: { source: 'manual' } });
+    expect(await setMinorRows()).toBe(1);
+  });
+
+  it('🔴 keeps its claim through a fan-out longer than the expiry, refusing a confirm mid-way', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await seed({ snapshot: { ...mature, prevMinor: false } });
+      const claimAge = async () =>
+        (
+          await holder.db.query<{ age: number }>(
+            `SELECT extract(epoch FROM now() - (meta->'minorFlagSnapshot'->'revertClaim'->>'at')::timestamptz)
+               AS age FROM "Model" WHERE id = $1`,
+            [MODEL_ID]
+          )
+        ).rows[0].age;
+      let confirmed: unknown;
+      const unset = mockSetModelMinor.getMockImplementation()!;
+      mockSetModelMinor.mockImplementationOnce(async (args: { id: number }) => {
+        // Six minutes of fan-out, one minute at a time: the claim ages a minute, then a beat is due.
+        for (let minute = 0; minute < 6; minute++) {
+          await holder.db.query(
+            `UPDATE "Model" SET meta = jsonb_set(meta, '{minorFlagSnapshot,revertClaim,at}',
+               to_jsonb((meta->'minorFlagSnapshot'->'revertClaim'->>'at')::timestamptz
+                 - interval '1 minute')) WHERE id = $1`,
+            [MODEL_ID]
+          );
+          await vi.advanceTimersByTimeAsync(60_000);
+          for (let i = 0; i < 50 && (await claimAge()) > 30; i++)
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        confirmed = await confirm().then(
+          () => 'confirmed',
+          (e: { code?: string }) => e.code
+        );
+        return unset(args);
+      });
+
+      expect(
+        await revertMinorHashAutoFlag({ modelId: MODEL_ID, userId: MODERATOR_ID })
+      ).toMatchObject({ rolledBack: 1 });
+      expect(confirmed).toBe('BAD_REQUEST');
+      expect(await setMinorRows()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets a moderator confirm right after a revert that failed to write', async () => {
+    await seed({ snapshot: { ...mature, prevMinor: false } });
+    mockSetModelMinor.mockRejectedValueOnce(new Error('write failed'));
+
+    expect(
+      await revertMinorHashAutoFlag({ modelId: MODEL_ID, userId: MODERATOR_ID })
+    ).toMatchObject({ failed: 1 });
+    await confirm();
+
+    expect(await setMinorRows()).toBe(1);
+  });
+
+  it('lets a confirm through once a revert claim is stale (control)', async () => {
+    await seed({
+      snapshot: { ...mature, prevMinor: false, revertClaim: { token: 'gone', at: '2020-01-01' } },
+    });
+
+    await confirm();
+
+    expect(await setMinorRows()).toBe(1);
+    expect((await row()).meta).toMatchObject({ minorFlagSnapshot: { source: 'manual' } });
   });
 });
 
@@ -478,6 +687,54 @@ describe("a moderator's text-scan lift of a minor flag", () => {
     );
     expect(mockSettle).toHaveBeenCalledOnce();
     expect(mockSettle).toHaveBeenCalledWith(expect.objectContaining({ liftedLabels: ['minor'] }));
+  });
+
+  // A text-scan flag on a model that carries no minor snapshot (its capture is best-effort).
+  async function seedTextScanOnly(flagAt?: string) {
+    await holder.db.query(
+      `INSERT INTO "Model" (id, minor, nsfw, "sfwOnly", "lockedProperties", meta)
+       VALUES ($1, true, false, true, '{minor,nsfw,sfwOnly}', $2::jsonb)`,
+      [MODEL_ID, JSON.stringify({ textScanFlags: { minor: { at: flagAt } } })]
+    );
+  }
+  const setMinorAt = (at: string) =>
+    holder.db.query(
+      `INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId", "createdAt")
+       VALUES ($1, 'setMinor', 'model', $2, $3)`,
+      [MODERATOR_ID, MODEL_ID, at]
+    );
+
+  it.each([
+    ['🔴 keeps minor a moderator set after the flag', '2020-01-01T00:00:00Z', '2020-01-02', true],
+    [
+      'keeps minor a moderator set at the flag time',
+      '2020-01-01T00:00:00Z',
+      '2020-01-01T00:00:00Z',
+      true,
+    ],
+    [
+      'still lifts when the moderator set minor before the flag',
+      '2020-01-02T00:00:00Z',
+      '2020-01-01',
+      false,
+    ],
+    [
+      '🔴 keeps minor when the flag has no time and a moderator set minor',
+      undefined,
+      '2020-01-01',
+      true,
+    ],
+  ])('with no flag snapshot, %s', async (_, flagAt, setAt, kept) => {
+    await seedTextScanOnly(flagAt);
+    await setMinorAt(setAt);
+
+    expect(await lift()).toMatchObject({ ruled: kept ? 'keptMinor' : 'lifted' });
+    if (kept) expect(mockSetModelMinor).not.toHaveBeenCalled();
+    else expect(mockSetModelMinor).toHaveBeenCalledWith(expect.objectContaining({ minor: false }));
+    expect(await row()).toMatchObject({ minor: kept });
+    expect(mockStampAppeal).toHaveBeenCalledWith(
+      expect.objectContaining({ decision: 'appealGranted' })
+    );
   });
 
   it('undoes the automated flag when no moderator has flagged it since', async () => {

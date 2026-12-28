@@ -111,6 +111,8 @@ func PublicEndpoint(path string) string {
 		return EndpointV1ModelsID
 	case path == V1ImagesPath:
 		return EndpointV1Images
+	case strings.HasPrefix(path, V1ModelVersionsPath+"/"):
+		return EndpointV1ModelVersions
 	}
 	switch strings.TrimPrefix(path, "/api/trpc/") {
 	case Procedure:
@@ -119,6 +121,65 @@ func PublicEndpoint(path string) string {
 		return EndpointModelGetAll
 	case ProcedureInfinite:
 		return EndpointInfinite
+	case ProcedureHomeBlock:
+		return EndpointHomeBlock
+	case ProcedureRemixCards:
+		return EndpointRemixCards
+	case ProcedureRemixVisibility:
+		return EndpointRemixVisibility
+	case ProcedureResourceSelect:
+		return EndpointResourceSelect
+	case ProcedureCommentSection:
+		return EndpointCommentSection
+	case ProcedureUserCreator:
+		return EndpointUserCreator
+	case ProcedureActiveSales:
+		return EndpointActiveSales
+	case ProcedureStorylinePosts:
+		return EndpointStorylinePosts
+	case ProcedureStickerPlacements:
+		return EndpointStickerPlacements
+	case ProcedureVotableTags:
+		return EndpointVotableTags
+	case ProcedureEngagedModels:
+		return EndpointEngagedModels
+	case ProcedureDonationGoal:
+		return EndpointDonationGoal
+	case ProcedurePlacementSpace:
+		return EndpointPlacementSpace
+	case ProcedureCheckNotifications:
+		return EndpointCheckNotifications
+	case ProcedureLiveNow:
+		return EndpointLiveNow
+	case ProcedureSiteStatus:
+		return EndpointSiteStatus
+	case ProcedureBugLatest:
+		return EndpointBugLatest
+	case ProcedureChatUnreadCount:
+		return EndpointChatUnreadCount
+	case ProcedureDismissedAnnouncements:
+		return EndpointDismissedAnnouncements
+	case ProcedureStickerCosmetics:
+		return EndpointStickerCosmetics
+	case ProcedureFreeStanding:
+		return EndpointFreeStanding
+	case ProcedureSearchHydration:
+		return EndpointSearchHydration
+	case ProcedureEntityCollaborators:
+		return EndpointEntityCollaborators
+	case ProcedureAuctions:
+		return EndpointAuctions
+	case ProcedureFollowedAnnouncements:
+		return EndpointFollowedAnnouncements
+	case ProcedureContestDetails:
+		return EndpointContestDetails
+	case ProcedureGenerationData:
+		return EndpointGenerationData
+	case ProcedureAssociated:
+		return EndpointAssociated
+	}
+	if isBatchPath(path) {
+		return EndpointTRPCBatch
 	}
 	return ""
 }

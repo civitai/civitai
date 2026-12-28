@@ -65,7 +65,6 @@ const {
   createGalleryPromotion,
   createModelPromotion,
   getModelPromotionOffer,
-  getSponsoredGalleryPost,
   getSponsoredModel,
   hostPromotionLevel,
 } = await import('~/server/services/promotion.service');
@@ -575,90 +574,6 @@ describe('hostPromotionLevel', () => {
   });
 });
 
-describe('getSponsoredGalleryPost', () => {
-  const live = (data: Record<string, unknown>) => ({
-    id: PLACEMENT,
-    placerId: PLACER,
-    resolvedAt: new Date(Date.now() - 60_000),
-    data: { postId: POST, days: 3, modelVersionIds: [HOST_VERSION], imageIds: [11], ...data },
-  });
-
-  const endsAt = () => new Date(Date.now() + 60_000).toISOString();
-
-  it('reads only approved runs on this page', async () => {
-    await getSponsoredGalleryPost({
-      modelId: HOST_MODEL,
-      modelVersionId: HOST_VERSION,
-      features: ON,
-    });
-    expect(dbMock.dbRead.placement.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          surface: 'galleryPromotion',
-          targetId: HOST_MODEL,
-          status: 'approved',
-        }),
-      })
-    );
-  });
-
-  it('serves the approved images at the cap frozen at accept', async () => {
-    // The host has since lowered their gallery to PG; the run keeps what it was sold.
-    hostRow = { ...hostModel, gallerySettings: { level: NsfwLevel.PG } };
-    dbMock.dbRead.placement.findMany.mockResolvedValue([
-      live({ acceptedLevel: CAPPED, endsAt: endsAt() }),
-    ]);
-    await expect(
-      getSponsoredGalleryPost({ modelId: HOST_MODEL, modelVersionId: HOST_VERSION, features: ON })
-    ).resolves.toEqual({
-      placementId: PLACEMENT,
-      postId: POST,
-      imageIds: [11],
-      servingLevel: CAPPED,
-    });
-  });
-
-  it('serves nothing once the host page is gone', async () => {
-    dbMock.dbRead.model.findUnique.mockResolvedValue(null);
-    dbMock.dbRead.placement.findMany.mockResolvedValue([
-      live({ acceptedLevel: CAPPED, endsAt: endsAt() }),
-    ]);
-    await expect(
-      getSponsoredGalleryPost({ modelId: HOST_MODEL, modelVersionId: HOST_VERSION, features: ON })
-    ).resolves.toBeUndefined();
-  });
-
-  it('still applies the minor lock set after accept', async () => {
-    hostRow = { ...hostModel, minor: true };
-    dbMock.dbRead.placement.findMany.mockResolvedValue([
-      live({ acceptedLevel: allBrowsingLevelsFlag, endsAt: endsAt() }),
-    ]);
-    const served = await getSponsoredGalleryPost({
-      modelId: HOST_MODEL,
-      modelVersionId: HOST_VERSION,
-      features: ON,
-    });
-    expect(served?.servingLevel).toBe(sfwBrowsingLevelsFlag);
-  });
-
-  it('stops at the frozen end, and in galleries of versions the post did not use', async () => {
-    const ended = new Date(Date.now() - 1).toISOString();
-    dbMock.dbRead.placement.findMany.mockResolvedValue([live({ acceptedLevel: 3, endsAt: ended })]);
-    await expect(
-      getSponsoredGalleryPost({ modelId: HOST_MODEL, modelVersionId: HOST_VERSION, features: ON })
-    ).resolves.toBeUndefined();
-
-    dbMock.dbRead.placement.findMany.mockResolvedValue([live({})]);
-    await expect(
-      getSponsoredGalleryPost({
-        modelId: HOST_MODEL,
-        modelVersionId: HOST_VERSION + 1,
-        features: ON,
-      })
-    ).resolves.toBeUndefined();
-  });
-});
-
 describe('getSponsoredModel', () => {
   it('serves a live run at the frozen cap and the host page lock as it is now', async () => {
     hostRow = { ...hostModel, sfwOnly: true };
@@ -689,7 +604,7 @@ describe('getSponsoredModel', () => {
 });
 
 describe('serving with the flag absent', () => {
-  it('serves no sponsored post or model, and reads nothing', async () => {
+  it('serves no sponsored model, and reads nothing', async () => {
     // Rows each getter would serve with the flag on, so an empty result means the gate.
     const resolvedAt = new Date(Date.now() - 60_000);
     dbMock.dbRead.placement.findMany.mockResolvedValue([
@@ -701,9 +616,6 @@ describe('serving with the flag absent', () => {
         data: { postId: POST, days: 1, modelVersionIds: [HOST_VERSION], imageIds: [11] },
       },
     ]);
-    await expect(
-      getSponsoredGalleryPost({ modelId: HOST_MODEL, modelVersionId: HOST_VERSION, features: {} })
-    ).resolves.toBeUndefined();
     await expect(getSponsoredModel({ modelId: HOST_MODEL, features: {} })).resolves.toBeUndefined();
     expect(dbMock.dbRead.placement.findMany).not.toHaveBeenCalled();
   });

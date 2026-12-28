@@ -31,6 +31,7 @@ const {
 } = await import('../yesno-reference.service');
 
 import { YESNO_PROMPT_MAX } from '../../../knights/trials-limits';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 const MIGRATIONS = path.resolve(
   __dirname,
@@ -89,6 +90,7 @@ beforeAll(async () => {
     CREATE TABLE "ModelVersion" (id INTEGER PRIMARY KEY, "modelId" INTEGER NOT NULL, status TEXT NOT NULL, availability TEXT NOT NULL);
     CREATE TABLE "CsamReport" (id SERIAL PRIMARY KEY, "userId" INTEGER, images JSONB NOT NULL DEFAULT '[]', details JSONB);
     CREATE TABLE "ImageCdnModeratorDelete" ("imageId" INTEGER PRIMARY KEY, url TEXT NOT NULL, "csamReview" BOOLEAN NOT NULL DEFAULT true);`);
+  await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(
     readFileSync(path.join(MIGRATIONS, '20261210120000_knights_v2_tables', 'migration.sql'), 'utf8')
   );

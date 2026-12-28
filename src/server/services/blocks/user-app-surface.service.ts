@@ -1409,7 +1409,13 @@ export async function recordScopeInvocation(opts: {
    * value is dropped so the row still writes plain.
    */
   detail?: BlockActionDetail | null;
-}): Promise<void> {
+  /**
+   * For a row that must exist BEFORE the action it records (a publish made without a
+   * per-publish confirm): returns the new row's id and rethrows a failed write instead of
+   * logging it, so the caller can refuse the action. Omitted, the write stays fire-and-forget.
+   */
+  mustPersist?: true;
+}): Promise<bigint | undefined> {
   // Narrow the detail once; a garbage value writes a plain (detail-less) row
   // rather than poisoning the INSERT. Reused on the synthetic-retry path below.
   const detailData: Prisma.InputJsonValue | undefined = isBlockActionDetail(opts.detail)
@@ -1469,7 +1475,11 @@ export async function recordScopeInvocation(opts: {
       statusCode: opts.statusCode,
       ...(detailData !== undefined ? { detail: detailData } : {}),
     } as unknown as Parameters<typeof dbWrite.blockScopeInvocation.create>[0]['data'];
+    if (opts.mustPersist) {
+      return (await dbWrite.blockScopeInvocation.create({ data, select: { id: true } })).id;
+    }
     await dbWrite.blockScopeInvocation.create({ data });
+    return undefined;
   } catch (err) {
     // App Dev Tunnel Phase 2: a DEV token with a SYNTHETIC (non-resolving)
     // appBlockId FK-fails here. Retry with `appBlockId: null` + `syntheticAppId`
@@ -1517,8 +1527,13 @@ export async function recordScopeInvocation(opts: {
           statusCode: opts.statusCode,
           ...(detailData !== undefined ? { detail: detailData } : {}),
         } as unknown as Parameters<typeof dbWrite.blockScopeInvocation.create>[0]['data'];
+        if (opts.mustPersist) {
+          return (
+            await dbWrite.blockScopeInvocation.create({ data: retryData, select: { id: true } })
+          ).id;
+        }
         await dbWrite.blockScopeInvocation.create({ data: retryData });
-        return;
+        return undefined;
       } catch (retryErr) {
         // Fall through to the best-effort log below with the retry error.
         err = retryErr;
@@ -1534,6 +1549,39 @@ export async function recordScopeInvocation(opts: {
         appBlockId: opts.appBlockId,
         scope: opts.scope,
         endpoint: opts.endpoint,
+        error: err instanceof Error ? err.message : String(err),
+      },
+      'civitai-prod'
+    );
+    if (opts.mustPersist) throw err;
+    return undefined;
+  }
+}
+
+/**
+ * Records how an action written with `mustPersist` ended: its status code and final detail, on
+ * the row written before it ran. Narrowed like the insert; best-effort, since the row already
+ * says the action was taken and of what.
+ */
+export async function recordScopeInvocationOutcome(
+  id: bigint,
+  outcome: { statusCode: number; detail: BlockActionDetail }
+): Promise<void> {
+  if (!isBlockActionDetail(outcome.detail)) return;
+  try {
+    await dbWrite.blockScopeInvocation.update({
+      where: { id },
+      data: {
+        statusCode: outcome.statusCode,
+        detail: outcome.detail as unknown as Prisma.InputJsonValue,
+      },
+      select: { id: true },
+    });
+  } catch (err) {
+    logToAxiom(
+      {
+        name: 'block-scope-invocation-outcome-failed',
+        type: 'warn',
         error: err instanceof Error ? err.message : String(err),
       },
       'civitai-prod'

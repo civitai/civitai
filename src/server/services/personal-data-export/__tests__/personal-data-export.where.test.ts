@@ -7,6 +7,7 @@ import {
   transformRow,
 } from '../sources/postgres';
 import { CH_TABLES, USER_BUZZ_ACCOUNT_TYPES, chWheres } from '../sources/clickhouse';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -34,7 +35,7 @@ beforeAll(async () => {
 
     CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int, "blockedFor" text, "needsReview" text,
       minor boolean DEFAULT false, ingestion text DEFAULT 'Scanned');
-    CREATE TABLE "CsamReport" (id int, "userId" int, images jsonb);
+    CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb);
     INSERT INTO "Image" (id, "userId", "blockedFor", "needsReview", minor, ingestion) VALUES
       (1, ${ME}, NULL, NULL, false, 'Scanned'),
       (2, ${ME}, 'tos', NULL, false, 'Blocked'),
@@ -94,6 +95,7 @@ beforeAll(async () => {
     INSERT INTO "MembershipGift" VALUES (1, ${ME}, ${OTHER}, ${OTHER}), (2, ${OTHER}, ${ME}, ${OTHER}),
       (3, ${OTHER}, ${OTHER}, ${ME}), (4, ${OTHER}, ${OTHER}, ${OTHER});
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
 });
 
 afterAll(() => db?.close());

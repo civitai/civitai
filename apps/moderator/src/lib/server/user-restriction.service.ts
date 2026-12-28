@@ -17,7 +17,7 @@ import type { TriggerOrigin } from '$lib/restrictions/origin';
 import { planRecheck, recheckResult, type Recheck } from '$lib/restrictions/recheck';
 import { isoTriggerTime } from '$lib/restrictions/trigger-evidence';
 import { getPromptHighlightSegments } from '@civitai/mod-utils/prompt-audit';
-import { restrictedImageIds } from './retracted-media';
+import { restrictedImageAccess } from './retracted-media';
 import { holdsCsamReview } from './held-media';
 
 // Re-exported so server-side callers have one import site for the queue's vocabulary. The definitions
@@ -423,7 +423,7 @@ export async function getRemixSources(
     ])
     .where('i.id', 'in', [...ids])
     .execute();
-  const withheld = await restrictedImageIds(
+  const { kept: withheld } = await restrictedImageAccess(
     rows.map((r) => r.id),
     { csamReview: holdsCsamReview(viewer) }
   );

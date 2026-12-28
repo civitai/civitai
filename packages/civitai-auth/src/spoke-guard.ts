@@ -7,6 +7,7 @@ import {
   type SessionTokenClient,
 } from './session-token-client';
 import {
+  hostDeviceCookieName,
   parseCookieHeader,
   readDeviceId,
   readSessionToken,
@@ -16,6 +17,20 @@ import {
   type CookieSlot,
 } from './cookies';
 import { spokeAuthorizeUrl, spokeSessionCookies } from './spoke-signin';
+import {
+  clearFollowRetryCookie,
+  FOLLOW_RETRY_COOKIE,
+  followRetryCookie,
+  followTries,
+  MAX_FOLLOW_TRIES,
+  pickedCookieName,
+  pointerPrincipal,
+  ptrSeenCookie,
+  ptrSeenCookieName,
+  spokeFollowEnabled,
+  spokeFollowUrl,
+} from './spoke-follow';
+import { withoutModeratorPowers } from './impersonated-view';
 import type { SessionUser, SessionClaims } from './types';
 
 // SPOKE GUARD — the framework-agnostic request gate every FIRST-PARTY app (Next or SvelteKit) uses to protect
@@ -42,9 +57,14 @@ export type SpokeGuardResult =
       status: 'ok';
       user: SessionUser;
       setCookies: string[];
-      /** The cookie slot whose session signed the request in: relay that one, not a dead cookie in the other slot. */
-      slot?: CookieSlot;
+      /** The session token that signed the request in, exactly as verified (never a dead cookie in the other slot). */
+      sessionToken: string;
     }
+  /**
+   * The browser has since been signed in to another account on the hub: redirect to `redirect` with `setCookies`
+   * (`spokeFollowResponse`), on every path, ahead of any signed-out or optional-auth handling.
+   */
+  | { status: 'follow'; user: SessionUser; redirect: string; setCookies: string[] }
   /** Sign-in needed (see `reason`) — redirect the browser to `redirect` (it returns to `returnUrl` after). */
   | { status: 'login'; redirect: string; reason: SpokeSignInReason }
   /** Sign-in needed on a non-navigation request — answer 401 (`spokeReauthResponse`). */
@@ -58,8 +78,11 @@ export type SpokeGuardResult =
   | { status: 'unavailable' };
 
 export interface SpokeGuardConfig {
-  /** Extra authorization beyond "is logged in" — e.g. `(u) => u.isModerator`. Omit to allow any signed-in user. */
-  require?: (user: SessionUser) => boolean;
+  /**
+   * Extra authorization beyond "is logged in" — e.g. `(u) => u.isModerator`. Omit to allow any signed-in user.
+   * `session.impersonatedBy` is set when the session is an impersonation, whose `user` is the impersonated account.
+   */
+  require?: (user: SessionUser, session: { impersonatedBy?: number }) => boolean;
   /**
    * Revocation check (`createRevocationCheck`). Required: without it a signed-out or banned session still
    * resolves on a cache hit. Its `confirmElevated`, when present, refuses a moderator or impersonation request
@@ -73,11 +96,15 @@ export interface SpokeGuardConfig {
   onRollFailed?: (reason: RefreshFailure) => void;
   /** Called with the cookie slot an authenticated request's session was read from. */
   onSessionSlot?: (slot: CookieSlot) => void;
+  /** Reads the device's active pointer (`auth:device-active:{deviceId}` on sys Redis). Omit to never follow. */
+  readDevicePointer?: (deviceId: string) => Promise<string | null | undefined>;
 }
 
 export interface SpokeGuardCheckOptions {
   /** Whether the request is a page load (`isNavigationRequest`). Default true. */
   navigation?: boolean;
+  /** Whether the request may follow the hub to another account (`isFollowableRequest`). Default false. */
+  document?: boolean;
 }
 
 export interface SpokeGuard {
@@ -91,6 +118,21 @@ export interface SpokeGuard {
     opts?: SpokeGuardCheckOptions
   ): Promise<SpokeGuardResult>;
 }
+
+/**
+ * The impersonator's id on a session token the guard (`resolveSessionUser`) has already verified, as in
+ * an ok result's `sessionToken`. Set means the session's user is the impersonated account.
+ */
+export function impersonatorOf(token: string): number | undefined {
+  try {
+    const { impersonatedBy } = decodeJwt(token);
+    return typeof impersonatedBy === 'number' ? impersonatedBy : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const POINTER_READ_BUDGET_MS = 100;
 
 function issuedAtMs(token: string): number | undefined {
   try {
@@ -151,6 +193,53 @@ export function createSpokeGuard(config: SpokeGuardConfig): SpokeGuard {
     return spokeSessionCookies(fresh, { slot: 'host', deviceId, requestCookies: jar });
   }
 
+  // Fails open: no pointer, a read error or a slow read is no reason to follow.
+  function readPointer(
+    jar: Record<string, string>,
+    opts: SpokeGuardCheckOptions
+  ): Promise<string | undefined> | undefined {
+    const deviceId = jar[hostDeviceCookieName()];
+    if (
+      !config.readDevicePointer ||
+      !opts.document ||
+      !deviceId ||
+      followTries(jar) >= MAX_FOLLOW_TRIES ||
+      !spokeFollowEnabled()
+    )
+      return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<undefined>((resolve) => {
+      timer = setTimeout(resolve, POINTER_READ_BUDGET_MS, undefined);
+    });
+    const read = Promise.resolve()
+      .then(() => config.readDevicePointer!(deviceId))
+      .then((v) => (typeof v === 'string' ? v : undefined))
+      .catch(() => undefined);
+    return Promise.race([read, late]).finally(() => clearTimeout(timer));
+  }
+
+  type Follow = Extract<SpokeGuardResult, { status: 'follow' }>;
+
+  function followDecision(
+    jar: Record<string, string>,
+    sub: number,
+    pointer: string | undefined,
+    returnUrl: string,
+    user: SessionUser
+  ): Follow | { seen: string[] } | undefined {
+    const principal = pointerPrincipal(pointer);
+    if (!pointer || principal == null) return undefined;
+    if (jar[ptrSeenCookieName()] === pointer)
+      return { seen: jar[FOLLOW_RETRY_COOKIE] !== undefined ? [clearFollowRetryCookie()] : [] };
+    if (principal === sub || jar[pickedCookieName()] === String(sub)) return undefined;
+    return {
+      status: 'follow',
+      user,
+      redirect: spokeFollowUrl(returnUrl),
+      setCookies: [ptrSeenCookie(pointer), followRetryCookie(followTries(jar) + 1)],
+    };
+  }
+
   async function check(
     cookieHeader: string,
     returnUrl: string,
@@ -160,6 +249,7 @@ export function createSpokeGuard(config: SpokeGuardConfig): SpokeGuard {
     const jar = parseCookieHeader(cookieHeader);
     let read = readSessionToken(jar, { host: null });
     if (!read) return signIn(returnUrl, navigation, 'no-session');
+    const pointer = read.slot === 'host' ? readPointer(jar, opts) : undefined;
     let resolved = await sessions.resolveSessionUser(read.value);
     // A dead shared cookie outlives the host one sign-in sets (a host-only expiry can't remove a Domain cookie), so
     // without this fallback every sign-in would come back to the same invalid shared token and start over. The host
@@ -181,13 +271,22 @@ export function createSpokeGuard(config: SpokeGuardConfig): SpokeGuard {
       if (resolved.reason === 'unconfirmed') return { status: 'unavailable' };
       return signIn(returnUrl, navigation, resolved.reason);
     }
-    const { user } = resolved;
+    // An impersonation carries the user's view, never a moderator's, in every app (impersonated-view.ts).
+    const impersonatedBy = impersonatorOf(read.value);
+    const user = impersonatedBy != null ? withoutModeratorPowers(resolved.user) : resolved.user;
     try {
       config.onSessionSlot?.(read.slot);
     } catch {
       // Observability only: a failing callback never changes the decision.
     }
-    if (config.require && !config.require(user)) return { status: 'forbidden', user };
+    // Before `require`: an account that can't use this app still follows the hub to one that may.
+    const follow =
+      pointer && impersonatedBy == null
+        ? followDecision(jar, resolved.user.id, await pointer, returnUrl, user)
+        : undefined;
+    if (follow && 'status' in follow) return follow;
+    if (config.require && !config.require(user, { impersonatedBy }))
+      return { status: 'forbidden', user };
 
     const mode = sessionCookieMode(null);
     // A host-mode page load carrying only the shared cookie signs in on this host, so it gets its own cookie.
@@ -199,7 +298,8 @@ export function createSpokeGuard(config: SpokeGuardConfig): SpokeGuard {
       rollSlot(read, mode) === 'host'
         ? await roll(read.value, jar, readDeviceId(jar, { host: null }))
         : [];
-    return { status: 'ok', user, setCookies, slot: read.slot };
+    if (follow) setCookies.push(...follow.seen);
+    return { status: 'ok', user, setCookies, sessionToken: read.value };
   }
 
   return { check };

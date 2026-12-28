@@ -108,6 +108,20 @@ describe('buildAuthorizeRedirect', () => {
     expect(setCookie).not.toContain('Domain=');
   });
 
+  it('asks the hub for its account chooser only when select_account is requested', () => {
+    const prompt = (p?: string | null) =>
+      new URL(buildAuthorizeRedirect({ selfOrigin: SELF, prompt: p }).location).searchParams.get(
+        'prompt'
+      );
+    expect(prompt('select_account')).toBe('select_account');
+    expect(prompt(undefined)).toBeNull();
+    expect(prompt(null)).toBeNull();
+    // Anything else is dropped, never forwarded.
+    expect(prompt('none')).toBeNull();
+    expect(prompt('login')).toBeNull();
+    expect(prompt('consent select_account')).toBeNull();
+  });
+
   it('collapses an unsafe returnUrl to /', () => {
     const {
       setCookies: [setCookie],

@@ -17,3 +17,8 @@ export function decodeTokenClaim(token: string, field: string): number | undefin
   const value = decodeTokenPayload(token)?.[field];
   return typeof value === 'number' ? value : undefined;
 }
+
+export function decodeTokenStringClaim(token: string, field: string): string | undefined {
+  const value = decodeTokenPayload(token)?.[field];
+  return typeof value === 'string' ? value : undefined;
+}

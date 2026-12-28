@@ -1,8 +1,12 @@
 import type { NextRouter } from 'next/router';
 import { generationGraphPanel } from '~/store/generation-graph.store';
-import { orchestratorMediaTransmitter } from '~/store/post-image-transmitter.store';
+import {
+  hasGeneratorMediaReceiver,
+  orchestratorMediaTransmitter,
+} from '~/store/post-image-transmitter.store';
 import type { SongDetails } from '~/shared/form-graph/generation/audio/song-metadata';
 import { removeEmpty } from '~/utils/object-helpers';
+import type { GeneratedOutputRef } from '~/server/schema/post.schema';
 
 /**
  * The key the post editor reads generated media back out of.
@@ -26,6 +30,7 @@ export type PostableGeneratedMedia = {
   url: string;
   meta?: Record<string, unknown>;
   generationWorkflowId?: string;
+  generatedOutput?: GeneratedOutputRef;
   /** A song is posted as audio even when its blob is a video (an ACE song with a cover). */
   mediaType?: 'audio';
   audioMetadata?: SongDetails;
@@ -59,7 +64,9 @@ export async function postGeneratedMedia({
    * Runs after the post exists and before the navigation. The product tour
    * advances here, and it has to be between the two: earlier and it steps ahead
    * of a post that may fail to create, later and the route change has already
-   * unmounted what it points at.
+   * unmounted what it points at. When the media is handed to a storyline
+   * chapter's create page instead, no post is made here; it runs once that page
+   * has the media.
    */
   onPostCreated?: () => void;
 }) {
@@ -69,11 +76,41 @@ export async function postGeneratedMedia({
     await router.replace(
       {
         pathname: '/posts/[postId]/edit',
-        query: { postId: router.query.postId, src: GENERATOR_TRANSMITTER_KEY },
+        query: { ...router.query, src: GENERATOR_TRANSMITTER_KEY },
       },
       undefined,
       { shallow: true }
     );
+    return null;
+  }
+
+  // Writing a storyline chapter (`storyline` starts one, `continues` adds the next):
+  // the create page owns the post, because only it creates one linked to the
+  // storyline or parent chapter. A post made here has neither, so the media goes to
+  // that page's dropzone instead. Without a dropzone mounted (chapter 1 already
+  // written or drafted, or the storyline still loading) nothing would read it, so
+  // the post is made here as before.
+  if (
+    router.pathname === '/posts/create' &&
+    (router.query.storyline || router.query.continues) &&
+    hasGeneratorMediaReceiver()
+  ) {
+    await router.replace(
+      {
+        pathname: '/posts/create',
+        query: {
+          ...router.query,
+          ...removeEmpty(extraQuery ?? {}),
+          src: GENERATOR_TRANSMITTER_KEY,
+        },
+      },
+      undefined,
+      { shallow: true }
+    );
+    // The tour's Post step is its last: `next` ends it. Left running, its overlay
+    // stays over the page with nothing behind it to click once the panel closes.
+    onPostCreated?.();
+    generationGraphPanel.close();
     return null;
   }
 

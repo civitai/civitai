@@ -21,7 +21,7 @@ type fakeLeadSources struct {
 	candErr    error
 	stake      []PersonalLeadStake
 	stakeErr   error
-	follows    []int
+	follows    []PersonalLeadFollow
 	hidden     PersonalLeadHidden
 	hiddenErr  error
 	delay      time.Duration
@@ -55,7 +55,7 @@ func (f *fakeLeadSources) Stake(ctx context.Context, _ int) ([]PersonalLeadStake
 	return f.stake, f.stakeErr
 }
 
-func (f *fakeLeadSources) Follows(context.Context, int) ([]int, error) {
+func (f *fakeLeadSources) Follows(context.Context, int, int64) ([]PersonalLeadFollow, error) {
 	f.called("follows")
 	return f.follows, nil
 }
@@ -72,7 +72,7 @@ func (f *fakeLeadSources) callCount() int {
 }
 
 // leadSources computes the lead [13, 12] for viewer 4101 at level 3: 13 is a staked model (touched at
-// 1000) with a newer version (2000), 12 is by a followed creator (502).
+// 1000) with a newer version (2000), 12 is by a creator (502) followed a minute ago.
 func leadSources() *fakeLeadSources {
 	return &fakeLeadSources{
 		candidates: []PersonalLeadCandidate{
@@ -80,7 +80,7 @@ func leadSources() *fakeLeadSources {
 			{ModelID: 13, UserID: 501, HotScore: 5, VersionPublishedMs: 2000, VersionNsfwLevel: 1},
 		},
 		stake:   []PersonalLeadStake{{ModelID: 13, UserID: 501, TouchedMs: 1000}},
-		follows: []int{502},
+		follows: []PersonalLeadFollow{{UserID: 502, FollowedMs: time.Now().Add(-time.Minute).UnixMilli()}},
 	}
 }
 
@@ -116,6 +116,7 @@ func TestServePersonalLeadPage1CachedLead(t *testing.T) {
 		[]testRow{{id: 10, owner: 9, cursor: "5|10"}, {id: 11, owner: 9, cursor: "4|11"}},
 	)
 	cache.SetString(leadKey, jspack.Pack([]any{13, 3, 12}))
+	e.deps.ObservePersonalLeadCompute = func(o string, _ time.Duration) { t.Errorf("cached lead observed as a %q compute", o) }
 	ans, err := servePage1(e, leadPage1Input(), false)
 	if err != nil {
 		t.Fatalf("Serve: %v", err)
@@ -213,13 +214,15 @@ func TestServePersonalLeadPage1EntryShapes(t *testing.T) {
 // 60 s (PERSONAL_LEAD_TIMEOUT_TTL_S). Fake clock: synctest.
 func TestServePersonalLeadPage1Budget(t *testing.T) {
 	for _, c := range []struct {
-		delay  time.Duration
-		items  []int64
-		cached []byte
-		ttl    time.Duration
+		delay   time.Duration
+		items   []int64
+		cached  []byte
+		ttl     time.Duration
+		outcome string
+		took    time.Duration
 	}{
-		{149 * time.Millisecond, []int64{13, 12, 3, 10}, []byte{0x92, 0x0d, 0x0c}, 3600 * time.Second},
-		{151 * time.Millisecond, []int64{3, 10}, []byte{0x90}, 60 * time.Second},
+		{149 * time.Millisecond, []int64{13, 12, 3, 10}, []byte{0x92, 0x0d, 0x0c}, 3600 * time.Second, "computed", 149 * time.Millisecond},
+		{151 * time.Millisecond, []int64{3, 10}, []byte{0x90}, 60 * time.Second, "timeout", 150 * time.Millisecond},
 	} {
 		t.Run(c.delay.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -231,6 +234,10 @@ func TestServePersonalLeadPage1Budget(t *testing.T) {
 				}
 				pages = append(pages, []testRow{{id: 3, owner: 9, cursor: "7|3"}}, []testRow{{id: 10, owner: 9, cursor: "5|10"}})
 				e, cache := page1Env(src, pages...)
+				var observed []string
+				e.deps.ObservePersonalLeadCompute = func(o string, took time.Duration) {
+					observed = append(observed, o+" "+took.String())
+				}
 				start := time.Now()
 				ans, err := servePage1(e, leadPage1Input(), false)
 				if err != nil {
@@ -238,6 +245,9 @@ func TestServePersonalLeadPage1Budget(t *testing.T) {
 				}
 				if took := time.Since(start); c.delay > 150*time.Millisecond && took != 150*time.Millisecond {
 					t.Fatalf("answered after %v, want at the 150ms budget", took)
+				}
+				if want := []string{c.outcome + " " + c.took.String()}; !reflect.DeepEqual(observed, want) {
+					t.Fatalf("compute observed %v, want %v", observed, want)
 				}
 				if got := itemIDs(t, ans); !reflect.DeepEqual(got, c.items) {
 					t.Fatalf("items %v, want %v", got, c.items)
@@ -253,35 +263,55 @@ func TestServePersonalLeadPage1Budget(t *testing.T) {
 	}
 }
 
+// A request that ends mid-compute is observed as canceled, timed to the end of the request.
+func TestServePersonalLeadPage1CanceledObserved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src := leadSources()
+		src.delay = 100 * time.Millisecond
+		e, _ := page1Env(src, []testRow{{id: 3, owner: 9, cursor: "7|3"}})
+		var observed []string
+		e.deps.ObservePersonalLeadCompute = func(o string, took time.Duration) { observed = append(observed, o+" "+took.String()) }
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		if _, err := Serve(ctx, e.deps, Request{Input: leadPage1Input(), Viewer: &Viewer{ID: leadViewerID}, PersonalLeadFirstPage: true}); err == nil {
+			t.Fatal("Serve answered a cancelled request")
+		}
+		if want := []string{"canceled 50ms"}; !reflect.DeepEqual(observed, want) {
+			t.Fatalf("compute observed %v, want %v", observed, want)
+		}
+	})
+}
+
 // What hands page 1 back, before any page query and with nothing written: a stale or missing
 // candidate list, a hidden-preferences miss, a failed read, an unreadable or undecodable per-viewer
 // entry, and an unconfigured compute.
 func TestServePersonalLeadPage1Fallbacks(t *testing.T) {
 	for _, c := range []struct {
-		name   string
-		src    func() *fakeLeadSources
-		val    []byte
-		err    error
-		reason string
+		name    string
+		src     func() *fakeLeadSources
+		val     []byte
+		err     error
+		reason  string
+		outcome string // the compute's observed outcome; "" = no compute ran
 	}{
 		{"candidates", func() *fakeLeadSources {
 			s := leadSources()
 			s.candErr = fallback.New(ReasonPersonalLeadCandidates)
 			return s
-		}, nil, nil, ReasonPersonalLeadCandidates},
+		}, nil, nil, ReasonPersonalLeadCandidates, "failed"},
 		{"hidden miss", func() *fakeLeadSources {
 			s := leadSources()
 			s.hiddenErr = fallback.New(ReasonPersonalLeadHidden)
 			return s
-		}, nil, nil, ReasonPersonalLeadHidden},
+		}, nil, nil, ReasonPersonalLeadHidden, "failed"},
 		{"stake error", func() *fakeLeadSources {
 			s := leadSources()
 			s.stakeErr = errors.New("pg: connection reset")
 			return s
-		}, nil, nil, ReasonPersonalLeadFailed},
-		{"entry read error", leadSources, nil, errors.New("redis: connection refused"), ReasonPersonalLeadReadFailed},
-		{"entry undecodable", leadSources, []byte{0xc1}, nil, ReasonPersonalLeadUndecodable},
-		{"entry fraction", leadSources, jspack.Pack([]any{7, 2.5}), nil, ReasonPersonalLeadUndecodable},
+		}, nil, nil, ReasonPersonalLeadFailed, "failed"},
+		{"entry read error", leadSources, nil, errors.New("redis: connection refused"), ReasonPersonalLeadReadFailed, ""},
+		{"entry undecodable", leadSources, []byte{0xc1}, nil, ReasonPersonalLeadUndecodable, ""},
+		{"entry fraction", leadSources, jspack.Pack([]any{7, 2.5}), nil, ReasonPersonalLeadUndecodable, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, cache := page1Env(c.src(), []testRow{{id: 3, owner: 9, cursor: "7|3"}})
@@ -289,9 +319,14 @@ func TestServePersonalLeadPage1Fallbacks(t *testing.T) {
 				cache.SetString(leadKey, c.val)
 			}
 			cache.Err = c.err
+			var observed []string
+			e.deps.ObservePersonalLeadCompute = func(o string, _ time.Duration) { observed = append(observed, o) }
 			_, err := servePage1(e, leadPage1Input(), false)
 			if got := fallback.Reason(err); got != c.reason {
 				t.Fatalf("reason %q (%v), want %q", got, err, c.reason)
+			}
+			if want := []string{c.outcome}; c.outcome == "" && len(observed) != 0 || c.outcome != "" && !reflect.DeepEqual(observed, want) {
+				t.Fatalf("compute observed %v, want %q", observed, c.outcome)
 			}
 			if len(e.queries) != 0 {
 				t.Fatalf("%d page queries before the fallback, want 0", len(e.queries))
@@ -373,11 +408,11 @@ func TestServePersonalLeadPage1MarkOnLaterPage(t *testing.T) {
 //	10 u13 hot 40                               hidden model
 //	11 u15 hot 30       liked and muted         muted (u15 still a creator, via the like)
 //	12 u15 hot 20                               creator pick for u15
-//	13 u10 hot 50 v4000 staked at 3000          stake arm, after 1 (same hot, list order kept)
+//	13 u10 hot 50 v4000 staked at 3000          stake arm, before 1 (same hot, touched later)
 //	14 u16 hot 10       muted only              muted; u16 is no creator
 //	15 u16 hot 5                                u16 is no creator
 //
-// Stake arm [1, 13], creator arm [6, 12, 7]: [1 13 6 12 7]; with k 3, [1 13 6].
+// Stake arm [13, 1], creator arm [6, 12, 7]: [13 1 6 12 7]; with k 3, [13 1 6].
 func TestPickPersonalLead(t *testing.T) {
 	cands := []PersonalLeadCandidate{
 		{ModelID: 1, UserID: 10, HotScore: 50, VersionPublishedMs: 3000, VersionNsfwLevel: 1},
@@ -408,15 +443,17 @@ func TestPickPersonalLead(t *testing.T) {
 		{ModelID: 14, UserID: 16, TouchedMs: 1000, Muted: true},
 	}
 	hidden := PersonalLeadHidden{ModelIDs: []int{10}, UserIDs: []int{14}}
-	follows := []int{13, 14, 100}
-	if got := pickPersonalLead(100, 3, stake, follows, hidden, cands, 6); !reflect.DeepEqual(got, []int{1, 13, 6, 12, 7}) {
-		t.Fatalf("k 6: %v, want [1 13 6 12 7]", got)
+	// Every touch and follow within seconds of now, so each weight is just under 1 and Hot order holds.
+	follows := []PersonalLeadFollow{{UserID: 13}, {UserID: 14}, {UserID: 100}}
+	const now = 10_000
+	if got := pickPersonalLead(100, 3, stake, follows, hidden, cands, now, 6); !reflect.DeepEqual(got, []int{13, 1, 6, 12, 7}) {
+		t.Fatalf("k 6: %v, want [13 1 6 12 7]", got)
 	}
-	if got := pickPersonalLead(100, 3, stake, follows, hidden, cands, 3); !reflect.DeepEqual(got, []int{1, 13, 6}) {
-		t.Fatalf("k 3: %v, want [1 13 6]", got)
+	if got := pickPersonalLead(100, 3, stake, follows, hidden, cands, now, 3); !reflect.DeepEqual(got, []int{13, 1, 6}) {
+		t.Fatalf("k 3: %v, want [13 1 6]", got)
 	}
-	if got := pickPersonalLead(100, 3, stake, follows, hidden, cands, 1); !reflect.DeepEqual(got, []int{1}) {
-		t.Fatalf("k 1: %v, want [1]", got)
+	if got := pickPersonalLead(100, 3, stake, follows, hidden, cands, now, 1); !reflect.DeepEqual(got, []int{13}) {
+		t.Fatalf("k 1: %v, want [13]", got)
 	}
 	// Seven stake-arm models cap at k = 6 (PERSONAL_LEAD_K), creators never reached.
 	var many []PersonalLeadCandidate
@@ -426,7 +463,7 @@ func TestPickPersonalLead(t *testing.T) {
 		manyStake = append(manyStake, PersonalLeadStake{ModelID: id, UserID: 30, TouchedMs: 1})
 	}
 	many = append(many, PersonalLeadCandidate{ModelID: 28, UserID: 30, HotScore: 99, VersionNsfwLevel: 1})
-	if got := pickPersonalLead(100, 1, manyStake, nil, PersonalLeadHidden{}, many, personalLeadK); !reflect.DeepEqual(got, []int{27, 26, 25, 24, 23, 22}) {
+	if got := pickPersonalLead(100, 1, manyStake, nil, PersonalLeadHidden{}, many, now, personalLeadK); !reflect.DeepEqual(got, []int{27, 26, 25, 24, 23, 22}) {
 		t.Fatalf("capped: %v, want [27 26 25 24 23 22]", got)
 	}
 }
@@ -583,7 +620,7 @@ func TestPersonalLeadStoreStake(t *testing.T) {
 	want := []PersonalLeadStake{
 		{ModelID: 31, UserID: 41, TouchedMs: 1001},
 		{ModelID: 32, UserID: 42, TouchedMs: 1002},
-		{ModelID: 33, UserID: 43, TouchedMs: 1003},
+		{ModelID: 33, UserID: 43, TouchedMs: 1003, Notify: true},
 		{ModelID: 34, UserID: 44, TouchedMs: 1004, Muted: true},
 	}
 	if !reflect.DeepEqual(got, want) {

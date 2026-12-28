@@ -34,6 +34,10 @@ export function newlyPinnedPosts(prev: PinnedPosts, next: PinnedPosts) {
  * could message any author once per invented version id. The eligibility rule tracks the gallery
  * read path (image.controller pinned posts, `filterPinnedImagesToVersion`), but is stricter: a post
  * with no resource link to the version is not notified. A visibility change there belongs here too.
+ *
+ * A post is notified if any of its images is visible. The same hidden lists are also read by
+ * passesGalleryRules (per image), galleryPromotionRefusal (any hidden image refuses the post) and
+ * feed-go's GallerySettings (gallery.go).
  */
 export async function notifyNewlyPinnedPosts({
   model,
@@ -48,6 +52,7 @@ export async function notifyNewlyPinnedPosts({
     pinnedPosts: PinnedPosts;
     hiddenUserIds: number[];
     hiddenImages: Record<string, number[]> | undefined;
+    hiddenPosts: Record<string, number[]> | undefined;
   };
 }) {
   const added = newlyPinnedPosts(prev, next.pinnedPosts).slice(
@@ -61,6 +66,7 @@ export async function notifyNewlyPinnedPosts({
 
   let sent = 0;
   for (const { modelVersionId, postId } of added) {
+    if (next.hiddenPosts?.[modelVersionId]?.includes(postId)) continue;
     const hiddenImageIds = next.hiddenImages?.[modelVersionId] ?? [];
     // Primary: ImageResourceNew can lag on the replica, and this runs once per owner save.
     const [post] = await dbWrite.$queryRaw<{ userId: number }[]>`

@@ -1,4 +1,5 @@
 import { useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
+import dynamic from 'next/dynamic';
 import type { MantineSize } from '@mantine/core';
 import {
   Anchor,
@@ -26,10 +27,11 @@ import {
 } from '@tabler/icons-react';
 import { useRouter } from 'next/router';
 import clsx from 'clsx';
+import { useElementSize } from '@mantine/hooks';
 import React, { useMemo, useState } from 'react';
 import { TipBuzzButton } from '~/components/Buzz/TipBuzzButton';
 import { ChatUserButton } from '~/components/Chat/ChatUserButton';
-import { useContainerSmallerThan } from '~/components/ContainerProvider/useContainerSmallerThan';
+import { useChatEnabled } from '~/components/Chat/useChatEnabled';
 import { ContentClamp } from '~/components/ContentClamp/ContentClamp';
 import { DomainLinkIcons } from '~/components/DomainIcon/DomainLinkIcons';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
@@ -40,22 +42,24 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 
 import { RankBadge } from '~/components/Leaderboard/RankBadge';
 import { UserContextMenu } from '~/components/Profile/UserContextMenu';
-import { SidebarBackgroundArt } from '~/components/Profile/SidebarBackgroundArt';
+import { useProfileRedesignLayout } from '~/components/Profile/useProfileRedesignLayout';
+import {
+  ProfileSidebarAvatar,
+  ProfileSidebarName,
+  sidebarArtTop,
+  sidebarAvatarPaddingTop,
+} from '~/components/Profile/ProfileSidebarHead';
+import { withEquippedCosmetics } from '~/components/Profile/profile-sidebar-preview';
+import { SidebarBackgroundLayer } from '~/components/Profile/SidebarBackgroundArt';
 import { UserStats } from '~/components/Profile/UserStats';
 import { ShareButton } from '~/components/ShareButton/ShareButton';
-import { Username } from '~/components/User/Username';
-import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
-import {
-  avatarHatOverhang,
-  isShowcaseHatShowing,
-} from '~/components/Cosmetics/EventDecoration/AvatarHat';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { constants } from '~/server/common/constants';
-import { formatDate } from '~/utils/date-helpers';
 import { trpc } from '~/utils/trpc';
 import { CopyButton } from '~/components/CopyButton/CopyButton';
 import { AlertWithIcon } from '../AlertWithIcon/AlertWithIcon';
 import type { PrivacySettingsSchema } from '~/server/schema/user-profile.schema';
+import { isProfileSectionEnabled } from '~/components/Profile/profile.utils';
 import type { SidebarBackgroundCosmetic } from '~/server/selectors/cosmetic.selector';
 import { RenderHtml } from '~/components/RenderHtml/RenderHtml';
 import { openUserProfileEditModal } from '~/components/Dialog/triggers/user-profile-edit';
@@ -72,6 +76,11 @@ import {
   storefrontSectionId,
   storefrontShowsServices,
 } from '~/components/CreatorShop/section-meta';
+
+// Loaded only for a profile showing one: the tree card brings the sticker overlay with it.
+const ProfileHolidayTree = dynamic(() =>
+  import('~/components/Events/TreeFarm/ProfileHolidayTree').then((m) => m.ProfileHolidayTree)
+);
 
 const mapSize: Record<
   'mobile' | 'desktop',
@@ -118,9 +127,14 @@ const mapSize: Record<
 export function ProfileSidebar({ username, className }: { username: string; className?: string }) {
   const router = useRouter();
   const colorScheme = useComputedColorScheme('dark');
-  const isMobile = useContainerSmallerThan('sm');
+  const { isMobile, redesign: redesignFlag, wideRedesign: redesign } = useProfileRedesignLayout();
+  const phoneRedesign = redesignFlag && isMobile;
+  const centered = redesign || phoneRedesign;
+  const legacyMobile = isMobile && !phoneRedesign;
+  const { ref: sizeRef, width: contentWidth } = useElementSize();
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
+  const chatEnabled = useChatEnabled();
   const showEventCosmetics = useShowEventCosmetics();
   const { data: user } = trpc.userProfile.get.useQuery({
     username,
@@ -130,10 +144,20 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   const memorial = user?.memorial ?? null;
   const [showAllBadges, setShowAllBadges] = useState<boolean>(false);
   const [enlargedBadge, setEnlargedBadge] = useState<number | null>(null);
-  const sizeOpts = mapSize[isMobile ? 'mobile' : 'desktop'];
-  // Mobile renders this inside ProfileHeader with its own action row, so only desktop changes.
-  const redesign = !!features.profileRedesign && !isMobile;
-  const avatarSize = redesign ? constants.profile.sidebarAvatarSize : sizeOpts.avatar;
+  const sizeOpts = mapSize[legacyMobile ? 'mobile' : 'desktop'];
+  // The art spans the padding, which `contentWidth` (the content box) excludes; `contentWidth` only
+  // holds the read until the first measure and re-renders on a resize.
+  const phoneWidth =
+    (phoneRedesign && contentWidth && sizeRef.current?.offsetWidth) ||
+    constants.profile.sidebarWidth;
+  const avatarSize = phoneRedesign
+    ? Math.round(
+        (phoneWidth * constants.profile.sidebarAvatarSize) / constants.profile.sidebarWidth
+      )
+    : redesign
+    ? constants.profile.sidebarAvatarSize
+    : sizeOpts.avatar;
+  const badgeSize = phoneRedesign ? 40 : sizeOpts.badges;
   const [mainBuzzColor] = useAvailableBuzz();
   const buzzColorConfig = useBuzzCurrencyConfig(mainBuzzColor);
 
@@ -161,31 +185,45 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   }
 
   const { profile, stats } = user;
+  const holidayOn = isProfileSectionEnabled(profile?.profileSectionsSettings, 'holiday');
   const shouldDisplayStats = stats && !!Object.values(stats).find((stat) => stat !== 0);
-  const equippedCosmetics = user?.cosmetics.filter((c) => !!c.equippedAt);
-  const sidebarBackground = redesign
+  const avatarUser = withEquippedCosmetics(user);
+  const equippedCosmetics = avatarUser.cosmetics;
+  // The art follows the redesign flag, not the wide layout: on phones this sidebar renders inline at
+  // the top of the profile, and the art belongs there too.
+  const sidebarBackground = redesignFlag
     ? equippedCosmetics.find((c) => c.cosmetic.type === CosmeticType.SidebarBackground)?.cosmetic
     : undefined;
 
   const privacy = profile.privacySettings as PrivacySettingsSchema | null | undefined;
   const { highlightedBadges, otherBadges } = splitProfileBadges(badges, privacy, getBadgeImageUrl);
 
-  const renderBadge = (award: (typeof badges)[number]) => {
+  // A phone shows the pressed badge enlarged in its popover: scaled in place, the sideways-scrolling
+  // badge row clips it.
+  const renderBadge = (award: (typeof badges)[number], highlighted = false) => {
     const url = getBadgeImageUrl(award);
     if (!url) return null;
-    const isEnlarged = enlargedBadge === award.id;
-    const style = {
+    const isEnlarged = !phoneRedesign && enlargedBadge === award.id;
+    const style: React.CSSProperties = {
       transition: 'transform 0.1s',
       cursor: 'pointer',
-      width: sizeOpts.badges,
+      width: badgeSize,
       transform: isEnlarged ? 'scale(2)' : undefined,
+      position: isEnlarged ? 'relative' : undefined,
       zIndex: isEnlarged ? 100 : undefined,
-      filter: isEnlarged ? 'drop-shadow(0px 0px 3px #000000)' : undefined,
+      // Drawn from the badge's own alpha, so the gold edge follows its hexagon.
+      filter: isEnlarged
+        ? 'drop-shadow(0px 0px 3px #000000)'
+        : highlighted
+        ? 'drop-shadow(0 0 1px var(--mantine-color-yellow-5)) drop-shadow(0 0 1px var(--mantine-color-yellow-5)) drop-shadow(0 0 1px var(--mantine-color-yellow-5))'
+        : undefined,
     };
     return (
       <Popover
         key={award.id}
         withArrow
+        // The phone badge row scrolls sideways, which would clip an in-place dropdown.
+        withinPortal={phoneRedesign}
         width={200}
         position="top"
         onChange={(opened) =>
@@ -193,12 +231,17 @@ export function ProfileSidebar({ username, className }: { username: string; clas
         }
       >
         <Popover.Target>
-          <Box style={style}>
+          <Box style={style} data-badge-highlighted={highlighted || undefined}>
             <EdgeMedia src={url} alt={award.name} optimized />
           </Box>
         </Popover.Target>
         <Popover.Dropdown>
-          <Stack gap={0}>
+          <Stack gap={0} align="center">
+            {phoneRedesign && (
+              <Box w={badgeSize * 2} mb={4}>
+                <EdgeMedia src={url} alt="" optimized />
+              </Box>
+            )}
             <Text size="sm" align="center" fw={500}>
               {award.name}
             </Text>
@@ -216,7 +259,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   };
   const editProfileBtn = isCurrentUser && (
     <Button
-      leftSection={isMobile ? undefined : <IconPencilMinus size={16} />}
+      leftSection={legacyMobile ? undefined : <IconPencilMinus size={16} />}
       size={sizeOpts.button}
       onClick={() => openUserProfileEditModal()}
       style={{ fontSize: 14, fontWeight: 600, lineHeight: 1.5 }}
@@ -231,12 +274,12 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       <FollowUserButton
         userId={user.id}
         checkFollowsYou
-        leftSection={isMobile ? undefined : <IconRss size={16} />}
+        leftSection={legacyMobile ? undefined : <IconRss size={16} />}
         size={sizeOpts.button}
         style={{ fontSize: 14, fontWeight: 600, lineHeight: 1.5, flex: 1 }}
-        variant={isMobile ? 'filled' : undefined}
+        variant={legacyMobile ? 'filled' : undefined}
       />
-      <AnnouncementMuteToggle creatorId={user.id} creatorName={user.username} solid={redesign} />
+      <AnnouncementMuteToggle creatorId={user.id} creatorName={user.username} solid={centered} />
     </Group>
   );
 
@@ -244,7 +287,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
     <TipBuzzButton
       toUserId={user.id}
       size={sizeOpts.button}
-      variant={isMobile ? 'filled' : 'light'}
+      variant={legacyMobile ? 'filled' : 'light'}
       color={buzzColorConfig.color}
       label={label}
       style={{ fontSize: '14px', fontWeight: 590 }}
@@ -253,7 +296,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
 
   const ChatBtn = ({ label }: { label?: string }) => (
     <ChatUserButton
-      user={{ ...user, cosmetics: equippedCosmetics }}
+      user={avatarUser}
       label={label}
       size={sizeOpts.button}
       color="success.9"
@@ -280,7 +323,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
     <Button
       component={NextLink}
       href={`/user/${username}/shop`}
-      variant={isMobile ? 'filled' : 'light'}
+      variant={legacyMobile ? 'filled' : 'light'}
       color="yellow"
       size={sizeOpts.button}
       radius="xl"
@@ -288,9 +331,16 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       style={{ fontSize: 14, fontWeight: 590, lineHeight: 1.5 }}
       fullWidth
     >
-      Visit shop
+      {phoneRedesign ? 'Shop' : 'Visit shop'}
     </Button>
   );
+
+  // Only the buttons that render: `Group grow` gives every child, even an empty one, an equal share.
+  const visitorActions = [
+    !memorial && features.buzz && <TipBuzzBtn key="tip" />,
+    !memorial && chatEnabled && <ChatBtn key="chat" />,
+    phoneRedesign && shopBtn && <React.Fragment key="shop">{shopBtn}</React.Fragment>,
+  ].filter(Boolean);
 
   const ServicesIcon = sectionIcons.services;
   const servicesBtn = showServicesBtn && (
@@ -314,42 +364,44 @@ export function ProfileSidebar({ username, className }: { username: string; clas
     </AlertWithIcon>
   );
 
-  // The sidebar scrolls, so it clips a showcase hat reaching above the avatar unless it makes room.
-  const hatRoom =
-    showEventCosmetics && isShowcaseHatShowing(user.showcaseHat)
-      ? avatarHatOverhang(user.showcaseHat, avatarSize)
-      : 0;
-  // Redesign: a hat gets just enough room for itself and its drop shadow, never less than the
-  // no-hat padding. Never undefined: dropping the inline padding-top beside a `var()` padding
-  // shorthand leaves padding-top at 0, clipping the avatar once the hat goes.
-  const hatPaddingTop = !hatRoom
-    ? 'md'
-    : redesign
-    ? `max(var(--mantine-spacing-md), ${hatRoom + 4}px)`
-    : `calc(var(--mantine-spacing-md) + ${hatRoom}px)`;
+  const avatarRoomInput = { user: avatarUser, avatarSize, redesign: centered, showEventCosmetics };
+  const phoneBaseTop = Math.round(
+    (phoneWidth * constants.profile.sidebarAvatarTop) / constants.profile.sidebarWidth
+  );
+  const artTop = centered
+    ? sidebarArtTop(avatarRoomInput, phoneRedesign ? phoneBaseTop : undefined)
+    : 0;
+  const avatarPaddingTop = phoneRedesign
+    ? `${phoneBaseTop + artTop}px`
+    : sidebarAvatarPaddingTop(avatarRoomInput);
 
   const avatar = (
-    <UserAvatar
+    <ProfileSidebarAvatar
+      user={avatarUser}
       avatarSize={avatarSize}
-      user={{ ...user, cosmetics: equippedCosmetics }}
       size={sizeOpts.username}
-      // Oversized radius to make it always a circle
-      radius={1000}
-      withShowcaseHat
+      modPictureLink
     />
   );
   const rankBadge = <RankBadge rank={user.rank} size={sizeOpts.rankBadge} withTitle />;
   const identity = (
     <Stack
       gap={0}
-      align={redesign ? 'center' : undefined}
-      maw={redesign ? '100%' : undefined}
-      ta={redesign ? 'center' : undefined}
+      align={centered ? 'center' : undefined}
+      maw={centered ? '100%' : undefined}
+      ta={centered ? 'center' : undefined}
+      className={clsx(
+        phoneRedesign &&
+          sidebarBackground &&
+          (colorScheme === 'dark'
+            ? '[text-shadow:0_1px_2px_#000,0_0_8px_rgba(0,0,0,0.9)] [&_[data-variant=gradient]]:drop-shadow-[0_1px_2px_#000]'
+            : '[text-shadow:0_0_6px_rgba(255,255,255,0.9)] [&_[data-variant=gradient]]:drop-shadow-[0_0_6px_rgba(255,255,255,0.9)]'),
+        // A gradient nameplate's glyphs are transparent over a clipped background, so an inherited
+        // text-shadow shows through them and muddies the colour; a drop-shadow filter sits behind.
+        '[&_[data-variant=gradient]]:[text-shadow:none]'
+      )}
     >
-      <Username {...user} cosmetics={equippedCosmetics} size="xl" />
-      <Text c="dimmed" size="sm">
-        Joined {formatDate(user.createdAt)}
-      </Text>
+      <ProfileSidebarName user={avatarUser} />
       {memorial && (
         <Group mt={4}>
           <MemorialBadge />
@@ -404,29 +456,32 @@ export function ProfileSidebar({ username, className }: { username: string; clas
 
   return (
     <Stack
+      ref={sizeRef}
       // Isolated so the sidebar art can sit behind the header without leaving the sidebar.
-      className={clsx(className, redesign && 'isolate')}
+      className={clsx(className, (centered || sidebarBackground) && 'isolate')}
       gap={sizeOpts.spacing}
       p="md"
-      pt={hatPaddingTop ?? constants.profile.sidebarAvatarTop}
-      pos={redesign ? 'relative' : undefined}
+      px={phoneRedesign ? 'sm' : undefined}
+      pt={avatarPaddingTop ?? constants.profile.sidebarAvatarTop}
+      pos={centered || sidebarBackground ? 'relative' : undefined}
       data-profile-redesign={redesign || undefined}
+      data-profile-phone-redesign={phoneRedesign || undefined}
     >
       {sidebarBackground && (
-        <SidebarBackgroundArt
+        <SidebarBackgroundLayer
           data={sidebarBackground.data as SidebarBackgroundCosmetic['data']}
-          className="absolute inset-x-0 top-0 -z-10"
-          style={{ height: constants.profile.sidebarArtHeight }}
+          top={artTop}
+          phoneWidth={phoneRedesign ? phoneWidth : undefined}
         />
       )}
-      {redesign ? (
+      {centered ? (
         <>
           <Group
             gap="xs"
             wrap="nowrap"
             pos="absolute"
             top="var(--mantine-spacing-md)"
-            right="var(--mantine-spacing-md)"
+            right={phoneRedesign ? 'var(--mantine-spacing-sm)' : 'var(--mantine-spacing-md)'}
             className="z-10"
           >
             {shareBtn}
@@ -472,7 +527,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       )}
 
       {profile.location && !muted && (
-        <Group gap="sm" wrap="nowrap">
+        <Group gap="sm" wrap="nowrap" justify={phoneRedesign ? 'center' : undefined}>
           <IconMapPin size={16} style={{ flexShrink: 0 }} />
           <Text c="dimmed" truncate size={sizeOpts.text}>
             {profile.location}
@@ -482,44 +537,54 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       {profile?.bio && !muted && (
         <ContentClamp
           maxHeight={sizeOpts.bio}
-          style={{ wordWrap: 'break-word', whiteSpace: 'pre-line' }}
+          style={{
+            wordWrap: 'break-word',
+            whiteSpace: 'pre-line',
+            textAlign: phoneRedesign ? 'center' : undefined,
+          }}
         >
           {profile.bio}
         </ContentClamp>
       )}
       {!muted && (
-        <Group gap={4}>
+        <Group gap={4} justify={phoneRedesign ? 'center' : undefined}>
           <DomainLinkIcons links={user.links} size={24} iconSize={sizeOpts.icons} />
         </Group>
       )}
       {memorial && user.username && (
         <MemorialBanner username={user.username} tributes={memorial.tributes} />
       )}
-      {redesign && !user?.bannedAt && (
+      {centered && !user?.bannedAt && (
         <Stack gap="xs">
           {isCurrentUser ? (
             muted ? (
               mutedAlert
+            ) : phoneRedesign ? (
+              <Group grow wrap="nowrap" gap="xs">
+                {editProfileBtn}
+                {shopBtn}
+              </Group>
             ) : (
               editProfileBtn
             )
           ) : (
             <>
               {followUserBtn}
-              {!memorial && (
+              {visitorActions.length > 0 && (
                 <Group grow wrap="nowrap" gap="xs">
-                  <TipBuzzBtn />
-                  <ChatBtn />
+                  {visitorActions}
                 </Group>
               )}
             </>
           )}
-          {shopBtn && (
-            <Group grow wrap="nowrap" gap="xs">
-              {shopBtn}
-              {servicesBtn}
-            </Group>
-          )}
+          {phoneRedesign
+            ? servicesBtn
+            : shopBtn && (
+                <Group grow wrap="nowrap" gap="xs">
+                  {shopBtn}
+                  {servicesBtn}
+                </Group>
+              )}
         </Stack>
       )}
       {!isMobile && !redesign && !user?.bannedAt && (
@@ -547,14 +612,56 @@ export function ProfileSidebar({ username, className }: { username: string; clas
 
       {(!isCurrentUser || shouldDisplayStats) && <Divider my={sizeOpts.spacing} />}
 
-      {badges.length > 0 && profile.privacySettings?.showBadges !== false && (
+      {features.treeFarm2026Profile && holidayOn && (
+        <ProfileHolidayTree userId={user.id} username={user.username} isOwner={isCurrentUser} />
+      )}
+
+      {phoneRedesign && badges.length > 0 && profile.privacySettings?.showBadges !== false && (
+        <Stack gap={4}>
+          <Group justify="space-between" wrap="nowrap">
+            <Text size="sm" c="dimmed" fw={590}>
+              Badges
+            </Text>
+            <Button
+              color="gray"
+              variant="light"
+              size="compact-xs"
+              onClick={() => setShowAllBadges((prev) => !prev)}
+              style={{ fontSize: 12, fontWeight: 600 }}
+            >
+              {showAllBadges ? 'Show less' : `Show all (${badges.length})`}
+            </Button>
+          </Group>
+          <div
+            className={clsx(
+              'flex gap-2 py-1',
+              showAllBadges ? 'flex-wrap' : 'overflow-x-auto [scrollbar-width:none]'
+            )}
+          >
+            {highlightedBadges.map((award) => (
+              <div key={award.id} className="shrink-0">
+                {renderBadge(award, true)}
+              </div>
+            ))}
+            {highlightedBadges.length > 0 && otherBadges.length > 0 && (
+              <div className="mx-0.5 my-1 w-px shrink-0 bg-gray-4 dark:bg-dark-3" />
+            )}
+            {otherBadges.map((award) => (
+              <div key={award.id} className="shrink-0">
+                {renderBadge(award)}
+              </div>
+            ))}
+          </div>
+        </Stack>
+      )}
+      {!phoneRedesign && badges.length > 0 && profile.privacySettings?.showBadges !== false && (
         <Stack gap={sizeOpts.spacing}>
           {highlightedBadges.length > 0 && (
             <Stack gap={sizeOpts.spacing}>
               <Text size={sizeOpts.text} c="dimmed" fw={590}>
                 Highlighted
               </Text>
-              <Group gap="xs">{highlightedBadges.map(renderBadge)}</Group>
+              <Group gap="xs">{highlightedBadges.map((award) => renderBadge(award))}</Group>
             </Stack>
           )}
           {otherBadges.length > 0 && (
@@ -564,7 +671,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
               </Text>
               <Group gap="xs">
                 {(showAllBadges ? otherBadges : otherBadges.slice(0, sizeOpts.badgeCount)).map(
-                  renderBadge
+                  (award) => renderBadge(award)
                 )}
                 {otherBadges.length > sizeOpts.badgeCount && (
                   <Button

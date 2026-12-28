@@ -43,12 +43,18 @@ vi.mock('../image-moderation-effects', () => ({
   notifyAppealResolved: vi.fn(async () => undefined),
   emailAppealResolution: vi.fn(async () => undefined),
   trackImageRestore: vi.fn(async () => undefined),
+  notifyImageRuleBlocked: vi.fn(async () => undefined),
 }));
 vi.mock('../thumbnail-cache', async (importOriginal) => ({
   ...(await importOriginal<typeof ThumbnailCache>()),
   invalidateThumbnails: vi.fn(async () => undefined),
 }));
-vi.mock('../tags-on-image.service', () => ({ upsertTagsOnImageNew: vi.fn() }));
+vi.mock('../tags-on-image.service', () => ({
+  upsertTagsOnImageNew: vi.fn(
+    async (rows: { imageId: number }[]) => new Set(rows.map((row) => row.imageId))
+  ),
+  disableMinorTagsAfterRuling: vi.fn(async () => undefined),
+}));
 vi.mock('../mod-activity', () => ({ recordModActivity: vi.fn(async () => undefined) }));
 vi.mock('../search-index', () => ({ syncSearchIndex: vi.fn() }));
 
@@ -83,6 +89,8 @@ CREATE TABLE "UserRole" ("userId" INTEGER, "role" TEXT);
 INSERT INTO "UserRole" VALUES (2, 'moderator:admin');
 CREATE TABLE "TagsOnImageDetails" ("imageId" INTEGER, "tagId" INTEGER, "disabled" BOOLEAN);
 CREATE TABLE "ModActivity" ("entityType" TEXT, "entityId" INTEGER, "activity" TEXT);
+CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id SERIAL PRIMARY KEY, "ruleId" INTEGER NOT NULL, action TEXT NOT NULL);
 CREATE TABLE "JobQueue" ("type" TEXT, "entityType" TEXT, "entityId" INTEGER, "data" JSONB,
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(),
   PRIMARY KEY ("entityType", "entityId", "type"));
@@ -185,6 +193,34 @@ describe('imageModerate unblock of a CSAM-blocked image', () => {
 
     await expect(unblock([MODERATED])).resolves.toEqual({ count: 1, restored: 0, kept: 1 });
     expect(await row(MODERATED)).toMatchObject({ ingestion: 'Blocked' });
+  });
+
+  // Policy: ruleBlockAppliedSql in @civitai/shared/rule-hold-review (civitai/civitai#11540). The Block
+  // applies only to a row still live under review.
+  describe("under a rule's Block, with a live owner", () => {
+    beforeEach(() =>
+      db.exec(`
+        TRUNCATE "ModerationRule";
+        INSERT INTO "ModerationRule" ("id", "action") VALUES (1, 'Block');
+        INSERT INTO "User" ("id") VALUES (8);
+        UPDATE "Image" SET "ingestion" = 'Scanned', "blockedFor" = NULL, "needsReview" = 'newUser',
+          "metadata" = '{"ruleId": 1, "ruleReason": "held"}' WHERE "id" = ${MODERATED};
+      `)
+    );
+
+    it('counts the image as kept, not restored', async () => {
+      await expect(unblock([MODERATED])).resolves.toEqual({ count: 1, restored: 0, kept: 1 });
+      expect(await row(MODERATED)).toMatchObject({ ingestion: 'Blocked' });
+    });
+
+    it('says it stays blocked when the batch also holds an image it could not restore', async () => {
+      const answer = await unblock([CSAM, MODERATED]).catch((e: unknown) => e);
+
+      expect(answer).toMatchObject({
+        status: 409,
+        message: `Image ${CSAM} was not restored: it can only be restored through its own review. Image ${MODERATED} stays blocked.`,
+      });
+    });
   });
 });
 

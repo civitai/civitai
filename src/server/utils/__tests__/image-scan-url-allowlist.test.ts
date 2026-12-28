@@ -21,17 +21,47 @@ describe('isAllowedImageScanUrl', () => {
     expect(isAllowedImageScanUrl('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')).toBe(true);
   });
 
-  it('allows our storage hosts', () => {
-    expect(
-      isAllowedImageScanUrl(
-        'https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/original=true/name.jpeg'
-      )
-    ).toBe(true);
-    expect(
-      isAllowedImageScanUrl('https://images.civitai.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/x.png')
-    ).toBe(true);
-    expect(isAllowedImageScanUrl('https://civitai-prod.s3.amazonaws.com/some/key.png')).toBe(true);
-    expect(isAllowedImageScanUrl('https://wasabisys.com/some/key.png')).toBe(true);
+  it.each([
+    [
+      'https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/original=true/name.jpeg',
+    ],
+    ['https://image.civitai.com:443/a/b.png'],
+    ['https://IMAGE.CIVITAI.COM/a/b.png'],
+  ])('allows the image host (%#)', (url) => {
+    expect(isAllowedImageScanUrl(url)).toBe(true);
+  });
+
+  // One row per form, each the image host or an avatar prefix written another way: the allowed
+  // image-host rows above and the avatar rows below are the control.
+  it.each([
+    ['http://image.civitai.com/a/b.png'],
+    ['https://image.civitai.com:8443/a/b.png'],
+    ['https://image.civitai.com:80/a/b.png'],
+    ['https://u@image.civitai.com/a/b.png'],
+    ['https://u:p@image.civitai.com/a/b.png'],
+    ['https://:p@image.civitai.com/a/b.png'],
+    ['http://cdn.discordapp.com/avatars/123/abc.png'],
+    ['https://cdn.discordapp.com:8443/avatars/123/abc.png'],
+    ['https://u@cdn.discordapp.com/avatars/123/abc.png'],
+  ])('refuses an allowed host written in another form (%#)', (url) => {
+    expect(isAllowedImageScanUrl(url)).toBe(false);
+  });
+
+  it.each([
+    ['https://images.civitai.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/x.png'],
+    ['https://x.image.civitai.com/a/b.png'],
+    ['https://civitai.com/a/b.png'],
+    // Orchestrator blobs are never sent to the scanner; a report reads an older one through
+    // `isAllowedOriginalReadUrl` instead (csam-original-image.test.ts).
+    ['https://orchestration.civitai.com/v2/consumer/blobs/A.jpeg'],
+    ['https://orchestration-new.civitai.com/v2/consumer/blobs/A.jpeg'],
+    ['https://civitai-prod.s3.amazonaws.com/some/key.png'],
+    ['https://wasabisys.com/some/key.png'],
+    ['https://s3.us-west-1.wasabisys.com/civitai-prod/images/a.png'],
+    ['https://civitai-prod.s3.us-west-1.wasabisys.com/images/a.png'],
+    ['https://other.s3.wasabisys.com/a.png'],
+  ])('refuses a host that is not on the list (%#)', (url) => {
+    expect(isAllowedImageScanUrl(url)).toBe(false);
   });
 
   it('allows the OAuth avatar hosts — as path prefixes, not bare hosts', () => {
@@ -57,11 +87,9 @@ describe('isAllowedImageScanUrl', () => {
     expect(isAllowedImageScanUrl('https://avatars.githubusercontent.com/evil/abc.png')).toBe(false);
   });
 
-  it('rejects a lookalike host, but still allows a real subdomain of ours', () => {
+  it('rejects a lookalike host', () => {
     expect(isAllowedImageScanUrl('https://image.civitai.com.evil.com/a.png')).toBe(false);
-    // Positive control: proves the row above fails on the SUFFIX rule, not because the
-    // matcher rejects everything that merely looks unusual.
-    expect(isAllowedImageScanUrl('https://evil-image.civitai.com/a.png')).toBe(true);
+    expect(isAllowedImageScanUrl('https://evil-image.civitai.com/a.png')).toBe(false);
   });
 
   it('rejects blob: and empty urls — blob is never fetchable server-side', () => {
@@ -70,8 +98,6 @@ describe('isAllowedImageScanUrl', () => {
     ).toBe(false);
     expect(isAllowedImageScanUrl('BLOB:https://civitai.com/x')).toBe(false);
     expect(isAllowedImageScanUrl('')).toBe(false);
-    // Starts with `blob` but is not `blob:` — refused by the protocol test, which is why
-    // no second `startsWith('blob')` branch is needed (it would be unreachable).
     expect(isAllowedImageScanUrl('blobx://image.civitai.com/a.png')).toBe(false);
     expect(isAllowedImageScanUrl('blob')).toBe(false);
   });
@@ -112,7 +138,7 @@ describe('isAllowedImageScanUrl', () => {
   it('still allows our own hosts written with the same slash-light scheme forms', () => {
     // These normalize onto our storage edge, so forwarding them is harmless; the guard
     // must reject by HOST, not by rejecting every unusual scheme spelling.
-    expect(isAllowedImageScanUrl('http:/image.civitai.com/a/b.png')).toBe(true);
+    expect(isAllowedImageScanUrl('https:/image.civitai.com/a/b.png')).toBe(true);
   });
 
   /**
@@ -224,12 +250,6 @@ describe('isAllowedImageScanUrl', () => {
   );
 
   /**
-   * The prefix list's stated purpose is excluding `cdn.discordapp.com/attachments/…`,
-   * which serves arbitrary user uploads. Tested against the RAW string it does not
-   * deliver that: `…/avatars/../attachments/x` passes `startsWith` and resolves to
-   * `/attachments/x`.
-   */
-  /**
    * The absolute branch refused a backslash from the start; the relative branch did not, and
    * these three carry no scheme and no leading `//`, so they were taken as relative keys.
    * A WHATWG parser given a base resolves all three to host `evil.com`.
@@ -279,29 +299,17 @@ describe('isAllowedImageScanUrl', () => {
     expect(isAllowedImageScanUrl(url)).toBe(false);
   });
 
-  it('rejects an ENCODED separator inside an avatar path, in either case', () => {
-    // WHATWG preserves the case of an existing percent-encoding in `pathname`, so an
-    // upper-case %2F survives a lower-case-only test — and %5C is the backslash spelling.
-    expect(
-      isAllowedImageScanUrl('https://cdn.discordapp.com/avatars/..%2Fattachments/1/2/e.png')
-    ).toBe(false);
-    expect(
-      isAllowedImageScanUrl('https://cdn.discordapp.com/avatars/..%5cattachments/1/2/e.png')
-    ).toBe(false);
-    expect(
-      isAllowedImageScanUrl('https://cdn.discordapp.com/avatars/..%5Cattachments/1/2/e.png')
-    ).toBe(false);
-  });
-
-  it('rejects an ENCODED separator inside an avatar path', () => {
-    // `%2f` does not collapse during href normalization, so the prefix still matches while a
-    // client that decodes it before resolving the path escapes into /attachments/.
-    expect(
-      isAllowedImageScanUrl('https://cdn.discordapp.com/avatars/..%2fattachments/1/2/e.png')
-    ).toBe(false);
-    expect(
-      isAllowedImageScanUrl('https://cdn.discordapp.com/avatars/%2e%2e%2fattachments/e.png')
-    ).toBe(false);
+  // `%2f` does not collapse during href normalization, so the prefix still matches while a
+  // client that decodes it before resolving the path escapes into /attachments/. WHATWG keeps
+  // the case of an existing percent-encoding, and %5C is the backslash spelling.
+  it.each([
+    ['https://cdn.discordapp.com/avatars/..%2fattachments/1/2/e.png'],
+    ['https://cdn.discordapp.com/avatars/..%2Fattachments/1/2/e.png'],
+    ['https://cdn.discordapp.com/avatars/..%5cattachments/1/2/e.png'],
+    ['https://cdn.discordapp.com/avatars/..%5Cattachments/1/2/e.png'],
+    ['https://cdn.discordapp.com/avatars/%2e%2e%2fattachments/e.png'],
+  ])('rejects %s — an encoded separator inside an avatar path', (url) => {
+    expect(isAllowedImageScanUrl(url)).toBe(false);
   });
 
   it.each([

@@ -9,6 +9,7 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { NsfwLevel } from '~/server/common/enums';
 import type * as ImageUrlOwnership from '~/server/services/image-url-ownership';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 const mockLogToAxiom = loggingMock.logToAxiom;
 
@@ -102,6 +103,17 @@ vi.mock('~/server/services/image-url-ownership', async (importOriginal) => ({
   shopArtworkUrls: mockShopArtworkUrls,
 }));
 
+// The CDN purge, at the Cloudflare SDK. Its client is built at import, so the token is set first.
+const mockCfPurge = vi.hoisted(() =>
+  vi.fn(async (_zone: string, _body: { files: string[] }) => undefined)
+);
+vi.mock('cloudflare', () => ({
+  default: class {
+    zones = { purgeCache: mockCfPurge };
+  },
+}));
+setEnv({ CF_API_TOKEN: 'test-token', CF_ZONE_ID: 'test-zone' });
+
 const { purgeResizeCache, deleteImageFromS3, deleteImages, imagesWithOpenReports } = await import(
   '../image.service'
 );
@@ -132,6 +144,7 @@ await pg.exec(`
   );
 `);
 await pg.exec(imageUseTablesSql);
+await applyCsamReportListing((sql) => pg.exec(sql));
 
 /** Stores `image` and answers each statement: the DELETE on PGlite, the report read from `reports`. */
 const storeImage = async (
@@ -202,7 +215,9 @@ const row = (id: number, url: string) => ({ id, url, postId: null, nsfwLevel: 1,
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  await pg.exec(`TRUNCATE "Image", "JobQueue", "CsamQueueSetAside", "CsamReport"`);
+  await pg.exec(
+    `TRUNCATE "Image", "JobQueue", "CsamQueueSetAside", "CsamReport", "CsamReportListedImage"`
+  );
   vi.stubGlobal('fetch', mockFetch);
   mockFetch.mockResolvedValue({ ok: true, status: 202 } as any);
   setEnv({
@@ -210,6 +225,7 @@ beforeEach(async () => {
     IMAGE_CACHER_URL: 'https://image-cacher.test',
     IMAGE_CACHER_ADMIN_SECRET: 'test-shared-secret',
     S3_IMAGE_B2_BUCKET: 'test-b2-bucket',
+    CF_ZONE_ID: 'test-zone',
   });
   // No other row shares the key, so the delete proceeds all the way to the purge.
   dbMock.dbWrite.image.findFirst.mockResolvedValue(null);
@@ -394,6 +410,18 @@ describe('retraction load on the image-cache service', () => {
     }
   });
 
+  // A whole retraction's counts: a 2xx without them is a shortfall, not confirmed.
+  const WHOLE_RETRACTION = {
+    publicBlobRetraction: {
+      candidates: 2,
+      retracted: 2,
+      unverified: 0,
+      failed: 0,
+      notRetracted: 0,
+      lookupErrors: 0,
+    },
+  };
+
   it('keeps at most 5 retractions in flight across every batch of a bulk delete', async () => {
     // 120 ids is two DELETE batches, which run concurrently.
     dbMock.dbWrite.$queryRaw.mockImplementation((async (
@@ -410,7 +438,7 @@ describe('retraction load on the image-cache service', () => {
       maxInFlight = Math.max(maxInFlight, inFlight);
       await new Promise((resolve) => setTimeout(resolve, 5));
       inFlight--;
-      return { ok: true, status: 202 } as never;
+      return { ok: true, status: 202, json: async () => WHOLE_RETRACTION } as never;
     });
 
     const ids = Array.from({ length: 120 }, (_, i) => i + 1);
@@ -812,5 +840,80 @@ describe('a moderator delete', () => {
       await retract();
       expect(await queuedFiles()).toEqual([{ id: 4242, data: { url: KEY, allVersions: true } }]);
     });
+  });
+});
+
+// Every path that sends a retraction purges the blobs it deleted; the edge caches them past their own
+// headers. The retraction's outcome never depends on the purge.
+describe('a retraction purges the blobs it deleted at the edge', () => {
+  const BLOB = 'https://blobs.example/file/public/BLOB1.jpg';
+  const WHOLE = {
+    candidates: 1,
+    retracted: 1,
+    unverified: 0,
+    failed: 0,
+    notRetracted: 0,
+    lookupErrors: 0,
+  };
+  // A real Response: its body reads once, as the image server's does.
+  const answer = (body: object) =>
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ publicBlobRetraction: WHOLE, ...body }), { status: 200 })
+    );
+  const purgedUrls = () => mockCfPurge.mock.calls.map((c) => c[1].files);
+
+  it('purges the deleted blobs the answer names', async () => {
+    answer({ retracted: [{ variant: '450', url: BLOB }, { variant: 'tagged' }] });
+    expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('confirmed');
+    expect(purgedUrls()).toEqual([[BLOB]]);
+  });
+
+  it.each([
+    ['a short 2xx', 200],
+    ['a 503 partial failure', 503],
+  ])('purges the blobs %s names as deleted, unconfirmed', async (_, status) => {
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          retracted: [{ variant: '450', url: BLOB }],
+          publicBlobRetraction: { ...WHOLE, candidates: 2, failed: 1 },
+        }),
+        { status }
+      )
+    );
+    expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('unconfirmed');
+    expect(purgedUrls()).toEqual([[BLOB]]);
+  });
+
+  it('purges nothing for a plain invalidation, whatever its answer says', async () => {
+    answer({ retracted: [{ variant: '450', url: BLOB }] });
+    await purgeResizeCache({ url: KEY, waitForInvalidationMs: 1000 });
+    expect(purgedUrls()).toEqual([]);
+  });
+
+  it('does not confirm a retraction whose answer cannot be read, and purges nothing', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected end of JSON input');
+      },
+    } as any);
+    expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('unconfirmed');
+    expect(purgedUrls()).toEqual([]);
+    expect(
+      mockLogToAxiom.mock.calls.filter((c) => c[0]?.name === 'image-cacher-retraction-shortfall')
+    ).toHaveLength(1);
+  });
+
+  it('confirms a retraction whose purge fails, and logs the failure', async () => {
+    answer({ retracted: [{ variant: '450', url: BLOB }] });
+    mockCfPurge.mockRejectedValueOnce(new Error('purge refused'));
+    expect(await purgeResizeCache({ url: KEY, retractPublicBlobs: true })).toBe('confirmed');
+    expect(
+      mockLogToAxiom.mock.calls.filter(
+        (c) => c[0]?.name === 'cdn-access-image-delete-edge-purge-failed'
+      )
+    ).toHaveLength(1);
   });
 });

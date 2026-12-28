@@ -3,6 +3,13 @@
 **Date**: 2025-11-04
 **Status**: Planning / Awaiting Approval
 
+> **Later note:** the cached existence check this plan moves behind `enableExistenceCheck` was
+> later abandoned. The main app's in-process image-feed read path, the only caller that evaluated
+> the `FEED_IMAGE_EXISTENCE` flag, was removed, so nothing sets `enableExistenceCheck` and the feed
+> always runs the plain DB check. The copy in
+> `apps/event-engine/src/common` has since dropped the field, the cached branch and the
+> `system:image-exists` key prefix. The `event-engine-common` submodule still carries the unused field.
+
 ## Overview
 
 Remove three optional dependencies from the base feed implementation to simplify the architecture and reduce coupling:

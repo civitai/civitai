@@ -46,11 +46,15 @@ Every version is one of two kinds, and **the kind has to be settled before `crea
 ### 1. Gather evidence
 
 ```bash
-node .claude/skills/official-model-admin/model.mjs evidence --ecosystem <EcosystemRecord.key> --base-model "<BaseModelRecord.name>"
+node .claude/skills/official-model-admin/model.mjs evidence --ecosystem <surface key> --base-model "<base model key>"
 ```
 
+`--ecosystem` takes the surface key (`data.ts`), which is what the handler dispatch in
+`src/server/services/orchestrator/form-graph/index.ts` switches on; `--base-model` the base model's
+`key`.
+
 It reports two things:
-- **The ecosystem's handler engines.**
+- **The surface's handler engines.**
   - `comfy` or `*-comfy` means hosted weights.
   - Closed-provider engines (`openai`, `google`, `seedance`, `kling`, `fal`, and so on) mean API-only.
   - Model-family engines (`wan`, `ltx2`, `flux2`, `qwen`) run either way, so they settle nothing.
@@ -58,7 +62,7 @@ It reports two things:
 
 Neither is decisive on its own. The base model doesn't settle it, because MiniMax H3 has one version of each kind. Files don't settle it either, because some older `ExternalGeneration` versions have files attached that are never used.
 
-For a **new ecosystem** there is no handler yet. In that case, check `@civitai/orchestration-client`:
+For a **new surface** there is no handler yet. In that case, check `@civitai/orchestration-client`:
 - a `Comfy*` input type means hosted weights;
 - a provider-specific input with a provider engine means API-only.
 
@@ -74,11 +78,11 @@ Show the user the evidence and your recommendation, then ask the deciding questi
 
 ```bash
 node .claude/skills/official-model-admin/model.mjs create-version --model-id <id> --name "<Version name>" \
-  --base-model "<BaseModelRecord.name>" --kind <api-only|hosted-weights> [--no-download] --writable
+  --base-model "<base model key>" --kind <api-only|hosted-weights> [--no-download] --writable
 ```
 
-- `--base-model` is the base model's **name** (`BaseModelRecord.name`, which is what `ModelVersion.baseModel` stores), not the ecosystem key.
-- `Unknown base model: <name>` means the constants that add the base model aren't deployed on the server the API is running on. Deploy them first.
+- `--base-model` is the base model's **key** (its `key` in `data.ts`, which is what `ModelVersion.baseModel` stores), not its surface key.
+- `Unknown base model: <name>` means the catalogue change that adds the base model isn't deployed on the server the API is running on. Deploy it first.
 
 ### 4. Hosted weights only: get the files uploaded
 
@@ -101,9 +105,9 @@ node .claude/skills/official-model-admin/model.mjs attach-import --import <id> -
 `attach-import` creates the model file on your version, and scanning and hashing follow on their own.
 
 🔴 **Attach only once the version's base model is DEPLOYED, or every scan fails.** The scan AIR's
-ecosystem segment comes from `getAirEcosystem(baseModel)`, which falls back to the raw string
-lowercased when `getRootEcosystem` cannot resolve it — so a base model the running build does not know
-puts its **display name, spaces and all**, into the URN. The orchestrator rejects it with a 400 naming
+ecosystem segment is the base model's `air` (`stringifyAIR` in `src/shared/utils/air.ts`), which
+falls back to the raw string lowercased when the running build's catalogue has no such base model —
+so a base model the running build does not know puts its **key, spaces and all**, into the URN. The orchestrator rejects it with a 400 naming
 a resource nobody recognises, which reads like a scanner or storage fault rather than a missing
 deploy. Classified `transient`, so files are retried rather than tombstoned and everything heals on
 the next attempt after the deploy — but until then nothing scans and nothing can publish.
@@ -251,3 +255,4 @@ A new version can't be generated until it has coverage. Add that with the `gener
   - It reads the description back afterwards, and warns if the server's sanitizing or blurb expansion changed it.
   - A description identical to the live one, with no `--name` rename, is a no-op.
 - **`transfer --model-id <id>`** transfers the model to CivitaiOfficial. It's the retry path for a failed `create-model`.
+- **`partner --version <id> [--trains]`** marks the version a partner service, and partner trains with `--trains`, the same as the version menu's **Mark partner service** / **Mark partner trains**. It sets both bits, so leaving out `--trains` clears partner trains.

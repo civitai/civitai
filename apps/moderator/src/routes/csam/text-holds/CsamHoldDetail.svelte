@@ -77,6 +77,8 @@
     canDecide,
     canStrike,
     canBan,
+    canReverse,
+    viewerId,
     verdict,
     error,
     submit,
@@ -91,6 +93,10 @@
     canStrike: boolean;
     /** Holds `user.ban`. */
     canBan: boolean;
+    /** Holds `csam.hold.reverse`. */
+    canReverse: boolean;
+    /** The viewing moderator: the server refuses a reversal by the one who confirmed. */
+    viewerId: number | null;
     verdict: string | undefined;
     error: string | undefined;
     submit: (outcome: Outcome) => SubmitFunction;
@@ -105,7 +111,36 @@
   );
   const canRemove = $derived(canRemoveHeld(row.entityType));
   const decidedRow = $derived(row.status !== 'Pending');
-  const dismissedRow = $derived(row.status === 'Dismissed');
+  const dismissedRow = $derived(row.status === 'Dismissed' || row.status === 'Reversed');
+  // What the confirm removed stays removed after a reversal, so it never reads as dismissed.
+  const statusWord = $derived(
+    row.status === 'Dismissed' ? 'dismissed' : row.status === 'Reversed' ? 'reversed' : 'removed'
+  );
+  const reversible = $derived(
+    canReverse && row.status === 'Confirmed' && row.decidedById !== null && row.decidedById !== viewerId
+  );
+  let reverseReason = $state('');
+  let reverseError = $state<string | null>(null);
+  let reversal = $state<{
+    restore: { entityType: string; entityId: number; note: string }[];
+    warnings: string[];
+  } | null>(null);
+  const submitReverse: SubmitFunction = () => {
+    reverseError = null;
+    return async ({ result, update }) => {
+      if (result.type === 'success') {
+        const data = result.data as { restore?: unknown; warnings?: unknown } | undefined;
+        reversal = {
+          restore: Array.isArray(data?.restore)
+            ? (data.restore as { entityType: string; entityId: number; note: string }[])
+            : [],
+          warnings: Array.isArray(data?.warnings) ? (data.warnings as string[]) : [],
+        };
+      } else if (result.type === 'failure')
+        reverseError = String(result.data?.error ?? 'Could not reverse this hold.');
+      await update({ reset: false });
+    };
+  };
   const enabled = $derived(holdDecisionEnabled(row, { canDecide, canStrike, canBan }));
   const phrases = $derived(quotedPhrases(row.reason));
   const typeName = $derived(entityLabel(row.entityType));
@@ -288,7 +323,7 @@
         <MetaChip tone="amber">still live</MetaChip>
       {:else if decidedRow}
         <MetaChip tone={dismissedRow ? 'neutral' : 'red'}>
-          {dismissedRow ? 'dismissed' : 'removed'}
+          {statusWord}
           {row.decidedAt ? `${shortAge(row.decidedAt)} ago` : ''}
         </MetaChip>
       {/if}
@@ -424,7 +459,11 @@
     <p class="m-0 text-[15px] leading-normal text-white">{row.reason}</p>
     {#if row.redetected && priorHref}
       <p class="m-0 mt-2 text-[13px] text-dark-0">
-        {row.priorStatus === 'Confirmed' ? 'Removed' : 'Dismissed'} before{row.priorDecidedByUsername
+        {row.priorStatus === 'Confirmed'
+          ? 'Removed'
+          : row.priorStatus === 'Reversed'
+          ? 'Removed, then reversed,'
+          : 'Dismissed'} before{row.priorDecidedByUsername
           ? ` by ${row.priorDecidedByUsername}`
           : ''}{row.priorDecidedAt ? ` ${shortAge(row.priorDecidedAt)} ago` : ''}, then the text
         changed and was held again.
@@ -475,6 +514,55 @@
     <p class="m-0 flex items-center gap-1.5 text-sm text-dark-2">
       <IconLock class="size-3.5" aria-hidden="true" /> This hold is already decided.
     </p>
+    {#if reversible}
+      <form
+        method="POST"
+        action={actionHref('reverse')}
+        use:enhance={submitReverse}
+        class="flex flex-col gap-2"
+      >
+        <input type="hidden" name="holdId" value={row.id} />
+        <Label for="reverse-reason-{row.id}">Reverse this confirm</Label>
+        <p class="m-0 text-sm text-dark-2">
+          Ends this hold's hold on the text and its post. It restores nothing the confirm removed
+          and lifts no strike or ban. A ban, or a CSAM report naming the author, keeps the author's
+          media held.
+        </p>
+        <textarea
+          id="reverse-reason-{row.id}"
+          name="reason"
+          required
+          minlength="10"
+          maxlength="500"
+          rows="2"
+          bind:value={reverseReason}
+          placeholder="Why the confirm was wrong (at least 10 characters)"
+          class="rounded-md border border-dark-4 bg-dark-7 p-2 text-sm text-white"
+        ></textarea>
+        <div>
+          <Button
+            type="submit"
+            variant="outline"
+            size="sm"
+            disabled={reverseReason.trim().length < 10}>Reverse</Button
+          >
+        </div>
+        {#if reverseError}<p class="m-0 text-sm text-red-5">{reverseError}</p>{/if}
+      </form>
+    {/if}
+    {#if reversal}
+      <div class="flex flex-col gap-1 text-sm">
+        <p class="m-0 text-white">Reversed. Still to restore by hand:</p>
+        {#each reversal.restore as item (item.entityType + item.entityId)}
+          <p class="m-0 text-dark-2">{item.entityType} #{item.entityId}: {item.note}</p>
+        {:else}
+          <p class="m-0 text-dark-2">Nothing.</p>
+        {/each}
+        {#each reversal.warnings as warning (warning)}
+          <p class="m-0 text-amber-5">{warning}</p>
+        {/each}
+      </div>
+    {/if}
     {#if row.status === 'Confirmed' && row.reportChoice && isReportableChoice(row.reportChoice)}
       <div class="flex flex-wrap items-center gap-2">
         {#if row.reportIncludedAt}

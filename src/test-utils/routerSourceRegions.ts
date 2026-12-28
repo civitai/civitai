@@ -84,11 +84,16 @@ export const MONEY_MARKERS = [
   // against a cap, so a disclosing estimate region that reached it would be reserving.
   'reservePrivateRunBuzzSpend(',
   'reserveReviewRunForRealBuzzSpend(',
+  'reserveStaffActAsLegs(',
+  'chargeStaffActAsOverage(',
   // Recipe runner spend: the Redis legs, the ledger attempt, and their refunds.
   'reservePlatformAndConsentLegs(',
   'reserveRunnerAttempt(',
   'reserveRunnerLeg(',
   'refundRunnerLeg(',
+  // Delegate agent spend: the ledger attempt under the user's offline cap, and its reserve leg.
+  'reserveDelegateAttempt(',
+  'reserveDelegateLeg(',
   'settleCustomComfySpend(',
 ] as const;
 

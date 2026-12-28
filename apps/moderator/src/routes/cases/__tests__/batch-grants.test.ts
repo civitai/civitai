@@ -72,15 +72,25 @@ describe('/cases/batch grants', () => {
         'the export of batch backlog-1 lost its run lock; export again'
       )
     );
-    await expect(POST(event({ 'cases.act': true }))).rejects.toMatchObject({
+    await expect(POST(event({ 'cases.act': true, 'cases.pii': true }))).rejects.toMatchObject({
       status: 409,
       body: { message: expect.stringContaining('lost its run lock') },
     });
   });
 
-  it('refuses the export without cases.act, and records nothing', async () => {
-    await expect(POST(event({ 'cases.pii': true }))).rejects.toMatchObject({ status: 403 });
+  it('refuses the export without both cases.act and cases.pii, and records nothing', async () => {
+    for (const grants of [{ 'cases.pii': true }, { 'cases.act': true }] as Record<
+      string,
+      boolean
+    >[])
+      await expect(POST(event(grants))).rejects.toMatchObject({ status: 403 });
     expect(service.startExport).not.toHaveBeenCalled();
     expect(brake.pauseSends).not.toHaveBeenCalled();
+  });
+
+  it('exports to a holder of cases.act and cases.pii', async () => {
+    const res = await POST(event({ 'cases.act': true, 'cases.pii': true }));
+    expect(res.status).toBe(200);
+    expect(service.startExport).toHaveBeenCalledWith('backlog-1', 7);
   });
 });

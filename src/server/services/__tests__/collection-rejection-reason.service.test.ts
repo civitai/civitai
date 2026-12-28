@@ -56,13 +56,29 @@ function mockPriorItem(
   ]);
 }
 
+const updateCall = () =>
+  mockDbWrite.$queryRaw.mock.calls.find((call) =>
+    (call[0] as string[]).join('').includes('UPDATE "CollectionItem"')
+  );
+
+// The UPDATE answers with every item it wrote.
+beforeEach(() => {
+  mockDbWrite.$queryRaw.mockImplementation((async (strings: string[], ...values: unknown[]) => {
+    if (!strings.join('').includes('UPDATE "CollectionItem"')) return [];
+    const ids = values.find((v) => Array.isArray((v as { values?: unknown })?.values)) as {
+      values: number[];
+    };
+    return ids.values.map((id) => ({ id }));
+  }) as never);
+});
+
 // The bulk UPDATE binds, in order: reviewedById, reviewedAt, updatedAt, status,
-// rejectionReason, rejectionDetail, collectionId, ...itemIds. Guard the shape here so a
-// dropped or reordered binding (e.g. the hand-set `updatedAt`) fails as "wrong bind shape"
-// rather than as a misleading "expected null to equal 'Duplicate'" on the reason itself.
+// rejectionReason, rejectionDetail, collectionId, itemIds, the withheld fence. Guard the shape
+// here so a dropped or reordered binding (e.g. the hand-set `updatedAt`) fails as "wrong bind
+// shape" rather than as a misleading "expected null to equal 'Duplicate'" on the reason itself.
 function rejectionBindings() {
-  const [, ...values] = mockDbWrite.$executeRaw.mock.calls[0];
-  expect(values).toHaveLength(8);
+  const [, ...values] = updateCall()!;
+  expect(values).toHaveLength(9);
   expect(values[2]).toBeInstanceOf(Date);
   return { reason: values[4], detail: values[5] };
 }
@@ -393,7 +409,7 @@ describe('updateCollectionItemsStatus human reviewer path', () => {
       })
     ).rejects.toThrow(/permission/i);
 
-    expect(mockDbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(updateCall()).toBeUndefined();
     expect(createNotificationMock).not.toHaveBeenCalled();
   });
 });

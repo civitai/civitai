@@ -1479,7 +1479,12 @@ describe('submitVersion — App Storage extensions', () => {
         expect.anything()
       );
       expect(h.getSessionUserById).not.toHaveBeenCalledWith(AUTHOR);
-      expect(dbMock.dbWrite.appBlockPublishRequest.updateMany).not.toHaveBeenCalled();
+      // Nothing superseded (the push's write that retires the slug's other pending request). Named
+      // rather than "no updateMany at all": the previous case's submit starts the automatic review
+      // build fire-and-forget, and its bookkeeping write can land during this case.
+      expect(dbMock.dbWrite.appBlockPublishRequest.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: { status: 'withdrawn' } })
+      );
       expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
     });
 

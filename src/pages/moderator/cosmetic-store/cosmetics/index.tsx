@@ -23,7 +23,6 @@ import { Meta } from '~/components/Meta/Meta';
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import type { GetPaginatedCosmeticsInput } from '~/server/schema/cosmetic.schema';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import { isEventDecorationData } from '~/shared/constants/event-decoration.constants';
 
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 
@@ -60,7 +59,7 @@ export default function CosmeticStoreProducts() {
         </Stack>
         <Group justify="space-between" mb="md">
           <TextInput
-            label="Filter by name"
+            label="Filter by name or id"
             value={filters.name ?? ''}
             onChange={(e) => setFilters({ ...filters, name: e.target.value || undefined })}
             size="sm"
@@ -113,15 +112,13 @@ export default function CosmeticStoreProducts() {
                         </Badge>
                       </Table.Td>
                       <Table.Td>
-                        {isEventDecorationData(cosmetic.data) && cosmetic.data.type === 'hat' && (
-                          <LegacyActionIcon
-                            component={Link}
-                            href={`/moderator/cosmetic-store/cosmetics/${cosmetic.id}`}
-                            aria-label={`Edit ${cosmetic.name}`}
-                          >
-                            <IconEdit />
-                          </LegacyActionIcon>
-                        )}
+                        <LegacyActionIcon
+                          component={Link}
+                          href={`/moderator/cosmetic-store/cosmetics/${cosmetic.id}`}
+                          aria-label={`Edit ${cosmetic.name}`}
+                        >
+                          <IconEdit />
+                        </LegacyActionIcon>
                       </Table.Td>
                     </Table.Tr>
                   );

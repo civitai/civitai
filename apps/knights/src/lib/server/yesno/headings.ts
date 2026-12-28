@@ -7,6 +7,7 @@ const HEADINGS: Record<string, string> = {
   language: 'Language',
   language_level: 'How strong the language is',
   profanity: 'Profanity',
+  rendering_style: 'Photo or illustration',
   subject_state: 'Who or what is shown',
   tag_review: 'Tag review',
 };

@@ -871,6 +871,8 @@ describe('materialisation + audit', () => {
     await caller().createPostFromApp({ ...INPUT, confirmedImageCount: 2 });
 
     expect(mockPersistImage).toHaveBeenCalledTimes(1);
+    // Image-only: a typeless output must not be accepted as a video here.
+    expect(mockPersistImage).toHaveBeenCalledWith(expect.objectContaining({ mediaType: 'image' }));
     // Order preserved: the workflow output first, then the adopted image.
     expect(mockWriteBlockPost).toHaveBeenCalledWith(
       expect.objectContaining({ materialisedImageIds: [888, 777] })

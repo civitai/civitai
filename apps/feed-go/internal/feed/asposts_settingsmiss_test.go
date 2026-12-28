@@ -57,7 +57,7 @@ func missGallery(t *testing.T, input string, ports GalleryPorts, holds *rebuildH
 		}},
 	}}
 	feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
-	d := &Deps{DB: db, Feed: feed, Gallery: &GalleryStore{Cache: cache, DB: db}, Hydrator: &recordingHydrator{page: &hydrate.Page{}},
+	d := &Deps{DB: db, Feed: feed, Gallery: &GalleryStore{Cache: cache, DB: db}, Hydrator: &resourceHydrator{recordingHydrator: &recordingHydrator{page: &hydrate.Page{}}},
 		Config: Config{ImageIndexFeed: true, CreatorPromotions: PromotionsOff, Gallery: ports}, Now: func() time.Time { return time.Unix(0, 0) }}
 	if holds != nil {
 		holds.cache = cache

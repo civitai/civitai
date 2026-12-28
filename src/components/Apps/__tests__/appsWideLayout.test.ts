@@ -17,7 +17,6 @@ import {
   APPS_LEGACY_CONTENT_WIDTH,
   APPS_MINE_COLUMNS,
   APPS_MOD_LISTINGS_COLUMNS,
-  APPS_REVENUE_COLUMNS,
   APPS_REVIEW_QUEUE_COLUMNS,
   APPS_TABLE_COLUMN_LEDGERS,
   appsCardGridColumnsAt,
@@ -137,7 +136,7 @@ describe('appsTableColumnProblems — the rule, on inputs it must REJECT', () =>
 describe('every shipped ledger is valid', () => {
   test('the sweep found the ledgers (guards a vacuous loop)', () => {
     // A loop over an empty record passes having checked nothing.
-    expect(Object.keys(APPS_TABLE_COLUMN_LEDGERS)).toHaveLength(9);
+    expect(Object.keys(APPS_TABLE_COLUMN_LEDGERS)).toHaveLength(7);
   });
 
   test('no ledger has a problem', () => {
@@ -159,8 +158,6 @@ describe('every shipped ledger is valid', () => {
     expect(APPS_REVIEW_QUEUE_COLUMNS.withDeploy).toHaveLength(8); // …plus Deploy
     expect(APPS_MINE_COLUMNS).toHaveLength(4); // App Cover Status Updated
     expect(APPS_MOD_LISTINGS_COLUMNS).toHaveLength(5); // App Owner Category Reviews actions
-    expect(APPS_REVENUE_COLUMNS.withApp).toHaveLength(5); // Date App Fee BuzzType Status
-    expect(APPS_REVENUE_COLUMNS.scoped).toHaveLength(4); // …minus App
     expect(APPS_ACTIVE_PREVIEWS_COLUMNS).toHaveLength(5); // App Version State Age actions
     expect(APPS_AGENT_REPORT_SCOPE_COLUMNS).toHaveLength(6); // Scope Used Justified Sensitive Evidence Notes
     expect(APPS_CUSTOM_EVENTS_COLUMNS).toHaveLength(4); // Event Events Signed-in Signed-out
@@ -173,7 +170,6 @@ describe('every shipped ledger is valid', () => {
     expect(
       APPS_REVIEW_QUEUE_COLUMNS.withDeploy.length - APPS_REVIEW_QUEUE_COLUMNS.withoutDeploy.length
     ).toBe(1);
-    expect(APPS_REVENUE_COLUMNS.withApp.length - APPS_REVENUE_COLUMNS.scoped.length).toBe(1);
   });
 
   test('🔴 the PRIMARY column is where the ledger says it is — for EVERY ledger', () => {
@@ -189,8 +185,6 @@ describe('every shipped ledger is valid', () => {
       'review queue (approved)': 1, // App
       'my apps': 0, // App — icon + name + slug
       'moderation listings': 0, // App — slug + kind/status chips
-      'revenue (unscoped)': 1, // App — link to the per-app page
-      'revenue (scoped)': 3, // Status — there is no App column
       'active previews': 4, // actions — case (b), no cell can use the room
       'agent report scopes': 5, // Notes — uncapped reviewer prose
       'custom events': 0, // Event — the only non-numeric column
@@ -477,7 +471,6 @@ describe('🔴 every HEADED table under /apps is enumerated, not remembered', ()
     expect(scanFiles().length).toBeGreaterThan(40);
     expect(SITES.map((s) => s.id)).toEqual([
       'src/components/AppBlocks/AppAnalyticsPanel.tsx#0',
-      'src/components/AppBlocks/RevenuePanel.tsx#0',
       'src/components/Apps/ActivePreviewsPanel.tsx#0',
       'src/components/Apps/AppActivityPanel.tsx#0',
       'src/components/Apps/AppListingsModerationTable.tsx#0',
@@ -638,10 +631,8 @@ describe('🔴 every HEADED table under /apps is enumerated, not remembered', ()
     expect(offenders).toEqual([]);
     // Guard-the-guard: an empty offender list is indistinguishable from a loop that
     // resolved no ledgers at all.
-    // Six ledgered tables today — `AppActivityPanel` and `OffsiteReportsQueue` gave theirs
-    // up as `no-surplus` exemptions, so this floor moved DOWN deliberately rather than
-    // drifting. It exists so an empty offender list cannot mean "resolved nothing".
-    expect(checked, 'no table had its ledger resolved').toBeGreaterThanOrEqual(6);
+    // It exists so an empty offender list cannot mean "resolved nothing".
+    expect(checked, 'no table had its ledger resolved').toBeGreaterThanOrEqual(5);
   });
 
   test('🔴 the header-cell counter can SEE a conditional column (negative control)', () => {
@@ -649,7 +640,6 @@ describe('🔴 every HEADED table under /apps is enumerated, not remembered', ()
     // conditional branch of the counter were dead every assertion above would still pass.
     const twoShaped = SITES.filter((s) => s.headerCellsTotal > s.headerCellsAlways);
     expect(twoShaped.map((s) => s.id).sort()).toEqual([
-      'src/components/AppBlocks/RevenuePanel.tsx#0',
       'src/components/Apps/UnifiedReviewList.tsx#0',
     ]);
     for (const s of twoShaped) expect(s.ledgerRefs.length).toBe(2);

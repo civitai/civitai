@@ -108,7 +108,7 @@
               item={{
                 id: row.imageId,
                 url: row.url,
-                type: row.mediaType === 'video' ? 'video' : 'image',
+                type: row.mediaType === 'video' || row.mediaType === 'audio' ? row.mediaType : 'image',
               }}
               width={400}
               class="w-full rounded-md object-cover"

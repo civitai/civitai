@@ -202,6 +202,71 @@ export const RESOLUTION_REASONS = {
     Kept: FLAG_KEPT,
     Lifted: FLAG_DISMISSED,
   },
+  // A user's dispute of a generation block (`GenerationDispute.resolvedReason`). The user is told the
+  // label, so each reads as a reason to them. Child-safety, terms-of-service and membership blocks are
+  // never disputable, so no reason here covers them.
+  generationDispute: {
+    Overturned: [
+      {
+        value: 'generation-misrated',
+        label: 'Rated too high',
+        description: 'The output is less explicit than the scanner rated it.',
+      },
+      {
+        value: 'generation-context-missed',
+        label: 'Harmless in context',
+        description: 'Artistic or everyday content the scanner read as mature.',
+      },
+      OTHER,
+    ],
+    Upheld: [
+      {
+        value: 'generation-correctly-rated',
+        label: 'Correctly rated',
+        description: 'The rating fits the output, so the block stands.',
+      },
+      {
+        value: 'generation-above-buzz-limit',
+        label: 'Above what this Buzz type allows',
+        description:
+          'Rated correctly, and above what the Buzz it was paid with allows on this site.',
+      },
+      OTHER,
+    ],
+  },
+  // A moderator's call on one target of a copyright takedown: does it copy the claimed work? The
+  // verdict removes nothing; removal is a separate approved run.
+  takedown: {
+    near_copy: [
+      {
+        value: 'copies-specific-work',
+        label: 'Copies a specific work',
+        description: 'It reproduces the claimed work itself, not just its look.',
+      },
+      OTHER,
+    ],
+    style_only: [
+      {
+        value: 'style-only',
+        label: 'Style only',
+        description: 'It shares a style or technique, which is not a copy of the work.',
+      },
+      {
+        value: 'same-character-not-copy',
+        label: 'Same character, not a copy',
+        description: 'It depicts the same character in new work, not a copy of the claimed piece.',
+      },
+      OTHER,
+    ],
+    unsure: [
+      {
+        value: 'needs-legal',
+        label: 'Needs Legal',
+        description: 'Too close to call. Say why in the note; the case goes to Legal.',
+      },
+      OTHER,
+    ],
+  },
 } as const satisfies Record<string, Record<string, readonly ResolutionReason[]>>;
 
 export type ResolutionSubject = keyof typeof RESOLUTION_REASONS;

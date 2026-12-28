@@ -1,8 +1,8 @@
 /**
  * Wan handler for the form-graph lane. Converts `generationHub.parse().data`
- * into @civitai/orchestration-client steps. Video only — WanImage27 routes to
- * wan-image.handler.ts in the dispatcher, so `data.ecosystem` here is always
- * a Wan VIDEO backend key (the derived value the family's `backendEcosystem`
+ * into @civitai/orchestration-client steps. Video only — Wan Image routes to
+ * wan-image.handler.ts in the dispatcher, so `data.baseModel` here is always
+ * a Wan VIDEO backend base model (the derived value the family's `backendBaseModel`
  * emits).
  */
 
@@ -20,31 +20,23 @@ import type {
   Wan30TextToVideoInput,
   Wan30ImageToVideoInput,
   VideoGenStepTemplate,
-  VideoInterpolationStepTemplate,
+  VideoInterpolationStepTemplateWritable,
 } from '@civitai/orchestration-client';
 
 import { removeEmpty } from '~/utils/object-helpers';
 import { findClosestAspectRatio } from '~/utils/aspect-ratio-helpers';
-import { ecosystemToVersionDef } from '~/shared/form-graph/generation/video/wan.graph';
+import { versionDefByBaseModel } from '~/shared/form-graph/generation/video/wan.graph';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-export type WanGenerationData = EcosystemData<
-  | 'WanVideo14B_T2V'
-  | 'WanVideo14B_I2V_720p'
-  | 'WanVideo14B_I2V_480p'
-  | 'WanVideo-22-T2V-A14B'
-  | 'WanVideo-22-I2V-A14B'
-  | 'WanVideo-22-TI2V-5B'
-  | 'WanVideo-25-T2V'
-  | 'WanVideo-25-I2V'
-  | 'WanVideo27'
-  | 'WanVideo30'
->;
+export type WanGenerationData = SurfaceData<'WanVideo' | 'WanVideo30'>;
 
 type WanSteps =
   | [VideoGenStepTemplate]
-  | [VideoGenStepTemplate & { metadata: { suppressOutput: true } }, VideoInterpolationStepTemplate];
+  | [
+      VideoGenStepTemplate & { metadata: { suppressOutput: true } },
+      VideoInterpolationStepTemplateWritable
+    ];
 
 type WanVersion = 'v2.1' | 'v2.2' | 'v2.2-5b' | 'v2.5' | 'v2.7' | 'v3.0';
 
@@ -111,13 +103,13 @@ function getImageAspectRatio<T extends `${number}:${number}`>(
 
 /**
  * Returns one videoGen step for most versions, [videoGen, videoInterpolation]
- * for multi-step v2.2. The version comes from the BACKEND ecosystem key,
+ * for multi-step v2.2. The version comes from the BACKEND base model,
  * falling back to the branch tag.
  */
 export const createWanSteps = defineHandler<WanGenerationData, WanSteps>(async (data, ctx) => {
   const hasImages = !!data.images?.length;
   const version: WanVersion =
-    ecosystemToVersionDef.get(data.ecosystem)?.version ?? data.wanVersion ?? 'v2.1';
+    versionDefByBaseModel.get(data.baseModel)?.version ?? data.wanVersion ?? 'v2.1';
   const duration = 'duration' in data ? data.duration : undefined;
   const steps = 'steps' in data ? data.steps : undefined;
   const resources = 'resources' in data ? data.resources : undefined;
@@ -188,10 +180,10 @@ export const createWanSteps = defineHandler<WanGenerationData, WanSteps>(async (
         }) as Wan22ComfyVideoGenInput,
         metadata: { suppressOutput: true },
       };
-      const videoInterpolationStep: VideoInterpolationStepTemplate = {
+      const videoInterpolationStep: VideoInterpolationStepTemplateWritable = {
         $type: 'videoInterpolation',
         input: {
-          video: { $ref: '$0', path: 'output.video.url' } as unknown as string,
+          video: { $ref: '$0', path: 'output.video.url' },
           interpolationFactor: 2,
           model: 'VFIMamba',
         },

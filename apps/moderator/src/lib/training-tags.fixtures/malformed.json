@@ -1,0 +1,14 @@
+{
+  "description": "ss_tag_frequency present but not valid JSON",
+  "input": {
+    "ss_tag_frequency": "{not json"
+  },
+  "expected": {
+    "status": "parse-failed",
+    "imageCount": null,
+    "datasets": [],
+    "tags": [],
+    "distinctTags": 0,
+    "truncated": false
+  }
+}

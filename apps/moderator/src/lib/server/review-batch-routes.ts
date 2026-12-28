@@ -6,6 +6,7 @@ import { SERVED_ACTIVITY } from '@civitai/shared/held-media';
 import { streamStoredMedia } from './held-media-stream';
 import { SHEET_COOKIE, sheetCookie } from './held-sheet';
 import { insertModActivity } from './mod-activity';
+import { NO_STORE } from './request-meta';
 import {
   getBatchMedia,
   getReviewBatch,
@@ -16,8 +17,6 @@ import {
 } from './review-batch';
 
 export const ROUTING_MISS_EVENT = 'review-batch-routing-miss';
-
-const noStore = { 'cache-control': 'no-store' };
 
 /** The batch this request may open: live, of this route's tier, minted for this moderator, its key
  *  live, who still holds the tier's page grant, and in this sheet session. A general session joins
@@ -45,7 +44,7 @@ async function authorizedBatch(
 export function batchCountHandler(tier: ReviewTier): RequestHandler {
   return async ({ locals, params }) => {
     const { batch } = await authorizedBatch(locals, tier, params.batchId);
-    return json({ count: batch.ids.length }, { headers: noStore });
+    return json({ count: batch.ids.length }, { headers: NO_STORE });
   };
 }
 
@@ -89,7 +88,7 @@ export function batchItemHandler(tier: ReviewTier): RequestHandler {
         batchHash: batch.hash,
         index: n,
       });
-      return json({ moved: true }, { status: 409, headers: noStore });
+      return json({ moved: true }, { status: 409, headers: NO_STORE });
     }
     return streamStoredMedia({
       media,

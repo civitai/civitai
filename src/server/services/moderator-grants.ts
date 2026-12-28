@@ -28,6 +28,7 @@ export type ModeratorGrantId =
   | 'creatorServices.reviewDispute'
   | 'image.removal.confirm'
   | 'csam.report.file'
+  | 'csam.hold.reverse'
   | 'user.ban'
   | 'user.strike'
   | 'user.message.asCivitai'

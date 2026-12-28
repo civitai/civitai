@@ -7,8 +7,10 @@ import {
 } from '~/__tests__/eligibility-parity';
 import { COMIC_ELIGIBLE_SQL } from '../../../../apps/event-engine/src/vector-sync/comics/source';
 import { comicSearchEligibleWhere } from '~/server/search-index/comics.search-index';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
-const SCHEMA = `
+const SCHEMA =
+  `
   CREATE TYPE "ComicProjectStatus" AS ENUM ('Active', 'Deleted');
   CREATE TYPE "ComicChapterStatus" AS ENUM ('Draft', 'Published', 'Scheduled');
   CREATE TYPE "ComicPanelStatus" AS ENUM ('Pending', 'Enqueued', 'Generating', 'AwaitingSelection', 'RequireUnlock', 'Ready', 'Failed');
@@ -34,13 +36,13 @@ const SCHEMA = `
     id int PRIMARY KEY, ingestion "ImageIngestionStatus" NOT NULL, "needsReview" text,
     "tosViolation" boolean NOT NULL, "userId" int NOT NULL DEFAULT 1, "blockedFor" text,
     minor boolean NOT NULL DEFAULT false, poi boolean NOT NULL DEFAULT false,
-    "nsfwLevel" int NOT NULL DEFAULT 1
+    "nsfwLevel" int NOT NULL DEFAULT 1, "acceptableMinor" boolean NOT NULL DEFAULT false
   );
   CREATE TABLE "ComicPanel" (
     id serial PRIMARY KEY, "projectId" int NOT NULL, "chapterPosition" int NOT NULL,
     "imageId" int, "imageUrl" text, status "ComicPanelStatus" NOT NULL
   );
-`;
+` + csamReportListingSql();
 
 /** An image row: (ingestion, needsReview, tosViolation[, userId, blockedFor, minor, poi, nsfwLevel]). */
 type Panel = { status?: string; imageUrl?: string; image?: false | string };
@@ -196,8 +198,21 @@ const spec: ParitySpec = {
       `INSERT INTO "ComicPanel" ("projectId", "chapterPosition", "imageId", "imageUrl", status) VALUES (40, 2, 4001, 'u', 'Pending')`,
       `INSERT INTO "CsamReport" (images) VALUES ('[4001]')`
     ),
+    // Chapter 1 clean; a Ready panel in a second Published, Public chapter is owner-only.
+    withSql(
+      comic(41, 'panelNotAcceptableMinor', false),
+      `INSERT INTO "ComicChapter" ("projectId", position, status) VALUES (41, 2, 'Published')`,
+      `INSERT INTO "Image" (id, ingestion, "tosViolation", "acceptableMinor") VALUES (4101, 'Scanned', false, true)`,
+      `INSERT INTO "ComicPanel" ("projectId", "chapterPosition", "imageId", "imageUrl", status) VALUES (41, 2, 4101, 'u', 'Ready')`
+    ),
+    withSql(
+      comic(42, 'coverNotAcceptableMinor', false, { cover: `'Scanned', NULL, false` }),
+      `UPDATE "Image" SET "acceptableMinor" = true WHERE id = 429`
+    ),
   ],
   clauses: [
+    'panelNotAcceptableMinor',
+    'coverNotAcceptableMinor',
     'panelListed',
     'coverListed',
     'status',

@@ -61,8 +61,9 @@ export const redisEnvSchema = z
     // Keepalive PING interval. Kept comfortably below the socketTimeout — client.ts clamps
     // it to min(this, socketTimeout/2) so a healthy idle socket never spuriously fires.
     REDIS_PING_INTERVAL_MS: z.coerce.number().default(5000),
-    // Cluster-only per-command wall-clock backstop BENEATH REDIS_SOCKET_TIMEOUT_MS: a ~0.5%
-    // minority of cluster `_execute` promises never settle and park the SSR handler ~125s.
+    // Cache-client per-command wall-clock backstop BENEATH REDIS_SOCKET_TIMEOUT_MS: a ~0.5%
+    // minority of cluster `_execute` promises never settle and park the SSR handler ~125s. Also
+    // applied to a single-node cache client.
     // Racing against a rejecting deadline guarantees the command settles. 0 = off.
     REDIS_CLUSTER_COMMAND_TIMEOUT_MS: z.coerce.number().default(15000),
     // ── CLUSTER SELF-HEAL WATCHDOG (FIX #1/#2/#3) ──────────────────────────────────────

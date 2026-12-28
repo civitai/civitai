@@ -33,7 +33,7 @@ verdicts.)
 
 ### Image block — `blockImage`  ·  (images, comics-review block) — ✅ complete
 - [x] Add pHash to blocklist (`bulkAddBlockedImages`) — **ClickHouse `blocked_images`** — the handler hardcodes `include: ['phash-block']`, so always on
-- [x] Invalidate image-exists cache (`invalidateManyImageExistence`) — **Redis (sysRedis)**
+- [x] ~~Invalidate image-exists cache (`invalidateManyImageExistence`)~~ — removed from both apps: nothing read that key
 - [x] Bust post/gallery caches (`bustCachesForPosts` tag-bust) — **Redis**
 - [x] Re-queue parent comic(s) — **comic search-index**
 - [x] `DeleteTOS` analytics (`ctx.track.images` in `moderateImageHandler`, block only) — **ClickHouse** — ported the 5 lookups + tos/nsfw mappings; inserts into the CH `images` table with actor ip/userAgent threaded from the form action

@@ -11,6 +11,7 @@ import {
 } from '@tabler/icons-react';
 import { openRemixAppModal } from '~/components/Dialog/triggers/remix-app';
 import type { RemixMenuApp } from '~/components/Image/Remix/RemixApps';
+import { USER_REMIX_SLUG } from '~/shared/remix-apps/row.schema';
 import { trpc } from '~/utils/trpc';
 
 // Apart from RemixApps, so the See more picker that RemixApps opens can use them without importing it
@@ -30,6 +31,14 @@ const icons: Record<string, typeof IconSparkles> = {
   palette: IconPalette,
 };
 
+/**
+ * A row opens only with its price on screen. A user app is the exception: the section's quote leaves
+ * user apps out, and the modal quotes one alone and shows that price before anything runs.
+ */
+export type RemixAppOffer = { open: boolean; cost?: number; refusal?: string; showPrice: boolean };
+
+const PRICED_IN_MODAL: RemixAppOffer = { open: true, showPrice: false };
+
 /** The section's quote, shared by the menu and the See more picker (same query, one fetch). */
 export function useRemixAppPrices(imageId: number, enabled: boolean) {
   const quote = trpc.remixApp.quote.useQuery(
@@ -39,12 +48,15 @@ export function useRemixAppPrices(imageId: number, enabled: boolean) {
   const prices = new Map(quote.data?.prices.map((p) => [p.slug, p]));
   return {
     loading: quote.isLoading,
-    priceOf: (slug: string): RemixAppPrice | undefined =>
-      quote.isError ? { refusal: PRICE_UNAVAILABLE } : prices.get(slug),
+    offerOf: (slug: string): RemixAppOffer => {
+      if (USER_REMIX_SLUG.test(slug)) return PRICED_IN_MODAL;
+      const price = quote.isError ? { refusal: PRICE_UNAVAILABLE } : prices.get(slug);
+      const cost = price && 'cost' in price ? price.cost : undefined;
+      const refusal = price && 'refusal' in price ? price.refusal : undefined;
+      return { open: cost != null, cost, refusal, showPrice: !refusal };
+    },
   };
 }
-
-export type RemixAppPrice = { cost: number } | { refusal: string };
 
 export function RemixAppIcon({ icon }: { icon: string }) {
   const Icon = icons[icon] ?? IconSparkles;

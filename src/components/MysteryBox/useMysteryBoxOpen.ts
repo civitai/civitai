@@ -1,12 +1,18 @@
 import { useReducedMotion } from '@mantine/hooks';
 import { useEffect, useRef, useState } from 'react';
 import { useMutateCosmeticShop } from '~/components/CosmeticShop/cosmetic-shop.util';
+import { refreshHeldCosmetics } from '~/components/Cosmetics/cosmetics.util';
 import type {
   MysteryBoxOpenResult,
   MysteryBoxSource,
   MysteryBoxView,
 } from '~/components/MysteryBox/mystery-box.utils';
-import { afterHeldOpen, afterOpen, boxEventOf } from '~/components/MysteryBox/mystery-box.utils';
+import {
+  afterHeldOpen,
+  afterOpen,
+  boxEventOf,
+  boxNoun,
+} from '~/components/MysteryBox/mystery-box.utils';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -29,6 +35,9 @@ const isBoxChangedError = (error: unknown) =>
 
 // How long each beat of the show lasts, in ms.
 const SHOW = { shaking: 1000, glowing: 500, lidOff: 450 } as const;
+
+/** The most boxes one "Open all" opens; each is its own request, one after another. */
+export const OPEN_ALL_MAX = 10;
 
 export function useMysteryBoxViews(source: MysteryBoxSource) {
   const forEvent = trpc.mysteryBox.getForEvent.useQuery(
@@ -55,10 +64,21 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
   const openMutation = trpc.mysteryBox.open.useMutation();
   const [phase, setPhase] = useState<OpenPhase>('idle');
   const [result, setResult] = useState<MysteryBoxOpenResult>();
+  // An "Open all": every result, shown together.
+  const [results, setResults] = useState<MysteryBoxOpenResult[]>([]);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   // Mid purchase or open. The show after it can be skipped or followed by another.
   const busy = phase === 'buying' || phase === 'opening';
-  useEffect(() => () => timers.current.forEach(clearTimeout), []);
+  // Closing the modal stops an open-all between boxes; the rest stay held.
+  const mounted = useRef(false);
+  useEffect(() => {
+    // Set on every mount: StrictMode mounts, cleans up, then mounts again.
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      timers.current.forEach(clearTimeout);
+    };
+  }, []);
 
   // checkNotifications is never refetched (staleTime: Infinity), so the menu badge is patched here.
   const addToUnopenedCount = (change: number) =>
@@ -73,7 +93,13 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
     else if ('seller' in source)
       utils.mysteryBox.getForSeller.setData({ sellerId: source.seller }, patch);
   };
-  const recordPurchase = (boxDefinitionId: number, boxItemIds: string[], blue: boolean) => {
+  /** `guaranteeBoxItemId`: a pack's first box, which owes a guaranteed draw until it is opened. */
+  const recordPurchase = (
+    boxDefinitionId: number,
+    boxItemIds: string[],
+    blue: boolean,
+    guaranteeBoxItemId?: string
+  ) => {
     patchViews((views) =>
       views?.map((current) => {
         // The Blue allowance is the buyer's for the day, across boxes.
@@ -83,9 +109,19 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
             : current;
         if (view.boxDefinitionId !== boxDefinitionId) return view;
         const added = boxItemIds.filter((id) => !view.heldBoxItemIds.includes(id));
-        return added.length
-          ? { ...view, heldBoxItemIds: [...view.heldBoxItemIds, ...added] }
-          : view;
+        if (!added.length) return view;
+        const pack = view.packListing;
+        return {
+          ...view,
+          heldBoxItemIds: [...view.heldBoxItemIds, ...added],
+          packListing:
+            pack && guaranteeBoxItemId && added.includes(guaranteeBoxItemId)
+              ? {
+                  ...pack,
+                  owedGuaranteeBoxItemIds: [...pack.owedGuaranteeBoxItemIds, guaranteeBoxItemId],
+                }
+              : pack,
+        };
       })
     );
     addToUnopenedCount(boxItemIds.length);
@@ -93,23 +129,28 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
   };
   // Write the modal's own read, don't refetch: a lagging replica could still answer "unopened". The
   // other page's read is invalidated, not written, since a write marks it fresh.
-  const recordOpen = (view: MysteryBoxView, opened: MysteryBoxOpenResult) => {
-    const event = boxEventOf(source, view);
+  const writeOpened = (view: MysteryBoxView, opened: MysteryBoxOpenResult) => {
     const isThisBox = (other: MysteryBoxView) => other.boxDefinitionId === view.boxDefinitionId;
-    if ('event' in source || 'seller' in source) {
+    if ('event' in source || 'seller' in source)
       patchViews((views) =>
         views?.map((other) => (isThisBox(other) ? afterOpen(other, opened) : other))
       );
-      void utils.mysteryBox.getHeld.invalidate();
-    } else {
+    else
       utils.mysteryBox.getHeld.setData(undefined, (views) =>
         views?.map((other) => (isThisBox(other) ? afterHeldOpen(other, opened) : other))
       );
-      if (event) void utils.mysteryBox.getForEvent.invalidate({ event });
-    }
+  };
+  const recordOpen = (view: MysteryBoxView, opened: MysteryBoxOpenResult) => {
+    const event = boxEventOf(source, view);
+    writeOpened(view, opened);
+    if ('event' in source || 'seller' in source) void utils.mysteryBox.getHeld.invalidate();
+    else if (event) void utils.mysteryBox.getForEvent.invalidate({ event });
     addToUnopenedCount(-1);
     void utils.mysteryBox.getOpenings.invalidate();
-    if (event) {
+    void refreshHeldCosmetics(utils);
+    // Hat lists are not in refreshHeldCosmetics, but a held hat box still opens after its event,
+    // and the client never refetches those lists on its own (staleTime: Infinity).
+    if (event && boxNoun(view, event) === 'hat') {
       void utils.event.getMyHats.invalidate({ event });
       void utils.hatTurf.getMyStickerHats.invalidate({ event });
     }
@@ -135,7 +176,30 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
     }
   };
 
+  const showOpenFailed = (error: unknown, opened = 0, afterRefresh?: () => void) => {
+    void refresh().then(afterRefresh);
+    const some = opened > 0 ? `Opened ${opened}. ` : '';
+    showErrorNotification(
+      isBoxChangedError(error)
+        ? {
+            title: 'The contents changed',
+            error: error as Error,
+            reason: `${some}Here are the new odds. Your box is safe and still unopened.`,
+          }
+        : {
+            title: 'Your box is safe',
+            error: error as Error,
+            reason:
+              some +
+              ('inventory' in source
+                ? 'It stays with you, unopened. Try opening it again.'
+                : 'It stays with you, unopened. Open it again from your Inventory.'),
+          }
+    );
+  };
+
   const open = async (view: MysteryBoxView, boxItemId: string) => {
+    setResults([]);
     setPhase('opening');
     try {
       const opened = await openMutation.mutateAsync({ boxItemId, expectedVersion: view.version });
@@ -145,29 +209,42 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
       return opened;
     } catch (error) {
       setPhase('idle');
-      void refresh();
-      showErrorNotification(
-        isBoxChangedError(error)
-          ? {
-              title: 'The contents changed',
-              error: error as Error,
-              reason: 'Here are the new odds. Your box is safe and still unopened.',
-            }
-          : {
-              title: 'Your box is safe',
-              error: error as Error,
-              reason:
-                'inventory' in source
-                  ? 'It stays with you, unopened. Try opening it again.'
-                  : 'It stays with you, unopened. Open it again from your Inventory.',
-            }
-      );
+      showOpenFailed(error);
     }
   };
 
   /**
-   * Buys one box, or with `pack` the view's pack, and opens the first: a pack's guaranteed box. With
-   * `blue`, the one box all in Blue, under the daily allowance.
+   * Opens up to OPEN_ALL_MAX boxes, one request at a time (opens share a per-user in-flight limit),
+   * then plays one show for all of them. A failure stops the run: what opened is shown, the rest
+   * stay held.
+   */
+  const openMany = async (view: MysteryBoxView, boxItemIds: string[]) => {
+    setResult(undefined);
+    setResults([]);
+    setPhase('opening');
+    const opened: MysteryBoxOpenResult[] = [];
+    for (const boxItemId of boxItemIds.slice(0, OPEN_ALL_MAX)) {
+      if (!mounted.current) break;
+      try {
+        const one = await openMutation.mutateAsync({ boxItemId, expectedVersion: view.version });
+        recordOpen(view, one);
+        opened.push(one);
+      } catch (error) {
+        // The refetch reads a replica that can still list this run's boxes as held.
+        showOpenFailed(error, opened.length, () => opened.forEach((one) => writeOpened(view, one)));
+        break;
+      }
+    }
+    if (!opened.length) return setPhase('idle');
+    if (opened.length === 1) setResult(opened[0]);
+    else setResults(opened);
+    playShow();
+    return opened;
+  };
+
+  /**
+   * Buys one box and opens it, or with `pack` the view's pack and opens every box it granted, its
+   * guaranteed box first. With `blue`, the one box all in Blue, under the daily allowance.
    */
   const buyAndOpen = async (
     view: MysteryBoxView,
@@ -198,7 +275,8 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
       return;
     }
     const { boxItemId, boxItemIds } = bought;
-    recordPurchase(view.boxDefinitionId, boxItemIds, blue);
+    recordPurchase(view.boxDefinitionId, boxItemIds, blue, pack ? boxItemId : undefined);
+    if (pack) return openMany(view, [boxItemId, ...boxItemIds.filter((id) => id !== boxItemId)]);
     return open(view, boxItemId);
   };
 
@@ -210,12 +288,18 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
     return open(view, boxItemId);
   };
 
+  const openAll = async (view: MysteryBoxView) => {
+    if (!view.heldBoxItemIds.length || busy) return;
+    return openMany(view, view.heldBoxItemIds);
+  };
+
   const reset = () => {
     timers.current.forEach(clearTimeout);
     timers.current = [];
     setPhase('idle');
     setResult(undefined);
+    setResults([]);
   };
 
-  return { phase, result, buyAndOpen, openHeld, reset, busy };
+  return { phase, result, results, buyAndOpen, openHeld, openAll, reset, busy };
 }

@@ -21,6 +21,10 @@ import { appDisplayName } from '~/shared/utils/app-display-name';
 import { trpc } from '~/utils/trpc';
 import { ReviewActionBar, type ReviewActionStatus } from '~/components/Apps/ReviewActionBar';
 import { ReviewDetailTabsView } from '~/components/Apps/ReviewDetailTabsView';
+import {
+  artifactDigestOf,
+  ReviewArtifactDigestMeta,
+} from '~/components/Apps/ReviewArtifactDigestMeta';
 import { useNowTick } from '~/components/Apps/reviewRelativeTime';
 import { useReviewNavigationGuard } from '~/components/Apps/useReviewNavigationGuard';
 
@@ -150,6 +154,7 @@ export function ReviewDetailView({
               claimedCommit={selection.request.sourceProvenance?.claimedCommit ?? null}
             />
             <ReviewSourceProvenanceMeta provenance={selection.request.sourceProvenance} />
+            <ReviewArtifactDigestMeta digest={artifactDigestOf(selection.request)} />
             <ReviewSdkFloorMeta fileSummary={selection.request.fileSummary} />
             <ReviewPlatformUpdatesMeta fileSummary={selection.request.fileSummary} />
           </Stack>

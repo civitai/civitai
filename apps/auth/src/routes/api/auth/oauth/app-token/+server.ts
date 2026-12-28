@@ -4,6 +4,11 @@ import { isAppAssistantClientAllowedFor } from '@civitai/auth/app-assistant-clie
 import { db } from '$lib/server/db/db';
 import { isInternalRequest } from '$lib/server/auth/internal';
 import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
+import {
+  markSessionUnconfirmed,
+  nullOrMismatch,
+  SessionUserMismatchError,
+} from '$lib/server/auth/session-user-check';
 import { getClientIp } from '$lib/server/auth/request';
 import { parseBody } from '$lib/server/oauth/http';
 import { hasScope, isScopeGrantable, scopeFromColumn } from '$lib/server/oauth/scope';
@@ -89,7 +94,11 @@ export const POST: RequestHandler = async ({ request }) => {
   if (!consent || !hasScope(scopeFromColumn(consent.scope), scope))
     return bad('consent_required', undefined, 403);
 
-  const user = await getOrProduceSessionUser(userId).catch(() => null);
+  const user = await getOrProduceSessionUser(userId).catch(nullOrMismatch);
+  if (user instanceof SessionUserMismatchError) {
+    markSessionUnconfirmed();
+    return bad('temporarily_unavailable', 'Try again', 503);
+  }
   if (!user || user.bannedAt || user.deletedAt) {
     return bad('access_denied', 'Account unavailable', 403);
   }

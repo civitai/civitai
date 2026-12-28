@@ -14,6 +14,7 @@ import { internalOrchestratorClient } from '~/server/services/orchestrator/clien
 import {
   blobAir,
   clamFilesScanned,
+  clamSignatures,
   uploadConsumerBlob,
 } from '~/server/services/orchestrator/consumer-blob-scan';
 import { getBucket, getS3Client } from '~/utils/s3-utils';
@@ -120,6 +121,9 @@ export async function submitFinalScan(target: FinalScanTarget): Promise<'Pending
  */
 export const acceptedAsVideo = (file: { scannedEtag: string | null }) => !!file.scannedEtag;
 
+/** What unpack read a Final's bytes as, when that leaves it no code for a pickle scan to read. */
+export type FinalAcceptedAs = 'video' | 'image' | 'text';
+
 /** What a scan workflow says about its file: a verdict, a scan to run again, or nothing yet. */
 export type FinalScanReading = 'Passed' | 'Failed' | 'Retry' | 'Running';
 
@@ -131,10 +135,27 @@ type ScanStep = {
     infected?: boolean | null;
     scannedFileCount?: number | null;
     dangerousImportsFound?: boolean | null;
+    globalImports?: string[] | null;
+    dangerousImports?: string[] | null;
+    dangerousGlobalCount?: number | null;
   } | null;
 };
 
 const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
+
+/**
+ * A pickle global as the scan lists it: the tuple repr `'module', 'name'`, decoded first as the
+ * model-file scan reads it (`processImport`). Neither part of a real one holds a quote, comma or
+ * space. An entry that cannot be decoded counts.
+ */
+const PICKLE_GLOBAL = /^'([^'\s,]+)', '([^'\s,]+)'$/;
+const isPickleGlobal = (entry: string) => {
+  try {
+    return PICKLE_GLOBAL.test(decodeURIComponent(entry));
+  } catch {
+    return true;
+  }
+};
 
 /**
  * Reads a scan workflow. The verdict is in each step's output, never the workflow's status: a
@@ -145,7 +166,7 @@ const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
  */
 export function readFinalScan(
   workflow: { status?: string | null; steps?: unknown[] | null },
-  { video = false }: { video?: boolean } = {}
+  { acceptedAs }: { acceptedAs?: FinalAcceptedAs } = {}
 ) {
   const steps = (workflow.steps ?? []) as ScanStep[];
   const clam = steps.find((step) => step.$type === 'modelClamScan')?.output;
@@ -157,15 +178,25 @@ export function readFinalScan(
   // A file a scanner could not fully read is not cleared, and scanning it again reads no more.
   const clamStatus = clam?.status?.toLowerCase();
   if (clamStatus === 'encrypted' || clamStatus === 'limitsexceeded') return 'Failed';
-  // A pickle scan reads a model's code; a video has none, so its parse error says nothing about it.
+  // Whatever the status: an alert that part of the file went unread also arrives as a FOUND line.
+  if (clamSignatures(clam?.output).length) return 'Failed';
+  // A pickle scan reads a model's code; a video, an image or a text document has none, so its parse
+  // error says nothing about it, unless the scan read an import from it before it stopped. Plain text
+  // that opens with a pickle opcode letter reads as a global named by its next lines, so only an
+  // entry shaped like an import counts.
   const pickleParseError = pickle?.status?.toLowerCase() === 'parseerror';
-  if (pickleParseError && !video) return 'Failed';
+  const parseErrorClears =
+    !!acceptedAs &&
+    !pickle?.dangerousImports?.length &&
+    !pickle?.dangerousGlobalCount &&
+    !pickle?.globalImports?.some(isPickleGlobal);
+  if (pickleParseError && !parseErrorClears) return 'Failed';
   if (!TERMINAL.has(workflow.status ?? '')) return 'Running';
   if (workflow.status !== 'succeeded') return 'Retry';
   const pickleClean =
     pickle?.status === 'clean' ||
     !!pickle?.status?.startsWith('skipped') ||
-    (video && pickleParseError);
+    (pickleParseError && parseErrorClears);
   // A virus scan that does not say it read the file has not cleared it.
   const clamClean = clam?.status === 'clean' && clamFilesScanned(clam) > 0;
   return clamClean && pickleClean ? 'Passed' : 'Retry';
@@ -174,7 +205,7 @@ export function readFinalScan(
 /** Fetches and reads a scan workflow; null when the orchestrator did not answer. */
 export async function getFinalScanReading(
   workflowId: string,
-  options: { video?: boolean } = {}
+  options: { acceptedAs?: FinalAcceptedAs } = {}
 ): Promise<FinalScanReading | null> {
   const { data } = await getWorkflow({
     client: internalOrchestratorClient,

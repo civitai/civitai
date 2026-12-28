@@ -32,7 +32,9 @@ const { mockDbRead, mockDbWrite, mockLog } = vi.hoisted(() => ({
     oauthClient: { findUnique: vi.fn() },
     blockBuzzAttribution: { findUnique: vi.fn(), aggregate: vi.fn(), groupBy: vi.fn() },
     blockGoodPurchase: { groupBy: vi.fn() },
-    blockAuthorFeeAccrual: { groupBy: vi.fn(), findMany: vi.fn() },
+    blockAuthorFeeAccrual: { groupBy: vi.fn() },
+    // The author-fee daily history is a raw grouped read.
+    $queryRaw: vi.fn(),
   },
   mockDbWrite: {
     blockBuzzAttribution: {
@@ -489,11 +491,14 @@ describe('emptyRevenue (placeholder vs measurement discriminator)', () => {
       accrued: { count: 0, feeBuzz: 0, byBuzzType: {} },
       settled: { count: 0, feeBuzz: 0, byBuzzType: {} },
       byApp: [],
+      daily: [],
       recent: [],
       paidWindowDays: null,
     });
-    // The card-purchase share is not part of the payload at all.
-    expect(Object.keys(empty).sort()).toEqual(['authorFees', 'goods', 'unavailable']);
+    // The card-purchase share is not part of the payload at all. `apps` is empty: no app
+    // was read, so there is nothing to name.
+    expect(Object.keys(empty).sort()).toEqual(['apps', 'authorFees', 'goods', 'unavailable']);
+    expect(empty.apps).toEqual([]);
     // The goods rail is a bucket too, and this test's name claims EVERY bucket.
     // Without this line the dark-flag payload could grow a non-zero sales figure
     // and the assertion that is supposed to notice would still pass.
@@ -507,6 +512,7 @@ describe('emptyRevenue (placeholder vs measurement discriminator)', () => {
         blueGrossBuzz: 0,
       },
       refunded: { count: 0, grossBuzz: 0 },
+      byApp: [],
     });
   });
 
@@ -516,8 +522,8 @@ describe('emptyRevenue (placeholder vs measurement discriminator)', () => {
     // a dashboard the publisher is entitled to see.
     mockDbRead.blockAuthorFeeAccrual.groupBy.mockReset();
     mockDbRead.blockAuthorFeeAccrual.groupBy.mockResolvedValue([]);
-    mockDbRead.blockAuthorFeeAccrual.findMany.mockReset();
-    mockDbRead.blockAuthorFeeAccrual.findMany.mockResolvedValue([]);
+    mockDbRead.$queryRaw.mockReset();
+    mockDbRead.$queryRaw.mockResolvedValue([]);
 
     const measured = await getAuthorFeeEarningsForOwner({ ownerUserId: APP_OWNER_USER_ID });
     const placeholder = emptyRevenue();
@@ -582,16 +588,19 @@ describe('getGoodsSalesForOwner — the goods → earnings bridge', () => {
    */
   const THREE_BUCKETS = [
     {
+      appBlockId: 'apb_one',
       status: 'paid',
       _count: 3,
       _sum: { priceBuzz: 430, appOwnerShareBuzz: 301, bluePaidBuzz: 115 },
     },
     {
+      appBlockId: 'apb_one',
       status: 'refunded',
       _count: 2,
       _sum: { priceBuzz: 60, appOwnerShareBuzz: 42, bluePaidBuzz: 17 },
     },
     {
+      appBlockId: 'apb_one',
       status: 'pending',
       _count: 5,
       _sum: { priceBuzz: 999, appOwnerShareBuzz: 700, bluePaidBuzz: 888 },
@@ -706,10 +715,59 @@ describe('getGoodsSalesForOwner — the goods → earnings bridge', () => {
     expect(result.refunded.count).toBe(2);
   });
 
+  it('splits the PAID bucket per app, and still totals across apps', async () => {
+    // The revenue dashboard's per-app cards read `byApp`. Every figure is distinct, so a
+    // value taken from the wrong app or the wrong status names itself in the failure.
+    mockDbRead.blockGoodPurchase.groupBy.mockResolvedValue([
+      {
+        appBlockId: 'apb_small',
+        status: 'paid',
+        _count: 1,
+        _sum: { priceBuzz: 6, appOwnerShareBuzz: 4, bluePaidBuzz: 0 },
+      },
+      {
+        appBlockId: 'apb_big',
+        status: 'paid',
+        _count: 2,
+        _sum: { priceBuzz: 30, appOwnerShareBuzz: 21, bluePaidBuzz: 9 },
+      },
+      // Reversed-only app: it sold nothing, so it must not get a per-app sales row.
+      {
+        appBlockId: 'apb_reversed',
+        status: 'refunded',
+        _count: 5,
+        _sum: { priceBuzz: 50, appOwnerShareBuzz: 35, bluePaidBuzz: 0 },
+      },
+      // Pending on an app that also has paid rows: must not leak into its count.
+      {
+        appBlockId: 'apb_big',
+        status: 'pending',
+        _count: 7,
+        _sum: { priceBuzz: 777, appOwnerShareBuzz: 543, bluePaidBuzz: 0 },
+      },
+    ]);
+
+    const result = await getGoodsSalesForOwner({ ownerUserId: GOODS_OWNER });
+
+    // Highest share first.
+    expect(result.byApp).toStrictEqual([
+      { appBlockId: 'apb_big', count: 2, shareBuzz: 21 },
+      { appBlockId: 'apb_small', count: 1, shareBuzz: 4 },
+    ]);
+    // The totals are the SUM over apps — a fold that kept only the last group per status
+    // would report 1 sale / 4 Buzz here.
+    expect(result.sales.count).toBe(3);
+    expect(result.sales.grossBuzz).toBe(36);
+    expect(result.sales.shareBuzz).toBe(25);
+    expect(result.sales.blueGrossBuzz).toBe(9);
+    expect(result.refunded).toStrictEqual({ count: 5, grossBuzz: 50 });
+  });
+
   it('a sub-cent share renders as 0 cents, never rounded up', async () => {
     // The smallest realistic shape: a 10-Buzz good, owner share 7. 7 Buzz is 0.7c.
     mockDbRead.blockGoodPurchase.groupBy.mockResolvedValue([
       {
+        appBlockId: 'apb_one',
         status: 'paid',
         _count: 1,
         _sum: { priceBuzz: 10, appOwnerShareBuzz: 7, bluePaidBuzz: 0 },
@@ -748,6 +806,7 @@ describe('getGoodsSalesForOwner — the goods → earnings bridge', () => {
     // `buzzSpendToUsdCents` would render "$NaN" on a money page.
     mockDbRead.blockGoodPurchase.groupBy.mockResolvedValue([
       {
+        appBlockId: 'apb_one',
         status: 'paid',
         _count: 0,
         _sum: { priceBuzz: null, appOwnerShareBuzz: null, bluePaidBuzz: null },
@@ -777,7 +836,8 @@ describe('getGoodsSalesForOwner — the goods → earnings bridge', () => {
       by: string[];
       where: Record<string, unknown>;
     };
-    expect(args.by).toStrictEqual(['status']);
+    // `appBlockId` rides in the SAME groupBy, so the per-app split costs no second read.
+    expect(args.by).toStrictEqual(['appBlockId', 'status']);
     // 🔴 `appOwnerUserId` IS the authorization. There is no ownership probe
     // anywhere in this path: a caller asking about an app they do not own gets a
     // zero-row aggregate because of this clause and nothing else. Pinned whole, so

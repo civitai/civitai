@@ -65,6 +65,7 @@ import type {
   UserOnboardingSchema,
   UserUpdateInput,
   GetUserSearchHydrationInput,
+  GetCreatorsInput,
 } from '~/server/schema/user.schema';
 import { usersSearchIndex } from '~/server/search-index';
 import { queueOwnedContentUpdate } from '~/server/search-index/user-content-reindex';
@@ -107,6 +108,7 @@ import {
   deleteUserProfilePictureCache,
   equipCosmetic,
   getCreators,
+  getCreatorsByCursor,
   getUserBookmarkCollections,
   getBanContentPreview,
   getUserById,
@@ -162,7 +164,13 @@ import {
   withRetries,
 } from '~/server/utils/errorHandling';
 import { boundExcludedUserIds } from '~/server/utils/excluded-user-ids';
-import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
+import {
+  assertPaginationDepth,
+  capPagingDepth,
+  DEFAULT_PAGE_SIZE,
+  getPagination,
+  getPagingData,
+} from '~/server/utils/pagination-helpers';
 import { refreshSession } from '~/server/auth/session-invalidation';
 import { couldAwaitTosReacceptance } from '~/server/common/tos-reacceptance';
 import { releaseStrikeMuteOnTosAcceptance } from '~/server/services/strike.service';
@@ -191,7 +199,7 @@ import {
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import { queueScamScan } from '~/server/services/text-scan/scam-scan-queue';
 import { stripBlockProvenanceMetadata } from '~/shared/utils/block-provenance-metadata';
-import { avatarAtLevel } from '~/server/utils/public-avatar';
+import { avatarAtLevel, withPublicAvatar } from '~/server/utils/public-avatar';
 import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 
 export const getAllUsersHandler = async ({
@@ -1004,9 +1012,23 @@ export const getUserEngagedModelVersionsHandler = async ({
   }
 };
 
-export const getCreatorsHandler = async ({ input }: { input: Partial<GetAllSchema> }) => {
-  const { limit = DEFAULT_PAGE_SIZE, page, query } = input;
+export const getCreatorsHandler = async ({ input }: { input: GetCreatorsInput }) => {
+  const { limit = DEFAULT_PAGE_SIZE, page, query, cursor } = input;
+
+  if (cursor !== undefined) {
+    try {
+      const { items, nextCursor } = await getCreatorsByCursor({ cursor, limit, query });
+      return {
+        items: items.map((item) => withPublicAvatar(item, publicBrowsingLevelsFlag)),
+        nextCursor,
+      };
+    } catch (error) {
+      throw throwDbError(error);
+    }
+  }
+
   const { take, skip } = getPagination(limit, page);
+  assertPaginationDepth({ take, skip, page });
 
   try {
     const results = await getCreators({
@@ -1029,7 +1051,7 @@ export const getCreatorsHandler = async ({ input }: { input: Partial<GetAllSchem
       profilePicture: avatarAtLevel(item.profilePicture, publicBrowsingLevelsFlag),
     }));
 
-    return getPagingData({ ...results, items }, take, page);
+    return capPagingDepth(getPagingData({ ...results, items }, take, page), take);
   } catch (error) {
     throw throwDbError(error);
   }
@@ -1884,10 +1906,7 @@ export const restoreAlertHandler = async ({
 };
 
 export const getUserBookmarkCollectionsHandler = async ({ ctx }: { ctx: ProtectedContext }) => {
-  return getUserBookmarkCollections({
-    userId: ctx.user.id,
-    canUseMusic: !!ctx.features.music || !!ctx.user.isModerator,
-  });
+  return getUserBookmarkCollections({ userId: ctx.user.id });
 };
 
 export const getUserPurchasedRewardsHandler = async ({ ctx }: { ctx: ProtectedContext }) => {

@@ -41,15 +41,19 @@ export function createTtlMemo<T>(
   // Single-flight: callers arriving while a fetch is pending share it, so an expiry under load is
   // one fetch, not one per caller.
   let inflight: Promise<T> | null = null;
+  // Bumped by clear(). A load started before a clear() still answers its own callers, but must not
+  // write the slot: its value may be exactly what the clear() was dropping.
+  let generation = 0;
 
   const load = async () => {
+    const startedIn = generation;
     // Await BEFORE assigning: a rejection skips the cache write (fail-open),
     // exactly like getClientConfigCached only caching successful reads.
     const value = await fetcher();
     // Freeze in place (Object.freeze returns the same ref) so the value we
     // cache AND return is immutable; keep `value` typed as T for callers.
     if (freeze && value !== null && typeof value === 'object') Object.freeze(value);
-    cache = { value, expiresAt: now() + ttlMs };
+    if (startedIn === generation) cache = { value, expiresAt: now() + ttlMs };
     return value;
   };
 
@@ -65,6 +69,7 @@ export function createTtlMemo<T>(
   }) as TtlMemo<T>;
 
   memo.clear = () => {
+    generation++;
     cache = null;
     inflight = null;
   };

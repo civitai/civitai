@@ -26,8 +26,6 @@ vi.mock('~/server/services/model-visibility.service', async (importOriginal) => 
 }));
 
 import { assertCollectionItemsVisibleToViewer } from '~/server/services/collection-item-visibility';
-import { canViewModel3d } from '~/server/services/model3d.visibility';
-import { Model3DStatus } from '~/shared/utils/prisma/enums';
 
 const OWNER = 10;
 const VIEWER = 20;
@@ -248,16 +246,12 @@ describe('models with restricted visibility', () => {
   });
 });
 
-describe('stricter than the 3D model view rule', () => {
-  const published = { status: Model3DStatus.Published, deletedAt: null, ownerId: OWNER };
-
-  it('refuses a Private published 3D model a stranger can view', async () => {
-    expect(canViewModel3d({ ...published, userId: VIEWER })).toBe(true);
+describe('a Private 3D model', () => {
+  it('refuses a stranger a Private published 3D model', async () => {
     await expect(check('model3dId', 3, { userId: VIEWER })).rejects.toMatchObject(refused);
   });
 
   it('accepts the Public one (control)', async () => {
-    expect(canViewModel3d({ ...published, userId: VIEWER })).toBe(true);
     await expect(check('model3dId', 1, { userId: VIEWER })).resolves.toBeUndefined();
   });
 });

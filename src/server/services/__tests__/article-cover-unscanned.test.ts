@@ -258,7 +258,7 @@ describe('article card covers held for review', () => {
     expect(items[0].coverImage).toMatchObject({ blockedFor: 'moderated', needsReview: 'csam' });
   });
 
-  it('a scoped-key moderator gets the stripped cover', async () => {
+  it('a moderator on a scoped key gets no held cover, as any non-moderator', async () => {
     dbMock.dbRead.image.findMany.mockResolvedValue([
       { ...coverOf(0), needsReview: 'csam', metadata: { width: 1, ruleId: 'rule-csam-1' } },
     ] as never);
@@ -272,6 +272,6 @@ describe('article card covers held for review', () => {
       asModerator: false,
     } as Parameters<typeof getArticles>[0]);
 
-    expect(items[0].coverImage).toMatchObject({ needsReview: 'review', metadata: { width: 1 } });
+    expect(items[0].coverImage).toBeUndefined();
   });
 });

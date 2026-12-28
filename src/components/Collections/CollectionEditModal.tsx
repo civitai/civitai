@@ -1,4 +1,3 @@
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import {
   Alert,
   Button,
@@ -48,7 +47,7 @@ import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
 import { useForm } from '~/libs/form/hooks/useForm';
 import type { UpsertCollectionInput } from '~/server/schema/collection.schema';
 import { upsertCollectionInput } from '~/server/schema/collection.schema';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 import {
   CollectionMode,
   CollectionType,
@@ -99,7 +98,6 @@ function CollectionEditForm({ collectionId }: { collectionId?: number }) {
   const dialog = useDialogContext();
   const queryUtils = trpc.useUtils();
   const currentUser = useCurrentUser();
-  const features = useFeatureFlags();
   const isMember = isMemberSessionTier(currentUser?.tier);
 
   const {
@@ -234,13 +232,10 @@ function CollectionEditForm({ collectionId }: { collectionId?: number }) {
                 name="type"
                 label="Collection Type"
                 data={[
-                  // Playlists exist once the music flag is on (the enum migration is applied first).
-                  ...Object.values(CollectionType)
-                    .filter((value) => value !== CollectionType.Music || features.music)
-                    .map((value) => ({
-                      value,
-                      label: collectionTypeData[value].label,
-                    })),
+                  ...Object.values(CollectionType).map((value) => ({
+                    value,
+                    label: collectionTypeData[value].label,
+                  })),
                 ]}
                 clearable
               />
@@ -348,7 +343,7 @@ function CollectionEditForm({ collectionId }: { collectionId?: number }) {
                         placeholder="Leave empty to allow all base models"
                         // Full list, not activeBaseModels — hidden base models are still valid
                         // contest targets, and this field is moderator-only.
-                        data={baseModels}
+                        data={[...baseModelKeys]}
                         searchable
                         clearable
                       />

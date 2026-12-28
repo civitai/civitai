@@ -1,0 +1,15 @@
+{
+  "description": "a header from a trainer that records no tag metadata",
+  "input": {
+    "modelspec.architecture": "example-arch",
+    "ss_output_name": "example"
+  },
+  "expected": {
+    "status": "no-tag-keys",
+    "imageCount": null,
+    "datasets": [],
+    "tags": [],
+    "distinctTags": 0,
+    "truncated": false
+  }
+}

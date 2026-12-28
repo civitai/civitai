@@ -50,12 +50,18 @@ function sandboxFiles(initial: Record<string, unknown> = MANIFEST) {
 }
 
 let offers = 0;
-function offerCall(changes: Record<string, string>) {
+/**
+ * The offer for `changes`: from the tool, or with `unchecked` as an older runner's tool made it,
+ * before the tool refused a category itself, so only the card stands between it and the file.
+ */
+function offerCall(changes: Record<string, string>, unchecked = false) {
   const id = `offer-${++offers}`;
   const tool = createListingTextTools({ current: () => APP, nextId: () => id })[
     UPDATE_LISTING_TEXT
   ]!;
-  const output = tool.execute(changes);
+  const output = unchecked
+    ? { awaitsUser: true, listingText: id, app: APP, changes, note: '' }
+    : tool.execute(changes);
   const call = {
     id: `call-${id}`,
     name: UPDATE_LISTING_TEXT,
@@ -70,6 +76,7 @@ function liveCard(
   changes: Record<string, string>,
   sandbox = sandboxFiles(),
   opts: {
+    unchecked?: boolean;
     openApp?: string | null;
     onSaved?: (app: string, saved: { versionInReview: boolean | null }) => void;
     versionInReview?: (app: string) => Promise<boolean>;
@@ -81,7 +88,7 @@ function liveCard(
     onSaved: opts.onSaved,
     versionInReview: opts.versionInReview,
   });
-  const { call, result } = offerCall(changes);
+  const { call, result } = offerCall(changes, opts.unchecked);
   cards.onToolResult(result);
   const el = cards.render(call);
   expect(el).toBeDefined();
@@ -141,7 +148,7 @@ describe('update_listing_text card', () => {
     }
   });
 
-  test('with a version waiting for review, the card says the text goes in after that review', async () => {
+  test('with a version waiting for review, the card says the text goes in with the next submit, which replaces it', async () => {
     const onSaved = vi.fn();
     const el = liveCard({ tagline: 'Grow pixel plants' }, sandboxFiles(), {
       onSaved,
@@ -202,7 +209,9 @@ describe('update_listing_text card', () => {
         category: 'not-a-category',
         repository: 'https://example.com/someone/pixel-garden',
       },
-      sandbox
+      sandbox,
+      // The tool now refuses this category itself; an older runner's offer still reaches the card.
+      { unchecked: true }
     );
     await expect.poll(() => el.textContent).toContain(LISTING_TEXT_REFUSED);
     expect(el.textContent).toContain('Tagline: tagline must be ≤140 chars');

@@ -41,8 +41,10 @@ vi.mock('~/server/services/user-preferences.service', () => ({
 import {
   addResoldItem,
   archiveCreatorShopItem,
+  assertCreatorShopVisible,
   getCreatorShop,
   getCreatorShopResaleStats,
+  getPublicShopItemsForResale,
   getResoldItemsForManage,
   getShopItemResellers,
   removeResoldItem,
@@ -52,6 +54,7 @@ import {
   updateCreatorShopItem,
 } from '../creator-shop.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { LIVE_SELLER_SHOP_ITEM_WHERE } from '~/server/schema/creator-shop.schema';
 import { shopItemReviewVersion } from '../creator-shop.data';
 import { soldCountsFake } from '~/test-utils/soldCountsFake';
 dbMock.dbRead.cosmeticShopItem.findUnique.mockImplementation((...args: unknown[]) =>
@@ -493,6 +496,20 @@ describe('getCreatorShop resold section', () => {
     expect(resoldWhere().listed).toBe(true);
   });
 
+  // Purchase refuses a deleted seller's item, so the storefront must not list it
+  // (hq:creator_shop_keeps_t91v).
+  it('hides a resold item whose owner or seller deleted their account', async () => {
+    mocks.resaleFindMany.mockResolvedValue([{ shopItemId: SHOP_ITEM_ID, sellerShare: 20 }]);
+
+    await getCreatorShop({ userId: RESELLER_ID, viewerId: RESELLER_ID });
+
+    expect(resoldWhere().addedBy).toEqual({
+      settings: { path: ['creatorShop', 'enabled'], equals: true },
+      deletedAt: null,
+    });
+    expect(resoldWhere().AND).toEqual([LIVE_SELLER_SHOP_ITEM_WHERE]);
+  });
+
   // The share assertion above is `objectContaining`, which cannot see an extra
   // key. This one is an exact key set on both sections, so widening the list
   // the storefront publishes fails here rather than shipping.
@@ -724,5 +741,48 @@ describe('withdrawing an item ends its resale listings', () => {
     await setCreatorShopItemListed({ id: SHOP_ITEM_ID, userId: CREATOR_ID, listed: false });
 
     expect(savedData()).toEqual({ listed: false });
+  });
+});
+
+// A deleted account keeps its shop settings, so its storefront, own items and resales would stay
+// open and keep selling (hq:creator_shop_keeps_t91v).
+describe('assertCreatorShopVisible', () => {
+  const OWNER = 300;
+  const open = { creatorShop: { enabled: true } };
+  beforeEach(() => {
+    Object.values(mocks).forEach((m) => m.mockReset());
+    mocks.getBlockedPairIds.mockResolvedValue([]);
+  });
+
+  it('shows an open shop and hides the same shop once its owner deleted their account', async () => {
+    mocks.userFindUnique.mockResolvedValue({ deletedAt: null, settings: open });
+    await expect(assertCreatorShopVisible({ userId: OWNER, viewerId: 1 })).resolves.toEqual([]);
+
+    mocks.userFindUnique.mockResolvedValue({ deletedAt: new Date(), settings: open });
+    await expect(assertCreatorShopVisible({ userId: OWNER, viewerId: 1 })).rejects.toThrow(
+      'Shop not found'
+    );
+  });
+});
+
+// The resale picker leads straight to a resale listing, which purchase refuses for a deleted
+// seller (hq:creator_shop_keeps_t91v).
+describe('getPublicShopItemsForResale', () => {
+  beforeEach(() => {
+    Object.values(mocks).forEach((m) => m.mockReset());
+    mocks.getBlockedPairIds.mockResolvedValue([]);
+    mocks.resaleFindMany.mockResolvedValue([]);
+    mocks.shopItemFindMany.mockResolvedValue([]);
+  });
+
+  it('leaves out an item whose owner or seller deleted their account', async () => {
+    await getPublicShopItemsForResale({ userId: RESELLER_ID, limit: 20 } as never);
+
+    const { where } = mocks.shopItemFindMany.mock.calls[0][0];
+    expect(where.addedBy).toEqual({
+      settings: { path: ['creatorShop', 'enabled'], equals: true },
+      deletedAt: null,
+    });
+    expect(where.AND).toEqual([LIVE_SELLER_SHOP_ITEM_WHERE]);
   });
 });

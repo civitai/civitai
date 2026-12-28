@@ -70,6 +70,7 @@ vi.mock('$lib/server/auth/session-producer', () => ({
 vi.mock('$lib/server/oauth/audit-log', () => ({ logOAuthEvent: h.logOAuthEvent }));
 
 import { POST } from '../+server';
+import { SessionUserMismatchError } from '$lib/server/auth/session-user-check';
 
 const CLIENT_ID = 'app-block-client';
 const REQUESTED = TokenScope.UserRead | TokenScope.AIServicesWrite;
@@ -100,6 +101,16 @@ beforeEach(() => {
     OauthConsent: { scope: REQUESTED },
     User: { muted: false, bannedAt: null },
   };
+});
+
+describe('oauth/app-token +server — the user record cannot be confirmed', () => {
+  it('answers 503 and mints nothing when the lookup refuses the record', async () => {
+    h.getOrProduceSessionUser.mockRejectedValueOnce(new SessionUserMismatchError());
+    const res = await call(body);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: 'temporarily_unavailable' });
+    expect(h.inserts).toHaveLength(0);
+  });
 });
 
 describe('oauth/app-token +server', () => {
@@ -269,6 +280,20 @@ describe('oauth/app-token +server — scopes past bit 30', () => {
     const res = await call({ ...body, scope: 8589934592 }); // 2^33: no such scope
     expect(res.status).toBe(400);
     expect(((await res.json()) as { error: string }).error).toBe('invalid_scope');
+  });
+});
+
+describe('oauth/app-token +server — session-exchange-only scopes', () => {
+  it('400 invalid_scope for ModerationImageRating, even with a ceiling and consent carrying it', async () => {
+    const scope = TokenScope.UserRead | TokenScope.ModerationImageRating;
+    h.rows = {
+      OauthClient: { allowedScopes: scope, accessMode: 'open', grants: [] },
+      OauthConsent: { scope },
+    };
+    const res = await call({ ...body, scope });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe('invalid_scope');
+    expect(h.inserts).toHaveLength(0);
   });
 });
 

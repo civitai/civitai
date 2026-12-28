@@ -26,10 +26,10 @@ import (
 //     every TokenScope.Full bit. Under REST_SCOPE_ENFORCE=off nothing is checked; under `report` a short
 //     key is only logged; under `enforce` a short key's session is null and, `insufficient` defaulting
 //     to 'anonymous' (api-auth-session.ts), the search runs SIGNED OUT: Node never refuses it (no 401,
-//     no 403). A key holding Full has its moderator flag withheld there (withholdsModerator: it is no
-//     full-scope personal key);
+//     no 403). In every mode a session that stays has its moderator flag withheld (withholdsModerator:
+//     it is no full-scope personal key);
 //   - the handler: rate window `user?.id`; features and browsing level read the session user as
-//     resolved; restModeratorViewer withholds the moderator flag and restOwnerOrModeratorViewer reads no
+//     resolved, a non-moderator; restModeratorViewer withholds the moderator flag and restOwnerOrModeratorViewer reads no
 //     one (rest-viewer.ts), so the viewer has no id and is no moderator.
 //
 // Nothing on this path writes an OAuth scope-usage audit row: that write (maybeRecordOauthScopeUsage) is
@@ -98,8 +98,8 @@ func TestServeSearchOAuthKey(t *testing.T) {
 			window: user42, has: []string{poi, private}, lacks: []string{"user.id", anyLevel}},
 		{name: "a moderator's token, report: no moderator view (POI clauses kept)", row: modAccess, enforce: "report",
 			window: user44, has: []string{poi, private}, lacks: []string{"user.id"}},
-		{name: "a moderator's token, off, restricted region: the features still read a moderator (no cap)", row: modAccess, enforce: "off",
-			restricted: true, headers: gb, window: user44, has: []string{poi, private}, lacks: []string{"user.id", anyLevel}},
+		{name: "a moderator's token, off, restricted region: the session's flag withheld too (SFW cap)", row: modAccess, enforce: "off",
+			restricted: true, headers: gb, window: user44, has: []string{poi, private, sfwCap}, lacks: []string{"user.id"}},
 		{name: "a moderator's full token, enforce, restricted region: the session's flag withheld too (SFW cap)", row: modFull, enforce: "enforce",
 			restricted: true, headers: gb, window: user44, has: []string{poi, private, sfwCap}, lacks: []string{"user.id"}},
 		{name: "a moderator's short token, enforce: signed out", row: modAccess, enforce: "enforce",

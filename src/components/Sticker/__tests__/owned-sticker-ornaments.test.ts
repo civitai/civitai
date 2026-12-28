@@ -33,3 +33,10 @@ describe('resolveOwnedStickers and ornaments', () => {
     expect(ids(true)).toEqual([1, 2, 3]);
   });
 });
+
+describe('resolveOwnedStickers and anchors', () => {
+  it("carries a sticker's anchor through to its tile, so the draft pins by it", () => {
+    const [tile] = resolveOwnedStickers([sticker(4, { anchor: { x: 0, y: -0.4 } })], false);
+    expect(tile.anchor).toEqual({ x: 0, y: -0.4 });
+  });
+});

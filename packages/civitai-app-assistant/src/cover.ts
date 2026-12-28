@@ -150,7 +150,7 @@ export interface CoverArtDeps {
 // The chat shows the user every thrown error, so these are written for them: no tool names or ids.
 export const COVER_NO_APP = 'There is no app open to make a cover for.';
 export const COVER_NO_LISTING =
-  'This app has no store listing yet. Publish it first, then a cover can be made for its listing.';
+  'This app has no store listing yet. It gets one, as a draft, once App Assistant has checked the app is ready.';
 export const COVER_NO_PROMPT = 'Describe what the cover should show.';
 export const COVER_LISTING_UNREADABLE = 'Your app’s store listing could not be read right now.';
 export const COVER_PRICE_UNREADABLE =
@@ -225,7 +225,7 @@ export function createCoverArt(deps: CoverArtDeps): Record<string, AssistantTool
 
   const tool: AssistantTool = {
     description:
-      "Offer the user a store cover image for the open app's published listing. It spends nothing itself: it checks the listing and the price, and the user sees a card with the price and a button; only their press generates the cover (on their Buzz) and sets it as the listing's cover. Use it when the user asks for a cover, or to offer one when the listing has no cover.",
+      "Offer the user a store cover image for the open app's store listing (its draft, before the app is submitted). It spends nothing itself: it checks the listing and the price, and the user sees a card with the price and a button; only their press generates the cover (on their Buzz) and sets it as the listing's cover. Use it when the user asks for a cover, or to offer one when the listing has no cover.",
     activity: 'Pricing your cover…',
     inputSchema: {
       properties: {

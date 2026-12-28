@@ -18,11 +18,17 @@ const value: ProfileSectionSchema[] = [
   { key: 'popularArticles', enabled: true },
 ];
 
-function renderInput(onChange: (value: ProfileSectionSchema[]) => void) {
+function renderInput(
+  onChange: (value: ProfileSectionSchema[]) => void,
+  {
+    flags = {},
+    sections = value,
+  }: { flags?: Partial<FeatureAccess>; sections?: ProfileSectionSchema[] } = {}
+) {
   return renderWithProviders(
     <ScriptedTrpcNetwork answer={() => undefined}>
-      <FeatureFlagsProvider flags={{ profileRedesign: true } as FeatureAccess}>
-        <ProfileSectionsSettingsInput value={value} onChange={onChange} />
+      <FeatureFlagsProvider flags={{ profileRedesign: true, ...flags } as FeatureAccess}>
+        <ProfileSectionsSettingsInput value={sections} onChange={onChange} />
       </FeatureFlagsProvider>
     </ScriptedTrpcNetwork>
   );
@@ -75,5 +81,10 @@ describe('ProfileSectionsSettingsInput', () => {
     expect(getComputedStyle(grip).touchAction).toBe('none');
     await drag(grip, target);
     await vi.waitFor(() => expect(firstKey(onChange)).toBe('popularArticles'));
+  });
+
+  test('offers the Music row', async () => {
+    await renderInput(vi.fn(), { sections: [...value, { key: 'music', enabled: true }] });
+    await expect.element(page.getByText('Music', { exact: true })).toBeVisible();
   });
 });

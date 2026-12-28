@@ -96,6 +96,14 @@ export const eventProcessorMetrics = {
   }),
 };
 
+export const jobsHandlerMetrics = {
+  invalidRemixOfId: new Counter({
+    name: 'mew_jobs_invalid_remix_of_id_total',
+    help: 'clickhouse.jobs records whose remixOfId is not a positive integer; their remix metrics are skipped.',
+    registers: [register],
+  }),
+};
+
 // Metric Event Batcher Metrics
 export const metricBatcherMetrics = {
   batchesFlushed: new Counter({
@@ -111,6 +119,12 @@ export const metricBatcherMetrics = {
   offsetCommitFailures: new Counter({
     name: 'mew_offset_commit_failures_total',
     help: 'Total number of Kafka offset commit failures after a successful ClickHouse flush. A spike means offsets are not advancing: events redeliver (CH dedupes; the cache apply is held until a commit lands).',
+    registers: [register],
+  }),
+  eventsRejected: new Counter({
+    name: 'mew_metric_events_rejected_total',
+    help: 'Metric events dropped because ClickHouse cannot insert them (an invalid field, or a row it refused to parse). Each one is logged with the event.',
+    labelNames: ['entityType', 'metricType'],
     registers: [register],
   }),
   eventsInBatches: new Counter({
@@ -172,6 +186,16 @@ export const signalsMetrics = {
   signalsFailed: new Counter({
     name: 'mew_signals_failed_total',
     help: 'Total number of failed metric delta signals',
+    registers: [register],
+  }),
+  signalsTimedOut: new Counter({
+    name: 'mew_signals_timed_out_total',
+    help: 'Metric delta signals that failed because the signals endpoint did not answer in time',
+    registers: [register],
+  }),
+  signalsSkipped: new Counter({
+    name: 'mew_signals_skipped_total',
+    help: 'Metric delta signals not sent because SIGNALS_MAX_IN_FLIGHT sends were already in flight',
     registers: [register],
   }),
 };

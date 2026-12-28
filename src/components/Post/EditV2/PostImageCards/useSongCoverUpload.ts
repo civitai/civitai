@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
+import type { SelectedImage } from '~/components/Training/Form/ImageSelectModal';
 import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { constants } from '~/server/common/constants';
 import type { SongCover } from '~/server/services/post.service';
-import { formatBytes } from '~/utils/number-helpers';
+import { downloadGeneratorImage } from '~/utils/generator-import';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { trpc } from '~/utils/trpc';
 
 export const SONG_COVER_ACCEPT = 'image/png,image/jpeg,image/webp';
 
 const UPLOAD_FAILED = "The cover didn't upload. Check your connection and try again.";
 const SAVE_FAILED = "The cover uploaded but couldn't be saved. Try again.";
+const GENERATED_FAILED = "The image from the generator didn't load. Try again.";
 
 export type SongCoverUploadState =
   | { status: 'idle' }
+  | { status: 'preparing' }
   | { status: 'uploading'; progress: number }
   | { status: 'saving' }
   | { status: 'error'; message: string; canRetry: boolean };
@@ -32,6 +36,7 @@ export function useSongCoverUpload({
   const { mutateAsync } = trpc.image.setSongCover.useMutation();
   const [phase, setPhase] = useState<Phase>({ status: 'idle' });
   const picked = useRef<File>();
+  const generated = useRef<SelectedImage>();
   const uploaded = useRef<Uploaded>();
   const tracked = files[0];
   const preview = tracked?.objectUrl;
@@ -84,27 +89,52 @@ export function useSongCoverUpload({
     }
   };
 
-  const busy = phase.status === 'uploading' || phase.status === 'saving';
+  const busy =
+    phase.status === 'preparing' || phase.status === 'uploading' || phase.status === 'saving';
 
-  const pick = (file: File | null) => {
-    if (!file || busy) return;
+  const accept = (file: File) => {
     const maxSize = constants.mediaUpload.maxImageFileSize;
     if (!file.type.startsWith('image/'))
       return setPhase({ status: 'error', message: 'Choose an image file.', canRetry: false });
     if (file.size > maxSize)
       return setPhase({
         status: 'error',
-        message: `Images should not exceed ${formatBytes(maxSize)}`,
+        message: `Images should not exceed ${formatByteLimit(maxSize)}`,
         canRetry: false,
       });
     picked.current = file;
     void upload(file);
   };
 
+  const pick = (file: File | null) => {
+    if (!file || busy) return;
+    generated.current = undefined;
+    accept(file);
+  };
+
+  const fetchGenerated = async (asset: SelectedImage) => {
+    picked.current = undefined;
+    uploaded.current = undefined;
+    setPhase({ status: 'preparing' });
+    try {
+      accept(await downloadGeneratorImage(asset));
+    } catch {
+      setPhase({ status: 'error', message: GENERATED_FAILED, canRetry: true });
+    }
+  };
+
+  /** Takes an image from the owner's generator queue through the same upload as a local file. */
+  const pickGenerated = (asset: SelectedImage) => {
+    if (busy) return;
+    generated.current = asset;
+    void fetchGenerated(asset);
+  };
+
   const retry = () => {
     if (busy) return;
     if (uploaded.current) void save();
     else if (picked.current) void upload(picked.current);
+    else if (generated.current) void fetchGenerated(generated.current);
   };
 
   const state: SongCoverUploadState =
@@ -112,5 +142,5 @@ export function useSongCoverUpload({
       ? { status: 'uploading', progress: Math.round(tracked?.progress ?? 0) }
       : phase;
 
-  return { state, busy, preview, pick, retry };
+  return { state, busy, preview, pick, pickGenerated, retry };
 }

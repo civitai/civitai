@@ -198,12 +198,26 @@ export const hasOfficialFileOfSizeSchema = z.object({
 export type HasOfficialFileOfSizeInput = z.infer<typeof hasOfficialFileOfSizeSchema>;
 
 /**
+ * A version's current files, or all of them when none is current. A soft-deleted dataset stays a
+ * fallback for moderators but never outranks its replacement.
+ */
+export function preferCurrentFiles<T extends { deletedAt?: Date | null }>(files: T[]): T[] {
+  const current = files.filter((file) => file.deletedAt == null);
+  if (current.length) return current;
+  // Latest removal first, so a score tie goes to the dataset that replaced the others.
+  return [...files].sort((a, b) => Number(b.deletedAt) - Number(a.deletedAt));
+}
+
+/**
  * Pick the most complete training file from a list.
  * When duplicate 'Training Data' files exist for a model version, this selects
  * the one with the richest trainingResults metadata rather than relying on
  * arbitrary DB ordering.
  */
-export function pickBestTrainingFile<T extends { metadata: unknown }>(files: T[]): T | undefined {
+export function pickBestTrainingFile<T extends { metadata: unknown; deletedAt?: Date | null }>(
+  all: T[]
+): T | undefined {
+  const files = preferCurrentFiles(all);
   if (files.length <= 1) return files[0];
 
   let best: T | undefined;

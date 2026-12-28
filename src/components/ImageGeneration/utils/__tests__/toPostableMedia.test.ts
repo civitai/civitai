@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { toPostableMedia } from '~/components/ImageGeneration/utils/toPostableMedia';
+import {
+  toGeneratedSelection,
+  toPostableMedia,
+} from '~/components/ImageGeneration/utils/toPostableMedia';
 
 const output = (over: Record<string, unknown>) =>
   ({
+    id: 'blob-1',
     url: 'https://orchestrator/blob',
     workflowId: 'wf-1',
     mediaType: 'image',
@@ -13,12 +17,13 @@ const output = (over: Record<string, unknown>) =>
   } as never);
 
 describe('toPostableMedia', () => {
-  it('posts an image with its step meta and workflow id, nothing audio', () => {
+  it('posts an image with its step meta, workflow id and output id, nothing audio', () => {
     const media = toPostableMedia(output({ step: { params: { prompt: 'a cat', seed: 7 } } }));
     expect(media).toEqual({
       url: 'https://orchestrator/blob',
       meta: { prompt: 'a cat', seed: 7 },
       generationWorkflowId: 'wf-1',
+      generatedOutput: { workflowId: 'wf-1', blobId: 'blob-1' },
     });
   });
 
@@ -61,5 +66,43 @@ describe('toPostableMedia', () => {
     );
     expect(media.audioMetadata?.title).toBe('Step Title');
     expect(media.meta).toMatchObject({ seed: 42, musicDescription: 'synth' });
+  });
+});
+
+describe('toGeneratedSelection', () => {
+  it('selects a song with a cover as a song, though its container is a video', () => {
+    const params = { title: 'Night Drive' };
+    const selected = toGeneratedSelection(
+      output({
+        type: 'video',
+        mediaType: 'audio',
+        params,
+        step: { params: { prompt: 'synthwave' } },
+        workflow: { metadata: { params } },
+      })
+    );
+    expect(selected).toMatchObject({
+      url: 'https://orchestrator/blob',
+      label: 'synthwave',
+      type: 'video',
+      generationWorkflowId: 'wf-1',
+      mediaType: 'audio',
+      audioMetadata: { title: 'Night Drive' },
+      generatedOutput: { workflowId: 'wf-1', blobId: 'blob-1' },
+    });
+  });
+
+  it('selects an image with its generator output and no song fields', () => {
+    const selected = toGeneratedSelection(
+      output({ type: 'image', step: { params: { prompt: 'a cat' } } })
+    );
+    expect(selected).toEqual({
+      url: 'https://orchestrator/blob',
+      label: 'a cat',
+      type: 'image',
+      meta: { prompt: 'a cat' },
+      generationWorkflowId: 'wf-1',
+      generatedOutput: { workflowId: 'wf-1', blobId: 'blob-1' },
+    });
   });
 });

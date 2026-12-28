@@ -50,13 +50,13 @@ async function vote(now: Date, extra: { isModerator?: boolean } = {}, limits?: V
 }
 
 describe('vote pacing', () => {
-  it('counts votes up to the limit and then locks the player out until the oldest one ages out', async () => {
+  it('counts votes up to the limit, then pauses for ten minutes from the vote that filled the minute', async () => {
     for (let i = 0; i < 3; i++) expect((await vote(at(i))).status).toBe('recorded');
 
     const limited = await vote(at(10));
 
-    expect(limited).toEqual({ status: 'limited', until: at(60) });
-    expect(await voteLockUntil(db, 1, at(10), LIMITS)).toEqual(at(60));
+    expect(limited).toEqual({ status: 'limited', until: at(2 + 600) });
+    expect(await voteLockUntil(db, 1, at(10), LIMITS)).toEqual(at(602));
   });
 
   it('does not record the refused vote', async () => {
@@ -67,10 +67,16 @@ describe('vote pacing', () => {
     expect(rows).toHaveLength(3);
   });
 
-  it('lets the player vote again once the window has passed', async () => {
+  it('keeps the pause after the minute itself has passed, and lets the player vote once it ends', async () => {
     for (let i = 0; i < 3; i++) await vote(at(i));
 
-    expect((await vote(at(60))).status).toBe('recorded');
+    expect(await vote(at(61))).toEqual({ status: 'limited', until: at(602) });
+    expect(await voteLockUntil(db, 1, at(601), LIMITS)).toEqual(at(602));
+    expect((await vote(at(602))).status).toBe('recorded');
+  });
+
+  it('CONTROL: does not pause a player whose votes never fill the window', async () => {
+    for (let i = 0; i < 6; i++) expect((await vote(at(i * 31))).status).toBe('recorded');
   });
 
   it('applies the tightest of several windows', async () => {
@@ -81,7 +87,7 @@ describe('vote pacing', () => {
     await vote(at(0), {}, limits);
     await vote(at(30), {}, limits);
 
-    expect(await voteLockUntil(db, 1, at(31), limits)).toEqual(at(3600));
+    expect(await voteLockUntil(db, 1, at(31), limits)).toEqual(at(30 + 3600));
   });
 
   it('does not limit a moderator', async () => {
@@ -145,10 +151,10 @@ describe('vote pacing on the day limit', () => {
     );
   });
 
-  it('CONTROL: an hour limit still slides, across midnight too', async () => {
+  it('CONTROL: an hour limit pauses a full hour from the vote that filled it, across midnight too', async () => {
     const HOUR: VoteLimit[] = [{ windowSeconds: 3600, max: 3 }];
     for (let i = 0; i < 3; i++) await vote(utcAt(`15T23:30:0${i}`), {}, HOUR);
 
-    expect(await voteLockUntil(db, 1, utcAt('16T00:00:30'), HOUR)).toEqual(utcAt('16T00:30:00'));
+    expect(await voteLockUntil(db, 1, utcAt('16T00:00:30'), HOUR)).toEqual(utcAt('16T00:30:02'));
   });
 });

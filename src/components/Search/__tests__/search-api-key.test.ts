@@ -20,7 +20,7 @@ const json = (body: unknown, status = 200) =>
 function stubNetwork(tokens: unknown[], searchStatus: (key: string | null) => number = () => 200) {
   const searchKeys: (string | null)[] = [];
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-    if (url === '/api/search/token') return json(tokens.shift() ?? { token: null });
+    if (url.startsWith('/api/search/token')) return json(tokens.shift() ?? { token: null });
     const auth = new Headers(init?.headers).get('Authorization');
     const key = auth?.replace('Bearer ', '') ?? null;
     searchKeys.push(key);
@@ -34,7 +34,7 @@ function stubNetwork(tokens: unknown[], searchStatus: (key: string | null) => nu
 }
 
 const tokenCalls = (fetchMock: ReturnType<typeof vi.fn>) =>
-  fetchMock.mock.calls.filter(([url]) => url === '/api/search/token').length;
+  fetchMock.mock.calls.filter(([url]) => String(url).startsWith('/api/search/token')).length;
 
 beforeEach(() => resetSearchApiKey());
 afterEach(() => vi.unstubAllGlobals());
@@ -77,6 +77,21 @@ describe('searchFetch', () => {
     );
     await expect(searchFetch(SEARCH_URL, { method: 'POST' })).resolves.toEqual({ results: [] });
     expect(searchKeys).toEqual(['revoked', 'tok-2']);
+  });
+
+  it('asks the server to re-check its signing key when it refetches a refused token', async () => {
+    const { fetchMock } = stubNetwork(
+      [
+        { token: 'revoked', expiresAt: Date.now() + 3_600_000 },
+        { token: 'tok-2', expiresAt: Date.now() + 3_600_000 },
+      ],
+      (key) => (key === 'revoked' ? 401 : 200)
+    );
+    await searchFetch(SEARCH_URL, { method: 'POST' });
+    const tokenUrls = fetchMock.mock.calls
+      .map(([url]) => String(url))
+      .filter((url) => url.startsWith('/api/search/token'));
+    expect(tokenUrls).toEqual(['/api/search/token', '/api/search/token?recheck=1']);
   });
 
   it('a rejected token with no fresh one does not search again without a key', async () => {

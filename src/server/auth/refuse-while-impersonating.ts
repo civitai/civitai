@@ -7,6 +7,10 @@ export const IMPERSONATION_REFUSED = {
   message: 'Apps are paused while impersonating',
 } as const;
 
+/** For a refused write whose own wording would mislead on one of its paths. */
+export const ACTION_UNAVAILABLE_WHILE_IMPERSONATING =
+  "This action isn't available while impersonating.";
+
 /**
  * Answers 403 `impersonation_refused` and returns true when the session is an impersonation, so a
  * route that mints app credentials for the session's user mints none for a moderator acting as them.

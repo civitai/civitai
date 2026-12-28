@@ -1,4 +1,3 @@
-import type { NextApiRequest, NextApiResponse } from 'next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CacheHelpers from '~/server/utils/cache-helpers';
 import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
@@ -23,10 +22,7 @@ vi.mock('~/server/services/model.service', () => ({
   getVaeFiles: mockGetVaeFiles,
   holdShowcaseImages: async (byVersion: unknown) => byVersion,
 }));
-vi.mock('~/server/services/model-version.service', () => ({
-  publicModelResponseKey: (id: number, browsingLevel: number) =>
-    `packed:caches:public-model-response:${id}:${browsingLevel}`,
-}));
+vi.mock('~/server/services/model-version.service', () => ({}));
 vi.mock('~/server/services/image.service', () => ({ getImagesForModelVersion: mockGetImages }));
 vi.mock('~/server/services/paid-access.service', () => ({
   getPaidAccess: mockGetPaidAccess,
@@ -119,40 +115,6 @@ const EXPECTED_NAMES = FILES.map((file) =>
   })
 );
 
-function fakeRes() {
-  const res: any = {
-    headers: {},
-    setHeader(k: string, v: unknown) {
-      this.headers[k] = v;
-      return this;
-    },
-    status(code: number) {
-      this.statusCode = code;
-      return this;
-    },
-    json(b: unknown) {
-      this.body = b;
-      return this;
-    },
-  };
-  return res as NextApiResponse & { statusCode?: number; body?: any };
-}
-
-async function namesFromModelsById() {
-  const mod = await import('~/pages/api/v1/models/[id]');
-  const handler = mod.default as (req: NextApiRequest, res: NextApiResponse) => Promise<void>;
-  const req = {
-    method: 'GET',
-    query: { id: String(MODEL.id) },
-    headers: { host: 'civitai.com' },
-    url: `/api/v1/models/${MODEL.id}`,
-  } as unknown as NextApiRequest;
-  const res = fakeRes();
-  await handler(req, res);
-  expect(res.statusCode).toBe(200);
-  return res.body.modelVersions[0].files as any[];
-}
-
 async function namesFromModelVersionsById() {
   const mod = await import('~/pages/api/v1/model-versions/[id]');
   const body = await mod.prepareModelVersionResponse(
@@ -209,26 +171,18 @@ describe('v1 files[].name — by-id routes name the file from its metadata', () 
     expect(EXPECTED_NAMES[2]).toBe('creator-picked.safetensors');
   });
 
-  it('GET /api/v1/models/:id', async () => {
-    const names = byId(await namesFromModelsById()).map((f) => f.name);
-    expect(names).toEqual(EXPECTED_NAMES);
-    for (const name of names) expect(name).not.toMatch(/_1[123]\.safetensors$/);
-  });
-
   it('GET /api/v1/model-versions/:id (and by-hash, which shares the builder)', async () => {
     const files = byId(await namesFromModelVersionsById());
     expect(files.map((f) => f.name)).toEqual(EXPECTED_NAMES);
     for (const file of files) expect(file.name).not.toMatch(/_1[123]\.safetensors$/);
   });
 
-  it('both routes agree with each other, overrideName included', async () => {
-    const a = byId(await namesFromModelsById());
+  // `/api/v1/models/:id` was held to this same naming here until its Node implementation was deleted
+  // (the Go feed service names the files now: apps/feed-go internal/v1models file naming and its
+  // golden fixtures). What stays is this route's own shape.
+  it('keeps overrideName on the public files[] shape (by-hash shares this builder)', async () => {
     const b = byId(await namesFromModelVersionsById());
-    expect(a.map((f) => f.name)).toEqual(b.map((f) => f.name));
-    // `overrideName` is part of the public files[] shape on every v1 route (by-hash shares this
-    // builder); stripping it in one builder alone is the regression this pins.
     const overrides = FILES.map((f) => f.overrideName);
-    expect(a.map((f) => f.overrideName)).toEqual(overrides);
     expect(b.map((f) => f.overrideName)).toEqual(overrides);
   });
 });

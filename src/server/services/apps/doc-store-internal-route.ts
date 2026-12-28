@@ -23,6 +23,7 @@ import { getRegion } from '~/server/utils/region-blocking';
 import {
   createStorageHandler,
   STORAGE_BODY_LIMIT_BYTES,
+  storageDocOp,
   storageEndpointLabel,
   storageRefusalBody,
   type StorageApiDeps,
@@ -59,8 +60,10 @@ export function createInternalStorageRoute(deps: InternalStorageRouteDeps = {}) 
   return withAppDataSignature(
     // The public route's options, verbatim (`src/pages/api/v1/blocks/storage/[[...path]].ts`).
     withBlockScope(withAxiom(createStorageHandler({ ...storage, via: 'service' })), {
+      admitDelegate: true,
       endpoint: storageEndpointLabel,
       requiredScope: 'apps:storage',
+      docOp: storageDocOp,
       allowOpaqueOrigin: true,
       extraCorsMethods: ['PUT', 'DELETE'],
       formatRefusal: storageRefusalBody,

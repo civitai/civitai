@@ -38,7 +38,7 @@ const (
 )
 
 // integModelDataSetup seeds model 1152001 (two versions out of index order, one with a linked VAE
-// whose file exists and coverage, the other with a VAE link to a missing file; four hashes, two of
+// whose file exists and whose version (1152099, model 1152098) is published, and coverage, the other with a VAE link to a missing file; four hashes, two of
 // them SHA256 model files; two tags) and model 1152002 (a hash, no version, no tag).
 func integModelDataSetup(t *testing.T) *integEnv {
 	t.Helper()
@@ -58,6 +58,11 @@ func integModelDataSetup(t *testing.T) *integEnv {
 		   0, 'Private', 4, NULL, '{}');
 		INSERT INTO "GenerationCoverage" ("modelId", "modelVersionId", covered, "coveredNext") VALUES (1152001, 1152011, true, false);
 		INSERT INTO "ModelFile" (id, type, "modelVersionId") VALUES (1152501, 'Model', 1152098);
+		INSERT INTO "Model" (id, "userId", type, status) VALUES (1152098, 1152901, 'VAE', 'Published');
+		INSERT INTO "ModelVersion" (id, "modelId", index, name, "earlyAccessTimeFrame", "baseModel", "baseModelType", "createdAt",
+		  "trainingStatus", "publishedAt", status, flags, availability, "nsfwLevel", description, "trainedWords") VALUES
+		  (1152099, 1152098, 0, 'vae', 0, 'SDXL 1.0', 'Standard', '2026-01-02 03:04:05', NULL, NULL, 'Published', 0, 'Public', 1,
+		   NULL, '{}');
 		INSERT INTO "RecommendedResource" ("resourceId", "sourceId", settings) VALUES
 		  (1152099, 1152011, '{"isLinkedComponent": true, "componentType": "VAE", "fileId": 1152501}'),
 		  (1152097, 1152010, '{"isLinkedComponent": true, "componentType": "VAE", "fileId": 1152599}');
@@ -144,5 +149,28 @@ func TestIntegrationOfficialModelsComputed(t *testing.T) {
 	}
 	if n, _ := e.c.Exists(ctx, lock).Result(); n != 0 {
 		t.Fatal("the lock was left behind")
+	}
+}
+
+// A weights-locked version's (flags & 128) hashes are left out of its model's record; an unlocked
+// sibling's stay, as Node's dataForModelsCache lists them.
+func TestIntegrationModelDataLeavesOutLockedHashes(t *testing.T) {
+	e := integModelDataSetup(t)
+	integtest.Exec(t, e.pool, `
+		INSERT INTO "ModelVersion" (id, "modelId", index, name, "earlyAccessTimeFrame", "baseModel", "baseModelType", "createdAt",
+		  "trainingStatus", "publishedAt", status, flags, availability, "nsfwLevel", description, "trainedWords") VALUES
+		  (1152031, 1152003, 0, 'open', 0, 'Flux.1 D', 'Standard', '2026-01-02 03:04:05', NULL, NULL, 'Published', 0, 'Public', 1, NULL, '{}'),
+		  (1152032, 1152003, 1, 'locked', 0, 'Flux.1 D', 'Standard', '2026-01-02 03:04:05', NULL, NULL, 'Draft', 130, 'Public', 1, NULL, '{}');
+		INSERT INTO "ModelHash" ("modelId", "modelVersionId", "hashType", "fileType", hash) VALUES
+		  (1152003, 1152031, 'SHA256', 'Model', 'OPEN'),
+		  (1152003, 1152032, 'SHA256', 'Model', 'LOCKED');`)
+	ctx := integtest.Ctx(t)
+	ids := []int{1152003}
+	got, writable := e.src.read(ctx, KeyDataForModel, ids, 0)
+	if err := e.src.fillModelData(ctx, ids, got, writable); err != nil {
+		t.Fatal(err)
+	}
+	if hashes := asList(ObjectField(got[1152003].Ordered(), "hashes")); !reflect.DeepEqual(hashes, []any{"OPEN"}) {
+		t.Fatalf("1152003 hashes = %v, want [OPEN]", hashes)
 	}
 }

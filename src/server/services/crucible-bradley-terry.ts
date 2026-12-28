@@ -9,7 +9,7 @@ import {
   getJudgesKey,
   getVotedPairsKey,
 } from '~/server/services/crucible-redis-keys';
-import { getParticipationBannedUserIds } from '~/server/services/participation-ban';
+import { getSiteOrParticipationBannedUserIds } from '~/server/services/participation-ban';
 
 /**
  * Votes from one winner over one loser. `frozen` names a side these votes do not move, as in the
@@ -164,7 +164,7 @@ async function fetchJudgeVotes(
     .filter((vote) => !excludedJudges.has(vote.userId));
 }
 
-/** Judges whose votes no fit counts: the participation-banned. Injectable for tests. */
+/** Judges whose votes no fit counts: the site-banned and the participation-banned. Injectable for tests. */
 export type ExcludedJudgesReader = (judgeIds: number[]) => Promise<Set<number>>;
 
 /**
@@ -173,7 +173,7 @@ export type ExcludedJudgesReader = (judgeIds: number[]) => Promise<Set<number>>;
  */
 export async function fitCrucibleScores(
   crucibleId: number,
-  excludedJudgesOf: ExcludedJudgesReader = (ids) => getParticipationBannedUserIds(ids, dbRead)
+  excludedJudgesOf: ExcludedJudgesReader = (ids) => getSiteOrParticipationBannedUserIds(ids, dbRead)
 ) {
   const { anchors, excludedJudges } = await readRedisJudging(crucibleId, excludedJudgesOf);
   const votes = await fetchJudgeVotes(crucibleId, excludedJudges);
@@ -226,7 +226,7 @@ export async function fitCrucibleScoresForPrizes(
   {
     endedAt,
     now = new Date(),
-    excludedJudgesOf = getParticipationBannedUserIds,
+    excludedJudgesOf = getSiteOrParticipationBannedUserIds,
   }: { endedAt: Date | null; now?: Date; excludedJudgesOf?: ExcludedJudgesReader }
 ): Promise<Map<number, number> | null> {
   let clickhouseVotes = 0;

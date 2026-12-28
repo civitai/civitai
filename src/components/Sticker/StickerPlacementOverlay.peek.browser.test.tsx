@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type * as StickerUtil from '~/components/Sticker/sticker.util';
@@ -682,5 +683,176 @@ describe('one pending sticker', () => {
     await expect
       .element(page.getByText('Pick a sticker to approve or decline'))
       .not.toBeInTheDocument();
+  });
+});
+
+// A video draws its own controls along the bottom 64px. The owner's buttons are interactive
+// layers over the picture, so they have to stay off that strip, and the strip has to stay
+// reachable beside them.
+describe('on a video, the owner can answer and reach the video controls in the same view', () => {
+  const STRIP_PX = 64;
+  const videoStage = (placements: PlacedSticker[], takenCorners?: typeof EVENT_HAT_CORNERS) => (
+    <div data-testid="stage" style={{ position: 'relative', width: 390, height: 390 }}>
+      <style>{CROWDED_LAYOUT}</style>
+      <div
+        data-testid="video-controls"
+        style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: STRIP_PX }}
+      />
+      <StickerPlacementOverlay
+        placements={placements}
+        viewerId={OWNER_ID}
+        sticker={sticker}
+        isVideo
+        takenCorners={takenCorners}
+      />
+    </div>
+  );
+
+  /** The video controls answer at several points along the strip, not hidden under an overlay. */
+  const expectStripReachable = () => {
+    const controls = page.getByTestId('video-controls').element() as HTMLElement;
+    const strip = controls.getBoundingClientRect();
+    expect(strip.height).toBe(STRIP_PX);
+    for (const fraction of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+      const hit = document.elementFromPoint(
+        strip.left + strip.width * fraction,
+        strip.top + strip.height / 2
+      );
+      expect(hit).toBe(controls);
+    }
+    return strip;
+  };
+
+  test('a pending sticker low in the video puts Approve and Decline above the strip', async () => {
+    // Centre at 70%: below the sticker there is room in the box, but not above the strip.
+    renderWithProviders(videoStage([pendingAt(1, 0.5, 0.7)]), { user: { id: 7 } });
+    await expect.element(page.getByRole('button', { name: 'Approve' })).toBeVisible();
+
+    const strip = expectStripReachable();
+    for (const name of ['Approve', 'Decline']) {
+      const button = page.getByRole('button', { name }).element() as HTMLElement;
+      const box = button.getBoundingClientRect();
+      expect(box.bottom).toBeLessThanOrEqual(strip.top);
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      expect(button.contains(hit)).toBe(true);
+    }
+  });
+
+  test('Hide controls stays off the strip when a hat and a sticker leave no top corner', async () => {
+    // Hat in the top-left, sticker by the top-right: the first free corner used to be a bottom one.
+    renderWithProviders(videoStage([pendingAt(1, 0.85, 0.1)], EVENT_HAT_CORNERS), {
+      user: { id: 7 },
+    });
+    const toggle = page.getByRole('button', { name: 'Hide controls' });
+    await expect.element(toggle).toBeVisible();
+
+    const strip = expectStripReachable();
+    const pill = (toggle.element() as HTMLElement).getBoundingClientRect();
+    expect(pill.bottom).toBeLessThanOrEqual(strip.top);
+    const hit = document.elementFromPoint(pill.left + pill.width / 2, pill.top + pill.height / 2);
+    expect((toggle.element() as HTMLElement).contains(hit)).toBe(true);
+  });
+});
+
+const lifted = {
+  id: 1,
+  imageId: 74,
+  placerId: 3,
+  ownerId: 99,
+  status: 'Accepted',
+  amount: 0,
+  free: false,
+  hasComment: false,
+  isPending: false,
+  placedAt: new Date(0),
+  data: { cosmeticId: 9, x: 0.5, y: 0.5, scale: 0.2, rotation: 0, flip: false, opacity: 1 },
+} as PlacedSticker;
+
+async function renderLift(liftOnLayer: boolean, placement: PlacedSticker = lifted) {
+  renderWithProviders(
+    <div style={{ position: 'relative', width: 400, height: 400 }}>
+      <StickerPlacementOverlay
+        placements={[placement]}
+        viewerId={99}
+        sticker={sticker as never}
+        surface="card"
+        treatment="lift"
+        liftOnLayer={liftOnLayer}
+      />
+    </div>
+  );
+  await expect.element(page.getByAltText(':test:')).toBeInTheDocument();
+  const img = page.getByAltText(':test:').element() as HTMLElement;
+  const layer = img.closest('.isolate') as HTMLElement;
+  return { img: img.style.filter, layer: layer.style.filter };
+}
+
+describe('liftOnLayer', () => {
+  test('draws the Lift shadow once on the layer and none on the sticker', async () => {
+    const { img, layer } = await renderLift(true);
+    expect(img).toBe('');
+    expect(layer).toContain('drop-shadow');
+  });
+
+  test('a pending sticker keeps drawing with no shadow at all', async () => {
+    const { img, layer } = await renderLift(true, {
+      ...lifted,
+      isPending: true,
+      status: 'Pending',
+    });
+    expect(img).toBe('');
+    expect(layer).toBe('');
+  });
+
+  test('without it, each sticker keeps its own shadow and the layer has none', async () => {
+    const { img, layer } = await renderLift(false);
+    expect(img).toContain('drop-shadow');
+    expect(layer).toBe('');
+  });
+});
+
+// The layer's own box is read only for pending placements: every mark, control and bar laid out
+// against it belongs to one. A settled card must not read it, since that read forces a layout on
+// every card a feed mounts.
+describe('the media box measurement', () => {
+  test('is observed only while something is pending, and let go once nothing is', async () => {
+    const observed: { observer: ResizeObserver; target: Element }[] = [];
+    const disconnected = new Set<ResizeObserver>();
+    const observe = vi
+      .spyOn(ResizeObserver.prototype, 'observe')
+      .mockImplementation(function (this: ResizeObserver, target: Element) {
+        observed.push({ observer: this, target });
+      });
+    const disconnect = vi
+      .spyOn(ResizeObserver.prototype, 'disconnect')
+      .mockImplementation(function (this: ResizeObserver) {
+        disconnected.add(this);
+      });
+    onTestFinished(() => {
+      observe.mockRestore();
+      disconnect.mockRestore();
+    });
+
+    function Toggle() {
+      const [pending, setPending] = useState(false);
+      return (
+        <>
+          <button onClick={() => setPending((value) => !value)}>toggle</button>
+          {stage([pending ? placed() : placed({ isPending: false, status: 'Accepted' })])}
+        </>
+      );
+    }
+    renderWithProviders(<Toggle />, { user: { id: 7 } });
+    await expect.element(page.getByAltText(':test:')).toBeInTheDocument();
+    const layer = (page.getByAltText(':test:').element() as HTMLElement).closest('.isolate')!;
+    const boxObservers = () => observed.filter(({ target }) => target === layer);
+
+    expect(boxObservers()).toHaveLength(0);
+
+    await userEvent.click(page.getByRole('button', { name: 'toggle' }));
+    await vi.waitFor(() => expect(boxObservers()).toHaveLength(1));
+
+    await userEvent.click(page.getByRole('button', { name: 'toggle' }));
+    await vi.waitFor(() => expect(disconnected.has(boxObservers()[0].observer)).toBe(true));
   });
 });

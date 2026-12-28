@@ -47,7 +47,9 @@ describe('getModel3DsInfinite status scope', () => {
   });
 
   it('honours requested statuses for a moderator', async () => {
-    expect(await statusClause({ statuses: nonPublished, user: moderator })).toEqual({
+    expect(
+      await statusClause({ statuses: nonPublished, user: moderator, asModerator: true })
+    ).toEqual({
       in: nonPublished,
     });
   });

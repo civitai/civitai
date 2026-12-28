@@ -40,7 +40,6 @@ export function PostImageCards() {
   const unsavedDrafts = Object.keys(drafts).length - draftTextIds.size;
   const { maxItems } = useMediaUploadSettingsContext();
   const { showPreview, toggleShowPreview } = usePostPreviewContext();
-  const { music } = useFeatureFlags();
   const tab = showPreview ? 'preview' : 'edit';
   const hasSong = images.some((x) => x.type === 'added' && x.data.type === MediaType.audio);
   const canAddText =
@@ -132,7 +131,7 @@ export function PostImageCards() {
           );
         })}
       </div>
-      {music && hasSong && <AddSongsButton />}
+      {hasSong && <AddSongsButton />}
     </>
   );
 }

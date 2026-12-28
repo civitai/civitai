@@ -33,6 +33,7 @@ import {
 } from '~/shared/utils/prisma/enums';
 import { isDefined } from '~/utils/type-guards';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 
 const HIDDEN_CACHE_EXPIRY_BASE = 60 * 60 * 4; // 4 hours
 const HIDDEN_CACHE_JITTER_MAX = 60 * 30; // up to 30 minutes of jitter
@@ -1340,7 +1341,7 @@ export async function getHiddenImagesForUser({
             : isProfileCover));
 
       return {
-        ...rest,
+        ...imageForViewer(rest, false),
         url: canViewMedia ? rest.url : null,
         canViewMedia,
         hiddenAt: createdAt,

@@ -255,7 +255,15 @@
         >
           {#snippet coverMedia()}
             {#if row.entity && 'coverRestricted' in row.entity}
-              <CoverThumb image={{ id: row.entityId, url: '', nsfwLevel: 0, restricted: true }} />
+              <CoverThumb
+                image={{
+                  id: row.entityId,
+                  url: '',
+                  nsfwLevel: 0,
+                  restricted: true,
+                  unavailable: 'coverUnavailable' in row.entity || undefined,
+                }}
+              />
             {:else if row.preview.images[0]?.restricted}
               <CoverThumb image={row.preview.images[0]} />
             {/if}

@@ -12,9 +12,12 @@ vi.mock('../db', async () => {
   const { capturingDb } = await import('../../../test/capture-sql');
   const db = capturingDb(
     h.sql,
-    (sql: string) => {
+    (sql: string, params: readonly unknown[]) => {
       if (h.failRecompute && sql.includes('update_nsfw_levels_new'))
         throw new Error('lock timeout');
+      // The unguarded upsert writes every row, each bound as 7 parameters starting with its image.
+      if (sql.includes('upsert_tag_on_image'))
+        return params.filter((_, i) => i % 7 === 0).map((imageId) => ({ imageId }));
       return [];
     },
     h.params
@@ -97,7 +100,7 @@ describe('upsertTagsOnImageNew', () => {
     vi.mocked(logAxiomError).mockClear();
     vi.mocked(bustImageTagCaches).mockRejectedValueOnce(new Error('redis down'));
 
-    await expect(upsertTagsOnImageNew([{ imageId: 31, tagId: 2 }])).resolves.toBeUndefined();
+    await expect(upsertTagsOnImageNew([{ imageId: 31, tagId: 2 }])).resolves.toEqual(new Set([31]));
 
     expect(h.invalidatedAfter).toEqual([2]);
     expect(h.bustedPictures).toEqual([{ imageIds: [31], after: 2 }]);

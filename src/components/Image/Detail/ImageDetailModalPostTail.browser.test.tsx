@@ -14,7 +14,7 @@ import type * as HiddenPreferences from '~/components/HiddenPreferences/useApply
 // on the cover is index 0 — six slides short of that — so the modal it seeds gets the
 // bare first slice, and before this it kept it forever: `ImageDetailProvider` only
 // fetches when the seed is EMPTY. Everything past image 6 was unreachable from a
-// gallery click (Freshdesk #69700, ClickUp 868kxypd0).
+// gallery click.
 //
 // Pinned here:
 //   * a partial seed + `postTail` grows to the post's full set,
@@ -41,25 +41,28 @@ const mocks = vi.hoisted(() => {
     tagIds: [] as number[],
     prompt: '',
   });
+  const post = { size: 20 };
   // Mirrors react-query gating: no data unless the query was actually enabled, so an
-  // assertion on the resulting image count also proves the enable wiring.
-  const getInfiniteUseQuery = vi.fn((_input: any, opts: any) => {
+  // assertion on the resulting image count also proves the enable wiring. Like the
+  // server, it returns the post's images up to the requested `limit`.
+  const getInfiniteUseQuery = vi.fn((input: any, opts: any) => {
     if (!opts?.enabled) return { data: undefined, isError: false };
+    const all = Array.from({ length: post.size }, (_, i) => image(i + 1));
     return {
-      data: { items: Array.from({ length: 14 }, (_, i) => image(i + 7)), nextCursor: undefined },
+      data: { items: all.slice(0, input.limit), nextCursor: undefined },
       isError: false,
     };
   });
-  return { image, getInfiniteUseQuery };
+  return { image, getInfiniteUseQuery, post };
 });
 
-vi.mock('~/utils/trpc', async (importOriginal) => ({
-  ...(await importOriginal<typeof TrpcUtils>()),
-  trpc: {
-    image: { getInfinite: { useQuery: mocks.getInfiniteUseQuery } },
-    useUtils: () => ({}),
-  },
-}));
+vi.mock('~/utils/trpc', async (importOriginal) => {
+  const { makeTrpcProxy } = await import('../../../../test/trpcProxyStub');
+  return {
+    ...(await importOriginal<typeof TrpcUtils>()),
+    trpc: makeTrpcProxy({ 'image.getInfinite': { useQuery: mocks.getInfiniteUseQuery } }),
+  };
+});
 
 // The REAL `images` filter, not a pass-through — this is the branch that makes the
 // owner-curation assertion below load-bearing.
@@ -147,6 +150,7 @@ const postTail = (overrides: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
   mocks.getInfiniteUseQuery.mockClear();
+  mocks.post.size = 20;
 });
 
 describe('ImageDetailModal seeded from a lazy gallery card', () => {
@@ -159,6 +163,15 @@ describe('ImageDetailModal seeded from a lazy gallery card', () => {
 
     const call = mocks.getInfiniteUseQuery.mock.calls.find(([, opts]) => opts?.enabled)!;
     expect(call[0]).toMatchObject({ postId: 100, browsingLevel: 1, modelVersionId: 2 });
+  });
+
+  test('grows a post from before the 20-image cap to all of its images', async () => {
+    mocks.post.size = 23;
+    renderWithProviders(
+      <ImageDetailModal imageId={1} images={seed(6)} postTail={postTail({ imageCount: 23 })} />
+    );
+
+    await vi.waitFor(async () => expect(await providedIds()).toHaveLength(23));
   });
 
   test('applies the gallery-owner hidden lists to the tail (safety regression guard)', async () => {

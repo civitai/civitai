@@ -84,8 +84,8 @@ export const BLOCK_POST_MAX_TAGS = 5;
  * because an app whose whole shape is "publish to the grid, then let the viewer
  * post the one they like" could not be built on it.
  *
- * `PUBLISH_GENERATION_OUTPUTS` cannot express two kinds at all (its `workflowId`
- * is a single required string), which is the shape half of why this is a sibling
+ * `PUBLISH_GENERATION_OUTPUTS` cannot express two kinds at all (it names only
+ * workflows), which is the shape half of why this is a sibling
  * message rather than an extension of that one.
  */
 export type BlockPostSource =

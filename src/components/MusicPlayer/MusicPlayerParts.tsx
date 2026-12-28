@@ -2,7 +2,10 @@ import { IconMusic } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useState } from 'react';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+import { songBylineFit } from '~/components/Music/song-styles';
 import { ACCENT_FILL } from '~/components/MusicPlayer/music-accent';
+import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
+import type { MusicTrackCreator } from '~/store/music-player.store';
 import styles from './MusicPlayerBar.module.scss';
 
 /** `ACCENT_FILL` at `percent`% opacity, for tints and glows. */
@@ -15,6 +18,38 @@ export const dimmed = 'text-gray-7 dark:text-dark-1';
 
 /** Where a song's creator name leads: the music tab of their profile. */
 export const songCreatorHref = (username: string) => `/user/${username}/music`;
+
+/**
+ * The creator's avatar with its decoration, their name and badge, shrinking so the name truncates.
+ * No hover card: the player sits above dialogs, so the card would open under it.
+ */
+export function PlayerCreator({
+  creator,
+  size,
+  avatarSize,
+  badgeSize,
+  className,
+}: {
+  creator: MusicTrackCreator;
+  /** The name's text size. */
+  size: 'xs' | 'sm';
+  avatarSize: number;
+  badgeSize: number;
+  className?: string;
+}) {
+  return (
+    <UserAvatar
+      user={creator}
+      size={size}
+      avatarSize={avatarSize}
+      badgeSize={badgeSize}
+      spacing={6}
+      withUsername
+      withHoverCard={false}
+      className={clsx(songBylineFit, className)}
+    />
+  );
+}
 
 // Pencil `VKZHS`: playing and paused bar heights.
 const EQ_HEIGHTS = { playing: [10, 16, 7, 13], paused: [6, 10, 5, 8] };

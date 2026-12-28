@@ -1,4 +1,5 @@
 import { clickhouse } from '~/server/clickhouse/client';
+import { CLICKHOUSE_UTC_TIME_BUCKET } from '~/server/services/blocks/clickhouse-time-buckets';
 import { formatClickhouseDateTime64 } from '~/server/clickhouse/datetime';
 import { logToAxiom } from '~/server/logging/client';
 import { getOwnedAppBlocks, resolveRange } from '~/server/services/blocks/app-analytics.service';
@@ -145,8 +146,7 @@ export async function getAppCustomEvents({
   if (!ch) return unavailableCustomEvents(declared, includeOwner);
 
   const where = CUSTOM_EVENTS_WHERE + (includeOwner ? '' : OWNER_EXCLUSION);
-  const bucketExpr =
-    range.granularity === 'week' ? "toStartOfWeek(time, 1, 'UTC')" : "toDate(time, 'UTC')";
+  const bucketExpr = CLICKHOUSE_UTC_TIME_BUCKET[range.granularity];
   const selected = event ? declared.find((d) => d.name === event) : undefined;
   const numberProps = selected?.properties.filter((p) => p.type === 'number') ?? [];
   const booleanProps = selected?.properties.filter((p) => p.type === 'boolean') ?? [];

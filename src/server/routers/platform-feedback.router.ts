@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { rateLimit } from '~/server/middleware.trpc';
 import {
   createPlatformFeedbackSchema,
@@ -15,15 +16,11 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 // `AppBlocksSubmit` is opt-in, so a token holding only ordinary scopes stays refused.
 const agentTokenScope = { requiredScope: TokenScope.AppBlocksSubmit } as const;
 
-const HOUR = 60 * 60;
-export const PLATFORM_FEEDBACK_CREATE_RATE_LIMITS = [
-  { limit: 10, period: HOUR },
-  { limit: 40, period: 24 * HOUR },
-].map((limit) => ({
-  ...limit,
-  errorMessage: 'You have sent a lot of platform feedback. Try again later.',
-}));
-export const PLATFORM_FEEDBACK_STATUS_RATE_LIMIT = { limit: 60, period: 60 };
+export const PLATFORM_FEEDBACK_CREATE_RATE_LIMITS = usageLimits(
+  'feedback.platform-hourly',
+  'feedback.platform-daily'
+);
+export const PLATFORM_FEEDBACK_STATUS_RATE_LIMIT = usageLimits('feedback.platform-status-reads');
 
 /** The generic `feedback.create` refuses the `apps-platform` area, so every row is written here. */
 export const platformFeedbackRouter = router({

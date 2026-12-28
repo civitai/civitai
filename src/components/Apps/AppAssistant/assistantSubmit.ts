@@ -6,12 +6,19 @@ import type {
 } from '@civitai/components-chat/civitai-chat';
 import {
   LISTING_FIXES,
+  assistantListingOf,
   listingProblemCodeOf,
   submitOfferOf,
+  submitReplacesOf,
+  type SubmitReplaces,
+  type AssistantListing,
   type ListingProblemCode as AssistantListingProblemCode,
   type SubmittedListing,
 } from '@civitai/app-assistant';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
+import { isSlugTakenMessage } from '~/shared/utils/slug-taken';
+import { REPLACE_DURING_APPROVE_CODE } from '~/shared/utils/publish-request-replaced';
+import { OFFSITE_CHANGELOG_MAX } from '~/shared/utils/app-release-notes';
 import {
   unjustifiedSensitiveScopes,
   type SensitiveScopeManifestInput,
@@ -44,6 +51,8 @@ export interface SubmitManifest {
 export interface PreparedSubmit {
   bundle: Blob;
   manifest: SubmitManifest;
+  /** What the user typed in the card's optional "What's new" box; kept across a retry. */
+  changelog?: string;
 }
 
 export interface SubmitReceipt {
@@ -52,6 +61,8 @@ export interface SubmitReceipt {
   version: string;
   /** What the submit route said about the app's store listing; absent when it said nothing. */
   listing?: SubmitListingNotice;
+  /** The user's own version in review this submission replaced; absent when it replaced none. */
+  replaced?: { publishRequestId: string; version: string };
 }
 
 /**
@@ -136,6 +147,30 @@ export const SUBMIT_UNREACHABLE = 'Civitai could not be reached. Try again in a 
 export { cliLeavesOut };
 
 /**
+ * The app's files from its export, with paths relative to the app's root: the export holds them
+ * under the app folder (`<app>/…`), which is taken off; an export with `block.manifest.json` at its
+ * root is read as it is. Files outside the app folder are skipped unless `{ everyPath: true }` is
+ * passed, which keeps every file at its path in the zip. Callers drop what they leave out.
+ */
+export async function readExportedAppFiles(
+  exported: Blob,
+  app: string,
+  { everyPath = false }: { everyPath?: boolean } = {}
+): Promise<Array<{ path: string; content: Uint8Array }>> {
+  const { default: JSZip } = await import('jszip');
+  const source = await JSZip.loadAsync(await exported.arrayBuffer());
+  const prefix = everyPath || source.files[MANIFEST_FILE] ? '' : `${app}/`;
+  const files: Array<{ path: string; content: Uint8Array }> = [];
+  for (const [path, entry] of Object.entries(source.files)) {
+    if (entry.dir || !path.startsWith(prefix)) continue;
+    const rel = path.slice(prefix.length);
+    if (!rel) continue;
+    files.push({ path: rel, content: await entry.async('uint8array') });
+  }
+  return files;
+}
+
+/**
  * The bundle `civitai app submit` would send, from the app's export: a submission holds the app's
  * files at the root, less what `cliLeavesOut` drops. The export holds them under the app folder
  * (`<app>/…`), which is taken off; an export with `block.manifest.json` at its root is used as it is.
@@ -146,15 +181,10 @@ export { cliLeavesOut };
  */
 export async function submitBundleFromExport(exported: Blob, app: string): Promise<PreparedSubmit> {
   const { default: JSZip } = await import('jszip');
-  const source = await JSZip.loadAsync(await exported.arrayBuffer());
   const out = new JSZip();
-  const prefix = source.files[MANIFEST_FILE] ? '' : `${app}/`;
   let manifestText: string | null = null;
-  for (const [path, entry] of Object.entries(source.files)) {
-    if (entry.dir || !path.startsWith(prefix)) continue;
-    const rel = path.slice(prefix.length);
-    if (!rel || cliLeavesOut(rel)) continue;
-    const bytes = await entry.async('uint8array');
+  for (const { path: rel, content: bytes } of await readExportedAppFiles(exported, app)) {
+    if (cliLeavesOut(rel)) continue;
     if (rel === MANIFEST_FILE) manifestText = new TextDecoder().decode(bytes);
     out.file(rel, bytes);
   }
@@ -204,14 +234,13 @@ async function base64Of(blob: Blob): Promise<string> {
   return url.slice(url.indexOf(',') + 1);
 }
 
-/** The user's own submission for this app still waits for review (`submitVersion`'s refusal). */
-const OWN_PENDING = /^you already have a pending submission for slug /;
-export const PENDING_SUBMISSION =
-  'Not submitted: this app already has a submission waiting for review. Withdraw it on the Build page (/apps/build), then submit again.';
 /** `submitVersion`'s refusal of a version of an app another account owns. */
 const OWNED_BY_ANOTHER = /^app \S+ is owned by another user;/;
 export const NAME_TAKEN =
   'Not submitted: an app with this name already belongs to another account. Ask App Assistant to give your app a different name, then submit again.';
+/** The route refused because a moderator is approving the version in review this would replace. */
+export const BEING_APPROVED =
+  'Not submitted: a moderator is approving the version waiting for review right now, so it cannot be replaced. Once that finishes, press the button again.';
 /** A refusal whose words name a CLI command, which the user has no way to run. */
 export const REFUSED_PLAINLY =
   'Not submitted: the submission was refused. Ask App Assistant to check the app, then submit again.';
@@ -233,8 +262,8 @@ export function platformUpdateMissingRefusal(details: unknown): string {
 
 /** What the user reads when the route refused: its own message, and what to do about it. */
 function refusalMessage(status: number, message: string | null): string {
-  if (message && OWN_PENDING.test(message)) return PENDING_SUBMISSION;
-  if (message && OWNED_BY_ANOTHER.test(message)) return NAME_TAKEN;
+  // A name another user's live listing or draft holds: the same way out, a new name.
+  if (message && (OWNED_BY_ANOTHER.test(message) || isSlugTakenMessage(message))) return NAME_TAKEN;
   // The service's messages are written for the CLI too; the card never shows a command to run.
   if (message && /\bcivitai app\b/.test(message)) return REFUSED_PLAINLY;
   if (status === 401) return 'You are signed out. Sign in again, then press Submit for review.';
@@ -250,6 +279,28 @@ function refusalMessage(status: number, message: string | null): string {
   return SUBMIT_UNREACHABLE;
 }
 
+/**
+ * The optional "What's new" box: shown on the app's store page once the version is approved. It
+ * writes into `prepared`, so the text survives the card re-rendering after a refused press.
+ */
+function changelogBox(prepared: PreparedSubmit): HTMLLabelElement {
+  const label = document.createElement('label');
+  label.style.cssText = 'display:block;margin-top:8px';
+  label.append(line("What's new in this version (optional, shown on your app's page)"));
+  const box = document.createElement('textarea');
+  box.rows = 3;
+  box.maxLength = OFFSITE_CHANGELOG_MAX;
+  box.value = prepared.changelog ?? '';
+  box.style.cssText =
+    'display:block;width:100%;box-sizing:border-box;margin-top:4px;padding:6px;border-radius:6px;border:1px solid var(--civitai-color-border, #8884);font:inherit;background:transparent;color:inherit';
+  box.setAttribute('data-testid', 'app-assistant-submit-changelog');
+  box.addEventListener('input', () => {
+    prepared.changelog = box.value;
+  });
+  label.append(box);
+  return label;
+}
+
 /** Sends `prepared` to the review queue as the signed-in user. */
 export async function sendForReview(
   prepared: PreparedSubmit,
@@ -261,7 +312,10 @@ export async function sendForReview(
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ bundleBase64: await base64Of(prepared.bundle) }),
+      body: JSON.stringify({
+        bundleBase64: await base64Of(prepared.bundle),
+        ...(prepared.changelog?.trim() ? { changelog: prepared.changelog.trim() } : {}),
+      }),
     });
   } catch {
     throw new SubmitError(SUBMIT_UNREACHABLE, 0);
@@ -276,6 +330,8 @@ export async function sendForReview(
         : null;
     if (data?.code === 'platform_update_missing')
       throw new SubmitError(platformUpdateMissingRefusal(data.details), res.status);
+    if (data?.code === REPLACE_DURING_APPROVE_CODE)
+      throw new SubmitError(BEING_APPROVED, res.status);
     throw new SubmitError(refusalMessage(res.ok ? 0 : res.status, message), res.status);
   }
   return {
@@ -283,14 +339,37 @@ export async function sendForReview(
     slug: typeof data.slug === 'string' ? data.slug : prepared.manifest.blockId,
     version: typeof data.version === 'string' ? data.version : prepared.manifest.version,
     listing: listingNoticeOf(data.listing),
+    ...(replacedOf(data.replaced) ? { replaced: replacedOf(data.replaced)! } : {}),
   };
 }
 
+/** The route's `replaced`, or null when absent or malformed. */
+function replacedOf(value: unknown): { publishRequestId: string; version: string } | null {
+  const v = value as { publishRequestId?: unknown; version?: unknown } | null | undefined;
+  return v && typeof v.publishRequestId === 'string' && typeof v.version === 'string'
+    ? { publishRequestId: v.publishRequestId, version: v.version }
+    : null;
+}
+
 export const SUBMIT_BUTTON_TEXT = 'Submit for review';
+/** The button when the submit replaces the user's own version waiting for review. */
+export const SUBMIT_REPLACING_BUTTON_TEXT = 'Submit this update (replaces the version in review)';
+/** What the card says about the version it replaces, and the manifest bump the offer made. */
+export const replacesLine = ({ version, bumped }: SubmitReplaces) =>
+  `Version ${version} is waiting for review. Submitting replaces it; your store listing and its images are kept.${
+    bumped
+      ? ` App Assistant set block.manifest.json's version from ${bumped.from} to ${bumped.to}, so the two can be told apart.`
+      : ''
+  }`;
+/** A bundle that still declares the version in review (the offer's bump did not land). */
+export const stillInReviewVersion = (version: string) =>
+  `Not submitted: block.manifest.json still declares version ${version}, the version waiting for review. Ask App Assistant to raise the version, then submit again.`;
 export const OFFER_CLOSED =
   'This offer closed because the conversation moved on. Ask App Assistant to submit the app again.';
-export const submittedText = ({ name, version }: SubmitManifest) =>
-  `Submitted ${name} ${version} for review. A moderator reviews it before it goes live in the App Store.`;
+export const submittedText = ({ name, version }: SubmitManifest, replaced?: { version: string }) =>
+  `Submitted ${name} ${version} for review${
+    replaced ? `, replacing version ${replaced.version}` : ''
+  }. It is built first; once the build passes, a moderator reviews it before it goes live in the App Store.`;
 
 export interface SubmitCardsDeps {
   /** The app (by sandbox name) as the bundle a press would send. */
@@ -307,6 +386,13 @@ export interface SubmitCardsDeps {
    * it again. The chat says why a message did not go itself (`sendAsUser`).
    */
   followUp?(): Promise<boolean>;
+  /**
+   * The store listing card for the listing an offer carries (`listingCards.cardFor`): the card
+   * shows what goes in with the submission, each piece as civitai read it when the offer was made.
+   */
+  listingCard?(listing: AssistantListing): HTMLElement;
+  /** A sent submit's listing card for app `app`, read now (`listingCards.cardForApp`): In review. */
+  sentListingCard?(app: string): HTMLElement;
 }
 
 /** A sent submit the page holds for the next reply, and whether a message has carried it yet. */
@@ -319,6 +405,11 @@ export type HeldSubmit = { listing: SubmittedListing; seen: boolean };
 export function heldSubmitAfterSend(held: HeldSubmit | null, edit: boolean): HeldSubmit | null {
   if (!held || edit) return held;
   return held.seen ? null : { ...held, seen: true };
+}
+
+/** The store listing a `submit_for_review` offer carries, or null. */
+function offeredListingOf(output: unknown): AssistantListing | null {
+  return assistantListingOf((output as { listing?: unknown } | null | undefined)?.listing);
 }
 
 /** The sent card's button, and the message it sends as the user's. */
@@ -379,6 +470,12 @@ type Phase = 'waiting' | 'preparing' | 'ready' | 'sending' | 'sent' | 'closed';
 interface Card {
   el: HTMLElement;
   phase: Phase;
+  /** The version in review the offer said this submit replaces; null when none. */
+  replaces: SubmitReplaces | null;
+  /** The store listing the offer read, which goes in with the submission; null when none. */
+  listing: AssistantListing | null;
+  /** Its listing card, made once: the offer is drawn again after a refused press. */
+  listingEl?: HTMLElement;
   /** The offer closed while it was being sent: a failed send gives no button back. */
   withdrawn?: true;
 }
@@ -388,7 +485,14 @@ interface Card {
  * only until anything else happens in the conversation: the checks it passed were of the app as it
  * was then. An offer from an earlier visit has an id this page never issued, so it shows no button.
  */
-export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCardsDeps): SubmitCards {
+export function createSubmitCards({
+  prepare,
+  send,
+  sent,
+  followUp,
+  listingCard,
+  sentListingCard,
+}: SubmitCardsDeps): SubmitCards {
   const cards = new Map<string, Card>();
   let open: { id: string; sandbox: string } | null = null;
 
@@ -469,11 +573,24 @@ export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCards
     what.setAttribute('data-testid', 'app-assistant-submit-what');
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = SUBMIT_BUTTON_TEXT;
+    button.textContent = card.replaces ? SUBMIT_REPLACING_BUTTON_TEXT : SUBMIT_BUTTON_TEXT;
     button.style.cssText = BUTTON_STYLE;
     button.addEventListener('click', () => void press(card, prepared, button));
     const note = line('A moderator reviews it before it goes live.');
-    show(card, what, note, ...(error ? [line(error, 'alert')] : []), button);
+    const replaces = card.replaces ? [line(replacesLine(card.replaces))] : [];
+    replaces[0]?.setAttribute('data-testid', 'app-assistant-submit-replaces');
+    if (card.listing && listingCard) card.listingEl ??= listingCard(card.listing);
+    const listing = card.listingEl ? [card.listingEl] : [];
+    show(
+      card,
+      what,
+      ...replaces,
+      ...listing,
+      note,
+      changelogBox(prepared),
+      ...(error ? [line(error, 'alert')] : []),
+      button
+    );
   };
 
   const press = async (card: Card, prepared: PreparedSubmit, button: HTMLButtonElement) => {
@@ -486,10 +603,13 @@ export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCards
       card.phase = 'sent';
       // The bundle's blockId is the app's key (`submitBundleFromExport` refuses any other).
       sent?.(receipt, prepared.manifest.blockId);
+      // A sent submit's listing is in review; its card says so.
       show(
         card,
-        line(submittedText(prepared.manifest), 'status'),
-        ...listingLines(receipt?.listing)
+        line(submittedText(prepared.manifest, receipt?.replaced), 'status'),
+        ...(sentListingCard
+          ? [sentListingCard(prepared.manifest.blockId)]
+          : listingLines(receipt?.listing))
       );
     } catch (error) {
       const message = error instanceof SubmitError ? error.message : SUBMIT_UNREACHABLE;
@@ -516,6 +636,13 @@ export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCards
     prepare(sandbox).then(
       (prepared) => {
         if (card.phase !== 'preparing') return;
+        // Two submissions with one version cannot be told apart: no button while the app still
+        // declares the version in review.
+        if (card.replaces && prepared.manifest.version.trim() === card.replaces.version) {
+          card.phase = 'closed';
+          show(card, line(stillInReviewVersion(card.replaces.version), 'alert'));
+          return;
+        }
         card.phase = 'ready';
         offerButton(card, prepared);
       },
@@ -532,14 +659,18 @@ export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCards
   };
 
   /** The card for offer `id`: made once, then the same element on every render. */
-  const cardFor = (id: string) => {
+  const cardFor = (
+    id: string,
+    replaces: SubmitReplaces | null,
+    listing: AssistantListing | null
+  ) => {
     let card = cards.get(id);
     if (card) return card;
     const el = document.createElement('div');
     el.setAttribute('role', 'group');
     el.setAttribute('aria-label', 'Submit for review');
     el.style.cssText = CARD_STYLE;
-    card = { el, phase: 'waiting' };
+    card = { el, phase: 'waiting', replaces, listing };
     show(card);
     cards.set(id, card);
     if (open?.id === id) start(card, open.sandbox);
@@ -560,7 +691,7 @@ export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCards
         isError: call.state === 'error',
       });
       if (call.state !== 'done' || !id) return undefined;
-      return cardFor(id).el;
+      return cardFor(id, submitReplacesOf(call.output), offeredListingOf(call.output)).el;
     },
     onToolResult(result, sandbox) {
       const id = submitOfferOf(result);
@@ -569,7 +700,11 @@ export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCards
       if (!id || !sandbox) return;
       open = { id, sandbox };
       const card = cards.get(id);
-      if (card?.phase === 'waiting') start(card, sandbox);
+      if (card?.phase === 'waiting') {
+        card.replaces ??= submitReplacesOf(result.output);
+        card.listing ??= offeredListingOf(result.output);
+        start(card, sandbox);
+      }
     },
     withdraw,
     appChanged(sandbox) {

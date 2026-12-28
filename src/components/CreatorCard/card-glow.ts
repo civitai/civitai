@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react';
 import type { CardGlow } from '~/server/selectors/cosmetic.selector';
 
 // Cosmetic data is authored by hand, and a custom property takes any token stream, url() included.
-const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+export const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const DEFAULT_INTENSITY = 0.6;
 
 /** The creator card's glow from a `CardDecoration`'s data, or null when it has no usable colour. */

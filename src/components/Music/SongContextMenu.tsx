@@ -15,6 +15,7 @@ import type { ReactNode } from 'react';
 import { openAddToCollectionModal } from '~/components/Dialog/triggers/add-to-collection';
 import { openRatingReviewModal } from '~/components/Dialog/triggers/rating-review';
 import { openReportModal } from '~/components/Dialog/triggers/report';
+import { AddArtFrameMenuItem } from '~/components/Decorations/AddArtFrameMenuItem';
 import { BlockUserButton } from '~/components/HideUserButton/BlockUserButton';
 import { HideImageButton } from '~/components/HideImageButton/HideImageButton';
 import { HideUserButton } from '~/components/HideUserButton/HideUserButton';
@@ -26,6 +27,7 @@ import { useReportTosViolation } from '~/components/Image/hooks/useReportTosViol
 import { useRescanImage } from '~/components/Image/hooks/useRescanImage';
 import { useReportCsamImages } from '~/components/Image/image.utils';
 import { useImageContext } from '~/components/Image/ImageProvider';
+import { useOptionalImageDetailContext } from '~/components/Image/Detail/ImageDetailProvider';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { Menu } from '~/components/MantineOverlays';
 import { ModeratorLookupMenuItem } from '~/components/Moderation/ModeratorLookupMenuItem';
@@ -38,7 +40,7 @@ import {
   moderatorBulkImageManagerPath,
   moderatorImageLookupPath,
 } from '~/shared/constants/moderator-app';
-import { CollectionType } from '~/shared/utils/prisma/enums';
+import { CollectionType, CosmeticEntity } from '~/shared/utils/prisma/enums';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import { RemoveSongCoverMenuItem } from '~/components/Music/RemoveSongCoverMenuItem';
 import {
@@ -102,8 +104,8 @@ export function canDisputeSongRating({
 
 /**
  * A song's ⋯ menu (Pencil `rUDmm`): play, save to a playlist or Liked Songs, share, open and report, with the
- * owner's rating dispute and delete, and the moderator tools that apply to a song. Image-only actions (showcase,
- * decorations, minor/POI flags, storylines, More like this) are not offered.
+ * owner's content decoration, rating dispute and delete, and the moderator tools that apply to a song. Image-only
+ * actions (showcase, event decorations, minor/POI flags, storylines, More like this) are not offered.
  */
 function SongMenuItems({ image, leadingMenuItems, additionalMenuItems }: SongContextMenuProps) {
   const router = useRouter();
@@ -117,7 +119,8 @@ function SongMenuItems({ image, leadingMenuItems, additionalMenuItems }: SongCon
   const rescanImage = useRescanImage();
   const reportTos = useReportTosViolation();
   const reportCsamMutation = useReportCsamImages();
-  const onSongPage = router.pathname.startsWith('/images/');
+  // A dialog over another page keeps that page's pathname, so test for the detail context, not the route.
+  const inDetailView = useOptionalImageDetailContext() != null;
   // A collection's own page removes from the collection, not the site.
   const canDelete = !router.pathname.includes('/collections');
 
@@ -160,7 +163,7 @@ function SongMenuItems({ image, leadingMenuItems, additionalMenuItems }: SongCon
       >
         Share
       </Menu.Item>
-      {!onSongPage && (
+      {!inDetailView && (
         <Menu.Item
           component={NextLink}
           href={`/images/${imageId}`}
@@ -170,6 +173,15 @@ function SongMenuItems({ image, leadingMenuItems, additionalMenuItems }: SongCon
         </Menu.Item>
       )}
       {additionalMenuItems}
+      {isOwner && (
+        // A frame on the song's card and list row, as an image's frame is on its card.
+        <AddArtFrameMenuItem
+          entityType={CosmeticEntity.Image}
+          entityId={imageId}
+          image={image}
+          currentCosmetic={image.cosmetic}
+        />
+      )}
       {!isOwner && (
         <>
           <Menu.Divider />

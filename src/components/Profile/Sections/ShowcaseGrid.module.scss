@@ -1,6 +1,8 @@
 $spacing-md: var(--mantine-spacing-md, 16px);
 $white: var(--mantine-color-white, #ffffff);
 $black: var(--mantine-color-black, #000000);
+// Past a frame's 6px padding and its glow, so the peek shows the card itself.
+$carousel-peek: 24px;
 
 .grid {
   display: grid;
@@ -44,7 +46,12 @@ $black: var(--mantine-color-black, #000000);
 
   @container (max-width: theme('screens.sm')) {
     grid-auto-flow: column;
-    grid-template-columns: repeat(var(--item-count), var(--default-width, 280px));
+    // A centred card's neighbours show $carousel-peek, never a sliver of frame. The 16px is the
+    // cards' two 8px margins.
+    grid-template-columns: repeat(
+      var(--item-count),
+      min(var(--default-width, 280px), calc(100% + 16px - 2 * #{$carousel-peek}))
+    );
     grid-template-rows: auto;
     scroll-snap-type: x mandatory;
     overflow-x: auto;

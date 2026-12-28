@@ -94,8 +94,8 @@ describe.skipIf(!HOST || !MASTER_KEY)('search tokens on a real Meilisearch', () 
   let plainKeyUid: string;
   let parentKeyUid: string;
 
-  const tokenFor = (viewer: Parameters<typeof mintSearchToken>[0], now?: number) =>
-    mintSearchToken(viewer, now)!.token;
+  const tokenFor = async (viewer: Parameters<typeof mintSearchToken>[0], now?: number) =>
+    (await mintSearchToken(viewer, now))!.token;
 
   beforeAll(async () => {
     admin = new MeiliSearch({ host: HOST!, apiKey: MASTER_KEY });
@@ -189,7 +189,7 @@ describe.skipIf(!HOST || !MASTER_KEY)('search tokens on a real Meilisearch', () 
     ['a signed-in non-moderator', { id: OTHER_USER, isModerator: false }],
   ])('token for %s', (_label, viewer) => {
     it('still finds the control model', async () => {
-      expect(await searchIds(tokenFor(viewer), MODELS_SEARCH_INDEX)).toEqual([CONTROL]);
+      expect(await searchIds(await tokenFor(viewer), MODELS_SEARCH_INDEX)).toEqual([CONTROL]);
     });
 
     it.each([
@@ -198,11 +198,11 @@ describe.skipIf(!HOST || !MASTER_KEY)('search tokens on a real Meilisearch', () 
       [`id = ${PRIVATE}`, MODELS_SEARCH_INDEX],
       [`availability = Private`, MODELS_SEARCH_INDEX],
     ])('filter "%s" on %s finds nothing', async (filter, index) => {
-      expect(await searchIds(tokenFor(viewer), index, filter)).toEqual([]);
+      expect(await searchIds(await tokenFor(viewer), index, filter)).toEqual([]);
     });
 
     it('multi-search (what the browser sends) is held to the same rules', async () => {
-      const { status, body } = await call(tokenFor(viewer), '/multi-search', {
+      const { status, body } = await call(await tokenFor(viewer), '/multi-search', {
         queries: [{ indexUid: MODELS_SEARCH_INDEX, q: '', filter: 'poi = true' }],
       });
       expect(status).toBe(200);
@@ -210,7 +210,7 @@ describe.skipIf(!HOST || !MASTER_KEY)('search tokens on a real Meilisearch', () 
     });
 
     it('cannot read documents or search an index outside the list', async () => {
-      const token = tokenFor(viewer);
+      const token = await tokenFor(viewer);
       for (const path of [
         `/indexes/${MODELS_SEARCH_INDEX}/documents/${RESTRICTED}`,
         `/indexes/${MODELS_SEARCH_INDEX}/documents`,
@@ -220,7 +220,7 @@ describe.skipIf(!HOST || !MASTER_KEY)('search tokens on a real Meilisearch', () 
     });
 
     it('cannot search a retired index', async () => {
-      const token = tokenFor(viewer);
+      const token = await tokenFor(viewer);
       expect((await call(token, `/indexes/${RETIRED_INDEX}/search`, { q: '' })).status).toBe(403);
       const { status } = await call(token, '/multi-search', {
         queries: [{ indexUid: RETIRED_INDEX, q: '' }],
@@ -237,7 +237,7 @@ describe.skipIf(!HOST || !MASTER_KEY)('search tokens on a real Meilisearch', () 
       { id: 7, isModerator: true, browsingLevelCap: null },
       { id: 42 },
     ]) {
-      const token = tokenFor(viewer);
+      const token = await tokenFor(viewer);
       expect(
         (await call(token, `/indexes/${COLLECTIONS_SEARCH_INDEX}/search`, { q: '' })).status
       ).toBe(403);
@@ -248,12 +248,12 @@ describe.skipIf(!HOST || !MASTER_KEY)('search tokens on a real Meilisearch', () 
     }
   });
   it('the owner also finds their own restricted model, and nobody else’s', async () => {
-    const token = tokenFor({ id: OWNER, isModerator: false });
+    const token = await tokenFor({ id: OWNER, isModerator: false });
     expect(await searchIds(token, MODELS_SEARCH_INDEX)).toEqual([CONTROL, RESTRICTED]);
   });
 
   it('a moderator token on an uncapped site finds every model, but not a retired index', async () => {
-    const token = tokenFor({ id: 1, isModerator: true, browsingLevelCap: null });
+    const token = await tokenFor({ id: 1, isModerator: true, browsingLevelCap: null });
     expect(await searchIds(token, MODELS_SEARCH_INDEX)).toEqual([
       CONTROL,
       RESTRICTED,
@@ -269,7 +269,7 @@ describe.skipIf(!HOST || !MASTER_KEY)('search tokens on a real Meilisearch', () 
     ['a capped moderator', { id: 1, isModerator: true, browsingLevelCap: sfwBrowsingLevelsFlag }],
   ])('on a capped site, a token for %s', (_label, viewer) => {
     it('finds no model or comic above the cap, even when the filter asks for it', async () => {
-      const token = tokenFor(viewer);
+      const token = await tokenFor(viewer);
       expect(await searchIds(token, MODELS_SEARCH_INDEX)).not.toContain(MATURE);
       expect(await searchIds(token, MODELS_SEARCH_INDEX)).toContain(CONTROL);
       expect(await searchIds(token, MODELS_SEARCH_INDEX, `id = ${MATURE}`)).toEqual([]);
@@ -279,14 +279,14 @@ describe.skipIf(!HOST || !MASTER_KEY)('search tokens on a real Meilisearch', () 
   });
 
   it('an uncapped site still finds the mature model and comic', async () => {
-    const token = tokenFor({ id: OTHER_USER, browsingLevelCap: null });
+    const token = await tokenFor({ id: OTHER_USER, browsingLevelCap: null });
     expect(await searchIds(token, MODELS_SEARCH_INDEX)).toEqual([CONTROL, MATURE]);
     expect(await searchIds(token, COMICS_SEARCH_INDEX)).toEqual([SFW_COMIC, MATURE_COMIC]);
   });
 
   it('an expired token is refused', async () => {
     // Signing refuses a past expiry, so mint one that lapses in a second and wait it out.
-    const token = tokenFor(null, Date.now() - SEARCH_TOKEN_TTL_MS + 1000);
+    const token = await tokenFor(null, Date.now() - SEARCH_TOKEN_TTL_MS + 1000);
     await new Promise((resolve) => setTimeout(resolve, 2500));
     expect((await call(token, `/indexes/${MODELS_SEARCH_INDEX}/search`, { q: '' })).status).toBe(
       403

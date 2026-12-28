@@ -13,45 +13,58 @@ import { useDebouncedValue } from '@mantine/hooks';
 import { IconCheck, IconSearch } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useState } from 'react';
+import { SongCardArt } from '~/components/Cards/SongCardArt';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { useQueryArticles } from '~/components/Article/article.utils';
 import { useQueryImages } from '~/components/Image/image.utils';
 import { useQueryModels } from '~/components/Model/model.utils';
+import { useQueryPosts } from '~/components/Post/post.utils';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { ArticleSort, ImageSort, ModelSort } from '~/server/common/enums';
-import type { ShowcaseItemSchema } from '~/server/schema/user-profile.schema';
+import { ArticleSort, ImageSort, ModelSort, PostSort } from '~/server/common/enums';
 import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
 
-type Kind = 'Image' | 'Model' | 'Article';
+type Kind = 'Image' | 'Model' | 'Article' | 'Post';
 
 const kindLabels: Record<Kind, string> = {
   Image: 'Your images',
   Model: 'Your models',
   Article: 'Your articles',
+  Post: 'Your posts',
 };
-type Tile = { entityType: Kind; entityId: number; url?: string; type?: MediaType; name?: string };
+type Tile = {
+  entityType: Kind;
+  entityId: number;
+  /** The cover media's own id: a song's cover is read by it. */
+  mediaId?: number;
+  url?: string;
+  type?: MediaType;
+  name?: string;
+};
 
 /**
- * The owner's own images, models and (where offered) articles, newest first, to add to or take off
- * a list with one tap each, with a search over the kind shown. Full at the limit: the rest are
- * disabled, never swapped in for an older item.
+ * The owner's own images, models and (where offered) articles and posts, newest first, to add to
+ * or take off a list with one tap each, with a search over the kind shown. Full at the limit: the
+ * rest are disabled, never swapped in for an older item.
  */
-export function ShowcaseOwnItemsPicker({
+export function ShowcaseOwnItemsPicker<K extends Kind = 'Image' | 'Model'>({
   userId,
   username,
   selected,
   limit,
   onToggle,
-  kinds = ['Image', 'Model'],
+  kinds = ['Image', 'Model'] as K[],
+  listName = 'showcase',
   fullMessage = `Your showcase is full (${limit}). Remove an item above to add another.`,
 }: {
   userId: number;
   username: string;
-  selected: ShowcaseItemSchema[];
+  selected: { entityType: string; entityId: number }[];
   limit: number;
-  onToggle: (item: ShowcaseItemSchema) => void;
-  kinds?: Kind[];
+  onToggle: (item: { entityType: NoInfer<K>; entityId: number }) => void;
+  kinds?: K[];
+  /** The list the tiles add to, for screen readers: "Add to {listName}: …". */
+  listName?: string;
   fullMessage?: string;
 }) {
   const [kind, setKind] = useState<Kind>(kinds[0]);
@@ -104,18 +117,39 @@ export function ShowcaseOwnItemsPicker({
     },
     { enabled: kind === 'Article', applyHiddenPreferences: false, keepPreviousData: true }
   );
+  const posts = useQueryPosts(
+    {
+      userId,
+      sort: PostSort.Newest,
+      period: MetricTimeframe.AllTime,
+      limit: 24,
+      query: query || undefined,
+    },
+    { enabled: kind === 'Post', keepPreviousData: true }
+  );
 
   const imageQuery = viewerIsOwner ? myImages : images;
   const imageRows = viewerIsOwner
     ? myImages.data?.pages.flatMap((page) => page.items) ?? []
     : images.images;
-  const active = kind === 'Image' ? imageQuery : kind === 'Model' ? models : articles;
+  const active =
+    kind === 'Image' ? imageQuery : kind === 'Model' ? models : kind === 'Post' ? posts : articles;
   const searchable = kind !== 'Image' || viewerIsOwner;
   const tiles: Tile[] =
-    kind === 'Article'
+    kind === 'Post'
+      ? posts.posts.map((post) => ({
+          entityType: 'Post',
+          entityId: post.id,
+          mediaId: post.images[0]?.id,
+          url: post.images[0]?.url,
+          type: post.images[0]?.type as MediaType | undefined,
+          name: post.title ?? undefined,
+        }))
+      : kind === 'Article'
       ? articles.articles.map((article) => ({
           entityType: 'Article',
           entityId: article.id,
+          mediaId: article.coverImage?.id,
           url: article.coverImage?.url,
           type: article.coverImage?.type as MediaType | undefined,
           name: article.title,
@@ -124,12 +158,14 @@ export function ShowcaseOwnItemsPicker({
       ? imageRows.map((image) => ({
           entityType: 'Image',
           entityId: image.id,
+          mediaId: image.id,
           url: image.url,
           type: image.type as MediaType,
         }))
       : models.models.map((model) => ({
           entityType: 'Model',
           entityId: model.id,
+          mediaId: model.images?.[0]?.id,
           url: model.images?.[0]?.url,
           type: model.images?.[0]?.type as MediaType | undefined,
           name: model.name,
@@ -157,6 +193,8 @@ export function ShowcaseOwnItemsPicker({
               ? 'Search your images by prompt, post title or tag'
               : kind === 'Model'
               ? 'Search your models'
+              : kind === 'Post'
+              ? 'Search your posts by title'
               : 'Search your articles'
           }
           leftSection={<IconSearch size={14} />}
@@ -186,6 +224,8 @@ export function ShowcaseOwnItemsPicker({
             ? 'You have no published images yet.'
             : kind === 'Model'
             ? 'You have no models yet.'
+            : kind === 'Post'
+            ? 'You have no published posts yet.'
             : 'You have no articles yet.'}
         </Text>
       ) : (
@@ -198,10 +238,13 @@ export function ShowcaseOwnItemsPicker({
                 key={`${tile.entityType}-${tile.entityId}`}
                 type="button"
                 disabled={disabled}
-                onClick={() => onToggle({ entityType: tile.entityType, entityId: tile.entityId })}
+                // Tiles come only from the kinds this picker was given.
+                onClick={() =>
+                  onToggle({ entityType: tile.entityType as K, entityId: tile.entityId })
+                }
                 aria-pressed={chosen}
                 aria-label={
-                  (chosen ? 'Remove from showcase: ' : 'Add to showcase: ') +
+                  `${chosen ? 'Remove from' : 'Add to'} ${listName}: ` +
                   (tile.name ?? `${tile.entityType.toLowerCase()} ${tile.entityId}`)
                 }
                 className={clsx(
@@ -210,7 +253,17 @@ export function ShowcaseOwnItemsPicker({
                   disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer hover:opacity-90'
                 )}
               >
-                {tile.url && (
+                {/* EdgeMedia would render an audio player here, taking the tile's tap as play/pause. */}
+                {tile.type === MediaType.audio && tile.mediaId ? (
+                  <SongCardArt
+                    songId={tile.mediaId}
+                    showCover
+                    width={100}
+                    iconSize={24}
+                    className="size-full"
+                    gradient
+                  />
+                ) : tile.url ? (
                   <EdgeMedia
                     src={tile.url}
                     type={tile.type ?? MediaType.image}
@@ -218,7 +271,7 @@ export function ShowcaseOwnItemsPicker({
                     className="size-full object-cover"
                     anim={false}
                   />
-                )}
+                ) : null}
                 {tile.name && (
                   <span className="absolute inset-x-0 bottom-0 truncate bg-black/60 px-1 text-left text-[10px] text-white">
                     {tile.name}

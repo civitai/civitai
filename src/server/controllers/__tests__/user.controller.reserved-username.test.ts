@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as BlocklistService from '~/server/services/blocklist.service';
 
 // Empty blocklists, so only the reserved-name check can refuse: the static list's `civit` entry would
-// otherwise refuse every case here on its own.
-vi.mock('~/utils/blocklist-username.json', () => ({ default: { exact: [], partial: [] } }));
+// otherwise refuse every case here on its own. The static list is filled where a test needs it.
+const staticList = vi.hoisted(() => ({ exact: [] as string[], partial: [] as string[] }));
+vi.mock('~/utils/blocklist-username.json', () => ({ default: staticList }));
 vi.mock('~/server/services/blocklist.service', async (importOriginal) => ({
   ...(await importOriginal<typeof BlocklistService>()),
   getBlocklistData: vi.fn(async () => []),
@@ -73,6 +74,30 @@ describe('self-service usernames and the reserved moderation username', () => {
     await onboard('ada').catch(() => undefined);
     expect(dbMock.dbWrite.user.findUnique).toHaveBeenCalled();
   });
+});
+
+describe('self-service usernames and the system account names', () => {
+  beforeEach(async () => {
+    type Lists = { default: typeof staticList };
+    const real = (await vi.importActual<Lists>('~/utils/blocklist-username.json')).default;
+    staticList.exact.push(...real.exact);
+    staticList.partial.push(...real.partial);
+  });
+  afterEach(() => {
+    staticList.exact.length = 0;
+    staticList.partial.length = 0;
+  });
+
+  // Only the static blocklist refuses these: the admin route may create them, a person may not pick them.
+  it.each(['CivitaiRadio', 'civitairadio', 'CIVITAIRADIO'])(
+    'refuses %j everywhere a user picks a name',
+    async (username) => {
+      expect(await available(username)).toBe(false);
+      await expect(rename(username)).rejects.toThrow('Invalid username');
+      await expect(onboard(username)).rejects.toThrow('Invalid username');
+      expect(dbMock.dbWrite.user.update).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('onboarding a username -> owned content documents', () => {

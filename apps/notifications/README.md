@@ -31,12 +31,13 @@ One process owns the whole notification write side:
   own window start, the count and newest notifications they have not seen. The main app's weekly
   missed-notification digest job is the caller.
 - **System notices** — `POST /notifications/notices` (+ `/notifications/notices/get`). Sends one
-  `system-message`, `system-announcement` or `event-reminder` to up to 50,000 users per call, with `{placeholder}` text
+  `system-message`, `system-announcement`, `event-reminder` or `membership-tip` to up to 50,000 users per call, with `{placeholder}` text
   filled per recipient. Dry run by default; each recipient gets a given `sendId` at most once; every
   `sendId` keeps an audit row (`NoticeSend`, `NoticeSendCall`: `containers/notification-db/docker-init/02_notice_send.sql`).
   A dry run already pins the `sendId` to its type, message, url and optional push `title`, so fixing a
   typo needs a new `sendId`; pass the old one in `excludeSendIds` so the new send skips everyone it reached.
-  Of the notice types only `event-reminder` can be pushed; the other two can't be turned off.
+  `event-reminder` is pushed by default; `membership-tip` only to users who turn its push on.
+  `system-message` and `system-announcement` can't be turned off, so they are never pushed.
   TypeScript callers use `sendSystemNotices()` from `@civitai/notifications`.
 - **Ops routes** — `GET /health` (liveness; touches no dependency, but returns 503 on a worker pod whose
   redis commands have all failed for 60s or where either poll-loop lane has stalled for 10 min), `GET /pool-stats`

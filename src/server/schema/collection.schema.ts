@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { constants } from '~/server/common/constants';
-import { CollectionReviewSort, CollectionSort } from '~/server/common/enums';
+import { CollectionItemSort, CollectionReviewSort, CollectionSort } from '~/server/common/enums';
 import {
   baseQuerySchema,
   infiniteQuerySchema,
@@ -8,7 +8,7 @@ import {
 } from '~/server/schema/base.schema';
 import { imageInputSchema, imageReferenceInputSchema } from '~/server/schema/image.schema';
 import { tagSchema } from '~/server/schema/tag.schema';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { isKnownBaseModel } from '@civitai/shared/basemodel2';
 import { SELECTABLE_REJECTION_REASONS } from '~/shared/constants/collection-rejection.constants';
 import {
   CollectionContributorPermission,
@@ -199,7 +199,7 @@ export const collectionMetadataSchema = z
       .string()
       .array()
       .optional()
-      .refine((value) => !value || value.every((x) => (baseModels as string[]).includes(x)), {
+      .refine((value) => !value || value.every(isKnownBaseModel), {
         error: 'Unrecognized base model',
       }),
     submissionStartDate: z.coerce.date().nullish(),
@@ -321,6 +321,7 @@ export const getAllCollectionItemsSchema = baseQuerySchema.extend({
   // the job will not pick them up again.
   awaitingHumanReview: z.boolean().optional(),
   reviewSort: z.enum(CollectionReviewSort).optional(),
+  sort: z.enum(CollectionItemSort).optional(),
   collectionTagId: z.number().optional(),
 });
 
@@ -380,7 +381,7 @@ export const removeCollectionItemInput = z
     collectionId: z.coerce.number(),
     itemId: z.coerce.number().optional(),
     // Several items of one type at once (a folder's "move"). Each is checked as a single remove.
-    itemIds: z.array(z.coerce.number()).min(1).max(100).optional(),
+    itemIds: z.array(z.coerce.number()).min(1).max(BULK_SAVE_MAX_ITEMS).optional(),
     // Names the entity `itemId` refers to; read only when the collection itself has no type.
     type: z.enum(CollectionType).optional(),
   })
@@ -406,4 +407,8 @@ export type EnableCollectionYoutubeSupportInput = z.infer<
 export const enableCollectionYoutubeSupportInput = z.object({
   collectionId: z.number(),
   authenticationCode: z.string(),
+});
+
+export const getPublicCollectionsByImageSchema = baseQuerySchema.extend({
+  imageId: z.number().int().positive(),
 });

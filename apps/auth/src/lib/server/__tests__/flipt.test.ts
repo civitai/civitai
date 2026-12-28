@@ -6,16 +6,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   created: 0,
   isEnabled: vi.fn<(flag: string) => Promise<boolean>>(async () => true),
+  readBoolean: vi.fn<(flag: string, entityId?: string) => Promise<boolean | null>>(
+    async () => true
+  ),
 }));
 vi.mock('@civitai/flipt', () => ({
   createFliptClient: () => {
     h.created++;
-    return { isEnabled: h.isEnabled };
+    return { isEnabled: h.isEnabled, readBoolean: h.readBoolean };
   },
 }));
 vi.mock('$lib/server/axiom', () => ({ logToAxiom: vi.fn(async () => undefined) }));
 
-import { isGlobalFlagOn } from '../flipt';
+import { isGlobalFlagOn, isUserFlagOn } from '../flipt';
 
 const saved = process.env.FLIPT_URL;
 beforeEach(() => {
@@ -47,5 +50,24 @@ describe('isGlobalFlagOn', () => {
     process.env.FLIPT_URL = 'http://flipt.test';
     h.isEnabled.mockRejectedValue(new Error('flipt down'));
     await expect(isGlobalFlagOn('oauth-offline-grant')).resolves.toBe(false);
+  });
+});
+
+describe('isUserFlagOn', () => {
+  it('evaluates the flag for that user', async () => {
+    process.env.FLIPT_URL = 'http://flipt.test';
+    h.readBoolean.mockImplementation(async (_flag, entityId) => entityId === '42');
+    expect(await isUserFlagOn('hub-account-chooser', 42)).toBe(true);
+    expect(await isUserFlagOn('hub-account-chooser', 43)).toBe(false);
+  });
+
+  it('is off with FLIPT_URL unset, when the flag is unknown, and when the read throws', async () => {
+    delete process.env.FLIPT_URL;
+    expect(await isUserFlagOn('hub-account-chooser', 42)).toBe(false);
+    process.env.FLIPT_URL = 'http://flipt.test';
+    h.readBoolean.mockResolvedValueOnce(null);
+    expect(await isUserFlagOn('hub-account-chooser', 42)).toBe(false);
+    h.readBoolean.mockRejectedValue(new Error('flipt down'));
+    await expect(isUserFlagOn('hub-account-chooser', 42)).resolves.toBe(false);
   });
 });

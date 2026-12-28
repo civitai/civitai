@@ -203,6 +203,9 @@
         placeholder="Tell your followers what is happening."
         required
       />
+      <p class="text-xs text-dark-2">
+        Pasted links become clickable. To link words instead, write [your text](link).
+      </p>
     </div>
 
     <CoverField bind:cover existingUrl={announcement?.coverUrl} />
@@ -268,8 +271,8 @@
       <div>
         <Label for="announcement-broadcast">Broadcast to followers</Label>
         <p class="text-sm text-dark-2">
-          Sends it to your followers via their notifications panel. Turned off, it only appears on
-          your profile.
+          Sends it to your followers via their notifications panel. Turn this off to post it only on
+          your profile — profile-only announcements don't count toward your limit.
         </p>
       </div>
     </div>

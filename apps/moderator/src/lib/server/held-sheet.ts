@@ -302,9 +302,17 @@ export async function revokeReviewSession(token: string | undefined): Promise<nu
 
 let sessions: ReturnType<typeof createSessionClient> | undefined;
 
-/** Admits the same users the web guard does; also refuses a banned or deleted account. */
+/**
+ * Admits the same users the web guard does; also refuses a banned or deleted account. Not
+ * impersonated: sheet-start refuses to mint a sheet session from an impersonation session.
+ */
 export function admitsSheetUser(user: SessionUser | null): user is SessionUser {
-  return !!user && !user.bannedAt && !user.deletedAt && admitsModerator(user);
+  return (
+    !!user &&
+    !user.bannedAt &&
+    !user.deletedAt &&
+    admitsModerator(user, { impersonatedBy: undefined })
+  );
 }
 
 /**

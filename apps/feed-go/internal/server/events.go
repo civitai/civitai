@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 )
 
@@ -28,7 +30,9 @@ const overflowReason = "(overflow)"
 // every event.
 //
 // Only safe fields are written: the reason (a fixed label), the fallback's SafeDetail, an error's
-// Class and Type — never an error's text, the request input, a cookie or an id.
+// Class and Type — never an error's text, the request input, a cookie or an id. The one exception is
+// MultiBaseMerge's line, which carries request input on purpose (which picks are slow): closed-set
+// values and field names only, never free text or an id. Its trace id still joins it to the request.
 type EventLog struct {
 	Log *slog.Logger
 	// FallbackPerMinute is FEED_GO_FALLBACK_LOG_PER_MIN: fallback lines per key per minute; 0 = none.
@@ -56,6 +60,7 @@ const (
 	eventFallback   = "fallback"
 	eventError      = "error"
 	eventProxyError = "proxy_error"
+	eventMergeFail  = "multi_base_merge"
 )
 
 func (l *EventLog) now() time.Time {
@@ -110,7 +115,8 @@ func traceAttrs(ctx context.Context, attrs []any) []any {
 	return attrs
 }
 
-// Fallback logs one fallback: mode, endpoint, reason and the safe detail (omitted when empty).
+// Fallback logs one fallback: mode, endpoint, reason, the safe detail (omitted when empty) and, for a
+// refused API key, its hash prefix (key_hash8).
 func (l *EventLog) Fallback(ctx context.Context, mode, endpoint string, err error) {
 	reason := fallback.Reason(err)
 	ok, suppressed := l.allow(eventKey{eventFallback, mode, endpoint, reason}, l.FallbackPerMinute)
@@ -120,6 +126,11 @@ func (l *EventLog) Fallback(ctx context.Context, mode, endpoint string, err erro
 	attrs := []any{"mode", mode, "endpoint", endpoint, "reason", reason}
 	if d := fallback.SafeDetail(err); d != "" {
 		attrs = append(attrs, "detail", d)
+	}
+	// A refused API key: the first 8 hex characters of its hash (auth.KeyHash8), so a run of hand-backs
+	// can be told apart by key. Never the key, never the whole hash; only on a bearer-* reason.
+	if h := auth.KeyHash8(err); h != "" && strings.HasPrefix(reason, "bearer-") {
+		attrs = append(attrs, "key_hash8", h)
 	}
 	attrs = traceAttrs(ctx, attrs)
 	if suppressed > 0 {
@@ -145,6 +156,28 @@ func (l *EventLog) Error(ctx context.Context, level slog.Level, msg, mode, endpo
 		attrs = append(attrs, "suppressed", suppressed)
 	}
 	l.Log.Log(ctx, level, msg, attrs...)
+}
+
+// MultiBaseMerge logs a failed shape-5 page (modelfeed.Deps.LogMultiBaseMerge) at Warn, rate-limited
+// per (outcome, legs) at the error rate; attrs, built by modelfeed, is called only for a line written.
+func (l *EventLog) MultiBaseMerge(ctx context.Context, outcome, legs string, attrs func() []slog.Attr) {
+	perMinute := l.ErrorPerMinute
+	if perMinute <= 0 {
+		perMinute = DefaultErrorLogPerMinute
+	}
+	ok, suppressed := l.allow(eventKey{eventMergeFail, "", EndpointModelGetAll, outcome + "/" + legs}, perMinute)
+	if !ok {
+		return
+	}
+	var args []any
+	for _, a := range attrs() {
+		args = append(args, a)
+	}
+	args = traceAttrs(ctx, args)
+	if suppressed > 0 {
+		args = append(args, "suppressed", suppressed)
+	}
+	l.Log.Log(ctx, slog.LevelWarn, "multi-base-merge-failed", args...)
 }
 
 // ProxyError logs a fallback the proxy answered 502 (reason upstream | canceled): Warn for upstream,

@@ -111,6 +111,7 @@
 // charges the quota and therefore row-locked until commit: per-(app, ns) seq
 // order equals commit order, which is what a future change-feed poller needs.
 
+import { keepOriginStamp, stampOriginField } from '~/shared/constants/block-storage.constants';
 import { escapeLiteral } from 'pg';
 import { POOLER_TRANSIENT_08P01_MESSAGE } from '@civitai/db/db-errors';
 import type { AugmentedPool } from '~/server/db/db-helpers';
@@ -156,6 +157,7 @@ import {
   DOC_STORE_BOUNDS as B,
   DocStoreError,
   DocStoreMigrationPendingError,
+  DOT_ONLY_KEY,
   isDocStoreError,
   LEVEL_STREAM_BITS,
   REPORT_MARK,
@@ -216,6 +218,22 @@ const NS_SHAPE = /^(prod|dev:[1-9][0-9]{0,9}|rev:[A-Za-z0-9_-]{1,64}:[1-9][0-9]{
 const REVIEW_NS = /^rev:([A-Za-z0-9_-]{1,64}):([1-9][0-9]{0,9})$/;
 const INDEX_NAME_SHAPE = /^[A-Za-z_][A-Za-z0-9_]{0,63}(\.[A-Za-z_][A-Za-z0-9_]{0,63}){0,2}$/;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/**
+ * A transaction's options. `statementTimeoutMs` sets `statement_timeout` for that transaction
+ * only (`SET LOCAL`); the cross-app reads (`doc-store-per-app.ts`) and the moderator browse pass
+ * it so one slow app cannot hold a connection.
+ */
+export type TxOptions = { statementTimeoutMs?: number };
+
+/** The `set_config` fragment for `statementTimeoutMs`, or nothing. An integer only. */
+function statementTimeoutSetting(ms: number | undefined): string {
+  if (ms === undefined) return '';
+  if (!(Number.isSafeInteger(ms) && ms > 0 && ms <= 600_000)) {
+    throw new Error('doc-store: malformed statement timeout');
+  }
+  return `, set_config('statement_timeout', '${ms}ms', true)`;
+}
 
 function invalid(message: string, details?: Record<string, unknown>): DocStoreError {
   return new DocStoreError('invalid_request', message, details);
@@ -327,13 +345,18 @@ export function assertShareWritable(
 export function refuseViewerKeyed(coll: DocCollection, what: string): void {
   if (coll.config.keyedBy === undefined) return;
   throw invalid(
-    `${what} is not available on viewer-keyed collection ${coll.name}: write the viewer's own document at /${coll.name}/@me`,
+    `${what} is not available on viewer-keyed collection ${
+      coll.name
+    }: write the viewer's own document at /${coll.name}/@me${
+      coll.config.keyedBy === 'viewer'
+        ? ''
+        : coll.config.keyedBy === 'author'
+        ? '/:key'
+        : '/:parent'
+    }`,
     { reason: 'viewer_keyed', collection: coll.name }
   );
 }
-
-/** A key made only of dots (`.`, `..`, …) is a path step to every URL client, not a name. */
-const DOT_ONLY_KEY = /^\.+$/;
 
 function assertKey(key: string): void {
   if (typeof key !== 'string' || !B.key.test(key)) {
@@ -801,6 +824,14 @@ const SQL_INSERT_DOC = `INSERT INTO appdata.doc AS d
   ON CONFLICT DO NOTHING
   RETURNING d.size_bytes`;
 
+// A shared key a moderator closed: who authored the deleted document. $1 app, $2 ns, $3 coll, $4 key
+const SQL_CLOSED_KEY = `SELECT dc.author_uid FROM appdata.doc_closed dc
+  WHERE dc.app_id = $1 AND dc.ns = $2 AND dc.coll = $3 AND dc.key = $4`;
+
+// An account wipe: the closed keys the user authored stay closed. $1 app, $2 ns, $3 user id
+const SQL_CLOSED_KEY_FORGET_AUTHOR = `UPDATE appdata.doc_closed dc SET author_uid = NULL
+  WHERE dc.app_id = $1 AND dc.ns = $2 AND dc.author_uid = $3::int`;
+
 // A shared write while levels are on: the document must be rated again before anyone but its
 // author reads it. The level is cleared; a moderator's override, and when it was last rated, are
 // kept. $1 app, $2 ns, $3 coll, $4 key
@@ -1081,9 +1112,9 @@ const SQL_USAGE_USER = `SELECT u.bytes, u.docs FROM appdata.usage_user u
 
 // Review maintenance (see the module header). Every row of every review namespace of one
 // publish request, table by table, in the store's lock order (document first — its index rows
-// go with it by the foreign-key cascade — then reports, then the maintenance runs, then
-// usage_app before usage_user), so a write racing the purge cannot
-// deadlock against it. (The store writes maintenance runs in the production namespace only.)
+// go with it by the foreign-key cascade — then reports, then the maintenance runs and closed
+// keys, then usage_app before usage_user), so a write racing the purge cannot deadlock against
+// it. (The store writes maintenance runs and closed keys in the production namespace only.)
 // $1 publish request id. Each returns the number of rows it deleted.
 const SQL_REVIEW_PURGE = [
   `WITH gone AS (DELETE FROM appdata.doc d WHERE d.app_id = $1 AND d.ns LIKE 'rev:%' RETURNING 1)
@@ -1095,6 +1126,8 @@ const SQL_REVIEW_PURGE = [
   `WITH gone AS (DELETE FROM appdata.doc_tomb tb WHERE tb.app_id = $1 AND tb.ns LIKE 'rev:%' RETURNING 1)
   SELECT count(*)::int AS n FROM gone`,
   `WITH gone AS (DELETE FROM appdata.maint_run mr WHERE mr.app_id = $1 AND mr.ns LIKE 'rev:%' RETURNING 1)
+  SELECT count(*)::int AS n FROM gone`,
+  `WITH gone AS (DELETE FROM appdata.doc_closed dc WHERE dc.app_id = $1 AND dc.ns LIKE 'rev:%' RETURNING 1)
   SELECT count(*)::int AS n FROM gone`,
   `WITH gone AS (DELETE FROM appdata.usage_app u WHERE u.app_id = $1 AND u.ns LIKE 'rev:%' RETURNING 1)
   SELECT count(*)::int AS n FROM gone`,
@@ -1146,6 +1179,8 @@ const SQL_WIPE_NAMESPACE = [
   `WITH gone AS (DELETE FROM appdata.doc_tomb tb WHERE tb.app_id = $1 AND tb.ns = $2 RETURNING 1)
   SELECT count(*)::int AS n FROM gone`,
   `WITH gone AS (DELETE FROM appdata.maint_run mr WHERE mr.app_id = $1 AND mr.ns = $2 RETURNING 1)
+  SELECT count(*)::int AS n FROM gone`,
+  `WITH gone AS (DELETE FROM appdata.doc_closed dc WHERE dc.app_id = $1 AND dc.ns = $2 RETURNING 1)
   SELECT count(*)::int AS n FROM gone`,
   `WITH gone AS (DELETE FROM appdata.usage_app u WHERE u.app_id = $1 AND u.ns = $2 RETURNING 1)
   SELECT count(*)::int AS n FROM gone`,
@@ -2036,6 +2071,8 @@ const PG_UNDEFINED_TABLE = '42P01';
 const MAINT_RUN_RECHECK_MS = 0;
 /** The manual migration that adds `appdata.maint_run`. */
 export const MAINT_RUN_MIGRATION = '20261123120000_appdata_maint_run.sql';
+/** How long a store trusts "`appdata.doc_closed` is absent" before probing again. */
+const DOC_CLOSED_RECHECK_MS = 60_000;
 
 /** One shared document matched by `findSharedByKey`. */
 export type SharedKeyMatch = {
@@ -2123,12 +2160,46 @@ function buildDocStore(deps: DocStoreDeps) {
   );
   /** Run `fn`, which names `appdata.maint_run`, only where it exists; null where it does not. */
   const withMaintRun = <T>(c: DocStoreClient, fn: () => Promise<T>) => maintRunTable.run(c, fn);
+  // `appdata.doc_closed` (a manual migration): keys a moderator deleted stay closed only once it
+  // exists.
+  const closedKeys = optionalRelationProbe(
+    'doc_closed',
+    [PG_UNDEFINED_TABLE],
+    DOC_CLOSED_RECHECK_MS
+  );
 
-  /** One statement of a purge or wipe; the `maint_run` one only where its table exists. */
+  /** One statement of a purge or wipe; one naming an optional table only where it exists. */
   async function purgeRows(c: DocStoreClient, sql: string, params: unknown[]): Promise<number> {
     const run = async () => Number((await c.query(sql, params)).rows[0]?.n ?? 0);
     if (/appdata\.maint_run\b/.test(sql)) return (await withMaintRun(c, run)) ?? 0;
+    if (/appdata\.doc_closed\b/.test(sql)) return (await closedKeys.run(c, run)) ?? 0;
     return run();
+  }
+
+  /**
+   * Refuse a create of a shared key a moderator closed. Its author is told why; anyone else gets
+   * what a hidden key answers, so nobody learns that another user was moderated.
+   */
+  async function assertKeyNotClosed(
+    c: DocStoreClient,
+    ctx: DocStoreContext,
+    coll: DocCollection,
+    key: string,
+    viewer: number
+  ): Promise<void> {
+    const closed = await closedKeys.run(
+      c,
+      async () =>
+        (await c.query(SQL_CLOSED_KEY, [ctx.appId, ctx.ns, coll.name, key])).rows[0] ?? false
+    );
+    if (!closed) return;
+    if (closed.author_uid !== null && Number(closed.author_uid) === viewer) {
+      throw new DocStoreError(
+        'moderator_removed',
+        "This was removed by a moderator; it can't be posted again under the same key."
+      );
+    }
+    throw new DocStoreError('not_found', 'document not found');
   }
 
   /**
@@ -2233,7 +2304,8 @@ function buildDocStore(deps: DocStoreDeps) {
    */
   async function withTx<T>(
     ctx: DocStoreContext,
-    fn: (c: DocStoreClient) => Promise<T>
+    fn: (c: DocStoreClient) => Promise<T>,
+    opts: TxOptions = {}
   ): Promise<T> {
     assertContext(ctx);
     return runTx(
@@ -2241,7 +2313,9 @@ function buildDocStore(deps: DocStoreDeps) {
         ctx.appId
       )}, true), set_config('appdata.ns', ${escapeLiteral(
         ctx.ns
-      )}, true), set_config('lock_timeout', '${LOCK_TIMEOUT}', true)`,
+      )}, true), set_config('lock_timeout', '${LOCK_TIMEOUT}', true)${statementTimeoutSetting(
+        opts.statementTimeoutMs
+      )}`,
       fn
     );
   }
@@ -2499,6 +2573,7 @@ function buildDocStore(deps: DocStoreDeps) {
     ) {
       throw invalid('ifVersion must be a non-negative integer');
     }
+    data = withStampedOrigin(ctx, coll, data);
     const json = serializeData(data);
     // Here, not only in the REST layer, so that every write of a document body is checked
     // whoever calls the store. `data` is the whole body the row will hold.
@@ -2538,11 +2613,15 @@ function buildDocStore(deps: DocStoreDeps) {
           });
         }
 
+        if (scope === 0) await assertKeyNotClosed(c, ctx, coll, key, viewer);
         if (ifVersion !== undefined && ifVersion !== 0) {
           throw new DocStoreError('version_conflict', 'version conflict', { currentVersion: 0 });
         }
         const ins = await c.query(SQL_INSERT_DOC, [...base, json, viewer]);
         if (ins.rows.length === 0) continue; // lost the race; re-read
+        // Again after the insert, in a new statement: an insert that waited on a moderator's
+        // delete of the same key lands once it commits, and only a later snapshot sees the close.
+        if (scope === 0) await assertKeyNotClosed(c, ctx, coll, key, viewer);
         await markRatingPending(c, ctx, coll, key);
         const size = Number(ins.rows[0].size_bytes);
         return finishWrite(c, ctx, coll, scope, key, indexRows, {
@@ -2668,6 +2747,15 @@ function buildDocStore(deps: DocStoreDeps) {
     });
   }
 
+  function withStampedOrigin(ctx: DocStoreContext, coll: DocCollection, data: unknown): unknown {
+    const field = coll.config.stampOrigin;
+    if (field === undefined) return data;
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+      throw invalid(`a document in ${coll.name} must be an object`);
+    }
+    return stampOriginField(field, ctx.writerOrigin, data as Record<string, unknown>);
+  }
+
   /**
    * A shared `put` that would change no stored row, answered without writing: the stored document
    * with its current seq and record id, untouched (no version, seq or `updated_at` bump, no index
@@ -2714,6 +2802,8 @@ function buildDocStore(deps: DocStoreDeps) {
     let indexRows: IndexRow[];
     try {
       assertKey(key);
+      // Stamped first: a body that differs from the stored one only by its origin is not unchanged.
+      data = withStampedOrigin(ctx, coll, data) as Record<string, unknown>;
       json = serializeData(data);
       indexRows = indexRowsFor(coll, data);
     } catch {
@@ -2996,17 +3086,21 @@ function buildDocStore(deps: DocStoreDeps) {
   }
 
   /** The (app, ns) usage and the viewer's own share of it, in the stored unit. */
-  async function usage(ctx: DocStoreContext): Promise<DocStoreUsage> {
+  async function usage(ctx: DocStoreContext, opts: TxOptions = {}): Promise<DocStoreUsage> {
     const toUsage = (row: Record<string, unknown> | undefined) => ({
       bytes: Number(row?.bytes ?? 0),
       docs: Number(row?.docs ?? 0),
     });
-    return withTx(ctx, async (c) => {
-      const app = (await c.query(SQL_USAGE_APP, [ctx.appId, ctx.ns])).rows[0];
-      if (ctx.viewerUid === null) return { app: toUsage(app), viewer: null };
-      const viewer = (await c.query(SQL_USAGE_USER, [ctx.appId, ctx.ns, ctx.viewerUid])).rows[0];
-      return { app: toUsage(app), viewer: toUsage(viewer) };
-    });
+    return withTx(
+      ctx,
+      async (c) => {
+        const app = (await c.query(SQL_USAGE_APP, [ctx.appId, ctx.ns])).rows[0];
+        if (ctx.viewerUid === null) return { app: toUsage(app), viewer: null };
+        const viewer = (await c.query(SQL_USAGE_USER, [ctx.appId, ctx.ns, ctx.viewerUid])).rows[0];
+        return { app: toUsage(app), viewer: toUsage(viewer) };
+      },
+      opts
+    );
   }
 
   /**
@@ -3175,6 +3269,9 @@ function buildDocStore(deps: DocStoreDeps) {
       await c.query(SQL_WIPE_PRIVATE_TOMBS, args);
       // After every document lock (the maintenance runs come after documents in the lock order).
       result.maintRunsScrubbed = await scrubMaintRuns(c, ctx, userId);
+      // The keys stay closed; only the record of whose they were goes. The key text is app data
+      // and stays with them.
+      await closedKeys.run(c, () => c.query(SQL_CLOSED_KEY_FORGET_AUTHOR, args));
       return result;
     });
   }
@@ -3444,7 +3541,7 @@ function buildDocStore(deps: DocStoreDeps) {
             ).rows[0];
             if (!row) return null; // deleted since the page was read
             const before = row.data as Record<string, unknown>;
-            const next = opts.stamped
+            const transformed = opts.stamped
               ? transform(before, {
                   scopeUid: scope,
                   key,
@@ -3455,6 +3552,10 @@ function buildDocStore(deps: DocStoreDeps) {
                   updatedAt: new Date(row.updated_at as string | Date),
                 })
               : transform(before);
+            const next =
+              transformed === null
+                ? null
+                : keepOriginStamp(coll.config.stampOrigin, before, transformed);
             if (next === null) {
               if (!opts.reindex) return { changed: false, invalid: stillInvalid(before) };
               // REINDEX: the body stays as it is (no new version, seq or charge: index rows are
@@ -4348,7 +4449,7 @@ function buildDocStore(deps: DocStoreDeps) {
       viewerVersions,
       viewerDocuments,
     },
-    moderation: createModeration({ withTx, charge }),
+    moderation: createModeration({ withTx, charge, closedKeys }),
     rater: createRater({ withTx, charge, raterLookupTx }),
     maintenance: {
       purgeReview,
@@ -4478,6 +4579,15 @@ function translatePgError(err: unknown, opts: { outcomeUnknown?: boolean } = {})
       retryAfter: 1,
     });
   }
+  // query_canceled: a `statement_timeout` (`TxOptions.statementTimeoutMs`) fired. The
+  // statement and its transaction were rolled back, so it is retryable like a lock wait; not
+  // on COMMIT, whose outcome is unknown.
+  if (e && e.code === '57014' && !opts.outcomeUnknown) {
+    return new DocStoreError('rate_limited', 'storage took too long; retry', {
+      reason: 'timeout',
+      retryAfter: 1,
+    });
+  }
   if (e && e.code === '23514' && e.constraint === 'doc_size_cap') {
     return new DocStoreError('too_large', `document exceeds ${B.docBytes} bytes`, {
       limit: B.docBytes,
@@ -4548,7 +4658,11 @@ export type ModeratedDoc = ReportedDocRow & {
 };
 
 type ModerationDeps = {
-  withTx: <T>(ctx: DocStoreContext, fn: (c: DocStoreClient) => Promise<T>) => Promise<T>;
+  withTx: <T>(
+    ctx: DocStoreContext,
+    fn: (c: DocStoreClient) => Promise<T>,
+    opts?: TxOptions
+  ) => Promise<T>;
   charge: (
     c: DocStoreClient,
     ctx: DocStoreContext,
@@ -4607,6 +4721,37 @@ const SQL_MOD_GET = `SELECT d.coll, d.key, d.data, md5(d.data::text) AS data_md5
   FROM appdata.doc d
   WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = 0 AND d.key = $4`;
 
+// The per-app BROWSE ("Moderate this app"): the shared documents of ONE collection of ONE
+// (app, ns), most recently updated first, reported or not, with each one's open-report count.
+// The collection is required: the order then comes from `doc_updated_idx` (app_id, ns, coll,
+// scope_uid, updated_at, key), read backwards, while an all-collections read sorts every shared
+// document of the app. `cond` is a fixed string of extra predicates built in `listByApp` from the
+// filters given (never from input text); their parameters follow $5. The keyset is
+// (updated_at, key), both DESC, so a page never repeats or skips a row. `updated_cursor` is
+// updated_at in microseconds, UTC, so the cursor round-trips exactly (a JS Date would drop the
+// microseconds and could skip a row). $1 app, $2 ns, $3 coll, $4 the report mark name, $5 limit.
+const sqlModBrowse = (cond: string) => `SELECT d.coll, d.key, d.author_uid, d.author_kind,
+    d.created_at, d.updated_at, d.hidden_at, d.hidden_by, d.size_bytes, d.version, d.seq,
+    to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_cursor,
+    (SELECT count(*) FROM appdata.doc_mark rm
+      WHERE rm.app_id = $1 AND rm.ns = $2 AND rm.coll = d.coll AND rm.key = d.key AND rm.name = $4
+        AND (d.reports_dismissed_at IS NULL OR rm.created_at > d.reports_dismissed_at)) AS reports
+  FROM appdata.doc d
+  WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = 0${cond}
+  ORDER BY d.updated_at DESC, d.key DESC
+  LIMIT $5::int`;
+
+/** Where the next browse page starts: the last row's keyset, exclusive. */
+export type ModBrowseCursor = { updatedAt: string; key: string };
+
+/** A browse cursor's timestamp, exactly as `sqlModBrowse` writes it. */
+const MOD_BROWSE_CURSOR_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+
+/** `all`: every shared document; `hidden`: hidden ones only; `visible`: not hidden. */
+export type ModBrowseStatus = 'all' | 'hidden' | 'visible';
+
+export type ModBrowseRow = ReportedDocRow & { cursor: ModBrowseCursor };
+
 // Open reports of one shared document. $1 app, $2 ns, $3 coll, $4 key, $5 the report mark name
 const SQL_MOD_OPEN_REPORTS = `SELECT count(*) AS n FROM appdata.doc_mark rm
   JOIN appdata.doc d ON d.app_id = $1 AND d.ns = $2 AND d.coll = rm.coll AND d.scope_uid = 0 AND d.key = rm.key
@@ -4627,6 +4772,23 @@ const SQL_MOD_HIDE = `UPDATE appdata.doc d SET hidden_at = now(), hidden_by = $5
 // tombstone's presence alone as "deleted". $1 app, $2 ns, $3 coll, $4 key, $5 seq
 const SQL_MOD_UNHIDE = `UPDATE appdata.doc d SET hidden_at = NULL, hidden_by = NULL, seq = $5::bigint
   WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.scope_uid = 0 AND d.key = $4`;
+
+// $1 app, $2 ns, $3 coll, $4 key, $5 moderator, $6 author (null for none)
+const SQL_MOD_CLOSE_KEY = `INSERT INTO appdata.doc_closed AS dc (app_id, ns, coll, key, closed_by, author_uid)
+  VALUES ($1, $2, $3, $4, $5::int, $6::int)
+  ON CONFLICT DO NOTHING`;
+
+// $1 app, $2 ns, $3 coll, $4 key
+const SQL_MOD_RELEASE_KEY = `DELETE FROM appdata.doc_closed dc
+  WHERE dc.app_id = $1 AND dc.ns = $2 AND dc.coll = $3 AND dc.key = $4
+  RETURNING dc.closed_at, dc.closed_by, dc.author_uid`;
+
+// Newest first. $1 app, $2 ns, $3 limit
+const SQL_MOD_LIST_CLOSED = `SELECT dc.coll, dc.key, dc.closed_at, dc.closed_by, dc.author_uid
+  FROM appdata.doc_closed dc
+  WHERE dc.app_id = $1 AND dc.ns = $2
+  ORDER BY dc.closed_at DESC, dc.coll, dc.key
+  LIMIT $3::int`;
 
 // The moderator's lock read: SQL_LOCK_DOC's columns plus `seq`, the revision an action is
 // bound to. $1 app, $2 ns, $3 coll, $4 key
@@ -4768,7 +4930,38 @@ async function deleteLockedSharedDocs(
   return seqs;
 }
 
-function createModeration({ withTx, charge }: ModerationDeps) {
+/** A shared key a moderator deleted, closed to new writes until released. */
+export type ClosedDocKey = {
+  collection: string;
+  key: string;
+  closedAt: Date;
+  closedBy: number;
+  /** The deleted document's author; null for none, or once their account was wiped. */
+  authorUid: number | null;
+};
+
+function toClosedDocKey(coll: string, key: string, row: Record<string, unknown>): ClosedDocKey {
+  return {
+    collection: coll,
+    key,
+    closedAt: new Date(row.closed_at as string | Date),
+    closedBy: Number(row.closed_by),
+    authorUid:
+      row.author_uid === null || row.author_uid === undefined ? null : Number(row.author_uid),
+  };
+}
+
+function assertModeratorUid(moderatorUid: number): void {
+  if (!(Number.isSafeInteger(moderatorUid) && moderatorUid > 0)) {
+    throw new Error('doc-store: malformed moderator id');
+  }
+}
+
+function createModeration({
+  withTx,
+  charge,
+  closedKeys,
+}: ModerationDeps & { closedKeys: ReturnType<typeof optionalRelationProbe> }) {
   /**
    * The first `limit` reported shared documents of ONE app: most reports, then most recently
    * updated, then collection and key (all descending). The caller asks for one more than it
@@ -4777,7 +4970,7 @@ function createModeration({ withTx, charge }: ModerationDeps) {
   async function listReported(
     appId: string,
     ns: string,
-    opts: { status: ModeratedDocStatus; limit: number }
+    opts: { status: ModeratedDocStatus; limit: number; statementTimeoutMs?: number }
   ): Promise<ReportedDocRow[]> {
     if (!Number.isSafeInteger(opts.limit) || opts.limit < 1 || opts.limit > B.listLimitMax + 1) {
       throw invalid(`limit must be 1–${B.listLimitMax + 1}`);
@@ -4792,7 +4985,8 @@ function createModeration({ withTx, charge }: ModerationDeps) {
     const sql = sqlModReported(sqlModOpenReported(statusCond), opts.status !== 'open');
     const rows = await withTx(
       modCtx(appId, ns),
-      async (c) => (await c.query(sql, [appId, ns, REPORT_MARK, opts.limit])).rows
+      async (c) => (await c.query(sql, [appId, ns, REPORT_MARK, opts.limit])).rows,
+      { statementTimeoutMs: opts.statementTimeoutMs }
     );
     return rows.map((r) => ({
       collection: r.coll as string,
@@ -4807,6 +5001,75 @@ function createModeration({ withTx, charge }: ModerationDeps) {
       sizeBytes: Number(r.size_bytes),
       version: Number(r.version),
       revision: Number(r.seq),
+    }));
+  }
+
+  /**
+   * One collection of one app's shared documents, most recently updated first (then key, both
+   * descending), reported or not — the per-app browse. Filters: one author user, and `status`
+   * (all, hidden only, or visible only). Each row carries its keyset; pass the last row's as
+   * `after` for the next page. The caller asks for one more than it shows, to know whether there
+   * is a next page. Private (per-viewer) documents are never listed.
+   */
+  async function listByApp(
+    appId: string,
+    ns: string,
+    opts: {
+      collection: string;
+      authorUid?: number;
+      status: ModBrowseStatus;
+      limit: number;
+      after?: ModBrowseCursor;
+      statementTimeoutMs?: number;
+    }
+  ): Promise<ModBrowseRow[]> {
+    if (!Number.isSafeInteger(opts.limit) || opts.limit < 1 || opts.limit > B.listLimitMax + 1) {
+      throw invalid(`limit must be 1–${B.listLimitMax + 1}`);
+    }
+    if (typeof opts.collection !== 'string' || !B.collectionName.test(opts.collection)) {
+      throw invalid('invalid collection name');
+    }
+    const params: unknown[] = [appId, ns, opts.collection, REPORT_MARK, opts.limit];
+    const next = (v: unknown) => {
+      params.push(v);
+      return `$${params.length}`;
+    };
+    let cond = '';
+    if (opts.authorUid !== undefined) {
+      if (!(Number.isSafeInteger(opts.authorUid) && opts.authorUid > 0)) {
+        throw invalid('invalid author');
+      }
+      cond += ` AND d.author_uid = ${next(opts.authorUid)}::int`;
+    }
+    if (opts.status === 'hidden') cond += ' AND d.hidden_at IS NOT NULL';
+    else if (opts.status === 'visible') cond += ' AND d.hidden_at IS NULL';
+    else if (opts.status !== 'all') throw invalid('invalid status');
+    if (opts.after) {
+      const { updatedAt, key } = opts.after;
+      if (!MOD_BROWSE_CURSOR_TS.test(updatedAt) || !B.key.test(key)) {
+        throw invalid('invalid cursor');
+      }
+      cond += ` AND (d.updated_at, d.key) < (${next(updatedAt)}::timestamptz, ${next(key)}::text)`;
+    }
+    const rows = await withTx(
+      modCtx(appId, ns),
+      async (c) => (await c.query(sqlModBrowse(cond), params)).rows,
+      { statementTimeoutMs: opts.statementTimeoutMs }
+    );
+    return rows.map((r) => ({
+      collection: r.coll as string,
+      key: r.key as string,
+      reports: Number(r.reports),
+      createdAt: new Date(r.created_at as string | Date),
+      updatedAt: new Date(r.updated_at as string | Date),
+      authorKind: r.author_kind as ReportedDocRow['authorKind'],
+      authorUid: r.author_uid === null ? null : Number(r.author_uid),
+      hiddenAt: r.hidden_at ? new Date(r.hidden_at as string | Date) : null,
+      hiddenBy: r.hidden_by === null ? null : Number(r.hidden_by),
+      sizeBytes: Number(r.size_bytes),
+      version: Number(r.version),
+      revision: Number(r.seq),
+      cursor: { updatedAt: r.updated_cursor as string, key: r.key as string },
     }));
   }
 
@@ -4866,9 +5129,7 @@ function createModeration({ withTx, charge }: ModerationDeps) {
     opts: { ifRevision?: number } = {}
   ): Promise<{ changed: boolean; seq: number | null }> {
     assertModTarget(collection, key);
-    if (!(Number.isSafeInteger(moderatorUid) && moderatorUid > 0)) {
-      throw new Error('doc-store: malformed moderator id');
-    }
+    assertModeratorUid(moderatorUid);
     const ctx = modCtx(appId, ns);
     return withTx(ctx, async (c) => {
       const row = (await c.query(SQL_MOD_LOCK, [appId, ns, collection, key])).rows[0];
@@ -4918,16 +5179,19 @@ function createModeration({ withTx, charge }: ModerationDeps) {
    * Hard-delete one shared document, hidden or not: its index rows go with it (FK
    * cascade), its reports are deleted, the app and its author are refunded, and a tombstone
    * takes the next seq — the same accounting as an author delete. A document with no
-   * `author_uid` (app-authored) refunds the app only: no user carries it.
+   * `author_uid` (app-authored) refunds the app only: no user carries it. The key is then
+   * closed (`appdata.doc_closed`, where it exists) until a moderator releases it.
    */
   async function remove(
     appId: string,
     ns: string,
     collection: string,
     key: string,
+    moderatorUid: number,
     opts: { ifRevision?: number } = {}
-  ): Promise<{ deleted: true; sizeBytes: number; seq: number }> {
+  ): Promise<{ deleted: true; sizeBytes: number; seq: number; closed: boolean }> {
     assertModTarget(collection, key);
+    assertModeratorUid(moderatorUid);
     const ctx = modCtx(appId, ns);
     return withTx(ctx, async (c) => {
       const row = (await c.query(SQL_MOD_LOCK, [appId, ns, collection, key])).rows[0];
@@ -4935,11 +5199,63 @@ function createModeration({ withTx, charge }: ModerationDeps) {
       assertModRevision(row, opts.ifRevision);
       const doc = toLockedSharedDoc({ ...row, coll: collection, key });
       const [seq] = await deleteLockedSharedDocs(c, ctx, charge, [doc]);
-      return { deleted: true as const, sizeBytes: doc.sizeBytes, seq };
+      // In the delete's transaction, so a write waiting on the row lock finds the key closed.
+      const closed = await closedKeys.run(c, () =>
+        c.query(SQL_MOD_CLOSE_KEY, [appId, ns, collection, key, moderatorUid, doc.authorUid])
+      );
+      return { deleted: true as const, sizeBytes: doc.sizeBytes, seq, closed: closed !== null };
     });
   }
 
-  return { listReported, get, setHidden, dismissReports, delete: remove };
+  /** The app's closed keys, newest first. Empty where the table does not exist. */
+  async function listClosed(
+    appId: string,
+    ns: string,
+    opts: { limit: number }
+  ): Promise<ClosedDocKey[]> {
+    if (!Number.isSafeInteger(opts.limit) || opts.limit < 1 || opts.limit > B.listLimitMax + 1) {
+      throw invalid(`limit must be 1–${B.listLimitMax + 1}`);
+    }
+    const rows = await withTx(
+      modCtx(appId, ns),
+      async (c) =>
+        (await closedKeys.run(
+          c,
+          async () => (await c.query(SQL_MOD_LIST_CLOSED, [appId, ns, opts.limit])).rows
+        )) ?? []
+    );
+    return rows.map((r) => toClosedDocKey(r.coll as string, r.key as string, r));
+  }
+
+  /** Reopen a closed key: writes may create it again. `not_found` when it is not closed. */
+  async function release(
+    appId: string,
+    ns: string,
+    collection: string,
+    key: string
+  ): Promise<ClosedDocKey> {
+    assertModTarget(collection, key);
+    const row = await withTx(modCtx(appId, ns), async (c) =>
+      closedKeys.run(
+        c,
+        async () =>
+          (await c.query(SQL_MOD_RELEASE_KEY, [appId, ns, collection, key])).rows[0] ?? null
+      )
+    );
+    if (!row) throw new DocStoreError('not_found', 'key is not closed');
+    return toClosedDocKey(collection, key, row);
+  }
+
+  return {
+    listReported,
+    listByApp,
+    get,
+    setHidden,
+    dismissReports,
+    delete: remove,
+    listClosed,
+    release,
+  };
 }
 
 /** A shared document waiting for a rating, as the rater reads it. */

@@ -81,6 +81,30 @@ describe('getImageContestCollectionDetailsHandler', () => {
     expect(result).toEqual({ collectionItems: ITEMS, post: POST });
   });
 
+  it('reads the post as the requesting viewer, and as no one signed out or on a scoped key', async () => {
+    mocks.assertImageVisibleToViewer.mockResolvedValue({ id: IMAGE_ID });
+    await getImageContestCollectionDetailsHandler({ input: { id: IMAGE_ID }, ctx: ctx(VIEWER) });
+    expect(mocks.getPostDetailByImageId).toHaveBeenLastCalledWith({
+      imageId: IMAGE_ID,
+      viewer: { id: VIEWER.id, isModerator: false },
+    });
+
+    await getImageContestCollectionDetailsHandler({ input: { id: IMAGE_ID }, ctx: ctx(null) });
+    expect(mocks.getPostDetailByImageId).toHaveBeenLastCalledWith({
+      imageId: IMAGE_ID,
+      viewer: undefined,
+    });
+
+    await getImageContestCollectionDetailsHandler({
+      input: { id: IMAGE_ID },
+      ctx: { user: VIEWER, apiKeyId: 5, tokenScope: TokenScope.MediaRead } as unknown as HandlerCtx,
+    });
+    expect(mocks.getPostDetailByImageId).toHaveBeenLastCalledWith({
+      imageId: IMAGE_ID,
+      viewer: undefined,
+    });
+  });
+
   it("passes the image's owner to the entry read", async () => {
     mocks.assertImageVisibleToViewer.mockResolvedValue({ id: IMAGE_ID, userId: 321 });
     await getImageContestCollectionDetailsHandler({ input: { id: IMAGE_ID }, ctx: ctx(VIEWER) });
@@ -99,8 +123,6 @@ describe('getImageContestCollectionDetailsHandler', () => {
       id: IMAGE_ID,
       userId: 900,
       isModerator: true,
-      // A moderator sees songs (canSeeSongs).
-      music: true,
       ownerSeesHeld: true,
     });
   });

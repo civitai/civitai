@@ -1,5 +1,5 @@
 import { decodeJwt } from 'jose';
-import { SPOKE_AUTHORIZE_PATH } from './constants';
+import { SPOKE_AUTHORIZE_PATH, spokeSwitchAccountPath } from './constants';
 import {
   deviceCookieNameForSlot,
   expireCookie,
@@ -17,6 +17,13 @@ import {
   safePath,
 } from './first-party-bridge';
 import { hubBaseUrl } from './hub';
+import {
+  clearPickedCookie,
+  FOLLOW_PARAM,
+  followTarget,
+  pickedCookie,
+  pickedCookieName,
+} from './spoke-follow';
 
 // Sign-in handlers for a first-party app on its own host: `GET /api/auth/authorize` and `GET /api/auth/callback`.
 // They write only the host-only slot, which no other host can set; the shared slot belongs to the hub and the main
@@ -35,6 +42,7 @@ export type SpokeSignInEvent =
   | 'cookie-miss-retry'
   | 'loop-terminal'
   | 'exchange-error'
+  | 'follow-declined'
   | 'success';
 
 export interface SpokeSignInOptions {
@@ -167,6 +175,19 @@ export function spokeAuthorize(request: Request, opts: SpokeSignInOptions = {}):
   const jar = parseCookieHeader(request.headers.get('cookie') ?? '');
   const cookieOps: string[] = [];
 
+  // Never a plain sign-in in place of a follow: with the hub signed out, that would show its sign-in page.
+  if (url.searchParams.get(FOLLOW_PARAM) === '1') {
+    const returnUrl = safePath(url.searchParams.get('returnUrl'));
+    const follow = followTarget(jar);
+    if (!follow) return redirect(returnUrl, []);
+    const { location, setCookies } = buildAuthorizeRedirect({
+      selfOrigin: originOf(request, opts),
+      returnUrl,
+      follow,
+    });
+    return redirect(location, setCookies);
+  }
+
   if (jar[POST_LOGIN_MARKER] && !jar[sessionCookieNameForSlot('host')]) {
     const retries = Number.parseInt(jar[LOGIN_RETRY_COOKIE] ?? '', 10) || 0;
     if (retries >= 1) {
@@ -190,6 +211,7 @@ export function spokeAuthorize(request: Request, opts: SpokeSignInOptions = {}):
   const { location, setCookies } = buildAuthorizeRedirect({
     selfOrigin: originOf(request, opts),
     returnUrl: safePath(url.searchParams.get('returnUrl')),
+    prompt: url.searchParams.get('prompt'),
   });
   return redirect(location, [...setCookies, ...cookieOps]);
 }
@@ -216,6 +238,11 @@ export async function spokeCallback(
     clientIp: opts.clientIp,
   });
 
+  // A follow that doesn't land leaves this app as it was.
+  if ('error' in result && result.follow) {
+    opts.onEvent?.('follow-declined', { error: result.error, detail: result.detail });
+    return redirect(result.returnUrl, result.clearCookies);
+  }
   if ('error' in result) {
     opts.onEvent?.('exchange-error', {
       error: result.error,
@@ -223,6 +250,11 @@ export async function spokeCallback(
       cookieCount: Object.keys(jar).length,
     });
     return problemPage(result.clearCookies);
+  }
+  const claims = tokenClaims(result.token);
+  if (result.follow && (claims?.sub !== String(result.follow.f) || claims.impersonatedBy != null)) {
+    opts.onEvent?.('follow-declined', { error: 'account_mismatch' });
+    return redirect(result.returnUrl, result.clearCookies);
   }
   opts.onEvent?.('success');
   return redirect(result.returnUrl, [
@@ -232,8 +264,27 @@ export async function spokeCallback(
       deviceId: result.deviceId,
       requestCookies: jar,
     }),
+    ...pickedCookieOps(result, claims?.sub, jar),
     postLoginMarkerCookie(),
   ]);
+}
+
+function pickedCookieOps(
+  result: { picked?: boolean; follow?: unknown },
+  sub: string | undefined,
+  jar: Record<string, string>
+): string[] {
+  if (result.follow) return [];
+  if (result.picked && sub) return [pickedCookie(sub)];
+  return jar[pickedCookieName()] !== undefined ? [clearPickedCookie()] : [];
+}
+
+function tokenClaims(token: string): { sub?: string; impersonatedBy?: unknown } | undefined {
+  try {
+    return decodeJwt(token);
+  } catch {
+    return undefined;
+  }
 }
 
 /** Where a spoke sends a browser to sign in on its own host, coming back to `returnUrl` (same-origin) after. */
@@ -242,6 +293,17 @@ export function spokeAuthorizeUrl(returnUrl: string): string {
   return `${u.origin}${SPOKE_AUTHORIZE_PATH}?returnUrl=${encodeURIComponent(
     u.pathname + u.search
   )}`;
+}
+
+/** `spokeAuthorizeUrl` with the hub's account chooser. */
+export function spokeSwitchAccountUrl(returnUrl: string): string {
+  const u = new URL(returnUrl);
+  return `${u.origin}${spokeSwitchAccountPath(u.pathname + u.search)}`;
+}
+
+/** The answer to a guard `follow`: off to this app's sign-in, which follows the hub. */
+export function spokeFollowResponse(follow: { redirect: string; setCookies: string[] }): Response {
+  return redirect(follow.redirect, follow.setCookies);
 }
 
 /** The 401 a spoke answers a non-navigation request with when it must sign in again. */

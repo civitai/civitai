@@ -3,6 +3,7 @@ package feed
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -241,5 +242,20 @@ func TestBuildFollowed(t *testing.T) {
 	b = (&ImagesQuery{Limit: 5, BrowsingLevel: 1, ModelVersionID: 60}).Build()
 	if b.CacheTTL != 10*time.Minute || strings.Contains(b.SQL, followedSQL) {
 		t.Fatalf("control: ttl %v, follow clause %v", b.CacheTTL, strings.Contains(b.SQL, followedSQL))
+	}
+}
+
+// Shipped Tree Farm trees are CivitaiOfficial posts, kept out of Followed by decision:
+// the tree clause comes only with CivitaiOfficial in the follow list, binding that id.
+func TestBuildFollowedDropsTrees(t *testing.T) {
+	const treeSQL = `NOT EXISTS (SELECT 1 FROM "EventTree" et WHERE et."imageId" = i.id)`
+	b := (&ImagesQuery{Limit: 5, BrowsingLevel: 1, FollowedUserIDs: []int{6, officialUserID}}).Build()
+	if !strings.Contains(b.SQL, treeSQL) || !slices.Contains(b.Args, any(officialUserID)) {
+		t.Fatalf("following CivitaiOfficial must drop shipped trees: args %v\n%s", b.Args, b.SQL)
+	}
+	// Control: no CivitaiOfficial in the list, no tree clause.
+	b = (&ImagesQuery{Limit: 5, BrowsingLevel: 1, FollowedUserIDs: []int{6}}).Build()
+	if strings.Contains(b.SQL, treeSQL) {
+		t.Fatalf("the tree clause is only for CivitaiOfficial followers:\n%s", b.SQL)
 	}
 }

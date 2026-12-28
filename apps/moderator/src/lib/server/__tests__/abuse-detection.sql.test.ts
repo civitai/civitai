@@ -448,7 +448,7 @@ describe('compiled SQL — column names and shape', () => {
     cannedRows = [];
     await expect(
       service.recordAbuseVerdict({ runId: 4, findingId: 91, verdict: 'tp', verdictBy: 'm' })
-    ).resolves.toEqual({ updated: 0, groupKey: null });
+    ).resolves.toEqual({ updated: 0, groupKey: null, userIds: [] });
     expect(sql).toHaveLength(1);
   });
 

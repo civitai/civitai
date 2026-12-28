@@ -1,0 +1,100 @@
+{
+  "name": "cosmetic-misses",
+  "now": "2026-12-04T10:00:00.000Z",
+  "request": {
+    "input": "{\"json\":{\"imageIds\":[30,31]}}",
+    "viewerId": 7001
+  },
+  "redis": {
+    "packed:caches:cosmetics2:702": {
+      "value": {
+        "id": 702,
+        "debounce": true
+      },
+      "packed": "3gAComlkzQK+qGRlYm91bmNlww=="
+    }
+  },
+  "expect": {
+    "listing": {
+      "sql": "select \"id\", \"targetId\", \"placerId\", \"ownerId\", \"status\", \"amount\", \"free\", \"data\", \"createdAt\" from \"Placement\" where \"surface\" = $1 and \"targetType\" = $2 and \"targetId\" in ($3, $4) and (\"status\" = $5 or (\"status\" = $6 and \"placerId\" = $7) or (\"status\" = $8 and \"ownerId\" = $9)) order by \"createdAt\" asc",
+      "args": [
+        "sticker",
+        "image",
+        30,
+        31,
+        "approved",
+        "pending",
+        7001,
+        "pending",
+        7001
+      ],
+      "rows": [
+        {
+          "id": 301,
+          "targetId": 30,
+          "placerId": 9001,
+          "ownerId": 8001,
+          "status": "approved",
+          "amount": 100,
+          "free": false,
+          "data": "{\"x\": 0.25, \"y\": 0.75, \"flip\": true, \"scale\": 0.18, \"opacity\": 0.8, \"rotation\": 15, \"cosmeticId\": 701}",
+          "createdAt": "2026-12-02T10:00:00.000Z"
+        },
+        {
+          "id": 302,
+          "targetId": 31,
+          "placerId": 9002,
+          "ownerId": 8001,
+          "status": "approved",
+          "amount": 100,
+          "free": false,
+          "data": "{\"x\": 0.25, \"y\": 0.75, \"flip\": true, \"scale\": 0.18, \"opacity\": 0.8, \"rotation\": 15, \"cosmeticId\": 702}",
+          "createdAt": "2026-12-02T10:01:00.000Z"
+        },
+        {
+          "id": 303,
+          "targetId": 31,
+          "placerId": 9003,
+          "ownerId": 8001,
+          "status": "approved",
+          "amount": 100,
+          "free": false,
+          "data": "{\"x\": 0.25, \"y\": 0.75, \"flip\": true, \"scale\": 0.18, \"opacity\": 0.8, \"rotation\": 15, \"cosmeticId\": 703}",
+          "createdAt": "2026-12-02T10:02:00.000Z"
+        }
+      ]
+    },
+    "lookups": {
+      "cosmetics": {
+        "ids": [
+          701,
+          702,
+          703
+        ],
+        "rows": [
+          {
+            "id": 701,
+            "flags": 0
+          },
+          {
+            "id": 702,
+            "flags": 2
+          }
+        ]
+      },
+      "images": {
+        "ids": [
+          31
+        ],
+        "rows": [
+          {
+            "id": 31,
+            "nsfwLevel": 2
+          }
+        ]
+      }
+    },
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"placements\":[{\"id\":301,\"imageId\":30,\"placerId\":9001,\"ownerId\":8001,\"status\":\"approved\",\"amount\":100,\"free\":false,\"placedAt\":\"2026-12-02T10:00:00.000Z\",\"data\":{\"x\":0.25,\"y\":0.75,\"flip\":true,\"scale\":0.18,\"opacity\":0.8,\"rotation\":15,\"cosmeticId\":701,\"comment\":null,\"commentHidden\":null},\"isPending\":false,\"hasComment\":false},{\"id\":303,\"imageId\":31,\"placerId\":9003,\"ownerId\":8001,\"status\":\"approved\",\"amount\":100,\"free\":false,\"placedAt\":\"2026-12-02T10:02:00.000Z\",\"data\":{\"x\":0.25,\"y\":0.75,\"flip\":true,\"scale\":0.18,\"opacity\":0.8,\"rotation\":15,\"cosmeticId\":703,\"comment\":null,\"commentHidden\":null},\"isPending\":false,\"hasComment\":false}],\"counts\":{\"30\":1,\"31\":1}},\"meta\":{\"values\":{\"placements.0.placedAt\":[\"Date\"],\"placements.0.data.comment\":[\"undefined\"],\"placements.0.data.commentHidden\":[\"undefined\"],\"placements.1.placedAt\":[\"Date\"],\"placements.1.data.comment\":[\"undefined\"],\"placements.1.data.commentHidden\":[\"undefined\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"placements\\\":1,\\\"counts\\\":26},[2,19],{\\\"id\\\":3,\\\"imageId\\\":4,\\\"placerId\\\":5,\\\"ownerId\\\":6,\\\"status\\\":7,\\\"amount\\\":8,\\\"free\\\":9,\\\"placedAt\\\":10,\\\"data\\\":11,\\\"isPending\\\":9,\\\"hasComment\\\":9},301,30,9001,8001,\\\"approved\\\",100,false,[\\\"Date\\\",\\\"2026-12-02T10:00:00.000Z\\\"],{\\\"x\\\":12,\\\"y\\\":13,\\\"flip\\\":14,\\\"scale\\\":15,\\\"opacity\\\":16,\\\"rotation\\\":17,\\\"cosmeticId\\\":18,\\\"comment\\\":-1,\\\"commentHidden\\\":-1},0.25,0.75,true,0.18,0.8,15,701,{\\\"id\\\":20,\\\"imageId\\\":21,\\\"placerId\\\":22,\\\"ownerId\\\":6,\\\"status\\\":7,\\\"amount\\\":8,\\\"free\\\":9,\\\"placedAt\\\":23,\\\"data\\\":24,\\\"isPending\\\":9,\\\"hasComment\\\":9},303,31,9003,[\\\"Date\\\",\\\"2026-12-02T10:02:00.000Z\\\"],{\\\"x\\\":12,\\\"y\\\":13,\\\"flip\\\":14,\\\"scale\\\":15,\\\"opacity\\\":16,\\\"rotation\\\":17,\\\"cosmeticId\\\":25,\\\"comment\\\":-1,\\\"commentHidden\\\":-1},703,{\\\"30\\\":27,\\\"31\\\":27},1]\"}}"
+  }
+}

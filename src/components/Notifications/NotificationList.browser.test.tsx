@@ -1,3 +1,5 @@
+import '@mantine/core/styles.layer.css';
+import '~/styles/globals.css';
 import Router from 'next/router';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type * as NotificationThumbnails from '~/components/Notifications/notification-thumbnails';
@@ -9,6 +11,7 @@ vi.mock('~/components/Notifications/notification-thumbnails', async (importOrigi
   useNotificationThumbnails: () => new Map(),
 }));
 
+import { BrowsingModeOverrideCtx } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { NotificationList } from './NotificationList';
 import { IsClientProvider } from '~/providers/IsClientProvider';
 import { renderWithProviders } from '../../../test/component-setup';
@@ -198,5 +201,100 @@ describe('NotificationList link to another host', () => {
     const { open, push } = await clickRow(appealResult(), () => undefined);
     expect(push).toHaveBeenCalledWith('/models/7');
     expect(open).not.toHaveBeenCalled();
+  });
+});
+
+// Policy: civitai/civitai#12164. A row the server sent with its title and rating: the viewer's current level decides whether it shows.
+describe('NotificationList new article from someone you follow', () => {
+  const PG = 1;
+  const R = 4;
+  const TITLE = 'A mature title';
+  const newArticle = {
+    id: 5,
+    type: 'new-article-from-following',
+    category: 'Update',
+    createdAt: new Date('2026-09-10T00:00:00Z'),
+    read: false,
+    details: {
+      articleId: 11,
+      articleTitle: TITLE,
+      articleNsfwLevel: R,
+      username: 'author',
+      articleCategory: null,
+    },
+  } as any;
+
+  const atLevel = (userBrowsingLevel: number) => (
+    <BrowsingModeOverrideCtx.Provider value={{ userBrowsingLevel, blurLevels: 0 }}>
+      <IsClientProvider>
+        <NotificationList items={[newArticle]} searchText="" onItemClick={vi.fn()} />
+      </IsClientProvider>
+    </BrowsingModeOverrideCtx.Provider>
+  );
+
+  test('hides the title below the article’s level and shows it once the level is raised', async () => {
+    const view = await renderWithProviders(atLevel(PG));
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("It's hidden at your current browsing level.");
+    });
+    expect(document.body.textContent).not.toContain(TITLE);
+
+    await view.rerender(atLevel(PG | R));
+    await vi.waitFor(
+      () => {
+        expect(document.body.textContent).toContain(`author published a new article: "${TITLE}"`);
+      },
+      { timeout: 5000 }
+    );
+
+    await view.rerender(atLevel(PG));
+    await vi.waitFor(
+      () => {
+        expect(document.body.textContent).not.toContain(TITLE);
+      },
+      { timeout: 5000 }
+    );
+  });
+});
+
+// Tester report 2026-12-20: a comment preview holding one long unbroken string
+// ("+=========…") pushed the time past the row's right edge.
+describe('NotificationList long unbroken preview', () => {
+  const threadResponse = {
+    id: 6,
+    type: 'new-thread-response',
+    category: 'Comment',
+    createdAt: new Date('2026-09-10T00:00:00Z'),
+    read: false,
+    details: {
+      username: 'replier',
+      threadType: 'article',
+      threadId: 1,
+      threadParentId: 9,
+      commentId: 2,
+      content: '+' + '='.repeat(149),
+    },
+  } as any;
+
+  test('keeps the time inside the row', async () => {
+    renderWithProviders(
+      <IsClientProvider>
+        <div style={{ width: 360 }}>
+          <NotificationList items={[threadResponse]} searchText="" onItemClick={vi.fn()} />
+        </div>
+      </IsClientProvider>
+    );
+    await vi.waitFor(() => {
+      expect(
+        document.body.querySelector('time'),
+        `body: ${document.body.textContent}`
+      ).toBeTruthy();
+    });
+
+    const row = document.body.querySelector('[data-unread]') as HTMLElement;
+    const time = document.body.querySelector('time') as HTMLElement;
+    expect(time.getBoundingClientRect().right).toBeLessThanOrEqual(
+      row.getBoundingClientRect().right
+    );
   });
 });

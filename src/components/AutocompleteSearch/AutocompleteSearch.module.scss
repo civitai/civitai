@@ -76,6 +76,9 @@
     var(--mantine-color-gray-8)
   );
   padding-right: 18px;
+  // Not searchable, so a blinking caret only suggests typing does something.
+  caret-color: transparent;
+  cursor: pointer;
 
   &:not(:focus) {
     border-right-style: none;

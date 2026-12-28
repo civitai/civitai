@@ -9,14 +9,7 @@
     OR EXISTS (SELECT 1 FROM "Image" ti WHERE ti."userId" = m."userId" AND ti."needsReview" = 'csam')
     OR EXISTS (SELECT 1 FROM "Image" ti WHERE ti."userId" = m."userId" AND ti."blockedFor" = 'CSAM')
     OR (m."userId") IN (
-      SELECT ri."userId" FROM (SELECT listed.id FROM (
-    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
-    FROM "CsamReport" lr
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
-    ) le
-  ) listed
-  WHERE listed.id IS NOT NULL) l
+      SELECT ri."userId" FROM (SELECT li."imageId" AS id FROM "CsamReportListedImage" li) l
       JOIN "Image" ri ON ri.id = CASE WHEN l.id ~ '^[0-9]{1,9}$' THEN l.id::int END
     )
   )

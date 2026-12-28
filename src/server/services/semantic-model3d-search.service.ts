@@ -15,6 +15,7 @@ import {
   queryVerdictLevel,
   refusedTextCandidates,
   resolveSemanticBrowsingLevel,
+  searchViewer,
 } from '~/server/services/semantic-query-guard';
 import {
   MAX_HITS_PER_USER,
@@ -25,14 +26,19 @@ import {
   type Hydrate,
   auditedTextCandidates,
   viewerExcludedUserIds,
+  withRelativeScoreCutoff,
 } from '~/server/services/semantic-search-client';
-import { getBrowsingSettingAddons } from '~/server/services/system-cache';
+import { getBlockedBrowsingTags, getBrowsingSettingAddons } from '~/server/services/system-cache';
+import { stripBlockedTagIds } from '~/server/utils/blocked-browsing-tags';
 import { getAllHiddenForUser } from '~/server/services/user-preferences.service';
 import { resolveBrowsingSettingsAddons } from '~/shared/constants/browsing-settings-addons';
 import { Flags } from '~/shared/utils/flags';
 import type { SessionUser } from '~/types/session';
 
 export { MAX_HITS_PER_USER };
+
+// Chosen against production scores in civitai/civitai#12375; re-measure there before changing it.
+const MIN_SCORE_RATIO = 0.8;
 
 type HydratedModel3D = Awaited<ReturnType<typeof getModel3DFeedItemsByIds>>[number];
 
@@ -60,15 +66,18 @@ export async function eligibleModel3DIds(ids: number[], browsingLevel: number) {
 
 export async function searchSemanticModels3D({
   input,
-  user,
+  user: sessionUser,
+  asModerator = false,
   track,
   candidateSource = searchServiceCandidates,
 }: {
   input: SemanticModel3DSearchInput;
   user?: SessionUser;
+  asModerator?: boolean;
   track?: QueryTracker;
   candidateSource?: CandidateSource;
 }) {
+  const user = searchViewer(sessionUser, asModerator);
   const none = {
     items: [] as HydratedModel3D[],
     nextCursor: undefined,
@@ -80,10 +89,18 @@ export async function searchSemanticModels3D({
     user,
     await isNonModClampOn(user)
   );
-  const [hidden, addonData] = await Promise.all([
+  const [hidden, addonData, blockedTags] = await Promise.all([
     getAllHiddenForUser({ userId: user?.id }),
     getBrowsingSettingAddons(),
+    getBlockedBrowsingTags(),
   ]);
+  // As the 3D feed: a tag that cannot be browsed is dropped, and a filter of only such tags is empty.
+  const strip = stripBlockedTagIds(
+    input.tagIds,
+    blockedTags.map((t) => t.id)
+  );
+  if (strip.emptyResult) return none;
+  const tagIds = strip.tagIds;
   const addonsFor = (level: number) =>
     resolveBrowsingSettingsAddons(addonData, level, { isModerator: user?.isModerator });
   let addons = addonsFor(browsingLevel);
@@ -122,7 +139,7 @@ export async function searchSemanticModels3D({
   const excludedTags = new Set(excludedTagIds);
   const filter: CandidateFilter = {
     gate: { kind: 'level', nsfwLevels: Flags.instanceToArray(browsingLevel) },
-    tagIds: input.tagIds,
+    tagIds,
     excludedTagIds,
     excludedUserIds,
   };
@@ -155,7 +172,7 @@ export async function searchSemanticModels3D({
       const model = byId.get(id);
       if (!model || excludedUsers.has(model.userId)) continue;
       if (model.tags.some((tagId) => excludedTags.has(tagId))) continue;
-      if (input.tagIds?.some((tagId) => !model.tags.includes(tagId))) continue;
+      if (tagIds?.some((tagId) => !model.tags.includes(tagId))) continue;
       const count = perUser.get(model.userId) ?? 0;
       if (count >= MAX_HITS_PER_USER) continue;
       perUser.set(model.userId, count + 1);
@@ -166,7 +183,7 @@ export async function searchSemanticModels3D({
   };
 
   const search = auditedTextCandidates({
-    source: candidateSource,
+    source: withRelativeScoreCutoff(candidateSource, MIN_SCORE_RATIO),
     viewer: { isModerator: !!user?.isModerator },
     text: input.query,
     filter,

@@ -15,5 +15,6 @@ export const buildPersonalDataExportsJob = createJob(
   {
     lockExpiration: PERSONAL_DATA_EXPORT_LOCK_SECONDS,
     keepLockOnDisconnect: true,
+    readsCsamReportListings: true,
   }
 );

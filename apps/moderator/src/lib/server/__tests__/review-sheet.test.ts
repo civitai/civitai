@@ -106,6 +106,7 @@ vi.mock('$lib/server/db', async () => {
   return { dbRead: capturingDb([], []), dbWrite: capturingDb([], []) };
 });
 vi.mock('$lib/server/redis', () => ({ getRedis: () => redis, getSysRedis: () => redis }));
+vi.mock('$app/environment', () => ({ building: false, dev: false }));
 vi.mock('$lib/server/auth', () => ({
   guard: { check: guardCheck },
   isRevoked,

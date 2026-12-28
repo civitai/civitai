@@ -32,10 +32,8 @@ const key = (apiKeyType: string | undefined, tokenScope = TokenScope.Full) => ({
   tokenScope,
 });
 
-const allowed: [string, Record<string, unknown>][] = [
-  ['a browser session', {}],
-  ['a full-scope personal API key', key('User')],
-];
+// Managing connected apps needs a browser session.
+const allowed: [string, Record<string, unknown>][] = [['a browser session', {}]];
 
 const refused: [string, Record<string, unknown>][] = [
   ['a full-scope System key', key('System')],
@@ -87,21 +85,47 @@ describe.each(procedures)('oauthConsent.$name credential requirements', (procedu
     );
     expect(dbMock.dbWrite.oauthConsent.findUnique).not.toHaveBeenCalled();
   });
+
+  // A personal API key, Full included, may not raise a connected app's limit or revoke it.
+  it('refuses a full-scope personal API key, pointing at the website', async () => {
+    await expect(procedure.call(createCaller(ctx(key('User'))))).rejects.toThrow(
+      expect.objectContaining({
+        code: 'FORBIDDEN',
+        message:
+          "Personal API keys can't change or revoke connected apps. Sign in on the website to manage them.",
+      })
+    );
+    expect(dbMock.dbWrite.oauthConsent.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('refuses the `civitai login` token', async () => {
+    const cliToken = {
+      apiKeyId: 4,
+      apiKeyType: 'Access',
+      subject: { type: 'oauth', id: 'civitai-cli' },
+      tokenScope: TokenScope.Full | TokenScope.AppBlocksSubmit,
+    };
+    await expect(procedure.call(createCaller(ctx(cliToken)))).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(dbMock.dbWrite.oauthConsent.findUnique).not.toHaveBeenCalled();
+  });
 });
 
 // A spend limit is the user's own money control: a moderator impersonating them changes none.
 describe('oauthConsent.setBuzzLimit while impersonating', () => {
-  it('refuses before reading or writing the consent', async () => {
-    await expect(
-      createCaller(ctx({ impersonatedBy: 5 })).setBuzzLimit({
-        clientId: 'target-client',
-        buzzLimit: null,
-      })
-    ).rejects.toMatchObject({
+  const setLimit = (credential: Record<string, unknown>) =>
+    createCaller(ctx(credential)).setBuzzLimit({ clientId: 'target-client', buzzLimit: null });
+
+  it('refuses before reading or writing the consent; the own session reads it', async () => {
+    await expect(setLimit({ impersonatedBy: 5 })).rejects.toMatchObject({
       code: 'FORBIDDEN',
       message: "Spend limits can't be changed while impersonating",
     });
     expect(dbMock.dbWrite.oauthConsent.findUnique).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.oauthConsent.update).not.toHaveBeenCalled();
+
+    await expect(setLimit({})).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(dbMock.dbWrite.oauthConsent.findUnique).toHaveBeenCalledTimes(1);
   });
 });

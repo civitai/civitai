@@ -1,3 +1,4 @@
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -103,6 +104,13 @@ const ranking =
   };
 
 const MOD = { id: 501, isModerator: true } as SessionUser;
+// A full-scope app token: the account is a moderator, the credential carries no moderator view.
+const APP_TOKEN = {
+  apiKeyId: 9,
+  apiKeyType: 'Access',
+  subject: { type: 'oauth', id: 'client-1' },
+  tokenScope: TokenScope.Full,
+};
 const search = (
   ids: number[],
   {
@@ -110,16 +118,18 @@ const search = (
     user,
     types,
     userId,
+    credential,
   }: {
     browsingLevel?: number;
     user?: SessionUser;
+    credential?: object;
     types?: ('Image' | 'Model')[];
     userId?: number;
   } = {}
 ) =>
   searchSemanticCollections({
     input: { query: 'cats', browsingLevel, types, userId, limit: 10 },
-    ctx: { user, features: {}, req: {} } as never,
+    ctx: { user, features: {}, req: {}, ...credential } as never,
     candidateSource: ranking(ids),
   });
 const shown = (r: { items: { id: number }[] }) => r.items.map((c) => c.id);
@@ -193,6 +203,15 @@ describe('semantic collection search', () => {
     expect(result.items.filter((c) => c.userId === 7)).toHaveLength(MAX_HITS_PER_USER);
     expect(shown(await search([2, 10], { types: ['Image'] }))).toEqual([10]);
     expect(shown(await search([2, 10], { userId: 2 }))).toEqual([2]);
+  });
+
+  it('judges a moderator on a credential without the moderator view as anyone', async () => {
+    h.includesInappropriate.mockReturnValue('minor');
+    await collection(1);
+    expect(shown(await search([1], { user: MOD }))).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(shown(await search([1], { user: MOD, credential: APP_TOKEN }))).toEqual([1]);
+    expect(sent).toHaveLength(1);
   });
 
   it('refuses a refused query before asking the index', async () => {

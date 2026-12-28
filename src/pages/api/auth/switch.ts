@@ -1,6 +1,8 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { createDeviceAccountClient, readDeviceId } from '@civitai/auth';
-import { setSessionCookie } from '~/server/auth/civ-cookie';
+import { cookieDomainForHost, setSessionCookie } from '~/server/auth/civ-cookie';
+import { resolveSelfOrigin } from '~/server/auth/oauth-bridge';
+import { safeInternalPath } from '~/utils/url-helpers';
 import { isAllowedOriginRequest, isJsonRequest } from '~/server/utils/origin-helpers';
 import { isProd } from '~/env/other';
 
@@ -9,6 +11,20 @@ import { isProd } from '~/env/other';
 // authorizes the switch (active session + the target being in THIS device's set and fresh) and returns a fresh
 // civ-token. We set it as the session cookie + roll the device cookie (the hub's Set-Cookie can't cross back).
 const deviceAccounts = createDeviceAccountClient();
+const HUB = (process.env.AUTH_JWT_ISSUER ?? '').replace(/\/+$/, '');
+
+/** On the hub's own site, the browser stops at the hub's /switch/follow so the hub's session switches too. */
+function followUrl(req: NextApiRequest, ticket: string | undefined): string | undefined {
+  if (!ticket || !HUB) return undefined;
+  const site = cookieDomainForHost(req.headers.host);
+  if (!site || site !== cookieDomainForHost(new URL(HUB).host)) return undefined;
+  const selfOrigin = resolveSelfOrigin(req);
+  if (!selfOrigin) return undefined;
+  const url = new URL('/switch/follow', HUB);
+  url.searchParams.set('t', ticket);
+  url.searchParams.set('returnUrl', selfOrigin + safeInternalPath(req.body?.returnPath, '/'));
+  return url.toString();
+}
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'method not allowed' });
@@ -30,5 +46,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     host: req.headers.host,
     requestCookies: req.cookies,
   });
-  return res.status(200).json({ ok: true, userId });
+  const next = followUrl(req, result.followTicket);
+  return res.status(200).json({ ok: true, userId, ...(next && { next }) });
 }

@@ -4,7 +4,8 @@ import { toIndexedVersion, toIndexedVersions } from '~/server/search-index/model
 import { Prisma } from '@prisma/client';
 import { chunk, isEqual } from 'lodash-es';
 import type { TypoTolerance } from 'meilisearch';
-import { allowsDifferentLicenseOnMerges, MODELS_SEARCH_INDEX } from '~/server/common/constants';
+import { MODELS_SEARCH_INDEX } from '~/server/common/constants';
+import { indexedPermissions } from '~/server/search-index/models-index-permissions';
 import { searchClient as client, updateDocs } from '~/server/meilisearch/client';
 import {
   getReportListedHiddenImageIds,
@@ -58,6 +59,7 @@ import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { parseBitwiseBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { Availability, ModelStatus } from '~/shared/utils/prisma/enums';
 import { isDefined } from '~/utils/type-guards';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { modelSearchIndexSelect } from '../selectors/model.selector';
 import { withoutUserImage } from '~/server/search-index/search-index-user';
 import { hasCompleteSfwFace, hoistCoverImage } from '~/shared/utils/model-sfw-face';
@@ -638,13 +640,10 @@ const transformData = async ({ models, tags, cosmetics, images }: PullDataResult
           name: category?.name,
         },
         permissions: {
-          allowNoCredit,
-          allowCommercialUse,
-          allowDerivatives,
-          allowDifferentLicense: allowsDifferentLicenseOnMerges({
-            allowDerivatives,
-            allowDifferentLicense,
-          }),
+          ...indexedPermissions(
+            { allowNoCredit, allowCommercialUse, allowDerivatives, allowDifferentLicense },
+            version.baseModel
+          ),
           minor: modelRecord.minor,
           sfwOnly: modelRecord.sfwOnly,
         },
@@ -662,7 +661,9 @@ const transformData = async ({ models, tags, cosmetics, images }: PullDataResult
               .filter(isDefined)
           ),
         ],
-        hashes: hashes.map((hash) => hash.hash.toLowerCase()),
+        hashes: hashes
+          .filter((hash) => !isWeightsLocked(hash.modelVersion.flags))
+          .map((hash) => hash.hash.toLowerCase()),
         tags:
           tags[model.id]?.tags.map((x) => ({
             id: x.id,

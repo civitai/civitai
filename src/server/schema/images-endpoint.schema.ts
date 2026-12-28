@@ -2,7 +2,7 @@ import * as z from 'zod';
 import { constants, IMAGE_IDS_BATCH_MAX } from '~/server/common/constants';
 import { ImageSort } from '~/server/common/enums';
 import { keysetCursorSchema } from '~/server/schema/base.schema';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 import {
   nsfwBrowsingLevelsFlag,
   NsfwLevelDeprecated,
@@ -18,8 +18,9 @@ import {
   numericString,
 } from '~/utils/zod-helpers';
 
-// The `/api/v1/images` query (src/pages/api/v1/images/index.ts parses `req.query` with it). In its own
-// module so scripts/feed-go-input-schemas.ts can project it without loading the route's handler.
+// The `/api/v1/images` query. The route's Node implementation is deleted (it forwards to the Go feed
+// service); the schema stays as the source scripts/feed-go-input-schemas.ts projects into the Go
+// service's schemas.json, which the Go route reads its query with.
 // TODO merge with getInfiniteImagesSchema
 export const imagesEndpointSchema = z.object({
   limit: numericString(z.number().min(0).max(200)).default(constants.galleryFilterDefaults.limit),
@@ -35,8 +36,8 @@ export const imagesEndpointSchema = z.object({
   //
   // 🔴 Three properties a caller must not assume away:
   //   1. RESULTS ARE A SUBSET. An id the viewer may not see and an id that does
-  //      not exist are BOTH simply absent — deliberately indistinguishable. See
-  //      the note above `handleImagesRequest`.
+  //      not exist are BOTH simply absent — deliberately indistinguishable (a
+  //      disclosure bit: see `BlockGatedImage` in block-gated-images.service.ts).
   //   2. ORDER IS `sort`, NOT REQUEST ORDER. The filter is a SQL
   //      `i."id" = ANY(...)`; re-key by `item.id` client-side.
   //   3. `ids` FORCES THE LEGACY DB PATH (image-search.service.ts). Meili feed
@@ -64,7 +65,7 @@ export const imagesEndpointSchema = z.object({
   tags: commaDelimitedNumberArray().optional(),
   cursor: keysetCursorSchema.optional(),
   type: z.enum(MediaType).optional(),
-  baseModels: commaDelimitedEnumArray([...baseModels]).optional(),
+  baseModels: commaDelimitedEnumArray([...baseModelKeys]).optional(),
   withMeta: booleanString().default(false),
   requiringMeta: booleanString().optional(),
   flatMeta: booleanString().optional(),

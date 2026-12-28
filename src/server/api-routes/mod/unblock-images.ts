@@ -16,7 +16,7 @@ import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import { handleEndpointError, ModEndpoint } from '~/server/utils/endpoint-helpers';
 
 /**
- * GET endpoint to batch update Image.blockedFor to null for images with blockedFor = 'moderated',
+ * POST endpoint to batch update Image.blockedFor to null for images with blockedFor = 'moderated',
  * nsfwLevel not in (0, 32) and ingestion not Blocked, since clearing blockedFor on a Blocked row
  * would leave it Blocked with no reason. An image withheld from the caller is left as it is.
  * Secured for moderators only.
@@ -121,4 +121,4 @@ async function handler(req: NextApiRequest, res: NextApiResponse, user: SessionU
   }
 }
 
-export default ModEndpoint(handler, ['GET']);
+export default ModEndpoint(handler, ['POST']);

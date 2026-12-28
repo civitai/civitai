@@ -156,6 +156,7 @@ describe('runEnforceTokenScope — non-OAuth auth emits nothing and takes the ba
       ctx: {
         tokenScope: TokenScope.Full,
         apiKeyId: 9,
+        apiKeyType: 'User',
         subject: { type: 'apiKey', id: 9 },
         user: { id: 42 },
       },
@@ -211,11 +212,11 @@ describe('runEnforceTokenScope — anyOfScopes admits a token with any one liste
     expect(next).not.toHaveBeenCalled();
   });
 
-  it('records Full for a Full OAuth token when no listed scope matched', async () => {
+  it('refuses a Full OAuth token when the list is empty, with no emit', () => {
     const { next, call } = run(OAUTH_CTX, { anyOfScopes: [] });
-    await call();
-    expect(next).toHaveBeenCalledTimes(1);
-    expect(mockEmit.mock.calls[0][0]).toMatchObject({ scopeBit: TokenScope.Full, statusCode: 200 });
+    expect(call).toThrow(/required scope/i);
+    expect(next).not.toHaveBeenCalled();
+    expect(mockEmit).not.toHaveBeenCalled();
   });
 
   it('passes a Full token and a session request', async () => {
@@ -233,6 +234,106 @@ describe('runEnforceTokenScope — anyOfScopes admits a token with any one liste
       { requiredScope: TokenScope.UserRead, anyOfScopes: ANY_OF }
     );
     expect(call).toThrow(/both requiredScope and anyOfScopes/);
+    expect(next).not.toHaveBeenCalled();
+  });
+});
+
+describe('runEnforceTokenScope — only a session or a Full personal key skips the scope check', () => {
+  type Ctx = Parameters<typeof runEnforceTokenScope>[0]['ctx'];
+  const CLI_OAUTH_MASK = 100777985n;
+  const fullOauth: Ctx = {
+    tokenScope: TokenScope.Full,
+    apiKeyId: 1,
+    apiKeyType: 'Access',
+    subject: { type: 'oauth', id: 'third-party-app' },
+    user: { id: 42 },
+  };
+  const session: Ctx = { tokenScope: TokenScope.Full, user: { id: 42 } };
+  const personalKey: Ctx = {
+    tokenScope: TokenScope.Full,
+    apiKeyId: 9,
+    apiKeyType: 'User',
+    subject: { type: 'apiKey', id: 9 },
+    user: { id: 42 },
+  };
+  const systemKey: Ctx = {
+    tokenScope: TokenScope.Full,
+    apiKeyId: 7,
+    apiKeyType: 'System',
+    subject: { type: 'apiKey', id: 7 },
+    user: { id: 42 },
+  };
+  const run = (ctx: Ctx, meta: Parameters<typeof runEnforceTokenScope>[0]['meta']) => {
+    const next = vi.fn(async () => ({ ok: true }));
+    const call = () => runEnforceTokenScope({ ctx, meta, path: 'blocks.startDevTunnel', next });
+    return { next, call };
+  };
+
+  it.each([
+    ['AppBlocksSubmit', TokenScope.AppBlocksSubmit],
+    ['AppBlocksDevTunnel', TokenScope.AppBlocksDevTunnel],
+  ])('refuses a Full OAuth token on %s, with no emit', (_label, requiredScope) => {
+    const { next, call } = run(fullOauth, { requiredScope });
+    expect(call).toThrow(/required scope/i);
+    expect(next).not.toHaveBeenCalled();
+    expect(mockEmit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the civitai-cli mask', CLI_OAUTH_MASK],
+    ['Full | AppBlocksSubmit', TokenScope.Full | TokenScope.AppBlocksSubmit],
+  ])('passes an OAuth token carrying %s and records one row', async (_label, tokenScope) => {
+    const { next, call } = run(
+      { ...fullOauth, tokenScope },
+      {
+        requiredScope: TokenScope.AppBlocksSubmit,
+      }
+    );
+    await call();
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(mockEmit).toHaveBeenCalledTimes(1);
+    expect(mockEmit.mock.calls[0][0]).toMatchObject({ scopeBit: TokenScope.AppBlocksSubmit });
+  });
+
+  it.each([
+    ['a session', session],
+    ['a Full personal key', personalKey],
+  ])('passes %s on AppBlocksSubmit and AppBlocksDevTunnel, with no emit', async (_label, ctx) => {
+    for (const requiredScope of [TokenScope.AppBlocksSubmit, TokenScope.AppBlocksDevTunnel]) {
+      const { next, call } = run(ctx, { requiredScope });
+      await call();
+      expect(next).toHaveBeenCalledTimes(1);
+    }
+    expect(mockEmit).not.toHaveBeenCalled();
+  });
+
+  it('checks a scoped token whose request carries no key fields', () => {
+    const { next, call } = run(
+      { tokenScope: TokenScope.ModelsRead, user: { id: 42 } },
+      { requiredScope: TokenScope.MediaWrite }
+    );
+    expect(call).toThrow(/required scope/i);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('refuses a Full system key on AppBlocksSubmit', () => {
+    const { next, call } = run(systemKey, { requiredScope: TokenScope.AppBlocksSubmit });
+    expect(call).toThrow(/required scope/i);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('passes a Full OAuth token on an unannotated procedure and on a Full-bit anyOf list', async () => {
+    const unannotated = run(fullOauth, undefined);
+    await unannotated.call();
+    expect(unannotated.next).toHaveBeenCalledTimes(1);
+    const anyOf = run(fullOauth, { anyOfScopes: [TokenScope.UserRead, TokenScope.MediaWrite] });
+    await anyOf.call();
+    expect(anyOf.next).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a Full OAuth token on an anyOf list of opt-in bits only', () => {
+    const { next, call } = run(fullOauth, { anyOfScopes: [TokenScope.AppBlocksSubmit] });
+    expect(call).toThrow(/required scope/i);
     expect(next).not.toHaveBeenCalled();
   });
 });

@@ -109,10 +109,9 @@ export const trainingRouter = router({
     .input(z.object({ triggerWord: z.string().max(200) }))
     // Each answer tests a word against the list, so a person typing needs few and a script gets few.
     .use(
-      rateLimit([
-        { limit: 10, period: 60 },
-        { limit: 100, period: 24 * 60 * 60 },
-      ])
+      rateLimit(
+        usageLimits('training.trigger-word-audits-minute', 'training.trigger-word-audits-daily')
+      )
     )
     .query(async ({ input, ctx }) => {
       const profanity = ctx.features.isGreen
@@ -135,7 +134,7 @@ export const trainingRouter = router({
   getEpochArchive: protectedProcedure
     .meta({ requiredScope: TokenScope.AIServicesRead })
     .input(getTrainingEpochArchiveSchema)
-    .use(rateLimit({ limit: 30, period: 60 }))
+    .use(rateLimit(usageLimits('training.epoch-archive-reads')))
     .mutation(({ input, ctx }) =>
       getTrainingEpochArchive({
         ...input,
@@ -151,7 +150,7 @@ export const trainingRouter = router({
     .meta({ requiredScope: TokenScope.AIServicesRead })
     .input(getTrainingRunStateSchema)
     .use(isFlagProtected('imageTraining'))
-    .use(rateLimit({ limit: 300, period: 60 }))
+    .use(rateLimit(usageLimits('training.run-state-reads')))
     .query(({ input, ctx }) =>
       getTrainingRunState({
         ...input,

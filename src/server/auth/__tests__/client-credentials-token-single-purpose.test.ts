@@ -11,6 +11,8 @@ import type * as KeyGenerator from '~/server/utils/key-generator';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import type { RunnerMintReads } from '@civitai/db-queries/recipe-runner';
 import type { RunnerMintDeps } from '~/server/services/blocks/runner-mint-handler';
+import type { DelegateGrantReads } from '@civitai/db-queries/block-delegate';
+import type { DelegateMintDeps } from '~/server/services/blocks/delegate-mint-handler';
 
 /**
  * A client-credentials token is single-purpose: it is only accepted on the catalog endpoints.
@@ -71,6 +73,10 @@ const CATALOG_TOKEN = 'civitai_catalog';
 const ORDINARY_TOKEN = 'civitai_ordinary';
 /** A recipe-runner token: accepted only where the caller passes `allowRunnerMint`. */
 const RUNNER_TOKEN = 'civitai_runner';
+/** A delegate agent's token: accepted only where the caller passes `allowDelegateMint`. */
+const DELEGATE_TOKEN = 'civitai_delegate';
+/** An opaque key carrying the session-exchange-only bit: no path accepts one. */
+const RATING_TOKEN = 'civitai_rating';
 /** Moderator surfaces take a full-scope personal key, so it is their positive control. */
 const PERSONAL_TOKEN = 'civitai_personal';
 /** Tokens carrying OTHER opt-in bits above `Full`: they are not client-credentials-only. */
@@ -80,6 +86,18 @@ const OPT_IN_TOKENS: Record<string, bigint> = {
 };
 
 function keyRow(token: string) {
+  if (token === DELEGATE_TOKEN) {
+    return {
+      id: 506,
+      userId: OWNER,
+      tokenScope: Number(TokenScope.UserRead),
+      tokenScopeWide: TokenScope.UserRead | TokenScope.BlockDelegate,
+      lastUsedAt: new Date(),
+      buzzLimit: null,
+      clientId: 'lc-agent',
+      type: 'Access',
+    };
+  }
   if (token === RUNNER_TOKEN) {
     // As stored: the runner bit lives only in the wide column.
     return {
@@ -90,6 +108,18 @@ function keyRow(token: string) {
       lastUsedAt: new Date(),
       buzzLimit: null,
       clientId: 'recipe-runner',
+      type: 'Access',
+    };
+  }
+  if (token === RATING_TOKEN) {
+    return {
+      id: 505,
+      userId: OWNER,
+      tokenScope: Number(TokenScope.UserRead),
+      tokenScopeWide: TokenScope.UserRead | TokenScope.ModerationImageRating,
+      lastUsedAt: new Date(),
+      buzzLimit: null,
+      clientId: 'knights',
       type: 'Access',
     };
   }
@@ -181,6 +211,18 @@ describe('getSessionFromBearerToken', () => {
 
   it('still resolves an ordinary OAuth access token (positive control)', async () => {
     expect((await getSessionFromBearerToken(ORDINARY_TOKEN))?.user?.id).toBe(OWNER);
+  });
+});
+
+describe('getSessionFromBearerToken and an opaque key carrying ModerationImageRating', () => {
+  it('resolves it to no session, whatever the caller opts into', async () => {
+    expect(await getSessionFromBearerToken(RATING_TOKEN)).toBeNull();
+    expect(
+      await getSessionFromBearerToken(RATING_TOKEN, {
+        allowClientCredentialsOnly: true,
+        allowRunnerMint: true,
+      })
+    ).toBeNull();
   });
 });
 
@@ -510,5 +552,214 @@ describe('the catalog endpoints', () => {
       clientId: 'game-frame',
       parentListingId: 'apl_GAMES',
     });
+  });
+});
+
+describe('getSessionFromBearerToken and a delegate token', () => {
+  it('resolves it to no session by default, and with only the runner opt-in', async () => {
+    expect(await getSessionFromBearerToken(DELEGATE_TOKEN)).toBeNull();
+    expect(await getSessionFromBearerToken(DELEGATE_TOKEN, { allowRunnerMint: true })).toBeNull();
+  });
+
+  it('resolves it when the caller opts in', async () => {
+    const session = await getSessionFromBearerToken(DELEGATE_TOKEN, { allowDelegateMint: true });
+    expect(session?.user?.id).toBe(OWNER);
+  });
+
+  it('/api/v1/me answers 401 for it and runs no handler', async () => {
+    const { default: me } = await import('~/pages/api/v1/me');
+    const refused = res();
+    await me(req(DELEGATE_TOKEN) as never, refused);
+    expect(refused.statusCode).toBe(401);
+    expect(refused.body).not.toHaveProperty('id');
+  });
+});
+
+describe('the delegate mint path of /api/v1/block-tokens', () => {
+  beforeEach(() => {
+    redisMock.redis.incrBy.mockResolvedValue(1);
+  });
+  const DAY = 86_400_000;
+  const DELEGATE_CLIENT = 'lc-agent';
+  const APP_BLOCK = 'apb_lc';
+  const passingReads = (over: Partial<DelegateGrantReads> = {}): DelegateGrantReads => ({
+    client: async (clientId) =>
+      clientId === DELEGATE_CLIENT
+        ? {
+            userId: SYSTEM_CLIENT_OWNER_ID,
+            isConfidential: true,
+            skipConsent: false,
+            grants: ['authorization_code', 'refresh_token'],
+            accessMode: 'open',
+          }
+        : null,
+    binding: async (clientId) =>
+      clientId === DELEGATE_CLIENT ? { appBlockId: APP_BLOCK, status: 'active' } : null,
+    hasRunnerBinding: async () => false,
+    appBlock: async (id) =>
+      id === APP_BLOCK ? { id, appId: 'app_lc', blockId: 'lc', status: 'approved' } : null,
+    consent: async (userId, clientId) =>
+      userId === OWNER && clientId === DELEGATE_CLIENT
+        ? {
+            offlineGrantedAt: new Date(Date.now() - 2 * DAY),
+            offlineBuzzLimit: 2000,
+            offlineBuzzPeriod: 'week',
+          }
+        : null,
+    capUsed: async () => 100,
+    ...over,
+  });
+  const passingDeps = (over: Partial<DelegateMintDeps> = {}): DelegateMintDeps => ({
+    appBlocksOn: () => true,
+    offlineGrantOn: async () => true,
+    delegateOn: async (userId) => userId === OWNER,
+    reads: async () => passingReads(),
+    appBlockForMint: async (id) =>
+      id === APP_BLOCK
+        ? {
+            // A scope an agent may never hold, beside the three it may.
+            approvedScopes: ['apps:storage', 'ai:write:budgeted', 'user:read:self', 'social:tip'],
+            manifest: { page: { buzzBudgetPerGen: 500 } },
+          }
+        : null,
+    grantedScopes: async () => new Set(['ai:write:budgeted', 'apps:storage', 'social:tip']),
+    viewerLevel: async (userId) => (userId === OWNER ? 1 : 0),
+    ...over,
+  });
+  const mint = async (token: string | null, body: unknown, deps = passingDeps()) => {
+    const { handleDelegateMint } = await import('~/server/services/blocks/delegate-mint-handler');
+    const r = res();
+    const request = {
+      ...req(token ?? ''),
+      method: 'POST',
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+      body,
+    };
+    await handleDelegateMint(request as never, r, deps);
+    return r as typeof r & {
+      body: { reason?: string; token?: string; appBlockId?: string; buzzBudget?: number };
+    };
+  };
+  const body = { delegate: {} };
+  const claimsOf = (token: string) =>
+    JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')) as Record<
+      string,
+      unknown
+    >;
+
+  it('mints a 15-minute token for the bound app: its page instance, the agent scopes the user granted, forced SFW', async () => {
+    const r = await mint(DELEGATE_TOKEN, body);
+    expect(r.statusCode).toBe(200);
+    const claims = claimsOf(r.body.token!);
+    expect(claims).toMatchObject({
+      mintOrigin: 'delegate',
+      delegateClientId: DELEGATE_CLIENT,
+      appBlockId: APP_BLOCK,
+      appId: 'app_lc',
+      blockInstanceId: `page_${APP_BLOCK}`,
+      ctx: { slotId: 'app.page', entityType: 'none' },
+      sub: `user:${OWNER}`,
+      maxBrowsingLevel: FORCED_SFW_CEILING,
+      viewerBrowsingLevel: 1,
+    });
+    // Approved and granted. `social:tip` is approved and granted but never an agent's;
+    // `user:read:self` is approved but this user never granted it.
+    expect(new Set(claims.scopes as string[])).toEqual(
+      new Set(['apps:storage', 'ai:write:budgeted'])
+    );
+    // The manifest's per-call budget, under the cap's headroom (2000 - 100).
+    expect(claims.buzzBudget).toBe(500);
+    expect((claims.exp as number) - (claims.iat as number)).toBe(900);
+  });
+
+  it('takes the smallest of the requested budget, the manifest budget and the headroom', async () => {
+    const asked = await mint(DELEGATE_TOKEN, { delegate: { buzzBudget: 120 } });
+    expect(claimsOf(asked.body.token!).buzzBudget).toBe(120);
+    const tight = await mint(
+      DELEGATE_TOKEN,
+      body,
+      passingDeps({ reads: async () => passingReads({ capUsed: async () => 1970 }) })
+    );
+    expect(claimsOf(tight.body.token!).buzzBudget).toBe(30);
+    const spent = await mint(
+      DELEGATE_TOKEN,
+      body,
+      passingDeps({ reads: async () => passingReads({ capUsed: async () => 2000 }) })
+    );
+    expect([spent.statusCode, spent.body.reason]).toEqual([403, 'cap']);
+  });
+
+  it('refuses a body naming an app: the app comes from the binding alone', async () => {
+    for (const named of [
+      { delegate: { appBlockId: 'apb_other' } },
+      { delegate: {}, appBlockId: 'apb_other' },
+      { delegate: { slug: 'other-app' } },
+    ]) {
+      const r = await mint(DELEGATE_TOKEN, named);
+      expect([r.statusCode, r.body.reason], JSON.stringify(named)).toEqual([400, 'body']);
+    }
+  });
+
+  it('refuses every credential but a delegate client token', async () => {
+    for (const token of [RUNNER_TOKEN, ORDINARY_TOKEN, CATALOG_TOKEN, PERSONAL_TOKEN]) {
+      const r = await mint(token, body);
+      expect([r.statusCode, r.body.reason], token).toEqual([401, 'credential']);
+    }
+    expect((await mint(null, body)).statusCode).toBe(401);
+  });
+
+  it('refuses while any of its flags is off', async () => {
+    for (const [over, reason] of [
+      [{ appBlocksOn: () => false }, 'apps_flag'],
+      [{ offlineGrantOn: async () => false }, 'offline_flag'],
+      [{ delegateOn: async () => false }, 'flag'],
+    ] as const) {
+      const r = await mint(DELEGATE_TOKEN, body, passingDeps(over));
+      expect([r.statusCode, r.body.reason]).toEqual([403, reason]);
+    }
+  });
+
+  it('refuses with the decision reason, and 503 when a read fails', async () => {
+    for (const [over, reason] of [
+      [{ binding: async () => ({ appBlockId: APP_BLOCK, status: 'suspended' }) }, 'binding'],
+      [{ hasRunnerBinding: async () => true }, 'runner_bound'],
+      [{ consent: async () => null }, 'consent'],
+      [
+        {
+          appBlock: async (id: string) => ({
+            id,
+            appId: 'app_lc',
+            blockId: 'lc',
+            status: 'pending',
+          }),
+        },
+        'app_block',
+      ],
+    ] as const) {
+      const r = await mint(
+        DELEGATE_TOKEN,
+        body,
+        passingDeps({ reads: async () => passingReads(over as Partial<DelegateGrantReads>) })
+      );
+      expect([r.statusCode, r.body.reason], reason).toEqual([403, reason]);
+      expect(r.body.token).toBeUndefined();
+    }
+    const down = await mint(
+      DELEGATE_TOKEN,
+      body,
+      passingDeps({
+        reads: async () => passingReads({ consent: () => Promise.reject(new Error('db')) }),
+      })
+    );
+    expect([down.statusCode, down.body.reason]).toEqual([503, 'unavailable']);
+  });
+
+  it('refuses when the user has not let the app spend, and never widens what they granted', async () => {
+    const r = await mint(
+      DELEGATE_TOKEN,
+      body,
+      passingDeps({ grantedScopes: async () => new Set(['apps:storage']) })
+    );
+    expect([r.statusCode, r.body.reason]).toEqual([403, 'app_consent']);
   });
 });

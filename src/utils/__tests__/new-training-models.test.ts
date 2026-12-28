@@ -1,10 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  baseModelById,
-  baseModels,
-  BM,
-  isModelSupported,
-} from '@civitai/shared/basemodel.constants';
+import { baseModelKeys, BM, catalogue, isSupported } from '@civitai/shared/basemodel2';
 import { ModelType } from '~/shared/utils/prisma/enums';
 import { getFeatureFliptKey, type FeatureFlagKey } from '~/server/services/feature-flags.service';
 import {
@@ -29,6 +24,7 @@ import {
 
 const models = [
   ['qwen21', BM.Qwen21, 'image', 'qwen21-training', 32],
+  ['fibo2', BM.Fibo2, 'image', 'fibo2-training', 32],
   ['ming', BM.Ming, 'image', 'ming-training', 32],
   ['yue2', BM.YuE2, 'audio', 'yue2-training', 32],
   ['minimaxh3image', BM.MiniMaxH3Image, 'image', 'minimaxh3-image-training', 16],
@@ -37,8 +33,8 @@ const models = [
 describe.each(models)('%s training identity', (key, id, media, flagKey, networkSize) => {
   it('persists the base-model identity used to publish the trained LoRA', () => {
     const info = trainingModelInfo[key];
-    expect(info.baseModel).toBe(baseModelById.get(id)?.name);
-    expect(isModelSupported(id, 'training', ModelType.LORA)).toBe(true);
+    expect(info.baseModel).toBe(catalogue.baseModel(id).key);
+    expect(isSupported(catalogue.baseModel(id).key, 'training', ModelType.LORA)).toBe(true);
     expect(
       trainingDetailsObj.safeParse({
         baseModel: key,
@@ -110,13 +106,13 @@ describe('YuE2 sample override validation', () => {
 // publish form's base-model select blank.
 describe('trainer base models', () => {
   it.each(Object.entries(trainingModelInfo))('%s writes a published base model', (_, info) => {
-    expect(baseModels).toContain(info.baseModel);
+    expect(baseModelKeys).toContain(info.baseModel);
   });
 
   it.each(MODEL_CARDS.flatMap((card) => card.versions.map((version) => [version.key, version])))(
     'studio %s mirrors a published base model',
     (_, version) => {
-      expect(baseModels).toContain(version.baseModel);
+      expect(baseModelKeys).toContain(version.baseModel);
     }
   );
 });

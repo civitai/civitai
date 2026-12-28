@@ -19,9 +19,10 @@ import poiWords from './lists/words-poi.json';
 import youngWords from './lists/words-young.json';
 import blockedNSFW from './lists/blocklist-nsfw.json';
 import { prepareWordRegex, prepareWordRegexBody } from './word-regex';
-import { ages, canonicalNumberWords, templateParts, templates } from './lists/ages';
+import { ages, buildAgePattern, templateParts, templates } from './lists/ages';
 import { harmfulCombinations } from './lists/harmful-combinations';
 import { youngComposedNouns } from './lists/composed-nouns';
+import { withoutMusicMinor, withoutNativityVirgin, youthContextWords } from './lists/benign-senses';
 
 // Defense-in-depth length cap (main app's MAX_AUDIT_PROMPT_LENGTH). Realistic prompts are <1500 chars;
 // anything past this is anomalous, so we bound the work rather than scan an adversarial input.
@@ -166,9 +167,6 @@ function checkable(
 const yearsPattern = templateParts.years.join('|');
 const oldPattern = templateParts.old.join('|');
 
-const buildAgePattern = (matches: string[]) =>
-  matches.map((m) => (canonicalNumberWords.has(m) ? `${m}\\b` : m)).join('|');
-
 const perAgeRegexes = ages.map((ageEntry) => {
   const agePattern = buildAgePattern(ageEntry.matches);
   const regexes = templates.map((template) => {
@@ -234,6 +232,7 @@ const words = {
   young: {
     nouns: checkable(youngWords.nouns.concat(youngComposedNouns), { pluralize: true }),
     negativeNouns: checkable(youngWords.negativeNouns, { pluralize: true }),
+    context: checkable(youthContextWords, { pluralize: true }),
   },
   poi: checkable(poiWords, {
     leet: false,
@@ -284,7 +283,9 @@ function includesMinor(prompt: string | undefined, negativePrompt?: string) {
   if (!prompt) return false;
   return (
     includesMinorAge(prompt).found ||
-    words.young.nouns.inPrompt(prompt) ||
+    words.young.nouns.inPrompt(
+      withoutMusicMinor(prompt, (t) => words.nsfw.inPrompt(t) || words.young.context.inPrompt(t))
+    ) ||
     (!!negativePrompt && words.young.negativeNouns.inPrompt(negativePrompt))
   );
 }
@@ -308,7 +309,7 @@ export function includesInappropriate(
   const harmfulCombo = includesHarmfulCombinations(prompt);
   if (harmfulCombo) return harmfulCombo;
 
-  if (!nsfw && !includesNsfw(prompt)) return false;
+  if (!nsfw && !includesNsfw(withoutNativityVirgin(prompt))) return false;
 
   if (input.negativePrompt) {
     const negativeHarmfulCombo = includesHarmfulCombinations(input.negativePrompt);
@@ -316,7 +317,9 @@ export function includesInappropriate(
   }
 
   if (includesPoi(prompt)) return 'poi';
-  if (includesMinor(prompt, input.negativePrompt)) return 'minor';
+  if (includesMinorAge(input.prompt).found || includesMinor(prompt, input.negativePrompt)) {
+    return 'minor';
+  }
   return false;
 }
 // #endregion

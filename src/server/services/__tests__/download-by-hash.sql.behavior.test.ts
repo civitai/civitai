@@ -65,7 +65,8 @@ CREATE TABLE "ModelVersion" (
 CREATE TABLE "ModelFile" (
   id int PRIMARY KEY, "modelVersionId" int NOT NULL, "sizeKB" double precision NOT NULL,
   visibility text NOT NULL DEFAULT 'Public', "pickleScanResult" text NOT NULL DEFAULT 'Success',
-  "virusScanResult" text NOT NULL DEFAULT 'Success', type text NOT NULL DEFAULT 'Model'
+  "virusScanResult" text NOT NULL DEFAULT 'Success', type text NOT NULL DEFAULT 'Model',
+  "deletedAt" timestamp(3)
 );
 CREATE TABLE "ModelFileHash" ("fileId" int NOT NULL, type text NOT NULL, hash text NOT NULL);
 CREATE INDEX ON "ModelFileHash" (hash);
@@ -271,6 +272,19 @@ describe('choosing among files that share a hash', () => {
     expect(tried(gate)).toEqual([1, 2, 3]);
   });
 
+  // Unranked, a status sorts at -1 and beats every refusal, so purged training data would win over
+  // the purchase redirect.
+  it('ranks early-access over data-removed over not-found', async () => {
+    await copy(1);
+    await copy(2);
+    await copy(3);
+    const refusals = { 1: 'data-removed', 2: 'early-access', 3: 'not-found' };
+    expect((await pick(fakeGate([], refusals))).fileResult.status).toBe('early-access');
+    expect((await pick(fakeGate([], { ...refusals, 2: 'not-found' }))).fileResult.status).toBe(
+      'data-removed'
+    );
+  });
+
   it('logs a refusal as capped only when copies were left untried', async () => {
     await copy(1);
     await copy(2, { modelStatus: 'Deleted' });
@@ -404,6 +418,17 @@ describe('the pre-filter only drops copies the gate would refuse this caller', (
 
     expect(tried(gate).sort()).toEqual([1, 2, 3]);
   });
+
+  it('never offers anyone a file that was replaced, not even its owner or a moderator', async () => {
+    await copy(1, { ownerId: OWNER, file: { deletedAt: new Date() } });
+    await copy(2, { ownerId: OWNER });
+
+    for (const viewer of [{ id: OWNER }, { id: STRANGER, isModerator: true }, { id: STRANGER }]) {
+      const gate = fakeGate([]);
+      await pick(gate, viewer);
+      expect(tried(gate)).toEqual([2]);
+    }
+  });
 });
 
 describe('copies whose sizes disagree carry a wrong hash', () => {
@@ -450,7 +475,23 @@ describe('taken-down copies are logged, not refused', () => {
     const result = await pick(fakeGate([1]));
 
     expect(result.fileResult).toMatchObject({ status: 'success', fileId: 1 });
-    expect(messages()).toEqual(['served_with_taken_down_copy']);
+    // Only these top-level keys reach the prod Axiom dataset; anything else must sit in `payload`.
+    expect(logs()).toEqual([
+      {
+        name: 'download-by-hash',
+        type: 'info',
+        message: 'served_with_taken_down_copy',
+        payload: expect.objectContaining({
+          hash: HASH,
+          urlKind: 'sha256',
+          groupSize: 3,
+          liveCount: 1,
+          servedFileId: 1,
+          takenDownFileIds: expect.arrayContaining([2, 3]),
+          sizeMismatch: true,
+        }),
+      },
+    ]);
   });
 
   it.each([
@@ -537,6 +578,7 @@ describe('a provider token holder', () => {
     ['a failed pickle scan', { scan: 'Danger' }],
     ['a failed virus scan', { file: { virusScanResult: 'Danger' } }],
     ['a training dataset', { file: { type: 'Training Data' } }],
+    ['a replaced file', { file: { deletedAt: new Date() } }],
   ] as [string, Copy][])('is never offered a copy on %s', async (_, excluded) => {
     await copy(1, excluded);
     await copy(2);
@@ -592,9 +634,11 @@ describe('a provider token holder', () => {
     expect(logs()).toContainEqual(
       expect.objectContaining({
         message: 'served_with_taken_down_copy',
-        urlKind: 'sha256',
-        provider: 'RunPods',
-        servedFileId: 2,
+        payload: expect.objectContaining({
+          urlKind: 'sha256',
+          provider: 'RunPods',
+          servedFileId: 2,
+        }),
       })
     );
   });

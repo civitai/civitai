@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 
 /**
  * The folder rules that run in Node: who may write a folder and what it may hold, which rows a
@@ -13,12 +14,14 @@ const { assertFolderWriteAllowed, earnsCollectCredit, onlyFolders } = await impo
 const { setFolderRows, getProfileFolders } = await import(
   '~/server/services/profile-folders.service'
 );
+const { userFolderCountCache } = await import('~/server/redis/caches');
 
 const OWNER = 5;
 const STRANGER = 6;
 type CollectionRow = { id: number; userId: number; mode: string | null; read: string };
 let collections: CollectionRow[];
 let models: { id: number; userId: number }[];
+let posts: { id: number; userId: number }[];
 let folderRows: unknown;
 
 const matches = (row: Record<string, unknown>, where: Record<string, unknown> = {}) =>
@@ -44,6 +47,10 @@ beforeEach(() => {
     { id: 1, userId: OWNER },
     { id: 2, userId: STRANGER },
   ];
+  posts = [
+    { id: 3, userId: OWNER },
+    { id: 4, userId: STRANGER },
+  ];
   folderRows = null;
   const findCollections = async ({ where }: { where: Record<string, unknown> }) =>
     collections
@@ -56,6 +63,8 @@ beforeEach(() => {
   );
   dbMock.dbWrite.model.findMany.mockImplementation((async ({ where }: never) =>
     models.filter((m) => matches(m, where))) as never);
+  dbMock.dbWrite.post.findMany.mockImplementation((async ({ where }: never) =>
+    posts.filter((p) => matches(p, where))) as never);
   dbMock.dbRead.userProfile.findUnique.mockImplementation((async () => ({ folderRows })) as never);
   dbMock.dbWrite.userProfile.update.mockImplementation((async ({ data }: never) => {
     folderRows = (data as { folderRows: unknown }).folderRows;
@@ -94,15 +103,29 @@ describe('assertFolderWriteAllowed', () => {
     ).rejects.toThrow();
   });
 
-  it('refuses posts and 3D models in a folder', async () => {
+  const addPosts = (ids: number[]) =>
+    assertFolderWriteAllowed({
+      collectionIds: [10],
+      userId: OWNER,
+      access,
+      items: { type: 'Post', ids },
+    });
+
+  it("files the owner's own post, and refuses someone else's", async () => {
+    await expect(addPosts([3])).resolves.toBeUndefined();
+    await expect(addPosts([4])).rejects.toThrow(/owner's own content/);
+    await expect(addPosts([3, 4])).rejects.toThrow(/owner's own content/);
+  });
+
+  it('refuses 3D models in a folder', async () => {
     await expect(
       assertFolderWriteAllowed({
         collectionIds: [10],
         userId: OWNER,
         access,
-        items: { type: 'Post', ids: [1] },
+        items: { type: 'Model3D', ids: [1] },
       })
-    ).rejects.toThrow(/models, images and articles/);
+    ).rejects.toThrow(/models, images, articles and posts/);
   });
 });
 
@@ -143,6 +166,23 @@ describe('setFolderRows', () => {
     expect(folderRows).toEqual([row([10, 11])]);
   });
 
+  it('refreshes the Folders tab count, which hiding a folder moves', async () => {
+    installFakeCacheRedis();
+    let visibleFolders = 2;
+    const countQuery = (async () => [{ id: OWNER, folderCount: visibleFolders }]) as never;
+    dbMock.dbRead.$queryRaw.mockImplementation(countQuery);
+    dbMock.dbWrite.$queryRaw.mockImplementation(countQuery);
+    const cachedCount = async () => (await userFolderCountCache.fetch([OWNER]))[OWNER]?.folderCount;
+    expect(await cachedCount()).toBe(2);
+
+    visibleFolders = 1;
+    await setFolderRows({
+      userId: OWNER,
+      rows: [{ ...row([10]), folders: [{ id: 10 }, { id: 11, hidden: true }] }],
+    });
+    expect(await cachedCount()).toBe(1);
+  });
+
   it('refuses a save over rows that changed since the editor opened', async () => {
     dbMock.dbWrite.userProfile.updateMany.mockResolvedValue({ count: 0 } as never);
     await expect(
@@ -181,7 +221,7 @@ describe('getProfileFolders', () => {
       ids.map((id) => [
         id,
         {
-          counts: { Model: 1, Image: 0, Article: 0, total: 1 },
+          counts: { Model: 1, Image: 0, Article: 0, Post: 0, total: 1 },
           preview: [{ type: 'Model' as const, id: seesAll ? 2 : 1 }],
         },
       ])

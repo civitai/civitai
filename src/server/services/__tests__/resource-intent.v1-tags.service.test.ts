@@ -296,6 +296,17 @@ describe('cache key', () => {
     expect(v1).not.toBe(resourceIntentCacheKey({ ...base, poolMerge: { snapshot: SNAPSHOT_SHA } }));
   });
 
+  it("names the list for the request's host and keys each host apart", async () => {
+    const keys: string[] = [];
+    for (const site of ['com', 'red'] as const) {
+      mockStage1();
+      await getResourceIntent({ prompt: PROMPT, baseModel: 'SDXL 1.0' }, { ...V1, site });
+      keys.push(redisMock.redis.packed.set.mock.calls.at(-1)![0] as string);
+      expect(mockGetResourceData.mock.calls.at(-1)![1]).toMatchObject({ site });
+    }
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
   it("the service keys on the held snapshot's hash and the code's tags spec hash", async () => {
     mockStage1();
     await getResourceIntent({ prompt: PROMPT, baseModel: 'SDXL 1.0' }, V1);

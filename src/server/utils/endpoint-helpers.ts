@@ -14,6 +14,12 @@ import { checkNotUpToDate } from '~/server/db/db-helpers';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
+import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
+import {
+  API_KEY_AUTH_THROTTLED_MESSAGE,
+  requestApiKeyAuthRefusal,
+} from '~/server/auth/api-key-auth-throttle';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import {
   applySessionScope,
   INSUFFICIENT_SCOPE_MESSAGE,
@@ -37,8 +43,10 @@ import { isConfiguredSecret } from '~/server/utils/configured-secret';
 import { timingSafeEqualStrings } from '~/server/utils/timing-safe-equal';
 import {
   matchProbeToken,
+  matchScopedWebhookToken,
   matchWebhookToken,
   type TokenMatchSlot,
+  type WebhookTokenScope,
 } from '~/server/utils/webhook-token';
 import {
   recordAdminEndpointAudit,
@@ -46,6 +54,7 @@ import {
   type AdminAuditOutcome,
 } from '~/server/utils/admin-endpoint-audit';
 import { recordWebhookTokenMatch } from '~/server/prom/webhook-token.metrics';
+import { recordPrivilegedRouteRejection } from '~/server/auth/privileged-route-rejections';
 import { distinctAdminToken, type AdminEndpointTokenName } from '~/server/utils/admin-token';
 import { requestCarriesQueryToken } from '~/server/utils/request-query-token';
 import { requireFullScopeSession } from '~/server/utils/require-full-scope-session';
@@ -56,7 +65,7 @@ import {
   REST_ERROR_CODE,
   restErrorBody,
 } from '~/server/utils/rest-error-envelope';
-import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
+import { rateLimitMetaFor, rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
 
 /**
@@ -311,6 +320,9 @@ function withApiMetrics(
 ) {
   return withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     instrumentApiResponse(req, res);
+    // An API key from a source throttled for repeated failed key authentication is refused here,
+    // before any wrapper or handler looks it up (api-key-auth-throttle.ts; enforce mode only).
+    if (await refuseThrottledApiKeyRequest(req, res)) return;
     // `await` without returning so this closure is Promise<void> — withAxiom's
     // AxiomApiHandler overload requires that, and withAxiom already discards a
     // handler's return value (same shape the 6 wrappers below rely on).
@@ -360,6 +372,7 @@ export function TokenSecuredEndpoint(
     const bearerOk = timingSafeEqualStrings(token, bearer);
     const queryOk = timingSafeEqualStrings(token, queryToken);
     if (header !== undefined ? !headerOk : !bearerOk && !queryOk) {
+      recordPrivilegedRouteRejection(req, 401);
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
@@ -409,6 +422,7 @@ export function HeaderTokenSecuredEndpoint(
 
     const presented = req.headers['x-admin-token'];
     if (typeof presented !== 'string' || !timingSafeEqualStrings(token, presented)) {
+      recordPrivilegedRouteRejection(req, 401);
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
@@ -450,6 +464,7 @@ export function AdminTokenEndpoint(
         return;
       }
       if (typeof adminHeader !== 'string' || !timingSafeEqualStrings(token, adminHeader)) {
+        recordPrivilegedRouteRejection(req, 401);
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
@@ -481,12 +496,15 @@ export function JobEndpoint(
 /**
  * `TokenSecuredEndpoint` for the webhook token, also accepting `WEBHOOK_TOKEN_PREVIOUS` when that
  * is set. Only `WEBHOOK_TOKEN` decides whether the endpoint is configured.
+ *
+ * `scopes` also accepts those scopes' least-privilege tokens (`WEBHOOK_TOKEN_SCOPES` in
+ * ~/server/utils/webhook-token, which declares the routes each scope may name).
  */
 export function WebhookEndpoint(
   handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>,
-  options: { audit?: string } = {}
+  options: { audit?: string; scopes?: readonly WebhookTokenScope[] } = {}
 ) {
-  return webhookTokenEndpoint(handler, false, options.audit);
+  return webhookTokenEndpoint(handler, false, options.audit, options.scopes ?? []);
 }
 
 /**
@@ -503,7 +521,8 @@ export function ProbeEndpoint(
 function webhookTokenEndpoint(
   handler: (req: AxiomAPIRequest, res: NextApiResponse) => Promise<void>,
   acceptProbeToken: boolean,
-  audit?: string
+  audit?: string,
+  scopes: readonly WebhookTokenScope[] = []
 ) {
   return withApiMetrics(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     const startedAt = Date.now();
@@ -523,13 +542,18 @@ function webhookTokenEndpoint(
         ...(queryToken !== undefined ? ['query' as const] : []),
       ];
       // Same rule as `TokenSecuredEndpoint`: a present `x-webhook-token` is the only credential read.
+      // A scoped token is never read from `?token=`.
       slot =
         header !== undefined
-          ? matchWebhookToken(header)
+          ? matchWebhookToken(header) ?? matchScopedWebhookToken(header, scopes)
           : matchWebhookToken(bearer) ??
             matchWebhookToken(queryToken) ??
-            (acceptProbeToken ? matchProbeToken(bearer) ?? matchProbeToken(queryToken) : undefined);
+            (acceptProbeToken
+              ? matchProbeToken(bearer) ?? matchProbeToken(queryToken)
+              : undefined) ??
+            matchScopedWebhookToken(bearer, scopes);
       if (!slot) {
+        recordPrivilegedRouteRejection(req, 401);
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
@@ -743,6 +767,7 @@ export function PublicEndpoint(
     // client still got its 200, at the cost of a thrown exception per preflight.
     // A preflight carries no body, so it needs no cache directive at all.
     if (addCorsHeaders(req, res, allowedMethods)) return;
+    if (await refusePreviewApiRequest(req, res)) return;
 
     // 🔴 `public, s-maxage` is a claim that ANY caller may be served this exact
     // body. Several routes on this wrapper resolve the session themselves and
@@ -794,6 +819,7 @@ export function AuthedEndpoint(
 
     if (!req.method || !allowedMethods.includes(req.method))
       return res.status(405).json({ error: 'Method not allowed' });
+    if (await refusePreviewApiRequest(req, res)) return;
 
     // allowBanned uses are pinned by authed-endpoint-ban-gate.test.ts.
     const session = allowBanned
@@ -852,6 +878,7 @@ export function MixedAuthEndpoint(
     // Below the preflight: an OPTIONS is never in `allowedMethods`, and a 405 fails it.
     if (!req.method || !allowedMethods.includes(req.method))
       return res.status(405).json({ error: 'Method not allowed' });
+    if (await refusePreviewApiRequest(req, res)) return;
 
     if (credentialed || requestVerifiedCrawler(req) !== null)
       res.setHeader('Cache-Control', PRIVATE_CACHE_CONTROL);
@@ -895,11 +922,16 @@ export function PartnerEndpoint(
     if (!req.method || !allowedMethods.includes(req.method))
       return res.status(405).json({ error: 'Method not allowed' });
 
-    if (!req.query.token || Array.isArray(req.query.token))
+    if (!req.query.token || Array.isArray(req.query.token)) {
+      recordPrivilegedRouteRejection(req, 401);
       return res.status(401).json({ error: 'Unauthorized' });
+    }
     const token = generateSecretHash(req.query.token);
     const partner = await dbRead.partner.findUnique({ where: { token } });
-    if (!partner) return res.status(401).json({ error: 'Unauthorized', message: 'Bad token' });
+    if (!partner) {
+      recordPrivilegedRouteRejection(req, 401);
+      return res.status(401).json({ error: 'Unauthorized', message: 'Bad token' });
+    }
 
     await handler(req, res, partner);
   });
@@ -918,13 +950,44 @@ export function ModEndpoint(
       return res.status(405).json({ error: 'Method not allowed' });
     }
 
-    const session = await getServerAuthSession({ req, res });
-    if (!session || !session.user?.isModerator || !!session.user.bannedAt)
+    // `defer`: the moderator flag as the credential's user holds it, so a moderator's scoped key gets
+    // the full-session 403 below rather than a 401. Only a full credential gets past it.
+    const session = await getServerAuthSession({ req, res, scope: 'defer' });
+    // An impersonated session's user is the impersonated account: it acts as them, never as a moderator.
+    if (session?.impersonatedBy != null) {
+      recordPrivilegedRouteRejection(req, 403);
+      return res.status(403).json({ error: ACTION_UNAVAILABLE_WHILE_IMPERSONATING });
+    }
+    if (!session || !session.user?.isModerator || !!session.user.bannedAt) {
+      recordPrivilegedRouteRejection(req, 401);
       return res.status(401).json({ error: 'Unauthorized' });
-    if (!requireFullScopeSession(req, res)) return;
+    }
+    if (!requireFullScopeSession(req, res)) {
+      recordPrivilegedRouteRejection(req, 403);
+      return;
+    }
 
     await handler(req, res, session.user);
   });
+}
+
+/**
+ * Answers 429 with `Retry-After` and returns true when the request presents an API key from a source
+ * throttled for repeated failed key authentication (`api-key-auth-throttle` enforcing); false
+ * otherwise, including on any failure to decide (fail open).
+ */
+export async function refuseThrottledApiKeyRequest(
+  req: NextApiRequest,
+  res: NextApiResponse
+): Promise<boolean> {
+  const refusal = await requestApiKeyAuthRefusal(req);
+  if (!refusal || res.headersSent) return false;
+  sendRestRateLimited(
+    res,
+    API_KEY_AUTH_THROTTLED_MESSAGE,
+    rateLimitMetaFor(refusal.retryAfterSeconds)
+  );
+  return true;
 }
 
 /**
@@ -1079,7 +1142,7 @@ export function OrchestratorEndpoint(
   requiredScope: bigint
 ) {
   const scoped = async (req: AxiomAPIRequest, res: NextApiResponse, user: SessionUser) => {
-    // Same rule as tRPC's enforceTokenScope: a cookie session and a full-scope key pass.
+    // A cookie session and any full-scope credential pass; any other must carry requiredScope.
     const credential = getRequestCredential(req);
     if (
       credential.tokenScope !== TokenScope.Full &&

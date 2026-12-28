@@ -1,7 +1,8 @@
 /**
  * Whether a moderator acted on a model, as SQL over the "Model" row aliased `m`. Read by the creator
- * score (`update-user-score.ts`) and the old-drafts keep rule (`draft-keep.ts`). Plain strings with no
- * parameters, so either a tagged template or a string query can use them.
+ * score (`update-user-score.ts`), the old-drafts keep rule (`draft-keep.ts`) and the 3D model
+ * owner-republish guard (`model3d.service.ts`). Plain strings with no parameters, so either a tagged
+ * template or a string query can use them.
  */
 
 const alias = (m: string) => {
@@ -34,3 +35,17 @@ export function moderatorActedBeforeDeleteSql(model: string): string {
     ELSE ${m}.meta ? 'unpublishedReason' OR ${unpublishedByOtherSql(m)}
   END)`;
 }
+
+/** The `meta` a ban stamps on the content it unpublishes: models and 3D models. */
+export const bannedUserUnpublishMeta = ({
+  actorId,
+  unpublishedAt,
+}: {
+  actorId: number;
+  unpublishedAt: string;
+}) => ({
+  unpublishedReason: 'other',
+  customMessage: 'User banned',
+  unpublishedAt,
+  unpublishedBy: actorId,
+});

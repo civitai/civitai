@@ -1,0 +1,43 @@
+{
+  "name": "cosmetic-shop-empty-green",
+  "description": "A system CosmeticShop block on the green host whose section has nothing to show: the entry is what getHomeBlockCached stores for a null build, `{ ...(null || {}), ...homeBlock, metadata }` (the row and its metadata, no cosmeticShopSection). Keyed by the section id (23), not the row id.",
+  "request": {
+    "host": "green.example.test",
+    "input": "{\"json\":{\"id\":107}}"
+  },
+  "db": {
+    "homeBlock": {
+      "id": 107,
+      "metadata": "{\"title\": \"Shop\", \"cosmeticShopSection\": {\"id\": 23, \"maxItems\": 6}}",
+      "type": "CosmeticShop",
+      "userId": -1,
+      "sourceId": null
+    }
+  },
+  "redis": {
+    "key": "packed:home-blocks:CosmeticShop:23:green",
+    "packed": "3gAFomlka6htZXRhZGF0Yd4AAqV0aXRsZaRTaG9ws2Nvc21ldGljU2hvcFNlY3Rpb27eAAKiaWQXqG1heEl0ZW1zBqR0eXBlrENvc21ldGljU2hvcKZ1c2VySWT/qHNvdXJjZUlkwA==",
+    "value": {
+      "id": 107,
+      "metadata": {
+        "title": "Shop",
+        "cosmeticShopSection": {
+          "id": 23,
+          "maxItems": 6
+        }
+      },
+      "type": "CosmeticShop",
+      "userId": -1,
+      "sourceId": null
+    }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "cache-control": "public, max-age=60, s-maxage=60, stale-while-revalidate=30",
+      "content-type": "application/json",
+      "vary": "trpc-accept, accept"
+    },
+    "body": "{\"result\":{\"data\":{\"json\":{\"id\":107,\"metadata\":{\"title\":\"Shop\",\"cosmeticShopSection\":{\"id\":23,\"maxItems\":6}},\"type\":\"CosmeticShop\",\"userId\":-1,\"sourceId\":null}}}}"
+  }
+}

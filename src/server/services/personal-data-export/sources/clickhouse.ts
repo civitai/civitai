@@ -113,6 +113,7 @@ export const USER_JOB_TYPES: ReadonlySet<string> = new Set(
     'BooguImageComfy',
     'FaceFixComfy',
     'Fibo2Comfy',
+    'Fibo2UpscalerComfy',
     'Flux2DevComfy',
     'Flux2KleinComfy',
     'Flux2KleinKvComfy',
@@ -169,6 +170,7 @@ export const USER_JOB_TYPES: ReadonlySet<string> = new Set(
     'falMaiImage27',
     'falMeshyModel',
     'falMuseImage',
+    'falMuseImage2',
     'falTripoModel',
     'flux1Kontext',
     'flux3VideoGen',
@@ -181,6 +183,7 @@ export const USER_JOB_TYPES: ReadonlySet<string> = new Set(
     'kling',
     'kling-v3',
     'kling-v4',
+    'kling-v4.5-preview',
     'krea3Image',
     'minimax',
     'minimax-h3-video',
@@ -189,8 +192,10 @@ export const USER_JOB_TYPES: ReadonlySet<string> = new Set(
     'minimaxGptImage25',
     'minimaxGptImage25Edit',
     'minimaxSeedanceVideo',
+    'muse-v2',
     'openrouter-video',
     'runwareWanVideo',
+    'seedance-video',
     'vidu',
     // Training.
     'AIToolkitTrainingEpoch',
@@ -305,6 +310,13 @@ export const CH_TABLES: ChTable[] = [
     description: 'Generation requests of yours that were blocked: the prompt and when.',
     keep: /^(time|createdAt|date|prompt|negativePrompt)$/,
     add: { blocked: true },
+  },
+  {
+    file: 'data/clickhouse/tree-farm-auto-hang.jsonl',
+    table: 'default.treeFarmAutoHangEvents',
+    where: 'userId = {uid:Int64}',
+    description:
+      'Tree Farm ornaments Civchan hung or could not hang for you, and when you turned her on or off.',
   },
 ];
 

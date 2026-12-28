@@ -8,6 +8,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { freshPglite } from '../../../test/pglite';
 import { executableSchemaSql, pgliteDialect } from './abuse-detection-pglite.harness';
 import { INQUISITOR_IMAGE_SCHEMA } from '../knights/__tests__/inquisitor-schema';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * The probe's submit path against real tables: the main database's "Image" (cut to the columns the
@@ -80,12 +81,13 @@ const PROBE_DDL = executableSchemaSql(
 
 // The tables the eligibility read and the relabel exclusion touch: the shared withhold rule's, plus
 // the report tables that exclusion reads.
-const MAIN_DDL = `${INQUISITOR_IMAGE_SCHEMA}
+const MAIN_DDL =
+  `${INQUISITOR_IMAGE_SCHEMA}
 ALTER TABLE "CsamReport" ALTER COLUMN images SET DEFAULT '[]';
 CREATE TABLE "Report" (id int PRIMARY KEY, reason text NOT NULL, status text, details jsonb, "userId" int);
 CREATE TABLE "ImageReport" ("reportId" int NOT NULL, "imageId" int NOT NULL);
 CREATE TABLE "UserReport" ("reportId" int NOT NULL, "userId" int NOT NULL);
-`;
+` + csamReportListingSql();
 
 let mainPg: PGlite;
 let probePg: PGlite;
@@ -101,7 +103,9 @@ beforeAll(async () => {
 }, 60_000);
 
 beforeEach(async () => {
-  await mainPg.exec('TRUNCATE "Image", "Report", "ImageReport", "UserReport", "CsamReport"');
+  await mainPg.exec(
+    'TRUNCATE "Image", "Report", "ImageReport", "UserReport", "CsamReport", "CsamReportListedImage"'
+  );
   await probePg.exec('TRUNCATE image_scan_probe_run RESTART IDENTITY');
   h.submits = [];
   h.nextIds = [];
@@ -231,7 +235,10 @@ describe('runProbe: images it refuses, with no reason given', () => {
     h.nextIds = ['0-wf-1'];
     const result = await runProbe(MODERATOR, [990100014, imageId]);
     expect(result).toMatchObject({ ok: true, submitted: 1, refused: [imageId] });
-    expect((await rows()).map((r) => r.image_id)).toEqual([990100014]);
+    expect((await rows()).map((r) => [r.image_id, r.status])).toEqual([
+      [990100014, 'submitted'],
+      [imageId, 'refused'],
+    ]);
   });
 
   it('refuses a video, an absolute url and a missing image the same way', async () => {
@@ -242,7 +249,49 @@ describe('runProbe: images it refuses, with no reason given', () => {
       refused: [990100019, 990100020, 123],
     });
     expect(h.submits).toHaveLength(0);
-    expect(await rows()).toEqual([]);
+    expect((await rows()).map((r) => [r.image_id, r.status])).toEqual([
+      [990100019, 'refused'],
+      [990100020, 'refused'],
+      [123, 'refused'],
+    ]);
+  });
+
+  it('submits the clean image when the refused one comes first', async () => {
+    h.nextIds = ['0-wf-1'];
+    expect(await runProbe(MODERATOR, [990100016, 990100014])).toEqual({
+      ok: true,
+      submitted: 1,
+      failed: 0,
+      stopped: false,
+      refused: [990100016],
+    });
+    expect(h.submits).toHaveLength(1);
+  });
+
+  // A refused id is recorded and costs a slot like a sent one, so learning a refusal is never free.
+  it('counts a fully refused paste toward the limits, and it does not hold the next batch', async () => {
+    await probePg.exec(`INSERT INTO image_scan_probe_run (moderator_id, image_id, status, workflow_id, workflow_status)
+      SELECT ${MODERATOR}, g, 'submitted', '0-x' || g, 'succeeded' FROM generate_series(1, 96) g`);
+    expect(await runProbe(MODERATOR, [990100016, 990100017, 123])).toMatchObject({
+      ok: false,
+      reason: 'nothing-eligible',
+    });
+    expect((await rows()).filter((r) => r.status === 'refused')).toHaveLength(3);
+    const { inFlightRuns, recentOwnRuns } = await import('../scan-probe/runs');
+    expect(await inFlightRuns(h.probe as never)).toEqual([]);
+    expect((await recentOwnRuns(h.probe as never, MODERATOR)).map((r) => r.status)).not.toContain(
+      'refused'
+    );
+    // 99 of 100 used: one more fits, two do not. Over the cap nothing is recorded, so the
+    // refused id in the paste is not named either.
+    expect(await runProbe(MODERATOR, [990100016, 990100015])).toEqual({
+      ok: false,
+      reason: 'moderator-hourly',
+      refused: [],
+    });
+    expect(await rows()).toHaveLength(99);
+    h.nextIds = ['0-wf-1'];
+    expect(await runProbe(MODERATOR, [990100014])).toMatchObject({ ok: true, submitted: 1 });
   });
 
   it('refuses an image a CSAM report lists, though nothing on the image or its owner is flagged', async () => {
@@ -267,7 +316,11 @@ describe('runProbe: images it refuses, with no reason given', () => {
       ok: true,
       refused: [990100015],
     });
-    expect((await rows()).map((r) => r.image_id)).toEqual([990100014]);
+    expect(h.submits).toHaveLength(1);
+    expect((await rows()).map((r) => [r.image_id, r.status])).toEqual([
+      [990100014, 'submitted'],
+      [990100015, 'refused'],
+    ]);
   });
 
   it('control: submits an image whose owner holds nothing while another owner is held', async () => {
@@ -297,11 +350,13 @@ describe('runProbe: the breaker', () => {
     h.nextIds = ['7-wf-1'];
     await runProbe(MODERATOR, [990100014]);
     h.nextIds = ['0-wf-2'];
-    expect(await runProbe(OTHER_MODERATOR, [990100015])).toMatchObject({
+    expect(await runProbe(OTHER_MODERATOR, [990100016, 990100015])).toEqual({
       ok: false,
       reason: 'breaker',
+      refused: [],
     });
     expect(h.submits).toHaveLength(1);
+    expect(await rows()).toHaveLength(1);
 
     const { resetBreaker } = await import('../scan-probe/runs');
     expect(await resetBreaker(h.probe as never, 1, ['1'])).toBe(1);
@@ -330,10 +385,12 @@ describe('runProbe: the breaker', () => {
     h.nextIds = ['0-wf-1'];
     await runProbe(MODERATOR, [990100014]);
     h.workflows.set('0-wf-1', { status: 'processing', steps: [] });
-    expect(await runProbe(OTHER_MODERATOR, [990100015])).toMatchObject({
+    expect(await runProbe(OTHER_MODERATOR, [990100016, 990100015])).toEqual({
       ok: false,
       reason: 'in-flight',
+      refused: [],
     });
+    expect(await rows()).toHaveLength(1);
   });
 
   it('lets the next batch through once the last one finished clean', async () => {
@@ -505,6 +562,13 @@ describe('admin recovery', () => {
     expect(await readProbe('2', MODERATOR)).toEqual({ state: 'submit-failed' });
   });
 
+  it('leaves a refused row alone', async () => {
+    const { abandonInFlight } = await import('../scan-probe/runs');
+    await runProbe(MODERATOR, [990100016]);
+    expect(await abandonInFlight(h.probe as never, 7, ['1'])).toBe(0);
+    expect((await rows())[0]).toMatchObject({ status: 'refused', tripped: false });
+  });
+
   it('releases runs whose verdict will never arrive, recording the admin', async () => {
     const { abandonInFlight } = await import('../scan-probe/runs');
     h.nextIds = ['0-wf-1'];
@@ -654,5 +718,21 @@ describe('readProbe', () => {
       workflowStatus: 'succeeded',
       signals: { nsfwLevel: 'pg', csam: false },
     });
+  });
+});
+
+describe('schema.sql', () => {
+  it('re-run over an apply that predates `refused`, lets a refused row in', async () => {
+    await probePg.exec(`ALTER TABLE image_scan_probe_run DROP CONSTRAINT image_scan_probe_run_status_valid;
+      ALTER TABLE image_scan_probe_run ADD CONSTRAINT image_scan_probe_run_status_valid
+        CHECK (status IN ('pending', 'submitted', 'submit-failed'))`);
+    const insertRefused = () =>
+      probePg.exec(
+        `INSERT INTO image_scan_probe_run (moderator_id, image_id, status) VALUES (${MODERATOR}, 1, 'refused')`
+      );
+    await expect(insertRefused()).rejects.toThrow(/image_scan_probe_run_status_valid/);
+    await probePg.exec(PROBE_DDL);
+    await insertRefused();
+    expect((await rows()).map((r) => r.status)).toEqual(['refused']);
   });
 });

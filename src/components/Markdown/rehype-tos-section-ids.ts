@@ -1,27 +1,36 @@
 /**
- * FALLBACK for the ToS's prohibited-content anchor. The id normally lives in the ToS body itself, so
- * an editor can see that something depends on that section; this re-derives it for a document that has
- * lost it — or never had one, like content served from Redis rather than `static-content`.
+ * Adds link targets to ToS sections at render time, so a link can land on one.
  *
- * Editing a ToS file changes its content hash, which is what `useToSUpdateModal` compares, so adding
- * the anchor there required an alias in `tosHashOverrideMap` to keep every user's acceptance valid.
- * This plugin needs no such coordination, which is why it is the safety net rather than the mechanism.
+ * Editing a ToS file changes its content hash, which is what `useToSUpdateModal` compares, so an
+ * anchor written into the file asks every user to accept the Terms again (or needs an alias in
+ * `tosHashOverrideMap`). An id added here changes no text and no hash.
  *
- * Both ToS variants number this section 9.6, so one id works on every domain. The lettered clauses
- * inside it do NOT line up (green inserts an adult-content clause at (a) and pushes the rest down),
- * which is why this anchors the section and not a specific bullet.
+ * Both ToS variants hold these sections, so one id works on every domain. A section the pattern no
+ * longer finds gets no id and the link opens at the top: a missing anchor must never block the accept
+ * path. `__tests__/rehype-tos-section-ids.test.ts` checks each id lands on its section.
  */
 export const TOS_PROHIBITED_CONTENT_ID = 'tos-prohibited-content';
+export const TOS_BRIA_FIBO_ID = 'tos-bria-fibo';
 
-/** Matches the list item that opens 9.6 — "9.6 **Content Moderation.** …". */
-const SECTION_PATTERN = /^\s*9\.6[\s.]/;
+type TosSection = {
+  id: string;
+  /** Matches the text of the list item that opens the section, e.g. "9.6 Content Moderation. …". */
+  pattern: RegExp;
+  /** Lowercase; tried when nothing matches `pattern`. Short, so a punctuation edit keeps it. */
+  introFragment?: string;
+};
 
-/**
- * The sentence introducing the prohibited list, as a fallback. Deliberately short: matched
- * case-insensitively on a fragment rather than the whole sentence, so a punctuation edit does not
- * silently drop the anchor.
- */
-const INTRO_FRAGMENT = 'expressly prohibited';
+const sections: TosSection[] = [
+  // The ToS files carry this id too; this covers a document that has lost it. Lettered clauses in 9.6
+  // differ per domain, so anchor the section.
+  {
+    id: TOS_PROHIBITED_CONTENT_ID,
+    pattern: /^\s*9\.6[\s.]/,
+    introFragment: 'expressly prohibited',
+  },
+  // By title, so a section inserted before it can't move the link onto another clause.
+  { id: TOS_BRIA_FIBO_ID, pattern: /^\s*\d+\.\d+\s+Bria FIBO Model Flow-Through Terms/ },
+];
 
 const hasId = (node: any, id: string): boolean =>
   node?.properties?.id === id || (node?.children ?? []).some((c: any) => hasId(c, id));
@@ -33,55 +42,33 @@ const textOf = (node: any): string => {
   return Array.isArray(children) ? children.map(textOf).join('') : '';
 };
 
-/**
- * Tags the first element matching 9.6. Returns nothing and changes nothing when the ToS has been
- * renumbered — the modal then opens at the top, which is the correct failure: a missing anchor must
- * never block the accept path. `__tests__/rehype-tos-section-ids.test.ts` is what notices the drift.
- */
+/** Gives `id` to the first element, depth-first, that `matches`. Returns whether it found one. */
+function tagFirst(tree: any, id: string, matches: (text: string) => boolean): boolean {
+  const walk = (node: any): boolean => {
+    for (const child of node?.children ?? []) {
+      if (child.type === 'element' && matches(textOf(child))) {
+        child.properties = { ...child.properties, id };
+        return true;
+      }
+      if (walk(child)) return true;
+    }
+    return false;
+  };
+  return walk(tree);
+}
+
 export function rehypeTosSectionIds() {
   return (tree: any) => {
-    // The document already names the section — leave it alone rather than tagging a second element.
-    if (hasId(tree, TOS_PROHIBITED_CONTENT_ID)) return;
-
-    let tagged = false;
-
-    const walk = (node: any) => {
-      if (tagged || !node) return;
-      if (Array.isArray(node.children)) {
-        for (const child of node.children) {
-          if (tagged) return;
-          if (child.type === 'element' && SECTION_PATTERN.test(textOf(child))) {
-            child.properties = { ...child.properties, id: TOS_PROHIBITED_CONTENT_ID };
-            tagged = true;
-            return;
-          }
-          walk(child);
-        }
-      }
-    };
-    walk(tree);
-
-    if (tagged) return;
-
-    // Fallback: the numbering changed but the list is still introduced the same way.
-    const walkIntro = (node: any) => {
-      if (tagged || !node) return;
-      if (Array.isArray(node.children)) {
-        for (const child of node.children) {
-          if (tagged) return;
-          if (
-            child.type === 'element' &&
-            textOf(child).toLowerCase().includes(INTRO_FRAGMENT) &&
-            textOf(child).length < 400
-          ) {
-            child.properties = { ...child.properties, id: TOS_PROHIBITED_CONTENT_ID };
-            tagged = true;
-            return;
-          }
-          walkIntro(child);
-        }
-      }
-    };
-    walkIntro(tree);
+    for (const { id, pattern, introFragment } of sections) {
+      // The document already names the section — leave it alone rather than tagging a second element.
+      if (hasId(tree, id)) continue;
+      if (tagFirst(tree, id, (text) => pattern.test(text))) continue;
+      if (introFragment)
+        tagFirst(
+          tree,
+          id,
+          (text) => text.toLowerCase().includes(introFragment) && text.length < 400
+        );
+    }
   };
 }

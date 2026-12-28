@@ -2,8 +2,11 @@ import { Checkbox, Stack, Switch } from '@mantine/core';
 import { SheetSelect } from '~/components/generation_v2/inputs/SheetSelect';
 import { AccordionLayout } from '~/components/generation_v2/AccordionLayout';
 import { Controller, MultiController } from 'form-graph/react';
-import { TurboRow } from '~/components/form-graph/generation/TurboRow';
-import { additionalResources, turboMetaOf } from '~/shared/form-graph/generation/turbo';
+import { SamplingModeRow } from '~/components/form-graph/generation/SamplingModeRow';
+import {
+  samplingModeMetaOf,
+  additionalResources,
+} from '~/shared/form-graph/generation/sampling-mode';
 
 import { ActiveWildcards } from '~/components/Generate/Input/ActiveWildcards';
 import { GenerationTextEditor } from '~/components/Generate/Input/GenerationTextEditor';
@@ -95,28 +98,17 @@ export function ImageGenerationForm({ store }: { store: GenerationStore }) {
         graph={imageHub}
         name="resources"
         render={({ meta, onChange: setResources }) => {
-          const turbo = turboMetaOf(meta);
-          if (!turbo) return null;
+          const samplingMode = samplingModeMetaOf(meta);
+          if (!samplingMode) return null;
           return (
-            <Controller
-              graph={imageHub}
-              name="turboLora"
-              render={({ value: pick, meta: loraMeta, onChange: setPick }) =>
-                pick && loraMeta ? (
-                  <TurboRow
-                    turbo={turbo}
-                    pick={pick}
-                    familyDefaultId={loraMeta.familyDefaultId}
-                    options={loraMeta.options}
-                    onToggle={(on, lora) =>
-                      setResources(on && lora ? [...turbo.withoutTurbo, lora] : turbo.withoutTurbo)
-                    }
-                    onChange={(lora) => {
-                      setPick(lora);
-                      if (turbo.enabled) setResources([...turbo.withoutTurbo, lora]);
-                    }}
-                  />
-                ) : null
+            <SamplingModeRow
+              samplingMode={samplingMode}
+              onChange={(lora) =>
+                setResources(
+                  lora
+                    ? [...samplingMode.withoutSamplingMode, lora]
+                    : samplingMode.withoutSamplingMode
+                )
               }
             />
           );
@@ -126,7 +118,7 @@ export function ImageGenerationForm({ store }: { store: GenerationStore }) {
         graph={imageHub}
         name="resources"
         render={({ value, meta, onChange }) => {
-          const list = additionalResources(turboMetaOf(meta), value, meta?.limit);
+          const list = additionalResources(samplingModeMetaOf(meta), value, meta?.limit);
           return (
             <ResourceSelectMultipleInput
               value={list.value}
@@ -219,21 +211,32 @@ export function ImageGenerationForm({ store }: { store: GenerationStore }) {
       <Controller
         graph={generationHub}
         name="upscaler"
-        render={({ value, meta, onChange }) => (
-          <ResourceSelectInput
-            value={value}
-            onChange={onChange}
-            label={
-              <ControllerLabel
-                label="Upscaler"
-                info="Select the upscaler model to use for enhancing image resolution."
-              />
-            }
-            buttonLabel="Select Upscaler"
-            modalTitle="Select Upscaler"
-            options={meta?.options}
-            allowRemove={!meta?.required}
-          />
+        render={({ value, meta, onChange, note }) => (
+          <div className="flex flex-col gap-1">
+            <ResourceSelectInput
+              value={value}
+              onChange={onChange}
+              label={
+                <ControllerLabel
+                  label="Upscaler"
+                  info="Select the upscaler model to use for enhancing image resolution."
+                />
+              }
+              buttonLabel="Select Upscaler"
+              modalTitle="Select Upscaler"
+              options={meta?.options}
+              allowRemove={!meta?.required}
+            >
+              {meta?.versions && (
+                <VersionGroupSelector
+                  versions={meta.versions}
+                  modelId={value?.id}
+                  onChange={onChange}
+                />
+              )}
+            </ResourceSelectInput>
+            <FieldCorrectionNote note={note} />
+          </div>
         )}
       />
       <Controller
@@ -297,6 +300,7 @@ export function ImageGenerationForm({ store }: { store: GenerationStore }) {
               onChange={onChange}
               snippets={meta?.snippets}
               triggerWords={meta?.triggerWords}
+              maxLength={meta?.maxLength}
               attentionEdit
               placeholder="Your prompt goes here..."
               minRows={2}
@@ -326,6 +330,7 @@ export function ImageGenerationForm({ store }: { store: GenerationStore }) {
             onChange={onChange}
             snippets={meta?.snippets}
             triggerWords={meta?.triggerWords}
+            maxLength={meta?.maxLength}
             attentionEdit
             label="Negative Prompt"
             placeholder="What to avoid..."

@@ -9,7 +9,7 @@
 
 import { ReportProblemButton } from '~/components/Feedback/ReportProblemButton';
 import { ORCHESTRATION_FEEDBACK_AREA } from '~/shared/constants/feedback.constants';
-import { trackRecentEcosystem } from '~/store/recent-ecosystems.store';
+import { trackRecentSurface } from '~/store/recent-surfaces.store';
 import { ActionIcon, Alert, Button, Card, NumberInput, Text, UnstyledButton } from '@mantine/core';
 import { Popover, Tooltip } from '~/components/MantineOverlays';
 import {
@@ -31,6 +31,7 @@ import {
   useGenerationContextStore,
 } from '~/components/ImageGeneration/GenerationProvider';
 import { useMembershipUpsell } from '~/components/ImageGeneration/MembershipUpsell';
+import { LicenseUsageTerms } from '~/components/Model/ModelVersions/BaseModelLicense';
 import { useServerDomains } from '~/providers/AppProvider';
 import { useSyncAccount } from '~/hooks/useSyncAccount';
 import { QueueSnackbar } from '~/components/ImageGeneration/QueueSnackbar';
@@ -49,7 +50,7 @@ import { useSelectedBuzzType } from '~/components/Generation/footer-parts';
 import { DownloadReadyAlert } from '~/components/generation_v2/ResourceAlerts';
 import { resolveBoostSubmitFields } from '~/components/generation_v2/hooks/usePreBoost';
 import { useGeneratorLayout, useMobileGenerator } from '~/hooks/useMobileGenerator';
-import { EcosystemBaseModelWarnings } from '~/components/generation_v2/BaseModelWarnings';
+import { SelectionBaseModelWarnings } from '~/components/generation_v2/BaseModelWarnings';
 import { GeneratorMessageWarnings } from './GateRuleWarnings';
 import { StepWarningsNotification } from '~/components/Generation/footer-parts';
 import { DismissibleAlert } from '~/components/DismissibleAlert/DismissibleAlert';
@@ -62,20 +63,15 @@ import { useResourceDataContext } from '~/components/generation_v2/inputs/Resour
 import { filterSnapshotForSubmit } from '~/components/generation_v2/utils';
 import { resolveRemixOfId, type RemixClaimFormState } from '~/utils/remix-claim';
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
+import { getBaseModelAttribution, getBaseModelLicence } from '@civitai/shared/basemodel2';
 import {
-  ecosystemByKey,
-  getBaseModelLicense,
-  getBaseModelsByEcosystemId,
-} from '~/shared/constants/basemodel.constants';
-import {
-  SDCPP_EXCLUDED_MODEL_IDS,
-  SDCPP_SUPPORTED_ECOSYSTEMS,
   VID_MAX_QUANTITY,
-  VID_QUANTITY_ECOSYSTEMS,
+  VID_QUANTITY_BASE_MODELS,
   WORKFLOW_TAGS,
 } from '~/shared/constants/generation.constants';
 import { buzzSpendTypes } from '~/shared/constants/buzz.constants';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { supportsSdcpp } from '~/shared/form-graph/generation/surface-gates';
 import {
   FLUX3_MATURE_SOURCE_MESSAGE,
   MATURE_SOURCE_ALTERNATIVE,
@@ -94,7 +90,7 @@ import { useTrackEvent } from '~/components/TrackView/track.utils';
 import { showWarningNotification } from '~/utils/notifications';
 import { abbreviateNumber, numberWithCommas } from '~/utils/number-helpers';
 
-import { hasTipEligibleSelection } from './creator-tip';
+import { generationTipRates, hasTipEligibleSelection } from './creator-tip';
 import { FOOTER_RESET } from './footer-reset';
 import { CostPicker } from './CostPicker';
 import { QuantityPicker, TitleRowReset } from './MobileFooterParts';
@@ -109,31 +105,10 @@ import {
 import { switchToMatureSourceAlternative, useFlux3MatureSource } from './useFlux3MatureSource';
 import { useGenerationLicense } from './useGenerationLicense';
 
-// =============================================================================
-// Cost (including tips)
-// =============================================================================
-
-function useTotalGenerationCost(store: GenerationStore) {
-  const features = useFeatureFlags();
-  const { creatorTip, civitaiTip } = useTipStore();
-  const { data } = useWhatIfContext();
-  const { resources: resourceData } = useResourceDataContext();
-
-  const snapshot = store.getSnapshot().state as SelectedResources;
-  const hasCreatorTip = hasTipEligibleSelection(snapshot, resourceData);
-
-  const creatorTipRate = features.creatorComp && hasCreatorTip ? creatorTip : 0;
-  const civitaiTipRate = features.creatorComp ? civitaiTip : 0;
-  const base = data?.cost?.base ?? 0;
-  const totalTip = Math.ceil(base * creatorTipRate) + Math.ceil(base * civitaiTipRate);
-
-  return (data?.cost?.total ?? 0) + totalTip;
-}
-
 export function ConnectedCostPicker({ store }: { store: GenerationStore }) {
   const features = useFeatureFlags();
   const { data, isLoading, isError, refetch, canEstimateCost, gateBlocked } = useWhatIfContext();
-  const cost = useTotalGenerationCost(store);
+  const cost = data?.cost?.total ?? 0;
   const { resources: resourceData } = useResourceDataContext();
   const hasCreatorTip = hasTipEligibleSelection(
     store.getSnapshot().state as SelectedResources,
@@ -194,6 +169,24 @@ export function MatureSourceNotice({
 }
 
 /**
+ * Rings the field for a moment (`[data-field-highlight]` in globals.css). On desktop the field is
+ * often already in view, so the scroll alone shows nothing happened.
+ */
+function highlightField(field: HTMLElement) {
+  field.removeAttribute('data-field-highlight');
+  // Forces a reflow so a second tap restarts the animation instead of continuing it.
+  void field.offsetWidth;
+  field.setAttribute('data-field-highlight', '');
+  const clear = (event: AnimationEvent) => {
+    // A child's own animation bubbles up here too.
+    if (event.target !== field) return;
+    field.removeAttribute('data-field-highlight');
+    field.removeEventListener('animationend', clear);
+  };
+  field.addEventListener('animationend', clear);
+}
+
+/**
  * Scrolls the form to the field a footer alert names, for fields that mark themselves with
  * `data-generation-field`; the footer can be a long way below the field it is about.
  */
@@ -208,7 +201,12 @@ export function ShowFieldButton({ fieldKey }: { fieldKey: string }) {
     <UnstyledButton
       data-tap-area
       className="ml-1 font-semibold text-blue-4 underline"
-      onClick={() => find()?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+      onClick={() => {
+        const field = find();
+        if (!field) return;
+        field.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        highlightField(field);
+      }}
     >
       Show
     </UnstyledButton>
@@ -244,8 +242,8 @@ function PriorityAlertSpace({
   const {
     data: { accounts },
     isLoading: isBuzzLoading,
-  } = useQueryBuzz(availableTypes);
-  const totalCost = useTotalGenerationCost(store);
+  } = useQueryBuzz(availableTypes, { spend: true });
+  const totalCost = whatIfData?.cost?.total ?? 0;
   const selectedIds = useSelectedResourceIds(store);
   const featureFlags = useFeatureFlags();
   const matureSource = useFlux3MatureSource(store);
@@ -390,19 +388,19 @@ function PriorityAlertSpace({
     priorityAlert = (
       <MultiController
         graph={generationHub}
-        names={['workflow', 'ecosystem', 'model', 'enhancedCompatibility'] as const}
+        names={['workflow', 'surface', 'baseModel', 'model', 'enhancedCompatibility'] as const}
         render={({ values }) => {
           const workflow = values.workflow as string | undefined;
-          const ecosystem = values.ecosystem as string | undefined;
+          const surface = values.surface as string | undefined;
+          const baseModel = values.baseModel as string | undefined;
           const model = values.model as { id?: number } | undefined;
           const enhancedCompatibility = values.enhancedCompatibility as boolean | undefined;
           if (workflow !== 'txt2img') return null;
-          if (!ecosystem || !SDCPP_SUPPORTED_ECOSYSTEMS.includes(ecosystem)) return null;
-          if (model?.id !== undefined && SDCPP_EXCLUDED_MODEL_IDS.includes(model.id)) return null;
+          if (!surface || !supportsSdcpp(surface, baseModel, model?.id)) return null;
           if (enhancedCompatibility) {
             return (
               <DismissibleAlert
-                id={`bogo-sdcpp-warn-${ecosystem}`}
+                id={`bogo-sdcpp-warn-${surface}`}
                 color="yellow"
                 size="sm"
                 title="Miss Out on 2-for-1 Bonus"
@@ -413,7 +411,7 @@ function PriorityAlertSpace({
           }
           return (
             <DismissibleAlert
-              id={`bogo-sdcpp-${ecosystem}`}
+              id={`bogo-sdcpp-${surface}`}
               color="blue"
               size="sm"
               title="2-for-1 Bonus Active"
@@ -448,8 +446,8 @@ function BaseModelWarnings() {
   return (
     <Controller
       graph={generationHub}
-      name="ecosystem"
-      render={({ value: ecosystem }) => <EcosystemBaseModelWarnings ecosystem={ecosystem} />}
+      name="baseModel"
+      render={({ value: baseModel }) => <SelectionBaseModelWarnings baseModel={baseModel} />}
     />
   );
 }
@@ -492,13 +490,14 @@ export function SubmitButton({
     gateBlocked,
     download,
     boostRequired,
+    data: whatIfData,
   } = useWhatIfContext();
-  const totalCost = useTotalGenerationCost(store);
+  const totalCost = whatIfData?.cost?.total ?? 0;
 
   const {
     data: { accounts },
     isLoading: isBuzzLoading,
-  } = useQueryBuzz([selectedType]);
+  } = useQueryBuzz([selectedType], { spend: true });
   const balance = accounts.find((a) => a.type === selectedType)?.balance ?? 0;
   const insufficientBuzz = !isBuzzLoading && totalCost > 0 && balance < totalCost;
   const canGenerate = useGenerationContext((state) => state.canGenerate);
@@ -574,10 +573,10 @@ function QuantityField() {
   return (
     <MultiController
       graph={generationHub}
-      names={['ecosystem', 'quantity'] as const}
+      names={['baseModel', 'quantity'] as const}
       render={({ values }) => {
-        const ecosystem = values.ecosystem as string | undefined;
-        const batchesVideos = !!ecosystem && VID_QUANTITY_ECOSYSTEMS.has(ecosystem);
+        const baseModel = values.baseModel as string | undefined;
+        const batchesVideos = !!baseModel && VID_QUANTITY_BASE_MODELS.has(baseModel);
         return (
           <Controller
             graph={generationHub}
@@ -818,43 +817,43 @@ function BlueBuzzMatureReminder() {
 }
 
 // =============================================================================
-// Attribution
+// Licence notices
 // =============================================================================
 
-/** Licences that oblige naming the model in the product's own UI. */
-function EcosystemAttribution() {
+/** Licences that oblige naming the model in the product's own UI, or bind the user to terms by its use. */
+function BaseModelLicenceNotices() {
   return (
     <Controller
       graph={generationHub}
-      name="ecosystem"
-      render={({ value: ecosystem }) => {
-        const ecosystemId = ecosystem ? ecosystemByKey.get(ecosystem)?.id : undefined;
-        const license =
-          ecosystemId == null
-            ? undefined
-            : getBaseModelsByEcosystemId(ecosystemId)
-                .map((baseModel) => getBaseModelLicense(baseModel.id))
-                .find((found) => !!found?.attribution);
-        if (!license?.attribution) return null;
+      name="baseModel"
+      render={({ value: baseModel }) => {
+        const license = baseModel ? getBaseModelLicence(baseModel) : undefined;
+        const attribution = baseModel ? getBaseModelAttribution(baseModel) : undefined;
+        if (!attribution && !license?.usageTerms) return null;
         return (
-          <Text size="xs" ta="center">
-            {license.attribution}
-            {license.url && (
-              <>
-                {' · '}
-                <Text
-                  component="a"
-                  href={license.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  td="underline"
-                  inherit
-                >
-                  License
-                </Text>
-              </>
+          <>
+            {attribution && (
+              <Text size="xs" ta="center">
+                {attribution}
+                {license?.url && (
+                  <>
+                    {' · '}
+                    <Text
+                      component="a"
+                      href={license.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      td="underline"
+                      inherit
+                    >
+                      License
+                    </Text>
+                  </>
+                )}
+              </Text>
             )}
-          </Text>
+            {license?.usageTerms && <LicenseUsageTerms parts={license.usageTerms} ta="center" />}
+          </>
         );
       }}
     />
@@ -1062,7 +1061,7 @@ export function FormFooter({
 
     const snapshot = store.getSnapshot().state as SelectedResources & {
       workflow?: string;
-      ecosystem?: string;
+      surface?: string;
       images?: Array<{ url: string }>;
       video?: { url: string };
       snippets?: { seed?: number };
@@ -1101,11 +1100,13 @@ export function FormFooter({
       remixProvenanceStore.getPromptToken(remixOfId),
     ].filter(isDefined);
 
-    const creatorTipRate = features.creatorComp && hasCreatorTip ? creatorTip : 0;
-    const civitaiTipRate = features.creatorComp ? civitaiTip : 0;
-    const base = whatIfData?.cost?.base ?? 0;
-    const totalTip = Math.ceil(base * creatorTipRate) + Math.ceil(base * civitaiTipRate);
-    const totalCost = (whatIfData?.cost?.total ?? 0) + totalTip;
+    const tips = generationTipRates({
+      creatorComp: !!features.creatorComp,
+      hasCreatorTip,
+      creatorTip,
+      civitaiTip,
+    });
+    const totalCost = whatIfData?.cost?.total ?? 0;
 
     const hasPaidAccess = resourceData.some((x) => x.paidAccess);
 
@@ -1126,8 +1127,8 @@ export function FormFooter({
           disablePoi: browsingSettingsAddons.settings.disablePoi,
         },
         remixOfId,
-        creatorTip: hasCreatorTip ? creatorTip : 0,
-        civitaiTip,
+        creatorTip: tips.creatorTip,
+        civitaiTip: tips.civitaiTip,
         tags: [WORKFLOW_TAGS.SOURCE.NEW],
         buzzType: selectedBuzzType,
         ...(sourceMetadata ? { sourceMetadata } : {}),
@@ -1159,7 +1160,7 @@ export function FormFooter({
         store.set({ snippets: rest });
       }
 
-      if (snapshot.ecosystem) trackRecentEcosystem(snapshot.ecosystem);
+      if (snapshot.surface) trackRecentSurface(snapshot.surface);
       // After the clean-up above, so what it cleared doesn't read as an edit.
       setLastSubmitted({ key: formStateKey(store), at: Date.now() });
       onSubmitSuccess?.();
@@ -1261,7 +1262,7 @@ export function FormFooter({
         </div>
       )}
 
-      <EcosystemAttribution />
+      <BaseModelLicenceNotices />
     </>
   );
 }

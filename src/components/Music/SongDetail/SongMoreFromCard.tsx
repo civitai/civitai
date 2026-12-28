@@ -9,6 +9,7 @@ import { useMusicPlayerCovers } from '~/components/MusicPlayer/useMusicPlayerCov
 import { NextLink } from '~/components/NextLink/NextLink';
 import { formatPlaybackTime } from '~/utils/audio-player';
 import { ViewerBrowsingLevelScope } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { UNTITLED_SONG } from '~/components/Music/song-card.constants';
 
 /**
  * The song detail sidebar's "More from <creator>" card (Pencil `ThzKc`, with no remixes): the
@@ -55,7 +56,7 @@ function SongMoreFromCardContent({ song }: { song: SongImage }) {
                       className="size-14 rounded-[10px]"
                     />
                     <span className="w-full truncate text-xs font-semibold text-black dark:text-white">
-                      {track.title || 'Untitled song'}
+                      {track.title || UNTITLED_SONG}
                     </span>
                     <span className={clsx('text-[11px]', dimmed)}>
                       {formatPlaybackTime(track.durationSec)}

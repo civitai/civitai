@@ -4,6 +4,7 @@
   import { dateTime, num, plural, LINK_CLASS } from '$lib/format';
   import type { AbuseVerdict } from '$lib/abuse-verdicts';
   import { groupFindings, storedVerdict } from '$lib/abuse-decisions';
+  import { exclusionMessage } from '$lib/reaction-exclusion';
   import FindingCard from './FindingCard.svelte';
   import ProseDisclosure from './ProseDisclosure.svelte';
   import RunCounters from './RunCounters.svelte';
@@ -25,6 +26,27 @@
   type Decision = ReturnType<typeof groupFindings<Finding>>[number];
 
   const decisions = $derived(groupFindings(data.findings));
+
+  const excludedSet = $derived(
+    data.excludedUserIds === null ? null : new Set(data.excludedUserIds)
+  );
+  /** The decision's accounts that are excluded now, or `null` when that could not be read. */
+  const excludedIn = (d: Decision): number[] | null =>
+    excludedSet === null
+      ? null
+      : [...new Set(d.members.map((m) => m.userId))].filter((id) => excludedSet.has(id));
+  /** The decision's accounts the capped exclusion list could not speak for. */
+  const uncheckedIn = (d: Decision): number[] =>
+    [...new Set(d.members.map((m) => m.userId))].filter((id) =>
+      data.exclusionUncheckedIds.includes(id)
+    );
+
+  const notExcluded = $derived<number[] | null>(
+    form && 'notExcluded' in form ? (form.notExcluded ?? null) : []
+  );
+  const exclusionNote = $derived(
+    form && 'exclusion' in form ? exclusionMessage(form.exclusion) : null
+  );
 
   // decision id → the verdict this session just submitted, shown until the reload lands.
   const pending = new SvelteMap<string, AbuseVerdict>();
@@ -111,6 +133,24 @@
   <p class="mb-4 text-rose-400">{form.error}</p>
 {/if}
 
+{#if notExcluded === null}
+  <p class="mb-4 text-amber-400">
+    Could not check whether the ruled accounts are excluded from reaction metrics. A "tp" ruling
+    does not re-apply an exclusion.
+  </p>
+{:else if notExcluded.length}
+  <p class="mb-4 text-amber-400">
+    Not excluded from reaction metrics: account {notExcluded.join(', ')}. A "tp" ruling does not
+    re-apply an exclusion.
+  </p>
+{/if}
+
+{#if exclusionNote}
+  <p class="mb-4 {exclusionNote.tone === 'ok' ? 'text-green-400' : 'text-amber-400'}">
+    {exclusionNote.text}
+  </p>
+{/if}
+
 {#if data.truncated}
   <!-- Never truncate silently: the list page shows this run's true total, so a quiet cap makes the
        two screens disagree about the same run and hides exactly the rows the sort pushed down. -->
@@ -133,6 +173,8 @@
         viewerId={data.user?.id ?? null}
         canRule={data.verdicts !== null}
         submit={(verdict) => submit(d, verdict)}
+        excluded={excludedIn(d)}
+        unchecked={uncheckedIn(d)}
       />
     {/each}
   </div>

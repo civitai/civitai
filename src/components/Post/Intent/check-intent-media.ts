@@ -2,7 +2,7 @@ import { constants } from '~/server/common/constants';
 import { IMAGE_MIME_TYPE, MEDIA_TYPE, VIDEO_MIME_TYPE } from '~/shared/constants/mime-types';
 import { createImageElement } from '~/utils/image-utils';
 import { getVideoData } from '~/utils/media-preprocessors';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 
 export type CheckedIntentMedia = { url: string; type: 'image' | 'video'; bytes: number };
 
@@ -49,9 +49,9 @@ export async function checkIntentMedia(
   const maxBytes = type === 'image' ? maxImageFileSize : maxVideoFileSize;
   if (blob.size > maxBytes)
     throw new Error(
-      `${type === 'image' ? 'Image' : 'Video'} (${formatBytes(
+      `${type === 'image' ? 'Image' : 'Video'} (${formatByteLimit(
         blob.size
-      )}) should not exceed ${formatBytes(maxBytes)}.`
+      )}) should not exceed ${formatByteLimit(maxBytes)}.`
     );
 
   const objectUrl = deps.createObjectUrl(blob);

@@ -69,6 +69,11 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
       // Mounted by the rail via the shared page layout this page now uses.
       // Undefined data ⇒ the deterministic always-on tab set.
       getNavSummary: { useQuery: () => ({ data: undefined }) },
+      // The GitHub Actions repository link panel under the manifest form: no data ⇒ it renders
+      // nothing, so this file keeps testing the tab wiring only.
+      getActionsRepositoryLink: { useQuery: () => ({ data: undefined }) },
+      confirmActionsRepositoryLink: { useMutation: () => ({ mutate: () => {}, isPending: false }) },
+      unlinkActionsRepository: { useMutation: () => ({ mutate: () => {}, isPending: false }) },
     },
     useUtils: () => ({}),
   },

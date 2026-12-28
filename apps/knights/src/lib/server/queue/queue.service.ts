@@ -85,6 +85,8 @@ export type QueueDeps = {
   voteLimits?: VoteLimits;
   /** Whether the in-game inquisitor queue is on (`inquisitorQueue`); absent means off, so no review opens. */
   inquisitorQueue?: () => boolean | Promise<boolean>;
+  /** Whether a consensus more than one level below the image goes to the Inquisitors (`restrictDownRating`); absent means it does. */
+  restrictDownRating?: () => boolean | Promise<boolean>;
 };
 
 /** A write-back that keeps failing is handed to the Inquisitors after this many tries. */
@@ -698,6 +700,7 @@ export async function castVote(
   const now = deps.now();
   await ensureMonthPartition(db, { year: now.getUTCFullYear(), month: now.getUTCMonth() + 1 });
   const limits = await paceLimits(input, deps);
+  const restrictDownRating = (await deps.restrictDownRating?.()) ?? true;
 
   const { result, settledItemId, xp } = await db
     .transaction()
@@ -786,7 +789,10 @@ export async function castVote(
 
         if (writesBack) {
           const winner = Number(decision.value);
-          if (isBlockedLevel(winner) || isExcessiveDownRating(item.imageLevel, winner)) {
+          if (
+            isBlockedLevel(winner) ||
+            (restrictDownRating && isExcessiveDownRating(item.imageLevel, winner))
+          ) {
             await toInquisitor(
               trx,
               item.id,
@@ -1120,12 +1126,15 @@ async function settleResolved(
   }
 }
 
-/** Fresh rows go before already-failed ones so stuck rows cannot starve newer ones; stops starting tries once the time budget is spent. */
+/**
+ * Fresh rows go before already-failed ones so stuck rows cannot starve newer ones; stops starting tries once the time budget is spent.
+ * The budget, not `limit`, bounds a run: 100 rows take about 4s in prod, so a lower limit leaves a backlog waiting on later ticks.
+ */
 export async function applyPendingResolutions(
   db: Kysely<DB>,
   deps: QueueDeps,
   {
-    limit = 100,
+    limit = 1000,
     concurrency = 4,
     budgetMs = 45_000,
   }: { limit?: number; concurrency?: number; budgetMs?: number } = {}

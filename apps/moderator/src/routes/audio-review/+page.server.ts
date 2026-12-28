@@ -34,15 +34,14 @@ import {
 } from '$lib/server/audio-review.service';
 import {
   AppealRestoreRefusedError,
-  APPEAL_RESTORE_REFUSED,
   resolveImageAppeal,
 } from '$lib/server/image-moderation.service';
 import {
   acceptImagesWithReports,
   parseResolutionReason,
-  rateImages,
   removeImagesWithReports,
 } from '$lib/server/image-queue';
+import { rateImages } from '$lib/server/image-rate';
 import { logAxiomError } from '$lib/server/axiom';
 import { resolveRatingReviewAction } from '$lib/server/rating-review-actions';
 import { getSongLinks } from '$lib/server/song-links.service';
@@ -205,7 +204,9 @@ export const actions: Actions = {
     if ('status' in decision) return decision;
     return acceptImagesWithReports(
       writerForm({ imageIds: decision.imageId, reportIds: decision.reportIds.join(',') }),
-      event.locals
+      event.locals,
+      undefined,
+      'audio-review'
     );
   }),
 
@@ -378,7 +379,8 @@ async function approveHeld(event: RequestEvent, kind: 'cover' | 'song') {
     event.locals,
     // The Held tab decides the flag the page showed, so a csam hold clears like the CSAM queue's
     // own view: only for a moderator who holds that review.
-    { slug: needsReview }
+    { slug: needsReview },
+    'audio-review'
   );
   if (!('status' in result))
     await recordHeldDecision({
@@ -442,7 +444,7 @@ async function decideAppeal(event: RequestEvent, status: 'Approved' | 'Rejected'
       });
   } catch (e) {
     if (e instanceof AppealRestoreRefusedError)
-      return fail(409, { error: APPEAL_RESTORE_REFUSED, key: imageId });
+      return fail(409, { error: e.refusal, key: imageId });
     throw e;
   }
   return { success: true, key: imageId };

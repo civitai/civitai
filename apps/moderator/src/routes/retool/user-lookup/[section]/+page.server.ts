@@ -3,8 +3,7 @@ import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
 import { canAccess, denied, requiresGrant } from '$lib/server/access';
 import { int4Id, jsonField, parseForm, userIdSchema } from '$lib/server/query';
-import { isInt4Id, MAX_INT4 } from '$lib/server/users.service';
-import { setFpCommentVisibility } from '$lib/server/fp-comment-visibility.service';
+import { isInt4Id } from '$lib/server/users.service';
 import { checkedResolutionReason, resolutionReasonFields } from '$lib/server/resolution-reason';
 import { RETIRED_SECTIONS, isSection } from '../sections';
 import {
@@ -467,7 +466,10 @@ export const actions: Actions = {
   refundPurchase: async ({ request, locals }) => {
     if (!canAccess(locals.user, '/users')) return shopFail('Not permitted.');
     const input = parseForm(
-      userIdSchema.extend({ buzzTransactionId: z.string().trim().min(1).max(200) }),
+      userIdSchema.extend({
+        buzzTransactionId: z.string().trim().min(1).max(200),
+        clawback: z.enum(['true', 'false']),
+      }),
       await request.formData()
     );
     if (typeof input === 'string') return shopFail(input);
@@ -475,6 +477,7 @@ export const actions: Actions = {
     const result = await refundShopPurchase({
       userId: input.userId,
       buzzTransactionId: input.buzzTransactionId,
+      clawback: input.clawback === 'true',
       moderatorId: locals.user.id,
     });
     if (!result.ok) return shopFail(result.error);
@@ -824,7 +827,7 @@ export const actions: Actions = {
     const input = parseForm(
       userIdSchema.extend({
         kind: z.enum(['comments', 'reviews']),
-        op: z.enum(['delete', 'tos', 'untos', 'exclude', 'include']),
+        op: z.enum(['delete', 'tos', 'untos', 'hide', 'unhide', 'exclude', 'include']),
       }),
       form
     );
@@ -837,16 +840,17 @@ export const actions: Actions = {
         .filter(isInt4Id);
 
     if (input.kind === 'comments') {
-      if (input.op !== 'delete' && input.op !== 'tos' && input.op !== 'untos')
-        return contentFail('Unsupported action for comments.');
+      const COMMENT_ACTIONS = {
+        delete: 'bulkDelete',
+        tos: 'removeAsTos',
+        untos: 'restoreFromTos',
+        hide: 'hide',
+        unhide: 'unhide',
+      } as const;
+      if (!(input.op in COMMENT_ACTIONS)) return contentFail('Unsupported action for comments.');
       const commentIds = ids('commentIds');
       const result = await bulkCommentAction({
-        action:
-          input.op === 'delete'
-            ? 'bulkDelete'
-            : input.op === 'tos'
-            ? 'removeAsTos'
-            : 'restoreFromTos',
+        action: COMMENT_ACTIONS[input.op as keyof typeof COMMENT_ACTIONS],
         commentIds,
         userId: input.userId,
         moderatorId: locals.user.id,
@@ -856,12 +860,11 @@ export const actions: Actions = {
         success: true,
         op: input.op,
         affected: result.affected ?? 0,
-        heldIds: result.heldIds ?? [],
         requested: commentIds.length,
       };
     }
 
-    if (input.op === 'tos' || input.op === 'untos')
+    if (input.op === 'tos' || input.op === 'untos' || input.op === 'hide' || input.op === 'unhide')
       return contentFail('Unsupported action for reviews.');
     const result = await bulkReviewAction({
       action: input.op === 'delete' ? 'delete' : 'setExclude',
@@ -872,28 +875,6 @@ export const actions: Actions = {
     });
     if (!result.ok) return contentFail(result.error);
     return { success: true };
-  }),
-
-  /** Hides or unhides one of the account's Feature Pages comments, bound to the state on screen. */
-  fpVisibility: requiresGrant('user.comments.bulk', async ({ request }) => {
-    const input = parseForm(
-      userIdSchema.extend({
-        commentId: z.coerce.number().int().positive().max(MAX_INT4),
-        hidden: z.enum(['true', 'false']).transform((v) => v === 'true'),
-        seenVersion: z.coerce.number().int().positive().max(MAX_INT4),
-        seenHiddenAt: z.string().optional(),
-      }),
-      await request.formData()
-    );
-    if (typeof input === 'string') return contentFail(input);
-    const result = await setFpCommentVisibility({
-      commentId: input.commentId,
-      authorId: input.userId,
-      hidden: input.hidden,
-      seen: { version: input.seenVersion, hiddenAt: input.seenHiddenAt || null },
-    });
-    if (!result.ok) return contentFail(result.error);
-    return { success: true, fpState: result.state, message: result.message };
   }),
 
   // The typed-username confirmation is checked SERVER-side as well as in the UI: this is irreversible,

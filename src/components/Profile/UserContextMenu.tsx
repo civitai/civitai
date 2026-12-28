@@ -16,6 +16,7 @@ import {
   IconConfettiOff,
   IconGraph,
   IconEye,
+  IconPhoto,
   IconMicrophone,
   IconMicrophoneOff,
   IconRefresh,
@@ -25,6 +26,7 @@ import React from 'react';
 import { useAccountContext } from '~/components/CivitaiWrapped/AccountProvider';
 import { openAddToHubModal } from '~/components/Dialog/triggers/add-to-hub';
 import { openDialog } from '~/components/Dialog/openDialog';
+import { triggerRoutedDialog } from '~/components/Dialog/RoutedDialogLink';
 import { openReportModal } from '~/components/Dialog/triggers/report';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { BlockUserButton } from '~/components/HideUserButton/BlockUserButton';
@@ -132,7 +134,7 @@ export const UserContextMenu = ({ username }: { username: string }) => {
 
   const { data: tipaltiStatus } = trpc.user.getTipaltiStatus.useQuery(
     { id: user?.id as number },
-    { enabled: canManageUserPayments && !!user?.id }
+    { enabled: !!isMod && canManageUserPayments && !!user?.id }
   );
 
   const enableTipaltiMutation = trpc.user.enableTipalti.useMutation({
@@ -298,6 +300,19 @@ export const UserContextMenu = ({ username }: { username: string }) => {
                   onClick={handleImpersonate}
                 >
                   Impersonate User
+                </Menu.Item>
+              )}
+              {user.profilePicture?.id && (
+                <Menu.Item
+                  leftSection={<IconPhoto size={14} stroke={1.5} />}
+                  onClick={() =>
+                    triggerRoutedDialog({
+                      name: 'imageDetail',
+                      state: { imageId: user.profilePicture!.id },
+                    })
+                  }
+                >
+                  View profile picture
                 </Menu.Item>
               )}
               <Menu.Item

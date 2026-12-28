@@ -73,6 +73,7 @@ import {
   protectedProcedure,
   publicProcedure,
   router,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { dbRead } from '~/server/db/client';
@@ -80,6 +81,7 @@ import { ownerOnlyFileUrls, withoutFileUrls } from '~/server/utils/owner-only-fi
 import {
   trainingDataOwnerView,
   trainingDataPublicView,
+  lockedVersion,
   withoutEpochUrls,
 } from '~/server/services/training-data-restricted.service';
 import { isModelDeletedOrTakenDown } from '~/server/utils/model-withheld';
@@ -109,6 +111,7 @@ const versionFileUrlsForOwner = ownerOnlyFileUrls<
       files: isModelDeletedOrTakenDown(data.model) ? withoutEpochUrls(files) : files,
     };
   },
+  lockedFiles: (data, viewer) => lockedVersion(data, viewer),
 });
 
 // Per-procedure because `modelId` does not mean the same thing in every input here. On `upsert` it
@@ -298,6 +301,7 @@ export const modelVersionRouter = router({
     .input(getByIdSchema)
     .query(getVersionLicenseHandler),
   earlyAccessPurchase: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.ModelsWrite, blockApiKeys: true })
     .input(modelVersionEarlyAccessPurchase)
     .mutation(modelVersionEarlyAccessPurchaseHandler),

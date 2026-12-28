@@ -150,7 +150,7 @@ export const getServerSideProps = createServerSideProps({
   // `slug: ab.blockId`), so reading `blockId` would usually produce the same
   // string — but it would answer the WRONG question. The destination
   // (`appListings.getAppDetail`) resolves BY LISTING, approved-only; a pending,
-  // rejected or never-approved app has a `blockId` and no listing, so a
+  // rejected or never-approved app has a `blockId` and no approved listing, so a
   // `blockId`-keyed redirect would bounce that owner to a store URL that refuses
   // to serve it instead of 404-ing here. Reading the listing row makes the
   // existence of an approved listing the actual precondition of the redirect —

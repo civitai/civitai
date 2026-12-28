@@ -2,13 +2,24 @@ import { Prisma } from '@prisma/client';
 import { chunk } from 'lodash-es';
 import { isProd } from '~/env/other';
 import { env } from '~/env/server';
-import { hasBlockMarkerSql, keepPermanentScanFailureSql } from '~/server/common/image-visibility';
+import {
+  hasBlockMarkerSql,
+  keepPermanentScanFailureSql,
+  RESCAN_OF_SCANNED_KEY,
+  RESTORED_SCAN_DROPPED_KEYS,
+  rescanOfScannedSql,
+} from '~/server/common/image-visibility';
 import { MODERATOR_TAKEDOWN_ACTIVITIES } from '~/server/common/moderator-takedown-activities';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { createJob, type JobContext } from '~/server/jobs/job';
 import { logToAxiom } from '~/server/logging/client';
 import type { IngestImageInput } from '~/server/schema/image.schema';
-import { deleteImages, ingestImage } from '~/server/services/image.service';
+import {
+  deleteImages,
+  ingestImage,
+  queueImageSearchIndexUpdate,
+} from '~/server/services/image.service';
+import { unparkReleasedImageScans } from '~/server/services/job-queue.service';
 import {
   MAX_IN_FLIGHT_RETRACTIONS,
   newRetractionGate,
@@ -16,11 +27,17 @@ import {
 import { imageIngestCronCounter, imageIngestCronQueueDepth } from '~/server/prom/client';
 import { limitConcurrency, sleep } from '~/server/utils/concurrency-helpers';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
+import { ImageConnectionType, SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import {
   effectiveScanFailureClass,
   getImageScanRetryDelayMinutes,
   getImageScanRetryLimit,
   IMAGE_RESCAN_RETRY_LIMIT as IMAGE_SCANNING_RETRY_LIMIT,
+  ImageScanFailureClass,
+  isStalledScanSpent,
+  priorScanFailureClassSql,
+  rescanInFlightSql,
+  SCAN_NO_RESULT_REASON,
 } from '~/server/services/image-scan-failure';
 import { BLOCKED_IMAGE_RETENTION_DAYS } from '@civitai/shared/job-queue';
 import { decreaseDate } from '~/utils/date-helpers';
@@ -37,6 +54,7 @@ const SUBMIT_IN_FLIGHT_GRACE = 2;
 
 // Hours a Pending upload that keeps getting 429s is spared the age-out to Error.
 const RATE_LIMIT_AGE_OUT_GRACE_HOURS = 6;
+const MODEL_DESCRIPTION_PENDING_TIMEOUT_HOURS = 24;
 
 // Hard per-image backstop. The orchestrator submit is bounded per attempt (~15s), but the
 // Flipt flag read before it and the scanJobs UPDATE after it are not, so this keeps one hung
@@ -119,6 +137,8 @@ type IngestImageRow = IngestImageInput & {
   failureClass: string | null;
   /** `scanJobs.error.reason`, to reclassify a row stamped before a reason pattern was added. */
   failureReason: string | null;
+  /** The previous attempt's class (`lastFailure`) while `error` holds the latest one. */
+  priorFailureClass: string | null;
   /**
    * When its current run of 429 submits began; null unless the last submit was a 429.
    * A successful submit clears `scanJobs.error`, and with it this.
@@ -129,10 +149,13 @@ type IngestImageRow = IngestImageInput & {
   /**
    * True when the image is connected to an already-Published Article (via
    * ImageConnection) and therefore represents backfill work from the article
-   * content-image migration. These are routed through the low-priority
+   * content-image migration, or is a model description image (set after the
+   * SELECT). These are routed through the low-priority
    * orchestrator lane so they don't starve live user uploads.
    */
   isBackfill: boolean;
+  /** Connected to a model description: on the backfill lane, aged out after a day Pending. */
+  isModelDescription: boolean;
   /**
    * First-upload timestamp. Used ONLY as the age-out clock for never-returning
    * Pending scans: unlike `scanRequestedAt` (reset to `now` on every re-send by
@@ -141,6 +164,28 @@ type IngestImageRow = IngestImageInput & {
    */
   createdAt: Date;
 };
+
+const PARKED_CHECKS_PER_RUN = 100;
+
+// Runs on every prod run, an empty pull included: parked rows are left out of the pull, so a queue
+// holding only parked rows is empty. A failed re-check must not end the run; the rows stay parked.
+async function recheckParkedScans() {
+  if (!isProd) return;
+  await unparkReleasedImageScans(PARKED_CHECKS_PER_RUN).then(
+    (parked) =>
+      logToAxiom({ name: 'image-ingestion', type: 'parked-scans', ...parked }, 'webhooks'),
+    (error: Error) =>
+      logToAxiom(
+        {
+          name: 'image-ingestion',
+          type: 'error',
+          message: 'parked scan re-check failed',
+          error: error.message,
+        },
+        'webhooks'
+      )
+  );
+}
 
 export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx) => {
   const now = new Date();
@@ -160,17 +205,45 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // cap — this cron is only the retry/backfill path.
   const maxPerRun = env.IMAGE_SCANNING_MAX_PER_RUN;
 
-  // Pull from JobQueue instead of scanning Image table with partial indexes
-  const jobQueue = await dbRead.jobQueue.findMany({
-    where: { type: JobQueueType.ImageScan, entityType: EntityType.Image },
-    take: maxPerRun,
-    orderBy: { createdAt: 'asc' },
-  });
+  // Parked rows (non-NULL `data`) and Rescans sent under IMAGE_RESCAN_RESEND_HOURS ago stay out of
+  // the pull: neither sent nor pruned, they cannot fill the cap.
+  const held =
+    env.IMAGE_RESCAN_RESEND_HOURS > 0
+      ? Prisma.sql`EXISTS (SELECT 1 FROM "Image" i WHERE i.id = q."entityId" AND ${rescanInFlightSql(
+          'i',
+          decreaseDate(now, env.IMAGE_RESCAN_RESEND_HOURS, 'hours')
+        )})`
+      : Prisma.sql`FALSE`;
+  const pulled = await dbRead.$queryRaw<{ entityId: number | null; rescanWaiting: number }[]>`
+    WITH queued AS (
+      SELECT q."entityId", q."createdAt",
+        ${held} AS held
+      FROM "JobQueue" q
+      WHERE q.type = ${JobQueueType.ImageScan}::"JobQueueType"
+        AND q."entityType" = ${EntityType.Image}::"EntityType"
+        AND q.data IS NULL
+    )
+    SELECT p."entityId", w."rescanWaiting"
+    FROM (SELECT count(*)::int AS "rescanWaiting" FROM queued WHERE held) w
+    LEFT JOIN LATERAL (
+      SELECT "entityId" FROM queued WHERE NOT held ORDER BY "createdAt" LIMIT ${maxPerRun}
+    ) p ON TRUE
+  `;
+  const rescanWaiting = pulled[0]?.rescanWaiting ?? 0;
+  const jobQueue = pulled.flatMap(({ entityId }) => (entityId === null ? [] : [{ entityId }]));
+  imageIngestCronCounter.inc({ bucket: 'rescanWaiting' }, rescanWaiting);
 
   if (!jobQueue.length) {
     imageIngestCronQueueDepth.set(0);
     console.log('No images in queue');
-    return { processed: 0 };
+    // Logged here too, or it vanishes when only held rows remain.
+    if (rescanWaiting > 0)
+      logToAxiom(
+        { name: 'image-ingestion', type: 'job-summary', sent: 0, rescanWaiting },
+        'webhooks'
+      );
+    await recheckParkedScans();
+    return { processed: 0, rescanWaiting };
   }
 
   imageIngestCronQueueDepth.set(jobQueue.length);
@@ -190,6 +263,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
            (i."scanJobs"->>'retryCount')::int as "retryCount",
            COALESCE(i."scanJobs"->'error', i."scanJobs"->'lastFailure')->>'failureClass' as "failureClass",
            COALESCE(i."scanJobs"->'error', i."scanJobs"->'lastFailure')->>'reason' as "failureReason",
+           ${priorScanFailureClassSql('i')} as "priorFailureClass",
            CASE WHEN i."scanJobs"->'error'->>'responseStatus' = '429'
              THEN (i."scanJobs"->'error'->>'firstRateLimitedAt')::timestamptz
            END as "rateLimitedSince",
@@ -200,12 +274,21 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
              WHERE ic."imageId" = i.id
                AND ic."entityType" = 'Article'
                AND a.status = 'Published'::"ArticleStatus"
-           ) AS "isBackfill"
+           ) AS "isBackfill",
+           EXISTS (
+             SELECT 1 FROM "ImageConnection" ic
+             WHERE ic."imageId" = i.id
+               AND ic."entityType" IN (${ImageConnectionType.Model}, ${
+      ImageConnectionType.ModelSfw
+    })
+           ) AS "isModelDescription"
     FROM "Image" i
     WHERE i.id = ANY(${imageIds})
   `) ?? [];
 
-  const images = loadedImages;
+  const images = loadedImages.map((img) =>
+    img.isModelDescription ? { ...img, isBackfill: true } : img
+  );
   // A row stamped Unknown before its reason was recognised retries as what it is now.
   // A song's rating dispute reads the class the same way (`songNeverReviewable`).
   for (const img of images)
@@ -265,8 +348,9 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // ingestImage on creation) and is never rewritten, so it's the one signal the
   // re-drive loop can't push forward.
   //
-  // Scope: user uploads only (`!isBackfill`). Article-content backfill images are
-  // legitimately old (createdAt months back) and drain slowly through the
+  // Scope: user uploads (`!isBackfill`), plus model description images
+  // (`isModelDescription`, on their own longer clock below). Article-content backfill
+  // images are legitimately old (createdAt months back) and drain slowly through the
   // low-priority lane — an age-out keyed on createdAt would wrongly terminalize
   // the entire backfill on its first pass, so it is excluded outright.
   //
@@ -284,28 +368,48 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   const rateLimitGraceDate = decreaseDate(now, RATE_LIMIT_AGE_OUT_GRACE_HOURS, 'hours');
   const isRateLimitExempt = (img: IngestImageRow) =>
     !!img.rateLimitedSince && img.rateLimitedSince > rateLimitGraceDate;
+  // Backfill lane rows are exempt, except a model description image, which ages out a day after it
+  // was created so a lost scan cannot leave it Pending (hidden from readers) forever. Only once a
+  // scan was requested: the Error lane retries only a stamped row, so an old row never sent (one a
+  // backfill linked) would stay in Error unscanned. It is sent here first, which stamps it.
+  const descriptionTimeoutDate = decreaseDate(
+    now,
+    MODEL_DESCRIPTION_PENDING_TIMEOUT_HOURS,
+    'hours'
+  );
   const agedOutPendingIds = images
     .filter(
       (img) =>
         img.ingestion === 'Pending' &&
-        !img.isBackfill &&
-        !isRateLimitExempt(img) &&
-        // A song never sent (no scan requested) has had no scan to lose: it is sent, not failed unsent.
-        !(img.type === 'audio' && !img.scanRequestedAt) &&
-        img.createdAt <= pendingTimeoutDate
+        img.isModelDescription &&
+        !!img.scanRequestedAt &&
+        img.createdAt <= descriptionTimeoutDate
     )
-    .map((img) => img.id);
+    .map((img) => img.id)
+    .concat(
+      images
+        .filter(
+          (img) =>
+            img.ingestion === 'Pending' &&
+            !img.isBackfill &&
+            !isRateLimitExempt(img) &&
+            // A song never sent (no scan requested) has had no scan to lose: it is sent, not failed unsent.
+            !(img.type === 'audio' && !img.scanRequestedAt) &&
+            img.createdAt <= pendingTimeoutDate
+        )
+        .map((img) => img.id)
+    );
   const agedOutPendingSet = new Set(agedOutPendingIds);
 
-  // Split pending into backfill (article-connected, low-priority) and user
-  // uploads (default high-priority). Backfill work shouldn't starve live
-  // uploads. Published-article connection is determined by the isBackfill
-  // flag populated in the image SELECT above. Aged-out user uploads are excluded
-  // from the send fan-out: they are terminalized to Error this run, so re-sending
-  // them as Pending would be wasted work (and re-stamp scanRequestedAt). They
-  // still stay in the JobQueue via `processedIds` below (they remain in
-  // `pendingImages`), so next run they are picked up through the Error path.
-  const pendingBackfill = pendingImages.filter((img) => img.isBackfill);
+  // Split pending into backfill (article or model description, low-priority) and user
+  // uploads (default high-priority). Backfill work shouldn't starve live uploads. An aged-out
+  // image is in neither lane: it is terminalized to Error this run, so re-sending it as Pending
+  // would be wasted work (and re-stamp scanRequestedAt). It stays in the JobQueue via
+  // `processedIds` below (it remains in `pendingImages`), so next run it is picked up through
+  // the Error path.
+  const pendingBackfill = pendingImages.filter(
+    (img) => img.isBackfill && !agedOutPendingSet.has(img.id)
+  );
   const pendingUserUploads = pendingImages.filter(
     (img) => !img.isBackfill && !agedOutPendingSet.has(img.id)
   );
@@ -327,11 +431,12 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // unknown keeps the historical 9-cap. retryCount increments on every failed attempt (not on
   // a 429), and on each re-send of an Error row whose last scan never called back, so the cap
   // is a hard backstop against re-flooding the scanner.
+  // A stalled video frame scan gets one more attempt, then stops (`isStalledScanSpent`).
+  const underErrorRetryCeiling = (img: IngestImageRow) =>
+    Number(img.retryCount ?? 0) < getImageScanRetryLimit(img.failureClass) &&
+    !isStalledScanSpent(img);
   const errorImages = images.filter(
-    (img) =>
-      img.ingestion === 'Error' &&
-      errorRetryDue(img) &&
-      Number(img.retryCount ?? 0) < getImageScanRetryLimit(img.failureClass)
+    (img) => img.ingestion === 'Error' && errorRetryDue(img) && underErrorRetryCeiling(img)
   );
 
   // Categorize images for proper queue cleanup:
@@ -370,9 +475,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
         // reason-aware ceiling used by errorImages above.
         if (img.ingestion === 'Error') {
           const waitingForDelay = !!img.scanRequestedAt && !errorRetryDue(img);
-          const underRetryLimit =
-            Number(img.retryCount ?? 0) < getImageScanRetryLimit(img.failureClass);
-          return waitingForDelay && underRetryLimit;
+          return waitingForDelay && underErrorRetryCeiling(img);
         }
         return false;
       })
@@ -408,6 +511,8 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
 
   if (!isProd) return;
 
+  await recheckParkedScans();
+
   // Prune stale rows (status changed to non-scannable or retry limit exceeded)
   // BEFORE the send loop, not after: the sends fan out hundreds–thousands of
   // orchestrator calls and can be slow or error out, and gating the prune behind
@@ -426,25 +531,59 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
     `;
   }
 
-  // A still-`Rescan` image that's now stale has exhausted its retry cap without
-  // the scan ever returning. Terminalize it to `Error` so it stops reading as
-  // in-flight system-wide — otherwise article scan-status keeps it in the
-  // pending bucket and the panel polls a never-settling row forever.
+  // An Error row the queue gives up on records why, unless it already has a record of its own.
   const staleIdSet = new Set(staleIds);
+  const givenUpIds = images
+    .filter((img) => img.ingestion === 'Error' && staleIdSet.has(img.id))
+    .map((img) => img.id);
+  if (givenUpIds.length > 0) {
+    const noResult = JSON.stringify({
+      failureType: 'no-result',
+      reason: SCAN_NO_RESULT_REASON,
+      failureClass: ImageScanFailureClass.Unknown,
+      at: now.toISOString(),
+    });
+    await dbWrite.$executeRaw`
+      UPDATE "Image"
+      SET "scanJobs" = COALESCE("scanJobs", '{}')
+        || jsonb_build_object('error', ${noResult}::jsonb)
+        || ${keepPermanentScanFailureSql()}
+      WHERE id = ANY(${givenUpIds})
+        AND ingestion = 'Error'::"ImageIngestionStatus"
+        AND NOT COALESCE("scanJobs" ? 'error', FALSE)
+        AND NOT COALESCE("scanJobs" ? 'lastFailure', FALSE)
+    `;
+  }
+
+  // A still-`Rescan` image that's now stale has exhausted its retry cap without
+  // the scan ever returning. Terminalize it to `Error` (or back to `Scanned`, see
+  // `rescanOfScannedSql`) so it stops reading as in-flight system-wide — otherwise
+  // article scan-status keeps it in the pending bucket and the panel polls a
+  // never-settling row forever.
   const exhaustedRescanIds = images
     .filter((img) => img.ingestion === 'Rescan' && staleIdSet.has(img.id))
     .map((img) => img.id);
   if (exhaustedRescanIds.length > 0) {
-    // The flip to Error re-queues the row (the Image scan-queue trigger). Dropping lastFailure
-    // keeps an earlier episode's class from re-opening its retries: the row takes its class
-    // from `error` if it has one, else the unknown cap.
-    await dbWrite.$executeRaw`
+    // The flip to Error re-queues the row (the Image scan-queue trigger); a row put back to
+    // Scanned is requeued for the index instead. Dropping lastFailure keeps an earlier episode's
+    // class from re-opening its retries: the row takes its class from `error` if it has one,
+    // else the unknown cap.
+    const restored = await dbWrite.$queryRaw<{ id: number; scanned: boolean }[]>`
       UPDATE "Image"
-      SET ingestion = 'Error'::"ImageIngestionStatus",
-        "scanJobs" = ("scanJobs" - 'lastFailure') || ${keepPermanentScanFailureSql()}
+      SET ingestion = CASE WHEN ${rescanOfScannedSql()} THEN 'Scanned'::"ImageIngestionStatus"
+          ELSE 'Error'::"ImageIngestionStatus" END,
+        "scanJobs" = ("scanJobs" - 'lastFailure' - CASE WHEN ${rescanOfScannedSql()}
+            THEN ${RESTORED_SCAN_DROPPED_KEYS}::text[] ELSE ARRAY[${RESCAN_OF_SCANNED_KEY}::text] END)
+          || ${keepPermanentScanFailureSql()}
       WHERE id = ANY(${exhaustedRescanIds})
         AND ingestion = 'Rescan'::"ImageIngestionStatus"
-    `;
+      RETURNING id, ingestion = 'Scanned'::"ImageIngestionStatus" AS "scanned"
+    `.then((rows) => rows.filter((r) => r.scanned).map((r) => r.id));
+    if (restored.length)
+      await queueImageSearchIndexUpdate({
+        ids: restored,
+        action: SearchIndexUpdateQueueAction.Update,
+      });
   }
 
   // Terminalize never-returning Pending scans (see the age-out rationale above).
@@ -549,6 +688,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
       agedOutPending: agedOutPendingIds.length,
       submitInFlight: submitInFlightCount,
       waitingForRetry: waitingForRetryIds.size,
+      rescanWaiting,
       staleRemoved: staleIds.length,
       failedSends,
       sendable,
@@ -584,6 +724,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
     agedOutPending: agedOutPendingIds.length,
     submitInFlight: submitInFlightCount,
     waitingForRetry: waitingForRetryIds.size,
+    rescanWaiting,
     staleRemoved: staleIds.length,
     failedSends,
     sendable,
@@ -878,10 +1019,8 @@ export const removeBlockedImages = createJob(
     // writer in by default and silently. It is "retract only where a human takedown decision on
     // THIS SPECIFIC IMAGE is affirmatively on record", and the record is `ModActivity`.
     //
-    // `ModActivity` has three writers, all server-side and none reachable from a request body:
-    // `trackModActivity` here, `recordModActivity` in the moderator app, and the auth hub's own
-    // copy, which only ever writes `entityType: 'impersonate'`. Nothing a client submits reaches
-    // it — which is the second reason it is used here rather than an `Image.metadata` marker:
+    // Every `ModActivity` writer is server-side and sets its own activity and actor; none takes
+    // them from a client, so unlike an `Image.metadata` marker it cannot be forged:
     // `Image.metadata` is a `z.record(z.string(), z.any())` that `createImage` spreads verbatim
     // into the row, so a marker stored there is writable by the image's own uploader, in EITHER
     // polarity. Under a positive discriminator the forgeable direction would be worse than the

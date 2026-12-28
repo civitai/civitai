@@ -306,7 +306,10 @@ export function projectBlockInitViewer(
 }
 
 /** Capabilities the page host advertises in `BLOCK_INIT`; see `BlockInitPayload.capabilities`. */
-export const PAGE_HOST_CAPABILITIES = ['workflowMedia:v1'];
+/** The page host takes `PUBLISH_GENERATION_OUTPUTS { items }`: several workflows, one confirm. */
+export const PUBLISH_BATCH_CAPABILITY = 'publishBatch:v1';
+
+export const PAGE_HOST_CAPABILITIES = ['workflowMedia:v1', PUBLISH_BATCH_CAPABILITY];
 
 /**
  * The page host's `BLOCK_INIT.capabilities` on `surface`: {@link PAGE_HOST_CAPABILITIES}, plus

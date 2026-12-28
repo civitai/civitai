@@ -103,10 +103,11 @@ because our own expiry deadlines already sit inside that window:
 
 - Epoch models are treated as unusable after **15 days** (`canGenerateWithEpoch`,
   `src/server/common/model-helpers.ts:162`); the generation path refuses expired epochs.
-- Training datasets are purged after **30 days** (`src/server/jobs/delete-old-training-data.ts`).
+- Training datasets are purged **23 days** after the run ends (`TRAINING_PURGE_DAYS` in
+  `src/server/services/stored-object-purge.service.ts`; job `src/server/jobs/delete-old-training-data.ts`).
 
 So a training row older than 30 days is already inert: its epochs can't be selected or generated
-with, and its dataset is gone. The orchestrator-authoritative window covers **100% of the rows a user
+with, and its dataset was purged a week earlier. The orchestrator-authoritative window covers **100% of the rows a user
 can still act on**. Older rows are an archive, and Postgres is the only thing that has them.
 
 Worth contrasting with the generation feed, which *is* orchestrator-only

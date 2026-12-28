@@ -25,7 +25,10 @@ const itemTexts = (out: string) =>
     ...out.matchAll(
       /<tr><td class="em-text(?: em-divider)?" style="padding: 12px 0;[^"]*">(?:<a [^>]*>)?(.*?)(?:<\/a>)?<\/td><\/tr>/g
     ),
-  ].map((m) => m[1]);
+  ].map((m) =>
+    // The shell writes non-ASCII as numeric entities (the ellipsis); read them back as characters.
+    m[1]!.replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+  );
 
 // 50 six-character words: 300 characters, and the 139-character head ends one letter into w0024.
 const LONG =
@@ -99,6 +102,28 @@ describe('missed notifications digest: separation between items', () => {
   it('puts a blank line between items in the plain-text part', () => {
     expect(text(items)).toContain(
       '- First item\n  https://civitai.com/models/1\n\n- Second item\n  https://civitai.com/models/2\n\n- Third item'
+    );
+  });
+});
+
+describe('missed notifications digest: footer', () => {
+  const SETTINGS = 'https://civitai.com/user/account#notification-settings';
+  const UNSUBSCRIBE = 'https://civitai.com/api/notifications/email-unsubscribe?u=1&s=x';
+
+  it('tells the reader they can turn the digest off in notification settings, with a link', () => {
+    expect(html([])).toContain(
+      'You can turn this weekly digest off anytime in your ' +
+        `<a href="${SETTINGS}" style="color: #1971C2;">notification settings</a> ` +
+        '("Weekly email of notifications you missed"). ' +
+        'Or <a href="https://civitai.com/api/notifications/email-unsubscribe?u=1&amp;s=x" style="color: #1971C2;">unsubscribe from this digest</a>.'
+    );
+  });
+
+  it('says the same in the plain-text part, with both URLs written out', () => {
+    expect(text([])).toContain(
+      'You can turn this weekly digest off anytime in your notification settings ' +
+        `("Weekly email of notifications you missed"): ${SETTINGS}\n\n` +
+        `Or unsubscribe from this digest: ${UNSUBSCRIBE}`
     );
   });
 });

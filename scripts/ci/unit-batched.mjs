@@ -39,6 +39,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  appendFileSync,
   copyFileSync,
   existsSync,
   readdirSync,
@@ -69,6 +70,9 @@ export const SUITES = {
     label: 'Unit',
     noun: 'unit',
     article: 'A',
+    // A green needs every shard's report, passing: `unit-verify` downloads them on success too, so
+    // a shard that never ran (dropped from the matrix, no report) is `error`, never a green.
+    reportsOnSuccess: true,
   },
   component: {
     context: 'Component tests (main batch)',
@@ -152,7 +156,13 @@ export function statusTarget({
 }) {
   const { label, noun, article } = suite;
   if (unitResult === 'success')
-    return { sha: head, state: 'success', description: `${label} suite passed at this commit.` };
+    return incomplete
+      ? {
+          sha: head,
+          state: 'error',
+          description: `Not every ${noun} shard reported a pass; no verdict. Re-verified next batch.`,
+        }
+      : { sha: head, state: 'success', description: `${label} suite passed at this commit.` };
   // The suite did not finish (cancelled or skipped): no verdict, so `error` and a re-verify.
   if (unitResult !== 'failure')
     return {
@@ -234,6 +244,18 @@ export function reportsComplete(reports, shards) {
   return reports.every(
     (r) => r.success !== false || (r.testResults ?? []).some((t) => t.status === 'failed')
   );
+}
+
+/**
+ * Whether verify reads shard reports for this result, and whether they fall short. A red always
+ * needs them; a green needs them only for a suite with `reportsOnSuccess`, where a missing or red
+ * report makes the green `incomplete` (posted `error`).
+ */
+export function needsReports(unitResult, suite = SUITES.unit) {
+  return unitResult === 'failure' || (unitResult === 'success' && suite.reportsOnSuccess === true);
+}
+export function reportsIncomplete({ unitResult, suite = SUITES.unit, reports, shards }) {
+  return needsReports(unitResult, suite) && !reportsComplete(reports, Number(shards));
 }
 
 /** The sha `git bisect run` printed as the first bad commit, or null. */
@@ -505,6 +527,12 @@ function bisect(green, head, failed, suite = SUITES.unit) {
   }
 }
 
+/** Records the verdict for the job's last step; a no-op outside Actions. */
+export function verdictOutput(state) {
+  if (process.env.GITHUB_OUTPUT)
+    appendFileSync(process.env.GITHUB_OUTPUT, `state=${state ?? ''}\n`);
+}
+
 function post(target, suite = SUITES.unit) {
   const url = `${process.env.GITHUB_SERVER_URL}/${repo()}/actions/runs/${
     process.env.GITHUB_RUN_ID
@@ -530,9 +558,9 @@ function verify(unitResult, reportsDir, shards, suiteKey = 'unit') {
   const root = process.cwd();
   const head = sh('git', ['rev-parse', 'HEAD']);
   const ref = process.env.GITHUB_REF_NAME;
-  const reports = unitResult === 'failure' ? readReports(reportsDir) : [];
+  const reports = needsReports(unitResult, suite) ? readReports(reportsDir) : [];
   const failed = failedFiles(reports, root);
-  const incomplete = unitResult === 'failure' && !reportsComplete(reports, Number(shards));
+  const incomplete = reportsIncomplete({ unitResult, suite, reports, shards });
   const lines = [];
   let firstBad = null;
   if (incomplete)
@@ -607,6 +635,8 @@ function verify(unitResult, reportsDir, shards, suiteKey = 'unit') {
         }`
       );
   }
+  // Only once every status is posted: the job's last step fails the check-run unless this is success.
+  verdictOutput(targets.find((t) => t.sha === head)?.state);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

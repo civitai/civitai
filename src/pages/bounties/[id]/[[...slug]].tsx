@@ -33,6 +33,7 @@ import { RenderHtml } from '~/components/RenderHtml/RenderHtml';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { formatDate, isFutureDate } from '~/utils/date-helpers';
 import { removeEmpty } from '~/utils/object-helpers';
 import { trpc } from '~/utils/trpc';
@@ -110,7 +111,7 @@ const querySchema = z.object({
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
-  resolver: async ({ ctx, ssg, features }) => {
+  resolver: async ({ ctx, ssg, session, features }) => {
     if (!features?.bounties) return { notFound: true };
 
     const result = querySchema.safeParse(ctx.query);
@@ -143,7 +144,7 @@ export const getServerSideProps = createServerSideProps({
         }
       }
 
-      await ssg.hiddenPreferences.getHidden.prefetch();
+      await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features });
     }
 
     return { props: removeEmpty(result.data), gating };
@@ -324,7 +325,7 @@ function BountyDetailsPage({ id }: InferGetServerSidePropsType<typeof getServerS
           <Group gap={8}>
             <Text c="dimmed" size="xs">
               {isFutureDate(bounty.startsAt) ? 'Starts at' : 'Started'}:{' '}
-              {formatDate(bounty.startsAt, undefined, true)}
+              {formatDate(bounty.startsAt, 'MMM D, YYYY h:mm A')}
             </Text>
             {bounty.tags.length > 0 && (
               <>
@@ -553,11 +554,11 @@ const BountySidebar = ({ bounty }: { bounty: BountyGetById }) => {
     },
     {
       label: isFutureDate(bounty.startsAt) ? 'Starts at' : 'Started',
-      value: <Text>{formatDate(bounty.startsAt, undefined, true)}</Text>,
+      value: <Text>{formatDate(bounty.startsAt, 'MMM D, YYYY h:mm A')}</Text>,
     },
     {
       label: 'Deadline',
-      value: <Text>{formatDate(bounty.expiresAt, undefined, true)}</Text>,
+      value: <Text>{formatDate(bounty.expiresAt, 'MMM D, YYYY h:mm A')}</Text>,
     },
   ];
 

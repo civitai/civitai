@@ -3,8 +3,8 @@
  * Which suites of a full-ci Lint dispatch has the pull_request Lint run on the SAME COMMIT
  * already passed? `.github/workflows/lint.yml` (the `passed` job, `skip_passed` input) skips
  * those suites in the dispatch, so the dispatch runs only what the PR run does not: the unit
- * shards, the `Typecheck (main pushes / fork PRs / non-main base)` job and geometry as a blocking
- * verdict.
+ * and component + geometry shards (no PR run runs them, so there is nothing to reuse and they are
+ * not listed here) and the `Typecheck (main pushes / fork PRs / non-main base)` job.
  *
  * A suite is skipped only on a SUCCESS that already exists. Per job name, across every
  * pull_request Lint run whose head SHA is the dispatch's (each run's latest attempt):
@@ -33,14 +33,6 @@ import { fileURLToPath } from 'node:url';
 export const SUITES = {
   typecheck_tests: ['Typecheck test files (ratchet)'],
   packages: ['Package unit tests'],
-  // The shards and their ledger. Geometry rides on shard 1 but is report-only on a PR, so a
-  // green shard 1 says nothing about it: lint.yml still runs geometry when this one is skipped.
-  component: [
-    'Component + geometry tests (1/3)',
-    'Component + geometry tests (2/3)',
-    'Component + geometry tests (3/3)',
-    'Component + geometry tests',
-  ],
 };
 
 const NO_EVIDENCE = new Set(['cancelled', 'skipped']);

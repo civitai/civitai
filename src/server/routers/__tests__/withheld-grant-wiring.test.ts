@@ -32,6 +32,8 @@ beforeAll(async () => {
       "blockedFor" text, "userId" int, "pHash" bigint, "postId" int,
       minor boolean NOT NULL DEFAULT true, "updatedAt" timestamp);
     ${WITHHELD_TABLES_SQL}
+    CREATE TABLE IF NOT EXISTS "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text,
+      activity text, "entityId" int, details jsonb, "createdAt" timestamp NOT NULL DEFAULT now());
     INSERT INTO "Image" (id, url, ingestion, "needsReview", "userId") VALUES (${WITHHELD}, 'key-a', 'Scanned', 'csam', 7);
   `);
 });

@@ -87,7 +87,7 @@ const SURFACES: Record<string, number> = {
   'src/server/services/model.service.ts': 3,
   'src/server/services/model3d-review.service.ts': 1,
   'src/server/services/model3d.service.ts': 1,
-  'src/server/services/post.service.ts': 5,
+  'src/server/services/post.service.ts': 6,
   'src/server/services/post-text.service.ts': 1,
   'src/server/services/rating-review.service.ts': 1,
   'src/server/services/resourceReview.service.ts': 3,
@@ -170,7 +170,7 @@ const EXPECTED_WRITERS: Record<string, Record<string, number>> = {
     applyCosmeticShopItemContentChange: 1,
     upsertCosmeticShopItem: 2,
   },
-  'src/server/services/creator-announcement.service.ts': { upsertCreatorAnnouncement: 1 },
+  'src/server/services/creator-announcement.service.ts': { upsertCreatorAnnouncementRow: 1 },
   'src/server/services/creator-mystery-pack.service.ts': { submitMysteryPack: 1 },
   'src/server/services/creator-service-deal-file.service.ts': {
     requestServiceDealAttachment: 1,
@@ -206,6 +206,7 @@ const EXPECTED_WRITERS: Record<string, Record<string, number>> = {
   'src/server/services/model3d.service.ts': { upsertModel3D: 1 },
   'src/server/services/post.service.ts': {
     addPostImage: 1,
+    addPostSong: 1,
     addPostTag: 1,
     createPost: 1,
     updatePost: 1,

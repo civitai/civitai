@@ -131,8 +131,8 @@ func TestServeV1ImagesKeyPorts(t *testing.T) {
 	}
 }
 
-// A port still hands back what it cannot decide, counted handed-back: a key-none request whose cookie
-// resolves to a moderator's session, and a key short of the scope of a moderator under report.
+// A port still hands back what it cannot decide, counted handed-back: here a key short of the scope
+// under report whose session user the cache does not hold (`session-cache-miss`).
 func TestServeV1ImagesKeyPortsCountHandBacks(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	s, up, _ := serveV1ImagesServer(t, reg, true)
@@ -140,15 +140,59 @@ func TestServeV1ImagesKeyPortsCountHandBacks(t *testing.T) {
 	resolver, _ := bearerResolver(t)
 	s.Resolver, s.V1, s.ServeV1ImagesBearer = resolver, keyedV1Deps(&recordingFeed{}), true
 	s.ServeV1ImagesKeyScope, s.RestScopeEnforce = true, "report"
-	// k-user-read of user 42, a moderator here.
 	putShortKey(t, resolver)
-	resolver.Sessions.Redis.(*testkit.Redis).SetString("session:data2:42", mustMsgpack(t, map[string]any{"id": 42, "username": "mod-a", "isModerator": true}))
+	resolver.Sessions.Redis.(*testkit.Redis).DelKey("session:data2:42")
 	s.ServeV1ImagesHTTP(httptest.NewRecorder(), v1Request("/api/v1/images?userId=42", map[string]string{"Authorization": "Bearer k-user-read"}))
-	if up.count() != 1 || imagesCount(t, reg, "feed_go_fallback_total", map[string]string{"mode": "serve", "reason": "v1-images-key-scope-moderator"}) != 1 {
-		t.Fatalf("proxied %d, want 1 under v1-images-key-scope-moderator", up.count())
+	if up.count() != 1 || imagesCount(t, reg, "feed_go_fallback_total", map[string]string{"mode": "serve", "reason": "session-cache-miss"}) != 1 {
+		t.Fatalf("proxied %d, want 1 under session-cache-miss", up.count())
 	}
 	if n := keyPortCount(t, reg, V1ImagesKeyPortScope, V1ImagesKeyPortHandedBack); n != 1 {
 		t.Fatalf("key-scope handed-back %v, want 1", n)
+	}
+}
+
+// Regression: a moderator's key that is not a full-scope personal key was handed back
+// (`v1-images-key-scoped-moderator`, `v1-images-key-scope-moderator` under the key-scope port), and with
+// the route's hand-back off (its Node implementation deleted) that was the 503 on every such request.
+// applySessionScope withholds the moderator flag from such a key, so it is answered here as the plain
+// user: the page a non-moderator's scoped key reads (scopedFeedQuery: no owner's view, no moderator's),
+// with the hand-back off and nothing proxied.
+func TestServeV1ImagesScopedModeratorKeyServedAsPlainUser(t *testing.T) {
+	for _, c := range []struct {
+		name, key, enforce string
+		keyScope           bool
+		port               string // the key port counted decided ("" = none)
+	}{
+		{"a MediaRead key", "k-media-read", "", false, ""},
+		{"a key short of the scope, report", "k-user-read", "report", true, V1ImagesKeyPortScope},
+		{"a key short of the scope, off", "k-user-read", "off", true, V1ImagesKeyPortScope},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			s, up, _ := serveV1ImagesServer(t, reg, true)
+			s.computeV1Fn = nil
+			s.HandBackOff = map[string]bool{EndpointV1Images: true}
+			resolver, _ := bearerResolver(t)
+			putShortKey(t, resolver)
+			// User 42, whose keys these are, is a moderator.
+			resolver.Sessions.Redis.(*testkit.Redis).SetString("session:data2:42", mustMsgpack(t, map[string]any{"id": 42, "username": "mod-a", "isModerator": true}))
+			rec := &recordingFeed{}
+			s.Resolver, s.V1, s.ServeV1ImagesBearer = resolver, keyedV1Deps(rec), true
+			s.ServeV1ImagesKeyScope, s.RestScopeEnforce = c.keyScope, c.enforce
+			w := httptest.NewRecorder()
+			s.ServeV1ImagesHTTP(w, v1Request("/api/v1/images?userId=42", map[string]string{"Authorization": "Bearer " + c.key}))
+			if w.Code != http.StatusOK || up.count() != 0 || w.Body.String() != emptyV1Body {
+				t.Fatalf("code %d proxied %d body %q (hand-back reason %q), want 200 0 %q", w.Code, up.count(), w.Body.String(), w.Header().Get("X-Feed-Go-Handback-Reason"), emptyV1Body)
+			}
+			if got := rec.last(); got != scopedFeedQuery {
+				t.Fatalf("feed query %q, want the plain scoped viewer's %q", got, scopedFeedQuery)
+			}
+			if c.port != "" {
+				if n := keyPortCount(t, reg, c.port, V1ImagesKeyPortDecided); n != 1 {
+					t.Fatalf("%s decided %v, want 1", c.port, n)
+				}
+			}
+		})
 	}
 }
 

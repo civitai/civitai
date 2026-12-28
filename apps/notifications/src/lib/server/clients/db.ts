@@ -45,7 +45,7 @@ export const { write: notifDbWrite, read: notifDbRead } = createClients({
 });
 
 let _mainRead: AugmentedPool | undefined;
-/** Primary-DB read pool — used only for the userNotificationSettings opt-out filter. */
+/** Primary-DB read pool. */
 export function mainDbRead(): AugmentedPool {
   return (_mainRead ??= createPool({
     connectionString: process.env.DATABASE_REPLICA_URL ?? '',

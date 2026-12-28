@@ -1,4 +1,4 @@
-import React, { Component, useRef, useState } from 'react';
+import React, { Component, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
@@ -13,7 +13,7 @@ import { renderWithProviders } from '../../test/component-setup';
 // (CU 868kgxjv7) — the virtualizer kept windowing against the pre-expansion offset and
 // unmounted rows that were on screen.
 //
-// The hook re-measures on every commit, so the tests that assert it STOPS (no scroll
+// The hook checks for its element on every commit, so the tests that assert it STOPS (no scroll
 // container, element never attached) matter as much as the ones that assert it measures.
 //
 // Browser mode because every assertion is real layout: `offsetTop` chains, `offsetParent`
@@ -22,9 +22,14 @@ import { renderWithProviders } from '../../test/component-setup';
 const SPACER = 'spacer';
 const TARGET = 'target';
 
+let targetCommits = 0;
+
 function Target() {
   const ref = useRef<HTMLDivElement>(null);
   const scrollMargin = useScrollMargin(ref);
+  useEffect(() => {
+    targetCommits++;
+  });
 
   return <div ref={ref} data-testid={TARGET} data-margin={scrollMargin} style={{ height: 400 }} />;
 }
@@ -125,6 +130,94 @@ describe('useScrollMargin', () => {
     setSpacerHeight(300);
 
     await vi.waitFor(() => expect(margin()).toBe(300));
+  });
+
+  test('re-measures when a child is inserted above it without a re-render', async () => {
+    renderWithProviders(<Harness spacerHeight={300} />);
+    await vi.waitFor(() => expect(margin()).toBe(300));
+
+    const banner = document.createElement('div');
+    banner.style.height = '500px';
+    const root = document.querySelector('[data-testid="scroll-area"]') as HTMLElement;
+    root.insertBefore(banner, root.firstChild);
+
+    await vi.waitFor(() => expect(margin()).toBe(800));
+  });
+
+  // The usual feed shape: the scroll root holds one page wrapper, and a filter bar or banner
+  // loads late inside it, above the list. Only the wrapper's ResizeObserver sees that.
+  test('re-measures when a banner loads inside the wrapper above it', async () => {
+    renderWithProviders(<Harness spacerHeight={300} nested />);
+    await vi.waitFor(() => expect(margin()).toBe(350));
+
+    const wrapper = document.querySelector('[data-testid="scroll-area"]')!
+      .firstElementChild as HTMLElement;
+    const banner = document.createElement('div');
+    banner.style.height = '500px';
+    wrapper.insertBefore(banner, wrapper.firstChild);
+
+    await vi.waitFor(() => expect(margin()).toBe(850));
+  });
+
+  // Decision, not an accident: a virtualizer commits on every scroll frame, and reading the
+  // offset there forced a layout per frame on the tree feed. Content above the list moving is
+  // the observers' job once the margin has settled. Do not restore the per-commit read.
+  test('reads layout at most once per interval on the commits of a settled list', async () => {
+    let bump: () => void = () => undefined;
+    function Rerendering() {
+      const [, setTick] = useState(0);
+      bump = () => setTick((tick) => tick + 1);
+      return <Harness spacerHeight={300} />;
+    }
+
+    renderWithProviders(<Rerendering />);
+    await vi.waitFor(() => expect(margin()).toBe(300));
+    await settle();
+
+    // The first commit after a quiet spell reads; the clock then stands still, so every commit
+    // after it falls inside the same interval.
+    let commitsBefore = targetCommits;
+    bump();
+    await vi.waitFor(() => expect(targetCommits - commitsBefore).toBe(1));
+    const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
+    const reads = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get');
+    commitsBefore = targetCommits;
+    try {
+      for (let i = 0; i < 10; i++) {
+        bump();
+        // One commit per bump, waited for: zero reads only means something if the hook's
+        // component actually re-committed, and two bumps in one frame would batch into one.
+        await vi.waitFor(() => expect(targetCommits - commitsBefore).toBe(i + 1));
+      }
+      expect(reads).toHaveBeenCalledTimes(0);
+    } finally {
+      reads.mockRestore();
+      now.mockRestore();
+    }
+  });
+
+  // The throttled read is the only thing that sees this move: a margin resizes no observed box
+  // and inserts no child. Without it the list stays mispositioned until something else resizes.
+  test('a margin change above a settled list is picked up by a later commit', async () => {
+    let bump: () => void = () => undefined;
+    function Rerendering() {
+      const [, setTick] = useState(0);
+      bump = () => setTick((tick) => tick + 1);
+      return <Harness spacerHeight={300} />;
+    }
+
+    renderWithProviders(<Rerendering />);
+    await vi.waitFor(() => expect(margin()).toBe(300));
+    await settle();
+
+    const spacer = document.querySelector(`[data-testid="${SPACER}"]`) as HTMLElement;
+    spacer.style.marginBottom = '40px';
+    await settle();
+    // Neither observer fired: what moves the margin below is the commit's read.
+    expect(margin()).toBe(300);
+
+    bump();
+    await vi.waitFor(() => expect(margin()).toBe(340));
   });
 
   test('measures an element that mounts after the hook', async () => {

@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { logToAxiom } = vi.hoisted(() => ({ logToAxiom: vi.fn() }));
-vi.mock('$env/dynamic/private', () => ({ env: { SIGNALS_ENDPOINT: 'https://signals.test' } }));
-vi.mock('../settings/runtime', () => ({ storedSettings: async () => ({}) }));
+const env = vi.hoisted(
+  () => ({ SIGNALS_ENDPOINT: 'https://signals.test' } as Record<string, string>)
+);
+vi.mock('$env/dynamic/private', () => ({ env }));
+const stored = vi.hoisted(() => ({ current: {} as { signalsDisabled?: boolean } }));
+vi.mock('../settings/runtime', () => ({ storedSettings: async () => stored.current }));
 vi.mock('../axiom', () => ({ logToAxiom }));
 
-const { getSignalsAccessToken, sendTopic, sendToUser } = await import('./signals');
+const { getSignalsAccessToken, sendTopic, sendToUser, signalsEnabled } = await import('./signals');
 
 const fetchMock = vi.fn();
 
@@ -67,5 +71,23 @@ describe('signal service failures reach Axiom', () => {
     fetchMock.mockResolvedValue(new Response('', { status: 202 }));
     await sendTopic('knights-queue:Knight', 'knights-queue-drop', {});
     expect(logToAxiom).not.toHaveBeenCalled();
+  });
+});
+
+describe('the live updates kill switch', () => {
+  afterEach(() => {
+    stored.current = {};
+    delete env.KNIGHTS_SIGNALS_DISABLED;
+  });
+
+  it('is on when nothing is stored, and follows the switch saved on the moderator page', async () => {
+    expect(await signalsEnabled()).toBe(true);
+    stored.current = { signalsDisabled: true };
+    expect(await signalsEnabled()).toBe(false);
+  });
+
+  it('ignores KNIGHTS_SIGNALS_DISABLED', async () => {
+    env.KNIGHTS_SIGNALS_DISABLED = 'true';
+    expect(await signalsEnabled()).toBe(true);
   });
 });

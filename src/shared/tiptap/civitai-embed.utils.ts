@@ -53,15 +53,23 @@ type JsonNode = { type?: string; attrs?: Record<string, unknown>; content?: Json
 /** Every embedded id in a document, by type, deduped and capped per type. */
 export function collectCivitaiEmbedIds(doc: JsonNode | null | undefined) {
   const ids: Record<CivitaiEmbedType, Set<number>> = { model: new Set(), image: new Set() };
+  const versions = new Map<number, number>();
   const walk = (node: JsonNode | undefined) => {
     if (!node || typeof node !== 'object') return;
     if (node.type === 'civitaiEmbed' && Array.isArray(node.attrs?.items))
       for (const raw of node.attrs.items) {
         const item = toCivitaiEmbedItem(raw);
         if (item && ids[item.type].size < CIVITAI_EMBED_MAX_PER_TYPE) ids[item.type].add(item.id);
+        if (item?.versionId && ids.model.has(item.id) && versions.size < CIVITAI_EMBED_MAX_PER_TYPE)
+          versions.set(item.versionId, item.id);
       }
     if (Array.isArray(node.content)) node.content.forEach(walk);
   };
   walk(doc ?? undefined);
-  return { modelIds: [...ids.model], imageIds: [...ids.image] };
+  return {
+    modelIds: [...ids.model],
+    imageIds: [...ids.image],
+    /** Cards that link one version, which the model feed shows as the latest unless asked. */
+    modelVersions: [...versions].map(([versionId, modelId]) => ({ modelId, versionId })),
+  };
 }

@@ -9,18 +9,7 @@
  * Convention: step names are '$0', '$1', etc. (matching their index in the steps array)
  */
 
-// =============================================================================
-// Types
-// =============================================================================
-
-/**
- * A reference to another step's output.
- * The orchestrator resolves these at runtime.
- */
-export interface StepRef {
-  $ref: string;
-  path: string;
-}
+import type { StepReference } from '@civitai/orchestration-client';
 
 // =============================================================================
 // Construction
@@ -36,6 +25,6 @@ export interface StepRef {
  * buildStepRef(0, 'output.images[0].url')
  * // → { $ref: '$0', path: 'output.images[0].url' }
  */
-export function buildStepRef(stepIndex: number, outputPath: string): StepRef {
+export function buildStepRef(stepIndex: number, outputPath: string): StepReference {
   return { $ref: `$${stepIndex}`, path: outputPath };
 }

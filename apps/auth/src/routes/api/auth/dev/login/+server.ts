@@ -21,6 +21,6 @@ export const POST: RequestHandler = async ({ request }) => {
   if (!Number.isFinite(userId)) return json({ error: 'bad_request' }, { status: 400 });
   refuseModerationAccount({ id: userId }, 'dev-login');
 
-  const token = await mintUserSession({ id: userId } as SessionUser);
+  const token = await mintUserSession({ id: userId } as SessionUser, userId);
   return json({ token, userId });
 };

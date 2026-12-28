@@ -57,9 +57,27 @@ describe('one resolver for the per-user app caps', () => {
     expect(importersOf(CAPS, 'resolveUserAppLimit')).toEqual(LIMIT_READERS);
   });
 
+  // An OAuth app with no consent limit is held to the same plan cap: the bearer lookup reads it,
+  // and the block consent clamps a budget to it. The consent mirror stores it, so it reads the
+  // variant that never stores the strictest tier on a failed read.
+  const OAUTH_DEFAULT_READERS = [
+    'server/auth/oauth-buzz-limit.ts',
+    'server/routers/blocks.router.ts',
+  ];
+  it('the OAuth default cap: the bearer lookup and the consent clamp read it', () => {
+    expect(importersOf(CAPS, 'oauthDefaultBuzzPerDay')).toEqual(OAUTH_DEFAULT_READERS);
+  });
+  it('the consent mirror reads the stored variant', () => {
+    expect(importersOf(CAPS, 'oauthStoredBuzzPerDay')).toEqual([
+      'server/services/blocks/oauth-consent-sync.service.ts',
+    ]);
+  });
+
   it('nothing else imports the resolver module', () => {
     expect(importersOf(CAPS)).toEqual(
       [
+        'server/auth/oauth-buzz-limit.ts',
+        'server/services/blocks/oauth-consent-sync.service.ts',
         'server/routers/blocks.router.ts',
         // A type import only (`SleepingAppLimits`).
         'server/services/app-hibernation/app-hibernation.service.ts',

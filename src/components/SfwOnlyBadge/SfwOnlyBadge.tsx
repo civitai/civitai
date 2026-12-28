@@ -5,24 +5,22 @@ import { IconCheck, IconShield } from '@tabler/icons-react';
 import { useMaybeAppContext } from '~/providers/AppProvider';
 import {
   isBaseModelSfwOnly,
-  isEcosystemNsfwRestricted,
+  isSurfaceSfwOnly,
   SFW_ONLY_TOOLTIP,
 } from '~/components/SfwOnlyBadge/sfw-only.utils';
 
 type SfwOnlyBadgeProps = {
   baseModel?: string | null;
-  /** The generator picker lists ecosystems: marked only when every one of them is SFW only. */
-  ecosystemIds?: number[];
+  /** A generator picker surface's base models: marked only when every one is SFW only. */
+  baseModels?: string[];
   className?: string;
 };
 
 // civitai.red only: .com (green) is SFW everywhere, so the badge would say nothing there.
-export function SfwOnlyBadge({ baseModel, ecosystemIds, className }: SfwOnlyBadgeProps) {
+export function SfwOnlyBadge({ baseModel, baseModels, className }: SfwOnlyBadgeProps) {
   // No provider (an embed or a bare test mount): show nothing rather than crash the tree.
   const domain = useMaybeAppContext()?.domain;
-  const sfwOnly = ecosystemIds
-    ? ecosystemIds.length > 0 && ecosystemIds.every(isEcosystemNsfwRestricted)
-    : isBaseModelSfwOnly(baseModel);
+  const sfwOnly = baseModels ? isSurfaceSfwOnly(baseModels) : isBaseModelSfwOnly(baseModel);
   if (!domain || domain.green || !sfwOnly) return null;
 
   return (

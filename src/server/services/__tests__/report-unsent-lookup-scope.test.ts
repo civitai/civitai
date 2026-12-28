@@ -629,6 +629,312 @@ describe('a second report folded into an unsent one', () => {
     expect(details.generatorEvidence.approvedAt).toBeNull();
   });
 
+  it.each<[string, boolean, boolean, boolean]>([
+    ['a later generator read names the file', true, false, false],
+    ['an earlier generator read named the file', false, true, false],
+    ['only manifests name the file', true, true, true],
+  ])(
+    'a file of one workflow stays manifest-only only while no generator read names it: %s',
+    async (_, earlierMarked, laterMarked, expected) => {
+      const use = (marked: boolean) => ({
+        blobId: 'X',
+        role: 'input' as const,
+        status: 'preserved' as const,
+        sha256: 'x',
+        ...(marked && { fromManifest: true as const }),
+      });
+      const first = seed({
+        userId: 101,
+        type: 'GeneratedImage',
+        details: {
+          generatorEvidence: { version: 1 },
+          generatedImages: [{ jobId: 'wf-a', source: 'workflow', blobs: [use(earlierMarked)] }],
+        },
+      });
+
+      await createCsamReport({
+        userId: 101,
+        reportedById: MOD,
+        type: 'GeneratedImage',
+        details: {
+          generatorEvidence: { version: 1 },
+          generatedImages: [
+            { jobId: 'wf-a', source: 'workflow' as const, blobs: [use(laterMarked)] },
+          ],
+        },
+      });
+
+      const blobs = (
+        rows.find((r) => r.id === first.id)?.details as {
+          generatedImages: { blobs: { blobId: string; fromManifest?: true }[] }[];
+        }
+      ).generatedImages[0].blobs;
+      expect(blobs).toHaveLength(1);
+      expect(blobs[0].fromManifest === true).toBe(expected);
+    }
+  );
+
+  it('unmarks a manifest copy that replaces a file an earlier generator read named but could not copy', async () => {
+    const first = seed({
+      userId: 101,
+      type: 'GeneratedImage',
+      details: {
+        generatorEvidence: { version: 1 },
+        generatedImages: [
+          {
+            jobId: 'wf-a',
+            source: 'workflow',
+            blobs: [{ blobId: 'X', role: 'input', status: 'unavailable' }],
+          },
+        ],
+      },
+    });
+
+    await createCsamReport({
+      userId: 101,
+      reportedById: MOD,
+      type: 'GeneratedImage',
+      details: {
+        generatorEvidence: { version: 1 },
+        generatedImages: [
+          {
+            jobId: 'wf-a',
+            source: 'workflow' as const,
+            blobs: [
+              {
+                blobId: 'X',
+                role: 'input' as const,
+                status: 'preserved' as const,
+                sha256: 'x',
+                fromManifest: true as const,
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    const [blob] = (
+      rows.find((r) => r.id === first.id)?.details as {
+        generatedImages: { blobs: { status: string; fromManifest?: true }[] }[];
+      }
+    ).generatedImages[0].blobs;
+    expect(blob.status).toBe('preserved');
+    expect(blob.fromManifest).toBeUndefined();
+  });
+
+  describe('the record of a workflow’s stored inputs', () => {
+    type Entry = { storedInputs?: string; missingInputs?: string[]; held?: string[] };
+    const entry = ({ storedInputs, missingInputs, held = [] }: Entry) => ({
+      jobId: 'wf-a',
+      source: 'workflow' as const,
+      ...(storedInputs && { storedInputs }),
+      ...(missingInputs && { missingInputs }),
+      blobs: held.map((blobId) => ({
+        blobId,
+        role: 'input' as const,
+        status: 'preserved' as const,
+        evidenceKey: `k-${blobId}`,
+      })),
+    });
+
+    it.each<[string, Entry, Entry, [string | undefined, string[] | undefined]]>([
+      ['a filing from before stored inputs were recorded', {}, {}, [undefined, undefined]],
+      [
+        'a later filing records them over one from before they were recorded',
+        {},
+        { storedInputs: 'not-read-no-manifest' },
+        ['not-read-no-manifest', undefined],
+      ],
+      [
+        'a later partial read over a filing from before they were recorded',
+        {},
+        { storedInputs: 'from-manifest-partial', missingInputs: ['B'] },
+        ['from-manifest-partial', ['B']],
+      ],
+      [
+        'a filing from after they were recorded keeps them under a later one from before',
+        { storedInputs: 'not-confirmed-no-run-counts' },
+        {},
+        ['not-confirmed-no-run-counts', undefined],
+      ],
+      [
+        'a confirmed read stands over a later unconfirmed one',
+        { storedInputs: 'from-manifest' },
+        { storedInputs: 'not-confirmed-no-run-counts' },
+        ['from-manifest', undefined],
+      ],
+      [
+        'a later confirmed read stands over an earlier unconfirmed one',
+        { storedInputs: 'not-confirmed-no-run-counts' },
+        { storedInputs: 'from-manifest' },
+        ['from-manifest', undefined],
+      ],
+      [
+        'a later read adds what an earlier one did not read',
+        { storedInputs: 'not-read-no-manifest' },
+        { storedInputs: 'from-manifest' },
+        ['from-manifest', undefined],
+      ],
+      [
+        'a later preserve without a manifest does not unread them',
+        { storedInputs: 'from-manifest' },
+        { storedInputs: 'not-read-no-manifest' },
+        ['from-manifest', undefined],
+      ],
+      [
+        'a later partial read shows under an earlier complete one',
+        { storedInputs: 'from-manifest' },
+        { storedInputs: 'from-manifest-partial', missingInputs: ['B'] },
+        ['from-manifest-partial', ['B']],
+      ],
+      [
+        'a later complete read that did not declare the missing input leaves it missing',
+        { storedInputs: 'from-manifest-partial', missingInputs: ['B'] },
+        { storedInputs: 'from-manifest' },
+        ['from-manifest-partial', ['B']],
+      ],
+      [
+        'a later filing that preserves the missing input clears it',
+        { storedInputs: 'from-manifest-partial', missingInputs: ['B', 'C'] },
+        { storedInputs: 'from-manifest-partial', missingInputs: ['C'], held: ['B'] },
+        ['from-manifest-partial', ['C']],
+      ],
+      [
+        'the later of two not-read reasons stands',
+        { storedInputs: 'not-read-no-manifest' },
+        { storedInputs: 'not-read-not-in-manifest' },
+        ['not-read-not-in-manifest', undefined],
+      ],
+      [
+        'an unconfirmed read stands over no read',
+        { storedInputs: 'not-confirmed-no-run-counts' },
+        { storedInputs: 'not-read-no-manifest' },
+        ['not-confirmed-no-run-counts', undefined],
+      ],
+    ])('%s', async (_, before, after, expected) => {
+      const first = seed({
+        userId: 101,
+        type: 'GeneratedImage',
+        details: { generatorEvidence: { version: 1 }, generatedImages: [entry(before)] },
+      });
+
+      await createCsamReport({
+        userId: 101,
+        reportedById: MOD,
+        type: 'GeneratedImage',
+        details: {
+          generatorEvidence: { version: 1 },
+          generatedImages: [entry(after) as never],
+        },
+      });
+
+      const job = (
+        rows.find((r) => r.id === first.id)?.details as {
+          generatedImages: { storedInputs?: string; missingInputs?: string[] }[];
+        }
+      ).generatedImages[0];
+      expect([job.storedInputs, job.missingInputs]).toEqual(expected);
+    });
+
+    it('keeps the inputs every filing declared, held or not', async () => {
+      const first = seed({
+        userId: 101,
+        type: 'GeneratedImage',
+        details: {
+          generatorEvidence: { version: 1 },
+          generatedImages: [
+            { ...entry({ storedInputs: 'from-manifest', held: ['A'] }), declaredInputs: ['A'] },
+          ],
+        },
+      });
+
+      await createCsamReport({
+        userId: 101,
+        reportedById: MOD,
+        type: 'GeneratedImage',
+        details: {
+          generatorEvidence: { version: 1 },
+          generatedImages: [
+            { ...entry({ storedInputs: 'from-manifest' }), declaredInputs: ['B'] } as never,
+          ],
+        },
+      });
+
+      const job = (
+        rows.find((r) => r.id === first.id)?.details as {
+          generatedImages: { declaredInputs?: string[] }[];
+        }
+      ).generatedImages[0];
+      expect(job.declaredInputs).toEqual(['A', 'B']);
+    });
+
+    const foldedJobs = async (before: unknown[], after: unknown[]) => {
+      const first = seed({
+        userId: 101,
+        type: 'GeneratedImage',
+        details: { generatorEvidence: { version: 1 }, generatedImages: before },
+      });
+      await createCsamReport({
+        userId: 101,
+        reportedById: MOD,
+        type: 'GeneratedImage',
+        details: { generatorEvidence: { version: 1 }, generatedImages: after as never },
+      });
+      const jobs = (
+        rows.find((r) => r.id === first.id)?.details as {
+          generatedImages: { jobId: string; storedInputs?: string; missingInputs?: string[] }[];
+        }
+      ).generatedImages;
+      return Object.fromEntries(
+        jobs.map((job) => [job.jobId, [job.storedInputs, job.missingInputs]])
+      );
+    };
+
+    it.each<[string, unknown[], unknown[]]>([
+      [
+        'held by another workflow of the earlier filing',
+        [
+          entry({ storedInputs: 'from-manifest-partial', missingInputs: ['B'] }),
+          { ...entry({ held: ['B'] }), jobId: 'wf-b' },
+        ],
+        [entry({ storedInputs: 'from-manifest' })],
+      ],
+      [
+        'held by another workflow of the later filing',
+        [entry({ storedInputs: 'from-manifest-partial', missingInputs: ['B'] })],
+        [{ ...entry({ held: ['B'] }), jobId: 'wf-b' }],
+      ],
+    ])(
+      'an input another workflow of the report holds is not missing: %s',
+      async (_, before, after) => {
+        const jobs = await foldedJobs(before, after);
+
+        expect(jobs['wf-a']).toEqual(['from-manifest', undefined]);
+      }
+    );
+
+    it('an input excluded with no copy of it stays missing', async () => {
+      const excludedStub = {
+        blobId: 'B',
+        role: 'input',
+        status: 'excluded',
+        fromManifest: true,
+      };
+      const jobs = await foldedJobs(
+        [entry({ storedInputs: 'from-manifest-partial', missingInputs: ['B'] })],
+        [
+          {
+            ...entry({ storedInputs: 'from-manifest-partial', missingInputs: ['B'] }),
+            blobs: [excludedStub],
+          },
+        ]
+      );
+
+      expect(jobs['wf-a']).toEqual(['from-manifest-partial', ['B']]);
+    });
+  });
+
   describe('the producing job id of a generator file', () => {
     const JOB = 'job-1';
     const filing = (blobs: StoredEvidenceBlob[]) => ({

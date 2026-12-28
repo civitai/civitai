@@ -26,8 +26,8 @@
   <h3 class="mb-1 text-sm font-semibold text-white">Participation ban</h3>
   <p class="mb-3 text-xs text-dark-2">
     Bars the account from contests, challenges, crucibles (entering, judging and creating), events and
-    leaderboards. It is not a site ban. Points and results from before the ban stand. The user does not
-    see the reason.
+    leaderboards. Tree Farm is the exception: they can still play it, but stay off its leaderboard. It
+    is not a site ban. Points and results from before the ban stand. The user does not see the reason.
   </p>
 
   {#if form.error}

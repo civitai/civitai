@@ -4,6 +4,7 @@
  * translation of field names the graphs have since dropped.
  */
 
+import { surfaceOfParams } from '../base-model';
 import {
   polygenGeometryResolutionOptions,
   polygenModelTypeOptions,
@@ -79,14 +80,14 @@ export function migrateModel3dParams<T extends Record<string, unknown>>(params: 
     else if (params[current] === undefined) out[current] = value;
   }
   // Tripo had no version picker before H3.1, so a versionless Tripo record ran v2.5
-  if (out.ecosystem === 'Tripo' && out.version === undefined) out.version = 'v2.5';
+  if (surfaceOfParams(out) === 'Tripo' && out.version === undefined) out.version = 'v2.5';
   return out as T;
 }
 
 type Option = { label: string; value: string | number };
 
-// `version` and `mode` mean different things per ecosystem, so option labels are keyed by both.
-const optionsByEcosystem: Record<string, Partial<Record<Model3dField, readonly Option[]>>> = {
+// `version` and `mode` mean different things per surface, so option labels are keyed by both.
+const optionsBySurface: Record<string, Partial<Record<Model3dField, readonly Option[]>>> = {
   PolyGen: {
     version: polygenVersionOptions,
     mode: polygenTextModeOptions,
@@ -127,8 +128,7 @@ const countFields = new Set<Model3dField>(['targetPolycount', 'faceLimit']);
  */
 export function getModel3dDetailRows(params: Record<string, unknown>) {
   const migrated = migrateModel3dParams(params);
-  const ecosystem = typeof migrated.ecosystem === 'string' ? migrated.ecosystem : 'PolyGen';
-  const options = optionsByEcosystem[ecosystem] ?? {};
+  const options = optionsBySurface[surfaceOfParams(migrated) ?? 'PolyGen'] ?? {};
 
   const rows: Array<{ field: Model3dField; label: string; value: string }> = [];
   for (const field of Object.keys(model3dFieldLabels) as Model3dField[]) {

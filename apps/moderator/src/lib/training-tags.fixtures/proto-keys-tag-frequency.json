@@ -1,0 +1,29 @@
+{
+  "description": "__proto__ is an ordinary dataset and tag name (ss_tag_frequency path)",
+  "input": {
+    "ss_tag_frequency": "{\"__proto__\": {\"__proto__\": 3, \"b\": 1}}"
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "__proto__",
+        "imageCount": null,
+        "tagCount": 2
+      }
+    ],
+    "tags": [
+      {
+        "tag": "__proto__",
+        "count": 3
+      },
+      {
+        "tag": "b",
+        "count": 1
+      }
+    ],
+    "distinctTags": 2,
+    "truncated": false
+  }
+}

@@ -30,6 +30,11 @@ export const fetchJson = <T>(url: string): Promise<T> =>
       const said = describeBody(text);
       throw new Error(`HTTP ${r.status}${said ? `: ${said}` : ''}`);
     }
-    if (!r.ok) throw new Error(errorField(body) ?? `Request failed (${r.status})`);
+    // The status and body ride on the error, so a caller can tell one refusal from another.
+    if (!r.ok)
+      throw Object.assign(new Error(errorField(body) ?? `Request failed (${r.status})`), {
+        status: r.status,
+        body,
+      });
     return body as T;
   });

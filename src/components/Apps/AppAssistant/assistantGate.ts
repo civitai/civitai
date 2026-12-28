@@ -15,9 +15,11 @@ import {
   REPORT_READY,
   SET_FEEDBACK_STATUS,
   SET_CHECKLIST,
+  SHOW_LISTING,
   SUBMIT_FOR_REVIEW,
   USE_OPEN_APP,
   addKeptScreenshots,
+  createShowListingTool,
   captureOfferedScreenshots,
   createCoverArt,
   createFeedbackTools,
@@ -27,14 +29,19 @@ import {
   createGateCore,
   createSourcePublishTools,
   createListingTextTools,
+  listingStatusFrom,
   makeOfferedCover,
   normalizeChecklist,
+  unconfiguredFeedbackSource,
   type AppFeedbackSource,
+  type AssistantListing,
+  type AssistantListingDeps,
   type CaptureDeps,
   type CoverArtDeps,
   type CoverPressDeps,
   type IconPressDeps,
   type ListingMediaDeps,
+  type ResubmitSource,
   type ScreenshotPressDeps,
 } from '@civitai/app-assistant';
 import { createCoverCards } from '~/components/Apps/AppAssistant/assistantCover';
@@ -51,6 +58,7 @@ import type { ListingTextCardDeps } from '~/components/Apps/AppAssistant/assista
 import { createListingTextCards } from '~/components/Apps/AppAssistant/assistantListingText';
 import type { SubmitCardsDeps } from '~/components/Apps/AppAssistant/assistantSubmit';
 import { createSubmitCards } from '~/components/Apps/AppAssistant/assistantSubmit';
+import { createListingCards } from '~/components/Apps/AppAssistant/assistantListing';
 
 // The gate's rules live in `@civitai/app-assistant`, so the server runner applies the same ones; the
 // page adds what only it can do: the checklist, ready, Submit for review and feedback status cards.
@@ -105,7 +113,10 @@ export function createAssistantGate({
   listingMedia,
   sourcePublish,
   listingText,
+  tell,
   onAppChanged,
+  resubmit,
+  listing,
 }: {
   /** The page's own refusal for a call, if any; counted against the per-reply limit like any call. */
   refuse?: (name: string) => string | null;
@@ -143,10 +154,35 @@ export function createAssistantGate({
    * block.manifest.json). Without it, no `update_listing_text`.
    */
   listingText?: ListingTextCardDeps;
+  /**
+   * Sends a chat message as the user. Once a press on a listing-text, screenshot or icon card did
+   * what it offered, the card says so through it, and App Assistant replies with the next step.
+   */
+  tell?: (text: string) => void;
   /** Told after a call changed the open app's files (`createGateCore`): the source-repo save. */
   onAppChanged?: (app: string) => void;
+  /**
+   * The user's own version of the open app in review, and its block.manifest.json version: a
+   * submit_for_review offer says it replaces that version, bumping a same version first.
+   */
+  resubmit?: ResubmitSource;
+  /**
+   * The open app's store listing (`listing-state.ts`), and each card's re-read (`refresh`, which
+   * makes no draft). Without it, no `show_listing` and no listing gate.
+   */
+  listing?: { deps: AssistantListingDeps; refresh(app: string): Promise<AssistantListing | null> };
 } = {}): AssistantGate {
-  const submitCards = submit ? createSubmitCards(submit) : null;
+  const listingCards = listing
+    ? createListingCards({ refresh: listing.refresh, openApp: () => openApp?.() ?? null, tell })
+    : null;
+  const submitCards = submit
+    ? createSubmitCards({
+        ...submit,
+        ...(listingCards
+          ? { listingCard: listingCards.cardFor, sentListingCard: listingCards.cardForApp }
+          : {}),
+      })
+    : null;
   const feedbackCards = feedback ? createFeedbackStatusCards(feedback) : null;
   let feedbackOffers = 0;
   const feedbackPrefix = Math.random().toString(36).slice(2, 10);
@@ -202,6 +238,7 @@ export function createAssistantGate({
         },
         keep: (offer, kept, signal) =>
           addKeptScreenshots(listingMedia.screenshots, offer, kept, signal),
+        tell,
       })
     : null;
   const iconCards = listingMedia
@@ -212,6 +249,7 @@ export function createAssistantGate({
         },
         setCropped: (offer, file, signal) => setCroppedIcon(listingMedia.icon, offer, file, signal),
         make: (offer, signal) => makeOfferedIcon(listingMedia.icon, offer, signal),
+        tell,
       })
     : null;
   const mediaTools = listingMedia
@@ -226,10 +264,12 @@ export function createAssistantGate({
     ? createSourcePublishTools({
         current: () => openApp?.() ?? null,
         nextId: () => `${feedbackPrefix}-source-${++sourceOffers}`,
+        // Offered only for an approved listing; without a feedback read, civitai's check decides.
+        listingStatus: listingStatusFrom(feedback?.source ?? unconfiguredFeedbackSource),
       })[PUBLISH_APP_SOURCE]!
     : null;
   let listingTextOffers = 0;
-  const listingTextCards = listingText ? createListingTextCards(listingText) : null;
+  const listingTextCards = listingText ? createListingTextCards({ ...listingText, tell }) : null;
   const listingTextTool: ChatTool | null = listingText
     ? createListingTextTools({
         current: () => openApp?.() ?? null,
@@ -246,11 +286,27 @@ export function createAssistantGate({
     },
     openApp,
     onAppChanged,
+    ...(resubmit ? { resubmit } : {}),
+    ...(listing ? { listing: listing.deps } : {}),
   });
 
   const set_checklist: ChatTool = { ...core.tools[SET_CHECKLIST], render: renderChecklist };
 
-  const report_ready: ChatTool = { ...core.tools[REPORT_READY], render: renderReady };
+  // A passing report_ready made the listing's draft: its card carries the listing it read.
+  const report_ready: ChatTool = {
+    ...core.tools[REPORT_READY],
+    render: listingCards
+      ? (call) => {
+          const card = renderReady(call);
+          const listed = card ? listingCards.render(call) : undefined;
+          if (card && listed) card.append(listed);
+          return card;
+        }
+      : renderReady,
+  };
+  const show_listing: ChatTool | null = listing
+    ? { ...createShowListingTool(listing.deps)[SHOW_LISTING]!, render: listingCards!.render }
+    : null;
   const submit_for_review: ChatTool = {
     ...core.tools[SUBMIT_FOR_REVIEW],
     ...(submitCards ? { render: submitCards.render } : {}),
@@ -263,6 +319,7 @@ export function createAssistantGate({
     beforeToolCall: core.beforeToolCall,
     onToolResult: (result) => {
       core.onToolResult(result);
+      listingCards?.onToolResult(result);
       submitCards?.onToolResult(result, currentApp?.() ?? null);
       feedbackCards?.onToolResult(result);
       coverCards?.onToolResult(result);
@@ -275,6 +332,7 @@ export function createAssistantGate({
       [SET_CHECKLIST]: set_checklist,
       [REPORT_READY]: report_ready,
       [SUBMIT_FOR_REVIEW]: submit_for_review,
+      ...(show_listing ? { [SHOW_LISTING]: show_listing } : {}),
       ...feedbackTools,
       ...(feedbackCards
         ? {

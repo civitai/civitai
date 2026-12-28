@@ -1,3 +1,4 @@
+import { modelFaceReader } from '~/server/utils/browsing-level';
 import { pageNotifications } from '@civitai/notifications';
 import type { ProtectedContext } from '~/server/createContext';
 import type {
@@ -12,8 +13,6 @@ import {
 import { isOptInNotification } from '~/server/notifications/utils.notifications';
 import { throwDbError } from '~/server/utils/errorHandling';
 import { DEFAULT_PAGE_SIZE } from '~/server/utils/pagination-helpers';
-import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
-import { showsSfwFace } from '~/shared/utils/model-sfw-face';
 
 export const getUserNotificationsInfiniteHandler = async ({
   input,
@@ -30,7 +29,7 @@ export const getUserNotificationsInfiniteHandler = async ({
       ...input,
       limit: limit + 1,
       userId,
-      showSfwFace: showsSfwFace(getRequestBrowsingLevel(ctx)),
+      reader: modelFaceReader(ctx),
     });
 
     return pageNotifications(items, limit);

@@ -14,6 +14,7 @@ import { ModerationNav } from '~/components/Moderation/ModerationNav';
 import { NotificationBell } from '~/components/Notifications/NotificationBell';
 import { ResourceLoadDrain } from '~/components/ResourceLoad/resource-load.utils';
 import { UploadTracker } from '~/components/Resource/UploadTracker';
+import { QuantFinishedToasts, QuantTracker } from '~/components/QuantStudio/QuantTracker';
 import { SupportButton } from '~/components/SupportButton/SupportButton';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -30,6 +31,13 @@ import dynamic from 'next/dynamic';
 const AutocompleteSearch = dynamic(
   () =>
     import('~/components/AutocompleteSearch/AutocompleteSearch').then((x) => x.AutocompleteSearch),
+  { ssr: false }
+);
+const SearchUploadDropOverlay = dynamic(
+  () =>
+    import('~/components/Search/ImageSearchUpload/SearchUploadDropOverlay').then(
+      (x) => x.SearchUploadDropOverlay
+    ),
   { ssr: false }
 );
 
@@ -84,6 +92,7 @@ export function AppHeader({ renderSearchComponent = defaultRenderSearchComponent
       })}
       style={{ height: HEADER_HEIGHT_PX, borderBottomStyle: 'solid' }}
     >
+      {currentUser?.isModerator && features.imageSearchUpload && <SearchUploadDropOverlay />}
       <div className={clsx('flex h-full items-center', { ['hidden']: !showSearch })}>
         <div ref={searchWrapperRef} className="h-full min-w-0 flex-1">
           {renderSearchComponent({ onSearchDone, isMobile: true })}
@@ -119,8 +128,6 @@ export function AppHeader({ renderSearchComponent = defaultRenderSearchComponent
             ) : (
               <SupportButton />
             )}
-            {/* Disabled until next event */}
-            {/* <EventButton /> */}
           </div>
         </HeaderCol>
         <HeaderCol ds={ds} span="search" className="@max-md:hidden">
@@ -136,6 +143,12 @@ export function AppHeader({ renderSearchComponent = defaultRenderSearchComponent
             {currentUser && (
               <>
                 <UploadTracker />
+                {features.quantStudio && (
+                  <>
+                    <QuantTracker />
+                    <QuantFinishedToasts />
+                  </>
+                )}
                 {showLinkButton && <CivitaiLinkPopover />}
               </>
             )}
@@ -200,6 +213,7 @@ export function AppHeader({ renderSearchComponent = defaultRenderSearchComponent
               </LegacyActionIcon>
             )}
             {currentUser && showLinkButton && <CivitaiLinkPopover />}
+            {currentUser && features.quantStudio && <QuantTracker />}
             {currentUser && <NotificationBell />}
             {currentUser && showChat && <ChatButton />}
             {/*{currentUser?.isModerator && <ModerationNav />}*/}

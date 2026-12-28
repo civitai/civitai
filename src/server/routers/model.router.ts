@@ -1,8 +1,9 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
+import { CacheTTL } from '~/server/common/constants';
 import * as z from 'zod';
 import { getActiveSalesSchema } from '~/server/schema/model-sale.schema';
 import { getActiveSalesForModels } from '~/server/services/paid-access.service';
 import { env } from '~/env/server';
-import { CacheTTL } from '~/server/common/constants';
 import {
   changeModelModifierHandler,
   copyGalleryBrowsingLevelHandler,
@@ -19,7 +20,9 @@ import {
   getModelHandler,
   getModelOwnerHandler,
   getModelReportDetailsHandler,
-  getModelsInfiniteHandler,
+  getModelsLandingHandler,
+  getForYouShelfHandler,
+  getRecentShelfHandler,
   getModelsPagedSimpleHandler,
   getModelTemplateFieldsHandler,
   getModelTemplateFromBountyHandler,
@@ -35,18 +38,22 @@ import {
   restoreModelHandler,
   setModelCollectionShowcaseHandler,
   setModelMinorHandler,
+  setModelPoiHandler,
   setModelSfwOnlyHandler,
   toggleCheckpointCoverageHandler,
+  toggleGalleryPostHiddenHandler,
   toggleModelLockHandler,
   unpublishModelHandler,
   updateGallerySettingsHandler,
   upsertModelHandler,
 } from '~/server/controllers/model.controller';
+import type { ModelsInfiniteOutput } from '~/server/controllers/model.controller';
+import { callFeedGoForwardTrpc } from '~/server/trpc/feed-go-forwarder';
 import { dbRead } from '~/server/db/client';
 import {
-  applyUserPreferences,
   cacheIt,
   edgeCacheIt,
+  edgeCacheSignedOutOnly,
   rateLimit,
   resolveHiddenPreferenceExclusions,
 } from '~/server/middleware.trpc';
@@ -85,16 +92,20 @@ import {
   setAssociatedResourcesSchema,
   setModelCollectionShowcaseSchema,
   setModelMinorSchema,
+  setModelPoiSchema,
   setModelSfwOnlySchema,
   setModelOfficialSchema,
   setModelsCategorySchema,
   toggleCheckpointCoverageSchema,
+  toggleGalleryPostHiddenSchema,
   toggleModelLockSchema,
   unpublishModelSchema,
   updateGallerySettingsSchema,
   upsertCreatorGalleryHiddenUserSchema,
   removeCreatorGalleryHiddenUserSchema,
   getAllModelsInputSchema,
+  modelsLandingShelfSchema,
+  recentModelsShelfSchema,
 } from '~/server/schema/model.schema';
 import {
   addCreatorGalleryHiddenUser,
@@ -136,6 +147,7 @@ import { ownerOnlyFileUrls, withoutFileUrls } from '~/server/utils/owner-only-fi
 import {
   trainingDataOwnerView,
   trainingDataPublicView,
+  lockedVersion,
   withoutEpochUrls,
 } from '~/server/services/training-data-restricted.service';
 import { isModelDeletedOrTakenDown } from '~/server/utils/model-withheld';
@@ -144,7 +156,7 @@ import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import type { AssociatedModelAddons } from '~/server/services/associated-model-visibility';
 import type { Context } from '~/server/createContext';
 import { getBrowsingSettingAddons } from '~/server/services/system-cache';
-import { requestServableLevels } from '~/server/utils/browsing-level';
+import { requestServableLevels, modelFaceReader } from '~/server/utils/browsing-level';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { resolveStrictestAddons } from '~/shared/constants/browsing-settings-addons';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
@@ -214,11 +226,12 @@ const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
  * `model.router.edge-cache-chain.test.ts` pins both properties; removing the spread
  * or reordering the two `.use()` calls fails it.
  *
- * The response really is caller-dependent:
- * `getModelsWithImagesAndModelVersions` branches on `user.isModerator` when
- * filtering by status and on `model.user.id === user?.id` for owner-only fields,
- * and the controller reads the per-user feature flags `getAllModelImagesSlim` and
- * `modelMetricPrivacyReadtime`. None of that is expressible in an edge cache key.
+ * The response really is caller-dependent: the Go feed service computes it (Node's
+ * implementation is deleted; the procedure forwards there) as Node's
+ * `getModelsWithImagesAndModelVersions` did, branching on the moderator role when
+ * filtering by status and on the owner for owner-only fields, and leading a flagged
+ * viewer's Hot feed with their personal lead. None of that is expressible in an edge
+ * cache key.
  *
  * Anonymous callers are unaffected — they have no `ctx.user`, their response is the
  * same for all of them, and they are the bulk of this procedure's cache hits.
@@ -246,11 +259,7 @@ const skipEdgeCache = middleware(async ({ input, ctx, next }) => {
 });
 
 // Add and remove share one quota: each busts the gallery cache of every model the creator owns.
-const creatorGalleryHiddenUsersRateLimit = rateLimit(
-  { limit: 100, period: CacheTTL.hour },
-  undefined,
-  { sharedKey: 'creator-gallery-hidden-users' }
-);
+const creatorGalleryHiddenUsersRateLimit = rateLimit(usageLimits('models.gallery-hidden-users'));
 
 // A deleted or taken-down model's epoch urls are withheld from everyone but moderators.
 const modelFileUrlsForOwner = ownerOnlyFileUrls<Awaited<ReturnType<typeof getModelHandler>>>({
@@ -281,6 +290,10 @@ const modelFileUrlsForOwner = ownerOnlyFileUrls<Awaited<ReturnType<typeof getMod
       }),
     };
   },
+  lockedFiles: (data, viewer) => ({
+    ...data,
+    modelVersions: data.modelVersions.map((version) => lockedVersion(version, viewer)),
+  }),
 });
 
 /**
@@ -332,8 +345,37 @@ export const modelRouter = router({
     .input(getAllModelsInputSchema)
     .use(skipEdgeCache)
     .use(edgeCacheIt({ ttl: 60 }))
-    .query(getModelsInfiniteHandler),
-  getAllPagedSimple: publicProcedure
+    // The Go feed service computes the models feed; Node's implementation is deleted. A caller that
+    // still reaches this app (a batched call, a page's in-process SSR call, an API host) is forwarded to
+    // the Go service's public route with the no-hand-back header (feed-go-forwarder.ts): its answer, its
+    // own error, or SERVICE_UNAVAILABLE, never NOT_FOUND. The input is validated here as before, but
+    // forwarded as the caller sent it: the Go service parses it with this schema's rules itself. The
+    // call may run under the Go service's Node-timeout parity budget (91 s, FEED_GO_FORWARD_TRPC_ROUTES).
+    .use(async ({ next, getRawInput }) => next({ ctx: { forwardInput: await getRawInput() } }))
+    .query(
+      ({ ctx }) =>
+        callFeedGoForwardTrpc({
+          procedure: 'model.getAll',
+          input: ctx.forwardInput,
+          // A page's SSR request carries no parsed query: forward it with none.
+          req: { headers: ctx.req.headers, query: ctx.req.query ?? {} },
+        }) as Promise<ModelsInfiniteOutput>
+    ),
+  getLanding: publicProcedure
+    .meta({ requiredScope: TokenScope.ModelsRead })
+    .input(modelsLandingShelfSchema)
+    .use(edgeCacheSignedOutOnly)
+    .use(edgeCacheIt({ ttl: CacheTTL.sm }))
+    .query(getModelsLandingHandler),
+  getForYouShelf: protectedProcedure
+    .meta({ requiredScope: TokenScope.ModelsRead })
+    .input(modelsLandingShelfSchema)
+    .query(getForYouShelfHandler),
+  getRecentShelf: publicProcedure
+    .meta({ requiredScope: TokenScope.ModelsRead })
+    .input(recentModelsShelfSchema)
+    .query(getRecentShelfHandler),
+  getAllPagedSimple: moderatorProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getAllModelsSchema.extend({ cursor: z.never().optional() }))
     .use(
@@ -404,7 +446,7 @@ export const modelRouter = router({
   checkSfwFace: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(checkSfwFaceSchema)
-    .use(rateLimit({ limit: 300, period: CacheTTL.hour }))
+    .use(rateLimit(usageLimits('models.sfw-face-checks')))
     .mutation(({ input, ctx }) => checkSfwFace({ ...input, userId: ctx.user.id })),
   getCoverCandidates: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsRead, requireFullUserCredential: true })
@@ -414,7 +456,7 @@ export const modelRouter = router({
   draftSfwFace: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(draftSfwFaceSchema)
-    .use(rateLimit({ limit: 20, period: CacheTTL.hour }))
+    .use(rateLimit(usageLimits('models.sfw-face-drafts')))
     .mutation(({ input, ctx }) => draftSfwFace({ ...input, userId: ctx.user.id })),
   delete: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsDelete })
@@ -505,7 +547,7 @@ export const modelRouter = router({
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(setModelsCategorySchema)
     .mutation(({ input, ctx }) => setModelsCategory({ ...input, userId: ctx.user?.id })),
-  findResourcesToAssociate: protectedProcedure
+  findResourcesToAssociate: moderatorProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(findResourcesToAssociateSchema)
     .query(findResourcesToAssociateHandler),
@@ -525,7 +567,11 @@ export const modelRouter = router({
     .use(associationSourceVisible)
     .query(async ({ input, ctx }) => {
       const { items, regionDependent } = await getAssociatedResourcesSimple(
-        { ...input, ...(await resolveAssociatedModelAddons(ctx)) },
+        {
+          ...input,
+          ...(await resolveAssociatedModelAddons(ctx)),
+          site: modelFaceReader(ctx).site,
+        },
         ...associatedResourcesReadersOf(ctx)
       );
       if (regionDependent) keepAnswerOutOfEdgeCache(ctx);
@@ -563,6 +609,11 @@ export const modelRouter = router({
     .input(updateGallerySettingsSchema)
     .use(isOwnerOrModerator)
     .mutation(updateGallerySettingsHandler),
+  toggleGalleryPostHidden: guardedProcedure
+    .meta({ requiredScope: TokenScope.ModelsWrite })
+    .input(toggleGalleryPostHiddenSchema)
+    .use(isOwnerOrModerator)
+    .mutation(toggleGalleryPostHiddenHandler),
   // Always the caller's own list: a moderator editing someone else's model never reaches it.
   getCreatorGalleryHiddenUsers: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
@@ -639,5 +690,6 @@ export const modelRouter = router({
       setModelOfficial({ ...input, isModerator: ctx.user.isModerator ?? false })
     ),
   setMinor: moderatorProcedure.input(setModelMinorSchema).mutation(setModelMinorHandler),
+  setPoi: moderatorProcedure.input(setModelPoiSchema).mutation(setModelPoiHandler),
   setSfwOnly: moderatorProcedure.input(setModelSfwOnlySchema).mutation(setModelSfwOnlyHandler),
 });

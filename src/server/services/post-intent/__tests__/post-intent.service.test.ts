@@ -278,6 +278,7 @@ describe('stageIntent', () => {
     const requested = serve({ body: manifestJson() });
     await expect(stageIntent({ manifestUrl: MANIFEST_URL, userId: 7, now })).rejects.toMatchObject({
       code: 'rate-limited',
+      rateLimit: { id: 'post-intents.hourly', retryAfterSeconds: 3600, limit: 20, used: 20 },
     });
     expect(requested).toEqual([]);
   });

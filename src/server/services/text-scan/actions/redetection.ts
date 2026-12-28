@@ -12,6 +12,10 @@ import {
   flagModelPoi,
   stampModelTextScanAppeal,
 } from '~/server/services/text-scan/actions/model-poi-minor';
+import {
+  liveRevertClaimPredicate,
+  refuseWhileMinorRevertLive,
+} from '~/server/services/minor-revert-claim';
 import { carriedRulings, flagEntryPath, labelLiteral } from '~/server/services/text-scan/flag-sql';
 import { writeTextScanRuling } from '~/server/services/text-scan/label-capture';
 import {
@@ -268,8 +272,8 @@ async function resolve({
 
   // Once per keep: a resumed keep may already have recorded it, and re-stamping would push the first
   // into the history.
-  if (!(ownEntry && entry?.appealUpheld?.textHash === textHash))
-    await stampModelTextScanAppeal({
+  if (!(ownEntry && entry?.appealUpheld?.textHash === textHash)) {
+    const stamped = await stampModelTextScanAppeal({
       modelId,
       userId,
       decision: 'appealUpheld',
@@ -278,7 +282,11 @@ async function resolve({
       reason,
       note,
       heldDetection: detection,
+      // A revert that claimed the flag after setModelMinor would undo the keep this stamp records.
+      andWhere: label === 'minor' ? Prisma.sql`NOT ${liveRevertClaimPredicate}` : undefined,
     });
+    if (!stamped && label === 'minor') await refuseWhileMinorRevertLive(dbWrite, modelId);
+  }
   // Last, so a failure anywhere above leaves the item in the queue to retry.
   await dropRedetection({ modelId, label, textHash });
   logDecision('kept');

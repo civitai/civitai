@@ -36,9 +36,12 @@ import {
 } from '~/shared/utils/prisma/enums';
 import { homeBlockCacheBust } from '~/server/services/home-block-cache.service';
 import {
+  crucibleCoverListedSql,
   crucibleCoverListedWhere,
   crucibleCoverScanSelect,
   crucibleScannedSql,
+  isCrucibleCoverListed,
+  isCrucibleImageWithheld,
   levelsIntersecting,
 } from '~/server/services/crucible-visibility.sql';
 import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
@@ -93,12 +96,16 @@ import {
   CRUCIBLE_MAX_VOTES_PER_JUDGE_PER_ENTRY,
   CRUCIBLE_MODERATOR_RUNNING_FIELDS,
   CRUCIBLE_TAKEDOWN_CREATOR_FUNDS,
+  canChooseStartingImageMode,
   crucibleRankingsAreFinal,
   crucibleSupportsVideoSettings,
   hasCrucibleStarted,
   isCustomPrizeDistribution,
+  STARTING_IMAGE_ENFORCE_MOD_ONLY,
+  type CrucibleReviewCheck,
 } from '~/shared/constants/crucible.constants';
 import type { VideoMetadata } from '~/server/schema/media.schema';
+import { probeVideoDimensions } from '~/server/services/video-dimensions';
 import { asOrdinal, formatDuration } from '~/utils/number-helpers';
 import {
   crucibleDetailSelect,
@@ -152,8 +159,10 @@ import {
   imageNotRestrictedSql,
   imageNotRestrictedWhere,
   noBlockMarkerWhere,
+  isClearOfReviewHold,
   isImageServable,
-  withServableImage,
+  servableView,
+  type RestrictableImage,
 } from '~/server/common/image-visibility';
 import { isRestrictedImage, RESTRICTED_IMAGE_REASON } from '~/shared/utils/restricted-image';
 import { fetchThroughCache } from '~/server/utils/cache-helpers';
@@ -220,6 +229,8 @@ import {
   CRUCIBLE_OWNER_REMOVAL_CAP,
   getCrucibleOwnerRemovalReasonText,
   getCrucibleOwnerRemovalsLeft,
+  type CrucibleOwnerRemovalReason,
+  canSeeCrucibleEntryDetails,
 } from '~/utils/crucible-helpers';
 import { getPrefixRefundState, refundAllLegsByPrefix } from '~/server/services/buzz-prefix-refund';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
@@ -252,7 +263,9 @@ import { removeTags } from '~/utils/string-helpers';
 
 const log = createLogger('crucible-service', 'cyan');
 
-const sendCrucibleNotification = (notification: Parameters<typeof createNotification>[0]) => {
+export const sendCrucibleNotification = (
+  notification: Parameters<typeof createNotification>[0]
+) => {
   createNotification(notification).catch((error) =>
     logToAxiom({
       type: 'error',
@@ -693,6 +706,11 @@ export const createCrucible = async ({
   await assertRequiredModelsMakeContentType(allowedResources ?? [], contentType ?? MediaType.image);
   assertBaseModelsMakeContentType(allowedBaseModels, contentType ?? MediaType.image);
   await assertRequiredModelsAllowContentLevel(allowedResources ?? [], nsfwLevel);
+  if (
+    startingImages?.length &&
+    !canChooseStartingImageMode(startingImageMode, { isModerator, currentMode: null })
+  )
+    throw throwBadRequestError(STARTING_IMAGE_ENFORCE_MOD_ONLY);
 
   const now = new Date();
   const isScheduled = !!requestedStartAt && requestedStartAt > now;
@@ -1010,23 +1028,24 @@ type CrucibleVisibilityRow = {
   } | null;
 };
 
+/** Its text and cover passed their scans, and the cover is rated, out of review and not a ToS violation. */
+const isCrucibleScanClear = (crucible: Pick<CrucibleVisibilityRow, 'ingestion' | 'image'>) =>
+  crucible.ingestion === CrucibleIngestionStatus.Scanned &&
+  crucible.image?.ingestion === ImageIngestionStatus.Scanned &&
+  crucible.image.nsfwLevel !== 0 &&
+  crucible.image.nsfwLevel !== NsfwLevel.Blocked &&
+  crucible.image.needsReview == null &&
+  !crucible.image.tosViolation;
+
 /**
  * Until its text and cover pass their scans, while its cover is unrated or in review or marked a
- * ToS violation, only its creator and moderators see a crucible. List surfaces apply the same cover
+ * ToS violation, only its creator and moderators see a crucible. List surfaces apply a stricter cover
  * rule (crucibleCoverListedWhere).
  */
 export const isCrucibleHiddenByScan = (
   crucible: Omit<CrucibleVisibilityRow, 'nsfwLevel' | 'textNsfw'>,
   { viewerId, isModerator }: CrucibleViewer
-) =>
-  !isModerator &&
-  crucible.userId !== viewerId &&
-  (crucible.ingestion !== CrucibleIngestionStatus.Scanned ||
-    crucible.image?.ingestion !== ImageIngestionStatus.Scanned ||
-    crucible.image.nsfwLevel === 0 ||
-    crucible.image.nsfwLevel === NsfwLevel.Blocked ||
-    crucible.image.needsReview != null ||
-    crucible.image.tosViolation);
+) => !isModerator && crucible.userId !== viewerId && !isCrucibleScanClear(crucible);
 
 /** A moderator's takedown hides the crucible from everyone else, its owner included. */
 export const isCrucibleTakenDownForViewer = (
@@ -1096,11 +1115,12 @@ export const getAllBlockedCreatorIds = async (
 export async function getJudgingCrucibleIdsForImage({
   imageId,
   viewerId,
-  isModerator,
+  isModerator = false,
   isGreen,
 }: {
   imageId: number;
   viewerId: number;
+  /** `actsAsModerator(ctx)`: judges whatever their creator score, past the visibility gates. */
   isModerator?: boolean;
   isGreen?: boolean;
 }): Promise<number[]> {
@@ -1144,6 +1164,7 @@ const greenSiteSql = (isGreen: boolean) =>
 /** Crucible `c` with cover `i`, as list surfaces may show it to a viewer at `viewerLevel`. */
 const crucibleListedSql = (viewerLevel: number) => Prisma.sql`
   ${crucibleScannedSql}
+  AND ${crucibleCoverListedSql}
   AND ${imageNotRestrictedSql()}
   ${
     viewerLevel > 0 && !Flags.intersects(viewerLevel, nsfwBrowsingLevelsFlag)
@@ -1858,9 +1879,15 @@ export async function withEntryCounts<T extends { id: number }>(rows: T[]) {
   }));
 }
 
-export type CrucibleDetailEntry = Omit<CrucibleEntryRow, 'score' | 'position'> & {
+export type CrucibleDetailEntry = Omit<
+  CrucibleEntryRow,
+  'score' | 'position' | 'userId' | 'user'
+> & {
   score: number | null;
   position: number | null;
+  /** Null on another viewer's entry while judging is blind, unless the viewer is a moderator. */
+  userId: number | null;
+  user: CrucibleEntryRow['user'] | null;
 };
 
 export type CrucibleDetail = CrucibleDetailRow & {
@@ -1869,6 +1896,9 @@ export type CrucibleDetail = CrucibleDetailRow & {
   /** The crucible and its cover passed their checks, but the cover is restricted by its base model. Set
    * for its owner and moderators only. */
   coverRestricted: boolean;
+  /** The cover passed its checks but fails the listed-cover rule for another reason, so the crucible
+   * is left out of feeds. Never set with `coverRestricted`; for its owner and moderators only. */
+  coverUnlisted: boolean;
   /** A cover is stored, whether or not this viewer is sent it. */
   hasCover: boolean;
   paidEntryCount: number;
@@ -1933,10 +1963,13 @@ export const getCrucibleDetail = async ({
   id,
   userId,
   isModerator = false,
+  asOwner = false,
   blockedCreatorIds,
 }: GetCrucibleByIdSchema & {
   userId?: number;
   isModerator?: boolean;
+  /** The viewer reads on a session or full-access key, so their own held image is served. */
+  asOwner?: boolean;
   blockedCreatorIds?: number[];
 }): Promise<CrucibleDetail | null> => {
   const crucible = await dbRead.crucible.findUnique({
@@ -1970,20 +2003,22 @@ export const getCrucibleDetail = async ({
   const isManager = isModerator || (!!userId && userId === crucible.userId);
   // Judged on the stored cover: a restricted one is withheld below, but the page still shows.
   const hiddenByScan = isCrucibleHiddenByScan(crucible, { viewerId: userId, isModerator });
-  // For the page's notice to its managers: the cover passed its checks but is restricted, so the
-  // crucible is left out of feeds. Never sent to anyone else.
+  // For the page's notices to its managers: the cover passed the checks crucibleScannedSql requires
+  // but fails a listing rule, so the crucible is left out of feeds. Never sent to anyone else.
   const stored = crucible.image;
-  const coverRestricted =
-    (isModerator || userId === crucible.userId) &&
-    crucible.ingestion === CrucibleIngestionStatus.Scanned &&
-    !!stored &&
-    stored.ingestion === ImageIngestionStatus.Scanned &&
-    stored.needsReview == null &&
-    !stored.tosViolation &&
-    isRestrictedImage(stored);
-  const { image, heroImage } = isModerator
-    ? crucible
-    : withServableImage(withServableImage(crucible, 'image', userId), 'heroImage', userId);
+  const coverChecked = isManager && !!stored && isCrucibleScanClear(crucible);
+  const coverRestricted = coverChecked && isRestrictedImage(stored);
+  const coverUnlisted = coverChecked && !coverRestricted && !isCrucibleCoverListed(stored);
+  // A moderator sees a restricted or Blocked-rated image, but a review hold as the rule has it: a
+  // minor hold, never a csam one.
+  const view = servableView({ asOwner, asModerator: isModerator });
+  const shown = <I extends RestrictableImage>(img: I | null) =>
+    img &&
+    (isModerator ? isClearOfReviewHold(img, userId, view) : isImageServable(img, userId, view))
+      ? img
+      : null;
+  const image = shown(crucible.image);
+  const heroImage = shown(crucible.heroImage);
 
   // dbWrite: the owner refetches right after a removal, and the replica may not have it yet.
   const ownerRemovalsLeft =
@@ -2025,6 +2060,7 @@ export const getCrucibleDetail = async ({
     image,
     hiddenByScan,
     coverRestricted,
+    coverUnlisted,
     hasCover: !!crucible.image,
     heroImage,
     paidEntryCount,
@@ -2034,15 +2070,16 @@ export const getCrucibleDetail = async ({
     viewerEntriesSoFar,
     prizeWinners,
     ownerRemovalsLeft,
-    // An owner sees an image no longer usable only if it is their own upload: a moderator may have
-    // picked someone else's, since blocked or flagged.
-    managedStartingImages: isModerator
-      ? allStartingImages.map(toStartingImageView)
-      : isManager
+    // Past its review hold, an owner sees an image no longer usable only if it is their own upload:
+    // a moderator may have picked someone else's, since blocked or flagged.
+    managedStartingImages: isManager
       ? allStartingImages
           .filter(
             (image) =>
-              image.userId === crucible.userId || isUsableStartingImage(image, crucible.nsfwLevel)
+              isClearOfReviewHold(image, userId, view) &&
+              (isModerator ||
+                image.userId === crucible.userId ||
+                isUsableStartingImage(image, crucible.nsfwLevel))
           )
           .map(toStartingImageView)
       : null,
@@ -2162,11 +2199,16 @@ export const getCrucibleEntries = async ({
 
   // The row fetched past the page opens the next one, so both page queries compare with `>=`.
   const nextCursor = rows.length > limit ? rows.pop()?.id : undefined;
-  const items: CrucibleDetailEntry[] = rankingsFinal
-    ? rows
-    : rows.map((entry) =>
-        entry.userId === userId ? entry : { ...entry, score: null, position: null }
-      );
+  const items: CrucibleDetailEntry[] = rows.map((entry) => {
+    if (rankingsFinal || entry.userId === userId) return entry;
+    const blind = { ...entry, score: null, position: null };
+    const shown = canSeeCrucibleEntryDetails({
+      status: crucible.status,
+      isModerator,
+      isOwnEntry: entry.userId === userId,
+    });
+    return shown ? blind : { ...blind, userId: null, user: null };
+  });
 
   // A podium winner can place far below the first page, so it comes with that page.
   const podium =
@@ -2604,6 +2646,8 @@ export const createCrucibleEntryPost = async ({
 const CANNOT_ENTER_OWN_CRUCIBLE = "You can't enter a crucible you created";
 const UPLOAD_PROCESSING_FAILED_MESSAGE =
   'Processing this upload failed. Upload it again, or try again later.';
+const CLIP_LENGTH_UNKNOWN_MESSAGE =
+  "We couldn't read this video's length, so it can't be entered in a crucible with a length limit. Try again later, or enter a different video.";
 
 export type CrucibleEntryIneligibleReason =
   | 'created-before-start'
@@ -3006,6 +3050,7 @@ export const submitEntry = async ({
         nsfwLevel: true,
         modelRestricted: true,
         meta: true,
+        url: true,
         metadata: true,
         createdAt: true,
         ingestion: true,
@@ -3040,7 +3085,8 @@ export const submitEntry = async ({
     const draftPostId =
       draft?.post?._count.images === 1 &&
       draftMetadata?.[CRUCIBLE_ENTRY_DRAFT_METADATA_KEY] === true &&
-      !draftMetadata.prevPublishedAt
+      !draftMetadata.prevPublishedAt &&
+      !draftMetadata.takedown
         ? draft.postId
         : null;
     if (!isPublished && !draftPostId) {
@@ -3066,7 +3112,12 @@ export const submitEntry = async ({
       );
     }
 
-    const clipSeconds = (image.metadata as VideoMetadata | null)?.duration ?? null;
+    let clipSeconds = (image.metadata as VideoMetadata | null)?.duration ?? null;
+    // Some files (fragmented MP4s among them) scan without a duration.
+    if (clipSeconds == null && crucible.maxClipSeconds != null && image.type === MediaType.video) {
+      clipSeconds = (await probeVideoDimensions(image.url))?.duration ?? null;
+      if (clipSeconds == null) return throwBadRequestError(CLIP_LENGTH_UNKNOWN_MESSAGE);
+    }
     if (!clipLengthAllowed(clipSeconds, crucible.maxClipSeconds)) {
       return throwBadRequestError(
         `Entries in this crucible can be at most ${formatDuration(
@@ -3304,7 +3355,6 @@ export const submitEntry = async ({
           details: {
             crucibleId,
             crucibleName: getCruciblePublishableName(crucible),
-            entrantUsername: entry.user.username ?? 'Anonymous',
           },
         });
       }
@@ -3379,10 +3429,9 @@ async function getJudgePairKeys(crucibleId: number, userId: number) {
       : clusterOutcomes;
   const withDismissed = (decided: string[]) =>
     dismissed.length ? [...new Set([...decided, ...dismissed])] : decided;
-  // A counted vote adds one voted pair and one outcome. Fewer outcomes than voted pairs means some
-  // are missing (a rating update or outcome write that failed, an eviction), and a partial set can
-  // break a cycle and decide a pair the full set leaves open, so it is not used.
-  if (!outcomes || outcomes.length < voted.length) return { voted, decided: withDismissed(voted) };
+  if (!outcomes) return { voted, decided: withDismissed(voted) };
+  // Outcomes can be lost (best-effort write, eviction). A partial set can turn a cycle into a chain
+  // and skip pairs the full set leaves open. Accepted: ranking reads every vote, not this set.
   return { voted, decided: withDismissed(decidedPairKeys(voted, outcomes)) };
 }
 
@@ -4522,7 +4571,7 @@ export const submitVote = async ({
   // Only once the vote has counted: a refused or failed vote must not decide pairs for this judge.
   const outcomesKey = getVoteOutcomesKey(crucibleId, userId);
   await Promise.all([
-    // A lost outcome only means this judge is served a pair they could have skipped.
+    // Best effort: a lost outcome only changes which pairs this judge is served.
     (async () => {
       await redis.sAdd(outcomesKey, createVoteOutcome(winnerEntryId, loserEntryId));
       await redis.expire(outcomesKey, JUDGE_KEY_TTL_SECONDS);
@@ -5554,9 +5603,27 @@ async function revealCrucibleEntryPosts(entries: { crucibleId: number } | { imag
   }
 }
 
+/**
+ * A removal from the check review queue, recorded in `CrucibleEntryRemoval`. `onRefund` runs just
+ * before the fee refund is attempted: from then on the fee may have been paid back. `resuming` finishes
+ * a Remove whose claim is still 'removing', so its refund may already have been paid.
+ */
+type QueueRemoval = {
+  check: CrucibleReviewCheck;
+  reasonText?: string;
+  onRefund?: () => void;
+  resuming?: boolean;
+};
+
 type EntryRemover =
-  | { role: 'moderator'; userId: number }
-  | { role: 'owner'; userId: number; reasonText: string }
+  | { role: 'moderator'; userId: number; fromQueue?: QueueRemoval }
+  | {
+      role: 'owner';
+      userId: number;
+      reasonText: string;
+      // A check flagged the entry: it doesn't use one of the owner's capped removals.
+      fromQueue?: QueueRemoval;
+    }
   | { role: 'review'; userId: number; reasonText: string };
 
 const OWNER_CAP_REACHED = `You've already removed ${CRUCIBLE_OWNER_REMOVAL_CAP} entries from this crucible, the most an owner can. Ask a moderator to remove any others.`;
@@ -5566,6 +5633,14 @@ export const removeCrucibleEntry = ({
   moderatorId,
 }: RemoveCrucibleEntrySchema & { moderatorId: number }) =>
   removeEntry(entryId, { role: 'moderator', userId: moderatorId });
+
+/** The entrant-facing text of an owner's removal reason; 'other' requires a note. */
+export function ownerRemovalReasonText(reason: CrucibleOwnerRemovalReason, note?: string) {
+  const cleanNote = note ? removeTags(note).trim() : '';
+  if (reason === 'other' && !cleanNote)
+    throw throwBadRequestError('A reason is required to remove an entry');
+  return getCrucibleOwnerRemovalReasonText({ reason, note: cleanNote });
+}
 
 /**
  * The crucible's owner removes an entry, at most CRUCIBLE_OWNER_REMOVAL_CAP times per crucible.
@@ -5577,13 +5652,10 @@ export const removeCrucibleEntryAsOwner = async ({
   reason,
   note,
 }: OwnerRemoveCrucibleEntrySchema & { ownerId: number }) => {
-  const cleanNote = note ? removeTags(note).trim() : '';
-  if (reason === 'other' && !cleanNote)
-    throw throwBadRequestError('A reason is required to remove an entry');
   return removeEntry(entryId, {
     role: 'owner',
     userId: ownerId,
-    reasonText: getCrucibleOwnerRemovalReasonText({ reason, note: cleanNote }),
+    reasonText: ownerRemovalReasonText(reason, note),
   });
 };
 
@@ -5596,8 +5668,37 @@ export const removeCrucibleEntryForThemeReview = ({
   reasonText: string;
 }) => removeEntry(entryId, { role: 'review', userId: constants.system.user.id, reasonText });
 
+/**
+ * Removes an entry a check flagged, from the crucible's review queue: the owner's removal (with no
+ * cap) when `isOwner`, otherwise a moderator's. Either is recorded in `CrucibleEntryRemoval`.
+ */
+export const removeCrucibleEntryFromReviewQueue = ({
+  entryId,
+  userId,
+  isOwner,
+  check,
+  reasonText,
+  onRefund,
+  resuming,
+}: {
+  entryId: number;
+  userId: number;
+  isOwner: boolean;
+  check: CrucibleReviewCheck;
+  reasonText: string;
+  onRefund?: () => void;
+  resuming?: boolean;
+}) =>
+  removeEntry(
+    entryId,
+    isOwner
+      ? { role: 'owner', userId, reasonText, fromQueue: { check, onRefund, resuming } }
+      : { role: 'moderator', userId, fromQueue: { check, reasonText, onRefund, resuming } }
+  );
+
 async function removeEntry(entryId: number, remover: EntryRemover) {
-  const isOwnerRemoval = remover.role === 'owner';
+  const fromQueue = remover.role === 'review' ? undefined : remover.fromQueue;
+  const isOwnerRemoval = remover.role === 'owner' && !fromQueue;
   const actor =
     remover.role === 'owner'
       ? { ownerId: remover.userId }
@@ -5628,9 +5729,13 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
   });
   if (!entry) throw throwNotFoundError('Entry not found');
   const { crucible, crucibleId } = entry;
-  if (isOwnerRemoval && crucible.userId !== remover.userId)
+  if (remover.role === 'owner' && crucible.userId !== remover.userId)
     throw throwAuthorizationError('You can only remove entries from your own crucible');
   if (entry.userId === moderatorId) throw throwBadRequestError("You can't remove your own entry");
+  // Withdrawing (or deleting the image) forfeits the fee to the pool, so a removal must not refund it.
+  // A resumed Remove may already have refunded it, so it must finish and take the fee out of the pool.
+  if (entry.imageId === null && !fromQueue?.resuming)
+    throw throwBadRequestError('This entry has been withdrawn, so its fee stays in the pool');
   if (crucible.status !== CrucibleStatus.Active || (crucible.endAt && crucible.endAt <= new Date()))
     throw throwBadRequestError(NOT_RUNNING);
   const fee = entry.buzzTransactionId ? crucible.entryFee : 0;
@@ -5677,6 +5782,7 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
   };
 
   if (entry.buzzTransactionId) {
+    fromQueue?.onRefund?.();
     try {
       await refundCrucibleTransactionOnce({
         externalTransactionIdPrefix: entry.buzzTransactionId,
@@ -5702,7 +5808,9 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
         buzzTransactionId: entry.buzzTransactionId,
       });
       throw throwBadRequestError(
-        "The entry fee couldn't be refunded, so the entry was kept. Try again in a moment."
+        fromQueue
+          ? "The entry fee couldn't be refunded yet. The removal will finish shortly."
+          : "The entry fee couldn't be refunded, so the entry was kept. Try again in a moment."
       );
     }
   }
@@ -5723,6 +5831,21 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
         throw throwBadRequestError(NOT_RUNNING);
       }
       await tx.crucibleEntry.delete({ where: { id: entryId } });
+      if (fromQueue)
+        await tx.crucibleEntryRemoval.create({
+          data: {
+            crucibleId,
+            entryId,
+            entrantId: entry.userId,
+            removerId: remover.userId,
+            role: remover.role,
+            checkFlagged: true,
+            check: fromQueue.check,
+            reason: remover.role === 'owner' ? remover.reasonText : fromQueue.reasonText,
+            refundedAmount: fee,
+          },
+          select: { id: true },
+        });
     });
   } catch (error) {
     await releaseSlot();
@@ -5754,6 +5877,7 @@ async function removeEntry(entryId: number, remover: EntryRemover) {
     entrantId: entry.userId,
     ...actor,
     refundedAmount: fee,
+    payload: fromQueue ? { checkFlagged: true, check: fromQueue.check } : undefined,
   });
   sendCrucibleNotification({
     userId: entry.userId,
@@ -5797,10 +5921,13 @@ export const withdrawCrucibleEntry = async ({
       FOR UPDATE
     `;
     if (!running.length) throw throwBadRequestError(NOT_RUNNING);
-    const { count } = await tx.crucibleEntry.updateMany({
-      where: { id: entryId, userId, imageId: { not: null } },
-      data: { imageId: null },
-    });
+    // Not while the review queue is removing it: that Remove refunds the fee a withdrawal forfeits.
+    const count = await tx.$executeRaw`
+      UPDATE "CrucibleEntry" SET "imageId" = NULL
+      WHERE id = ${entryId} AND "userId" = ${userId} AND "imageId" IS NOT NULL
+        AND "referenceDetail" -> 'flag' -> 'review' ->> 'state' IS DISTINCT FROM 'removing'
+        AND "referenceDetail" -> 'themeFlag' -> 'review' ->> 'state' IS DISTINCT FROM 'removing'
+    `;
     return count > 0;
   });
   if (!withdrawn) throw throwNotFoundError('Entry not found');
@@ -6507,9 +6634,15 @@ export const getUserActiveCrucibles = async ({
   userId,
   blockedCreatorIds,
   site,
+  asOwner = false,
+  asModerator = false,
 }: {
   userId: number;
   blockedCreatorIds?: number[];
+  /** The viewer reads on a session or full-access key, so their own held cover is served. */
+  asOwner?: boolean;
+  /** `actsAsModerator(ctx)`: a cover whose only hold is a 'minor' review is served. */
+  asModerator?: boolean;
   /** Required so no caller can serve green without its ceiling. */
   site: { isGreen: boolean; isModerator: boolean };
 }): Promise<
@@ -6551,6 +6684,10 @@ export const getUserActiveCrucibles = async ({
               url: true,
               modelRestricted: true,
               userId: true,
+              blockedFor: true,
+              minor: true,
+              acceptableMinor: true,
+              poi: true,
               ...crucibleCoverScanSelect,
             },
           },
@@ -6632,7 +6769,12 @@ export const getUserActiveCrucibles = async ({
         // On green the ceiling holds for the host too, as on the crucible's own cards.
         imageUrl:
           !entry.crucible.image ||
-          !isImageServable(entry.crucible.image, userId) ||
+          !isImageServable(entry.crucible.image, userId, servableView({ asOwner, asModerator })) ||
+          isCrucibleImageWithheld(entry.crucible.image, {
+            ownerId: entry.crucible.userId,
+            viewerId: userId,
+            isModerator: asModerator,
+          }) ||
           (site.isGreen && isImageHiddenFromGreenViewer(entry.crucible.image.nsfwLevel, userId))
             ? null
             : entry.crucible.image.url,

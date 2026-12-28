@@ -1,6 +1,8 @@
 import type { GenerationAspectRatio } from '~/shared/constants/generation.constants';
+import { getLegacyEcosystemKey } from '@civitai/shared/basemodel2';
 import { REMIX_ENGINES, type RemixTier } from '~/shared/constants/remix.constants';
 
+/** Stored on remix app rows, which the previous release also reads, so `ecosystem` keeps the old key. */
 export type RemixAppEngine = { ecosystem: string; versionId: number };
 
 /** A one-shot remix app, run by `remixApp.run`: today only the team remix. */
@@ -17,7 +19,8 @@ export type RemixAppDefinition = {
 };
 
 const editEngine = (tier: RemixTier): RemixAppEngine => ({
-  ecosystem: REMIX_ENGINES.edit[tier].ecosystemKey,
+  ecosystem:
+    getLegacyEcosystemKey(REMIX_ENGINES.edit[tier].baseModel) ?? REMIX_ENGINES.edit[tier].baseModel,
   versionId: REMIX_ENGINES.edit[tier].modelVersionId,
 });
 
@@ -27,6 +30,9 @@ export const DEFAULT_ENGINE: RemixAppDefinition['engine'] = {
 };
 
 export const TEAM_REMIX_SLUG = 'team-remix';
+
+/** A run that failed to start a step: its id is not reused, so the next try is a new run. */
+export const REMIX_RUN_RESTART = "This remix couldn't start. Run it again.";
 
 /**
  * `{{team}}` is the viewer's own team, filled in on the server from their event join.

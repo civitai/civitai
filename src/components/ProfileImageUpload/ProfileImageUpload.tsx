@@ -8,7 +8,7 @@ import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { constants } from '~/server/common/constants';
 import { IMAGE_MIME_TYPE } from '~/shared/constants/mime-types';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { IconUser } from '@tabler/icons-react';
 import { isValidURL } from '~/utils/type-guards';
 import { isAndroidDevice } from '~/utils/device-helpers';
@@ -39,7 +39,7 @@ export function ProfileImageUpload({
 
   const handleDrop = async (droppedFiles: FileWithPath[]) => {
     const hasLargeFile = droppedFiles.some((file) => file.size > maxSize);
-    if (hasLargeFile) return setError(`File should not exceed ${formatBytes(maxSize)}`);
+    if (hasLargeFile) return setError(`File should not exceed ${formatByteLimit(maxSize)}`);
 
     setError('');
     setImage(undefined);
@@ -120,7 +120,9 @@ export function ProfileImageUpload({
             })}
             useFsAccessApi={!isAndroidDevice()}
           >
-            <Text c="dimmed">{`Drop image here, should not exceed ${formatBytes(maxSize)}`}</Text>
+            <Text c="dimmed">{`Drop image here, should not exceed ${formatByteLimit(
+              maxSize
+            )}`}</Text>
           </Dropzone>
         </Stack>
       </Group>

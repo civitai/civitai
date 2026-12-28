@@ -22,6 +22,9 @@ type GallerySettings struct {
 	// HiddenImages are the image ids each version hides from its gallery (the owner's hidden view,
 	// Input.Hidden, lists them).
 	HiddenImages map[string][]int `json:"hiddenImages"`
+	// HiddenPosts are the post ids each version hides from its gallery, kept as posts so the public
+	// settings never list an image the viewer may not see.
+	HiddenPosts map[string][]int `json:"hiddenPosts"`
 }
 
 // GalleryStore reads what the model-gallery gates need.
@@ -185,11 +188,48 @@ func (s *GallerySettings) PinnedFor(versionID int) []int {
 
 // HiddenFor returns the image ids a version hides from its gallery (`hiddenImages[modelVersionId] ??
 // []`): none without settings or a version.
+//
+// Here the hidden lists feed the owner's hidden view (posts.go). The same lists are read in Node by
+// passesGalleryRules (version-showcase.service.ts, per image), galleryPromotionRefusal
+// (shared/utils/promotion.ts, any hidden image refuses the post) and notifyNewlyPinnedPosts
+// (model-gallery-pin-notify.service.ts, notifies if any image is visible). A change to what counts as
+// hidden likely belongs in each.
 func (s *GallerySettings) HiddenFor(versionID int) []int {
 	if s == nil || versionID == 0 {
 		return nil
 	}
 	return s.HiddenImages[strconv.Itoa(versionID)]
+}
+
+// HiddenPostsFor returns the post ids a version hides from its gallery: none without settings or a
+// version.
+func (s *GallerySettings) HiddenPostsFor(versionID int) []int {
+	if s == nil || versionID == 0 {
+		return nil
+	}
+	return s.HiddenPosts[strconv.Itoa(versionID)]
+}
+
+// PostImageIDs returns the ids of every image in postIDs, whatever their state: the page query that
+// takes them applies the viewer's own visibility.
+func (g *GalleryStore) PostImageIDs(ctx context.Context, postIDs []int) ([]int, error) {
+	if len(postIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := g.DB.Query(ctx, `SELECT id FROM "Image" WHERE "postId" = ANY($1)`, postIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // ModelOwner returns a model's owner (`dbRead.model.findUnique({ where: { id }, select: { userId } })`

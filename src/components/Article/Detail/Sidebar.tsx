@@ -7,7 +7,8 @@ import {
 } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import { IconList, IconPaperclip } from '@tabler/icons-react';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { AttachmentCard } from '~/components/Article/Detail/AttachmentCard';
 import { TableOfContent } from '~/components/Article/Detail/TableOfContent';
@@ -41,12 +42,33 @@ export function Sidebar({ articleId, attachments, creator, hiddenNotice }: Props
     ? 'attachments'
     : shown[0] ?? null;
 
+  // The sidebar is sticky, so it must fit the visible height or its bottom (the creator card) is
+  // unreachable. The contents list is the only part that can give up room, so it gets what's left.
+  const asideRef = useRef<HTMLElement>(null);
+  const [restHeight, setRestHeight] = useState(0);
+  useEffect(() => {
+    const aside = asideRef.current;
+    if (!aside) return;
+    const measure = () => {
+      const list = aside.querySelector<HTMLElement>('[data-toc-list]');
+      setRestHeight(aside.offsetHeight - (list?.offsetHeight ?? 0));
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(aside);
+    return () => observer.disconnect();
+  }, []);
+
   return (
     <aside
-      style={{
-        position: 'sticky',
-        top: 'calc(var(--header-height) + var(--mantine-spacing-md))',
-      }}
+      ref={asideRef}
+      style={
+        {
+          position: 'sticky',
+          top: 'calc(var(--header-height) + var(--mantine-spacing-md))',
+          // The scroll area already starts below the header, so the sticky `top` counts it twice.
+          '--toc-room': `calc(100dvh - 2 * var(--header-height) - var(--footer-height, 0px) - 2 * var(--mantine-spacing-md, 1rem) - ${restHeight}px)`,
+        } as CSSProperties
+      }
     >
       <Stack>
         {hiddenNotice}

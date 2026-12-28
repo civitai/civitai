@@ -123,9 +123,18 @@ function statusError(statusCode: number): Error {
   return err;
 }
 
-function sub(id: number, userId: number) {
-  return { id, userId, endpoint: `https://push.test/${id}`, p256dh: 'k', auth: 'a' };
+function sub(
+  id: number,
+  userId: number,
+  browsingLevel: number | null = 31,
+  showNsfw: boolean | null = true
+) {
+  const reader = { browsingLevel, showNsfw, isModerator: false };
+  return { id, userId, endpoint: `https://push.test/${id}`, p256dh: 'k', auth: 'a', ...reader };
 }
+
+/** A level the echo render answers with no payload, as for a type with no message. */
+const UNRENDERABLE_LEVEL = 99;
 
 const realFetch = global.fetch;
 
@@ -367,6 +376,120 @@ describe('dispatchPush', () => {
 
     await expect(dispatchPush('new-mention', {}, [10, 20, 30])).resolves.toBeUndefined();
     expect(h.state.sends).toHaveLength(3);
+  });
+
+  describe('per browsing level', () => {
+    // The render endpoint answers each entry with a body naming the level it was rendered at.
+    beforeEach(() => {
+      global.fetch = vi.fn(async (url: any, init: any) => {
+        const body = JSON.parse(init.body);
+        h.state.fetchCalls.push({ url: String(url), body, signal: init.signal });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            results: body.notifications.map((n: { browsingLevel: number; showNsfw: boolean }) =>
+              n.browsingLevel === UNRENDERABLE_LEVEL
+                ? null
+                : { title: 'T', body: `level ${n.browsingLevel} ${n.showNsfw}`, url: '/x' }
+            ),
+          }),
+        };
+      }) as any;
+    });
+
+    it('renders once per distinct level in one request, and each user gets their level’s payload', async () => {
+      h.state.subscriptionRows = [sub(1, 10, 31), sub(2, 10, 31), sub(3, 20, 1), sub(4, 30, 31)];
+      await dispatchPush('new-article-from-following', { articleId: 11 }, [10, 20, 30]);
+
+      expect(h.state.fetchCalls).toHaveLength(1);
+      expect(h.state.fetchCalls[0].body.notifications.map((n: any) => n.browsingLevel)).toEqual([
+        31, 1,
+      ]);
+      expect(h.state.sends.map((s) => [s.endpoint, JSON.parse(s.body).body])).toEqual([
+        ['https://push.test/1', 'level 31 true'],
+        ['https://push.test/2', 'level 31 true'],
+        ['https://push.test/3', 'level 1 true'],
+        ['https://push.test/4', 'level 31 true'],
+      ]);
+    });
+
+    it('splits more than 100 distinct readers across render requests, so every user is still pushed', async () => {
+      // 64 levels x mature on/off = 128 distinct readers.
+      h.state.subscriptionRows = Array.from({ length: 128 }, (_, i) =>
+        sub(i + 1, i + 1, i % 64, i < 64)
+      );
+      await dispatchPush('new-article-from-following', { articleId: 11 }, [
+        ...Array.from({ length: 128 }, (_, i) => i + 1),
+      ]);
+
+      expect(h.state.fetchCalls.map((c) => c.body.notifications.length)).toEqual([100, 28]);
+      // Each user gets their own reader's payload, in both batches.
+      expect(h.state.sends.map((s) => JSON.parse(s.body).body)).toEqual(
+        Array.from({ length: 128 }, (_, i) => `level ${i % 64} ${i < 64}`)
+      );
+    });
+
+    it('a failed render of the second batch pushes nobody', async () => {
+      const echo = global.fetch;
+      global.fetch = vi.fn(async (url: any, init: any) =>
+        JSON.parse(init.body).notifications.length === 28
+          ? { ok: false, status: 500, json: async () => ({}) }
+          : echo(url, init)
+      ) as any;
+      h.state.subscriptionRows = Array.from({ length: 128 }, (_, i) =>
+        sub(i + 1, i + 1, i % 64, i < 64)
+      );
+      await dispatchPush('new-article-from-following', { articleId: 11 }, [
+        ...Array.from({ length: 128 }, (_, i) => i + 1),
+      ]);
+
+      expect(h.state.sends).toHaveLength(0);
+    });
+
+    it('a reader group that renders nothing is skipped; the other groups are still pushed', async () => {
+      h.state.subscriptionRows = [sub(1, 10, UNRENDERABLE_LEVEL), sub(2, 20, 31), sub(3, 30, 1)];
+      await dispatchPush('new-article-from-following', { articleId: 11 }, [10, 20, 30]);
+
+      expect(h.state.sends.map((s) => [s.endpoint, JSON.parse(s.body).body])).toEqual([
+        ['https://push.test/2', 'level 31 true'],
+        ['https://push.test/3', 'level 1 true'],
+      ]);
+    });
+
+    it('any other type renders once, in one call, for every reader', async () => {
+      h.state.subscriptionRows = Array.from({ length: 128 }, (_, i) =>
+        sub(i + 1, i + 1, i % 64, i < 64)
+      );
+      await dispatchPush('new-comment', { commentId: 1 }, [
+        ...Array.from({ length: 128 }, (_, i) => i + 1),
+      ]);
+
+      expect(h.state.fetchCalls).toHaveLength(1);
+      expect(h.state.fetchCalls[0].body.notifications).toEqual([
+        {
+          type: 'new-comment',
+          details: { commentId: 1 },
+          browsingLevel: null,
+          showNsfw: null,
+          isModerator: null,
+        },
+      ]);
+      expect(h.state.sends).toHaveLength(128);
+    });
+
+    it('renders a user who turned mature content off apart from one at the same saved level', async () => {
+      h.state.subscriptionRows = [sub(1, 10, 31, true), sub(2, 20, 31, false)];
+      await dispatchPush('new-article-from-following', { articleId: 11 }, [10, 20]);
+
+      expect(
+        h.state.fetchCalls[0].body.notifications.map((n: any) => [n.browsingLevel, n.showNsfw])
+      ).toEqual([
+        [31, true],
+        [31, false],
+      ]);
+      expect(h.state.sends).toHaveLength(2);
+    });
   });
 
   describe('render request', () => {

@@ -173,14 +173,23 @@ func TestV1ModelsAnswerEncodesPlainJSON(t *testing.T) {
 	}
 }
 
+// Neither model route's shadow is routed on the internal listener (the mux's 404): the Node
+// implementation of each is deleted (modellist_node_deleted_test.go, v1modelsid_node_deleted_test.go),
+// as is the images route's (v1images_node_deleted_test.go). image.getInfinite's is (a GET reaches its
+// handler: 405), the control.
 func TestInternalMuxRoutesTheModelShadows(t *testing.T) {
 	s := newPhaseServer(prometheus.NewRegistry(), 1, nil)
 	mux := InternalMux(s, http.NotFoundHandler(), false)
-	for _, path := range []string{"/internal/shadow/api/v1/models", "/internal/shadow/api/v1/models/id"} {
+	for path, want := range map[string]int{
+		"/internal/shadow/api/v1/models":        http.StatusNotFound,
+		"/internal/shadow/api/v1/models/id":     http.StatusNotFound,
+		"/internal/shadow/api/v1/images":        http.StatusNotFound,
+		"/internal/shadow/" + ProcedureInfinite: http.StatusMethodNotAllowed,
+	} {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil))
-		if w.Code != http.StatusMethodNotAllowed {
-			t.Errorf("%s: %d, want the shadow handler's 405 for a GET", path, w.Code)
+		if w.Code != want {
+			t.Errorf("%s: %d, want %d", path, w.Code, want)
 		}
 	}
 }

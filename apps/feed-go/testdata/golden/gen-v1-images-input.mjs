@@ -12,13 +12,13 @@
 // The Go side (internal/feed/v1issues_test.go) compares feed-go's reading of each query with these.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { importDep } from './pack.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = process.cwd();
 const repo = async (path) => {
-  const m = await import(join(REPO, path));
+  const m = await import(pathToFileURL(join(REPO, path)).href);
   return { ...(m.default ?? {}), ...m };
 };
 const { searchParamsToUrlQuery } = await importDep('next/dist/shared/lib/router/utils/querystring.js');

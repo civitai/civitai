@@ -4,6 +4,7 @@ import { dialogStore } from '~/components/Dialog/dialogStore';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../../test/component-setup';
+import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 import { GenerationCostPopover } from '~/components/ImageGeneration/GenerationForm/GenerationCostPopover';
 import { mobileMenuSheetZIndex } from '~/shared/constants/app-layout.constants';
 
@@ -39,6 +40,32 @@ describe('GenerationCostPopover', () => {
     await expect.element(page.getByText('Yellow Buzz', { exact: true })).toBeVisible();
     await expect.element(page.getByText('Blue Buzz', { exact: true })).toBeVisible();
     await expect.element(page.getByText('Blue Buzz (refunded)')).toBeVisible();
+  });
+
+  // factors.quantity is a price multiplier, not an image count (PR #12121).
+  test('the licensing fee detail shows what the request charges, not fee ÷ quantity factor', async () => {
+    const withFee: WorkflowCost = {
+      ...cost,
+      factors: { quantity: 0.5 },
+      fees: { 'urn:air:sdxl:lora:civitai:562866@1269325': 3 },
+    };
+    const answer = (path: string) =>
+      path === 'modelVersion.getVersionsByIds'
+        ? [{ id: 1269325, name: 'v1', modelId: 562866, modelName: 'Fee LoRA' }]
+        : undefined;
+    renderWithProviders(
+      <ScriptedTrpcNetwork answer={answer}>
+        <GenerationCostPopover workflowCost={withFee} readOnly variant="badge" />
+        <DialogProvider />
+      </ScriptedTrpcNetwork>
+    );
+    await page.getByRole('button', { name: /50/ }).click();
+    await page.getByRole('button', { name: 'Licensing fee details' }).click();
+
+    const modal = page.getByRole('dialog', { name: 'Licensing Fees' });
+    await expect.element(modal.getByText('Fee LoRA')).toBeVisible();
+    await expect.element(modal.getByText('3', { exact: true })).toBeVisible();
+    expect(modal.getByText('6', { exact: true }).elements()).toHaveLength(0);
   });
 
   test('the cost explanation opens above the phone sheets', async () => {

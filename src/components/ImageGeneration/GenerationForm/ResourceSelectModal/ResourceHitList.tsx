@@ -22,6 +22,7 @@ import { MasonryColumnsVirtual } from '~/components/MasonryColumns/MasonryColumn
 import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import type { TransformedModel } from '~/shared/search/models-transform';
 import { trpc } from '~/utils/trpc';
+import { HiddenModelsNotice } from './HiddenModelsNotice';
 import { ResourceSelectCard } from './ResourceSelectCard';
 import {
   selectableVersions,
@@ -95,11 +96,8 @@ function FillingMasonryGrid({
 }
 
 export function ResourceHitList({ query }: { query: string }) {
-  const { canGenerate, resources, selectSource, excludedIds, tab, filters, excludeTurbo } =
-    useResourceSelectContext();
+  const { resources, selectSource, tab, versionFilter } = useResourceSelectContext();
   const compact = useIsMobile({ type: 'media' });
-  const loadedOnly = filters.loadedOnly;
-  const turboOnly = filters.turboOnly;
 
   const { data: featured } = trpc.model.getFeaturedModels.useQuery(undefined, {
     enabled: tab === 'featured',
@@ -121,7 +119,8 @@ export function ResourceHitList({ query }: { query: string }) {
   const {
     items: models,
     loadingPreferences,
-    hiddenCount,
+    hiddenByBrowsingLevel,
+    hiddenByPreferences,
   } = useApplyHiddenPreferences({
     type: 'models',
     data: items,
@@ -142,30 +141,15 @@ export function ResourceHitList({ query }: { query: string }) {
         .flatMap((x) => x.baseModels);
 
       return selectableVersions(model.versions, {
-        canGenerate,
+        ...versionFilter,
         coverageNext,
         member,
         isCheckpoint: model.type === 'Checkpoint',
-        loadedOnly,
-        turboOnly,
-        excludeTurbo,
         skipBaseModel,
         modelBaseModels,
-        excludedIds,
       });
     },
-    [
-      canGenerate,
-      coverageNext,
-      member,
-      loadedOnly,
-      turboOnly,
-      excludeTurbo,
-      resources,
-      excludedIds,
-      tab,
-      selectSource,
-    ]
+    [versionFilter, coverageNext, member, resources, tab, selectSource]
   );
 
   const browsingLevel = useBrowsingLevelDebounced();
@@ -264,8 +248,7 @@ export function ResourceHitList({ query }: { query: string }) {
   const topItemIds = useMemo(() => new Set(topItems.map((m) => m.id)), [topItems]);
 
   const filtered = useMemo(() => {
-    if (!needsVersionFilter({ canGenerate, resources, loadedOnly, turboOnly, excludeTurbo }))
-      return models;
+    if (!needsVersionFilter({ ...versionFilter, resources })) return models;
 
     const ret = models
       .map((model) => {
@@ -287,17 +270,7 @@ export function ResourceHitList({ query }: { query: string }) {
     }
 
     return ret;
-  }, [
-    canGenerate,
-    loadedOnly,
-    turboOnly,
-    excludeTurbo,
-    featured,
-    models,
-    resources,
-    tab,
-    filterVersions,
-  ]);
+  }, [versionFilter, featured, models, resources, tab, filterVersions]);
 
   const renderCard = useCallback(
     ({ data, height }: { data: TransformedModel; height: number }) => (
@@ -352,8 +325,11 @@ export function ResourceHitList({ query }: { query: string }) {
       <div className="my-20 p-3 py-5">
         <Center>
           <Stack gap="md" align="center" maw={800}>
-            {hiddenCount > 0 && (
-              <Text c="dimmed">{hiddenCount} models have been hidden due to your settings.</Text>
+            {hiddenByBrowsingLevel + hiddenByPreferences > 0 && (
+              <HiddenModelsNotice
+                hiddenByBrowsingLevel={hiddenByBrowsingLevel}
+                hiddenByPreferences={hiddenByPreferences}
+              />
             )}
             <ThemeIcon size={128} radius={100} style={{ opacity: 0.5 }}>
               <IconCloudOff size={80} />
@@ -382,8 +358,11 @@ export function ResourceHitList({ query }: { query: string }) {
 
   return (
     <div className="flex flex-col gap-3 p-3">
-      {hiddenCount > 0 && (
-        <Text c="dimmed">{hiddenCount} models have been hidden due to your settings.</Text>
+      {hiddenByBrowsingLevel + hiddenByPreferences > 0 && (
+        <HiddenModelsNotice
+          hiddenByBrowsingLevel={hiddenByBrowsingLevel}
+          hiddenByPreferences={hiddenByPreferences}
+        />
       )}
 
       {topItems.length > 0 && (

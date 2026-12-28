@@ -9,12 +9,12 @@
  * those effects intentionally.
  */
 import { TRPCError } from '@trpc/server';
-import { dbRead, dbWrite } from '~/server/db/client';
+import { dbWrite } from '~/server/db/client';
 import {
-  throwAuthorizationError,
-  throwDbError,
-  throwNotFoundError,
-} from '~/server/utils/errorHandling';
+  getWritableModel3DById,
+  getWritableModel3DReviewById,
+} from '~/server/services/model3d.service';
+import { throwAuthorizationError, throwDbError } from '~/server/utils/errorHandling';
 import { ReportReason, ReportStatus } from '~/shared/utils/prisma/enums';
 import type {
   CreateModel3DReportInput,
@@ -61,13 +61,7 @@ export const createModel3DReport = async ({
     throw throwAuthorizationError();
   }
 
-  const target = await dbRead.model3D.findUnique({
-    where: { id: input.id },
-    select: { id: true, deletedAt: true },
-  });
-  if (!target || target.deletedAt) {
-    throw throwNotFoundError(`No 3D model with id ${input.id}`);
-  }
+  await getWritableModel3DById(input.id, { userId: user.id, isModerator: user.isModerator });
 
   try {
     return await dbWrite.report.create({
@@ -97,13 +91,10 @@ export const createModel3DReviewReport = async ({
     throw throwAuthorizationError();
   }
 
-  const target = await dbRead.model3DReview.findUnique({
-    where: { id: input.id },
-    select: { id: true },
+  await getWritableModel3DReviewById(input.id, {
+    userId: user.id,
+    isModerator: user.isModerator,
   });
-  if (!target) {
-    throw throwNotFoundError(`No review with id ${input.id}`);
-  }
 
   try {
     return await dbWrite.report.create({

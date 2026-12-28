@@ -47,7 +47,7 @@ func TestEnvelopeBranch(t *testing.T) {
 		{`{"json":{"a":1},"meta":{"values":{"constructor":["Date"]}}}`, "annotation-proto", true},
 		{`{"json":{"a":1},"meta":{"values":{"a":["Date"]}}}`, "annotation-type", false},
 	} {
-		_, err := DecodeEnvelope([]byte(c.raw))
+		_, err := DecodeEnvelope([]byte(c.raw), DecodeOptions{})
 		if err == nil {
 			t.Errorf("%s: decoded, want a refusal", c.raw)
 			continue
@@ -60,7 +60,7 @@ func TestEnvelopeBranch(t *testing.T) {
 	// time, whatever the map order (20 tries).
 	const mixed = `{"json":{"a":1,"b":1},"meta":{"values":{"a":["Date"],"b.__proto__":["undefined"],"c":"x"}}}`
 	for i := 0; i < 20; i++ {
-		_, err := DecodeEnvelope([]byte(mixed))
+		_, err := DecodeEnvelope([]byte(mixed), DecodeOptions{})
 		if b, r := EnvelopeBranch(err); b != "annotation-proto" || !r {
 			t.Fatalf("try %d: branch %q refused %v, want annotation-proto true", i, b, r)
 		}
@@ -71,7 +71,7 @@ func TestEnvelopeBranch(t *testing.T) {
 		}
 	}
 	// Positive control: an envelope this package reads is not refused.
-	if _, err := DecodeEnvelope([]byte(`{"json":{"a":1},"meta":{"values":{"a":["undefined"]}}}`)); err != nil {
+	if _, err := DecodeEnvelope([]byte(`{"json":{"a":1},"meta":{"values":{"a":["undefined"]}}}`), DecodeOptions{}); err != nil {
 		t.Fatalf("control: %v", err)
 	}
 }

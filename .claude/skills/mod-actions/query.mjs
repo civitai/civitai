@@ -41,7 +41,7 @@ requireApiKey();
 const BAN_REASONS = [
   'SexualMinor', 'SexualMinorGenerator', 'SexualMinorTraining',
   'SexualPOI', 'Bestiality', 'Scat', 'Nudify', 'Harassment', 'SpamBot',
-  'LeaderboardCheating', 'BuzzCheating', 'RRDViolation', 'Other'
+  'BotAccount', 'BanEvasion', 'LeaderboardCheating', 'BuzzCheating', 'RRDViolation', 'Other'
 ];
 
 // Parse arguments
@@ -518,60 +518,6 @@ async function main() {
       for (const m of thread.messages) {
         const who = m.fromCivitai ? `Civitai (${m.sentByUsername ?? 'unknown'})` : user.username;
         console.log(`${m.createdAt}  ${who}: ${m.content}`);
-      }
-      break;
-    }
-
-    case 'reprocess-order': {
-      if (!targetInput) {
-        console.error('Error: NowPayments payment ID required');
-        console.error('Usage: node query.mjs reprocess-order <paymentId> [--reason nowpayments|coinbase]');
-        process.exit(1);
-      }
-
-      const provider = reasonCode || 'nowpayments';
-
-      if (dryRun) {
-        console.log(`[DRY RUN] Would reprocess order:`);
-        console.log(`Provider: ${provider}`);
-        console.log(`Payment ID: ${targetInput}`);
-        break;
-      }
-
-      console.error(`Reprocessing ${provider} order ${targetInput}...`);
-      const reprocessUrl = `${API_URL}/api/mod/reprocess-order?provider=${encodeURIComponent(provider)}&orderId=${encodeURIComponent(targetInput)}`;
-      const reprocessResponse = await fetch(reprocessUrl, {
-        method: 'GET',
-        headers: {
-          'Authorization': `Bearer ${API_KEY}`,
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (!reprocessResponse.ok) {
-        const errorText = await reprocessResponse.text();
-        let errorMsg = `Reprocess failed: ${reprocessResponse.status}`;
-        try {
-          const errorData = JSON.parse(errorText);
-          errorMsg = errorData.error || errorMsg;
-        } catch {
-          errorMsg += `: ${errorText.slice(0, 200)}`;
-        }
-        console.error(errorMsg);
-        process.exit(1);
-      }
-
-      const reprocessResult = await reprocessResponse.json();
-      if (jsonOutput) {
-        console.log(JSON.stringify(reprocessResult, null, 2));
-      } else {
-        console.log(`Action: REPROCESS ORDER`);
-        console.log(`Provider: ${provider}`);
-        console.log(`Payment ID: ${targetInput}`);
-        console.log(`User ID: ${reprocessResult.userId || 'N/A'}`);
-        console.log(`Buzz Credited: ${reprocessResult.buzzAmount || 0}`);
-        console.log(`Transaction ID: ${reprocessResult.transactionId || 'N/A'}`);
-        console.log(`Success: Yes`);
       }
       break;
     }

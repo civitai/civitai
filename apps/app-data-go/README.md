@@ -77,22 +77,36 @@ so a restart starts warm: a block token is not spent again, and a private stream
 cursor, answered only once the adapter's first poll since is in. It fails open: any error or timeout
 is a miss, and a breaker stops asking a valkey that is down. See [CACHE-DESIGN.md](CACHE-DESIGN.md).
 
+**Service registration (off by default, `APP_DATA_REGISTRATION_URL`).** The registry adapter publishes
+this service's entity, `urn:apps.civitai.com:service/app-data@1`, from its own environment. With
+`APP_DATA_REGISTRATION_URL` (the adapter's registration API, `…/registrations/v1`) and
+`APP_DATA_PUBLIC_URL` (the endpoint to publish) set, this service registers that entity itself, with the
+service client's token, and renews its lease; a live registration replaces the env-built entity. Its
+body is the adapter's own builder output for the same URL, byte for byte once canonical
+(`testdata/golden/registration-body.json`, regenerated from the adapter in CI), so the switch is no
+change on the stream. Every replica registers as the same client, so they all renew ONE lease: a replica
+registers only at start and after its lease is gone, and never deregisters on shutdown (the lease lapses
+at least 300 s after the last replica stops). A failure is counted in
+`app_data_registration_total{outcome}`, logged and retried with backoff; it never stops the service. See
+`internal/registration`.
+
 ## Layout
 
-| Package             | What                                                                                      |
-| ------------------- | ----------------------------------------------------------------------------------------- |
-| `cmd/app-data-go`   | wiring and shutdown                                                                       |
-| `internal/api`      | the HTTP surface, the fallback decision                                                   |
-| `internal/session`  | per-token streams: lazy open, idle, age and expiry close, caps, the cache                 |
-| `internal/exchange` | the RFC 8693 token exchange at the hub, as this service's relay client; the block cache   |
-| `internal/cache`    | the optional shared cache (valkey, fail open): its RESP client, seals, breaker, contents  |
-| `internal/registry` | the registry HTTP binding consumer, a byte-identical copy of app-index-go's (CI compares) |
-| `internal/rest`     | the document-store REST read                                                              |
-| `internal/urn`      | the collection schema URN, pinned to the adapter's by golden vectors                      |
-| `internal/writes`   | the write routes and `info`: shape checks, the signed forward to the site                 |
-| `internal/sign`     | the forward's signature, pinned to the site's by a golden vector                          |
-| `internal/config`   | the environment ([.env.example](.env.example)), validated at start                        |
-| `internal/metrics`  | Prometheus series, `app_data_*`; no label holds a token, user, app or collection          |
+| Package                 | What                                                                                      |
+| ----------------------- | ----------------------------------------------------------------------------------------- |
+| `cmd/app-data-go`       | wiring and shutdown                                                                       |
+| `internal/api`          | the HTTP surface, the fallback decision                                                   |
+| `internal/session`      | per-token streams: lazy open, idle, age and expiry close, caps, the cache                 |
+| `internal/exchange`     | the RFC 8693 token exchange at the hub, as this service's relay client; the block cache   |
+| `internal/cache`        | the optional shared cache (valkey, fail open): its RESP client, seals, breaker, contents  |
+| `internal/registry`     | the registry HTTP binding consumer, a byte-identical copy of app-index-go's (CI compares) |
+| `internal/rest`         | the document-store REST read                                                              |
+| `internal/urn`          | the collection schema URN, pinned to the adapter's by golden vectors                      |
+| `internal/writes`       | the write routes and `info`: shape checks, the signed forward to the site                 |
+| `internal/registration` | the service registration: the entity's body, the register-and-renew loop                  |
+| `internal/sign`         | the forward's signature, pinned to the site's by a golden vector                          |
+| `internal/config`       | the environment ([.env.example](.env.example)), validated at start                        |
+| `internal/metrics`      | Prometheus series, `app_data_*`; no label holds a token, user, app or collection          |
 
 ## Tests
 

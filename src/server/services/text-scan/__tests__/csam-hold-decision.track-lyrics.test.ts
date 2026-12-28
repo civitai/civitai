@@ -3,7 +3,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 
 const mocks = vi.hoisted(() => ({
-  unpublishPost: vi.fn(),
+  takeDownPost: vi.fn(),
   createStrike: vi.fn(),
   queueSearch: vi.fn(async () => undefined),
 }));
@@ -17,7 +17,7 @@ vi.mock('~/server/services/user.service', () => ({
 vi.mock('~/server/services/strike.service', () => ({ createStrike: mocks.createStrike }));
 vi.mock('~/server/services/model.service', () => ({ unpublishModelById: vi.fn() }));
 vi.mock('~/server/services/post.service', () => ({
-  unpublishPostAsModerator: mocks.unpublishPost,
+  takeDownPost: mocks.takeDownPost,
 }));
 vi.mock('~/server/services/image.service', () => ({
   queueImageSearchIndexUpdate: mocks.queueSearch,
@@ -62,8 +62,8 @@ describe('a csam hold on a song', () => {
   it('removes the song by unpublishing its post, and does not put it back in search', async () => {
     await decide('remove');
 
-    expect(mocks.unpublishPost).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 300, userId: 1 })
+    expect(mocks.takeDownPost).toHaveBeenCalledWith(
+      expect.objectContaining({ postId: 300, moderatorId: 1, key: 'hold:5', kind: 'rules' })
     );
     expect(mocks.queueSearch).not.toHaveBeenCalledWith(
       expect.objectContaining({ action: SearchIndexUpdateQueueAction.Update })
@@ -85,6 +85,6 @@ describe('a csam hold on a song', () => {
       ids: [SONG],
       action: SearchIndexUpdateQueueAction.Update,
     });
-    expect(mocks.unpublishPost).not.toHaveBeenCalled();
+    expect(mocks.takeDownPost).not.toHaveBeenCalled();
   });
 });

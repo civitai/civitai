@@ -15,15 +15,15 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
  * owner's post images at every level.
  */
 
-const { mockEditDetail, mockPlannerDetail, mockScheduled, mockReorder, mockImageIds, mockCovers } =
-  vi.hoisted(() => ({
+const { mockEditDetail, mockPlannerDetail, mockScheduled, mockReorder, mockCovers } = vi.hoisted(
+  () => ({
     mockEditDetail: vi.fn(),
     mockPlannerDetail: vi.fn(),
     mockScheduled: vi.fn(),
     mockReorder: vi.fn(),
-    mockImageIds: vi.fn(),
     mockCovers: vi.fn(),
-  }));
+  })
+);
 
 vi.mock('../../../../event-engine-common/services/metrics', () => ({
   MetricService: class {
@@ -37,7 +37,6 @@ vi.mock('~/server/services/post.service', async (importOriginal) => ({
   ...(await importOriginal<typeof PostService>()),
   getPostEditDetail: (...args: unknown[]) => mockEditDetail(...args),
   reorderPostImages: (...args: unknown[]) => mockReorder(...args),
-  getPostImageIds: (...args: unknown[]) => mockImageIds(...args),
   getPostResourceCovers: (...args: unknown[]) => mockCovers(...args),
 }));
 
@@ -76,7 +75,6 @@ beforeEach(() => {
   mockPlannerDetail.mockReset().mockResolvedValue({});
   mockScheduled.mockReset().mockResolvedValue([]);
   mockReorder.mockReset().mockResolvedValue([]);
-  mockImageIds.mockReset().mockResolvedValue([]);
   mockCovers.mockReset().mockResolvedValue({});
 });
 
@@ -167,11 +165,6 @@ describe.each([
     'post.getPlannerDetail',
     (scoped: boolean) => ownerCaller(scoped).getPlannerDetail({ id: 1 }),
     mockPlannerDetail,
-  ],
-  [
-    'post.getImageIds',
-    (scoped: boolean) => ownerCaller(scoped).getImageIds({ id: 1 }),
-    mockImageIds,
   ],
   [
     'post.getResourceCovers',

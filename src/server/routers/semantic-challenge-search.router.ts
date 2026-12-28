@@ -1,3 +1,5 @@
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { timeSemanticSearch } from '~/server/metrics/semantic-search.metrics';
 import { rateLimit } from '~/server/middleware.trpc';
 import { semanticChallengeSearchSchema } from '~/server/schema/semantic-challenge-search.schema';
@@ -14,12 +16,7 @@ export const semanticChallengeSearchRouter = router({
     .use(isFlagProtected('challengePlatform'))
     .use(isFlagProtected('semanticChallengeSearch'))
     // Signed-out visitors share an IP bucket, hence the lower limit.
-    .use(
-      rateLimit([
-        { limit: 20, period: 60 },
-        { limit: 60, period: 60, userReq: () => true },
-      ])
-    )
+    .use(rateLimit(usageLimits('search.semantic-signed-out', 'search.semantic')))
     .input(semanticChallengeSearchSchema)
     .use(refuseProfaneSearch)
     .query(async ({ input, ctx }) => {
@@ -27,6 +24,7 @@ export const semanticChallengeSearchRouter = router({
       const result = await searchSemanticChallenges({
         input,
         user: ctx.user,
+        asModerator: actsAsModerator(ctx),
         isGreen: !!ctx.features.isGreen,
         canAccessUserChallenges: !!ctx.features.userChallenges,
         browsingLevelCap: requestDomainBrowsingLevelCap(ctx),

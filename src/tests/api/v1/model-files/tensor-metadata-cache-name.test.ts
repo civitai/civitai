@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as TensorMetadataService from '~/server/services/tensor-metadata.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 /**
@@ -7,7 +8,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
  *
  * `cacheName` is observational — it only decides the `cache_name` label on the packed codec
  * duration histogram — so deleting it here changes no response, no cached value and no status
- * code. Every other test of this endpoint (cache headers, cache split) therefore stays green with
+ * code. Every other test of this endpoint (cache headers, stored summary) therefore stays green with
  * the option gone, while the histogram quietly collapses this cache's samples into the redis
  * client's 'unknown' fallback alongside every other unnamed compressed caller.
  *
@@ -38,11 +39,13 @@ const {
   mockGetFullTensorAnalysisCached,
   mockParseModelTensorMetadata,
   fetchThroughCacheCalls,
+  cacheStore,
 } = vi.hoisted(() => ({
   mockGetFileForModelVersion: vi.fn(),
   mockGetFullTensorAnalysisCached: vi.fn(),
   mockParseModelTensorMetadata: vi.fn(),
   fetchThroughCacheCalls: [] as { key: string; options: Record<string, unknown> | undefined }[],
+  cacheStore: new Map<string, unknown>(),
 }));
 
 const mockFindUnique = dbMock.dbRead.modelFile.findUnique;
@@ -65,19 +68,21 @@ vi.mock('~/utils/model-tensor-metadata', () => ({
 // Pass-through in beforeEach, so the FULL `fetchThroughCache` the endpoint composes INSIDE it
 // actually runs. (The sibling header test stubs this with a resolved value, which short-circuits
 // the composition — which is exactly why that file cannot see this defect.)
-vi.mock('~/server/services/tensor-metadata.service', () => ({
+vi.mock('~/server/services/tensor-metadata.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof TensorMetadataService>()),
   getFullTensorAnalysisCached: (...args: any[]) => mockGetFullTensorAnalysisCached(...args),
 }));
 
-// Records (key, options) and then runs the fetcher, so both caches resolve normally.
+// Records (key, options) and keeps what the fetcher returns, like redis, so a second request hits.
 vi.mock('~/server/utils/cache-helpers', () => ({
-  fetchThroughCache: (
+  fetchThroughCache: async (
     key: string,
     fetcher: () => Promise<unknown>,
     options?: Record<string, unknown>
   ) => {
     fetchThroughCacheCalls.push({ key, options });
-    return fetcher();
+    if (!cacheStore.has(key)) cacheStore.set(key, await fetcher());
+    return cacheStore.get(key);
   },
 }));
 
@@ -120,6 +125,7 @@ describe('/api/v1/model-files/[id]/tensor-metadata — codec cache_name at the c
   beforeEach(() => {
     vi.clearAllMocks();
     fetchThroughCacheCalls.length = 0;
+    cacheStore.clear();
     mockFindUnique.mockResolvedValue({
       id: FILE_ID,
       modelVersionId: 3176604,
@@ -168,7 +174,7 @@ describe('/api/v1/model-files/[id]/tensor-metadata — codec cache_name at the c
     ).not.toBe(call.key);
   });
 
-  it('the summary cache stays uncompressed and unnamed (no codec runs there)', async () => {
+  it('caches the summary of a file with none stored, uncompressed and unnamed', async () => {
     const res = await invoke({ id: String(FILE_ID), summaryOnly: 'true' });
     expect(res.statusCode).toBe(200);
 
@@ -180,10 +186,19 @@ describe('/api/v1/model-files/[id]/tensor-metadata — codec cache_name at the c
     ).toBeUndefined();
   });
 
-  it('reaches the FULL cache (still named) on a summary MISS', async () => {
+  it('answers a second badge view from the summary cache, without the full analysis', async () => {
+    await invoke({ id: String(FILE_ID), summaryOnly: 'true' });
+    const second = await invoke({ id: String(FILE_ID), summaryOnly: 'true' });
+
+    expect(second.statusCode).toBe(200);
+    expect(second.body).not.toHaveProperty('tensors');
+    expect(mockGetFullTensorAnalysisCached).toHaveBeenCalledTimes(1);
+  });
+
+  it('reaches the FULL cache (still named) on a summary cache miss', async () => {
     await invoke({ id: String(FILE_ID), summaryOnly: 'true' });
 
-    expect(fullCall(), 'a summary miss falls through to the full fetch').toBeDefined();
+    expect(fullCall(), 'a summary cache miss falls through to the full fetch').toBeDefined();
     expect(fullCall()!.options?.cacheName).toBe(FULL_CACHE_NAME);
   });
 });

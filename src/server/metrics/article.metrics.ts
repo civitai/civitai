@@ -155,13 +155,20 @@ async function getReactionTasks(ctx: MetricContext) {
   return tasks;
 }
 
-async function getCommentTasks(ctx: MetricContext) {
+export async function getCommentTasks(ctx: MetricContext) {
   const affected = await getAffected(ctx)`
     -- get recent article comments
     SELECT c."entityId" as id
     FROM "CommentV3" c
     WHERE c."entityType" = 'article' AND c."parentId" IS NULL AND c."createdAt" > ${ctx.lastUpdate}
   `;
+
+  // Seed 0 for every affected entity: one left with no live top-level comment (deleted, or moved
+  // away) returns no row below, and would otherwise keep its old count.
+  for (const id of affected) {
+    ctx.updates[id] ??= { [ctx.idKey]: id };
+    ctx.updates[id].commentCount ??= 0;
+  }
 
   const tasks = chunk(affected, 1000).map((ids, i) => async () => {
     ctx.jobContext.checkIfCanceled();

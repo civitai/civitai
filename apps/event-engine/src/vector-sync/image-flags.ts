@@ -4,14 +4,8 @@
  * function's SQL to its original, text for text.
  */
 
-const CSAM_REPORT_LISTED_IMAGE_IDS_SQL = `SELECT listed.id FROM (
-    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
-    FROM "CsamReport" lr
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
-    ) le
-  ) listed
-  WHERE listed.id IS NOT NULL`;
+/** The site's `CSAM_REPORT_LISTED_IMAGE_IDS_SQL`: the table the triggers on "CsamReport" keep. */
+const CSAM_REPORT_LISTED_IMAGE_IDS_SQL = `SELECT li."imageId" AS id FROM "CsamReportListedImage" li`;
 
 /** Whether `blockedFor`, a comma list of block reasons, names CSAM: the site's `csamInBlockedForSql`. */
 function csamInBlockedForSql(blockedFor: string): string {
@@ -21,12 +15,18 @@ function csamInBlockedForSql(blockedFor: string): string {
     )`;
 }
 
+/** A bare table alias, checked because the SQL splices it as written. */
+export function sqlAlias(name: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(name)) throw new Error(`Bad table alias: ${name}`);
+  return name;
+}
+
 /**
  * The "Image" row aliased `image` is under CSAM review, blocked as CSAM, or listed on a CsamReport.
  * Never NULL, so NOT of it is safe on an unflagged image.
  */
 export function csamFlaggedImageSql(image: string): string {
-  if (!/^[a-z_][a-z0-9_]*$/i.test(image)) throw new Error(`Bad table alias: ${image}`);
+  sqlAlias(image);
   return `COALESCE(((${image}."needsReview" = 'csam' OR ${csamInBlockedForSql(
     `${image}."blockedFor"`
   )}) OR (${image}.id)::text IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL})), false)`;
@@ -47,6 +47,6 @@ export function coverImageCleanSql(column: string): string {
   const cover = sqlRef(column);
   return `(${cover} IS NULL OR EXISTS (SELECT 1 FROM "Image" ci WHERE ci.id = ${cover}
     AND ci.ingestion = 'Scanned' AND ci."needsReview" IS NULL AND ci."tosViolation" = false
-    AND ci."blockedFor" IS NULL AND ci.minor = false AND ci.poi = false
+    AND ci."blockedFor" IS NULL AND ci.minor = false AND ci."acceptableMinor" = false AND ci.poi = false
     AND ci."nsfwLevel" NOT IN (0, 32) AND NOT ${csamFlaggedImageSql('ci')}))`;
 }

@@ -138,7 +138,7 @@ export const BuzzDashboardOverview = ({
 
   const options = React.useMemo(() => {
     return {
-      aspectRatio: mobile ? 1 : 1.4,
+      maintainAspectRatio: false,
       responsive: true,
       plugins: {
         title: { display: false },
@@ -394,6 +394,9 @@ export const BuzzDashboardOverview = ({
                     overflow: 'hidden',
                     width: '100%',
                     minHeight: 300,
+                    // Height from CSS, not the canvas: Chart.js aspectRatio against an auto-height
+                    // wrapper only ever shrinks on resize/zoom.
+                    aspectRatio: mobile ? 1 : 1.4,
                   }}
                 >
                   <Text

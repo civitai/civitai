@@ -7,6 +7,7 @@ import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { NsfwLevel } from '~/server/common/enums';
 import type { StorylineImageGate } from '~/server/services/storyline.service';
 import { getStorylineSpark } from '~/server/services/storyline.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Whether a storyline's spark credit is shown, run as written against an in-process Postgres built
@@ -57,6 +58,7 @@ beforeAll(async () => {
     CREATE TABLE "UserEngagement" ("userId" integer, "targetUserId" integer,
       type "UserEngagementType" NOT NULL);
   `);
+  await applyCsamReportListing((sql) => db.pg.exec(sql));
   for (const name of [
     '20261023120000_storylines',
     '20261023130000_storyline_children_index',

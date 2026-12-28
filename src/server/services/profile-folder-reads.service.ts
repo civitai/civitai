@@ -19,12 +19,19 @@ import { Flags } from '~/shared/utils/flags';
 import { CollectionMode, CollectionType } from '~/shared/utils/prisma/enums';
 
 export type FolderItemRef = { type: FolderItemType; id: number };
-export type FolderCounts = { Model: number; Image: number; Article: number; total: number };
+export type FolderCounts = {
+  Model: number;
+  Image: number;
+  Article: number;
+  Post: number;
+  total: number;
+};
 
 type ItemRow = {
   modelId: number | null;
   imageId: number | null;
   articleId: number | null;
+  postId: number | null;
 };
 
 const itemRef = (row: ItemRow): FolderItemRef | null =>
@@ -34,6 +41,8 @@ const itemRef = (row: ItemRow): FolderItemRef | null =>
     ? { type: CollectionType.Image as FolderItemType, id: row.imageId }
     : row.articleId
     ? { type: CollectionType.Article as FolderItemType, id: row.articleId }
+    : row.postId
+    ? { type: CollectionType.Post as FolderItemType, id: row.postId }
     : null;
 
 /** A folder card's order, cover first: showcased by `showcasedAt`, then the newest. */
@@ -42,7 +51,13 @@ export const folderCardOrder = (table?: string) => {
   return sql`${column('showcasedAt')} ASC NULLS LAST, ${column('id')} DESC`;
 };
 
-const emptyCounts = (): FolderCounts => ({ Model: 0, Image: 0, Article: 0, total: 0 });
+export const emptyFolderCounts = (): FolderCounts => ({
+  Model: 0,
+  Image: 0,
+  Article: 0,
+  Post: 0,
+  total: 0,
+});
 
 /**
  * A folder's visible items by type and rating, and its card candidates in card order (showcased
@@ -58,7 +73,7 @@ export type FolderLevelSummary = {
  * Per folder, the same for every viewer: its accepted items anyone may see, counted by type and
  * rating, and its card candidates — the owner's showcased items (oldest first), else its newest.
  * Visibility is the add-to-collection gate for models, posts and articles and the signed-out
- * gallery's for images; rating is left to `folderSummaryAtLevel`. One statement: the joined set is
+ * gallery's for images; rating (a post's is its `nsfwLevel`) is left to `folderSummaryAtLevel`. One statement: the joined set is
  * built once for both.
  */
 export async function loadFolderLevelSummaries(folderIds: number[], db = kyselyRead) {
@@ -77,27 +92,29 @@ export async function loadFolderLevelSummaries(folderIds: number[], db = kyselyR
     }
   >(Prisma.sql`
     WITH visible AS (
-      SELECT ci.id, ci."collectionId", ci."modelId", ci."imageId", ci."articleId", ci."showcasedAt",
-        COALESCE(m."nsfwLevel", i."nsfwLevel", a."nsfwLevel") AS "nsfwLevel",
+      SELECT ci.id, ci."collectionId", ci."modelId", ci."imageId", ci."articleId", ci."postId",
+        ci."showcasedAt",
+        COALESCE(m."nsfwLevel", i."nsfwLevel", a."nsfwLevel", p."nsfwLevel") AS "nsfwLevel",
         CASE WHEN m.id IS NOT NULL THEN 'Model' WHEN i.id IS NOT NULL THEN 'Image'
-          ELSE 'Article' END AS type
+          WHEN a.id IS NOT NULL THEN 'Article' ELSE 'Post' END AS type
       FROM "CollectionItem" ci
       LEFT JOIN "Model" m ON m.id = ci."modelId" AND ${publishedModelSql}
       LEFT JOIN "Image" i ON i.id = ci."imageId"
         AND ${countableImageSql()}
         AND EXISTS (SELECT 1 FROM "Post" p WHERE p.id = i."postId" AND ${publishedPostSql})
       LEFT JOIN "Article" a ON a.id = ci."articleId" AND ${publishedArticleSql}
+      LEFT JOIN "Post" p ON p.id = ci."postId" AND ${publishedPostSql}
       WHERE ci."collectionId" IN (${Prisma.join(folderIds)}) AND ci.status = 'ACCEPTED'
-        AND (m.id IS NOT NULL OR i.id IS NOT NULL OR a.id IS NOT NULL)
+        AND (m.id IS NOT NULL OR i.id IS NOT NULL OR a.id IS NOT NULL OR p.id IS NOT NULL)
     )
     SELECT 'count' AS kind, "collectionId", type, "nsfwLevel", count(*)::int AS count,
       NULL::int AS "modelId", NULL::int AS "imageId", NULL::int AS "articleId",
-      NULL::timestamp AS "showcasedAt", 0 AS id
+      NULL::int AS "postId", NULL::timestamp AS "showcasedAt", 0 AS id
     FROM visible
     GROUP BY "collectionId", type, "nsfwLevel"
     UNION ALL
     SELECT 'preview', "collectionId", type, "nsfwLevel", 1, "modelId", "imageId", "articleId",
-      "showcasedAt", id
+      "postId", "showcasedAt", id
     FROM (
       SELECT *, row_number() OVER (
           PARTITION BY "collectionId", "nsfwLevel"
@@ -125,7 +142,7 @@ export async function loadFolderLevelSummaries(folderIds: number[], db = kyselyR
 
 /** A level summary as a viewer at `browsingLevel` sees it: the same bitwise test the feeds use. */
 export function folderSummaryAtLevel(summary: FolderLevelSummary, browsingLevel: number) {
-  const counts = emptyCounts();
+  const counts = emptyFolderCounts();
   for (const { type, nsfwLevel, count } of summary.levels) {
     if (!Flags.intersects(nsfwLevel, browsingLevel)) continue;
     counts[type] += count;
@@ -235,8 +252,19 @@ export async function getProfileFolder({
   const summary = (await getViewerFolderSummaries([folder.id], seesAll, browsingLevel)).get(
     folder.id
   );
-  return { ...folder, counts: summary?.counts ?? emptyCounts(), isOwner: viewerId === userId };
+  return {
+    ...folder,
+    counts: summary?.counts ?? emptyFolderCounts(),
+    isOwner: viewerId === userId,
+  };
 }
+
+const folderItemColumn = {
+  Model: 'modelId',
+  Image: 'imageId',
+  Article: 'articleId',
+  Post: 'postId',
+} as const satisfies Record<FolderItemType, string>;
 
 /** The caller's folders, newest first, each saying whether it holds this item. */
 export async function getFoldersForItem({
@@ -248,7 +276,7 @@ export async function getFoldersForItem({
   type: FolderItemType;
   id: number;
 }) {
-  const column = type === 'Model' ? 'modelId' : type === 'Image' ? 'imageId' : 'articleId';
+  const column = folderItemColumn[type];
   // primary: the picker reads back the save it just made.
   const rows = await kyselyWrite
     .selectFrom('Collection as c')
@@ -287,7 +315,7 @@ export async function getFolderItems({ folderId, userId }: { folderId: number; u
   const rows = await kyselyWrite
     .selectFrom('CollectionItem as ci')
     .innerJoin('Collection as c', 'c.id', 'ci.collectionId')
-    .select(['ci.id', 'ci.modelId', 'ci.imageId', 'ci.articleId', 'ci.showcasedAt'])
+    .select(['ci.id', 'ci.modelId', 'ci.imageId', 'ci.articleId', 'ci.postId', 'ci.showcasedAt'])
     .where('ci.collectionId', '=', folderId)
     .where('c.userId', '=', userId)
     .where('c.mode', '=', CollectionMode.Folder)

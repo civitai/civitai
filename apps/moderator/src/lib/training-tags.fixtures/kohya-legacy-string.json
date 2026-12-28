@@ -1,0 +1,40 @@
+{
+  "description": "kohya ss_tag_frequency as the file stores it: a JSON string; tags summed across datasets; image count from ss_dataset_dirs",
+  "input": {
+    "ss_tag_frequency": "{\"10_fruit\": {\"red apple\": 3, \"blue sky\": 1}, \"5_scenery\": {\"blue sky\": 4, \"green field\": 2}}",
+    "ss_dataset_dirs": "{\"10_fruit\": {\"n_repeats\": 10, \"img_count\": 3}, \"5_scenery\": {\"n_repeats\": 5, \"img_count\": 4}}",
+    "ss_output_name": "example"
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": 7,
+    "datasets": [
+      {
+        "name": "10_fruit",
+        "imageCount": 3,
+        "tagCount": 2
+      },
+      {
+        "name": "5_scenery",
+        "imageCount": 4,
+        "tagCount": 2
+      }
+    ],
+    "tags": [
+      {
+        "tag": "blue sky",
+        "count": 5
+      },
+      {
+        "tag": "red apple",
+        "count": 3
+      },
+      {
+        "tag": "green field",
+        "count": 2
+      }
+    ],
+    "distinctTags": 3,
+    "truncated": false
+  }
+}

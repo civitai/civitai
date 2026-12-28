@@ -34,7 +34,8 @@ const SAMPLE_1A = 'https://blobs.example/sample-1a.jpeg';
 const SAMPLE_1B = 'https://blobs.example/sample-1b.jpeg';
 const SAMPLE_2A = 'https://blobs.example/sample-2a.jpeg';
 
-function blob(url: string, available = true, type = 'image'): Blob {
+// A checkpoint blob arrives as `type: 'model'`, which the client's `Blob` union does not list.
+function blob(url: string, available = true, type: Blob['type'] | 'model' = 'image'): Blob {
   return {
     type,
     id: url.split('/').pop() as string,
@@ -44,7 +45,7 @@ function blob(url: string, available = true, type = 'image'): Blob {
     urlExpiresAt: '2026-10-06T00:00:00Z',
     jobId: 'job_1',
     nsfwLevel: 'pg',
-  };
+  } as Blob;
 }
 
 /** A realistic AI-Toolkit `TrainingOutput`: two finished epochs and one still uploading. */

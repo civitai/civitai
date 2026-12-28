@@ -305,12 +305,10 @@ export async function persistCustomComfySettle(input: {
 // settle path means a reservation ALSO fails to settle when a user simply closes
 // the tab mid-generation — no revocation involved anywhere. Revocation made that
 // shape visible; it did not create it, and this decision does nothing for it.
-// There is no server-side completion callback to fall back on: the orchestrator's
-// `workflow-completed` handler updates the read-model only, and the router
-// records that it is not wired to fire. Together with `cancelAppWorkflow` above
-// it is plausibly the larger population — plausibly, because nobody measured it;
-// the argument for the decision does not rest on that, and it stays open either
-// way.
+// There is no server-side completion callback to fall back on. Together with
+// `cancelAppWorkflow` above it is plausibly the larger population — plausibly,
+// because nobody measured it; the argument for the decision does not rest on
+// that, and it stays open either way.
 //
 // WHAT WOULD CHANGE THIS. Either of these reopens it as a real fix — a
 // settle-only carve-out through the guard, or an out-of-band reconciler, which

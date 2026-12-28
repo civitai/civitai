@@ -16,7 +16,9 @@ import {
   semanticQueryRefusal,
   type QueryStage,
   type QueryTracker,
+  searchViewer,
 } from '~/server/services/semantic-query-guard';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import {
   MAX_HITS_PER_USER,
   auditedTextCandidates,
@@ -32,7 +34,6 @@ import { getAllHiddenForUser } from '~/server/services/user-preferences.service'
 import { resolveBrowsingSettingsAddons } from '~/shared/constants/browsing-settings-addons';
 import { Flags } from '~/shared/utils/flags';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
-import type { SessionUser } from '~/types/session';
 
 export { MAX_HITS_PER_USER };
 
@@ -71,7 +72,7 @@ export async function searchSemanticBounties({
   track?: QueryTracker;
   candidateSource?: CandidateSource;
 }) {
-  const user: SessionUser | undefined = ctx.user;
+  const user = searchViewer(ctx.user, actsAsModerator(ctx));
   const none = {
     items: [] as HydratedBounty[],
     nextCursor: undefined,

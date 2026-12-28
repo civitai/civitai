@@ -6,13 +6,14 @@ import { blobIdFromAir, consumerBlobUrl } from '$lib/orchestrator-core';
 import { runDatasetKeys } from '$lib/server/run-dataset-keys';
 import { askerOf, RunWithheldError } from '$lib/server/withheld';
 
-// Serve one of the caller's dataset blobs for the detail-page gallery. The workflow stores each image as a
-// blob `air` (a bare key, or an unsigned `/v2/consumer/blobs/{key}.ext` URL); neither is directly viewable,
+// Serve a media blob of the caller's run (dataset image, sample, image-edit source). The workflow stores
+// each image as a blob `air` (a bare key, or an unsigned `/v2/consumer/blobs/{key}.ext` URL); neither is directly viewable,
 // so we proxy the orchestrator's authenticated GET (`/v2/consumer/blobs/{blobId}`) with the user's token.
-// Only a blob in the named run's own dataset is served; the run is read with the caller's token.
 // Always read through the run, even though a run whose mature content is restricted then serves a mature
 // item as the blocked placeholder. Never skip that for a yellow `buzzMode`: this standalone shell has no
 // host domain, so its Buzz mode is the user's own toggle, and flipping it would opt anyone out of the blur.
+
+const MISS_REREAD_MS = 5_000;
 
 export const GET: RequestHandler = async ({ locals, request, url, fetch }) => {
   const air = url.searchParams.get('air');
@@ -22,15 +23,21 @@ export const GET: RequestHandler = async ({ locals, request, url, fetch }) => {
   const token = await requireToken(locals, 'Dataset is unavailable right now.');
   if (!env.ORCHESTRATOR_ENDPOINT) error(502, 'Orchestrator not configured.');
 
+  const blobId = blobIdFromAir(air);
+  const asker = askerOf({ locals, request });
   let keys: Set<string>;
   try {
-    keys = await runDatasetKeys(token, askerOf({ locals, request }), workflowId);
+    keys = await runDatasetKeys(token, asker, workflowId);
+    // A sample from an epoch that landed after the cached read: read the run again, at most every few
+    // seconds, so a stream of unknown ids can't turn each request into an upstream read.
+    if (!keys.has(blobId))
+      keys = await runDatasetKeys(token, asker, workflowId, { maxAgeMs: MISS_REREAD_MS });
   } catch (err) {
     if (err instanceof RunWithheldError) error(403, err.message);
     console.warn('[training-studio] dataset blob run read failed', err);
     error(502, 'Dataset image unavailable.');
   }
-  if (!keys.has(blobIdFromAir(air))) error(404, 'Dataset image not found.');
+  if (!keys.has(blobId)) error(404, 'Dataset image not found.');
 
   const target = consumerBlobUrl(env.ORCHESTRATOR_ENDPOINT, air, workflowId);
 

@@ -14,13 +14,21 @@ import type { OrchestratorCredential } from '~/server/services/orchestrator/clie
 import { orchestratorClientFor } from '~/server/services/orchestrator/client';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import {
+  getGenerationFileChoices,
   modelVersionAirSelect,
   modelVersionToAir,
   type ModelVersionAirInput,
 } from '~/server/utils/resource-air';
 import { modelFileScanAir, type ModelFileScanAirInput } from '~/shared/utils/model-file-scan-air';
 import { Prisma } from '@prisma/client';
-import { isTargetedBy, type GateRule } from '~/shared/generation/gates';
+import {
+  gatingTargets,
+  isTargetedBy,
+  targetBaseModels,
+  type GateRule,
+} from '~/shared/generation/gates';
+import { allBaseModels } from '@civitai/shared/basemodel2';
+import type { LastKnownRead } from '~/server/services/generation/last-known-good';
 
 export async function getModelClient({
   air,
@@ -88,12 +96,16 @@ async function versionAirs(versionIds: number[]) {
   })) as ModelVersionAirInput[];
 
   // The orchestrator caches per AIR string, and a Checkpoint whose generation file is a diffusion
-  // model or UNet is reachable under both its file-kind AIR and the plain `checkpoint` one.
+  // model or UNet is reachable under both its file-kind AIR and the plain `checkpoint` one. Each file
+  // a user may pick instead of the default is cached under its own pinned AIR.
   return [
     ...new Set(
       versions.flatMap((version) => [
         modelVersionToAir(version),
         modelVersionToAir({ ...version, files: undefined }),
+        ...getGenerationFileChoices(version.files ?? [], version.model.type).map((file) =>
+          modelVersionToAir(version, file.id)
+        ),
       ])
     ),
   ];
@@ -130,17 +142,17 @@ export async function invalidateOrchestratorVersionsOrThrow(versionIds: number[]
 
 /**
  * The versions whose cached orchestrator answer a gate rule change makes stale: the versions the
- * rules name, and alias versions whose target the rules name by id or by ecosystem (an alias's own
+ * rules name, and alias versions whose target the rules name by id or by base model (an alias's own
  * AIR carries its own ecosystem, so an ecosystem clear never reaches it).
  */
 export async function gateChangeVersionIds(rules: (GateRule | undefined)[]): Promise<number[]> {
-  const targets = { ecosystems: new Set<string>(), versionIds: new Set<number>() };
+  const targets = { baseModels: new Set<string>(), versionIds: new Set<number>() };
   for (const rule of rules) {
     if (!rule) continue;
-    rule.ecosystems.forEach((e) => targets.ecosystems.add(e));
+    targetBaseModels(rule).forEach((b) => targets.baseModels.add(b));
     rule.modelVersionIds.forEach((id) => targets.versionIds.add(id));
   }
-  if (!targets.ecosystems.size && !targets.versionIds.size) return [];
+  if (!targets.baseModels.size && !targets.versionIds.size) return [];
   const aliases = await dbRead.$queryRaw<
     { id: number; targetId: number; targetBaseModel: string }[]
   >(
@@ -159,20 +171,74 @@ export async function gateChangeVersionIds(rules: (GateRule | undefined)[]): Pro
 }
 
 /**
- * Clears the orchestrator's cached answers a gate rule change makes stale, so the change reaches
- * the API at once. `cleared` is false when the clear failed (logged): the moderator is told, and
- * saving the rule again retries it. Every version of a named ecosystem can't be cleared until the
- * orchestrator supports it, so those ecosystems come back for the moderator to see.
+ * Base model names for the orchestrator's gated list. It matches them exactly against the
+ * `baseModel` mini returns.
  */
-export async function clearOrchestratorForGateChange(
-  rules: (GateRule | undefined)[]
-): Promise<{ cleared: boolean; ecosystemsNotCleared: string[] }> {
-  const ecosystemsNotCleared = [...new Set(rules.flatMap((rule) => rule?.ecosystems ?? []))];
-  if (!env.ORCHESTRATOR_ENDPOINT || !isSystemOrchestratorConfigured())
-    return { cleared: true, ecosystemsNotCleared: [] };
+export function gatedBaseModelNames(rules: GateRule[]): string[] {
+  const targets = gatingTargets(rules);
+  return allBaseModels
+    .map((b) => b.key)
+    .filter((baseModel) => isTargetedBy({ id: 0, baseModel }, targets))
+    .sort();
+}
+
+/**
+ * Replaces the orchestrator's gated base-model list with the one `state` gives. Pushes only a live
+ * read: a last-known one may predate the change just saved, and a list missing a gated ecosystem
+ * lets that gate lapse for versions whose cached orchestrator answer predates the rule. Returns
+ * false when the push was skipped or failed. Each push sends the whole list, so any later push
+ * repairs a missed one.
+ */
+export async function pushGatedBaseModels(state: LastKnownRead<GateRule[]>): Promise<boolean> {
+  if (!env.ORCHESTRATOR_ENDPOINT || !isSystemOrchestratorConfigured()) return true;
+  if (!state.known || state.source !== 'live') {
+    logToAxiom({
+      name: 'gate-rule-orchestrator-push',
+      type: 'error',
+      outcome: 'skipped',
+      message: 'gate rules not read live; gated base-model list left as it was',
+    });
+    return false;
+  }
+  try {
+    const response = await systemOrchestratorFetch('/v1/manager/gated-base-models', {
+      method: 'PUT',
+      body: JSON.stringify(gatedBaseModelNames(state.value)),
+      headers: { 'Content-Type': 'application/json' },
+    });
+    if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+    return true;
+  } catch (error) {
+    logToAxiom({
+      name: 'gate-rule-orchestrator-push',
+      type: 'error',
+      outcome: 'failed',
+      message: (error as Error).message,
+    });
+    return false;
+  }
+}
+
+/**
+ * Clears the orchestrator's cached answers for the versions `rules` (the rule before and after)
+ * name, and replaces its gated base-model list from `state`, a read taken after the change.
+ */
+export async function updateOrchestratorForGateChange(
+  rules: (GateRule | undefined)[],
+  state: LastKnownRead<GateRule[]>
+): Promise<{ cleared: boolean; gatedListUpdated: boolean }> {
+  const [cleared, gatedListUpdated] = await Promise.all([
+    clearOrchestratorForGateChange(rules),
+    pushGatedBaseModels(state),
+  ]);
+  return { cleared, gatedListUpdated };
+}
+
+async function clearOrchestratorForGateChange(rules: (GateRule | undefined)[]) {
+  if (!env.ORCHESTRATOR_ENDPOINT || !isSystemOrchestratorConfigured()) return true;
   try {
     await invalidateOrchestratorVersionsOrThrow(await gateChangeVersionIds(rules));
-    return { cleared: true, ecosystemsNotCleared };
+    return true;
   } catch (error) {
     logToAxiom({
       name: 'gate-rule-orchestrator-clear',
@@ -180,7 +246,7 @@ export async function clearOrchestratorForGateChange(
       message: (error as Error).message,
       ruleIds: rules.flatMap((r) => (r ? [r.id] : [])),
     });
-    return { cleared: false, ecosystemsNotCleared };
+    return false;
   }
 }
 

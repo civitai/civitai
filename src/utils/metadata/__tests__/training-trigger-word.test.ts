@@ -3,7 +3,7 @@ import { auditTrainingTriggerWord, labelAsTrained } from '~/utils/metadata/train
 import { MAX_AUDIT_PROMPT_LENGTH } from '~/utils/metadata/audit';
 import { createProfanityFilter } from '~/libs/profanity-simple';
 
-/** The shipped lists, as the server uses with `profanity-managed-list` off. */
+/** The shipped lists, as the server falls back to them. */
 const SHIPPED = createProfanityFilter();
 
 /** The trigger word rule the trainer's browser shares with every training submit. */

@@ -7,6 +7,7 @@ import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { NsfwLevel } from '~/server/common/enums';
 import type * as PlacementService from '~/server/services/placement.service';
 import type * as UserPreferencesService from '~/server/services/user-preferences.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -74,6 +75,7 @@ beforeAll(async () => {
     CREATE TABLE "PlacementSpace" (surface text, "entityType" text, "entityId" integer, mode text,
       price integer);
   `);
+  await applyCsamReportListing((sql) => db.pg.exec(sql));
   for (const name of [
     '20261023120000_storylines',
     '20261023130000_storyline_children_index',

@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import type { CredentialViews } from '~/server/auth/full-user-credential';
 import { CollectionContributorPermission } from '~/shared/utils/prisma/enums';
+import { restrictedPostWhere } from '~/server/services/post-detail-access';
 
 /**
  * Which posts `getPostDetail` may return to a viewer.
@@ -46,6 +47,21 @@ export function getPostDetailVisibility(
       },
     ],
   };
+}
+
+/**
+ * Which posts a post's comment section may be read on: `getPostDetailVisibility`, less a post removed
+ * for a ToS violation or set to Private, which only its owner and moderators keep
+ * (`restrictedPostWhere`, the rule `getPostDetail` applies after its read). A collection's manager and
+ * a holder of a Post EntityAccess row are refused both, as any other viewer.
+ */
+export function getPostCommentsVisibility(
+  user: { id: number; isModerator?: boolean } | undefined
+): Prisma.PostWhereInput {
+  const detail = getPostDetailVisibility(user);
+  if (user?.isModerator) return detail;
+  // Nested, not spread: a top-level key the detail rule adds (an AND of its own) is kept.
+  return { AND: [detail, restrictedPostWhere(user)] };
 }
 
 /**

@@ -17,6 +17,7 @@ import {
   installApiRouteServerHook,
   methodLabel,
   observeApiRequest,
+  parityReplayLabel,
   registerApiRouteMetrics,
 } from '~/server/prom/api-route.metrics';
 import { apiRouteLabel } from '~/server/utils/page-routes';
@@ -143,6 +144,7 @@ describe('observeApiRequest', () => {
           method: 'GET',
           status_class: '2xx',
           credential: 'none',
+          parity_replay: 'false',
         },
         value: 1,
       },
@@ -173,6 +175,49 @@ describe('observeApiRequest', () => {
       query_token: 1,
       session_cookie: 1,
       none: 1,
+    });
+  });
+
+  it('labels a feed-go parity replay parity_replay="true", whatever the marker value', async () => {
+    // Node lowercases header names (the case-insensitive match over the wire is pinned in the
+    // server hook test below). Any value counts, empty included: the same predicate that keeps a
+    // replay out of the tRPC metrics and the shadow sampler (isFeedGoParityReplay).
+    const cases: [Record<string, string | string[]>, string][] = [
+      [{}, 'false'],
+      [{ cookie: 'other=1' }, 'false'],
+      [{ 'x-feed-go-parity-replay': '1' }, 'true'],
+      [{ 'x-feed-go-parity-replay': '' }, 'true'],
+      [{ 'x-feed-go-parity-replay': '0' }, 'true'],
+      [{ 'x-feed-go-parity-replay': ['1', '1'] }, 'true'],
+    ];
+    for (const [headers, want] of cases) {
+      expect(parityReplayLabel(headers)).toBe(want);
+    }
+    expect(parityReplayLabel(undefined)).toBe('false');
+    expect(parityReplayLabel(null)).toBe('false');
+  });
+
+  it('counts a replay apart from direct traffic, keeping its presented credential', async () => {
+    const requests: Record<string, string>[] = [
+      { authorization: 'Bearer k' },
+      { authorization: 'Bearer k', 'x-feed-go-parity-replay': '1' },
+      { authorization: 'Bearer k', 'x-feed-go-parity-replay': '1' },
+      { 'x-feed-go-parity-replay': 'yes' },
+    ];
+    for (const headers of requests) {
+      const req = { url: '/api/v1/models?limit=3', method: 'GET', headers };
+      const res = makeRes(200);
+      observeApiRequest(req as unknown as IncomingMessage, res as unknown as ServerResponse);
+      setNextMatch(req, '/api/v1/models');
+      res.emit('close');
+    }
+    const byKey = Object.fromEntries(
+      (await counts()).map((c) => [`${c.labels.credential} ${c.labels.parity_replay}`, c.value])
+    );
+    expect(byKey).toEqual({
+      'authorization false': 1,
+      'authorization true': 2,
+      'none true': 1,
     });
   });
 
@@ -211,10 +256,10 @@ describe('server hook', () => {
     }
   }
 
-  function get(url: string): Promise<number> {
+  function get(url: string, headers: Record<string, string> = {}): Promise<number> {
     return new Promise((resolve, reject) => {
       http
-        .get(url, { agent: false }, (res) => {
+        .get(url, { agent: false, headers }, (res) => {
           res.resume();
           res.on('end', () => resolve(res.statusCode ?? 0));
         })
@@ -262,17 +307,43 @@ describe('server hook', () => {
 
     const byKey = Object.fromEntries(
       (await counts()).map((c) => [
-        `${c.labels.route} ${c.labels.method} ${c.labels.status_class} ${c.labels.credential}`,
+        `${c.labels.route} ${c.labels.method} ${c.labels.status_class} ${c.labels.credential} ${c.labels.parity_replay}`,
         c.value,
       ])
     );
     expect(byKey).toEqual({
-      '/api/v1/models/[id] GET 2xx none': 2,
-      '/api/v1/models/[id] GET 4xx none': 1,
-      '/api/auth/session GET 5xx none': 1,
-      'other GET 2xx none': 1,
-      '/api/v1/models/[id] GET aborted none': 1,
+      '/api/v1/models/[id] GET 2xx none false': 2,
+      '/api/v1/models/[id] GET 4xx none false': 1,
+      '/api/auth/session GET 5xx none false': 1,
+      'other GET 2xx none false': 1,
+      '/api/v1/models/[id] GET aborted none false': 1,
     });
+  });
+
+  it('reads the replay marker in any case of its name, as sent over the wire', async () => {
+    const handler = (req: IncomingMessage, res: ServerResponse) => {
+      setNextMatch(req, '/api/v1/models');
+      res.end('ok');
+    };
+    await withServer(handler, async (base) => {
+      // feed-go's wire name (ParityReplayHeader), then other spellings of it, then none.
+      for (const name of [
+        'X-Feed-Go-Parity-Replay',
+        'x-feed-go-parity-replay',
+        'X-FEED-GO-PARITY-REPLAY',
+      ]) {
+        expect(await get(`${base}/api/v1/models`, { [name]: '1' })).toBe(200);
+      }
+      expect(await get(`${base}/api/v1/models`, { 'X-Feed-Go-Parity': '1' })).toBe(200);
+      expect(await get(`${base}/api/v1/models`)).toBe(200);
+      await vi.waitFor(async () => {
+        expect((await counts()).reduce((n, c) => n + c.value, 0)).toBe(5);
+      });
+    });
+    const byReplay = Object.fromEntries(
+      (await counts()).map((c) => [`${c.labels.route} ${c.labels.parity_replay}`, c.value])
+    );
+    expect(byReplay).toEqual({ '/api/v1/models true': 3, '/api/v1/models false': 2 });
   });
 });
 

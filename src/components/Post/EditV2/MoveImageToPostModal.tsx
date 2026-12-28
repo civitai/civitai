@@ -65,7 +65,7 @@ export function MoveImageToPostModal({
         ) : (
           <div className="flex max-h-96 flex-col gap-1 overflow-y-auto">
             {targets.map((target) => {
-              const full = target.imageCount >= POST_IMAGE_LIMIT;
+              const full = target.full;
               return (
                 <UnstyledButton
                   key={target.id}

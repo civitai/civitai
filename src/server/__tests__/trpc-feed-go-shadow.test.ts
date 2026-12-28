@@ -6,23 +6,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { instrumentationRegistry } from '@civitai/telemetry/client';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import type * as FliptClient from '~/server/flipt/client';
-import { createHash } from 'node:crypto';
 import {
-  TRAINING_DATA_LISTING_RULES_VERSION,
-  trainingDataListingRulesId,
-  trainingDataListingSql,
-} from '~/server/services/training-data-restricted.service';
-import {
-  beginFeedGoShadowV1Models,
-  captureFeedGoShadowRest,
-  finishFeedGoShadow,
-  FEED_GO_SHADOW_V1_MODELS_ID_PATH,
-  FEED_GO_SHADOW_V1_MODELS_PATH,
-  FEED_GO_TRAINING_DATA_SQL_HEADER,
-  FEED_GO_PROBE_PATH,
+  FEED_GO_PROBE_INFINITE_PATH,
   FEED_GO_SHADOW_INFINITE_PATH,
-  FEED_GO_SHADOW_MODEL_GET_ALL_PATH,
-  FEED_GO_SHADOW_PATH,
   resetFeedGoShadowForTests,
 } from '~/server/trpc/feed-go-shadow';
 
@@ -37,6 +23,11 @@ import {
  * sampler on or off and never waits on feed-go; nothing is mirrored with the flag off or for
  * another procedure. And the Go-first probe (flag `feed-go-gofirst-probe`): it reaches feed-go
  * BEFORE the handler computes the page, and never runs with the sampler off.
+ *
+ * The route driven here is `image.getInfinite` (flag `feed-go-shadow-infinite`, `flag.shadow`):
+ * `image.getImagesAsPostsInfinite` and `model.getAll`, the routes before, are no longer mirrored or
+ * probed (their Node implementations are deleted). The gallery is not in the router; `model.getAll`
+ * is, to pin that its old flag mirrors nothing.
  */
 
 const PAYLOAD = {
@@ -55,16 +46,15 @@ vi.mock('~/shared/utils/trpc-union-transformer', async (importOriginal) => ({
   },
 }));
 const flag = vi.hoisted(() => ({
+  /** `feed-go-shadow-infinite`: the route this file drives. */
   shadow: null as boolean | null,
-  infinite: null as boolean | null,
+  /** `feed-go-shadow-model-getall`: declared, read by nothing (model.getAll is not mirrored). */
   models: null as boolean | null,
-  v1Models: null as boolean | null,
   probe: null as boolean | null,
 }));
 const handler = vi.hoisted(() => ({
   fail: false,
   infiniteBadRequest: false,
-  modelsBadRequest: false,
   // When set, the procedure waits (up to 1s) for feed-go to have received a probe before it
   // computes, and records whether it had: the probe must not depend on the handler finishing.
   awaitProbe: false,
@@ -76,16 +66,12 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
   return {
     ...actual,
     isFliptSync: (key: string, ...rest: [string?, Record<string, string>?]) =>
-      key === 'feed-go-shadow'
+      key === 'feed-go-shadow-infinite'
         ? flag.shadow
         : key === 'feed-go-gofirst-probe'
         ? flag.probe
-        : key === 'feed-go-shadow-infinite'
-        ? flag.infinite
         : key === 'feed-go-shadow-model-getall'
         ? flag.models
-        : key === 'feed-go-shadow-v1-models'
-        ? flag.v1Models
         : actual.isFliptSync(key, ...rest),
   };
 });
@@ -106,7 +92,7 @@ vi.mock('~/server/routers', async () => {
   return {
     appRouter: router({
       image: router({
-        getImagesAsPostsInfinite: publicProcedure.query(async () => {
+        getInfinite: publicProcedure.query(async () => {
           if (handler.awaitProbe) {
             const start = Date.now();
             const seen = () => feedGo.received.some((p) => p.path === handler.probePath);
@@ -114,9 +100,6 @@ vi.mock('~/server/routers', async () => {
             handler.probeSeen = seen();
           }
           if (handler.fail) throw new Error('handler failed');
-          return PAYLOAD;
-        }),
-        getInfinite: publicProcedure.query(async () => {
           if (handler.infiniteBadRequest) {
             const { TRPCError } = await import('@trpc/server');
             throw new TRPCError({ code: 'BAD_REQUEST', message: 'bad cursor' });
@@ -125,13 +108,7 @@ vi.mock('~/server/routers', async () => {
         }),
       }),
       model: router({
-        getAll: publicProcedure.query(async () => {
-          if (handler.modelsBadRequest) {
-            const { TRPCError } = await import('@trpc/server');
-            throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid cursor' });
-          }
-          return PAYLOAD;
-        }),
+        getAll: publicProcedure.query(async () => PAYLOAD),
       }),
     }),
   };
@@ -234,15 +211,12 @@ beforeEach(() => {
   feedGo.onReceived = undefined;
   flag.shadow = true;
   flag.probe = false;
-  flag.infinite = false;
   flag.models = false;
-  flag.v1Models = false;
   handler.fail = false;
   handler.awaitProbe = false;
   handler.probeSeen = undefined;
-  handler.probePath = FEED_GO_PROBE_PATH;
+  handler.probePath = FEED_GO_PROBE_INFINITE_PATH;
   handler.infiniteBadRequest = false;
-  handler.modelsBadRequest = false;
   h.writeDevalue = false;
   configure({
     FEED_GO_SHADOW_URL: fakeBase,
@@ -270,13 +244,14 @@ async function receivedWithin(n: number, ms = 1000) {
   return feedGo.received;
 }
 
-async function outcomeCounts(endpoint = 'as-posts'): Promise<Record<string, number>> {
+async function outcomeCounts(endpoint = 'infinite'): Promise<Record<string, number>> {
   const metric = instrumentationRegistry.getSingleMetric(
     'civitai_app_feed_go_shadow_samples_total'
   );
   if (!metric) return {};
   const { values } = await metric.get();
-  // This route's series only: the REST route's (feed_endpoint v1-images) are seeded at 0 too.
+  // This route's series only: the other mirrored routes' (feed_endpoint model-associated) are seeded at
+  // 0 too.
   return Object.fromEntries(
     values
       .filter((v) => v.labels.feed_endpoint === endpoint)
@@ -285,7 +260,7 @@ async function outcomeCounts(endpoint = 'as-posts'): Promise<Record<string, numb
 }
 
 const SUPERJSON_PAYLOAD = JSON.parse(JSON.stringify(superjson.serialize(PAYLOAD)));
-const PROCEDURE = 'image.getImagesAsPostsInfinite';
+const PROCEDURE = 'image.getInfinite';
 
 describe('feed-go shadow, end to end', () => {
   it('mirrors a sampled request: raw input, forwarded headers, the envelope Node wrote', async () => {
@@ -299,7 +274,7 @@ describe('feed-go shadow, end to end', () => {
     expect(JSON.parse(served.text).result.data).toEqual(SUPERJSON_PAYLOAD);
 
     const [post] = await receivedWithin(1);
-    expect(post.path).toBe(FEED_GO_SHADOW_PATH);
+    expect(post.path).toBe(FEED_GO_SHADOW_INFINITE_PATH);
     expect(post.body.input).toBe(INPUT);
     expect(post.body.node).toEqual(SUPERJSON_PAYLOAD);
     expect(post.body.headers).toEqual({
@@ -335,7 +310,7 @@ describe('feed-go shadow, end to end', () => {
   });
 
   it('another procedure is never mirrored', async () => {
-    expect((await get('image.getInfinite')).status).toBe(200);
+    expect((await get('model.getAll')).status).toBe(200);
     expect(await receivedWithin(1, 200)).toHaveLength(0);
   });
 
@@ -426,17 +401,21 @@ describe('feed-go shadow, end to end', () => {
       expect(metric, name).toBeDefined();
       const { values } = await metric!.get();
       expect(values.map((v) => v.labels.feed_endpoint).sort(), name).toEqual(
-        expect.arrayContaining([
-          'as-posts',
-          'v1-images',
-          'infinite',
-          'model-getall',
-          'v1-models',
-          'v1-models-id',
-          'model-associated',
-        ])
+        expect.arrayContaining(['infinite', 'model-associated'])
       );
+      // The Node implementations of both model routes, the list and [id], and of the images route
+      // are deleted: no `v1-models`, `v1-models-id` or `v1-images` series is seeded any more.
+      for (const deleted of ['v1-models', 'v1-models-id', 'v1-images'])
+        expect(
+          values.map((v) => v.labels.feed_endpoint),
+          name
+        ).not.toContain(deleted);
       for (const v of values) expect(Object.keys(v.labels), name).not.toContain('endpoint');
+      // model.getAll is not mirrored any more (its Node implementation is deleted): no series.
+      expect(
+        values.map((v) => v.labels.feed_endpoint),
+        name
+      ).not.toContain('model-getall');
     }
   });
 });
@@ -457,7 +436,10 @@ describe('feed-go Go-first probe, end to end', () => {
     expect(handler.probeSeen).toBe(true);
 
     const received = await receivedWithin(2);
-    expect(received.map((p) => p.path)).toEqual([FEED_GO_PROBE_PATH, FEED_GO_SHADOW_PATH]);
+    expect(received.map((p) => p.path)).toEqual([
+      FEED_GO_PROBE_INFINITE_PATH,
+      FEED_GO_SHADOW_INFINITE_PATH,
+    ]);
     const probe = received[0].body;
     expect(probe.input).toBe(INPUT);
     expect(probe.headers).toEqual({
@@ -475,10 +457,10 @@ describe('feed-go Go-first probe, end to end', () => {
     // Same wait, aimed at the shadow sample, which is posted only after the response: the
     // handler must NOT see it. So a probe moved after the response would read false above.
     handler.awaitProbe = true;
-    handler.probePath = FEED_GO_SHADOW_PATH;
+    handler.probePath = FEED_GO_SHADOW_INFINITE_PATH;
     expect((await get(PROCEDURE)).status).toBe(200);
     expect(handler.probeSeen).toBe(false);
-    expect((await receivedWithin(1)).map((p) => p.path)).toEqual([FEED_GO_SHADOW_PATH]);
+    expect((await receivedWithin(1)).map((p) => p.path)).toEqual([FEED_GO_SHADOW_INFINITE_PATH]);
   });
 
   it('the sampler off: no probe either', async () => {
@@ -494,7 +476,7 @@ describe('feed-go Go-first probe, end to end', () => {
     expect((await get(PROCEDURE)).status).toBe(200);
     await receivedWithin(1);
     await new Promise((r) => setTimeout(r, 100));
-    expect(feedGo.received.map((p) => p.path)).toEqual([FEED_GO_SHADOW_PATH]);
+    expect(feedGo.received.map((p) => p.path)).toEqual([FEED_GO_SHADOW_INFINITE_PATH]);
   });
 
   it('the user response is identical with the probe on', async () => {
@@ -508,34 +490,11 @@ describe('feed-go Go-first probe, end to end', () => {
   });
 });
 
+// image.getInfinite is the route the first block drives; this is its 4xx case.
 describe('feed-go shadow, image.getInfinite end to end', () => {
   const INFINITE = 'image.getInfinite';
 
-  it('flag on: one POST to its own compare path with the raw input and the envelope Node wrote', async () => {
-    flag.shadow = false; // the gallery flag plays no part
-    flag.infinite = true;
-    resetFeedGoShadowForTests();
-    const served = await get(INFINITE, {
-      cookie: '__Secure-civ-token=hdr.payload.sig; theme=dark',
-    });
-    expect(served.status).toBe(200);
-    expect(JSON.parse(served.text).result.data).toEqual(SUPERJSON_PAYLOAD);
-    const posts = await receivedWithin(1);
-    expect(posts).toHaveLength(1);
-    expect(posts[0].path).toBe(FEED_GO_SHADOW_INFINITE_PATH);
-    expect(posts[0].body.input).toBe(INPUT);
-    expect(posts[0].body.node).toEqual(SUPERJSON_PAYLOAD);
-    expect(posts[0].body.headers).toEqual({
-      host: new URL(baseUrl).host,
-      cookie: '__Secure-civ-token=hdr.payload.sig',
-    });
-    // Exactly one: nothing more arrives (the gallery procedure was not asked).
-    expect(await receivedWithin(2, 200)).toHaveLength(1);
-  });
-
   it('a 4xx answer is not mirrored, and is counted as skipped_status under its endpoint', async () => {
-    flag.infinite = true;
-    resetFeedGoShadowForTests();
     handler.infiniteBadRequest = true;
     const before = await outcomeCounts('infinite');
     const served = await get(INFINITE);
@@ -549,92 +508,22 @@ describe('feed-go shadow, image.getInfinite end to end', () => {
     expect((await outcomeCounts('infinite')).skipped_status).toBe((before.skipped_status ?? 0) + 1);
     expect(await receivedWithin(1, 200)).toHaveLength(0);
   });
-
-  it('flag off: nothing is mirrored (the first case proves the same request IS when on)', async () => {
-    flag.infinite = false;
-    resetFeedGoShadowForTests();
-    expect((await get(INFINITE)).status).toBe(200);
-    expect(await receivedWithin(1, 200)).toHaveLength(0);
-  });
 });
 
+// model.getAll's Node implementation is deleted (the procedure forwards to the Go feed service): the
+// real route never mirrors it, even with its old flag and image.getInfinite's on.
 describe('feed-go shadow, model.getAll end to end', () => {
   const MODELS = 'model.getAll';
 
-  it('flag on: one POST to its own compare path with the raw input and the envelope Node wrote', async () => {
-    flag.shadow = false; // the gallery flag plays no part
+  it('is never mirrored, with every flag on (control: image.getInfinite is, in the same setup)', async () => {
+    flag.shadow = true;
     flag.models = true;
-    resetFeedGoShadowForTests();
-    const served = await get(MODELS, {
-      cookie: '__Secure-civ-token=hdr.payload.sig; theme=dark',
-    });
-    expect(served.status).toBe(200);
-    expect(JSON.parse(served.text).result.data).toEqual(SUPERJSON_PAYLOAD);
-    const posts = await receivedWithin(1);
-    expect(posts).toHaveLength(1);
-    expect(posts[0].path).toBe(FEED_GO_SHADOW_MODEL_GET_ALL_PATH);
-    expect(posts[0].body.input).toBe(INPUT);
-    expect(posts[0].body.node).toEqual(SUPERJSON_PAYLOAD);
-    expect(posts[0].body.headers).toEqual({
-      host: new URL(baseUrl).host,
-      cookie: '__Secure-civ-token=hdr.payload.sig',
-    });
-    // Exactly one: nothing more arrives (the gallery procedure was not asked).
-    expect(await receivedWithin(2, 200)).toHaveLength(1);
-  });
-
-  it('a 4xx answer is not mirrored, and is counted as skipped_status under its endpoint', async () => {
-    flag.models = true;
-    resetFeedGoShadowForTests();
-    handler.modelsBadRequest = true;
-    const before = await outcomeCounts('model-getall');
-    const served = await get(MODELS);
-    expect(served.status).toBe(400);
-    const start = Date.now();
-    while (
-      ((await outcomeCounts('model-getall')).skipped_status ?? 0) ===
-        (before.skipped_status ?? 0) &&
-      Date.now() - start < 1000
-    )
-      await new Promise((r) => setTimeout(r, 10));
-    expect((await outcomeCounts('model-getall')).skipped_status).toBe(
-      (before.skipped_status ?? 0) + 1
-    );
-    expect(await receivedWithin(1, 200)).toHaveLength(0);
-  });
-
-  it('flag off: nothing is mirrored (the first case proves the same request IS when on)', async () => {
-    flag.models = false;
     resetFeedGoShadowForTests();
     expect((await get(MODELS)).status).toBe(200);
     expect(await receivedWithin(1, 200)).toHaveLength(0);
-  });
-});
-
-// The module-level sampler as the model routes use it (getInstance's wiring, not a test harness):
-// every model sample carries this build's Training Data rule set, the statement's SHA-256 and the
-// decision's version, which feed-go requires before it lists a Training Data file.
-describe('feed-go shadow: /api/v1/models samples carry the Training Data rule set', () => {
-  const expected = `${createHash('sha256')
-    .update(trainingDataListingSql([]).text)
-    .digest('hex')};rules=${TRAINING_DATA_LISTING_RULES_VERSION}`;
-
-  it.each([
-    ['list', '/api/v1/models?limit=1', FEED_GO_SHADOW_V1_MODELS_PATH],
-    ['id', '/api/v1/models/42', FEED_GO_SHADOW_V1_MODELS_ID_PATH],
-  ] as const)('the %s route', async (kind, url, path) => {
-    flag.v1Models = true;
-    resetFeedGoShadowForTests();
-    const sample = beginFeedGoShadowV1Models(
-      { method: 'GET', url, headers: { host: 'site.example.test' }, query: {} },
-      kind
-    );
-    expect(sample, 'sampled').toBeDefined();
-    captureFeedGoShadowRest(sample!, kind === 'list' ? { items: [], metadata: {} } : { id: 42 });
-    finishFeedGoShadow(sample!, 200);
-    const received = await receivedWithin(1);
-    expect(received.map((r) => r.path)).toEqual([path]);
-    expect(received[0].body.headers[FEED_GO_TRAINING_DATA_SQL_HEADER]).toBe(expected);
-    expect(trainingDataListingRulesId()).toBe(expected);
+    expect((await get('image.getInfinite')).status).toBe(200);
+    const posts = await receivedWithin(1);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].path).toBe(FEED_GO_SHADOW_INFINITE_PATH);
   });
 });

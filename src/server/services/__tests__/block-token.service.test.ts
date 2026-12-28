@@ -52,6 +52,72 @@ describe('BlockTokenService.sign — JWT round-trip', () => {
     expect(payload.buzzBudget).toBeUndefined();
   });
 
+  // isHubTokenClaims tells a hub bearer from a signed token by the jti prefix alone, so a signed
+  // token must never carry a jti its caller chose.
+  it.each([
+    ['a hub-prefixed jti', 'hub_forged'],
+    ['an arbitrary jti', 'chosen-by-caller'],
+  ])('🔴 ignores %s on the input and signs its own 32-hex jti', async (_l, jti) => {
+    const { BlockTokenService } = await import('../block-token.service');
+    const { HUB_TOKEN_JTI_PREFIX } = await import('../block-token-subject');
+    const result = await BlockTokenService.sign({
+      userId: 42,
+      blockId: 'blk_test',
+      appId: 'app_test',
+      appBlockId: 'apb_test',
+      blockInstanceId: 'bki_test',
+      scopes: ['models:read:self'],
+      ctx: {},
+      jti,
+    } as Parameters<typeof BlockTokenService.sign>[0]);
+    const { payload } = await jwtVerify(result.token, publicKey, {
+      issuer: 'civitai',
+      audience: 'civitai-app-block',
+      algorithms: ['RS256'],
+    });
+    expect(payload.jti).toMatch(/^[0-9a-f]{32}$/);
+    expect(payload.jti?.startsWith(HUB_TOKEN_JTI_PREFIX)).toBe(false);
+    expect(result.jti).toBe(payload.jti);
+  });
+
+  // writerOriginOf stamps every signed token not on 'red' as 'com', which holds only while every
+  // such token is held to the SFW ceiling; sign refuses one that is not.
+  it('🔴 refuses a token above the SFW ceiling unless its domain is red; signs one at it', async () => {
+    const { BlockTokenService } = await import('../block-token.service');
+    const { allBrowsingLevelsFlag, sfwBrowsingLevelsFlag } = await import(
+      '~/shared/constants/browsingLevel.constants'
+    );
+    const input = {
+      userId: 42,
+      blockId: 'blk_test',
+      appId: 'app_test',
+      appBlockId: 'apb_test',
+      blockInstanceId: 'bki_test',
+      scopes: ['models:read:self'],
+      ctx: {},
+    };
+    await expect(
+      BlockTokenService.sign({ ...input, domain: null, maxBrowsingLevel: allBrowsingLevelsFlag })
+    ).rejects.toThrow('A block token above the SFW browsing ceiling must carry the red domain');
+    await expect(
+      BlockTokenService.sign({ ...input, maxBrowsingLevel: allBrowsingLevelsFlag })
+    ).rejects.toThrow('A block token above the SFW browsing ceiling must carry the red domain');
+    await expect(
+      BlockTokenService.sign({ ...input, domain: null, maxBrowsingLevel: sfwBrowsingLevelsFlag })
+    ).resolves.toHaveProperty('token');
+    for (const domain of ['green', 'blue', 'com', 'RED', '']) {
+      await expect(
+        BlockTokenService.sign({ ...input, domain, maxBrowsingLevel: allBrowsingLevelsFlag })
+      ).rejects.toThrow('A block token above the SFW browsing ceiling must carry the red domain');
+      await expect(
+        BlockTokenService.sign({ ...input, domain, maxBrowsingLevel: sfwBrowsingLevelsFlag })
+      ).resolves.toHaveProperty('token');
+    }
+    await expect(
+      BlockTokenService.sign({ ...input, domain: 'red', maxBrowsingLevel: allBrowsingLevelsFlag })
+    ).resolves.toHaveProperty('token');
+  });
+
   it('includes buzzBudget only when supplied', async () => {
     const { BlockTokenService } = await import('../block-token.service');
     const withBudget = await BlockTokenService.sign({
@@ -732,6 +798,60 @@ describe('BlockTokenService.sign — runner tokens', () => {
         >[0]),
         JSON.stringify(over)
       ).rejects.toThrow(/runner token/);
+    }
+  });
+});
+
+describe('BlockTokenService.sign — delegate tokens', () => {
+  const base = {
+    userId: 8803,
+    blockId: 'delegate-fixture',
+    appId: 'appblk-delegate-fixture',
+    appBlockId: 'apb_delegate',
+    blockInstanceId: 'page_apb_delegate',
+    scopes: ['ai:write:budgeted', 'apps:storage'],
+    ctx: { slotId: 'app.page', entityType: 'none' },
+    buzzBudget: 40,
+  };
+  const claimsOf = (token: string) =>
+    JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')) as Record<
+      string,
+      unknown
+    >;
+
+  it('stamps the marker and client id, lives 15 minutes, and the verifier admits it only on opt-in', async () => {
+    const { BlockTokenService } = await import('../block-token.service');
+    const { verifyBlockToken } = await import('~/server/middleware/block-scope.middleware');
+    const { token } = await BlockTokenService.sign({ ...base, delegate: { clientId: 'dcl_abc' } });
+    const claims = claimsOf(token);
+    expect(claims.mintOrigin).toBe('delegate');
+    expect(claims.delegateClientId).toBe('dcl_abc');
+    expect((claims.exp as number) - (claims.iat as number)).toBe(900);
+    expect(await verifyBlockToken(token)).toBeNull();
+    expect(await verifyBlockToken(token, { admitRunner: true })).toBeNull();
+    expect((await verifyBlockToken(token, { admitDelegate: true }))?.delegateClientId).toBe(
+      'dcl_abc'
+    );
+  });
+
+  it('refuses to sign a delegate token for an anonymous subject, without a client, or with runner, dev, review or private-run', async () => {
+    const { BlockTokenService } = await import('../block-token.service');
+    for (const over of [
+      { userId: null },
+      { delegate: { clientId: '' } },
+      { runner: { runId: 'run_abc', authorizationId: 'rra_abc', runKey: 'run_abc' } },
+      { dev: true },
+      { reviewRunForReal: true },
+      { privateRun: true },
+    ]) {
+      await expect(
+        BlockTokenService.sign({
+          ...base,
+          delegate: { clientId: 'dcl_abc' },
+          ...over,
+        } as Parameters<typeof BlockTokenService.sign>[0]),
+        JSON.stringify(over)
+      ).rejects.toThrow(/delegate token/);
     }
   });
 });

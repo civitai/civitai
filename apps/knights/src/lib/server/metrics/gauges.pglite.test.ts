@@ -108,6 +108,9 @@ beforeAll(async () => {
     );
   }
   await pg.query(
+    `INSERT INTO "KnightsReferenceImage" ("imageId","pool","answer","source","status") VALUES (7,'skillCheck','4','agreement','active')`
+  );
+  await pg.query(
     `INSERT INTO "KnightsHarvestCursor" ("name","updatedAt") VALUES ('mod-ratings', $1)`,
     [minutesAgo(90)]
   );
@@ -134,7 +137,12 @@ describe('readGaugeSnapshot', () => {
     expect(snapshot.writebackPending).toBe(1);
     expect(snapshot.buzzGrantsStuck).toEqual({ failed: 1, pending: 1 });
     expect(snapshot.shopPurchasesStuck).toBe(1);
-    expect(snapshot.referencePool).toEqual({ trials: 2, hiddenCheck: 1, skillCheck: 1 });
+    expect(snapshot.referencePool).toEqual([
+      { pool: 'hiddenCheck', source: 'core', n: 1 },
+      { pool: 'skillCheck', source: 'agreement', n: 1 },
+      { pool: 'skillCheck', source: 'core', n: 1 },
+      { pool: 'trials', source: 'core', n: 2 },
+    ]);
     expect(snapshot.harvestLastRun).toEqual(new Date(minutesAgo(90)));
     expect(snapshot.nextPartitionReady).toBe(false);
   });
@@ -161,8 +169,10 @@ describe('registerGauges', () => {
     expect(text).toContain('knights_queue_open_items{stage="Paladin"} 0');
     expect(text).toContain('knights_queue_oldest_open_age_seconds{stage="yesno"} 1800');
     expect(text).toContain('knights_buzz_grants_stuck{state="pending"} 1');
-    expect(text).toContain('knights_reference_pool_items{pool="hiddenCheck"} 1');
-    expect(text).toContain('knights_reference_pool_items{pool="skillCheck"} 1');
+    expect(text).toContain('knights_reference_pool_items{pool="hiddenCheck",source="core"} 1');
+    expect(text).toContain('knights_reference_pool_items{pool="skillCheck",source="core"} 1');
+    expect(text).toContain('knights_reference_pool_items{pool="skillCheck",source="agreement"} 1');
+    expect(text).toContain('knights_reference_pool_items{pool="skillCheck",source="inquisitor"} 0');
     expect(text).toContain(
       `knights_harvest_last_run_timestamp_seconds ${new Date(minutesAgo(90)).getTime() / 1000}`
     );

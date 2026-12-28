@@ -13,7 +13,7 @@ import { CosmeticEntity } from '~/shared/utils/prisma/enums';
 import { AspectRatioImageCard } from '~/components/CardTemplates/AspectRatioImageCard';
 import { UserAvatarSimple } from '~/components/UserAvatar/UserAvatarSimple';
 
-export function PostCard({ data }: Props) {
+export function PostCard({ data, priority }: Props) {
   const currentUser = useCurrentUser();
 
   const image = data.images[0];
@@ -23,6 +23,7 @@ export function PostCard({ data }: Props) {
   return (
     <AspectRatioImageCard
       impression={{ entityType: 'Post', entityId: data.id }}
+      priority={priority}
       href={`/posts/${data.id}`}
       alt={data.title || 'View post'}
       aspectRatio="square"
@@ -76,4 +77,8 @@ export function PostCard({ data }: Props) {
   );
 }
 
-type Props = { data: PostsInfiniteModel };
+type Props = {
+  data: PostsInfiniteModel;
+  /** On screen at first paint; see `AspectRatioImageCard`. */
+  priority?: boolean;
+};

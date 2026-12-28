@@ -166,6 +166,12 @@ const WRITER_LEDGER = [
     normalizes: false,
     why: "createModelFileScanRequest's dev-only skip writes ONLY the all-zero SHA256 'file unreachable' sentinel, which normalizeScanHashes leaves untouched — see createModelFileScanRequest.test.ts",
   },
+  {
+    file: 'scripts/oneoffs/maintenance-rescan-restore.queries.ts',
+    writes: ['DELETEFROM"ModelFileHash"', 'INSERTINTO"ModelFileHash"'],
+    normalizes: false,
+    why: 'puts back the hash rows a file had before a maintenance rescan, verbatim from its snapshot: they were normalized when first written',
+  },
 ] as const;
 
 /**

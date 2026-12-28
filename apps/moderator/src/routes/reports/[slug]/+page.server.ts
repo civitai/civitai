@@ -1,11 +1,15 @@
+import { clientAddress } from '$lib/server/request-meta';
 import { error, fail } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import {
   setReportStatus,
   getGameMirrors,
+  getReportedCommentHidden,
   getReportedEntityId,
   getReportedGame,
 } from '$lib/server/reports.service';
+import { bulkCommentAction } from '$lib/server/user-actions.service';
+import { dbWrite } from '$lib/server/db';
 import { delistGame, delistReason } from '$lib/server/game-frame';
 import {
   getDeletedReportStorylines,
@@ -25,10 +29,6 @@ import { isServiceOfferingTakedownReason } from '@civitai/shared/service-offerin
 import { getReportedServiceReviews } from '$lib/server/service-review-reports.service';
 import { serviceReviewActions } from './service-review-actions.server';
 import { canAccess } from '$lib/server/access';
-import type { FpCommentState } from '$lib/fp-comment';
-import { getFpCommentStates } from '$lib/server/fp-comment-state';
-import { setFpCommentVisibility } from '$lib/server/fp-comment-visibility.service';
-import { isInt4Id } from '$lib/server/users.service';
 import { loadReportQueue } from '$lib/server/report-queue-load';
 import { reportStatusActions } from '$lib/server/report-queue-actions';
 import { reportEntityForSlug, reportPath, ReportStatus } from '$lib/reports';
@@ -52,7 +52,7 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
     deletedStorylines,
     serviceOfferings,
     serviceReviews,
-    fpComments,
+    commentHidden,
   ] = await Promise.all([
     type === 'gameFrameGame' ? getGameMirrors(entityIds) : [],
     type === 'storyline' ? getReportedStorylines(entityIds) : [],
@@ -60,7 +60,7 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
     type === 'storyline' ? getDeletedReportStorylines(reportIds) : [],
     type === 'serviceOffering' ? getReportedServiceOfferings(entityIds) : [],
     type === 'serviceOffering' ? getReportedServiceReviews(reportIds, locals.user) : new Map(),
-    type === 'commentV3' ? getFpCommentStates(entityIds) : new Map<number, FpCommentState>(),
+    type === 'commentV3' ? getReportedCommentHidden(entityIds) : new Map<number, boolean>(),
   ]);
 
   return {
@@ -73,7 +73,8 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
     serviceOfferings,
     // Keyed by report id: only a review report is in it.
     serviceReviews: Object.fromEntries(serviceReviews),
-    fpComments: Object.fromEntries(fpComments),
+    // Keyed by comment id: whether the reported comment is hidden now.
+    commentHidden: Object.fromEntries(commentHidden),
   };
 };
 
@@ -110,7 +111,7 @@ export const actions: Actions = {
       id,
       status: ReportStatus.Actioned,
       userId: locals.user.id,
-      ip: getClientAddress(),
+      ip: clientAddress(getClientAddress),
     });
     if (!result.ok)
       return fail(410, { error: `Delisted${forks}, but ${result.error}`, gone: true });
@@ -143,7 +144,7 @@ export const actions: Actions = {
       id,
       status: ReportStatus.Actioned,
       userId: locals.user.id,
-      ip: getClientAddress(),
+      ip: clientAddress(getClientAddress),
     });
     if (!result.ok) return fail(410, { error: `Taken down, but ${result.error}`, gone: true });
     return {
@@ -189,7 +190,7 @@ export const actions: Actions = {
       id,
       status: ReportStatus.Actioned,
       userId: locals.user.id,
-      ip: getClientAddress(),
+      ip: clientAddress(getClientAddress),
     });
     if (!result.ok) return fail(410, { error: `Taken down, but ${result.error}`, gone: true });
     return {
@@ -237,40 +238,44 @@ export const actions: Actions = {
       id,
       status: ReportStatus.Unactioned,
       userId: locals.user.id,
-      ip: getClientAddress(),
+      ip: clientAddress(getClientAddress),
     });
     if (!result.ok) return fail(410, { error: `Released, but ${result.error}`, gone: true });
     return { success: true, serviceOfferingTakedown: 'Released' };
   },
 
-  /** Hides or unhides the reported Feature Pages comment. Leaves the report's status as it is. */
-  fpVisibility: async ({ request, locals, params }) => {
+  /** Hides or unhides the reported comment, as the site's toggle does. Leaves the report's status as it is. */
+  commentHidden: async ({ request, locals, params }) => {
     const type = reportEntityForSlug(params.slug);
     if (type !== 'commentV3' || !canAccess(locals.user, reportPath(type)))
       return fail(403, { error: 'Not permitted.' });
 
     const data = await request.formData();
     const id = Number(data.get('id'));
-    const commentId = Number(data.get('commentId'));
-    const seenVersion = Number(data.get('seenVersion'));
-    const seenHiddenAt = data.get('seenHiddenAt');
     const hidden = data.get('hidden');
-    if (!isInt4Id(id) || !isInt4Id(commentId) || !isInt4Id(seenVersion))
-      return fail(400, { error: 'Invalid report.' });
-    if ((hidden !== 'true' && hidden !== 'false') || typeof seenHiddenAt !== 'string')
-      return fail(400, { error: 'Invalid request.' });
-    // The comment the report is on, never one posted alongside it.
-    if ((await getReportedEntityId('commentV3', id)) !== commentId)
-      return fail(410, { error: 'That report no longer exists.', gone: true });
+    if (!Number.isInteger(id) || id <= 0) return fail(400, { error: 'Invalid report.' });
+    if (hidden !== 'true' && hidden !== 'false') return fail(400, { error: 'Invalid request.' });
 
-    const result = await setFpCommentVisibility({
-      commentId,
-      reportId: id,
-      hidden: hidden === 'true',
-      seen: { version: seenVersion, hiddenAt: seenHiddenAt || null },
+    const commentId = await getReportedEntityId('commentV3', id);
+    const comment = commentId
+      ? await dbWrite
+          .selectFrom('CommentV3')
+          .select('userId')
+          .where('id', '=', commentId)
+          .where('deletedAt', 'is', null)
+          .executeTakeFirst()
+      : undefined;
+    if (!commentId || !comment)
+      return fail(410, { error: 'That comment no longer exists.', gone: true });
+
+    const result = await bulkCommentAction({
+      action: hidden === 'true' ? 'hide' : 'unhide',
+      commentIds: [commentId],
+      userId: comment.userId,
+      moderatorId: locals.user.id,
     });
     if (!result.ok) return fail(409, { error: result.error });
-    return { success: true, fpState: result.state, message: result.message };
+    return { success: true, commentHidden: hidden === 'true' };
   },
 
   /** Leaves the report's status as it is. */

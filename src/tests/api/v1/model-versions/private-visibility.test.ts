@@ -58,7 +58,6 @@ vi.mock('~/server/utils/region-blocking', () => ({
   isRegionRestricted: () => false,
 }));
 
-import versionHandler from '~/pages/api/v1/model-versions/[id]';
 import byHashHandler from '~/pages/api/v1/model-versions/by-hash/[hash]';
 import byHashBatchHandler from '~/pages/api/v1/model-versions/by-hash/index';
 import byHashIdsHandler from '~/pages/api/v1/model-versions/by-hash/ids';
@@ -159,43 +158,12 @@ function expectNoVisibilityFields(body: any) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // clearAllMocks keeps a mockImplementation: reset the statement mock so no case's fake outlives it,
+  // back to db.mock's own default (an empty result).
+  dbMock.dbRead.$queryRaw.mockReset();
+  dbMock.dbRead.$queryRaw.mockImplementation((async () => []) as never);
   session.user = undefined;
   dbMock.dbRead.model.findMany.mockResolvedValue([]);
-});
-
-describe('GET /api/v1/model-versions/[id]', () => {
-  const lookup = (row: unknown) => {
-    dbMock.dbRead.$queryRaw.mockResolvedValueOnce(row ? [structuredClone(row)] : []);
-    return invoke(versionHandler, { method: 'GET', query: { id: '100' } });
-  };
-
-  it.each(each(PRIVATE_CASES, HIDDEN_FROM))(
-    '%s: %s gets the response of an unknown version',
-    async (_, viewer, row) => {
-      session.user = VIEWERS[viewer] as never;
-      expect(await lookup(row)).toEqual(await lookup(null));
-      expect(await lookup(null)).toMatchObject({ status: 404, body: { error: 'Model not found' } });
-    }
-  );
-
-  it.each(each(PRIVATE_CASES, SHOWN_TO))('%s: %s is served, uncached', async (_, viewer, row) => {
-    session.user = VIEWERS[viewer] as never;
-    expect(await lookup(row)).toMatchObject({ status: 200, cacheControl: NO_STORE });
-  });
-
-  it('control: a Public version is served anonymously and left cacheable', async () => {
-    const result = await lookup(CONTROL);
-    expect(result).toMatchObject({ status: 200, cacheControl: undefined });
-    expectNoVisibilityFields(result.body);
-  });
-
-  it('reads both availabilities and the owner from the database', async () => {
-    await lookup(CONTROL);
-    const sql = (dbMock.dbRead.$queryRaw.mock.calls[0][0] as string[]).join('?');
-    expect(sql).toContain('mv."availability"');
-    expect(sql).toContain("'availability', m.availability");
-    expect(sql).toContain(`'userId', m."userId"`);
-  });
 });
 
 /** The select every by-hash lookup must make for the visibility decision. */
@@ -342,5 +310,75 @@ describe('isPrivateModelVersion', () => {
     ['Public', undefined, true],
   ])('version %s, model %s -> %s', (own, model, expected) => {
     expect(isPrivateModelVersion(row(own, model))).toBe(expected);
+  });
+});
+
+describe('a weights-locked version', () => {
+  const LOCKED = { ...version(400, 40, { model: 'Public', own: 'Public' }), flags: 128 };
+  it.each(Object.keys(VIEWERS) as ViewerKey[])(
+    'GET by-hash: %s gets the response of an unknown hash',
+    async (viewer) => {
+      session.user = VIEWERS[viewer] as never;
+      const lookup = (row: unknown) => {
+        dbMock.dbRead.modelFile.findFirst.mockResolvedValueOnce(
+          row ? { modelVersion: structuredClone(row) } : null
+        );
+        return invoke(byHashHandler, { method: 'GET', query: { hash: 'aaaa' } });
+      };
+      expect(await lookup(CONTROL)).toMatchObject({ status: 200 });
+
+      expect(await lookup(LOCKED)).toEqual(await lookup(null));
+    }
+  );
+
+  it('GET and POST by-hash read the flags', async () => {
+    session.user = VIEWERS.moderator as never;
+    dbMock.dbRead.modelFile.findFirst.mockClear();
+    dbMock.dbRead.modelFile.findMany.mockClear();
+    dbMock.dbRead.modelFile.findFirst.mockResolvedValueOnce(null);
+    dbMock.dbRead.modelFile.findMany.mockResolvedValueOnce([]);
+    await invoke(byHashHandler, { method: 'GET', query: { hash: 'aaaa' } });
+    await invoke(byHashBatchHandler, { method: 'POST', body: ['A'.repeat(64)] });
+
+    const selected = { select: { modelVersion: { select: { flags: true } } } };
+    expect(dbMock.dbRead.modelFile.findFirst.mock.calls[0][0]).toMatchObject(selected);
+    expect(dbMock.dbRead.modelFile.findMany.mock.calls[0][0]).toMatchObject(selected);
+  });
+
+  it('POST by-hash leaves it out, as if its hash had not matched', async () => {
+    session.user = VIEWERS.moderator as never;
+    dbMock.dbRead.modelFile.findMany.mockResolvedValueOnce(
+      [LOCKED, CONTROL].map((v) => ({ modelVersion: structuredClone(v) }))
+    );
+    const result = await invoke(byHashBatchHandler, { method: 'POST', body: ['A'.repeat(64)] });
+
+    expect((result.body as { id: number }[]).map((v) => v.id)).toEqual([CONTROL.id]);
+  });
+
+  it('POST by-hash/ids leaves it out, as if its hash had not matched', async () => {
+    session.user = VIEWERS.moderator as never;
+    const entry = (v: any, hash: string) => ({
+      modelVersionId: v.id,
+      modelVersion: {
+        id: v.id,
+        modelId: v.modelId,
+        flags: v.flags ?? 0,
+        availability: v.availability,
+        model: { poi: false, availability: v.model.availability, userId: OWNER },
+      },
+      hashes: [{ hash }],
+    });
+    dbMock.dbRead.modelFile.findMany.mockResolvedValueOnce([
+      entry(LOCKED, 'A'.repeat(64)),
+      entry(CONTROL, 'D'.repeat(64)),
+    ]);
+    const result = await invoke(byHashIdsHandler, {
+      method: 'POST',
+      body: ['A', 'D'].map((c) => c.repeat(64)),
+    });
+
+    expect(result.body).toEqual([
+      { modelVersionId: CONTROL.id, modelId: CONTROL.modelId, hash: 'D'.repeat(64) },
+    ]);
   });
 });

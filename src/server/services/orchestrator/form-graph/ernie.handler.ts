@@ -9,9 +9,9 @@ import { removeEmpty } from '~/utils/object-helpers';
 import { ernieVersionIds } from '~/shared/form-graph/generation/image/ernie.graph';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-export const createErnieInput = defineHandler<EcosystemData<'Ernie'>, [ImageGenStepTemplate]>(
+export const createErnieInput = defineHandler<SurfaceData<'Ernie'>, [ImageGenStepTemplate]>(
   (data, ctx) => {
     if (!data.aspectRatio) throw new Error('Aspect ratio is required for Ernie workflows');
 
@@ -31,6 +31,7 @@ export const createErnieInput = defineHandler<EcosystemData<'Ernie'>, [ImageGenS
       scheduler: 'simple',
       seed: data.seed,
       quantity: data.quantity ?? 1,
+      diffusionModel: data.model ? ctx.airs.getOrThrow(data.model.id) : undefined,
     };
 
     if (isTurbo) {

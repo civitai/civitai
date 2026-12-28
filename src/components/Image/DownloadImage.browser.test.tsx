@@ -157,3 +157,47 @@ describe('DownloadImage failure surface', () => {
     await expect.element(downloadButton(), { timeout: 3000 }).toBeInTheDocument();
   });
 });
+
+describe('DownloadImage file name', () => {
+  let saved: string[];
+  let clickSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    mocks.status = 200;
+    mocks.networkError = false;
+    saved = [];
+    vi.stubGlobal('XMLHttpRequest', FakeXhr);
+    clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        saved.push(this.download);
+      });
+  });
+
+  afterEach(() => {
+    clickSpy.mockRestore();
+    vi.unstubAllGlobals();
+  });
+
+  const renderNamed = (props: { name?: string; title?: string }) =>
+    renderWithProviders(
+      <DownloadImage src={LOADABLE_IMAGE_DATA_URI} {...props}>
+        {({ onClick }) => <button onClick={onClick}>download</button>}
+      </DownloadImage>
+    );
+
+  test('a song saves under its title, cleaned for a file name, with the extension of the file', async () => {
+    // A song can have no stored name: the extension then comes from the URL.
+    renderNamed({ title: 'AC/DC: Midnight Arcade' });
+    await userEvent.click(downloadButton());
+    await vi.waitFor(() => expect(saved).toEqual(['AC_DC_ Midnight Arcade.png']), {
+      timeout: 3000,
+    });
+  });
+
+  test('without a title the file keeps its stored name', async () => {
+    renderNamed({ name: 'test-file.png' });
+    await userEvent.click(downloadButton());
+    await vi.waitFor(() => expect(saved).toEqual(['test-file.png']), { timeout: 3000 });
+  });
+});

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type * as EdgeUrlModule from '~/client-utils/edge-url';
 
 import { NsfwLevel } from '~/server/common/enums';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
@@ -7,8 +8,10 @@ const queryRaw = dbMock.dbRead.$queryRaw;
 // Deterministic edge-url so the assertion is stable and we never import the real
 // CF util (which pulls env). The gated url embeds the raw key so we can assert it
 // is ONLY ever produced for a visible image.
-vi.mock('~/client-utils/edge-url', () => ({
+// A video row's url is the real `resolveEdgeUrl`, so the test sees the variant a player gets.
+vi.mock('~/client-utils/edge-url', async (importOriginal) => ({
   getEdgeUrl: (url: string, opts?: { width?: number }) => `edge:${url}@${opts?.width}`,
+  resolveEdgeUrl: (await importOriginal<typeof EdgeUrlModule>()).resolveEdgeUrl,
 }));
 // Viewer hidden-preferences — default: nothing blocked. Overridden per test.
 const getAllHiddenForUser = vi.fn(async () => ({
@@ -24,6 +27,11 @@ import {
   getBlockGatedImagesByIds,
   resolveViewerBrowsingLevel,
 } from '~/server/services/blocks/block-gated-images.service';
+import { hiddenTagsExclusionSql } from '~/server/services/blocks/block-gated-images.logic';
+import {
+  appPublishedRatingCeiling,
+  isWithinAppRating,
+} from '~/server/services/blocks/app-published-rating-ceiling';
 import {
   allBrowsingLevelsFlag,
   publicBrowsingLevelsFlag,
@@ -84,6 +92,7 @@ describe('getBlockGatedImagesByIds', () => {
       browsingLevel: SFW,
       appId: APP,
       userId: 42,
+      appRatingCeiling: allBrowsingLevelsFlag,
     });
     // The appId (provenance scope) is bound into the query substitutions.
     expect(rawSubstitutions()).toContain(APP);
@@ -100,6 +109,7 @@ describe('getBlockGatedImagesByIds', () => {
       browsingLevel: SFW,
       appId: APP,
       userId: 42,
+      appRatingCeiling: allBrowsingLevelsFlag,
     });
     expect(images[0]).toEqual({
       imageId: 1,
@@ -121,6 +131,7 @@ describe('getBlockGatedImagesByIds', () => {
       browsingLevel: SFW,
       appId: APP,
       userId: 42,
+      appRatingCeiling: allBrowsingLevelsFlag,
     });
     expect(images[0]).toEqual({ imageId: 1, status: 'hidden' });
     expect('url' in images[0]).toBe(false);
@@ -138,6 +149,7 @@ describe('getBlockGatedImagesByIds', () => {
       browsingLevel: SFW,
       appId: APP,
       userId: VIEWER,
+      appRatingCeiling: allBrowsingLevelsFlag,
     });
     expect(images).toEqual([
       { imageId: 1, status: 'hidden' },
@@ -170,6 +182,7 @@ describe('getBlockGatedImagesByIds', () => {
       browsingLevel: SFW,
       appId: APP,
       userId: VIEWER, // NOT the author (AUTHOR)
+      appRatingCeiling: allBrowsingLevelsFlag,
     });
     expect(images).toEqual([
       { imageId: 1, status: 'hidden' },
@@ -200,6 +213,7 @@ describe('getBlockGatedImagesByIds', () => {
       browsingLevel: SFW,
       appId: APP,
       userId: VIEWER, // NOT the author
+      appRatingCeiling: allBrowsingLevelsFlag,
     });
     expect(images.map((i) => i.status)).toEqual(Array(6).fill('hidden'));
     // Not merely "not the string `pending`" — the token appears NOWHERE in the
@@ -218,6 +232,7 @@ describe('getBlockGatedImagesByIds', () => {
       browsingLevel: SFW,
       appId: APP,
       userId: VIEWER,
+      appRatingCeiling: allBrowsingLevelsFlag,
     });
     expect(images).toEqual([
       {
@@ -262,6 +277,7 @@ describe('getBlockGatedImagesByIds', () => {
       browsingLevel: SFW,
       appId: APP,
       userId: VIEWER,
+      appRatingCeiling: allBrowsingLevelsFlag,
     });
     expect(images).toEqual([
       { imageId: 1, status: 'hidden' },
@@ -282,8 +298,30 @@ describe('getBlockGatedImagesByIds', () => {
       browsingLevel: SFW,
       appId: APP,
       userId: VIEWER,
+      appRatingCeiling: allBrowsingLevelsFlag,
     });
     expect(images).toEqual([{ imageId: 1, status: 'hidden' }]);
+  });
+
+  it("exempts the viewer's own rows from their hidden tags, keyed on the viewer", async () => {
+    getAllHiddenForUser.mockResolvedValue({
+      hiddenUsers: [],
+      blockedUsers: [],
+      blockedByUsers: [],
+      hiddenTags: [{ id: 100, hidden: true }],
+    });
+    queryRaw.mockResolvedValue([]);
+    await getBlockGatedImagesByIds({
+      imageIds: [1],
+      browsingLevel: SFW,
+      appId: APP,
+      userId: 42,
+      appRatingCeiling: allBrowsingLevelsFlag,
+    });
+    const expected = hiddenTagsExclusionSql([100], 42);
+    expect(rawSubstitutions()).toContainEqual(
+      expect.objectContaining({ sql: expected.sql, values: expected.values })
+    );
   });
 
   it('OMITS ids that resolve to no in-scope row (wrong app / blocked / nonexistent)', async () => {
@@ -293,6 +331,7 @@ describe('getBlockGatedImagesByIds', () => {
       browsingLevel: SFW,
       appId: APP,
       userId: 42,
+      appRatingCeiling: allBrowsingLevelsFlag,
     });
     expect(images.map((i) => i.imageId)).toEqual([1]);
   });
@@ -304,6 +343,7 @@ describe('getBlockGatedImagesByIds', () => {
       browsingLevel: SFW,
       appId: APP,
       userId: 42,
+      appRatingCeiling: allBrowsingLevelsFlag,
     });
     expect(queryRaw).toHaveBeenCalledTimes(1);
     expect(rawSubstitutions()).toContainEqual([1]); // only id 1 queried
@@ -316,6 +356,7 @@ describe('getBlockGatedImagesByIds', () => {
       browsingLevel: SFW,
       appId: APP,
       userId: 42,
+      appRatingCeiling: allBrowsingLevelsFlag,
     });
     expect(queryRaw).not.toHaveBeenCalled();
     expect(getAllHiddenForUser).not.toHaveBeenCalled();
@@ -362,5 +403,179 @@ describe('resolveViewerBrowsingLevel', () => {
         viewerBrowsingLevel: allBrowsingLevelsFlag,
       })
     ).toBe(publicBrowsingLevelsFlag);
+  });
+});
+
+describe('getBlockGatedImagesByIds — video rows', () => {
+  it('serves a video row as a playable MP4', async () => {
+    queryRaw.mockResolvedValue([clean(1, { type: 'video' }), clean(2, { type: 'image' })]);
+    const { images } = await getBlockGatedImagesByIds({
+      imageIds: [1, 2],
+      browsingLevel: SFW,
+      appId: APP,
+      userId: VIEWER,
+      appRatingCeiling: allBrowsingLevelsFlag,
+    });
+    const [video, image] = images as Array<{ url: string }>;
+    expect(video).toMatchObject({ imageId: 1, status: 'visible' });
+    expect(video.url).toMatch(/(^|\/)key-1\/[^/]*transcode=true[^/]*\/key-1\.mp4$/);
+    expect(video.url).not.toContain('anim=false');
+    // An image row's wire shape is unchanged.
+    expect(image.url).toBe('edge:key-2@1200');
+  });
+
+  it('serves the viewer their own unrated video, and their own generation-source video, as video', async () => {
+    queryRaw.mockResolvedValue([
+      clean(1, {
+        type: 'video',
+        userId: VIEWER,
+        nsfwLevel: 0,
+        ingestion: ImageIngestionStatus.Pending,
+      }),
+      clean(2, { type: 'video', userId: VIEWER, viaPublished: false, viaSource: true }),
+    ]);
+    const { images } = await getBlockGatedImagesByIds({
+      imageIds: [1, 2],
+      browsingLevel: SFW,
+      appId: APP,
+      userId: VIEWER,
+      appRatingCeiling: allBrowsingLevelsFlag,
+    });
+    expect(images).toHaveLength(2);
+    for (const [i, img] of (images as Array<{ url: string }>).entries()) {
+      expect(img).toMatchObject({ status: 'visible' });
+      expect(img.url).toMatch(
+        new RegExp(`(^|/)key-${i + 1}/[^/]*transcode=true[^/]*/key-${i + 1}\\.mp4$`)
+      );
+    }
+    expect(images[0]).toMatchObject({ ratingPending: true });
+  });
+
+  it('still hides a video row above the viewer ceiling', async () => {
+    queryRaw.mockResolvedValue([clean(1, { type: 'video', nsfwLevel: NsfwLevel.X })]);
+    const { images } = await getBlockGatedImagesByIds({
+      imageIds: [1],
+      browsingLevel: SFW,
+      appId: APP,
+      userId: VIEWER,
+      appRatingCeiling: allBrowsingLevelsFlag,
+    });
+    expect(images).toEqual([{ imageId: 1, status: 'hidden' }]);
+  });
+});
+
+// Per the moderation ruling on published app outputs (civitai/civitai#12265), a published row
+// shows to others no higher than the app's content rating; its author still sees their own.
+describe('published outputs and the app content rating', () => {
+  const MATURE_VIEWER = NsfwLevel.PG | NsfwLevel.PG13 | NsfwLevel.R | NsfwLevel.X;
+  const appBlock = (contentRating: string, appId = APP) => ({ appId, contentRating });
+
+  async function readAsApp(
+    rows: ReturnType<typeof clean>[],
+    app: { block: unknown; listing?: unknown; userId?: number }
+  ) {
+    dbMock.dbRead.appBlock.findUnique.mockResolvedValue(app.block as never);
+    dbMock.dbRead.appListing.findUnique.mockResolvedValue((app.listing ?? null) as never);
+    // Not a restricted base model, so only the ceilings decide a mature row.
+    queryRaw.mockResolvedValue(rows.map((r) => ({ modelRestricted: false, ...r })));
+    const { images } = await getBlockGatedImagesByIds({
+      imageIds: rows.map((r) => r.id),
+      browsingLevel: MATURE_VIEWER,
+      appId: APP,
+      userId: app.userId ?? VIEWER,
+      appRatingCeiling: await appPublishedRatingCeiling({ appId: APP, appBlockId: 'apb_1' }),
+    });
+    return images;
+  }
+
+  it.each([NsfwLevel.R, NsfwLevel.X])(
+    'hides a level-%i published row of a "g" app from a viewer whose ceiling admits it',
+    async (nsfwLevel) => {
+      const images = await readAsApp([clean(1, { nsfwLevel })], { block: appBlock('g') });
+      expect(images).toEqual([{ imageId: 1, status: 'hidden' }]);
+    }
+  );
+
+  it('shows a PG published row of a "g" app', async () => {
+    const images = await readAsApp([clean(1)], { block: appBlock('g') });
+    expect(images[0]).toMatchObject({ imageId: 1, status: 'visible', nsfwLevel: NsfwLevel.PG });
+  });
+
+  it('shows an R published row of an "r" app (control)', async () => {
+    const images = await readAsApp([clean(1, { nsfwLevel: NsfwLevel.R })], {
+      block: appBlock('r'),
+    });
+    expect(images[0]).toMatchObject({ status: 'visible', nsfwLevel: NsfwLevel.R });
+  });
+
+  it('shows the author their own above-rating row with the reason; another viewer gets plain hidden', async () => {
+    const row = clean(1, { nsfwLevel: NsfwLevel.X, userId: VIEWER });
+    const own = await readAsApp([row], { block: appBlock('g'), userId: VIEWER });
+    expect(own[0]).toMatchObject({
+      status: 'visible',
+      nsfwLevel: NsfwLevel.X,
+      reason: 'above_app_rating',
+    });
+    const other = await readAsApp([row], { block: appBlock('g'), userId: AUTHOR + 1000 });
+    expect(other).toEqual([{ imageId: 1, status: 'hidden' }]);
+  });
+
+  it("gives no reason on the author's own row within the app rating", async () => {
+    const row = clean(1, { nsfwLevel: NsfwLevel.R, userId: VIEWER });
+    const own = await readAsApp([row], { block: appBlock('r'), userId: VIEWER });
+    expect(own[0]).toMatchObject({ status: 'visible', nsfwLevel: NsfwLevel.R });
+    expect(own[0]).not.toHaveProperty('reason');
+  });
+
+  it('reads the listing rating over the block rating', async () => {
+    const r = clean(1, { nsfwLevel: NsfwLevel.R });
+    expect(await readAsApp([r], { block: appBlock('x'), listing: { contentRating: 'g' } })).toEqual(
+      [{ imageId: 1, status: 'hidden' }]
+    );
+    expect(
+      (await readAsApp([r], { block: appBlock('g'), listing: { contentRating: 'r' } }))[0]
+    ).toMatchObject({ status: 'visible' });
+  });
+
+  it.each([
+    ['an unknown rating', appBlock('not-a-rating')],
+    ['no app_blocks row', null],
+    ['an app_blocks row of another app', appBlock('x', 'app_other')],
+  ])('treats %s as PG', async (_label, block) => {
+    const images = await readAsApp([clean(1, { nsfwLevel: NsfwLevel.R }), clean(2)], { block });
+    expect(images).toEqual([
+      { imageId: 1, status: 'hidden' },
+      expect.objectContaining({ imageId: 2, status: 'visible' }),
+    ]);
+  });
+
+  // Shared uploads keep their own SFW ceiling; the app rating bounds published outputs only.
+  it('shows another viewer a PG13 shared upload of a "g" app', async () => {
+    const upload = clean(1, { nsfwLevel: NsfwLevel.PG13, viaPublished: false });
+    expect((await readAsApp([upload], { block: appBlock('g') }))[0]).toMatchObject({
+      status: 'visible',
+      nsfwLevel: NsfwLevel.PG13,
+    });
+  });
+
+  it('gives no reason on the author\'s own shared upload above a "g" app rating', async () => {
+    const upload = clean(1, { nsfwLevel: NsfwLevel.PG13, viaPublished: false, userId: VIEWER });
+    const own = await readAsApp([upload], { block: appBlock('g'), userId: VIEWER });
+    expect(own[0]).toMatchObject({ status: 'visible', nsfwLevel: NsfwLevel.PG13 });
+    expect(own[0]).not.toHaveProperty('reason');
+  });
+
+  it('hides a PG row on the next read once it is re-rated to X', async () => {
+    const before = await readAsApp([clean(1)], { block: appBlock('g') });
+    expect(before[0]).toMatchObject({ status: 'visible' });
+    const after = await readAsApp([clean(1, { nsfwLevel: NsfwLevel.X })], { block: appBlock('g') });
+    expect(after).toEqual([{ imageId: 1, status: 'hidden' }]);
+  });
+});
+
+describe('isWithinAppRating', () => {
+  it('never admits an unrated level, whatever the ceiling', () => {
+    expect(isWithinAppRating(0, allBrowsingLevelsFlag)).toBe(false);
+    expect(isWithinAppRating(NsfwLevel.PG, allBrowsingLevelsFlag)).toBe(true);
   });
 });

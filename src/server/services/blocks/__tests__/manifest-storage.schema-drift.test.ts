@@ -924,6 +924,37 @@ describe('app-block v1 schema ⇄ storage parser drift guard', () => {
     expect(String(declared.description)).not.toMatch(/RESERVED|do not declare it yet/);
   });
 
+  it('states, in the storage description, exactly what submit refuses and what is in a limited rollout', () => {
+    // The switches that are OFF are refused for every account ("not available yet"); hook,
+    // readHook and extends are ON and gated per account by a Flipt cohort (storage-hooks.ts,
+    // storage-extends.ts). Flipping any switch must fail here until the sentences below move.
+    const off = Object.entries(APP_STORAGE_ENABLED_FEATURES)
+      .filter(([, on]) => !on)
+      .map(([f]) => f)
+      .sort();
+    expect(off).toEqual([
+      'anyoneWrites',
+      'logCollections',
+      'ownerWrites',
+      'perAuthorWriteBudget',
+      'registryExport',
+      'ttl',
+    ]);
+    expect([
+      APP_STORAGE_ENABLED_FEATURES.hooks,
+      APP_STORAGE_ENABLED_FEATURES.readHooks,
+      APP_STORAGE_ENABLED_FEATURES.extensions,
+    ]).toEqual([true, true, true]);
+
+    const description = String(storageSchema.description).replace(/\s+/g, ' ');
+    const sentences = description.match(
+      /This schema describes the WHOLE declaration[^]*?(?=Kept in lockstep with )/
+    );
+    expect(sentences?.[0].trim()).toBe(
+      'This schema describes the WHOLE declaration, including features the platform does not accept yet: today the server\'s manifest validation refuses `kind` "log", `ttlSeconds`, `dailyWritesPerAuthor`, `registry`, `write` "anyone" and `write` "owner" with a message saying they are not available yet, so those validate offline and are rejected at submit. `hook`, `readHook` and `extends` are in a limited rollout: adding or changing one requires the platform to have enabled that feature for the account that submitted the version (see each one\'s own description).'
+    );
+  });
+
   it('the evaluator resolves a local $ref and refuses one it cannot resolve', () => {
     const doc = { $defs: { s: { type: 'string' } }, properties: { a: { $ref: '#/$defs/s' } } };
     expect(schemaAccepts(doc, { a: 'x' })).toBe(true);

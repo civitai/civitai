@@ -35,6 +35,9 @@ vi.mock('~/server/routers', () => ({ appRouter: {} }));
 // are kept REAL so the handler's production classification logic runs unmodified.
 
 import handler from '~/pages/api/v1/tags';
+import { getAllTagsHandler } from '~/server/controllers/tag.controller';
+import { getTagsInput } from '~/server/schema/tag.schema';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 
 function createMocks({ query = {} }: { query?: Record<string, string | string[]> }) {
   const req = {
@@ -180,5 +183,132 @@ describe('/api/v1/tags error-body JSON.parse guard', () => {
 
     expect(res._getStatusCode()).toBe(500);
     expect(res._getJSONData().message).toBe('An unexpected error occurred');
+  });
+});
+
+type RawSql = { sql: string; values: unknown[] };
+const listingQueries = () =>
+  dbMock.dbRead.$queryRaw.mock.calls
+    .map(([query]) => query as unknown as RawSql)
+    .filter((query) => query.sql.includes('FROM "Tag" t'));
+
+async function get(query: Record<string, string>) {
+  const { req, res } = createMocks({ query });
+  await handler(req, res);
+  return { status: res._getStatusCode(), body: res._getJSONData() };
+}
+
+/** Runs the real input schema, controller and service behind the route. */
+function useRealHandler() {
+  mockGetAll.mockImplementation(async (input: unknown) =>
+    getAllTagsHandler({
+      input: getTagsInput.parse(input),
+      ctx: { user: undefined, features: { adminTags: false } } as never,
+    })
+  );
+  mockPublicApiContext2.mockResolvedValue({ tag: { getAll: mockGetAll } });
+}
+
+// Deep OFFSET pages are capped at MAX_PAGINATION_OFFSET (10,000 rows). These run the
+// real input schema, controller and service; only the database and Redis are faked
+// (the shared mocks from src/__tests__/setup.ts).
+describe('/api/v1/tags pagination depth cap', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    dbMock.dbRead.$queryRaw.mockClear();
+    dbMock.dbRead.$queryRaw.mockResolvedValue([{ id: 1, name: 'anime' }] as never);
+    useRealHandler();
+  });
+
+  it('serves the last page under the cap (page 500 at the default limit of 20) and queries it', async () => {
+    const { status, body } = await get({ page: '500' });
+
+    expect(status).toBe(200);
+    expect(body.items).toEqual([
+      { name: 'anime', link: 'http://localhost:3000/api/v1/models?tag=anime' },
+    ]);
+    // The listing ends `LIMIT ${take} OFFSET ${skip}`.
+    expect(listingQueries().map((query) => query.values.slice(-2))).toEqual([[20, 9980]]);
+  });
+
+  it('rejects page 501 at the default limit with a 400 and runs no query', async () => {
+    const { status, body } = await get({ page: '501' });
+
+    expect(status).toBe(400);
+    expect(body).toEqual({
+      message:
+        'Page 501 is past the maximum pagination depth of 10000 results. ' +
+        'With limit=20 the last page you can request is 500. ' +
+        'To read the full list, use cursor paging instead: start over with cursor=0 and follow metadata.nextPage.',
+    });
+    expect(dbMock.dbRead.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('moves the cap with a custom limit (limit=30: page 334 served, page 335 rejected)', async () => {
+    // 30 does not divide 10,000, so the last page (334, offset 9,990) is not 10,000 / limit.
+    const served = await get({ page: '334', limit: '30' });
+    expect(served.status).toBe(200);
+    expect(listingQueries().map((query) => query.values.slice(-2))).toEqual([[30, 9990]]);
+
+    dbMock.dbRead.$queryRaw.mockClear();
+    const rejected = await get({ page: '335', limit: '30' });
+    expect(rejected.status).toBe(400);
+    expect(rejected.body.message).toContain('With limit=30 the last page you can request is 334.');
+    expect(dbMock.dbRead.$queryRaw).not.toHaveBeenCalled();
+  });
+});
+
+describe('/api/v1/tags cursor paging', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    dbMock.dbRead.$queryRaw.mockReset();
+    useRealHandler();
+  });
+
+  const tags = (...ids: number[]) => ids.map((id) => ({ id, name: `tag${id}` }));
+
+  it('reads tags after the cursor in id order and links the next page by cursor', async () => {
+    dbMock.dbRead.$queryRaw.mockResolvedValue(tags(3, 5, 9) as never);
+
+    const { status, body } = await get({ cursor: '2', limit: '2' });
+
+    expect(status).toBe(200);
+    expect(body.items.map((x: any) => x.name)).toEqual(['tag3', 'tag5']);
+    expect(body.metadata).toEqual({
+      nextCursor: 5,
+      nextPage: 'http://localhost:3000/api/v1/tags?cursor=5&limit=2',
+    });
+    const [{ sql, values }] = listingQueries();
+    expect(sql).toMatch(/t\."id" > \?/);
+    expect(sql).toMatch(/ORDER BY t\."id" ASC\s+LIMIT/);
+    expect(values).toContain(2);
+    expect(values.slice(-2)).toEqual([3, undefined]);
+  });
+
+  it('pages by cursor from cursor=0, without the offset of a `page` sent along', async () => {
+    dbMock.dbRead.$queryRaw.mockResolvedValue(tags(1, 2, 3) as never);
+
+    const { body } = await get({ cursor: '0', page: '501', limit: '2' });
+
+    expect(body.metadata.nextPage).toContain('cursor=2');
+    expect(listingQueries()[0].values.slice(-2)).toEqual([3, undefined]);
+  });
+
+  it('ends without a nextCursor or nextPage when exactly `limit` tags are left', async () => {
+    dbMock.dbRead.$queryRaw.mockResolvedValue(tags(8, 9) as never);
+
+    const { body } = await get({ cursor: '5', limit: '2' });
+
+    expect(body.items).toHaveLength(2);
+    expect(body.metadata.nextCursor).toBeUndefined();
+    expect(body.metadata.nextPage).toBeUndefined();
+  });
+
+  it('treats a blank cursor as not sent', async () => {
+    dbMock.dbRead.$queryRaw.mockResolvedValue(tags(1) as never);
+
+    const { body } = await get({ cursor: '', page: '3', limit: '2' });
+
+    expect(body.metadata.currentPage).toBe(3);
   });
 });

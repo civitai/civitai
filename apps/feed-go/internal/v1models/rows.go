@@ -38,12 +38,14 @@ type ModelRow struct {
 	Poi                   bool
 	Nsfw                  bool
 	NsfwLevel             int
-	Status                string
-	Mode                  *string
-	Availability          string
-	Meta                  map[string]any
-	UserID                int
-	CursorID              *string
+	// ModelNsfwLevel is the model's own level (the face reads it); NsfwLevel is the metric copy.
+	ModelNsfwLevel int
+	Status         string
+	Mode           *string
+	Availability   string
+	Meta           map[string]any
+	UserID         int
+	CursorID       *string
 }
 
 // queryRows runs sql and collects every row as a column-name map (pgx's Values: an unregistered
@@ -98,6 +100,7 @@ func modelRowFrom(m map[string]any) (ModelRow, error) {
 	r.Poi, _ = m["poi"].(bool)
 	r.Nsfw, _ = m["nsfw"].(bool)
 	r.NsfwLevel, _ = intOf(m["nsfwLevel"])
+	r.ModelNsfwLevel, _ = intOf(m["modelNsfwLevel"])
 	r.Status = enumText(m["status"])
 	if s := enumText(m["mode"]); s != "" {
 		r.Mode = &s

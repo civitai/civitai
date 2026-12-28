@@ -28,6 +28,7 @@ import { trpc } from '~/utils/trpc';
 import { abbreviateNumber } from '~/utils/number-helpers';
 import { pickModel3DPreviewFile } from '~/shared/orchestrator/model3d-output';
 import { getModel3DUrl } from '~/utils/string-helpers';
+import { getModel3DEffectiveNsfwLevel } from '~/components/Model3D/model3d-nsfw-level';
 
 /**
  * Card item in the /3d-models feed.
@@ -87,14 +88,7 @@ export const Model3DCard = memo(function Model3DCard({ data }: Props) {
   // displayed number immediately even though we don't invalidate the feed query.
   const tippedAmount = useBuzzTippingStore({ entityType: 'Model3D', entityId: id });
 
-  // The browsing-level shield + Blur-Mature-Content blur both key off the
-  // image's `nsfwLevel`. `nullish-coalesce` with `?? ` would pin the value
-  // at `0` when the thumbnail Image hasn't been scanned yet — which leaves
-  // a freshly-rated Model3D rendered unblurred even though its own
-  // `Model3D.nsfwLevel` is already set (and a viewer with `blurNsfw=true`
-  // would expect the blur). `Math.max` picks the higher of the two so we
-  // can't lose level information.
-  const effectiveNsfwLevel = Math.max(thumbnailImage?.nsfwLevel ?? 0, nsfwLevel ?? 0);
+  const effectiveNsfwLevel = getModel3DEffectiveNsfwLevel({ nsfwLevel, thumbnailImage });
 
   return (
     <Box pos="relative">

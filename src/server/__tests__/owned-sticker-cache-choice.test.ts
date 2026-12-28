@@ -35,7 +35,14 @@ describe('getOwnedStickerCosmetics', () => {
 
   it('resolves the owned ids through the cosmetic cache', async () => {
     expect(await getOwnedStickerCosmetics(7)).toEqual([
-      { id: 12, name: 'Party Cat', slug: 'party_cat', url: 'abc', animated: undefined },
+      {
+        id: 12,
+        name: 'Party Cat',
+        slug: 'party_cat',
+        url: 'abc',
+        animated: undefined,
+        contentScale: 1,
+      },
     ]);
     expect(cosmeticFetch).toHaveBeenCalledWith([12]);
   });

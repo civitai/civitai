@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { blockedMediaListConditions } from '~/server/common/image-visibility';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import {
   countNextHour,
@@ -23,6 +24,7 @@ import {
 import {
   anonymousGalleryImageConditions,
   countableImageSql,
+  imageBlockedForConditions,
 } from '~/server/services/image-visibility.service';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -186,6 +188,10 @@ describe('the count', () => {
     const extras = await ids(Prisma.sql`(i."tosViolation" OR i."nsfwLevel" = 32)`);
     expect(await ids(countableImageSql())).toEqual(gallery.filter((id) => !extras.includes(id)));
     expect(gallery).toEqual([1, 8, 10, 12, 13, 15]); // the gallery itself does not check tosViolation
+    // The gallery's block terms, signed out, are the ones the conditions above use.
+    const blockTerms = await ids(Prisma.join(blockedMediaListConditions({}), ' AND '));
+    expect(blockTerms).toEqual(await ids(Prisma.join(imageBlockedForConditions({}), ' AND ')));
+    expect(blockTerms).toHaveLength(states.length - 1);
   });
 
   it("is the gallery's own filter: getImagesForModelVersion builds from the shared conditions", () => {
@@ -193,10 +199,18 @@ describe('the count', () => {
       path.resolve(__dirname, '../../services/image.service.ts'),
       'utf8'
     );
-    const start = source.indexOf('export const getImagesForModelVersion = ');
-    const body = source.slice(start, source.indexOf('\nexport ', start + 1));
+    const bodyOf = (head: string) => {
+      const start = source.indexOf(head);
+      expect(start, head).toBeGreaterThan(-1);
+      return source.slice(start, source.indexOf('\nexport ', start + 1));
+    };
+    // The reader builds its statement in `imagesForModelVersionStatement`.
+    expect(bodyOf('export const getImagesForModelVersion = ')).toContain(
+      'imagesForModelVersionStatement('
+    );
+    const body = bodyOf('export function imagesForModelVersionStatement(');
     expect(body).toContain('reviewedGalleryImageConditions(');
-    expect(body).toContain('imageBlockedForConditions(');
+    expect(body).toContain('blockedMediaListConditions(');
     expect(body).toContain('minorMatureImageVisibleSql(');
     expect(body).toContain('imageNotRestrictedSql(');
   });

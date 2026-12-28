@@ -7,7 +7,11 @@ import {
   getCollectionById,
   getUserCollectionPermissionsById,
 } from '~/server/services/collection.service';
-import { MixedAuthEndpoint, handleEndpointError } from '~/server/utils/endpoint-helpers';
+import {
+  MixedAuthEndpoint,
+  handleEndpointError,
+  sendRestRateLimited,
+} from '~/server/utils/endpoint-helpers';
 import { checkPublicApiRateLimit } from '~/server/utils/public-api-rate-limit';
 import {
   getCoverBrowsingLevels,
@@ -18,7 +22,7 @@ import {
   publicBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
-import { CollectionReadConfiguration, CollectionType } from '~/shared/utils/prisma/enums';
+import { CollectionReadConfiguration } from '~/shared/utils/prisma/enums';
 import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
@@ -61,11 +65,12 @@ async function handler(
   // CF-Connecting-IP / userId — guards only the cache-MISS path; the response
   // body itself never varies by user.
   const rateLimit = await checkPublicApiRateLimit({ req, family: 'collections', userId: user?.id });
-  if (!rateLimit.allowed) {
-    res.setHeader('Retry-After', String(rateLimit.retryAfterSeconds));
-    res.setHeader('Cache-Control', 'no-store');
-    return res.status(429).json({ error: 'Rate limit exceeded, please retry shortly.' });
-  }
+  if (!rateLimit.allowed)
+    return sendRestRateLimited(
+      res,
+      'Rate limit exceeded, please retry shortly.',
+      rateLimit.rateLimit
+    );
 
   const parsedParams = schema.safeParse(req.query);
   if (!parsedParams.success)
@@ -92,9 +97,6 @@ async function handler(
     // getCollectionById throws NOT_FOUND when the row is gone → handleEndpointError
     // maps it to the same 404.
     const collection = await getCollectionById({ input: { id } });
-    // A playlist holds songs, which this anonymous read never serves until music is public.
-    if (collection.type === CollectionType.Music)
-      return res.status(404).json({ error: `No collection with id ${id}` });
 
     // getCollectionById's cover select lacks fields the public check reads.
     const cover = collection.image

@@ -11,3 +11,13 @@ export function noLedgerKyselyDb() {
     }),
   };
 }
+
+/**
+ * A `~/server/db/kyselyDb` where every query finds no rows: for suites whose CommentV3 verdicts reach
+ * the Feature Pages scan clear, which must not throw on a comment that has no mirror row.
+ */
+export function emptyKyselyDb() {
+  return {
+    kyselyWrite: pgliteKysely(() => ({ query: async () => ({ rows: [] }) } as never)),
+  };
+}

@@ -100,33 +100,67 @@ type PackedHiddenPrefs struct {
 // undecodable value, and getCached then refills it); any other Redis error is returned (Node's
 // read throws).
 func (p *PackedHiddenPrefs) HiddenUserIDs(ctx context.Context, userID int) ([]int, bool, error) {
+	hidden, blockedBy, blocked, ok, err := p.Lists(ctx, userID)
+	if !ok || err != nil {
+		return nil, false, err
+	}
+	ids := make([]int, 0, len(hidden)+len(blockedBy)+len(blocked))
+	ids = append(ids, hidden...)
+	ids = append(ids, blockedBy...)
+	return append(ids, blocked...), true, nil
+}
+
+// Lists is HiddenUserIDs with the three lists apart, for a caller that treats them differently
+// (getCommentExcludedUserIds drops the blocked-by list on the viewer's own content): HiddenUsers,
+// BlockedByUsers and BlockedUsers.getCached({ userId }), each in its cached order. The same one
+// pipeline and the same misses and errors.
+func (p *PackedHiddenPrefs) Lists(ctx context.Context, userID int) (hidden, blockedBy, blocked []int, ok bool, err error) {
 	key := p.Prefix + "packed:user:" + strconv.Itoa(userID) + ":hidden-prefs"
 	cmds := make([]*redis.StringCmd, len(hiddenPrefsFields))
-	_, err := p.Redis.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+	_, err = p.Redis.Pipelined(ctx, func(pipe redis.Pipeliner) error {
 		for i, f := range hiddenPrefsFields {
 			cmds[i] = pipe.HGet(ctx, key, f)
 		}
 		return nil
 	})
 	if err != nil && !errors.Is(err, redis.Nil) {
-		return nil, false, err
+		return nil, nil, nil, false, err
 	}
-	ids := make([]int, 0, len(cmds))
-	for _, cmd := range cmds {
+	lists := make([][]int, len(cmds))
+	for i, cmd := range cmds {
 		b, err := cmd.Bytes()
 		if errors.Is(err, redis.Nil) || (err == nil && len(b) == 0) {
-			return nil, false, nil
+			return nil, nil, nil, false, nil
 		}
 		if err != nil {
-			return nil, false, err
+			return nil, nil, nil, false, err
 		}
 		list, ok := decodeUserList(b)
 		if !ok {
-			return nil, false, nil
+			return nil, nil, nil, false, nil
 		}
-		ids = append(ids, list...)
+		lists[i] = list
 	}
-	return ids, true, nil
+	return lists[0], lists[1], lists[2], true, nil
+}
+
+// BlockedByUserIDs is BlockedByUsers.getCached({ userId }) alone, for amIBlockedByUser (the owner
+// block check of a by-id read): the one field, with Lists' misses (absent, empty or not a packed list:
+// ok false, Node then reads the database and writes the field) and errors.
+func (p *PackedHiddenPrefs) BlockedByUserIDs(ctx context.Context, userID int) ([]int, bool, error) {
+	key := p.Prefix + "packed:user:" + strconv.Itoa(userID) + ":hidden-prefs"
+	b, err := p.Redis.HGet(ctx, key, hiddenPrefsFields[1]).Bytes()
+	if errors.Is(err, redis.Nil) || (err == nil && len(b) == 0) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	list, ok := decodeUserList(b)
+	if !ok {
+		return nil, false, nil
+	}
+	return list, true, nil
 }
 
 // decodeUserList decodes one field: a list of `{ id, username }` rows.
@@ -152,4 +186,53 @@ func decodeUserList(b []byte) ([]int, bool) {
 		out = append(out, id)
 	}
 	return out, true
+}
+
+// WildcardSetSource reads the Wildcards versions that have a visible System wildcard set
+// (implemented by ReplicaWildcardSets).
+type WildcardSetSource interface {
+	// VisibleSystemWildcardVersions is getVisibleSystemWildcardSetIdsByVersionId
+	// (src/server/services/generation/version-generation-state.service.ts) over versionIDs: the ids
+	// among them with a System-kind set that is not invalidated, is usable and, with sfwOnly (the
+	// green domain), is not nsfw. Never called with no ids (Node then reads nothing).
+	VisibleSystemWildcardVersions(ctx context.Context, versionIDs []int, sfwOnly bool) (map[int]bool, error)
+}
+
+// ReplicaWildcardSets is WildcardSetSource on the replica (Node's dbRead).
+type ReplicaWildcardSets struct {
+	DB Querier
+}
+
+// wildcardSetsSQL is the findMany's filter (kind System, the ids, isInvalidated false, usable true),
+// and wildcardSetsSfwSQL the same with `nsfw = false` (sfwOnly). The version id is unique on the
+// table, so a version has at most one set.
+const (
+	wildcardSetsSQL = `SELECT "modelVersionId" FROM "WildcardSet"
+		WHERE "kind" = 'System'::"WildcardSetKind" AND "modelVersionId" = ANY($1::int[])
+		  AND "isInvalidated" = false AND "usable" = true`
+	wildcardSetsSfwSQL = wildcardSetsSQL + ` AND "nsfw" = false`
+)
+
+// VisibleSystemWildcardVersions runs the read once for every id.
+func (s *ReplicaWildcardSets) VisibleSystemWildcardVersions(ctx context.Context, versionIDs []int, sfwOnly bool) (map[int]bool, error) {
+	q := wildcardSetsSQL
+	if sfwOnly {
+		q = wildcardSetsSfwSQL
+	}
+	rows, err := s.DB.Query(ctx, q, versionIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int]bool{}
+	for rows.Next() {
+		var id *int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id != nil {
+			out[*id] = true
+		}
+	}
+	return out, rows.Err()
 }

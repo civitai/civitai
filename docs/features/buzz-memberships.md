@@ -215,6 +215,8 @@ include" list on `/pricing/buzz` and `/user/membership` is `BuzzMembershipCallou
 - **One month at a time.** No quantity selector, no stockpiling. Buying another month is
   a fresh, explicit purchase after the current one lapses.
 - **No auto-renew.** The row is written with `cancelAtPeriodEnd: true`.
+- **Confirmed before the charge.** The plan card's Buzz button opens a confirm naming the
+  tier, the period, the Buzz amount and the Buzz type; only Confirm calls `purchaseWithBuzz`.
 - **Mutually exclusive with any other membership.** Refused if the user holds any
   non-bad-state subscription that hasn't lapsed — paid, referral, or another Buzz one.
   Checked twice: once up front for a clean error, and again inside the write transaction,
@@ -294,7 +296,7 @@ cache, the Civitai-user cache, and the creator-membership-validity cache.
   segmented control put a second currency on a page that's about the cash plans.
 - `/pricing/buzz` — the Buzz catalog: the shared `BuzzMembershipCallout` plus the same three
   `PlanCard`s `/pricing` uses. The card **is** the checkout — its "Get X with Buzz" button
-  runs `purchaseWithBuzz` directly, since there's nothing to configure past the tier.
+  opens a confirm, and Confirm runs `purchaseWithBuzz`; there's nothing to configure past the tier.
 - `YellowMembershipUnavailable` (civitai.red `/pricing`) — third callout box alongside "Buy
   Buzz" and "Green Membership", linking to `/pricing/buzz`.
 - `BuzzMembershipCallout` — the one description of what these are and aren't, shared by
@@ -305,3 +307,28 @@ cache, the Civitai-user cache, and the creator-membership-validity cache.
 - `getBuzzMembershipPrice`, `BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE`,
   `getSubscriptionDisplayBuzzType` — `src/shared/utils/buzz-membership.ts`
 - `scripts/oneoffs/seed-buzz-membership-products.sql` — catalog seed
+
+## Plan changes: what is charged (cash memberships, Stripe)
+
+An existing member's plan change is made in place (`createSubscribeSession` → `subscriptions.update`),
+not through Checkout, so it charges the saved card at once. What is charged:
+
+- **Tier upgrade** (same interval, or monthly to a higher-tier yearly plan): the full new price, now.
+  The billing cycle restarts today; the unused time on the current plan is not credited.
+- **Same-interval downgrade**: nothing now. The plan changes at once and the lower price is billed
+  at the next renewal.
+- **Refused before any write**: a same-tier or lower-tier change of billing interval (Stripe rejects
+  it with the cycle unchanged), any yearly-to-monthly change, a paused subscription, and a change
+  while an earlier upgrade waits on its invoice (the member is sent to that invoice).
+
+The upgrade and downgrade modals show the amount from `stripe.previewSubscriptionChange`, Stripe's
+invoice preview of the same update (`buildPlanChange` builds both). The mutation requires that
+amount back (`confirmedAmountDue`, `confirmedCurrency`), re-previews under a per-member lock, and
+refuses with a "refresh" message when it is missing or no longer matches. A `SubscribeButton`
+that sent no amount (the upsell card, a plan card's fallthrough) answers that refusal by opening
+`PlanChangeConfirmModal`, which shows the same preview and resends with the amount. The
+`membership-plan-change-confirm-bypass` Flipt key (off by default) lifts that requirement.
+
+If the charging `subscriptions.update` errors (it has no client timeout and retries with the SDK's
+idempotency key), the subscription is read back before anything is undone: a change Stripe applied
+is reported as done, and a released gift month is re-armed only when the plan is still the old one.

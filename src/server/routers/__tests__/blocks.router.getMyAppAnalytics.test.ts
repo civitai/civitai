@@ -174,6 +174,7 @@ beforeEach(() => {
     accrued: { count: 0, feeBuzz: 0, byBuzzType: {} },
     settled: { count: 0, feeBuzz: 0, byBuzzType: {} },
     byApp: [],
+    daily: [],
     recent: [],
   });
   mockGetGoodsSalesForOwner.mockReset();
@@ -187,6 +188,7 @@ beforeEach(() => {
       blueGrossBuzz: 0,
     },
     refunded: { count: 0, grossBuzz: 0 },
+    byApp: [],
   });
 });
 
@@ -315,6 +317,8 @@ describe('getMyAppAnalytics — input validation & delegation', () => {
     expect(args.from).toBeInstanceOf(Date);
     expect(args.to).toBeInstanceOf(Date);
     expect(args.from.toISOString()).toBe('2026-06-01T00:00:00.000Z');
+    // Not asked for → not passed: the per-row inline stat must stay one query.
+    expect('withLoadsSeries' in args).toBe(false);
   });
 
   it('rejects an over-long appBlockId (zod max 64)', async () => {
@@ -361,8 +365,94 @@ describe('getMyApps — the card-purchase share is not returned', () => {
         appName: 'One',
         manifest: {},
         role: 'editor',
+        displayName: 'One',
+        liveStatus: 'live',
+        iconUrl: null,
       },
     ]);
+  });
+
+  it('rows carry the LISTING name, status and icon for the dashboard app cards', async () => {
+    // The listing is what the store shows, so its name wins over the OAuth client's, and
+    // its status — not the block's — decides the badge. Every value below is distinct, so
+    // a field read from the wrong source shows up as a different string.
+    mockGetMyAppRoles.mockResolvedValue([{ appBlockId: 'apb_2', role: 'owner' }]);
+    mockDbRead.appBlock.findMany.mockResolvedValue([
+      {
+        id: 'apb_2',
+        blockId: 'blk_two',
+        appId: 'app_2',
+        status: 'approved',
+        manifest: {},
+        app: { name: 'Client Two' },
+        appListing: { name: 'Listing Two', status: 'draft', icon: null },
+      },
+    ]);
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    const [row] = await caller.getMyApps();
+
+    expect(row).toMatchObject({
+      appName: 'Client Two',
+      displayName: 'Listing Two',
+      liveStatus: 'draft',
+      iconUrl: null,
+    });
+  });
+});
+
+describe('getMyRevenue — only a session or the civitai-cli token with AppBlocksSubmit', () => {
+  const oauth = (tokenScope: bigint, clientId = 'third-party-app') => ({
+    ...fakeCtx(modUser),
+    apiKeyId: 999,
+    apiKeyType: 'Access',
+    subject: { type: 'oauth', id: clientId },
+    tokenScope,
+  });
+
+  it.each([
+    [
+      "another app's Full OAuth token with AppBlocksSubmit",
+      oauth(TokenScope.Full | TokenScope.AppBlocksSubmit),
+    ],
+    [
+      'a Full personal key',
+      {
+        ...fakeCtx(modUser),
+        apiKeyId: 9,
+        apiKeyType: 'User',
+        subject: { type: 'apiKey', id: 9 },
+        tokenScope: TokenScope.Full,
+      },
+    ],
+  ])('refuses %s before reading any earnings', async (_label, ctx) => {
+    mockGetAuthorFeeEarningsForOwner.mockClear();
+    const caller = blocksRouter.createCaller(ctx as never);
+    await expect(caller.getMyRevenue({ appBlockId: 'apb_1' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mockGetAuthorFeeEarningsForOwner).not.toHaveBeenCalled();
+  });
+
+  it('refuses a Full OAuth token before reading any earnings', async () => {
+    mockGetAuthorFeeEarningsForOwner.mockClear();
+    const caller = blocksRouter.createCaller(oauth(TokenScope.Full) as never);
+    await expect(caller.getMyRevenue({ appBlockId: 'apb_1' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mockGetAuthorFeeEarningsForOwner).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'a Full civitai-cli token with AppBlocksSubmit',
+      oauth(TokenScope.Full | TokenScope.AppBlocksSubmit, 'civitai-cli'),
+    ],
+    ['a session', fakeCtx(modUser)],
+  ])('passes %s', async (_label, ctx) => {
+    mockGetAuthorFeeEarningsForOwner.mockClear();
+    const caller = blocksRouter.createCaller(ctx as never);
+    await caller.getMyRevenue({ appBlockId: 'apb_1' });
+    expect(mockGetAuthorFeeEarningsForOwner).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -372,6 +462,7 @@ describe('getMyRevenue — dark-flag short-circuit', () => {
       accrued: { count: 3, feeBuzz: 41, byBuzzType: { yellow: 41 } },
       settled: { count: 5, feeBuzz: 97, byBuzzType: { yellow: 90, blue: 7 } },
       byApp: [],
+      daily: [],
       recent: [],
     };
     mockGetAuthorFeeEarningsForOwner.mockResolvedValue(authorFees);
@@ -385,7 +476,163 @@ describe('getMyRevenue — dark-flag short-circuit', () => {
       to: undefined,
     });
     expect(result.authorFees).toStrictEqual(authorFees);
-    expect(Object.keys(result).sort()).toEqual(['authorFees', 'goods']);
+    expect(Object.keys(result).sort()).toEqual(['apps', 'authorFees', 'goods']);
+  });
+
+  it('🔴 flag ON: a TRANSFERRED app is marked, and its new owner’s listing never leaks', async () => {
+    // The caller earned on `apb_gone` before transferring it away, so their own fee rows
+    // still mention it — but they no longer own it or hold a seat on it. The new owner's
+    // DRAFT listing name must not reach this payload.
+    const bucket = (feeBuzz: number) => ({ count: 1, feeBuzz, byBuzzType: { yellow: feeBuzz } });
+    mockGetMyAppRoles.mockResolvedValue([{ appBlockId: 'apb_kept', role: 'owner' }]);
+    mockGetAuthorFeeEarningsForOwner.mockResolvedValue({
+      accrued: bucket(11),
+      settled: bucket(29),
+      byApp: [
+        { appBlockId: 'apb_kept', accrued: bucket(3), settled: bucket(5) },
+        { appBlockId: 'apb_gone', accrued: bucket(8), settled: bucket(24) },
+      ],
+      daily: [],
+      recent: [],
+    });
+    mockDbRead.appBlock.findMany.mockReset();
+    mockDbRead.appBlock.findMany.mockImplementation((async (args: {
+      where: { id: { in: string[] } };
+    }) =>
+      [
+        {
+          id: 'apb_kept',
+          blockId: 'kept-block',
+          status: 'approved',
+          app: { name: 'Kept Client' },
+          appListing: { name: 'Kept Store', status: 'approved', icon: null },
+        },
+        {
+          id: 'apb_gone',
+          blockId: 'gone-block',
+          status: 'pending',
+          app: { name: 'New Owner Client' },
+          appListing: { name: 'Secret Draft Listing', status: 'draft', icon: null },
+        },
+      ].filter((r) => args.where.id.in.includes(r.id))) as never);
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    const result = await caller.getMyRevenue({});
+
+    expect(JSON.stringify(result)).not.toContain('Secret Draft Listing');
+    expect(JSON.stringify(result)).not.toContain('New Owner Client');
+    expect(result.apps).toEqual([
+      { appBlockId: 'apb_kept', name: 'Kept Store', iconUrl: null, status: 'live' },
+      { appBlockId: 'apb_gone', transferred: true },
+    ]);
+    // The caller's own earnings from it still count in the totals.
+    expect(result.authorFees.settled.feeBuzz).toBe(29);
+    expect(mockGetMyAppRoles).toHaveBeenCalledWith({ userId: modUser.id });
+  });
+
+  describe('the name lookups are decoration: their failure never takes the figures down', () => {
+    // 🔴 Before, only the MONEY reads could fail the payload. The two name lookups added
+    // for the cards (the caller's current apps, then their listings) must degrade instead:
+    // every earning app becomes a neutral transferred card — fail CLOSED, nothing from any
+    // listing — and the revenue figures still arrive.
+    const bucket = (feeBuzz: number) => ({ count: 1, feeBuzz, byBuzzType: { yellow: feeBuzz } });
+    const feesFor = () => ({
+      accrued: bucket(13),
+      settled: bucket(37),
+      byApp: [
+        { appBlockId: 'apb_one', accrued: bucket(13), settled: bucket(20) },
+        { appBlockId: 'apb_two', accrued: bucket(0), settled: bucket(17) },
+      ],
+      daily: [],
+      recent: [],
+    });
+
+    it('the current-apps lookup throwing: figures returned, every app neutral', async () => {
+      mockGetAuthorFeeEarningsForOwner.mockResolvedValue(feesFor());
+      mockGetMyAppRoles.mockRejectedValue(new Error('seat lookup timed out'));
+      mockDbRead.appBlock.findMany.mockReset();
+      const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+      const result = await caller.getMyRevenue({});
+
+      expect(result.authorFees.settled.feeBuzz).toBe(37);
+      expect(result.apps).toEqual([
+        { appBlockId: 'apb_one', transferred: true },
+        { appBlockId: 'apb_two', transferred: true },
+      ]);
+      // Fail closed: with no current-apps answer, no listing is read at all.
+      expect(mockDbRead.appBlock.findMany).not.toHaveBeenCalled();
+    });
+
+    it('the listing lookup throwing: figures returned, every app neutral', async () => {
+      mockGetAuthorFeeEarningsForOwner.mockResolvedValue(feesFor());
+      mockGetMyAppRoles.mockResolvedValue([{ appBlockId: 'apb_one', role: 'owner' }]);
+      mockDbRead.appBlock.findMany.mockReset();
+      mockDbRead.appBlock.findMany.mockRejectedValue(new Error('read replica unavailable'));
+      const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+      const result = await caller.getMyRevenue({});
+
+      expect(result.authorFees.settled.feeBuzz).toBe(37);
+      expect(result.apps).toEqual([
+        { appBlockId: 'apb_one', transferred: true },
+        { appBlockId: 'apb_two', transferred: true },
+      ]);
+    });
+  });
+
+  it('flag ON: names every app the fee AND goods rows mention, in one lookup', async () => {
+    // The lookup takes the UNION of both rails' app ids — and only those: the ids come from
+    // the caller's own owner-scoped aggregates, never from input.
+    const bucket = (feeBuzz: number) => ({ count: 1, feeBuzz, byBuzzType: { yellow: feeBuzz } });
+    // Both apps are still the caller's, so both are looked up.
+    mockGetMyAppRoles.mockResolvedValue([
+      { appBlockId: 'apb_fees', role: 'owner' },
+      { appBlockId: 'apb_goods', role: 'editor' },
+    ]);
+    mockGetAuthorFeeEarningsForOwner.mockResolvedValue({
+      accrued: bucket(3),
+      settled: bucket(5),
+      byApp: [{ appBlockId: 'apb_fees', accrued: bucket(3), settled: bucket(5) }],
+      daily: [],
+      recent: [],
+    });
+    mockGetGoodsSalesForOwner.mockResolvedValue({
+      sales: {
+        count: 2,
+        grossBuzz: 30,
+        shareBuzz: 21,
+        shareUsdCents: 2,
+        grossUsdCents: 3,
+        blueGrossBuzz: 0,
+      },
+      refunded: { count: 0, grossBuzz: 0 },
+      byApp: [{ appBlockId: 'apb_goods', count: 2, shareBuzz: 21 }],
+    });
+    mockDbRead.appBlock.findMany.mockReset();
+    mockDbRead.appBlock.findMany.mockResolvedValue([
+      {
+        id: 'apb_fees',
+        blockId: 'fee-block',
+        status: 'approved',
+        app: { name: 'Client Fees' },
+        appListing: { name: 'Fee Maker', status: 'approved', icon: null },
+      },
+      {
+        id: 'apb_goods',
+        blockId: 'goods-block',
+        status: 'pending',
+        app: { name: 'Client Goods' },
+        appListing: null,
+      },
+    ]);
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    const result = await caller.getMyRevenue({});
+
+    expect(mockDbRead.appBlock.findMany).toHaveBeenCalledTimes(1);
+    const where = (mockDbRead.appBlock.findMany.mock.calls[0]?.[0] as { where: unknown }).where;
+    expect(where).toEqual({ id: { in: ['apb_fees', 'apb_goods'] } });
+    expect(result.apps).toEqual([
+      { appBlockId: 'apb_fees', name: 'Fee Maker', iconUrl: null, status: 'live' },
+      { appBlockId: 'apb_goods', name: 'Client Goods', iconUrl: null, status: 'draft' },
+    ]);
   });
 
   it('flag ON: the DIGITAL-GOODS bridge runs too, scoped and returned', async () => {
@@ -404,6 +651,7 @@ describe('getMyRevenue — dark-flag short-circuit', () => {
         blueGrossBuzz: 0,
       },
       refunded: { count: 0, grossBuzz: 0 },
+      byApp: [{ appBlockId: 'apb_1', count: 1, shareBuzz: 7 }],
     });
     const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
     const result = await caller.getMyRevenue({ appBlockId: 'apb_1' });
@@ -476,7 +724,17 @@ describe('getMyRevenue — dark-flag short-circuit', () => {
       accrued: { count: 4, feeBuzz: 517, byBuzzType: { yellow: 517 } },
       settled: { count: 0, feeBuzz: 0, byBuzzType: {} },
       byApp: [],
-      recent: [{ id: 'bafa_survivor' }],
+      daily: [
+        {
+          day: '2026-11-11',
+          count: 4,
+          feeBuzz: 517,
+          pendingBuzz: 517,
+          paidBuzz: 0,
+          byBuzzType: { yellow: 517 },
+        },
+      ],
+      recent: [],
     };
     mockGetAuthorFeeEarningsForOwner.mockResolvedValue(survivor);
     const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
@@ -550,7 +808,8 @@ describe('getMyRevenue — dark-flag short-circuit', () => {
     const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
     const result = await caller.getMyRevenue({ appBlockId: 'apb_1' });
     expect(result.authorFees.accrued.feeBuzz).toBe(0);
-    expect(result.authorFees.recent).toEqual([]);
+    expect(result.authorFees.daily).toEqual([]);
+    expect(result.apps).toEqual([]);
     expect(mockGetAuthorFeeEarningsForOwner).not.toHaveBeenCalled();
     // The goods read is behind the SAME short-circuit. An aggregate added
     // after the guard would leak live sales to a flag-off caller while every
@@ -620,6 +879,20 @@ function tokenCtx(scope: bigint) {
   return { ...fakeCtx(modUser), apiKeyId: 999, tokenScope: scope };
 }
 
+// The `civitai login` token: an `Access` key issued to the first-party `civitai-cli` client.
+function cliCtx(scope: bigint) {
+  return {
+    ...tokenCtx(scope),
+    apiKeyType: 'Access',
+    subject: { type: 'oauth', id: 'civitai-cli' },
+  };
+}
+
+// A Full personal API key, as bearer-token resolves it.
+function fullKeyCtx() {
+  return { ...tokenCtx(FULL), apiKeyType: 'User', subject: { type: 'apiKey', id: 999 } };
+}
+
 describe('getMyAppAnalytics — OAuth scope gate', () => {
   it('the hard-coded bitmasks match the enum', () => {
     expect(TokenScope.Full).toBe(FULL);
@@ -638,15 +911,19 @@ describe('getMyAppAnalytics — OAuth scope gate', () => {
   });
 
   it('CLI OAuth login token (carries AppBlocksSubmit) reaches the service', async () => {
-    const caller = blocksRouter.createCaller(tokenCtx(CLI) as never);
+    const caller = blocksRouter.createCaller(cliCtx(CLI) as never);
     await expect(caller.getMyAppAnalytics({ appBlockId: 'apb_1' })).resolves.toBe(SENTINEL);
     expect(mockGetMyAppAnalytics).toHaveBeenCalledTimes(1);
   });
 
-  it('Full personal API key still reaches the service (no regression)', async () => {
-    const caller = blocksRouter.createCaller(tokenCtx(FULL) as never);
-    await expect(caller.getMyAppAnalytics({ appBlockId: 'apb_1' })).resolves.toBe(SENTINEL);
-    expect(mockGetMyAppAnalytics).toHaveBeenCalledTimes(1);
+  it('Full personal API key is refused and never reaches the service', async () => {
+    mockGetMyAppAnalytics.mockClear();
+    const caller = blocksRouter.createCaller(fullKeyCtx() as never);
+    await expect(caller.getMyAppAnalytics({ appBlockId: 'apb_1' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: expect.stringContaining('Personal API keys'),
+    });
+    expect(mockGetMyAppAnalytics).not.toHaveBeenCalled();
   });
 
   it('a scoped token WITHOUT AppBlocksSubmit is FORBIDDEN and never reaches the service', async () => {

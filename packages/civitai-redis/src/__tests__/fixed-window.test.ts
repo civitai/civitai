@@ -29,11 +29,13 @@ describe('checkFixedWindowWith', () => {
     expect(await checkFixedWindowWith(counter({ count: 6, ttl: 17 }), 'k', 5, 60)).toEqual({
       allowed: false,
       retryAfterSeconds: 17,
+      count: 6,
     });
     for (const ttl of [-1, -2, 0])
       expect(await checkFixedWindowWith(counter({ count: 6, ttl }), 'k', 5, 60)).toEqual({
         allowed: false,
         retryAfterSeconds: 60,
+        count: 6,
       });
   });
 

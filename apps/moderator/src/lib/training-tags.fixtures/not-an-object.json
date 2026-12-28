@@ -1,0 +1,12 @@
+{
+  "description": "metadata that is not an object",
+  "input": [1, 2, 3],
+  "expected": {
+    "status": "parse-failed",
+    "imageCount": null,
+    "datasets": [],
+    "tags": [],
+    "distinctTags": 0,
+    "truncated": false
+  }
+}

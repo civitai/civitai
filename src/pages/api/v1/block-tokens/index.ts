@@ -22,7 +22,23 @@ import {
   handleRunnerMint,
   isRunnerMintRequest,
 } from '~/server/services/blocks/runner-mint-handler';
+import {
+  handleDelegateMint,
+  isDelegateMintRequest,
+} from '~/server/services/blocks/delegate-mint-handler';
 import { refuseWhileImpersonating } from '~/server/auth/refuse-while-impersonating';
+import {
+  admitImpersonatedMint,
+  mintRacedImpersonationCut,
+  recordImpersonatedMint,
+  sessionImpersonation,
+  type Impersonation,
+} from '~/server/services/blocks/impersonated-mint.service';
+import {
+  impersonatedMintScopes,
+  resolveStaffActAs,
+  type StaffActAsGrant,
+} from '~/server/services/blocks/staff-act-as.service';
 import { getTrustedClientIp } from '~/server/utils/client-ip';
 import { BlockRegistry } from '~/server/services/block-registry.service';
 import { resolveDevPreviewMintGrant } from '~/server/services/blocks/dev-preview-mint.service';
@@ -90,6 +106,8 @@ import {
   type BlockViewerImage,
 } from '~/server/services/blocks/block-viewer-image';
 import { appRateLimitMeta, sendAppRateLimited } from '~/server/utils/app-rate-limit';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
+import { isBlockMountId } from '~/shared/utils/block-mount-id';
 
 /**
  * `BLOCK_INIT.viewer.image` for this mint, as `{ viewerImage }` — or `{}` (the key ABSENT)
@@ -215,6 +233,10 @@ const requestSchema = z.object({
   // tunnel-only branches ignore it. A client-asserted flag is therefore safe —
   // omitting it yields exactly what `/apps/run/<slug>` already mints for this viewer.
   devTunnel: z.boolean().optional(),
+  // The app version the run page's frame loaded; signed into a page token only.
+  runningVersionSha: z.string().max(64).nullable().optional(),
+  // This page load's id (`isBlockMountId`); signed into a page token only.
+  mountId: z.string().refine(isBlockMountId).optional(),
 });
 
 // W10 — synthetic block-instance id prefix for a stateless full-page app. The
@@ -293,6 +315,10 @@ function getSameOriginAllowed(): Set<string> {
   return set;
 }
 
+const isBearerOnlyMint = (req: NextApiRequest) =>
+  /^Bearer\s/i.test(req.headers.authorization ?? '') &&
+  (isRunnerMintRequest(req.body) || isDelegateMintRequest(req.body));
+
 /**
  * H1 fix: exact host equality. The shared addCorsHeaders uses startsWith,
  * which would accept `https://civitai.com.attacker.tld` for the allowlist
@@ -326,7 +352,10 @@ function setSameOriginCors(req: NextApiRequest, res: NextApiResponse): 'handled'
   // tool (curl, server-to-server) or a same-page non-CORS request — both
   // cases legitimately POSTing the token endpoint should be rare and we
   // accept the breakage in exchange for closing the DoS path.
-  if (req.method === 'POST' && !isAllowedOrigin) {
+  // A runner's or delegate agent's mint is exempt: it is a server-side caller with no Origin. Safe
+  // only while its handler never falls back to the cookie session (even on a bad bearer) and this
+  // route refuses the cross-site preflight a browser needs to attach an Authorization header.
+  if (req.method === 'POST' && !isAllowedOrigin && !isBearerOnlyMint(req)) {
     res.status(403).json({ error: 'cross-origin POST rejected' });
     return 'handled';
   }
@@ -453,7 +482,9 @@ async function mintOauthAppToken(args: {
     import('~/server/services/blocks/oauth-consent-sync.service'),
     import('@civitai/auth'),
   ]);
-  const consent = await syncOauthConsentFromGrant({ userId, appBlockId, scopes });
+  if (impersonatedBy != null)
+    throw new Error('block token: no OAuth app token under impersonation');
+  const consent = await syncOauthConsentFromGrant({ userId, appBlockId, scopes, origin: 'mint' });
   if (!consent) return { outcome: 'consent_required', withheld: consentGatedScopes(scopes) };
   try {
     const minted = await mintAppToken({
@@ -957,8 +988,11 @@ async function tryPrivateRunMint(args: {
   slotId: string;
   sessionUser: SessionUser | undefined;
   userId: number | null;
+  impersonation: Impersonation | null;
+  startedAtMs: number;
 }): Promise<'handled' | 'continue'> {
-  const { req, res, appBlockId, blockInstanceId, slotId, sessionUser, userId } = args;
+  const { req, res, appBlockId, blockInstanceId, slotId, sessionUser, userId, impersonation } =
+    args;
 
   // Cookie-authed caller only, and the REAL-id namespace only — the synthetic
   // `ephemeral-*` ids belong to PHASE 2's own branch and have no deployed bundle.
@@ -1100,8 +1134,20 @@ async function tryPrivateRunMint(args: {
 
   // SCOPES — the approved snapshot through the private-run clamp. See
   // `clampPrivateRunScopes` for all three steps and why the editor strip is there.
+  if (
+    impersonation &&
+    (access.audience !== 'owner' ||
+      !(await admitImpersonatedMint({ impersonation, userId, appBlockId: app.appBlockId })))
+  ) {
+    refuseWhileImpersonating({ impersonatedBy: impersonation.impersonatedBy }, res);
+    return 'handled';
+  }
   const clamped = clampPrivateRunScopes(app.approvedScopes, access.audience);
-  const granted = access.viewerMuted ? withoutSpendScope(clamped) : clamped;
+  const unmuted = access.viewerMuted ? withoutSpendScope(clamped) : clamped;
+  const staff = impersonation
+    ? await resolveStaffActAs({ ...impersonation, userId }, app.appBlockId)
+    : null;
+  const granted = impersonation ? impersonatedMintScopes(unmuted, staff) : unmuted;
   // BUDGET — the manifest's `page.buzzBudgetPerGen` clamped to the dev cap, defaulting
   // as every other non-public page path does. Only meaningful if `ai:write:budgeted`
   // survived the clamp, which it never does for an editor.
@@ -1128,7 +1174,32 @@ async function tryPrivateRunMint(args: {
     granted,
     buzzBudget,
     audience: access.audience,
+    impersonation: impersonation
+      ? { ...impersonation, ...(staff ? { staffActAs: true as const } : {}) }
+      : undefined,
   });
+  if (impersonation && (await mintRacedImpersonationCut(impersonation, userId, args.startedAtMs))) {
+    refuseWhileImpersonating({ impersonatedBy: impersonation.impersonatedBy }, res);
+    return 'handled';
+  }
+  if (
+    impersonation &&
+    !(await recordImpersonatedMint({
+      impersonation,
+      userId,
+      appBlockId: app.appBlockId,
+      appId: app.appId,
+      blockInstanceId,
+      scopes: granted,
+      jti: result.jti,
+      expiresAt: result.expiresAt,
+      path: 'private_run',
+      staffActAs: staff !== null,
+    }))
+  ) {
+    res.status(503).json({ error: 'Audit unavailable' });
+    return 'handled';
+  }
 
   // MINT-TIME AUDIT — the forensic record of granting a (possibly spend-capable) token
   // for an app the platform has taken down. Never the token itself. DUAL-SINKED to
@@ -1189,7 +1260,11 @@ async function tryPrivateRunMint(args: {
   return 'handled';
 }
 
-export default withAxiom(async function handler(req: NextApiRequest, res: NextApiResponse) {
+const blockTokensHandler = withAxiom(async function handler(
+  req: NextApiRequest,
+  res: NextApiResponse
+) {
+  const startedAtMs = Date.now();
   const cors = setSameOriginCors(req, res);
   if (cors === 'handled') return;
 
@@ -1214,13 +1289,15 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   // A recipe runner's mint takes its own path, before the per-IP limit: one runner address
   // serves many users, and it authenticates with its OAuth token, never a session.
   if (isRunnerMintRequest(req.body)) return handleRunnerMint(req, res);
+  // A delegate agent's mint likewise: its OAuth token names the client, the client's binding the app.
+  if (isDelegateMintRequest(req.body)) return handleDelegateMint(req, res);
 
   const parsed = requestSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid request body', details: parsed.error.flatten() });
     return;
   }
-  const { blockInstanceId, slotContext, devTunnel } = parsed.data;
+  const { blockInstanceId, slotContext, devTunnel, runningVersionSha, mountId } = parsed.data;
 
   // H3 order: per-IP rate limit FIRST (before any DB read). The per-(subject,
   // instance) limit runs after the session lookup but BEFORE findUnique.
@@ -1239,8 +1316,15 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   const session = await getApiAuthSession({ req, res }, { whenBanned: 'refuse' });
   if (session === false) return;
   if (!requireFullScopeSession(req, res)) return;
-  if (refuseWhileImpersonating(session, res)) return;
   const userId = session?.user?.id ?? null;
+  const impersonation = sessionImpersonation(session);
+  if (
+    session?.impersonatedBy != null &&
+    (!impersonation || userId == null || devTunnel === true || slotContext.entityType !== 'none')
+  ) {
+    refuseWhileImpersonating(session, res);
+    return;
+  }
 
   // Graduation gate: who may mint a block token is governed by the `appBlocks`
   // feature flag, evaluated for THIS caller (possibly anon), and system accounts
@@ -1360,6 +1444,22 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
       });
       if (admitted) page = resolvedPage;
     }
+    if (!page && impersonation) {
+      const privateRunMint = await tryPrivateRunMint({
+        req,
+        res,
+        appBlockId,
+        blockInstanceId,
+        slotId: slotContext.slotId,
+        sessionUser: session?.user,
+        userId,
+        impersonation,
+        startedAtMs,
+      });
+      if (privateRunMint === 'handled') return;
+      res.status(404).json({ error: 'Page app not found' });
+      return;
+    }
     if (!page) {
       // PHASE 2 — before the bare 404, try the App Dev Tunnel author-own SCOPED
       // mint (pre-approval ephemeral app the caller OWNS). Any non-match / refusal
@@ -1407,6 +1507,8 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
         slotId: slotContext.slotId,
         sessionUser: session?.user,
         userId,
+        impersonation: null,
+        startedAtMs,
       });
       if (privateRunMint === 'handled') return;
       // Missing / not-approved / not-a-page / not-yours / not-deployed app → 404
@@ -1508,6 +1610,14 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   // returns earlier (status:'ephemeral', never reaches here) and is unaffected.
   if (block.currentVersionDeployedAt == null) {
     res.status(409).json({ error: 'Block is not yet deployed' });
+    return;
+  }
+  if (
+    impersonation &&
+    userId != null &&
+    !(await admitImpersonatedMint({ impersonation, userId, appBlockId: block.id }))
+  ) {
+    refuseWhileImpersonating(session, res);
     return;
   }
 
@@ -1719,6 +1829,25 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     needsConsent = missingScopes.length > 0;
   }
 
+  let staff: StaffActAsGrant | null = null;
+  if (impersonation) {
+    if (
+      manifestCanMintOauthToken(block.manifest, requestedScopes) &&
+      env.APP_BLOCK_OAUTH_TOKENS_ENABLED
+    ) {
+      refuseWhileImpersonating(session, res);
+      return;
+    }
+    staff = userId != null ? await resolveStaffActAs({ ...impersonation, userId }, block.id) : null;
+    const staffScopes = staff ? requestedScopes.filter((s) => staff?.scopes.includes(s)) : [];
+    manifestScopes = impersonatedMintScopes(
+      [...manifestScopes, ...(subjectMuted ? withoutSpendScope(staffScopes) : staffScopes)],
+      staff
+    );
+    missingScopes = [];
+    needsConsent = false;
+  }
+
   // C8 (now INERT — retained as fail-safe): settings scopes were publisher-only,
   // requiring caller == install.installedByUserId. `block:settings:*` has since
   // been removed from the known block-scope vocabulary, so it is filtered out of
@@ -1737,7 +1866,7 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     }
   }
 
-  if (manifestScopes.includes('ai:write:budgeted')) {
+  if (manifestScopes.includes('ai:write:budgeted') && !staff) {
     const budget = resolveBuzzBudget(
       manifestScopes,
       (install.settings ?? {}) as Record<string, unknown>
@@ -1748,10 +1877,12 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     }
   }
 
-  let buzzBudget = manifestScopes.includes('ai:write:budgeted')
-    ? resolveBuzzBudget(manifestScopes, (install.settings ?? {}) as Record<string, unknown>) ??
-      undefined
-    : undefined;
+  let buzzBudget = !manifestScopes.includes('ai:write:budgeted')
+    ? undefined
+    : staff
+    ? staff.budget
+    : resolveBuzzBudget(manifestScopes, (install.settings ?? {}) as Record<string, unknown>) ??
+      undefined;
 
   // M3 + M4: ctx is fully server-stamped except for the projected scalars
   // from slotContext. The client's slotId, if any, is dropped.
@@ -1808,6 +1939,8 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   const maxBrowsingLevel = redCapableHost
     ? allBrowsingLevelsFlag
     : domainBrowsingCeiling(domainColor);
+  // Same red test as the ceiling: `getRequestDomainColor` reads civitai.red as blue.
+  const tokenDomain = redCapableHost ? 'red' : domainColor ?? null;
 
   // DEFENSE-IN-DEPTH cross-check (fail-closed, refuse): a mature-rated app
   // (contentRating ∈ {r, x}, the authoritative manifest field the validator
@@ -1848,6 +1981,7 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
   // ungranted viewer of a correctly-declared manifest, suppressing the prompt they
   // do need.
   const oauth =
+    !impersonation &&
     userId != null &&
     manifestCanMintOauthToken(block.manifest, requestedScopes) &&
     env.APP_BLOCK_OAUTH_TOKENS_ENABLED
@@ -1884,10 +2018,42 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
           scopes: manifestScopes,
           ctx,
           buzzBudget,
-          domain: domainColor ?? null,
+          domain: tokenDomain,
           maxBrowsingLevel,
           viewerBrowsingLevel: effectiveBrowsingLevel,
+          runningVersionSha: entityType === 'none' ? runningVersionSha : undefined,
+          mountId: entityType === 'none' ? mountId : undefined,
+          impersonation: impersonation
+            ? { ...impersonation, ...(staff ? { staffActAs: true as const } : {}) }
+            : undefined,
         });
+  if (
+    impersonation &&
+    userId != null &&
+    (await mintRacedImpersonationCut(impersonation, userId, startedAtMs))
+  ) {
+    refuseWhileImpersonating({ impersonatedBy: impersonation.impersonatedBy }, res);
+    return;
+  }
+  if (
+    impersonation &&
+    userId != null &&
+    !(await recordImpersonatedMint({
+      impersonation,
+      userId,
+      appBlockId: block.id,
+      appId: block.appId,
+      blockInstanceId,
+      scopes: manifestScopes,
+      jti: 'jti' in result ? result.jti : '',
+      expiresAt: result.expiresAt,
+      path: 'page',
+      staffActAs: staff !== null,
+    }))
+  ) {
+    res.status(503).json({ error: 'Audit unavailable' });
+    return;
+  }
 
   // An OAuth token is not signed here: its budget is resolved when it is verified,
   // from the manifest alone (`resolveHubTokenClaims`), never from install settings.
@@ -1939,7 +2105,7 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     // enforcement is the same claim baked into the token above; this is the
     // plaintext mirror so the host doesn't JWT-decode and blocks can
     // self-filter their catalog reads / blur. See projectBlockInit.ts.
-    domain: domainColor ?? null,
+    domain: tokenDomain,
     maxBrowsingLevel,
     // The PER-VIEWER narrowing of the line above. `maxBrowsingLevel` is a
     // property of the domain and is identical for every viewer on it; this is
@@ -1953,3 +2119,5 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     ...appDataInit,
   });
 });
+
+export default withPreviewApiGate(blockTokensHandler);

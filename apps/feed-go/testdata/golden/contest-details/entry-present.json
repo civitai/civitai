@@ -1,0 +1,36 @@
+{
+  "name": "entry-present",
+  "procedure": "image.getContestCollectionDetails",
+  "userId": 7001,
+  "input": {
+    "id": 9102
+  },
+  "statements": [
+    {
+      "name": "contest-entries",
+      "sql": "\n    SELECT\n      ci.id,\n      ci.\"imageId\",\n      ci.\"addedById\",\n      ci.status,\n      ci.\"rejectionReason\"::text as \"rejectionReason\",\n      ci.\"rejectionDetail\",\n      CASE WHEN t.id IS NOT NULL\n        THEN jsonb_build_object('id', t.id, 'name', t.name)\n        ELSE NULL\n      END as tag,\n      jsonb_build_object('id', c.id, 'name', c.name, 'metadata', c.metadata, 'mode', c.mode) as collection,\n      COALESCE(\n        (SELECT jsonb_agg(jsonb_build_object('userId', cis.\"userId\", 'score', cis.score))\n         FROM \"CollectionItemScore\" cis\n         WHERE cis.\"collectionItemId\" = ci.id),\n        '[]'::jsonb\n      ) as scores\n    FROM \"CollectionItem\" ci\n    JOIN \"Collection\" c ON c.id = ci.\"collectionId\"\n    LEFT JOIN \"Tag\" t ON t.id = ci.\"tagId\"\n    WHERE ci.\"imageId\" IN ($1)\n      AND c.mode = 'Contest'\n  ",
+      "args": [
+        9102
+      ],
+      "rows": [
+        {
+          "id": 31,
+          "imageId": 9102,
+          "addedById": 7101,
+          "status": "ACCEPTED",
+          "rejectionReason": null,
+          "rejectionDetail": null,
+          "tag": null,
+          "collection": {
+            "id": 41,
+            "name": "Winter Contest",
+            "metadata": {},
+            "mode": "Contest"
+          },
+          "scores": []
+        }
+      ]
+    }
+  ],
+  "handBack": "contest-details-present"
+}

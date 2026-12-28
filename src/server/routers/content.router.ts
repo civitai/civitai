@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import * as z from 'zod';
 import { CacheTTL } from '~/server/common/constants';
 import { getEmbedAvailabilityHandler } from '~/server/controllers/civitai-embed.controller';
@@ -32,12 +33,12 @@ export const contentRouter = router({
   resolveBandcampEmbed: protectedProcedure
     .meta({ blockApiKeys: true })
     .input(z.object({ url: z.string().max(500) }))
-    .use(rateLimit({ limit: 30, period: 60 * 60 }))
+    .use(rateLimit(usageLimits('content.bandcamp-embeds')))
     .mutation(({ input }) => resolveBandcampEmbed(input.url)),
   /** Article cards a reader can't see: content-free, so mature-off readers get a placeholder. */
   getEmbedAvailability: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getEmbedAvailabilitySchema)
-    .use(rateLimit({ limit: 300, period: 60 * 60 }))
+    .use(rateLimit(usageLimits('content.embed-checks')))
     .query(getEmbedAvailabilityHandler),
 });

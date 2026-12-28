@@ -1,16 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { SITES, type Site } from './semantic-search-sites';
 
 const h = vi.hoisted(() => ({
   search: vi.fn(async (_args: unknown) => ({ items: [], nextCursor: undefined })),
-  cap: undefined as number | undefined,
 }));
 vi.mock('~/server/services/semantic-challenge-search.service', () => ({
   searchSemanticChallenges: h.search,
-}));
-vi.mock('~/server/utils/browsing-level', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  requestDomainBrowsingLevelCap: () => h.cap,
 }));
 
 const { createCallerFactory } = await import('~/server/trpc');
@@ -18,15 +14,21 @@ const { semanticChallengeSearchRouter } = await import(
   '~/server/routers/semantic-challenge-search.router'
 );
 
-const callerWith = (features: Record<string, boolean>) =>
+const callerWith = (features: Record<string, boolean>, site: Site = 'no host') =>
   createCallerFactory(semanticChallengeSearchRouter)({
     acceptableOrigin: true,
     tokenScope: TokenScope.Full,
-    features: { trpcFlagGuardPerRequest: true, challengePlatform: true, ...features },
+    user: SITES[site].user,
+    features: {
+      trpcFlagGuardPerRequest: true,
+      challengePlatform: true,
+      canViewNsfw: SITES[site].canViewNsfw,
+      ...features,
+    },
     track: { search: vi.fn(async () => undefined) },
     ip: '127.0.0.1',
     cache: {},
-    req: { headers: {} },
+    req: SITES[site].req,
     res: undefined,
   } as never);
 
@@ -39,9 +41,12 @@ describe('semanticChallengeSearch.search', () => {
     userChallenges: false,
   });
 
-  it.each([[1], [undefined]])("hands the service the site's cap (%s)", async (cap) => {
-    h.cap = cap;
-    await caller.search({ query: 'neon' });
+  it.each(Object.keys(SITES) as Site[])("hands the service the site's cap (%s)", async (site) => {
+    const cap = SITES[site].cap;
+    await callerWith(
+      { semanticChallengeSearch: true, isGreen: true, userChallenges: false },
+      site
+    ).search({ query: 'neon' });
     expect(h.search).toHaveBeenCalledTimes(1);
     expect(h.search).toHaveBeenCalledWith(expect.objectContaining({ browsingLevelCap: cap }));
   });

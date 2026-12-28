@@ -1,5 +1,13 @@
+import type { Workflow } from '@civitai/orchestration-client';
 import { isTrainingStepTypeIgnoringCase } from '~/server/services/blocks/steps/orchestrator-denylist';
-import { studioWithheldWorkflowIds } from '~/server/services/orchestrator/training/studio-withheld';
+import {
+  studioLockedWorkflowIds,
+  studioWithheldWorkflowIds,
+} from '~/server/services/orchestrator/training/studio-withheld';
+import {
+  trainsWeights,
+  withoutTrainingWeightHandles,
+} from '~/server/services/orchestrator/training/workflow-epoch-urls';
 
 type StepLike = { $type?: string; name?: string; status?: unknown };
 type WorkflowLike = { id?: string | null; steps?: StepLike[] | null };
@@ -14,16 +22,18 @@ const withheldStep = ({ $type, name, status }: StepLike) => ({ $type, name, stat
 
 /**
  * The caller's workflows as the generic workflow reads return them, with the training-step outputs
- * (epoch weights and samples) of a withheld run removed. Moderators see everything.
+ * (epoch weights and samples) of a withheld run removed. Moderators are withheld only a run whose
+ * version is weights-locked.
  */
 export async function withholdTrainingOutputs<W extends WorkflowLike>(
   user: { id: number; isModerator?: boolean },
   workflows: W[]
 ): Promise<W[]> {
-  if (user.isModerator) return workflows;
   const ids = workflows.flatMap((w) => (w.id && w.steps?.some(isTrainingStep) ? [w.id] : []));
   if (ids.length === 0) return workflows;
-  const withheld = new Set(await studioWithheldWorkflowIds(user.id, ids));
+  const withheld = new Set(
+    await studioWithheldWorkflowIds(user.id, ids, { lockedOnly: !!user.isModerator })
+  );
   if (withheld.size === 0) return workflows;
   return workflows.map((w) =>
     w.id && withheld.has(w.id)
@@ -32,5 +42,25 @@ export async function withholdTrainingOutputs<W extends WorkflowLike>(
           steps: w.steps?.map((s) => (isTrainingStep(s) ? withheldStep(s) : s)),
         }
       : w
+  );
+}
+
+/**
+ * `withoutTrainingWeightHandles` for `user`: a moderator is named a run's weight handles unless the
+ * run's version is weights-locked, which binds moderators too. A moderator with no id is not.
+ */
+export async function withoutTrainingWeightHandlesFor<W extends Workflow>(
+  user: { id?: number; isModerator?: boolean } | undefined,
+  workflows: W[]
+): Promise<W[]> {
+  const isModerator = !!(user?.isModerator && user.id);
+  const ids = isModerator
+    ? workflows.flatMap((w) => (w?.id && trainsWeights(w) ? [w.id] : []))
+    : [];
+  const locked = new Set(ids.length > 0 ? await studioLockedWorkflowIds(ids) : []);
+  return workflows.map((w) =>
+    withoutTrainingWeightHandles(w, {
+      isModerator: isModerator && !(w?.id && locked.has(w.id)),
+    })
   );
 }

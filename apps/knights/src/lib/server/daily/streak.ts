@@ -1,5 +1,5 @@
 import { DAILY } from './config';
-import { daysBetween, isoWeekStart, utcDay, type Day } from './days';
+import { addDays, daysBetween, isoWeekStart, utcDay, type Day } from './days';
 
 export type StreakState = {
   streak: number;
@@ -61,6 +61,19 @@ export function liveStreak(before: StreakState, today: Day, cap: number): number
   const missed = daysBetween(before.lastWatchDay, today) - 1;
   if (missed <= 0) return state.streak;
   return missed === 1 && state.shields > 0 ? state.streak : 0;
+}
+
+/**
+ * The latest missed day a shield carried the running streak over: a one-day gap between two of its Watches. `watched` is
+ * the days with a standing Watch, newest first, starting at the streak's last Watch.
+ */
+export function shieldCoveredDay(watched: Day[], streak: number): Day | null {
+  for (let i = 0; i + 1 < Math.min(watched.length, streak); i++) {
+    const gap = daysBetween(watched[i + 1], watched[i]);
+    if (gap === 2) return addDays(watched[i], -1);
+    if (gap !== 1) return null;
+  }
+  return null;
 }
 
 /** A Watch completed before the career reset (`startAt`) no longer counts. */

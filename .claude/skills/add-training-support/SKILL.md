@@ -1,6 +1,6 @@
 ---
 name: add-training-support
-description: Wire an existing ecosystem into the LoRA training system so it appears as a trainable base model in the training form. Adds the base-model entry, schema enums, orchestrator validation, feature flag, and per-ecosystem default params. Use when a model family (already in basemodel.constants.ts) needs training support — e.g. AI-Toolkit ecosystems like Anima, HiDream, Boogu. Always checks @civitai/orchestration-client for the ecosystem's training input type first.
+description: Wire an existing ecosystem into the LoRA training system so it appears as a trainable base model in the training form. Adds the base-model entry, schema enums, orchestrator validation, feature flag, and per-ecosystem default params. Use when a base model (already in the catalogue's data.ts) needs training support — e.g. AI-Toolkit ecosystems like Anima, HiDream, Boogu. Always checks @civitai/orchestration-client for the ecosystem's training input type first.
 ---
 
 # Add Training Support
@@ -17,9 +17,10 @@ Training is a **separate subsystem from generation**. The generation handlers/gr
 
 ## Prerequisites
 
-The ecosystem, base model, family and license must already exist in
-[basemodel.constants.ts](src/shared/constants/basemodel.constants.ts) (`ECO.<Name>`,
-an `EcosystemRecord`, a `BaseModelRecord`). If any are missing, run **add-ecosystem** first.
+The base model must already exist in the catalogue,
+`packages/civitai-shared/src/catalogue/explicit/data.ts` (`BM.<Name>` and its `baseModel` row). If
+it is missing, run **add-ecosystem** first. "Ecosystem" below means the orchestrator's training
+ecosystem name (`aiToolkit.ecosystem`, e.g. `'boogu'`), which the catalogue no longer has.
 
 Almost every ecosystem added recently is **AI-Toolkit-based** (engine `'ai-toolkit'`,
 mandatory). The worked reference is **`anima`** — it is the simplest complete example
@@ -92,10 +93,9 @@ Wait for confirmation, then make all edits in one pass.
 3. **`aiToolkitBatchMax`** — add a branch only if max batch > 1 (default returns 1).
 4. **`trainingModelInfo`** — add the `<key>: { label, pretty, type: '<baseType>', description,
    air, baseModel: '<BaseModelName>', isNew: true, aiToolkit: { ecosystem: '<eco>'
-   [, modelVariant] } }` entry. `baseModel` MUST match the `BaseModelRecord.name` /
-   ecosystem `key` in basemodel.constants.ts exactly (a mismatch produces a malformed AIR on
-   training completion and fails the post-train scan with 400 — see the inline comment on the
-   `hidream_o1` entry).
+   [, modelVariant] } }` entry. `baseModel` MUST match the base model's `key` in `data.ts`
+   exactly (a mismatch produces a malformed AIR on training completion and fails the post-train
+   scan with 400 — see the inline comment on the `hidream_o1` entry).
 5. **`baseTypeToEcosystem`** — add `<baseType>: '<eco>'`.
 6. **`isAiToolkitSupported`** `supportedTypes` — add `'<baseType>'`.
 7. **`isAiToolkitMandatory`** `mandatoryTypes` — add `'<baseType>'` (for AI-Toolkit-only
@@ -149,14 +149,26 @@ Wait for confirmation, then make all edits in one pass.
 - Add `selectedRun.baseType === '<baseType>' ||` to the "experimental build" alert condition
   (for new/experimental base models).
 
-### 3g. `src/shared/constants/basemodel.constants.ts`
+### 3g. `packages/civitai-shared/src/catalogue/explicit/data.ts`
 
-- Add the training support entry to `ecosystemSupport`:
+- Add the training row to `baseModelSupport`, beside the base model's other rows:
   ```ts
-  { ecosystemId: ECO.<Name>, supportType: 'training', modelTypes: loraOnly },
+  {
+    baseModelId: BM.<Name>,
+    support: 'training',
+    enabled: true,
+    modelTypes: ['LORA'],
+    settings: null,
+  },
   ```
-  (`loraOnly` is the standard for trained outputs — they're LoRAs.) Generation support is
-  independent; don't add it unless the ecosystem is also generatable.
+  `['LORA']` is the standard: trained outputs are LoRAs. Generation support is independent; don't
+  add it unless the base model also generates.
+- **`trainingAirs`**: where the orchestrator ecosystem name the trainers send (`aiToolkit.ecosystem`,
+  or the Training Studio card's `ecosystem`) is not the base model's `air`, set
+  `settings: { trainingAirs: ['<ecosystem>'] }` (lowercase; several where it trains under several
+  names). Its trained LoRAs' AIRs carry that name, and the epoch hand-off finds the base model by it
+  (`getBaseModelsByTrainingAir`). `rules.test.ts` refuses a `trainingAirs` that only repeats the
+  base model's own `air`.
 
 ### Files that need NO change (generic / arbitrary-ecosystem aware)
 
@@ -169,15 +181,22 @@ Wait for confirmation, then make all edits in one pass.
   generic; resolve the ecosystem via `getAiToolkitEcosystem` once 3a is done.
 - `src/server/common/enums.ts` `OrchEngineTypes` — `ai-toolkit` already present.
 
-## Step 4 — Typecheck
+## Step 4 — Typecheck and tests
 
 ```bash
 pnpm run typecheck
+pnpm exec vitest run --project 'unit*' src/shared/utils/__tests__/catalogue-training-parity.test.ts
+cd packages/civitai-shared && pnpm exec vitest run src/catalogue/explicit/__tests__ && cd ../..
 ```
 
+`catalogue-training-parity.test.ts` holds the training rows to what the two trainers offer: a base
+model trains LoRAs exactly when a trainer offers it, and every ecosystem name a trainer sends finds
+its base model by training AIR. A Training Studio card added later (`add-trainer-model`) is checked
+the same way.
+
 Common failures: a `baseType`/key typo (the literal won't match the `TrainingBaseModelType`
-union), a missing spread in the aggregate array, or a `baseModel` string that isn't a valid
-`BaseModel`. Iterate until clean.
+union), a missing spread in the aggregate array, a `baseModel` string that isn't a base model key,
+or a training row missing its `trainingAirs`. Iterate until clean.
 
 ## Step 5 — Verify (optional)
 

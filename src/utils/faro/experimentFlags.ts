@@ -62,8 +62,68 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'feedGoTransport', attr: 'exp_feed_go_transport' },
   { flag: 'feedGoTransportModelGetAll', attr: 'exp_feed_go_transport_model_get_all' },
   { flag: 'feedGoTransportInfinite', attr: 'exp_feed_go_transport_infinite' },
+  { flag: 'feedGoTransportHomeBlock', attr: 'exp_feed_go_transport_home_block' },
+  { flag: 'feedGoTransportRemixCards', attr: 'exp_feed_go_transport_remix_cards' },
+  { flag: 'feedGoTransportResourceSelect', attr: 'exp_feed_go_transport_resource_select' },
+  { flag: 'feedGoTransportCommentSection', attr: 'exp_feed_go_transport_comment_section' },
+  { flag: 'feedGoTransportRemixVisibility', attr: 'exp_feed_go_transport_remix_visibility' },
+  { flag: 'feedGoTransportUserCreator', attr: 'exp_feed_go_transport_user_creator' },
+  { flag: 'feedGoTransportActiveSales', attr: 'exp_feed_go_transport_active_sales' },
+  { flag: 'feedGoTransportDonationGoal', attr: 'exp_feed_go_transport_donation_goal' },
+  { flag: 'feedGoTransportGenerationData', attr: 'exp_feed_go_transport_generation_data' },
+  { flag: 'feedGoTransportLiveNow', attr: 'exp_feed_go_transport_live_now' },
+  { flag: 'feedGoTransportSiteStatus', attr: 'exp_feed_go_transport_site_status' },
+  { flag: 'feedGoTransportBugLatest', attr: 'exp_feed_go_transport_bug_latest' },
+  { flag: 'feedGoTransportChatUnreadCount', attr: 'exp_feed_go_transport_chat_unread_count' },
+  {
+    flag: 'feedGoTransportDismissedAnnouncements',
+    attr: 'exp_feed_go_transport_dismissed_announcements',
+  },
+  { flag: 'feedGoTransportFreeStanding', attr: 'exp_feed_go_transport_free_standing' },
+  { flag: 'feedGoTransportSearchHydration', attr: 'exp_feed_go_transport_search_hydration' },
+  {
+    flag: 'feedGoTransportEntityCollaborators',
+    attr: 'exp_feed_go_transport_entity_collaborators',
+  },
+  { flag: 'feedGoTransportAuctions', attr: 'exp_feed_go_transport_auctions' },
+  {
+    flag: 'feedGoTransportFollowedAnnouncements',
+    attr: 'exp_feed_go_transport_followed_announcements',
+  },
+  { flag: 'feedGoTransportContestDetails', attr: 'exp_feed_go_transport_contest_details' },
+  { flag: 'feedGoTransportModelAssociated', attr: 'exp_feed_go_transport_model_associated' },
+  { flag: 'feedGoTransportStorylinePosts', attr: 'exp_feed_go_transport_storyline_posts' },
+  { flag: 'feedGoTransportStickerPlacements', attr: 'exp_feed_go_transport_sticker_placements' },
+  { flag: 'feedGoTransportVotableTags', attr: 'exp_feed_go_transport_votable_tags' },
+  {
+    flag: 'feedGoTransportCheckNotifications',
+    attr: 'exp_feed_go_transport_check_notifications',
+  },
+  { flag: 'feedGoTransportEngagedModels', attr: 'exp_feed_go_transport_engaged_models' },
+  { flag: 'feedGoTransportPlacementSpace', attr: 'exp_feed_go_transport_placement_space' },
+  { flag: 'feedGoTransportBatch', attr: 'exp_feed_go_transport_batch' },
   // Client shadow compare cohort, for `shadow_compare` (~/utils/faro/shadowCompare) and its cost.
   { flag: 'clientShadowCompare', attr: 'exp_client_shadow_compare' },
+  // The profile layout's user-agent seed, for /user CLS on phones.
+  { flag: 'profileUaLayoutSeed', attr: 'exp_profile_ua_layout_seed' },
+  // /models landing seed cohort (server-rendered Featured + Hot shelves), for /models LCP.
+  { flag: 'modelsLandingSeed', attr: 'exp_models_landing_seed' },
+  // The shelves flag the seed also needs (it seeds only when modelsLanding is on too, and a user
+  // can switch the shelves off): read the seed cohort as both markers "true" on a bare /models load.
+  { flag: 'modelsLanding', attr: 'exp_models_landing' },
+  // The /generate prompt editor's touch height hold, for /generate CLS and tap retries.
+  { flag: 'generateEditorTouchHold', attr: 'exp_generate_editor_touch_hold' },
+  // /generate's queue first page requested from the document's inline script, for /generate LCP.
+  { flag: 'generatorQueueEarly', attr: 'exp_generator_queue_early' },
+  // /generate queue placeholders sized from the request's params, for /generate CLS.
+  { flag: 'generatorPlaceholderAspect', attr: 'exp_generator_placeholder_aspect' },
+  // The search pages' deferred avatar hydration, for /search LCP.
+  { flag: 'searchDeferAvatarHydration', attr: 'exp_search_defer_avatar_hydration' },
+  // The profile sidebar's hydration-safe "Joined" date, for /user LCP element render delay.
+  {
+    flag: 'profileJoinedDateHydrationSafe',
+    attr: 'exp_profile_joined_date_hydration_safe',
+  },
 ] as const satisfies ReadonlyArray<{ flag: FeatureFlagKey; attr: string }>;
 
 /**

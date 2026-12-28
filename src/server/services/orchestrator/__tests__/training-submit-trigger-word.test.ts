@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** The trainer's submit checks the version's trigger word before claiming the version or charging
  *  (real rule, classifier mocked). */
@@ -31,6 +31,7 @@ import { createTrainingWorkflow } from '~/server/services/orchestrator/training/
 import { submitWorkflow } from '~/server/services/orchestrator/workflows';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
+import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 
 const givenTrainingRow = (trainedWords: string[]) => {
   dbMock.dbWrite.$queryRaw.mockResolvedValue([
@@ -88,6 +89,43 @@ describe('createTrainingWorkflow trigger word check', () => {
     givenTrainingRow(['8 year old girl']);
     await expect(submit()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(dbMock.dbWrite.modelVersion.updateMany).not.toHaveBeenCalled();
+    expect(submitWorkflow).not.toHaveBeenCalled();
+  });
+});
+
+// A merge can move a dataset its owner deleted onto a version that still trains, so the submit's
+// own read must skip it. Against Postgres, so a dropped `deletedAt` filter fails here.
+describe('createTrainingWorkflow on a version whose only dataset its owner deleted', () => {
+  let h: Awaited<ReturnType<typeof startPglitePrisma>>;
+  beforeAll(async () => {
+    h = await startPglitePrisma(`
+      CREATE TABLE "Model" (
+        id int PRIMARY KEY, "userId" int, name text, meta jsonb, "deletedAt" timestamp(3)
+      );
+      CREATE TABLE "ModelVersion" (
+        id int PRIMARY KEY, "modelId" int, "trainingDetails" jsonb, "trainedWords" text[], meta jsonb
+      );
+      CREATE TABLE "ModelFile" (
+        id int PRIMARY KEY, "modelVersionId" int, type text, url text, metadata jsonb,
+        "sizeKB" float8, "deletedAt" timestamp(3)
+      );
+      INSERT INTO "Model" (id, "userId", name) VALUES (1, 7, 'm');
+      INSERT INTO "ModelVersion" (id, "modelId", "trainingDetails", "trainedWords")
+        VALUES (55, 1, '{}', '{}');
+      INSERT INTO "ModelFile" (id, "modelVersionId", type, url, "sizeKB", "deletedAt")
+        VALUES (900, 55, 'Training Data', 'https://files/900.zip', 10, now());
+    `);
+  });
+  afterAll(() => h.stop());
+  beforeEach(() => {
+    setEnv({ WEBHOOK_URL: 'https://webhook.test', WEBHOOK_TOKEN: 't' });
+    dbMock.dbWrite.$queryRaw.mockImplementation((...a: Parameters<typeof h.prisma.$queryRaw>) =>
+      h.prisma.$queryRaw(...a)
+    );
+  });
+
+  it('finds no dataset to train on', async () => {
+    await expect(submit()).rejects.toThrow('Invalid model version');
     expect(submitWorkflow).not.toHaveBeenCalled();
   });
 });

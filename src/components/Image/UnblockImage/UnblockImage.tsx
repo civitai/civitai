@@ -3,7 +3,7 @@ import { showErrorNotification } from '~/utils/notifications';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { imageStore } from '~/store/image.store';
+import { applyUnblock } from '~/components/Image/UnblockImage/unblockModeration';
 
 export function UnblockImage({
   children,
@@ -28,9 +28,8 @@ export function UnblockImage({
 }) {
   const currentUser = useCurrentUser();
   const { mutate, isPending: isLoading } = trpc.image.moderate.useMutation({
-    async onSuccess(_, { ids: [id] }) {
-      imageStore.setImage(imageId, { ingestion: 'Scanned', blockedFor: undefined });
-      await onSuccess?.(id);
+    async onSuccess(counts, { ids: [id] }) {
+      if (applyUnblock(imageId, counts)) await onSuccess?.(id);
       dialogStore.closeById('unblock-confirm');
     },
     onError(error: any) {

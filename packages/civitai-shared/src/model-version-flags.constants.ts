@@ -36,6 +36,12 @@ export const ModelVersionFlag = {
 
   /** The partner running this version may use prompts and results to improve its models. Only meaningful alongside PartnerService. Moderator-controlled. */
   PartnerTrains: 1 << 6, // 64
+
+  /** Only Civitai's generation service may fetch this version's files: moderators and the owner
+   *  are refused at every user-facing download path (the CSAM report archiver's server-side fetch
+   *  is the one exemption), and the version still generates. For unreleased partner weights.
+   *  Moderator-controlled. */
+  WeightsLocked: 1 << 7, // 128
 } as const;
 
 export type ModelVersionFlagValue = (typeof ModelVersionFlag)[keyof typeof ModelVersionFlag];
@@ -53,6 +59,7 @@ export const modelVersionFlagLabels: Record<number, string> = {
   [ModelVersionFlag.NoAdditionalResourceFee]: 'No additional resource fee',
   [ModelVersionFlag.PartnerService]: 'Partner service',
   [ModelVersionFlag.PartnerTrains]: 'Partner trains',
+  [ModelVersionFlag.WeightsLocked]: 'Weights locked',
 };
 
 /**
@@ -73,6 +80,9 @@ export const isGenerationDisabled = (flags: number) =>
   Flags.hasFlag(flags, ModelVersionFlag.GenerationDisabled);
 
 export const isEvictable = (flags: number) => !Flags.hasFlag(flags, ModelVersionFlag.NotEvictable);
+
+export const isWeightsLocked = (flags: number) =>
+  Flags.hasFlag(flags, ModelVersionFlag.WeightsLocked);
 
 export const isAdditionalResourceFeeWaived = (flags: number) =>
   Flags.hasFlag(flags, ModelVersionFlag.NoAdditionalResourceFee);

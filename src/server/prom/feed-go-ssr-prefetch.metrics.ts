@@ -35,7 +35,9 @@ export const FEED_GO_SSR_PREFETCH_OUTCOMES = [
   'timeout',
   // The call failed, or its answer did not decode: Node's resolver ran.
   'error',
-  // The request's entity is outside the `feed-go-ssr-prefetch-infinite` rollout: Node's resolver.
+  // The request's entity is outside the procedure's rollout (`feed-go-ssr-prefetch-infinite`,
+  // `feed-go-ssr-prefetch-user-creator`, `feed-go-ssr-prefetch-hidden-prefs`,
+  // `feed-go-ssr-prefetch-generation-data`): Node's resolver.
   'flag_off',
   // The request carries an API credential (feed-go is sent only its presence and hands it back):
   // Node's resolver, without asking.
@@ -46,8 +48,12 @@ export const FEED_GO_SSR_PREFETCH_OUTCOMES = [
   // FEED_GO_SSR_PREFETCH_MAX_IN_FLIGHT calls were already open in this process: Node's resolver,
   // without asking.
   'overload',
+  // Inside the rollout, but the page's viewer is one feed-go only hands back (image.getGenerationData:
+  // signed out, or a moderator): Node's resolver, without asking.
+  'skipped_viewer',
   // Taken for parity (FEED_GO_SSR_PREFETCH_PARITY_RATE): Node's resolver seeded the state, and its
   // value was handed to the shadow sampler as an `infinite` sample (feed-go compares it).
+  // image.getInfinite only; `skipped_bot_cache` likewise.
   'parity',
 ] as const;
 export type FeedGoSsrPrefetchOutcome = (typeof FEED_GO_SSR_PREFETCH_OUTCOMES)[number];
@@ -64,7 +70,12 @@ export const FEED_GO_SSR_CALL_OUTCOMES = [
 export type FeedGoSsrCallOutcome = (typeof FEED_GO_SSR_CALL_OUTCOMES)[number];
 
 /** The procedures this prefetch covers (`procedure`). */
-export const FEED_GO_SSR_PREFETCH_PROCEDURES = ['image.getInfinite'] as const;
+export const FEED_GO_SSR_PREFETCH_PROCEDURES = [
+  'image.getInfinite',
+  'user.getCreator',
+  'hiddenPreferences.getHidden',
+  'image.getGenerationData',
+] as const;
 export type FeedGoSsrPrefetchProcedure = (typeof FEED_GO_SSR_PREFETCH_PROCEDURES)[number];
 
 /** A feed-go fallback reason as it may appear on a label. */
@@ -87,7 +98,7 @@ const outcomeCounter = registerInstrumentationMetric(
       help:
         'Page prefetches (getServerSideProps) the SSR prefetch via feed-go applies to, by procedure, ' +
         'outcome (served, fallback, not_found, rejected, timeout, error, flag_off, skipped_credential, ' +
-        'skipped_bot_cache, overload, ' +
+        'skipped_bot_cache, overload, skipped_viewer, ' +
         "parity) and, for a fallback, feed-go's hand-back reason (other when unreadable; none otherwise), " +
         'request (document, next_data, api, none) and bot_class (googlebot, bingbot, none). Counted ' +
         'only with FEED_GO_SHADOW_URL set.',

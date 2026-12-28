@@ -10,9 +10,8 @@ import {
 } from '@civitai/db-queries/content-deletion';
 import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { REDIS_KEYS, REDIS_SYS_KEYS, type RedisKeyTemplateSys } from '@civitai/redis';
+import { REDIS_KEYS } from '@civitai/redis';
 import { dbWrite } from './db';
-import { getSysRedis } from './redis';
 import { bustCachedObject } from './cache';
 import { bustProfilePictures, profilePictureUserIds } from './profile-picture-cache';
 import { invalidateThumbnails } from './thumbnail-cache';
@@ -98,14 +97,6 @@ async function finishImageDeletes({
   for (const image of [...deleted, ...hidden]) {
     if (image.postId != null) affectedPostIds.add(image.postId);
     try {
-      await getSysRedis()
-        .packed.set(
-          `${REDIS_SYS_KEYS.CACHES.IMAGE_EXISTS}:${image.id}` as RedisKeyTemplateSys,
-          'false',
-          { EX: 60 * 5 }
-        )
-        .catch(() => undefined);
-
       await bustCachedObject(REDIS_KEYS.CACHES.IMAGE_META, image.id);
       await bustCachedObject(REDIS_KEYS.CACHES.IMAGE_METADATA, image.id);
     } catch (err) {

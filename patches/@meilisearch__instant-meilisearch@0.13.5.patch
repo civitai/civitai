@@ -1,0 +1,87 @@
+diff --git a/dist/instant-meilisearch.cjs.js b/dist/instant-meilisearch.cjs.js
+index 15b99354ba46b4c462c874860968f0bc7d164e02..181c73ee1443086c897bb74d115d3247457a1e77 100644
+--- a/dist/instant-meilisearch.cjs.js
++++ b/dist/instant-meilisearch.cjs.js
+@@ -994,13 +994,18 @@ function instantMeiliSearch(hostUrl, apiKey, instantMeiliSearchOptions) {
+                                 // they are needed to adapt the search response of Meilisearch
+                                 instantSearchPagination.push(searchContext.pagination);
+                             }
+-                            return [4 /*yield*/, initFacetDistribution(searchResolver, initialFacetDistributionsRequests, initialFacetDistribution)
+-                                // Search request to Meilisearch happens here
+-                            ];
++                            // civitai patch: send the initial facet distribution request and the search together.
++                            // Awaiting the first before sending the second put a full round trip in front of
++                            // the first results of every page. Both answers are still awaited before adapting.
++                            return [4 /*yield*/, Promise.all([
++                                    initFacetDistribution(searchResolver, initialFacetDistributionsRequests, initialFacetDistribution),
++                                    searchResolver.multiSearch(meilisearchRequests, instantSearchPagination // Create issue on pagination
++                                    ),
++                                ])];
+                         case 1:
+-                            initialFacetDistribution = _a.sent();
+-                            return [4 /*yield*/, searchResolver.multiSearch(meilisearchRequests, instantSearchPagination // Create issue on pagination
+-                                )];
++                            meilisearchResults = _a.sent();
++                            initialFacetDistribution = meilisearchResults[0];
++                            return [4 /*yield*/, meilisearchResults[1]];
+                         case 2:
+                             meilisearchResults = _a.sent();
+                             instantSearchResponse = adaptSearchResults(meilisearchResults, initialFacetDistribution, instantMeilisearchConfig);
+diff --git a/dist/instant-meilisearch.esm.js b/dist/instant-meilisearch.esm.js
+index 9524ded10da4d60f6b9b1d1ddc749a205056eea2..cd55496309d64b0174aa0bfd530cbac917f93836 100644
+--- a/dist/instant-meilisearch.esm.js
++++ b/dist/instant-meilisearch.esm.js
+@@ -990,13 +990,18 @@ function instantMeiliSearch(hostUrl, apiKey, instantMeiliSearchOptions) {
+                                 // they are needed to adapt the search response of Meilisearch
+                                 instantSearchPagination.push(searchContext.pagination);
+                             }
+-                            return [4 /*yield*/, initFacetDistribution(searchResolver, initialFacetDistributionsRequests, initialFacetDistribution)
+-                                // Search request to Meilisearch happens here
+-                            ];
++                            // civitai patch: send the initial facet distribution request and the search together.
++                            // Awaiting the first before sending the second put a full round trip in front of
++                            // the first results of every page. Both answers are still awaited before adapting.
++                            return [4 /*yield*/, Promise.all([
++                                    initFacetDistribution(searchResolver, initialFacetDistributionsRequests, initialFacetDistribution),
++                                    searchResolver.multiSearch(meilisearchRequests, instantSearchPagination // Create issue on pagination
++                                    ),
++                                ])];
+                         case 1:
+-                            initialFacetDistribution = _a.sent();
+-                            return [4 /*yield*/, searchResolver.multiSearch(meilisearchRequests, instantSearchPagination // Create issue on pagination
+-                                )];
++                            meilisearchResults = _a.sent();
++                            initialFacetDistribution = meilisearchResults[0];
++                            return [4 /*yield*/, meilisearchResults[1]];
+                         case 2:
+                             meilisearchResults = _a.sent();
+                             instantSearchResponse = adaptSearchResults(meilisearchResults, initialFacetDistribution, instantMeilisearchConfig);
+diff --git a/dist/instant-meilisearch.umd.js b/dist/instant-meilisearch.umd.js
+index e68825697e0f687a569c52fe12b362cd7a554cb0..990123180c5ff7b3e9926221253b6b0b4d42a45a 100644
+--- a/dist/instant-meilisearch.umd.js
++++ b/dist/instant-meilisearch.umd.js
+@@ -4981,13 +4981,18 @@
+                                     // they are needed to adapt the search response of Meilisearch
+                                     instantSearchPagination.push(searchContext.pagination);
+                                 }
+-                                return [4 /*yield*/, initFacetDistribution(searchResolver, initialFacetDistributionsRequests, initialFacetDistribution)
+-                                    // Search request to Meilisearch happens here
+-                                ];
++                                // civitai patch: send the initial facet distribution request and the search together.
++                                // Awaiting the first before sending the second put a full round trip in front of
++                                // the first results of every page. Both answers are still awaited before adapting.
++                                return [4 /*yield*/, Promise.all([
++                                        initFacetDistribution(searchResolver, initialFacetDistributionsRequests, initialFacetDistribution),
++                                        searchResolver.multiSearch(meilisearchRequests, instantSearchPagination // Create issue on pagination
++                                        ),
++                                    ])];
+                             case 1:
+-                                initialFacetDistribution = _a.sent();
+-                                return [4 /*yield*/, searchResolver.multiSearch(meilisearchRequests, instantSearchPagination // Create issue on pagination
+-                                    )];
++                                meilisearchResults = _a.sent();
++                                initialFacetDistribution = meilisearchResults[0];
++                                return [4 /*yield*/, meilisearchResults[1]];
+                             case 2:
+                                 meilisearchResults = _a.sent();
+                                 instantSearchResponse = adaptSearchResults(meilisearchResults, initialFacetDistribution, instantMeilisearchConfig);

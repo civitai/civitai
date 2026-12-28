@@ -8,7 +8,7 @@ export const SCAN_PROBE_LIMITS = {
  *  the operator which images are held, and why. */
 export const NOT_AVAILABLE = 'Not available for this image.';
 
-export type RunStatus = 'pending' | 'submitted' | 'submit-failed';
+export type RunStatus = 'pending' | 'submitted' | 'submit-failed' | 'refused';
 
 export type ProbeRun = {
   id: string;

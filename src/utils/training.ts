@@ -1,12 +1,12 @@
 import type {
   AiToolkitTrainingInput,
+  Fibo2AiToolkitTrainingInput,
   MingAiToolkitTrainingInput,
   MiniMaxH3ImageAiToolkitTrainingInput,
   Qwen21AiToolkitTrainingInput,
   YuE2AiToolkitTrainingInput,
 } from '@civitai/orchestration-client';
 import type JSZip from 'jszip';
-import { type BaseModel } from '~/shared/constants/basemodel.constants';
 import { getTrainingLicenseTerms } from '~/shared/constants/generation-license.constants';
 import { OrchEngineTypes, OrchPriorityTypes } from '~/server/common/enums';
 import type { FeatureFlagKey } from '~/server/services/feature-flags.service';
@@ -18,6 +18,7 @@ import type {
 import { getFileExtension } from '~/utils/string-helpers';
 import { TrainingStatus } from '~/shared/utils/prisma/enums';
 import { isDefined } from '~/utils/type-guards';
+import { trainingStepDefault } from '@civitai/shared/training-step-default';
 
 /** Training Studio gate (a `ModelCard.flagKey`, or its Kohya engine's) -> the feature flag that
  *  answers it in this app; the embedded element can't evaluate Flipt itself. A gate missing from
@@ -26,8 +27,10 @@ export const studioModelFlagFeatures = {
   'training-studio-kohya': 'trainingStudioKohya',
   'training-studio-tag-find-replace': 'trainingStudioTagFindReplace',
   'training-studio-elements-ui': 'trainingStudioElementsUi',
+  'training-studio-kohya-warning': 'trainingStudioKohyaWarning',
   'ming-training': 'mingTraining',
   'qwen21-training': 'qwen21Training',
+  'fibo2-training': 'fibo2Training',
   'yue2-training': 'yue2Training',
   'flux3-klein-training': 'flux3KleinTraining',
   'moss-image-training': 'mossImageTraining',
@@ -94,6 +97,7 @@ export const trainingBaseModelTypesImage = [
   'mossimage',
   'flux3klein',
   'minimaxh3image',
+  'fibo2',
 ] as const;
 export const trainingBaseModelTypesVideo = [
   'hunyuan',
@@ -127,19 +131,7 @@ export const aiToolkitSaveEveryDefault = (steps: number): number =>
   Math.max(AI_TOOLKIT_SAVE_EVERY.min, Math.round(steps / AI_TOOLKIT_EPOCHS.default));
 
 export const aiToolkitStepDefault = (baseType: TrainingBaseModelType): number =>
-  baseType === 'ltx2' ||
-  baseType === 'ltx23' ||
-  baseType === 'ltx25' ||
-  baseType === 'boogu' ||
-  baseType === 'ming' ||
-  baseType === 'qwen21' ||
-  baseType === 'yue2' ||
-  baseType === 'minimaxh3' ||
-  baseType === 'minimaxh3image'
-    ? 3000
-    : baseType === 'anima'
-    ? 1500
-    : 2000;
+  trainingStepDefault(baseType);
 
 export const aiToolkitBatchMax = (baseType: TrainingBaseModelType): number => {
   if (baseType === 'sdxl' || baseType === 'sd15') return 4;
@@ -212,7 +204,7 @@ export const trainingModelInfo: {
     type: TrainingBaseModelType;
     description: string;
     air: string;
-    baseModel: BaseModel;
+    baseModel: string;
     isNew: boolean;
     disabled?: boolean;
     aiToolkit?: {
@@ -448,12 +440,8 @@ export const trainingModelInfo: {
     type: 'hidream-o1',
     description: "HiDream.ai's 8B pixel-level unified transformer for text-to-image.",
     air: 'urn:air:hidreamo1:checkpoint:civitai:2618495@2939946',
-    // Must match the canonical ecosystem key in basemodel.constants.ts
-    // (`key: 'HiDream-O1'`). The value flows into ModelVersion.baseModel
-    // on training completion and is then consumed by stringifyAIR; a space
-    // here produces a malformed AIR (urn segments are colon-separated) and
-    // the orchestrator's URN parser falls back to `unknown`, failing the
-    // scan workflow with 400.
+    // Must match the catalogue's base model key: it becomes the trained version's baseModel, and
+    // stringifyAIR reads the AIR segment from that base model's row.
     baseModel: 'HiDream-O1',
     isNew: true,
     aiToolkit: { ecosystem: 'hidream-o1' },
@@ -680,6 +668,16 @@ export const trainingModelInfo: {
     isNew: true,
     aiToolkit: { ecosystem: 'qwen21' satisfies Qwen21AiToolkitTrainingInput['ecosystem'] },
   },
+  fibo2: {
+    label: 'Dev',
+    pretty: 'Fibo 2.0 Dev',
+    type: 'fibo2',
+    description: 'Train image styles and subjects with Bria Fibo 2.0 Dev.',
+    air: 'urn:air:fibo2:diffusionmodel:civitai:3050642@3469179',
+    baseModel: 'Fibo 2.0',
+    isNew: true,
+    aiToolkit: { ecosystem: 'fibo2' satisfies Fibo2AiToolkitTrainingInput['ecosystem'] },
+  },
   yue2: {
     label: 'Base',
     pretty: 'YuE2',
@@ -831,6 +829,7 @@ const baseTypeToEcosystem: Partial<Record<TrainingBaseModelType, string>> = {
   ideogram4: 'ideogram4',
   ming: 'ming',
   qwen21: 'qwen21',
+  fibo2: 'fibo2',
   yue2: 'yue2',
   acestep15: 'ace_step_15',
   acestep15xl: 'ace_step_15_xl',
@@ -873,11 +872,11 @@ export function getAiToolkitEcosystem(
   return null;
 }
 
-/** The site ecosystem whose licence a catalog entry trains under, when it has one. */
-export function trainingLicenseEcosystem(baseModel: string | undefined): string | undefined {
+/** The base model whose licence a catalog entry trains under, when it has one. */
+export function trainingLicenseBaseModel(baseModel: string | undefined): string | undefined {
   const ecosystem =
     trainingModelInfo[baseModel as TrainingDetailsBaseModelList]?.aiToolkit?.ecosystem;
-  return getTrainingLicenseTerms(ecosystem)?.ecosystems[0];
+  return getTrainingLicenseTerms(ecosystem)?.baseModels[0];
 }
 
 /**
@@ -964,6 +963,7 @@ export const isAiToolkitSupported = (baseType: TrainingBaseModelType): boolean =
     'ideogram4',
     'ming',
     'qwen21',
+    'fibo2',
     'acestep15',
     'acestep15xl',
     'yue2',
@@ -991,6 +991,7 @@ export const isAiToolkitMandatory = (baseType: TrainingBaseModelType): boolean =
     'ideogram4',
     'ming',
     'qwen21',
+    'fibo2',
     'acestep15',
     'acestep15xl',
     'yue2',
@@ -1045,6 +1046,7 @@ export const trainingRolloutFlagByType = {
   ideogram4: 'ideogram4Training',
   ming: 'mingTraining',
   qwen21: 'qwen21Training',
+  fibo2: 'fibo2Training',
   yue2: 'yue2Training',
 } as const satisfies Partial<Record<TrainingBaseModelType, FeatureFlagKey>>;
 
@@ -1097,6 +1099,7 @@ export const getDefaultEngine = (
   if (
     baseType === 'ming' ||
     baseType === 'qwen21' ||
+    baseType === 'fibo2' ||
     baseType === 'yue2' ||
     baseType === 'minimaxh3image'
   )
@@ -1200,38 +1203,7 @@ export type AudioSampleOverride = {
   cfg?: number;
 };
 
-export type ParsedAudioCaption = {
-  caption?: string;
-  lyrics?: string;
-  duration?: number;
-  language?: string;
-};
-
-const extractTag = (input: string, tag: string): string | undefined => {
-  const re = new RegExp(`<${tag}>\\s*([\\s\\S]*?)\\s*<\\/${tag}>`, 'i');
-  const m = input.match(re);
-  return m ? m[1].trim() : undefined;
-};
-
-/** Parse the XML-tagged audio caption emitted by the audioCaptioning step.
- *  Returns plain fields when present; ignores `<LANGUAGE>unknown</LANGUAGE>` and
- *  non-numeric `<DURATION>` values so callers don't need to re-validate. */
-export const parseAudioCaption = (text: string | undefined | null): ParsedAudioCaption => {
-  if (!text) return {};
-  const result: ParsedAudioCaption = {};
-  const caption = extractTag(text, 'CAPTION');
-  if (caption) result.caption = caption;
-  const lyrics = extractTag(text, 'LYRICS');
-  if (lyrics) result.lyrics = lyrics;
-  const duration = extractTag(text, 'DURATION');
-  if (duration) {
-    const n = Number(duration);
-    if (Number.isFinite(n) && n > 0) result.duration = n;
-  }
-  const language = extractTag(text, 'LANGUAGE');
-  if (language && language.toLowerCase() !== 'unknown') result.language = language;
-  return result;
-};
+export { parseAudioCaption, type ParsedAudioCaption } from '@civitai/shared/training-audio';
 
 const FIELD_LABELS: Record<string, string> = {
   samplesOverrides: 'Sample overrides',

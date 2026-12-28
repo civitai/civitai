@@ -56,10 +56,20 @@ export function promotedFromResource(resource: {
   return { id: resource.id, model: resource.model.name, version: resource.name };
 }
 
+/** As few posts as `perPost` allows, with the images spread evenly over them in order: 22 at 10
+ *  per post is 8, 7, 7 rather than 10, 10, 2. */
 export function groupIntoPosts<T>(items: T[], perPost: number): T[][] {
   const size = Math.max(1, Math.floor(perPost));
+  const count = Math.ceil(items.length / size);
+  const base = Math.floor(items.length / count);
+  const larger = items.length % count;
   const groups: T[][] = [];
-  for (let i = 0; i < items.length; i += size) groups.push(items.slice(i, i + size));
+  let start = 0;
+  for (let i = 0; i < count; i++) {
+    const end = start + base + (i < larger ? 1 : 0);
+    groups.push(items.slice(start, end));
+    start = end;
+  }
   return groups;
 }
 
@@ -302,6 +312,7 @@ export function toBatchImage(media: UploadedMedia) {
     type: media.type,
     metadata: media.metadata,
     generationWorkflowId: media.generationWorkflowId,
+    generatedOutput: media.generatedOutput,
   };
 }
 
@@ -332,6 +343,7 @@ export type ComposerDraft = {
   media: UploadedMedia[];
   imagesPerPost: number;
   shared: SharedSettings;
+  hidePrompts: boolean;
   presetId: number | null;
   promotedNames: { model: string; version: string } | null;
   schedule: ScheduleSettings;
@@ -367,6 +379,8 @@ const serializedDraftSchema = z.object({
     tags: z.array(z.string()),
     titleTemplate: z.string(),
   }),
+  // Drafts saved before the toggle existed have none.
+  hidePrompts: z.boolean().default(false),
   presetId: z.number().nullable(),
   promotedNames: z.object({ model: z.string(), version: z.string() }).nullable(),
   schedule: z.object({
@@ -393,6 +407,7 @@ export function serializeDraft(draft: ComposerDraft): SerializedDraft {
       .map(({ objectUrl: _objectUrl, ...item }) => item as SerializedDraft['media'][number]),
     imagesPerPost: draft.imagesPerPost,
     shared: draft.shared,
+    hidePrompts: draft.hidePrompts,
     presetId: draft.presetId,
     promotedNames: draft.promotedNames,
     schedule: {
@@ -425,6 +440,7 @@ export function parseDraft(raw: unknown, now: Date): ComposerDraft | null {
     media: data.media.map((item) => ({ ...item, objectUrl: '' } as unknown as UploadedMedia)),
     imagesPerPost: data.imagesPerPost,
     shared: data.shared as SharedSettings,
+    hidePrompts: data.hidePrompts,
     presetId: data.presetId,
     promotedNames: data.promotedNames,
     schedule: stale ? defaultScheduleSettings(now) : schedule,

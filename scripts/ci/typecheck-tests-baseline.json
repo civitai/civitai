@@ -2,7 +2,7 @@
   "_comment": "Type errors in test files, which pnpm typecheck excludes. Entries may shrink or disappear freely; adding one, or raising a count, is a deliberate act visible in review. Regenerate with: node scripts/ci/typecheck-tests-gate.mjs --write-baseline",
   "config": "tsconfig.tests.json",
   "testFilesInProgram": 4759,
-  "totalErrors": 2668,
+  "totalErrors": 2657,
   "files": {
     "src/__tests__/pages/api/download/attachment-blocklist.test.ts": 1,
     "src/__tests__/pages/api/mod/bounty-entry-file/clear-check.test.ts": 1,
@@ -646,8 +646,6 @@
     "src/shared/form-graph/generation/__tests__/custom-aspect-ratio.test.ts": 1,
     "src/shared/form-graph/generation/__tests__/flux3-mature-source.test.ts": 1,
     "src/shared/form-graph/generation/__tests__/flux3-video-max.test.ts": 2,
-    "src/shared/form-graph/generation/__tests__/moss-image-turbo-lora.test.ts": 10,
-    "src/shared/form-graph/generation/__tests__/turbo-lora-to-add.test.ts": 1,
     "src/shared/form-graph/generation/__tests__/version-gate.test.ts": 3,
     "src/shared/generation/__tests__/preset-sizes.test.ts": 2,
     "src/shared/hidden-preferences/__tests__/compact.test.ts": 2,

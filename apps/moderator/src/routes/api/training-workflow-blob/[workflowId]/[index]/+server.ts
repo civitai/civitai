@@ -4,6 +4,7 @@ import { requireAccess } from '$lib/server/access';
 import { fetchOrchestratorBlobContent, probeOrchestratorBlob } from '$lib/server/orchestrator';
 import { resolveTrainingWorkflowBlob } from '$lib/server/training-moderation.service';
 import { logToAxiom } from '$lib/server/axiom';
+import { mediaResponse } from '$lib/server/media-response';
 
 /**
  * One dataset item of a workflow-only training run, for the review page's thumbnails and viewer.
@@ -55,19 +56,6 @@ export const GET: RequestHandler = async ({ params, locals }) => {
     index,
   });
 
-  // User-uploaded bytes served from this app's origin: anything but plain media goes out as an opaque
-  // download, never as something a browser would render as a document.
-  const type = (upstream.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
-  const contentLength = upstream.headers.get('content-length');
-  return new Response(upstream.body, {
-    headers: {
-      'content-type':
-        /^(image|video|audio)\/[\w.+-]+$/.test(type) && type !== 'image/svg+xml'
-          ? type
-          : 'application/octet-stream',
-      'x-content-type-options': 'nosniff',
-      ...(contentLength ? { 'content-length': contentLength } : {}),
-      'cache-control': 'private, no-store',
-    },
-  });
+  // User-uploaded bytes served from this app's origin, as plain media or an opaque download.
+  return mediaResponse(upstream, { audio: true });
 };

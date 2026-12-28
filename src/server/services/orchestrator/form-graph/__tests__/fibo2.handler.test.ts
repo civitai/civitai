@@ -3,7 +3,7 @@ import type { GenerationCtx } from '~/shared/generation/context';
 import type { GenerationHandlerCtx } from '../../orchestration-new.service';
 import { fibo2, fibo2VersionIds } from '~/shared/form-graph/generation/image/fibo2.graph';
 import { createFibo2Input } from '../fibo2.handler';
-import type { EcosystemData } from '../types';
+import type { SurfaceData } from '../types';
 
 const BASE: GenerationCtx = {
   limits: { maxQuantity: 4, maxResources: 9, vidQuantity: 4 },
@@ -27,7 +27,7 @@ const TURBO = { id: fibo2VersionIds.turbo, model: { type: 'Checkpoint' } };
 function parse(workflow: string, input: Record<string, unknown>) {
   return fibo2.parse({ prompt: 'a red fox', ...input }, {
     ...BASE,
-    ecosystem: 'Fibo2',
+    baseModel: 'Fibo 2.0',
     workflow,
   } as never);
 }
@@ -35,10 +35,7 @@ function parse(workflow: string, input: Record<string, unknown>) {
 async function build(workflow: string, input: Record<string, unknown>) {
   const parsed = parse(workflow, input);
   if (!parsed.success) throw new Error(`parse failed: ${JSON.stringify(parsed.errors)}`);
-  const steps = await createFibo2Input(
-    { ...(parsed.data as EcosystemData<'Fibo2'>), workflow },
-    ctx
-  );
+  const steps = await createFibo2Input({ ...(parsed.data as SurfaceData<'Fibo2'>), workflow }, ctx);
   return (steps[0] as { input: Record<string, unknown> }).input;
 }
 

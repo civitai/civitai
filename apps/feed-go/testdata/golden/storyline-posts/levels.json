@@ -1,0 +1,372 @@
+{
+  "name": "levels",
+  "now": "2026-12-04T10:00:00.000Z",
+  "request": {
+    "host": "blue.example.test",
+    "input": "{\"json\":{\"postIds\":[801,802,803,804,806,807,808,811],\"browsingLevel\":3}}",
+    "viewer": {
+      "id": 7001,
+      "browsingLevel": 31,
+      "showNsfw": true
+    }
+  },
+  "features": {
+    "canViewNsfw": true,
+    "isGreen": false
+  },
+  "redis": {
+    "hiddenPrefs": {
+      "key": "packed:user:7001:hidden-prefs",
+      "fields": {
+        "hidden-users-5": "kd4AAqJpZM0mSah1c2VybmFtZah1c2VyOTgwMQ==",
+        "blocked-by-users-2": "kd4AAqJpZM0mSqh1c2VybmFtZah1c2VyOTgwMg==",
+        "blocked-users-2": "kd4AAqJpZM0mS6h1c2VybmFtZah1c2VyOTgwMw=="
+      },
+      "lists": {
+        "hidden": [
+          9801
+        ],
+        "blockedBy": [
+          9802
+        ],
+        "blocked": [
+          9803
+        ]
+      }
+    }
+  },
+  "expect": {
+    "level": 3,
+    "statements": [
+      {
+        "name": "chapters",
+        "sql": "select \"StorylineChapter\".\"id\", \"StorylineChapter\".\"postId\", \"StorylineChapter\".\"depth\", \"StorylineChapter\".\"removedAt\", \"StorylineChapter\".\"storylineId\" from \"StorylineChapter\" where \"StorylineChapter\".\"postId\" in ($1, $2, $3, $4, $5, $6, $7, $8)",
+        "args": [
+          801,
+          802,
+          803,
+          804,
+          806,
+          807,
+          808,
+          811
+        ],
+        "rows": [
+          {
+            "id": 8001,
+            "postId": 801,
+            "depth": 1,
+            "removedAt": null,
+            "storylineId": 81
+          },
+          {
+            "id": 8002,
+            "postId": 802,
+            "depth": 2,
+            "removedAt": null,
+            "storylineId": 81
+          },
+          {
+            "id": 8003,
+            "postId": 803,
+            "depth": 3,
+            "removedAt": null,
+            "storylineId": 81
+          },
+          {
+            "id": 8004,
+            "postId": 804,
+            "depth": 1,
+            "removedAt": null,
+            "storylineId": 82
+          },
+          {
+            "id": 8006,
+            "postId": 806,
+            "depth": 1,
+            "removedAt": null,
+            "storylineId": 84
+          },
+          {
+            "id": 8007,
+            "postId": 807,
+            "depth": 1,
+            "removedAt": null,
+            "storylineId": 85
+          },
+          {
+            "id": 8008,
+            "postId": 808,
+            "depth": 4,
+            "removedAt": null,
+            "storylineId": 81
+          },
+          {
+            "id": 8011,
+            "postId": 811,
+            "depth": 1,
+            "removedAt": null,
+            "storylineId": 87
+          }
+        ]
+      },
+      {
+        "name": "storylines",
+        "sql": "select \"Storyline\".\"id\", \"Storyline\".\"title\", \"Storyline\".\"userId\", \"Storyline\".\"maxNsfwLevel\", \"Storyline\".\"minorByScan\", \"Storyline\".\"tosViolation\", \"Storyline\".\"nsfwLevel\", \"Storyline\".\"moderatorNsfwLevel\", \"User\".\"bannedAt\" as \"ownerBannedAt\", \"User\".\"deletedAt\" as \"ownerDeletedAt\" from \"Storyline\" inner join \"User\" on \"User\".\"id\" = \"Storyline\".\"userId\" where \"Storyline\".\"id\" in ($1, $2, $3, $4, $5)",
+        "args": [
+          81,
+          82,
+          84,
+          85,
+          87
+        ],
+        "rows": [
+          {
+            "id": 81,
+            "title": "Eighty-one",
+            "userId": 9301,
+            "maxNsfwLevel": 16,
+            "minorByScan": false,
+            "tosViolation": false,
+            "nsfwLevel": 1,
+            "moderatorNsfwLevel": null,
+            "ownerBannedAt": null,
+            "ownerDeletedAt": null
+          },
+          {
+            "id": 82,
+            "title": "Rated X at the start",
+            "userId": 9302,
+            "maxNsfwLevel": 16,
+            "minorByScan": false,
+            "tosViolation": false,
+            "nsfwLevel": 1,
+            "moderatorNsfwLevel": null,
+            "ownerBannedAt": null,
+            "ownerDeletedAt": null
+          },
+          {
+            "id": 84,
+            "title": "Moderator rated R",
+            "userId": 9304,
+            "maxNsfwLevel": 16,
+            "minorByScan": false,
+            "tosViolation": false,
+            "nsfwLevel": 1,
+            "moderatorNsfwLevel": 4,
+            "ownerBannedAt": null,
+            "ownerDeletedAt": null
+          },
+          {
+            "id": 85,
+            "title": "Title PG13",
+            "userId": 9305,
+            "maxNsfwLevel": 16,
+            "minorByScan": false,
+            "tosViolation": false,
+            "nsfwLevel": 2,
+            "moderatorNsfwLevel": null,
+            "ownerBannedAt": null,
+            "ownerDeletedAt": null
+          },
+          {
+            "id": 87,
+            "title": "The viewer’s own",
+            "userId": 7001,
+            "maxNsfwLevel": 16,
+            "minorByScan": false,
+            "tosViolation": false,
+            "nsfwLevel": 1,
+            "moderatorNsfwLevel": null,
+            "ownerBannedAt": null,
+            "ownerDeletedAt": null
+          }
+        ]
+      },
+      {
+        "name": "roots",
+        "sql": "select \"StorylineChapter\".\"id\", \"StorylineChapter\".\"postId\", \"StorylineChapter\".\"removedAt\", \"StorylineChapter\".\"storylineId\" from \"StorylineChapter\" where \"StorylineChapter\".\"depth\" = $1 and \"StorylineChapter\".\"storylineId\" in ($2, $3, $4, $5, $6)",
+        "args": [
+          0,
+          81,
+          82,
+          84,
+          85,
+          87
+        ],
+        "rows": [
+          {
+            "id": 8100,
+            "postId": 8100,
+            "removedAt": null,
+            "storylineId": 81
+          },
+          {
+            "id": 8200,
+            "postId": 8200,
+            "removedAt": null,
+            "storylineId": 82
+          },
+          {
+            "id": 8400,
+            "postId": 8400,
+            "removedAt": null,
+            "storylineId": 84
+          },
+          {
+            "id": 8500,
+            "postId": 8500,
+            "removedAt": null,
+            "storylineId": 85
+          },
+          {
+            "id": 8700,
+            "postId": 8700,
+            "removedAt": null,
+            "storylineId": 87
+          }
+        ]
+      },
+      {
+        "name": "posts",
+        "sql": "select \"Post\".\"id\", \"Post\".\"nsfwLevel\", \"Post\".\"userId\", \"Post\".\"tosViolation\", \"Post\".\"publishedAt\", \"User\".\"bannedAt\" as \"authorBannedAt\", \"User\".\"deletedAt\" as \"authorDeletedAt\" from \"Post\" inner join \"User\" on \"User\".\"id\" = \"Post\".\"userId\" where \"Post\".\"id\" in ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+        "args": [
+          801,
+          802,
+          803,
+          804,
+          806,
+          807,
+          808,
+          811,
+          8100,
+          8200,
+          8400,
+          8500,
+          8700
+        ],
+        "rows": [
+          {
+            "id": 801,
+            "nsfwLevel": 4,
+            "userId": 9401,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          },
+          {
+            "id": 802,
+            "nsfwLevel": 1,
+            "userId": 9401,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          },
+          {
+            "id": 803,
+            "nsfwLevel": 0,
+            "userId": 9401,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          },
+          {
+            "id": 804,
+            "nsfwLevel": 1,
+            "userId": 9401,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          },
+          {
+            "id": 806,
+            "nsfwLevel": 1,
+            "userId": 9401,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          },
+          {
+            "id": 807,
+            "nsfwLevel": 1,
+            "userId": 9401,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          },
+          {
+            "id": 808,
+            "nsfwLevel": 4,
+            "userId": 7001,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          },
+          {
+            "id": 811,
+            "nsfwLevel": 1,
+            "userId": 9401,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          },
+          {
+            "id": 8100,
+            "nsfwLevel": 1,
+            "userId": 9301,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          },
+          {
+            "id": 8200,
+            "nsfwLevel": 8,
+            "userId": 9302,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          },
+          {
+            "id": 8400,
+            "nsfwLevel": 1,
+            "userId": 9304,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          },
+          {
+            "id": 8500,
+            "nsfwLevel": 1,
+            "userId": 9305,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          },
+          {
+            "id": 8700,
+            "nsfwLevel": 16,
+            "userId": 7001,
+            "tosViolation": false,
+            "publishedAt": "2026-11-01T00:00:00.000Z",
+            "authorBannedAt": null,
+            "authorDeletedAt": null
+          }
+        ]
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"802\":{\"chapterId\":8002,\"depth\":2,\"storylineId\":81,\"title\":\"Eighty-one\"},\"807\":{\"chapterId\":8007,\"depth\":1,\"storylineId\":85,\"title\":\"Title PG13\"},\"808\":{\"chapterId\":8008,\"depth\":4,\"storylineId\":81,\"title\":\"Eighty-one\"},\"811\":{\"chapterId\":8011,\"depth\":1,\"storylineId\":87,\"title\":\"The viewer’s own\"}}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"802\\\":1,\\\"807\\\":6,\\\"808\\\":11,\\\"811\\\":14},{\\\"chapterId\\\":2,\\\"depth\\\":3,\\\"storylineId\\\":4,\\\"title\\\":5},8002,2,81,\\\"Eighty-one\\\",{\\\"chapterId\\\":7,\\\"depth\\\":8,\\\"storylineId\\\":9,\\\"title\\\":10},8007,1,85,\\\"Title PG13\\\",{\\\"chapterId\\\":12,\\\"depth\\\":13,\\\"storylineId\\\":4,\\\"title\\\":5},8008,4,{\\\"chapterId\\\":15,\\\"depth\\\":8,\\\"storylineId\\\":16,\\\"title\\\":17},8011,87,\\\"The viewer’s own\\\"]\"}}"
+  }
+}

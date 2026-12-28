@@ -64,6 +64,7 @@ beforeAll(async () => {
   await pg.exec(`
     CREATE TABLE "Model" (id int PRIMARY KEY, status text NOT NULL, "userId" int NOT NULL DEFAULT ${OWNER});
     CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int NOT NULL, status text NOT NULL);
+    CREATE TABLE "TextScanHold" (id int PRIMARY KEY, status text NOT NULL);
     CREATE TABLE "Post" (
       id int PRIMARY KEY, "userId" int NOT NULL, "modelVersionId" int,
       "publishedAt" timestamptz, metadata jsonb NOT NULL DEFAULT '{}'

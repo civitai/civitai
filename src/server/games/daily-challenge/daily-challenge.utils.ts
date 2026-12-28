@@ -3,7 +3,10 @@ import * as z from 'zod';
 import type { JudgeScore } from './daily-challenge-scoring';
 import { dbRead } from '~/server/db/client';
 import { NsfwLevel } from '~/server/common/enums';
-import { parseChallengeMetadata } from '~/server/schema/challenge.schema';
+import {
+  openRouterProviderPinSchema,
+  parseChallengeMetadata,
+} from '~/server/schema/challenge.schema';
 import { Flags } from '~/shared/utils/flags';
 
 import { getDbWithoutLag } from '~/server/db/db-lag-helpers';
@@ -77,13 +80,7 @@ const challengeConfigSchema = z.object({
     .object({
       model: z.string(),
       sampleRate: z.number().min(0).max(1),
-      provider: z
-        .object({
-          order: z.array(z.string()).min(1),
-          allowFallbacks: z.boolean(),
-          dataCollection: z.enum(['deny', 'allow']),
-        })
-        .optional(),
+      provider: openRouterProviderPinSchema.optional(),
     })
     .nullable(),
 });

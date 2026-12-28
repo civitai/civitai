@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import type * as HotReads5 from '~/server/services/hot-reads-5.reads';
 import type * as HotReads6 from '~/server/services/hot-reads-6.reads';
 import type * as PaidAccess from '~/server/services/paid-access.service';
@@ -57,6 +60,7 @@ vi.mock('~/server/services/hot-reads-5.reads', async (importOriginal) => ({
       createdAt: new Date(0),
       requireAuth: v.requireAuth,
       usageControl: v.usageControl,
+      flags: v.flags ?? 0,
       baseModel: 'SDXL 1.0',
     };
   },
@@ -149,6 +153,12 @@ beforeEach(() => {
   world.paidAccess.clear();
   world.inReview.clear();
   clearGateReadCache();
+  installFakeCacheRedis();
+  // The locked-key read: every file of a weights-locked version.
+  dbMock.dbRead.$queryRaw.mockImplementation((async () =>
+    world.files
+      .filter((f) => (world.versions.get(f.versionId)?.flags ?? 0) & ModelVersionFlag.WeightsLocked)
+      .map(({ url }) => ({ url }))) as never);
 });
 
 describe('a provider is served what generation is served', () => {
@@ -317,5 +327,123 @@ describe('the provider widening is the provider principal only', () => {
       ok: false,
       error: 'not-found',
     });
+  });
+});
+
+describe('a weights-locked version', () => {
+  const GENERATION_KEY = { kind: 'apikey' as const, id: '41' };
+  const OTHER_PROVIDER_KEY = { kind: 'apikey' as const, id: '42' };
+  beforeEach(() =>
+    setEnv({
+      DOWNLOAD_LINK_API_KEY_IDS: ['41', '42'],
+      DOWNLOAD_LINK_PROVIDER_API_KEY_IDS: ['41', '42'],
+      LOCKED_WEIGHTS_API_KEY_IDS: ['41'],
+    })
+  );
+  const locked = (error: string) =>
+    expect.objectContaining(error === 'ok' ? { ok: true } : { ok: false, error });
+
+  it('is served to the generation service only, through its allowlisted key', async () => {
+    for (const usageControl of ['Download', 'Generation', 'InternalGeneration'])
+      expect(
+        await asProvider(version({ usageControl, flags: ModelVersionFlag.WeightsLocked }), {
+          principal: { kind: 'provider', provider: 'orchestrator', credential: GENERATION_KEY },
+        })
+      ).toEqual(locked('ok'));
+  });
+
+  it('is refused to a provider token, and to a provider-list key not on the locked list', async () => {
+    const id = version({ flags: ModelVersionFlag.WeightsLocked });
+    expect(await asProvider(id)).toEqual(locked('weights-locked'));
+    expect(
+      await asProvider(id, {
+        principal: { kind: 'provider', provider: 'orchestrator', credential: OTHER_PROVIDER_KEY },
+      })
+    ).toEqual(locked('weights-locked'));
+    // Control: the same key on an unlocked version.
+    expect(
+      await asProvider(version(), {
+        principal: { kind: 'provider', provider: 'orchestrator', credential: OTHER_PROVIDER_KEY },
+      })
+    ).toEqual(locked('ok'));
+  });
+
+  it('is refused to every key while the locked list is unset', async () => {
+    setEnv({ LOCKED_WEIGHTS_API_KEY_IDS: [] });
+    expect(
+      await asProvider(version({ flags: ModelVersionFlag.WeightsLocked }), {
+        principal: { kind: 'provider', provider: 'orchestrator', credential: GENERATION_KEY },
+      })
+    ).toEqual(locked('weights-locked'));
+  });
+
+  it('is refused to a locked-list key that is off the provider list', async () => {
+    setEnv({ DOWNLOAD_LINK_PROVIDER_API_KEY_IDS: ['42'] });
+    expect(
+      await asProvider(version({ flags: ModelVersionFlag.WeightsLocked }), {
+        principal: { kind: 'provider', provider: 'orchestrator', credential: GENERATION_KEY },
+      })
+    ).toEqual(locked('weights-locked'));
+  });
+
+  // docs/features/weights-lock.md: the lock protects the bytes, not the row.
+  it("refuses an unlocked version's file that shares a locked version's url, except to the generation key", async () => {
+    const lockedId = version({ flags: ModelVersionFlag.WeightsLocked });
+    const shared = version({}, [{ url: `https://bucket/${lockedId}-0.safetensors` }]);
+    expect(await asProvider(shared)).toEqual(locked('weights-locked'));
+    expect(
+      await asProvider(shared, {
+        principal: { kind: 'provider', provider: 'orchestrator', credential: OTHER_PROVIDER_KEY },
+      })
+    ).toEqual(locked('weights-locked'));
+    expect(
+      await checkGenerationFetch({
+        modelVersionId: shared,
+        principal: { id: 1, isModerator: false },
+      })
+    ).toEqual(locked('weights-locked'));
+    expect(
+      await asProvider(shared, {
+        principal: { kind: 'provider', provider: 'orchestrator', credential: GENERATION_KEY },
+      })
+    ).toEqual(locked('ok'));
+  });
+
+  // A caller who can't see the version must not learn that it exists and is locked.
+  it("answers a user or public link that can't see a locked version as for a missing one", async () => {
+    const missing = await checkGenerationFetch({
+      modelVersionId: 999_999,
+      principal: { id: 5, isModerator: false },
+    });
+    expect(missing).toEqual({ ok: false, error: 'not-found' });
+    const flags = ModelVersionFlag.WeightsLocked;
+    for (const hidden of [
+      { status: 'Unpublished', flags },
+      { status: 'Draft', modelStatus: 'Draft', flags },
+    ]) {
+      const id = version(hidden);
+      expect(
+        await checkGenerationFetch({ modelVersionId: id, principal: { id: 5, isModerator: false } })
+      ).toEqual(missing);
+      expect(await checkGenerationFetch({ modelVersionId: id, principal: null })).toEqual(missing);
+      // The owner (user 1) can see it, so it learns of the lock.
+      expect(
+        await checkGenerationFetch({ modelVersionId: id, principal: { id: 1, isModerator: false } })
+      ).toEqual({ ok: false, error: 'weights-locked' });
+    }
+  });
+
+  it('is refused to a user principal, the owner included, and to a public link', async () => {
+    const id = version({ flags: ModelVersionFlag.WeightsLocked, usageControl: 'Generation' });
+    // The world's models all belong to user 1.
+    for (const principal of [
+      { id: 5, isModerator: false as const },
+      { id: 1, isModerator: false as const },
+      null,
+    ])
+      expect(await checkGenerationFetch({ modelVersionId: id, principal })).toEqual({
+        ok: false,
+        error: 'weights-locked',
+      });
   });
 });

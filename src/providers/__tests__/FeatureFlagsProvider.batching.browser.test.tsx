@@ -49,6 +49,11 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
 import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
 // eslint-disable-next-line import/first
 import { getTrpcBatchingEnabled, setTrpcBatchingEnabled, shouldBatch } from '~/utils/trpc';
+// eslint-disable-next-line import/first
+import {
+  isGenerationDataRequiresLogin,
+  setGenerationDataRequiresLogin,
+} from '~/store/generation-data-login-flag';
 
 const ordinaryQuery = { type: 'query', path: 'model.getInfinite', input: {}, context: {} };
 
@@ -138,4 +143,22 @@ describe('FeatureFlagsProvider applies trpcBatching to the tRPC link', () => {
       expect(getTrpcBatchingEnabled()).toBe(false);
     }
   );
+});
+
+// The provider copies `generationDataRequiresLogin` into the module the generator store reads, so
+// the store's `open()` decides with the same value the page renders with.
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
+describe('FeatureFlagsProvider passes generationDataRequiresLogin to the generator store', () => {
+  afterEach(() => setGenerationDataRequiresLogin(false));
+
+  test('on in the flags: the store reads it on', async () => {
+    await renderProbe({ generationDataRequiresLogin: true } as unknown as FeatureAccess);
+    expect(isGenerationDataRequiresLogin()).toBe(true);
+  });
+
+  test('absent from the flags: the store reads it off, even if it was on before', async () => {
+    setGenerationDataRequiresLogin(true);
+    await renderProbe({} as FeatureAccess);
+    expect(isGenerationDataRequiresLogin()).toBe(false);
+  });
 });

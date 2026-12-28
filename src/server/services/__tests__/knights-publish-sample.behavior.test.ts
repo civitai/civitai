@@ -22,6 +22,7 @@ import {
   sampleNewlyLivePostsForKnights,
   type PublishSampleCursor,
 } from '~/server/services/knights/sampling';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -93,6 +94,7 @@ beforeAll(async () => {
        PRIMARY KEY ("imageId", "userId")
      );`
   );
+  await applyCsamReportListing((sql) => pg.exec(sql));
   await pg.exec(
     readFileSync(
       path.resolve(

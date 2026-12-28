@@ -10,7 +10,7 @@ import { sniffSaveBytesImage } from '~/components/AppBlocks/saveImageDownload';
 import { sniffSupportedImage } from '~/server/services/blocks/block-image-upload.service';
 import { detectImageType } from '~/server/services/blocks/publish-request.service';
 import { SCREENSHOT_EXTENSIONS } from '~/server/schema/blocks/publish-request.schema';
-import { sniffUploadMediaMimeType } from '~/shared/utils/image-magic-bytes';
+import { sniffUploadMediaMimeType, sniffVideoMimeType } from '~/shared/utils/image-magic-bytes';
 
 /**
  * Characterisation of the three magic-byte sniffers that share `~/shared/utils/image-magic-bytes`:
@@ -26,6 +26,8 @@ import { sniffUploadMediaMimeType } from '~/shared/utils/image-magic-bytes';
  *
  * `sniffUploadMediaMimeType` (upload routes) is a fourth column. The AVIF / MP4 / WebM rows are
  * null in the first three because those callers do not list the formats.
+ * `sniffVideoMimeType` (cover video, published video outputs) must equal that column on its video
+ * rows and be null on every other row.
  */
 
 const pad = (n: number, fill = 0x42) => new Array<number>(n).fill(fill);
@@ -180,6 +182,22 @@ describe('image magic-byte sniffers — characterisation across all three caller
 
   it('sniffUploadMediaMimeType (image/video upload routes): every fixture matches the recorded result', () => {
     expect(column(characterise(), 'uploadMedia')).toEqual(column(EXPECTED, 'uploadMedia'));
+  });
+
+  it("sniffVideoMimeType (cover video, published video outputs): the upload column's video rows, null elsewhere", () => {
+    const actual = Object.fromEntries(
+      Object.entries(FIXTURES).map(([name, bytes]) => [
+        name,
+        sniffVideoMimeType(new Uint8Array(bytes)),
+      ])
+    );
+    const expected = Object.fromEntries(
+      Object.entries(EXPECTED).map(([name, r]) => [
+        name,
+        r.uploadMedia?.startsWith('video/') ? r.uploadMedia : null,
+      ])
+    );
+    expect(actual).toEqual(expected);
   });
 
   it('detectImageType (bundle screenshots), per claimed extension: every fixture matches the recorded result', () => {

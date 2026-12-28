@@ -45,7 +45,7 @@ import {
   toggleImageFlag,
   updateImagesFlag,
 } from '~/server/services/image.service';
-import { redisMock } from '~/__tests__/mocks/redis.mock';
+import '~/__tests__/mocks/redis.mock';
 import * as searchIndex from '~/server/search-index';
 import * as accountDeletionMarkers from '~/server/services/account-deletion-image-markers';
 import * as nsfwLevels from '~/server/services/nsfwLevels.service';
@@ -145,6 +145,9 @@ describe("a moderator's minor flag write", () => {
     if (!holder.db) {
       holder.db = new PGlite();
       await holder.db.exec(IMAGE_WRITE_TABLES_SQL);
+      await holder.db
+        .exec(`CREATE TABLE IF NOT EXISTS "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text,
+        activity text, "entityId" int, details jsonb, "createdAt" timestamp NOT NULL DEFAULT now());`);
     }
     await holder.db.exec(
       `DELETE FROM "Image"; INSERT INTO "Image" (id) VALUES (${IMAGE_ID}), (89);`
@@ -162,7 +165,7 @@ describe("a moderator's minor flag write", () => {
 
   it('queues the models and articles of a toggled image', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: false } as never);
-    await toggleImageFlag({ csamReview: true, id: IMAGE_ID, flag: 'minor' });
+    await toggleImageFlag({ csamReview: true, id: IMAGE_ID, flag: 'minor', moderatorId: 1 });
     expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledTimes(1);
     expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledWith({ minorImageIds: [IMAGE_ID] });
   });
@@ -170,7 +173,7 @@ describe("a moderator's minor flag write", () => {
   it('queues nothing for a poi flag write (control)', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ poi: false } as never);
     await updateImagesFlag({ ids: [IMAGE_ID], flag: 'poi', value: true });
-    await toggleImageFlag({ csamReview: true, id: IMAGE_ID, flag: 'poi' });
+    await toggleImageFlag({ csamReview: true, id: IMAGE_ID, flag: 'poi', moderatorId: 1 });
     expect(queueDocumentsForImageMinorChanges).not.toHaveBeenCalled();
     expect(queueArticlesAndComicsForImages).not.toHaveBeenCalled();
   });
@@ -220,11 +223,6 @@ describe('the steps every image block runs after its write', () => {
     expect(steps.search).toHaveBeenCalledWith([
       { id: IMAGE_ID, action: SearchIndexUpdateQueueAction.Delete },
     ]);
-    expect(redisMock.sysRedis.packed.set).toHaveBeenCalledWith(
-      expect.stringContaining(`:${IMAGE_ID}`),
-      'false',
-      expect.anything()
-    );
     expect(steps.comics).toHaveBeenCalledWith([IMAGE_ID]);
     expect(steps.posts).toHaveBeenCalledWith([POST_ID]);
     expect(queueDocumentsForBlockedImages).toHaveBeenCalledWith([IMAGE_ID]);

@@ -240,6 +240,12 @@ const DERIVATION_SITES: Record<string, { symbol: string; why: string }> = {
     symbol: 'resolveClientIp',
     why: 'Per-address cap on the registry adapter’s open subscriptions — a limiter, not the control.',
   },
+  'server/auth/client-address-window.ts': {
+    symbol: 'getEdgeAttestedClientIp',
+    why:
+      'The API-key client abuse signals (accounts per client, privileged-route refusals per client). ' +
+      'Edge-attested only: an uncorroborated header or the proxy peer must not key them. No address is skipped.',
+  },
   // ── Enforcement ──────────────────────────────────────────────────────────
   'pages/api/v1/block-tokens/index.ts': {
     symbol: 'getTrustedClientIp',

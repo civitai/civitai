@@ -10,7 +10,7 @@
     "frameCacheNegative": false
   },
   "request": {
-    "input": "{\"json\":{\"userId\":1001,\"sort\":\"Newest\",\"browsingLevel\":31,\"limit\":5}}",
+    "input": "{\"json\":{\"userId\":1001,\"sort\":\"Most Reactions\",\"browsingLevel\":31,\"limit\":5}}",
     "headers": {
       "host": "blue.example.test"
     },
@@ -20,7 +20,7 @@
   },
   "feed": [
     {
-      "query": "levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&sort=newest&limit=5",
+      "query": "levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&sort=reactions&limit=5",
       "status": 200,
       "body": {
         "items": [
@@ -169,9 +169,10 @@
         "username": "artist_one",
         "isModerator": false,
         "bannedAt": null,
-        "tier": null
+        "tier": null,
+        "showNsfw": true
       },
-      "packed": "3gAFomlkzQPpqHVzZXJuYW1lqmFydGlzdF9vbmWraXNNb2RlcmF0b3LCqGJhbm5lZEF0wKR0aWVywA=="
+      "packed": "3gAGomlkzQPpqHVzZXJuYW1lqmFydGlzdF9vbmWraXNNb2RlcmF0b3LCqGJhbm5lZEF0wKR0aWVywKhzaG93TnNmd8M="
     },
     "metrics:Image:8001": {
       "hash": {

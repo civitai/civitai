@@ -216,12 +216,39 @@ describe('verifyBlockToken fail-closed shapes (L-VERIFY / L-M6)', () => {
     const withLevel = await BlockTokenService.sign({
       userId: 1,
       ...baseClaims,
+      domain: 'red',
       maxBrowsingLevel: 31,
       viewerBrowsingLevel: 3,
     });
     expect((await verifyBlockToken(withLevel.token))?.viewerBrowsingLevel).toBe(3);
     const without = await BlockTokenService.sign({ userId: 1, ...baseClaims });
     expect(await verifyBlockToken(without.token)).not.toHaveProperty('viewerBrowsingLevel');
+  });
+
+  it('a real mint carries runningVersionSha (a sha, or null) through verify, and omits it when not given', async () => {
+    const { BlockTokenService } = await import('~/server/services/block-token.service');
+    for (const runningVersionSha of ['abc123', null]) {
+      const r = await BlockTokenService.sign({ userId: 1, ...baseClaims, runningVersionSha });
+      expect((await verifyBlockToken(r.token))?.runningVersionSha).toBe(runningVersionSha);
+    }
+    const without = await BlockTokenService.sign({ userId: 1, ...baseClaims });
+    expect(await verifyBlockToken(without.token)).not.toHaveProperty('runningVersionSha');
+  });
+
+  it('rejects a token whose runningVersionSha is neither a string nor null', async () => {
+    for (const runningVersionSha of [1, true, ['abc']]) {
+      expect(await verifyBlockToken(await signRaw({ runningVersionSha }))).toBeNull();
+    }
+  });
+
+  it('a real mint carries the page load id through verify, and a malformed one is refused', async () => {
+    const { BlockTokenService } = await import('~/server/services/block-token.service');
+    const mountId = '0b6f3c2e-8d1a-4f7b-9c3e-2a5d6e7f8091';
+    const r = await BlockTokenService.sign({ userId: 1, ...baseClaims, mountId });
+    expect((await verifyBlockToken(r.token))?.mountId).toBe(mountId);
+    for (const bad of [1, '', 'not-a-uuid', 'jti_other']) {
+      expect(await verifyBlockToken(await signRaw({ mountId: bad }))).toBeNull();
+    }
   });
 
   it('rejects a validly-signed token that omits kid (no fan-out to all keys)', async () => {
@@ -531,6 +558,77 @@ describe('verifyBlockToken fail-closed shapes (L-VERIFY / L-M6)', () => {
         }
       )
     ).toBeNull();
+  });
+
+  // ---- DELEGATE tokens: an agent's token for one app under a user's delegated grant ----
+
+  const delegate = { mintOrigin: 'delegate', delegateClientId: 'dcl_x' };
+
+  it('[REG] refuses a delegate token by default, and admits it only on opt-in', async () => {
+    const token = await signRaw(delegate);
+    expect(await verifyBlockToken(token)).toBeNull();
+    expect(await verifyBlockToken(token, { admitRunner: true })).toBeNull();
+    const admitted = await verifyBlockToken(token, { admitDelegate: true });
+    expect(admitted?.mintOrigin).toBe('delegate');
+    expect(admitted?.delegateClientId).toBe('dcl_x');
+  });
+
+  it('[REG] a delegate token needs its client id, and the client id needs the delegate marker', async () => {
+    for (const value of [undefined, '', 7]) {
+      expect(
+        await verifyBlockToken(await signRaw({ ...delegate, delegateClientId: value }), {
+          admitDelegate: true,
+        }),
+        `delegateClientId=${JSON.stringify(value)}`
+      ).toBeNull();
+    }
+    for (const marker of [undefined, 'runner']) {
+      expect(
+        await verifyBlockToken(
+          await signRaw({
+            mintOrigin: marker,
+            delegateClientId: 'dcl_x',
+            runId: 'run_x',
+            authorizationId: 'rra_x',
+            runKey: 'run_x',
+          }),
+          { admitDelegate: true, admitRunner: true }
+        ),
+        `client id under mintOrigin=${String(marker)}`
+      ).toBeNull();
+    }
+  });
+
+  it('[REG] refuses a delegate token carrying run, dev, reviewRunForReal or privateRun claims', async () => {
+    for (const extra of [
+      { runId: 'run_x' },
+      { authorizationId: 'rra_x' },
+      { runKey: 'run_x' },
+      { dev: true },
+      { dev: false },
+      { reviewRunForReal: true },
+      { privateRun: true },
+    ]) {
+      expect(
+        await verifyBlockToken(await signRaw({ ...delegate, ...extra }), {
+          admitDelegate: true,
+          admitRunner: true,
+        }),
+        JSON.stringify(extra)
+      ).toBeNull();
+    }
+  });
+
+  it('[REG] a delegate token is refused once older than its 15-minute lifetime, whatever its exp', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const old = await signRaw({ ...delegate, iat: now - 20 * 60, exp: now + 600 });
+    expect(await verifyBlockToken(old, { admitDelegate: true })).toBeNull();
+    const fresh = await signRaw({ ...delegate, iat: now - 60 });
+    expect(await verifyBlockToken(fresh, { admitDelegate: true })).not.toBeNull();
+  });
+
+  it('[INV] an ordinary token verifies with the delegate opt-in', async () => {
+    expect(await verifyBlockToken(await signRaw({}), { admitDelegate: true })).not.toBeNull();
   });
 
   // ---- PRIVATE-RUN AUDIENCE claim shape guard -------------------------------

@@ -13,6 +13,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 
 	"github.com/civitai/civitai/apps/app-data-go/internal/exchange"
+	"github.com/civitai/civitai/apps/app-data-go/internal/registration"
 )
 
 func newMetrics(t *testing.T) (*Metrics, *prometheus.Registry) {
@@ -114,6 +115,28 @@ func TestTheBlockExchangeLogNamesWhatTheReadDoes(t *testing.T) {
 		}
 		if n := testutil.ToFloat64(m.BlockExchanges.WithLabelValues(exchange.BlockRefused, "invalid_grant")); n != 1 {
 			t.Errorf("writes=%v: refused counted %v", c.writes, n)
+		}
+	}
+}
+
+// THE REGISTRATION OUTCOMES ARE BOUNDED: each exists at zero from the start, each observed one lands in
+// its own series, and one outside the set is dropped.
+func TestRegistrationOutcomesAreBounded(t *testing.T) {
+	m, _ := newMetrics(t)
+	series := func() int { return testutil.CollectAndCount(m.Registrations, "app_data_registration_total") }
+	if n := series(); n != 9 || len(registration.Outcomes) != 9 {
+		t.Fatalf("%d series at start (%d outcomes); want 9", n, len(registration.Outcomes))
+	}
+	m.ObserveRegistration(registration.OutcomeRenewed)
+	m.ObserveRegistration(registration.OutcomeRenewed)
+	m.ObserveRegistration(registration.OutcomeConflict)
+	m.ObserveRegistration("urn:apps.civitai.com:service/app-data@1")
+	if n := series(); n != 9 {
+		t.Fatalf("🔴 %d series after an unknown outcome: the label set grew", n)
+	}
+	for o, want := range map[string]float64{"renewed": 2, "conflict": 1, "registered": 0} {
+		if n := testutil.ToFloat64(m.Registrations.WithLabelValues(o)); n != want {
+			t.Errorf("%s: %v, want %v", o, n, want)
 		}
 	}
 }

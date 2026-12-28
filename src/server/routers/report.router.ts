@@ -1,9 +1,9 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import {
   createEntityAppealHandler,
   createReportHandler,
   getRecentAppealsHandler,
 } from '~/server/controllers/report.controller';
-import { CacheTTL } from '~/server/common/constants';
 import { ownerViewOnly, rateLimit } from '~/server/middleware.trpc';
 import { getByIdSchema } from '~/server/schema/base.schema';
 import {
@@ -76,7 +76,7 @@ export const reportRouter = router({
     .meta({ requiredScope: TokenScope.SocialWrite })
     .use(ownerViewOnly)
     .input(submitSiteAppealSchema)
-    .use(rateLimit({ limit: 5, period: CacheTTL.day }, undefined, { onlyCountSuccess: true }))
+    .use(rateLimit(usageLimits('reports.site-appeals'), undefined, { onlyCountSuccess: true }))
     .mutation(({ input, ctx }) =>
       submitSiteAppeal({ user: ctx.user, input, impersonatedBy: ctx.impersonatedBy })
     ),

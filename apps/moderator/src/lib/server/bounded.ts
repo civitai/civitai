@@ -108,3 +108,30 @@ export async function someBounded<T>(
   }
   return found;
 }
+
+/**
+ * `fn` over `items`, at most `n` at a time, results in item order. Unlike `mapBounded` a rejection
+ * rejects the whole map, as `Promise.all` would, and stops new items from starting.
+ */
+export async function mapLimit<T, R>(
+  items: readonly T[],
+  n: number,
+  fn: (t: T) => Promise<R>
+): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (next < items.length && !failed) {
+      const i = next++;
+      try {
+        out[i] = await fn(items[i]);
+      } catch (e) {
+        failed = true;
+        throw e;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
+  return out;
+}

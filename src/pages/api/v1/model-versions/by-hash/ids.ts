@@ -9,6 +9,7 @@ import {
 } from '~/server/services/model-visibility.service';
 import { PublicEndpoint } from '~/server/utils/endpoint-helpers';
 import { MODEL_VIEW_SCOPE } from '~/server/auth/route-scopes';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 
 const schema = z
   .array(
@@ -39,6 +40,7 @@ export default PublicEndpoint(
             select: {
               id: true,
               modelId: true,
+              flags: true,
               availability: true,
               model: { select: { poi: true, availability: true, userId: true } },
             },
@@ -68,7 +70,9 @@ export default PublicEndpoint(
           )?.user
         )
     );
-    const visible = matched.filter((entry) => !hidden.has(entry.modelVersionId));
+    const visible = matched.filter(
+      (entry) => !hidden.has(entry.modelVersionId) && !isWeightsLocked(entry.modelVersion.flags)
+    );
     const ids = visible.map((entry) => ({
       modelVersionId: entry.modelVersionId,
       modelId: entry.modelVersion.modelId,

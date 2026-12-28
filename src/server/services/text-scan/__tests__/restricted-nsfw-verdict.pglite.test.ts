@@ -35,9 +35,7 @@ vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
 vi.mock('~/server/services/nsfwLevels.service', () => ({
   updateModelNsfwLevels: mocks.updateModelNsfwLevels,
 }));
-vi.mock('~/server/services/model-version.service', () => ({
-  bustPublicModelResponseCache: vi.fn(async () => undefined),
-}));
+vi.mock('~/server/services/model-version.service', () => ({}));
 vi.mock('~/server/clickhouse/tracker', () => ({
   Tracker: class {
     entityChanges = mocks.entityChanges;

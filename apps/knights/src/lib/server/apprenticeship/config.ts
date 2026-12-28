@@ -1,3 +1,4 @@
+import { KNIGHTS_GAME_SETTINGS as GAME } from '@civitai/shared/new-order';
 import type { StoredSettings } from '../settings/stored';
 
 /** The Acolyte apprenticeship: a continuous graded stream that pays XP and ends in knighthood. */
@@ -13,7 +14,7 @@ export const APPRENTICE = {
   /** A recap offers the rating guide when accuracy is below this after `coachAfter` answers. */
   coachBelow: 0.6,
   coachAfter: 50,
-  /** Every this-many-th item is a yes/no question; the rest are core images, harvested ones only once core runs out. */
+  /** Every this-many-th item is a yes/no question; the rest are image slots (see `findNext`). */
   yesNoEvery: 3,
   /** A smite once this many of the player's last `smiteWindow` answers are wrong; the count starts over after one. */
   smiteWrong: 6,
@@ -26,16 +27,7 @@ export type ApprenticeSettings = {
   smites: boolean;
 };
 
-/**
- * The switch saved on the moderator Config page wins (`stored`); without one, the environment (see `.env.example`):
- * `KNIGHTS_APPRENTICE_SMITES=off` stops the wrong-answer smite.
- */
-export function apprenticeSettings(
-  env: Record<string, string | undefined>,
-  stored: StoredSettings = {}
-): ApprenticeSettings {
-  return {
-    smites:
-      stored.apprenticeSmites ?? env.KNIGHTS_APPRENTICE_SMITES?.trim().toLowerCase() !== 'off',
-  };
+/** The switch saved on the moderator Config page (`stored`), else the default (smites on). */
+export function apprenticeSettings(stored: StoredSettings = {}): ApprenticeSettings {
+  return { smites: stored.apprenticeSmites ?? GAME.apprenticeSmites.default };
 }

@@ -11,8 +11,9 @@ import {
   POST_TAG_LIMIT,
   POST_TITLE_MAX_LENGTH,
 } from '~/server/common/constants';
+import { songDetailsSchema } from '~/server/schema/media.schema';
 import { PostSort } from '~/server/common/enums';
-import { usageLimits } from '~/shared/constants/usage-limits';
+import { POSTS_BUCKET, usageLimits } from '~/shared/constants/usage-limits';
 import { SONG_GENRES, SONG_TAG_MAX_LENGTH } from '~/shared/constants/song-genres';
 import { baseQuerySchema, periodModeSchema } from '~/server/schema/base.schema';
 import { jumpToMonthSchema } from '~/shared/utils/jump-to-month';
@@ -28,8 +29,10 @@ import { isDefined } from '~/utils/type-guards';
 import { commaDelimitedStringArray, numericStringArray } from '~/utils/zod-helpers';
 
 /** The one bucket every post-creating procedure counts against, and the usage-limits read reads. */
-export const POST_CREATE_RATE_LIMIT_KEY = 'post:create';
+export const POST_CREATE_RATE_LIMIT_KEY = POSTS_BUCKET;
 export const postRateLimits = usageLimits('posts.hourly', 'posts.daily');
+/** `post.addSong` and a song sent to `post.addImage` both make the server copy the song. */
+export const SONG_ADDS_RATE_LIMIT_KEY = 'post:addSong';
 
 export type PostsFilterInput = z.infer<typeof postsFilterSchema>;
 export const postsFilterSchema = z.object({
@@ -129,6 +132,16 @@ export const createPostWithImagesSchema = z.object({
     .min(1, 'At least one image must be provided'),
 });
 
+/**
+ * The generator output an upload came from. A song's is checked against its workflow; for other
+ * media it is unverified, and a forged id only ever matches the uploader's own posts.
+ */
+export type GeneratedOutputRef = z.infer<typeof generatedOutputSchema>;
+export const generatedOutputSchema = z.object({
+  workflowId: z.string().max(64),
+  blobId: z.string().max(64),
+});
+
 /** `post.addImage`: the target post is the caller's to name, and the server checks it. */
 export const postAddImageInput = imageInputSchema.extend({
   postId: z.number(),
@@ -140,6 +153,18 @@ export const postAddImageInput = imageInputSchema.extend({
    * the shared image schemas so it can't ride into a Prisma create.
    */
   generationWorkflowId: z.string().optional(),
+  generatedOutput: generatedOutputSchema.optional(),
+});
+
+/** `post.addSong`: a generated song, named by its output; the server copies its audio. */
+export const postAddSongInput = z.object({
+  postId: z.number(),
+  index: imagePositionSchema.optional(),
+  generatedOutput: generatedOutputSchema,
+  meta: imageInputSchema.shape.meta,
+  metadata: songDetailsSchema.optional(),
+  modelVersionId: z.number().nullish(),
+  externalDetailsUrl: z.url().optional(),
 });
 
 export type RemovePostTagInput = z.infer<typeof removePostTagSchema>;
@@ -177,6 +202,7 @@ export const addPostImageSchema = z.object({
   type: z.enum(MediaType).default(MediaType.image),
   metadata: z.object({}).passthrough().optional(),
   generationWorkflowId: z.string().optional(),
+  generatedOutput: generatedOutputSchema.optional(),
   externalDetailsUrl: z.url().optional(),
 });
 
@@ -191,6 +217,8 @@ export const updatePostImageSchema = z.object({
   hideMeta: z.boolean().optional(),
   /** Songs only. An empty title clears it. */
   title: z.string().trim().max(POST_TITLE_MAX_LENGTH).optional(),
+  /** The editor committed a draft's title (blur). A hint: the server decides whether it scans. */
+  scanTitle: z.boolean().optional(),
   /** Songs only. */
   allowRemix: z.boolean().optional(),
 });
@@ -200,6 +228,12 @@ export const setSongGenreSchema = z.object({
   /** The song. */
   id: z.number().int().positive(),
   genre: z.enum(SONG_GENRES),
+});
+
+export type SongGenreOptionsInput = z.infer<typeof songGenreOptionsSchema>;
+export const songGenreOptionsSchema = z.object({
+  /** The song. */
+  id: z.number().int().positive(),
 });
 
 export type AddSongTagInput = z.infer<typeof addSongTagSchema>;
@@ -350,11 +384,19 @@ export const validateBatchScheduleSchema = z.object({
   publishedAts: z.array(z.coerce.date()).max(POST_BATCH_MAX_POSTS),
 });
 
+export const BATCH_SONGS_UNSUPPORTED_MESSAGE = "Songs can't be scheduled in a batch yet.";
 // Only an upload key, like `post.addImage`: a batch is the first server path that writes
 // `Image.url` from the body, and an arbitrary URL would be served as-is.
 export const scheduleBatchImageSchema = addPostImageSchema
   .omit({ postId: true, index: true, modelVersionId: true })
-  .extend({ url: z.string().uuid() });
+  .extend({
+    url: z.string().uuid(),
+    // A song needs its genre before its post is scheduled, which a batch cannot wait for.
+    type: z
+      .enum(MediaType)
+      .default(MediaType.image)
+      .refine((type) => type !== MediaType.audio, BATCH_SONGS_UNSUPPORTED_MESSAGE),
+  });
 
 export const scheduleBatchPostSchema = z.object({
   /** Stable for one post across every attempt to create it, so a retry is recognised. */
@@ -381,6 +423,8 @@ export const scheduleBatchSchema = z.object({
   techniques: z.array(z.number().int().positive()).default([]),
   /** Credited to every image as uploader-asserted (`detected: false`), like a hand-added resource. */
   resourceIds: z.array(z.number().int().positive()).max(MAX_MANUAL_RESOURCES_PER_IMAGE).default([]),
+  /** Hide Prompt on every image, as the post editor's per-image toggle sets it. */
+  hideMeta: z.boolean().default(false),
   posts: z
     .array(scheduleBatchPostSchema)
     .min(1)

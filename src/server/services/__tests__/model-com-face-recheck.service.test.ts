@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Queues from '~/server/redis/queues';
 import type * as NsfwLevels from '~/server/services/nsfwLevels.service';
-import type * as ModelVersionService from '~/server/services/model-version.service';
 import type * as TextScanPreview from '~/server/services/text-scan/preview';
 
 const {
@@ -10,14 +9,12 @@ const {
   mockPreviewComFaceIntent,
   mockPreviewTextScanNsfw,
   mockUpdateModelNsfwLevels,
-  mockBust,
 } = vi.hoisted(() => ({
   mockPreviewTextScanNsfw: vi.fn(),
   mockAddToQueue: vi.fn(),
   mockCheckoutQueue: vi.fn(),
   mockPreviewComFaceIntent: vi.fn(),
   mockUpdateModelNsfwLevels: vi.fn(),
-  mockBust: vi.fn(),
 }));
 
 vi.mock('~/server/redis/queues', async (importOriginal) => ({
@@ -34,10 +31,6 @@ vi.mock('~/server/services/nsfwLevels.service', async (importOriginal) => ({
   ...(await importOriginal<typeof NsfwLevels>()),
   updateModelNsfwLevels: mockUpdateModelNsfwLevels,
 }));
-vi.mock('~/server/services/model-version.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof ModelVersionService>()),
-  bustPublicModelResponseCache: mockBust,
-}));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
@@ -51,6 +44,7 @@ import {
   faceLossRescan,
   processComFaceRechecks,
   queueComFaceRecheck,
+  rescanTextAfterCoverLoss,
   rescanTextAfterFaceLoss,
 } from '~/server/services/model-com-face-recheck.service';
 
@@ -157,7 +151,6 @@ describe('the .com face listing re-check', () => {
       data: expect.objectContaining({ activity: 'removeComFace', entityId: MODEL_ID }),
     });
     expect(mockUpdateModelNsfwLevels).toHaveBeenCalledWith([MODEL_ID]);
-    expect(mockBust).toHaveBeenCalledWith(MODEL_ID);
     expect(counts.removed).toBe(1);
     // Rated as .com shows them: the stored version names and trigger words.
     const text = (mockPreviewTextScanNsfw.mock.calls[0][0] as { fields: { text: string }[] }).fields
@@ -343,7 +336,6 @@ describe('the .com face listing re-check', () => {
     const counts = await processComFaceRechecks(NOW);
 
     expectFaceKept();
-    expect(mockBust).not.toHaveBeenCalled();
     expect(counts.recorded).toBe(1);
     // The check's reason is kept for moderators (`intent` stubs it as 'stub').
     expect(intentLogs()).toEqual([
@@ -580,7 +572,6 @@ describe('the .com face listing re-check', () => {
 
     expect(mockPreviewComFaceIntent).not.toHaveBeenCalled();
     expect(mockUpdateModelNsfwLevels).toHaveBeenCalledWith([MODEL_ID]);
-    expect(mockBust).toHaveBeenCalledWith(MODEL_ID);
   });
 
   it('saves the retry before retiring the fresh edit it read', async () => {
@@ -763,6 +754,45 @@ describe('the text rescan after a face loss', () => {
     });
     faceLossRescan.loadSubmit = (async () => ({ scanEntityInBackground: scan })) as never;
     await expect(rescanTextAfterFaceLoss(MODEL_ID)).resolves.toBeUndefined();
+  });
+});
+
+describe('the text rescan after a .com cover loss', () => {
+  const realLoad = faceLossRescan.loadSubmit;
+  const scan = vi.fn();
+  const lookupFailures = () =>
+    loggingMock.logToAxiom.mock.calls
+      .map((call) => call[0] as Record<string, unknown>)
+      .filter((entry) => entry.message === 'cover-loss text rescan lookup failed');
+  beforeEach(() => {
+    scan.mockReset();
+    faceLossRescan.loadSubmit = (async () => ({ scanEntityInBackground: scan })) as never;
+  });
+  afterEach(() => {
+    faceLossRescan.loadSubmit = realLoad;
+  });
+
+  it('rescans each model the replica lookup returns', async () => {
+    dbMock.dbRead.$queryRaw.mockResolvedValueOnce([{ id: 7 }, { id: 8 }] as never);
+    await rescanTextAfterCoverLoss([107, 108]);
+    expect(scan.mock.calls.map(([arg]) => arg.entityId)).toEqual([7, 8]);
+    expect(dbMock.dbWrite.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('retries a failed replica lookup on the primary, since the job deletes its rows next', async () => {
+    dbMock.dbRead.$queryRaw.mockRejectedValueOnce(new Error('replica down'));
+    dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ id: 7 }] as never);
+    await rescanTextAfterCoverLoss([107]);
+    expect(scan).toHaveBeenCalledWith({ entityType: 'Model', entityId: 7, force: true });
+    expect(lookupFailures()).toEqual([]);
+  });
+
+  it('never throws when both lookups fail, and logs the image ids for a manual re-run', async () => {
+    dbMock.dbRead.$queryRaw.mockRejectedValueOnce(new Error('replica down'));
+    dbMock.dbWrite.$queryRaw.mockRejectedValueOnce(new Error('primary down'));
+    await expect(rescanTextAfterCoverLoss([107, 108])).resolves.toBeUndefined();
+    expect(scan).not.toHaveBeenCalled();
+    expect(lookupFailures()).toEqual([expect.objectContaining({ imageIds: [107, 108] })]);
   });
 });
 

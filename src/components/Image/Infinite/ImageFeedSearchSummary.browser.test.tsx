@@ -1,11 +1,15 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import type { ReactElement } from 'react';
 import Router from 'next/router';
 import type * as Filters from '~/providers/FiltersProvider';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { ImageFeedSearchSummary } from '~/components/Image/Infinite/ImageFeedSearchSummary';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
-import { renderWithProviders } from '../../../../test/component-setup';
+import { renderWithProviders as renderBase } from '../../../../test/component-setup';
+import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 
 const setImageFilters = vi.hoisted(() => vi.fn());
 const saved = vi.hoisted(() => ({ images: {} as Record<string, unknown> }));
@@ -25,6 +29,17 @@ const router = Router as unknown as {
   replace: ReturnType<typeof vi.fn>;
   push: ReturnType<typeof vi.fn>;
 };
+
+// The summary reads `useFeatureFlags()` (#11704: `imageSearchResources`), which throws outside
+// FeatureFlagsProvider; the shared renderWithProviders does not mount it. Every case renders inside
+// the real provider with no flags (as CrucibleStartingImagesFields' test mounts it): resource search
+// off, the default ignoredWhileSearching takes, so the chips this suite asserts are unchanged.
+const renderWithProviders = (ui: ReactElement) =>
+  renderBase(
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <FeatureFlagsProvider flags={{} as FeatureAccess}>{ui}</FeatureFlagsProvider>
+    </ScriptedTrpcNetwork>
+  );
 
 // Base model came in on the URL; the period is the viewer's saved feed filter.
 const renderSummary = () =>
@@ -186,5 +201,43 @@ describe('ImageFeedSearchSummary', () => {
     await removeChip('Illustrious');
     expect(router.replace.mock.calls.at(-1)?.[0].query).toEqual({ query: 'red dragon' });
     expect(setImageFilters).toHaveBeenCalledWith({ baseModels: [] });
+  });
+});
+
+describe('the dropped image, refused', () => {
+  const upload = {
+    id: 1,
+    userId: 990000001,
+    fileName: 'fox.png',
+    previewUrl: 'blob:fox',
+    step: 'ready' as const,
+    uploadId: 'u1',
+    url: 'https://orchestration.civitai.com/v2/consumer/blobs/b1',
+  };
+  const renderRefused = (uploadRefusal?: { code: string; nsfwLevel?: number }) =>
+    renderWithProviders(
+      <ImageFeedSearchSummary
+        query=""
+        upload={upload}
+        uploadError="refused"
+        uploadRefusal={uploadRefusal}
+        filters={{}}
+        failed={false}
+        onRetry={vi.fn()}
+      />
+    );
+
+  test("names the level when the viewer's filters leave it out", async () => {
+    renderRefused({ code: 'refused_upload_level', nsfwLevel: 1 });
+    await expect
+      .element(page.getByText('This image is rated PG. Add PG to your filters to search with it.'))
+      .toBeVisible();
+    await expect.element(page.getByText(/kept for about 30 days/)).toBeVisible();
+  });
+
+  test('gives no reason for any other refusal', async () => {
+    renderRefused();
+    await expect.element(page.getByText("This image can't be used for search.")).toBeVisible();
+    expect(page.getByText(/rated/).query()).toBeNull();
   });
 });

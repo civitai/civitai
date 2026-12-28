@@ -37,7 +37,7 @@ export const load: PageServerLoad = async ({ params, locals }) => {
     readBrake(),
     isBatchRunning(params.batchId),
     withCaseData(async () => ({
-      counts: await batchCounts(params.batchId),
+      counts: await batchCounts(params.batchId, { pii: canPii }),
       // Recipients and bodies are personal data: shown only with cases.pii, and each read is recorded.
       // The page polls ./counts while a send runs, so this runs once per visit, not once per poll.
       preview: canPii ? await batchPreview(params.batchId, { actorId: locals.user.id }) : null,

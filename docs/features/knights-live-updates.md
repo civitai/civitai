@@ -9,7 +9,7 @@ and the page reads its data again after each vote.
 
 - `SIGNALS_ENDPOINT` (server: sends signals, mints access tokens) and `PUBLIC_SIGNALS_ENDPOINT` (browser: the hub) must both be
   set.
-- The `signalsDisabled` kill switch on the moderator app's Config page (else `KNIGHTS_SIGNALS_DISABLED`) turns it off within
+- The `signalsDisabled` kill switch on the moderator app's Config page turns it off within
   30 seconds without a deploy: `/api/signals-token` then answers null, so pages stop connecting, and nothing is sent.
 
 ## Queue drops

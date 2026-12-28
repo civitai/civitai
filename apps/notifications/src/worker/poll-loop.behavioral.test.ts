@@ -16,7 +16,8 @@ const h = vi.hoisted(() => {
     pendingRows: any[];
     // When set, the batch-claim answers per claim SQL instead of always returning pendingRows.
     claim: ((sql: string) => object[]) | null;
-  } = { connectClient: null, connectError: null, pendingRows: [], claim: null };
+    mainError: Error | null;
+  } = { connectClient: null, connectError: null, pendingRows: [], claim: null, mainError: null };
   return { state };
 });
 
@@ -35,7 +36,12 @@ vi.mock('../lib/server/clients/db', () => ({
     idleCount: 0,
   }),
   notifDbRead: () => ({}),
-  mainDbRead: () => ({}),
+  mainDbRead: () => ({
+    cancellableQuery: async () => {
+      if (h.state.mainError) throw h.state.mainError;
+      return { result: async () => [] };
+    },
+  }),
 }));
 
 vi.mock('../lib/server/clients/axiom', () => ({
@@ -152,6 +158,7 @@ beforeEach(() => {
   h.state.connectError = null;
   h.state.pendingRows = [];
   h.state.claim = null;
+  h.state.mainError = null;
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => ({ ok: true } as any))
@@ -382,6 +389,22 @@ describe('create (transaction wrapper)', () => {
     // handleDebounce fingerprint: an UPDATE "Notification" and a reschedule UPDATE "PendingNotification".
     expect(client.calls.some((s: string) => keyFor(s) === 'notifUpdate')).toBe(true);
     expect(client.calls.some((s: string) => keyFor(s) === 'pendingUpdate')).toBe(true);
+  });
+
+  it('leaves a debounced row claimed, without opening a transaction, when the opt-out read fails', async () => {
+    h.state.mainError = Object.assign(new Error('main down'), { code: '42501' });
+    const connect = vi.fn();
+    h.state.connectClient = { query: connect };
+
+    const ret = await create({
+      ...baseRow,
+      debounceSeconds: 60,
+      lastTriggered: '2026-01-01T00:05:00.000Z',
+      nextSendAt: '2026-01-01T00:05:30.000Z',
+    } as any);
+
+    expect(ret).toBeUndefined();
+    expect(connect).not.toHaveBeenCalled();
   });
 
   it('ROLLBACK and returns undefined when a handler throws (never leaks the error)', async () => {

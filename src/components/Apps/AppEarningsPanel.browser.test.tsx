@@ -24,17 +24,17 @@ const FEES = {
       settled: { count: 2, feeBuzz: 12, byBuzzType: { blue: 4, yellow: 8 } },
     },
   ],
-  recent: [
+  daily: [
     {
-      id: 'bafa_1',
-      appBlockId: 'ab_1',
-      feeBuzz: 8,
-      buzzType: 'yellow',
-      status: 'settled',
-      accruedAt: new Date('2026-11-09T10:00:00Z'),
-      settledAt: new Date('2026-11-10T02:30:00Z'),
+      day: '2026-11-09',
+      count: 4,
+      feeBuzz: 15,
+      pendingBuzz: 3,
+      paidBuzz: 12,
+      byBuzzType: { blue: 4, yellow: 11 },
     },
   ],
+  recent: [],
 };
 const GOODS = {
   sales: {
@@ -46,6 +46,7 @@ const GOODS = {
     blueGrossBuzz: 0,
   },
   refunded: { count: 0, grossBuzz: 0 },
+  byApp: [{ appBlockId: 'ab_1', count: 1, shareBuzz: 7 }],
 };
 
 function ok(over: Partial<Extract<AppEarningsResult, { ok: true }>> = {}): AppEarningsResult {
@@ -70,10 +71,11 @@ describe('AppEarningsPanelView', () => {
     await expect.element(page.getByTestId('author-fees-pending-buzz')).toHaveTextContent(/^3$/);
     await expect.element(page.getByTestId('author-fees-paid-buzz')).toHaveTextContent(/^12$/);
     await expect.element(page.getByTestId('goods-share-buzz')).toHaveTextContent(/^7$/);
-    // One app: no per-app list, and the recent table has no App column.
-    expect(page.getByTestId('author-fees-by-app').elements()).toHaveLength(0);
-    const header = page.getByTestId('author-fees-recent').getByRole('row').elements()[0];
-    expect(header.textContent).toBe('DateFeeBuzz typeStatus');
+    // One app: no per-app cards, and the history is one row per day.
+    expect(page.getByTestId('revenue-apps').elements()).toHaveLength(0);
+    await expect
+      .element(page.getByTestId('author-fees-day-2026-11-09-buzz'))
+      .toHaveTextContent(/^15$/);
   });
 
   test('does NOT render the card-purchase share, even if the payload carries it', async () => {
@@ -99,12 +101,14 @@ describe('AppEarningsPanelView', () => {
       accrued: { count: 0, feeBuzz: 0, byBuzzType: {} },
       settled: { count: 0, feeBuzz: 0, byBuzzType: {} },
       byApp: [],
+      daily: [],
       recent: [],
       paidWindowDays: 90,
     };
     const noGoods = {
       sales: { ...GOODS.sales, count: 0, grossBuzz: 0, shareBuzz: 0, grossUsdCents: 0 },
       refunded: { count: 0, grossBuzz: 0 },
+      byApp: [],
     };
     renderWithProviders(
       <AppEarningsPanelView data={ok({ role: 'editor', authorFees: zero, goods: noGoods })} />
@@ -117,7 +121,13 @@ describe('AppEarningsPanelView', () => {
       .toBeInTheDocument();
     expect(page.getByText(/attributed to you/).elements()).toHaveLength(0);
     // An empty window is not "never earned": the note says which period was read.
-    await expect.element(page.getByTestId('author-fees-window')).toHaveTextContent(/^Last 90 days/);
+    // An empty window is not "never earned": the tile's ⓘ says which period was read.
+    await expect.element(page.getByTestId('author-fees-tile')).toBeInTheDocument();
+    const icon = page.getByTestId('author-fees-tile').element().querySelector('svg');
+    await page.elementLocator(icon as Element).hover();
+    await expect
+      .element(page.getByText(/^Paid fees are checked for the last 90 days/))
+      .toBeInTheDocument();
   });
 
   test('an older API payload without authorFees/goods says could-not-load, never zero', async () => {
@@ -164,7 +174,7 @@ describe('AppEarningsPanelView', () => {
         await expect.element(alert).toHaveTextContent(earningsUnavailableMessage(reason));
         // The commit proof above makes this absence an observation, not a race.
         expect(page.getByTestId('apps-earnings-panel').elements()).toHaveLength(0);
-        expect(page.getByTestId('author-fees-card').elements()).toHaveLength(0);
+        expect(page.getByTestId('revenue-headline').elements()).toHaveLength(0);
       });
     }
 

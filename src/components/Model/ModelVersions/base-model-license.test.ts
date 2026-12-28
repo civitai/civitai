@@ -2,8 +2,12 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MantineProvider } from '@mantine/core';
 import { describe, expect, it } from 'vitest';
-import { BaseModelLicense } from '~/components/Model/ModelVersions/BaseModelLicense';
-import { baseModelLicenses, getDisplayedBaseModelLicense } from '~/server/common/constants';
+import {
+  BaseModelLicense,
+  LicenseUsageTerms,
+} from '~/components/Model/ModelVersions/BaseModelLicense';
+import { getBaseModelLicence } from '@civitai/shared/basemodel2';
+import { getDisplayedBaseModelLicense } from '~/server/common/constants';
 
 const H3_PUBLIC = 'MiniMax H3 Community License Agreement';
 const ON_CIVITAI = 'On Civitai (generation, training, sharing LoRAs):';
@@ -48,7 +52,7 @@ describe('base-model license shown on the model page', () => {
     it('states the public licence for downloaded weights, linked', () => {
       expect(scoped(html, 'Downloaded weights:')).toEqual({
         text: H3_PUBLIC,
-        href: baseModelLicenses['MiniMax H3']!.url,
+        href: getBaseModelLicence('MiniMax H3')!.url,
       });
     });
 
@@ -59,17 +63,17 @@ describe('base-model license shown on the model page', () => {
     it('keeps the territory caveat in place of the notice the two lines replace', () => {
       const notice = getDisplayedBaseModelLicense('MiniMax H3')?.notice ?? '';
       expect(notice).toContain('excludes the European Union');
-      expect(notice).not.toBe(baseModelLicenses['MiniMax H3']!.notice);
+      expect(notice).not.toBe(getBaseModelLicence('MiniMax H3')!.notice);
     });
   });
 
   it('shows the public licence unchanged for a base model it does not cover', () => {
     const html = render('Flux.1 D');
     expect(inlineLicense(html)).toBe('FLUX.1 [dev] Non-Commercial License');
-    expect(html).toContain(`href="${baseModelLicenses['Flux.1 D']!.url}"`);
+    expect(html).toContain(`href="${getBaseModelLicence('Flux.1 D')!.url}"`);
     expect(html).not.toContain('Downloaded weights:');
     expect(getDisplayedBaseModelLicense('Flux.1 D')?.notice).toBe(
-      baseModelLicenses['Flux.1 D']!.notice
+      getBaseModelLicence('Flux.1 D')!.notice
     );
   });
 
@@ -78,5 +82,31 @@ describe('base-model license shown on the model page', () => {
     const html = render('Other');
     expect(html).toContain('License:');
     expect(inlineLicense(html)).toBeUndefined();
+  });
+
+  it.each(['Fibo 2.0', 'Fibo 2.0 Turbo'])(
+    'links the licence and ToS 8.10 that using %s binds the user to',
+    (baseModel) => {
+      const parts = getDisplayedBaseModelLicense(baseModel)?.usageTerms ?? [];
+      const html = renderToStaticMarkup(
+        createElement(MantineProvider, null, createElement(LicenseUsageTerms, { parts }))
+      );
+      const text = html.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, '');
+      expect(text).toBe(
+        'Using FIBO 2.0 means you agree to the FIBO 2.0 Platform License and Section 8.10 of our Terms.'
+      );
+      const links = [...html.matchAll(/<a[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m) => [
+        m[1],
+        m[2],
+      ]);
+      expect(links).toEqual([
+        ['/content/licenses/fibo-2-platform-license', 'FIBO 2.0 Platform License'],
+        ['/content/tos#tos-bria-fibo', 'Section 8.10 of our Terms'],
+      ]);
+    }
+  );
+
+  it('shows no usage terms for a base model whose licence has none', () => {
+    expect(getDisplayedBaseModelLicense('Flux.1 D')?.usageTerms).toBeUndefined();
   });
 });

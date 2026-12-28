@@ -9,18 +9,29 @@
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { cardRemovals } from '$lib/music/song-tos';
   import { removedCovers } from '$lib/music/removed-covers';
+  import {
+    CLEAR_MINOR_PLAIN_LABEL,
+    MINOR_CLEARS_CLASS,
+    offersClearMinor,
+    minorPlainAcceptClass,
+    minorPlainAcceptLabel,
+  } from '$lib/minor-verdict';
 
   let {
     item,
     reportId,
     minorQueue = false,
+    level,
+    onrated,
     reported = false,
     dismissFlag = false,
+    dismissFromQueue = false,
     verdict,
     selected,
     submit,
   }: {
-    /** `version` comes with a review-queue item, the only kind `dismissFlag` is shown for.
+    /** `version` comes with a review-queue item, the only kind `dismissFlag` and `dismissFromQueue`
+     *  are shown for.
      *  `needsReview`, when the queue shows it, is posted with Accept so a flag changed since is refused. */
     item: {
       id: number;
@@ -32,19 +43,26 @@
       needsReview?: string | null;
       /** A song's cover, while there is one to remove: "Remove cover" beside "Remove song". */
       songCoverId?: number | null;
+      /** The server refuses a plain Accept here, so only the explicit clear is offered. */
+      ownerSelfFlagged?: boolean;
     };
     /** Couples the report's status to the verdict: accept → Unactioned, block → Actioned. It is also
      *  the card's selection key on the reported queue, where cards key by report rather than image. */
     reportId?: number;
-    /** The minor queue's extra button. Plain Accept keeps the flag for SFW and auto-clears it for R+,
-     *  which is decided server-side. */
+    /** The minor queue's extra button. Plain Accept sets the flag below R and auto-clears it for R+,
+     *  which is decided server-side, except on an owner's own flag (`ownerSelfFlagged`). */
     minorQueue?: boolean;
+    /** The image's rating as this page last set it, when that may differ from `item.nsfwLevel`. */
+    level?: number;
+    onrated?: (level: number | null) => void;
     /** Which queue this is. Not inferred from `reportId`: they agree only by accident today, and a
      *  second report-carrying call site would then label the same gesture two different ways. */
     reported?: boolean;
     /** The image is removed and only its review flag is left (`isFlagOnlyRemaining`), so clearing
      *  the flag is the only verdict offered. */
     dismissFlag?: boolean;
+    /** The PoI queue's "Dismiss": published with the flag, rating and review tags kept. */
+    dismissFromQueue?: boolean;
     verdict: string | undefined;
     selected: SvelteSet<string | number>;
     submit: SubmitFunction;
@@ -53,6 +71,21 @@
   const button = 'rounded border px-2 py-0.5 text-xs font-semibold transition';
 
   const acceptLabel = $derived(reported ? 'Unaction' : 'Accept');
+  const plainAcceptLabel = $derived(
+    minorQueue ? minorPlainAcceptLabel(level ?? item.nsfwLevel, item.minor) : acceptLabel
+  );
+
+  const plainAcceptClass = $derived(
+    minorQueue
+      ? minorPlainAcceptClass([level ?? item.nsfwLevel])
+      : 'border-teal-600/40 text-teal-400 hover:bg-teal-500/10'
+  );
+
+  const showClearMinor = $derived(
+    // `ownerSelfFlagged` is only true for an R+ image at load, so a card re-rated up to R+ here
+    // is judged by its loaded rating too.
+    minorQueue && offersClearMinor([item.nsfwLevel, level ?? item.nsfwLevel], !!item.ownerSelfFlagged)
+  );
 
   const removals = $derived(cardRemovals(item, reportId));
 
@@ -82,6 +115,7 @@
     poi={item.poi}
     rating={!dismissFlag}
     flags={offersImageFlags(item)}
+    {onrated}
   />
   <!-- Dismiss is per card only, so it stays on the card even while the card is selected. -->
   {#if dismissFlag}
@@ -100,27 +134,42 @@
     </span>
   {:else}
     <div class="flex flex-wrap gap-1.5">
-      <form method="POST" action="?/accept" use:enhance={submit}>
-        <input type="hidden" name="imageId" value={item.id} />
-        {#if item.needsReview !== undefined}<input type="hidden" name="needsReview" value={item.needsReview ?? ''} />{/if}
-        {#if reportId}<input type="hidden" name="reportId" value={reportId} />{/if}
-        <button
-          type="submit"
-          class="{button} border-teal-600/40 text-teal-400 hover:bg-teal-500/10"
-        >
-          {acceptLabel}
-        </button>
-      </form>
-      {#if minorQueue}
+      {#if !(minorQueue && item.ownerSelfFlagged)}
+        <form method="POST" action="?/accept" use:enhance={submit}>
+          <input type="hidden" name="imageId" value={item.id} />
+          {#if item.needsReview !== undefined}<input type="hidden" name="needsReview" value={item.needsReview ?? ''} />{/if}
+          {#if reportId}<input type="hidden" name="reportId" value={reportId} />{/if}
+          <button
+            type="submit"
+            class="{button} {plainAcceptClass}"
+          >
+            {plainAcceptLabel}
+          </button>
+        </form>
+      {/if}
+      {#if showClearMinor}
         <form method="POST" action="?/accept" use:enhance={submit}>
           <input type="hidden" name="imageId" value={item.id} />
           {#if item.needsReview !== undefined}<input type="hidden" name="needsReview" value={item.needsReview ?? ''} />{/if}
           <input type="hidden" name="removeMinorFlag" value="true" />
           <button
             type="submit"
-            class="{button} border-cyan-600/40 text-cyan-400 hover:bg-cyan-500/10"
+            class="{button} {MINOR_CLEARS_CLASS}"
           >
-            Accept + clear minor
+            {CLEAR_MINOR_PLAIN_LABEL}
+          </button>
+        </form>
+      {/if}
+      {#if dismissFromQueue}
+        <form method="POST" action="?/dismissFromQueue" use:enhance={submit}>
+          <input type="hidden" name="imageId" value={item.id} />
+          <input type="hidden" name="version" value={item.version} />
+          <button
+            type="submit"
+            title="Publish it with the PoI flag, rating and tags kept: users with PoI content off still never see it"
+            class="{button} border-border text-dark-2 hover:bg-muted hover:text-foreground"
+          >
+            Dismiss
           </button>
         </form>
       {/if}

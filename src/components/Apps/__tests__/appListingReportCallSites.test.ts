@@ -49,9 +49,9 @@ const SRC = path.resolve(__dirname, '../../..');
 const MODAL_MODULE = 'components/Apps/ReportListingModal.tsx';
 
 /**
- * Every PRODUCTION site that mounts `ReportListingModal`. One today: the SHARED `⋮`
- * overflow menu, which both live store surfaces (the card and the listing detail body)
- * render. Adding a second report surface means adding it here — that is the point, not
+ * Every PRODUCTION site that mounts `ReportListingModal`: the SHARED `⋮` overflow menu,
+ * which both live store surfaces (the card and the listing detail body) render, and the
+ * running app's chrome. Adding a second report surface means adding it here — that is the point, not
  * an inconvenience.
  *
  * 🔴 IT USED TO BE `AppListingDetailBody.tsx`. The menu was extracted so the card could
@@ -59,7 +59,12 @@ const MODAL_MODULE = 'components/Apps/ReportListingModal.tsx';
  * the ledger working: an extraction that silently dropped the wiring would have shown up
  * here as a SHRINK.
  */
-const MODAL_MOUNT_SITES = ['components/Apps/AppListingActionsMenu.tsx'] as const;
+const MODAL_MOUNT_SITES = [
+  // The running app's chrome: its bar button and the modal live in one component, so the
+  // `{...report.modalProps}` spread wires the same spent state as the store menu.
+  'components/AppBlocks/ChromeReportEntry.tsx',
+  'components/Apps/AppListingActionsMenu.tsx',
+] as const;
 
 /**
  * Every PRODUCTION site that renders the report TRIGGER, identified by the stable
@@ -182,7 +187,11 @@ describe('report affordance call-site ledger', () => {
     // A reassuring zero from a scanner nobody has watched find something is
     // indistinguishable from a scanner wired to nothing.
     expect(scanned.length).toBeGreaterThan(500);
-    expect(scanned.some((f) => f.file === MODAL_MOUNT_SITES[0])).toBe(true);
+    for (const site of MODAL_MOUNT_SITES)
+      expect(
+        scanned.some((f) => f.file === site),
+        site
+      ).toBe(true);
     expect(scanned.flatMap((f) => f.mounts).length).toBeGreaterThan(0);
     expect(scanned.flatMap((f) => f.triggers).length).toBeGreaterThan(0);
   });

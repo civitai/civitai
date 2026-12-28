@@ -30,7 +30,11 @@ const trainingRun = {
       },
       output: {
         epochs: [
-          { epochNumber: 1, model: { id: 'weights-key', url: 'https://x/m', available: true } },
+          {
+            epochNumber: 1,
+            model: { id: 'weights-key', url: 'https://x/m', available: true },
+            samples: [{ id: 'smp-1.png', url: `${BLOB}smp-1.png?sig=1`, available: true }],
+          },
         ],
       },
     },
@@ -108,6 +112,11 @@ describe('GET /api/dataset-blob', () => {
     expect((await get('air=ds-1.png&workflowId=wf-1')).headers.get('x-nsfw-level')).toBe('x');
   });
 
+  it("serves one of the run's own sample images, for the samples zip", async () => {
+    const air = encodeURIComponent(`${BLOB}smp-1.png?sig=1`);
+    expect(await (await get(`air=${air}&workflowId=wf-1`)).text()).toBe('bytes');
+  });
+
   it("serves an image edit's starting image, for the edit-pair picker", async () => {
     const air = encodeURIComponent(`${BLOB}start-1.png?sig=1`);
     expect(await (await get(`air=${air}&workflowId=gen-1`)).text()).toBe('bytes');
@@ -123,6 +132,18 @@ describe('GET /api/dataset-blob', () => {
       `air=${encodeURIComponent(`${BLOB}weights-key.safetensors`)}&workflowId=gen-1`,
     ],
     ['a run the caller cannot read', 'air=ds-1.png&workflowId=someone-else'],
+    [
+      "a sample of a run the caller cannot read (another user's run)",
+      `air=${encodeURIComponent(`${BLOB}smp-1.png?sig=1`)}&workflowId=someone-else`,
+    ],
+    [
+      'a sample blob that is not in the named run',
+      `air=${encodeURIComponent(`${BLOB}smp-9.png`)}&workflowId=wf-1`,
+    ],
+    [
+      "another run's sample named against an image edit",
+      `air=${encodeURIComponent(`${BLOB}smp-1.png?sig=1`)}&workflowId=gen-1`,
+    ],
     [
       "an input of a workflow that isn't an image edit",
       `air=${encodeURIComponent(`${BLOB}start-1.png?sig=1`)}&workflowId=gen-2`,
@@ -158,6 +179,25 @@ describe('GET /api/dataset-blob', () => {
     expect(getWorkflow).toHaveBeenCalledTimes(1);
   });
 
+  it('serves a sample from an epoch that landed after the cached read of the run', async () => {
+    const before = { ...trainingRun, steps: [{ ...trainingRun.steps[0], output: { epochs: [] } }] };
+    getWorkflow.mockResolvedValueOnce({ data: before });
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(1_000_000);
+      expect(await (await get('air=ds-1.png&workflowId=wf-1', 907)).text()).toBe('bytes');
+      const air = encodeURIComponent(`${BLOB}smp-1.png?sig=1`);
+      // Inside the miss window the cached read answers: unknown ids can't each cost an upstream read.
+      expect(await status(() => get(`air=${air}&workflowId=wf-1`, 907))).toBe(404);
+      expect(getWorkflow).toHaveBeenCalledTimes(1);
+      now.mockReturnValue(1_006_000);
+      expect(await (await get(`air=${air}&workflowId=wf-1`, 907)).text()).toBe('bytes');
+      expect(getWorkflow).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('reads the run again after a failed read', async () => {
     getWorkflow.mockResolvedValueOnce({ data: undefined, error: { status: 503 } });
     expect(await status(() => get('air=ds-1.png&workflowId=wf-1', 904))).toBe(502);
@@ -165,7 +205,10 @@ describe('GET /api/dataset-blob', () => {
   });
 
   it('reads the run again after an empty answer', async () => {
-    getWorkflow.mockResolvedValueOnce({ data: { ...trainingRun, steps: [] } });
+    // Empty for the cached read and for the miss's fresh read.
+    getWorkflow
+      .mockResolvedValueOnce({ data: { ...trainingRun, steps: [] } })
+      .mockResolvedValueOnce({ data: { ...trainingRun, steps: [] } });
     expect(await status(() => get('air=ds-1.png&workflowId=wf-1', 905))).toBe(404);
     expect(await (await get('air=ds-1.png&workflowId=wf-1', 905)).text()).toBe('bytes');
   });

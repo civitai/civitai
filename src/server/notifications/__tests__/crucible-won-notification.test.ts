@@ -116,6 +116,14 @@ describe('crucible notifications without a name', () => {
     expect(msg!.url).toBe('/crucibles/7');
   });
 
+  // Pins docs/features/crucible.md § "Judging is blind while a crucible runs".
+  it('never names the entrant of a new entry', () => {
+    const msg = crucibleNotifications['crucible-entry-submitted'].prepareMessage({
+      details: { crucibleId: 7, crucibleName: 'Neon', entrantUsername: 'kai' },
+    } as never);
+    expect(msg!.message).toBe('A new entry was submitted to your crucible "Neon"');
+  });
+
   it('quotes the name when there is one', () => {
     const msg = crucibleNotifications['crucible-ended'].prepareMessage({
       details: { crucibleId: 7, crucibleName: 'Neon', totalEntries: 3, prizePool: 900 },

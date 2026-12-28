@@ -1,9 +1,12 @@
-import { createHash } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { Readable, Transform } from 'stream';
 import type { ReadableStream as NodeReadableStream } from 'stream/web';
 import type { EvidenceRole } from '~/server/services/generator-evidence/evidence-refs';
+import { EVIDENCE_MEDIA_TYPES } from '~/server/services/generator-evidence/evidence-meta';
 import type { OrchestratorConfig } from '~/server/services/generator-evidence/orchestrator-evidence';
 import {
+  copyManagerBlob,
+  describeManagerBlob,
   fetchBlobContent,
   probeBlob,
   refreshBlob,
@@ -48,6 +51,8 @@ export type StoredEvidenceBlob = {
   derivedOutputIds?: string[];
   /** For an output: the orchestrator job that produced it. */
   orchestratorJobId?: string;
+  /** Only a preserve run's manifest names this file for the workflow, so it is never fetched. */
+  fromManifest?: true;
 };
 
 export type EvidenceStore = {
@@ -56,12 +61,35 @@ export type EvidenceStore = {
   upload(key: string, body: Readable, contentType: string): Promise<void>;
   head(key: string): Promise<{ bytes: number } | null>;
   sha256(key: string): Promise<string>;
+  /** A short-lived url that takes one upload of exactly `bytes` bytes of `contentType` to `key`. */
+  presignPut?(key: string, bytes: number, contentType: string): Promise<string>;
 };
+
+export type PreserveBlobDeps = {
+  config: OrchestratorConfig;
+  store: EvidenceStore;
+  now?: () => Date;
+  /** Whether a withheld blob is copied by the orchestrator itself. Absent: it is not. */
+  copyWithheld?: () => Promise<boolean>;
+  /**
+   * Told of every copy the orchestrator was asked to make: how it ended and the key it was signed to
+   * write, so a copy that landed but was not verified can still be found.
+   */
+  onWithheldCopy?: (copy: WithheldCopy) => void;
+};
+
+export type WithheldCopy = { blobId: string; status: EvidenceStatus; evidenceKey: string };
 
 export const MAX_EVIDENCE_BYTES = 256 * 1024 * 1024;
 
 export const evidenceKeyFor = (userId: number, jobKey: string, blobId: string) =>
   `generator-evidence/${userId}/${jobKey}/${blobId}`;
+
+/**
+ * Where the orchestrator puts its copy. Its request path is logged on its side, so the key carries
+ * nothing about the file, the user, the job or the report.
+ */
+export const opaqueEvidenceKey = () => randomBytes(16).toString('hex');
 
 function hashing(limit: number) {
   const hash = createHash('sha256');
@@ -79,11 +107,12 @@ function hashing(limit: number) {
 
 /**
  * Copies one blob's original bytes into the evidence store, hashing them on the way, and reads the copy
- * back before calling it preserved. A withheld blob is never copied: it is recorded as unreadable and
- * its lifetime restarted, so it is still there when a read that can reach it exists.
+ * back before calling it preserved. A withheld blob cannot be read from here. With `copyWithheld` on,
+ * the orchestrator copies it to a presigned upload and the copy is read back the same way; otherwise
+ * it is recorded as unreadable. Its lifetime is restarted unless it was preserved or is gone.
  */
 export async function preserveBlob(
-  deps: { config: OrchestratorConfig; store: EvidenceStore; now?: () => Date },
+  deps: PreserveBlobDeps,
   input: {
     userId: number;
     jobKey: string;
@@ -100,13 +129,88 @@ export async function preserveBlob(
     role: input.role,
     ...(input.stepName && { stepName: input.stepName }),
   };
+  const refreshed = async () =>
+    (await refreshBlob(deps.config, input.blobId).catch(() => false))
+      ? { refreshedAt: now().toISOString() }
+      : {};
   const blocked = async (reason?: string): Promise<StoredEvidenceBlob> => {
-    const refreshed = await refreshBlob(deps.config, input.blobId).catch(() => false);
+    const blockedReason = reason ?? input.blockedReason ?? 'withheld';
+    if (deps.copyWithheld && (await deps.copyWithheld().catch(() => false)))
+      return copyWithheld(blockedReason);
+    return { ...base, status: 'blocked-unreadable', blockedReason, ...(await refreshed()) };
+  };
+
+  /**
+   * Preserved only when the size the orchestrator described, the size and sha256 it says it sent, and
+   * the size and sha256 the store reads back all agree.
+   */
+  const copyWithheld = async (blockedReason: string): Promise<StoredEvidenceBlob> => {
+    const unavailable = async (reason: string): Promise<StoredEvidenceBlob> => ({
+      ...base,
+      status: 'unavailable',
+      reason,
+      blockedReason,
+      ...(await refreshed()),
+    });
+    const gone: StoredEvidenceBlob = {
+      ...base,
+      status: 'gone',
+      reason: 'not found at the orchestrator',
+      blockedReason,
+    };
+
+    const described = await describeManagerBlob(deps.config, input.blobId).catch(() => undefined);
+    if (described === null) return gone;
+    if (!described) return unavailable('the orchestrator did not describe the file');
+    const { bytes, contentType } = described;
+    if (!bytes) return unavailable('the orchestrator holds no size for the file');
+    if (bytes > MAX_EVIDENCE_BYTES) return unavailable('too large to preserve');
+    if (!contentType || !EVIDENCE_MEDIA_TYPES.has(contentType))
+      return unavailable(`not media (${contentType || 'none'})`);
+    if (!deps.store.presignPut) return unavailable('the evidence store cannot take a copy');
+
+    const evidenceKey = opaqueEvidenceKey();
+    const url = await deps.store.presignPut(evidenceKey, bytes, contentType).catch(() => null);
+    if (!url) return unavailable('the evidence store did not sign the copy');
+    const result = await copyAndVerify(
+      evidenceKey,
+      url,
+      { bytes, contentType },
+      blockedReason,
+      gone,
+      unavailable
+    );
+    deps.onWithheldCopy?.({ blobId: input.blobId, status: result.status, evidenceKey });
+    return result;
+  };
+
+  const copyAndVerify = async (
+    evidenceKey: string,
+    url: string,
+    { bytes, contentType }: { bytes: number; contentType: string },
+    blockedReason: string,
+    gone: StoredEvidenceBlob,
+    unavailable: (reason: string) => Promise<StoredEvidenceBlob>
+  ): Promise<StoredEvidenceBlob> => {
+    const copy = await copyManagerBlob(deps.config, input.blobId, { url, bytes });
+    if (!copy.ok) return copy.gone ? gone : unavailable(copy.reason);
+
+    const head = await deps.store.head(evidenceKey).catch(() => null);
+    const stored = head ? await deps.store.sha256(evidenceKey).catch(() => null) : null;
+    if (!head || copy.bytes !== bytes || head.bytes !== bytes || stored !== copy.sha256)
+      return unavailable('the stored copy did not read back the same');
+
     return {
       ...base,
-      status: 'blocked-unreadable',
-      blockedReason: reason ?? input.blockedReason ?? 'withheld',
-      ...(refreshed && { refreshedAt: now().toISOString() }),
+      status: 'preserved',
+      blockedReason: copy.blockedReason ?? blockedReason,
+      evidenceKey,
+      sha256: copy.sha256,
+      bytes,
+      // The type the upload was signed for, which the store enforces, not the one the orchestrator reports.
+      contentType,
+      preservedAt: now().toISOString(),
+      preservedById: input.moderatorId,
     };
   };
 

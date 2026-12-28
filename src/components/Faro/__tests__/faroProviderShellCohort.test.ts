@@ -93,6 +93,7 @@ async function mountProvider() {
         region: 'US',
         shell: !!shellStatus,
         signedIn: true,
+        deferredSsr: 'none',
       });
       root?.render(
         shellStatus

@@ -15,7 +15,13 @@ import {
   getPendingPromotions,
   getPromotionHostsForPost,
 } from '~/server/services/promotion.service';
-import { guardedProcedure, middleware, protectedProcedure, router } from '~/server/trpc';
+import {
+  guardedProcedure,
+  middleware,
+  protectedProcedure,
+  router,
+  refuseImpersonatedMoney,
+} from '~/server/trpc';
 import { domainSpendType } from '~/server/utils/buzz-helpers';
 import { assertPromotionsEnabled } from '~/server/utils/promotion-gate';
 
@@ -30,6 +36,7 @@ const guardedPromotionProcedure = guardedProcedure.use(promotionsEnabled);
 
 export const promotionRouter = router({
   createGalleryPromotion: guardedPromotionProcedure
+    .use(refuseImpersonatedMoney)
     .input(createGalleryPromotionSchema)
     .mutation(({ input, ctx }) =>
       // `...input` first, so no client value can survive the session's id.
@@ -41,6 +48,7 @@ export const promotionRouter = router({
     ),
 
   createModelPromotion: guardedPromotionProcedure
+    .use(refuseImpersonatedMoney)
     .input(createModelPromotionSchema)
     .mutation(({ input, ctx }) =>
       createModelPromotion({
@@ -51,6 +59,7 @@ export const promotionRouter = router({
     ),
 
   act: promotionProcedure
+    .use(refuseImpersonatedMoney)
     .input(actOnPromotionSchema)
     .mutation(({ input, ctx }) => actOnPromotion({ ...input, userId: ctx.user.id })),
 

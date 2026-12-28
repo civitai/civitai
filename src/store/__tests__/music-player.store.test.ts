@@ -127,9 +127,77 @@ describe('next and previous', () => {
 });
 
 describe('a song that fails to load', () => {
+  it('skips to the next song while one is playing, and says it skipped', () => {
+    const { get } = setup();
+    get().playTrack(a, { list: { name: 'Post', tracks: [a, b] } });
+    expect(get().markError()).toBe(true);
+    expect(get().current?.id).toBe(b.id);
+    expect(get().playing).toBe(true);
+    expect(get().error).toBe(false);
+  });
+
+  it('stops on a failed song with the error showing when nothing is left to skip to', () => {
+    const { get } = setup();
+    get().playTrack(a, { list: { name: 'Post', tracks: [a, b] } });
+    get().markError();
+    expect(get().markError()).toBe(false);
+    expect(get().current?.id).toBe(b.id);
+    expect(get().playing).toBe(false);
+    expect(get().error).toBe(true);
+  });
+
+  it('with repeat all, stops after every song failed once rather than cycling forever', () => {
+    const { get } = setup();
+    get().cycleRepeat();
+    get().playTrack(a, { list: { name: 'Post', tracks: [a, b, c] } });
+    let skips = 0;
+    while (get().markError() && skips < 20) skips++;
+    expect(skips).toBeGreaterThanOrEqual(2);
+    expect(skips).toBeLessThan(6);
+    expect(get().playing).toBe(false);
+    expect(get().error).toBe(true);
+  });
+
+  it('with repeat all, keeps skipping a song that fails every time while another one loads', () => {
+    const { get } = setup();
+    get().cycleRepeat();
+    get().playTrack(a, { list: { name: 'Post', tracks: [a, b] } });
+    for (let round = 0; round < 3; round++) {
+      get().reportDuration(180);
+      get().ended();
+      expect(get().current?.id).toBe(b.id);
+      expect(get().markError()).toBe(true);
+      expect(get().current?.id).toBe(a.id);
+    }
+  });
+
+  it('after every song failed, a song the listener picks skips past a failure again', () => {
+    const { get } = setup();
+    get().cycleRepeat();
+    get().playTrack(a, { list: { name: 'Post', tracks: [a, b, c] } });
+    while (get().markError());
+    expect(get().playing).toBe(false);
+
+    get().playTrack(a, { list: { name: 'Post', tracks: [a, b] } });
+    get().ended();
+    expect(get().current?.id).toBe(b.id);
+    expect(get().markError()).toBe(true);
+    expect(get().current?.id).toBe(a.id);
+  });
+
+  it('does not start playing a song that failed while paused', () => {
+    const { get } = setup();
+    get().playTrack(a, { list: { name: 'Post', tracks: [a, b] } });
+    get().pause();
+    expect(get().markError()).toBe(false);
+    expect(get().current?.id).toBe(a.id);
+    expect(get().error).toBe(true);
+  });
+
   it('stays in the bar, not playing, and can be skipped or closed', () => {
     const { get } = setup();
     get().playTrack(a, { list: { name: 'Post', tracks: [a, b] } });
+    get().pause();
     get().markError();
     expect(get().current?.id).toBe(a.id);
     expect(get().playing).toBe(false);

@@ -3,6 +3,7 @@ import { readFileSync } from 'fs';
 import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as PromClient from '~/server/prom/client';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Owner and moderator deletes of images and posts whose owner a CSAM report names or that sit in a
@@ -74,7 +75,8 @@ const postOf = (uid: number) => 2000 + uid;
 const urlOf = (uid: number) => `key-${uid}`;
 const OWNERS = [...Object.values(HOLDS), PLAIN];
 
-const BASE_SCHEMA = `
+const BASE_SCHEMA =
+  `
   CREATE TABLE "User" (id int PRIMARY KEY, "deletedAt" timestamp(3), "bannedAt" timestamp(3));
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'Rescan');
   CREATE TABLE "Image" (
@@ -133,7 +135,7 @@ const BASE_SCHEMA = `
     UNIQUE ("entityType", "entityId", type)
   );
   CREATE TABLE "ServiceDealFileEntry" (id serial PRIMARY KEY, "imageId" int, "scanKey" text);
-`;
+` + csamReportListingSql();
 
 beforeAll(async () => {
   holder.db = new PGlite();
@@ -150,7 +152,7 @@ beforeAll(async () => {
 const reset = () =>
   holder.db.exec(`
     SET session_replication_role = replica;
-    TRUNCATE "User", "Image", "Post", "CsamReport", "JobQueue", "ServiceDealFileEntry", "ServiceDealFile";
+    TRUNCATE "User", "Image", "Post", "CsamReport", "CsamReportListedImage", "JobQueue", "ServiceDealFileEntry", "ServiceDealFile";
     SET session_replication_role = DEFAULT;
   `);
 
@@ -200,6 +202,10 @@ beforeEach(async () => {
   };
   vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation(run as never);
   vi.mocked(dbMock.dbWrite.$executeRaw).mockImplementation(run as never);
+  // The job gate's listing check (pending-deletes reads listings), against the same database.
+  vi.mocked(dbMock.dbWrite.$queryRawUnsafe).mockImplementation(
+    (async (text: string) => (await holder.db.query(text)).rows) as never
+  );
   vi.mocked(dbMock.dbWrite.$transaction).mockImplementation((async (fn: unknown) =>
     (fn as (tx: unknown) => unknown)(dbMock.dbWrite)) as never);
 

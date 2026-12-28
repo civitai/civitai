@@ -7,7 +7,9 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 // The wrappers and `getServerAuthSession` are deliberately unmocked: the rule reads the
 // `req.context` the session layer populates, so mocking either would make these tests vacuous.
 const { hubSession, bearerSession } = vi.hoisted(() => ({
-  hubSession: { current: null as null | { user: Record<string, unknown> } },
+  hubSession: {
+    current: null as null | { user: Record<string, unknown>; impersonatedBy?: number },
+  },
   bearerSession: vi.fn(),
 }));
 
@@ -166,6 +168,15 @@ describe.each(wrappers)('$name credential requirements', (wrapper) => {
     hubSession.current = { user: MODERATOR };
     expect((await call(wrapper)).status).toBe(200);
     expect(wrapper.inner).toHaveBeenCalledTimes(1);
+  });
+
+  // Moderator A impersonating moderator B: the session's user is B. The case above is its control.
+  it('refuses a moderator browser session that is an impersonation', async () => {
+    hubSession.current = { user: MODERATOR, impersonatedBy: 5 };
+    const { status, body } = await call(wrapper);
+    expect(status).toBe(403);
+    expect(body).toEqual({ error: "This action isn't available while impersonating." });
+    expect(wrapper.inner).not.toHaveBeenCalled();
   });
 
   it('serves a moderator personal API key holding the full scope', async () => {

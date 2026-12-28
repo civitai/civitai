@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * A filed report takes the review flag off its owner's removed images, and with it whatever their
@@ -29,6 +30,7 @@ beforeAll(async () => {
     );
     CREATE TABLE "ImageDeferredBlockEffect" ("imageId" int PRIMARY KEY, "violationType" text);
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
   dbMock.dbWrite.$queryRaw.mockImplementation((async (
     strings: TemplateStringsArray,
     ...v: unknown[]
@@ -47,7 +49,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await holder.db.exec(`
-    TRUNCATE "Image", "CsamReport", "ImageDeferredBlockEffect";
+    TRUNCATE "Image", "CsamReport", "CsamReportListedImage", "ImageDeferredBlockEffect";
     INSERT INTO "Image" VALUES (${CLEARED}, 7, 'Blocked', 'csam'), (${KEPT}, 9, 'Blocked', 'csam');
     INSERT INTO "CsamReport" ("userId") VALUES (7);
     INSERT INTO "ImageDeferredBlockEffect" ("imageId") VALUES (${CLEARED}), (${KEPT});

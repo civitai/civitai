@@ -7,7 +7,9 @@
 import {
   appStorageScopesIn,
   isKnownBlockScope,
+  manifestCanMintOauthToken,
   manifestWantsOauthToken,
+  OAUTH_BASELINE_BLOCK_SCOPE,
   sensitiveScopeJustificationError,
   unjustifiedSensitiveScopes,
   validateBlockScopesAgainstOauthClient,
@@ -28,7 +30,7 @@ import {
 // module (no `node:dns`, so this validator stays client-bundle-safe — it is
 // imported by `ManifestEditForm.tsx`). `safe-fetch.ts` imports the same helpers,
 // so the manifest validator and the fetch-time guard share ONE source of truth.
-import { isPublicHttpsUrl } from '~/server/utils/ssrf-hostname';
+import { isPublicHttpsUrl } from '@civitai/shared/ssrf-hostname';
 // The manifest `repository` rule. `external-app.schema` is dependency-free (plain TS
 // over the WHATWG `URL`), so importing it keeps this module client-bundle-safe while
 // giving the manifest path and the off-site listing path ONE validator. See the
@@ -275,6 +277,22 @@ export function oauthAppStorageConflictError(conflictingScopes: readonly string[
   );
 }
 
+/**
+ * The refusal for `auth: "oauth"` WITHOUT `user:read:self` (OAUTH_BASELINE_BLOCK_SCOPE).
+ * Built here so a test can pin the WHOLE string; civitai/cli `validate` mirrors it verbatim,
+ * so change both together. The runtime fallback lives in `manifestCanMintOauthToken`.
+ */
+export function oauthMissingBaselineScopeError(): string {
+  const scope = OAUTH_BASELINE_BLOCK_SCOPE;
+  return (
+    `auth "oauth" requires the ${scope} scope: this manifest sets "auth" to "oauth" but does ` +
+    `not declare ${scope} in "scopes". Every OAuth token carries ${scope}, so without it no ` +
+    `OAuth token can be minted for this app — the host falls back to a block token, and APIs ` +
+    `that need an OAuth token (the orchestrator, for one) reject that block token with 401. ` +
+    `Fix it either way: add "${scope}" to "scopes", or set "auth" to "block-token".`
+  );
+}
+
 const SCOPE_RE = /^[a-z0-9_]+(?::[a-z0-9_]+){1,3}$/;
 
 // CANONICAL blockId rule (single-sourced with the published schema at
@@ -356,7 +374,7 @@ const HEIGHT_MIN_FLOOR = 40;
 const HEIGHT_MAX_CEILING = 4000;
 
 // SSRF gate for iframe.src and assetBundleUrl. `isPublicHttpsUrl` (and the
-// `PRIVATE_HOSTNAME_PATTERNS` it uses) live in `~/server/utils/ssrf-hostname` (a
+// `PRIVATE_HOSTNAME_PATTERNS` it uses) live in `@civitai/shared/ssrf-hostname` (a
 // shared, dependency-free module) so this validator, the read-path anchors, and
 // the fetch-time guard in `safe-fetch.ts` can't drift. It is PURELY LEXICAL — a
 // server-side fetch of one of these URLs must additionally DNS-resolve + check
@@ -695,6 +713,10 @@ export class BlockManifestValidator {
       const storageScopes = appStorageScopesIn(m.scopes as unknown[]);
       if (manifestWantsOauthToken(m) && storageScopes.length > 0) {
         errors.push(oauthAppStorageConflictError(storageScopes));
+      }
+
+      if (manifestWantsOauthToken(m) && !manifestCanMintOauthToken(m, m.scopes as string[])) {
+        errors.push(oauthMissingBaselineScopeError());
       }
     }
 

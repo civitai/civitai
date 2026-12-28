@@ -1,0 +1,29 @@
+{
+  "name": "no-placements",
+  "now": "2026-12-04T10:00:00.000Z",
+  "request": {
+    "input": "{\"json\":{\"imageIds\":[40,41],\"authed\":true}}",
+    "viewerId": 7001
+  },
+  "redis": {},
+  "expect": {
+    "listing": {
+      "sql": "select \"id\", \"targetId\", \"placerId\", \"ownerId\", \"status\", \"amount\", \"free\", \"data\", \"createdAt\" from \"Placement\" where \"surface\" = $1 and \"targetType\" = $2 and \"targetId\" in ($3, $4) and (\"status\" = $5 or (\"status\" = $6 and \"placerId\" = $7) or (\"status\" = $8 and \"ownerId\" = $9)) order by \"createdAt\" asc",
+      "args": [
+        "sticker",
+        "image",
+        40,
+        41,
+        "approved",
+        "pending",
+        7001,
+        "pending",
+        7001
+      ],
+      "rows": []
+    },
+    "lookups": {},
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"placements\":[],\"counts\":{}}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"placements\\\":1,\\\"counts\\\":2},[],{}]\"}}"
+  }
+}

@@ -15,11 +15,12 @@ import {
   throwBadRequestError,
   throwConflictError,
   throwNotFoundError,
-  throwRateLimitError,
 } from '~/server/utils/errorHandling';
+import { throwRollingUsageLimited } from '~/server/utils/rate-limit-error';
+import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
 import { MembershipGiftStatus } from '~/shared/utils/prisma/enums';
 
-export const COMP_GIFT_LIMITS = { maxMonths: 12, dailyPerModerator: 10 } as const;
+export const COMP_GIFT_LIMITS = { maxMonths: 12 } as const;
 
 /** ModActivity prefix. The daily cap counts it, so renaming it resets every moderator's count. */
 const COMP_ACTIVITY_PREFIX = 'compMembershipGift:';
@@ -64,6 +65,8 @@ export type CompGiftResult =
       months: number;
       giftability: RecipientGiftability;
       compsInLast24h: number;
+      /** The daily cap enforced now (`moderation.comp-gifts`). */
+      compLimit: number;
     }
   | {
       outcome: 'comped';
@@ -139,6 +142,8 @@ export async function compMembershipGift({
   const who = { id: recipient.id, username: recipient.username };
   const since = () => dayjs().subtract(24, 'hour').toDate();
 
+  const { limit: dailyLimit } = await resolveUsageLimit('moderation.comp-gifts', undefined);
+
   if (!execute) {
     const compsInLast24h = await dbRead.modActivity.count({
       where: {
@@ -147,7 +152,15 @@ export async function compMembershipGift({
         createdAt: { gt: since() },
       },
     });
-    return { outcome: 'would-comp', recipient: who, tier, months, giftability, compsInLast24h };
+    return {
+      outcome: 'would-comp',
+      recipient: who,
+      tier,
+      months,
+      giftability,
+      compsInLast24h,
+      compLimit: dailyLimit,
+    };
   }
 
   const gift = await dbWrite.$transaction(async (tx) => {
@@ -155,17 +168,25 @@ export async function compMembershipGift({
     // Both arguments int4: Prisma binds a JS number as int8, and there is no (int4, int8) overload.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(${COMP_LOCK_CLASS}::int, ${moderatorId}::int)`;
 
-    const comped = await tx.modActivity.count({
-      where: {
-        userId: moderatorId,
-        activity: { startsWith: COMP_ACTIVITY_PREFIX },
-        createdAt: { gt: since() },
-      },
-    });
-    if (comped >= COMP_GIFT_LIMITS.dailyPerModerator)
-      throw throwRateLimitError(
-        `Daily limit of ${COMP_GIFT_LIMITS.dailyPerModerator} comped gifts per moderator reached.`
-      );
+    const inWindow = {
+      userId: moderatorId,
+      activity: { startsWith: COMP_ACTIVITY_PREFIX },
+      createdAt: { gt: since() },
+    };
+    const comped = await tx.modActivity.count({ where: inWindow });
+    if (comped >= dailyLimit) {
+      const oldest = await tx.modActivity.findFirst({
+        where: inWindow,
+        orderBy: { createdAt: 'asc' },
+        select: { createdAt: true },
+      });
+      throwRollingUsageLimited('moderation.comp-gifts', {
+        limit: dailyLimit,
+        used: comped,
+        oldestAt: oldest?.createdAt ?? undefined,
+        message: `Daily limit of ${dailyLimit} comped gifts per moderator reached.`,
+      });
+    }
 
     const created = await tx.membershipGift.create({
       data: {

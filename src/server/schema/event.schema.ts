@@ -56,7 +56,9 @@ export const teamRosterSchema = eventSchema.extend({
 });
 
 export type PlaceableContentPageInput = z.infer<typeof placeableContentPageSchema>;
-export const placeableContentPageSchema = eventSchema.extend({
+export const placeableContentPageSchema = z.object({
+  // Without an event: a frame, which goes on any of the caller's images, models and articles.
+  event: z.string().optional(),
   entityType: z.enum(CosmeticEntity),
   // Images: the last image id shown. Models and articles: an offset into the caller's own list.
   cursor: z.number().int().min(0).optional(),

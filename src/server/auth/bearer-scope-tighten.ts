@@ -8,9 +8,6 @@ import { ApiKeyType } from '~/shared/utils/prisma/enums';
 
 export type BearerScopeMode = 'off' | 'log' | 'enforce';
 export type BearerScopeRoute =
-  | '/api/v1/blocks/submit-version'
-  | '/api/v1/blocks/withdraw'
-  | '/api/v1/blocks/submissions'
   | '/api/v1/blocks/dev-token'
   | 'download-link-mint'
   | 'download-link-fetch'
@@ -85,10 +82,6 @@ export async function checkAppBlocksCliCredential(
     : ['Full', 'AppBlocksSubmit'];
   return (await bearerScopeMode(route, credential, required)) === 'enforce' ? 'key-refused' : 'ok';
 }
-
-/** The refusal message for a personal key `checkAppBlocksCliCredential` refused. */
-export const APP_BLOCKS_CLI_KEY_REFUSED =
-  'This needs a Full Access personal API key or an OAuth token with the Apps submit scope';
 
 /**
  * `scopes` less the block scopes whose OAuth bit the credential lacks, when `bearer-scope-tighten`

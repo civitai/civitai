@@ -32,7 +32,8 @@ vi.mock('~/components/HiddenPreferences/useApplyHiddenPreferences', async (impor
   useApplyHiddenPreferences: () => ({
     items: state.gridItems,
     loadingPreferences: false,
-    hiddenCount: 0,
+    hiddenByBrowsingLevel: 0,
+    hiddenByPreferences: 0,
   }),
 }));
 vi.mock('~/components/HiddenPreferences/HiddenPreferencesProvider', () => ({
@@ -74,12 +75,10 @@ vi.mock(
 );
 vi.mock('~/components/ImageGeneration/GenerationForm/ResourceSelectProvider', () => ({
   useResourceSelectContext: () => ({
-    canGenerate: undefined,
     resources: state.resources,
     selectSource: state.selectSource,
-    excludedIds: [],
     tab: 'featured',
-    filters: { loadedOnly: false },
+    versionFilter: { loadedOnly: false, excludedIds: [] },
   }),
 }));
 vi.mock('~/utils/trpc', async (importOriginal) => ({

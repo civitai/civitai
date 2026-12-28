@@ -1,3 +1,5 @@
+import { clearBuzzBalance } from '~/components/Buzz/buzz-balance-reuse';
+import { redirectToPayment } from '~/components/Buzz/payment-redirect';
 import {
   Alert,
   Box,
@@ -17,7 +19,6 @@ import {
   Badge,
 } from '@mantine/core';
 import { IconAlertTriangle, IconChevronDown, IconChevronUp } from '@tabler/icons-react';
-import Router from 'next/router';
 import { useState } from 'react';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
@@ -26,6 +27,7 @@ import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { useMutatePaddle } from '~/components/Paddle/util';
 import { useActiveSubscription } from '~/components/Stripe/memberships.util';
 import { SubscribeButton } from '~/components/Stripe/SubscribeButton';
+import { PlanChangeCharge, usePlanChangePreview } from '~/components/Stripe/PlanChangeCharge';
 import { PlanBenefitList } from '~/components/Subscriptions/PlanBenefitList';
 import type { PlanMeta } from '~/components/Subscriptions/getPlanDetails';
 import { getPlanDetails } from '~/components/Subscriptions/getPlanDetails';
@@ -35,7 +37,7 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { PaymentProvider } from '~/shared/utils/prisma/enums';
 import type { Price } from '~/shared/utils/prisma/models';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
-import { formatKBytes } from '~/utils/number-helpers';
+import { formatKByteLimit } from '~/utils/number-helpers';
 import { trpc } from '~/utils/trpc';
 import { useAvailableBuzz } from '~/components/Buzz/useAvailableBuzz';
 import { getSubscriptionDisplayBuzzType } from '~/shared/utils/buzz-membership';
@@ -62,8 +64,15 @@ export const DowngradeFeedbackModal = ({
   const dialog = useDialogContext();
   const handleClose = dialog.onClose;
   const [downgradeReason, setDowngradeReason] = useState('Others');
-  const { vault, isLoading } = useQueryVault();
+  const { vault, isLoading: vaultLoading } = useQueryVault();
   const { trackAction } = useTrackEvent();
+  const { subscriptionPaymentProvider, subscriptionLoading } = useActiveSubscription();
+  // The preview is Stripe's: any other provider downgrades without one.
+  const previewsCharge = subscriptionPaymentProvider === PaymentProvider.Stripe;
+  const { query: preview, confirmation } = usePlanChangePreview(priceId, {
+    enabled: previewsCharge,
+  });
+  const isLoading = vaultLoading || subscriptionLoading;
 
   const storageExceededAfterChange =
     upcomingVaultSizeKb && vault && upcomingVaultSizeKb < vault.usedStorageKb;
@@ -95,9 +104,8 @@ export const DowngradeFeedbackModal = ({
           <AlertWithIcon color="red" icon={<IconAlertTriangle size={20} />} iconColor="red">
             <Stack>
               <Text>
-                Downgrade is immediate and you will be charged instantly. You will lose your tier
-                benefits as soon as you downgrade, and will receive the Buzz along the other
-                benefits of the downgraded tier.
+                You will lose your tier benefits as soon as you downgrade, and will receive the Buzz
+                along the other benefits of the downgraded tier.
               </Text>
               <Text>
                 If you have created{' '}
@@ -109,41 +117,50 @@ export const DowngradeFeedbackModal = ({
               </Text>
             </Stack>
           </AlertWithIcon>
+          {previewsCharge && <PlanChangeCharge query={preview} />}
           <Group grow>
-            <SubscribeButton priceId={priceId} onSuccess={handleClose}>
-              {({ onClick, ...props }) => (
-                <Button
-                  color="gray"
-                  onClick={() => {
-                    trackAction({
-                      type: 'Membership_Downgrade',
-                      details: {
-                        reason: downgradeReason,
-                        from: fromTier,
-                        to: toTier,
-                      },
-                    }).catch(() => undefined);
-
-                    if (storageExceededAfterChange) {
-                      dialogStore.trigger({
-                        component: VaultStorageDowngrade,
-                        props: {
-                          onContinue: () => {
-                            onClick();
-                          },
+            {(!previewsCharge || preview.isLoading || confirmation) && (
+              <SubscribeButton
+                priceId={priceId}
+                onSuccess={handleClose}
+                isDowngrade
+                confirmed={confirmation ?? undefined}
+                disabled={previewsCharge && !confirmation}
+              >
+                {({ onClick, ...props }) => (
+                  <Button
+                    color="gray"
+                    onClick={() => {
+                      trackAction({
+                        type: 'Membership_Downgrade',
+                        details: {
+                          reason: downgradeReason,
+                          from: fromTier,
+                          to: toTier,
                         },
-                      });
-                    } else {
-                      onClick();
-                    }
-                  }}
-                  radius="xl"
-                  {...props}
-                >
-                  Downgrade
-                </Button>
-              )}
-            </SubscribeButton>
+                      }).catch(() => undefined);
+
+                      if (storageExceededAfterChange) {
+                        dialogStore.trigger({
+                          component: VaultStorageDowngrade,
+                          props: {
+                            onContinue: () => {
+                              onClick();
+                            },
+                          },
+                        });
+                      } else {
+                        onClick();
+                      }
+                    }}
+                    radius="xl"
+                    {...props}
+                  >
+                    {previewsCharge ? 'Confirm downgrade' : 'Downgrade'}
+                  </Button>
+                )}
+              </SubscribeButton>
+            )}
             <Button color="blue" onClick={handleClose} radius="xl">
               Don&rsquo;t change plan
             </Button>
@@ -230,7 +247,7 @@ export const StripeCancelMembershipButton = ({
       async onSuccess(data) {
         if (data.type === 'redirect') {
           onClose();
-          Router.push(data.url);
+          redirectToPayment(data.url);
         } else {
           onClose();
           showSuccessNotification({
@@ -447,7 +464,7 @@ export const VaultStorageDowngrade = ({
             <Text align="center">
               You have{' '}
               <Text component="span" fw="bold">
-                {formatKBytes(vault?.usedStorageKb ?? 0)}
+                {formatKByteLimit(vault?.usedStorageKb ?? 0)}
               </Text>{' '}
               of storage used and{' '}
               <Text component="span" fw="bold">
@@ -506,16 +523,18 @@ export const MembershipUpgradeModal = ({
 
   const queryUtils = trpc.useUtils();
   const currentUser = useCurrentUser();
+  const { query: preview, confirmation } = usePlanChangePreview(priceId);
   const { mutate: upgrade, isPending: upgrading } =
     trpc.stripe.createSubscriptionSession.useMutation({
       async onSuccess({ sessionId, url }) {
         await currentUser?.refresh();
         await queryUtils.subscriptions.getUserSubscription.reset();
         handleClose();
-        if (url) Router.push(url);
+        if (url) redirectToPayment(url);
         else if (sessionId) {
           const stripe = await getClientStripe();
           if (!stripe) return;
+          clearBuzzBalance(); // a credit may land while no tab listens to signals
           await stripe.redirectToCheckout({ sessionId });
         }
       },
@@ -528,8 +547,14 @@ export const MembershipUpgradeModal = ({
     });
 
   const submit = () => {
+    if (!confirmation) return;
     const trimmed = refCodeInput.trim();
-    upgrade({ priceId, refCode: trimmed.length > 0 ? trimmed : undefined });
+    upgrade({
+      priceId,
+      refCode: trimmed.length > 0 ? trimmed : undefined,
+      confirmedAmountDue: confirmation.amountDue,
+      confirmedCurrency: confirmation.currency,
+    });
   };
 
   return (
@@ -595,26 +620,36 @@ export const MembershipUpgradeModal = ({
               <Text component="span" fw="bold">
                 an hour
               </Text>{' '}
-              delay from when you upgrade to when you receive your Buzz &amp; get charged. All other
-              membership perks will be immediate.
+              delay from when you upgrade to when you receive your Buzz. All other membership perks
+              will be immediate.
             </Text>
             {price.interval === 'year' && (
               <Text>
                 <Text className="font-bold" component="span">
                   Important:
                 </Text>{' '}
-                For yearly plans, Buzz will still be distributed monthly. If you have an active
-                yearly subscription, the remainder of your subscription will be applied as a
-                discount.
+                For yearly plans, Buzz will still be distributed monthly. The new plan starts today
+                and its full price is charged now; the unused time on your current plan is not
+                credited.
               </Text>
             )}
           </Stack>
         </Alert>
 
+        <PlanChangeCharge query={preview} />
+
         <Group grow>
-          <Button color="blue" onClick={submit} radius="xl" loading={upgrading}>
-            Upgrade now
-          </Button>
+          {(preview.isLoading || confirmation) && (
+            <Button
+              color="blue"
+              onClick={submit}
+              radius="xl"
+              loading={upgrading}
+              disabled={!confirmation}
+            >
+              {confirmation ? `Pay ${confirmation.display} and upgrade` : 'Upgrade'}
+            </Button>
+          )}
           <Button color="gray" onClick={handleClose} radius="xl" disabled={upgrading}>
             Don&rsquo;t change plan
           </Button>

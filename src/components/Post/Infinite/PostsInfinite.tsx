@@ -38,6 +38,8 @@ type PostsInfiniteProps = {
   showAds?: boolean;
   disableStoreFilters?: boolean;
   emptyMessage?: string;
+  /** The feed heads its page, so its first row loads first. See `MasonryColumnsVirtual`. */
+  firstRowPriority?: boolean;
 };
 
 export default function PostsInfinite(props: PostsInfiniteProps) {
@@ -54,6 +56,7 @@ function PostsInfiniteContent({
   showAds,
   disableStoreFilters,
   emptyMessage,
+  firstRowPriority,
 }: PostsInfiniteProps) {
   const postFilters = usePostFilters();
   const computedFilters = disableStoreFilters
@@ -88,6 +91,7 @@ function PostsInfiniteContent({
               itemId={(data) => data.id}
               withAds={showAds}
               aspectRatio="square"
+              firstRowPriority={firstRowPriority}
             />
           ) : (
             <MasonryColumnsVirtual
@@ -102,6 +106,7 @@ function PostsInfiniteContent({
               render={PostsCardMemoized}
               itemId={(data) => data.id}
               withAds={showAds}
+              firstRowPriority={firstRowPriority}
             />
           )}
           {hasNextPage && (

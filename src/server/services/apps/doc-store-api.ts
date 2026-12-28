@@ -16,7 +16,8 @@
 //   ['_get', c]                      POST   get many  { keys }
 //   [c, key]                         GET    get     PUT put     DELETE delete
 //   [c, '@me']                       GET    getMine PUT putMine DELETE deleteMine  (keyedBy viewer)
-//   [c, '@me', parent]               the same, for keyedBy parent+viewer (`viewerKeyedRoute`)
+//   [c, '@me', parent]               the same, for keyedBy parent+viewer, and for keyedBy author
+//                                    with the client's key as `parent` (`viewerKeyedRoute`)
 //   [c, key, 'marks', 'report']      PUT    reportMark DELETE unreportMark  (compatibility alias)
 // `@me` sits at the KEY position and is outside the key grammar (`@`), so it is never a key.
 // `_get` is a POST with a body (not a GET query) because 100 keys of 128 characters do not
@@ -54,6 +55,7 @@ import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { dbRead } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import type { SessionUser } from '~/types/session';
+import { IMPERSONATION_DOC_READ_OPS } from '~/shared/constants/block-scope.constants';
 import type {
   BlockScopedNextApiRequest,
   BlockScopeRefusal,
@@ -165,6 +167,7 @@ import {
   APP_STORAGE_PUBLISH_SCOPE,
   collectionNeedsPublishScope,
   manifestDeclaresReadHook,
+  stampOriginField,
   type DeclaredStorageCollection,
 } from '~/shared/constants/block-storage.constants';
 
@@ -253,6 +256,14 @@ export function storageEndpointLabel(req: NextApiRequest): DocStoreEndpoint {
   return 'storage_write';
 }
 
+/** A `from` naming the token's own app is an own call, as in `otherAppSource`; any other is an import. */
+export function storageDocOp(req: NextApiRequest, claims: { blockId: string }): string | undefined {
+  const from = req.query[FROM_PARAM];
+  if (from !== undefined && from !== claims.blockId) return 'import';
+  const m = matchStorageRoute(req.method ?? 'GET', pathSegments(req));
+  return m && 'route' in m ? m.route.op : undefined;
+}
+
 function pathSegments(req: NextApiRequest): string[] {
   const raw = req.query.path;
   if (raw === undefined) return [];
@@ -290,6 +301,7 @@ export const STORAGE_ERROR_STATUS: Record<StorageApiCode, number> = {
   not_found: 404,
   collection_not_declared: 404,
   version_conflict: 409,
+  moderator_removed: 409,
   index_building: 409,
   cursor_expired: 410,
   removed: 410,
@@ -483,6 +495,7 @@ const MIDDLEWARE_REFUSAL: Record<BlockScopeRefusalKind, { code: StorageApiCode; 
     approval_unavailable: { code: 'service_unavailable' },
     insufficient_scope: { code: 'insufficient_scope' },
     context_binding: { code: 'not_eligible', reason: 'context_binding' },
+    delegate_refused: { code: 'not_eligible', reason: 'delegate_refused' },
   };
 
 export function storageRefusalBody(
@@ -1308,6 +1321,19 @@ async function run(
   const decl = coll.config;
   const shared = decl.visibility === 'shared';
   const { route, keyed } = await viewerKeyedRoute(requested, access, coll);
+  // A moderator acting as a staff account writes only that account's own data: a shared write
+  // would be shown to everyone under the account's name, with nothing naming the moderator.
+  if (
+    shared &&
+    !IMPERSONATION_DOC_READ_OPS.has(route.op) &&
+    (req as BlockScopedNextApiRequest).blockClaims?.impersonatedBy !== undefined
+  ) {
+    throw new DocStoreError(
+      'not_eligible',
+      'Shared collections are read-only while viewing as another user',
+      { reason: 'impersonated' }
+    );
+  }
   // THE READ HOOK (`doc-store-read-hook.ts`), on the three viewer reads below only, between the
   // store read and the presentation; a collection without a `readHook` never reaches it.
   const viewerRead = (docs: readonly (DocRecord | null)[]) =>
@@ -1388,10 +1414,15 @@ async function run(
       const created = route.op === 'create' ? parseBody(createBody, body) : null;
       const putIn = route.op === 'put' ? parseBody(putBody, body) : null;
       const deleteVersion = route.op === 'delete' ? deleteIfVersion(req) : undefined;
+      // Stamped before the schema check and the hook, so both see the body the row will hold.
+      // Idempotent: `write` re-stamps what it sends on.
+      const stamp = (data: Record<string, unknown>) =>
+        stampOriginField(coll.config.stampOrigin, ctx.writerOrigin, data);
+      const sent = created?.data ?? putIn?.data;
       // Every write that sets `data` (create and put are the only two), before the trust lookup,
       // the write budget and the moderation scan — the manifest schema documents a refusal as
       // spending no write budget and no scan.
-      const newData = created?.data ?? putIn?.data;
+      const newData = sent && stamp(sent);
       // The collection's schema first: the store checks it again itself (any caller), but here a
       // refusal also spends no ownership lookup. A put replaces the whole body, so `newData` IS
       // the resulting document.
@@ -1419,10 +1450,11 @@ async function run(
       const write = async (user: SessionUser | null, landed: () => void): Promise<Reply> => {
         const grant = await decide();
         if (created) {
+          const data = stamp(created.data);
           const afterCommit = user
-            ? await moderate(access, user, 'append', '', { data: created.data })
+            ? await moderate(access, user, 'append', '', { data })
             : nothingAfterCommit;
-          const doc = await store.create(ctx, await withSchemaMajor(access, coll), created.data, {
+          const doc = await store.create(ctx, await withSchemaMajor(access, coll), data, {
             key: grant?.key,
             hookPass: grant?.pass,
           });
@@ -1431,7 +1463,8 @@ async function run(
           return ok(await written(doc), 201);
         }
         if (putIn && route.op === 'put') {
-          const { data, ifVersion } = putIn;
+          const data = stamp(putIn.data);
+          const { ifVersion } = putIn;
           // A viewer-keyed document's key is a digest, not client text: only its parent is scanned.
           const scannedKey = keyed ? keyed.parent ?? undefined : route.key;
           const afterCommit = user

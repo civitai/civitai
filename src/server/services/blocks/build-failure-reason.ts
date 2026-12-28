@@ -1,3 +1,5 @@
+import { redactSecrets } from '~/server/utils/redact-secret-shapes';
+
 /**
  * Sanitizer for the App Blocks build-failure excerpt.
  *
@@ -131,6 +133,18 @@ function stripControlChars(text: string): string {
  * interpolated into an HTML or script context.
  */
 export function sanitizeBuildFailureReason(raw: unknown): string | undefined {
+  const text = sanitizeUncapped(raw);
+  // 5. Hard truncate. The marker REPLACES the tail so the total never exceeds the
+  //    cap (a marker appended past the cap would defeat the point).
+  return text === undefined ? undefined : capExcerpt(text);
+}
+
+/**
+ * Steps 1-4 of {@link sanitizeBuildFailureReason}, without the length cap: the input is still
+ * bounded ({@link MAX_RAW_INPUT_CHARS}), so the redaction pass can run over the whole text and
+ * cut once at the end.
+ */
+function sanitizeUncapped(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   if (raw.length === 0) return undefined;
 
@@ -156,16 +170,171 @@ export function sanitizeBuildFailureReason(raw: unknown): string | undefined {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-  if (text.length === 0) return undefined;
+  return text.length === 0 ? undefined : text;
+}
 
-  // 5. Hard truncate. The marker REPLACES the tail so the total never exceeds the
-  //    cap (a marker appended past the cap would defeat the point).
-  if (text.length > MAX_BUILD_FAILURE_REASON_CHARS) {
-    const keep = MAX_BUILD_FAILURE_REASON_CHARS - BUILD_FAILURE_TRUNCATION_MARKER.length;
-    text = text.slice(0, keep).trimEnd() + BUILD_FAILURE_TRUNCATION_MARKER;
+/** What an internal host name or address is replaced with in a stored excerpt. */
+export const INTERNAL_HOST_PLACEHOLDER = '[internal-host]';
+
+/**
+ * Host names and addresses that only mean something inside the platform's network: cluster
+ * service names, `.internal` / `.local` names, and private IPv4 addresses (RFC 1918 and the
+ * shared CGNAT range). Linear patterns only.
+ */
+const INTERNAL_HOST_PATTERNS: RegExp[] = [
+  /\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.svc(?:\.cluster\.local)?\b/gi,
+  /\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:internal|local|lan)\b/gi,
+  /\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g,
+  /\b192\.168\.\d{1,3}\.\d{1,3}\b/g,
+  /\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b/g,
+  /\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/g,
+];
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Placeholders for the build sandbox's own details (see {@link redactSandboxDetails}). */
+const CGROUP_PLACEHOLDER = '<cgroup>';
+const POD_UID_PLACEHOLDER = '<uid>';
+const BUILD_HOST_PLACEHOLDER = '<build-host>';
+const PLATFORM_ENV_PLACEHOLDER = '<platform-env>';
+
+/*
+ * Cost: every rule is linear in the excerpt length however the input is shaped. A rule that
+ * would otherwise backtrack is applied per WORD (one greedy character-class run), and the per-word
+ * test tries a bounded alternation at each position.
+ *
+ * Precision matters as much as recall here: the redacted text is what `classifyReviewBuildFailure`
+ * reads, so a rule that eats an ordinary import name or package name can turn the app's own error
+ * into an unrecognised one (retried, then sent to moderators). Each rule therefore matches only the
+ * runtime's own shapes, and none consumes a quote character.
+ */
+
+/**
+ * A path-like run (no whitespace, quotes, `|`, `=` or `,`) with a segment that starts with
+ * `kubepods` right after a `/`: a cgroup path (`0::/kubepods.slice/...`, `/kubepods/besteffort/...`).
+ * A bare `kubepods-x` word with no `/` before it is left alone.
+ */
+const PATH_RUN = /[A-Za-z0-9_.:/@+-]+/g;
+const KUBEPODS_SEGMENT = /\/kubepods/;
+
+/** A container id as the runtimes spell it in a cgroup: `<runtime>-<64 hex>[.scope]`. */
+const CONTAINER_ID = /(?:cri-containerd|crio|docker)-[0-9a-f]{64}(?:\.scope)?(?![0-9a-z])/g;
+
+/**
+ * A pod UID in UUID shape (`-` or `_` separated, the latter being the systemd cgroup spelling),
+ * ONLY directly after `pod`, `pod-`, `pod_` or `pods/` -- the way it appears in a cgroup path or a
+ * kubelet pod directory. A bare UUID is NOT redacted: legitimate npm / vite output carries them
+ * (temp file and cache names, request ids, an import path) and they can be what makes the error
+ * actionable, while outside the pod context they reveal nothing about the sandbox.
+ */
+const POD_UID =
+  /(?<=pod|pod-|pod_|pods\/)[0-9a-f]{8}([-_])[0-9a-f]{4}\1[0-9a-f]{4}\1[0-9a-f]{4}\1[0-9a-f]{12}(?![0-9a-f])/gi;
+
+/**
+ * A build pod name, by the tail generated pod names carry: `<hex8>-<hex6>-<task>-pod`, optionally
+ * `-retry<N>`. ALSO when embedded in a larger word (`x-<name>-build-pod-y` in a module specifier):
+ * the whole DNS-label word that carries it is replaced. Requiring the generated hex tail keeps an
+ * ordinary name that merely ends in `-<task>-pod` (an npm package, say) intact.
+ */
+const DNS_WORD = /[A-Za-z0-9][A-Za-z0-9-]*/g;
+const BUILD_POD_NAME =
+  /(?:^|-)[0-9a-f]{8}-[0-9a-f]{6}-(?:build|clone|push|scan|validate-manifest|publish|callback)-pod(?![a-z0-9])/i;
+
+/**
+ * A platform-injected environment variable NAME: `KUBERNETES_*` or `TEKTON_*`, starting a word
+ * (`myKUBERNETES_FLAG` is the author's own and is kept). Other names, such as `*_SERVICE_HOST`,
+ * are left alone: an app's own configuration uses them, and the error naming one is actionable.
+ */
+const PLATFORM_ENV_NAME = /(?<![A-Za-z0-9_])(?:KUBERNETES|TEKTON)_[A-Za-z0-9_]*/g;
+
+/**
+ * Numeric user / group ids as `id` prints them: `uid=0`, `uid=0(root)`, `gid=0(root)`,
+ * `groups=0(root),1(bin)`. `groups=` goes too, or it would restate what `uid=` hid.
+ */
+const NUMERIC_ID = /\b(uid|gid|groups)=\d+(?:\([^()\s,]*\))?(?:,\d+(?:\([^()\s,]*\))?)*/g;
+
+/**
+ * Generic facts about the container sandbox the build ran in, which an author's own build script
+ * can print into its log: cgroup paths, pod UIDs, the build pod's name, the platform's injected
+ * environment variable names and the numeric user / group ids. None of it helps an author fix a
+ * build.
+ *
+ * This is DEFENCE IN DEPTH, not a boundary: it removes these facts in the plain shapes above, and
+ * an author whose build script encodes, splits or otherwise reshapes its output gets past it. The
+ * sandbox itself is what must not hold anything sensitive.
+ */
+function redactSandboxDetails(text: string): string {
+  return text
+    .replace(PATH_RUN, (run) => (KUBEPODS_SEGMENT.test(run) ? CGROUP_PLACEHOLDER : run))
+    .replace(CONTAINER_ID, CGROUP_PLACEHOLDER)
+    .replace(POD_UID, POD_UID_PLACEHOLDER)
+    .replace(DNS_WORD, (word) => (BUILD_POD_NAME.test(word) ? BUILD_HOST_PLACEHOLDER : word))
+    .replace(PLATFORM_ENV_NAME, PLATFORM_ENV_PLACEHOLDER)
+    .replace(NUMERIC_ID, '$1=<redacted>');
+}
+
+/** A placeholder (`<platform-env>`, `[internal-host]`, ...) cut short at the end of the text. */
+const PARTIAL_PLACEHOLDER_TAIL = /(?:<[a-z-]{0,14}|\[[a-z-]{0,14})$/;
+
+/**
+ * Cut text to {@link MAX_BUILD_FAILURE_REASON_CHARS}, the marker REPLACING the tail. With
+ * `placeholders`, a placeholder the cut lands inside is dropped whole rather than left half-spelt.
+ */
+function capExcerpt(text: string, opts: { placeholders?: boolean } = {}): string {
+  if (text.length <= MAX_BUILD_FAILURE_REASON_CHARS) return text;
+  const keep = MAX_BUILD_FAILURE_REASON_CHARS - BUILD_FAILURE_TRUNCATION_MARKER.length;
+  let cut = text.slice(0, keep);
+  if (opts.placeholders) cut = cut.replace(PARTIAL_PLACEHOLDER_TAIL, '');
+  return cut.trimEnd() + BUILD_FAILURE_TRUNCATION_MARKER;
+}
+
+/**
+ * The build-failure excerpt as it may be STORED and SHOWN — to the app's own team, the CLI and
+ * App Assistant, never to moderators. Starting from {@link sanitizeBuildFailureReason}'s
+ * printable-text guarantees, it redacts, in this order:
+ *   1. credential-shaped text (`redactSecrets`, the one shape rule the preview-error store uses
+ *      too): JWTs, `Bearer <token>`, `sk-`/`pk-`/`rk-` style keys, token-like query parameters;
+ *   2. every `hosts` entry the caller names (the platform's own service hosts), any case, and
+ *      internal host names and addresses (`*.svc[.cluster.local]`, `*.internal|local|lan`,
+ *      RFC 1918 and CGNAT IPv4) -> {@link INTERNAL_HOST_PLACEHOLDER};
+ *   3. a path-like run (no whitespace, quotes, `|`, `=` or `,`) containing `/kubepods`, and a
+ *      container id `cri-containerd-|crio-|docker-<64 hex>[.scope]` -> {@link CGROUP_PLACEHOLDER};
+ *   4. a UUID-shaped pod UID (`-` or `_` separated) directly after `pod`, `pod-`, `pod_` or
+ *      `pods/` -> {@link POD_UID_PLACEHOLDER} (a bare UUID is kept);
+ *   5. any `[A-Za-z0-9-]` word containing `<hex8>-<hex6>-<task>-pod` (task one of build, clone,
+ *      push, scan, validate-manifest, publish, callback; optionally `-retry<N>` or any other
+ *      suffix after a `-`) -> {@link BUILD_HOST_PLACEHOLDER};
+ *   6. environment variable names `KUBERNETES_*` and `TEKTON_*` starting a word
+ *      -> {@link PLATFORM_ENV_PLACEHOLDER};
+ *   7. `uid=`, `gid=` and `groups=` followed by `<digits>[(name)]` (a comma-separated list for
+ *      `groups=`) -> `uid=<redacted>`, `gid=<redacted>`, `groups=<redacted>`.
+ * All of it runs over the whole bounded input; only then is the result cut, once, to
+ * {@link MAX_BUILD_FAILURE_REASON_CHARS} (never through the middle of a placeholder). Pure and
+ * total; `undefined` when nothing usable is left.
+ *
+ * Pattern redaction is defence in depth: it does not stop an author who encodes their build
+ * output. The build pipeline already redacts what it sends; this is the server's own pass and
+ * does not trust it.
+ */
+export function redactBuildFailureExcerpt(
+  raw: unknown,
+  opts: { hosts?: readonly (string | null | undefined)[] } = {}
+): string | undefined {
+  // Redact the WHOLE (bounded) text, then cut once: cutting first could leave a fragment of a
+  // token at the boundary that no rule recognises any more.
+  const sanitized = sanitizeUncapped(raw);
+  if (!sanitized) return undefined;
+  let text = redactSecrets(sanitized);
+  for (const host of opts.hosts ?? []) {
+    if (!host || host.length < 4) continue;
+    text = text.replace(new RegExp(escapeRegExp(host), 'gi'), INTERNAL_HOST_PLACEHOLDER);
   }
-
-  return text;
+  for (const pattern of INTERNAL_HOST_PATTERNS)
+    text = text.replace(pattern, INTERNAL_HOST_PLACEHOLDER);
+  text = capExcerpt(redactSandboxDetails(text), { placeholders: true }).trim();
+  return text.length > 0 ? text : undefined;
 }
 
 /**
@@ -181,6 +350,7 @@ export function sanitizeBuildFailureReason(raw: unknown): string | undefined {
  */
 export function buildFailureDeployDetail(status: string | undefined, reason: unknown): string {
   const prefix = `Build ${String(status ?? 'failed').slice(0, 60)}`;
-  const excerpt = sanitizeBuildFailureReason(reason);
+  // The same redaction the review build's excerpt takes: one rule for every stored excerpt.
+  const excerpt = redactBuildFailureExcerpt(reason);
   return excerpt ? `${prefix}\n\n${excerpt}` : prefix;
 }

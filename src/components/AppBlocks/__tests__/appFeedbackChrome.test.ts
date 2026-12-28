@@ -10,6 +10,8 @@ import {
   appFeedbackAttachmentNotice,
   appFeedbackEntryRequest,
   appFeedbackModalTitle,
+  appReportEntryTarget,
+  appReportRoute,
   appFeedbackCharacterCounter,
   appFeedbackSubmitErrorMessage,
   buildAppFeedbackCreateInput,
@@ -113,6 +115,49 @@ describe('appFeedbackEntryRequest — which host surfaces offer feedback', () =>
 
   it('a host that names no surface → null (fails closed)', () => {
     expect(ask(undefined)).toBeNull();
+  });
+});
+
+/**
+ * The chrome's Report item gates. `ChromeReportEntry.browser.test.tsx` drives the signed-out,
+ * flag-off and per-host cases through the real chrome; these are the two it does not reach.
+ */
+describe('appReportEntryTarget — gates the browser suite does not reach', () => {
+  const target = { slug: 'pixel-forge' };
+  const ask = (over: Partial<Parameters<typeof appReportEntryTarget>[0]> = {}) =>
+    appReportEntryTarget({
+      isSignedIn: true,
+      hasStoreAccess: true,
+      flagOn: true,
+      hostSurface: 'page-run',
+      target,
+      ...over,
+    });
+
+  it('a viewer without store access → null (control: with it → the target)', () => {
+    expect(ask()).toBe(target);
+    expect(ask({ hasStoreAccess: false })).toBeNull();
+  });
+
+  it('a host that names no surface → null (fails closed)', () => {
+    expect(ask({ hostSurface: undefined })).toBeNull();
+  });
+});
+
+describe('appReportRoute — the route a report carries', () => {
+  // Mutation: send the raw `appRoute` — the token would reach the report.
+  it('drops the query string and fragment', () => {
+    expect(appReportRoute('/editor/7?token=sk_live_abc#top')).toBe('/editor/7');
+  });
+
+  it('a route the server would refuse is left off rather than failing the report', () => {
+    expect(appReportRoute('/a//b')).toBeUndefined();
+    expect(appReportRoute(undefined)).toBeUndefined();
+  });
+
+  it('keeps a plain route, and the root', () => {
+    expect(appReportRoute('/gallery/42')).toBe('/gallery/42');
+    expect(appReportRoute('/')).toBe('/');
   });
 });
 

@@ -227,6 +227,16 @@ describe('🔴 cache key', () => {
     );
   });
 
+  it("names the list for the request's host and keys each host apart", async () => {
+    const keys: string[] = [];
+    for (const site of ['com', 'red'] as const) {
+      await getResourceIntent(INPUT, { ...CTX, site });
+      keys.push(redisMock.redis.packed.set.mock.calls.at(-1)![0] as string);
+      expect(mockGetResourceData.mock.calls.at(-1)![1]).toMatchObject({ site });
+    }
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
   it('coverage is resolved BEFORE the cache read when not supplied, and keys the entry', async () => {
     redisMock.redis.packed.get.mockResolvedValue({ planted: true }); // unparseable → a miss
     await getResourceIntent(INPUT, { browsingLevel: 3 });

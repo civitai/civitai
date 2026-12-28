@@ -42,8 +42,13 @@ vi.mock('../verifier', () => ({ verifier: { verifyToken: h.verifyToken } }));
 vi.mock('../device', () => ({
   getOrCreateDeviceId: h.getOrCreateDeviceId,
   linkAccount: h.linkAccount,
+  writeActivePointer: async () => undefined,
+  deleteActivePointer: async () => undefined,
 }));
-vi.mock('../pending-authz', () => ({ issuePendingAuthz: h.issuePendingAuthz }));
+vi.mock('../pending-authz', () => ({
+  issuePendingAuthz: h.issuePendingAuthz,
+  clearPendingAuthz: () => undefined,
+}));
 // Stands in for the DB-backed spoke registry. session.ts imports this LAZILY (it pulls in a pg Pool built at
 // module scope), so this mock is also what keeps that import from being attempted for real.
 vi.mock('../../oauth/first-party', () => ({ isFirstPartyOrigin: h.isFirstPartyOrigin }));

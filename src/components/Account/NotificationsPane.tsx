@@ -5,6 +5,7 @@ import {
   IconBolt,
   IconChevronRight,
   IconCircleDot,
+  IconCreditCard,
   IconMessage,
   IconPalette,
   IconRefresh,
@@ -52,6 +53,7 @@ const categoryIcons: Record<string, Icon> = {
   Bounty: IconTargetArrow,
   Referral: IconUserPlus,
   Buzz: IconBolt,
+  Membership: IconCreditCard,
 };
 
 /**

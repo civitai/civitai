@@ -114,7 +114,12 @@ const ctx = {
 
 const media = [{ workflowId: WORKFLOW_ID, url: 'https://orchestrator.example/out.png' }];
 
-const post = (overrides: Partial<{ publishedAt: Date | null }> = {}) =>
+const post = (
+  overrides: Partial<{
+    publishedAt: Date | null;
+    media: Parameters<typeof createHeadlessPost>[0]['media'];
+  }> = {}
+) =>
   createHeadlessPost({
     ctx,
     media,
@@ -203,6 +208,16 @@ describe('createHeadlessPost', () => {
     expect(h.updatePost).toHaveBeenCalledWith(
       expect.objectContaining({ id: POST_ID, publishedAt: expect.any(Date) })
     );
+    // No blob id, no generator output: a partial one would fail the row write.
+    expect(h.createImage.mock.calls[0][0]).not.toHaveProperty('generatedOutput');
+  });
+
+  it('records the generator output an output came from, so the queue marks it posted', async () => {
+    await post({ media: [{ ...media[0], blobId: 'blob-1' }] });
+
+    expect(h.createImage).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedOutput: { workflowId: WORKFLOW_ID, blobId: 'blob-1' } })
+    );
   });
 
   it("writes the image with the source the run's token names, as a server-minted url", async () => {
@@ -233,8 +248,28 @@ describe('createHeadlessPost', () => {
     });
     expect(h.deletePost).not.toHaveBeenCalled();
     expect(h.submitGallery).toHaveBeenCalledWith(
-      expect.objectContaining({ placerId: USER_ID, imageId: 1, free: true, teamWaiver: false })
+      expect.objectContaining({
+        placerId: USER_ID,
+        viewer: ctx,
+        imageId: 1,
+        free: true,
+        teamWaiver: false,
+      })
     );
+  });
+
+  it('keeps the post and says why when the host is not an image the poster can see', async () => {
+    h.submitGallery.mockRejectedValue(
+      new TRPCError({ code: 'NOT_FOUND', message: 'remix gallery: that image no longer exists' })
+    );
+
+    const result = await post({
+      remixGallery: { hostImageId: HOST_IMAGE_ID, method: 'paid', expectedPrice: 250 },
+    } as never);
+
+    expect(result.postId).toBe(POST_ID);
+    expect(result.gallery).toEqual({ submitted: false, reason: 'That image no longer exists' });
+    expect(h.deletePost).not.toHaveBeenCalled();
   });
 
   it('forwards the price a paid submission was shown, so a changed price is refused', async () => {

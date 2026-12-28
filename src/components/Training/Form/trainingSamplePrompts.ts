@@ -1,7 +1,7 @@
 import { createModelFileDownloadUrl } from '~/server/common/model-helpers';
 import type { TrainingDetailsObj } from '~/server/schema/model-version.schema';
 import type { AudioSampleOverride } from '~/utils/training';
-import { parseAudioCaption } from '~/utils/training';
+import { splitAceStepSamplePrompt } from '@civitai/shared/training-audio';
 import { getJSZip } from '~/utils/lazy';
 
 /**
@@ -60,13 +60,9 @@ export function buildSamplePromptsFromCaptions(
   for (let i = 0; i < numPromptsNeeded; i++) {
     const raw = picked[i] ?? '';
     if (mediaType === 'audio' && raw) {
-      const parsed = parseAudioCaption(raw);
-      prompts.push(parsed.caption ?? raw);
-      overrides.push({
-        ...(parsed.lyrics && { lyrics: parsed.lyrics }),
-        ...(parsed.duration && { duration: parsed.duration }),
-        ...(parsed.language && { language: parsed.language }),
-      });
+      const { prompt, override } = splitAceStepSamplePrompt(raw);
+      prompts.push(prompt);
+      overrides.push(override);
     } else {
       prompts.push(raw);
       overrides.push({});

@@ -221,6 +221,17 @@ describe('verifyGithubActionsOidcToken', () => {
     expect(err.reason).toBe('not-a-tag');
   });
 
+  it('refuses a ref that is not refs/tags/ even when ref_type says tag', async () => {
+    const err = await refusal(
+      verifyGithubActionsOidcToken(
+        await sign(claims({ ref: 'refs/heads/v1.4.2', ref_type: 'tag' })),
+        { manifestVersion: VERSION },
+        deps()
+      )
+    );
+    expect(err.reason).toBe('not-a-tag');
+  });
+
   it('refuses a tag that is not the manifest version', async () => {
     const err = await refusal(
       verifyGithubActionsOidcToken(
@@ -458,6 +469,10 @@ describe('the public Source row is for public repositories only', () => {
   it('private and internal repositories show nothing', () => {
     expect(publicActionsRunSource({ ...SOURCE, repositoryVisibility: 'private' })).toBeNull();
     expect(publicActionsRunSource({ ...SOURCE, repositoryVisibility: 'internal' })).toBeNull();
+  });
+
+  it('a ref that is not a tag shows nothing', () => {
+    expect(publicActionsRunSource({ ...SOURCE, ref: 'refs/heads/v1.4.2' })).toBeNull();
   });
 
   it('the listing read returns the row only for a public repository', async () => {

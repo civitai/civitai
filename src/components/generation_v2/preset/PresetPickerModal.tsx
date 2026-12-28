@@ -14,74 +14,40 @@ import {
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { applyPreset } from '~/components/generation_v2/preset/applyPreset';
 import { constants } from '~/server/common/constants';
+import { getSurface, getSurfaces } from '@civitai/shared/basemodel2';
+import { presetSurfaceOf } from '~/shared/form-graph/generation/base-model';
 import {
-  ecosystemByKey,
-  getEcosystemDisplayItems,
-  type EcosystemDisplayItem,
-} from '~/shared/constants/basemodel.constants';
-import { getWorkflowsForEcosystem } from '~/shared/generation/config/workflows';
+  getDefaultBaseModelForWorkflow,
+  getWorkflowsFor,
+} from '~/shared/generation/config/workflow-availability';
 import { useGenerationPresetStore, type PresetValues } from '~/store/generation-preset.store';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
 const SYSTEM_USER_ID = constants.system.user.id;
 
-function ecosystemLabel(key: string) {
-  return ecosystemByKey.get(key)?.displayName ?? key;
-}
-
-/** Returns true if the preset's ecosystem key falls under the given display item. */
-function presetMatchesItem(presetEcosystemKey: string, item: EcosystemDisplayItem) {
-  if (item.type === 'ecosystem') return presetEcosystemKey === item.key;
-  const eco = ecosystemByKey.get(presetEcosystemKey);
-  if (!eco) return false;
-  return item.ecosystemIds?.includes(eco.id) ?? false;
-}
-
-/** Find the display item key (group or standalone) that the given ecosystem belongs to. */
-function displayItemKeyForEcosystem(
-  ecosystemKey: string,
-  items: EcosystemDisplayItem[]
-): string | null {
-  const eco = ecosystemByKey.get(ecosystemKey);
-  if (!eco) return null;
-  const group = items.find((item) => item.type === 'group' && item.ecosystemIds?.includes(eco.id));
-  if (group) return group.key;
-  const standalone = items.find((item) => item.type === 'ecosystem' && item.key === ecosystemKey);
-  return standalone?.key ?? null;
-}
-
 export function PresetPickerModal() {
   const dialog = useDialogContext();
-  const currentEcosystem = useGenerationPresetStore((s) => s.bridge.ecosystem);
+  const currentSurface = useGenerationPresetStore((s) => s.bridge.surface);
 
-  // Same ecosystem list BaseModelInput uses — groups and standalone ecosystems
-  // that have at least one dedicated generation workflow.
-  const ecosystemItems = useMemo(() => {
-    const items = getEcosystemDisplayItems();
-    return items.filter((item) => {
-      if (item.type === 'group' && item.ecosystemIds) {
-        return item.ecosystemIds.some((id) =>
-          getWorkflowsForEcosystem(id).some((w) => w.ecosystemIds.includes(id))
-        );
-      }
-      const eco = ecosystemByKey.get(item.key);
-      if (!eco) return false;
-      return getWorkflowsForEcosystem(eco.id).some((w) => w.ecosystemIds.includes(eco.id));
-    });
-  }, []);
+  // The surfaces the base model picker offers: one of their base models has a workflow of its own.
+  const surfaceItems = useMemo(
+    () =>
+      getSurfaces().filter((surface) =>
+        surface.baseModels.some((b) =>
+          getWorkflowsFor(b).some((w) => getDefaultBaseModelForWorkflow(w.id))
+        )
+      ),
+    []
+  );
 
-  // Default filter: the display item that contains the user's current
-  // generation-form ecosystem. Re-evaluated each time the modal mounts.
-  const [selectedEcosystem, setSelectedEcosystem] = useState<string | null>(() => {
-    const bridgeEcosystem = useGenerationPresetStore.getState().bridge.ecosystem;
-    if (!bridgeEcosystem) return null;
-    return displayItemKeyForEcosystem(bridgeEcosystem, ecosystemItems);
-  });
+  const [selectedSurface, setSelectedSurface] = useState<string | null>(
+    () => useGenerationPresetStore.getState().bridge.surface
+  );
 
   const selectData = useMemo(
-    () => ecosystemItems.map((item) => ({ value: item.key, label: item.name })),
-    [ecosystemItems]
+    () => surfaceItems.map((item) => ({ value: item.key, label: item.name })),
+    [surfaceItems]
   );
 
   // `getAvailable` returns the user's own presets plus curated system presets.
@@ -90,11 +56,9 @@ export function PresetPickerModal() {
   const presets = useMemo(() => presetsQuery.data ?? [], [presetsQuery.data]);
 
   const filteredPresets = useMemo(() => {
-    if (!selectedEcosystem) return presets;
-    const item = ecosystemItems.find((i) => i.key === selectedEcosystem);
-    if (!item) return presets;
-    return presets.filter((p) => presetMatchesItem(p.ecosystem, item));
-  }, [presets, selectedEcosystem, ecosystemItems]);
+    if (!selectedSurface) return presets;
+    return presets.filter((p) => presetSurfaceOf(p) === selectedSurface);
+  }, [presets, selectedSurface]);
 
   const handleLoad = (preset: {
     id: number;
@@ -119,13 +83,13 @@ export function PresetPickerModal() {
       <Stack gap="sm">
         <Group gap="xs" align="center" wrap="nowrap">
           <Text size="sm" fw={500} className="shrink-0">
-            Filter by ecosystem
+            Filter by base model
           </Text>
           <Select
-            placeholder="All ecosystems"
+            placeholder="All base models"
             data={selectData}
-            value={selectedEcosystem}
-            onChange={setSelectedEcosystem}
+            value={selectedSurface}
+            onChange={setSelectedSurface}
             searchable
             clearable
             comboboxProps={{ withinPortal: true }}
@@ -181,10 +145,10 @@ export function PresetPickerModal() {
                       </div>
                       <Badge
                         size="xs"
-                        variant={p.ecosystem === currentEcosystem ? 'light' : 'outline'}
-                        color={p.ecosystem === currentEcosystem ? 'blue' : 'gray'}
+                        variant={presetSurfaceOf(p) === currentSurface ? 'light' : 'outline'}
+                        color={presetSurfaceOf(p) === currentSurface ? 'blue' : 'gray'}
                       >
-                        {ecosystemLabel(p.ecosystem)}
+                        {getSurface(presetSurfaceOf(p))?.name ?? p.ecosystem}
                       </Badge>
                     </Group>
                   </UnstyledButton>

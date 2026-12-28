@@ -313,7 +313,7 @@ its result would otherwise hand the snapshot straight back:
 | Site | Reached by |
 |------|-----------|
 | `getModelHandler` | `model.getById` |
-| `getModelsPagedSimpleHandler` | `model.getAllPagedSimple` (public, 60s cache) |
+| `getModelsPagedSimpleHandler` | `model.getAllPagedSimple` (moderators only, 60s cache) |
 | `updateModelById` | `requestReview`, `changeMode`, `reorderVersions`, `updateGallerySettings`, `setCollectionShowcase` |
 | `upsertModel` (both branches) | `model.upsert` |
 | `privateModelFromTraining` | private-model-from-training flow |

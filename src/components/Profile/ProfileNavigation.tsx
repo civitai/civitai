@@ -23,9 +23,11 @@ import { useRouter } from 'next/router';
 import { useProfileAchievements } from '~/components/CreatorJourney/useProfileAchievements';
 import { openDialog } from '~/components/Dialog/openDialog';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
+import { useProfileRedesignLayout } from '~/components/Profile/useProfileRedesignLayout';
 import { canOpenProfileApps, canShowProfileAppsTab } from '~/components/Profile/profile-apps-tab';
 import {
   applyHiddenProfileTabs,
+  hideEmptyProfileTabs,
   isProfileHideableTab,
 } from '~/components/Profile/profile-hidden-tabs';
 import type { ProfileHiddenTabsModalProps } from '~/components/Profile/ProfileHiddenTabsModal';
@@ -88,6 +90,7 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
       url: `${baseUrl}/folders`,
       icon: (props) => <IconFolder {...props} />,
       label: 'Folders',
+      count: userOverview?.folderCount ?? 0,
       disabled: !features.profileRedesign || !features.profileFolders,
     },
     about: {
@@ -124,7 +127,7 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
       url: `${baseUrl}/music`,
       icon: (props) => <IconMusic {...props} />,
       count: userOverview?.audioCount ?? 0,
-      disabled: !features.music || !!user?.bannedAt,
+      disabled: !!user?.bannedAt,
     },
     '3d-models': {
       url: `${baseUrl}/3d-models`,
@@ -202,7 +205,11 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
     | PrivacySettingsSchema
     | null
     | undefined;
-  const tabs = applyHiddenProfileTabs(opts, {
+  const withoutEmpty = hideEmptyProfileTabs(opts, {
+    viewerSeesAll: !!isProfileOwner || !!isModerator,
+    enabled: !!features.profileRedesign && !!userOverview,
+  });
+  const tabs = applyHiddenProfileTabs(withoutEmpty, {
     hiddenTabs: privacySettings?.hiddenTabs,
     // The owner sees their tabs as visitors do, and unhides them from the gear.
     viewerSeesAll: !!isModerator,
@@ -254,8 +261,8 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
   );
 };
 
-/** The tabs in the site's sub-navigation; with the redesign they render under the banner instead. */
+/** The tabs in the site's sub-navigation; the redesign moves them under the banner except on phones. */
 export const SubnavProfileNavigation = ({ username }: ProfileNavigationProps) => {
-  const features = useFeatureFlags();
-  return features.profileRedesign ? null : <ProfileNavigation username={username} />;
+  const { wideRedesign } = useProfileRedesignLayout();
+  return wideRedesign ? null : <ProfileNavigation username={username} />;
 };

@@ -160,7 +160,7 @@ beforeEach(async () => {
 });
 
 describe('rescan-judge-collection-images: dry run', () => {
-  it('is the default: counts, wide markers and scanner-tag checks, and writes nothing', async () => {
+  it('is the default: counts and scanner-tag checks, and writes nothing', async () => {
     const before = await snapshot();
 
     const { statusCode, body } = await call({});
@@ -172,8 +172,6 @@ describe('rescan-judge-collection-images: dry run', () => {
       heldForReview: 0,
       floorMigrationApplied: true,
       excludedWithScanWorkflow: { total: 0, pendingManual: 0 },
-      // 106 and 107 carry the same markers in a collection without the flag.
-      wide: { scannedNoJobs: 2, pendingManual: 2 },
       controls: { inScopeWithScannerTags: 0, outOfScopeScannedWithoutScannerTags: 0 },
     });
     expect(await snapshot()).toEqual(before);
@@ -200,6 +198,34 @@ describe('rescan-judge-collection-images: dry run', () => {
 
     // 103 is held but out of scope.
     expect(body.heldForReview).toBe(1);
+  });
+
+  // A read through the flag walks every image. Whoever folds the flag check back into these reads:
+  // the write still checks it per row, which is cheap there because it goes by image id.
+  it('reads images only by the posts of judge-rated collections, never through the flag', async () => {
+    await call({ ids: '101' });
+    await call({ dryRun: 'false' });
+
+    const reads = dbMock.dbRead.$queryRaw.mock.calls.map(
+      ([strings, ...values]) => Prisma.sql(strings as TemplateStringsArray, ...values).text
+    );
+    // One entry per Image scan, so a read with two subqueries is checked twice.
+    const imageScans = reads.flatMap((sql) => sql.split('FROM "Image"').slice(1));
+    expect(imageScans).not.toEqual([]);
+    expect(
+      imageScans.filter(
+        (sql) => sql.includes('judgesApplyBrowsingLevel') || !sql.includes('i."postId" = ANY(')
+      )
+    ).toEqual([]);
+  });
+
+  it('finds nothing when no collection has the flag', async () => {
+    await db.exec(`UPDATE "Collection" SET metadata = '{}'`);
+
+    const { body } = await call({});
+
+    expect(body.cohorts).toEqual({ scannedNoJobs: 0, pendingManual: 0, outOfRetries: 0 });
+    expect((await call({ dryRun: 'false' })).body).toMatchObject({ queued: 0, markedError: 0 });
   });
 
   it('refuses to write from a GET', async () => {
@@ -253,7 +279,6 @@ describe('rescan-judge-collection-images: a run', () => {
       inScopeWithScannerTags: 0,
       outOfScopeScannedWithoutScannerTags: 0,
     });
-    expect(dry.wide).toMatchObject({ scannedNoJobs: 2 });
     const { body } = await call({ dryRun: 'false' });
 
     expect(body).toMatchObject({ queued: 2, markedError: 0 });
@@ -264,23 +289,18 @@ describe('rescan-judge-collection-images: a run', () => {
     expect(row.metadata.judgeRating).toMatchObject({ legacy: true, nsfwLevel: X });
   });
 
-  it('marks a Scanned image with no workflow at the retry limit as Error, seeded, with no queue insert', async () => {
+  it('leaves a Scanned image with no workflow at the retry limit as it was, and counts it', async () => {
     await db.exec(
       `UPDATE "Image" SET "scanJobs" = '{"retryCount": ${IMAGE_RESCAN_RETRY_LIMIT}}' WHERE id = 101`
     );
+    const before = (await snapshot()).find((r) => r.id === 101);
 
     expect((await call({})).body.cohorts).toMatchObject({ scannedNoJobs: 1, outOfRetries: 1 });
     const { body } = await call({ dryRun: 'false' });
 
-    expect(body).toMatchObject({ queued: 1, markedError: 1 });
+    expect(body).toMatchObject({ queued: 1, markedError: 0, keptOutOfRetries: 1 });
     expect(await rescanned()).toEqual([102]);
-    const row = (await snapshot()).find((r) => r.id === 101) as unknown as {
-      ingestion: string;
-      queued: number;
-      metadata: { judgeRating: { legacy: boolean; nsfwLevel: number } };
-    };
-    expect(row).toMatchObject({ ingestion: 'Error', queued: 0 });
-    expect(row.metadata.judgeRating).toMatchObject({ legacy: true, nsfwLevel: X });
+    expect((await snapshot()).find((r) => r.id === 101)).toEqual(before);
   });
 
   it.each([
@@ -456,10 +476,11 @@ describe('rescan-judge-collection-images: a run', () => {
       before.filter((r) => !IN_SCOPE.includes(r.id))
     );
     expect(rows.filter((r) => IN_SCOPE.includes(r.id))).toEqual([
+      // Scanned before: a failed rescan puts it back.
       {
         id: 101,
         ingestion: 'Rescan',
-        scanJobs: null,
+        scanJobs: { rescanOfScanned: true },
         blockedFor: null,
         nsfwLevel: X,
         metadata: seeded,
@@ -487,6 +508,26 @@ describe('rescan-judge-collection-images: a run', () => {
     expect((await snapshot()).find((r) => r.id === 101)?.metadata).toEqual({
       judgeRating: existing,
     });
+  });
+
+  // The post ids are read once, from the replica. Whoever passes them to the write in place of
+  // `runScope`: this is the run that would then write a collection whose flag was turned off.
+  it('skips the rows of a collection unflagged after the read', async () => {
+    dbMock.dbRead.$queryRaw.mockImplementation((async (
+      ...args: Parameters<typeof raw.queryRaw>
+    ) => {
+      const rows = await raw.queryRaw(...args);
+      const text = Array.isArray(args[0]) ? (args[0] as string[]).join('') : '';
+      if (text.includes('ORDER BY i.id'))
+        await db.exec(`UPDATE "Collection" SET metadata = '{}' WHERE id = ${JUDGE_COLLECTION}`);
+      return rows;
+    }) as never);
+    const before = await snapshot();
+
+    const { body } = await call({ dryRun: 'false' });
+
+    expect(body).toMatchObject({ queued: 0, markedError: 0 });
+    expect(await snapshot()).toEqual(before);
   });
 
   it('skips a row that left the scope after it was read', async () => {

@@ -334,7 +334,13 @@ export async function getHomeBlockCached(
     isCollectionReadShared(
       (homeBlockWithData as { collection?: { read?: string } } | null)?.collection?.read
     );
-  if (homeBlockWithData && shareable) {
+  // A CosmeticShop section with nothing to show builds to null on every call, and the same for
+  // every viewer, so that answer is kept under the same key and TTL as a full one: without it the
+  // block was rebuilt from source on every request and its entry never existed. The stored body
+  // is the row and metadata with no `cosmeticShopSection`, exactly what a miss returns. Other
+  // types' nulls stay uncached as before (a Collection's null carries no `read` to prove it shared).
+  const cacheable = homeBlockWithData ? shareable : homeBlock.type === HomeBlockType.CosmeticShop;
+  if (cacheable) {
     if (useL1) homeBlockL1.set(cacheKey, parsedHomeBlock);
     await clusterCacheGuard.writeBestEffort('home-block-cache.getHomeBlockCached set', () =>
       redis.packed.set<HomeBlockWithData>(cacheKey, parsedHomeBlock, {

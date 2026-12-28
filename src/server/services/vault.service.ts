@@ -25,7 +25,7 @@ import {
 import { getFileDisplayName, getPrimaryFile } from '~/server/utils/model-helpers';
 import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
 import { ModelStatus, ModelUsageControl, VaultItemStatus } from '~/shared/utils/prisma/enums';
-import { formatKBytes } from '~/utils/number-helpers';
+import { formatKByteLimit } from '~/utils/number-helpers';
 import { getGetUrlByKey } from '~/utils/s3-utils';
 import { isDefined } from '~/utils/type-guards';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
@@ -238,9 +238,9 @@ export const addModelVersionToVault = async ({
   if (vault.usedStorageKb + totalKb > vault.storageKb) {
     // If you update this error message, check the `ToggleVaultButton.tsx` component as it expects the string 'Vault storage limit exceeded'
     throw throwBadRequestError(
-      `Vault storage limit exceeded. You are trying to store ${formatKBytes(
+      `Vault storage limit exceeded. You are trying to store ${formatKByteLimit(
         totalKb
-      )} but you have only ${formatKBytes(vault.storageKb - vault.usedStorageKb)} available.`,
+      )} but you have only ${formatKByteLimit(vault.storageKb - vault.usedStorageKb)} available.`,
       new Error('STORAGE_LIMIT_EXCEEDED')
     );
   }

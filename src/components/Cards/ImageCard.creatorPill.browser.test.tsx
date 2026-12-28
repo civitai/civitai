@@ -38,6 +38,7 @@ vi.mock('~/components/UserAvatar/UserHoverCard', async (importOriginal) => ({
   UserHoverCard: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
 vi.mock('~/components/Image/Providers/ImagesProvider', () => ({
+  ImagesProvider: ({ children }: { children: ReactNode }) => children,
   useImagesContext: () => ({ getImages: () => [] }),
 }));
 vi.mock('~/components/Image/ContextMenu/ImageContextMenu', () => ({

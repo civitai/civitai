@@ -123,6 +123,15 @@ describe('blockImageUpload.persist — the provenance stamp is opt-in per upload
     ]);
   });
 
+  it('share with a token minted under view-as is refused, and writes nothing', async () => {
+    h.authorize.mockResolvedValueOnce({ ...(await h.authorize('tok_viewer')), impersonatedBy: 5 });
+    h.authorize.mockClear();
+    await expect(
+      caller({ id: VIEWER }).persist({ ...upload(), share: true, blockToken: 'tok_viewer' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(h.persist).not.toHaveBeenCalled();
+  });
+
   it('🔴 share with NO token is refused, not stored private, and writes nothing', async () => {
     await expect(
       caller({ id: VIEWER }).persist({ ...upload(), share: true })

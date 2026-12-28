@@ -178,7 +178,17 @@ export type Model3DGallerySettingsSchema = {
   users?: number[] | undefined;
   tags?: number[] | undefined;
   images?: number[] | undefined;
+  posts?: number[] | undefined;
 };
+
+export type ToggleModel3DGalleryPostHiddenInput = z.infer<
+  typeof toggleModel3DGalleryPostHiddenSchema
+>;
+export const toggleModel3DGalleryPostHiddenSchema = z.object({
+  id: z.number().int().positive(),
+  postId: z.number().int().positive(),
+  hidden: z.boolean(),
+});
 
 export type UpdateModel3DGallerySettingsInput = z.infer<typeof updateModel3DGallerySettingsSchema>;
 export const updateModel3DGallerySettingsSchema = z.object({

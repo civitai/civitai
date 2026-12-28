@@ -1,0 +1,935 @@
+{
+  "owner": 1001,
+  "users": {
+    "owner": {
+      "id": 1001,
+      "isModerator": false
+    },
+    "stranger": {
+      "id": 9,
+      "isModerator": false
+    },
+    "moderator": {
+      "id": 1,
+      "isModerator": true
+    }
+  },
+  "callers": {
+    "anonymous": {
+      "kind": "anonymous",
+      "user": null
+    },
+    "session-stranger": {
+      "kind": "session",
+      "user": "stranger"
+    },
+    "session-owner": {
+      "kind": "session",
+      "user": "owner"
+    },
+    "session-moderator": {
+      "kind": "session",
+      "user": "moderator"
+    },
+    "full-key-stranger": {
+      "kind": "full-key",
+      "user": "stranger"
+    },
+    "full-key-owner": {
+      "kind": "full-key",
+      "user": "owner"
+    },
+    "full-key-moderator": {
+      "kind": "full-key",
+      "user": "moderator"
+    },
+    "token-full-key-owner": {
+      "kind": "token-full-key",
+      "user": "owner"
+    },
+    "token-full-key-moderator": {
+      "kind": "token-full-key",
+      "user": "moderator"
+    },
+    "scoped-key-owner": {
+      "kind": "scoped-key",
+      "user": "owner"
+    },
+    "scoped-key-moderator": {
+      "kind": "scoped-key",
+      "user": "moderator"
+    },
+    "oauth-token-moderator": {
+      "kind": "oauth-token",
+      "user": "moderator"
+    }
+  },
+  "versions": {
+    "published": {
+      "published": true,
+      "poi": false,
+      "availability": "Public",
+      "modelAvailability": "Public"
+    },
+    "unpublished": {
+      "published": false,
+      "poi": false,
+      "availability": "Public",
+      "modelAvailability": "Public"
+    },
+    "poi": {
+      "published": true,
+      "poi": true,
+      "availability": "Public",
+      "modelAvailability": "Public"
+    },
+    "private-version": {
+      "published": true,
+      "poi": false,
+      "availability": "Private",
+      "modelAvailability": "Public"
+    },
+    "private-model": {
+      "published": true,
+      "poi": false,
+      "availability": "Public",
+      "modelAvailability": "Private"
+    },
+    "poi-unpublished": {
+      "published": false,
+      "poi": true,
+      "availability": "Public",
+      "modelAvailability": "Public"
+    }
+  },
+  "cases": [
+    {
+      "name": "anonymous / published",
+      "caller": "anonymous",
+      "version": "published",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": false
+      }
+    },
+    {
+      "name": "anonymous / unpublished",
+      "caller": "anonymous",
+      "version": "unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "anonymous / poi",
+      "caller": "anonymous",
+      "version": "poi",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "anonymous / private-version",
+      "caller": "anonymous",
+      "version": "private-version",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "anonymous / private-model",
+      "caller": "anonymous",
+      "version": "private-model",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "anonymous / poi-unpublished",
+      "caller": "anonymous",
+      "version": "poi-unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "session-stranger / published",
+      "caller": "session-stranger",
+      "version": "published",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": false
+      }
+    },
+    {
+      "name": "session-stranger / unpublished",
+      "caller": "session-stranger",
+      "version": "unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "session-stranger / poi",
+      "caller": "session-stranger",
+      "version": "poi",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "session-stranger / private-version",
+      "caller": "session-stranger",
+      "version": "private-version",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "session-stranger / private-model",
+      "caller": "session-stranger",
+      "version": "private-model",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "session-stranger / poi-unpublished",
+      "caller": "session-stranger",
+      "version": "poi-unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "session-owner / published",
+      "caller": "session-owner",
+      "version": "published",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": false
+      }
+    },
+    {
+      "name": "session-owner / unpublished",
+      "caller": "session-owner",
+      "version": "unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "session-owner / poi",
+      "caller": "session-owner",
+      "version": "poi",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": false
+      }
+    },
+    {
+      "name": "session-owner / private-version",
+      "caller": "session-owner",
+      "version": "private-version",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": true
+      }
+    },
+    {
+      "name": "session-owner / private-model",
+      "caller": "session-owner",
+      "version": "private-model",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": true
+      }
+    },
+    {
+      "name": "session-owner / poi-unpublished",
+      "caller": "session-owner",
+      "version": "poi-unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "session-moderator / published",
+      "caller": "session-moderator",
+      "version": "published",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": false
+      }
+    },
+    {
+      "name": "session-moderator / unpublished",
+      "caller": "session-moderator",
+      "version": "unpublished",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": false
+      }
+    },
+    {
+      "name": "session-moderator / poi",
+      "caller": "session-moderator",
+      "version": "poi",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": false
+      }
+    },
+    {
+      "name": "session-moderator / private-version",
+      "caller": "session-moderator",
+      "version": "private-version",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": true
+      }
+    },
+    {
+      "name": "session-moderator / private-model",
+      "caller": "session-moderator",
+      "version": "private-model",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": true
+      }
+    },
+    {
+      "name": "session-moderator / poi-unpublished",
+      "caller": "session-moderator",
+      "version": "poi-unpublished",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": false
+      }
+    },
+    {
+      "name": "full-key-stranger / published",
+      "caller": "full-key-stranger",
+      "version": "published",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": false
+      }
+    },
+    {
+      "name": "full-key-stranger / unpublished",
+      "caller": "full-key-stranger",
+      "version": "unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "full-key-stranger / poi",
+      "caller": "full-key-stranger",
+      "version": "poi",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "full-key-stranger / private-version",
+      "caller": "full-key-stranger",
+      "version": "private-version",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "full-key-stranger / private-model",
+      "caller": "full-key-stranger",
+      "version": "private-model",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "full-key-stranger / poi-unpublished",
+      "caller": "full-key-stranger",
+      "version": "poi-unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "full-key-owner / published",
+      "caller": "full-key-owner",
+      "version": "published",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": false
+      }
+    },
+    {
+      "name": "full-key-owner / unpublished",
+      "caller": "full-key-owner",
+      "version": "unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "full-key-owner / poi",
+      "caller": "full-key-owner",
+      "version": "poi",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": false
+      }
+    },
+    {
+      "name": "full-key-owner / private-version",
+      "caller": "full-key-owner",
+      "version": "private-version",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": true
+      }
+    },
+    {
+      "name": "full-key-owner / private-model",
+      "caller": "full-key-owner",
+      "version": "private-model",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": true
+      }
+    },
+    {
+      "name": "full-key-owner / poi-unpublished",
+      "caller": "full-key-owner",
+      "version": "poi-unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "full-key-moderator / published",
+      "caller": "full-key-moderator",
+      "version": "published",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": false
+      }
+    },
+    {
+      "name": "full-key-moderator / unpublished",
+      "caller": "full-key-moderator",
+      "version": "unpublished",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": false
+      }
+    },
+    {
+      "name": "full-key-moderator / poi",
+      "caller": "full-key-moderator",
+      "version": "poi",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": false
+      }
+    },
+    {
+      "name": "full-key-moderator / private-version",
+      "caller": "full-key-moderator",
+      "version": "private-version",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": true
+      }
+    },
+    {
+      "name": "full-key-moderator / private-model",
+      "caller": "full-key-moderator",
+      "version": "private-model",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": true
+      }
+    },
+    {
+      "name": "full-key-moderator / poi-unpublished",
+      "caller": "full-key-moderator",
+      "version": "poi-unpublished",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": false
+      }
+    },
+    {
+      "name": "token-full-key-owner / published",
+      "caller": "token-full-key-owner",
+      "version": "published",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": false
+      }
+    },
+    {
+      "name": "token-full-key-owner / unpublished",
+      "caller": "token-full-key-owner",
+      "version": "unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "token-full-key-owner / poi",
+      "caller": "token-full-key-owner",
+      "version": "poi",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": false
+      }
+    },
+    {
+      "name": "token-full-key-owner / private-version",
+      "caller": "token-full-key-owner",
+      "version": "private-version",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": true
+      }
+    },
+    {
+      "name": "token-full-key-owner / private-model",
+      "caller": "token-full-key-owner",
+      "version": "private-model",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": true
+      }
+    },
+    {
+      "name": "token-full-key-owner / poi-unpublished",
+      "caller": "token-full-key-owner",
+      "version": "poi-unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "token-full-key-moderator / published",
+      "caller": "token-full-key-moderator",
+      "version": "published",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": false
+      }
+    },
+    {
+      "name": "token-full-key-moderator / unpublished",
+      "caller": "token-full-key-moderator",
+      "version": "unpublished",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": false
+      }
+    },
+    {
+      "name": "token-full-key-moderator / poi",
+      "caller": "token-full-key-moderator",
+      "version": "poi",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": false
+      }
+    },
+    {
+      "name": "token-full-key-moderator / private-version",
+      "caller": "token-full-key-moderator",
+      "version": "private-version",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": true
+      }
+    },
+    {
+      "name": "token-full-key-moderator / private-model",
+      "caller": "token-full-key-moderator",
+      "version": "private-model",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": true
+      }
+    },
+    {
+      "name": "token-full-key-moderator / poi-unpublished",
+      "caller": "token-full-key-moderator",
+      "version": "poi-unpublished",
+      "expect": {
+        "status": 200,
+        "filtered": false,
+        "noStore": false
+      }
+    },
+    {
+      "name": "scoped-key-owner / published",
+      "caller": "scoped-key-owner",
+      "version": "published",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": false
+      }
+    },
+    {
+      "name": "scoped-key-owner / unpublished",
+      "caller": "scoped-key-owner",
+      "version": "unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "scoped-key-owner / poi",
+      "caller": "scoped-key-owner",
+      "version": "poi",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "scoped-key-owner / private-version",
+      "caller": "scoped-key-owner",
+      "version": "private-version",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "scoped-key-owner / private-model",
+      "caller": "scoped-key-owner",
+      "version": "private-model",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "scoped-key-owner / poi-unpublished",
+      "caller": "scoped-key-owner",
+      "version": "poi-unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "scoped-key-moderator / published",
+      "caller": "scoped-key-moderator",
+      "version": "published",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": false
+      }
+    },
+    {
+      "name": "scoped-key-moderator / unpublished",
+      "caller": "scoped-key-moderator",
+      "version": "unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "scoped-key-moderator / poi",
+      "caller": "scoped-key-moderator",
+      "version": "poi",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "scoped-key-moderator / private-version",
+      "caller": "scoped-key-moderator",
+      "version": "private-version",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "scoped-key-moderator / private-model",
+      "caller": "scoped-key-moderator",
+      "version": "private-model",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "scoped-key-moderator / poi-unpublished",
+      "caller": "scoped-key-moderator",
+      "version": "poi-unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "oauth-token-moderator / published",
+      "caller": "oauth-token-moderator",
+      "version": "published",
+      "expect": {
+        "status": 200,
+        "filtered": true,
+        "noStore": false
+      }
+    },
+    {
+      "name": "oauth-token-moderator / unpublished",
+      "caller": "oauth-token-moderator",
+      "version": "unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "oauth-token-moderator / poi",
+      "caller": "oauth-token-moderator",
+      "version": "poi",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "oauth-token-moderator / private-version",
+      "caller": "oauth-token-moderator",
+      "version": "private-version",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "oauth-token-moderator / private-model",
+      "caller": "oauth-token-moderator",
+      "version": "private-model",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    },
+    {
+      "name": "oauth-token-moderator / poi-unpublished",
+      "caller": "oauth-token-moderator",
+      "version": "poi-unpublished",
+      "expect": {
+        "status": 404,
+        "filtered": true,
+        "noStore": false,
+        "body": {
+          "error": "Model not found"
+        }
+      }
+    }
+  ]
+}

@@ -53,6 +53,7 @@ import { useRedHref } from '~/hooks/useRedHref';
 import { REMIX_GALLERY_MAX_PINNED, remixGalleryRemovableAt } from '~/shared/utils/remix-gallery';
 import { daysFromNow, formatDateMin } from '~/utils/date-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
+import { useSettlePendingPlacements } from '~/components/Notifications/notifications.utils';
 import { trpc } from '~/utils/trpc';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 
@@ -108,6 +109,7 @@ function EarningsChip({ amount }: { amount: number }) {
 export function RemixGalleryManageModal({ imageId }: { imageId: number }) {
   const dialog = useDialogContext();
   const utils = trpc.useUtils();
+  const settlePendingPlacements = useSettlePendingPlacements();
   const currentUser = useCurrentUser();
   const isModerator = currentUser?.isModerator ?? false;
 
@@ -199,7 +201,11 @@ export function RemixGalleryManageModal({ imageId }: { imageId: number }) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }));
 
   const act = trpc.placement.actOnRemixGallerySubmission.useMutation({
-    onSuccess: () => utils.placement.invalidate(),
+    onSuccess: (_result, { action }) => {
+      utils.placement.invalidate();
+      // `remove` takes down a live entry, which was never pending.
+      if (action !== 'remove') settlePendingPlacements('remix', 1);
+    },
     onError: (error) =>
       showErrorNotification({ title: "Couldn't do that", error: new Error(error.message) }),
   });
@@ -210,6 +216,7 @@ export function RemixGalleryManageModal({ imageId }: { imageId: number }) {
   const declineOutOfBand = trpc.placement.declineOutOfBandRemixGallerySubmissions.useMutation({
     onSuccess: ({ considered, settled }) => {
       utils.placement.invalidate();
+      settlePendingPlacements('remix', settled);
       showSuccessNotification({
         title: settled === considered ? 'Declined' : 'Partly declined',
         message:

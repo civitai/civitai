@@ -1,6 +1,7 @@
 import { constants } from '~/server/common/constants';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
+import { bustOfficialPinRecords } from '~/server/services/official-pin-bust';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 
 const BUST_CHUNK_SIZE = 500;
@@ -126,6 +127,9 @@ export async function bustModelGallerySettings(modelIds: number[]) {
     '~/server/services/version-showcase.service'
   );
   await bustVersionShowcasesForModels(modelIds);
+  // A showcase hold changes the images an official model's pin record carries (holdSearchShowcase):
+  // drop the 60 s record so the picker, Node's and feed-go's, rebuilds it.
+  await bustOfficialPinRecords(modelIds);
 }
 
 async function deleteModelGallerySettingsKeys(modelIds: number[]) {

@@ -2,6 +2,7 @@ import { error, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { requireUserIdParam } from '$lib/server/api-guard';
 import { getAbuseFindingsForUser } from '$lib/server/abuse-detection.service';
+import { getExclusionState } from '$lib/server/reaction-exclusion';
 import { moderatorDbStatus, storeUnavailableMessage } from '$lib/moderator-db-status';
 
 const ABUSE_STORE = {
@@ -39,7 +40,16 @@ const ABUSE_STORE = {
 export const GET: RequestHandler = async ({ params, locals }) => {
   const userId = requireUserIdParam(locals, params, '/abuse');
   try {
-    return json(await getAbuseFindingsForUser(userId));
+    const [found, excluded] = await Promise.all([
+      getAbuseFindingsForUser(userId),
+      getExclusionState([userId]),
+    ]);
+    // `null` = it could not be checked: the panel shows no undo control and says it cannot tell.
+    return json({
+      ...found,
+      excluded:
+        excluded === null || excluded.unchecked.length ? null : excluded.excluded.has(userId),
+    });
   } catch (e) {
     // 🔴 THE SAME DISCRIMINATION THE /abuse PAGES DO — but NOT the same delivery, and the
     // difference matters to whoever reads this next. Those pages render the discriminated copy as

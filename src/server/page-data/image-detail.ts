@@ -6,13 +6,20 @@ import {
 } from '~/components/Image/image-query-params';
 import { STORYLINE_CHAPTER_PARAM } from '~/components/Storyline/storyline-mode.utils';
 import type { getServerProxySSGHelpers } from '~/server/utils/server-side-helpers';
+import type { SsrPrefetchRequest } from '~/server/trpc/feed-go-ssr-prefetch';
+import {
+  prefetchGenerationDataForSsr,
+  prefetchHiddenPreferencesForSsr,
+} from '~/server/trpc/feed-go-ssr-prefetch';
 import type { Session } from '~/types/session';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import { isNumber } from '~/utils/type-guards';
 
 type Ssg = Awaited<ReturnType<typeof getServerProxySSGHelpers>>;
 
 type ImageDetailResolverArgs = {
-  ctx: { params?: ParsedUrlQuery };
+  /** `req`: the page request (the hidden-preferences prefetch via feed-go reads its headers). */
+  ctx: { params?: ParsedUrlQuery; req: SsrPrefetchRequest };
   ssg?: Ssg;
   session?: Session | null;
   /**
@@ -20,12 +27,38 @@ type ImageDetailResolverArgs = {
    * which only the content reads (the client fetches it after mount). Never set by the endpoint.
    */
   deferred?: boolean;
+  /** The request's evaluated flags: `generationDataRequiresLogin` skips the generation data. */
+  features?: {
+    generationDataRequiresLogin?: boolean;
+    hiddenPrefsCompact?: boolean;
+    canViewNsfw?: boolean;
+  } | null;
 };
 
 /** The page's image id, or `null` when the URL's is not a number (the page is then a 404). */
 export function imageDetailId(params: ParsedUrlQuery | undefined) {
   const id = Number((params ?? {}).imageId);
   return isNumber(id) ? id : null;
+}
+
+/**
+ * `ssg.image.getGenerationData.prefetch({ id })`, asking feed-go first behind
+ * `feed-go-ssr-prefetch-generation-data` (default off: exactly `prefetch`). Either way the dehydrated
+ * query key is the page's own `{ id }`, the key the client asks with: the procedure's middleware caps
+ * a copy of its input (`withDomainBrowsingLevels`), never the object the key holds.
+ */
+function prefetchGenerationData({
+  ssg,
+  req,
+  session,
+  id,
+}: {
+  ssg: Ssg;
+  req: SsrPrefetchRequest;
+  session?: Session | null;
+  id: number;
+}) {
+  return prefetchGenerationDataForSsr({ ssg, req, session, input: { id } });
 }
 
 /*
@@ -71,9 +104,16 @@ export type ImageDetailMainImage = {
  * (an image the viewer cannot get is a page without one, not a 404).
  *
  * Start all four prefetches (three under `deferred`) synchronously, in the page's `trpcState`
- * order: the dehydrated query order must match the page's.
+ * order: the dehydrated query order must match the page's. For a signed-out viewer while
+ * `generationDataRequiresLogin` is on, the second is `image.getPublicProcessData`.
  */
-export function startImageDetailPageData({ ctx, ssg, session, deferred }: ImageDetailResolverArgs):
+export function startImageDetailPageData({
+  ctx,
+  ssg,
+  session,
+  deferred,
+  features,
+}: ImageDetailResolverArgs):
   | { notFound: true }
   | {
       mainImage: Promise<ImageDetailMainImage>;
@@ -83,9 +123,16 @@ export function startImageDetailPageData({ ctx, ssg, session, deferred }: ImageD
   if (id === null) return { notFound: true };
 
   const image = readImageDetailImage({ id, ssg });
-  const generationData = deferred ? undefined : ssg?.image.getGenerationData.prefetch({ id });
+  // Must match the query the page reads for this viewer.
+  const generationData = deferred
+    ? undefined
+    : generationDataSignInRequired({ signedIn: !!session?.user, features })
+    ? ssg?.image.getPublicProcessData.prefetch({ id })
+    : ssg
+    ? prefetchGenerationData({ ssg, req: ctx.req, session, id })
+    : undefined;
   const forcedBrowsingLevel = readImageDetailForcedBrowsingLevel({ id, ssg, session });
-  const hidden = ssg?.hiddenPreferences.getHidden.prefetch();
+  const hidden = prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features });
 
   const mainImage = Promise.all([image, forcedBrowsingLevel]).then(
     ([image, forcedBrowsingLevel]) => ({ image, forcedBrowsingLevel })

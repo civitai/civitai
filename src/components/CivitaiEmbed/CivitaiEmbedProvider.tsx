@@ -30,6 +30,8 @@ type EmbedState = {
   canEnableMature: boolean;
   models: Result<EmbedModel>;
   images: Result<EmbedImage>;
+  /** Each linked version's own card data, by version id; absent until (or unless) it loads. */
+  versionedModels: Map<number, EmbedModel>;
   matureModels: Result<EmbedModel>;
   matureImages: Result<EmbedImage>;
   hiddenModels: Result<EmbedAvailability>;
@@ -66,6 +68,29 @@ function ModelFetcher({ ids, enabled, onResult }: FetcherProps<EmbedModel>) {
     { enabled }
   );
   useReport(models, { enabled, isLoading, isFetched, isError }, onResult);
+  return null;
+}
+
+/** One linked version: the feed narrowed to it shows that version's cover and name. */
+function VersionFetcher({
+  modelId,
+  versionId,
+  enabled,
+  onResult,
+}: {
+  modelId: number;
+  versionId: number;
+  enabled: boolean;
+  onResult: (versionId: number, model: EmbedModel | undefined) => void;
+}) {
+  const { models } = useQueryModels(
+    { ids: [modelId], modelVersionIds: [versionId], limit: 1 },
+    { enabled }
+  );
+  const model = models?.[0];
+  useEffect(() => {
+    onResult(versionId, model);
+  }, [model, versionId]); // eslint-disable-line react-hooks/exhaustive-deps
   return null;
 }
 
@@ -124,10 +149,12 @@ const missing = <T,>(ids: number[], result: Result<T>) =>
 export function CivitaiEmbedProvider({
   modelIds,
   imageIds,
+  modelVersions = [],
   children,
 }: {
   modelIds: number[];
   imageIds: number[];
+  modelVersions?: { modelId: number; versionId: number }[];
   children: ReactNode;
 }) {
   const currentUser = useCurrentUser();
@@ -139,6 +166,16 @@ export function CivitaiEmbedProvider({
   const [requested, setRequested] = useState(false);
   const [models, setModels] = useState(pending<EmbedModel>);
   const [images, setImages] = useState(pending<EmbedImage>);
+  const [versionedModels, setVersionedModels] = useState(() => new Map<number, EmbedModel>());
+  const onVersioned = useCallback((versionId: number, model: EmbedModel | undefined) => {
+    setVersionedModels((prev) => {
+      if (prev.get(versionId) === model) return prev;
+      const next = new Map(prev);
+      if (model) next.set(versionId, model);
+      else next.delete(versionId);
+      return next;
+    });
+  }, []);
   const [matureModels, setMatureModels] = useState(pending<EmbedModel>);
   const [matureImages, setMatureImages] = useState(pending<EmbedImage>);
   const [hiddenModels, setHiddenModels] = useState(pending<EmbedAvailability>);
@@ -158,6 +195,7 @@ export function CivitaiEmbedProvider({
       canEnableMature,
       models,
       images,
+      versionedModels,
       matureModels,
       matureImages,
       hiddenModels: checkHidden && missingModelIds.length ? hiddenModels : none,
@@ -168,6 +206,7 @@ export function CivitaiEmbedProvider({
       canEnableMature,
       models,
       images,
+      versionedModels,
       matureModels,
       matureImages,
       checkHidden,
@@ -186,6 +225,15 @@ export function CivitaiEmbedProvider({
           enabled={requested && !!modelIds.length}
           onResult={setModels}
         />
+        {modelVersions.map(({ modelId, versionId }) => (
+          <VersionFetcher
+            key={versionId}
+            modelId={modelId}
+            versionId={versionId}
+            enabled={requested}
+            onResult={onVersioned}
+          />
+        ))}
         <ImageFetcher
           ids={imageIds}
           enabled={requested && !!imageIds.length}

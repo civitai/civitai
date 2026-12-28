@@ -109,3 +109,26 @@ describe('updateContentSettings: one browsing level on every domain', () => {
     expect(rawStatements().filter((s) => s.includes('domain'))).toEqual([]);
   });
 });
+
+describe('updateContentSettings: preferred base models', () => {
+  it('clearing the preference removes the key (an empty list alone would be dropped and never saved)', async () => {
+    await mutate({ preferredBaseModels: [] });
+
+    const [, ...params] = dbMock.dbWrite.$queryRawUnsafe.mock.calls[0] as [string, ...unknown[]];
+    expect(params).toEqual([['preferredBaseModels'], USER_ID]);
+  });
+
+  it('a pick is saved as sent', async () => {
+    await mutate({ preferredBaseModels: ['flux', 'krea'] });
+
+    const [, setParam] = dbMock.dbWrite.$queryRawUnsafe.mock.calls[0] as [string, string];
+    expect(JSON.parse(setParam)).toEqual({ preferredBaseModels: ['flux', 'krea'] });
+  });
+
+  it('an unknown (retired) lineage is dropped and the rest saved, not the whole save refused', async () => {
+    await mutate({ preferredBaseModels: ['flux', 'retired-lineage'] });
+
+    const [, setParam] = dbMock.dbWrite.$queryRawUnsafe.mock.calls[0] as [string, string];
+    expect(JSON.parse(setParam)).toEqual({ preferredBaseModels: ['flux'] });
+  });
+});

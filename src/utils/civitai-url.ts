@@ -143,11 +143,20 @@ export function parseCivitaiUrlSafe(
   return null;
 }
 
+function parseRouteId(route: string, input: string, opts?: { hosts?: string[] }) {
+  const parsed = civitaiPath(input, opts?.hosts ?? []);
+  if (!parsed || parsed.segments[0] !== route) return undefined;
+  return toInt(parsed.segments[1]);
+}
+
 /** The image a Civitai image-page link (`/images/<id>`) points at. */
 export function parseCivitaiImageId(input: string, opts?: { hosts?: string[] }) {
-  const parsed = civitaiPath(input, opts?.hosts ?? []);
-  if (!parsed || parsed.segments[0] !== 'images') return undefined;
-  return toInt(parsed.segments[1]);
+  return parseRouteId('images', input, opts);
+}
+
+/** The article a Civitai article link (`/articles/<id>[/<slug>]`) points at. */
+export function parseCivitaiArticleId(input: string, opts?: { hosts?: string[] }) {
+  return parseRouteId('articles', input, opts);
 }
 
 /** Whether an absolute URL is on one of the site's own hosts (the image CDN is not one). */

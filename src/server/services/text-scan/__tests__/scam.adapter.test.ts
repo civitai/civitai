@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as AutoMute from '~/server/services/scam-auto-mute.service';
 
+// A flagged CommentV3 verdict reads kyselyDb to withdraw a Feature Pages scan clear; this comment
+// has no mirror row.
+vi.mock('~/server/db/kyselyDb', async () =>
+  (await import('~/__tests__/mocks/no-ledger-kysely')).emptyKyselyDb()
+);
 vi.mock('~/server/services/scam-auto-mute.service', async (importOriginal) => ({
   ...(await importOriginal<typeof AutoMute>()),
   autoMuteScamAccount: vi.fn(async () => ({ muted: false, skipped: 'duplicate' })),

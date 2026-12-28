@@ -58,6 +58,7 @@ import {
 } from '~/components/Apps/offsiteEditConfig';
 import type { MarketplaceCategory } from '~/server/services/blocks/marketplace-categories.constants';
 import type { OffsiteContentRating } from '~/server/schema/blocks/offsite-listing.schema';
+import { OFFSITE_CHANGELOG_MAX } from '~/shared/utils/app-release-notes';
 import { MY_APPS_HREF } from '~/shared/constants/apps-build.constants';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
@@ -180,6 +181,7 @@ export function ExternalListingEditForm({ edit }: { edit: ListingEditContext }) 
   const updateListingMutation = trpc.appListings.updateListing.useMutation();
   const updateRevisionMutation = trpc.appListings.updateRevisionDraft.useMutation();
   const submitRevisionMutation = trpc.appListings.submitListingRevision.useMutation();
+  const [changelog, setChangelog] = useState('');
   const termsAccepted = useAppDeveloperTermsAccepted();
 
   const saving =
@@ -314,7 +316,10 @@ export function ExternalListingEditForm({ edit }: { edit: ListingEditContext }) 
         if (scalarChanged) {
           await updateRevisionMutation.mutateAsync({ shadowId, patch });
         }
-        await submitRevisionMutation.mutateAsync({ shadowId });
+        await submitRevisionMutation.mutateAsync({
+          shadowId,
+          ...(changelog.trim() ? { changelog: changelog.trim() } : {}),
+        });
       } else {
         if (scalarChanged) {
           await updateListingMutation.mutateAsync({ listingId: edit.parentId, patch });
@@ -870,6 +875,21 @@ export function ExternalListingEditForm({ edit }: { edit: ListingEditContext }) 
           </div>
         </Stepper.Step>
       </Stepper>
+
+      {approved && !moderatorLiveEdit && (
+        <Textarea
+          label="What's new (optional)"
+          description="Shown on your app's store page once this revision is approved."
+          autosize
+          minRows={2}
+          maxRows={6}
+          value={changelog}
+          onChange={(e) => setChangelog(e.currentTarget.value)}
+          maxLength={OFFSITE_CHANGELOG_MAX}
+          disabled={saving}
+          data-testid="apps-offsite-edit-changelog"
+        />
+      )}
 
       {(approved || moderatorLiveEdit) && <AppDeveloperTermsCheckbox />}
 

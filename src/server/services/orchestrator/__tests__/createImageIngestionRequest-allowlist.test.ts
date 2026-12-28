@@ -102,13 +102,13 @@ describe('createImageIngestionRequest URL allowlist (orchestrator funnel)', () =
 
     await createImageIngestionRequest({
       imageId: 4242,
-      url: 'http:/image.civitai.com/a/b.png',
+      url: 'https:/image.civitai.com/a/b.png',
       type: 'image',
     });
 
     const body = mockSubmitWorkflowWithRetry.mock.calls[0][0].body;
     // Not the caller's slash-light spelling — the parsed href.
-    expect(body.arguments.mediaUrl).toBe('http://image.civitai.com/a/b.png');
+    expect(body.arguments.mediaUrl).toBe('https://image.civitai.com/a/b.png');
   });
 
   it('submits an allowed avatar url (the only external host class)', async () => {

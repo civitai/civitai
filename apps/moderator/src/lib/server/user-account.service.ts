@@ -1,8 +1,7 @@
 import { sql, type RawBuilder } from '@civitai/db/kysely';
+import { notOwnerWrittenSql } from '@civitai/shared/minor-review-activity';
 import { BOX_OPENING_REWARD_STATUS, MOD_GRANT_SOURCE_PREFIX } from '@civitai/shared/mystery-box';
 import { dbRead } from './db';
-import type { FpCommentState } from '$lib/fp-comment';
-import { getFpCommentStates } from './fp-comment-state';
 import { getClickhouse } from './clickhouse';
 import { clickhouseDate, isClickhouseDateTime } from './clickhouse-date';
 import { utcMs } from '$lib/format';
@@ -339,10 +338,10 @@ export type UserComment = {
   createdAt: Date;
   content: string;
   tosViolation: boolean | null;
+  hidden: boolean;
   /** What the comment is ON. A reply carries its entity on its own row. */
   entityType: string;
   entityId: number;
-  fp?: FpCommentState;
 };
 
 /** What each comment hangs off, by id. A comment with no row has no entry. */
@@ -380,7 +379,7 @@ export async function getComments(
   q?: string
 ): Promise<Capped<UserComment> & { next: ModActivityCursor | null }> {
   const rows = await userComments(userId, q)
-    .select(['id', 'createdAt', 'content', 'tosViolation', 'entityType', 'entityId'])
+    .select(['id', 'createdAt', 'content', 'tosViolation', 'hidden', 'entityType', 'entityId'])
     .select(sql<string>`"createdAt"::text`.as('cursorAt'))
     .$if(!!before, (qb) =>
       qb.where(sql<boolean>`("createdAt", "id") < (${before!.at}::timestamptz, ${before!.id})`)
@@ -394,11 +393,8 @@ export async function getComments(
     limit,
     (r): ModActivityCursor => ({ at: r.cursorAt, id: r.id })
   );
-  const fp = await getFpCommentStates(
-    items.filter((r) => r.entityType === 'featurePage').map((r) => r.id)
-  );
   return {
-    items: items.map(({ cursorAt: _, ...r }) => ({ ...r, fp: fp.get(r.id) })),
+    items: items.map(({ cursorAt: _, ...r }) => r),
     truncated: !!nextCursor,
     next: nextCursor ?? null,
   };
@@ -923,6 +919,8 @@ export type ModActivityRow = {
   createdAt: Date;
   moderatorId: number | null;
   moderatorUsername: string | null;
+  /** The entity's owner wrote it (an owner's own minor flag or review request), not a moderator. */
+  byOwner: boolean;
 };
 
 const ACTIVITY_CONTENT = [
@@ -980,7 +978,13 @@ function activitySources({ userId, bucket, activity, entityType, before }: ModAc
   const family = !!activity && isFamilyGroup(activity);
   return sources.map((qb) =>
     qb
-      .$if(bucket === 'enforcement', (q) => q.where('ma.activity', 'not in', RATING_ACTIVITIES))
+      .$if(bucket === 'enforcement', (q) =>
+        q
+          .where('ma.activity', 'not in', RATING_ACTIVITIES)
+          // An owner's own minor flag or review request is not enforcement: unfiltered, an owner
+          // could push every moderator action off the capped history the next strike is decided on.
+          .where(sql.raw<boolean>(notOwnerWrittenSql('ma')))
+      )
       .$if(bucket === 'rating', (q) => q.where('ma.activity', 'in', RATING_ACTIVITIES))
       .$if(!!activity, (q) =>
         q.where((eb) =>
@@ -1072,6 +1076,7 @@ async function readModActivity(
             'ma.userId',
           ])
           .select(sql<string>`to_char(ma."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS')`.as('cursorAt'))
+          .select(sql<boolean>`NOT ${sql.raw(notOwnerWrittenSql('ma'))}`.as('byOwner'))
           .orderBy('ma.createdAt', 'desc')
           .orderBy('ma.id', 'desc')
           .limit(limit)

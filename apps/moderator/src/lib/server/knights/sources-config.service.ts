@@ -5,20 +5,28 @@ import {
   KNIGHTS_GAME_SETTING_KEYS,
   KNIGHTS_GAME_SETTINGS,
   KNIGHTS_NSFW_LEVEL_QUESTION,
+  KNIGHTS_RESTRICTED_REVIEW_DRIP_LIMIT,
   KNIGHTS_SOURCES_MAX_OPEN_LIMIT,
   readKnightsSourcesConfig,
   type KnightsGameSettingKey,
   type KnightsGameSettings,
   type KnightsSourcesConfig,
 } from '@civitai/shared/new-order';
-import { dbRead, dbWrite } from '../db';
-import { recordModActivity, withModerators } from '../mod-activity';
+import { dbRead } from '../db';
+import { recordModActivity } from '../mod-activity';
 import { getSysRedis } from '../redis';
+import {
+  configAuditActivity,
+  getLastConfigChange,
+  type ConfigChange,
+  type SaveOutcome,
+} from './config-audit';
 import { countInquisitorQueue } from './inquisitor.service';
 
 /** One audit stream for the one key: `ModActivity` rows with this entity pair, newest first. */
 export const SOURCES_AUDIT_ENTITY = { type: 'KnightsSources', id: 1 } as const;
 export const SOURCES_AUDIT_ACTIVITY = 'knights.sources.update';
+const sourcesAudit = { ...SOURCES_AUDIT_ENTITY, activity: SOURCES_AUDIT_ACTIVITY };
 
 export type SourcesSettings = {
   config: KnightsSourcesConfig;
@@ -26,15 +34,7 @@ export type SourcesSettings = {
   stored: boolean;
 };
 
-export type SourcesChange = {
-  at: Date;
-  moderatorId: number | null;
-  moderatorUsername: string | null;
-  before: KnightsSourcesConfig | null;
-  after: KnightsSourcesConfig | null;
-};
-
-export type SaveOutcome = { ok: true; changed: boolean } | { ok: false; error: string };
+export type SourcesChange = ConfigChange<KnightsSourcesConfig>;
 
 export async function getSourcesSettings(): Promise<SourcesSettings> {
   const raw = await getSysRedis().get(REDIS_SYS_KEYS.SYSTEM.KNIGHTS_V2_SOURCES);
@@ -46,12 +46,17 @@ const isRate = (value: unknown): value is number =>
 
 /**
  * Nothing is coerced: a string "true" or a rate of 5 is a bug in the caller, not an intent to guess at. `yesNoShare: null`
- * asks to clear the stored share (`clearYesNoShare`), so Knights falls back to its environment default.
+ * asks to clear the stored share (`clearYesNoShare`), so Knights falls back to its built-in default.
  */
 const isMaxOpen = (value: unknown): value is number =>
   Number.isSafeInteger(value) &&
   (value as number) >= 0 &&
   (value as number) <= KNIGHTS_SOURCES_MAX_OPEN_LIMIT;
+
+const isDrip = (value: unknown): value is number =>
+  Number.isSafeInteger(value) &&
+  (value as number) >= 0 &&
+  (value as number) <= KNIGHTS_RESTRICTED_REVIEW_DRIP_LIMIT;
 
 export function validateSourcesInput(
   input: unknown
@@ -70,6 +75,13 @@ export function validateSourcesInput(
         'en-US'
       )}.`,
     };
+  if (value.restrictedReviewDrip !== undefined && !isDrip(value.restrictedReviewDrip))
+    return {
+      ok: false,
+      error: `The restricted-review drip must be a whole number from 0 to ${KNIGHTS_RESTRICTED_REVIEW_DRIP_LIMIT.toLocaleString(
+        'en-US'
+      )}.`,
+    };
   const clearYesNoShare = value.yesNoShare === null;
   if (value.yesNoShare !== undefined && !clearYesNoShare && !isRate(value.yesNoShare))
     return { ok: false, error: 'The yes/no share must be between 0 and 1.' };
@@ -82,6 +94,9 @@ export function validateSourcesInput(
       nsfwRate: value.nsfwRate,
       ...(isMaxOpen(value.maxOpen) ? { maxOpen: value.maxOpen } : {}),
       ...(isRate(value.yesNoShare) ? { yesNoShare: value.yesNoShare } : {}),
+      ...(isDrip(value.restrictedReviewDrip)
+        ? { restrictedReviewDrip: value.restrictedReviewDrip }
+        : {}),
     },
   };
 }
@@ -96,6 +111,7 @@ const same = (a: KnightsSourcesConfig, b: KnightsSourcesConfig) =>
   a.maxOpen === b.maxOpen &&
   a.yesNoShare === b.yesNoShare &&
   a.modTagReview === b.modTagReview &&
+  a.restrictedReviewDrip === b.restrictedReviewDrip &&
   sameGame(a.game, b.game);
 
 /** Sets the key only while it still holds what was read (ARGV[1] '0': absent; '1': equal to ARGV[2]). 1 when written. */
@@ -150,10 +166,7 @@ async function auditSave(
     userId: moderatorId,
     entityType: SOURCES_AUDIT_ENTITY.type,
     entityId: SOURCES_AUDIT_ENTITY.id,
-    activity: `${SOURCES_AUDIT_ACTIVITY} ${JSON.stringify({
-      before: before.stored ? before.config : null,
-      after: config,
-    })}`,
+    activity: configAuditActivity(sourcesAudit, before.stored ? before.config : null, config),
   });
 }
 
@@ -170,6 +183,8 @@ export async function saveSourcesConfig(input: unknown, moderatorId: number): Pr
   return updateSourcesConfig(moderatorId, (before) => {
     const { game, modTagReview } = before.config;
     const maxOpen = checked.config.maxOpen ?? before.config.maxOpen;
+    const restrictedReviewDrip =
+      checked.config.restrictedReviewDrip ?? before.config.restrictedReviewDrip;
     const yesNoShare = checked.clearYesNoShare
       ? undefined
       : checked.config.yesNoShare ?? before.config.yesNoShare;
@@ -183,6 +198,7 @@ export async function saveSourcesConfig(input: unknown, moderatorId: number): Pr
         ...(yesNoShare === undefined ? {} : { yesNoShare }),
         ...(game === undefined ? {} : { game }),
         ...(modTagReview === undefined ? {} : { modTagReview }),
+        ...(restrictedReviewDrip === undefined ? {} : { restrictedReviewDrip }),
       },
     };
   });
@@ -200,7 +216,7 @@ export async function saveModTagReview(on: boolean, moderatorId: number): Promis
   }));
 }
 
-/** A field set to a value stores it; `null` removes it, so Knights falls back to its environment; a field left out is untouched. */
+/** A field set to a value stores it; `null` removes it, so Knights falls back to its built-in default; a field left out is untouched. */
 export type GameSettingsChanges = {
   [K in KnightsGameSettingKey]?: KnightsGameSettings[K] | null;
 };
@@ -270,44 +286,12 @@ export async function saveGameSettings(
   });
 }
 
-function parseChange(activity: string): Pick<SourcesChange, 'before' | 'after'> | null {
-  if (!activity.startsWith(`${SOURCES_AUDIT_ACTIVITY} `)) return null;
-  try {
-    const parsed = JSON.parse(activity.slice(SOURCES_AUDIT_ACTIVITY.length + 1)) as {
-      before?: unknown;
-      after?: unknown;
-    };
-    const shape = (value: unknown) =>
-      value && typeof value === 'object'
-        ? readKnightsSourcesConfig(JSON.stringify(value)).config
-        : null;
-    return { before: shape(parsed.before), after: shape(parsed.after) };
-  } catch {
-    return null;
-  }
-}
-
 /** The latest change, read from the primary so a save shows on the reload that follows it. */
-export async function getLastSourcesChange(): Promise<SourcesChange | null> {
-  const rows = await dbWrite
-    .selectFrom('ModActivity')
-    .select(['activity', 'createdAt', 'userId'])
-    .where('entityType', '=', SOURCES_AUDIT_ENTITY.type)
-    .where('entityId', '=', SOURCES_AUDIT_ENTITY.id)
-    .orderBy('createdAt', 'desc')
-    .limit(1)
-    .execute();
-  const [row] = await withModerators(rows);
-  const change = row ? parseChange(row.activity) : null;
-  return row && change
-    ? {
-        at: row.createdAt,
-        moderatorId: row.moderatorId,
-        moderatorUsername: row.moderatorUsername,
-        ...change,
-      }
-    : null;
-}
+export const getLastSourcesChange = (): Promise<SourcesChange | null> =>
+  getLastConfigChange(
+    sourcesAudit,
+    (value) => readKnightsSourcesConfig(JSON.stringify(value)).config
+  );
 
 export type SourcesContext = {
   openKnightItems: number;

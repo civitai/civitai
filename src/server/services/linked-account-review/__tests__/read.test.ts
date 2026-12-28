@@ -21,6 +21,26 @@ describe('ClickHouse readers', () => {
     expect(edges).toEqual([{ from: 11, to: 12, amount: 900, senderTotal: 1000 }]);
   });
 
+  it('scopes Buzz edges to the given senders only when asked', async () => {
+    const queries: string[] = [];
+    const recording: ClickhousePort = {
+      $query: async <T extends object>(sql: string) => {
+        queries.push(sql);
+        return [] as T[];
+      },
+    };
+    const config = {
+      buzzAccountTypes: ['alpha'],
+      buzzSenderMin: 1,
+      buzzEdgeShare: 0.25,
+    } as LinkedAccountReviewConfig;
+    await buzzEdges(recording, new Date(), config);
+    await buzzEdges(recording, new Date(), config, [11, 12]);
+    expect(queries[0]).not.toMatch(/AccountId IN \(/);
+    expect(queries[1]).toMatch(/fromAccountId IN \(11,12\)/);
+    expect(queries[1]).not.toMatch(/toAccountId IN/);
+  });
+
   it('returns sign-in account counts as numbers', async () => {
     const rows = await signIns(
       port([{ userId: '11', ip: 'x', ipAccounts: '9' }]),

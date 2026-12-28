@@ -1,7 +1,7 @@
 import { Alert, Button, Text } from '@mantine/core';
 import { useRef, useState } from 'react';
 import { isAndroidDevice } from '~/utils/device-helpers';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { unreadablePickMessage } from '~/utils/unreadable-pick';
 
 /**
@@ -56,7 +56,7 @@ export function UnreadablePickAlert({
         )}
         {rejection === 'size' && maxSize !== undefined && (
           <Text size="sm" c="red">
-            Files should not exceed {formatBytes(maxSize)}.
+            Files should not exceed {formatByteLimit(maxSize)}.
           </Text>
         )}
         {android && (

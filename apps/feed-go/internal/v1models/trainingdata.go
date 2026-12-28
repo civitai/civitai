@@ -41,7 +41,7 @@ var trainingDataListingSQL string
 // TRAINING_DATA_LISTING_RULES_VERSION (training-data-restricted.service.ts), which
 // feed-go-training-data-listing.parity.test.ts holds to the Node source it versions and to this
 // constant. Bump both when Node's decision changes, and port the change here in the same PR.
-const TrainingDataRulesVersion = 2
+const TrainingDataRulesVersion = 3
 
 // TrainingDataSQLHash is the rule set this build lists Training Data files by, as Node names its own
 // (trainingDataListingRulesId, header TrainingDataSQLHeader): the SHA-256 (hex) of
@@ -60,25 +60,50 @@ const TrainingDataSQLHeader = "x-feed-go-training-data-sql"
 
 // listingRequest is what the listing reads from the request: its Host header (isRedCapableHost),
 // the Node rule-set id the sample carried ("" = none), and, on a public request, the Node builds'
-// published rule sets (nil = none), read only for a body with a Training Data candidate.
+// published rule sets (nil = none), read only for a body with a Training Data candidate. omitOnDrift
+// (Deps.driftOmits): a drift is answered with every Training Data file left out (omitTrainingData)
+// instead of falling back.
 type listingRequest struct {
 	host, sqlHash string
 	rules         *TrainingDataRules
+	omitOnDrift   bool
 }
 
 // trainingDataFilter is trainingDataListing's predicate: a Training Data file whose row it refused
-// is left out; every other file is listed. A nil filter lists everything.
+// is left out; every other file is listed. A nil filter lists everything. With omitAll (built only by
+// omitTrainingData) every Training Data file is left out, whatever its row or id.
 type trainingDataFilter struct {
 	refused map[float64]bool
+	omitAll bool
 }
 
-// listed is `(file) => !(file.type === 'Training Data' && refused.has(file.id))`.
+// omitTrainingData is the filter of a drift answered without Training Data (listingRequest.omitOnDrift):
+// Node's fail-closed `none`, `(file) => file.type !== 'Training Data'` (trainingDataListings in
+// training-data-restricted.service.ts, the answer Node gives when its own read fails). No row is read
+// for it and no rule decides it.
+func omitTrainingData() *trainingDataFilter {
+	return &trainingDataFilter{omitAll: true}
+}
+
+// omitted reports whether f is omitTrainingData's: the answer left every Training Data file out because
+// nothing vouched for this build's rules.
+func (f *trainingDataFilter) omitted() bool {
+	return f != nil && f.omitAll
+}
+
+// listed is `(file) => !(file.type === 'Training Data' && refused.has(file.id))`, and with omitAll
+// `(file) => file.type !== 'Training Data'`. The type test is the one trainingDataListing finds its
+// candidates by, so every file that made its version a candidate is a file this leaves out under
+// omitAll, its id read or not.
 func (f *trainingDataFilter) listed(file superjson.Object) bool {
 	if f == nil {
 		return true
 	}
 	if t, _ := getVal(file, "type").(string); t != trainingDataType {
 		return true
+	}
+	if f.omitAll {
+		return false
 	}
 	id, ok := numberOf(getVal(file, "id"))
 	return !ok || !f.refused[id]
@@ -116,6 +141,11 @@ func (d *Deps) trainingDataListing(ctx context.Context, versions []superjson.Obj
 		return nil, nil
 	}
 	if req.sqlHash != TrainingDataSQLHash && !req.rules.Vouched(ctx) {
+		if req.omitOnDrift {
+			// A hand-back-off route, whose fallback is this service's 503: list no Training Data file
+			// at all, by no rule (nothing is read), rather than by rules the Node app no longer has.
+			return omitTrainingData(), nil
+		}
 		// Not the rules the Node this answers for applies (or it did not say): fall back.
 		return nil, fallback.New("v1-models-training-data-drift")
 	}
@@ -165,7 +195,8 @@ func trainingDataRowRefused(r map[string]any) bool {
 // trainingDataServableOnHost is trainingDataServableOnHost (src/shared/utils/training-data-visibility.ts)
 // over the row's `metadata -> 'nsfwLevel'` and `metadata -> 'fullyRated'` (jsonb, as JSON values):
 // any file on a red-capable host; elsewhere not one whose `fullyRated` is the boolean false, nor one
-// whose `nsfwLevel` is a number with a bit outside PG|PG-13 (`(level & ~sfwBrowsingLevelsFlag) === 0`,
+// whose `nsfwLevel` is a number with a bit outside PG|PG-13 (`!isAboveSfwLevel(level)`, whose bit test
+// `(level & ~sfwBrowsingLevelsFlag) !== 0` is in src/shared/constants/browsingLevel.constants.ts;
 // JS's 32-bit `&`). A level that is not a number is servable. A value of a type a jsonb read does not
 // produce falls back.
 func trainingDataServableOnHost(nsfwLevel, fullyRated any, redCapable bool) (bool, error) {
@@ -296,8 +327,8 @@ func RedHosts(primary string, hosts []string) []string {
 // withListableTrainingData is the `[id]` route's `{ ...body, modelVersions: versions.map((v) =>
 // v.files ? { ...v, files: v.files.filter(listed) } : v) }` over `body.modelVersions ?? []`: a body
 // without `modelVersions` gains an empty one, at its end. Applied to a built body and to a cached one
-// alike.
-func (d *Deps) withListableTrainingData(ctx context.Context, body superjson.Object, req listingRequest) (superjson.Object, error) {
+// alike. omitted: the listing was omitTrainingData's (every Training Data file left out).
+func (d *Deps) withListableTrainingData(ctx context.Context, body superjson.Object, req listingRequest) (_ superjson.Object, omitted bool, _ error) {
 	raw, _ := body.Get("modelVersions")
 	var list []any
 	switch t := raw.(type) {
@@ -306,25 +337,25 @@ func (d *Deps) withListableTrainingData(ctx context.Context, body superjson.Obje
 	case []any:
 		list = t
 	default:
-		return nil, fallback.New("v1-models-training-data")
+		return nil, false, fallback.New("v1-models-training-data")
 	}
 	versions := make([]superjson.Object, len(list))
 	for i, v := range list {
 		o, ok := v.(superjson.Object)
 		if !ok {
-			return nil, fallback.New("v1-models-training-data")
+			return nil, false, fallback.New("v1-models-training-data")
 		}
 		versions[i] = o
 	}
 	filter, err := d.trainingDataListing(ctx, versions, req)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	out := make([]any, len(versions))
 	for i, v := range versions {
 		files, err := versionFiles(v)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if raw, _ := v.Get("files"); !isArray(raw) {
 			// `v.files` is absent (versionFiles refused anything else): the version as it is.
@@ -343,7 +374,15 @@ func (d *Deps) withListableTrainingData(ctx context.Context, body superjson.Obje
 	}
 	res := cloneObject(body)
 	res.Set("modelVersions", out)
-	return res, nil
+	return res, filter.omitted(), nil
+}
+
+// driftOmits reports whether a Training Data drift on this request is answered with every Training
+// Data file left out (Config.TrainingDataDriftOmit): a public request (serving) whose fallback the
+// route answers with the hand-back-off 503 (handBackOff). A shadow sample, or a request the route
+// hands back to the Node app, still falls back: the Node app answers it by its own rules.
+func (d *Deps) driftOmits(serving, handBackOff bool) bool {
+	return serving && handBackOff && d.Config.TrainingDataDriftOmit
 }
 
 func isArray(v any) bool {

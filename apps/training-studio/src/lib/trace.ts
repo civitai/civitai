@@ -70,15 +70,24 @@ function sleep(ms: number, signal: AbortSignal) {
  *  path stays fixed per epoch, so keying on the full URL restarts the stream every ~5s. */
 export const tracePath = (url: string) => url.split('?')[0];
 
-/** How long a started run may go without a trace line before the panel stops calling it a normal
- *  start-up. Loading a large base model takes minutes, not half an hour. */
-export const STARTUP_OVERDUE_MS = 30 * 60_000;
+/** How long a training run may go without a trace line before the panel stops calling it normal. Loading
+ *  a large base model, a training step, a checkpoint save or a sample set takes minutes, not half an hour. */
+export const TRACE_SILENCE_MS = 30 * 60_000;
 
-/** Whether a run whose step started at `startedAt` has been silent for longer than a start-up takes. */
-export const startupOverdue = (startedAt: string | null | undefined, now: number): boolean => {
-  const started = startedAt ? Date.parse(startedAt) : NaN;
-  return Number.isFinite(started) && now - started > STARTUP_OVERDUE_MS;
+/** Whether the trainer, silent since `since` (an ISO time or unix ms), has been quiet for longer than any
+ *  normal phase takes. */
+export const traceSilent = (since: string | number | null | undefined, now: number): boolean => {
+  const at = typeof since === 'number' ? since : since ? Date.parse(since) : NaN;
+  return Number.isFinite(at) && now - at > TRACE_SILENCE_MS;
 };
+
+/** When a trace line was written: an `events`-mode line's own `t`, else `receivedAt`. Reopening a stalled
+ *  run replays its whole trace at once, so arrival time alone would hide a stall that began long ago. */
+export function traceLineTime(line: string, receivedAt: number): number {
+  const parsed = parseTraceLine(line);
+  const t = parsed.kind === 'event' ? finite(parsed.event.t) : null;
+  return t ?? receivedAt;
+}
 
 /** How one tail attempt ended: the stream closed, it 404'd (not written yet), or it errored. */
 export type TraceAttempt = 'complete' | 'missing' | 'failed';
@@ -135,6 +144,8 @@ export function parseTraceLine(line: string): ParsedTraceLine {
  *  "Generating Images:" log line (the worker emits that as text, not a phase event). */
 export type TrainingPhase =
   | 'loading_base_model'
+  | 'loading_accuracy_recovery_adapter'
+  | 'creating_session'
   | 'copying_previous_epoch'
   | 'training'
   | 'uploading'
@@ -142,6 +153,8 @@ export type TrainingPhase =
 
 export const PHASE_LABEL: Record<TrainingPhase, string> = {
   loading_base_model: 'Loading base model',
+  loading_accuracy_recovery_adapter: 'Loading accuracy recovery adapter',
+  creating_session: 'Starting training session',
   copying_previous_epoch: 'Preparing epoch',
   training: 'Training',
   uploading: 'Saving checkpoint',
@@ -150,6 +163,8 @@ export const PHASE_LABEL: Record<TrainingPhase, string> = {
 
 const WORKER_PHASES = new Set<string>([
   'loading_base_model',
+  'loading_accuracy_recovery_adapter',
+  'creating_session',
   'copying_previous_epoch',
   'training',
   'uploading',

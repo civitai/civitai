@@ -1,3 +1,4 @@
+import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import sharp from 'sharp';
@@ -213,6 +214,7 @@ beforeAll(async () => {
       "modelRestricted" boolean NOT NULL DEFAULT false,
       "userId" int NOT NULL,
       url text NOT NULL,
+      type text NOT NULL DEFAULT 'image',
       "postId" int,
       "nsfwLevel" int NOT NULL DEFAULT 0,
       ingestion text NOT NULL DEFAULT 'Pending',
@@ -495,6 +497,18 @@ describe('the written row is private', () => {
     expect(row.metadata).not.toHaveProperty('blockUploadedAppId');
   });
 
+  it('a delegate save stamps the delegate client on the row', async () => {
+    const delegated = await persistAfterScan({ delegateClientId: 'oc_agent' });
+    expect((await imageRow(delegated.imageId)).metadata).toMatchObject({
+      blockDelegateClientId: 'oc_agent',
+    });
+  });
+
+  it('CONTROL: a page save of the same output carries no delegate key', async () => {
+    const page = await persistAfterScan();
+    expect((await imageRow(page.imageId)).metadata).not.toHaveProperty('blockDelegateClientId');
+  });
+
   it('🔴 the app’s shared grid read returns it to its owner only, never to anyone else', async () => {
     const out = await persistAfterScan();
     // Positive control: a scanned image this app PUBLISHED, by another viewer, IS returned.
@@ -512,6 +526,7 @@ describe('the written row is private', () => {
         browsingLevel: 1,
         appId: APP,
         userId,
+        appRatingCeiling: allBrowsingLevelsFlag,
       });
       expect(images.map((i) => i.imageId)).toEqual(expected);
     }
@@ -525,6 +540,7 @@ describe('the written row is private', () => {
         userId: VIEWER,
         appId: APP,
         browsingLevel: 1,
+        appBlockId: 'apb_test',
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'an image is not available to post' });
   });

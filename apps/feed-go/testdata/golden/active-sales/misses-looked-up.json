@@ -1,0 +1,84 @@
+{
+  "name": "misses-looked-up",
+  "now": "2026-12-04T10:00:00.000Z",
+  "request": {
+    "input": "{\"json\":{\"ids\":[40,41,42,43],\"authed\":true}}"
+  },
+  "redis": {
+    "packed:caches:paid-access:ModelSales:v2:40": {
+      "value": {
+        "modelId": 40,
+        "sales": [
+          {
+            "saleId": 401,
+            "startsAtMs": 1796256000000,
+            "endsAtMs": 1796601600000,
+            "discountType": "Fixed",
+            "discountAmount": 50,
+            "anchorPrice": 200
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-12-04T09:59:30.000Z"
+        }
+      },
+      "packed": "3gADp21vZGVsSWQopXNhbGVzkd4ABqZzYWxlSWTNAZGqc3RhcnRzQXRNc8tCeiOTNoAAAKhlbmRzQXRNc8tCeiTczYAAAKxkaXNjb3VudFR5cGWlRml4ZWSuZGlzY291bnRBbW91bnQyq2FuY2hvclByaWNlzMioY2FjaGVkQXTW/2sSjwI="
+    },
+    "packed:caches:paid-access:ModelSales:v2:42": {
+      "value": {
+        "modelId": 42,
+        "debounce": true
+      },
+      "packed": "3gACp21vZGVsSWQqqGRlYm91bmNlww=="
+    }
+  },
+  "expect": {
+    "statements": [
+      {
+        "name": "lookup",
+        "sql": "\n    SELECT\n      mv.\"modelId\" AS \"modelId\", s.id AS \"saleId\", m.\"userId\" AS \"ownerId\",\n      pa.terms AS \"terms\",\n      s.\"startsAt\" AS \"startsAt\", s.\"endsAt\" AS \"endsAt\",\n      s.\"discountType\" AS \"discountType\", s.\"discountAmount\" AS \"discountAmount\"\n    FROM \"ModelVersionSaleItem\" si\n    JOIN \"ModelVersionSale\" s ON s.id = si.\"saleId\"\n    JOIN \"ModelVersion\" mv ON mv.id = si.\"modelVersionId\"\n    JOIN \"Model\" m ON m.id = mv.\"modelId\"\n    JOIN \"PaidAccess\" pa ON pa.\"entityType\" = 'ModelVersion' AND pa.\"entityId\" = mv.id\n    WHERE mv.\"modelId\" IN ($1,$2,$3)\n      AND mv.status = 'Published'::\"ModelStatus\"\n      AND pa.\"timeframeDays\" IS NULL\n      AND s.\"userId\" = m.\"userId\"\n      AND s.\"endsAt\" > $4\n      AND (s.\"canceledAt\" IS NULL OR s.\"canceledAt\" > $5)\n    ORDER BY mv.\"modelId\", s.\"endsAt\"\n  ",
+        "args": [
+          41,
+          42,
+          43,
+          "2026-12-04T10:00:00.000Z",
+          "2026-12-04T10:00:00.000Z"
+        ],
+        "rows": [
+          {
+            "modelId": 41,
+            "saleId": 411,
+            "ownerId": 9001,
+            "terms": "{\"download\":{\"price\":300}}",
+            "startsAt": "2026-12-01T00:00:00.000Z",
+            "endsAt": "2026-12-05T12:00:00.000Z",
+            "discountType": "Percent",
+            "discountAmount": 33
+          },
+          {
+            "modelId": 41,
+            "saleId": 411,
+            "ownerId": 9001,
+            "terms": "{\"download\":{\"price\":500},\"generation\":{\"price\":700}}",
+            "startsAt": "2026-12-01T00:00:00.000Z",
+            "endsAt": "2026-12-05T12:00:00.000Z",
+            "discountType": "Percent",
+            "discountAmount": 33
+          },
+          {
+            "modelId": 43,
+            "saleId": 431,
+            "ownerId": 9001,
+            "terms": "{\"download\":{\"price\":500}}",
+            "startsAt": "2026-12-06T00:00:00.000Z",
+            "endsAt": "2026-12-08T00:00:00.000Z",
+            "discountType": "Percent",
+            "discountAmount": 50
+          }
+        ]
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"40\":{\"endsAt\":\"2026-12-07T00:00:00.000Z\",\"discountType\":\"Fixed\",\"discountAmount\":50},\"41\":{\"endsAt\":\"2026-12-05T12:00:00.000Z\",\"discountType\":\"Percent\",\"discountAmount\":33}},\"meta\":{\"values\":{\"40.endsAt\":[\"Date\"],\"41.endsAt\":[\"Date\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"40\\\":1,\\\"41\\\":5},{\\\"endsAt\\\":2,\\\"discountType\\\":3,\\\"discountAmount\\\":4},[\\\"Date\\\",\\\"2026-12-07T00:00:00.000Z\\\"],\\\"Fixed\\\",50,{\\\"endsAt\\\":6,\\\"discountType\\\":7,\\\"discountAmount\\\":8},[\\\"Date\\\",\\\"2026-12-05T12:00:00.000Z\\\"],\\\"Percent\\\",33]\"}}"
+  }
+}

@@ -1,5 +1,5 @@
 import type { InputWrapperProps } from '@mantine/core';
-import { Group, Input, Progress, Stack, Text } from '@mantine/core';
+import { Group, Input, Progress, Stack, Text, useMantineTheme } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
 import type { DropzoneProps, FileWithPath } from '@mantine/dropzone';
 import { Dropzone } from '@mantine/dropzone';
@@ -12,7 +12,7 @@ import type { TrackedFile } from '~/components/FileUpload/FileUploadProvider';
 import { MIME_TYPES } from '~/shared/constants/mime-types';
 import type { BaseFileSchema } from '~/server/schema/file.schema';
 import { removeDuplicates } from '~/utils/array-helpers';
-import { bytesToKB, formatBytes, formatSeconds } from '~/utils/number-helpers';
+import { bytesToKB, formatByteLimit, formatBytes, formatSeconds } from '~/utils/number-helpers';
 import classes from './MultiFileInputUpload.module.scss';
 import clsx from 'clsx';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -52,6 +52,11 @@ export const MultiFileInputUpload = forwardRef<HTMLDivElement, Props>(
 
     const [files, filesHandlers] = useListState<BaseFileSchema>(value || []);
     const [errors, setErrors] = useState<string[]>([]);
+    const theme = useMantineTheme();
+    // While a file is dragged the browser gives its type but not its name. A file the OS reports
+    // with no type cannot be judged until it is dropped, when its extension is checked, so the
+    // dropzone shows it as accepted rather than rejected.
+    const [undecidedDrag, setUndecidedDrag] = useState(false);
 
     const handleDrop = async (droppedFiles: FileWithPath[]) => {
       setErrors([]);
@@ -135,10 +140,26 @@ export const MultiFileInputUpload = forwardRef<HTMLDivElement, Props>(
         ? accept
         : Object.values(accept).flat()
       : [];
-    const fileExtensions = rawFileExtensions
-      .filter((t) => t !== MIME_TYPES.xZipCompressed && t !== MIME_TYPES.xZipMultipart)
-      .map((type) => type.replace(/.*\//, '.'));
+    const fileExtensions = [
+      ...new Set(
+        rawFileExtensions
+          .filter((t) => t !== MIME_TYPES.xZipCompressed && t !== MIME_TYPES.xZipMultipart)
+          .map((type) => type.replace(/.*\//, '.'))
+      ),
+    ];
     const verticalOrientation = orientation === 'vertical';
+    const acceptedTypes = accept ? (Array.isArray(accept) ? accept : Object.keys(accept)) : [];
+    const handleDragEnter = (event: React.DragEvent<HTMLElement>) => {
+      dropzoneProps?.onDragEnter?.(event);
+      const items = [...(event.dataTransfer?.items ?? [])].filter((item) => item.kind === 'file');
+      setUndecidedDrag(
+        items.some((item) => !item.type) &&
+          items.every((item) => !item.type || matchesType(item.type, acceptedTypes)) &&
+          (!maxFiles || items.length <= maxFiles)
+      );
+    };
+    const resetDrag = () => setUndecidedDrag(false);
+    const showRejected = !undecidedDrag;
 
     return (
       <Stack ref={ref}>
@@ -155,6 +176,20 @@ export const MultiFileInputUpload = forwardRef<HTMLDivElement, Props>(
             {...dropzoneProps}
             mt={5}
             accept={accept}
+            rejectColor={
+              showRejected
+                ? dropzoneProps?.rejectColor
+                : dropzoneProps?.acceptColor ?? theme.primaryColor
+            }
+            onDragEnter={handleDragEnter}
+            onDragLeave={(event) => {
+              dropzoneProps?.onDragLeave?.(event);
+              resetDrag();
+            }}
+            onDropAny={(...args) => {
+              dropzoneProps?.onDropAny?.(...args);
+              resetDrag();
+            }}
             onDrop={handleDrop}
             onReject={(files) => {
               const errors = removeDuplicates(
@@ -183,7 +218,11 @@ export const MultiFileInputUpload = forwardRef<HTMLDivElement, Props>(
                     <IconUpload size={50} stroke={1.5} className="text-blue-6 dark:text-blue-4" />
                   </Dropzone.Accept>
                   <Dropzone.Reject>
-                    <IconX size={50} stroke={1.5} className="text-red-6 dark:text-red-4" />
+                    {showRejected ? (
+                      <IconX size={50} stroke={1.5} className="text-red-6 dark:text-red-4" />
+                    ) : (
+                      <IconUpload size={50} stroke={1.5} className="text-blue-6 dark:text-blue-4" />
+                    )}
                   </Dropzone.Reject>
                   <Dropzone.Idle>
                     <IconFileUpload size={50} stroke={1.5} />
@@ -196,7 +235,7 @@ export const MultiFileInputUpload = forwardRef<HTMLDivElement, Props>(
                 <Text size="xl">Drop your files or click to select</Text>
                 <Text c="dimmed" size="sm">
                   {maxFiles ? `Attach up to ${maxFiles} files` : 'Attach as many files as you like'}
-                  {maxSize && `. Each file should not exceed ${formatBytes(maxSize ?? 0)}`}
+                  {maxSize && `. Each file should not exceed ${formatByteLimit(maxSize ?? 0)}`}
                   {fileExtensions.length > 0 &&
                     `. Accepted file types: ${fileExtensions.join(', ')}`}
                 </Text>
@@ -244,6 +283,10 @@ export const MultiFileInputUpload = forwardRef<HTMLDivElement, Props>(
 );
 
 MultiFileInputUpload.displayName = 'MultiFileInputUpload';
+
+function matchesType(type: string, accepted: string[]) {
+  return accepted.some((t) => (t.endsWith('/*') ? type.startsWith(t.slice(0, -1)) : t === type));
+}
 
 type UploadItemProps = Pick<
   TrackedFile,

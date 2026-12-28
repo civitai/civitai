@@ -35,6 +35,7 @@ import { openAppSettingsModal } from '~/components/Apps/AppSettingsModal';
 import { Meta } from '~/components/Meta/Meta';
 import { AppsPageLayout } from '~/components/Apps/AppsPageLayout';
 import { AppConfirmWithinLimitControl } from '~/components/Apps/AppConfirmWithinLimitControl';
+import { AppPublishStandingControl } from '~/components/Apps/AppPublishStandingControl';
 import { AppsCardGrid } from '~/components/Apps/appsWideLayout';
 import { groupSubscriptionsByApp } from '~/components/Apps/groupSubscriptionsByApp';
 import type { GroupedApp } from '~/components/Apps/groupSubscriptionsByApp';
@@ -722,6 +723,7 @@ function GrantCard({ grant, defaultOpened }: { grant: ActivityGrant; defaultOpen
             {grant.buzzBudgetPerDay != null && (
               <AppConfirmWithinLimitControl appBlockId={grant.appBlockId} />
             )}
+            <AppPublishStandingControl appBlockId={grant.appBlockId} />
           </>
         ) : null}
       </Stack>

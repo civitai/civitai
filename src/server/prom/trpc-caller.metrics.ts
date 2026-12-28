@@ -6,6 +6,7 @@ import {
   registerInstrumentationMetric,
 } from '@civitai/telemetry/client';
 import { presentedCredential, type PresentedCredential } from '~/server/utils/presented-credential';
+import { hasBatchKey } from '~/server/prom/trpc-procedure-via';
 
 // tRPC caller class: who spends procedure time, by path.
 //
@@ -176,13 +177,6 @@ export type TrpcShapeRequest =
     }
   | null
   | undefined;
-
-function hasBatchKey(url: string | undefined): boolean {
-  if (typeof url !== 'string') return false;
-  const q = url.indexOf('?');
-  if (q === -1 || url.indexOf('batch', q) === -1) return false;
-  return new URLSearchParams(url.slice(q + 1)).has('batch');
-}
 
 /**
  * The request shape of one call: real values for an HTTP call (any caller but `internal`) to a

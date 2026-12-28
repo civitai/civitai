@@ -16,6 +16,7 @@ import {
   feedbackNotRead,
   feedbackStatusOfferOf,
   feedbackTextCap,
+  ownVersionInReview,
   FEEDBACK_EXCERPT_MAX,
   FEEDBACK_TEXT_BUDGET,
   FEEDBACK_TEXT_MAX,
@@ -229,6 +230,68 @@ describe('get_review_feedback', () => {
     const out = await tools(OWN_APP, { listingHistory: async () => [] }).run(GET_REVIEW_FEEDBACK);
     expect(out.submissions).toEqual([]);
     expect(out.note).toBe('No submission has been reviewed for this app yet.');
+  });
+});
+
+// RESUBMIT REPLACES: the user's own version still in review is what a new submit replaces, so the
+// review read says which one it is (and the assistant offers the submit instead of waiting).
+describe('a version of the user’s own in review', () => {
+  const inReview = (over: Partial<ListingHistoryRow> = {}): ListingHistoryRow => ({
+    source: 'version',
+    version: '0.3.0',
+    status: 'pending',
+    submittedAt: new Date('2026-10-24T10:00:00Z'),
+    reviewedAt: null,
+    rejectionReason: null,
+    approvalNotes: null,
+    deployState: 'preview-live',
+    deployDetail: null,
+    canWithdraw: true,
+    ...over,
+  });
+  const replaced: ListingHistoryRow = {
+    ...HISTORY[0]!,
+    version: '0.2.4',
+    status: 'withdrawn',
+    rejectionReason: null,
+    replacedBy: { version: '0.3.0' },
+  };
+
+  it('is named as replaced by the next submit, and the note offers the submit', async () => {
+    const out = await tools(OWN_APP, {
+      listingHistory: async () => [inReview(), replaced, ...HISTORY],
+    }).run(GET_REVIEW_FEEDBACK);
+    expect((out.submissions as unknown[])[0]).toMatchObject({
+      version: '0.3.0',
+      status: 'pending',
+      replacedByNextSubmit: true,
+    });
+    expect((out.submissions as unknown[])[1]).toMatchObject({
+      version: '0.2.4',
+      status: 'withdrawn',
+      replacedByVersion: '0.3.0',
+    });
+    expect(out.note).toMatch(/Version 0\.3\.0 is waiting for moderator review/);
+    expect(out.note).toMatch(
+      /offer submit_for_review: the new submission replaces the version in review/
+    );
+  });
+
+  it('ownVersionInReview: the newest version, pending and the user’s own; nothing otherwise', async () => {
+    const reviewOf = async (history: ListingHistoryRow[]) =>
+      createAppFeedbackSource(reads({ listingHistory: async () => history }).reads).review(OWN_APP);
+    expect(ownVersionInReview(await reviewOf([inReview(), ...HISTORY]))).toEqual({
+      version: '0.3.0',
+    });
+    // Submitted by someone else (an editor, staff on the owner's behalf): never replaced.
+    expect(ownVersionInReview(await reviewOf([inReview({ canWithdraw: false })]))).toBeNull();
+    // A listing edit in review is not a version.
+    expect(
+      ownVersionInReview(await reviewOf([{ ...inReview(), source: 'listing', version: null }]))
+    ).toBeNull();
+    // The newest version is decided: an older pending row cannot be the one in review.
+    expect(ownVersionInReview(await reviewOf(HISTORY))).toBeNull();
+    expect(ownVersionInReview(null)).toBeNull();
   });
 });
 

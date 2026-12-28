@@ -31,13 +31,13 @@ const input = { model3dId: MODEL_3D_ID, recommended: true, details: null } as Pa
 beforeEach(() => {
   vi.clearAllMocks();
   amIBlockedByUser.mockResolvedValue(false);
-  // Published model owned by OWNER. `status` matches the published check the service makes.
+  // Published model owned by OWNER, reachable by id.
   dbMock.dbRead.model3D.findUnique.mockResolvedValue({
     id: MODEL_3D_ID,
     userId: OWNER,
-    status: 'Published',
     deletedAt: null,
   });
+  dbMock.dbRead.model3D.findFirst.mockResolvedValue({ userId: OWNER, poi: false });
   dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null);
   dbMock.dbWrite.model3DReview.findUnique.mockResolvedValue({
     id: REVIEW_ID,

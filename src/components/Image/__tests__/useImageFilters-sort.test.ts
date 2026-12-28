@@ -21,7 +21,11 @@ const state = vi.hoisted(() => ({
 
 vi.mock('~/providers/FiltersProvider', () => ({
   useFiltersContext: (selector: (s: Record<string, unknown>) => unknown) =>
-    selector({ modelImages: state.storeFilters, images: state.storeFilters }),
+    selector({
+      modelImages: state.storeFilters,
+      images: state.storeFilters,
+      videos: state.storeFilters,
+    }),
 }));
 
 vi.mock('~/components/Filters/useSortAvailability', () => ({
@@ -54,6 +58,18 @@ beforeEach(() => {
 });
 
 describe('useImageFilters — the sort the query actually runs on', () => {
+  // A sort saved while Hot was offered outlives the flag: it still reads, and asks for the fallback.
+  it('reads a stored Hot as Most Reactions while the flag is off, and as Hot with it on', () => {
+    state.storeFilters = { sort: ImageSort.Hot, period: 'Week' };
+    expect(renderHook(() => useImageFilters('images')).sort).toBe(ImageSort.MostReactions);
+
+    state.availability = { ...state.availability, hotSort: true } as typeof state.availability;
+    expect(renderHook(() => useImageFilters('images')).sort).toBe(ImageSort.Hot);
+
+    state.storeFilters = { sort: ImageSort.Hot, followed: true };
+    expect(renderHook(() => useImageFilters('images')).sort).toBe(ImageSort.MostReactions);
+  });
+
   it('replaces a stored sort this viewer is not offered', () => {
     state.storeFilters = { sort: ImageSort.Newest, period: 'AllTime' };
 
@@ -69,6 +85,19 @@ describe('useImageFilters — the sort the query actually runs on', () => {
     state.queryParams = { sort: ImageSort.Newest };
 
     expect(renderHook(() => useImageFilters('images')).sort).toBe(ImageSort.MostReactions);
+  });
+
+  // hq:newest_sort_withheld_vg9h: a guest on .red asks /videos for Newest the way /images refuses it.
+  it('serves /videos the sort /images gets for a viewer with mature content off', () => {
+    state.availability = { isModerator: false, canViewNsfw: true, showNsfw: false };
+    state.queryParams = { sort: ImageSort.Newest };
+
+    for (const type of ['images', 'videos'] as const)
+      expect(renderHook(() => useImageFilters(type)).sort, type).toBe(ImageSort.MostReactions);
+
+    state.availability = { ...state.availability, showNsfw: true };
+    for (const type of ['images', 'videos'] as const)
+      expect(renderHook(() => useImageFilters(type)).sort, type).toBe(ImageSort.Newest);
   });
 
   it('leaves the viewer their own choice when the menu offers it', () => {

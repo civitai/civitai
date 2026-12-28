@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   resourcesOn: false,
   mltOn: false,
   steerOn: false,
+  textOn: false,
   search: vi.fn(),
   createFeedback: vi.fn(),
   trackSearch: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
     imageSearchResources: h.resourcesOn,
     moreLikeThis: h.mltOn,
     moreLikeThisSteer: h.steerOn,
+    moreLikeThisText: h.textOn,
   }),
 }));
 vi.mock('~/server/services/semantic-image-search.service', async (importOriginal) => ({
@@ -70,6 +72,8 @@ beforeEach(() => {
   h.resourcesOn = false;
   h.mltOn = false;
   h.steerOn = false;
+  h.textOn = false;
+  h.videoOn = false;
   h.search.mockResolvedValue({ items: [], nextCursor: undefined });
   h.createFeedback.mockResolvedValue({ id: 1 });
   h.trackSearch.mockResolvedValue(undefined);
@@ -94,8 +98,8 @@ describe('semanticImageSearch router', () => {
     expect(h.search).toHaveBeenCalledWith(expect.objectContaining({ user: undefined }));
   });
 
-  // The procedure takes the full scope, so the narrowed credential that reaches it is an app's
-  // token: full scope, but issued to an OAuth client, never a full user credential.
+  // An app's token is never a full user credential, whatever scope it carries, so it gets neither
+  // view.
   it.each([
     ['an app token', { subject: { type: 'oauth', id: 'app' }, tokenScope: TokenScope.Full }, false],
     ['a session (control)', {}, true],
@@ -167,6 +171,25 @@ describe('semanticImageSearch router', () => {
     }
   );
 
+  // Dropped, not refused: a shared ?steer= link still gets plain "more like this".
+  it.each([
+    ['search', true, { steerText: 'monochrome', steerNotText: 'people' }],
+    ['search', false, { steerText: undefined, steerNotText: undefined }],
+    ['searchVideos', true, { steerText: 'monochrome', steerNotText: 'people' }],
+    ['searchVideos', false, { steerText: undefined, steerNotText: undefined }],
+  ] as const)(
+    '%s with moreLikeThisText %s passes the steer texts as %o',
+    async (procedure, textOn, passed) => {
+      h.flagOn = true;
+      h.videoOn = true;
+      h.mltOn = true;
+      h.textOn = textOn;
+      await caller()[procedure]({ imageId: 3, steerText: 'monochrome', steerNotText: 'people' });
+      expect(h.search).toHaveBeenCalledTimes(1);
+      expect(h.search.mock.calls[0][0].input).toMatchObject(passed);
+    }
+  );
+
   // Without its flag the image id was the only input, so dropping it would answer an empty query.
   it.each([
     [false, 'refuses'],
@@ -193,6 +216,52 @@ describe('semanticImageSearch router', () => {
     expect(h.createFeedback).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 7, area: 'semantic-image-search', message: 'not foxes' })
     );
+  });
+});
+
+// A third-party app holding a user's media-read token can search images, as it can list them;
+// the flags still decide who may search.
+describe('semanticImageSearch.search — OAuth token scope', () => {
+  // Literals, so a renumbered enum fails here instead of moving every case with it.
+  const MEDIA_READ = 32n;
+  const FULL = 33554431n;
+  const appToken = (tokenScope: bigint) => ({
+    apiKeyId: 5,
+    subject: { type: 'oauth', id: 'third-party-app' },
+    tokenScope,
+  });
+  const SCOPE_REFUSAL = {
+    code: 'FORBIDDEN',
+    message: 'Your API key does not have the required scope for this action',
+  };
+
+  it.each([
+    ['MediaRead alone', MEDIA_READ],
+    ['MediaRead with UserRead', MEDIA_READ | 1n],
+  ])('serves a token holding %s', async (_, tokenScope) => {
+    h.flagOn = true;
+    await caller(VIEWER, appToken(tokenScope)).search({ query: 'fox' });
+    expect(h.search).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['UserRead alone', 1n],
+    ['every scope but MediaRead', FULL & ~MEDIA_READ],
+  ])('refuses a token holding %s', async (_, tokenScope) => {
+    h.flagOn = true;
+    await expect(
+      caller(VIEWER, appToken(tokenScope)).search({ query: 'fox' })
+    ).rejects.toMatchObject(SCOPE_REFUSAL);
+    expect(h.search).not.toHaveBeenCalled();
+  });
+
+  it('still refuses a MediaRead token without the search flag, by the flag', async () => {
+    h.flagOn = false;
+    h.feedOn = false;
+    const search = caller(VIEWER, appToken(MEDIA_READ)).search({ query: 'fox' });
+    await expect(search).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(search).rejects.not.toMatchObject({ message: SCOPE_REFUSAL.message });
+    expect(h.search).not.toHaveBeenCalled();
   });
 });
 

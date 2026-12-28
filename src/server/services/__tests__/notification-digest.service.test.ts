@@ -24,6 +24,9 @@ const h = vi.hoisted(() => ({
   unseen: vi.fn(),
   isFlipt: vi.fn(),
   insert: vi.fn<(arg: unknown) => Promise<void>>(async () => undefined),
+  populate: vi.fn<(items: unknown, reader: { browsingLevel?: number }) => Promise<undefined>>(
+    async () => undefined
+  ),
 }));
 
 vi.mock('~/server/email/client', () => ({ sendEmail: vi.fn(), isEmailConfigured: () => true }));
@@ -44,7 +47,7 @@ vi.mock('~/server/notifications/client', async (importOriginal) => ({
 // The digest renders from each row's own `details`, so the main-DB enrichment has nothing to add.
 vi.mock('~/server/notifications/detail-fetchers', async (importOriginal) => ({
   ...(await importOriginal<typeof DetailFetchers>()),
-  populateNotificationDetails: async () => undefined,
+  populateNotificationDetails: h.populate,
 }));
 vi.mock('~/server/notifications/silence-check-ages', async (importOriginal) => ({
   ...(await importOriginal<typeof SilenceAges>()),
@@ -144,6 +147,7 @@ beforeAll(async () => {
   await h.pg.exec(`
     CREATE TABLE "User" ("id" integer PRIMARY KEY, "email" text, "emailVerified" timestamp(3),
       "deletedAt" timestamp(3), "bannedAt" timestamp(3), "isModerator" boolean DEFAULT false,
+      "browsingLevel" integer, "showNsfw" boolean,
       -- After the digest's default-on cutoff, so the fixture users get it unless they opt out; the
       -- "on for whom" cases set their own.
       "createdAt" timestamp(3) NOT NULL DEFAULT '2026-12-05 09:30:00');
@@ -312,6 +316,25 @@ describe('who gets the weekly digest', () => {
         unrenderable: 0,
       },
     });
+  });
+
+  it("renders each user's lines at that user's saved browsing level; none saved renders at 0", async () => {
+    await h.pg.exec(`UPDATE "User" SET "browsingLevel" = 1, "showNsfw" = true WHERE id = 1`);
+    h.populate.mockClear();
+    await run();
+    expect(mailedTo()).toEqual(['nine@example.com', 'one@example.com']);
+    // Users are sent in id order: 1 (PG only), then 9 (no saved level).
+    expect(h.populate.mock.calls.map(([, reader]) => reader.browsingLevel)).toEqual([1, 0]);
+  });
+
+  it('a level lowered after the page was read: the lines render at the new level', async () => {
+    await h.pg.exec(`UPDATE "User" SET "browsingLevel" = 31, "showNsfw" = true WHERE id = 1`);
+    h.populate.mockClear();
+    await run({
+      inRollout: between(`UPDATE "User" SET "browsingLevel" = 1 WHERE id = 1`),
+    });
+    expect(mailedTo()).toEqual(['nine@example.com', 'one@example.com']);
+    expect(h.populate.mock.calls.map(([, reader]) => reader.browsingLevel)).toEqual([1, 0]);
   });
 
   it('asks only about eligible users, leaves out the types already emailed, and never re-lists a sent item', async () => {

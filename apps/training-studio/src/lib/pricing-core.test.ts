@@ -31,6 +31,16 @@ describe('from prices for version-gated cards', () => {
   });
 });
 
+describe('from prices on the Kohya grid', () => {
+  it("prices a card with the engine's own quote, not AI Toolkit's", () => {
+    const prices = { illustrious: 500, 'kohya:illustrious': 750 };
+    expect(cardFromPrice(prices, 'illustrious', new Set(), 'kohya')).toBe(750);
+    expect(cardFromPrice(prices, 'illustrious', new Set())).toBe(500);
+    // A card Kohya was never quoted for stays unpriced rather than borrowing AI Toolkit's quote.
+    expect(cardFromPrice({ sdxl: 500 }, 'sdxl', new Set(), 'kohya')).toBeNull();
+  });
+});
+
 describe('the selection total', () => {
   it("prices each run by the version it trains, not the card's first version", async () => {
     const prices = await computeFromPrices({} as never);

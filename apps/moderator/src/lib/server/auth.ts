@@ -7,6 +7,7 @@ import {
   type SessionRegistryRedis,
 } from '@civitai/auth';
 import { logToAxiom, safeError } from './axiom';
+import { REDIS_SYS_KEYS } from '@civitai/redis';
 import { getSysRedis } from './redis';
 import { isEnvSwitchOn } from '@civitai/shared/env-switch';
 
@@ -28,12 +29,20 @@ export const isRevoked = createRevocationCheck({
   },
 });
 
-/** The shared Civitai Moderation account is a moderator that never signs in. */
-export function admitsModerator(user: {
-  id: number;
-  username?: string | null;
-  isModerator?: boolean;
-}): boolean {
+/**
+ * The shared Civitai Moderation account is a moderator that never signs in. An impersonated session
+ * acts as the user, never as a moderator: its `user` is the impersonated account. `session` is required
+ * so no caller can skip the impersonation check by leaving it out.
+ */
+export function admitsModerator(
+  user: {
+    id: number;
+    username?: string | null;
+    isModerator?: boolean;
+  },
+  session: { impersonatedBy?: number }
+): boolean {
+  if (session.impersonatedBy != null) return false;
   if (user.isModerator !== true) return false;
   if (isModerationAccountUser(user, env.CIVITAI_MODERATION_USER_ID)) {
     logToAxiom({
@@ -48,6 +57,8 @@ export function admitsModerator(user: {
 }
 
 export const guard = createSpokeGuard({
+  readDevicePointer: (deviceId) =>
+    getSysRedis().get<string>(`${REDIS_SYS_KEYS.DEVICE.ACTIVE}:${deviceId}`),
   require: admitsModerator,
   isRevoked,
   onSessionSlot: createSlotTally((counts) => {

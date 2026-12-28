@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import type { Prisma } from '@prisma/client';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   actedOn,
   appendDurable,
@@ -107,6 +107,16 @@ beforeAll(async () => {
     const columns = EXPECTED_REFS.filter(([, t]) => t === table).map(([, , c]) => `"${c}" int`);
     await db.exec(`CREATE TABLE "${table}" (${columns.join(', ')})`);
   }
+});
+
+const tempDirs: string[] = [];
+function tempDir(prefix: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
 beforeEach(async () => {
@@ -466,7 +476,7 @@ describe('hide-lost-original-images', () => {
   });
 
   it('appendDurable writes the whole line when the disk takes a short write', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hide-test-'));
+    const dir = tempDir('hide-test-');
     const log = path.join(dir, 'log');
     const real = fs.writeSync;
     let first = true;
@@ -490,7 +500,7 @@ describe('hide-lost-original-images', () => {
   });
 
   it('refuses a log line that is not an entry, unless it is the torn last line', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hide-test-'));
+    const dir = tempDir('hide-test-');
     const log = path.join(dir, 'log');
     fs.writeFileSync(log, 'not a log');
     expect(() => readLog(log)).toThrow();
@@ -503,7 +513,7 @@ describe('hide-lost-original-images', () => {
   });
 
   it('reads the log with a torn last line, and the ids file strictly', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hide-test-'));
+    const dir = tempDir('hide-test-');
     const log = path.join(dir, 'log');
     appendDurable(log, '{"id":1,"prior":"Scanned"}\n{"id":2,"prior":"Sca');
     expect(readLog(log)).toEqual([{ id: 1, prior: 'Scanned' }]);
@@ -649,7 +659,7 @@ describe('hide-lost-original-images', () => {
   });
 
   it('lists the other run logs beside the log, counts only', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hide-test-'));
+    const dir = tempDir('hide-test-');
     fs.writeFileSync(
       path.join(dir, 'a.jsonl'),
       '{"id":1,"prior":"Scanned"}\n{"id":1,"prior":"Scanned","hidden":true}\n{"id":2,"prior":"Scanned"}\n'

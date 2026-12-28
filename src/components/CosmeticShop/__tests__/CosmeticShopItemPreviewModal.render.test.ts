@@ -9,6 +9,7 @@ import type * as CosmeticShopUtil from '~/components/CosmeticShop/cosmetic-shop.
 import type * as CosmeticsUtil from '~/components/Cosmetics/cosmetics.util';
 import type * as CosmeticPreviewModule from '~/components/CosmeticShop/CosmeticPreview';
 import type * as CosmeticSampleModule from '~/components/Shop/CosmeticSample';
+import { dialogStore } from '~/components/Dialog/dialogStore';
 import type { CosmeticShopItemGetById } from '~/types/router';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
 
@@ -17,7 +18,6 @@ const act = (React as unknown as { act: typeof actType }).act;
 const COSMETIC_ID = 31;
 let ownedIds: number[] = [];
 let hatIds: number[] = [];
-const push = vi.fn();
 let balances: { cosmeticId: number; remaining: number | null }[] = [];
 
 vi.mock('~/components/Cosmetics/cosmetics.util', async (importOriginal) => ({
@@ -26,7 +26,12 @@ vi.mock('~/components/Cosmetics/cosmetics.util', async (importOriginal) => ({
     data: {
       sticker: ownedIds.map((id) => ({ id })),
       badges: ownedIds.map((id) => ({ id })),
-      contentDecorations: hatIds.map((id) => ({ id })),
+      contentDecorations: hatIds.map((id, i) => ({
+        id,
+        claimKey: `k${i}`,
+        name: 'Frame',
+        data: {},
+      })),
     },
     isLoading: false,
   }),
@@ -37,7 +42,6 @@ vi.mock('~/components/CosmeticShop/cosmetic-shop.util', async (importOriginal) =
   ...(await importOriginal<typeof CosmeticShopUtil>()),
   useMutateCosmeticShop: () => ({ purchaseShopItem: vi.fn(), purchasingShopItem: false }),
 }));
-vi.mock('next/router', () => ({ useRouter: () => ({ push }) }));
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ username: 'someone' }) }));
 vi.mock('~/components/Buzz/useAvailableBuzz', () => ({ useAvailableBuzz: () => ['yellow'] }));
 vi.mock('~/components/Dialog/DialogProvider', () => ({
@@ -103,12 +107,12 @@ beforeEach(() => {
   ownedIds = [];
   hatIds = [];
   balances = [];
-  push.mockClear();
 });
 
 afterEach(async () => {
   await act(async () => root.unmount());
   document.body.innerHTML = '';
+  vi.restoreAllMocks();
 });
 
 describe('CosmeticShopItemPreviewModal purchase button', () => {
@@ -150,15 +154,20 @@ describe('CosmeticShopItemPreviewModal owned content decoration', () => {
     expect(text()).toContain('Buying another lets you wear it on one more piece of content.');
   });
 
-  it('sends the owner to their profile to place a copy', async () => {
+  it('opens the placement picker on a copy the owner holds', async () => {
     hatIds = [COSMETIC_ID];
     await hasPurchaseButton(CosmeticType.ContentDecoration);
     const place = [...document.querySelectorAll('button')].find((b) =>
       b.textContent?.includes('Place on my content')
     );
     expect(place).toBeTruthy();
+    const trigger = vi.spyOn(dialogStore, 'trigger').mockImplementation(() => undefined);
     await act(async () => place!.click());
-    expect(push).toHaveBeenCalledWith('/user/someone');
+    expect(trigger).toHaveBeenCalledTimes(1);
+    expect(trigger.mock.calls[0][0].props).toMatchObject({
+      event: undefined,
+      hat: { cosmeticId: COSMETIC_ID, claimKey: 'k0', placedOn: null },
+    });
   });
 
   it('shows no ownership line for a hat the user does not hold', async () => {

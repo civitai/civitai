@@ -65,7 +65,7 @@ describe('licensingSourceVersionId — the settings audit', () => {
   // Partial writes are ordinary here — requestReviewHandler and declineReviewHandler send a few fields
   // — so an absent key must mean "untouched", never "cleared".
   it('emits nothing when the field is absent from the payload', () => {
-    expect(diff({ licensingSourceVersionId: ANIMA_ROOT }, { name: 'v1.1' })).toHaveLength(0);
+    expect(diff({ licensingSourceVersionId: ANIMA_ROOT }, { steps: 10 })).toHaveLength(0);
   });
 
   /**

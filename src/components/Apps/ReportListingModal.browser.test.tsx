@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
+import { makeTrpcProxy } from '../../../test/trpcProxyStub';
 import type * as TrpcMod from '~/utils/trpc';
 
 /**
@@ -35,13 +36,11 @@ const mocks = vi.hoisted(() => ({
 // failure.
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcMod>()),
-  trpc: {
-    appListings: {
-      reportListing: {
-        useMutation: () => ({ mutate: mocks.mutate, isPending: mocks.isPending }),
-      },
+  trpc: makeTrpcProxy({
+    'appListings.reportListing': {
+      useMutation: () => ({ mutate: mocks.mutate, isPending: mocks.isPending }),
     },
-  },
+  }),
 }));
 
 vi.mock('~/utils/notifications', () => ({
@@ -59,7 +58,7 @@ beforeEach(() => {
 /** The modal renders no trigger — the caller owns `opened`. Mount it open. */
 function renderOpenModal() {
   renderWithProviders(
-    <ReportListingModal appListingId="apl_target" opened onClose={() => undefined} />,
+    <ReportListingModal input={{ appListingId: 'apl_target' }} opened onClose={() => undefined} />,
     { user: { id: 42, username: 'viewer' } }
   );
 }

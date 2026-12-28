@@ -1,6 +1,9 @@
+import { Prisma } from '@prisma/client';
 import type { PlacementSurface, PlacementTargetType } from '~/shared/utils/placement';
+import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
 import { FREE_SLOT_HOLDING_STATUSES, freePlacementDayStart } from '~/shared/utils/placement';
 
+// The placement predicates, once each: the free-tier counts, and the ornament-hang list filter.
 // The free-tier count predicates, once each. The claim's in-transaction Prisma counts and their
 // display-only Kysely counts (`countPlacements`) both take these
 // objects, so the two cannot drift. Plain data in their own module: free-placement.service.ts
@@ -72,3 +75,15 @@ export async function countFreeTier<W extends object>(
   if (!all) return 0;
   return all - (await count(teamWaivedWhere(where))) - (await count(eventWaivedWhere(where)));
 }
+
+/**
+ * Not a Tree Farm ornament hang, for lists of stickers somebody placed. A hang is a sticker-surface
+ * row too (`ornamentPlacementData` writes `data.event`). The `OR` keeps rows with no `event` key:
+ * a bare `not` over a JSON path drops them, since the missing key compares NULL.
+ */
+export const notOrnamentHangWhere = {
+  OR: [
+    { data: { path: ['event'], equals: Prisma.AnyNull } },
+    { data: { path: ['event'], not: TREE_FARM_2026_EVENT } },
+  ],
+};

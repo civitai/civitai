@@ -5,10 +5,14 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
+import type * as CFImageUpload from '~/hooks/useCFImageUpload';
 
 // Uploads only start for a blob: URL, which these tests never use; the hook itself would
 // pull a network layer into a test about the size control.
-vi.mock('~/hooks/useCFImageUpload', () => ({ useCFImageUpload: () => ({ uploadToCF: vi.fn() }) }));
+vi.mock('~/hooks/useCFImageUpload', async (importOriginal) => ({
+  ...(await importOriginal<typeof CFImageUpload>()),
+  useCFImageUpload: () => ({ uploadToCF: vi.fn() }),
+}));
 
 const { EdgeMediaEditNode } = await import('~/components/TipTap/EdgeMediaNode');
 const { ImageSizeMenu } = await import('~/components/RichTextEditor/ImageSizeMenu');

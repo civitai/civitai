@@ -167,7 +167,7 @@ beforeEach(async () => {
   }) as never);
 
   await reset(
-    '"Image", "User", "CsamReport", "Post", "Model", "JobQueue", "Report", "ImageReport"'
+    '"Image", "User", "CsamReport", "CsamReportListedImage", "Post", "Model", "JobQueue", "Report", "ImageReport"'
   );
   await holder.db.exec(`
     INSERT INTO "Image" (id, "userId", "needsReview") VALUES

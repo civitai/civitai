@@ -1,3 +1,4 @@
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -71,6 +72,7 @@ let db: PGlite;
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(SCHEMA);
+  await db.exec(WITHHELD_RULE_TABLES_SQL);
   await db.exec(`
     INSERT INTO "Post" (id, "userId", "publishedAt") VALUES (1, ${OWNER}, now() - interval '1 day');
     INSERT INTO "Image" (id, "userId", "postId", type, ingestion, "blockedFor", "needsReview") VALUES
@@ -124,7 +126,7 @@ afterAll(() => db.close());
 const session = (user: { id: number; isModerator: boolean } | undefined, sfw = false) =>
   ({
     user,
-    features: { music: true, canViewNsfw: !sfw },
+    features: { canViewNsfw: !sfw },
     req: { headers: { host: 'civitai.test' } },
     apiKeyId: undefined,
     apiKeyType: undefined,
@@ -206,13 +208,5 @@ describe('getSongLyrics', () => {
 
   it('refuses an image or video', async () => {
     await expect(read(205)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-  });
-
-  it('refuses everyone while the music flag is off', async () => {
-    await expect(
-      read(201, { ...viewer, features: { music: false } } as typeof viewer)
-    ).rejects.toMatchObject({
-      code: 'UNAUTHORIZED',
-    });
   });
 });

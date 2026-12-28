@@ -3,6 +3,7 @@ import { readFileSync } from 'fs';
 import { Kysely } from 'kysely';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { KEPT_HIDE_MARKER } from '@civitai/shared/kept-hide-marker';
 import { freshPglite } from '../../../test/pglite';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
 
@@ -47,7 +48,7 @@ CREATE TABLE "Article" (
   "nsfwLevel" INTEGER NOT NULL DEFAULT 1, "userNsfwLevel" INTEGER NOT NULL DEFAULT 1,
   "moderatorNsfwLevel" INTEGER
 );
-CREATE TABLE "Image" ("id" INTEGER PRIMARY KEY, "nsfwLevel" INTEGER, "ingestion" TEXT);
+CREATE TABLE "Image" ("id" INTEGER PRIMARY KEY, "nsfwLevel" INTEGER, "ingestion" TEXT, "metadata" JSONB);
 CREATE TABLE "ImageConnection" ("imageId" INTEGER, "entityId" INTEGER, "entityType" TEXT);
 CREATE TABLE "EntityModeration" (
   "entityType" TEXT, "entityId" INTEGER, "status" TEXT, "blocked" BOOLEAN, "result" JSONB,
@@ -105,6 +106,62 @@ describe("a moderator's article restore", () => {
         .rows[0].status
     ).toBe('Published');
     expect(await activeLinks()).toEqual([OTHER_ARTICLE]);
+  });
+
+  describe('re-derives the level and ingestion', () => {
+    const X = 8;
+    const restored = async (
+      image: { metadata: object | null },
+      as: 'cover' | 'content' = 'cover'
+    ) => {
+      await db.query(
+        `INSERT INTO "Image" (id, "nsfwLevel", ingestion, metadata) VALUES (900, $1, 'Blocked', $2::jsonb)`,
+        [X, image.metadata && JSON.stringify(image.metadata)]
+      );
+      if (as === 'content')
+        await db.exec(`INSERT INTO "ImageConnection" ("imageId", "entityId", "entityType")
+          VALUES (900, ${ARTICLE}, 'Article')`);
+      await db.exec(`INSERT INTO "EntityModeration" ("entityType", "entityId", status, blocked)
+        VALUES ('Article', ${ARTICLE}, 'Succeeded', false)`);
+      // A starting state neither case expects, so an unwritten restore fails both.
+      await db.exec(`UPDATE "Article" SET "coverId" = ${as === 'cover' ? 900 : 'NULL'},
+        "nsfwLevel" = 2, ingestion = 'Error',
+        metadata = '{"unpublishedBy":1}' WHERE id = ${ARTICLE}`);
+      expect(await moderateArticle({ action: 'restore', articleId: ARTICLE, userId: 1 })).toEqual({
+        ok: true,
+      });
+      return (
+        await db.query<{ nsfwLevel: number; ingestion: string }>(
+          `SELECT "nsfwLevel", ingestion FROM "Article" WHERE id = ${ARTICLE}`
+        )
+      ).rows[0];
+    };
+
+    it('from a Blocked cover', async () => {
+      expect(await restored({ metadata: null })).toEqual({ nsfwLevel: X, ingestion: 'Blocked' });
+    });
+
+    it('leaving out a cover a kept delete hid', async () => {
+      expect(await restored({ metadata: { [KEPT_HIDE_MARKER]: 1 } })).toEqual({
+        nsfwLevel: 1,
+        ingestion: 'Scanned',
+      });
+    });
+
+    // A body image's level counts only once Scanned; its Blocked state still holds the article.
+    it('from a Blocked content image', async () => {
+      expect(await restored({ metadata: null }, 'content')).toEqual({
+        nsfwLevel: 1,
+        ingestion: 'Blocked',
+      });
+    });
+
+    it('leaving out a content image a kept delete hid', async () => {
+      expect(await restored({ metadata: { [KEPT_HIDE_MARKER]: 1 } }, 'content')).toEqual({
+        nsfwLevel: 1,
+        ingestion: 'Scanned',
+      });
+    });
   });
 
   const row = async () =>

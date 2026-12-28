@@ -21,12 +21,14 @@ import type { InferGetServerSidePropsType } from 'next';
 import React, { useEffect, useMemo } from 'react';
 import * as z from 'zod';
 import { FirstPublishCard } from '~/components/CreatorJourney/FirstPublishCard';
+import { AdBanner } from '~/components/Ads/AdPlacements';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { ArticleProcessing } from '~/components/Article/ArticleProcessing';
 import { Page } from '~/components/AppLayout/Page';
 import { ArticleContextMenu } from '~/components/Article/ArticleContextMenu';
 import { ArticleDetailComments } from '~/components/Article/Detail/ArticleDetailComments';
+import { ModeratorContentImages } from '~/components/Article/ModeratorContentImages';
 import { ArticleScanStatus } from '~/components/Article/ArticleScanStatus';
 import { useArticleScanStatus } from '~/hooks/useArticleScanStatus';
 import {
@@ -41,6 +43,7 @@ import {
   useBuzzTippingStore,
 } from '~/components/Buzz/InteractiveTipBuzzButton';
 import { Collection } from '~/components/Collection/Collection';
+import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
 import { useContainerSmallerThan } from '~/components/ContainerProvider/useContainerSmallerThan';
 import { safeSchemaImageUrl } from '~/components/Meta/safe-schema-image';
 import { env } from '~/env/client';
@@ -54,7 +57,7 @@ import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { ArticleCoverStickers } from '~/components/Article/ArticleCoverStickers';
 import { ArticleCoverHat } from '~/components/Article/ArticleCoverHat';
 import { imageMediaHatClearLeft } from '~/components/Cosmetics/EventDecoration/EventDecorationOverlay';
-import { useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
+import { useBrowsingSettings, useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
 import { ArticleBanner } from '~/components/Article/Detail/ArticleBanner';
@@ -75,6 +78,7 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { constants } from '~/server/common/constants';
 import { getPublishedArticleIngestion } from '~/server/services/article.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import {
   ArticleEngagementType,
   ArticleIngestionStatus,
@@ -97,6 +101,7 @@ import articleBodyClasses from '~/components/RichTextEditor/ArticleBody.module.s
 import { isViewer } from '~/utils/is-viewer';
 import { MatureRestrictedBadge } from '~/components/Image/MatureRestrictedBadge/MatureRestrictedBadge';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
+import { isArticleLive } from '~/shared/utils/article-live';
 
 const NOT_FOUND = Symbol('article-not-found');
 
@@ -114,7 +119,7 @@ const querySchema = z.object({
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
   useSession: true,
-  resolver: async ({ ctx, ssg }) => {
+  resolver: async ({ ctx, ssg, session, features }) => {
     const result = querySchema.safeParse(ctx.query);
     if (!result.success) return { notFound: true };
 
@@ -154,7 +159,7 @@ export const getServerSideProps = createServerSideProps({
 
       if (article) {
         gating = { contentNsfwLevel: article.nsfwLevel };
-        suppressAds = !article.publishedAt;
+        suppressAds = !isArticleLive(article);
       }
 
       // Redirect to canonical slug URL if slug is missing or incorrect
@@ -185,7 +190,7 @@ export const getServerSideProps = createServerSideProps({
         }
       }
 
-      await ssg.hiddenPreferences.getHidden.prefetch();
+      await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features });
     }
 
     return { props: removeEmpty(result.data), gating, suppressAds };
@@ -193,6 +198,8 @@ export const getServerSideProps = createServerSideProps({
 });
 
 const MAX_WIDTH = 1320;
+// Clears a floated image so the ad never wraps beside one.
+const BODY_AD = <AdBanner className="clear-both my-4" />;
 
 function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServerSideProps>) {
   const theme = useMantineTheme();
@@ -200,6 +207,7 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
   const currentUser = useCurrentUser();
   const mobile = useContainerSmallerThan('sm');
   const features = useFeatureFlags();
+  const allowAds = useBrowsingSettings((x) => x.allowAds);
 
   const { data: article, isLoading, isRefetching } = trpc.article.getById.useQuery({ id });
   const tippedAmount = useBuzzTippingStore({ entityType: 'Article', entityId: id });
@@ -286,15 +294,18 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
   }
   if (isBlocked || disableArticles) return <NotFound />;
 
+  const live = isArticleLive(article);
+  // A member who turned ads off gets no rail column, rather than an empty one.
+  const adsDisabledByUser = (currentUser?.isMember ?? false) && !allowAds;
   const category = article.tags.find((tag) => tag.isCategory);
   const tags = article.tags.filter((tag) => !tag.isCategory);
 
   const actionButtons = (
-    <Group gap={4} align="center" wrap="nowrap">
+    <Group gap={4} align="center" wrap="nowrap" style={{ flexShrink: 0 }}>
       <InteractiveTipBuzzButton toUserId={article.user.id} entityType="Article" entityId={id}>
         <IconBadge
           radius="sm"
-          style={{ cursor: 'pointer' }}
+          style={{ cursor: 'pointer', flexShrink: 0 }}
           color="gray"
           size="lg"
           h={28}
@@ -321,7 +332,7 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
                     style={{ fill: isFavorite ? theme.colors.gray[2] : undefined }}
                   />
                 }
-                style={{ cursor: 'pointer' }}
+                style={{ cursor: 'pointer', flexShrink: 0 }}
                 onClick={() => toggle(ArticleEngagementType.Favorite)}
               >
                 <Text className={classes.badgeText}>
@@ -385,7 +396,12 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
         <Title fw="bold" className={classes.title} order={1}>
           {article.title}
         </Title>
-        <Group align="center" className={classes.titleWrapper} wrap="nowrap">
+        <Group
+          align="center"
+          className={classes.titleWrapper}
+          wrap="nowrap"
+          style={{ flexShrink: 0 }}
+        >
           {!mobile && actionButtons}
           <ArticleContextMenu article={article} />
         </Group>
@@ -486,6 +502,7 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
           onComplete={() => queryUtils.article.getById.invalidate({ id: article.id })}
         />
       )}
+      <ModeratorContentImages images={article.moderatorContentImages} isModerator={isModerator} />
       <OwnerRatingControls entityType="Article" entityId={article.id} isOwner={!!isActualOwner} />
       {article.status === ArticleStatus.Published && (
         <FirstPublishCard
@@ -564,15 +581,19 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
   const bodyBlock = (
     <>
       {article.contentJson && (
-        <article>
-          <RenderRichText
-            content={article.contentJson}
-            fallbackHtml={article.content}
-            imageGuard={{ images: article.contentImages, nsfwLevel: article.nsfwLevel }}
-            loopVideos
-            className={features.articleTypography ? articleBodyClasses.articleBody : undefined}
-          />
-        </article>
+        // Its own container, so a body ad sizes to the reading column rather than the page.
+        <ContainerProvider containerName="article-body">
+          <article>
+            <RenderRichText
+              content={article.contentJson}
+              fallbackHtml={article.content}
+              imageGuard={{ images: article.contentImages, nsfwLevel: article.nsfwLevel }}
+              loopVideos
+              className={features.articleTypography ? articleBodyClasses.articleBody : undefined}
+              adSlot={BODY_AD}
+            />
+          </article>
+        </ContainerProvider>
       )}
       <Divider />
       <Group justify="space-between">
@@ -645,7 +666,7 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
     <Gated
       contentNsfwLevel={article.nsfwLevel}
       bypassRating={isOwner}
-      suppressAds={!article.publishedAt}
+      suppressAds={!live}
       meta={{
         title: `${article.title} | Civitai`,
         description: truncate(articleBodyText, { length: 150 }),
@@ -673,6 +694,7 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
         body={bodyBlock}
         sidebar={sidebarBlock}
         comments={commentsBlock}
+        adRail={live && !adsDisabledByUser}
       />
     </Gated>
   );

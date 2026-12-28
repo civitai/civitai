@@ -5,9 +5,21 @@ import {
   getAbuseFindings,
   getAbuseRun,
   getAbuseVerdictSummary,
+  isUserInRun,
   recordAbuseVerdict,
 } from '$lib/server/abuse-detection.service';
 import { isAbuseVerdict } from '$lib/abuse-verdicts';
+import { canAccess } from '$lib/server/access';
+import {
+  REACTION_ABUSE_DETECTOR,
+  getExclusionState,
+  liftReactionExclusions,
+} from '$lib/server/reaction-exclusion';
+import type { ExclusionOutcome } from '$lib/reaction-exclusion';
+
+/** How long after a run is reported its own exclusions may still be written. An exclusion later than
+ *  that came from later evidence, and an `fp` on this run does not lift it. */
+const FP_EVIDENCE_MARGIN_MS = 60 * 60 * 1000;
 
 const ABUSE_STORE = {
   tables: 'The abuse-detection tables',
@@ -41,7 +53,20 @@ export const load: PageServerLoad = async ({ params }) => {
       getAbuseVerdictSummary(runId),
     ]);
     if (!run) throw error(404, 'No such run.');
-    return { run, findings: findings.findings, truncated: findings.truncated, verdicts };
+    const exclusion: Awaited<ReturnType<typeof getExclusionState>> =
+      run.detector === REACTION_ABUSE_DETECTOR
+        ? await getExclusionState(findings.findings.map((f) => f.userId))
+        : { excluded: new Set(), unchecked: [], updatedAt: new Map() };
+    const excludedUserIds: number[] | null = exclusion === null ? null : [...exclusion.excluded];
+    const exclusionUncheckedIds: number[] = exclusion?.unchecked ?? [];
+    return {
+      run,
+      findings: findings.findings,
+      truncated: findings.truncated,
+      verdicts,
+      excludedUserIds,
+      exclusionUncheckedIds,
+    };
   } catch (e) {
     // A SvelteKit `error()` carries a numeric status; rethrow it rather than reporting a missing run
     // as a database outage. Anything else genuinely is one.
@@ -55,12 +80,12 @@ export const load: PageServerLoad = async ({ params }) => {
 };
 
 /**
- * The board's FIRST write, and the only one.
+ * The board's writes: `verdict` (which, as an `fp` on a reaction-abuse run, also lifts the
+ * exclusion in the main app) and `undoExclusion`.
  *
- * 🔴 IT GRANTS NOTHING NEW. Whoever can open `/abuse` can rule; the page grant is enforced in
- * `hooks.server.ts` before any handler runs, so there is no permission check to add here and adding
- * one would be a second, drifting copy of the routing authority. Widening who reaches this board is
- * a separate, deliberate decision and is NOT made by this change.
+ * 🔴 THEY GRANT NOTHING NEW. Whoever can open `/abuse` can rule; the page grant is enforced in
+ * `hooks.server.ts` before any handler runs. `undoExclusion` re-checks that same `/abuse` grant
+ * (see there); neither action widens or narrows who reaches this board.
  *
  * 🔴 CSRF IS THE FRAMEWORK'S, DELIBERATELY. SvelteKit refuses a cross-origin form POST at the
  * `csrf.checkOrigin` gate in `handle`, which is ON by default and which `svelte.config.js` does not
@@ -98,7 +123,7 @@ export const actions: Actions = {
     const verdictBy = String(locals.user.id);
 
     try {
-      const { updated, groupKey } = await recordAbuseVerdict({
+      const { updated, groupKey, userIds } = await recordAbuseVerdict({
         runId,
         findingId,
         verdict,
@@ -109,7 +134,47 @@ export const actions: Actions = {
       // row was graded that was not.
       if (updated === 0)
         return fail(404, { error: 'That finding is not part of this run — reload the page.' });
-      return { success: true, findingId, verdict, verdictBy, updated, groupKey };
+
+      // The verdict is saved and stays saved whatever happens below: lifting the exclusion is a
+      // second write to another system, and its failure is reported, never rolled back into this.
+      let exclusion: ExclusionOutcome = { state: 'none' };
+      // `tp` never re-applies an exclusion (that is the detector's job), so a `tp` on an account that
+      // is not excluded — e.g. one an earlier `fp` lifted — says so rather than implying it is.
+      // `null`: the exclusion state could not be read, so the page cannot say either way.
+      let notExcluded: number[] | null = [];
+      if (verdict !== 'skip') {
+        try {
+          const run = await getAbuseRun(runId);
+          if (run?.detector === REACTION_ABUSE_DETECTOR) {
+            if (verdict === 'fp')
+              exclusion = await liftReactionExclusions(
+                userIds,
+                locals.user.id,
+                new Date(run.receivedAt.getTime() + FP_EVIDENCE_MARGIN_MS)
+              );
+            else {
+              const state = await getExclusionState(userIds);
+              notExcluded = state
+                ? userIds.filter((id) => !state.excluded.has(id) && !state.unchecked.includes(id))
+                : null;
+            }
+          }
+        } catch (e) {
+          console.error('[abuse-detection] exclusion step after verdict failed', e);
+          if (verdict === 'fp') exclusion = { state: 'unknown' };
+          else notExcluded = null;
+        }
+      }
+      return {
+        success: true,
+        findingId,
+        verdict,
+        verdictBy,
+        updated,
+        groupKey,
+        exclusion,
+        notExcluded,
+      };
     } catch (e) {
       console.error('[abuse-detection] verdict failed', e);
       // Refused, never swallowed — see `recordAbuseVerdict`. The message names the file to run,
@@ -122,5 +187,35 @@ export const actions: Actions = {
             : 'The verdict was NOT recorded — the database refused the write.',
       });
     }
+  },
+
+  /**
+   * "Undo exclusion" on one account, from the finding card. The grant is re-checked here because
+   * this action writes to the main app.
+   */
+  undoExclusion: async ({ request, params, locals }) => {
+    if (!canAccess(locals.user, '/abuse')) return fail(403, { error: 'Not permitted.' });
+    const runId = parseRunId(params.runId);
+    if (runId === null) return fail(400, { error: 'No such run.' });
+
+    const form = await request.formData();
+    const userId = Number(form.get('userId'));
+    if (!Number.isSafeInteger(userId) || userId <= 0)
+      return fail(400, { error: 'Missing user id.' });
+    // This card lifts only accounts this run reported. Any excluded account can be lifted from User
+    // Lookup; from here, a foreign id is a forged or stale post.
+    let member: boolean;
+    try {
+      member = await isUserInRun(runId, userId);
+    } catch (e) {
+      console.error('[abuse-detection] run membership read failed', e);
+      return fail(503, { error: 'Could not check this run — nothing was changed. Try again.' });
+    }
+    if (!member) return fail(400, { error: 'That account is not part of this run.' });
+
+    const exclusion = await liftReactionExclusions([userId], locals.user.id);
+    if (exclusion.state === 'none')
+      return fail(409, { error: 'That account is not excluded — reload the page.' });
+    return { success: true, exclusion };
   },
 };

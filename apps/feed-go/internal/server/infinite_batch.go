@@ -118,6 +118,15 @@ func unbatched(r *http.Request, input string) *http.Request {
 // every route (v1models.ConfigHeaders). Measured (2026-12-02): the app's batch body is its unbatched
 // body inside `[` `]`, with `cache-control: max-age=0, private, no-cache` for a signed-out caller.
 func writeBatchOfOne(w http.ResponseWriter, payload []byte) {
+	writeBatch(w, [][]byte{payload})
+}
+
+// writeBatch writes payloads (each call's envelope, in call order) as the app answers a batch whose
+// every call it served: `[{"result":{"data":<p0>}},{"result":{"data":<p1>}},…]` (transformTRPCResponse
+// over the results array, JSON.stringify'd: no whitespace), 200, with writeBatchOfOne's headers. Each
+// payload is that call's own envelope, superjson or devalue (a JSON string), as the app writes each
+// call of a batch on its own (trpc_batch.go; measured in testdata/trpc_batch_two_calls.json).
+func writeBatch(w http.ResponseWriter, payloads [][]byte) {
 	h := w.Header()
 	for _, x := range v1models.ConfigHeaders() {
 		h.Set(x.Name, x.Value)
@@ -126,10 +135,22 @@ func writeBatchOfOne(w http.ResponseWriter, payload []byte) {
 	h.Set("Cache-Control", trpc.ResultCacheControl(nil))
 	h.Set("Vary", trpc.Vary)
 	w.WriteHeader(http.StatusOK)
+	const frame = `{"result":{"data":}}`
+	n := 2
+	for _, p := range payloads {
+		n += len(p) + len(frame) + 1
+	}
 	var b bytes.Buffer
-	b.Grow(len(payload) + len(`[{"result":{"data":}}]`))
-	b.WriteString(`[{"result":{"data":`)
-	b.Write(payload)
-	b.WriteString(`}}]`)
+	b.Grow(n)
+	b.WriteByte('[')
+	for i, p := range payloads {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`{"result":{"data":`)
+		b.Write(p)
+		b.WriteString(`}}`)
+	}
+	b.WriteByte(']')
 	_, _ = w.Write(b.Bytes())
 }

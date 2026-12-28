@@ -5,7 +5,6 @@ import type * as FullScreen from '~/components/ImageGeneration/useGenerationPane
 import type * as OnboardingUtils from '~/components/Onboarding/onboarding.utils';
 import type * as ResourceResidency from '~/components/ResourceLoad/ResourceResidency';
 import type * as CurrentUser from '~/hooks/useCurrentUser';
-import type * as FeatureFlagsProvider from '~/providers/FeatureFlagsProvider';
 import type * as GenerationPanelStore from '~/store/generation-panel.store';
 import { BaseLayout } from '~/components/AppLayout/BaseLayout';
 
@@ -15,7 +14,6 @@ const state = vi.hoisted(() => ({
   fullScreen: true as boolean | undefined,
   user: {} as Record<string, unknown> | undefined,
   onboardingSteps: [] as string[],
-  music: true,
 }));
 
 vi.mock('next/router', () => ({ useRouter: () => ({ pathname: state.pathname }) }));
@@ -42,10 +40,6 @@ vi.mock('~/hooks/useCurrentUser', async (importOriginal) => ({
 vi.mock('~/components/Onboarding/onboarding.utils', async (importOriginal) => ({
   ...(await importOriginal<typeof OnboardingUtils>()),
   useGetRequiredOnboardingSteps: () => state.onboardingSteps,
-}));
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsProvider>()),
-  useOptionalFeatureFlags: () => ({ music: state.music }),
 }));
 vi.mock('~/components/MusicPlayer/MusicPlayerSlot', () => ({
   MusicPlayerSlot: ({ enabled }: { enabled: boolean }) =>
@@ -109,19 +103,13 @@ describe('BaseLayout places the music player', () => {
       fullScreen: false,
       user: {},
       onboardingSteps: [],
-      music: true,
     });
   });
 
-  it('switches it on with the music flag, after the page, so it is the last row', () => {
+  it('switches it on after the page, so it is the last row', () => {
     const html = render();
     expect(html).toContain('data-music-slot="true"');
     expect(html.indexOf('data-music-slot')).toBeGreaterThan(html.indexOf('<p>page</p>'));
-  });
-
-  it('keeps it off without the flag', () => {
-    state.music = false;
-    expect(render()).toContain('data-music-slot="false"');
   });
 
   it('keeps it off for a banned user and during onboarding, like the generator', () => {

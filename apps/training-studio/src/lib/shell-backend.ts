@@ -81,11 +81,21 @@ export const shellBackend: StudioBackend = {
     return ((await res.json()) as { live: boolean }).live;
   },
 
+  customModelProblem: async (air) =>
+    (
+      await getFor<{ problem: string | null }>(
+        `/api/custom-model?air=${encodeURIComponent(air)}`,
+        'Custom model check failed'
+      )
+    ).problem,
+
   getRunDataset: async (workflowId) => {
     const res = await fetch(`/api/run-dataset?id=${encodeURIComponent(workflowId)}`);
     if (!res.ok) throw new Error("Couldn't load that dataset.");
     return (await res.json()) as DatasetItem[];
   },
+
+  sampleBlob: async (air, workflowId) => (await shellBackend.datasetBlob(air, workflowId)).blob,
 
   datasetBlob: async (air, workflowId) => {
     const res = await fetch(
@@ -198,6 +208,9 @@ export const shellBackend: StudioBackend = {
     if (!res.ok) return null;
     return (await res.json()) as { yellow: number; green: number; blue: number } | null;
   },
+
+  // The standalone shell has no experiment registry to run the offer's A/B.
+  getMembershipOffer: async () => null,
 
   getServiceStatus: async () => {
     const res = await fetch('/api/training-status');

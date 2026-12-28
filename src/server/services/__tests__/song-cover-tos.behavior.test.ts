@@ -5,6 +5,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import type * as KyselyDb from '~/server/db/kyselyDb';
 import { notifications } from '~/server/notifications/client';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * The main app's ToS removals of a song and of its cover (Music T10 item 2, docs/features/music.md
@@ -76,7 +77,7 @@ beforeAll(async () => {
       "createdAt" timestamp(3) NOT NULL DEFAULT now()
     );
     -- What the held predicates read.
-    CREATE TABLE "CsamReport" ("userId" int, details jsonb, images jsonb, "reportSentAt" timestamp);
+    CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb, images jsonb, "reportSentAt" timestamp);
     CREATE TABLE "EvidenceHeldUser" ("userId" int);
     CREATE TABLE "BlockedImage" (hash bigint, reason text);
     CREATE TABLE "ScanLabelItem" (id int, "imageId" int, "voidReason" text);
@@ -85,10 +86,11 @@ beforeAll(async () => {
     CREATE TABLE "ImageCdnModeratorDelete" (url text, "imageId" int, "csamReview" boolean, "userId" int);
     CREATE TABLE "EvidenceHoldImage" ("imageId" int);
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
 });
 
 const ROWS = `
-  TRUNCATE "Image", "Track", "Report", "ImageReport", "CsamReport", "BlockedImage", "ImageDeferredBlockEffect";
+  TRUNCATE "Image", "Track", "Report", "ImageReport", "CsamReport", "CsamReportListedImage", "BlockedImage", "ImageDeferredBlockEffect";
   INSERT INTO "Image" (id, "userId", "postId", type, url, "needsReview", "pHash", ingestion, "blockedFor", "nsfwLevel", metadata) VALUES
     (${SONG}, ${OWNER}, 5, 'audio', 'song-a', NULL, NULL, 'Scanned', NULL, 1, '{"title": "Night drive"}'),
     (${COVER}, ${OWNER}, NULL, 'image', 'cover-a', NULL, 501, 'Scanned', NULL, 1, NULL),

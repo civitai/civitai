@@ -208,7 +208,7 @@ func loadZodGolden(t *testing.T) zodGolden {
 func TestPortPageAnswersTheAppsZodError(t *testing.T) {
 	answered, handedBack := 0, 0
 	for _, c := range loadZodGolden(t).Cases {
-		m, err := trpc.DecodeEnvelope([]byte(c.Input))
+		m, err := trpc.DecodeEnvelope([]byte(c.Input), trpc.DecodeOptions{})
 		if err != nil {
 			t.Fatalf("%s: decode: %v", c.Name, err)
 		}
@@ -258,7 +258,7 @@ func TestPortPageHandsBackWhenNotTheOnlyIssue(t *testing.T) {
 		`{"json":{"page":2,"tag":null}}`,
 		`{"json":{"page":2,"pending":true}}`,
 		`{"json":{"page":2,"rating":"x"}}`,
-		`{"json":{"page":2,"status":"Draft"}}`,
+		`{"json":{"page":2,"status":"Nope"}}`,
 		`{"json":{"page":2,"constructor":1}}`,
 		`{"json":{"page":2,"limit":101}}`,
 		`{"json":{"page":2,"limit":"5"}}`,

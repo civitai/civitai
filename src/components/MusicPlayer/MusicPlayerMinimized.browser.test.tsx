@@ -98,6 +98,18 @@ describe('the minimized player', () => {
     expect(minimized()).toBeNull();
   });
 
+  test('skips to the next song and back from its corner buttons', async () => {
+    const next: MusicTrack = { ...song, id: 3, title: 'Neon Rain' };
+    player().addToUpNext(next);
+    player().minimize();
+    await renderWithProviders(<Player />);
+
+    await button('Next').click();
+    expect(player().current?.id).toBe(3);
+    await button('Previous').click();
+    expect(player().current?.id).toBe(1);
+  });
+
   test('shows its controls on hover and on keyboard focus only', async () => {
     player().minimize();
     await renderWithProviders(

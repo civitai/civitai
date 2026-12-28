@@ -1,7 +1,11 @@
 import { flagifyBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import type { Hit, TransformItemsMetadata } from 'instantsearch.js';
 import { useHits, useInfiniteHits } from 'react-instantsearch';
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
+import {
+  applySearchProfilePictures,
+  useSearchProfilePictures,
+} from '~/components/Search/searchAvatarHydration';
 import type { ImpressionEntityType } from '~/server/schema/track.schema';
 import { recordSearchFeedHits } from '~/utils/feed-events';
 import type { ArticleSearchIndexRecord } from '~/server/search-index/articles.search-index';
@@ -17,6 +21,8 @@ import type { ReverseSearchIndexKey } from '~/components/Search/search.types';
 import { reverseSearchIndexMap } from '~/components/Search/search.types';
 import type { ToolSearchIndexRecord } from '~/server/search-index/tools.search-index';
 import type { ComicSearchIndexRecord } from '~/server/search-index/comics.search-index';
+import type { SongSearchHit } from '~/server/services/song-search.service';
+import type { Model3DSearchRecord } from '~/components/Search/semanticModel3DSearchClient';
 import type { ImageMetadata } from '~/server/schema/media.schema';
 import { totalReactionCount } from '~/components/Reaction/image-reaction-metrics';
 
@@ -117,6 +123,16 @@ function comicsTransform(items: Hit<ComicSearchIndexRecord>[]) {
   }));
 }
 
+type SongsTransformed = ReturnType<typeof songsTransform>;
+function songsTransform(items: Hit<SongSearchHit>[]) {
+  return items;
+}
+
+type Model3DTransformed = ReturnType<typeof model3dTransform>;
+function model3dTransform(items: Hit<Model3DSearchRecord>[]) {
+  return items;
+}
+
 type IndexName = keyof SearchIndexDataMap;
 export type SearchIndexDataMap = {
   models: ModelsTransformed;
@@ -127,6 +143,8 @@ export type SearchIndexDataMap = {
   bounties: BountiesTransformed;
   tools: ToolsTransformed;
   comics: ComicsTransformed;
+  songs: SongsTransformed;
+  model3d: Model3DTransformed;
 };
 // type IndexName = keyof typeof searchIndexTransformMap;
 // export type SearchIndexDataTransformType<T extends IndexName> = ReturnType<
@@ -141,10 +159,12 @@ const searchIndexTransformMap = {
   bounties: bountiesTransform,
   tools: toolsTransform,
   comics: comicsTransform,
+  songs: songsTransform,
+  model3d: model3dTransform,
 };
 // #endregion
 
-const transformItems = (items: any[], metadata: TransformItemsMetadata) => {
+export const transformItems = (items: any[], metadata: TransformItemsMetadata) => {
   if (!metadata.results?.nbHits) return [];
   const index = metadata.results.index as ReverseSearchIndexKey;
   const type = reverseSearchIndexMap[index];
@@ -172,7 +192,15 @@ export function useSearchFeedHits(
 }
 
 export function useInfiniteHitsTransformed<T extends IndexName>() {
-  return useInfiniteHits<SearchIndexDataMap[T][number]>({
+  const result = useInfiniteHits<SearchIndexDataMap[T][number]>({
     transformItems,
   });
+  // Avatars a deferred hydration fetched after the hits rendered (`searchDeferAvatarHydration`).
+  const pictures = useSearchProfilePictures((state) => state.pictures);
+  const hits = useMemo(
+    () => applySearchProfilePictures(result.hits, pictures),
+    [result.hits, pictures]
+  );
+  // `hits` is the deprecated alias of `items` (the same array); both carry the override.
+  return hits === result.hits ? result : { ...result, hits, items: hits };
 }

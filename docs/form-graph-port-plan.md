@@ -183,7 +183,7 @@ code to copy:**
   availability tables), `generation/gates.ts`, `generation/context.ts` (the ext type),
   `~/shared/constants/*`, `~/utils/*` — domain config that survives the migration.
   Gate/ecosystem-state logic copied from `ecosystem-graph.ts` lives in
-  `form-graph/generation/ecosystem-gates.ts`.
+  `form-graph/generation/surface-gates.ts` (since the move to base models).
 - The reference's `defs.ts` uses `codec()`, which form-graph 0.2.0 **no longer exports**.
   This is NOT a missing capability — `codec()` was a pure identity function for typing.
   Replace `codec<T, M>({…})` with an object literal typed `FieldDef<T, M>` (exported).
@@ -287,8 +287,10 @@ field `scope` — including `[]`, the bare-key opt-out — wins; mounted childre
 keep their own fn). The layout, mirroring v1's groups: every family graph and
 branch member carries `defineGraph({ scope: familyScope })` (ecosystem group id, else key —
 wan versions and klein variants share buckets); `SEED`, `controlNetsDef` and
-`controlVideoDef` opt out to bare keys (v1 stores them globally); images/video wrap their def fns
-in `workflowScoped` (per-workflow buckets); the hubs scope `ecosystem` per
+`controlVideoDef` opt out to bare keys (v1 stores them globally); the shared image/video text block is
+one record under `rootScope('text')` (`prompt@text`), not the bare key, because a scoped key with nothing
+stored falls back to the bare key and a write deletes it; images/video wrap their def fns
+in `workflowScoped` (per-workflow buckets), as do the shared audio fields in `audio/audio-fields.ts` (prompt, lyrics, `speechText`, `musicMode`); the hubs scope `ecosystem` per
 output type, `enhancedCompatibility`
 per family bucket; and the turbo-variant families (zimage/boogu/krea2/anima/ernie/lens/mage-flow — all seven ported
 entries of v1's TURBO_VARIANT_ECOSYSTEMS) refine
@@ -421,7 +423,7 @@ per-ecosystem handlers into `src/server/services/orchestrator/form-graph/`.
   suite pins the hidden-ecosystem drop too.
 - **An ecosystem that doesn't support the workflow REDIRECTS during parse** (v1's
   workflow→ecosystem sync effect): txt2img + WanVideo30 parses as SD1. Ported as
-  `resolveCompatibleEcosystem` in ecosystem-gates.ts, applied in both hubs' input
+  `resolveCompatibleEcosystem` (succeeded by `resolveCompatibleBaseModel`, applied in the base model field's `correct`; the Wan group override now lives in the availability lists), applied in both hubs' input
   transforms, with v1's workflow-group override guard (wan T2V↔I2V switches stay
   in-family). Redirect targets that land on UNPORTED families (txt2vid + SDXL → HyV1)
   parse into the wrong family until those families arrive — keep such combos out of
@@ -467,21 +469,21 @@ per-ecosystem handlers into `src/server/services/orchestrator/form-graph/`.
 | video: mochi | locked model, promptOnly; NO live workflows — excluded from the parity matrix like legacy WanVideo/SD2 |
 | video: sora2 | AR options per resolution (txt2vid only), usePro, durations 4/8 |
 | video: hunyuan (HyV1) | cfg/steps presets, familyResources, 480p AR set |
-| video: flux3-video (v3.0 / v3.0-max) | First/Last frame slots on img2vid; Max (3420850) adds the standalone `img2vid:keyframes` workflow (no `variantOf`) — an `imageEntryListDef` list of keyframes (`FLUX3_KEYFRAMES_LIMIT`, `Flux3KeyframeEntry`) rendered by `Flux3KeyframesInput`; v1's draft→resolution forward dep is dead, resolution unconditional (probed) |
+| video: flux3-video (v3.0 / v3.0-max / v3.1) | First/Last frame slots on img2vid; Max (3420850) adds the standalone `img2vid:keyframes` workflow (no `variantOf`) — an `imageEntryListDef` list of keyframes (`FLUX3_KEYFRAMES_LIMIT`, `Flux3KeyframeEntry`) rendered by `Flux3KeyframesInput`; v1's draft→resolution forward dep is dead, resolution unconditional (probed). v3.1 (3512978): first frame only on img2vid, `img2vid:ref2vid` with up to 8 images, 720p–2160p, `turbo` (sent as `fast`). `flux3VideoVersionsFor` gives each workflow its own version list (keyframes: Max; ref2vid: v3.1; first-last: v3.0 and Max), so the locked picker swaps any other version to that workflow's default (to v3.0 when that default is gated; the handler refuses the pair) |
 | video: minimax (MiniMaxH3, api/comfy/max/heygen) | tagged branch on version: comfy carries loras/seed/turbo-shaped steps; api carries `mode` (standard/highspeed/lite) plus a resolution scoped per mode (standard 768p/2K default 2K, highspeed 768p, lite 480p/768p) — the orchestrator rejects other model/resolution pairs; max (FAL, Max/Max Turbo) and heygen carry seed + resolution (heygen includes 2K); ref2vid takes up to 9 refs (`variantOf`, NOT a prefix match — bit us). `controlVideo` (H3 Fun ControlNet Union) is comfy + txt2vid only — the control operation REPLACES imageToVideo, so there is no frame/reference slot to share it with; its five preprocessor keys are the `preprocessVideo` set, not the image ControlNet set |
 | video: happy-horse (v1.0/v1.1) | AR family keyed `resolution|version` (v1.1 widens the set); vid2vid:edit carries video + refs + audioSetting |
 | video: veo3 (fast/standard) | workflowVersions inert (same list both workflows); ref2vid pins duration to 8s at the boundary; version enum defaults '3.1' (3.0 endpoints retired) |
 | video: vidu (Q1/Q3) | image-driven workflows emit NO aspectRatio (v1 hides the node; handler derives from source — probed); Q3 ref2vid rewrites to img2vid in `reconcile.ts`; Q3 resolution-scaled AR dims |
 | video: kling (legacy/v3/v4) | ref2vid FORCES a legacy model→v3 (`correct` on model — probed, workflow wins), v4 kept; vid2vid:edit is v4-only via `excludeModelVersionIds`; legacy full text block (negative IS a snippet target), v3/v4 promptAlwaysRequired + no negative; legacy duration is a STRING enum; multiShot/elements not built for v3 or v4. Video hub COMPLETE |
-| audio: ace (5 versions, simple/custom modes) | untagged mode branch on the `aceAudioMode` FIELD (user-selected, not computed); v1's model effect stomps cfg/steps to variant defaults AT PARSE — ported as `correct` policies, the interactive reset as a `.effect` rule. No snippets (v1 merges triggerWordsGraph only) |
-| audio: minimax-music (MiniMaxMusic3) | simple/custom on `minimaxMusicMode`; custom requires BOTH musicDescription and lyrics; duration clamps (sliderDef) so a carried-over video duration can't fail invisibly |
+| audio: ace (5 versions, simple/custom modes) | untagged mode branch on the shared `musicMode` FIELD (user-selected, not computed); v1's model effect stomps cfg/steps to variant defaults AT PARSE — ported as `correct` policies, the interactive reset as a `.effect` rule. No snippets (v1 merges triggerWordsGraph only) |
+| audio: minimax-music (MiniMaxMusic3) | simple/custom on the shared `musicMode`; custom requires BOTH `prompt` (the description, from `audioPromptDef`) and lyrics; duration clamps (sliderDef) so a carried-over video duration can't fail invisibly |
 | audio: yue2 | in the audio-parity matrix and the handler differential |
 | audio: sonilo (music / soundEffect) | ported with the change that introduced it; `soniloOperation` enum picks the duration range per operation (music 5-360s, sound effect 0.5-180s), locked model; step `$type` is `soniloAudioGen`; in the audio-parity matrix and the handler differential |
 | audio hub | ecosystem scoped 'audio', default Ace; no quantity/priority/outputFormat (image/video concerns) |
 | model3d: polygen (Meshy v6/v7) | `version` flag-gated (meshyV7Generator) AND workflow-clamped (v7-on-text → v6) in both input and output transforms; v7-only knobs null out per version/image-count; v7 has no seed |
 | model3d: tripo | `version` (h3.1 default / v2.5); h3.1 adds text-to-3D and 1–4 image views (multiviewTo3D), v2.5-on-text clamps to h3.1 |
 | model3d: pixal3d / trellis2 | image-to-3D only; pixal3d and trellis2 are field-identical (one factory, two instances for their own family scopes) |
-| model3d hub | ecosystem scoped 'model3d', default PolyGen; the three newer 3D ecosystems are flag-hidden fail-closed via the shared getEcosystemStates |
+| model3d hub | ecosystem scoped 'model3d', default PolyGen; the three newer 3D ecosystems have no flag gate; they are hidden only while a gate rule hides them (getSurfaceStates) |
 | standalone workflows (img2img:upscale / remove-background / preprocess, vid2vid:upscale / interpolate / preprocess, img2meta, prompt:enhance) | eight arms on a state-only `workflowKind` dispatch at the root (the oracle wire has no such key); priority/outputFormat moved to the ROOT gated on image output, matching v1 — they apply to standalone image workflows too. The upscale batch reset (v1 transform) is a `correct`; preprocess kind specs import from `~/shared/generation/preprocess-specs` (they mirror @civitai/orchestration-client, not the engine). The two empty panels (img2meta, prompt:enhance) are bare graphs. Step creation stays in the submit service keyed on workflow — data parity covers it, no lane handlers needed |
 
 ---

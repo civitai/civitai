@@ -173,8 +173,16 @@ interface StickerPlacementDraftStore {
     cosmeticId: number,
     at?: { x: number; y: number },
     maxScale?: number,
-    purchase?: DraftPurchase
+    purchase?: DraftPurchase,
+    /** Where the size starts, when the space has its own; the sticker default otherwise. */
+    defaultScale?: number
   ) => void;
+  /**
+   * `begin`, unless this sticker is already drafted: then that draft is selected instead. For a
+   * sticker that places once (an ornament hangs once a day), where a second draft could only be
+   * refused, and stacked on the first it shows two Place buttons with a note in only one.
+   */
+  beginOnce: StickerPlacementDraftStore['begin'];
   /**
    * The sticker has been paid for.
    *
@@ -422,7 +430,7 @@ const createDraftStore = () =>
         ),
       })),
 
-    begin: (cosmeticId, at, maxScale, purchase) =>
+    begin: (cosmeticId, at, maxScale, purchase, defaultScale) =>
       set((state) => {
         if (state.targetImageId == null) return state;
 
@@ -433,10 +441,11 @@ const createDraftStore = () =>
           cosmeticId,
           x: at?.x ?? 0.5,
           y: at?.y ?? 0.5,
-          // The creator's ceiling, not just the global one. A creator below the
-          // 18% default is a third of the slider's range, and their space refused
-          // the very first gesture with no hint why.
-          scale: Math.min(STICKER_PLACEMENT_DEFAULT_SCALE, maxScale ?? STICKER_PLACEMENT_MAX_SCALE),
+          // Clamp to the space's own ceiling: a start above it makes the first gesture be refused.
+          scale: Math.min(
+            defaultScale ?? STICKER_PLACEMENT_DEFAULT_SCALE,
+            maxScale ?? STICKER_PLACEMENT_MAX_SCALE
+          ),
           rotation: 0,
           flip: false,
           opacity: STICKER_PLACEMENT_DEFAULT_OPACITY,
@@ -446,6 +455,12 @@ const createDraftStore = () =>
         // and the drag that created it is already in flight against it.
         return { drafts: [...state.drafts, draft], selectedDraftId: draft.id };
       }),
+
+    beginOnce: (cosmeticId, ...rest) => {
+      const drafted = get().drafts.find((draft) => draft.cosmeticId === cosmeticId);
+      if (drafted) get().select(drafted.id);
+      else get().begin(cosmeticId, ...rest);
+    },
 
     packPurchaseKey: (cosmeticId) => {
       const existing = get().packKeys[cosmeticId];

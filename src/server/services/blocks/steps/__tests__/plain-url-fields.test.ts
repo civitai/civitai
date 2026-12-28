@@ -21,7 +21,8 @@ function clientTypes(): string {
  */
 function urlFieldsInClientOutputs(source: string): string[] {
   const found: string[] = [];
-  const typeBlock = /^export type (\w+) = (?:[^{\n]*& )?\{\n([\s\S]*?)^\};/gm;
+  // A body closes at `};`, or at `} & Other;` for a flattened discriminated arm.
+  const typeBlock = /^export type (\w+) = (?:[^{\n]*& )?\{\n([\s\S]*?)^\}(?: & [^\n]*)?;/gm;
   for (const [, name, body] of source.matchAll(typeBlock)) {
     if (!/(Output|Result|Epoch\w*)$/.test(name)) continue;
     for (const line of body.split('\n')) {

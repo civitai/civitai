@@ -27,10 +27,14 @@ import {
 } from './ChromeSurface';
 import type { ChromeSurfaceControl } from './ChromeSurface';
 import { ChromeReviewMenuItem } from './ChromeReviewEntry';
+import { ChromeModerateMenuItem } from './ChromeModerateEntry';
+import { useSession } from '~/providers/SessionProvider';
 import { ChromeForkMenuItem } from './ChromeForkEntry';
+import { ChromeWorkMenuItem } from './ChromeWorkEntry';
 import { ChromeRecentAppIcon } from './ChromeRecentAppIcon';
 import type { AppFeedbackModalTarget } from './ChromeFeedbackEntry';
 import { AppFeedbackModal, ChromeFeedbackButton } from './ChromeFeedbackEntry';
+import { ChromeReportEntry } from './ChromeReportEntry';
 import { resolveAppFeedbackRequest, withAppFeedbackDiagnostics } from './appFeedbackChrome';
 import { readAppFeedbackEnvironment } from './appFeedbackDiagnostics';
 import { ReviewListingModal } from '~/components/Apps/ReviewListingButton';
@@ -107,7 +111,7 @@ import {
 } from './reactionGate';
 import type { AppFeedbackRecentError } from '~/server/schema/app-feedback.schema';
 import { openResourceSelectModal } from '~/components/Dialog/triggers/resource-select';
-import { getBaseModelGroup, getBaseModelsByGroup } from '~/shared/constants/basemodel.constants';
+import { getSurfaceBaseModels, getSurfaceKeyFor } from '@civitai/shared/basemodel2';
 import { trpc } from '~/utils/trpc';
 import {
   sharedStorageErrorReply,
@@ -474,10 +478,10 @@ export function AppBlockChrome({
   launchOrigin?: AppsRunOrigin;
   /** The host bridge's failed replies to this app, attached to a feedback report. */
   getRecentFailures?: () => AppFeedbackRecentError[];
-  /** The app's own route on the page host, attached to a feedback report. */
+  /** The app's own route on the page host, attached to a feedback report and an app report. */
   appRoute?: string;
   /**
-   * The mounter's own controls, first in the trailing cluster (before feedback and ⋮).
+   * The mounter's own controls, first in the trailing cluster (before feedback, report and ⋮).
    * Host-rendered, never from the app's iframe.
    */
   actions?: ReactNode;
@@ -489,6 +493,7 @@ export function AppBlockChrome({
   // returns null for anon → not a reviewer.
   const currentUser = useCurrentUser();
   const isModerator = isAppReviewer(currentUser);
+  const impersonating = !!useSession().data?.impersonatedBy;
   // Per-app "Permissions & activity" drawer open state (only reachable when
   // appBlockId was threaded through).
   const [permsOpen, setPermsOpen] = useState(false);
@@ -741,11 +746,16 @@ export function AppBlockChrome({
       >
         My builds
       </ChromeSurfaceItem>
-      {isModerator && (
-        <ChromeSurfaceItem href="/apps/review" leftSection={<IconGavel size={14} stroke={1.5} />}>
-          Review
-        </ChromeSurfaceItem>
-      )}
+      {/* Moderators only: "Moderate this app" when the app is known (not while impersonating),
+          else the review queue. */}
+      {isModerator &&
+        (appBlockId ? (
+          !impersonating && <ChromeModerateMenuItem appBlockId={appBlockId} />
+        ) : (
+          <ChromeSurfaceItem href="/apps/review" leftSection={<IconGavel size={14} stroke={1.5} />}>
+            Review
+          </ChromeSurfaceItem>
+        ))}
       {/* "Recently run" — a 1-click return to apps the viewer recently ran,
           sourced from the client-only localStorage recents store (read
           after mount so SSR + first client render match). Excludes the app
@@ -840,8 +850,9 @@ export function AppBlockChrome({
           dropdown AND in the sheet, since Mantine unmounts a closed `Drawer`'s
           children exactly as it unmounts a closed `Menu.Dropdown`'s. */}
       <ChromeReviewMenuItem slug={slug} onOpenReview={setReviewListingId} />
-      {/* FORKABLE APPS — "Fork": same lazy listing read and same render-its-own-gates shape as
-          the review item above; hidden on the dev tunnel and the review preview. */}
+      {/* "Work on this app" (the app's team) and Fork (everyone else): each renders its own
+          gates and is hidden on the hosts `WORK_HOST_SURFACES` / `FORK_HOST_SURFACES` say. */}
+      <ChromeWorkMenuItem slug={slug} hostSurface={hostSurface} />
       <ChromeForkMenuItem slug={slug} hostSurface={hostSurface} />
       {appBlockId && (
         <ChromeSurfaceItem
@@ -968,9 +979,9 @@ export function AppBlockChrome({
             onOpenReview={setReviewListingId}
           />
         )}
-        {/* The trailing cluster: the mounter's actions, the feedback button, then the ⋮ trigger,
-          with a tighter gap than the bar's own so they read as one group of app actions. The
-          feedback button renders its own gates and may be null. */}
+        {/* The trailing cluster: the mounter's actions, the feedback and report buttons, then the
+          ⋮ trigger, with a tighter gap than the bar's own so they read as one group of app
+          actions. The feedback and report buttons render their own gates and may be null. */}
         <Group gap={4} wrap="nowrap">
           {actions}
           {/* Labelled on a wide bar, icon-only below `sm`: the bar-width test the mobile shell
@@ -983,6 +994,15 @@ export function AppBlockChrome({
             hostSurface={hostSurface}
             labelled={!geometry.compact}
             onOpenFeedback={openFeedback}
+          />
+          {/* Report this app, to the moderators: beside Feedback, on the same hosts minus
+            `private-run`. Renders its own gates, asks nothing on mount, and is keyed on the
+            target so a page host reused for another app does not carry a spent trigger over. */}
+          <ChromeReportEntry
+            key={feedbackRequest ? JSON.stringify(feedbackRequest.target) : 'none'}
+            target={feedbackRequest?.target ?? null}
+            hostSurface={hostSurface}
+            appRoute={appRoute}
           />
           {/* The ⋮ overflow. On a desktop-width bar it is the same dropdown it always
             was. Below `sm` it becomes a bottom sheet AND absorbs the platform nav,
@@ -2504,53 +2524,23 @@ export function IframeHost({
     modelCtx.slotId,
   ]);
 
-  // Checkpoint picker: the block fires OPEN_CHECKPOINT_PICKER, OPTIONALLY with
-  // an ecosystem group (e.g. 'Flux1') to restrict the pick to. We open the
-  // platform's existing ResourceSelectModal on Checkpoints — narrowed to that
-  // family when a group was sent, and NOT narrowed at all when one was not (an
-  // absent group means "every checkpoint the viewer can generate with", see the
-  // detail on `groupKey` below) — then post the selection back via
-  // CHECKPOINT_PICKER_RESULT. Empty `selected` means the user closed without
-  // picking — the block's SDK promise resolves to `{ selected: undefined }`.
-  //
-  // The group is OPTIONAL, and that is the normal case rather than the
-  // exception: a block that passes the family it is already in pins its viewer
-  // to that ecosystem forever. This summary used to say the block sends "the
-  // ecosystem group it wants restricted to" and that we open the modal
-  // "filtered to Checkpoints in that family", full stop — which reads as though
-  // an unconstrained pick were unsupported, and is the exact misreading that
-  // made SDK callers over-constrain in the first place.
+  // Checkpoint picker: the block fires OPEN_CHECKPOINT_PICKER, optionally with a base model group to restrict the pick to.
   useEffect(() => {
     const off = onMessage<
       { requestId?: unknown; baseModelGroup?: unknown; currentVersionId?: unknown } | undefined
     >('OPEN_CHECKPOINT_PICKER', (raw) => {
       if (!raw || typeof raw.requestId !== 'string') return;
       const requestId = raw.requestId;
-      // The block may send either an ecosystem key ('Flux1') or a baseModel
-      // name ('Flux.1 D'). Normalize through getBaseModelGroup — it accepts
-      // both forms and returns the ecosystem key, which is what
-      // getBaseModelsByGroup expects. An ABSENT baseModelGroup → groupKey null →
-      // baseModels:[] → NO baseModel narrowing: the modal emits the bare
-      // `type = Checkpoint` clause and returns ALL checkpoints (still gated by
-      // `canGenerate`). That is safe because the server is the authority on
-      // family compatibility at spend — an incompatible pick is rejected there,
-      // not silently filtered out of the picker here.
-      //
-      // This comment used to claim an empty filter yielded "no checkpoints at
-      // all rather than all checkpoints". It was wrong: the empty array is
-      // special-cased as "no narrowing" by ResourceSelectProvider, by
-      // `selectableVersions` in resource-select.types, and by the query builder
-      // in resource-select.service.
-      //
-      // 🔴 An EMPTY STRING is not the same as absent here. `getBaseModelGroup('')`
-      // returns the REAL ecosystem key 'Other', so `baseModelGroup: ''` narrows
-      // the picker to the Other family rather than widening it. Unlike the page
-      // host — whose resolveCheckpointPickerRequest strips '' to undefined —
-      // this handler passes any string straight through, so a block wanting an
-      // unconstrained pick must OMIT the key.
-      const groupKey =
-        typeof raw.baseModelGroup === 'string' ? getBaseModelGroup(raw.baseModelGroup) : null;
-      const baseModels = groupKey ? getBaseModelsByGroup(groupKey) : [];
+      // Any spelling `getSurfaceKeyFor` reads narrows to its whole surface. No hint means no narrowing
+      // (all checkpoints, still gated by canGenerate; the server re-checks fit at spend). An unknown hint is
+      // refused, not widened: the bare reply is the picker's only refusal, which the block reads as a dismiss.
+      const hint = typeof raw.baseModelGroup === 'string' ? raw.baseModelGroup : '';
+      const surfaceKey = hint ? getSurfaceKeyFor(hint) : undefined;
+      if (hint && !surfaceKey) {
+        send('CHECKPOINT_PICKER_RESULT', { requestId });
+        return;
+      }
+      const baseModels = surfaceKey ? getSurfaceBaseModels(surfaceKey) : [];
       let answered = false;
       // MEDIUM-2 (deferred — see PageBlockHost OPEN_RESOURCE_PICKER for the full
       // rationale): the modal's NSFW filtering inherits the SITE-WIDE browsing

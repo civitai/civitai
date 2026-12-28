@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import type { GenerationCtx } from '~/shared/generation/context';
-import { buildV1MigrationIntent, migrateV1GenerationStorage } from '../migrate-v1-storage';
+import {
+  buildV1MigrationIntent,
+  migrateSelectionStorage,
+  migrateV1GenerationStorage,
+} from '../migrate-v1-storage';
 
 const EXT: GenerationCtx = {
   limits: { maxQuantity: 10, maxResources: 9, vidQuantity: 4 },
@@ -43,8 +47,8 @@ describe('buildV1MigrationIntent', () => {
       'quantity@image': 3,
       outputFormat: 'png',
       priority: 'high',
-      'ecosystem@image': 'SDXL',
-      'ecosystem@video': 'WanVideo25T2V',
+      'baseModel@image': 'SDXL',
+      'baseModel@video': 'WanVideo25T2V',
       'model@SDXL': { id: 128713, model: { type: 'Checkpoint' } },
       'resources@SDXL': [{ id: 555, model: { type: 'LORA' } }],
     });
@@ -103,6 +107,48 @@ describe('buildV1MigrationIntent', () => {
     expect(state.quantity).toBe(3);
     expect(state.outputFormat).toBe('png');
     expect(state.priority).toBe('high');
-    expect(state.ecosystem).toBe('SDXL');
+    expect(state.surface).toBe('SDXL');
+  });
+});
+
+describe('migrateSelectionStorage', () => {
+  it('copies ecosystem@<output> to baseModel@<output>, keeping a newer base model', () => {
+    const backing = new Map<string, string>([
+      [
+        'form-graph:generation',
+        JSON.stringify({
+          'ecosystem@image': 'Chroma',
+          'ecosystem@video': 'Kling',
+          'baseModel@video': 'Seedance',
+          'steps@Chroma': 22,
+        }),
+      ],
+    ]);
+    const original = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (k: string) => backing.get(k) ?? null,
+        setItem: (k: string, v: string) => void backing.set(k, v),
+      },
+      configurable: true,
+    });
+    try {
+      migrateSelectionStorage('form-graph:generation');
+      const record = JSON.parse(backing.get('form-graph:generation')!);
+      expect(record).toEqual({
+        'ecosystem@image': 'Chroma',
+        'ecosystem@video': 'Kling',
+        'baseModel@image': 'Chroma',
+        'baseModel@video': 'Seedance',
+        'steps@Chroma': 22,
+      });
+      const store = generationHub.createStore({
+        ext: EXT,
+        storage: { load: () => record, save: () => undefined },
+      });
+      expect((store.getSnapshot().state as Record<string, unknown>).surface).toBe('Chroma');
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { value: original, configurable: true });
+    }
   });
 });

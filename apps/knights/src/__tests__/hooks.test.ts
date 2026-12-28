@@ -1,9 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { guardCheck } = vi.hoisted(() => ({
+const { guardCheck, warm, appEnv } = vi.hoisted(() => ({
   guardCheck: vi.fn(async (..._: unknown[]) => ({} as unknown)),
+  warm: vi.fn(async () => 'ready' as const),
+  appEnv: { building: false },
 }));
-vi.mock('$lib/server/auth', () => ({ guard: { check: guardCheck } }));
+vi.mock('$lib/server/auth', () => ({ guard: { check: guardCheck }, isRevoked: { warm } }));
+vi.mock('$app/environment', () => ({
+  get building() {
+    return appEnv.building;
+  },
+}));
 const { accessFor } = vi.hoisted(() => ({
   accessFor: vi.fn(async (..._: unknown[]) => 'closed' as 'allow' | 'closed'),
 }));
@@ -13,13 +20,17 @@ const { getStanding } = vi.hoisted(() => ({
   getStanding: vi.fn(async (..._: unknown[]) => ({ banned: false, muted: false })),
 }));
 vi.mock('$lib/server/standing', () => ({ getStanding }));
-const { getSysRedis, getCacheRedis, readinessCheck } = vi.hoisted(() => ({
+const { getSysRedis, getCacheRedis, readinessCheck, readinessProvide } = vi.hoisted(() => ({
   getSysRedis: vi.fn(),
   getCacheRedis: vi.fn(),
   readinessCheck: vi.fn(() => new Promise<boolean>(() => {})),
+  readinessProvide: vi.fn(),
 }));
 vi.mock('$lib/server/redis', () => ({ getSysRedis, getCacheRedis }));
-vi.mock('$lib/server/readiness', () => ({ readiness: { check: readinessCheck } }));
+vi.mock('$lib/server/readiness', () => ({
+  CSAM_REPORT_LISTING_GATE: 'csam-report-listing',
+  readiness: { check: readinessCheck, provide: readinessProvide },
+}));
 
 const { handle, init } = await import('../hooks.server');
 
@@ -43,6 +54,8 @@ beforeEach(() => {
   guardCheck.mockReset();
   accessFor.mockReset().mockResolvedValue('closed');
   getStanding.mockReset().mockResolvedValue({ banned: false, muted: false });
+  for (const m of [warm, getSysRedis, getCacheRedis, readinessCheck, readinessProvide])
+    m.mockClear();
 });
 
 describe('knights access gate', () => {
@@ -71,11 +84,14 @@ describe('knights access gate', () => {
     expect(await response.text()).toBe('game');
   });
 
-  it('keeps the cookie slot that signed the user in, so their session is relayed from it', async () => {
+  it('keeps the session token that signed the user in, for the Inquisitor to exchange', async () => {
     accessFor.mockResolvedValue('allow');
-    guardCheck.mockResolvedValue({ ...signedIn({ id: 1, isModerator: true }), slot: 'host' });
+    guardCheck.mockResolvedValue({
+      ...signedIn({ id: 1, isModerator: true }),
+      sessionToken: 'guard-session',
+    });
     const { locals } = await run('/play');
-    expect(locals.sessionSlot).toBe('host');
+    expect(locals.sessionToken).toBe('guard-session');
   });
 
   it('shows everyone else the not-open-yet page', async () => {
@@ -137,16 +153,47 @@ describe('knights access gate', () => {
     }
   );
 
-  it('server init opens both Redis clients and starts readiness without waiting on either', () => {
-    // readinessCheck never settles: init must still return at once.
-    const returned = (init as unknown as () => unknown)();
-    expect(returned).toBeUndefined();
+  it('server init opens both Redis clients and starts readiness without waiting on either', async () => {
+    // readinessCheck never settles: init must still finish.
+    await (init as unknown as () => Promise<void>)();
     expect(getSysRedis).toHaveBeenCalledTimes(1);
     expect(getCacheRedis).toHaveBeenCalledTimes(1);
     expect(readinessCheck).toHaveBeenCalledTimes(1);
+    // The listing gate is supplied before the first check, or readiness never passes.
+    expect(readinessProvide).toHaveBeenCalledWith('csam-report-listing', expect.any(Function));
+    expect(readinessProvide.mock.invocationCallOrder[0]).toBeLessThan(
+      readinessCheck.mock.invocationCallOrder[0]
+    );
   });
 
-  it('server init survives a Redis client that cannot be built, and still opens the other', () => {
+  it('server init does not finish until the session store is connected', async () => {
+    let finish!: () => void;
+    warm.mockImplementationOnce(
+      () => new Promise((resolve) => (finish = () => resolve('ready' as const)))
+    );
+    let settled = false;
+    const booting = (init as unknown as () => Promise<void>)().then(() => (settled = true));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(warm).toHaveBeenCalledOnce();
+    // Readiness starts while the store is still connecting.
+    expect(readinessCheck).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(false);
+    finish();
+    await booting;
+    expect(settled).toBe(true);
+  });
+
+  it('server init does not touch the session store while building', async () => {
+    appEnv.building = true;
+    try {
+      await (init as unknown as () => Promise<void>)();
+    } finally {
+      appEnv.building = false;
+    }
+    expect(warm).not.toHaveBeenCalled();
+  });
+
+  it('server init survives a Redis client that cannot be built, and still opens the other', async () => {
     getSysRedis.mockReset().mockImplementationOnce(() => {
       throw Object.assign(new TypeError('Invalid URL'), {
         code: 'ERR_INVALID_URL',
@@ -155,7 +202,7 @@ describe('knights access gate', () => {
     });
     getCacheRedis.mockReset();
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    expect(() => (init as unknown as () => unknown)()).not.toThrow();
+    await expect((init as unknown as () => Promise<void>)()).resolves.toBeUndefined();
     expect(getCacheRedis).toHaveBeenCalledTimes(1);
     expect(error).toHaveBeenCalledWith('[knights] redis-init-failed (sys)', {
       error: 'TypeError',
@@ -331,5 +378,34 @@ describe('banned and muted accounts', () => {
     const { response } = await run('/play');
     expect(await response.text()).toContain('not yet open');
     expect(getStanding).not.toHaveBeenCalled();
+  });
+});
+
+describe('knights: following the hub to another account', () => {
+  const follow = {
+    status: 'follow',
+    user: { id: 7 },
+    redirect: 'https://knights.civitai.com/api/auth/authorize?returnUrl=%2F&follow=1',
+    setCookies: ['__Host-civ-ptr-seen=22:1; Path=/'],
+  };
+
+  it.each([
+    ['the welcome page', '/', '/'],
+    ['a URL no route answers', '/nowhere', null],
+    ['a game page', '/play', '/play'],
+  ])('redirects %s to the follow rather than showing it signed out', async (_, path, routeId) => {
+    guardCheck.mockResolvedValue(follow);
+    const { response, resolve } = await run(path, routeId);
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe(follow.redirect);
+    expect(response.headers.getSetCookie()).toEqual(follow.setCookies);
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it("a page load by an account that can't use Knights gets the wrong-account page", async () => {
+    guardCheck.mockResolvedValue({ status: 'forbidden', user: { id: 7, username: 'someone' } });
+    const { response } = await run('/play');
+    expect(response.status).toBe(403);
+    expect(await response.text()).toContain("<h1>someone can't use Knights of New Order</h1>");
   });
 });

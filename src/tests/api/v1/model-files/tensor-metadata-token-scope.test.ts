@@ -31,7 +31,8 @@ vi.mock('~/server/utils/endpoint-helpers', () => ({
 vi.mock('~/server/services/file.service', () => ({
   getFileForModelVersion: (...args: unknown[]) => h.getFileForModelVersion(...args),
 }));
-vi.mock('~/server/services/tensor-metadata.service', () => ({
+vi.mock('~/server/services/tensor-metadata.service', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   getFullTensorAnalysisCached: vi.fn(async () => ({
     format: 'SafeTensor',
     tensorCount: 0,

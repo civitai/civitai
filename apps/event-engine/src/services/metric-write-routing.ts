@@ -55,7 +55,8 @@ export const REVERSE_COPY_MIN_QUEUE_ROWS = 2 * METRIC_BATCHER_MAX_QUEUE_SIZE;
  * NEW write client built from the secondary destination's settings. The shared default client is
  * not repointed: handler reads, the excluded-users refresh and the drift monitor still use it, and
  * the secondary login is not assumed to be able to read. The default store becomes the
- * best-effort copy, through a tee with its own client and no insert_quorum setting. A primary
+ * best-effort copy, through a tee with its own client. Neither insert sends insert_quorum: the
+ * server-side user profile owns it. A primary
  * failure keeps the batcher's existing re-queue / no-commit / backpressure path. The forward tee
  * (METRICS_SECONDARY_TEE_ENABLED) is never built while swapped: the swap flag is the only switch.
  *
@@ -116,7 +117,6 @@ export function createMetricWriteRouting(
         // Unqualified, exactly as the default store was written to as the primary.
         table,
         maxQueueRows: Math.max(secondaryCfg.maxQueueRows, REVERSE_COPY_MIN_QUEUE_ROWS),
-        insertQuorum: null,
       }
     );
   } catch (err) {
@@ -138,10 +138,7 @@ export function createMetricWriteRouting(
   return {
     swapped: true,
     primary,
-    primaryInsert: {
-      table: `${secondaryCfg.database}.${table}`,
-      clickhouse_settings: { insert_quorum: '2' },
-    },
+    primaryInsert: { table: `${secondaryCfg.database}.${table}` },
     secondary,
     close: async () => {
       try {

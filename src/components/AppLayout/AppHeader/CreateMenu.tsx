@@ -2,12 +2,14 @@ import { Badge, Button, Text } from '@mantine/core';
 import { Menu, Popover } from '~/components/MantineOverlays';
 import { useDisclosure } from '@mantine/hooks';
 import { IconBrush, IconChevronDown } from '@tabler/icons-react';
+import { useRouter } from 'next/router';
 import type { MouseEventHandler } from 'react';
 import { forwardRef } from 'react';
 import { useGetActionMenuItems } from '~/components/AppLayout/AppHeader/hooks';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { GenerationMutedNotice } from '~/components/Generation/GenerationMutedNotice';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
+import { openMusicGenerator } from '~/components/Music/open-music-generator';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useIsMobile } from '~/hooks/useIsMobile';
@@ -27,6 +29,7 @@ const CreateMenuButtons = forwardRef<
   }
 >(({ disabled, onMouseEnter, onMouseLeave, onClick }, ref) => {
   const { trackAction } = useTrackEvent();
+  const onMusic = useRouter().pathname.startsWith('/music');
   const handleClick = () => {
     const wasOpen = useGenerationPanelStore.getState().opened;
 
@@ -36,7 +39,8 @@ const CreateMenuButtons = forwardRef<
       // lastEntryAction is reset to 'direct' on a pivot from a stale remix/
       // create state. Without this, every navbar click reuses the prior
       // entry-action and attributes the next submit to the wrong source.
-      generationGraphPanel.open();
+      if (onMusic) openMusicGenerator();
+      else generationGraphPanel.open();
       trackAction({
         type: 'Model_Create_Click',
         details: { source: 'create:navbar' },

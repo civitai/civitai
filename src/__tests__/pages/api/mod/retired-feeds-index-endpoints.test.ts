@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as SessionModule from '~/server/auth/get-server-auth-session';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { NOTHING_WITHHELD_SQL } from '../../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
@@ -17,9 +18,10 @@ const m = vi.hoisted(() => ({
   dataProcessor: vi.fn(),
 }));
 
-vi.mock('~/server/utils/endpoint-helpers', () => ({
-  ModEndpoint: (handler: unknown) => handler,
-  WebhookEndpoint: (handler: unknown) => handler,
+// A moderator session, so requests go through the route's real method and auth gate.
+vi.mock('~/server/auth/get-server-auth-session', async (importOriginal) => ({
+  ...(await importOriginal<typeof SessionModule>()),
+  getServerAuthSession: async () => ({ user: { id: 1, isModerator: true } }),
 }));
 
 vi.mock('~/server/services/image.service', () => ({
@@ -53,24 +55,28 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 const updateMany = dbMock.dbWrite.image.updateMany;
 const primaryRaw = dbMock.dbWrite.$queryRaw;
 
-type Handler = (req: NextApiRequest, res: NextApiResponse, user?: unknown) => unknown;
+type Handler = (req: NextApiRequest, res: NextApiResponse) => unknown;
 
 const call = async (handler: unknown, query: Record<string, string> = {}) => {
+  const out = {} as { status?: number; body?: Record<string, unknown> };
   const res = {
-    status: vi.fn().mockReturnThis(),
-    json: vi.fn().mockReturnThis(),
-    send: vi.fn().mockReturnThis(),
+    status: (code: number) => {
+      out.status ??= code;
+      return res;
+    },
+    json: (body: Record<string, unknown>) => {
+      out.body ??= body;
+      return res;
+    },
+    send: () => res,
+    setHeader: vi.fn(),
     on: vi.fn(),
   };
   await (handler as Handler)(
-    { method: 'GET', query, headers: {} } as unknown as NextApiRequest,
-    res as unknown as NextApiResponse,
-    { id: 1, isModerator: true }
+    { method: 'POST', query, headers: {} } as unknown as NextApiRequest,
+    res as unknown as NextApiResponse
   );
-  return {
-    status: res.status.mock.calls[0]?.[0] as number | undefined,
-    body: res.json.mock.calls[0]?.[0] as Record<string, unknown> | undefined,
-  };
+  return out;
 };
 
 beforeEach(() => {

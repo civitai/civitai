@@ -38,9 +38,7 @@ vi.mock('~/server/services/model.service', () => ({
   clearPoiHashMeta: mockClearPoiHashMeta,
   restoreOwnerFlagOverride: mockRestoreOwnerFlagOverride,
 }));
-vi.mock('~/server/services/model-version.service', () => ({
-  bustPublicModelResponseCache: vi.fn(),
-}));
+vi.mock('~/server/services/model-version.service', () => ({}));
 const { mockPreventLag } = vi.hoisted(() => ({ mockPreventLag: vi.fn(async () => undefined) }));
 vi.mock('~/server/db/db-lag-helpers', () => ({ preventReplicationLag: mockPreventLag }));
 vi.mock('~/server/services/nsfwLevels.service', () => ({ updateModelNsfwLevels: vi.fn() }));
@@ -61,7 +59,6 @@ const {
   POI_LOCKED_PROPERTIES,
 } = await import('~/server/services/text-scan/actions/model-poi-minor');
 const { updateModelNsfwLevels } = await import('~/server/services/nsfwLevels.service');
-const { bustPublicModelResponseCache } = await import('~/server/services/model-version.service');
 const { textScanTextHash } = await import('~/server/services/text-scan/prompt');
 
 const MODEL_ID = 7;
@@ -246,7 +243,6 @@ describe('applyModelPoiMinor — poi', () => {
       })
     );
     expect(updateModelNsfwLevels).toHaveBeenCalledWith([MODEL_ID]);
-    expect(bustPublicModelResponseCache).toHaveBeenCalledWith(MODEL_ID);
     // The next request reads the hold from the primary, not a replica that has not seen the write.
     expect(mockPreventLag).toHaveBeenCalledWith('model', MODEL_ID);
     expect(mockPreventLag.mock.invocationCallOrder[0]).toBeLessThan(
@@ -268,7 +264,6 @@ describe('applyModelPoiMinor — poi', () => {
     await run(outcome({ poi: poi() }));
 
     expect(mockSideEffects).toHaveBeenCalledTimes(1);
-    expect(bustPublicModelResponseCache).toHaveBeenCalledWith(MODEL_ID);
   });
 
   // Review Focus 1: the notifications worker reuses a Notification row by key, so a key without
@@ -725,7 +720,6 @@ describe('reassertModelPoiRestrictions', () => {
     mockPreventLag.mockRejectedValueOnce(new Error('redis down'));
     expect(await reassertModelPoiRestrictions(MODEL_ID)).toBe(true);
     expect(mockSideEffects).toHaveBeenCalledTimes(1);
-    expect(bustPublicModelResponseCache).toHaveBeenCalledWith(MODEL_ID);
   });
 
   it('does nothing for a model that is not poi, or already restricted', async () => {

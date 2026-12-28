@@ -10,6 +10,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/authhub"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/fliptuser"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 )
 
@@ -24,6 +25,9 @@ type SessionUser struct {
 	// APIKey is set when the viewer came from an API key rather than a session cookie: the app then
 	// accepts the request whatever its Origin (createContext's isBearerAuth).
 	APIKey bool
+	// APIKeyID is the API key's row id when APIKey is set (createContext's `apiKeyId`; 0 when the
+	// principal entry holds none that reads as a positive integer): the caller rate limit's bucket.
+	APIKeyID int
 	// The Flipt targeting properties buildFliptContext reads off the session user (fliptuser.Target):
 	// Tier is `tier` (nil when absent or not a string), IsEarlyAdopter and AppBuilderApproved are
 	// `isEarlyAdopter` / `appBuilderApproved` (true only when the boolean true), Onboarding is
@@ -53,6 +57,53 @@ func (u *SessionUser) FilePreferences() (any, bool) {
 	}
 	v, ok := u.raw["filePreferences"]
 	return v, ok
+}
+
+// FliptTarget is the user as Node's buildFliptContext reads it, read from the cached session entry
+// (fliptuser.TargetFromSession): doubt names the first targeting property whose value is of a type
+// Node's session does not carry (the caller must not evaluate then), "" otherwise. A user built
+// without an entry (tests) is read from its fields, with no doubt.
+func (u *SessionUser) FliptTarget() (t fliptuser.Target, doubt string) {
+	if u.raw == nil {
+		return fliptuser.Target{
+			ID: u.ID, IsModerator: u.IsModerator, Tier: u.Tier, IsEarlyAdopter: u.IsEarlyAdopter,
+			AppBuilderApproved: u.AppBuilderApproved, InCreatorProgram: fliptuser.InCreatorProgram(u.Onboarding),
+		}, ""
+	}
+	return fliptuser.TargetFromSession(u.ID, u.raw)
+}
+
+// WithoutModerator is u as applySessionScope hands it on when it withholds a moderator's rights
+// (src/server/auth/session-scope.ts: `{ ...user, isModerator: false }`): a copy whose IsModerator is
+// false and whose session entry reads `isModerator: false` too, so every later reader of it (the
+// feed's viewer, FliptTarget's targeting context) sees a plain user. u itself, which the session
+// cache and other requests may share, is never changed. nil and a user who is no moderator are
+// returned as they are.
+func (u *SessionUser) WithoutModerator() *SessionUser {
+	if u == nil || !u.IsModerator {
+		return u
+	}
+	out := *u
+	out.IsModerator = false
+	if u.raw != nil {
+		raw := make(map[string]any, len(u.raw))
+		for k, v := range u.raw {
+			raw[k] = v
+		}
+		raw["isModerator"] = false
+		out.raw = raw
+	}
+	return &out
+}
+
+// Deleted is JS truthiness of the cached session user's `deletedAt`, which protectedProcedure's
+// requireSignedIn reads (a deleted user is UNAUTHORIZED there). known is false for a value whose
+// truthiness this package does not read as JS does; absent is (false, true).
+func (u *SessionUser) Deleted() (deleted, known bool) {
+	if u == nil || u.raw == nil {
+		return false, true
+	}
+	return jsTruthy(u.raw["deletedAt"])
 }
 
 // Resolver turns a request into a viewer. It is deliberately narrow: any credential shape it does not
@@ -97,6 +148,13 @@ type Resolver struct {
 	HubByID *authhub.ByID
 	// OnHubByID, when set, is told each HubByID read's result (HubByIDResults).
 	OnHubByID func(result string)
+	// ClientSignals, when set (FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL), records the app's API-key client
+	// signals for each public request whose personal API key is read here (clientsignal.go). nil:
+	// nothing recorded.
+	ClientSignals *ClientSignals
+	// PersonalKeyAuth, when set (Flipt configured), counts each public request whose personal API key
+	// is read here, behind its flag (keytransport.go). nil: nothing counted.
+	PersonalKeyAuth *PersonalKeyAuth
 }
 
 // The results of a HubByID read (feed_go_apikey_session_hub_total's `result`): a user the hub
@@ -152,7 +210,10 @@ type ResolveOptions struct {
 
 // ResolveWith is Resolve with opts.
 func (r *Resolver) ResolveWith(ctx context.Context, req *http.Request, opts ResolveOptions) (*SessionUser, error) {
-	u, err := r.resolve(ctx, req, opts)
+	u, err := r.resolve(r.withSignalClient(ctx, req), req, opts)
+	if g, ok := ctx.Value(gateKey{}).(ResolveGate); ok {
+		u, err = g(ctx, u, err)
+	}
 	if f, ok := ctx.Value(observerKey{}).(func(*SessionUser, error)); ok {
 		f(u, err)
 	}
@@ -224,6 +285,12 @@ func (r *Resolver) resolve(ctx context.Context, req *http.Request, opts ResolveO
 	// Mirrors createSessionClient's confirmElevatedRevocation; the Node path decides.
 	if readFailed && (u.IsModerator || claims.ImpersonatedBy != nil) {
 		return nil, fallback.New("revocation-unconfirmed")
+	}
+	// getHubSession: an impersonation carries the user's view, never a moderator's (@civitai/auth
+	// withoutModeratorPowers). After the check above, which judges the unstripped user as Node's
+	// resolveSessionUser does.
+	if claims.ImpersonatedBy != nil {
+		u.IsModerator = false
 	}
 	if r.OnSlot != nil {
 		r.OnSlot(CookieSlot(tokenCookie))

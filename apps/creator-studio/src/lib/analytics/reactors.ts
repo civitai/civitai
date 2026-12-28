@@ -42,8 +42,13 @@ export function parseInt4Id(raw: string): number | null {
   return n <= MAX_INT4 ? n : null;
 }
 
+/** The site's own account (id -1), which owns site collections such as Featured. */
+export const SYSTEM_USER_ID = -1;
+
+/** `allowSystemUser`: the list can hold the system user, so its id is a valid page boundary. */
 export function parseKeysetCursor(
-  params: URLSearchParams
+  params: URLSearchParams,
+  { allowSystemUser = false }: { allowSystemUser?: boolean } = {}
 ): { ok: true; value: ReactorCursor } | { ok: false; message: string } {
   const after = params.get('after');
   const before = params.get('before');
@@ -52,7 +57,8 @@ export function parseKeysetCursor(
 
   const raw = after ?? before;
   if (raw === null) return { ok: true, value: null };
-  const userId = parseInt4Id(raw);
+  const userId =
+    allowSystemUser && raw === String(SYSTEM_USER_ID) ? SYSTEM_USER_ID : parseInt4Id(raw);
   if (userId === null) return { ok: false, message: 'Invalid cursor' };
   return { ok: true, value: { dir: after !== null ? 'after' : 'before', userId } };
 }

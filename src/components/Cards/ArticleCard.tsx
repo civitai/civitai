@@ -25,11 +25,18 @@ const articleStatusBadge: Partial<Record<ArticleStatus, { label: string; color: 
   [ArticleStatus.UnpublishedViolation]: { label: 'Violation', color: 'red' },
 };
 
-export const ArticleCard = memo(function ArticleCard({ data, aspectRatio, label }: Props) {
-  return <ArticleCardContent data={data} aspectRatio={aspectRatio} label={label} />;
+export const ArticleCard = memo(function ArticleCard({
+  data,
+  aspectRatio,
+  label,
+  priority,
+}: Props) {
+  return (
+    <ArticleCardContent data={data} aspectRatio={aspectRatio} label={label} priority={priority} />
+  );
 });
 
-function ArticleCardContent({ data, aspectRatio, label }: Props) {
+function ArticleCardContent({ data, aspectRatio, label, priority }: Props) {
   const { id, title, coverImage, publishedAt, user, tags, status, nsfwLevel, isOfficial } = data;
   // Show the article's aggregate nsfwLevel on the card (badge + blur), not just
   // the cover image's own level. Content images or a moderator/user override can
@@ -46,6 +53,7 @@ function ArticleCardContent({ data, aspectRatio, label }: Props) {
   return (
     <AspectRatioImageCard
       impression={{ entityType: 'Article', entityId: id }}
+      priority={priority}
       href={`/articles/${id}/${slugit(title)}`}
       alt={title}
       aspectRatio={aspectRatio}
@@ -180,4 +188,6 @@ type Props = {
   aspectRatio?: 'landscape' | 'portrait' | 'square' | number;
   /** A chip ahead of the card's own, naming where it sits (e.g. "Latest article"). */
   label?: string;
+  /** On screen at first paint; see `AspectRatioImageCard`. */
+  priority?: boolean;
 };

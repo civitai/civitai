@@ -14,9 +14,13 @@ export const MODEL = 100;
 export const VERSION = 200;
 
 /** The model row the feed query returns; set its flags per test, reset in `beforeEach`. */
-export const modelRow = { nsfw: false, minor: false, sfwOnly: false };
-export const resetModelRow = () =>
-  Object.assign(modelRow, { nsfw: false, minor: false, sfwOnly: false });
+export const modelRow = { nsfw: false, minor: false, sfwOnly: false, mode: null as string | null };
+/** Further rows the feed query returns after MODEL's, for tests that need a second model. */
+export const extraFeedRows: Record<string, unknown>[] = [];
+export const resetModelRow = () => {
+  Object.assign(modelRow, { nsfw: false, minor: false, sfwOnly: false, mode: null });
+  extraFeedRows.length = 0;
+};
 
 export const stubPackedRedis = () => {
   redisMock.redis.packed.get.mockImplementation(async () => null);
@@ -72,11 +76,12 @@ export const feedModelRows = () => [
     sfwOnly: modelRow.sfwOnly,
     nsfwLevel: 31,
     status: 'Published',
-    mode: null,
+    mode: modelRow.mode,
     rank: {},
     meta: null,
     cursorId: null,
   },
+  ...extraFeedRows,
 ];
 
 export const cachesModule = async (importOriginal: ImportOriginal) => ({

@@ -24,8 +24,7 @@
 // prom-client GOTCHA: Next.js can import a module twice (hot reload / route
 // bundling), and prom-client throws if a metric name is registered twice. Every
 // getter below is a get-or-create guard against the DEFAULT global registry
-// (`client.register`) — a second import reuses the existing metric instance,
-// exactly like ~/server/metrics/feed-image-existence-check.metrics.ts.
+// (`client.register`) — a second import reuses the existing metric instance.
 //
 // CARDINALITY BUDGET: `app_block_id` is bounded to APPROVED apps (dozens today;
 // could reach hundreds at true-public GA). Acceptable for prom labels now. At
@@ -126,6 +125,9 @@ export type AppBlockEndpoint =
   | 'workflows_estimate'
   | 'workflows_poll'
   | 'workflows_cancel'
+  // A delegate agent keeping a finished output as a private generation source
+  // (`/api/v1/blocks/generation-sources/persist`).
+  | 'generation_source_persist'
   // The app-generator SUBQUEUE read (`/api/v1/blocks/workflows/query`) — the REST
   // twin of QUERY_APP_WORKFLOWS. Its own label for the same reason the four above
   // are split: it is a paged orchestrator LIST returning up to 50 projections per

@@ -22,6 +22,14 @@
  *     `WWW-Authenticate: Bearer error=…` header; after, an `error` event, at the token's expiry or
  *     when a re-check finds it revoked (or `cursor_expired` when the user's ratings changed). `/.well-known/oauth-protected-resource` is served when a
  *     resource is configured.
+ *   - Signing (`signing.ts`): with a signing key, `/.well-known/jwks.json` serves its public key,
+ *     whether or not a resource is configured, and the metadata, where it is served, names it
+ *     (`jwks_uri`). Every JSON route answers with `Access-Control-Allow-Origin: *`.
+ *
+ *   - Every route above is a read: GET, and HEAD (the head of the GET answer) except on
+ *     `/subscribe`; any other method answers 405 before reaching one. The one
+ *     exception is the service registration API (`registrations.ts`) under `/registrations`, served
+ *     here while it is on and 404 while it is off.
  *
  * Served as HTTP/1.1, which the spec allows ("HTTP/1.1 works"); see `grpc.ts` for why the gRPC
  * binding has its own port.
@@ -51,6 +59,9 @@ import {
   regionRestricted,
   subscriptionRegionLine,
 } from '~/server/registry-adapter/request-origin';
+import { REGISTRATIONS_PATH } from '~/server/registry-adapter/registrations';
+import type { SigningPublication } from '~/server/registry-adapter/signing';
+import { JWKS_PATH } from '~/server/registry-adapter/signing';
 import type { EventSink } from '~/server/registry-adapter/subscription';
 import {
   SLOW_CONSUMER_MS,
@@ -62,6 +73,11 @@ import {
 const HEARTBEAT_MS = 15_000;
 const HEARTBEAT_FRAME = Buffer.from(': heartbeat\n\n', 'utf8');
 const CORS = { 'access-control-allow-origin': '*' };
+/**
+ * How long a consumer may cache the JWKS. A new key's `kid` is not in an older copy, and the spec
+ * has a consumer fetch the JWKS again for a `kid` it does not know.
+ */
+const JWKS_CACHE_CONTROL = 'public, max-age=300';
 
 /**
  * One SSE frame: the event name, then for an event with a cursor field its cursor as the `id`,
@@ -239,7 +255,34 @@ export type ServeOptions = {
    * (it runs the same comparison). Without it, nothing is enforced.
    */
   policyEnforce?: PolicyEnforcer;
+  /**
+   * The signing keys' publication (`signing.ts`): set only while a signing key is. The JWKS is
+   * served at `/.well-known/jwks.json` whether or not `resource` is set; the protected resource
+   * metadata, still served only with `resource`, then names it (`jwks_uri`).
+   */
+  signing?: SigningPublication;
+  /**
+   * The service registration API (`registrations.ts`), set only while registration is on: every
+   * path under `/registrations` goes to it, whatever the method. Unset, those paths answer 404.
+   */
+  registrations?: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void>;
 };
+
+/**
+ * Every route of the registry protocol is a read: GET, and HEAD where a GET answers at once (Node
+ * sends a HEAD response's head without its body). Any other method answers this.
+ */
+function sendMethodNotAllowed(res: ServerResponse, method: string, allow: string) {
+  sendJson(
+    res,
+    405,
+    { error: 'method_not_allowed', message: `${method} is not allowed here` },
+    { allow }
+  );
+}
+
+const isRegistrationsPath = (pathname: string) =>
+  pathname === REGISTRATIONS_PATH || pathname.startsWith(`${REGISTRATIONS_PATH}/`);
 
 export function handleRequest(
   adapter: Adapter,
@@ -249,9 +292,27 @@ export function handleRequest(
   const metadataUrl = resourceMetadataUrl(opts.resource);
   return async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
+    if (isRegistrationsPath(url.pathname)) {
+      if (opts.registrations) return opts.registrations(req, res, url);
+      return sendJson(res, 404, { error: 'not_found', message: `no route ${url.pathname}` });
+    }
+    // Below, only GET and HEAD: a write never reaches a read route. A request handed to
+    // `handleRequest` directly need not carry a method; it is a GET.
+    const method = req.method ?? 'GET';
+    // A subscription is a stream that does not end: a HEAD of one would hold its socket (and a
+    // subscription slot) with nothing to send, so only GET opens one.
+    if (url.pathname === '/subscribe' && method !== 'GET') {
+      return sendMethodNotAllowed(res, method, 'GET');
+    }
+    if (method !== 'GET' && method !== 'HEAD') {
+      return sendMethodNotAllowed(res, method, 'GET, HEAD');
+    }
     if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true });
     if (url.pathname === PROTECTED_RESOURCE_PATH && opts.resource) {
-      return sendJson(res, 200, protectedResourceMetadata(opts.resource));
+      return sendJson(res, 200, protectedResourceMetadata(opts.resource, !!opts.signing));
+    }
+    if (url.pathname === JWKS_PATH && opts.signing) {
+      return sendJson(res, 200, opts.signing.jwks, { 'cache-control': JWKS_CACHE_CONTROL });
     }
     if (url.pathname !== '/subscribe') {
       return sendError(res, new ProtocolError('bad_request', `no route ${url.pathname}`));

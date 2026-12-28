@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { json } from '@sveltejs/kit';
 import { db } from '$lib/server/db';
-import { openItem, type ItemRef } from '$lib/server/feed-token';
+import { openItem, type OpenedItem } from '$lib/server/feed-token';
 import { getRankAndSmites } from '$lib/server/player-status';
 import { playerPrefs } from '$lib/server/player-prefs';
 import { yesNoConfig } from '$lib/server/yesno/runtime';
@@ -24,7 +24,7 @@ const NOTHING = () => reply([]);
  * The item after the ones named in `after`, which the player has not finished voting on: what the page shows the moment
  * a vote is sent, while the vote itself posts in the background. Served only when the real feed would serve an item (not
  * muted, not paced, no reset pending); otherwise the page waits for the vote like any other. It reads and records nothing.
- * `count` asks for up to BUFFER_TARGET (3) items in order, each picked as if the ones before it were already judged. The
+ * `count` asks for up to BUFFER_TARGET items in order, each picked as if the ones before it were already judged. The
  * roll for hidden checks and yes/no questions comes from the named items (and the ones picked before it), so asking
  * again changes nothing and no two positions share a roll.
  */
@@ -46,7 +46,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
     .getAll('after')
     .slice(-MAX_EXCLUDED)
     .map((token) => openItem(secret, userId, token))
-    .filter((ref): ref is ItemRef => ref !== null);
+    .filter((ref): ref is OpenedItem => ref !== null);
   const skipped = await skippedFor(skipStore, userId);
   // Yes/no questions already handed out that the player has not recorded a vote on (`after` also names skipped and
   // unloadable items, which never get one, so it cannot stand in for this).
@@ -55,7 +55,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
     .getAll('ahead')
     .slice(-MAX_EXCLUDED)
     .map((token) => openItem(secret, userId, token))
-    .filter((ref): ref is ItemRef => ref !== null && !skipped[ref.kind].includes(ref.id));
+    .filter((ref): ref is OpenedItem => ref !== null && !skipped[ref.kind].includes(ref.id));
   const ahead = handedOut.filter((ref) => ref.kind === 'yesno').map((ref) => ref.id);
 
   const wanted = Number.parseInt(url.searchParams.get('count') ?? '1', 10);

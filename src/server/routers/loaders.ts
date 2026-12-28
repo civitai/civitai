@@ -48,6 +48,8 @@ export const routers = {
   creatorServiceDealFile: () =>
     import('./creator-service-deal-file.router').then((m) => m.creatorServiceDealFileRouter),
   image: () => import('./image.router').then((m) => m.imageRouter),
+  landingSpotlight: () =>
+    import('./landing-spotlight.router').then((m) => m.landingSpotlightRouter),
   merch: () => import('./merch.router').then((m) => m.merchRouter),
   model: () => import('./model.router').then((m) => m.modelRouter),
   model3d: () => import('./model3d.router').then((m) => m.model3dRouter),
@@ -72,6 +74,7 @@ export const routers = {
     import('./semantic-image-search.router').then((m) => m.semanticImageSearchRouter),
   imageSearchUpload: () =>
     import('./image-search-upload.router').then((m) => m.imageSearchUploadRouter),
+  isThisAi: () => import('./is-this-ai.router').then((m) => m.isThisAiRouter),
   semanticArticleSearch: () =>
     import('./semantic-article-search.router').then((m) => m.semanticArticleSearchRouter),
   semanticComicSearch: () =>

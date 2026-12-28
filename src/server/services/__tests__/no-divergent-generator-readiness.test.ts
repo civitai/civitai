@@ -18,8 +18,6 @@ const ALLOWLIST = [
   'src/server/services/generator-loaded.service.ts',
   'src/server/jobs/sync-generator-loaded-resources.ts',
   'src/pages/api/webhooks/resource-availability.ts',
-  'src/pages/api/testing/generator-loaded.ts',
-  'src/pages/api/testing/orchestrator-loaded.ts',
   // Field declarations and raw projections, not readings.
   'src/server/redis/resource-data.redis.ts',
   // An inline Prisma select, same as the selector modules below it — declaring the field so

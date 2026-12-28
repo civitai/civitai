@@ -55,9 +55,11 @@ describe('a hat preview drawn by its fit', () => {
     expect(square.className.split(' ')).toContain('overflow-hidden');
   });
 
-  it('is drawn as before, by its canvas, without a fit', () => {
+  it('is fitted into a centred box without a fit, so tall art cannot grow the square', () => {
     const { img, square } = render(React.createElement(HatArt, { url: 'u', width: 192 }));
-    expect(img.className.split(' ')).toContain('w-3/5');
+    expect(img.className.split(' ')).toEqual(
+      expect.arrayContaining(['absolute', 'inset-0', 'w-3/5', 'max-h-[80%]', 'object-contain'])
+    );
     expect(img.style.width).toBe('');
     expect(img.style.maxWidth).toBe('192px');
     expect(square.className.split(' ')).not.toContain('overflow-hidden');

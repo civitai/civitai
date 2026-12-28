@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -203,6 +204,16 @@ type InfinitePorts struct {
 	// (z.boolean().optional(); the schema's transform adds 'tags' to `include` when it is true). Off,
 	// a truthy one is the `input-withTags` fallback, as before the port.
 	WithTags bool
+	// ClientKeys is FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS: the keys outside getInfiniteImagesSchema
+	// in strippedClientKeys (`accept_types`, `deletedUser`; sent by a client outside this repo) are read
+	// as absent, as zod strips them, whatever their value. Off, it is the `input-unknown-key` fallback,
+	// as before the port.
+	ClientKeys bool
+	// OwnMediaTab is FEED_GO_INFINITE_SERVE_OWN_MEDIA_TAB: compute the session viewer's own media tab
+	// in Newest or Oldest order (ownMediaTab, Node's isOwnMediaTabRead) on the Postgres path, as Node
+	// reads it with `ownerSeesHeld` (ImagesQuery.OwnTab). Off, and for the sub-shapes not ported
+	// (ownTabServed), it is the `infinite-own-media-tab` fallback, as before the port.
+	OwnMediaTab bool
 }
 
 // maxInputIDs is the `ids` schema's `.max(200)`: a longer list is Node's BAD_REQUEST.
@@ -333,22 +344,24 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 	}
 	// Recently Added and Random order on the collection's items: answered beside a collectionId only
 	// (without one, Node's BAD_REQUEST: the input-sort fallback parseInput raises for it). Random only
-	// with its port on.
-	collectionSort := ""
-	if !isEmpty(m["collectionId"]) {
-		switch {
-		case m["sort"] == SortRecentlyAdded:
-			collectionSort = SortRecentlyAdded
-		case m["sort"] == SortRandom && ports.SortRandom:
-			collectionSort = SortRandom
-		}
+	// with its port on. Most Played is read here rather than in parseInput's sorts because the posts
+	// gallery, which shares them, has no play order.
+	ownSort := ""
+	switch {
+	case m["sort"] == SortMostPlayed:
+		ownSort = SortMostPlayed
+	case isEmpty(m["collectionId"]):
+	case m["sort"] == SortRecentlyAdded:
+		ownSort = SortRecentlyAdded
+	case m["sort"] == SortRandom && ports.SortRandom:
+		ownSort = SortRandom
 	}
 	parsed := withoutUnreadIncludes(m)
 	metaSelect := false
 	if ports.MetaSelect {
 		parsed, metaSelect = withoutInclude(parsed, "metaSelect")
 	}
-	if collectionSort != "" {
+	if ownSort != "" {
 		parsed = without(parsed, "sort")
 	}
 	unsupported := infiniteUnsupported
@@ -383,13 +396,17 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 		// zod strips it too, whatever its value; it alone is lifted (strippedNextCursor).
 		absent = withAbsentKeys(absent, strippedNextCursor)
 	}
+	if ports.ClientKeys {
+		// zod strips them too, whatever their value; only they are lifted (strippedClientKeys).
+		absent = withAbsentKeys(absent, strippedClientKeys...)
+	}
 	base, err := parseInput(parsed, unsupported, absent, true)
 	if err != nil {
 		return nil, err
 	}
 	in := &InfiniteInput{Input: *base, Hat: hat, MetaSelect: metaSelect}
-	if collectionSort != "" {
-		in.Sort = collectionSort
+	if ownSort != "" {
+		in.Sort = ownSort
 	}
 	if v, ok := m["userId"]; ok && v != nil {
 		n, err := intIn(v, 0, math.MaxInt32)
@@ -632,6 +649,15 @@ var strippedUnknownKeys = []string{"deleted", "id", "imageIds", "includeMeta", "
 // image.getInfinite requests carry it (2026-12-02: every `input-unknown-key` hand-back over 6h was
 // this key). TestStrippedNextCursorIsStrippedByZod fails when the schema gains it.
 const strippedNextCursor = "nextCursor"
+
+// strippedClientKeys are the keys InfinitePorts.ClientKeys reads as absent: outside
+// getInfiniteImagesSchema, so zod strips them, and nothing in the app reads either one, ahead of the
+// schema or anywhere else (no source in this repository sends or names them: a client outside it
+// does). Production's image.getInfinite requests carry them in bursts (2026-12-02: after the
+// nextCursor port, nearly every `input-unknown-key` hand-back named one of the two). Matched
+// case-sensitively, as zod matches keys. TestStrippedClientKeysAreStrippedByZod fails when the schema
+// gains one.
+var strippedClientKeys = []string{"accept_types", "deletedUser"}
 
 // withStrippedUnknownKeys is absent plus strippedUnknownKeys (a copy).
 func withStrippedUnknownKeys(absent map[string]bool) map[string]bool {
@@ -888,6 +914,74 @@ func (in *InfiniteInput) dbPath() bool {
 		(in.ModelID != 0 && in.ModelVersionID == 0) ||
 		(in.prioritized() && (in.ModelID != 0 || in.ModelVersionID != 0)) ||
 		(in.PublishedOnly && in.UserID != 0)
+}
+
+// ReasonOwnMediaTab is the hand-back for the viewer's own media tab (ownMediaTab) where it is not
+// computed (InfinitePorts.OwnMediaTab off, or a sub-shape outside ownTabServed or parseOwnTabCursor):
+// the session's viewer decides it, not the request alone.
+const ReasonOwnMediaTab = "infinite-own-media-tab"
+
+// ownMediaTab is isOwnMediaTabRead (src/server/schema/image.schema.ts): the viewer's own media tab in
+// Newest or Oldest order, which Node reads from Postgres with the owner's held and still-scanning
+// images (ImagesQuery.OwnTab, behind InfinitePorts.OwnMediaTab; off, the shape falls back). viewerID
+// is the session viewer's (req.Viewer), never a key user's: a key has no owner view.
+func (in *InfiniteInput) ownMediaTab(viewerID int) bool {
+	return viewerID != 0 && in.UserID == viewerID && (in.Sort == SortNewest || in.Sort == SortOldest) &&
+		in.HubID == 0 && !in.NotPublished && !in.dbPath() && !in.ownMediaTabNarrowed()
+}
+
+// ownTabServed is the part of the own media tab this port computes (InfinitePorts.OwnMediaTab): the
+// shapes getAllImagesUncaptured reads by sortAt (`ownTabBySortAt`). With `pending` (effectivePending;
+// `pendingReviewOnly` falls back at parse) or `prioritizedUserIds` Node keeps the id order and its
+// pending or plain visibility under `ownerSeesHeld`; those stay the fallback.
+func (in *InfiniteInput) ownTabServed() bool {
+	return !in.Pending && !in.prioritized()
+}
+
+// ownTabCursorRE is the one cursor an owner media tab page hands out: Postgres' text of
+// `CONCAT(i."sortAt", '|', i."id")` for a timestamp(3) sortAt (ISO DateStyle, no zone, the fraction's
+// trailing zeros dropped, none when it is zero) and a positive int4 id.
+var ownTabCursorRE = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?\|([1-9]\d{0,9})$`)
+
+// parseOwnTabCursor is getRowCursor's parseCursor for the owner media tab's two fields (`sortAt`,
+// `id`): the timestamp read as dayjs.utc reads it after normalizeCursorTimestamp (the fraction padded
+// to milliseconds), the id by parseInt. nil with ok for no cursor (a falsy one: Node adds no clause).
+// Anything but a cursor this route itself issued (ownTabCursorRE, a real calendar instant, an id
+// within int4) is not ok: Node answers it (a 400, or a date dayjs rolls over), so it falls back.
+func parseOwnTabCursor(in *Input) (*OwnTabCursor, bool) {
+	if in.CursorText == "" {
+		// A number: 0 is no cursor; any other is a scalar for a two-field sort, Node's 400.
+		return nil, in.Cursor == 0
+	}
+	m := ownTabCursorRE.FindStringSubmatch(in.CursorText)
+	if m == nil {
+		return nil, false
+	}
+	n := make([]int, 7)
+	for i := 1; i <= 6; i++ {
+		n[i-1], _ = strconv.Atoi(m[i])
+	}
+	frac := m[7] + "000"
+	n[6], _ = strconv.Atoi(frac[:3])
+	id, err := strconv.ParseInt(m[8], 10, 64)
+	if err != nil || id > math.MaxInt32 || n[0] < 1970 {
+		return nil, false
+	}
+	at := time.Date(n[0], time.Month(n[1]), n[2], n[3], n[4], n[5], n[6]*int(time.Millisecond), time.UTC)
+	if at.Year() != n[0] || int(at.Month()) != n[1] || at.Day() != n[2] || at.Hour() != n[3] || at.Minute() != n[4] || at.Second() != n[5] {
+		return nil, false // out of range: dayjs would roll it over
+	}
+	return &OwnTabCursor{SortAt: at, ID: int(id)}, true
+}
+
+// Twin of ownMediaTabNarrowed (src/server/schema/image.schema.ts); the two lists change together.
+// `reviewId` is absent: Parse falls back on it. `include` holding 'meta' arrives as WithMeta.
+// generation, followed and newCreators stay on the owner read: Node's feed mapper refuses them beside
+// a userId, which would answer an empty page.
+func (in *InfiniteInput) ownMediaTabNarrowed() bool {
+	return len(in.BaseModels) > 0 || len(in.Tools) > 0 || len(in.Techniques) > 0 || len(in.Tags) > 0 ||
+		in.FromPlatform || in.WithMeta || (in.Period != "" && in.Period != "AllTime") ||
+		in.ModelVersionID != 0 || in.Model3DID != 0
 }
 
 // withPublishedOnlyScoped is getInfiniteImagesHandler's `scopedInput`: `publishedOnly` beside a
@@ -1341,7 +1435,7 @@ type InfiniteRequest struct {
 	// (credentialViews: any key but a full-scope personal key), with Viewer nil: Node's `ctx.user`, read
 	// only where getInfiniteImagesHandler and getAllImages read `user?.id` (`currentUserId`, `userId`)
 	// rather than feedViewer's owner id. Its IsModerator is always false (withModeratorRightsFor withholds a
-	// moderator's rights on such a key), and CanSeeSongs is canSeeSongs for that user. nil for every other request.
+	// moderator's rights on such a key). nil for every other request.
 	KeyUser *Viewer
 	// Cap is the domain cap (browsing.DomainCap); 0 = uncapped.
 	Cap int
@@ -1396,9 +1490,14 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	case req.Viewer != nil:
 		user = *req.Viewer
 	case req.KeyUser != nil:
-		user = Viewer{ID: req.KeyUser.ID, CanSeeSongs: req.KeyUser.CanSeeSongs}
+		user = Viewer{ID: req.KeyUser.ID}
 	}
 	in = in.withPublishedOnlyScoped(user.ID)
+	// `ownerSeesHeld`: the owner's own media tab is read from Postgres, whatever the index flag says.
+	ownTab := req.Viewer != nil && in.ownMediaTab(req.Viewer.ID)
+	if ownTab && (!d.Ports.OwnMediaTab || !in.ownTabServed()) {
+		return nil, fallback.New(ReasonOwnMediaTab)
+	}
 	now := clock.Now()
 	if d.Now != nil {
 		now = d.Now()
@@ -1412,7 +1511,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	}
 	// A hub is only expressible on the feed path, so it pins it whatever the flag says (parseHub has
 	// refused a hub beside a Postgres-path input).
-	useIndex := in.HubID != 0 || (d.Config.ImageIndexFeed && !in.dbPath())
+	useIndex := in.HubID != 0 || (d.Config.ImageIndexFeed && !in.dbPath() && !ownTab)
 	if useIndex && d.Feed == nil {
 		return nil, fallback.New("index-feed-unconfigured")
 	}
@@ -1480,6 +1579,15 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	if allBlocked || (!useIndex && level != 0 && browsing.OnlySelectable(level) == 0) {
 		// getAllImagesIndex's / getAllImagesUncaptured's own `{ nextCursor: undefined, items: [] }`;
 		// the Postgres arm's caller stamps its source on it.
+		v := superjson.Object{{Key: "nextCursor", Val: superjson.Undefined{}}, {Key: "items", Val: []any{}}}
+		if !useIndex {
+			v = append(v, superjson.Field{Key: "source", Val: "db"})
+		}
+		return &InfiniteAnswer{Value: v, Trivial: true}, nil
+	}
+	if served, err := model3dServed(ctx, d.Model3Ds, in.Model3DID, viewer); err != nil {
+		return nil, err
+	} else if !served {
 		v := superjson.Object{{Key: "nextCursor", Val: superjson.Undefined{}}, {Key: "items", Val: []any{}}}
 		if !useIndex {
 			v = append(v, superjson.Field{Key: "source", Val: "db"})
@@ -1567,18 +1675,16 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		ExcludedUsers:  in.ExcludedUserIDs,
 		ViewerID:       viewer.ID,
 		IsModerator:    viewer.IsModerator,
-		// songsHiddenSql's `music: canSeeSongs(user, isModerator)`: the user's flag, a key user's too.
-		CanSeeSongs:  user.CanSeeSongs,
-		PostID:       in.PostID,
-		PostIDs:      in.PostIDs,
-		TargetUserID: userID,
-		TagIDs:       tags,
-		IndexOrder:   in.PostID != 0 && in.ModelID == 0,
-		Pending:      in.Pending,
-		Techniques:   in.Techniques,
-		Tools:        in.Tools,
-		BaseModels:   in.BaseModels,
-		CollectionID: in.CollectionID,
+		PostID:         in.PostID,
+		PostIDs:        in.PostIDs,
+		TargetUserID:   userID,
+		TagIDs:         tags,
+		IndexOrder:     in.PostID != 0 && in.ModelID == 0,
+		Pending:        in.Pending,
+		Techniques:     in.Techniques,
+		Tools:          in.Tools,
+		BaseModels:     in.BaseModels,
+		CollectionID:   in.CollectionID,
 		// The tag filter only beside a collection (ParseInfinite refuses it alone).
 		CollectionTagID:   in.CollectionTagID,
 		IDs:               in.IDs,
@@ -1597,6 +1703,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		PublishedOnly: in.PublishedOnly,
 		ImageID:       in.ImageID,
 		JumpTo:        in.JumpTo,
+		OwnTab:        ownTab,
 	}
 	if user.ID != 0 {
 		// `userId && reactions?.length`: signed out, the input still routes to Postgres but adds no
@@ -1630,6 +1737,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 // `hubId`; nil there is `hubSources: null`) and hubLevel the level the feed is asked at.
 func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q ImagesQuery, viewer Viewer, now time.Time,
 	followedOn bool, follows []int, board []int, hub *feedsvc.Hub, hubLevel int) (*InfiniteAnswer, error) {
+	follows = feedFollowList(follows, now)
 	fq := feedsvc.Query{
 		BrowsingLevel:   hubLevel,
 		ExcludedTagIDs:  q.ExcludedTagIDs,
@@ -1688,13 +1796,76 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 		// whatever else the request says (its cursor included).
 		return page([]any{}, "", true), nil
 	}
+	// topUpFeedPage: the hydrate drops shipped trees from a CivitaiOfficial follower's Followed page,
+	// which the feed picked with them in it, so the page is made up from the feed's next pages.
+	topUp := followedOn && slices.Contains(follows, officialUserID)
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	limit = min(limit, feedsvc.MaxLimit)
+	items := []any{}
+	at := ""
+	// hydrateEmpty is Node's hydrate:empty answer: the empty page that keeps the feed's cursor.
+	hydrateEmpty := func(emptiedIDs int, cursor string) (*InfiniteAnswer, error) {
+		NoteEmptyHydrate(ctx, emptiedIDs)
+		// hydrateWithReadRescue retries an empty hydrate on a replica this service does not reach,
+		// which has rescued none in production.
+		if d.ServeFeedHydrateEmpty {
+			return page([]any{}, cursor, true), nil
+		}
+		return nil, fallback.New("feed-hydrate-empty")
+	}
+	lastEmptied := 0
+	for calls := 1; ; calls++ {
+		got, next, emptiedIDs, err := feedPageItems(ctx, d, fq, q, viewer, now, in, hub)
+		if err != nil || got == nil {
+			// A failed top-up answers what the calls before it gave, on its own cursor; calls that only
+			// emptied pages stay the hydrate:empty they were.
+			if calls > 1 && len(items) > 0 {
+				return page(items, at, false), nil
+			}
+			if calls > 1 && lastEmptied > 0 {
+				return hydrateEmpty(lastEmptied, at)
+			}
+			if err != nil {
+				return nil, err
+			}
+			return page([]any{}, "", true), nil
+		}
+		items = append(items, got...)
+		if emptiedIDs > 0 {
+			lastEmptied = emptiedIDs
+		}
+		if !topUp || len(items) >= limit || next == "" || calls >= followedTreeTopUpCalls {
+			if len(items) > 0 {
+				return page(items, next, false), nil
+			}
+			if emptiedIDs == 0 {
+				return page([]any{}, next, true), nil
+			}
+			return hydrateEmpty(emptiedIDs, next)
+		}
+		at = next
+		fq.CursorText, fq.CursorNum = next, 0
+	}
+}
+
+// followedTreeTopUpCalls is FOLLOWED_TREE_TOP_UP_CALLS (src/server/events/tree-farm/followed-feed.ts).
+const followedTreeTopUpCalls = 3
+
+// feedPageItems is one feed call and its hydrate: the page's items in the feed's order, the encoded
+// next cursor, and how many ids the feed gave when the hydrate emptied the page. Nil items with no error
+// is a request Node answers as an empty page with no cursor.
+func feedPageItems(ctx context.Context, d *InfiniteDeps, fq feedsvc.Query, q ImagesQuery, viewer Viewer, now time.Time,
+	in *InfiniteInput, hub *feedsvc.Hub) (items []any, next string, emptiedIDs int, err error) {
 	query, refusal := feedsvc.Map(fq)
 	if refusal != nil {
 		if refusal.Rejected {
 			// answerWithoutFeed: a BAD_REQUEST (written with FEED_GO_INFINITE_ANSWER_FEED_REFUSED).
-			return nil, feedRefused(refusal.Reason)
+			return nil, "", 0, feedRefused(refusal.Reason)
 		}
-		return page([]any{}, "", true), nil // a shape the feed cannot express: an empty page
+		return nil, "", 0, nil // a shape the feed cannot express: an empty page
 	}
 	// Node's `timeout` / `error` / `status:5xx`: its 503, or a last-good page (UnavailableError); any
 	// other status is Node's empty page. Retried once when the route answers that 503 here
@@ -1702,19 +1873,18 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 	// lastGoodKey reads `currentUserId`: a key user's page is never a last-good copy either.
 	ans, err := fetchInfiniteFeed(ctx, d.Feed, query, Viewer{ID: q.sessionUser()})
 	if err != nil {
-		return nil, err
+		return nil, "", 0, err
 	}
 	if hub != nil && !feedsvc.HubRoutes[ans.Route] {
 		// serveFromFeed's `hub:route`: a feed build without the any-of sources answered the open feed.
 		// answerWithoutFeed serves it as an empty page.
-		return page([]any{}, "", true), nil
+		return nil, "", 0, nil
 	}
-	next := ""
 	if ans.NextCursor != "" {
 		next = feedsvc.EncodeCursor(ans.NextCursor)
 	}
 	if len(ans.IDs) == 0 {
-		return page([]any{}, next, true), nil
+		return []any{}, next, 0, nil
 	}
 	// feedHydrateQuery: the request's filters (baseModels, notPublished and scheduled included) without
 	// its paging, period, jump or model scope.
@@ -1725,47 +1895,48 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 	images, _, err := fetchInfiniteRows(ctx, d, hq, viewer, now, in.hydration())
 	if err != nil {
 		if fallback.Reason(err) != "" {
-			return nil, err
+			return nil, "", 0, err
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, "", 0, ctx.Err()
 		}
-		return nil, fallback.Wrap("feed-hydrate-error", err) // Node: hydrate:error, a 503
+		return nil, "", 0, fallback.Wrap("feed-hydrate-error", err) // Node: hydrate:error, a 503
 	}
 	if len(images) == 0 {
-		NoteEmptyHydrate(ctx, len(ans.IDs))
-		// hydrateWithReadRescue retries an empty hydrate on a replica this service does not reach,
-		// which has rescued none in production (0 of 116,145 in the 7 days to 2026-12-01); Node then
-		// answers hydrate:empty with the empty page that keeps the feed's cursor.
-		if d.ServeFeedHydrateEmpty {
-			return page([]any{}, next, true), nil
-		}
-		return nil, fallback.New("feed-hydrate-empty")
+		return []any{}, next, len(ans.IDs), nil
 	}
 	byID := make(map[int]superjson.Object, len(images))
 	for _, img := range images {
 		byID[img.ID] = img.Wire
 	}
-	items := make([]any, 0, len(ans.IDs))
+	items = make([]any, 0, len(ans.IDs))
 	for _, id := range ans.IDs {
 		if w, ok := byID[id]; ok {
 			items = append(items, w)
 		}
 	}
-	return page(items, next, false), nil
+	return items, next, 0, nil
 }
 
 // infiniteFromDB is getAllImages for one page (no overscan, no grouping), stamped
 // `{ nextCursor, items, source: 'db' }` by the handler.
 func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q ImagesQuery, viewer Viewer, now time.Time) (*InfiniteAnswer, error) {
 	var random *RandomCursor
-	if in.Sort == SortRandom {
+	switch {
+	case q.OwnTab:
+		// getRowCursor over (sortAt, id): a cursor this route issued, or the fallback.
+		c, ok := parseOwnTabCursor(&in.Input)
+		if !ok {
+			return nil, fallback.Safef(ReasonOwnMediaTab, "cursor")
+		}
+		q.Cursor, q.OwnTabCursor = 0, c
+	case in.Sort == SortRandom:
 		// getAllImages' Random branch reads its own `seed:sortKey:id` cursor and never calls getCursor.
 		var err error
 		if random, err = parseRandomCursor(&in.Input); err != nil {
 			return nil, err
 		}
-	} else if !in.NumericCursor() {
+	case !in.NumericCursor():
 		// getCursor reads a single-field sort's cursor as one integer; anything else is a 400.
 		return nil, fallback.Newf("input-cursor", "%q", in.CursorText)
 	}
@@ -1850,6 +2021,7 @@ func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q I
 				{Key: "nextCursor", Val: superjson.Undefined{}}, {Key: "items", Val: []any{}}, {Key: "source", Val: "db"},
 			}, Trivial: true}, nil
 		}
+		q.CollectionAddersVisible = collectionAddersVisible(perm, Viewer{ID: q.sessionUser(), IsModerator: viewer.IsModerator})
 	}
 	if in.Sort == SortRandom {
 		// The cursor's seed when it is truthy, else the stored one (getCollectionRandomSeed), read
@@ -1888,6 +2060,9 @@ func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q I
 			return nil, err
 		}
 	}
+	if images, err = withoutGalleryHidden(ctx, d, in, images); err != nil {
+		return nil, err
+	}
 	items := make([]any, len(images))
 	for i, img := range images {
 		items[i] = img.Wire
@@ -1895,6 +2070,24 @@ func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q I
 	return &InfiniteAnswer{Value: superjson.Object{
 		{Key: "nextCursor", Val: next}, {Key: "items", Val: items}, {Key: "source", Val: "db"},
 	}, Trivial: len(images) == 0}, nil
+}
+
+// withoutGalleryHidden is getInfiniteImagesHandler's galleryHiddenImageIds: a model gallery's fetch
+// of the rest of one of its posts (postId beside the model and version, the viewer's own Hide list not
+// asked) leaves out the images the gallery hides on the version, as posts.go Serve does for the gallery.
+func withoutGalleryHidden(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, images []Image) ([]Image, error) {
+	if in.PostID == 0 || in.ModelID == 0 || in.ModelVersionID == 0 || in.Hidden {
+		return images, nil
+	}
+	settings, err := d.gallerySettings(ctx, in.ModelID)
+	if err != nil {
+		return nil, err
+	}
+	hidden := intSet(settings.HiddenFor(in.ModelVersionID))
+	if len(hidden) == 0 {
+		return images, nil
+	}
+	return slices.DeleteFunc(images, func(img Image) bool { return hidden[img.ID] }), nil
 }
 
 // HiddenImagesSource reads a viewer's Hide engagements (implemented by *hydrate.Sources).
@@ -1990,6 +2183,9 @@ func fetchInfiniteRows(ctx context.Context, d *InfiniteDeps, q ImagesQuery, view
 			// The Random page's `concat(seed::text, ':', ct."sortKey"::text, ':', i."id"::text)`: the
 			// query selects the sort key, and the string is built from the seed it bound.
 			next = strconv.FormatInt(q.RandomSeed, 10) + ":" + strconv.Itoa(look.CursorID) + ":" + strconv.Itoa(look.ID)
+		case q.OwnTab:
+			// getRowCursor's prop, `CONCAT(i."sortAt", '|', i."id")`, as the query returned it.
+			next = look.CursorText
 		case look.CursorNull:
 			next = nil
 		default:
@@ -2006,6 +2202,7 @@ func fetchInfiniteRows(ctx context.Context, d *InfiniteDeps, q ImagesQuery, view
 			return nil, nil, fallback.New("collection-judge-score")
 		}
 	}
+	gateCollectionAdders(rows, q.CollectionAddersVisible, q.sessionUser())
 	hy, err := hydrateRows(ctx, d.Hydrator, rows, viewer, q.sessionUser(), d.Config.VisibleDecorationEvents, inc)
 	if err != nil {
 		return nil, nil, err
@@ -2038,22 +2235,14 @@ func BuildInfiniteImages(rows []RawImage, hy *Hydrated, viewer Viewer, now time.
 		if r := byID[img.ID]; r != nil {
 			availability, item = r.Availability, r.Collection
 		}
-		// `includeBaseModel`: the detected and the uploader-asserted resources' version ids, in cached
-		// order, and getBaseModelFromResources (as image.service.ts imports it, from
+		// `includeBaseModel`: getBaseModelFromResources (as image.service.ts imports it, from
 		// src/server/redis/caches.ts: the first Checkpoint's raw baseModel, else null; an image with no
-		// entry null too). Without it, `[]`, `[]` and undefined.
+		// entry null too). Without it, undefined. buildImage has set the resources' version ids.
 		var baseModel any = superjson.Undefined{}
-		resourced := hy != nil && hy.Resources != nil
-		versionIDs := map[string][]any{"modelVersionIds": {}, "modelVersionIdsManual": {}}
-		if resourced {
+		if hy != nil && hy.Resources != nil {
 			baseModel = nil
 			checkpoint := false
 			for _, res := range hy.Resources[img.ID] {
-				key := "modelVersionIdsManual"
-				if res.Detected {
-					key = "modelVersionIds"
-				}
-				versionIDs[key] = append(versionIDs[key], int64(res.ModelVersionID))
 				if !checkpoint && res.ModelType == "Checkpoint" {
 					// `resources.find(Checkpoint)?.baseModel ?? null`: the first one only.
 					checkpoint, baseModel = true, res.BaseModel
@@ -2078,10 +2267,6 @@ func BuildInfiniteImages(rows []RawImage, hy *Hydrated, viewer Viewer, now time.
 				wire = append(wire, superjson.Field{Key: "meta", Val: meta})
 			case "user":
 				wire = append(wire, superjson.Field{Key: "baseModel", Val: baseModel})
-			case "modelVersionIds", "modelVersionIdsManual":
-				if resourced {
-					f.Val = versionIDs[f.Key]
-				}
 			}
 			wire = append(wire, f)
 			if item != nil && f.Key == "restricted" {

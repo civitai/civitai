@@ -17,6 +17,7 @@ export function fakeVersionedBucket({ pageSize = 1000 }: { pageSize?: number } =
   let seq = 0;
   const pinned = new Set<string>();
   const calls: string[] = [];
+  let listFailure: unknown;
 
   const add = (Key: string, deleteMarker = false) => {
     // Newest first within a key, as a listing returns them.
@@ -59,6 +60,7 @@ export function fakeVersionedBucket({ pageSize = 1000 }: { pageSize?: number } =
   async function send(command: unknown) {
     if (command instanceof ListObjectVersionsCommand) {
       calls.push('list');
+      if (listFailure) throw listFailure;
       // A caller that drops the paging markers would list page 1 forever, in microtasks no test
       // timeout interrupts: fail instead.
       if (calls.filter((c) => c === 'list').length > MAX_LISTS)
@@ -86,5 +88,9 @@ export function fakeVersionedBucket({ pageSize = 1000 }: { pageSize?: number } =
     entriesFor: (key: string) => entries.filter((e) => e.Key === key),
     /** Version deletes of `key` answer success and remove nothing, like a store that keeps them. */
     pinVersions: (key: string) => pinned.add(key),
+    /** Every later listing throws `error` (a timeout, or a store without versioning answering 501). */
+    failListings: (error: unknown) => {
+      listFailure = error;
+    },
   };
 }

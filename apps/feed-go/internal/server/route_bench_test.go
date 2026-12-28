@@ -405,6 +405,7 @@ var imageScopedFamilies = []string{
 	"packed:caches:cosmetics2:Image:",
 	"packed:caches:cosmetics2:event:v2:Image:",
 	"packed:caches:tag-ids-for-images:",
+	"packed:caches:image-resources:",
 	"packed:caches:thumbnails:",
 	"metrics:Image:",
 }

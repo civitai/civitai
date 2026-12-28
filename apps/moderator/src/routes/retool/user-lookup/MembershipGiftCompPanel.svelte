@@ -8,7 +8,6 @@
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import { dateTime } from '$lib/format';
   import {
-    COMP_GIFT_DAILY_LIMIT,
     COMP_GIFT_MAX_MONTHS,
     COMP_GIFT_REASON_MIN,
     COMP_GIFT_TIERS,
@@ -78,7 +77,7 @@
   <h3 class="mb-1 text-sm font-semibold text-white">Gift a membership</h3>
   <p class="mb-3 text-xs text-dark-2">
     A membership gift from you that nobody pays for. They are notified and emailed, and accept it
-    themselves. 1 to {COMP_GIFT_MAX_MONTHS} months; {COMP_GIFT_DAILY_LIMIT} comps per moderator per day.
+    themselves. 1 to {COMP_GIFT_MAX_MONTHS} months, with a daily cap per moderator.
   </p>
 
   {#if previewForm.error}
@@ -177,7 +176,7 @@
         Nothing is charged.
       </div>
       <div>{giftabilityText(p)}</div>
-      <div class="text-xs">You have comped {p.compsInLast24h} in the last 24 hours.</div>
+      <div class="text-xs">You have comped {p.compsInLast24h} of {p.compLimit} in the last 24 hours.</div>
     </div>
 
     <form method="POST" action="?/compGift" use:enhance={compForm.enhance} class="mt-3">

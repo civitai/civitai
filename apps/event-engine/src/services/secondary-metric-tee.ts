@@ -38,12 +38,6 @@ export type SecondaryMetricTeeOptions = {
   table: string;
   /** Rows held for the secondary (queued + in flight) before the oldest queued chunks drop. */
   maxQueueRows: number;
-  /**
-   * `insert_quorum` sent with every insert, or null to send no ClickHouse settings at all.
-   * Defaults to '2' (the self-hosted store's replica quorum). The copy to the default store
-   * (when the primary is swapped) passes null: that store's acceptance of the setting is unverified.
-   */
-  insertQuorum?: string | null;
   insertTimeoutMs?: number;
   shutdownTimeoutMs?: number;
   baseBackoffMs?: number;
@@ -82,10 +76,8 @@ export class SecondaryMetricTee implements MetricRowSink {
   private readonly insertTimeoutMs: number;
   private readonly shutdownTimeoutMs: number;
   private readonly chunkRows: number;
-  private readonly insertQuorum: string | null;
 
   constructor(private client: InsertClient, private opts: SecondaryMetricTeeOptions) {
-    this.insertQuorum = opts.insertQuorum === undefined ? '2' : opts.insertQuorum;
     this.baseBackoffMs = opts.baseBackoffMs ?? 1_000;
     this.maxBackoffMs = opts.maxBackoffMs ?? 30_000;
     this.insertTimeoutMs = opts.insertTimeoutMs ?? SECONDARY_INSERT_TIMEOUT_MS;
@@ -200,9 +192,8 @@ export class SecondaryMetricTee implements MetricRowSink {
       table: this.opts.table,
       values: batch,
       format: 'JSONEachRow',
-      ...(this.insertQuorum !== null
-        ? { clickhouse_settings: { insert_quorum: this.insertQuorum } }
-        : {}),
+      // No insert_quorum here: the server-side user profile owns it, so the quorum follows
+      // the replica count without a client release.
       abort_signal: abort.signal,
     });
     // If the timeout wins, the aborted insert rejects later; that rejection is expected.
@@ -317,6 +308,5 @@ export function createSecondaryMetricTee(
   return new SecondaryMetricTee(client, {
     table: `${cfg.database}.${table}`,
     maxQueueRows: cfg.maxQueueRows,
-    insertQuorum: '2',
   });
 }

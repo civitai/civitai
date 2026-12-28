@@ -16,4 +16,4 @@ Several repo conventions are enforced by tests in `src/server/services/__tests__
 
 **Adding a guard:** in the same commit, add it to the list in `docs/dev/convention-guards.md`. `test:lint-rules` picks up any `src/server/services/__tests__/no-*` guard by path prefix; a guard that lives elsewhere must be added to the script in `package.json` by name.
 
-`test:lint-rules` is a convenience selector: the guards match the `unit` project's `include`, so `pnpm run test:unit:run` already runs them, and so does CI's `Unit tests` job, which verifies `main` in scheduled batches rather than per push (on a pull request only when it carries the `full-ci` label).
+`test:lint-rules` is a convenience selector: the guards match the `unit` project's `include`, so `pnpm run test:unit:run` already runs them, and so does CI's `Unit tests` job, which verifies `main` in scheduled batches rather than per push (for a pull request only through the `full-ci` label's one dispatched run).

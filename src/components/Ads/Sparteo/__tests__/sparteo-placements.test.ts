@@ -11,6 +11,7 @@ describe('Sparteo placements', () => {
       'side-tall': 'civ-p-side-tall',
       side: 'civ-p-side',
       feed: 'civ-p-feed',
+      'sticky-footer': 'civ-p-sticky-footer',
     });
   });
 });

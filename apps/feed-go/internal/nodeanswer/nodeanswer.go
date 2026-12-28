@@ -24,6 +24,10 @@ const (
 	// V1ModelsIDMethod: the CORS preflight's 200 to OPTIONS on `/api/v1/models/{id}` (PublicEndpoint).
 	// FEED_GO_V1_MODELS_ID_SERVE_METHODS, which also computes HEAD and an empty POST as a GET.
 	V1ModelsIDMethod Kind = "v1-models-id-method"
+	// V1ModelVersionsMethod: `/api/v1/model-versions/{id}` to a method other than GET (MixedAuthEndpoint
+	// with ['GET'], as the list: the CORS preflight's 200 to OPTIONS, a 405 to anything else).
+	// FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD.
+	V1ModelVersionsMethod Kind = "v1-model-versions-method"
 	// V1ModelsIDInvalid: the 400 `/api/v1/models/{id}` answers a path segment its schema refuses
 	// (`{ error: z.prettifyError(err) }`, before the handler sets its Cache-Control).
 	// FEED_GO_V1_MODELS_ID_ANSWER_ID.
@@ -66,10 +70,21 @@ const (
 	// as handleEndpointError writes it (`{"message":…}` under noStore).
 	// FEED_GO_V1_MODELS_ANSWER_CURSOR.
 	V1ModelsCursorRefused Kind = "v1-models-cursor-refused"
+	// V1ModelsIDsRefused: the 500 `/api/v1/models` answers an `ids` value the database refuses as
+	// getModelsRaw binds it (a fraction, an integer outside int4), as handleEndpointError writes a
+	// driver error (ServerErrorBody under noStore). Not decided by the request alone (every earlier
+	// answer of getModelsRaw comes first). No switch of its own: marked only with the ids answers on
+	// (FEED_GO_V1_MODELS_ANSWER_IDS).
+	V1ModelsIDsRefused Kind = "v1-models-ids-refused"
 	// V1ModelsAvailabilityPrivate: the 401 getModelsRaw throws (throwAuthorizationError) for
 	// `availability=Private` when the listed user is not the viewer, as handleEndpointError writes it.
 	// FEED_GO_V1_MODELS_SERVE_AVAILABILITY.
 	V1ModelsAvailabilityPrivate Kind = "v1-models-availability-private"
+	// V1ModelsSearchOverloaded: the 503 `/api/v1/models` answers a text query whose model search could
+	// not be made (the handler's TextSearchError for a transient search failure: `Cache-Control:
+	// no-store`, `Retry-After: 2`), here for a search this service's own guard refused before making it
+	// (v1models.ErrSearchRejected). FEED_GO_V1_MODELS_ANSWER_SEARCH_BUSY.
+	V1ModelsSearchOverloaded Kind = "v1-models-search-overloaded"
 	// V1ImagesPageLimit: the 429 of `/api/v1/images`' paging guard. FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT.
 	V1ImagesPageLimit Kind = "v1-images-page-limit"
 	// V1ImagesFeedRefused: the 400 `/api/v1/images` answers a query the feed service refuses (a feed
@@ -88,6 +103,12 @@ const (
 	// the replica nor the primary has a user for (getAllImagesUncaptured), as handleEndpointError writes
 	// it. Not decided by the request alone (both databases are read). FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS.
 	V1ImagesUserNotFound Kind = "v1-images-user-not-found"
+	// V1ImagesMetaRateLimited: the 429 `/api/v1/images` answers a `withMeta=true` request past its
+	// `images-meta` window while generationDataRequiresLogin is on for the caller
+	// (checkPublicApiRateLimit, sendRestRateLimited), with Retry-After (Answer.RetryAfter). Not decided
+	// by the request alone: the window is the cache's count, and the body's `retryAt` is the clock's.
+	// FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED.
+	V1ImagesMetaRateLimited Kind = "v1-images-meta-rate-limited"
 	// TRPCOrigin: the 401 a public tRPC procedure answers a request from an origin the app does not
 	// accept (isAcceptableOrigin). FEED_GO_TRPC_ANSWER_ORIGIN.
 	TRPCOrigin Kind = "trpc-origin"
@@ -105,10 +126,8 @@ const (
 	// state (a malformed input envelope, an absent input, an input the schema refuses, a credentialed
 	// caller from an origin the app does not accept), at the status and tRPC code the app answers it
 	// with (Answer.Status, Answer.TRPCCode) and this service's own message (Answer.TRPCMessage): only
-	// the message text differs from the app's, except a malformed envelope whose `json` is a primitive,
-	// which the app answers 500 and which is answered 400 here (operator decision 2026-12-01; the other
-	// measured malformed shapes are the app's 400 too, unless its 403 or 429 comes first: DESIGN.md
-	// §6.3.1). FEED_GO_TRPC_ANSWER_MALFORMED.
+	// the message text differs from the app's (a malformed envelope is the app's 400 too, unless its
+	// 403 or 429 comes first: DESIGN.md §6.3.1). FEED_GO_TRPC_ANSWER_MALFORMED.
 	TRPCMalformed Kind = "trpc-malformed"
 	// GallerySort: image.getImagesAsPostsInfinite's 400 to `sort: 'Random'` / `'Recently Added'` on the
 	// feed path: getAllImagesIndex's answerWithoutFeed (`Sort "<sort>" is not supported`) where the
@@ -153,13 +172,35 @@ const (
 	// primary has a user for, on the feed path (getAllImagesIndex). Not decided by the request alone
 	// (both databases are read). FEED_GO_INFINITE_SERVE_USERNAME_MISS.
 	InfiniteUserNotFound Kind = "infinite-user-not-found"
+	// GetAllUserNotFound: model.getAll's NOT_FOUND `User not found` to a creator name (`username ||
+	// user`) neither the replica nor the primary has a user for (getModelsRaw). Not decided by the
+	// request alone (both databases are read). FEED_GO_GETALL_SERVE_USERNAME_MISS.
+	GetAllUserNotFound Kind = "getall-user-not-found"
+	// GetAllPublishedBoundRefused: model.getAll's 500 INTERNAL_SERVER_ERROR to a published range whose
+	// bound Postgres refuses as Node binds it (a gte in year 0, an lt in year 10000;
+	// modelfeed.publishedBoundRefused), written client-safe as errorFormatter writes it. Not decided by
+	// the request alone (an early empty page or a cursor's 400 answers first). No switch of its own: marked only with the published-range port on
+	// (modelfeed.Ports.PublishedRange, FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE).
+	GetAllPublishedBoundRefused Kind = "getall-published-bound-refused"
 	// InfiniteInputSort: image.getInfinite's BAD_REQUEST to a `sort` outside ImageSort (the input
 	// schema's refusal), this service's message. FEED_GO_INFINITE_ANSWER_INPUT_SORT.
 	InfiniteInputSort Kind = "infinite-input-sort"
+	// InfiniteInputNull: image.getInfinite's BAD_REQUEST to an input holding a JSON null its schema
+	// refuses (every key but the coerced booleans; a level key only where nothing is capped), this
+	// service's message. FEED_GO_INFINITE_NULL_PARITY.
+	InfiniteInputNull Kind = "infinite-input-null"
 	// InfiniteKeyScope: image.getInfinite's 403 FORBIDDEN to an API key that holds neither TokenScope.Full
 	// nor MediaRead (enforceTokenScope, the procedure's `requiredScope`), the app's own message.
 	// FEED_GO_INFINITE_SERVE_CREDENTIAL.
 	InfiniteKeyScope Kind = "infinite-key-scope"
+	// GetAllKeyScope: model.getAll's 403 FORBIDDEN to an API key that holds neither TokenScope.Full nor
+	// ModelsRead (enforceTokenScope, the procedure's `requiredScope`), the app's own message.
+	// FEED_GO_GETALL_SERVE_CREDENTIAL.
+	GetAllKeyScope Kind = "getall-key-scope"
+	// GenerationDataKeyScope: image.getGenerationData's 403 FORBIDDEN to an API key that holds neither
+	// TokenScope.Full nor MediaRead (enforceTokenScope, the procedure's `requiredScope`), the app's own
+	// message. FEED_GO_GENERATION_DATA_SERVE_API_KEY.
+	GenerationDataKeyScope Kind = "generation-data-key-scope"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).
@@ -169,8 +210,16 @@ const (
 	PageLimitBody = `{"error":"You've requested too many pages, please use cursors instead"}`
 	// QueryPageBody is `/api/v1/models`' 400 to a text query with `page`.
 	QueryPageBody = `{"error":"Cannot use page param with query search. Use cursor-based pagination."}`
+	// SearchOverloadedBody is `/api/v1/models`' 503 to a text query whose search failed transiently
+	// (src/pages/api/v1/models/index.ts before civitai#11218: `{ error: 'Model search is temporarily
+	// overloaded — please retry.' }`, written by res.json: the em dash as UTF-8, not escaped).
+	SearchOverloadedBody = `{"error":"Model search is temporarily overloaded — please retry."}`
 	// UnauthorizedBody is `/api/v1/models`' authedOnlyOptions 401.
 	UnauthorizedBody = `{"error":"Unauthorized"}`
+	// ServerErrorBody is handleEndpointError's genericized 500 (src/server/utils/endpoint-helpers.ts:
+	// restErrorBody(REST_ERROR_CODE.INTERNAL_SERVER_ERROR, GENERIC_SERVER_ERROR_MESSAGE), the error
+	// value defaulting to the message; src/server/utils/rest-error-envelope.ts).
+	ServerErrorBody = `{"error":"An unexpected error occurred","message":"An unexpected error occurred","code":"INTERNAL_SERVER_ERROR"}`
 	// MethodNotAllowedBody is MixedAuthEndpoint's 405 (src/server/utils/endpoint-helpers.ts).
 	MethodNotAllowedBody = `{"error":"Method not allowed"}`
 	// SearchRefusedBody is the site-search profanity refusal's 422 (src/pages/api/search/[...path].ts,
@@ -220,7 +269,8 @@ type Answer struct {
 	// BlockCORS: the request's Origin is on the block-app allow-list, so withBlockScope's setBlockCors
 	// ran before the handler and the answer carries its Access-Control-Expose-Headers (an `[id]` answer).
 	BlockCORS bool
-	// RetryAfter is the Retry-After header the answer carries ("" = none): SearchRateLimited's.
+	// RetryAfter is the Retry-After header the answer carries ("" = none): SearchRateLimited's and
+	// V1ImagesMetaRateLimited's.
 	RetryAfter string
 	// Ports names the switches whose port this answer took, for their answered count (fixed strings,
 	// safe as metric labels; nil = none counted): `/api/v1/images`' input ports (feed.V1InputPorts).

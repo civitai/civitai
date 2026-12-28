@@ -36,11 +36,6 @@ vi.mock('~/utils/metadata/audit', () => ({
   includesPoi: () => false,
   includesMinor: () => false,
 }));
-// An uncapped site, so a test request keeps its NSFW levels.
-vi.mock('~/server/utils/browsing-level', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  requestDomainBrowsingLevelCap: () => undefined,
-}));
 vi.mock('~/server/services/system-cache', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   getBrowsingSettingAddons: async () => [],
@@ -54,12 +49,19 @@ const caller = (user?: Partial<SessionUser>) =>
     acceptableOrigin: true,
     tokenScope: TokenScope.Full,
     user,
-    features: { trpcFlagGuardPerRequest: true, challengePlatform: true, isGreen: false },
+    // An uncapped site (a host that shows mature content, a signed-in viewer), so a test request
+    // keeps its NSFW levels: requestDomainBrowsingLevelCap answers no cap for it.
+    features: {
+      trpcFlagGuardPerRequest: true,
+      challengePlatform: true,
+      isGreen: false,
+      canViewNsfw: true,
+    },
     // Every tracker method is a no-op.
     track: new Proxy({}, { get: () => async () => undefined }),
     ip: '127.0.0.1',
     cache: {},
-    req: { headers: {} },
+    req: { headers: { host: 'civitai.example' } },
     res: undefined,
   } as never);
 

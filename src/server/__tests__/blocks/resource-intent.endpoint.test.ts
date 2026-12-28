@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 import { HOSTED_MODEL_CAPABILITIES } from '~/shared/constants/hosted-model-catalog.constants';
 
 import type * as BlockScopeMiddleware from '~/server/middleware/block-scope.middleware';
@@ -17,6 +17,12 @@ import type * as RegionBlocking from '~/server/utils/region-blocking';
  * rate-limit refusal shape, and the authoritative maturity clamp reaching the
  * service. The primitive's internals are mocked — they have their own suites.
  */
+
+// The hosts are read from the environment at import.
+vi.hoisted(() => {
+  vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.com');
+  vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
+});
 
 const mockGetFeatureFlags = vi.fn();
 const mockCheckBlockLLMRateLimit = vi.fn();
@@ -85,6 +91,7 @@ const VALID_BODY = { prompt: 'a photorealistic portrait of a knight', baseModel:
 /** What the service is handed with only `resourceIntentJev` on. */
 const FLAGS_OFF_CTX = {
   browsingLevel: 31,
+  site: 'com',
   poolMerge: false,
   v1: false,
   v1Shadow: false,
@@ -193,9 +200,22 @@ describe('the auth/clamp mirror with generation-resources.ts', () => {
     expect(ctx.browsingLevel).toBe(3);
   });
 
+  it('names suggestions for the host the block is served on', async () => {
+    await call({ headers: { host: 'civitai.red' } });
+    await call({ headers: { host: 'civitai.com' } });
+    expect(
+      mockGetResourceIntent.mock.calls.map(([, ctx]) => (ctx as { site: string }).site)
+    ).toEqual(['red', 'com']);
+  });
+
   it('a PG-only viewer on a mature domain: the service is handed PG and the echo says SFW-only', async () => {
-    const { res } = await call({ __claims: { ...CLAIMS, maxBrowsingLevel: 31, viewerBrowsingLevel: 1 } });
-    const [, ctx] = mockGetResourceIntent.mock.calls[0] as unknown as [unknown, { browsingLevel: number }];
+    const { res } = await call({
+      __claims: { ...CLAIMS, maxBrowsingLevel: 31, viewerBrowsingLevel: 1 },
+    });
+    const [, ctx] = mockGetResourceIntent.mock.calls[0] as unknown as [
+      unknown,
+      { browsingLevel: number }
+    ];
     expect(ctx.browsingLevel).toBe(1);
     expect(res.statusCode).toBe(200);
     expect(res.body).toMatchObject({ maturity: { browsingLevel: 1, sfwOnly: true } });
@@ -333,7 +353,7 @@ describe("kind: 'checkpoint' behind resourceIntentCheckpoint", () => {
     }
     expect(mockGetResourceIntent).not.toHaveBeenCalled();
     for (const baseModel of ['SDXL 1.0', 'Illustrious', 'Pony']) {
-      expect(baseModels).toContain(baseModel);
+      expect(baseModelKeys).toContain(baseModel);
       const { res } = await call({ body: { prompt: 'p', kind: 'checkpoint', baseModel } });
       expect(res.statusCode).toBe(200);
     }
@@ -400,7 +420,7 @@ describe('needs → hostedModels', () => {
       body: { ...VALID_BODY, needs: ['legible_text', 'design_layout'] },
     });
     const hosted = (res.body as { hostedModels: { key: string }[] }).hostedModels;
-    expect(hosted.map((h) => h.key)).toEqual(['Reve', 'Ideogram', 'Ming']);
+    expect(hosted.map((h) => h.key)).toEqual(['Ideogram', 'Ming', 'WanImage']);
   });
 
   it('🔴 the browsing ceiling does not change hostedModels: same list for SFW, mature and region-clamped', async () => {
@@ -420,7 +440,7 @@ describe('needs → hostedModels', () => {
     expect(read(mature).hostedModels).toEqual(read(sfw).hostedModels);
     expect(read(clamped).hostedModels).toEqual(read(sfw).hostedModels);
     // Ideogram and Nano Banana included on a mature ceiling too.
-    expect(read(mature).hostedModels.map((h) => h.key)).toEqual(['Reve', 'Ideogram', 'Ming']);
+    expect(read(mature).hostedModels.map((h) => h.key)).toEqual(['Ideogram', 'Ming', 'WanImage']);
     const nano = await call({ body: { ...VALID_BODY, needs: ['character_consistency'] } });
     expect(read(nano).hostedModels.map((h) => h.key)).toEqual(['NanoBanana', 'HiDream-O1']);
   });

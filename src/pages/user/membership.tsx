@@ -1,3 +1,5 @@
+import { clearBuzzBalance } from '~/components/Buzz/buzz-balance-reuse';
+import { redirectToPayment } from '~/components/Buzz/payment-redirect';
 import {
   Alert,
   Anchor,
@@ -180,7 +182,7 @@ export default function UserMembership() {
         await currentUser?.refresh();
       } else if (result.portalUrl) {
         // No card on file: send them to Stripe to add one
-        window.location.assign(result.portalUrl);
+        redirectToPayment(result.portalUrl, 'assign');
       }
     },
     onError: (error) =>
@@ -430,6 +432,7 @@ export default function UserMembership() {
                           color="red"
                           component="a"
                           href={managementUrls?.updatePaymentMethod as string}
+                          onClick={() => clearBuzzBalance()}
                           target="_blank"
                         >
                           Update Payment Method
@@ -552,6 +555,7 @@ export default function UserMembership() {
                         managementUrls?.updatePaymentMethod && (
                           <Anchor
                             href={managementUrls?.updatePaymentMethod as string}
+                            onClick={() => clearBuzzBalance()}
                             target="_blank"
                             size="xs"
                           >

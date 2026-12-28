@@ -202,6 +202,7 @@ describe('appReviewDetailFetcher', () => {
           appBlockPublishRequest: { findMany: blockFindMany },
           appListingPublishRequest: { findMany: listingFindMany },
         },
+        site: 'com',
         showSfwFace: true,
       } as unknown as DetailFetcherContext,
     };

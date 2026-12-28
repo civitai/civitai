@@ -15,7 +15,6 @@ import { Dropzone, IMAGE_MIME_TYPE } from '@mantine/dropzone';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { IconPhoto, IconPhotoUp, IconTrash, IconUpload, IconX } from '@tabler/icons-react';
 import type { ComicProjectMeta } from '~/server/schema/comics.schema';
-import dynamic from 'next/dynamic';
 import { useEffect, useState } from 'react';
 import { getEdgeUrl } from '~/client-utils/cf-images-utils';
 import { genreOptions } from '~/components/Comics/comic-project-constants';
@@ -27,10 +26,6 @@ import { getImageDimensions } from '~/utils/image-utils';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { openGeneratorImagePicker } from '~/utils/comic-image-picker';
 import styles from '~/pages/comics/project/[id]/ProjectWorkspace.module.scss';
-
-const ImageSelectModal = dynamic(() => import('~/components/Training/Form/ImageSelectModal'), {
-  ssr: false,
-});
 
 interface ProjectSettingsModalProps {
   opened: boolean;
@@ -147,7 +142,6 @@ export function ProjectSettingsModal({
         setEditCoverImageId(null);
       },
       onLoadingChange: setPickingCover,
-      ImageSelectModal,
     });
 
   const handlePickHeroFromGenerator = () =>
@@ -160,7 +154,6 @@ export function ProjectSettingsModal({
         setEditHeroImageId(null);
       },
       onLoadingChange: setPickingHero,
-      ImageSelectModal,
     });
 
   const handleSaveSettings = () => {

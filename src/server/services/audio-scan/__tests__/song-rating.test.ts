@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { rateSong, songOfCover } from '~/server/services/audio-scan/song-rating';
+import { WITHHELD_RULE_ON_IMAGE_SQL } from '../../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
 /**
  * A song's level is the highest of PG, its text scan, its lyrics profanity and its own cover, and a
@@ -9,6 +11,12 @@ import { rateSong, songOfCover } from '~/server/services/audio-scan/song-rating'
  */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+// A lowering write runs the real loosening fence, on the same PGlite as the Prisma reads.
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => h.pg);
+  return { kyselyRead: db, kyselyWrite: db };
+});
 
 const SCHEMA = `
   CREATE TYPE "MediaType" AS ENUM ('image', 'video', 'audio');
@@ -18,7 +26,7 @@ const SCHEMA = `
     id int PRIMARY KEY, "userId" int NOT NULL, "postId" int, type "MediaType" NOT NULL DEFAULT 'image',
     ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Scanned', "nsfwLevel" int NOT NULL DEFAULT 1,
     "nsfwLevelLocked" boolean NOT NULL DEFAULT false, "blockedFor" text, metadata jsonb NOT NULL DEFAULT '{}',
-    "updatedAt" timestamp(3)
+    "updatedAt" timestamp(3), "needsReview" text
   );
   CREATE TABLE "Track" ("imageId" int PRIMARY KEY, "coverImageId" int UNIQUE, genre text);
   CREATE TABLE "EntityModeration" (
@@ -26,6 +34,13 @@ const SCHEMA = `
     status "EntityModerationStatus" NOT NULL DEFAULT 'Succeeded', "nsfwLevel" int, result jsonb,
     UNIQUE ("entityType", "entityId")
   );
+  CREATE TYPE "ReportStatus" AS ENUM ('Pending', 'Processing', 'Actioned', 'Unactioned');
+  CREATE TABLE "ImageRatingRequest" (
+    "imageId" int NOT NULL, "userId" int NOT NULL, "nsfwLevel" int NOT NULL,
+    status "ReportStatus" NOT NULL DEFAULT 'Pending', weight int NOT NULL DEFAULT 1,
+    "createdAt" timestamp(3) NOT NULL DEFAULT now(), PRIMARY KEY ("imageId", "userId")
+  );
+  ${WITHHELD_RULE_ON_IMAGE_SQL}
 `;
 
 const OWNER = 7;
@@ -71,7 +86,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   vi.clearAllMocks();
-  await q(`TRUNCATE "Image", "Track", "EntityModeration"`);
+  await q(`TRUNCATE "Image", "Track", "EntityModeration", "ImageRatingRequest"`);
   const prisma = h.prisma as unknown as Record<
     string,
     Record<string, (...a: unknown[]) => unknown>
@@ -84,6 +99,7 @@ beforeEach(async () => {
     image: ['findUnique', 'updateMany'],
     track: ['findUnique'],
     entityModeration: ['findMany'],
+    imageRatingRequest: ['findUnique'],
   }))
     for (const method of methods)
       mock[model][method].mockImplementation((...args: unknown[]) =>
@@ -173,6 +189,61 @@ describe('a decided song', () => {
   });
 });
 
+describe("a moderator's rating of the song's cover", () => {
+  const rateFromModerator = () => rateSong(SONG, onRated, { lower: true });
+  const ownerRating = (nsfwLevel: number, status = 'Pending') =>
+    q(`INSERT INTO "ImageRatingRequest" ("imageId", "userId", "nsfwLevel", status)
+       VALUES (${SONG}, ${OWNER}, ${nsfwLevel}, '${status}')`);
+
+  it('brings the song down with its cover, to the highest of its other inputs', async () => {
+    await song(`"nsfwLevel" = ${R}`);
+    await cover(PG);
+    await lyricsVerdict(PG13);
+
+    expect(await rateFromModerator()).toBe(PG13);
+    expect(await level()).toBe(PG13);
+    expect(onRated).toHaveBeenCalledWith(PG13);
+  });
+
+  it("keeps the owner's own rating as a floor, unless it was declined", async () => {
+    await song(`"nsfwLevel" = ${X}`);
+    await cover(PG);
+    await ownerRating(R);
+
+    expect(await rateFromModerator()).toBe(R);
+    expect(await level()).toBe(R);
+
+    await q(`UPDATE "ImageRatingRequest" SET status = 'Unactioned'`);
+    expect(await rateFromModerator()).toBe(PG);
+    expect(await level()).toBe(PG);
+  });
+
+  it('never lowers a song withheld from a moderator without the CSAM grant', async () => {
+    await song(`"nsfwLevel" = ${R}, "needsReview" = 'csam'`);
+    await cover(PG);
+
+    expect(await rateFromModerator()).toBeNull();
+    expect(await level()).toBe(R);
+    expect(onRated).not.toHaveBeenCalled();
+  });
+
+  it("leaves a moderator's locked rating of the song itself", async () => {
+    await song(`"nsfwLevel" = ${R}, "nsfwLevelLocked" = true`);
+    await cover(PG);
+
+    expect(await rateFromModerator()).toBeNull();
+    expect(await level()).toBe(R);
+  });
+
+  it('still raises the song when the cover goes up', async () => {
+    await song();
+    await cover(R);
+
+    expect(await rateFromModerator()).toBe(R);
+    expect(await level()).toBe(R);
+  });
+});
+
 describe('a song its own scan still decides', () => {
   it('is left alone while blocked or undecided', async () => {
     await lyricsVerdict(R);
@@ -220,6 +291,19 @@ describe('a song its own scan still decides', () => {
 
     expect(await rate()).toBeNull();
     expect(await level()).toBe(PG);
+  });
+
+  // A moderator's rating (PR #11931): a later, higher verdict neither raises it nor unlocks it.
+  it("keeps a moderator's locked rating and its lock against a higher verdict", async () => {
+    await song(`"nsfwLevelLocked" = true, "nsfwLevel" = ${PG13}`);
+    await lyricsVerdict(R);
+
+    expect(await rate()).toBeNull();
+    const { rows } = await h.pg.query<{ nsfwLevel: number; nsfwLevelLocked: boolean }>(
+      `SELECT "nsfwLevel", "nsfwLevelLocked" FROM "Image" WHERE id = ${SONG}`
+    );
+    expect(rows[0]).toEqual({ nsfwLevel: PG13, nsfwLevelLocked: true });
+    expect(onRated).not.toHaveBeenCalled();
   });
 });
 

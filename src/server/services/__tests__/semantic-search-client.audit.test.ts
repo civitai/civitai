@@ -139,3 +139,75 @@ describe("reading the guard's verdict", () => {
     expect(result.guard?.outcome).toBe('none');
   });
 });
+
+describe('"More like this" steered by text', () => {
+  const steered = (respond?: () => Response) => {
+    if (respond) vi.stubGlobal('fetch', async () => respond());
+    return searchServiceSource('images', { notFoundMessage: 'Image not found' })({
+      query: { similarTo: 9, steer: 'Monochrome  ', steerNot: 'People' },
+      filter,
+      offset: 50,
+      limit: 10,
+      viewer: { isModerator: true },
+    });
+  };
+
+  it('asks /v1/steer with the texts as typed and the viewer, and reads its guard', async () => {
+    h.auditFlag = true;
+    reply = {
+      hits: [{ id: 5 }],
+      guard: { refused: true, outcome: 'flag', rules: [], mode: 'enforce' },
+    };
+    const result = await steered();
+    expect(sent[0].url).toBe('http://search.test/v1/steer');
+    expect(sent[0].body).toMatchObject({
+      collection: 'images',
+      anchor_id: 9,
+      text: 'Monochrome  ',
+      not_text: 'People',
+      offset: 50,
+      limit: 10,
+      with_payload: false,
+      browsing_levels: [1, 2],
+      viewer_is_moderator: true,
+    });
+    expect(result).toMatchObject({ ids: [5], guard: { outcome: 'flag', refused: true } });
+  });
+
+  it('sends only the text given', async () => {
+    reply = { hits: [] };
+    await searchServiceSource('images')({
+      query: { similarTo: 9, steerNot: 'people' },
+      filter,
+      offset: 0,
+      limit: 10,
+      viewer: { isModerator: false },
+    });
+    expect(sent[0].body).not.toHaveProperty('text');
+    expect(sent[0].body).toMatchObject({ not_text: 'people' });
+    expect(sent[0].body).not.toHaveProperty('browsing_levels');
+  });
+
+  it('reads only the missing-anchor 404 as the image not found', async () => {
+    await expect(
+      steered(() => Response.json({ detail: 'anchor not found' }, { status: 404 }))
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Image not found' });
+    // A route the service does not have yet is the service failing, not a missing image.
+    await expect(
+      steered(() => Response.json({ detail: 'Not Found' }, { status: 404 }))
+    ).rejects.toMatchObject({ code: 'BAD_GATEWAY' });
+  });
+
+  it('leaves plain "more like this" 404s as they were (control)', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ detail: 'Not Found' }, { status: 404 }));
+    await expect(
+      searchServiceSource('images', { notFoundMessage: 'Image not found' })({
+        query: { similarTo: 9 },
+        filter,
+        offset: 0,
+        limit: 10,
+        viewer: { isModerator: false },
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+});

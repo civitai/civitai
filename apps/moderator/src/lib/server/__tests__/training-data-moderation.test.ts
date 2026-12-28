@@ -13,11 +13,19 @@ process.env.CIVITAI_WEBHOOK_URL = 'https://civitai.example';
 
 const recordModActivity = vi.fn();
 const fileRows = vi.fn(async (): Promise<unknown[]> => []);
+const selects: unknown[] = [];
 
 const chain: object = new Proxy(
   {},
   {
-    get: (_, prop) => (prop === 'then' ? undefined : prop === 'execute' ? fileRows : () => chain),
+    get: (_, prop) =>
+      prop === 'then'
+        ? undefined
+        : prop === 'execute'
+        ? fileRows
+        : prop === 'select'
+        ? (columns: unknown) => (selects.push(columns), chain)
+        : () => chain,
   }
 );
 
@@ -79,11 +87,51 @@ beforeEach(() => {
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
   recordModActivity.mockReset();
+  selects.length = 0;
   fileRows.mockResolvedValue([{ id: 1, metadata: { trainingResults: { workflowId: WF } } }]);
   managerRead = () => Response.json(managerWorkflow('UnderReview'));
 });
 
 describe('moderateTrainingData', () => {
+  it("gates the current dataset's run, never an owner's replaced dataset's", async () => {
+    serve(204);
+    fileRows.mockResolvedValue([
+      {
+        id: 1,
+        metadata: { trainingResults: { workflowId: '9-20261001000000000-dead' } },
+        deletedAt: new Date(),
+      },
+      { id: 2, metadata: { trainingResults: { workflowId: WF } }, deletedAt: null },
+    ]);
+
+    await moderateTrainingData({ modelVersionId: VERSION, approve: true, moderatorId: MODERATOR });
+
+    expect(gateCalls()).toHaveLength(1);
+    expect(String(gateCalls()[0][0])).toContain(WF);
+    expect(selects).toContainEqual(expect.arrayContaining(['metadata', 'deletedAt']));
+  });
+
+  it("gates the latest removal's run when every dataset was removed", async () => {
+    serve(204);
+    fileRows.mockResolvedValue([
+      {
+        id: 1,
+        metadata: { trainingResults: { workflowId: '9-20261001000000000-dead' } },
+        deletedAt: new Date('2026-12-01T00:00:00Z'),
+      },
+      {
+        id: 2,
+        metadata: { trainingResults: { workflowId: WF } },
+        deletedAt: new Date('2026-12-02T00:00:00Z'),
+      },
+    ]);
+
+    await moderateTrainingData({ modelVersionId: VERSION, approve: true, moderatorId: MODERATOR });
+
+    expect(gateCalls()).toHaveLength(1);
+    expect(String(gateCalls()[0][0])).toContain(WF);
+  });
+
   it.each([
     [true, 'trainingData:approve'],
     [false, 'trainingData:deny'],

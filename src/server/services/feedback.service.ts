@@ -69,6 +69,10 @@ export const FEEDBACK_STAMPED_FLAGS = [
   'mobileGenerator',
   'genTabDeferView',
   'siteSearchProxy',
+  'feedSearch',
+  'imageSearch',
+  'imageSearchNewestSort',
+  'moreLikeThis',
 ] as const satisfies readonly FeatureFlagKey[];
 
 export type FeedbackServerStamp = {

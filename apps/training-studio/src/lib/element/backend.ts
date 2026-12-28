@@ -56,6 +56,9 @@ export interface StudioElementHost {
     blockedModels?: string[];
     blockedModelReasons?: Record<string, string>;
   } | null>;
+  /** A membership plan to offer non-members on Review (the host runs the A/B and logs exposure).
+   *  Omit, or resolve null, and Review shows no offer. */
+  getMembershipOffer?: StudioBackend['getMembershipOffer'];
   /** Auto-label is free to the user, so it must run on the host's system-paid path: a workflow
    *  submitted with the user's token is charged to the user. A host without these makes
    *  auto-label unavailable rather than charge for it. */
@@ -168,6 +171,20 @@ export function elementBackend(host: StudioElementHost): StudioBackend {
     ? studioServerCalls(host.studioServer)
     : studioServerCalls(() => Promise.reject(new Error(TRAINING_UNAVAILABLE)));
 
+  // A blob read through its run: a mature item of a restricted run comes back as the blocked placeholder.
+  const readThroughRun = async (token: string, air: string, workflowId: string) => {
+    const res = await fetch(
+      orch.consumerBlobUrl(host.config.orchestratorEndpoint, air, workflowId),
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    if (res.status === 401) throw new UnauthorizedError(`Dataset image unavailable (401)`);
+    if (!res.ok) throw new Error(`Dataset image unavailable (${res.status})`);
+    // The orchestrator's CORS exposes X-NSFW-Level.
+    return { blob: await res.blob(), nsfwLevel: res.headers.get('x-nsfw-level') ?? undefined };
+  };
+
   return {
     listTrainings: () => call((client) => orch.listTrainingWorkflows(client)),
 
@@ -182,6 +199,7 @@ export function elementBackend(host: StudioElementHost): StudioBackend {
     modelLive: (modelId, modelVersionId) =>
       host.modelLive ? host.modelLive(modelId, modelVersionId) : Promise.resolve(true),
 
+    customModelProblem: (air) => call((client) => train.customModelProblem(client, air)),
     getRunDataset: (workflowId) => call((client) => orch.getRunDataset(client, workflowId)),
 
     datasetBlob: (air, workflowId) =>
@@ -198,15 +216,11 @@ export function elementBackend(host: StudioElementHost): StudioBackend {
             // fall through
           }
         }
-        const res = await fetch(
-          orch.consumerBlobUrl(host.config.orchestratorEndpoint, air, workflowId),
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-        if (res.status === 401) throw new UnauthorizedError(`Dataset image unavailable (401)`);
-        if (!res.ok) throw new Error(`Dataset image unavailable (${res.status})`);
-        // The orchestrator's CORS exposes X-NSFW-Level.
-        return { blob: await res.blob(), nsfwLevel: res.headers.get('x-nsfw-level') ?? undefined };
+        return readThroughRun(token, air, workflowId);
       }),
+
+    sampleBlob: (air, workflowId) =>
+      call(async (_client, token) => (await readThroughRun(token, air, workflowId)).blob),
 
     listGenerations: (media) => call((client) => orch.listGenerations(client, media)),
 
@@ -269,5 +283,7 @@ export function elementBackend(host: StudioElementHost): StudioBackend {
     getBuzz: async () => (host.getBuzzBalances ? host.getBuzzBalances() : null),
 
     getServiceStatus: hostStatus,
+
+    getMembershipOffer: async () => (host.getMembershipOffer ? host.getMembershipOffer() : null),
   };
 }

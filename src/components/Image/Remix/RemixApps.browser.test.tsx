@@ -299,6 +299,42 @@ describe('Remix apps in the Remix menu', () => {
       expect(h.openModal).toHaveBeenCalledTimes(1);
     });
   });
+  describe("a user app's price is shown by its modal, not the menu", () => {
+    // The menu's quote leaves user apps out by design.
+    const userApp = { ...firstApp, slug: 'u1-style-borrow', name: 'Borrow a style' };
+    const section = () => (
+      <Menu opened>
+        <Menu.Target>
+          <button type="button">target</button>
+        </Menu.Target>
+        <Menu.Dropdown>
+          <RemixAppsSection apps={[userApp, firstApp]} imageId={video.id} openCount={1} />
+        </Menu.Dropdown>
+      </Menu>
+    );
+    const row = (name: string) => page.getByRole('menuitem', { name: new RegExp(name) });
+
+    test('its row opens the modal unpriced, and shows no price of its own', async () => {
+      h.quote = {
+        isLoading: false,
+        prices: [{ slug: firstApp.slug, cost: 25, ready: true }],
+      };
+      await renderWithProviders(section());
+      await expect.element(row(userApp.name)).toBeEnabled();
+      await expect.element(row(userApp.name)).not.toHaveTextContent(/BUZZ|\d/);
+      await row(userApp.name).click();
+      expect(h.openModal).toHaveBeenCalledTimes(1);
+      expect(h.openModal.mock.calls[0][0]).toMatchObject({ app: { slug: userApp.slug } });
+    });
+
+    test('a failed menu quote still disables the built-in app, not the user app', async () => {
+      h.quote = { isLoading: false, isError: true };
+      await renderWithProviders(section());
+      await expect.element(row(firstApp.name)).toBeDisabled();
+      await expect.element(row(userApp.name)).toBeEnabled();
+    });
+  });
+
   describe('pinned, then recent, then the rest', () => {
     const many = ['one', 'two', 'three', 'four', 'five', 'six', 'seven'].map((name) => ({
       ...firstApp,

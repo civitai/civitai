@@ -76,7 +76,11 @@ export function getSoleRemixOption(image: RemixSourceImage): RemixOptionKey | un
  * off, which only a payload carrying the song's `metadata` can show.
  */
 export function canReusePrompt(image: RemixSourceImage & { metadata?: unknown }): boolean {
-  if (image.type === 'audio' && !songAllowsRemix(image.metadata)) return false;
+  if (image.type === 'audio') {
+    if (!songAllowsRemix(image.metadata)) return false;
+    // A song's recipe can be a style and lyrics with no prompt.
+    return !!(image.hasPositivePrompt || image.hasMeta);
+  }
   return !!(image.hasPositivePrompt ?? image.hasMeta);
 }
 
@@ -156,7 +160,7 @@ export async function startRemix({
     params: {
       ...data.params,
       workflow: engine.workflow,
-      ecosystem: engine.ecosystemKey,
+      baseModel: engine.baseModel,
       images: [{ url: sourceUrl, width, height }],
       // `data.params` describes the engine's model version, not this image, so
       // nothing else here carries the source's shape. Workflows whose graph has

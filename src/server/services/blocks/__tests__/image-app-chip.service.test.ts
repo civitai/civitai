@@ -48,6 +48,8 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { postAppChipQuery } from '~/server/services/blocks/post-app-chip.logic';
 import { readImageAppChip } from '~/server/services/blocks/image-app-chip.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { constants } from '~/server/common/constants';
+import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
 
 // Pairwise distinct, so a mutant reading the marker for the wrong id cannot pass.
 const IMAGE_ID = 145511044;
@@ -112,7 +114,6 @@ describe('marker present → the chip', () => {
       id: IMAGE_ID,
       userId: 77,
       isModerator: false,
-      music: false,
       ownerSeesHeld: true,
     });
     expect(mockCanSeeMedia).toHaveBeenCalledWith(ctx, visibleRow);
@@ -148,6 +149,31 @@ describe("the owner's view of a held image", () => {
     await readImageAppChip({ imageId: IMAGE_ID, ctx: scoped, host: HOST });
     expect(mockAssertVisible).toHaveBeenLastCalledWith(
       expect.objectContaining({ ownerSeesHeld: false })
+    );
+  });
+});
+
+describe("a moderator's view of a held image", () => {
+  it('is asked for on a session and withheld on a scoped key', async () => {
+    const systemMod = { id: constants.system.user.id, isModerator: true };
+    const scopedKey = {
+      apiKeyId: 5,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 5 },
+      tokenScope: TokenScope.MediaRead,
+    } as const;
+    expect(withModeratorRightsFor(systemMod, scopedKey)?.isModerator).toBe(true);
+
+    const modCtx = { ...(ctx as object), user: systemMod } as never;
+    await readImageAppChip({ imageId: IMAGE_ID, ctx: modCtx, host: HOST });
+    expect(mockAssertVisible).toHaveBeenLastCalledWith(
+      expect.objectContaining({ isModerator: true })
+    );
+
+    const scoped = { ...(modCtx as object), ...scopedKey } as never;
+    await readImageAppChip({ imageId: IMAGE_ID, ctx: scoped, host: HOST });
+    expect(mockAssertVisible).toHaveBeenLastCalledWith(
+      expect.objectContaining({ isModerator: false })
     );
   });
 });

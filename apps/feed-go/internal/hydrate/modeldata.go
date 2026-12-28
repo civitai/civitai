@@ -26,7 +26,7 @@ var (
 // sqlModelDataVersions is dataForModelsCache's lookupFn's first query, its enum columns selected as
 // text (Prisma hands the Node code the enum's name). The ids are one int[] parameter where Node binds
 // IN (…).
-const sqlModelDataVersions = `SELECT
+var sqlModelDataVersions = `SELECT
   mv."id",
   mv.index,
   mv."modelId",
@@ -48,6 +48,7 @@ const sqlModelDataVersions = `SELECT
      AND rr.settings->>'isLinkedComponent' = 'true'
      AND rr.settings->>'componentType' = 'VAE'
      AND EXISTS (SELECT 1 FROM "ModelFile" mf WHERE mf.id = (rr.settings->>'fileId')::int)
+     AND ` + listableVaeTarget + `
    LIMIT 1) AS "vaeId",
   COALESCE(gc.covered, false) AS covered,
   COALESCE(gc."coveredNext", false) AS "coveredNext"
@@ -56,13 +57,20 @@ LEFT JOIN "GenerationCoverage" gc ON gc."modelVersionId" = mv.id
 WHERE mv."modelId" = ANY($1::int[])
 ORDER BY mv."modelId", mv.index`
 
-// sqlModelDataHashes is the lookupFn's second query, on the same database as the first.
-const sqlModelDataHashes = `SELECT "modelId", hash
-FROM "ModelHash"
+var listableVaeTarget = LinkedTargetListable(`rr."resourceId"`)
+
+// sqlModelDataHashes is the lookupFn's second query, on the same database as the first; it mirrors
+// dataForModelsCache's (src/server/redis/caches.ts). 128 is ModelVersionFlag.WeightsLocked.
+const sqlModelDataHashes = `SELECT h."modelId", h.hash
+FROM "ModelHash" h
 WHERE
-  "modelId" = ANY($1::int[])
-  AND "hashType" = 'SHA256'
-  AND "fileType" IN ('Model', 'Pruned Model')`
+  h."modelId" = ANY($1::int[])
+  AND h."hashType" = 'SHA256'
+  AND h."fileType" IN ('Model', 'Pruned Model')
+  AND NOT EXISTS (
+    SELECT 1 FROM "ModelVersion" lv
+    WHERE lv.id = h."modelVersionId" AND (lv.flags & 128) <> 0
+  )`
 
 // sqlModelTags is modelTagCache's lookupFn: `findMany({ where: { modelId: { in: ids } }, select:
 // { modelId, tagId } })`, no order (Prisma sends none either).

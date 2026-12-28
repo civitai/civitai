@@ -1,0 +1,34 @@
+{
+  "description": "ss_datasets: a dir listed in two datasets is counted once (the first), not summed",
+  "input": {
+    "ss_datasets": "[{\"tag_frequency\": {\"img\": {\"a\": 2, \"b\": 1}}}, {\"tag_frequency\": {\"img\": {\"a\": 2, \"b\": 1.5, \"c\": 4}, \"other\": {\"a\": 1}}}]"
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "img",
+        "imageCount": null,
+        "tagCount": 2
+      },
+      {
+        "name": "other",
+        "imageCount": null,
+        "tagCount": 1
+      }
+    ],
+    "tags": [
+      {
+        "tag": "a",
+        "count": 3
+      },
+      {
+        "tag": "b",
+        "count": 1
+      }
+    ],
+    "distinctTags": 2,
+    "truncated": false
+  }
+}

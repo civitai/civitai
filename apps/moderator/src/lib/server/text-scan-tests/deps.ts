@@ -63,7 +63,8 @@ export function runsDeps(credential: string | null): RunsDeps {
   return {
     db: getModeratorDb(),
     getPrompts: () => getPrompts(),
-    quoteTexts: (entityType, texts, prompts) => quoteTexts(entityType, texts, prompts, credential),
+    quoteTexts: (entityType, texts, overrides) =>
+      quoteTexts(entityType, texts, overrides, credential),
     launch: (runId) => void launchRun(runId),
     audit: auditRun,
   };

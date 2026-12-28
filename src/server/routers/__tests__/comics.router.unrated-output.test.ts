@@ -66,7 +66,7 @@ import { OFFLINE_BUZZ_CAP_REACHED } from '~/server/orchestrator/api-key-buzz-lim
 import { comicsRouter } from '../comics.router';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
-import { OnboardingSteps } from '~/server/common/enums';
+import { NsfwLevel, OnboardingSteps } from '~/server/common/enums';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { NSFW_CAPPED, NSFW_CAPPED_MESSAGE } from '~/shared/orchestrator/workflow-data';
@@ -365,6 +365,41 @@ describe('comics.pollPanelStatus - an output that has not been rated yet', () =>
     expect(result.status).toBe('AwaitingSelection');
     const [data] = writes();
     expect((data.metadata as { candidateImages: unknown[] }).candidateImages).toHaveLength(2);
+  });
+});
+
+describe("comics.pollPanelStatus - the owner's own held panel", () => {
+  const APP_TOKEN = {
+    apiKeyId: 7,
+    apiKeyType: 'Access',
+    subject: { type: 'oauth', id: 'client-abc' },
+  };
+  const heldPanelUrl = async (credential: Record<string, unknown>) => {
+    givenPanel({
+      status: 'Ready',
+      imageUrl: 'panel-key',
+      image: {
+        id: 990_820_001,
+        userId: USER_ID,
+        nsfwLevel: NsfwLevel.PG,
+        modelRestricted: false,
+        needsReview: 'minor',
+        ingestion: 'Scanned',
+        blockedFor: null,
+      },
+    });
+    const result = await comicsRouter
+      .createCaller({ ...fakeCtx(), ...credential } as never)
+      .pollPanelStatus({ panelId: PANEL_ID });
+    return result.imageUrl;
+  };
+
+  it('returns its image on a session', async () => {
+    expect(await heldPanelUrl({})).toBe('panel-key');
+  });
+
+  it('returns no image on an app token', async () => {
+    expect(await heldPanelUrl(APP_TOKEN)).toBe(null);
   });
 });
 

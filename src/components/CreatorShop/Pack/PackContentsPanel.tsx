@@ -1,4 +1,5 @@
-import { Alert, Badge, Group, Loader, Paper, Stack, Text } from '@mantine/core';
+import { Alert, Badge, Group, Loader, Paper, Stack, Text, UnstyledButton } from '@mantine/core';
+import clsx from 'clsx';
 import { CosmeticThumb } from '~/components/CreatorShop/CosmeticThumb';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { getDisplayName } from '~/utils/string-helpers';
@@ -11,7 +12,16 @@ import { trpc } from '~/utils/trpc';
  * rights affirmation shown alongside it asserts rights over artwork — so a
  * review panel that shows only the cover is approving something it hasn't seen.
  */
-export function PackContentsPanel({ shopItemId }: { shopItemId: number }) {
+export function PackContentsPanel({
+  shopItemId,
+  selectedCosmeticId,
+  onSelect,
+}: {
+  shopItemId: number;
+  /** With `onSelect`, a row picks that member to preview; picking it again clears it. */
+  selectedCosmeticId?: number | null;
+  onSelect?: (cosmeticId: number | null) => void;
+}) {
   const { data: pack, isLoading } = trpc.creatorShop.getPack.useQuery({ id: shopItemId });
 
   if (isLoading) return <Loader size="sm" />;
@@ -43,8 +53,8 @@ export function PackContentsPanel({ shopItemId }: { shopItemId: number }) {
           cannot be bought.
         </Alert>
       )}
-      {pack.members.map((member) => (
-        <Paper key={member.cosmeticId} withBorder radius="md" p="xs">
+      {pack.members.map((member) => {
+        const row = (
           <Group gap="xs" wrap="nowrap" align="center">
             <CosmeticThumb data={member.data} name={member.name} />
             <Stack gap={0} style={{ minWidth: 0, flex: 1 }}>
@@ -70,8 +80,30 @@ export function PackContentsPanel({ shopItemId }: { shopItemId: number }) {
               )}
             </Stack>
           </Group>
-        </Paper>
-      ))}
+        );
+        if (!onSelect)
+          return (
+            <Paper key={member.cosmeticId} withBorder radius="md" p="xs">
+              {row}
+            </Paper>
+          );
+        const picked = selectedCosmeticId === member.cosmeticId;
+        return (
+          <UnstyledButton
+            key={member.cosmeticId}
+            aria-pressed={picked}
+            onClick={() => onSelect(picked ? null : member.cosmeticId)}
+            className={clsx(
+              'w-full rounded-md border p-2.5 text-left',
+              picked
+                ? 'border-blue-6 bg-blue-1 dark:bg-blue-9/20'
+                : 'border-gray-3 dark:border-dark-4'
+            )}
+          >
+            {row}
+          </UnstyledButton>
+        );
+      })}
     </Stack>
   );
 }

@@ -24,7 +24,7 @@ export type AgentReviewSummary = {
   /** Every analysis (code review, security audit, scopes) produced a result rather than an
    *  error. Absent on an older payload, which then never reads as agent-clean. */
   sectionsOk?: boolean;
-  /** The impersonation check's record status (`complete` | `failed`), or null when none ran. */
+  /** The impersonation check's `AgentReviewImpersonationState`; null unless the report completed. */
   impersonationCheck?: string | null;
   /** The fingerprint of the listing the impersonation check looked at, as recorded. */
   impersonationFingerprint?: string | null;
@@ -178,8 +178,10 @@ export function agentReviewDisplay(
  * - `agent-clean` — the review finished, every analysis and the impersonation check completed
  *   on the listing as it still is (its fingerprint matches), and nothing was found that needs a
  *   person's judgement first: no finding rated medium or worse (or unrated, or with no
- *   severity), no scope flag. (The row also needs a LIVE review preview — `reviewRowLane`.) These sort to the TOP of the queue. A moderator still
- *   opens and approves every one of them; nothing is approved without a person.
+ *   severity), no scope flag. (The row also needs a LIVE review preview — `reviewRowLane`.)
+ *   These sort to the TOP of the queue, where a moderator approves them; the one exception, with
+ *   the `app-blocks-first-party-autoship` flag on, is an official app's upgrade that passes every
+ *   rule in `first-party-autoship.logic.ts` and the hourly cap, approved with no moderator.
  * - `flagged` — the review finished but found something, or did not complete (a failed or
  *   cost-capped run, a failed analysis, a missing or failed impersonation check). Normal queue,
  *   with the report.
@@ -202,6 +204,11 @@ const FLAGGING_SEVERITIES: ReadonlySet<AgentFindingSeverity> = new Set([
   'unrated',
 ]);
 
+/** How many findings need a person's judgement: medium or worse, or with no known severity. */
+export function countFlaggingFindings(severities: (string | null)[] | null | undefined): number {
+  return (severities ?? []).filter((s) => FLAGGING_SEVERITIES.has(bucket(s ?? ''))).length;
+}
+
 export function agentReviewLane(
   summary: AgentReviewSummary | null | undefined
 ): AgentReviewLaneResult {
@@ -223,10 +230,7 @@ export function agentReviewLane(
     } else if (summary.impersonationStale !== false) {
       reasons.push('the listing changed after the impersonation check: re-run the review');
     }
-    const flagging = (Object.keys(display.counts) as AgentFindingSeverity[]).reduce(
-      (n, k) => n + (FLAGGING_SEVERITIES.has(k) ? display.counts[k] : 0),
-      0
-    );
+    const flagging = countFlaggingFindings(summary.severities);
     if (flagging > 0) reasons.push(`${flagging} finding${flagging === 1 ? '' : 's'} to check`);
     if (display.scopeFlags > 0)
       reasons.push(`${display.scopeFlags} scope flag${display.scopeFlags === 1 ? '' : 's'}`);

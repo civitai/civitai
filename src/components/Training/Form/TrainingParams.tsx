@@ -1,5 +1,6 @@
 import React from 'react';
 import { TEXT_ENCODER_LOCKED_BASES } from '@civitai/shared/training-text-encoder';
+import { TRAINING_STEP_DEFAULTS } from '@civitai/shared/training-step-default';
 import type {
   TrainingDetailsBaseModel,
   TrainingDetailsParams,
@@ -360,18 +361,12 @@ export const trainingSettings: TrainingSettingsType[] = [
     // Kept disabled by default (Kohya auto-computes); AdvancedSettings makes it editable
     // for the AI Toolkit engine where steps is the primary, user-set length knob.
     disabled: true,
-    overrides: {
-      yue2: { all: { default: 3000 } },
-      ltx2: { all: { default: 3000 } },
-      ltx23: { all: { default: 3000 } },
-      ltx25: { all: { default: 3000 } },
-      minimaxh3: { all: { default: 3000 } },
-      anima: { all: { default: 1500 } },
-      boogu: { all: { default: 3000 } },
-      ming: { all: { default: 3000 } },
-      qwen21: { all: { default: 3000 } },
-      minimaxh3image: { all: { default: 3000 } },
-    },
+    overrides: Object.fromEntries(
+      Object.entries(TRAINING_STEP_DEFAULTS).map(([base, steps]) => [
+        base,
+        { all: { default: steps } },
+      ])
+    ),
   },
   {
     name: 'saveEvery',

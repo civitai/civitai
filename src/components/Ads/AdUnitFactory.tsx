@@ -11,6 +11,7 @@ import {
   useContainerWidth,
 } from '~/components/ContainerProvider/ContainerProvider';
 import { useInView as useInViewStandalone } from 'react-intersection-observer';
+import { useIsFrontLayer } from '~/components/Dialog/dialogId';
 import { env } from '~/env/client';
 import { isDev } from '~/env/other';
 import { usePausableInterval } from '~/utils/timer.utils';
@@ -77,10 +78,13 @@ function CivitaiAdUnit(props: { adUnit: string; id?: string; maxHeight?: number 
     next?: boolean;
   } | null>(null);
 
-  const { ref, inView } = useInViewStandalone({
+  const { ref, inView: intersecting } = useInViewStandalone({
     root: node?.current ?? nodeRef?.current ?? undefined,
     threshold: 0.5,
   });
+  // A dialog over the unit still intersects, so it must also be in front to serve or count impressions.
+  const front = useIsFrontLayer();
+  const inView = intersecting && front;
 
   const traceRef = useRef<string>();
   const containerWidthRef = useRef(containerWidth ?? 0);

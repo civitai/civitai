@@ -32,7 +32,9 @@ async function storedIds(sequence: QueryRefusal[]) {
   const guard = { outcome: 'pass' as const, rules: [], mode: 'shadow', version: 'v1' };
   const compute = vi.fn(async () => ({ ids: [5, 6, 7], guard }));
   audit.refused('refused_query', { items: [] }, 1, compute);
-  const [entry] = h.recordRefused.mock.calls[0] as [SemanticAuditEntry];
+  const [entry] = h.recordRefused.mock.calls[0] as Parameters<
+    typeof AuditService.recordRefusedSemanticAudit
+  >;
 
   const batches: SemanticAuditRow[][] = [];
   const store = createSemanticSearchAudit({

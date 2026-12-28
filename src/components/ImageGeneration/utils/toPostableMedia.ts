@@ -1,9 +1,13 @@
 import { getStepMeta } from '~/components/ImageGeneration/GenerationForm/generation.utils';
 import type { PostableGeneratedMedia } from '~/components/ImageGeneration/utils/postGeneratedMedia';
 import { buildSongDetails } from '~/shared/form-graph/generation/audio/song-metadata';
+import type { SelectedImage } from '~/components/Training/Form/ImageSelectModal';
 import type { BlobData } from '~/shared/orchestrator/workflow-data';
 
-type PostableOutput = Pick<BlobData, 'url' | 'workflowId' | 'step' | 'mediaType' | 'params'> & {
+type PostableOutput = Pick<
+  BlobData,
+  'id' | 'url' | 'workflowId' | 'step' | 'mediaType' | 'params'
+> & {
   workflow: Pick<BlobData['workflow'], 'metadata'>;
 };
 
@@ -18,6 +22,7 @@ export function toPostableMedia(output: PostableOutput): PostableGeneratedMedia 
     url: output.url,
     meta: getStepMeta(output.step),
     generationWorkflowId: output.workflowId,
+    generatedOutput: { workflowId: output.workflowId, blobId: output.id },
   };
   if (output.mediaType === 'audio') {
     media.mediaType = 'audio';
@@ -27,4 +32,21 @@ export function toPostableMedia(output: PostableOutput): PostableGeneratedMedia 
     });
   }
   return media;
+}
+
+/** A generated output picked in Import from Generator. A song stays a song, whatever its container. */
+export function toGeneratedSelection(
+  output: PostableOutput & { type: SelectedImage['type'] }
+): SelectedImage {
+  const { url, meta, generationWorkflowId, mediaType, audioMetadata, generatedOutput } =
+    toPostableMedia(output);
+  return {
+    url,
+    label: (output.step.params as { prompt?: string } | undefined)?.prompt ?? '',
+    type: output.type,
+    meta,
+    generationWorkflowId,
+    generatedOutput,
+    ...(mediaType && { mediaType, audioMetadata }),
+  };
 }

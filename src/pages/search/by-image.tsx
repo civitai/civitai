@@ -1,19 +1,10 @@
-import { Container } from '@mantine/core';
-import { ImageSearchUpload } from '~/components/Search/ImageSearchUpload/ImageSearchUpload';
-import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import type { GetServerSideProps } from 'next';
 
+/** Retired: an image is dropped on the search bar instead, and the images feed answers. */
 export default function SearchByImage() {
-  return (
-    <Container size="xl" py="md">
-      <ImageSearchUpload />
-    </Container>
-  );
+  return null;
 }
 
-export const getServerSideProps = createServerSideProps({
-  useSession: true,
-  resolver: async ({ features, session }) => {
-    if (!session?.user || !features?.imageSearchUpload || !features?.moreLikeThis)
-      return { notFound: true };
-  },
+export const getServerSideProps: GetServerSideProps = async () => ({
+  redirect: { destination: '/images', permanent: false },
 });

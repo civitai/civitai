@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { DeliveryWorkerError, getDownloadUrl } from '~/utils/delivery-worker';
+import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { getDownloadBlocklistValue } from '~/server/services/download-blocklist.service';
 import { getTrustedClientIp, parseIpBlocklist } from '~/server/utils/client-ip';
@@ -9,8 +10,9 @@ import {
   requireFullScopeSession,
 } from '~/server/utils/require-full-scope-session';
 import { logToAxiom, safeError } from '~/server/logging/client';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
-export default async function downloadTrainingData(req: NextApiRequest, res: NextApiResponse) {
+async function downloadTrainingData(req: NextApiRequest, res: NextApiResponse) {
   // Get ip so that we can block exploits we catch. Derived via getTrustedClientIp
   // (edge-attested or transport peer only) — an enforcement control must not key
   // on an address the caller supplies. Do not swap this for an inline resolver.
@@ -28,7 +30,9 @@ export default async function downloadTrainingData(req: NextApiRequest, res: Nex
   const key = keyParts.join('/');
   if (!key) return res.status(400).json({ error: 'Missing key' });
 
-  const session = await getApiAuthSession({ req, res }, { whenBanned: 'refuse' });
+  // `defer`: the moderator flag as the credential's user holds it, so a moderator's scoped key gets
+  // the full-session 403 below rather than a 404. Only a full credential is served.
+  const session = await getApiAuthSession({ req, res }, { whenBanned: 'refuse', scope: 'defer' });
   if (session === false) return;
   const userId = session?.user?.id;
   if (!userId) {
@@ -56,6 +60,15 @@ export default async function downloadTrainingData(req: NextApiRequest, res: Nex
   logToAxiom({ type: 'info', name: 'download-key-route', userId, key, allowed });
   if (!moderator) return res.status(404).json({ error: 'Not found' });
   if (!requireFullScopeSession(req, res)) return;
+  // A weights-locked version's files reach no one through a raw key. Fails closed: when the locked
+  // set cannot be read, nothing is served.
+  let locked: boolean;
+  try {
+    locked = await isWeightsLockedStorageKey(key);
+  } catch {
+    return res.status(503).json({ error: 'Try again later' });
+  }
+  if (locked) return res.status(403).json({ error: 'Downloads are locked for this file' });
 
   // This is a catch-all `/api/download/[...key]` route. Clients that hit a
   // non-existent sub-path (e.g. `/api/download/images/:id`, which is NOT a real
@@ -127,3 +140,5 @@ export default async function downloadTrainingData(req: NextApiRequest, res: Nex
 
   res.redirect(url);
 }
+
+export default withPreviewApiGate(downloadTrainingData);

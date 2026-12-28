@@ -1,0 +1,259 @@
+{
+  "name": "video-closed-by-account",
+  "request": {
+    "input": "{\"json\":{\"surface\":\"sticker\",\"targetType\":\"image\",\"targetId\":6300}}",
+    "viewerId": 2003
+  },
+  "expect": {
+    "statements": [
+      {
+        "name": "target",
+        "pool": "primary",
+        "sql": "select \"Image\".\"id\", \"Image\".\"userId\", \"Image\".\"postId\", \"Image\".\"type\", \"User\".\"username\" from \"Image\" left join \"User\" on \"User\".\"id\" = \"Image\".\"userId\" where \"Image\".\"id\" = $1",
+        "args": [
+          6300
+        ],
+        "rows": [
+          {
+            "id": 6300,
+            "userId": 730,
+            "postId": null,
+            "type": "video",
+            "username": null
+          }
+        ]
+      },
+      {
+        "name": "spaces",
+        "pool": "primary",
+        "sql": "select \"entityType\", \"mode\", \"price\", \"freeSlots\", \"settings\" from \"PlacementSpace\" where \"surface\" = $1 and ((\"entityType\" = $2 and \"entityId\" = $3) or (\"entityType\" = $4 and \"entityId\" = $5))",
+        "args": [
+          "sticker",
+          "image",
+          6300,
+          "user",
+          730
+        ],
+        "rows": [
+          {
+            "entityType": "user",
+            "mode": "auto",
+            "price": null,
+            "freeSlots": null,
+            "settings": {
+              "mediaTypes": [
+                "image"
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "name": "config",
+        "pool": "replica",
+        "sql": "select \"KeyValue\".\"key\", \"KeyValue\".\"value\" from \"KeyValue\" where \"KeyValue\".\"key\" = $1",
+        "args": [
+          "placement:config"
+        ],
+        "rows": []
+      },
+      {
+        "name": "score",
+        "pool": "replica",
+        "sql": "select floor((meta -> 'scores' ->> 'total')::numeric)::int as \"score\" from \"User\" where \"id\" = $1",
+        "args": [
+          730
+        ],
+        "rows": [
+          {
+            "score": 0
+          }
+        ]
+      },
+      {
+        "name": "subscriptions",
+        "pool": "primary",
+        "sql": "select \"s\".\"id\", \"s\".\"status\", \"s\".\"cancelAtPeriodEnd\", \"s\".\"cancelAt\", \"s\".\"canceledAt\", \"s\".\"currentPeriodStart\", \"s\".\"currentPeriodEnd\", \"s\".\"createdAt\", \"s\".\"endedAt\", \"s\".\"metadata\", \"s\".\"buzzType\", \"product\".\"id\" as \"productId\", \"product\".\"name\" as \"productName\", \"product\".\"description\" as \"productDescription\", \"product\".\"metadata\" as \"productMetadata\", \"product\".\"provider\" as \"productProvider\", \"product\".\"active\" as \"productActive\", \"price\".\"id\" as \"priceId\", \"price\".\"unitAmount\" as \"priceUnitAmount\", \"price\".\"interval\" as \"priceInterval\", \"price\".\"intervalCount\" as \"priceIntervalCount\", \"price\".\"currency\" as \"priceCurrency\", \"price\".\"active\" as \"priceActive\" from \"CustomerSubscription\" as \"s\" inner join \"Product\" as \"product\" on \"product\".\"id\" = \"s\".\"productId\" inner join \"Price\" as \"price\" on \"price\".\"id\" = \"s\".\"priceId\" where \"s\".\"userId\" = $1 and \"s\".\"status\" not in ($2, $3, $4, $5)",
+        "args": [
+          730,
+          "canceled",
+          "incomplete_expired",
+          "past_due",
+          "unpaid"
+        ],
+        "rows": [
+          {
+            "id": "sub_0",
+            "status": "incomplete",
+            "cancelAtPeriodEnd": false,
+            "cancelAt": null,
+            "canceledAt": null,
+            "currentPeriodStart": "2026-11-01T00:00:00.000Z",
+            "currentPeriodEnd": "2026-12-01T00:00:00.000Z",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "endedAt": null,
+            "metadata": {},
+            "buzzType": "yellow",
+            "productId": "prod_0",
+            "productName": "Membership",
+            "productDescription": null,
+            "productMetadata": {
+              "tier": "gold"
+            },
+            "productProvider": "Paddle",
+            "productActive": true,
+            "priceId": "price_0",
+            "priceUnitAmount": 1000,
+            "priceInterval": "month",
+            "priceIntervalCount": 1,
+            "priceCurrency": "USD",
+            "priceActive": true
+          },
+          {
+            "id": "sub_1",
+            "status": "active",
+            "cancelAtPeriodEnd": false,
+            "cancelAt": null,
+            "canceledAt": null,
+            "currentPeriodStart": "2026-11-01T00:00:00.000Z",
+            "currentPeriodEnd": "2026-12-01T00:00:00.000Z",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "endedAt": null,
+            "metadata": {
+              "renewalEmailSent": true
+            },
+            "buzzType": "yellow",
+            "productId": "prod_1",
+            "productName": "Membership",
+            "productDescription": null,
+            "productMetadata": {
+              "tier": "gold"
+            },
+            "productProvider": "Paddle",
+            "productActive": true,
+            "priceId": "price_1",
+            "priceUnitAmount": 1000,
+            "priceInterval": "month",
+            "priceIntervalCount": 1,
+            "priceCurrency": "USD",
+            "priceActive": true
+          },
+          {
+            "id": "sub_2",
+            "status": "active",
+            "cancelAtPeriodEnd": false,
+            "cancelAt": null,
+            "canceledAt": null,
+            "currentPeriodStart": "2026-11-01T00:00:00.000Z",
+            "currentPeriodEnd": "2026-12-01T00:00:00.000Z",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "endedAt": null,
+            "metadata": {},
+            "buzzType": "yellow",
+            "productId": "prod_2",
+            "productName": "Membership",
+            "productDescription": null,
+            "productMetadata": {
+              "tier": "bronze"
+            },
+            "productProvider": "Paddle",
+            "productActive": true,
+            "priceId": "price_2",
+            "priceUnitAmount": 1000,
+            "priceInterval": "month",
+            "priceIntervalCount": 1,
+            "priceCurrency": "USD",
+            "priceActive": true
+          },
+          {
+            "id": "sub_3",
+            "status": "trialing",
+            "cancelAtPeriodEnd": false,
+            "cancelAt": null,
+            "canceledAt": null,
+            "currentPeriodStart": "2026-11-01T00:00:00.000Z",
+            "currentPeriodEnd": "2026-12-01T00:00:00.000Z",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "endedAt": null,
+            "metadata": {},
+            "buzzType": "yellow",
+            "productId": "prod_3",
+            "productName": "Membership",
+            "productDescription": null,
+            "productMetadata": {
+              "tier": "silver"
+            },
+            "productProvider": "Paddle",
+            "productActive": true,
+            "priceId": "price_3",
+            "priceUnitAmount": 1000,
+            "priceInterval": "month",
+            "priceIntervalCount": 1,
+            "priceCurrency": "USD",
+            "priceActive": true
+          }
+        ]
+      },
+      {
+        "name": "reserved",
+        "pool": "replica",
+        "sql": "select count(*) as \"count\" from \"Placement\" where \"surface\" = $1 and \"targetType\" = $2 and \"targetId\" = $3 and \"free\" = $4 and \"status\" in ($5, $6)",
+        "args": [
+          "sticker",
+          "image",
+          6300,
+          true,
+          "pending",
+          "approved"
+        ],
+        "rows": [
+          {
+            "count": 1
+          }
+        ]
+      },
+      {
+        "name": "reservedTeam",
+        "pool": "replica",
+        "sql": "select count(*) as \"count\" from \"Placement\" where \"surface\" = $1 and \"targetType\" = $2 and \"targetId\" = $3 and \"free\" = $4 and \"status\" in ($5, $6) and \"data\"->>$7 = $8",
+        "args": [
+          "sticker",
+          "image",
+          6300,
+          true,
+          "pending",
+          "approved",
+          "waiver",
+          "team"
+        ],
+        "rows": [
+          {
+            "count": 0
+          }
+        ]
+      },
+      {
+        "name": "reservedEvent",
+        "pool": "replica",
+        "sql": "select count(*) as \"count\" from \"Placement\" where \"surface\" = $1 and \"targetType\" = $2 and \"targetId\" = $3 and \"free\" = $4 and \"status\" in ($5, $6) and \"data\"->>$7 = $8",
+        "args": [
+          "sticker",
+          "image",
+          6300,
+          true,
+          "pending",
+          "approved",
+          "waiver",
+          "event"
+        ],
+        "rows": [
+          {
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"ownerId\":730,\"mediaType\":\"video\",\"ownerUsername\":null,\"mode\":\"off\",\"setPrice\":100,\"price\":100,\"cap\":300,\"ownerShare\":1,\"declineFee\":30,\"declineFeeRate\":0.3,\"hostDeclineFeePercent\":null,\"setFreeSlots\":1,\"freeSlots\":1,\"freeSlotCap\":3,\"freeSlotsRemaining\":1,\"settings\":{\"mediaTypes\":[\"image\"]}}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"ownerId\\\":1,\\\"mediaType\\\":2,\\\"ownerUsername\\\":3,\\\"mode\\\":4,\\\"setPrice\\\":5,\\\"price\\\":5,\\\"cap\\\":6,\\\"ownerShare\\\":7,\\\"declineFee\\\":8,\\\"declineFeeRate\\\":9,\\\"hostDeclineFeePercent\\\":3,\\\"setFreeSlots\\\":7,\\\"freeSlots\\\":7,\\\"freeSlotCap\\\":10,\\\"freeSlotsRemaining\\\":7,\\\"settings\\\":11},730,\\\"video\\\",null,\\\"off\\\",100,300,1,30,0.3,3,{\\\"mediaTypes\\\":12},[13],\\\"image\\\"]\"}}"
+  }
+}

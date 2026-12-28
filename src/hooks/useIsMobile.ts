@@ -7,7 +7,7 @@ import { MOBILE_USER_AGENT_PATTERN } from '~/shared/utils/mobile-user-agent';
 export function useIsMobile(options?: {
   breakpoint?: MantineSize;
   type?: 'media' | 'container';
-  /** Container type only: the answer until the container is measured (server + hydration). */
+  /** The answer until the container is measured, or (media type) until mounted: server + hydration. */
   unmeasured?: boolean;
 }) {
   const { breakpoint = 'sm', unmeasured } = options || {};

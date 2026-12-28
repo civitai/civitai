@@ -39,6 +39,7 @@ describe('hub-page-only routes', () => {
     '/api/auth/oauth/device-deny',
     '/login/oauth/device',
     '/login/oauth/authorize',
+    '/choose',
   ];
 
   it.each(routes)('%s refuses a POST from another origin', async (route) => {
@@ -56,6 +57,7 @@ describe('hub-page-only routes', () => {
   it('refuses a same-site sibling and an opaque origin', async () => {
     expect((await post(routes[0], { origin: 'https://civitai.com' })).status).toBe(403);
     expect((await post(routes[0], { origin: 'null' })).status).toBe(403);
+    expect((await post('/choose', { origin: 'https://civitai.com' })).status).toBe(403);
     expect(resolve).not.toHaveBeenCalled();
   });
 

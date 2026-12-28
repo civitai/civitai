@@ -1,0 +1,53 @@
+{
+  "name": "dismissed-red-primary-walks-blue",
+  "procedure": "announcement.getDismissedAnnouncements",
+  "now": "2026-12-23T15:00:00.000Z",
+  "userId": 7001,
+  "serverDomains": {
+    "green": {
+      "primary": "green.example",
+      "aliases": [
+        "www.green.example"
+      ]
+    },
+    "blue": {
+      "primary": "civitai-red.example",
+      "aliases": [
+        "blue-alias.example"
+      ]
+    },
+    "red": {
+      "primary": "civitai-red.example",
+      "aliases": [
+        "red-alias.example"
+      ]
+    }
+  },
+  "host": "civitai-red.example",
+  "domain": "blue",
+  "statements": [
+    {
+      "name": "dismissed",
+      "sql": "select \"AnnouncementDismissal\".\"announcementId\" from \"AnnouncementDismissal\" inner join \"Announcement\" on \"Announcement\".\"id\" = \"AnnouncementDismissal\".\"announcementId\" where \"AnnouncementDismissal\".\"userId\" = $1 and \"Announcement\".\"disabled\" = $2 and (\"Announcement\".\"startsAt\" <= $3 or \"Announcement\".\"startsAt\" is null) and (\"Announcement\".\"endsAt\" >= $4 or \"Announcement\".\"endsAt\" is null) and \"Announcement\".\"domain\"::text[] && $5::text[]",
+      "args": [
+        7001,
+        false,
+        "2026-12-23T15:00:00.000Z",
+        "2026-12-23T15:00:00.000Z",
+        [
+          "all",
+          "blue"
+        ]
+      ],
+      "rows": [
+        {
+          "announcementId": 55
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[55]}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[1],55]\"}}"
+  }
+}

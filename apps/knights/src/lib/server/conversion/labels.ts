@@ -1,7 +1,7 @@
 import { sql, type Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { utc } from '@civitai/db/kysely';
-import { YESNO_KEY_PREFIX } from '../yesno/keys';
+import { YESNO_CONSENSUS_VOTES, YESNO_KEY_PREFIX } from '../yesno/keys';
 import { heldSql } from './held';
 
 /** A vote the store has refused this many times is given up on (its reason stays in `record_failure`), so it is not retried forever. */
@@ -37,7 +37,8 @@ export type LabelBatch = {
 
 /**
  * Gives every choice question a label-store `rule` row (`minHuman` = votes to resolve, not unanimous), and every yes/no question that has
- * been answered one under its own label question (the producer's id), so the store can compute its majority. Idempotent.
+ * been answered one under its own label question (the producer's id, `minHuman` = `YESNO_CONSENSUS_VOTES`), so the store can compute
+ * its majority. Idempotent.
  */
 export async function ensureQuestionRules(db: Kysely<DB>): Promise<void> {
   await ensureChoiceRules(db);
@@ -57,7 +58,7 @@ export async function ensureChoiceRules(db: Kysely<DB>): Promise<void> {
 export async function ensureYesNoRules(db: Kysely<DB>): Promise<void> {
   await sql`
     INSERT INTO label_store.rule ("question", "questionVersion", "minHuman", "requireUnanimous")
-    SELECT ${YESNO_KEY_PREFIX}::text || i."externalId", q."version", q."votesToResolve", false
+    SELECT ${YESNO_KEY_PREFIX}::text || i."externalId", q."version", ${YESNO_CONSENSUS_VOTES}::int, false
     FROM "KnightsQueueItem" i
     JOIN "KnightsQuestion" q ON q."key" = i."questionKey"
     WHERE i."audience" IS NOT NULL AND i."externalId" IS NOT NULL AND i."voteCount" > 0

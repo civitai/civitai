@@ -4,7 +4,7 @@ import {
   HOSTED_MODELS_MAX,
   matchHostedModels,
 } from '~/server/services/resource-intent-hosted-models';
-import { ecosystemById } from '~/shared/constants/basemodel.constants';
+import { getSurface } from '@civitai/shared/basemodel2';
 import {
   HOSTED_MODEL_CAPABILITIES,
   HOSTED_MODEL_CATALOG,
@@ -14,23 +14,16 @@ import {
 
 describe('hosted model catalog integrity', () => {
   it('pins the operator-approved entries in ranking order: key, model, capabilities', () => {
-    expect(
-      HOSTED_MODEL_CATALOG.map((e) => [
-        ecosystemById.get(e.ecosystemId)?.key,
-        e.modelId,
-        e.capabilities,
-      ])
-    ).toEqual([
+    expect(HOSTED_MODEL_CATALOG.map((e) => [e.surface, e.modelId, e.capabilities])).toEqual([
       ['OpenAI', 1532032, ['legible_text', 'image_editing']],
       ['NanoBanana', 1903424, ['character_consistency', 'image_editing']],
       ['Seedream', 1951069, ['high_resolution', 'legible_text']],
       ['Grok', 2435474, ['reference_images']],
       ['MAI', 2673730, ['photoreal', 'legible_text', 'image_editing']],
       ['MuseImage', 2909814, ['image_editing', 'reference_images']],
-      ['Reve', 2781889, ['design_layout', 'high_resolution', 'legible_text']],
       ['Ideogram', 2872974, ['legible_text', 'design_layout', 'image_editing', 'reference_images']],
       ['Ming', 2961930, ['design_layout', 'legible_text', 'transparent_background']],
-      ['WanImage27', 2516180, ['legible_text', 'design_layout', 'image_editing']],
+      ['WanImage', 2516180, ['legible_text', 'design_layout', 'image_editing']],
       ['Flux3', 2839203, ['image_editing']],
       // No source claim for these two maps to a tag, so no `needs` can return them.
       ['Ernie', 2548387, []],
@@ -44,10 +37,11 @@ describe('hosted model catalog integrity', () => {
     ]);
   });
 
-  it('one entry per ecosystem and per model', () => {
-    const ecosystemIds = HOSTED_MODEL_CATALOG.map((e) => e.ecosystemId);
+  it('one entry per surface and per model, each a known surface', () => {
+    const surfaces = HOSTED_MODEL_CATALOG.map((e) => e.surface);
     const modelIds = HOSTED_MODEL_CATALOG.map((e) => e.modelId);
-    expect(new Set(ecosystemIds).size).toBe(ecosystemIds.length);
+    for (const surface of surfaces) expect(getSurface(surface), surface).toBeDefined();
+    expect(new Set(surfaces).size).toBe(surfaces.length);
     expect(new Set(modelIds).size).toBe(modelIds.length);
   });
 
@@ -70,9 +64,9 @@ describe('hosted model catalog integrity', () => {
 const entry = (
   modelId: number,
   capabilities: HostedModelCatalogEntry['capabilities'],
-  ecosystemId = HOSTED_MODEL_CATALOG[0].ecosystemId
+  surface = HOSTED_MODEL_CATALOG[0].surface
 ): HostedModelCatalogEntry => ({
-  ecosystemId,
+  surface,
   name: `m${modelId}`,
   maker: 'maker',
   modelId,
@@ -118,7 +112,7 @@ describe('matchHostedModels', () => {
     expect(matchHostedModels([], catalog)).toEqual([]);
   });
 
-  it('projects the public item shape with the ecosystem key, not the id', () => {
+  it('projects the public item shape with the surface key', () => {
     expect(matchHostedModels(['transparent_background'])).toEqual([
       {
         key: 'Ming',
@@ -139,7 +133,7 @@ describe('matchHostedModels', () => {
 
   it('against the real catalog: ranks by both needs, then catalog order', () => {
     expect(ids(matchHostedModels(['legible_text', 'design_layout']))).toEqual([
-      2781889, 2872974, 2961930,
+      2872974, 2961930, 2516180,
     ]);
   });
 });

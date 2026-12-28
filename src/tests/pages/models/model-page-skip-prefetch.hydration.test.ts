@@ -271,6 +271,69 @@ const parse = (html: string) => {
 };
 const headMarkup = () => renderToStaticMarkup(createElement('head', null, head));
 
+/**
+ * Served at the bare `/models/<id>` (`modelBareUrlInPlace` renders it in place instead of
+ * redirecting), the mounted page pins the address bar to the canonical slug URL with the shown
+ * version — a shallow replace, so getServerSideProps does not run again — so copied links, shares
+ * and `location.pathname`-keyed page views use one URL per model. At the slug URL it does nothing.
+ */
+describe('model page: the address bar after mount', () => {
+  const SLUG_ROUTER = { ...m.router };
+  const CANONICAL = `/models/${F.MODEL_ID}/lantern-glow-portrait-lora?modelVersionId=${F.VERSION_IDS[0]}`;
+
+  afterEach(() => {
+    Object.assign(m.router, SLUG_ROUTER);
+  });
+
+  function routeTo(query: Record<string, unknown>, asPath: string) {
+    const replace = vi.fn(async () => true);
+    Object.assign(m.router, { query, asPath, replace });
+    return replace;
+  }
+
+  it.each([
+    ['the bare id', { id: String(F.MODEL_ID) }, `/models/${F.MODEL_ID}`],
+    [
+      'the bare id with the default version in the query',
+      { id: String(F.MODEL_ID), modelVersionId: String(F.VERSION_IDS[0]) },
+      `/models/${F.MODEL_ID}?modelVersionId=${F.VERSION_IDS[0]}`,
+    ],
+  ])('at %s: replaced once, shallowly, with the slug URL', async (_, query, asPath) => {
+    const replace = routeTo(query, asPath);
+    await hydrate({ deferredSsr: false });
+
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledWith(CANONICAL, undefined, { shallow: true });
+  });
+
+  it('INSTRUMENT CHECK: a version the model does not have is replaced with the shown one', async () => {
+    // The effect's original job, at the slug URL: proves the harness runs it at all, so the
+    // "never replaced" case below is not a harness that cannot observe a replace.
+    const replace = routeTo(
+      { id: String(F.MODEL_ID), slug: ['lantern-glow-portrait-lora'], modelVersionId: '1' },
+      `/models/${F.MODEL_ID}/lantern-glow-portrait-lora?modelVersionId=1`
+    );
+    await hydrate({ deferredSsr: false });
+
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledWith(CANONICAL, undefined, { shallow: true });
+  });
+
+  it('at the full slug URL with its version: never replaced', async () => {
+    const replace = routeTo(
+      {
+        id: String(F.MODEL_ID),
+        slug: ['lantern-glow-portrait-lora'],
+        modelVersionId: String(F.VERSION_IDS[0]),
+      },
+      CANONICAL
+    );
+    await hydrate({ deferredSsr: false });
+
+    expect(replace).not.toHaveBeenCalled();
+  });
+});
+
 describe('model page deferredSsr: server HTML → hydration → content', () => {
   it('INSTRUMENT CHECK: hydrating the shell with the full page IS reported as a mismatch', async () => {
     // The server rendered the shell; a client that does not defer renders the content at once.

@@ -12,6 +12,11 @@ import {
   isWithinSfwImageCeiling,
 } from '~/server/services/blocks/block-image-upload.logic';
 import { classifyGatedImageForViewer } from '~/server/services/blocks/block-gated-images.logic';
+import {
+  APP_RATING_EXCEEDED,
+  appPublishedRatingCeiling,
+  isWithinAppRating,
+} from '~/server/services/blocks/app-published-rating-ceiling';
 import { assertBlockWorkflowTaggedForApp } from '~/server/services/blocks/block-workflow-access';
 import { blockWorkflowOwnedByAppUser } from '~/server/services/blocks/block-workflows.service';
 import {
@@ -137,6 +142,9 @@ type ResolvedSourceImage =
 
 function badRequest(message: string): never {
   throw new TRPCError({ code: 'BAD_REQUEST', message });
+}
+function appRatingExceededMessage(): string {
+  return `${APP_RATING_EXCEEDED}: an image is rated above this app's content rating`;
 }
 function forbidden(message: string): never {
   throw new TRPCError({ code: 'FORBIDDEN', message });
@@ -543,7 +551,7 @@ export async function resolveOwnedWorkflowOutputs(input: {
  * allowlist).
  */
 export type OwnedWorkflowOutputSlot =
-  | { url: string; width: number | null; height: number | null }
+  | { url: string; width: number | null; height: number | null; nsfwLevel: number | null }
   | { restricted: true }
   | { pending: true }
   | { blocked: true }
@@ -552,7 +560,7 @@ export type OwnedWorkflowOutputSlot =
 /** True for a slot that carries media a block may use. */
 export function isUsableOutputSlot(
   slot: OwnedWorkflowOutputSlot
-): slot is { url: string; width: number | null; height: number | null } {
+): slot is Extract<OwnedWorkflowOutputSlot, { url: string }> {
   return slot !== null && 'url' in slot;
 }
 
@@ -610,6 +618,7 @@ export async function resolveAppPublishedImages(input: {
   imageIds: number[];
   userId: number;
   appId: string;
+  appBlockId: string;
   browsingLevel: number;
 }): Promise<
   Array<{
@@ -627,6 +636,7 @@ export async function resolveAppPublishedImages(input: {
     Array<{
       id: number;
       url: string;
+      type: string;
       nsfwLevel: number;
       ingestion: string;
       width: number | null;
@@ -642,7 +652,7 @@ export async function resolveAppPublishedImages(input: {
     }>
   >`
     SELECT
-      i."id", i."url", i."nsfwLevel", i."ingestion", i."width", i."height",
+      i."id", i."url", i."type", i."nsfwLevel", i."ingestion", i."width", i."height",
       i."needsReview", i."poi", i."minor", i."tosViolation", i."acceptableMinor", i."blockedFor",
       (i."metadata"->>(${BLOCK_PUBLISHED_APP_ID_META_KEY}::text) = ${input.appId}) AS "viaPublished"
     FROM "Image" i
@@ -658,6 +668,9 @@ export async function resolveAppPublishedImages(input: {
   `;
 
   const byId = new Map(rows.map((r) => [r.id, r]));
+  const appRatingCeiling = rows.some((r) => r.viaPublished === true)
+    ? await appPublishedRatingCeiling({ appId: input.appId, appBlockId: input.appBlockId })
+    : null;
   const out: Array<{
     imageId: number;
     url: string;
@@ -692,10 +705,25 @@ export async function resolveAppPublishedImages(input: {
     if (row.viaPublished !== true && !isWithinSfwImageCeiling(row.nsfwLevel)) {
       badRequest('an image is not available to post');
     }
+    // A Post is public: a published output goes no higher than its app's content rating.
+    if (
+      row.viaPublished === true &&
+      (appRatingCeiling === null || !isWithinAppRating(row.nsfwLevel, appRatingCeiling))
+    ) {
+      badRequest(appRatingExceededMessage());
+    }
     out.push({
       imageId: row.id,
-      // The raw storage key never leaves the server.
-      url: getEdgeUrl(row.url, { width: POST_PREVIEW_EDGE_WIDTH }),
+      // The raw storage key never leaves the server. A video previews as its still frame.
+      url:
+        row.type === 'video'
+          ? getEdgeUrl(row.url, {
+              width: POST_PREVIEW_EDGE_WIDTH,
+              type: 'image',
+              transcode: true,
+              anim: false,
+            })
+          : getEdgeUrl(row.url, { width: POST_PREVIEW_EDGE_WIDTH }),
       width: row.width,
       height: row.height,
       nsfwLevel: row.nsfwLevel,
@@ -737,6 +765,7 @@ export async function resolveBlockPostSources(input: {
   getWorkflow: (workflowId: string) => Promise<unknown>;
 }): Promise<ResolvedSourceImage[]> {
   const out: ResolvedSourceImage[] = [];
+  let appRatingCeiling: number | undefined;
   for (const source of input.sources) {
     if (source.kind === 'workflow') {
       const outputs = await resolveOwnedWorkflowOutputs({
@@ -826,6 +855,14 @@ export async function resolveBlockPostSources(input: {
           // regression against the behaviour before the slots were blanked.
           continue;
         }
+        // A Post is public: a workflow output goes no higher than its app's content rating.
+        appRatingCeiling ??= await appPublishedRatingCeiling({
+          appId: input.actor.appId,
+          appBlockId: input.actor.appBlockId,
+        });
+        if (!isWithinAppRating(o.nsfwLevel ?? 0, appRatingCeiling)) {
+          badRequest(appRatingExceededMessage());
+        }
         out.push({ kind: 'workflow', url: o.url, width: o.width, height: o.height });
       }
     } else {
@@ -833,6 +870,7 @@ export async function resolveBlockPostSources(input: {
         imageIds: source.imageIds,
         userId: input.actor.userId,
         appId: input.actor.appId,
+        appBlockId: input.actor.appBlockId,
         browsingLevel: input.actor.browsingLevel,
       });
       for (const img of images) out.push({ kind: 'published', ...img });

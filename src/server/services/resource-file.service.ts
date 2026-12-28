@@ -115,7 +115,11 @@ export async function resolveResourceFileForUser({
   // of an open-access, non-POI version. The gate is called without moderator
   // rights and the availability and POI checks below are the bridge's own,
   // because the gate also serves a viewer holding a Private-access grant.
-  const fileWhere: Prisma.ModelFileWhereInput = { modelVersionId, replacedAt: null };
+  const fileWhere: Prisma.ModelFileWhereInput = {
+    modelVersionId,
+    replacedAt: null,
+    deletedAt: null,
+  };
   if (!isOwner) fileWhere.visibility = ModelFileVisibility.Public;
   const candidates = await dbRead.modelFile.findMany({
     where: fileWhere,

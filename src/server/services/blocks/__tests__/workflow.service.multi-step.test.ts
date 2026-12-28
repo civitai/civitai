@@ -86,8 +86,8 @@ describe('snapshotFromWorkflow — kind:workflow', () => {
         status: 'succeeded',
         imageUrls: ['https://img/gen-0.png', 'https://img/gen-1.png'],
         outputs: [
-          { url: 'https://img/gen-0.png', nsfwLevel: 'pg' },
-          { url: 'https://img/gen-1.png', nsfwLevel: 'pg' },
+          { url: 'https://img/gen-0.png', nsfwLevel: 'pg', kind: 'image' },
+          { url: 'https://img/gen-1.png', nsfwLevel: 'pg', kind: 'image' },
         ],
       },
       {
@@ -95,7 +95,7 @@ describe('snapshotFromWorkflow — kind:workflow', () => {
         $type: 'imageUpscaler',
         status: 'succeeded',
         imageUrls: ['https://img/up.png'],
-        outputs: [{ url: 'https://img/up.png', nsfwLevel: 'pg' }],
+        outputs: [{ url: 'https://img/up.png', nsfwLevel: 'pg', kind: 'image' }],
         // Blobs removed; the rest forwarded.
         output: { scale: 2 },
       },
@@ -242,7 +242,7 @@ describe('snapshotFromWorkflow — kind:workflow', () => {
         $type: 'imageUpscaler',
         status: 'succeeded',
         imageUrls: ['https://img/child-0.png'],
-        outputs: [{ url: 'https://img/child-0.png', nsfwLevel: 'pg' }],
+        outputs: [{ url: 'https://img/child-0.png', nsfwLevel: 'pg', kind: 'image' }],
         output: {},
       },
       {
@@ -250,7 +250,7 @@ describe('snapshotFromWorkflow — kind:workflow', () => {
         $type: 'imageUpscaler',
         status: 'succeeded',
         imageUrls: ['https://img/child-1.png'],
-        outputs: [{ url: 'https://img/child-1.png', nsfwLevel: 'pg' }],
+        outputs: [{ url: 'https://img/child-1.png', nsfwLevel: 'pg', kind: 'image' }],
         output: {},
       },
     ]);
@@ -358,7 +358,7 @@ describe('snapshotFromWorkflow — kind:workflow', () => {
       status: 'succeeded',
       cost: { total: 64 },
       imageUrls: ['https://img/up.png'],
-      outputs: [{ url: 'https://img/up.png', nsfwLevel: 'pg' }],
+      outputs: [{ url: 'https://img/up.png', nsfwLevel: 'pg', kind: 'image' }],
       stepOutputs: [{ $type: 'imageUpscaler', output: { scale: 2 } }],
     });
   });

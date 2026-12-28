@@ -12,6 +12,23 @@ describe('retryAfterHeader', () => {
     expect(retryAfterHeader({ errors: [limited], paths: ['post.create'] })).toBe('900');
   });
 
+  it('is the longest retry for a batch whose every call was rate-limited', () => {
+    const sooner = new TRPCError({
+      code: 'TOO_MANY_REQUESTS',
+      message: 'x',
+      cause: { rateLimit: { retryAfterSeconds: 7, retryAt: '2030-02-03T04:05:13.000Z' } },
+    });
+    expect(retryAfterHeader({ errors: [sooner, limited], info: { calls: [{}, {}] } })).toBe('900');
+    expect(retryAfterHeader({ errors: [limited, sooner], paths: ['a.b', 'c.d'] })).toBe('900');
+  });
+
+  it('is absent for a batch with a call answered, or refused without retry meta', () => {
+    const bare = new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'x' });
+    expect(
+      retryAfterHeader({ errors: [limited, bare], info: { calls: [{}, {}] } })
+    ).toBeUndefined();
+  });
+
   it('is absent for a batch, an unknown call count, a 429 without meta, or another error', () => {
     expect(retryAfterHeader({ errors: [limited], info: { calls: [{}, {}] } })).toBeUndefined();
     expect(retryAfterHeader({ errors: [limited] })).toBeUndefined();

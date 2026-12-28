@@ -1,4 +1,5 @@
 import type { ImageMetaProps } from '~/server/schema/image.schema';
+import { stripNul } from '~/server/utils/jsonb-object';
 import { stripBlockProvenanceMetadata } from '~/shared/utils/block-provenance-metadata';
 import { calculateSizeInMegabytes } from '~/utils/json-helpers';
 import { getMetadata } from '~/utils/metadata';
@@ -44,8 +45,11 @@ export async function readEmbeddedImageMeta(
     if (calculateSizeInMegabytes(parsed) > MAX_EMBEDDED_META_MB) return undefined;
 
     // `imageMetaSchema` passes unknown keys through, and an A1111 `parameters` line becomes
-    // top-level keys, so a file can spell a provenance key here.
-    const meta = stripBlockProvenanceMetadata(parsed as Record<string, unknown>) as ImageMetaProps;
+    // top-level keys, so a file can spell a provenance key here. NULs go first: the audit must
+    // see the text `createImage` stores.
+    const meta = stripBlockProvenanceMetadata(
+      stripNul(parsed as Record<string, unknown>)
+    ) as ImageMetaProps;
 
     // SFW list: rows from this path are SFW-only.
     if (!auditMetaData(meta, false).success) return undefined;

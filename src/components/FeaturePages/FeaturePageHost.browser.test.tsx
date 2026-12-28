@@ -24,6 +24,7 @@ const deps = {
   editComment: vi.fn(),
   retractComment: vi.fn(),
   reportComment: vi.fn(),
+  comments: vi.fn(),
   navigate: vi.fn(),
 };
 

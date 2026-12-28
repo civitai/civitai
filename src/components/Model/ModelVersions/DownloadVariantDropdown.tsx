@@ -14,6 +14,7 @@ import { useDisclosure } from '@mantine/hooks';
 import { IconCategory, IconCheck, IconChevronDown, IconDownload } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 import { DownloadButton } from '~/components/Model/ModelVersions/DownloadButton';
+import { QuantizeEntryRow } from '~/components/QuantStudio/QuantizeEntryRow';
 import { VerifiedText } from '~/components/VerifiedText/VerifiedText';
 import { createModelFileDownloadUrl } from '~/server/common/model-helpers';
 import {
@@ -47,6 +48,8 @@ interface DownloadVariantDropdownProps {
   archived?: boolean;
   /** Base model is non-commercial and the viewer has no access: keep the lock, no purchase path. */
   notCommerciallyLocked?: boolean;
+  /** Adds the quantize line and the viewer's own quants under Download (`useQuantizable`). */
+  canQuantize?: boolean;
   onPurchase?: () => void;
   /**
    * Optional controlled selection. When `onSelectFileId` is provided the parent
@@ -69,6 +72,7 @@ export function DownloadVariantDropdown({
   isLoadingAccess,
   archived,
   notCommerciallyLocked,
+  canQuantize,
   onPurchase,
   selectedFileId: controlledFileId,
   onSelectFileId,
@@ -106,7 +110,6 @@ export function DownloadVariantDropdown({
     else setInternalFileId(fileId);
   };
   const activeFile = resolveActiveFile(modelFiles, selectedFileId, { metadata: userPreferences });
-
   // Calculate download URL
   const downloadUrl = activeFile
     ? createModelFileDownloadUrl({
@@ -145,7 +148,8 @@ export function DownloadVariantDropdown({
     );
   }
 
-  // If only one file, show the file summary above a full-width download button
+  const quantSection = canQuantize ? <QuantizeEntryRow versionId={versionId} /> : null;
+
   if (modelFiles.length === 1) {
     const file = modelFiles[0];
     return (
@@ -188,6 +192,7 @@ export function DownloadVariantDropdown({
             )}
           </DownloadButton>
         </Box>
+        {quantSection}
       </Box>
     );
   }
@@ -436,6 +441,7 @@ export function DownloadVariantDropdown({
           {notCommerciallyLocked ? NOT_AVAILABLE_FOR_DOWNLOAD : 'Download Selected'}
         </DownloadButton>
       </Box>
+      {quantSection}
     </Box>
   );
 }

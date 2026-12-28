@@ -1,0 +1,8 @@
+@import '../src/global.css';
+
+/* The build scopes every selector onto this tag, so the element is the embed's "page" and needs its
+ * own box. Background is the host's unless it sets --qs-host-background. */
+civitai-quant-studio {
+  display: block;
+  background-color: var(--qs-host-background, transparent);
+}

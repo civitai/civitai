@@ -8,6 +8,7 @@
 
 import { isEqual } from 'lodash-es';
 import { create } from 'zustand';
+import { withLegacyEcosystem } from '~/shared/form-graph/generation/base-model';
 
 /**
  * Keys that are never stored in a preset.
@@ -38,7 +39,7 @@ export function filterPresetValues(
     if (isComputed?.(key)) continue;
     out[key] = snapshot[key];
   }
-  return out;
+  return withLegacyEcosystem(out);
 }
 
 type ActivePreset = { id: number; name: string; userId: number; values: PresetValues };
@@ -49,7 +50,7 @@ type ActivePreset = { id: number; name: string; userId: number; values: PresetVa
  * in the generation tabs header). Populated by a hook inside the form.
  */
 type GraphBridge = {
-  ecosystem: string | null;
+  surface: string | null;
   getFilteredSnapshot: (() => PresetValues) | null;
 };
 
@@ -67,7 +68,7 @@ type State = {
   clearBridge: () => void;
 };
 
-const EMPTY_BRIDGE: GraphBridge = { ecosystem: null, getFilteredSnapshot: null };
+const EMPTY_BRIDGE: GraphBridge = { surface: null, getFilteredSnapshot: null };
 
 export const useGenerationPresetStore = create<State>((set) => ({
   activePresetId: null,

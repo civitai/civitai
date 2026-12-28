@@ -1,3 +1,5 @@
+import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@prisma/client';
 import * as z from 'zod';
@@ -50,7 +52,7 @@ export type PublicComicsCtx = Pick<
   Context,
   'user' | 'apiKeyId' | 'apiKeyType' | 'subject' | 'tokenScope'
 > & {
-  features: Pick<Context['features'], 'isGreen'>;
+  features: Pick<Context['features'], 'isGreen'> & { generationDataRequiresLogin?: boolean };
 };
 
 // ALL comic counters come from `ComicProjectMetric` — a Postgres rollup
@@ -582,13 +584,21 @@ export async function getPublicComicProjects({
     const readyPanelCount = p.chapters.reduce((sum, ch) => sum + ch._count.panels, 0);
     const chapterCount = p.chapters.length;
     const moderator = actsAsModerator(ctx);
+    const asOwner = isSessionOrFullUserKey(ctx);
     const { coverImage: servableCover } = withServableCover(
       p,
       'coverImage',
       ctx.user?.id,
-      moderator
+      moderator,
+      asOwner
     );
-    const { heroImage: servableHero } = withServableCover(p, 'heroImage', ctx.user?.id, moderator);
+    const { heroImage: servableHero } = withServableCover(
+      p,
+      'heroImage',
+      ctx.user?.id,
+      moderator,
+      asOwner
+    );
     const rawThumbnailUrl =
       servableCover?.url ??
       p.chapters.flatMap((ch) => ch.panels).find((panel) => panel.imageUrl)?.imageUrl ??
@@ -814,6 +824,10 @@ export async function getPublicComicForReader({
     }
   }
 
+  const promptWithheld = generationDataSignInRequired({
+    signedIn: !!ctx.user,
+    features: ctx.features,
+  });
   const chapters = filteredChapters.map((ch) => {
     const isEa =
       ch.availability === Availability.EarlyAccess &&
@@ -837,12 +851,21 @@ export async function getPublicComicForReader({
       earlyAccessConfig: eaConfig,
       earlyAccessEndsAt: ch.earlyAccessEndsAt,
       panelCount: ch.panels.length,
-      // Strip panels server-side for locked EA chapters (security)
-      panels: isLocked ? [] : ch.panels,
+      // Strip panels server-side for locked EA chapters (security).
+      panels: isLocked
+        ? []
+        : promptWithheld
+        ? ch.panels.map((panel) => ({ ...panel, prompt: '' }))
+        : ch.panels,
     };
   });
 
-  withholdRestrictedPanelImages(chapters, ctx.user?.id, actsAsModerator(ctx));
+  withholdRestrictedPanelImages(
+    chapters,
+    ctx.user?.id,
+    actsAsModerator(ctx),
+    isSessionOrFullUserKey(ctx)
+  );
   // On green, strip imageUrl from NSFW panels so they appear blocked.
   if (ctx.features.isGreen) {
     stripNsfwPanelImages(chapters, !!ctx.user);
@@ -855,9 +878,16 @@ export async function getPublicComicForReader({
     project,
     'coverImage',
     ctx.user?.id,
-    actsAsModerator(ctx)
+    actsAsModerator(ctx),
+    isSessionOrFullUserKey(ctx)
   );
-  const { heroImage } = withServableCover(project, 'heroImage', ctx.user?.id, actsAsModerator(ctx));
+  const { heroImage } = withServableCover(
+    project,
+    'heroImage',
+    ctx.user?.id,
+    actsAsModerator(ctx),
+    isSessionOrFullUserKey(ctx)
+  );
 
   return {
     id: project.id,

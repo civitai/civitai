@@ -48,7 +48,10 @@ import {
 } from '@civitai/shared/memorial';
 import { recordModActivity } from './mod-activity';
 import { recordUserActivity } from './user-activity';
-import { responseMayHaveLanded, restErrorReason } from './rest-error-reason';
+import { responseMayHaveLanded } from './rest-error-reason';
+import { INTERNAL_URL_UNSET, postJson, writeFailureError, type JsonResult } from './main-app-post';
+
+export type { JsonResult };
 import { invalidateUserSessions } from './sessions';
 import { songIds } from './songs';
 import { PROFILE_FIELD_KEYS, alwaysRemovesMedia, type ProfileField } from '$lib/enforcement';
@@ -75,9 +78,6 @@ export type ActionResult =
       /** A minor revert undid the automation; the model stays minor. */ keptMinor?: true;
     }
   | { ok: false; error: string; retryAfterSeconds?: number };
-
-const INTERNAL_URL_UNSET =
-  'The main app is unreachable from here: CIVITAI_INTERNAL_URL is not set.';
 
 /** Main-app endpoints authenticated by `WEBHOOK_TOKEN` in the query string. The token must never reach
  *  the client, so every one of these is called from a form action, never proxied. */
@@ -106,157 +106,6 @@ async function callMainApp(
 }
 
 /**
- * A failure reports facts rather than a verdict, because only the caller knows whether its own
- * action was mutating and therefore what a lost response means.
- *
- * 🔴 `requestNeverSent` is deliberately NOT the negation of "we got an error". `fetch` rejects with
- * the same `TypeError: fetch failed` whether nothing was listening (`cause.code ECONNREFUSED`) or
- * the socket died mid-request after the server had already acted (`UND_ERR_SOCKET`) — name and
- * message are identical and only `cause.code` separates them. So after a send this is true ONLY for
- * the codes that prove the request never left, and false for everything else including an abort. Getting that
- * default backwards tells an operator a completed, irreversible action failed.
- *
- * `status` is the response status when the far side answered at all — an intermediary's 504 is a
- * lost response, not a refusal, and the caller needs to see it to say so.
- */
-export type JsonResult =
-  | { ok: true; body: Record<string, unknown> }
-  | {
-      ok: false;
-      error: string;
-      requestNeverSent?: boolean;
-      /** No session to forward — no cookie, or no request in scope; the request was never sent. */
-      noSession?: true;
-      status?: number;
-      /** The recovered text alone, without the action label, so a caller that overrides the message
-       *  can still carry what the far side said. */
-      reason?: string;
-      /** A rate-limit refusal's `Retry-After`: the request was refused before the endpoint acted, so
-       *  it is safe to send again once this has passed. */
-      retryAfterSeconds?: number;
-    };
-
-/** The refusal an endpoint wrote for the operator. A rate limit also carries how long is left, which
- *  is the difference between "try later" and a moderator retrying immediately.
- *
- *  The body-shape rule lives in `./rest-error-reason` because the main app emits TWO envelopes and
- *  reading only one drops the reason — see that file. It is kept import-free so the main app's suite
- *  can drive the real emitter into this real reader in one process. */
-async function readError(res: Response): Promise<string | null> {
-  return restErrorReason(await res.json().catch(() => null), res.status);
-}
-
-/** The one JSON poster. Two auth schemes because the endpoint families disagree, not because the
- *  callers do — everything else about them was identical and drifted independently. */
-async function postJson(opts: {
-  path: string;
-  /** Sent as the JSON body, or as the query string when `method` is `GET`. */
-  body: Record<string, unknown>;
-  /** Always sent in the query string, for endpoints that read their input from it. */
-  query?: Record<string, string>;
-  method?: 'GET' | 'POST';
-  label: string;
-  auth: 'webhook' | 'session';
-  timeoutMs: number;
-  /** `'session'` only: forward this cookie instead of the current request's. */
-  cookie?: string;
-}): Promise<JsonResult> {
-  const base = tryCivitaiInternalUrl();
-  if (base === null) return { ok: false, error: INTERNAL_URL_UNSET, requestNeverSent: true };
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  let url = `${base}${opts.path}`;
-
-  if (opts.auth === 'session') {
-    // Throws when there is no request in scope (a job, a script). That is a programming error rather
-    // than a runtime condition, but it must not surface to the operator as a bare 500.
-    let cookie: string | null;
-    if (opts.cookie !== undefined) cookie = opts.cookie;
-    else
-      try {
-        cookie = getRequestEvent().request.headers.get('cookie');
-      } catch {
-        return {
-          ok: false,
-          error: `${opts.label} must be called while handling a request.`,
-          requestNeverSent: true,
-          noSession: true,
-        };
-      }
-    if (!cookie)
-      return {
-        ok: false,
-        error: `${opts.label} failed: no session to forward.`,
-        requestNeverSent: true,
-        noSession: true,
-      };
-    headers.cookie = cookie;
-  } else {
-    const token = env.WEBHOOK_TOKEN;
-    if (!token)
-      return { ok: false, error: 'WEBHOOK_TOKEN is not configured.', requestNeverSent: true };
-    url += `?token=${encodeURIComponent(token)}`;
-  }
-
-  if (opts.query)
-    url += `${url.includes('?') ? '&' : '?'}${new URLSearchParams(opts.query).toString()}`;
-
-  const isGet = opts.method === 'GET';
-  if (isGet) {
-    const query = new URLSearchParams(
-      Object.entries(opts.body)
-        .filter(([, v]) => v !== undefined)
-        .map(([k, v]) => [k, String(v)])
-    ).toString();
-    if (query) url += `${url.includes('?') ? '&' : '?'}${query}`;
-  }
-
-  try {
-    const res = await mainAppHostFetch(url, {
-      method: isGet ? 'GET' : 'POST',
-      headers,
-      ...(isGet ? {} : { body: JSON.stringify(opts.body) }),
-      signal: AbortSignal.timeout(opts.timeoutMs),
-    });
-    if (!res.ok) {
-      // The endpoint writes its refusal FOR a human — which permission is missing, how long the rate
-      // limit has left. Reducing that to a status code is what makes a moderator retry the same
-      // forbidden action, or re-login against a 403 that re-logging in cannot fix.
-      const reason = await readError(res);
-      const retryAfter = res.status === 429 ? Number(res.headers.get('retry-after')) : NaN;
-      const retryAfterSeconds = retryAfter > 0 ? retryAfter : undefined;
-      // Recovered = the body parsed as the envelope this app reads. It is NOT proof the app wrote it.
-      if (reason)
-        return {
-          ok: false,
-          error: `${opts.label}: ${reason}`,
-          status: res.status,
-          reason,
-          retryAfterSeconds,
-        };
-      return {
-        ok: false,
-        error: `${opts.label} returned ${res.status}.`,
-        status: res.status,
-        retryAfterSeconds,
-      };
-    }
-    return {
-      ok: true,
-      body: ((await res.json().catch(() => ({}))) ?? {}) as Record<string, unknown>,
-    };
-  } catch (e) {
-    console.error(`[user-actions] ${opts.label} failed`, e);
-    // Fails SAFE: anything not on this list is treated as possibly-delivered. An abort
-    // (`TimeoutError`) and a mid-flight socket death both land here and both mean the far side may
-    // have acted.
-    const code = (e as { cause?: { code?: string } } | null)?.cause?.code;
-    const requestNeverSent =
-      code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN';
-    return { ok: false, error: `${opts.label} failed.`, requestNeverSent };
-  }
-}
-
-/**
  * Every `/api/mod/*` route the spoke calls through `callModEndpoint`. A bare string would make a
  * typo a 404 that reads as a failed action; this makes it a compile error. Replaced by the
  * generated client when that lands.
@@ -269,17 +118,19 @@ export type ModEndpoint =
   | 'version-showcase/remove'
   | 'comment/bulk-delete'
   | 'comment/remove-as-tos'
-  | 'comment/fp-visibility'
   | 'comment/restore-from-tos'
+  | 'comment/set-hidden'
   | 'cosmetic/holdings-removed'
   | 'feedback/ticket-bug'
   | 'cosmetic/refund-box-purchase'
+  | 'cosmetic/refund-purchase'
   | 'messages/claim'
   | 'messages/release'
   | 'creator-services/resolve-dispute'
   | 'creator-services/review-report'
   | 'csam/training-data-report'
   | 'image/report-csam'
+  | 'image/rerate-song'
   | 'image/tag-vote'
   | 'membership-gift/comp'
   | 'model/resolve-restricted-nsfw-verdict'
@@ -314,6 +165,7 @@ export type ModEndpoint =
   | 'text-scan'
   | 'text-scan/csam-hold/refer'
   | 'text-scan/csam-hold/mark-reported'
+  | 'text-scan/csam-hold/reverse'
   | 'text-scan/csam-hold/set-report-choice'
   | 'text-scan/csam-hold/resolve'
   | 'text-scan/model-rules-hold/resolve'
@@ -503,19 +355,23 @@ const countOf = (body: Record<string, unknown>, keys: string[]) =>
 // The main app's bulk comment and review endpoints reject more than 500 ids in one call.
 const MOD_ENDPOINT_ID_BATCH = 500;
 
-// BULK COMMENT ACTIONS (Retool's DeleteComments / ToSComments), by CommentV3 id.
+export type CommentBulkAction = 'bulkDelete' | 'removeAsTos' | 'restoreFromTos' | 'hide' | 'unhide';
+
+// BULK COMMENT ACTIONS (Retool's DeleteComments / ToSComments, plus hide/unhide), by CommentV3 id.
 export async function bulkCommentAction(input: {
-  action: 'bulkDelete' | 'removeAsTos' | 'restoreFromTos';
+  action: CommentBulkAction;
   commentIds: number[];
   userId: number;
   moderatorId: number;
-}): Promise<ActionResult & { affected?: number; heldIds?: number[] }> {
+}): Promise<ActionResult & { affected?: number }> {
   if (!input.commentIds.length) return { ok: false, error: 'Select at least one comment.' };
 
   const ENDPOINTS = {
     bulkDelete: ['comment/bulk-delete', 'Comment delete'],
     removeAsTos: ['comment/remove-as-tos', 'Comment ToS'],
     restoreFromTos: ['comment/restore-from-tos', 'Comment ToS restore'],
+    hide: ['comment/set-hidden', 'Comment hide'],
+    unhide: ['comment/set-hidden', 'Comment unhide'],
   } as const;
   const [path, label] = ENDPOINTS[input.action];
 
@@ -534,49 +390,43 @@ export async function bulkCommentAction(input: {
 
   let affected = 0;
   let failed = 0;
-  const heldIds: number[] = [];
   for (let i = 0; i < input.commentIds.length; i += MOD_ENDPOINT_ID_BATCH) {
     const commentIds = input.commentIds.slice(i, i + MOD_ENDPOINT_ID_BATCH);
-    const result = await callModEndpoint(path, { commentIds }, label);
+    const hidden =
+      input.action === 'hide'
+        ? { hidden: true }
+        : input.action === 'unhide'
+        ? { hidden: false }
+        : {};
+    const result = await callModEndpoint(path, { commentIds, ...hidden }, label);
     if (!result.ok) {
       if (!affected) return result;
       await logAction(`comments:${input.action}:${affected}`, input.userId, input.moderatorId);
-      const hidden = failed ? ` ${failed} more could not be restored and stay hidden.` : '';
+      const stuck = failed ? ` ${failed} more could not be restored and stay hidden.` : '';
       return {
         ok: false,
-        error: `${affected} of ${input.commentIds.length} went through,${hidden} then: ${result.error} Reload.`,
+        error: `${affected} of ${input.commentIds.length} went through,${stuck} then: ${result.error} Reload.`,
       };
     }
-    // `bulkDelete` answers `{ deleted }`; the ToS pair answer `{ comments: { count, failed? } }`.
+    // `bulkDelete` answers `{ deleted }`; the others answer `{ comments: { count, failed? } }`.
     const section = result.body.comments;
     const tos = section && typeof section === 'object' ? (section as Record<string, unknown>) : {};
     affected +=
       input.action === 'bulkDelete' ? countOf(result.body, ['deleted']) : countOf(tos, ['count']);
     failed += input.action === 'restoreFromTos' ? countOf(tos, ['failed']) : 0;
-    // Feature Pages comments the restore never shows again: they stay removed. The endpoint counts
-    // them only, so their ids are read back.
-    if (input.action === 'restoreFromTos' && countOf(tos, ['held']))
-      heldIds.push(
-        ...(
-          await dbWrite
-            .selectFrom('CommentV3')
-            .select('id')
-            .where('id', 'in', commentIds)
-            .where(sql<boolean>`"entityType"::text = 'featurePage'`)
-            .where('tosViolation', '=', true)
-            .where('deletedAt', 'is', null)
-            .execute()
-        ).map((r) => r.id)
-      );
   }
 
   // Reporting success on zero would write a ModActivity row attributing a deletion that did not happen.
-  if (affected === 0 && failed === 0 && !heldIds.length)
+  if (affected === 0 && failed === 0)
     return {
       ok: false,
       error:
         input.action === 'restoreFromTos'
           ? 'Nothing changed — those comments may not be flagged. Reload.'
+          : input.action === 'hide' || input.action === 'unhide'
+          ? `Nothing changed — those comments may already be ${
+              input.action === 'hide' ? 'hidden' : 'shown'
+            }. Reload.`
           : 'Nothing changed — those comments may already be gone. Reload.',
     };
 
@@ -587,8 +437,7 @@ export async function bulkCommentAction(input: {
       ok: false,
       error: `${failed} could not be restored and stay hidden. Restored ${affected}.`,
     };
-  // Both endpoints count rows they actually wrote, so a short count is real.
-  return heldIds.length ? { ok: true, affected, heldIds } : { ok: true, affected };
+  return { ok: true, affected };
 }
 
 // BULK REVIEW ACTIONS (Retool's DeleteReview / ExcludeOrIncludeReview).
@@ -1246,18 +1095,21 @@ export async function setRewardsEligibility(input: {
 // anything not bought from the shop, so that statement was one mistyped key away from deleting every
 // claimed cosmetic on the site. Scoped by userId here, and to the specific purchase.
 //
-// The Buzz is NOT returned automatically — Retool did not do it either, and a refund whose amount is
-// decided here rather than by the moderator is the wrong default for a money path. Use the Buzz panel.
+// A single cosmetic and a creator's box are refunded by the main app, which returns the Buzz from the
+// purchase's own ledger. A creator's box always reverses the creator's payout; a single cosmetic only
+// with `clawback`, otherwise Civitai pays. A pack and a platform box are taken back here, and their
+// Buzz is returned by hand in the Buzz panel.
 export async function refundShopPurchase(input: {
   userId: number;
   buzzTransactionId: string;
+  clawback: boolean;
   moderatorId: number;
 }): Promise<ActionResult> {
   const purchase = await dbWrite
     .selectFrom('UserCosmeticShopPurchases as p')
     .innerJoin('CosmeticShopItem as csi', 'csi.id', 'p.shopItemId')
     .leftJoin('ItemDefinition as d', 'd.id', 'csi.itemDefinitionId')
-    .select(['p.refunded', 'p.meta', 'csi.itemDefinitionId', 'd.sellerId'])
+    .select(['p.refunded', 'p.meta', 'csi.cosmeticId', 'csi.itemDefinitionId', 'd.sellerId'])
     .where('p.buzzTransactionId', '=', input.buzzTransactionId)
     .where('p.userId', '=', input.userId)
     .executeTakeFirst();
@@ -1271,6 +1123,26 @@ export async function refundShopPurchase(input: {
       'cosmetic/refund-box-purchase',
       { userId: input.userId, buzzTransactionId: input.buzzTransactionId },
       'Mystery box refund'
+    );
+    if (!result.ok) return result;
+    await logAction('shopRefund', input.userId, input.moderatorId);
+    return result.body.payoutFailures
+      ? {
+          ok: true,
+          warning:
+            "The buyer's Buzz is back, but the creator's payout was not reversed. Reverse it in the Buzz panel.",
+        }
+      : { ok: true };
+  }
+  if (purchase.cosmeticId != null) {
+    const result = await callModEndpoint(
+      'cosmetic/refund-purchase',
+      {
+        userId: input.userId,
+        buzzTransactionId: input.buzzTransactionId,
+        clawback: input.clawback,
+      },
+      'Cosmetic refund'
     );
     if (!result.ok) return result;
     await logAction('shopRefund', input.userId, input.moderatorId);
@@ -1434,8 +1306,8 @@ async function refreshRemovedHoldings(removed: RemovedHolding[], done: string) {
 }
 
 /**
- * The cosmetics a shelf purchase granted, all under its transaction id as `claimKey`: its one cosmetic,
- * or a pack's components. A pack member the buyer already owned was never granted, so has no such row.
+ * The cosmetics a pack purchase granted, all under its transaction id as `claimKey`. A pack member the
+ * buyer already owned was never granted, so has no such row.
  * Correct only while nothing else grants under a purchase's id.
  */
 function takeBackCosmetics(trx: Transaction<DB>, { userId, buzzTransactionId }: RefundTarget) {
@@ -1852,6 +1724,7 @@ export async function setImageFlag(input: {
         flag: input.flag,
         value: String(input.value),
         csamReview: String(input.csamReview),
+        moderatorId: String(input.moderatorId),
         ids: chunk.join(','),
       },
       label: 'Image flag update',
@@ -1865,18 +1738,20 @@ export async function setImageFlag(input: {
             error: `${result.error} ${applied} images were already updated — reload.`,
           }
         : { ok: false, error: result.error };
-    // Per chunk, so a later chunk's refusal leaves no unrecorded updates.
+    // Per chunk, so a later chunk's refusal leaves no unrecorded updates. The main app logs each row
+    // in the statement that writes the flag; a main app from before `logged` existed leaves it to us.
     const written = writtenIdsOf(chunk, result.body, 'updated');
-    await Promise.all(
-      written.map((id) =>
-        recordModActivity({
-          userId: input.moderatorId,
-          entityType: 'image',
-          entityId: id,
-          activity: `${input.flag}:${input.value}`,
-        })
-      )
-    );
+    if (result.body.logged !== true)
+      await Promise.all(
+        written.map((id) =>
+          recordModActivity({
+            userId: input.moderatorId,
+            entityType: 'image',
+            entityId: id,
+            activity: `${input.flag}:${input.value}`,
+          })
+        )
+      );
     applied += written.length;
   }
   if (applied === 0)
@@ -1948,20 +1823,6 @@ const MAY_HAVE_COMPLETED =
  */
 const MINT_MAY_HAVE_COMPLETED =
   'Could not confirm the code was minted. Wait a minute, then check this account’s code list before minting again.';
-
-/**
- * Operator-facing error for a failed non-idempotent write. A lost response (5xx, 408, or no answer after
- * the request left) may have written, and a blind retry writes twice, so it gets `mayHaveCompleted`.
- */
-function writeFailureError(
-  result: Extract<JsonResult, { ok: false }>,
-  mayHaveCompleted: string
-): string {
-  if (result.status !== undefined && (result.status >= 500 || result.status === 408))
-    return mayHaveCompleted;
-  if (result.status !== undefined || result.requestNeverSent) return result.error;
-  return mayHaveCompleted;
-}
 
 // COMP GIFT (a membership gift nobody pays for). The endpoint writes the ModActivity row in the same
 // transaction as the gift, and its daily cap counts those rows, so no `logAction` here.

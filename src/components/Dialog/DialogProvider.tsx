@@ -8,7 +8,7 @@ import React, {
   useState,
 } from 'react';
 import type { Dialog } from '~/components/Dialog/dialogStore';
-import { DialogIdContext, useDialogId } from '~/components/Dialog/dialogId';
+import { CLOSING_DIALOG_ID, DialogIdContext, useDialogId } from '~/components/Dialog/dialogId';
 import { dialogStore, useDialogStore, useIsTopDialog } from '~/components/Dialog/dialogStore';
 import { useHistoryLayer } from '~/hooks/useHistoryLayer';
 import { useMobileGeneratorStore } from '~/store/mobile-generator.store';
@@ -108,7 +108,7 @@ const DialogProviderInner = memo(function DialogProviderInner({
         'aria-hidden': closing ? true : undefined,
       }}
     >
-      <DialogIdContext.Provider value={dialog.id}>
+      <DialogIdContext.Provider value={closing ? CLOSING_DIALOG_ID : dialog.id}>
         {/* `openDialog` opens a React.lazy component; it renders once its module loads. */}
         <Suspense fallback={null}>
           <Dialog {...dialog.props} />
@@ -122,11 +122,12 @@ export const DialogProvider = () => {
   const dialogs = useDialogStore((state) => state.dialogs);
   const closing = useDialogStore((state) => state.closing);
   // One keyed list, so a dialog keeps its state (and its Modal its transition) as it moves from
-  // open to closing.
+  // open to closing. In opening order, so closing one never moves another's DOM node: a moved node
+  // loses its scroll position.
   const entries = [
     ...closing.map((dialog) => ({ dialog, index: 0, closing: true })),
     ...dialogs.map((dialog, index) => ({ dialog, index, closing: false })),
-  ];
+  ].sort((a, b) => (a.dialog.instance ?? 0) - (b.dialog.instance ?? 0));
   return (
     <>
       {entries.map(({ dialog, index, closing }) => (

@@ -77,19 +77,23 @@ export function getUserSettings(db: Kysely<DB>, userId: number) {
     .executeTakeFirst();
 }
 
-/** The owner's posts on these versions, `id asc`. No statement for an empty id list. */
+/**
+ * The owner's posts on these versions, `id asc`. No statement for an empty id list.
+ * `publishedOnly` keeps only posts whose `publishedAt` is now or earlier: a NULL `publishedAt`
+ * never compares true, so unpublished posts drop out along with ones scheduled for later.
+ */
 export async function listModelPagePosts(
   db: Kysely<DB>,
-  input: { modelVersionIds: number[]; userId: number }
+  input: { modelVersionIds: number[]; userId: number; publishedOnly?: boolean }
 ) {
   if (!input.modelVersionIds.length) return [];
-  return db
+  let query = db
     .selectFrom('Post')
     .select(['Post.id', 'Post.modelVersionId'])
     .where('Post.modelVersionId', 'in', input.modelVersionIds)
-    .where('Post.userId', '=', input.userId)
-    .orderBy('Post.id', 'asc')
-    .execute();
+    .where('Post.userId', '=', input.userId);
+  if (input.publishedOnly) query = query.where('Post.publishedAt', '<=', sql<Date>`now()`);
+  return query.orderBy('Post.id', 'asc').execute();
 }
 
 /** One placer's pending placements on one target, oldest first, at most `limit`. */

@@ -21,7 +21,7 @@ const notification = (type: string, details: Record<string, unknown>) => ({
 const run = async (rows: ReturnType<typeof notification>[], db: never) =>
   articleDetailFetcher.fetcher(
     rows.filter((n) => articleDetailFetcher.types.includes(n.type)),
-    { db, showSfwFace: true }
+    { db, site: 'com', showSfwFace: true }
   );
 
 describe('article detail fetcher on mention notifications', () => {

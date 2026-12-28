@@ -159,6 +159,14 @@ describe('a card video embed', () => {
     expect(element.muted).toBe(true);
   });
 
+  test("mounting a silent preview does not save zero as the viewer's volume", async () => {
+    renderCard();
+    await videoElement();
+
+    // A saved 0 reads as "muted" to every player on the page, so a full-width embed beside it started silent.
+    expect(localStorage.getItem('global-volume')).not.toBe('0');
+  });
+
   test('a click on the silent preview turns its sound on at the saved volume', async () => {
     localStorage.setItem('global-volume', '0.3');
     renderCard();

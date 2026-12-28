@@ -120,6 +120,7 @@ export const baseHandler = withAxiom(async function handler(
 // the Bearer block-JWT (no cookies) remains the sole authz gate — mirrors
 // images.ts; see WithBlockScopeOpts.allowOpaqueOrigin.
 export default withBlockScope(baseHandler, {
+  admitDelegate: true,
   endpoint: 'workflows_poll',
   requiredScope: 'ai:write:budgeted',
   allowOpaqueOrigin: true,

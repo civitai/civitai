@@ -10,6 +10,7 @@ import { RoutedDialogLink, triggerRoutedDialog } from '~/components/Dialog/Route
 import { DurationBadge } from '~/components/DurationBadge/DurationBadge';
 import { JudgeScoreBadge } from '~/components/Image/JudgeScoreBadge/JudgeScoreBadge';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
+import { WithheldMedia } from '~/components/EdgeMedia/WithheldMedia';
 import { getSkipValue } from '~/components/EdgeMedia/EdgeMedia.util';
 import { ImageContextMenu } from '~/components/Image/ContextMenu/ImageContextMenu';
 import { OnsiteIndicator } from '~/components/Image/Indicators/OnsiteIndicator';
@@ -39,6 +40,9 @@ import { CollectionItemStatus, ImageIngestionStatus, MediaType } from '~/shared/
 import { RemixMenu, isRemixMenuVisible } from '~/components/Image/Remix/RemixMenu';
 import { MoreLikeThisButton } from '~/components/Image/MoreLikeThisButton';
 import { REMIX_FRAME } from '~/components/RemixGallery/remix-card-state';
+import { useTreeCard } from '~/components/Events/TreeFarm/TreeCardBatchProvider';
+import { TreeCardFooter } from '~/components/Events/TreeFarm/TreeCardFooter';
+import { TREE_CARD_FRAME } from '~/shared/constants/treefarm2026.constants';
 import { useRemixCardData } from '~/components/RemixGallery/use-remix-card-data';
 import { RemixedCardFlyout } from '~/components/RemixGallery/RemixedCardFlyout';
 import { tourClickThroughZIndex } from '~/shared/constants/app-layout.constants';
@@ -47,6 +51,7 @@ import { useTourContext } from '~/components/Tours/ToursProvider';
 import { BlockedReason } from '~/server/common/enums';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { RetractedMedia } from '~/components/RetractedMedia/RetractedMedia';
+import { isOwnScanFailure, ScanFailedBadge } from '~/components/Image/Infinite/OwnScanFailures';
 import { useRetractedMedia } from '~/components/RetractedMedia/retracted-media';
 import { useStorylineForPost } from '~/components/Storyline/StorylineBatchProvider';
 import { StorylinePill } from '~/components/Storyline/StorylinePill';
@@ -58,7 +63,7 @@ import {
 import { isImageShownBlocked } from '~/shared/utils/image-blocked';
 import classes from './ImagesCard.module.scss';
 
-// Only feeds with songs, behind the music flag, load the Song Card and the player store it uses.
+// Only feeds with songs load the Song Card and the player store it uses.
 const SongCard = dynamic(() => import('~/components/Music/SongCard').then((m) => m.SongCard));
 
 function getDialogState<T extends { id?: number }>(imageId: number, images: T[] = []) {
@@ -72,17 +77,18 @@ export function ImagesCard({
   data,
   height,
   width,
+  priority,
 }: {
   data: ImagesInfiniteModel;
   height: number;
   width?: number;
+  /** In the feed's first row: its image loads at once rather than lazily. See `EdgeMedia`. */
+  priority?: boolean;
 }) {
-  const features = useFeatureFlags();
-  if (features.music && data.type === MediaType.audio)
-    return <SongCard data={data} height={height} />;
+  if (data.type === MediaType.audio) return <SongCard data={data} height={height} />;
   return (
     <HatTurfCardProvider>
-      <ImagesCardContent data={data} height={height} width={width} />
+      <ImagesCardContent data={data} height={height} width={width} priority={priority} />
     </HatTurfCardProvider>
   );
 }
@@ -91,10 +97,12 @@ function ImagesCardContent({
   data,
   height,
   width,
+  priority,
 }: {
   data: ImagesInfiniteModel;
   height: number;
   width?: number;
+  priority?: boolean;
 }) {
   const { getImages, ...contextProps } = useImagesContext();
   const features = useFeatureFlags();
@@ -105,14 +113,24 @@ function ImagesCardContent({
   const storyline = useStorylineForPost(image.postId);
 
   const isBlocked = isImageShownBlocked(image);
-  const isPending = image.ingestion === ImageIngestionStatus.Pending;
+  // A Rescan is a scan in flight too: the owner's rescan of a failed upload leaves the row there.
+  const isPending =
+    image.ingestion === ImageIngestionStatus.Pending ||
+    image.ingestion === ImageIngestionStatus.Rescan;
   const isScanned = image.ingestion === ImageIngestionStatus.Scanned;
   const isModerator = currentUser?.isModerator;
+  const ownScanFailure = isOwnScanFailure(image, currentUser?.id);
   const {
     src: retractedSrc,
+    cdnFailed,
     onCdnError,
     mediaRef,
-  } = useRetractedMedia(image, features.modRetractedMedia ? currentUser : null);
+  } = useRetractedMedia(image, features.modRetractedMedia ? currentUser : null, {
+    watchCdn: ownScanFailure && image.type === MediaType.image,
+  });
+  // Only an image's load error counts as a missing file; a video's usually means a timeout or
+  // refusal, and its file is still stored.
+  const uploadMissing = ownScanFailure && image.type === MediaType.image && cdnFailed;
 
   const tags = useMemo(() => {
     if (!image.tags) return undefined;
@@ -143,7 +161,9 @@ function ImagesCardContent({
   // The hook is called first and unconditionally — inside the `??` it sits after
   // a short-circuit, which is a conditional hook call.
   const remix = useRemixCardData(image.id);
-  const cosmetic = image.cosmetic?.data ?? (remix.any ? REMIX_FRAME : undefined);
+  const tree = useTreeCard(image.id);
+  const cosmetic =
+    image.cosmetic?.data ?? (tree ? TREE_CARD_FRAME : remix.any ? REMIX_FRAME : undefined);
 
   const twCardStyle = useMemo(() => {
     return !cosmetic ? { height } : undefined;
@@ -167,54 +187,62 @@ function ImagesCardContent({
           {(safe) => (
             <>
               <div className="relative flex-1">
-                <RoutedDialogLink
-                  name="imageDetail"
-                  state={{ imageId: image.id, ...contextProps }}
-                  getState={() => ({
-                    imageId: image.id,
-                    images: getDialogState(image.id, getImages()),
-                    ...contextProps,
-                  })}
-                  className="absolute inset-0"
-                >
-                  {safe && retractedSrc ? (
-                    <RetractedMedia
-                      src={retractedSrc}
-                      type={image.type}
-                      alt={image.name ?? undefined}
-                      className={clsx(cardClasses.image, { ['opacity-30']: isBlocked })}
-                    />
-                  ) : safe ? (
-                    <EdgeMedia2
-                      metadata={image.metadata}
-                      src={image.url}
-                      thumbnailUrl={image.thumbnailUrl}
-                      className={clsx(cardClasses.image, { ['opacity-30']: isBlocked })}
-                      name={image.name ?? image.id.toString()}
-                      alt={image.name ?? undefined}
-                      skip={getSkipValue(image)}
-                      type={image.type}
-                      wrapperProps={{ className: 'flex-1 h-full' }}
-                      width={Math.max(450, width ?? 0)}
-                      hiDpi={features.hiDpiPreviews}
-                      sourceWidth={image.width}
-                      placeholder="empty"
-                      contain
-                      loading="lazy"
-                      imageId={image.id}
-                      onError={onCdnError}
-                      mediaRef={mediaRef}
-                      videoProps={{ onError: onCdnError }}
-                      // fadeIn
-                    />
-                  ) : (
-                    <MediaHash {...image} />
-                  )}
-                </RoutedDialogLink>
+                {safe && uploadMissing ? (
+                  // No detail link: its view would only show the same broken image.
+                  <div className="absolute inset-0">
+                    <WithheldMedia label="Couldn't load this file" />
+                  </div>
+                ) : (
+                  <RoutedDialogLink
+                    name="imageDetail"
+                    state={{ imageId: image.id, ...contextProps }}
+                    getState={() => ({
+                      imageId: image.id,
+                      images: getDialogState(image.id, getImages()),
+                      ...contextProps,
+                    })}
+                    className="absolute inset-0"
+                  >
+                    {safe && retractedSrc ? (
+                      <RetractedMedia
+                        src={retractedSrc}
+                        type={image.type}
+                        alt={image.name ?? undefined}
+                        className={clsx(cardClasses.image, { ['opacity-30']: isBlocked })}
+                      />
+                    ) : safe ? (
+                      <EdgeMedia2
+                        metadata={image.metadata}
+                        src={image.url}
+                        thumbnailUrl={image.thumbnailUrl}
+                        className={clsx(cardClasses.image, { ['opacity-30']: isBlocked })}
+                        name={image.name ?? image.id.toString()}
+                        alt={image.name ?? undefined}
+                        skip={getSkipValue(image)}
+                        type={image.type}
+                        wrapperProps={{ className: 'flex-1 h-full' }}
+                        width={Math.max(450, width ?? 0)}
+                        hiDpi={features.hiDpiPreviews}
+                        sourceWidth={image.width}
+                        placeholder="empty"
+                        contain
+                        loading="lazy"
+                        priority={priority}
+                        imageId={image.id}
+                        onError={onCdnError}
+                        mediaRef={mediaRef}
+                        videoProps={{ onError: onCdnError }}
+                        // fadeIn
+                      />
+                    ) : (
+                      <MediaHash {...image} />
+                    )}
+                  </RoutedDialogLink>
+                )}
                 {safe && features.stickerPlacement && (
                   <CardStickerOverlay
                     imageId={image.id}
-                    revealStickers={contextProps.revealStickers}
+                    revealStickers={contextProps.revealStickers || !!tree}
                   />
                 )}
                 {safe && <HatTurfLayer imageId={image.id} />}
@@ -229,6 +257,7 @@ function ImagesCardContent({
                   )}
                   {/* This row's chips take the Hat Turf badge's 24px so they read as one line. */}
                   <ImageGuard2.BlurToggle radius="xl" h={24} style={{ pointerEvents: 'auto' }} />
+                  {ownScanFailure && <ScanFailedBadge image={data} uploadMissing={uploadMissing} />}
                   {safe && storyline && (
                     <StorylinePill
                       title={storyline.title}
@@ -306,7 +335,7 @@ function ImagesCardContent({
                         </HoverActionButton>
                       </RemixMenu>
                     )}
-                    <MoreLikeThisButton image={image} />
+                    <MoreLikeThisButton image={image} withPreview />
                     {scheduled && (
                       <Tooltip label="Scheduled">
                         <ThemeIcon size={30} radius="xl" variant="filled" color="blue">
@@ -415,7 +444,8 @@ function ImagesCardContent({
                 )}
                 {onSite && <OnsiteIndicator isRemix={isRemix} />}
               </div>
-              {!contextProps.hideReactions && (
+              {!contextProps.hideReactions && tree && <TreeCardFooter tree={tree} width={width} />}
+              {!contextProps.hideReactions && !tree && (
                 <ImageReactions
                   width={width}
                   image={image}

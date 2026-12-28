@@ -146,6 +146,19 @@ describe('runImageSearch — `ids` forces the legacy database path', () => {
     expect(items.map((i) => i.id)).toEqual(GLOBAL_FEED);
   });
 
+  it('asks the database for Most Reactions when a legacy-path request says Hot', async () => {
+    for (const data of [{ ids: REQUESTED }, { imageId: REQUESTED[0] }, { modelId: 5 }]) {
+      legacySearch.mockClear();
+      await run({ ...data, sort: 'Hot' });
+      expect((legacySearch.mock.calls[0][0] as { sort?: string }).sort, JSON.stringify(data)).toBe(
+        'Most Reactions'
+      );
+    }
+    // The feed path keeps it: Hot is the feed's to answer or refuse.
+    await run({ modelId: 5, modelVersionId: 50, sort: 'Hot' });
+    expect(JSON.stringify(feedSearch.mock.calls[0])).toContain('"sort":"Hot"');
+  });
+
   it('INVARIANT: `imageId` alone still uses the legacy path', async () => {
     await run({ imageId: REQUESTED[0] });
     expect(legacySearch).toHaveBeenCalledTimes(1);

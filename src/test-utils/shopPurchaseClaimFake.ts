@@ -8,9 +8,15 @@ type ClaimRow = {
   amount: number;
   status: string;
   attempts: number;
+  createdAt?: Date;
 };
 type Where = { transactionId: string; status?: string; attempts?: number; amount?: number };
 type Data = { status?: string; attempts?: { increment: number } };
+type CountWhere = {
+  status?: { in: string[] };
+  createdAt?: { gte: Date };
+  transactionId?: { startsWith?: string; not?: string };
+};
 
 const matches = (row: ClaimRow | undefined, where: Where): row is ClaimRow =>
   !!row &&
@@ -59,7 +65,7 @@ export function shopPurchaseClaimFake() {
             clientVersion: 'test',
           });
         remember(data.transactionId);
-        const row = { attempts: 1, ...data };
+        const row = { attempts: 1, createdAt: new Date(), ...data };
         rows.set(data.transactionId, row);
         return { ...row };
       },
@@ -81,6 +87,16 @@ export function shopPurchaseClaimFake() {
         apply(row, data);
         return { count: 1 };
       },
+      // The daily allowance's count: a seeded row without `createdAt` was made today.
+      count: async ({ where }: { where: CountWhere }) =>
+        [...rows.values()].filter(
+          (row) =>
+            (!where.status || where.status.in.includes(row.status)) &&
+            (!where.createdAt || (row.createdAt ?? new Date()) >= where.createdAt.gte) &&
+            (!where.transactionId?.startsWith ||
+              row.transactionId.startsWith(where.transactionId.startsWith)) &&
+            row.transactionId !== where.transactionId?.not
+        ).length,
       deleteMany: async ({ where }: { where: Where }) => {
         if (!matches(rows.get(where.transactionId), where)) return { count: 0 };
         remember(where.transactionId);
@@ -126,6 +142,8 @@ export function installShopPurchaseClaimFake() {
     target.update,
     target.updateMany,
     target.deleteMany,
+    target.count,
+    dbMock.dbRead.cosmeticShopPurchaseClaim.count,
   ])
     fn.mockReset();
   target.create.mockImplementation(fake.delegate.create as never);
@@ -133,5 +151,7 @@ export function installShopPurchaseClaimFake() {
   target.update.mockImplementation(fake.delegate.update as never);
   target.updateMany.mockImplementation(fake.delegate.updateMany as never);
   target.deleteMany.mockImplementation(fake.delegate.deleteMany as never);
+  target.count.mockImplementation(fake.delegate.count as never);
+  dbMock.dbRead.cosmeticShopPurchaseClaim.count.mockImplementation(fake.delegate.count as never);
   return fake;
 }

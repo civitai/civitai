@@ -1,6 +1,7 @@
 import type { TagType } from '~/shared/utils/prisma/enums';
 import { useUpdateHiddenPreferences, useHiddenPreferencesData } from '~/hooks/hidden-preferences';
 import type { VotableTagModel } from '~/libs/tags';
+import { getIsPublicBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { trpc } from '~/utils/trpc';
 import produce from 'immer';
 import { useVotableTagStore } from '~/components/VotableTags/VotableTag';
@@ -92,3 +93,19 @@ export const useVoteForTags = ({ entityId, entityType }: TagVoteTarget) => {
 
   return handleVote;
 };
+
+/** The tags a viewer may see, new ones first, then moderation ones. */
+export function sortVisibleTags(tags: VotableTagModel[], canViewNsfw: boolean) {
+  const sorted = [...tags].sort((a, b) => {
+    const aMod = !getIsPublicBrowsingLevel(a.nsfwLevel);
+    const bMod = !getIsPublicBrowsingLevel(b.nsfwLevel);
+    const aNew = a.id === 0;
+    const bNew = b.id === 0;
+    if (aNew && !bNew) return -1;
+    if (!aNew && bNew) return 1;
+    if (aMod && !bMod) return -1;
+    if (!aMod && bMod) return 1;
+    return 0;
+  });
+  return canViewNsfw ? sorted : sorted.filter((x) => getIsPublicBrowsingLevel(x.nsfwLevel));
+}

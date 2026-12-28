@@ -1,0 +1,673 @@
+{
+  "comment": "Shared by model.service.ts pickPersonalLead (src/server/services/__tests__/personal-hot-lead.test.ts) and feed-go pickPersonalLead (personal_lead_page1_test.go). Both must give exactly `want` for each case and exactly `w` for each decay age. Times are epoch ms; half-life 30 days, follow cap 180 days.",
+  "decay": [
+    {
+      "ageMs": -432000000,
+      "w": 1
+    },
+    {
+      "ageMs": 0,
+      "w": 1
+    },
+    {
+      "ageMs": 1,
+      "w": 0.9999999998070987
+    },
+    {
+      "ageMs": 604800000,
+      "w": 0.8833333333333333
+    },
+    {
+      "ageMs": 1296000000,
+      "w": 0.75
+    },
+    {
+      "ageMs": 2592000000,
+      "w": 0.5
+    },
+    {
+      "ageMs": 3888000000,
+      "w": 0.375
+    },
+    {
+      "ageMs": 5184000000,
+      "w": 0.25
+    },
+    {
+      "ageMs": 15465600000,
+      "w": 0.01614583333333333
+    },
+    {
+      "ageMs": 315360000000,
+      "w": 2.5077212817542044e-37
+    },
+    {
+      "ageMs": 5184000000000,
+      "w": 0
+    }
+  ],
+  "cases": [
+    {
+      "viewerId": 1,
+      "browsingLevel": 1,
+      "now": 1800000000000,
+      "k": 6,
+      "stake": [
+        {
+          "modelId": 1,
+          "userId": 10,
+          "touchedMs": 1799827200000
+        },
+        {
+          "modelId": 2,
+          "userId": 11,
+          "touchedMs": 1792224000000
+        }
+      ],
+      "follows": [],
+      "hiddenModelIds": [],
+      "hiddenUserIds": [],
+      "name": "a recent like outranks an old like on a hotter model",
+      "note": "100 x w(2d)=96.7 vs 400 x w(90d)=50; pure Hot would be [2 1]",
+      "candidates": [
+        {
+          "modelId": 2,
+          "userId": 11,
+          "hotScore": 400,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 1,
+          "userId": 10,
+          "hotScore": 100,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        }
+      ],
+      "want": [
+        1,
+        2
+      ]
+    },
+    {
+      "viewerId": 1,
+      "browsingLevel": 1,
+      "now": 1800000000000,
+      "k": 6,
+      "stake": [
+        {
+          "modelId": 1,
+          "userId": 10,
+          "touchedMs": 1774080000000,
+          "notify": true
+        },
+        {
+          "modelId": 2,
+          "userId": 11,
+          "touchedMs": 1794816000000
+        }
+      ],
+      "follows": [],
+      "hiddenModelIds": [],
+      "hiddenUserIds": [],
+      "name": "Notify does not decay",
+      "note": "Notify 300d: 100 x 1 vs like 60d: 150 x 0.25=37.5; decayed it would be 100 x 2^-10",
+      "candidates": [
+        {
+          "modelId": 2,
+          "userId": 11,
+          "hotScore": 150,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 1,
+          "userId": 10,
+          "hotScore": 100,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        }
+      ],
+      "want": [
+        1,
+        2
+      ]
+    },
+    {
+      "viewerId": 1,
+      "browsingLevel": 1,
+      "now": 1800000000000,
+      "k": 6,
+      "stake": [
+        {
+          "modelId": 1,
+          "userId": 10,
+          "touchedMs": 1799740800000
+        },
+        {
+          "modelId": 1,
+          "userId": 10,
+          "touchedMs": 1791360000000
+        },
+        {
+          "modelId": 2,
+          "userId": 11,
+          "touchedMs": 1798272000000
+        }
+      ],
+      "follows": [],
+      "hiddenModelIds": [],
+      "hiddenUserIds": [],
+      "name": "a model weighs its strongest touch, and is eligible after its latest",
+      "note": "model 1: like 100d + favourite 3d, 80 x w(3d)=76 vs model 2: 100 x w(20d)=66.7",
+      "candidates": [
+        {
+          "modelId": 2,
+          "userId": 11,
+          "hotScore": 100,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 1,
+          "userId": 10,
+          "hotScore": 80,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        }
+      ],
+      "want": [
+        1,
+        2
+      ]
+    },
+    {
+      "viewerId": 1,
+      "browsingLevel": 1,
+      "now": 1800000000000,
+      "k": 6,
+      "stake": [],
+      "follows": [
+        {
+          "userId": 20,
+          "followedMs": 1784534400000
+        },
+        {
+          "userId": 21,
+          "followedMs": 1784361600000
+        }
+      ],
+      "hiddenModelIds": [],
+      "hiddenUserIds": [],
+      "name": "a follow older than 180 days is ignored",
+      "note": "179d follow kept, 181d dropped despite Hot 1000",
+      "candidates": [
+        {
+          "modelId": 31,
+          "userId": 21,
+          "hotScore": 1000,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 30,
+          "userId": 20,
+          "hotScore": 10,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        }
+      ],
+      "want": [
+        30
+      ]
+    },
+    {
+      "viewerId": 1,
+      "browsingLevel": 1,
+      "now": 1800000000000,
+      "k": 6,
+      "stake": [],
+      "follows": [
+        {
+          "userId": 20,
+          "followedMs": 1799568000000
+        },
+        {
+          "userId": 21,
+          "followedMs": 1787040000000
+        }
+      ],
+      "hiddenModelIds": [],
+      "hiddenUserIds": [],
+      "name": "a recent follow outranks an old follow on a hotter model",
+      "note": "100 x w(5d)=91.7 vs 500 x w(150d)=15.6",
+      "candidates": [
+        {
+          "modelId": 31,
+          "userId": 21,
+          "hotScore": 500,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 30,
+          "userId": 20,
+          "hotScore": 100,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        }
+      ],
+      "want": [
+        30,
+        31
+      ]
+    },
+    {
+      "viewerId": 1,
+      "browsingLevel": 1,
+      "now": 1800000000000,
+      "k": 6,
+      "stake": [
+        {
+          "modelId": 40,
+          "userId": 20,
+          "touchedMs": 1799913600000
+        }
+      ],
+      "follows": [
+        {
+          "userId": 20,
+          "followedMs": 1785312000000
+        },
+        {
+          "userId": 22,
+          "followedMs": 1799136000000
+        }
+      ],
+      "hiddenModelIds": [],
+      "hiddenUserIds": [],
+      "name": "a creator weighs the stronger of the follow and a touch on their models",
+      "note": "creator 20: follow 170d (0.021) but liked model 40 1d ago (0.983): 100 x 0.983 beats 110 x w(10d)=91.7",
+      "candidates": [
+        {
+          "modelId": 42,
+          "userId": 22,
+          "hotScore": 110,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 41,
+          "userId": 20,
+          "hotScore": 100,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 40,
+          "userId": 20,
+          "hotScore": 5,
+          "versionPublishedMs": 1799740800000,
+          "versionNsfwLevel": 1
+        }
+      ],
+      "want": [
+        41,
+        42
+      ]
+    },
+    {
+      "viewerId": 1,
+      "browsingLevel": 1,
+      "now": 1800000000000,
+      "k": 6,
+      "stake": [
+        {
+          "modelId": 40,
+          "userId": 20,
+          "touchedMs": 1774080000000
+        }
+      ],
+      "follows": [
+        {
+          "userId": 20,
+          "followedMs": 1799913600000
+        },
+        {
+          "userId": 22,
+          "followedMs": 1799136000000
+        }
+      ],
+      "hiddenModelIds": [],
+      "hiddenUserIds": [],
+      "name": "an old touch does not lower a fresh follow",
+      "note": "creator 20: follow 1d (0.983), liked model 40 300d ago (~0.001): 100 x 0.983 beats 110 x w(10d)=91.7",
+      "candidates": [
+        {
+          "modelId": 42,
+          "userId": 22,
+          "hotScore": 110,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 41,
+          "userId": 20,
+          "hotScore": 100,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 40,
+          "userId": 20,
+          "hotScore": 5,
+          "versionPublishedMs": 1773993600000,
+          "versionNsfwLevel": 1
+        }
+      ],
+      "want": [
+        41,
+        42
+      ]
+    },
+    {
+      "viewerId": 1,
+      "browsingLevel": 1,
+      "now": 1800000000000,
+      "k": 6,
+      "stake": [
+        {
+          "modelId": 1,
+          "userId": 10,
+          "touchedMs": 1782720000000
+        }
+      ],
+      "follows": [
+        {
+          "userId": 20,
+          "followedMs": 1799913600000
+        }
+      ],
+      "hiddenModelIds": [],
+      "hiddenUserIds": [],
+      "name": "the stake arm still precedes the creator arm",
+      "note": "a 200-day like with a new version leads a fresh follow on a far hotter model",
+      "candidates": [
+        {
+          "modelId": 30,
+          "userId": 20,
+          "hotScore": 1000,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 1,
+          "userId": 10,
+          "hotScore": 10,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        }
+      ],
+      "want": [
+        1,
+        30
+      ]
+    },
+    {
+      "viewerId": 1,
+      "browsingLevel": 1,
+      "now": 1800000000000,
+      "k": 6,
+      "stake": [],
+      "follows": [
+        {
+          "userId": 20,
+          "followedMs": 1799913600000
+        }
+      ],
+      "hiddenModelIds": [],
+      "hiddenUserIds": [],
+      "name": "one model per creator in the creator arm, its best-scored",
+      "candidates": [
+        {
+          "modelId": 30,
+          "userId": 20,
+          "hotScore": 10,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 31,
+          "userId": 20,
+          "hotScore": 50,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 32,
+          "userId": 20,
+          "hotScore": 40,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        }
+      ],
+      "want": [
+        31
+      ]
+    },
+    {
+      "viewerId": 1,
+      "browsingLevel": 1,
+      "now": 1800000000000,
+      "k": 2,
+      "stake": [
+        {
+          "modelId": 1,
+          "userId": 10,
+          "touchedMs": 1799913600000
+        },
+        {
+          "modelId": 2,
+          "userId": 11,
+          "touchedMs": 1799913600000,
+          "muted": true
+        },
+        {
+          "modelId": 3,
+          "userId": 12,
+          "touchedMs": 1799913600000
+        }
+      ],
+      "follows": [
+        {
+          "userId": 13,
+          "followedMs": 1799913600000
+        },
+        {
+          "userId": 14,
+          "followedMs": 1799913600000
+        },
+        {
+          "userId": 1,
+          "followedMs": 1799913600000
+        },
+        {
+          "userId": 11,
+          "followedMs": 1799913600000
+        }
+      ],
+      "hiddenModelIds": [
+        7
+      ],
+      "hiddenUserIds": [
+        14
+      ],
+      "name": "muted, hidden, blocked, own and over-level models are dropped, then k caps",
+      "candidates": [
+        {
+          "modelId": 2,
+          "userId": 11,
+          "hotScore": 999,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 3,
+          "userId": 12,
+          "hotScore": 999,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 4
+        },
+        {
+          "modelId": 5,
+          "userId": 14,
+          "hotScore": 999,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 6,
+          "userId": 1,
+          "hotScore": 999,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 7,
+          "userId": 13,
+          "hotScore": 999,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 1,
+          "userId": 10,
+          "hotScore": 50,
+          "versionPublishedMs": 1799956800000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 4,
+          "userId": 13,
+          "hotScore": 30,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 8,
+          "userId": 15,
+          "hotScore": 999,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 9,
+          "userId": 11,
+          "hotScore": 20,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        }
+      ],
+      "want": [
+        1,
+        4
+      ]
+    },
+    {
+      "viewerId": 1,
+      "browsingLevel": 1,
+      "now": 1800000000000,
+      "k": 6,
+      "stake": [
+        {
+          "modelId": 1,
+          "userId": 10,
+          "touchedMs": 1799913600000
+        }
+      ],
+      "follows": [],
+      "hiddenModelIds": [],
+      "hiddenUserIds": [],
+      "name": "a version older than the latest touch is not new",
+      "candidates": [
+        {
+          "modelId": 1,
+          "userId": 10,
+          "hotScore": 100,
+          "versionPublishedMs": 1799740800000,
+          "versionNsfwLevel": 1
+        }
+      ],
+      "want": []
+    },
+    {
+      "viewerId": 1,
+      "browsingLevel": 1,
+      "now": 1800000000000,
+      "k": 6,
+      "stake": [
+        {
+          "modelId": 1,
+          "userId": 10,
+          "touchedMs": 1799827200000
+        },
+        {
+          "modelId": 2,
+          "userId": 11,
+          "touchedMs": 1799827200000
+        },
+        {
+          "modelId": 3,
+          "userId": 12,
+          "touchedMs": 1799827200000
+        },
+        {
+          "modelId": 4,
+          "userId": 13,
+          "touchedMs": 1799827200000
+        }
+      ],
+      "follows": [],
+      "hiddenModelIds": [],
+      "hiddenUserIds": [],
+      "name": "equal scores and null Hot keep the candidate order",
+      "candidates": [
+        {
+          "modelId": 2,
+          "userId": 11,
+          "hotScore": 100,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 1,
+          "userId": 10,
+          "hotScore": 100,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 4,
+          "userId": 13,
+          "hotScore": null,
+          "versionPublishedMs": 1799913600000,
+          "versionNsfwLevel": 1
+        },
+        {
+          "modelId": 3,
+          "userId": 12,
+          "hotScore": null,
+          "versionPublishedMs": null,
+          "versionNsfwLevel": 1
+        }
+      ],
+      "note": "model 3 has a null version date, so it is not new",
+      "want": [
+        2,
+        1,
+        4
+      ]
+    }
+  ]
+}

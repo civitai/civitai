@@ -11,11 +11,11 @@ afterEach(() => {
   dbMock.dbRead.$queryRaw.mockReset();
 });
 
-// $queryRaw is called as a tagged template: [strings, ...values].
+// $queryRaw is called as a tagged template: [strings, ...values], replayed from the statement's
+// flattened pieces (runHotRead13), so the user ids come first and the level flag, bound last, is
+// the final value.
 const levelFilter = ([strings, ...values]: unknown[]) =>
-  (strings as string[]).join('?').includes('"nsfwLevel"')
-    ? values.find((v) => typeof v === 'number')
-    : 'none';
+  (strings as string[]).join('?').includes('"nsfwLevel"') ? values.at(-1) : 'none';
 
 describe('userModelCountCache.refresh', () => {
   it('re-reads the all, sfw and public counts from the primary, once each', async () => {

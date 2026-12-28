@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ModeratorService from '~/server/services/moderator.service';
+import type * as FliptClient from '~/server/flipt/client';
 // The canonical mocks, installed globally by src/__tests__/setup.ts. `loggingMock.logToAxiom` is
 // asserted on directly — do NOT add a local mock of the logging client here. That module has 7
 // exports and a one-key replacement kills any path reaching a second one: `endpoint-helpers.ts`,
@@ -22,15 +23,33 @@ import '~/__tests__/mocks/db.mock';
 // `Tests no tests` (a collection error), not as a red assertion.
 const TOKEN = 'test-webhook-token';
 
-const { insert, chQuery, trackModActivity } = vi.hoisted(() => ({
-  insert: vi.fn(async () => undefined),
-  chQuery: vi.fn(async () => [] as unknown[]),
-  trackModActivity: vi.fn(async () => undefined),
-}));
+const { insert, chQuery, trackModActivity, secondaryInsert, dual, isFliptMock } = vi.hoisted(
+  () => ({
+    insert: vi.fn<(args: unknown) => Promise<void>>(async () => undefined),
+    chQuery: vi.fn(async () => [] as unknown[]),
+    trackModActivity: vi.fn(async () => undefined),
+    secondaryInsert: vi.fn<(args: unknown) => Promise<void>>(async () => undefined),
+    // The dual write's two inputs: whether the writer login is configured, and the flag.
+    dual: { writerConfigured: false, flagOn: false },
+    isFliptMock: vi.fn(),
+  })
+);
 
 vi.mock('~/server/prom/http-errors', () => ({ instrumentApiResponse: vi.fn() }));
 vi.mock('~/server/clickhouse/client', () => ({
   clickhouse: { insert, $query: chQuery },
+}));
+vi.mock('~/server/clickhouse/metrics-writer-client', () => ({
+  get clickhouseMetricsWriter() {
+    return dual.writerConfigured ? { insert: secondaryInsert } : undefined;
+  },
+  get clickhouseMetricsWriterDatabase() {
+    return dual.writerConfigured ? 'test_db_7' : undefined;
+  },
+}));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt: isFliptMock,
 }));
 
 // Only the audit write is stubbed — the handler's own decision about WHEN to call it, with WHICH
@@ -83,6 +102,14 @@ beforeEach(() => {
   loggingMock.logToAxiom.mockClear();
   insert.mockImplementation(async () => undefined);
   trackModActivity.mockImplementation(async () => undefined);
+  secondaryInsert.mockReset();
+  secondaryInsert.mockImplementation(async () => undefined);
+  dual.writerConfigured = false;
+  dual.flagOn = false;
+  isFliptMock.mockReset();
+  isFliptMock.mockImplementation(async (flag: string) =>
+    flag === 'metrics-secondary-dual-write' ? dual.flagOn : false
+  );
 });
 
 describe('POST /api/admin/reaction-abuse — mod-action audit trail', () => {
@@ -303,5 +330,114 @@ describe('POST /api/admin/reaction-abuse — mod-action audit trail', () => {
 
     expect(res._status()).toBe(200);
     expect(trackModActivity).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/admin/reaction-abuse — secondary metrics store dual write', () => {
+  // 2026-03-04T05:06:07Z is 1772600767 unix seconds. The .890 is there so a rounding stamp (…68)
+  // and a millisecond stamp (…67890) are both distinguishable from the floored one.
+  const NOW = new Date('2026-03-04T05:06:07.890Z');
+  const NOW_SECONDS = 1772600767;
+
+  const cases = [
+    ['exclude', { reason: 'ring' }, { reason: 'ring', active: 1 }, 'excluded'],
+    ['unexclude', {}, { reason: 'unexclude', active: 0 }, 'unexcluded'],
+  ] as const;
+
+  const primaryValues = () => (insert.mock.calls[0][0] as { values: unknown[] }).values;
+  const secondaryArgs = () =>
+    secondaryInsert.mock.calls[0][0] as {
+      table: string;
+      values: unknown[];
+      format: string;
+      clickhouse_settings: unknown;
+    };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // Each "off" combination must leave the primary insert exactly as it was before the dual write
+  // existed: no explicit updatedAt, so the column DEFAULT stamps it.
+  it.each([
+    ['the flag is off', { writerConfigured: true, flagOn: false }],
+    ['the writer is not configured', { writerConfigured: false, flagOn: true }],
+    ['both are off', { writerConfigured: false, flagOn: false }],
+  ])('%s: primary insert unchanged, nothing written to the secondary', async (_l, state) => {
+    for (const [action, extra, row] of cases) {
+      insert.mockClear();
+      Object.assign(dual, state);
+      const { req, res } = createMocks({ action, userIds: [11, 12], ...extra });
+      await handler(req, res);
+
+      expect(res._status()).toBe(200);
+      expect(insert).toHaveBeenCalledTimes(1);
+      expect(insert).toHaveBeenCalledWith({
+        table: 'metricExcludedUsers',
+        values: [
+          { userId: 11, ...row },
+          { userId: 12, ...row },
+        ],
+        format: 'JSONEachRow',
+      });
+      expect(secondaryInsert).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(cases)(
+    '%s with the dual write on: both stores get the identical rows, one updatedAt on each',
+    async (action, extra, row, countKey) => {
+      Object.assign(dual, { writerConfigured: true, flagOn: true });
+      const { req, res } = createMocks({ action, userIds: [21, 22], ...extra });
+      await handler(req, res);
+
+      expect(res._status()).toBe(200);
+      expect(res._body()).toMatchObject({ [countKey]: 2, auditRecorded: true });
+      const expected = [
+        { userId: 21, ...row, updatedAt: NOW_SECONDS },
+        { userId: 22, ...row, updatedAt: NOW_SECONDS },
+      ];
+      expect(primaryValues()).toEqual(expected);
+      expect(secondaryInsert).toHaveBeenCalledTimes(1);
+      expect(secondaryArgs()).toMatchObject({
+        table: 'test_db_7.metricExcludedUsers',
+        format: 'JSONEachRow',
+        values: expected,
+      });
+      expect(secondaryArgs().clickhouse_settings).toEqual({ wait_for_async_insert: 1 });
+      expect(secondaryArgs().values).toEqual(primaryValues());
+    }
+  );
+
+  it.each(cases)(
+    '%s: a failing secondary write does not change the primary write or the response',
+    async (action, extra, row, countKey) => {
+      Object.assign(dual, { writerConfigured: true, flagOn: true });
+      secondaryInsert.mockRejectedValueOnce(new Error('secondary down'));
+      const { req, res } = createMocks({ action, userIds: [31], ...extra });
+      await handler(req, res);
+
+      expect(res._status()).toBe(200);
+      expect(res._body()).toMatchObject({ [countKey]: 1, auditRecorded: true });
+      expect(primaryValues()).toEqual([{ userId: 31, ...row, updatedAt: NOW_SECONDS }]);
+      expect(trackModActivity).toHaveBeenCalledTimes(1);
+      expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'metrics-secondary-dual-write', type: 'warning' })
+      );
+    }
+  );
+
+  it('writes nothing to the secondary when the primary write fails', async () => {
+    Object.assign(dual, { writerConfigured: true, flagOn: true });
+    insert.mockRejectedValueOnce(new Error('clickhouse down'));
+    const { req, res } = createMocks({ action: 'exclude', userIds: [41], reason: 'r' });
+    await handler(req, res);
+
+    expect(res._status()).toBe(500);
+    expect(secondaryInsert).not.toHaveBeenCalled();
   });
 });

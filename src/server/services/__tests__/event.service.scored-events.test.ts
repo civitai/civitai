@@ -745,6 +745,21 @@ describe('getPlaceableEventContentPage', () => {
     expect(dbMock.dbRead.article.findMany).not.toHaveBeenCalled();
   });
 
+  // A frame belongs to no event: any image, model or article of the caller's, and no event gate.
+  it('lists a frame its places with no event, and still nothing the picker has no reader for', async () => {
+    const framePage = (entityType: 'Model' | 'Post') =>
+      service.getPlaceableEventContentPage({ user, asOwner: true, entityType });
+    dbMock.dbRead.model.findMany
+      .mockResolvedValueOnce([{ id: 2 }])
+      .mockResolvedValueOnce([{ id: 2, name: 'Velvet', type: 'LORA' }]);
+    expect((await framePage('Model')).items.map((i) => i.entityId)).toEqual([2]);
+    expect(dbMock.dbRead.model.findMany.mock.calls[0][0]).toMatchObject({
+      where: { userId: 9, status: 'Published' },
+    });
+    expect(await framePage('Post')).toEqual({ items: [], nextCursor: null });
+    expect(engine.assertReadable).not.toHaveBeenCalled();
+  });
+
   it("names a model's type for its badge", async () => {
     dbMock.dbRead.model.findMany
       .mockResolvedValueOnce([{ id: 2 }])

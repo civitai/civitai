@@ -40,10 +40,8 @@ export interface BuildControlNetStepsResult {
    * `$ref` to the matching preprocessImage step's output; for `preprocessed`
    * entries, it's the raw URL the user supplied.
    *
-   * The `$ref` object is structurally compatible with the wire format but
-   * the SDK types `image` as `string | null`, so it's coerced via `unknown`.
-   * (This mirrors the existing pattern in ace-audio.handler.ts where
-   * `imageUrl: { $ref, path }` is cast to string for the same reason.)
+   * A step reference is typed only on a step input's own fields, so the nested
+   * `image` is `string | null` and the `$ref` is coerced via `unknown`.
    */
   controlNets: ImageJobControlNet[];
 }

@@ -6,9 +6,11 @@ import type { CSSProperties, ReactNode } from 'react';
 import { memo, useEffect } from 'react';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+import { RankChip } from '~/components/Events/Leaderboard/EventLeaderboard';
 import { HatArt } from '~/components/Events/ScoredEvent/HatArt';
 import type { RosterModalHat } from '~/components/Events/ScoredEvent/roster/RosterHatsModal';
 import RosterHatsModal from '~/components/Events/ScoredEvent/roster/RosterHatsModal';
+import { Stat } from '~/components/Events/ScoredEvent/roster/RosterStat';
 import type { RosterSort } from '~/components/Events/ScoredEvent/roster/roster-cards.utils';
 import {
   avatarHat,
@@ -49,12 +51,6 @@ const SHELF_SLOTS = { narrow: 8, wide: 10 };
 // Podium mini row: 6 slots on a card 220px or wider, 4 below.
 const MINI_SLOTS = { narrow: 4, wide: 6 };
 
-const MEDALS: Record<number, { background: string; color: string }> = {
-  1: { background: 'linear-gradient(135deg, #ffe066, #f59f00)', color: '#2b1d00' },
-  2: { background: 'linear-gradient(135deg, #f1f3f5, #adb5bd)', color: '#212529' },
-  3: { background: 'linear-gradient(135deg, #f4a261, #b5651d)', color: '#2a1300' },
-};
-
 // The podium hero: wider than tall, so the three cards stay a card's height, not a poster's.
 const HERO = '!aspect-[5/4]';
 
@@ -91,24 +87,6 @@ function useLiveWhileVisible(topicId: string, onVisible: RosterCardContext['onVi
     return () => onVisible(topicId, false);
   }, [topicId, inView, onVisible]);
   return { ref, inView };
-}
-
-export function RankChip({ rank, className }: { rank: number; className?: string }) {
-  const medal = MEDALS[rank];
-  return (
-    <span
-      className={clsx(
-        'inline-flex h-[30px] min-w-[38px] items-center justify-center rounded-full px-2 text-sm font-extrabold tabular-nums',
-        !medal && 'border border-solid border-dark-4 bg-dark-5 text-white',
-        className
-      )}
-      style={medal}
-      data-testid="roster-rank"
-    >
-      <span className="opacity-55">#</span>
-      {rank}
-    </span>
-  );
 }
 
 export function NewBadge({ className }: { className?: string }) {
@@ -156,35 +134,6 @@ function WearingAvatar({
           style={{ width: '78%', top: '-52%', right: '-26%', transform: 'rotate(14deg)' }}
         />
       )}
-    </div>
-  );
-}
-
-function Stat({
-  label,
-  active,
-  color,
-  children,
-}: {
-  label: string;
-  active: boolean;
-  color?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div
-      className="flex min-w-0 flex-col items-center gap-0.5 py-1.5"
-      data-active={active || undefined}
-    >
-      <span
-        className="text-base font-extrabold tabular-nums leading-5"
-        style={active ? { boxShadow: `inset 0 -2px 0 ${color ?? 'currentColor'}` } : undefined}
-      >
-        {children}
-      </span>
-      <Text size="10px" c="dimmed" tt="uppercase" fw={700} lts={0.4}>
-        {label}
-      </Text>
     </div>
   );
 }

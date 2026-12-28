@@ -78,6 +78,8 @@ const ENDPOINT_LABELS = new Map<string, string>([
   ['post:create', 'Posts published to a profile'],
   // `blocks.setReactionFromApp`. Bounded: the image id and reaction live in `detail`.
   ['reaction:set', 'Reactions set on images'],
+  // `blocks.publishGenerationOutputs[Standing]`. Bounded: the image ids live in `detail`.
+  ['publish:output', 'Outputs published to an app grid'],
 ]);
 
 /** The bounded tokens that can carry a legacy per-id / per-key tail. */

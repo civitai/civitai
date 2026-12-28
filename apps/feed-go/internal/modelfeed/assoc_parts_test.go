@@ -18,7 +18,7 @@ import (
 
 func parseAssoc(t *testing.T, input string) (*AssocInput, error) {
 	t.Helper()
-	m, err := trpc.DecodeEnvelope([]byte(input))
+	m, err := trpc.DecodeEnvelope([]byte(input), trpc.DecodeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,6 +164,27 @@ func TestRuleTargetsEcosystems(t *testing.T) {
 	}
 }
 
+// A rule with base models names exactly those: its ecosystems, kept for an earlier release that
+// gates the whole ecosystem, are ignored, so a sibling stays generatable as it does in Node.
+func TestRuleTargetsBaseModels(t *testing.T) {
+	rule := GateRule{BaseModels: []string{"SDXL Turbo"}, Ecosystems: []string{"SDXL"}}
+	for _, c := range []struct {
+		baseModel string
+		want      bool
+	}{
+		{"SDXL Turbo", true},
+		{"SDXL 1.0", false},
+		{"Pony", false},
+	} {
+		if got := ruleTargets(rule, 1, c.baseModel); got != c.want {
+			t.Errorf("%q: %v, want %v", c.baseModel, got, c.want)
+		}
+	}
+	if !ruleTargets(GateRule{BaseModels: []string{"SDXL Turbo"}, ModelVersionIDs: []int{7}}, 7, "SDXL 1.0") {
+		t.Error("a version named by id is targeted whatever its base model")
+	}
+}
+
 func TestSysGateRules(t *testing.T) {
 	r := testkit.NewRedis()
 	g := &SysGateRules{Sys: r}
@@ -176,9 +197,9 @@ func TestSysGateRules(t *testing.T) {
 	if err != nil || len(rules) != 0 {
 		t.Fatalf("migrated, no rules: %v %v", rules, err)
 	}
-	r.SetHash(gateRulesKey, map[string]string{"a": `{"id":"a","availableTo":"nobody","presentation":"hidden","modelVersionIds":[3]}`})
+	r.SetHash(gateRulesKey, map[string]string{"a": `{"id":"a","availableTo":"nobody","presentation":"hidden","modelVersionIds":[3],"baseModels":["SDXL Turbo"]}`})
 	rules, err = g.GateRules(context.Background())
-	if err != nil || len(rules) != 1 || rules[0].ModelVersionIDs[0] != 3 {
+	if err != nil || len(rules) != 1 || rules[0].ModelVersionIDs[0] != 3 || rules[0].BaseModels[0] != "SDXL Turbo" {
 		t.Fatalf("one rule: %v %v", rules, err)
 	}
 	r.Err = errors.New("down")
@@ -226,6 +247,17 @@ func TestPackedHiddenPrefs(t *testing.T) {
 	if err != nil || !ok || !reflect.DeepEqual(ids, []int{4, 5, 4}) {
 		t.Fatalf("all cached: %v %v %v", ids, ok, err)
 	}
+	// Lists: the same read, the three lists apart, each to its own field.
+	r.SetHash(key, map[string]string{"hidden-users-5": packUsers(t, 4), "blocked-by-users-2": packUsers(t, 7, 8), "blocked-users-2": packUsers(t, 5, 4)})
+	hidden, blockedBy, blocked, ok, err := p.Lists(ctx, -1)
+	if err != nil || !ok || !reflect.DeepEqual(hidden, []int{4}) || !reflect.DeepEqual(blockedBy, []int{7, 8}) || !reflect.DeepEqual(blocked, []int{5, 4}) {
+		t.Fatalf("Lists: %v %v %v %v %v", hidden, blockedBy, blocked, ok, err)
+	}
+	r.SetHash(key, map[string]string{"hidden-users-5": packUsers(t, 4), "blocked-users-2": packUsers(t, 5, 4)})
+	if _, _, _, ok, err := p.Lists(ctx, -1); ok || err != nil {
+		t.Fatalf("Lists, a field absent: ok=%v err=%v, want a miss", ok, err)
+	}
+	r.SetHash(key, map[string]string{"hidden-users-5": packUsers(t, 4), "blocked-by-users-2": packUsers(t), "blocked-users-2": packUsers(t, 5, 4)})
 	for field, val := range map[string]string{"blocked-users-2": "", "blocked-by-users-2": "\xc1", "hidden-users-5": packUsers(t)[:0] + "\x01"} {
 		r.SetHash(key, map[string]string{"hidden-users-5": packUsers(t), "blocked-by-users-2": packUsers(t), "blocked-users-2": packUsers(t), field: val})
 		if _, ok, err := p.HiddenUserIDs(ctx, -1); ok || err != nil {
@@ -249,6 +281,36 @@ func TestPackedHiddenPrefs(t *testing.T) {
 	}
 }
 
+// BlockedByUserIDs reads the blocked-by field alone: present while the other two are absent, a miss
+// when it is absent or undecodable, the error when Redis fails.
+func TestPackedHiddenPrefsBlockedBy(t *testing.T) {
+	r := testkit.NewRedis()
+	p := &PackedHiddenPrefs{Redis: r, Prefix: "ns:"}
+	key := "ns:packed:user:9:hidden-prefs"
+	ctx := context.Background()
+	if _, ok, err := p.BlockedByUserIDs(ctx, 9); ok || err != nil {
+		t.Fatalf("no hash: ok=%v err=%v, want a miss", ok, err)
+	}
+	r.SetHash(key, map[string]string{"blocked-by-users-2": packUsers(t, 7, 8)})
+	if ids, ok, err := p.BlockedByUserIDs(ctx, 9); err != nil || !ok || !reflect.DeepEqual(ids, []int{7, 8}) {
+		t.Fatalf("only blocked-by cached: %v %v %v, want [7 8]", ids, ok, err)
+	}
+	r.SetHash(key, map[string]string{"blocked-by-users-2": packUsers(t)})
+	if ids, ok, err := p.BlockedByUserIDs(ctx, 9); err != nil || !ok || len(ids) != 0 {
+		t.Fatalf("an empty list: %v %v %v, want a hit with none", ids, ok, err)
+	}
+	for _, val := range []string{"", "\xc1"} {
+		r.SetHash(key, map[string]string{"blocked-by-users-2": val, "hidden-users-5": packUsers(t, 1)})
+		if _, ok, err := p.BlockedByUserIDs(ctx, 9); ok || err != nil {
+			t.Errorf("%q: ok=%v err=%v, want a miss", val, ok, err)
+		}
+	}
+	r.Err = errors.New("down")
+	if _, _, err := p.BlockedByUserIDs(ctx, 9); err == nil || errors.Is(err, redis.Nil) {
+		t.Fatalf("redis down: %v, want the error", err)
+	}
+}
+
 func TestAssocImageQuerySQL(t *testing.T) {
 	signedOut, args := assocImageQuery{VersionIDs: []int{1, 2}, Level: 1}.build()
 	for _, want := range []string{
@@ -256,7 +318,7 @@ func TestAssocImageQuerySQL(t *testing.T) {
 		`(i."blockedFor" IS NULL)`, `i."needsReview" IS NULL AND i."acceptableMinor" = FALSE`,
 		`(i."nsfwLevel" & $2) != 0`, `"nsfwLevelLocked"`, `NOT ((COALESCE(i."minor", FALSE))`,
 		`((i."nsfwLevel" & 60) = 0 OR NOT i."modelRestricted")`, `LIMIT 1`, `i.metadata::text AS metadata`,
-		`(i."meta"->'extra'->'remixOfId')::text AS "remixOfId"`,
+		`(i."meta"->'extra'->'remixOfId')::text AS "remixOfId"`, `i."type" != 'audio'`,
 	} {
 		if !strings.Contains(signedOut, want) {
 			t.Errorf("signed out: missing %s", want)
@@ -270,12 +332,15 @@ func TestAssocImageQuerySQL(t *testing.T) {
 		`(i."nsfwLevel" != 0 AND NOT EXISTS (SELECT 1 FROM "TagsOnImageDetails" toi WHERE toi."imageId" = i.id AND toi."disabled" = FALSE AND toi."tagId" = ANY($2::int[]) ) OR i."userId" = $3)`,
 		`(i."blockedFor" IS NULL OR (i."userId" = $4 AND (CASE WHEN "i"."blockedFor" IS NOT NULL THEN "i"."blockedFor" IN ('AiNotVerified') ELSE "i"."ingestion" <> 'Blocked'::"ImageIngestionStatus" END)))`,
 		`(i."nsfwLevel" & $5) != 0`,
-		`OR i."userId" = $6)`, `(i."type" != 'audio' OR i."userId" = $7)`,
-		`OR NOT i."modelRestricted" OR i."userId" = $8)`,
+		`OR i."userId" = $6)`,
+		`OR NOT i."modelRestricted" OR i."userId" = $7)`,
 	} {
 		if !strings.Contains(viewer, want) {
 			t.Errorf("viewer: missing %s\n%s", want, viewer)
 		}
+	}
+	if strings.Contains(viewer, `'audio'`) {
+		t.Errorf("viewer: a song clause\n%s", viewer)
 	}
 	// The level is held to the selectable levels: Blocked dropped.
 	if args[4] != 31 {

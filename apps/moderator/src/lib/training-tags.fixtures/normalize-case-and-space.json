@@ -1,0 +1,38 @@
+{
+  "description": "tags are trimmed and lowercased (kohya's rule) and equal tags merge; invalid counts and empty tags are dropped; underscores are kept",
+  "input": {
+    "ss_tag_frequency": {
+      "d": {
+        " Red Apple ": 2,
+        "red apple": 1,
+        "red_apple": 1,
+        "": 5,
+        "bad count": -1,
+        "fraction": 1.5
+      }
+    }
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "d",
+        "imageCount": null,
+        "tagCount": 2
+      }
+    ],
+    "tags": [
+      {
+        "tag": "red apple",
+        "count": 3
+      },
+      {
+        "tag": "red_apple",
+        "count": 1
+      }
+    ],
+    "distinctTags": 2,
+    "truncated": false
+  }
+}

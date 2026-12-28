@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type * as MiddlewareTrpc from '~/server/middleware.trpc';
-import { STORYLINE_SUBMIT_RATE_LIMIT } from '~/shared/utils/storyline-placement';
+import { codeRulesOf } from '~/__tests__/usage-limit-rules';
+import { usageLimits } from '~/shared/constants/usage-limits';
 
 /**
  * 🔴 The submit rate limit is the only spam control a zero-priced storyline
@@ -40,13 +41,11 @@ const procedure = (name: string) =>
 
 describe('submitStorylineContinuation is rate-limited', () => {
   it('is built with the storyline submit limit', () => {
-    expect(STORYLINE_SUBMIT_RATE_LIMIT).toMatchObject({ limit: 30, period: 3600 });
+    const ref = usageLimits('storylines.continuations');
+    expect(codeRulesOf(ref)).toMatchObject([{ limit: 30, period: 3600 }]);
     // On the quota `post.update` shares for the continuations a publish submits.
-    expect(rateLimitCalls).toContainEqual([
-      expect.objectContaining({ limit: 30, period: 3600 }),
-      undefined,
-      { sharedKey: 'storyline:submitContinuation' },
-    ]);
+    expect(ref.bucketKey).toBe('storyline:submitContinuation');
+    expect(rateLimitCalls).toContainEqual([ref]);
   });
 
   it('carries that limiter in its own middleware chain', () => {

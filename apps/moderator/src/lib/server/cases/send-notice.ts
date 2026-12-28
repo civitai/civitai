@@ -11,6 +11,7 @@ import { env } from '$env/dynamic/private';
 import { pauseSends, readBrake } from './brake';
 import { casesDb, noticesOfBatch, sendable, type CasesDb } from './cases.db';
 import { readPiiLockdown } from './pii-lockdown';
+import { isDmcaFormProcess } from './process-keys';
 
 /** How a case notice's address is hashed: trimmed, lower-cased, sha256 hex. */
 export function hashAddress(address: string) {
@@ -21,10 +22,9 @@ export const DEFAULT_NOTICE_FROM = 'Civitai DMCA <notices@civitai.com>';
 export const DEFAULT_NOTICE_REPLY_TO = 'dmca@civitai.com';
 /** The sender for the forms that are not DMCA. */
 export const PLAIN_NOTICE_FROM = 'Civitai <notices@civitai.com>';
-const DMCA_PROCESSES = new Set(['dmca-notice', 'dmca-counter-notice']);
 /** Who a process's notices come from: the DMCA sender only for the two DMCA forms. */
 export const noticeFrom = (processKey: string, dmcaFrom: string) =>
-  DMCA_PROCESSES.has(processKey) ? dmcaFrom : PLAIN_NOTICE_FROM;
+  isDmcaFormProcess(processKey) ? dmcaFrom : PLAIN_NOTICE_FROM;
 // Above the size of the backlog batch, so the batch can't trip it by itself.
 export const DEFAULT_HOURLY_CEILING = 400;
 

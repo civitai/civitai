@@ -24,11 +24,13 @@ const SCHEMA = `
     id int PRIMARY KEY, "createdAt" timestamp(3) NOT NULL DEFAULT '2020-01-01', "bannedAt" timestamp(3),
     "deletedAt" timestamp(3), flags int NOT NULL DEFAULT 0, meta jsonb NOT NULL DEFAULT '{}',
     muted boolean NOT NULL DEFAULT false, "excludeFromLeaderboards" boolean NOT NULL DEFAULT false,
-    "isModerator" boolean
+    "isModerator" boolean, settings jsonb NOT NULL DEFAULT '{}'
   );
   CREATE TABLE "EventTree" (
-    id int PRIMARY KEY, event text NOT NULL, status text NOT NULL, "imageId" int, "shippedAt" timestamp(3)
+    id int PRIMARY KEY, event text NOT NULL, status text NOT NULL, "imageId" int, "postId" int,
+    "shippedAt" timestamp(3)
   );
+  CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamp(3));
   CREATE TABLE "Placement" (
     id serial PRIMARY KEY, surface text NOT NULL, "targetType" text NOT NULL, "targetId" int NOT NULL,
     "placerId" int NOT NULL, status text NOT NULL, data jsonb NOT NULL, "createdAt" timestamp(3) NOT NULL
@@ -52,8 +54,17 @@ const USERS = {
   excludedFromEvents: 11,
   participationBanned: 12,
   excludedFromLeaderboards: 13,
+  deleted: 14,
+  memorialized: 15,
 };
-const TREES = { shipped: 1, line: 2, failed: 3, shippedBeforeStart: 4, otherEvent: 5 };
+const TREES = {
+  shipped: 1,
+  line: 2,
+  failed: 3,
+  shippedBeforeStart: 4,
+  otherEvent: 5,
+  unpublishedBeforeStart: 6,
+};
 const IMAGE = (tree: number) => 100 + tree;
 
 let pg: PGlite;
@@ -88,6 +99,11 @@ beforeAll(async () => {
     await pg.query(`INSERT INTO "User" (id) VALUES ($1)`, [id]);
   await pg.query(`UPDATE "User" SET "bannedAt" = now() WHERE id = $1`, [USERS.banned]);
   await pg.query(`UPDATE "User" SET muted = true WHERE id = $1`, [USERS.muted]);
+  await pg.query(`UPDATE "User" SET "deletedAt" = now() WHERE id = $1`, [USERS.deleted]);
+  await pg.query(`UPDATE "User" SET flags = $2 WHERE id = $1`, [
+    USERS.memorialized,
+    UserFlag.Memorialized,
+  ]);
   await pg.query(`UPDATE "User" SET "isModerator" = true WHERE id = $1`, [USERS.moderator]);
   await pg.query(`UPDATE "User" SET "excludeFromLeaderboards" = true WHERE id = $1`, [
     USERS.excludedFromLeaderboards,
@@ -101,16 +117,29 @@ beforeAll(async () => {
     [USERS.participationBanned]
   );
 
-  const tree = (id: number, event: string, status: string, shippedAt: Date | null) =>
-    pg.query(
-      `INSERT INTO "EventTree" (id, event, status, "imageId", "shippedAt") VALUES ($1, $2, $3, $4, $5)`,
+  const tree = async (
+    id: number,
+    event: string,
+    status: string,
+    shippedAt: Date | null,
+    published = shippedAt !== null
+  ) => {
+    await pg.query(`INSERT INTO "Post" (id, "publishedAt") VALUES ($1, $2)`, [
+      id,
+      published ? shippedAt : null,
+    ]);
+    await pg.query(
+      `INSERT INTO "EventTree" (id, event, status, "imageId", "postId", "shippedAt") VALUES ($1, $2, $3, $4, $1, $5)`,
       [id, event, status, IMAGE(id), shippedAt]
     );
+  };
   await tree(TREES.shipped, EVENT, 'shipped', AFTER);
   await tree(TREES.line, EVENT, 'line', null);
   await tree(TREES.failed, EVENT, 'failed', null);
   await tree(TREES.shippedBeforeStart, EVENT, 'shipped', BEFORE);
   await tree(TREES.otherEvent, 'some-other-event', 'shipped', AFTER);
+  // Shipped in the preview, then unpublished by the preview reset.
+  await tree(TREES.unpublishedBeforeStart, EVENT, 'shipped', BEFORE, false);
 
   // The player: two on one shipped tree (one tree helped ship, not two) and one on a line tree.
   playerFirstOrnament = await ornament(USERS.player, TREES.shipped);
@@ -122,6 +151,8 @@ beforeAll(async () => {
   await ornament(USERS.testerOnly, TREES.shipped, { createdAt: BEFORE });
   for (const user of [
     USERS.banned,
+    USERS.deleted,
+    USERS.memorialized,
     USERS.muted,
     USERS.moderator,
     USERS.excludedFromEvents,
@@ -138,22 +169,27 @@ afterAll(async () => {
   await pg?.close();
 });
 
-const board = async (keptOff: number[] = []) =>
+const board = async (keptOff: number[] = [], preview = false) =>
   (
-    (await raw.queryRaw(boardRowsSql(keptOff))) as {
+    (await raw.queryRaw(boardRowsSql(keptOff, preview))) as {
       userId: number;
       ornaments: number;
       trees: number;
+      optedIn: boolean;
     }[]
   )
     .map((row) => ({ ...row }))
     .sort((a, b) => a.userId - b.userId);
 
 describe('tree farm boards', () => {
+  // Moderators and the site-leaderboard opt-out play like anyone; only the event flag, a ban or a
+  // mute keeps a player off, as in the Birthday event.
   it('counts ornaments since the start, and each shipped tree once per player', async () => {
     expect(await board()).toEqual([
-      { userId: USERS.player, ornaments: 3, trees: 1 },
-      { userId: USERS.second, ornaments: 1, trees: 1 },
+      { userId: USERS.player, ornaments: 3, trees: 1, optedIn: false },
+      { userId: USERS.second, ornaments: 1, trees: 1, optedIn: false },
+      { userId: USERS.moderator, ornaments: 1, trees: 1, optedIn: false },
+      { userId: USERS.excludedFromLeaderboards, ornaments: 1, trees: 1, optedIn: false },
     ]);
   });
 
@@ -163,11 +199,25 @@ describe('tree farm boards', () => {
       userId: USERS.player,
       ornaments: 2,
       trees: 1,
+      optedIn: false,
     });
   });
 
   it('counts only trees of this event shipped since the start', async () => {
-    expect(await raw.queryRaw(treesShippedSql())).toEqual([{ shipped: 1 }]);
+    expect(await raw.queryRaw(treesShippedSql(false))).toEqual([{ shipped: 1 }]);
+  });
+
+  // The preview counts tester play, so the board and goal move before launch.
+  it('counts preview hangs and every tree still public, before the start', async () => {
+    expect(await board([], true)).toEqual([
+      { userId: USERS.player, ornaments: 3, trees: 1, optedIn: false },
+      { userId: USERS.second, ornaments: 2, trees: 2, optedIn: false },
+      { userId: USERS.moderator, ornaments: 1, trees: 1, optedIn: false },
+      { userId: USERS.testerOnly, ornaments: 1, trees: 1, optedIn: false },
+      { userId: USERS.excludedFromLeaderboards, ornaments: 1, trees: 1, optedIn: false },
+    ]);
+    // The tree the preview reset unpublished no longer counts.
+    expect(await raw.queryRaw(treesShippedSql(true))).toEqual([{ shipped: 2 }]);
   });
 });
 
@@ -191,11 +241,20 @@ describe('milestone claim check (the stored availableQuery)', () => {
     expect(await canClaim(USERS.moderator)).toBe(true);
   });
 
+  // Product decision: the points flag and a participation ban take the
+  // leaderboard, not the milestones; only a mute does.
   it.each([
-    ['banned', USERS.banned],
-    ['muted', USERS.muted],
     ['excluded from events', USERS.excludedFromEvents],
     ['participation-banned', USERS.participationBanned],
+  ])('lets a user %s claim', async (_, userId) => {
+    expect(await canClaim(userId)).toBe(true);
+  });
+
+  it.each([
+    ['banned', USERS.banned],
+    ['deleted', USERS.deleted],
+    ['memorialized', USERS.memorialized],
+    ['muted', USERS.muted],
     ['hung only before the start', USERS.testerOnly],
     ['whose only ornament was removed', USERS.removedOnly],
     ['who hung only on a failed tree', USERS.failedTreeOnly],

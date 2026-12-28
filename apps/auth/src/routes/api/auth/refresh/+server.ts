@@ -4,6 +4,7 @@ import { verifier } from '$lib/server/auth/verifier';
 import { familyId } from '@civitai/auth';
 import { readHubSession, refuseModerationAccount, reissueSession } from '$lib/server/auth/session';
 import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
+import { orUnavailable } from '$lib/server/auth/session-user-check';
 import { acceptHubSession, markFamilyLive } from '$lib/server/auth/lineage';
 import { getDeviceId, touchAccount } from '$lib/server/auth/device';
 import { bearerToken } from '$lib/server/auth/request';
@@ -48,6 +49,6 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 };
 
 async function isActiveAccount(userId: number): Promise<boolean> {
-  const user = await getOrProduceSessionUser(userId);
+  const user = await orUnavailable(getOrProduceSessionUser(userId));
   return !!user && !user.bannedAt && !user.deletedAt;
 }

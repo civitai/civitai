@@ -152,7 +152,8 @@ CREATE TABLE "hot_reads_5_parity"."ModelVersion" (
   "status"       "hot_reads_5_parity"."ModelStatus"           NOT NULL DEFAULT 'Draft',
   "requireAuth"  BOOLEAN                                      NOT NULL DEFAULT false,
   "usageControl" "hot_reads_5_parity"."ModelUsageControl"     NOT NULL DEFAULT 'Download',
-  "baseModel"    TEXT                                         NOT NULL
+  "baseModel"    TEXT                                         NOT NULL,
+  "flags"        INTEGER                                      NOT NULL DEFAULT 0
 );
 
 CREATE TABLE "hot_reads_5_parity"."ResourceReview" (

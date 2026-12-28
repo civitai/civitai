@@ -1,6 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { WORKFLOW_MEDIA_MAX_REFS } from '~/shared/constants/block-workflow-media.constants';
 import {
+  describePublishConfirm,
+  describePublishSelection,
+  learnPublishOutputKinds,
+  rememberOutputKinds,
+  type PublishOutputKinds,
+  resolvePublishGenerationOutputsRequest,
   advanceReviewConsentLatch,
   AUTO_RETRY_BACKOFF_MS,
   buildReviewConsentNotification,
@@ -2347,5 +2353,270 @@ describe('resolvePersistGenerationSourceRequest', () => {
 
   it('accepts the boundary values: a 64-character workflowId and index 0', () => {
     expect(gate({ ...ok, workflowId: 'w'.repeat(64) })).toMatchObject({ kind: 'proceed' });
+  });
+});
+
+describe('resolvePublishGenerationOutputsRequest: a batch the server would refuse is refused before the confirm', () => {
+  const resolve = (payload: Record<string, unknown>) =>
+    resolvePublishGenerationOutputsRequest({ requestId: 'rq', ...payload });
+  const error = (payload: Record<string, unknown>) => {
+    const req = resolve(payload);
+    return req && 'error' in req ? req.error : null;
+  };
+  const range = (n: number) => Array.from({ length: n }, (_, i) => i);
+  const many = (n: number) => range(n).map((i) => ({ workflowId: `wf_${i}`, imageIndexes: [0] }));
+  const INDEXES = 'imageIndexes must be 1 to 50 non-negative integers';
+
+  it('keeps a valid batch, dropping duplicate indexes so the count is the outputs', () => {
+    expect(
+      resolve({
+        items: [
+          { workflowId: 'wf_a', imageIndexes: [1, 1, 0] },
+          { workflowId: 'wf_b', imageIndexes: [2] },
+        ],
+      })
+    ).toEqual({
+      requestId: 'rq',
+      items: [
+        { workflowId: 'wf_a', imageIndexes: [1, 0] },
+        { workflowId: 'wf_b', imageIndexes: [2] },
+      ],
+    });
+  });
+
+  it.each([
+    [
+      'both workflowId and items',
+      { workflowId: 'wf_a', items: many(1) },
+      'send either workflowId or items',
+    ],
+    ['no items', { items: [] }, 'items must name 1 to 20 workflows'],
+    ['21 workflows', { items: many(21) }, 'items must name 1 to 20 workflows'],
+    [
+      'the same workflow twice',
+      { items: [...many(1), ...many(1)] },
+      'items name the same workflow twice',
+    ],
+    [
+      'a workflowId over 64 characters',
+      { items: [{ workflowId: 'w'.repeat(65), imageIndexes: [0] }] },
+      'each item needs a workflowId',
+    ],
+    [
+      'an item without a workflowId',
+      { items: [{ imageIndexes: [0] }] },
+      'each item needs a workflowId',
+    ],
+    ['an item without imageIndexes', { items: [{ workflowId: 'wf_a' }] }, INDEXES],
+    ['empty imageIndexes', { items: [{ workflowId: 'wf_a', imageIndexes: [] }] }, INDEXES],
+    ['a string index', { items: [{ workflowId: 'wf_a', imageIndexes: ['1'] }] }, INDEXES],
+    ['a negative index', { items: [{ workflowId: 'wf_a', imageIndexes: [-1] }] }, INDEXES],
+    ['51 indexes', { items: [{ workflowId: 'wf_a', imageIndexes: range(51) }] }, INDEXES],
+    [
+      '21 named outputs',
+      {
+        items: [
+          { workflowId: 'wf_a', imageIndexes: range(11) },
+          { workflowId: 'wf_b', imageIndexes: range(10) },
+        ],
+      },
+      'a batch publishes at most 20 outputs; this one names 21',
+    ],
+  ])('refuses %s', (_label, payload, message) => {
+    expect(error(payload)).toBe(message);
+  });
+
+  it('accepts the boundaries: 20 workflows, 20 named outputs, a 64-character workflowId', () => {
+    expect(error({ items: many(20) })).toBeNull();
+    expect(error({ items: [{ workflowId: 'w'.repeat(64), imageIndexes: range(20) }] })).toBeNull();
+  });
+
+  it('a single publish keeps its lenient indexes: garbage or empty means every output', () => {
+    expect(resolve({ workflowId: 'wf_a', imageIndexes: ['1', -1] })).toEqual({
+      requestId: 'rq',
+      workflowId: 'wf_a',
+    });
+  });
+});
+
+describe('describePublishSelection: what the confirm says is published', () => {
+  it.each([
+    [[{ workflowId: 'a', imageIndexes: [0] }], '1 result'],
+    [[{ workflowId: 'a', imageIndexes: [0, 1] }], '2 results'],
+    [[{ workflowId: 'a' }], 'these results'],
+    [
+      [
+        { workflowId: 'a', imageIndexes: [0] },
+        { workflowId: 'b', imageIndexes: [2, 3] },
+      ],
+      '3 results from 2 generations',
+    ],
+  ])('%j → %s', (items, phrase) => {
+    expect(describePublishSelection(items)).toBe(phrase);
+  });
+
+  const kinds = () => {
+    const known: PublishOutputKinds = new Map();
+    rememberOutputKinds(known, {
+      workflows: [
+        { workflowId: 'img', status: 'succeeded', outputs: [{ url: 'u', kind: 'image' }] },
+        {
+          workflowId: 'clips',
+          status: 'succeeded',
+          outputs: [
+            { url: 'a', kind: 'video' },
+            { url: 'b', kind: 'video' },
+            { url: 'c', kind: 'video' },
+            { url: 'd' },
+          ],
+        },
+      ],
+    });
+    return known;
+  };
+
+  it.each([
+    [[{ workflowId: 'img', imageIndexes: [0] }], '1 image'],
+    [[{ workflowId: 'clips', imageIndexes: [0, 1, 2] }], '3 clips'],
+    [
+      [
+        { workflowId: 'img', imageIndexes: [0] },
+        { workflowId: 'clips', imageIndexes: [1] },
+      ],
+      '1 image and 1 clip from 2 generations',
+    ],
+    // One selected output of unknown kind: the count alone.
+    [[{ workflowId: 'clips', imageIndexes: [2, 3] }], '2 results'],
+    [[{ workflowId: 'unseen', imageIndexes: [0] }], '1 result'],
+    [[{ workflowId: 'clips' }], 'these results'],
+  ])('with reported kinds: %j → %s', (items, phrase) => {
+    expect(describePublishSelection(items, kinds())).toBe(phrase);
+  });
+
+  it('a later reply replaces what an earlier one reported for the same workflow', () => {
+    const known = kinds();
+    rememberOutputKinds(known, {
+      workflows: [{ workflowId: 'img', status: 'succeeded', outputs: [{ pending: true }] }],
+    });
+    expect(describePublishSelection([{ workflowId: 'img', imageIndexes: [0] }], known)).toBe(
+      '1 result'
+    );
+  });
+
+  it('a workflow still running is not remembered, and forgets what an earlier reply said', () => {
+    const known = kinds();
+    rememberOutputKinds(known, {
+      workflows: [
+        { workflowId: 'img', status: 'processing', outputs: [{ url: 'u', kind: 'image' }] },
+        { workflowId: 'new', status: 'processing', outputs: [{ url: 'v', kind: 'video' }] },
+      ],
+    });
+    expect(describePublishSelection([{ workflowId: 'img', imageIndexes: [0] }], known)).toBe(
+      '1 result'
+    );
+    expect(describePublishSelection([{ workflowId: 'new', imageIndexes: [0] }], known)).toBe(
+      '1 result'
+    );
+  });
+});
+
+describe('describePublishConfirm: the pronoun agrees with the count', () => {
+  it.each([
+    [
+      [{ workflowId: 'a', imageIndexes: [0] }],
+      'Publish 1 result to “Live Characters”’s shared grid? It is scanned, then becomes visible to other viewers of this app.',
+    ],
+    [
+      [{ workflowId: 'a', imageIndexes: [0, 1] }],
+      'Publish 2 results to “Live Characters”’s shared grid? They are scanned, then become visible to other viewers of this app.',
+    ],
+    [
+      [
+        { workflowId: 'a', imageIndexes: [0] },
+        { workflowId: 'b', imageIndexes: [0] },
+      ],
+      'Publish 2 results from 2 generations to “Live Characters”’s shared grid? They are scanned, then become visible to other viewers of this app.',
+    ],
+    [
+      [{ workflowId: 'a' }],
+      'Publish these results to “Live Characters”’s shared grid? They are scanned, then become visible to other viewers of this app.',
+    ],
+  ])('%j', (items, message) => {
+    expect(describePublishConfirm(items, undefined, 'Live Characters')).toBe(message);
+  });
+
+  it('names "this app" when the app has no name', () => {
+    expect(describePublishConfirm([{ workflowId: 'a', imageIndexes: [0] }], undefined, null)).toBe(
+      'Publish 1 result to this app’s shared grid? It is scanned, then becomes visible to other viewers of this app.'
+    );
+  });
+});
+
+describe('learnPublishOutputKinds: the confirm names outputs the host has not listed', () => {
+  const portrait = [{ workflowId: 'stored', imageIndexes: [0] }];
+  const succeeded = {
+    workflowId: 'stored',
+    status: 'succeeded',
+    outputs: [{ url: 'u', kind: 'image' }],
+  };
+
+  it('a stored workflow the app never listed reads "1 image" once polled', async () => {
+    const kinds: PublishOutputKinds = new Map();
+    const poll = vi.fn().mockResolvedValue(succeeded);
+    await learnPublishOutputKinds(portrait, kinds, poll);
+    expect(poll).toHaveBeenCalledExactlyOnceWith('stored');
+    expect(describePublishSelection(portrait, kinds)).toBe('1 image');
+  });
+
+  it('a polled clip reads "1 clip"', async () => {
+    const kinds: PublishOutputKinds = new Map();
+    await learnPublishOutputKinds(portrait, kinds, () =>
+      Promise.resolve({ ...succeeded, outputs: [{ url: 'v', kind: 'video' }] })
+    );
+    expect(describePublishSelection(portrait, kinds)).toBe('1 clip');
+  });
+
+  it('does not poll when every selected kind is known', async () => {
+    const kinds: PublishOutputKinds = new Map([['stored', ['image']]]);
+    const poll = vi.fn();
+    await learnPublishOutputKinds(portrait, kinds, poll);
+    expect(poll).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['rejects', () => Promise.reject(new Error('429'))],
+    [
+      'throws',
+      () => {
+        throw new TypeError('mutateAsync is not a function');
+      },
+    ],
+  ])('a poll that %s falls back to "1 result"', async (_label, poll) => {
+    const kinds: PublishOutputKinds = new Map();
+    await learnPublishOutputKinds(portrait, kinds, poll);
+    expect(describePublishSelection(portrait, kinds)).toBe('1 result');
+  });
+
+  it('a poll that never answers releases the confirm after the timeout, as "1 result"', async () => {
+    vi.useFakeTimers();
+    try {
+      const kinds: PublishOutputKinds = new Map();
+      let settled = false;
+      const done = learnPublishOutputKinds(
+        portrait,
+        kinds,
+        () => new Promise<never>(() => undefined),
+        1000
+      ).then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(describePublishSelection(portrait, kinds)).toBe('1 result');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

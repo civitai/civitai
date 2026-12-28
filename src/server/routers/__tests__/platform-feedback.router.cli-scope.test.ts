@@ -1,3 +1,5 @@
+import { codeRulesOf } from '~/__tests__/usage-limit-rules';
+import type { UsageLimitRef } from '~/shared/constants/usage-limits';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OnboardingSteps } from '~/server/common/enums';
 import type * as MiddlewareTrpc from '~/server/middleware.trpc';
@@ -216,11 +218,9 @@ describe('platformFeedback token-scope gate', () => {
  * unwired. What is observable is what the router hands it, captured at import.
  */
 describe('platformFeedback rate limits', () => {
-  type Limit = { limit: number; period: number; errorMessage?: string };
-
   it('create is limited to 10 an hour and 40 a day, on its own bucket', () => {
-    const [limits, condition, options] = rateLimitCalls[0] as [Limit[], unknown, unknown];
-    expect(limits).toEqual([
+    const [ref, condition, options] = rateLimitCalls[0] as [UsageLimitRef, unknown, unknown];
+    expect(codeRulesOf(ref)).toEqual([
       {
         limit: 10,
         period: 3600,
@@ -232,16 +232,16 @@ describe('platformFeedback rate limits', () => {
         errorMessage: 'You have sent a lot of platform feedback. Try again later.',
       },
     ]);
-    // No condition (which could skip the limiter) and no shared key (which would spend another
-    // procedure's quota): the bucket is this procedure's own path.
+    // No condition (which could skip the limiter), and the bucket is this procedure's own path.
     expect(condition).toBeUndefined();
     expect(options).toBeUndefined();
+    expect(ref.bucketKey).toBe('platformFeedback:create');
   });
 
   it('getStatus is limited to 60 a minute', () => {
     expect(rateLimitCalls).toHaveLength(2);
-    const [limits, condition, options] = rateLimitCalls[1] as [Limit, unknown, unknown];
-    expect(limits).toEqual({ limit: 60, period: 60 });
+    const [ref, condition, options] = rateLimitCalls[1] as [UsageLimitRef, unknown, unknown];
+    expect(codeRulesOf(ref)).toEqual([{ limit: 60, period: 60 }]);
     expect(condition).toBeUndefined();
     expect(options).toBeUndefined();
   });

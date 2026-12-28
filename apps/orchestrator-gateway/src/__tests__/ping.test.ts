@@ -11,6 +11,7 @@ vi.mock('../lib/server/auth/verifier', () => ({
     getSession: vi.fn(async () => null),
     requireAuth: vi.fn(),
   },
+  warmSessionStore: vi.fn(async () => undefined),
 }));
 
 // Import AFTER the mock is registered so context.ts binds to the mocked verifier.

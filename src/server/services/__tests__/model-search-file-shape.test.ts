@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { toApiModelFile } from '~/server/common/model-helpers';
-import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
+import {
+  allBrowsingLevelsFlag,
+  sfwBrowsingLevelsFlag,
+} from '~/shared/constants/browsingLevel.constants';
+import { dbMock } from '~/__tests__/mocks';
 
 /**
  * `/api/v1/models` (the LIST endpoint) is the SECOND consumer of
@@ -30,9 +35,6 @@ vi.mock('~/server/meilisearch/client', () => ({
   MeiliCallTimeoutError: class extends Error {},
   isTransientMeiliError: () => false,
 }));
-vi.mock('~/server/services/file.service', () => ({
-  getDownloadFilename: ({ file }: any) => `${file.id}.safetensors`,
-}));
 vi.mock('~/client-utils/edge-url', () => ({ getEdgeUrl: (url: string) => url }));
 // The listing rule is tested on PGlite (training-data-share.behavior.test.ts); here only that this
 // surface asks it with the request's host and applies the answer.
@@ -55,6 +57,7 @@ const LINKED_VAE_VERSION_ID = 9999;
 const FILES = [
   {
     id: 11,
+    name: 'file-11.safetensors',
     modelVersionId: HOST_VERSION_ID,
     type: 'Model',
     visibility: 'Public',
@@ -64,6 +67,7 @@ const FILES = [
   },
   {
     id: 12,
+    name: 'file-12.safetensors',
     modelVersionId: HOST_VERSION_ID,
     type: 'Model',
     visibility: 'Public',
@@ -74,6 +78,7 @@ const FILES = [
   // Spliced off the linked VAE version by getModelsWithVersions.
   {
     id: 91,
+    name: 'file-91.safetensors',
     modelVersionId: LINKED_VAE_VERSION_ID,
     type: 'VAE',
     visibility: 'Public',
@@ -87,6 +92,7 @@ function shapedItem() {
   return {
     id: 7,
     name: 'Model 7',
+    type: 'LORA',
     mode: null,
     tagsOnModels: [],
     user: { username: 'creator', image: null, profilePicture: null },
@@ -165,6 +171,7 @@ describe('runModelSearch (GET /api/v1/models) — a mature training dataset', ()
       ...FILES,
       {
         id: 15,
+        name: 'dataset.zip',
         modelVersionId: HOST_VERSION_ID,
         type: 'Training Data',
         visibility: 'Public',
@@ -221,5 +228,135 @@ describe('runModelSearch (GET /api/v1/models) — a Public training dataset', ()
   it('a model file beside it keeps its metadata', async () => {
     const file = (await run(true)).find((f) => f.id === 11);
     expect(file.metadata).toEqual({ format: 'SafeTensor', size: 'pruned', fp: 'fp16' });
+  });
+});
+
+describe('runModelSearch (GET /api/v1/models) — files named under the stored face', () => {
+  // A .red download names the file by the stored version's first trigger word, as an embedding's
+  // file is named.
+  beforeEach(() => {
+    mockGetModelsWithVersions.mockResolvedValue({
+      items: [
+        {
+          ...shapedItem(),
+          name: 'Stored Model',
+          type: 'TextualInversion',
+          modelVersions: [{ ...shapedItem().modelVersions[0], name: 'V1', trainedWords: [] }],
+        },
+      ],
+      nextCursor: undefined,
+    });
+    dbMock.dbRead.model.findMany.mockImplementation((async (args: any) =>
+      args.select.modelVersions
+        ? [
+            {
+              id: 7,
+              name: 'Stored Model',
+              // Only the columns the read selects, as Prisma answers.
+              modelVersions: [
+                { id: HOST_VERSION_ID, name: 'v1', trainedWords: ['storedword'] },
+              ].map((v) =>
+                Object.fromEntries(
+                  Object.entries(v).filter(([k]) => args.select.modelVersions.select[k])
+                )
+              ),
+            },
+          ]
+        : [
+            {
+              id: 7,
+              name: 'Stored Model',
+              type: 'TextualInversion',
+              nsfw: true,
+              nsfwLevel: 29,
+              sfwName: 'Com title',
+              sfwCoverImageId: 5,
+              meta: null,
+            },
+          ]) as never);
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValue([
+      { id: HOST_VERSION_ID, modelId: 7 },
+    ] as never);
+  });
+
+  it("takes the stored version's trigger word", async () => {
+    const result = await runModelSearch(
+      { limit: 10 },
+      {
+        browsingLevel: sfwBrowsingLevelsFlag,
+        nsfwImagePassthrough: true,
+        baseUrlOrigin: 'https://civitai.red',
+        redCapable: true,
+        fileShowSfwFace: false,
+      }
+    );
+    const [version] = (result.items[0] as any).modelVersions;
+    expect(version.trainedWords).toEqual([]);
+    expect(version.files.find((f: any) => f.id === 11).name).toBe(
+      'storedword_pruned_fp16.safetensors'
+    );
+  });
+
+  it("names files under the .com face when the caller is held to it, and drops the owner's name", async () => {
+    const [base] = (await mockGetModelsWithVersions()).items;
+    const [version] = base.modelVersions;
+    mockGetModelsWithVersions.mockResolvedValue({
+      items: [
+        {
+          ...base,
+          modelVersions: [
+            {
+              ...version,
+              files: version.files.map((f: any) =>
+                f.id === 11 ? { ...f, overrideName: 'owner-name.safetensors' } : f
+              ),
+            },
+          ],
+        },
+      ],
+      nextCursor: undefined,
+    });
+    const result = await runModelSearch(
+      { limit: 10 },
+      {
+        browsingLevel: sfwBrowsingLevelsFlag,
+        nsfwImagePassthrough: true,
+        baseUrlOrigin: 'https://civitai.red',
+        redCapable: true,
+        fileShowSfwFace: true,
+      }
+    );
+    const file = (result.items[0] as any).modelVersions[0].files.find((f: any) => f.id === 11);
+    expect(file.name).toBe('file-11.safetensors');
+    expect(file.overrideName).toBeNull();
+  });
+});
+
+describe('runModelSearch (GET /api/v1/models) — a weights-locked version', () => {
+  const version = async (flags: number) => {
+    const item = shapedItem();
+    mockGetModelsWithVersions.mockResolvedValue({
+      items: [{ ...item, modelVersions: [{ ...item.modelVersions[0], flags }] }],
+      nextCursor: undefined,
+    });
+    const result = await runModelSearch(
+      { limit: 10 },
+      {
+        browsingLevel: allBrowsingLevelsFlag,
+        nsfwImagePassthrough: true,
+        baseUrlOrigin: 'https://civitai.com',
+      }
+    );
+    return (result.items[0] as any).modelVersions[0] as { files: unknown[]; downloadUrl?: string };
+  };
+
+  it('lists no files and no download url', async () => {
+    const open = await version(0);
+    expect(open.files).toHaveLength(3);
+    expect(open.downloadUrl).toBeTruthy();
+
+    const locked = await version(ModelVersionFlag.WeightsLocked);
+    expect(locked.files).toEqual([]);
+    expect(locked.downloadUrl).toBeUndefined();
   });
 });

@@ -1,0 +1,34 @@
+{
+  "description": "lowercase uses the full Unicode mapping: U+0130 becomes i + U+0307, a word-final sigma becomes final sigma",
+  "input": {
+    "ss_tag_frequency": {
+      "d": {
+        "\u0130STANBUL": 1,
+        "\u039f\u0394\u039f\u03a3": 1
+      }
+    }
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "d",
+        "imageCount": null,
+        "tagCount": 2
+      }
+    ],
+    "tags": [
+      {
+        "tag": "i\u0307stanbul",
+        "count": 1
+      },
+      {
+        "tag": "\u03bf\u03b4\u03bf\u03c2",
+        "count": 1
+      }
+    ],
+    "distinctTags": 2,
+    "truncated": false
+  }
+}

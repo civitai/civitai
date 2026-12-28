@@ -8,10 +8,12 @@ import { useRouter } from 'next/router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as z from 'zod';
 
+import { ARTICLE_ATTACHMENT_ACCEPT } from '~/components/Article/article-attachment-accept';
 import { ArticleEditEventCard } from '~/components/Article/ArticleEditEventCard';
 import { articleEditEventCard } from '~/components/Article/article-edit-event-card.utils';
 import { openArticleReframeModal } from '~/components/Article/ArticleReframeModal';
 import { ArticleScanStatus } from '~/components/Article/ArticleScanStatus';
+import { ArticleUnshownImagesAlert } from '~/components/Article/ArticleUnshownImagesAlert';
 import { openArticleShareDraftModal } from '~/components/Article/ArticleShareDraftModal';
 import { getUserNsfwLevelSubmit } from '~/components/Article/article-nsfw-submit';
 import { getArticleScheduleSubmit } from '~/components/Article/article-schedule-submit';
@@ -239,6 +241,7 @@ export function ArticleUpsertForm({ article }: Props) {
             await Promise.all([
               queryUtils.article.getById.invalidate({ id: result.id }),
               queryUtils.article.getScanStatus.invalidate({ id: result.id }),
+              queryUtils.article.getUnshownContentImages.invalidate({ id: result.id }),
               queryUtils.article.getInfinite.invalidate(),
             ]);
             await router.push(`/articles/${result.id}`);
@@ -404,6 +407,9 @@ export function ArticleUpsertForm({ article }: Props) {
                 articleId={article.id}
                 onComplete={() => queryUtils.article.getById.invalidate({ id: article.id })}
               />
+            )}
+            {article?.id && article.user?.id === currentUser?.id && (
+              <ArticleUnshownImagesAlert articleId={article.id} />
             )}
             <ActionButtons
               article={article}
@@ -617,15 +623,7 @@ export function ArticleUpsertForm({ article }: Props) {
               dropzoneProps={{
                 maxSize: 30 * 1024 ** 2, // 30MB
                 maxFiles: 10,
-                accept: {
-                  'application/pdf': ['.pdf'],
-                  'application/zip': ['.zip'],
-                  'application/json': ['.json'],
-                  'application/x-yaml': ['.yaml', '.yml'],
-                  'text/plain': ['.txt'],
-                  'text/markdown': ['.md'],
-                  'text/x-python-script': ['.py'],
-                },
+                accept: ARTICLE_ATTACHMENT_ACCEPT,
               }}
               renderItem={(file, onRemove) => (
                 <Paper key={file.id} radius="sm" p={0} w="100%">

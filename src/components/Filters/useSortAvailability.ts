@@ -8,5 +8,10 @@ export function useSortAvailability(): SortAvailability {
   const features = useFeatureFlags();
   const isModerator = useCurrentUser()?.isModerator ?? false;
 
-  return { isModerator, canViewNsfw: features.canViewNsfw, showNsfw };
+  return {
+    isModerator,
+    canViewNsfw: features.canViewNsfw,
+    showNsfw,
+    hotSort: features.imageHotSort,
+  };
 }

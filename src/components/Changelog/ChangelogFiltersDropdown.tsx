@@ -1,10 +1,11 @@
-import { Chip, Divider, Drawer, Group, Indicator, Stack } from '@mantine/core';
+import { Chip, Divider, Drawer, Group, Indicator, Stack, ScrollArea } from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
 import { DatePickerInput } from '@mantine/dates';
 import { IconFilter } from '@tabler/icons-react';
 import { useCallback } from 'react';
 import { FilterButton } from '~/components/Buttons/FilterButton';
 import { FilterChip } from '~/components/Filters/FilterChip';
+import { fitDropdownStyle, fitPopoverMiddlewares } from '~/components/Filters/fitPopover';
 import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import { useIsMobile } from '~/hooks/useIsMobile';
@@ -193,12 +194,14 @@ export function ChangelogFiltersDropdown() {
       onChange={(next) => {
         if (!next) close();
       }}
-      middlewares={{ flip: true, shift: true }}
+      middlewares={fitPopoverMiddlewares}
       trapFocus
     >
       <Popover.Target>{target}</Popover.Target>
-      <Popover.Dropdown maw={468} p={0} w="100%">
-        {dropdownBody}
+      <Popover.Dropdown maw={468} p={0} w="100%" style={fitDropdownStyle}>
+        <ScrollArea.Autosize mih={0} type="hover">
+          {dropdownBody}
+        </ScrollArea.Autosize>
         {dropdownFooter}
       </Popover.Dropdown>
     </Popover>

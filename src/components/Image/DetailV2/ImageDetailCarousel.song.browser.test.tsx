@@ -4,12 +4,21 @@ import { page } from 'vitest/browser';
 import type * as SongDetailStageModule from '~/components/Music/SongDetail/SongDetailStage';
 import { renderWithProviders } from '../../../../test/component-setup';
 
-const state = vi.hoisted(() => ({ music: true, safe: true }));
+const state = vi.hoisted(() => ({ safe: true }));
 
 vi.mock('~/components/ImageGuard/ImageGuard2', async (o) => ({
   ...(await o<object>()),
-  ImageGuardContent: ({ children }: { children: (safe: boolean) => ReactNode }) => (
-    <>{children(state.safe)}</>
+  ImageGuardContent: ({
+    children,
+    explainLabel,
+  }: {
+    children: (safe: boolean) => ReactNode;
+    explainLabel?: string;
+  }) => (
+    <>
+      <span data-testid="guard-label">{explainLabel ?? ''}</span>
+      {children(state.safe)}
+    </>
   ),
 }));
 vi.mock('~/components/EdgeMedia/EdgeMedia', async (o) => ({
@@ -32,7 +41,7 @@ vi.mock('~/components/Cosmetics/EventDecoration/DrawnMediaHat', async (o) => ({
 }));
 vi.mock('~/providers/FeatureFlagsProvider', async (o) => ({
   ...(await o<object>()),
-  useFeatureFlags: () => ({ music: state.music }),
+  useFeatureFlags: () => ({}),
 }));
 
 import { ImageDetailCarousel } from '~/components/Image/DetailV2/ImageDetailCarousel';
@@ -64,12 +73,11 @@ function renderCarousel() {
 }
 
 beforeEach(() => {
-  state.music = true;
   state.safe = true;
 });
 
 describe('a song slide in the detail carousel', () => {
-  test('is the song stage with the music flag on, revealed by the guard', async () => {
+  test('is the song stage, revealed by the guard', async () => {
     await renderCarousel();
     await expect.element(page.getByTestId('song-stage')).toHaveAttribute('data-revealed', 'true');
     expect(document.querySelector('[data-testid="edge-media"]')).toBeNull();
@@ -79,12 +87,6 @@ describe('a song slide in the detail carousel', () => {
     state.safe = false;
     await renderCarousel();
     await expect.element(page.getByTestId('song-stage')).toHaveAttribute('data-revealed', 'false');
-  });
-
-  test('is today’s media with the flag off', async () => {
-    state.music = false;
-    await renderCarousel();
-    await expect.element(page.getByTestId('edge-media')).toBeInTheDocument();
-    expect(document.querySelector('[data-testid="song-stage"]')).toBeNull();
+    await expect.element(page.getByTestId('guard-label')).toHaveTextContent('This song is rated');
   });
 });

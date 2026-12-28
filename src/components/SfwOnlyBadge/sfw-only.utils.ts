@@ -1,4 +1,4 @@
-import { baseModelRecords, isMatureRestricted } from '~/shared/constants/basemodel.constants';
+import { isEveryMatureRestricted, isMatureRestricted } from '@civitai/shared/basemodel2';
 
 export const SFW_ONLY_TOOLTIP = "Mature content can't be posted with this base model.";
 
@@ -6,11 +6,9 @@ export function isBaseModelSfwOnly(baseModel?: string | null): boolean {
   return isMatureRestricted(baseModel, 'images');
 }
 
-// The generator picker lists ecosystems, not bases, so an ecosystem is marked only when every
-// base in it is SFW only: SDXL holds SDXL Turbo but is not restricted.
-export function isEcosystemNsfwRestricted(ecosystemId: number): boolean {
-  const bases = baseModelRecords.filter((record) => record.ecosystemId === ecosystemId);
-  return bases.length > 0 && bases.every((record) => isBaseModelSfwOnly(record.name));
+// The generator picker lists surfaces, not bases, so a surface is marked only when every base on it is.
+export function isSurfaceSfwOnly(baseModels: readonly string[]): boolean {
+  return isEveryMatureRestricted(baseModels, 'images');
 }
 
 export const SFW_ONLY_RESOURCE_TOOLTIP = 'This resource cannot be used to generate mature content';

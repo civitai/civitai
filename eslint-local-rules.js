@@ -95,20 +95,8 @@
  * that shape produced 0 hits while the three direct-await cases beside it all
  * flagged. Read the two gap lists above for what this still does not see.
  *
- * Blast radius of adding the combinator forms, measured over every .ts/.tsx under
- * `src/` and `packages/` (5,310 files, 0 parse errors) with the rule run in
- * isolation, immediately before and after the change: 6 reports -> 7. The one new
- * report is a TRUE positive that was invisible before —
- * `invalidateManyImageExistence(imageIds)` (N Redis `set`s) sharing a
- * `Promise.all` with a legitimate `tx.image.deleteMany` inside
- * `deleteBountyEntry`'s Prisma transaction, src/server/services/bountyEntry.service.ts.
- * It is left reported rather than fixed here: hoisting a cache invalidation out of
- * a transaction is a behaviour change to bounty deletion and wants its own diff,
- * the same treatment `bugReportCounter` got from no-module-scope-cache. The rule
- * is 'warn' and the file pre-exists, so it annotates and blocks nothing — see the
- * severity note in .eslintrc.js.
- *
- * Re-derive that census rather than trusting the numbers above; they move.
+ * The rule is 'warn', so a report annotates and blocks nothing — see the severity
+ * note in .eslintrc.js.
  *
  * Intentional exceptions should use:
  *   // eslint-disable-next-line local-rules/no-io-in-transaction -- <reason>
@@ -142,7 +130,6 @@ const IO_CALL_NAMES = new Set([
   'getUserSettings',
   'bustCache',
   'bustMvCache',
-  'invalidateManyImageExistence',
   // email
   'sendEmail',
 ]);

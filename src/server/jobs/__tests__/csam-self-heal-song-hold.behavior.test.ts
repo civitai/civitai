@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import type * as Flipt from '~/server/flipt/client';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * The CSAM self-heal job holds the song of a cover removed for CSAM whose song is not held yet, as
@@ -30,7 +31,8 @@ const FORGED = 990000106;
 const HELD_SONG = 990000111;
 const HELD_COVER = 990000112;
 
-const SCHEMA = `
+const SCHEMA =
+  `
   CREATE TYPE "MediaType" AS ENUM ('image', 'video', 'audio');
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
   CREATE TABLE "Image" (
@@ -47,7 +49,7 @@ const SCHEMA = `
   );
   CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb, "createdAt" timestamp(3));
   CREATE TABLE "BlockedImage" (hash bigint PRIMARY KEY, reason text);
-`;
+` + csamReportListingSql();
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 

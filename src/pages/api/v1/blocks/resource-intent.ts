@@ -14,6 +14,8 @@ import { checkBlockLLMRateLimit } from '~/server/utils/block-catalog-rate-limit'
 import { resolveCatalogViewerMaturity } from '~/server/utils/block-catalog-viewer-level';
 import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
 import { handleEndpointError } from '~/server/utils/endpoint-helpers';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
+import { modelFaceSite } from '~/shared/utils/model-sfw-face';
 import { appRateLimitMeta, sendAppRateLimited } from '~/server/utils/app-rate-limit';
 
 /**
@@ -130,6 +132,7 @@ const baseHandler = withAxiom(async function handler(req: NextApiRequest, res: N
     // v1 shadow resolves its own in either mode.
     const result = await getResourceIntent(intentInput, {
       browsingLevel,
+      site: modelFaceSite(getRequestBoardDomainColor(req)),
       poolMerge: !!features.resourceIntentPoolMerge,
       v1: !!features.resourceIntentV1,
       v1Shadow: !!features.resourceIntentV1Shadow,

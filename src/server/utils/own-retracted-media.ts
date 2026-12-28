@@ -1,11 +1,16 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { isProbeableMediaKey } from '@civitai/shared/media-key';
+import { prefixCacheKey } from '@civitai/redis';
 import {
   RETRACTED_MEDIA_MAX_BYTES,
   RETRACTED_MEDIA_STREAM_MS,
+  retractedMediaOwnRateKey,
 } from '@civitai/shared/retracted-media';
 import type { OwnRetractedMedia } from '~/server/services/retracted-media.service';
 import { storedMediaQuerySchema } from '~/server/schema/stored-media.schema';
+import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
+import { checkFixedWindow } from '~/server/utils/public-api-rate-limit';
+import { counterRefusalMeta } from '~/server/utils/rate-limit-error';
 import { isFullScopeSession } from '~/server/utils/require-full-scope-session';
 import { holdLeavesImage } from '~/server/utils/held-level';
 import { streamStoredMedia } from '~/server/utils/stream-stored-media';
@@ -20,13 +25,23 @@ export type OwnRetractedMediaDeps = {
   };
   /** The `ownerBlockedMedia` flag for this viewer. */
   enabled: () => Promise<boolean>;
-  /** Whether this viewer is under the route's rate limit, and if not, for how long. */
-  rateLimit: () => Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
+  /** Whether this viewer is under `max` reads a minute, and if not, for how long. */
+  rateLimit: (
+    max: number
+  ) => Promise<{ allowed: boolean; retryAfterSeconds?: number; count?: number }>;
   /** `getOwnRetractedMedia` for this viewer. */
   readMedia: (imageId: number) => Promise<OwnRetractedMedia | null>;
   /** `getHeldLevelsByPost` for one post: the level its model holds it to, and that model's owner. */
   heldFor: (postId: number) => Promise<{ level: number; ownerId?: number } | undefined>;
 };
+
+/** The route's `rateLimit`: a fixed minute per owner, closed when the counter can't be read. */
+export const ownRetractedMediaRateLimit =
+  (userId: number): OwnRetractedMediaDeps['rateLimit'] =>
+  (max) =>
+    checkFixedWindow(prefixCacheKey(retractedMediaOwnRateKey(userId)), max, 60, {
+      failOpen: false,
+    });
 
 /** The route's `viewer`, from the signed-in user and the request that carried their sign-in. */
 export const ownRetractedMediaViewer = (
@@ -60,10 +75,17 @@ export async function serveOwnRetractedMedia(
   if (!parsed.success) return void res.status(400).json({ error: 'Bad image id' });
   const { imageId } = parsed.data;
 
-  const limit = await rateLimit();
+  const { limit: max } = await resolveUsageLimit('media.own-retracted-reads', { id: viewer.id });
+  const limit = await rateLimit(max);
   if (!limit.allowed) {
-    res.setHeader('retry-after', String(limit.retryAfterSeconds ?? 60));
-    return void res.status(429).json({ error: 'Too many requests' });
+    const retryAfterSeconds = limit.retryAfterSeconds ?? 60;
+    const rateLimit = counterRefusalMeta(
+      'media.own-retracted-reads',
+      retryAfterSeconds,
+      limit.count
+    );
+    res.setHeader('retry-after', String(rateLimit.retryAfterSeconds));
+    return void res.status(429).json({ error: 'Too many requests', rateLimit });
   }
 
   const media = await readMedia(imageId).catch(() => 'failed' as const);

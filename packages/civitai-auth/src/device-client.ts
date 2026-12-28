@@ -23,13 +23,14 @@ export interface DeviceAccountClient {
   /**
    * Device-level switch: the hub authorizes (active session + target in this device's set + fresh) and returns
    * a freshly minted civ-token for `userId`. Null when the hub declines (not linked / aged out / unreachable);
-   * the caller sets the returned token as the session cookie.
+   * the caller sets the returned token as the session cookie. When `host` is on the hub's own site, the hub also
+   * returns `followTicket`, which the browser takes to the hub's /switch/follow so the hub switches too.
    */
   switch(
     cookie: string,
     userId: number,
     host: string | null | undefined
-  ): Promise<{ token: string } | null>;
+  ): Promise<{ token: string; followTicket?: string } | null>;
   /** Remove `userId` from this browser's device set. Returns whether the hub accepted it. */
   remove(cookie: string, userId: number, host: string | null | undefined): Promise<boolean>;
 }
@@ -72,11 +73,15 @@ export function createDeviceAccountClient(): DeviceAccountClient {
     async switch(rawCookie, userId, host) {
       try {
         const { session, cookie } = sessionOf(rawCookie, host);
-        const { headers, body } = sessionCall(session, { cookie }, { userId });
+        const { headers, body } = sessionCall(session, { cookie }, { userId, follow: true, host });
         const res = await hubFetch('/api/auth/switch', { method: 'POST', headers, body });
         if (!res.ok) return null;
-        const { token } = (await res.json()) as { token?: string };
-        return token ? { token } : null;
+        const { token, followTicket } = (await res.json()) as {
+          token?: string;
+          followTicket?: string;
+        };
+        if (!token) return null;
+        return followTicket ? { token, followTicket } : { token };
       } catch {
         return null;
       }

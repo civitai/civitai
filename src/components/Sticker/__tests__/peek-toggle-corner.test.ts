@@ -1,7 +1,11 @@
 import { describe, expect, test } from 'vitest';
-import { peekToggleCorner } from '~/components/Sticker/peek-toggle-corner';
+import type { PeekToggleCorner } from '~/components/Sticker/peek-toggle-corner';
+import { peekTogglePlacement } from '~/components/Sticker/peek-toggle-corner';
 
-describe('peekToggleCorner', () => {
+const peekToggleCorner = (stickers: { x: number; y: number }[], taken?: PeekToggleCorner[]) =>
+  peekTogglePlacement(stickers, taken).corner;
+
+describe('peekTogglePlacement', () => {
   test('nothing pending keeps the top-right corner', () => {
     expect(peekToggleCorner([])).toBe('top-right');
   });
@@ -34,5 +38,26 @@ describe('peekToggleCorner', () => {
         { x: 0.3, y: 0.75 },
       ])
     ).toBe('bottom-left');
+  });
+
+  test('on a narrow portrait card a sticker at the top centre sends the toggle to the bottom', () => {
+    const topCentre = [{ x: 0.5, y: 0.1 }];
+    expect(peekTogglePlacement(topCentre, [], 330)).toEqual({
+      corner: 'bottom-right',
+      compact: false,
+    });
+    // On a wide image the labelled pill stays clear of it from the top-right.
+    expect(peekTogglePlacement(topCentre, [], 1000).corner).toBe('top-right');
+  });
+
+  test('draws the toggle compact when every corner covers a sticker', () => {
+    const corners = [
+      { x: 0.9, y: 0.1 },
+      { x: 0.1, y: 0.1 },
+      { x: 0.9, y: 0.9 },
+      { x: 0.1, y: 0.9 },
+    ];
+    expect(peekTogglePlacement(corners).compact).toBe(true);
+    expect(peekTogglePlacement([]).compact).toBe(false);
   });
 });

@@ -1,8 +1,10 @@
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
  * A judge reacts to a crucible's entries while it is judged, and an entry made from a draft post is
@@ -29,7 +31,6 @@ const JUDGE = 40;
 const LOW_SCORE = 41;
 const BLOCKER = 7; // blocked the judge
 const MISSING_IMAGE = 999;
-const SONG = 30; // a song on a published post
 
 // Crucibles
 const ACTIVE = 1;
@@ -138,7 +139,6 @@ beforeAll(async () => {
       (${SCHEDULED_BY_BLOCKER_ENTRY}, ${SCHEDULED_BY_BLOCKER_ENTRY}, false),
       (${DRAFT_ENTRY}, ${DRAFT_ENTRY}, false),
       (${SCHEDULED_NO_END_ENTRY}, ${SCHEDULED_NO_END_ENTRY}, false);
-    INSERT INTO "Image" (id, "postId", type) VALUES (${SONG}, ${PUBLISHED_ENTRY}, 'audio');
     INSERT INTO "Image" (id, "postId", "needsReview") VALUES
       (${SCHEDULED_IN_REVIEW_ENTRY}, ${SCHEDULED_IN_REVIEW_ENTRY}, 'minor');
     INSERT INTO "Image" (id, "postId", "nsfwLevel") VALUES
@@ -165,6 +165,7 @@ beforeAll(async () => {
     ${serverCopyTablesSql};
     ${postModelTablesSql};
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
+    ${WITHHELD_RULE_TABLES_SQL};
   `);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(raw.queryRaw);
@@ -220,7 +221,7 @@ beforeEach(() => {
 
 const as = (
   id: number,
-  features: { isGreen?: boolean; crucible?: boolean; music?: boolean } = {},
+  features: { isGreen?: boolean; crucible?: boolean } = {},
   isModerator = false
 ) =>
   ({
@@ -246,25 +247,6 @@ const asMissing = async () => {
   return expect.objectContaining({ code: missing.code, message: missing.message });
 };
 
-describe('a reaction to a song', () => {
-  it('is refused as a missing image to a viewer without the music flag', async () => {
-    expect(await react(SONG, JUDGE)).toEqual(await asMissing());
-  });
-
-  it('gets past the image check for a viewer with the flag, and for its owner', async () => {
-    expect(await react(SONG, JUDGE, { music: true })).toEqual(pastTheCheck);
-    expect(await react(SONG, ENTRANT)).toEqual(pastTheCheck);
-  });
-
-  it('gets past the image check for a moderator without the flag', async () => {
-    const moderatorReacts = await toggleReactionHandler({
-      ctx: as(JUDGE, { music: false }, true),
-      input: { entityType: 'image', entityId: SONG, reaction: 'Like' },
-    }).catch((error: unknown) => error);
-    expect(moderatorReacts).toEqual(pastTheCheck);
-  });
-});
-
 // Pins the judging exception to the single-image rule on reactions (#9789), from #10344.
 describe('a reaction to a crucible entry while it is judged', () => {
   it('gets past the image check on an entry whose post is published (control)', async () => {
@@ -285,6 +267,22 @@ describe('a reaction to a crucible entry while it is judged', () => {
 
   it('is refused as a missing image to a user below the judge score', async () => {
     expect(await react(SCHEDULED_ENTRY, LOW_SCORE)).toEqual(await asMissing());
+  });
+
+  it('lets a moderator below the judge score judge only on a session or full-access key', async () => {
+    const scopedKey = {
+      apiKeyId: 7,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 7 },
+      tokenScope: TokenScope.AIServicesRead,
+    };
+    const moderatorReact = (credential: object) =>
+      toggleReactionHandler({
+        ctx: { ...(as(LOW_SCORE, {}, true) as object), ...credential } as never,
+        input: { entityType: 'image', entityId: SCHEDULED_ENTRY, reaction: 'Like' },
+      }).catch((error: unknown) => error);
+    expect(await moderatorReact({})).toEqual(pastTheCheck);
+    expect(await moderatorReact(scopedKey)).toEqual(await asMissing());
   });
 
   it('is refused as a missing image to a judge without the crucible feature', async () => {

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CrucibleStatus } from '~/shared/utils/prisma/enums';
+import { NsfwLevel } from '~/server/common/enums';
 import { dbMock } from '~/__tests__/mocks';
 import { competeWinsSource } from '~/server/services/creator-milestone-detectors';
 
@@ -197,6 +198,10 @@ describe('the crucible page notice for a restricted cover', () => {
         ingestion: 'Scanned',
         needsReview: null,
         tosViolation: false,
+        blockedFor: null,
+        minor: false,
+        acceptableMinor: false,
+        poi: false,
         ...cover,
       },
       heroImage: null,
@@ -207,7 +212,10 @@ describe('the crucible page notice for a restricted cover', () => {
 
   it('tells its owner, who uploaded the cover and still sees it, and moderators, and no one else', async () => {
     crucibleWith({});
-    expect((await getCrucibleDetail({ id: 1, userId: 7 }))?.coverRestricted).toBe(true);
+    expect(await getCrucibleDetail({ id: 1, userId: 7 })).toMatchObject({
+      coverRestricted: true,
+      coverUnlisted: false,
+    });
     expect(
       (await getCrucibleDetail({ id: 1, userId: 99, isModerator: true }))?.coverRestricted
     ).toBe(true);
@@ -229,5 +237,47 @@ describe('the crucible page notice for a restricted cover', () => {
   ])('says nothing of a cover that is %s', async (_, cover) => {
     crucibleWith(cover);
     expect((await getCrucibleDetail({ id: 1, userId: 7 }))?.coverRestricted).toBe(false);
+  });
+
+  it('gives only the base-model notice when the cover also fails another check', async () => {
+    crucibleWith({ poi: true });
+    expect(await getCrucibleDetail({ id: 1, userId: 7 })).toMatchObject({
+      coverRestricted: true,
+      coverUnlisted: false,
+    });
+  });
+
+  // The generic notice names no reason on purpose: keep it from saying why the cover failed.
+  it.each([
+    ['minor', { minor: true }],
+    ['acceptable-minor', { acceptableMinor: true }],
+    ['POI', { poi: true }],
+    ['blocked', { blockedFor: 'moderated' }],
+  ])('gives managers only the generic notice for a %s cover', async (_, cover) => {
+    crucibleWith({ modelRestricted: false, ...cover });
+    expect(await getCrucibleDetail({ id: 1, userId: 7 })).toMatchObject({
+      coverRestricted: false,
+      coverUnlisted: true,
+    });
+    expect((await getCrucibleDetail({ id: 1, userId: 99, isModerator: true }))?.coverUnlisted).toBe(
+      true
+    );
+    expect((await getCrucibleDetail({ id: 1, userId: 8 }))?.coverUnlisted).toBe(false);
+    expect((await getCrucibleDetail({ id: 1 }))?.coverUnlisted).toBe(false);
+  });
+
+  it.each([
+    ['clean', {}],
+    ['in review', { minor: true, needsReview: 'minor' }],
+    ['still scanning', { poi: true, ingestion: 'Pending' }],
+    ['unrated', { poi: true, nsfwLevel: 0 }],
+    // Blocked-rated hides the whole page, which "left out of feeds" would understate.
+    ['Blocked-rated', { poi: true, nsfwLevel: NsfwLevel.Blocked }],
+  ])('gives no notice for a %s cover', async (_, cover) => {
+    crucibleWith({ modelRestricted: false, ...cover });
+    expect(await getCrucibleDetail({ id: 1, userId: 7 })).toMatchObject({
+      coverRestricted: false,
+      coverUnlisted: false,
+    });
   });
 });

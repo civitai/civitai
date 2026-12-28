@@ -25,7 +25,7 @@ export default AuthedEndpoint(
       const input = acceptSchema.safeParse(req.body);
       const terms = input.success ? getTrainingLicenseTerms(input.data.ecosystem) : undefined;
       if (!terms) return res.status(400).json({ error: 'No licence to accept for this model.' });
-      await acceptGenerationLicense({ userId: user.id, ecosystem: terms.ecosystems[0]! });
+      await acceptGenerationLicense({ userId: user.id, ecosystem: terms.baseModels[0]! });
       return res.json({ ok: true });
     } catch (e) {
       return handleEndpointError(res, e);

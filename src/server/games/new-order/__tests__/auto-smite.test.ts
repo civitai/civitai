@@ -278,6 +278,23 @@ describe('runAbuseDetectionScan auto-smite branch', () => {
     );
   });
 
+  it('uses the default for a stored smite threshold outside the bounds a save would accept', async () => {
+    mockClickhouseQuery.mockResolvedValue([
+      strictSuspect({ userId: 700, uniqueRatings: 4, dominantPct: 40 }),
+    ]);
+    mockGetVotingRateLimitConfig.mockResolvedValue({
+      perMinute: 1,
+      perHour: 1,
+      perDay: 1,
+      autoSmiteAbusers: true,
+      abuseDetection: { smiteMaxUniqueRatings: 5, smiteDominantPct: 10 },
+    });
+
+    await runAbuseDetectionScan();
+
+    expect(mockSmitePlayer).not.toHaveBeenCalled();
+  });
+
   it('continues processing remaining targets when smitePlayer throws on one', async () => {
     mockClickhouseQuery.mockResolvedValue([
       strictSuspect({ userId: 400 }),

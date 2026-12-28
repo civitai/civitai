@@ -19,6 +19,7 @@ import { NextLink } from '~/components/NextLink/NextLink';
 import { openUserProfileEditModal } from '~/components/Dialog/triggers/user-profile-edit';
 import { useActiveSubscription } from '~/components/Stripe/memberships.util';
 import { getPlanDetails } from '~/components/Subscriptions/getPlanDetails';
+import { withEquippedCosmetics } from '~/components/Profile/profile-sidebar-preview';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { UserBuzz } from '~/components/User/UserBuzz';
 import { Username } from '~/components/User/Username';
@@ -89,7 +90,7 @@ export function AccountOverview() {
 
   const emailVerified = !!currentUser.emailVerified;
   // This endpoint returns every OWNED cosmetic, and `Username` takes the first of each type.
-  const equippedCosmetics = profile?.cosmetics?.filter((cosmetic) => !!cosmetic.equippedAt);
+  const equippedCosmetics = profile && withEquippedCosmetics(profile).cosmetics;
   const standing = accountStandingFromPoints(strikeSummary?.totalActivePoints ?? 0);
   const StandingIcon = standing.good ? IconShieldCheck : IconShieldExclamation;
   const tierBadge = subscription ? getPlanDetails(subscription.product, features).image : undefined;

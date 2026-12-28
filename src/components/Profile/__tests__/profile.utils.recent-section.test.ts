@@ -17,17 +17,24 @@ const onlyRecent: ProfileSectionSchema[] = [
   { key: 'onSale', enabled: false },
   { key: 'creatorJourney', enabled: false },
   { key: 'recent', enabled: true },
+  { key: 'music', enabled: false },
 ];
 const userWithProfile = {
   bannedAt: null,
   profile: { profileSectionsSettings: onlyRecent, showcaseItems: [] },
 } as never;
-const overview = (counts: { imageCount?: number; videoCount?: number; articleCount?: number }) => ({
+const overview = (counts: {
+  imageCount?: number;
+  videoCount?: number;
+  articleCount?: number;
+  audioCount?: number;
+}) => ({
   modelCount: 3,
   imageCount: 0,
   videoCount: 0,
   articleCount: 0,
   hasReceivedReviews: false,
+  audioCount: 0,
   ...counts,
 });
 
@@ -73,6 +80,81 @@ describe('where Most recent sits on the Overview', () => {
       { key: 'popularModels', enabled: true },
     ]);
     expect(sections.slice(0, 2).map((s) => s.key)).toEqual(['imagesOverview', 'popularModels']);
-    expect(sections.at(-1)?.key).toBe('recent');
+    expect(sections.slice(-4).map((s) => s.key)).toEqual(['recent', 'music', 'holiday', 'folders']);
+  });
+});
+
+describe('shouldDisplayUserNullState with the Music section', () => {
+  // Every other section off, so the Music section alone decides.
+  const onlyMusic = {
+    bannedAt: null,
+    profile: {
+      profileSectionsSettings: onlyRecent.map((s) => ({ ...s, enabled: s.key === 'music' })),
+      showcaseItems: [],
+    },
+  } as never;
+
+  it('shows the profile when the creator has songs', () => {
+    expect(
+      shouldDisplayUserNullState({
+        overview: overview({ audioCount: 2 }),
+        userWithProfile: onlyMusic,
+      })
+    ).toBe(false);
+  });
+
+  it('shows the empty state when the creator has no songs', () => {
+    expect(
+      shouldDisplayUserNullState({
+        overview: overview({}),
+        userWithProfile: onlyMusic,
+      })
+    ).toBe(true);
+  });
+});
+
+describe('shouldDisplayUserNullState with the Folders section', () => {
+  // Every other section off, so the Folders section alone decides.
+  const onlyFolders = {
+    bannedAt: null,
+    profile: {
+      profileSectionsSettings: [
+        ...onlyRecent.map((s) => ({ ...s, enabled: false })),
+        { key: 'folders', enabled: true },
+      ],
+      showcaseItems: [],
+    },
+  } as never;
+
+  it('shows the profile when the section has folders to show', () => {
+    expect(
+      shouldDisplayUserNullState({
+        overview: overview({}),
+        userWithProfile: onlyFolders,
+        withFoldersSection: true,
+        folderCount: 2,
+      })
+    ).toBe(false);
+  });
+
+  it('shows the empty state when the section has no folders to show', () => {
+    expect(
+      shouldDisplayUserNullState({
+        overview: overview({}),
+        userWithProfile: onlyFolders,
+        withFoldersSection: true,
+        folderCount: 0,
+      })
+    ).toBe(true);
+  });
+
+  it('ignores the Folders section for a viewer without the folder flags, who cannot see it', () => {
+    expect(
+      shouldDisplayUserNullState({
+        overview: overview({}),
+        userWithProfile: onlyFolders,
+        folderCount: 2,
+      })
+    ).toBe(true);
   });
 });

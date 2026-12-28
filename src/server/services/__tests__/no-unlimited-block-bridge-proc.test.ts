@@ -241,6 +241,10 @@ const RATE_LIMIT_DECISION_LEDGER: Readonly<Record<string, Decision>> = Object.fr
     buckets: ['publish'],
     why: 'Image-WEIGHTED: each image is a fetch + S3 upload + scan, so the cost is per image, not per call; pre-existing. Keyed per INSTALL, so on a page app every viewer shares it.',
   },
+  publishGenerationOutputsStanding: {
+    buckets: ['publish'],
+    why: 'The same publish body as publishGenerationOutputs, reached without the confirm on the viewer’s standing opt-in, so the same image-weighted publish bucket. The per-(viewer, app) burst bound on publishing without asking is a separate fail-closed bucket checked inside it, not a bridge bucket.',
+  },
   queryAppWorkflows: {
     buckets: ['catalog'],
     why: 'Up to 50 projections per call off an orchestrator LIST; pre-existing.',
@@ -517,7 +521,11 @@ describe('no unlimited block-bridge procedure without a recorded decision', () =
         .sort();
     expect(chargers('upload-app')).toEqual(['persistAppUploadImage']);
     // Shared per install: what a post adopts and what a publish creates.
-    expect(chargers('publish')).toEqual(['createPostFromApp', 'publishGenerationOutputs']);
+    expect(chargers('publish')).toEqual([
+      'createPostFromApp',
+      'publishGenerationOutputs',
+      'publishGenerationOutputsStanding',
+    ]);
   });
 
   it('the two cancel procedures agree — criterion 3, pinned as a relationship', () => {

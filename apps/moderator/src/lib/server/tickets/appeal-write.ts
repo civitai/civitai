@@ -1,7 +1,7 @@
 import { fail, type RequestEvent } from '@sveltejs/kit';
 import { z } from 'zod';
 import { int4Id, parseForm } from '../query';
-import { AppealRestoreRefusedError, APPEAL_RESTORE_REFUSED } from '../image-moderation.service';
+import { AppealRestoreRefusedError, AppealRuleBlockedError } from '../image-moderation.service';
 import { WITHHELD_REFUSED } from '$lib/held-media';
 import { holdsCsamReview } from '../held-media';
 import { classifyAppeal } from '$lib/tickets/appeals';
@@ -27,7 +27,7 @@ export type AppealWriteDeps = TicketActionDeps & {
   /** The `/images/appeals` page grant: the queue this ruling would otherwise be made in. */
   canAct: (user: App.Locals['user']) => boolean;
   appealOf: (id: number) => Promise<AppealWriteRow | null>;
-  /** Whether `user` may not rule on this image's appeal (`withheldImageIds`). */
+  /** Whether `user` may not rule on this image's appeal (`withheldRefusal`). */
   withheld: (user: App.Locals['user'], imageId: number) => Promise<boolean>;
   /** The image's `needsReview` flag, read from the database. */
   needsReviewOf: (imageId: number) => Promise<string | null>;
@@ -122,8 +122,23 @@ export function createTicketAppealActions(deps: AppealWriteDeps) {
           csamReview: holdsCsamReview(event.locals.user),
         });
       } catch (e) {
-        if (e instanceof AppealRestoreRefusedError)
-          return fail(409, { error: APPEAL_RESTORE_REFUSED });
+        // The approval changed the image (it applied the rule's Block), so the ticket records it.
+        if (e instanceof AppealRuleBlockedError) {
+          const res = await addTicketNote(
+            deps.note,
+            event,
+            ok.ticketId,
+            `Approving appeal #${e.appealId} (image ${appeal.entityId}) of user ${
+              ok.userId
+            } applied the Block of moderation rule ${
+              e.ruleId ?? 'unknown'
+            }; the appeal is pending again`
+          );
+          return fail(409, {
+            error: 'warning' in res ? `${e.refusal} ${res.warning}` : e.refusal,
+          });
+        }
+        if (e instanceof AppealRestoreRefusedError) return fail(409, { error: e.refusal });
         throw e;
       }
       if (!closed) return fail(409, { error: DECIDED });

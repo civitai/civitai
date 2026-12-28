@@ -117,13 +117,17 @@ export async function readUserWithProfileViaKysely(
 }
 
 /**
- * `readUserWithProfileViaKysely`, plus the profile picture's `blockedFor`, which the payload does
- * not carry (`profileImageSelect`) but a visitor's view of the picture is gated on.
+ * `readUserWithProfileViaKysely`, plus the profile picture's `blockedFor` and `needsReview`, which
+ * the payload does not carry (`profileImageSelect`) but a visitor's view of the picture is gated on.
  */
 export async function readUserWithProfileAndPictureGateViaKysely(
   db: Kysely<DB>,
   where: UserWithProfileWhere
-): Promise<{ user: UserWithProfile; pictureBlockedFor: string | null }> {
+): Promise<{
+  user: UserWithProfile;
+  pictureBlockedFor: string | null;
+  pictureNeedsReview: string | null;
+}> {
   // Prisma rejects a where with no unique field; never issue an unfiltered read.
   if (where.id === undefined && where.username === undefined)
     throw new Error('readUserWithProfileViaKysely: an id or a username is required');
@@ -196,5 +200,6 @@ export async function readUserWithProfileAndPictureGateViaKysely(
   return {
     user: user as unknown as UserWithProfile,
     pictureBlockedFor: row.profilePictureBlockedFor,
+    pictureNeedsReview: row.profilePictureNeedsReview,
   };
 }

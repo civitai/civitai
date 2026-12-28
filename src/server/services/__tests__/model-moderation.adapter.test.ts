@@ -36,9 +36,7 @@ vi.mock('~/server/services/nsfwLevels.service', () => ({ updateModelNsfwLevels: 
 // Hand-listed rather than spread from the original: `model-version.service` builds Redis
 // clients and prom collectors at load, and pulling that graph in here is what turns a suite
 // into a zero-collection pass. Same reasoning as the two above.
-vi.mock('~/server/services/model-version.service', () => ({
-  bustPublicModelResponseCache: vi.fn(),
-}));
+vi.mock('~/server/services/model-version.service', () => ({}));
 vi.mock('~/server/clickhouse/tracker', () => ({
   // A class, not `vi.fn(() => ({...}))`: the adapter constructs this with `new`, and a plain
   // arrow mock is not constructible.
@@ -60,7 +58,6 @@ vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
 
 const { modelModerationAdapter } = await import('~/server/services/model-moderation.adapter');
 const { updateModelNsfwLevels } = await import('~/server/services/nsfwLevels.service');
-const { bustPublicModelResponseCache } = await import('~/server/services/model-version.service');
 const { isFlipt } = await import('~/server/flipt/client');
 const { submitTextModeration } = await import('~/server/services/text-moderation.service');
 const { getDbWithoutLag } = await import('~/server/db/db-lag-helpers');
@@ -147,15 +144,6 @@ describe('modelModerationAdapter.applyResult', () => {
       1,
     ]);
     expect(updateModelNsfwLevels).toHaveBeenCalledWith([1]);
-  });
-
-  // The flip happens outside upsertModel, which is the only other thing that busts this cache.
-  // Without it GET /api/v1/models/[id] keeps serving the pre-flip body for the whole TTL,
-  // including on the SFW-only key used for region-restricted requests.
-  it('busts the public model response cache after flipping', async () => {
-    await modelModerationAdapter.applyResult?.(applyArgs(['Suggestive']));
-
-    expect(bustPublicModelResponseCache).toHaveBeenCalledWith(1);
   });
 
   // This write has no actor, so nothing else can attribute it. Without these rows a model
@@ -292,7 +280,6 @@ describe('modelModerationAdapter.applyResult', () => {
     await modelModerationAdapter.applyResult?.(applyArgs(['Explicit']));
 
     expect(updateModelNsfwLevels).not.toHaveBeenCalled();
-    expect(bustPublicModelResponseCache).not.toHaveBeenCalled();
     expect(entityChangesMock).not.toHaveBeenCalled();
   });
 

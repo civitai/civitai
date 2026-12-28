@@ -1,7 +1,8 @@
 import { json } from '@sveltejs/kit';
 import { escapeHtml } from '@civitai/shared/html-escape';
-import { checkRateLimit, isRateLimited } from '$lib/server/auth/rate-limit';
+import { checkRateLimit, CONSUME_SCRIPT, isRateLimited } from '$lib/server/auth/rate-limit';
 import { getRedis } from '$lib/server/redis';
+import type { EvalCapableClient } from './redis-atomic';
 import { raceTimeout } from './timeout';
 
 // OAuth endpoint rate limits, ported from the main app's src/server/oauth/rate-limit.ts RATE_LIMITS.
@@ -83,11 +84,8 @@ import { raceTimeout } from './timeout';
 export const RUNNER_GRANT_LIMITS = {
   /** Authorization/handle pairs that did not check out, per client. */
   missesPerClient: 30,
-  /** Tokens per client. */
   tokensPerClient: 600,
-  /** Tokens per (client, authorization). */
   tokensPerAuthorization: 10,
-  /** Tokens per (client, user). */
   tokensPerUser: 30,
 } as const;
 
@@ -274,14 +272,6 @@ const RUNNER_MISS_TIMEOUT_MS = 2000;
 
 const runnerMissKey = (clientId: string) => `auth:rate-limit:oauth:runner-grant-miss:${clientId}`;
 
-// CONSUME_SCRIPT of ../auth/rate-limit.ts (INCR, then repair a missing expiry), replying the count alone.
-const RUNNER_MISS_RESERVE_SCRIPT = `local count = redis.call('INCR', KEYS[1])
-local ttl = redis.call('TTL', KEYS[1])
-if count == 1 or ttl == -1 then
-  redis.call('EXPIRE', KEYS[1], ARGV[1])
-end
-return count`;
-
 // Give one reserved slot back: DECR only while the key holds a positive count, so a window that
 // expired meanwhile is not restarted below zero or without an expiry.
 const RUNNER_MISS_RELEASE_SCRIPT = `local count = tonumber(redis.call('GET', KEYS[1]) or '0')
@@ -289,10 +279,6 @@ if count > 0 then
   return redis.call('DECR', KEYS[1])
 end
 return 0`;
-
-type ScriptRedis = {
-  eval(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown>;
-};
 
 /**
  * Reserve one slot of the client's `runner-grant-miss` budget before its request is looked up: one
@@ -303,18 +289,19 @@ type ScriptRedis = {
 export async function reserveRunnerGrantMiss(
   clientId: string
 ): Promise<'ok' | 'full' | 'unavailable'> {
-  const redis = getRedis() as unknown as ScriptRedis | null;
+  const redis = getRedis() as unknown as EvalCapableClient | null;
   if (!redis) return 'unavailable';
   try {
-    const count = await raceTimeout(
-      redis.eval(RUNNER_MISS_RESERVE_SCRIPT, {
+    // The shared limiter's script; it replies {count, ttl}.
+    const reply = await raceTimeout(
+      redis.eval(CONSUME_SCRIPT, {
         keys: [runnerMissKey(clientId)],
         arguments: [String(OAUTH_RATE_LIMITS['runner-grant-miss'].windowSeconds)],
       }),
       RUNNER_MISS_TIMEOUT_MS,
       'rate limit timed out'
     );
-    const n = Number(count);
+    const n = Number(Array.isArray(reply) ? reply[0] : NaN);
     if (!Number.isFinite(n)) return 'unavailable';
     return n > OAUTH_RATE_LIMITS['runner-grant-miss'].limit ? 'full' : 'ok';
   } catch {
@@ -324,7 +311,7 @@ export async function reserveRunnerGrantMiss(
 
 /** Give back a slot {@link reserveRunnerGrantMiss} reserved for a request that was not a miss. */
 export async function releaseRunnerGrantMiss(clientId: string): Promise<void> {
-  const redis = getRedis() as unknown as ScriptRedis | null;
+  const redis = getRedis() as unknown as EvalCapableClient | null;
   if (!redis) return;
   await raceTimeout(
     redis.eval(RUNNER_MISS_RELEASE_SCRIPT, { keys: [runnerMissKey(clientId)], arguments: [] }),

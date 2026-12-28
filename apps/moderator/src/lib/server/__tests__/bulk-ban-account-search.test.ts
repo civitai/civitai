@@ -1,15 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
- * Both account searches cap at 500, and until 2026-08-28 both spent that cap on the OLDEST accounts —
- * `ORDER BY targetUserId` / `orderBy('id')`, and ids ascend with age. On the IP a moderator reported,
+ * The IP search caps at 500, and until 2026-08-28 spent that cap on the OLDEST accounts —
+ * `ORDER BY targetUserId`, and ids ascend with age. On the IP a moderator reported,
  * that showed 500 of 908 registrations and stopped sixteen months before the newest one, on a list
  * whose whole purpose is a ring still registering accounts today.
  *
  * The order is the only thing standing between the cap and a useless list, and it is invisible in the
  * rendered page — every row looks right, there are just the wrong 500 of them. So the assertions read
- * the SQL that was actually emitted: real Kysely on a driver that never connects for the Postgres half,
- * and a captured query string for the ClickHouse half.
+ * the query string that was actually emitted. The email-domain search runs on real Postgres instead,
+ * in `routes/retool/bulk-ban/__tests__/domain-lookup.pglite.test.ts`.
  */
 
 const captured = vi.hoisted(() => [] as string[]);
@@ -50,7 +50,7 @@ vi.mock('$lib/server/users.service', async (importOriginal) => ({
     ),
 }));
 
-const { getAccountsOnIps, getAccountsOnDomains } = await import('../bulk-ban.service');
+const { getAccountsOnIps } = await import('../bulk-ban.service');
 
 describe('getAccountsOnIps', () => {
   // `chRows` is a QUEUE. Left unreset it balances only while every test pushes exactly two entries and
@@ -139,33 +139,5 @@ describe('getAccountsOnIps', () => {
     expect(accounts.map((a) => a.status)).toEqual(['active', 'banned', 'deleted', 'gone']);
     // 4 has no Postgres row at all: reporting it as bannable sends a moderator to a dead link.
     expect(accounts[3]).toMatchObject({ userId: 4, username: null });
-  });
-});
-
-describe('getAccountsOnDomains', () => {
-  beforeEach(() => {
-    captured.length = 0;
-  });
-
-  const run = () => getAccountsOnDomains(['@example.invalid']);
-
-  it('spends the cap on the newest accounts', async () => {
-    await run();
-
-    const page = captured.find((q) => q.includes('limit'));
-    expect(page).toMatch(/order by "id" desc/i);
-  });
-
-  it('counts with the same three predicates the page filters on', async () => {
-    // A count over a different set describes a different search — and the domain expression and both
-    // null checks are what `User_email_domain_idx` matches character-for-character.
-    await run();
-
-    expect(captured).toHaveLength(2);
-    for (const q of captured) {
-      expect(q).toContain(`lower(substring(email from '@(.+)$'))`);
-      expect(q).toContain('"bannedAt" is null');
-      expect(q).toContain('"deletedAt" is null');
-    }
   });
 });

@@ -5,7 +5,6 @@ import {
   imageBlockedForConditions,
   minorMatureImageVisibleSql,
 } from '~/server/common/image-visibility';
-import { bustPublicModelResponseCache } from '~/server/services/public-model-response-cache';
 import {
   communityImageConditions,
   galleryRulesOf,
@@ -120,12 +119,14 @@ async function heldOnlyByImageState(covers: { modelId: number; imageId: number; 
       modelId: number;
       modelVersionId: number;
       imageId: number;
+      postId: number | null;
       site: string;
       userId: number;
       nsfwLevel: number;
     } & ModelGalleryRow)[]
   >`
-    SELECT DISTINCT mv."modelId", s."modelVersionId", s."imageId", s.site, i."userId", i."nsfwLevel",
+    SELECT DISTINCT mv."modelId", s."modelVersionId", s."imageId", i."postId", s.site, i."userId",
+      i."nsfwLevel",
       m."gallerySettings", m.minor AS "modelMinor", m."sfwOnly" AS "modelSfwOnly"
     FROM "ModelVersionShowcaseItem" s
     JOIN "ModelVersion" mv ON mv.id = s."modelVersionId"
@@ -166,7 +167,6 @@ async function heldOnlyByImageState(covers: { modelId: number; imageId: number; 
 async function afterShowcaseWrite(modelVersionId: number, modelId: number) {
   await refreshVersionShowcases([modelVersionId]);
   try {
-    await bustPublicModelResponseCache([modelId]);
     await dropInvalidCommunityCovers([modelId]);
   } catch (error) {
     logShowcaseError('version-showcase-cover-drop-failed', error, { modelId });
@@ -225,8 +225,10 @@ async function getEligibleCommunityImages(
   imageIds: number[]
 ) {
   if (!imageIds.length) return [];
-  return dbWrite.$queryRaw<{ id: number; userId: number; nsfwLevel: number }[]>`
-    SELECT i.id, i."userId", i."nsfwLevel"
+  return dbWrite.$queryRaw<
+    { id: number; postId: number | null; userId: number; nsfwLevel: number }[]
+  >`
+    SELECT i.id, i."postId", i."userId", i."nsfwLevel"
     FROM "Image" i
     JOIN "Post" p ON p.id = i."postId"
     JOIN "ModelVersion" mv ON mv.id = ${modelVersionId}

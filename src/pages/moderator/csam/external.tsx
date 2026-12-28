@@ -421,4 +421,4 @@ function ExternalCsamReportPage() {
 
 export const getServerSideProps = createServerSideProps({ requireModerator: true });
 
-export default Page(ExternalCsamReportPage, { footer: null });
+export default Page(ExternalCsamReportPage);

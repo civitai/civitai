@@ -1,5 +1,8 @@
 # Multi-Image Batch Upscale
 
+> Historical plan: upscale now sends one `imageUpscaler` step per non-excluded image
+> (`createImageUpscaleSteps`). The `createComfyInput` snippet below is superseded.
+
 ## Context
 
 The upscale workflow (`img2img:upscale`) currently only accepts a single image. Users want to select multiple images from the queue/feed and upscale them in one batch. The user picks a single scale factor; each image uses that factor if possible, falls back to a lower multiplier if the selected one would exceed the 4096px max, or is excluded if no multiplier works.
@@ -24,7 +27,7 @@ The upscale workflow (`img2img:upscale`) currently only accepts a single image. 
 | `src/components/generation_v2/hooks/useGeneratedItemWorkflows.ts` | Append logic when already in upscale mode |
 | `src/store/generation-graph.store.ts` | Add `'append'` to `RunType` |
 | `src/components/form-graph/generation/BaseGenerationForm.tsx` | Handle `'append'` runType (merge images with dedup) |
-| `src/server/services/orchestrator/orchestration-new.service.ts` | Fan out to N comfy steps, update `generateFromGraph` and `whatIfFromGraph` |
+| `src/server/services/orchestrator/orchestration-new.service.ts` | Fan out to N imageUpscaler steps, update `generateFromGraph` and `whatIfFromGraph` |
 | `src/components/form-graph/generation/FormFooter.tsx` | Collect per-image sourceMetadata |
 | `src/components/generation_v2/inputs/UpscaleDimensionsInput.tsx` | Batch results summary UI |
 | `src/components/form-graph/generation/ImageGenerationForm.tsx` | Render batch results controller |

@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { replacedByOf, type ReplacedBy } from '~/shared/utils/publish-request-replaced';
 
 import { dbRead } from '~/server/db/client';
 import {
@@ -10,6 +11,11 @@ import { reviewUserChipSelect } from '~/server/selectors/review-user-chip.select
 import { latestBuildAttemptSignals } from '~/server/services/blocks/build-attempts.service';
 import type { BuildAttemptSignals } from '~/shared/constants/app-block-build.constants';
 import { redactDeployDetailForAuthor } from '~/shared/utils/review-boot-check';
+import {
+  reviewBuildAuthorView,
+  withoutBuildExcerpt,
+  type ReviewBuildAuthorView,
+} from '~/shared/utils/review-build-author-view';
 import { staffSubmissionOf, type StaffSubmission } from '~/shared/utils/publish-request-on-behalf';
 import { isDecidedReviewStatus } from '~/shared/utils/app-review-thread';
 import {
@@ -109,6 +115,14 @@ export type ListingHistoryEntry = {
    */
   buildSignals: BuildAttemptSignals | null;
   /**
+   * A PENDING `version` entry's build check (the build gate), as its author is told it
+   * (`reviewBuildAuthorView`): checking, passed, or the app's own build failure with the
+   * redacted excerpt. `null` on every other entry. The excerpt goes only to the app's own team
+   * (owner or accepted seat); any other reader (a moderator) gets the state and step with
+   * `excerpt: null`.
+   */
+  reviewBuild: ReviewBuildAuthorView | null;
+  /**
    * May THIS caller withdraw this request?
    *
    * 🔴 A SERVER-COMPUTED VERDICT, not a raw `submittedByUserId` for the client to compare.
@@ -136,6 +150,11 @@ export type ListingHistoryEntry = {
    * offered a link that can only answer "not found". Decided requests only.
    */
   canConverse: boolean;
+  /**
+   * A `version` entry its submitter REPLACED by sending a newer version while it waited for review
+   * (status `withdrawn`): the version that replaced it. `null` on every other entry.
+   */
+  replacedBy: ReplacedBy | null;
 };
 
 /** Hard cap. An app with more history than this is pathological, not paginated. */
@@ -157,13 +176,14 @@ export const LISTING_HISTORY_LIMIT = 50;
  * 🔴 THE FALLBACK IS `slug`, AND IT MUST BE OWNER-SCOPED. `slug` is the identity that
  * carries a first request across its whole lifecycle (it is NOT NULL on the request and
  * `app_listings_slug_key` is unconditionally UNIQUE), so it is the only join left when the
- * FK is null. But a slug can be RELEASED — a first version that is WITHDRAWN deletes its
- * draft listing, and a mod `purgeListing` on an orphan draft does the same — so the slug
- * can later belong to a DIFFERENT user. An unscoped slug match would hand that new owner
+ * FK is null. But a slug can be RELEASED — a mod `purgeListing` on an orphan draft, or a
+ * draft that expired and another user superseded (`draft-listing-reservation.ts`) — so the
+ * slug can later belong to a DIFFERENT user. An unscoped slug match would hand that new owner
  * the previous applicant's rejection reason.
  *
- * (A REJECT no longer releases the slug — clawgate #302 — but that shrinks the population
- * this guard protects, it does not retire the guard: withdraw and purge still do.)
+ * (A reject or a withdraw no longer releases the slug — clawgate #302, #12500 — but that
+ * shrinks the population this guard protects, it does not retire the guard: purge and the
+ * superseded expired draft still do.)
  * Scoping to the listing's CANONICAL OWNER (never to the viewer) closes that without
  * re-introducing the submitter-scoping bug: an accepted collaborator still sees the
  * owner's history, because the scope names the owner and not the caller.
@@ -297,6 +317,8 @@ export async function listListingHistory(opts: {
   if (!listingEditorRole(access.role, opts.isModerator)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'You do not have access to this app' });
   }
+  // The build-log excerpt is the author's alone (operator decision): only the app's own team.
+  const onAppTeam = access.role === 'owner' || access.role === 'editor';
   // `resolveListingAccess` walks a shadow id to its parent, so this is always the PARENT.
   const listingId = access.seatListingId;
   const blockWhere = blockRequestWhereForListing(access);
@@ -380,10 +402,12 @@ export async function listListingHistory(opts: {
         deployState: null,
         deployDetail: null,
         buildSignals: null,
+        reviewBuild: null,
         deployUpdatedAt: null,
         canWithdraw: canWithdrawRequest(r.status, r.submittedByUserId, opts.userId),
         staffSubmission: null,
         canConverse: canConverseOnHistoryEntry(r.status, access.role),
+        replacedBy: null,
       })
     ),
     ...blockRequests.map(
@@ -415,10 +439,16 @@ export async function listListingHistory(opts: {
         deployState: r.deployState,
         deployDetail: authorFailureDetail(r),
         buildSignals: isAuthorFailure(r) ? signalsById.get(r.id) ?? null : null,
+        // The excerpt only for the app's own team (owner or accepted seat); a moderator reading
+        // this history with no seat gets the state and step, never the build log.
+        reviewBuild: onAppTeam
+          ? reviewBuildAuthorView(r)
+          : withoutBuildExcerpt(reviewBuildAuthorView(r)),
         deployUpdatedAt: r.deployUpdatedAt,
         canWithdraw: canWithdrawRequest(r.status, r.submittedByUserId, opts.userId),
         staffSubmission: staffSubmissionOf(r.fileSummary),
         canConverse: canConverseOnHistoryEntry(r.status, access.role),
+        replacedBy: r.status === 'withdrawn' ? replacedByOf(r.fileSummary) : null,
       })
     ),
   ];
@@ -493,20 +523,19 @@ export const ORPHAN_SCAN_LIMIT = ORPHANED_SUBMISSIONS_LIMIT * 4;
  * **3 of 3 rejected** and **27 of 33 withdrawn** block requests were in exactly this state.
  * Submitter-scoping is not a policy choice here; it is the only identity left on the record.
  *
- * 🔴 THE REJECTED HALF OF THAT POPULATION STOPS GROWING (clawgate #302). `rejectRequest` no
- * longer runs `deleteOnsiteDraftListingForSlug`, so a NEWLY rejected first version keeps its
- * draft — its slug then resolves to a listing the caller owns, the de-dup below EXCLUDES it,
+ * 🔴 THAT POPULATION STOPS GROWING FROM REJECTS AND WITHDRAWS (clawgate #302, #12500). Neither
+ * deletes the draft any more, so a NEWLY rejected or withdrawn first version keeps it — its slug then resolves to a listing the caller owns, the de-dup below EXCLUDES it,
  * and it renders on the app-keyed table instead via {@link blockRequestWhereForListing}'s
  * null-FK slug branch (which matches it: `kind:'onsite'`, owner === submitter). That is a
  * strictly better home — it hangs off the listing they can now fix and re-submit.
  *
- * This function is NOT dead as a result, and must not be deleted on that reasoning: the 3
- * historically-rejected rows above have no listing to come back to, WITHDRAWN first versions
- * still delete their draft (27 of 33, the larger half), and a mod `purgeListing` on an orphan
- * draft creates a fresh one every time it is used.
+ * This function is NOT dead as a result, and must not be deleted on that reasoning: the
+ * historically rejected and withdrawn rows above have no listing to come back to, and a first
+ * version loses its draft when a mod `purgeListing`s it or when it expires and another user
+ * supersedes it (`draft-listing-reservation.ts`). A reject or a withdraw keeps the draft.
  *
- * 🔴 THE DELETION IS DELIBERATELY LEFT ALONE. `app_listings_slug_key` is an UNCONDITIONAL
- * UNIQUE index, so deleting the draft is the cleanest slug release available; a partial
+ * 🔴 THE DELETION (purge, superseded expiry) IS DELIBERATELY LEFT ALONE. `app_listings_slug_key`
+ * is an UNCONDITIONAL UNIQUE index, so deleting the draft is the cleanest slug release available; a partial
  * unique index cannot back a Prisma `findUnique({ where: { slug } })`, which would mean
  * auditing every slug lookup in the repo and risking a discarded listing shadowing a live
  * one. Nothing is lost by the deletion — the record survives, it just had no reader. This

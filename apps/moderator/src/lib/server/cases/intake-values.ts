@@ -1,18 +1,11 @@
 import { z } from 'zod';
 import type { ProcessDefinition } from '@civitai/moderation/process-definition';
+import { isWebUrl } from '$lib/web-url';
 
 type Value = string | string[] | boolean;
 export type IntakeValues = Record<string, Value>;
 
 const email = z.email();
-const httpUrl = (s: string) => {
-  try {
-    const u = new URL(s);
-    return u.protocol === 'https:' || u.protocol === 'http:';
-  } catch {
-    return false;
-  }
-};
 
 /**
  * Checks a public submission against its definition's fields. Every problem is reported by field id,
@@ -44,12 +37,12 @@ export function checkIntakeValues(def: ProcessDefinition, values: IntakeValues) 
       case 'urlList': {
         const list = Array.isArray(v) ? v : typeof v === 'string' ? v.split(/\s+/) : [];
         const urls = list.map((s) => s.trim()).filter(Boolean);
-        if (!urls.length || urls.some((u) => !httpUrl(u)))
+        if (!urls.length || urls.some((u) => !isWebUrl(u)))
           errors[f.id] = 'Each line must be a web address starting with https://.';
         break;
       }
       case 'url':
-        if (typeof v !== 'string' || !httpUrl(v.trim())) errors[f.id] = 'Expected a web address.';
+        if (typeof v !== 'string' || !isWebUrl(v.trim())) errors[f.id] = 'Expected a web address.';
         break;
       case 'email':
         if (typeof v !== 'string' || !email.safeParse(v.trim()).success)

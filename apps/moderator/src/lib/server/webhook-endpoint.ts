@@ -1,6 +1,8 @@
 import { timingSafeEqual } from 'node:crypto';
 import { error, type RequestEvent } from '@sveltejs/kit';
+import { CASE_ACTIONS, MOD_ACTION, type ModActionName } from '@civitai/moderation';
 import { env } from '$env/dynamic/private';
+import { logAxiomError } from './axiom';
 
 // WEBHOOK ENDPOINTS — the spoke's equivalent of the main app's WebhookEndpoint
 // (src/server/utils/endpoint-helpers.ts). Wrap any `/api/*` handler to make it callable by a service
@@ -8,8 +10,8 @@ import { env } from '$env/dynamic/private';
 //
 //   export const POST = WebhookEndpoint(async (event) => ok(await doTheThing()));
 //
-// The token is read from `?token=` (what the main app sends) or `Authorization: Bearer` (what
-// @civitai/moderation sends), so either convention works against the same endpoint.
+// The token is read from `Authorization: Bearer` only. A request carrying `?token=` is refused, so a
+// token never travels in a URL.
 //
 // The token is VERIFIED in hooks.server.ts, not here: the hook can check it without knowing which
 // endpoint the request is for, and an invalid token is refused before any handler runs. This wrapper
@@ -19,12 +21,11 @@ import { env } from '$env/dynamic/private';
 // There is NO USER behind the token. `locals.user` is deliberately never populated here, so anything
 // reached this way cannot attribute a write — which is what keeps `human_judgement` human-only.
 //
-// THREE CREDENTIALS ARE ACCEPTED INBOUND: MOD_INBOUND_TOKEN (general), MOD_CASES_TOKEN (case actions
-// only, below) and KNIGHTS_TAG_REVIEW_TOKEN (Knights' tag write-back only). MOD_INBOUND_TOKEN is
-// inbound-only — this app never presents it outbound — which is what lets a service that only calls IN
-// hold something narrower than the shared token it used to need. KNIGHTS_TAG_REVIEW_TOKEN is a candidate
-// only on the exact path in `CREDENTIAL_SCOPE`, compared for equality, never as a prefix; on any other
-// path it is an unknown token and gets the 401.
+// ACCEPTED_CREDENTIALS lists what is accepted inbound, and CREDENTIAL_SCOPE where each is accepted:
+// `credentialMay` is the one answer to "may this credential make this request", asked by the hook to
+// pick the candidates and again by every token-callable endpoint wrapper. Outside its scope a credential
+// is an unknown token and gets the 401 (or the 503 when the path's own credential is not configured).
+// MOD_INBOUND_TOKEN is inbound-only: this app never presents it outbound.
 //
 // 🔴 WEBHOOK_TOKEN IS NO LONGER ACCEPTED INBOUND, AND IS STILL REQUIRED. Those are two different
 // facts and collapsing them breaks this app. It was dropped from `acceptedTokens` once the runtime
@@ -47,8 +48,6 @@ import { env } from '$env/dynamic/private';
 // count. The removal waited for a window in which every inbound caller had actually called, including
 // the main app's own delegated moderation actions, which are human-driven and can be quiet for hours.
 //
-// A second, scoped class: MOD_CASES_TOKEN, accepted only for CASE_ACTIONS (see /api/mod/[action]).
-// A third, path-scoped class: KNIGHTS_TAG_REVIEW_TOKEN (`CREDENTIAL_SCOPE`).
 // The no-early-exit guard in `__tests__/webhook-endpoint-timing.test.ts` covers this loop.
 //
 // Operational rationale for the split lives in the private infra repo, not here.
@@ -60,25 +59,20 @@ import { env } from '$env/dynamic/private';
  * Deliberately does NOT name a variable. Which credentials a deployment accepts is a deployment
  * detail, and the caller does not need it to fix a bad token.
  */
-export const SEND_A_TOKEN =
-  'Send a valid service token as `?token=` or `Authorization: Bearer <token>`.';
+export const SEND_A_TOKEN = 'Send a valid service token as `Authorization: Bearer <token>`.';
 
-function presentedToken(event: { url: URL; request: Request }): Buffer {
-  const query = event.url.searchParams.get('token');
-  if (query) return Buffer.from(query.trim());
-  const header = (event.request.headers.get('authorization') ?? '').trim();
+function bearerToken(request: Request): Buffer {
+  const header = (request.headers.get('authorization') ?? '').trim();
   const scheme = header.slice(0, 7).toLowerCase();
   return Buffer.from(scheme === 'bearer ' ? header.slice(7).trim() : '');
 }
 
 /**
- * The credential VARIABLE NAMES this app accepts inbound, in the order the match loop resolves a shared
- * value: the general credential first, the scoped ones last.
+ * The credential VARIABLE NAMES this app accepts inbound.
  *
- * The ordering decides which name a request carries when a deployment sets two variables to the SAME
- * value: the match loop below is last-match-wins. The scoped classes are last, so a shared value resolves
- * to the NARROWER scope and the general endpoints refuse it: a misconfiguration fails closed rather than
- * widening a scoped credential. It is also the order the 503 body lists them in.
+ * 🔴 Each needs its own value. A value set in two of these variables is accepted by NEITHER (and logged
+ * by `acceptedTokens`): the scopes are disjoint, so accepting it under each name would hand every
+ * holder the union of both scopes.
  *
  * A credential class is a variable NAME, never a value. Nothing derived from a token's bytes — not a
  * prefix, a length, or a hash — may leave this module.
@@ -87,37 +81,74 @@ export const ACCEPTED_CREDENTIALS = [
   'MOD_INBOUND_TOKEN',
   'MOD_CASES_TOKEN',
   'KNIGHTS_TAG_REVIEW_TOKEN',
+  'MOD_CASES_READ_TOKEN',
+  'MOD_CASE_DETAIL_TOKEN',
+  'MOD_CASE_ACT_TOKEN',
+  'XGUARD_INBOUND_TOKEN',
 ] as const;
 
 export type AcceptedCredential = (typeof ACCEPTED_CREDENTIALS)[number];
 
-/**
- * The one path a credential is a candidate on, matched exactly; `null` is every token-callable route
- * (MOD_CASES_TOKEN is narrowed after authentication, by `tokenClient` and the route's CASE_ACTIONS check).
- */
-export const CREDENTIAL_SCOPE: Record<AcceptedCredential, string | null> = {
-  MOD_INBOUND_TOKEN: null,
-  MOD_CASES_TOKEN: null,
-  KNIGHTS_TAG_REVIEW_TOKEN: '/api/mod/image-tag-moderate',
+export const INBOUND_ACTIONS: ReadonlySet<ModActionName> = new Set([
+  MOD_ACTION.imageModerate,
+  MOD_ACTION.abuseReport,
+  MOD_ACTION.relabelBuildBatch,
+  MOD_ACTION.v3LabHashPurge,
+  MOD_ACTION.feedbackTriage,
+  MOD_ACTION.blocklistAdd,
+  MOD_ACTION.blocklistRemove,
+]);
+
+/** Where a credential is accepted: these methods (any, when absent) on these exact paths or under
+ *  these prefixes. A path no credential lists, such as `/api/whoami`, takes no token at all. */
+type Scope = {
+  methods?: readonly string[];
+  paths?: readonly string[];
+  prefixes?: readonly string[];
 };
+
+const modActionPaths = (actions: Iterable<ModActionName>) =>
+  [...actions].map((action) => `/api/mod/${action}`);
+
+export const CREDENTIAL_SCOPE: Record<AcceptedCredential, Scope> = {
+  MOD_INBOUND_TOKEN: { methods: ['POST'], paths: modActionPaths(INBOUND_ACTIONS) },
+  MOD_CASES_TOKEN: { methods: ['POST'], paths: modActionPaths(CASE_ACTIONS) },
+  KNIGHTS_TAG_REVIEW_TOKEN: { methods: ['POST'], paths: ['/api/mod/image-tag-moderate'] },
+  MOD_CASES_READ_TOKEN: { methods: ['GET'], paths: ['/api/cases/feed'] },
+  MOD_CASE_DETAIL_TOKEN: { methods: ['POST'], paths: ['/api/cases/detail'] },
+  MOD_CASE_ACT_TOKEN: { methods: ['POST'], paths: ['/api/cases/act'] },
+  XGUARD_INBOUND_TOKEN: { paths: ['/api/scan-labels/quota'], prefixes: ['/api/xguard/'] },
+};
+
+/** May `credential` make this request? The one scope decision, for the hook and every wrapper. */
+export function credentialMay(
+  credential: AcceptedCredential,
+  request: { method: string; path: string }
+): boolean {
+  const { methods, paths = [], prefixes = [] } = CREDENTIAL_SCOPE[credential];
+  if (methods && !methods.includes(request.method.toUpperCase())) return false;
+  return paths.includes(request.path) || prefixes.some((p) => request.path.startsWith(p));
+}
+
+export function tokenMay(event: { locals: App.Locals; request: Request; url: URL }): boolean {
+  const credential = event.locals.tokenCredential;
+  return (
+    credential !== undefined &&
+    credentialMay(credential, { method: event.request.method, path: event.url.pathname })
+  );
+}
+
+type RequestLine = { method: string; path: string };
 
 /** One accepted credential: the class that identifies it, and the bytes to compare against. */
 type AcceptedToken = { credential: AcceptedCredential; secret: Buffer };
 
 /**
- * The credentials this deployment accepts inbound, as comparable buffers LABELLED with the class they
- * came from. The label is what makes the migration checkable at runtime — see the header.
- *
- * Trimmed to match what a caller sends: a secret injected with a trailing newline would otherwise
- * differ in length from the byte-identical token a caller presents, and every request would 401
- * blaming the caller.
- *
- * 🔴 EMPTY IS NOT CONFIGURED. A variable that is set but blank is dropped rather than accepted, so a
- * caller presenting `?token=` with no value cannot match it — without this filter, blanking the
- * secret would turn every wrapped endpoint into an open one, which is the opposite of the
- * fail-closed behaviour the 503 below exists to provide.
+ * Each accepted credential's configured value, '' when unset. Trimmed to match what a caller sends: a
+ * secret injected with a trailing newline would otherwise differ in length from the byte-identical
+ * token a caller presents, and every request would 401 blaming the caller.
  */
-function acceptedTokens(path: string): AcceptedToken[] {
+function credentialValues(): (credential: AcceptedCredential) => string {
   // Read by literal property rather than `env[credential]`: `$env/dynamic/private` is the deployment
   // surface, and a literal keeps each variable greppable from the manifests that inject it. The
   // Record type is what forces this map to grow when ACCEPTED_CREDENTIALS does — adding a name there
@@ -126,21 +157,49 @@ function acceptedTokens(path: string): AcceptedToken[] {
     MOD_INBOUND_TOKEN: env.MOD_INBOUND_TOKEN,
     MOD_CASES_TOKEN: env.MOD_CASES_TOKEN,
     KNIGHTS_TAG_REVIEW_TOKEN: env.KNIGHTS_TAG_REVIEW_TOKEN,
+    MOD_CASES_READ_TOKEN: env.MOD_CASES_READ_TOKEN,
+    MOD_CASE_DETAIL_TOKEN: env.MOD_CASE_DETAIL_TOKEN,
+    MOD_CASE_ACT_TOKEN: env.MOD_CASE_ACT_TOKEN,
+    XGUARD_INBOUND_TOKEN: env.XGUARD_INBOUND_TOKEN,
   };
-  return inScope(path)
-    .map((credential) => ({
-      credential,
-      value: (values[credential] ?? '').trim(),
-    }))
+  return (credential) => (values[credential] ?? '').trim();
+}
+
+/** The accepted credentials configured with exactly this (trimmed, non-empty) value. Names only. */
+export function credentialsWithValue(value: string): AcceptedCredential[] {
+  const valueOf = credentialValues();
+  const wanted = value.trim();
+  return wanted ? ACCEPTED_CREDENTIALS.filter((c) => valueOf(c) === wanted) : [];
+}
+
+/**
+ * The credentials this deployment accepts inbound, as comparable buffers LABELLED with the class they
+ * came from. The label is what makes the migration checkable at runtime — see the header.
+ *
+ * 🔴 EMPTY IS NOT CONFIGURED. A variable that is set but blank is dropped rather than accepted, so a
+ * caller presenting an empty Bearer token cannot match it — without this filter, blanking the
+ * secret would turn every wrapped endpoint into an open one, which is the opposite of the
+ * fail-closed behaviour the 503 below exists to provide.
+ */
+function acceptedTokens(request: RequestLine): AcceptedToken[] {
+  const valueOf = credentialValues();
+  return inScope(request)
+    .map((credential) => ({ credential, value: valueOf(credential) }))
     .filter(({ value }) => value.length > 0)
+    .filter(({ credential, value }) => {
+      const shared = ACCEPTED_CREDENTIALS.filter((c) => c !== credential && valueOf(c) === value);
+      if (shared.length === 0) return true;
+      void logAxiomError(new Error(`${credential} shares its value with ${shared.join(', ')}`), {
+        event: 'webhook credential unconfigured',
+        credential,
+      });
+      return false;
+    })
     .map(({ credential, value }) => ({ credential, secret: Buffer.from(value) }));
 }
 
-const inScope = (path: string) =>
-  ACCEPTED_CREDENTIALS.filter((credential) => {
-    const scope = CREDENTIAL_SCOPE[credential];
-    return scope === null || scope === path;
-  });
+const inScope = (request: RequestLine) =>
+  ACCEPTED_CREDENTIALS.filter((credential) => credentialMay(credential, request));
 
 /**
  * The verdict `authenticateWebhookToken` produces, tagged with an explicit `kind`.
@@ -164,14 +223,19 @@ export function authenticateWebhookToken(event: { url: URL; request: Request }):
   if (!event.url.searchParams.has('token') && !event.request.headers.has('authorization'))
     return { kind: 'none' };
 
-  const accepted = acceptedTokens(event.url.pathname);
-  // Fails CLOSED — with NO secret configured every wrapped endpoint is unreachable rather than
-  // unguarded. 503 rather than 401 so an operator reading logs sees a deployment problem, not a caller
-  // with a bad token. Either class alone is a configuration (only MOD_INBOUND_TOKEN: no public
-  // intake; only MOD_CASES_TOKEN: no moderation actions).
+  if (event.url.searchParams.has('token'))
+    return { kind: 'refused', response: Response.json({ message: SEND_A_TOKEN }, { status: 401 }) };
+
+  const request = { method: event.request.method, path: event.url.pathname };
+  if (inScope(request).length === 0)
+    return { kind: 'refused', response: Response.json({ message: SEND_A_TOKEN }, { status: 401 }) };
+
+  const accepted = acceptedTokens(request);
+  // Fails CLOSED: a path whose credential is not configured is unreachable rather than unguarded. 503
+  // rather than 401 so an operator reading logs sees a deployment problem, not a caller with a bad token.
   if (accepted.length === 0) {
     // Names the classes accepted on this path, derived from the list itself so the two cannot drift.
-    const candidates = inScope(event.url.pathname);
+    const candidates = inScope(request);
     const names = candidates.join(' nor ');
     const message =
       candidates.length > 1
@@ -183,7 +247,7 @@ export function authenticateWebhookToken(event: { url: URL; request: Request }):
     };
   }
 
-  const provided = presentedToken(event);
+  const bearer = bearerToken(event.request);
   // Every candidate is compared with no early exit on a match, so WHICH credential matched is not
   // revealed by how long the comparison takes. (It does not hide how many candidates share the
   // presented token's LENGTH — that is not a property being claimed here.) Length is checked first
@@ -192,14 +256,11 @@ export function authenticateWebhookToken(event: { url: URL; request: Request }):
   // 🔴 Recording WHICH candidate matched must not reintroduce that signal: this is the same single
   // assignment the boolean flag used to be, in the same branch, with no `break` and no `else`. Do not
   // add either.
-  //
-  // No `else` also means LAST MATCH WINS: a deployment holding the same value in both variables
-  // attributes to the LAST class, MOD_CASES_TOKEN. One shared value is indistinguishable on the wire,
-  // and resolving it to the narrower scope fails closed (the general endpoints then refuse it).
   let matched: AcceptedCredential | null = null;
-  for (const candidate of accepted)
-    if (provided.length === candidate.secret.length && timingSafeEqual(provided, candidate.secret))
+  for (const candidate of accepted) {
+    if (bearer.length === candidate.secret.length && timingSafeEqual(bearer, candidate.secret))
       matched = candidate.credential;
+  }
 
   if (matched === null)
     return { kind: 'refused', response: Response.json({ message: SEND_A_TOKEN }, { status: 401 }) };
@@ -210,16 +271,11 @@ export function authenticateWebhookToken(event: { url: URL; request: Request }):
 // Generic over the event so a route's own `RequestHandler` type survives the wrap — otherwise `params`
 // widens to `Partial<Record<string, string>>` and every `params.id` becomes possibly-undefined.
 export function WebhookEndpoint<E extends RequestEvent, R>(
-  handler: (event: E) => R,
-  /** Also admit the scoped intake credential; the handler then decides what it may call. */
-  { alsoCases = false }: { alsoCases?: boolean } = {}
+  handler: (event: E) => R
 ): (event: E) => R {
   return (event) => {
-    // The hook already verified the token; this is the opt-in that makes THIS endpoint token-callable.
-    // A signed-in moderator hitting it is refused too — like the main app's WebhookEndpoint, these are
-    // service endpoints, and there is no user behind one.
-    const client = event.locals.tokenClient;
-    if (client !== 'webhook' && !(alsoCases && client === 'cases')) error(401, SEND_A_TOKEN);
+    // A signed-in moderator is refused too: no user is behind a service endpoint.
+    if (!tokenMay(event)) error(401, SEND_A_TOKEN);
     return handler(event);
   };
 }

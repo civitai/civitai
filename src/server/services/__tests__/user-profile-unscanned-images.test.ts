@@ -20,6 +20,7 @@ const kysely = vi.hoisted(() => ({
   on: false,
   user: undefined as unknown,
   pictureBlockedFor: null as string | null,
+  pictureNeedsReview: null as string | null,
 }));
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -30,6 +31,7 @@ vi.mock('~/server/services/hot-reads-9.reads', async (importOriginal) => ({
   readUserWithProfileAndPictureGateViaKysely: vi.fn(async () => ({
     user: kysely.user,
     pictureBlockedFor: kysely.pictureBlockedFor,
+    pictureNeedsReview: kysely.pictureNeedsReview,
   })),
 }));
 
@@ -107,6 +109,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   kysely.on = false;
   kysely.pictureBlockedFor = null;
+  kysely.pictureNeedsReview = null;
   dbMock.dbRead.userStat.findFirst.mockResolvedValue(null);
 });
 
@@ -325,6 +328,19 @@ describe('getUserWithProfile — avatar with a block reason, on the Kysely read'
     expect(await avatarFor(OWNER)).toBe('avatar-Scanned');
     expect(await avatarFor(VISITOR, true)).toBe('avatar-Scanned');
     expect(dbMock.dbRead.image.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('🔴 withholds one under any review hold from a visitor, not the owner or a moderator', async () => {
+    kysely.on = true;
+    kysely.pictureNeedsReview = 'poi';
+    setUser('Scanned');
+
+    const avatarFor = async (sessionUserId: number, isModerator = false) =>
+      (await getUserWithProfile({ id: OWNER, sessionUserId, isModerator })).profilePicture?.url ??
+      null;
+    expect(await avatarFor(VISITOR)).toBeNull();
+    expect(await avatarFor(OWNER)).toBe('avatar-Scanned');
+    expect(await avatarFor(VISITOR, true)).toBe('avatar-Scanned');
   });
 
   it('serves one without a block reason', async () => {

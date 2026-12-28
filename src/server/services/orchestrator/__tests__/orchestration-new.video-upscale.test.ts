@@ -42,7 +42,7 @@ vi.mock('@civitai/db', () => ({
 vi.mock('~/server/services/generation/generation.service', () => ({
   resolveTestingAccess: vi.fn(async () => false),
   getGateRules: vi.fn(async () => []),
-  getSelfHostedDisabledEcosystems: vi.fn(() => []),
+  getSelfHostedDisabledBaseModels: vi.fn(() => []),
   getResourceData: vi.fn(async () => []),
 }));
 vi.mock('~/server/services/image.service', () => ({

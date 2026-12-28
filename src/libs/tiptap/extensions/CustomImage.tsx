@@ -11,7 +11,7 @@ import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { constants } from '~/server/common/constants';
 import { getExtensionsFromMimeTypes, IMAGE_MIME_TYPE } from '~/shared/constants/mime-types';
 import { fetchBlobAsFile } from '~/utils/file-utils';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { showErrorNotification, showWarningNotification } from '~/utils/notifications';
 
 type CustomImageOptions = ImageOptions & {
@@ -60,7 +60,7 @@ export const CustomImage = ImageExtension.configure({ inline: true }).extend<Cus
               if (!file) continue;
               if (file.size > this.options.maxFileSize) {
                 showWarningNotification({
-                  message: `File is too big. Max file size is ${formatBytes(
+                  message: `File is too big. Max file size is ${formatByteLimit(
                     this.options.maxFileSize
                   )}`,
                 });
@@ -93,7 +93,7 @@ export const CustomImage = ImageExtension.configure({ inline: true }).extend<Cus
               }
               if (file.size > this.options.maxFileSize) {
                 showWarningNotification({
-                  message: `File is too big. Max file size is ${formatBytes(
+                  message: `File is too big. Max file size is ${formatByteLimit(
                     this.options.maxFileSize
                   )}`,
                 });

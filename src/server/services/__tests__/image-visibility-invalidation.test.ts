@@ -107,8 +107,8 @@ describe('the link-preview cards an image can be drawn on', () => {
     ] as never);
     const urls = await getImageOgCardUrls(IMAGE);
     expect(dbMock.dbRead.model.findMany.mock.calls[0][0]?.select).toMatchObject({ nsfw: true });
-    expect(urls).toContain(card('type=model&id=21&mv=31&u=1000&m=1'));
-    expect(urls).toContain('https://civitai.red/api/og?type=model&id=21&mv=31&u=1000&m=1&v=2');
+    expect(urls).toContain(card('type=model&id=21&mv=31&u=1000&m=2'));
+    expect(urls).toContain('https://civitai.red/api/og?type=model&id=21&mv=31&u=1000&m=2&v=2');
   });
 
   it('look for models that use it as either cover, or own its post', async () => {

@@ -20,8 +20,8 @@ import {
  * 🔴 WHAT IT THEREFORE CANNOT SEE, stated rather than implied: it renders nothing. It
  * cannot tell you that the card's action row is 138px wide, that the menu trigger is
  * absent from the DOM, or that `useAppListingMenuGates` actually consults this module
- * — only that the policy says what it should and that both call sites spell a
- * surface. The rendered claims are made in `AppListingCard.browser.test.tsx` and
+ * — only that the policy says what it should, that the deleted hook stays deleted,
+ * and which modules render the menu. The rendered claims are made in `AppListingCard.browser.test.tsx` and
  * `AppListingDetailBody.browser.test.tsx`.
  */
 describe('the listing menu surface policy', () => {
@@ -64,13 +64,13 @@ describe('the listing menu surface policy', () => {
   });
 
   /**
-   * 🔴 THE CALL SITES, READ FROM SOURCE. The policy above is only worth anything if
-   * the two surfaces actually pass the string this module expects — and the wrong
-   * one is not a type error, because both are members of the same union. A card that
-   * said `surface="detail"` would type-check perfectly and re-introduce the exact
-   * regression this change removes.
+   * 🔴 THE CALL SITES, READ FROM SOURCE. Which surface each call site passes is
+   * covered by the browser tests (`AppListingCard.browser.test.tsx`: no menu for a
+   * non-owner on the card; `AppListingDetailBody.browser.test.tsx`: Review + Report on
+   * the detail page). What stays here is shape no render can show: the deleted hook
+   * and the set of modules that render the menu.
    */
-  describe('the call sites name their own surface', () => {
+  describe('the call sites', () => {
     const read = (rel: string) => fs.readFileSync(path.resolve(__dirname, rel), 'utf8');
     /**
      * Comments are not code. Both modules discuss the OTHER surface by name in prose
@@ -84,10 +84,8 @@ describe('the listing menu surface policy', () => {
         .replace(/\/\*[\s\S]*?\*\//g, ' ')
         .replace(/(^|[^:])\/\/.*$/gm, '$1');
 
-    it('AppListingCard renders the menu with surface="card", and lays out the same either way', () => {
+    it('AppListingCard lays out the same whether or not the menu renders', () => {
       const card = code('../AppListingCard.tsx');
-      expect(card).toContain('surface="card"');
-      expect(card).not.toContain('surface="detail"');
       // 🔴 THIS USED TO ALSO REQUIRE A `useAppListingActionsMenuVisible(menuTarget,
       // 'card')` CALL, AND THAT REQUIREMENT IS RETIRED RATHER THAN RELAXED. The card
       // asked the hook whether the trigger would take up row space, because the answer
@@ -105,8 +103,7 @@ describe('the listing menu surface policy', () => {
         card,
         'AppListingCard branches its layout on menu visibility again — the rollup lives in the meta block now, so it should not need to'
       ).not.toContain('useAppListingActionsMenuVisible');
-      // Positive control on the stripper: it did not simply eat the file, AND the
-      // surface prop above is still reaching a real render.
+      // Positive control on the stripper: it did not simply eat the file.
       expect(card).toContain('AppListingActionsMenu');
       // 🔴 AND THE HOOK IS GONE ENTIRELY — asserted so the absence above cannot be
       // satisfied by a card that merely stopped calling something still sitting
@@ -132,21 +129,13 @@ describe('the listing menu surface policy', () => {
       );
     });
 
-    it('AppListingDetailBody renders the menu with surface="detail"', () => {
-      const detail = code('../AppListingDetailBody.tsx');
-      expect(detail).toContain('surface="detail"');
-      expect(detail).not.toContain('surface="card"');
-      expect(detail).toContain('AppListingActionsMenu');
-    });
-
     /**
-     * 🔴 A LEDGER, NOT A SPOT CHECK. The two assertions above are claims about two
-     * files; this one is a claim about the SET. A third surface — a recents rail
-     * tile, a modal header — that renders this menu without appearing here is the
-     * case those two cannot see, and it is the case where the wrong default would do
-     * damage. The prop is required precisely so `tsc` stops such a call site, and
-     * this fails when the set GROWS or SHRINKS so the decision is re-made rather
-     * than inherited.
+     * 🔴 A LEDGER, NOT A SPOT CHECK. The browser tests cover the two known call
+     * sites; this is a claim about the SET. A third surface — a recents rail tile, a
+     * modal header — that renders this menu without appearing here is the case those
+     * cannot see, and it is the case where the wrong default would do damage. The
+     * prop is required precisely so `tsc` stops such a call site, and this fails when
+     * the set GROWS or SHRINKS so the decision is re-made rather than inherited.
      */
     it('exactly two modules render AppListingActionsMenu', () => {
       // 🔴 THE WHOLE OF `src`, NOT THIS DIRECTORY. A ledger scoped to the folder the

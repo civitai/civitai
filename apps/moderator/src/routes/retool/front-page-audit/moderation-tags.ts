@@ -3,7 +3,8 @@
  * moderator can add a tag the auto-tagger missed rather than only voting on ones already there.
  *
  * Ids are Retool's, verbatim. `nsfwLevel` is the level the tag implies, which is what Retool logged
- * alongside the vote; it is shown so the moderator can see what adding the tag argues for.
+ * alongside the vote; it is shown so the moderator can see what adding the tag argues for. Vore is the
+ * exception: Retool had it at XXX, but the tag is R since vore went to R at minimum (#12075).
  *
  * Page-local, not `$lib`: only this sweep renders it, and a component importing `$lib/server/*` would
  * drag the database client into the client bundle.
@@ -19,7 +20,7 @@ export const TAG_CATEGORIES: { key: string; label: string; tags: ModerationTag[]
       { id: 112481, name: 'Male Explicit Nudity', nsfwLevel: 8 },
       { id: 112683, name: 'Female Explicit Nudity', nsfwLevel: 8 },
       { id: 111991, name: 'Sexual Acts', nsfwLevel: 16 },
-      { id: 2561, name: 'Vore', nsfwLevel: 16 },
+      { id: 2561, name: 'Vore', nsfwLevel: 4 },
     ],
   },
   {

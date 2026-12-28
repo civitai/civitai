@@ -62,12 +62,11 @@ vi.mock('~/server/services/model.service', () => ({
 }));
 vi.mock('~/server/services/minor-hash.service', () => ({
   confirmMinorHashAutoFlag: vi.fn(),
+  moderatorSetMinorSinceTextScanFlag: vi.fn(async () => false),
   revertMinorHashAutoFlag: vi.fn(),
 }));
 vi.mock('~/server/services/report.service', () => ({ resolveEntityAppeal: vi.fn() }));
-vi.mock('~/server/services/model-version.service', () => ({
-  bustPublicModelResponseCache: vi.fn(),
-}));
+vi.mock('~/server/services/model-version.service', () => ({}));
 vi.mock('~/server/services/nsfwLevels.service', () => ({ updateModelNsfwLevels: vi.fn() }));
 vi.mock('~/server/services/notification.service', () => ({ createNotification: vi.fn() }));
 vi.mock('~/server/clickhouse/tracker', () => ({

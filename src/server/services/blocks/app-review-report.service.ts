@@ -1,10 +1,17 @@
+import type { AgentReviewImpersonationState } from '~/shared/utils/agent-review-approve-gate';
 import semver from 'semver';
 import type { AppReviewAgentReport } from '@prisma/client';
 import { dbRead } from '~/server/db/client';
 import {
+  agentReportImpersonationSql,
+  agentReportSectionsOkSql,
+  agentReportSeveritiesSql,
+} from '~/server/services/blocks/agent-report-sql';
+import {
   agentReviewLaneFor,
   type ConnectCivitaiChecksView,
 } from '~/shared/constants/connect-agent-review.constants';
+import type { ReleaseNotesCheckView } from '~/shared/constants/release-notes-check.constants';
 
 // App Blocks — agentic mod code-review report (P0 read/lookup layer).
 //
@@ -46,11 +53,16 @@ export async function getAgentReport(
     where: reportId ? { publishRequestId, id: reportId } : { publishRequestId },
     orderBy: { startedAt: 'desc' },
   });
+  if (!report) return null;
+  // Both lanes: Civitai's own release-notes check, when one was stored for this report.
+  const { getReleaseNotesCheck } = await import('./app-release-notes.service');
+  const releaseNotesCheck = await getReleaseNotesCheck(dbRead, report.id);
+  const withNotes = releaseNotesCheck ? { ...report, releaseNotesCheck } : report;
   // Connect lane: the "Checked by Civitai" view, from its own server-written table (never from
-  // the runner's sections) with the stale flag. On-site reports are returned exactly as before.
-  if (!report || agentReviewLaneFor(publishRequestId) !== 'connect') return report;
+  // the runner's sections) with the stale flag.
+  if (agentReviewLaneFor(publishRequestId) !== 'connect') return withNotes;
   const { getConnectChecksView } = await import('./connect-agent-review.service');
-  return { ...report, civitaiChecks: await getConnectChecksView(report.id, publishRequestId) };
+  return { ...withNotes, civitaiChecks: await getConnectChecksView(report.id, publishRequestId) };
 }
 
 /** How many runs the report picker lists for one request, newest first. */
@@ -58,23 +70,21 @@ export const AGENT_REPORT_LIST_LIMIT = 50;
 
 /**
  * Every run for a review (publish request), newest first, in the report picker's shape: enough
- * to tell the runs apart (model, status, when, cost), none of the report content.
+ * to tell the runs apart (model, status, when, cost), and what the approve gate reads.
  */
 export async function listAgentReports(publishRequestId: string): Promise<AgentReportListItem[]> {
   if (!publishRequestId) return [];
-  const rows = await dbRead.appReviewAgentReport.findMany({
-    where: { publishRequestId },
-    orderBy: { startedAt: 'desc' },
-    take: AGENT_REPORT_LIST_LIMIT,
-    select: {
-      id: true,
-      model: true,
-      status: true,
-      startedAt: true,
-      completedAt: true,
-      costUsd: true,
-    },
-  });
+  const rows = await dbRead.$queryRaw<
+    (Omit<AgentReportListItem, 'costUsd'> & { costUsd: unknown })[]
+  >`
+    SELECT r.id, r.model, r.status, r.started_at AS "startedAt", r.completed_at AS "completedAt",
+           r.cost_usd AS "costUsd", ${agentReportSectionsOkSql} AS "sectionsOk",
+           ${agentReportSeveritiesSql} AS "severities",
+           ${agentReportImpersonationSql} AS "impersonation"
+    FROM app_review_agent_reports r
+    WHERE r.publish_request_id = ${publishRequestId}
+    ORDER BY r.started_at DESC
+    LIMIT ${AGENT_REPORT_LIST_LIMIT}`;
   return rows.map((r) => ({ ...r, costUsd: r.costUsd == null ? null : Number(r.costUsd) }));
 }
 
@@ -85,11 +95,16 @@ export type AgentReportListItem = {
   startedAt: Date;
   completedAt: Date | null;
   costUsd: number | null;
+  sectionsOk: boolean;
+  severities: (string | null)[];
+  impersonation: AgentReviewImpersonationState | null;
 };
 
 /** A report row, plus (connect lane only) what Civitai checked itself. */
 export type AgentReportWithChecks = AppReviewAgentReport & {
   civitaiChecks?: ConnectCivitaiChecksView | null;
+  /** Both lanes: Civitai's release-notes check of this report's version, when one ran. */
+  releaseNotesCheck?: ReleaseNotesCheckView | null;
 };
 
 export type GetPriorAgentReportArgs = {

@@ -25,8 +25,10 @@ var ComparedHeaders = []string{"cache-control", "vary", "cache-tag", "set-cookie
 // RESTComparedHeaders are the headers compared on the REST model routes (DESIGN.md §16.8), as the Node
 // sampler sends them for a REST sample (FEED_GO_COMPARED_REST_RESPONSE_HEADERS, marked
 // `responseHeaderSet: "rest"`): ComparedHeaders, plus the ETag a cache revalidates with, the CORS
-// headers a browser reads the public API through, the config's X-Frame-Options, and the list's
-// X-Expires (which this service never writes: it falls back on the `etag` query key that sets it).
+// headers a browser reads the public API through, the config's X-Frame-Options, and MixedAuthEndpoint's
+// X-Expires (the model routes fall back on the `etag` query key that sets it; the model-versions route
+// with FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG writes it, compared by presence: its value is the
+// moment of the check plus a minute, which a replay cannot share).
 var RESTComparedHeaders = append(slices.Clone(ComparedHeaders),
 	"etag", "access-control-allow-origin", "access-control-allow-headers", "access-control-allow-methods",
 	"access-control-expose-headers", "x-frame-options", "x-expires")
@@ -34,8 +36,8 @@ var RESTComparedHeaders = append(slices.Clone(ComparedHeaders),
 // CompareResponse compares the ComparedHeaders of the two answers. The status is not compared: Node
 // posts only the samples it answered 200, and an answer computed here is a 200, so it cannot differ.
 // Noise rules: values are trimmed; Cache-Control and Vary compare as sets of lowercased directives or
-// header names (order and case do not matter to a cache); Cache-Tag as a set of tags; Set-Cookie by
-// presence. Diffs carry category `header:<name>`, never a value.
+// header names (order and case do not matter to a cache); Cache-Tag as a set of tags; Set-Cookie and
+// X-Expires by presence. Diffs carry category `header:<name>`, never a value.
 func CompareResponse(goHeaders, nodeHeaders map[string]string) []Diff {
 	return CompareResponseHeaders(goHeaders, nodeHeaders, ComparedHeaders)
 }
@@ -80,7 +82,7 @@ func normalizeHeader(name, v string) string {
 		return strings.ToLower(v)
 	case "cache-tag":
 		return tokenSet(v, ",")
-	case "set-cookie":
+	case "set-cookie", "x-expires":
 		return "present"
 	}
 	return v

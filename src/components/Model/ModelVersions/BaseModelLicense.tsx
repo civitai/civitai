@@ -2,6 +2,31 @@ import { Group, Text } from '@mantine/core';
 import { IconLicense } from '@tabler/icons-react';
 import type { ReactNode } from 'react';
 import type { DisplayedBaseModelLicense, LicenseLine } from '~/server/common/constants';
+import type { LicenceTextPart } from '@civitai/shared/basemodel2';
+
+export function LicenseUsageTerms({ parts, ta }: { parts: LicenceTextPart[]; ta?: 'center' }) {
+  return (
+    <Text size="xs" c="dimmed" ta={ta}>
+      {parts.map((part, i) =>
+        typeof part === 'string' ? (
+          part
+        ) : (
+          <Text
+            key={i}
+            component="a"
+            href={part.href}
+            target="_blank"
+            rel="noreferrer"
+            td="underline"
+            inherit
+          >
+            {part.text}
+          </Text>
+        )
+      )}
+    </Text>
+  );
+}
 
 function LicenseLink({ name, url }: LicenseLine) {
   if (url == null)

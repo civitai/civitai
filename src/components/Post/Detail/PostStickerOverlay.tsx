@@ -2,14 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { offsetWithin } from '~/components/Sticker/CardStickerOverlay';
 import { mediaContentRectOf } from '~/components/Sticker/media-content-rect';
 import { StickerPlacementOverlay } from '~/components/Sticker/StickerPlacementOverlay';
+import { ARM_AT, nextArmed } from '~/components/Sticker/sticker-arm';
 import { useStickerPlacementBatch } from '~/components/Sticker/StickerPlacementBatchProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { stickersRevealed, useStickerRevealStore } from '~/store/sticker-reveal.store';
 
 type Box = { width: number; height: number; left: number; top: number };
-
-/** Matches `ImageStickerOverlay`: most of the image on screen, not a sliver. */
-const ARM_AT = 0.6;
 
 const same = (a: Box | null, b: Box) =>
   !!a && a.width === b.width && a.height === b.height && a.left === b.left && a.top === b.top;
@@ -121,8 +119,7 @@ export function PostStickerOverlay({ imageId }: { imageId: number }) {
       ([entry]) => {
         // Keeps observing after the first hit: scrolling an image away disarms
         // it, so scrolling back reveals again.
-        if (entry.intersectionRatio >= ARM_AT) setArmed(true);
-        else if (entry.intersectionRatio === 0) setArmed(false);
+        setArmed((current) => nextArmed(current, entry.intersectionRatio, false));
       },
       { threshold: [0, ARM_AT] }
     );

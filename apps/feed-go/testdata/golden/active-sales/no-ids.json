@@ -1,0 +1,13 @@
+{
+  "name": "no-ids",
+  "now": "2026-12-04T10:00:00.000Z",
+  "request": {
+    "input": "{\"json\":{\"ids\":[],\"authed\":true}}"
+  },
+  "redis": {},
+  "expect": {
+    "statements": [],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{}]\"}}"
+  }
+}

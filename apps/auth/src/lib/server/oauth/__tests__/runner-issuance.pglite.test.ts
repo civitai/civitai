@@ -42,7 +42,7 @@ vi.mock('$lib/server/oauth/audit-log', () => ({ logOAuthEvent: vi.fn() }));
 
 const { oauthModel } = await import('../model');
 const { scopeToString } = await import('../scope');
-const { RUNNER_TOKEN_SCOPE } = await import('../runner-client');
+const { DELEGATE_TOKEN_SCOPE, RUNNER_TOKEN_SCOPE } = await import('../runner-client');
 const { DEVICE_CODE_GRANT } = await import('../constants');
 
 const ACCOUNT = 6200;
@@ -69,6 +69,9 @@ const PRELUDE = `
   );
   CREATE TABLE runner_client_bindings (
     runner_client_id TEXT PRIMARY KEY, app_block_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active'
+  );
+  CREATE TABLE block_delegate_bindings (
+    client_id TEXT PRIMARY KEY, app_block_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active'
   );
 `;
 
@@ -264,5 +267,60 @@ describe('getAccessToken', () => {
     expect(await lookup('civitai_ordinary', TokenScope.UserRead)).toMatchObject({
       scope: scopeToString(TokenScope.UserRead),
     });
+  });
+});
+
+/**
+ * A delegate agent client is runner-shaped but bound by `block_delegate_bindings`; it is issued
+ * BlockDelegate | UserRead and nothing else, on the same terms.
+ */
+describe('a delegate agent client', () => {
+  const bindDelegate = (status: 'active' | 'suspended') =>
+    pg.query(
+      `INSERT INTO block_delegate_bindings (client_id, app_block_id, status) VALUES ($1, 'ab_1', $2)`,
+      [RUNNER, status]
+    );
+
+  it('is issued exactly BlockDelegate | UserRead on the authorization-code grant, whatever was asked', async () => {
+    await seedRunner({}, null);
+    await bindDelegate('active');
+    const token = await authCode(TokenScope.UserRead | AI_SERVICES);
+    expect(token.scope).toEqual(scopeToString(DELEGATE_TOKEN_SCOPE));
+    expect(await storedScopes()).toEqual([DELEGATE_TOKEN_SCOPE, DELEGATE_TOKEN_SCOPE]);
+  });
+
+  it('keeps the delegate bit on refresh while the binding is active', async () => {
+    await seedRunner({}, null);
+    await bindDelegate('active');
+    await refresh(DELEGATE_TOKEN_SCOPE);
+    expect(await storedScopes()).toEqual([DELEGATE_TOKEN_SCOPE, DELEGATE_TOKEN_SCOPE]);
+  });
+
+  it.each([
+    ['its binding is suspended', 'suspended', null, () => authCode(ASKED)],
+    ['it is also bound as a runner', 'active', 'active', () => authCode(ASKED)],
+    ['an older ordinary token is refreshed', 'active', null, () => refresh(TokenScope.UserRead)],
+  ] as const)('is issued UserRead alone when %s', async (_, status, runner, issue) => {
+    await seedRunner({}, runner);
+    await bindDelegate(status);
+    await issue();
+    expect(await storedScopes()).toEqual([TokenScope.UserRead, TokenScope.UserRead]);
+  });
+
+  it('is an ordinary app when the client is not Civitai-owned (the binding alone grants nothing)', async () => {
+    await seedRunner({ userId: 1 }, null);
+    await bindDelegate('active');
+    await authCode(ASKED);
+    expect(await storedScopes()).toEqual([ASKED, ASKED]);
+  });
+
+  it('getAccessToken refuses a delegate token, like a runner one', async () => {
+    const { generateSecretHash } = await import('@civitai/auth/secret-hash');
+    await pg.query(
+      `INSERT INTO "ApiKey" ("key", "tokenScope", "tokenScopeWide", "userId", "type", "clientId")
+       VALUES ($1, 1, $2, $3, 'Access', $4)`,
+      [generateSecretHash('civitai_delegate'), DELEGATE_TOKEN_SCOPE.toString(), ACCOUNT, RUNNER]
+    );
+    expect(await oauthModel.getAccessToken('civitai_delegate')).toBe(false);
   });
 });

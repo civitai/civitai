@@ -4,6 +4,7 @@ import type { DragEvent } from 'react';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
 import type { StepData, VideoBlob } from '~/shared/orchestrator/workflow-data';
 import { mediaDropzoneData } from '~/store/post-image-transmitter.store';
+import { sourceMetadataStore } from '~/store/source-metadata.store';
 
 import { getStepMeta } from './GenerationForm/generation.utils';
 
@@ -26,8 +27,11 @@ export function GeneratedVideoOutput({
 }) {
   function handleDragVideo(e: DragEvent<HTMLVideoElement>) {
     const url = image.url;
-    const meta = getStepMeta(step);
-    if (meta) mediaDropzoneData.setData(url, meta);
+    mediaDropzoneData.setData(url, getStepMeta(step) ?? {}, {
+      workflowId: image.workflowId,
+      blobId: image.id,
+    });
+    sourceMetadataStore.setGenerationSource(image);
     e.dataTransfer.setData('text/uri-list', url);
   }
 

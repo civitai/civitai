@@ -6,16 +6,22 @@ import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { getDownloadUrl } from '~/utils/delivery-worker';
 import { getLoginLink } from '~/utils/login-helpers';
 import { getFileWithPermission } from '~/server/services/file.service';
+import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
 import { Tracker } from '~/server/clickhouse/client';
 import { handleLogError, isClientAbortError } from '~/server/utils/errorHandling';
 import { PublicEndpoint } from '~/server/utils/endpoint-helpers';
-import { getDownloadBlocklistValue } from '~/server/services/download-blocklist.service';
-import { getTrustedClientIp, parseIpBlocklist, parseUserBlocklist } from '~/server/utils/client-ip';
+import {
+  getDownloadBlocklistValue,
+  isUserDownloadBlocklisted,
+} from '~/server/services/download-blocklist.service';
+import { getTrustedClientIp, parseIpBlocklist } from '~/server/utils/client-ip';
 import {
   checkDownloadCredential,
   DOWNLOAD_SCOPE_REFUSED,
 } from '~/server/utils/download-credential-gate';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { isRedCapableHost } from '~/server/utils/server-domain';
+import { resolveActorFor } from '~/utils/resolve-attribution';
 
 const schema = z.object({
   fileId: z.preprocess((val) => Number(val), z.number()),
@@ -64,10 +70,7 @@ export default PublicEndpoint(
     });
     if (credential.refuse) return res.status(403).json(DOWNLOAD_SCOPE_REFUSED);
     const user = credential.effectiveUser;
-    if (!!user) {
-      const userBlacklist = parseUserBlocklist(await getDownloadBlocklistValue('user-blacklist'));
-      if (userBlacklist.includes(user.id.toString())) return forbidden(req, res);
-    }
+    if (!!user && (await isUserDownloadBlocklisted(user.id))) return forbidden(req, res);
 
     const queryResults = schema.safeParse(req.query);
     if (!queryResults.success)
@@ -82,6 +85,8 @@ export default PublicEndpoint(
       userId: user?.id,
       ownerView: credential.ownerView,
       isModerator: user?.isModerator,
+      redCapable: isRedCapableHost(req.headers.host),
+      attribution: { caller: 'download-route', actor: resolveActorFor(user) },
     });
 
     if (!file) return notFound(req, res, 'File not found');
@@ -127,6 +132,15 @@ export default PublicEndpoint(
     // } catch (error) {
     //   return res.status(500).json({ error: 'Invalid database operation', cause: error });
     // }
+
+    // An attachment never serves a weights-locked version's stored file. Fails closed.
+    let locked: boolean;
+    try {
+      locked = await isWeightsLockedStorageKey(file.url);
+    } catch {
+      return res.status(503).json({ error: 'Try again later' });
+    }
+    if (locked) return forbidden(req, res);
 
     try {
       // Use delivery worker directly — File table records are not synced to

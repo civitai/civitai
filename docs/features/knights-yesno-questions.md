@@ -15,7 +15,7 @@ shared with ratings. What marks one is `audience` (`players` or `moderators`); a
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `externalId`            | The producer's id for the question, unique. Imports upsert on it; labels keep it.                                                          |
 | `prompt`                | The question as asked about this image.                                                                                                    |
-| `audience`              | `players` (served in the feed) or `moderators` (a later moderator-app queue; never served to players).                                     |
+| `audience`              | `players` (served in the feed). `moderators` marked the policy questions earlier imports took in; none are open, and no import adds more.  |
 | `yesEffect`, `noEffect` | What the producing model would rate the image for each answer. Never selected for a page.                                                  |
 | `meta`                  | Provenance of the row, plus `moderation` (who changed it and why) and `rewordOf` (the producer id a reworded copy replaces). Never served. |
 | `voteCount`             | Answers so far; serving finishes questions that are under way first.                                                                       |
@@ -23,8 +23,9 @@ shared with ratings. What marks one is `audience` (`players` or `moderators`); a
 The item's question (`questionKey`) is one `KnightsQuestion` per axis, `knights.yesno.<axis>`, kind `bool`, options yes and no.
 Its `prompt` is a plain fallback question for the axis (`axisPrompt` in `keys.ts`), shown only where an item or Acolyte pair has no
 question text of its own; overlapping axes share one;
-`votesToResolve` (default 5) feeds the label store's rule row (`minHuman`); it and `maxVotes` no longer decide a question in the game,
-which follows the rating stage rule below. The item's own `votesNeeded` is unused for yes/no.
+`votesToResolve` (`YESNO_CONSENSUS_VOTES`, 4, the Knight stage's count) is what `judgesNeeded` reads; the label store's rule row
+takes `minHuman` from the same constant, so a question settled on four unanimous answers has a store outcome. Neither it nor
+`maxVotes` decides a question in the game, which follows the rating stage rule below. The item's own `votesNeeded` is unused for yes/no.
 Statuses: `Open`, `Consensus`, `Reported` (players reported it, see [Reports](#reports)), `Closed` (reason `no-consensus`, `unplayable`, `stale`, `retired`, `moderator-retired` or `report-removed`). A yes/no item is never `Resolved`, so write-back and the rating
 escalation and settle sweeps never touch it (it has no `expiresAt`; its own stage escalation is below). Rating `getFeed` and `castVote` exclude items with an `audience`. The partial unique index that allows one
 open rating item per question and image exempts yes/no items, which share an axis and an image.
@@ -40,17 +41,17 @@ graded, so they offer no "Not sure".
 
 The CSV comes from the question producer (an offline pipeline that proposes the questions); it is not in this repository, and no real file is ever committed. Save it anywhere and pass its path. The header row names the columns; order does not matter and extra columns are ignored.
 
-| Column                                                                              | Used as                                                                                                                                      |
-| ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Column                                                                              | Used as                                                                                                                                                                                                                                               |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `question_id`                                                                       | `externalId`, the idempotency key (max 200 chars; longer rows are rejected as `bad-id`); a repeated id in one file is skipped as `duplicate`, unless the first copy's image does not exist: then the next copy whose image exists is imported instead |
-| `active_candidate`                                                                  | `true` to import; anything else retires the open item with that id                                                                           |
-| `image_id`                                                                          | Positive integer id of an existing image                                                                                                     |
-| `axis`                                                                              | Key matching `[a-z][a-z0-9_]{0,39}`, lower-cased before it is checked; one question per axis is created                                      |
-| `kind`                                                                              | `observable` (players) or `policy_preference` (moderators)                                                                                   |
-| `question`                                                                          | The prompt shown to the voter                                                                                                                |
-| `yes_effect`, `no_effect`                                                           | Optional short labels for what each answer does                                                                                              |
-| `case_id`, `source_purpose`, `source_batch_id`, `promotion_status`, `policy_sha256` | Optional; stored in the item's `meta`                                                                                                        |
-| `reword_of`                                                                         | Optional; the producer id a cleaned-up row rewords. Stored as `meta.rewordOf`, as a moderator reword is; left out when empty                 |
+| `active_candidate`                                                                  | `true` to import; anything else retires the open item with that id                                                                                                                                                                                    |
+| `image_id`                                                                          | Positive integer id of an existing image                                                                                                                                                                                                              |
+| `axis`                                                                              | Key matching `[a-z][a-z0-9_]{0,39}`, lower-cased before it is checked; one question per axis is created                                                                                                                                               |
+| `kind`                                                                              | `observable` (players); a `policy_preference` row is skipped as `policy` and retires the open item with its id                                                                                                                                        |
+| `question`                                                                          | The prompt shown to the voter                                                                                                                                                                                                                         |
+| `yes_effect`, `no_effect`                                                           | Optional short labels for what each answer does                                                                                                                                                                                                       |
+| `case_id`, `source_purpose`, `source_batch_id`, `promotion_status`, `policy_sha256` | Optional; stored in the item's `meta`                                                                                                                                                                                                                 |
+| `reword_of`                                                                         | Optional; the producer id a cleaned-up row rewords. Stored as `meta.rewordOf`, as a moderator reword is; left out when empty                                                                                                                          |
 
 A cleaned-up file replaces each reworded producer row with its `<question_id>:r1` row, and the original id must not appear in it at all. Listed as inactive, the import retires the reworded row in the same run (an open item whose `rewordOf` names a withdrawn id is closed); listed as active, both wordings are open at once. For the same reason, never import the producer's raw file after a cleaned one.
 
@@ -59,15 +60,15 @@ A sample, with placeholder ids (use ids of images that exist in your local datab
 ```csv
 question_id,active_candidate,image_id,axis,kind,question,yes_effect,no_effect
 sample-0001,true,1001,sample_axis,observable,Is there a person in this image?,,
-sample-0002,true,1002,sample_axis,policy_preference,Should this image be restricted?,restrict,allow
+sample-0002,true,1002,sample_axis,observable,Is the person wearing a hat?,,
 sample-0003,false,1003,sample_axis,observable,Withdrawn question.,,
 ```
 
 `--dry-run` parses the file and prints the counts without touching the database, so it does not check that the images exist.
 
 `cd apps/knights && pnpm run import:yesno <file.csv> [--dry-run]` reads `DATABASE_URL` from `.env` and refuses any host other than
-localhost, 127.0.0.1 or ::1 (for a dev database, forward the port first). It keeps rows marked active, maps `observable` to `players`
-and `policy_preference` to `moderators`, skips a row whose image does not exist (`bad-image`) or that the public feeds would not show (`unservable-image`, the `servableImage` test), creates the axis questions once, and upserts items by `externalId` in batches. It never
+localhost, 127.0.0.1 or ::1 (for a dev database, forward the port first). It keeps rows marked active, maps `observable` to `players`,
+skips and retires `policy_preference` rows (`policy`), skips a row whose image does not exist (`bad-image`) or that the public feeds would not show (`unservable-image`, the `servableImage` test), creates the axis questions once, and upserts items by `externalId` in batches. It never
 rewrites an item that has answers (a changed one is reported as `refused`; the moderation record a moderator's action adds to `meta` is not a change), and closes an open item the file marks inactive
 (`retired`, no outcome), along with any open reworded copies of it; a question it withdrew earlier and lists again, with no
 answers, is reopened. It skips an unanswered item a moderator changed (counted as `moderated`), except that a moderated item the file
@@ -95,8 +96,8 @@ graded, as with "Not sure").
   the migration holds the limit too). The reporter is never dealt that item again (`pickYesNo`), and the report counts as
   a question served for the run cadence, like a "Not sure". A report from a player whose vote would not count (held, so weighing
   0, or due a career reset) is stored with `counted` false and does not count toward the threshold.
-- `recordReport` takes the item row lock, as a vote does, and no player lock. When the item's counted, unresolved reports reach the Config
-  page's `yesNoReportThreshold` distinct players, the item becomes `Reported`: serving and voting read only `Open`, so nobody is dealt
+- `recordReport` takes the item row lock, as a vote does, and no player lock. When the item's counted, unresolved reports reach
+  5 distinct players (`DEFAULT_YESNO.reportThreshold`), the item becomes `Reported`: serving and voting read only `Open`, so nobody is dealt
   it, and the sweep, which reads only `Open`, never closes it. Below the threshold nothing changes for anyone else.
 - When most of those reports name the image, the image is pulled too: an open `KnightsImagePull` row (one per image) naming the
   item that caused it (`itemId`). The yes/no
@@ -144,9 +145,9 @@ votes, never player rows.
   never re-rolls. A due burst comes before the hidden-check roll; a hidden check rides only on a rating slot. When no question is
   left, the slot is a rating; with no rating to show, a question is shown whenever there is one. A share of 0 switches questions
   off; any other value leaves the cadence as it is. The share comes from `yesNoShare` on `system:knights-v2-sources`, set by the
-  "Yes/no questions" switch on the moderator app's Knights of New Order Config page (On stores 1, Off 0, Default clears it; read by
-  Knights at most every 30 s), else from `KNIGHTS_YESNO_SHARE`.
-  The stretch and the max age below work the same way ([game settings](knights-sources.md#game-settings)).
+  "Yes/no questions" switch on the moderator app's Knights of New Order Config page (stored as 1 or 0, off turns questions off,
+  Reset clears it; read by Knights at most every 30 s), else `KNIGHTS_YESNO_DEFAULT_SHARE` (`@civitai/shared/new-order`).
+  The stretch and the max age below are code constants in `yesno/config.ts` ([game settings](knights-sources.md#game-settings)).
 - Players can turn questions off on `/settings` ("Yes/no questions", labelled beta; `KnightsPlayer.yesNoQuestions`, migration
   `20271128120000_knights_player_question_settings`, by hand). The switch is read in `pickItem` (`playerPrefs`, on every pick, no
   cache), the one place a queue yes/no becomes due, so it covers the generated questions, the Paladin tag review source and
@@ -165,7 +166,7 @@ votes, never player rows.
   those axes for a player who hides it, whatever the image is tagged, since their images often carry none of the group's tags.
   No group is a browsing level, a whole kind of sexual content or an orientation tag alone (unit tests pin it): Knights is where mature content gets rated. A
   player's own hidden tags on the site never apply, and Acolyte practice is not filtered.
-- A stretch is `KNIGHTS_YESNO_STRETCH` questions of one axis in a row (default 8); the next axis starts with a banner. The player's
+- A stretch is 8 questions of one axis in a row (`DEFAULT_YESNO.stretch`); the next axis starts with a banner. The player's
   latest yes/no answers in the ledger say where they are in a stretch, so no state is kept. `GET /play/next` hands out up to 10 items at once, so each pick also counts the yes/no questions already handed out ahead of it and not yet on the ledger (`ahead` in `pickYesNo`): the stretch cap and the new-category banner hold across the buffer, and the banner is on the first question of a stretch only.
 - A question is offered only to a rank that may judge Knight items, on an image `yesNoServableImage` accepts, if it is `Open`, if the
   player has not answered or reported it, and if they have not answered the same words about the same image under another id. Questions under
@@ -184,11 +185,11 @@ A stage decides a question by the rating stage rule (`STAGE_RULES` in `queue/sta
 the answers the stage needs, then one answer holding 75% up to the stage's cap. One vote per player, as the label store counts; only the
 current stage's (`minRank`) answers count, and earlier stages' answers stay pending and are graded by the final outcome.
 
-| Stage | Settles at | Then (yes-no) | Cap |
-|---|---|---|---|
-| Knight | 4-0 | 4-1, 5-1, 6-1, 6-2, 7-2, 8-2 | 10 |
-| Templar | 3-0 | 3-1, 4-1, 5-1 | 6 |
-| Paladin | 2-0 | 3-0, 3-1 | 4 |
+| Stage   | Settles at | Then (yes-no)                | Cap |
+| ------- | ---------- | ---------------------------- | --- |
+| Knight  | 4-0        | 4-1, 5-1, 6-1, 6-2, 7-2, 8-2 | 10  |
+| Templar | 3-0        | 3-1, 4-1, 5-1                | 6   |
+| Paladin | 2-0        | 3-0, 3-1                     | 4   |
 
 A stage that reaches its cap without that agreement (a plain majority such as 7-3 included) does not close the question while a higher rank is staffed: it moves to the next
 staffed rank (`nextStaffedRank` over `staffedRanks`, as a rating item escalates: Knight, then Templar, then Paladin), with
@@ -205,11 +206,13 @@ At the close, in the same transaction:
 
 ## Closing without an answer
 
-The tick (`sweep.ts`) closes, with no outcome, answered players' questions that cannot finish on their own: their image is no longer
-shown or their axis is switched off (`unplayable`), or nobody has answered for `KNIGHTS_YESNO_MAX_AGE_DAYS` (default 14, `stale`).
-Votes become `inconclusive`, their gold is dropped, the vote XP stays, labels already written stay. The sweep walks every answered
-question in id order a page at a time within a time budget and steps over one it cannot close, so a few cannot hold back the rest. Questions with no answers hold nothing
-and are left open. Moderators' questions are not swept. A vote locks its own player row first, then the item row; a close, whether in a vote or in the sweep, locks the item row, then the voters' player rows in id order.
+The tick (`sweep.ts`) closes, with no outcome, players' questions that cannot finish on their own: their image is no longer
+shown or their axis is switched off (`unplayable`, answered or not), or an answered one nobody has answered since for 14 days
+(`DEFAULT_YESNO.maxAgeDays`, `stale`). "No longer shown" is `servableImageForSweeps`: content removed or a post not published, never a
+cause that only hides (a Private post, a hidden model, a banned owner), which can be undone. Votes become `inconclusive`, their gold is
+dropped, the vote XP stays, labels already written stay. The sweep walks every open question in id order a page at a time within a time
+budget and steps over one it cannot close, so a few cannot hold back the rest. A question with no answers is never closed for its age
+alone, so a large import is not retired for being waited on. Moderators' questions are not swept. A vote locks its own player row first, then the item row; a close, whether in a vote or in the sweep, locks the item row, then the voters' player rows in id order.
 
 ## Labels
 
@@ -247,7 +250,10 @@ and whichever side rules first takes it out of the other's queue. Off unless the
 - **Write-back (tick).** A settled item is written back through the moderator app's `image-tag-moderate` action
   (`@civitai/moderation`), which runs the queue's own `moderateImageTags` in a guarded mode and records `moderateTagKono` for the
   player who closed the consensus: that activity in image lookup is the history of player rulings. Outcomes `applied` and
-  `already-ruled` end the episode; `ineligible` and `missing` are final and leave the tag with moderators. A moderator app that is
+  `already-ruled` end the episode; `ineligible` and `missing` are final and leave the tag with moderators. The exception is an
+  `ineligible` for `lowers-level`: two removals on one image can each settle 2-0 while the other tag still holds the level, and once
+  the first lands the second would lower it. That item is recorded as `lowers-level` and ends its episode, so the next tick asks
+  again, where the vote-time check holds a "no" for a third vote. A moderator app that is
   not ready (not deployed, not configured, credential not accepted) is retried without spending attempts; other failures back off
   and stop at the attempt cap as `attempts-exhausted` (paid, not applied). Config: `MODERATOR_APP_INTERNAL_URL` (else
   `MODERATOR_APP_URL`) and `KNIGHTS_TAG_REVIEW_TOKEN`.
@@ -261,7 +267,7 @@ action: no pay, no smite, plus a `KnightsUnsure` row, best effort), with a quiet
 pair is graded, and abstaining would keep a wrong answer out of the promotion window (`?/apprentice` refuses `unsure` as an answer
 not on offer). A run of questions opens with "Question time" and ends with a "Questions done"
 banner ([motion](knights-motion-and-sound.md)). A hidden check is rolled only on a rating slot, at its own rate
-(`KNIGHTS_HIDDEN_CHECK_RATE`).
+(the skill check rate on the Config page).
 
 The rules the questions test are shown as "Question rules" below the rating levels, in the Codex rating guide and in the guide
 window on `/play` (`apps/knights/src/lib/question-rules.ts`; change the text there). A yes/no question shows the guide button,

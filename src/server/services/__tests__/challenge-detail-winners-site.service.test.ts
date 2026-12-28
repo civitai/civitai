@@ -214,7 +214,7 @@ describe('getChallengeDetail — cover image', () => {
       strings: TemplateStringsArray,
       ...values: unknown[]
     ) =>
-      listed && Prisma.sql(strings, ...(values as never[])).sql.includes('"CsamReport"')
+      listed && /"CsamReport(ListedImage)?"/.test(Prisma.sql(strings, ...(values as never[])).sql)
         ? [{ id: 80 }]
         : []) as never);
     dbMock.dbRead.image.findFirst.mockResolvedValue({
@@ -355,7 +355,7 @@ describe('the moderator edit views of a cover listed on a report', () => {
       strings: TemplateStringsArray,
       ...values: unknown[]
     ) =>
-      Prisma.sql(strings, ...(values as never[])).sql.includes('"CsamReport"')
+      /"CsamReport(ListedImage)?"/.test(Prisma.sql(strings, ...(values as never[])).sql)
         ? [{ id: 80 }]
         : []) as never);
     dbMock.dbRead.image.findFirst.mockResolvedValue(listedCover as never);

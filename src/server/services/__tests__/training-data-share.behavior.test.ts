@@ -8,6 +8,7 @@ import {
   trainingDataShareRestricted,
   versionHasStudioDataset,
 } from '~/server/services/training-data-restricted.service';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 /** A training dataset is shared only while neither its owner nor its content is restricted. Runs on
  *  PGlite; each case runs in a transaction that is rolled back. */
@@ -20,7 +21,8 @@ const SHARE_ONLY = 3; // restricted for sharing only
 // One model + version per owner, ids offset from the owner's.
 const versionOf = (uid: number) => 100 + uid;
 
-const SCHEMA = `
+const SCHEMA =
+  `
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'Rescan');
   CREATE TABLE "Image" (
     id int PRIMARY KEY,
@@ -82,7 +84,7 @@ const SCHEMA = `
     "aiNsfwLevel" int,
     "trainingCopyState" text
   );
-`;
+` + csamReportListingSql();
 
 const OWNERS = [PLAIN, SHARE_ONLY];
 const FIXTURE = `

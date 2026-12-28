@@ -3,6 +3,7 @@ import { logger } from '@/utils/logger';
 import type { ImageRow } from './eligibility';
 import { EMBED_MODEL, VECTOR_DIMENSIONS, type ModelStamp } from './qdrant';
 import { parseRetryAfter, RateLimiter } from './ratelimit';
+import { type EmbedCredential, serviceTokenCredential, staticCredential } from './service-token';
 
 // The orchestration client has no type for this step yet; this is the subset we send and read.
 // One step embeds exactly one input; a workflow carries many steps.
@@ -64,6 +65,7 @@ const MAX_VIDEO_SIDE = 4096;
 // The variant the site's image cards request for 2x screens (a 450 card's hi-DPI rung), so it is
 // usually already stored and the image cacher redirects to it without converting the original.
 // The smallest ladder rung at or above the model's 512x512 profile that the site requests.
+// Keep in sync with apps/moderator/src/lib/server/v3-lab/workflow.ts, which shares this cache entry.
 const EMBED_IMAGE_PARAMS = 'anim=false,width=800,optimized=true';
 const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 
@@ -313,9 +315,29 @@ function sentNothing(err: unknown) {
 /** Polls kept failing; the workflow may still be running. */
 class PollGaveUpError extends Error {}
 
+const ORCHESTRATION_RESOURCE = 'https://orchestration.civitai.com';
+
+/** The hub service client when it is configured, else the classical VECTOR_EMBED_TOKEN. */
+function embedCredential(): EmbedCredential | null {
+  const { embedClientId, embedClientSecret, hubUrl, embedToken } = config.vectorSync;
+  if (embedClientId && embedClientSecret) {
+    if (!hubUrl)
+      throw new Error(
+        'AUTH_HUB_INTERNAL_URL or AUTH_JWT_ISSUER is required with ORCHESTRATOR_CLIENT_ID'
+      );
+    return serviceTokenCredential({
+      hubUrl,
+      clientId: embedClientId,
+      clientSecret: embedClientSecret,
+      resource: ORCHESTRATION_RESOURCE,
+    });
+  }
+  return embedToken ? staticCredential(embedToken) : null;
+}
+
 export type EmbedderOptions = {
   endpoint: string;
-  token: string;
+  credential: EmbedCredential;
   /** Upper bound on orchestrator jobs (steps) in flight, across every call on this embedder. */
   maxInFlight: number;
   maxRetries: number;
@@ -407,10 +429,13 @@ export class Embedder {
     extra: Pick<EmbedderOptions, 'stepTimeoutSeconds' | 'requeueOutages'> = {}
   ) {
     assertVectorSyncConfig();
-    const { orchestratorEndpoint, embedToken, embedMaxInFlight, embedMaxRetries, imageLocation } =
+    const { orchestratorEndpoint, embedMaxInFlight, embedMaxRetries, imageLocation } =
       config.vectorSync;
-    if (!orchestratorEndpoint || !embedToken) {
-      throw new Error('ORCHESTRATOR_ENDPOINT and VECTOR_EMBED_TOKEN are required to embed');
+    const credential = embedCredential();
+    if (!orchestratorEndpoint || !credential) {
+      throw new Error(
+        'ORCHESTRATOR_ENDPOINT and ORCHESTRATOR_CLIENT_ID/SECRET (or VECTOR_EMBED_TOKEN) are required to embed'
+      );
     }
     // Without it every input is a relative URL and every step fails.
     if (!/^https?:\/\/[^/]/.test(imageLocation)) {
@@ -425,7 +450,7 @@ export class Embedder {
     }
     return new Embedder({
       endpoint: orchestratorEndpoint,
-      token: embedToken,
+      credential,
       maxInFlight: embedMaxInFlight,
       maxRetries: embedMaxRetries,
       batchSize: config.vectorSync.embedBatchSize,
@@ -827,11 +852,17 @@ export class Embedder {
     body?: unknown,
     { lostIfNotFound = false } = {}
   ): Promise<T> {
+    let token: string;
+    try {
+      token = await this.opts.credential.token();
+    } catch (err) {
+      throw new NotSentError(`service token: ${(err as Error).message}`);
+    }
     let res: Response;
     try {
       res = await this.fetch(`${this.opts.endpoint}${path}`, {
         method,
-        headers: { Authorization: `Bearer ${this.opts.token}`, 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch (err) {
@@ -863,6 +894,7 @@ export class Embedder {
       throw new LostResultError('ephemeral workflow gone before its result was read');
     // 400 is a bad input in the workflow; 401/403 is configuration and would fail every half too.
     if (res.status === 400) throw new WorkflowRejectedError(`400 ${text.slice(0, 500)}`);
+    if (res.status === 401) this.opts.credential.invalidate();
     throw new Error(
       `orchestrator ${method} ${path.split('?')[0]} -> ${res.status} ${text.slice(0, 200)}`
     );

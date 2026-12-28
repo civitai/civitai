@@ -72,6 +72,8 @@ const ONSITE_PENDING_B = {
 };
 
 const mocks = vi.hoisted(() => ({
+  /** `appListings.getReleaseNotesForReview` (the "What's new" card); none by default. */
+  releaseNotes: undefined as unknown,
   invalidate: vi.fn().mockResolvedValue(undefined),
   mutate: vi.fn(),
   errorMode: false,
@@ -166,10 +168,19 @@ vi.mock('~/utils/trpc', () => {
   };
   return {
     trpc: {
+      // The "What's new" card on the first view.
+      appListings: {
+        getReleaseNotesForReview: { useQuery: () => ({ data: mocks.releaseNotes }) },
+        updateReleaseNotes: { useMutation: () => ({ mutate: vi.fn(), isPending: false }) },
+      },
       useUtils: () => utils,
       blocks: {
         approveRequest: { useMutation: mutation('approve') },
         listPublishRequestHolds: { useQuery: () => ({ data: [] }) },
+        // The approve gate's run list; idle while the agentic lane flag is off.
+        listAgentReviews: {
+          useQuery: () => ({ data: undefined, isSuccess: false, isError: false }),
+        },
         // The approve bar's version re-rate notice (renders nothing without data).
         getVersionListingRatingPreview: { useQuery: () => ({ data: undefined }) },
         rejectRequest: { useMutation: mutation('reject') },

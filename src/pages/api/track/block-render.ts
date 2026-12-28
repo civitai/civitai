@@ -1,5 +1,6 @@
 import { isDev } from '~/env/other';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
+import { restModeratorViewer } from '~/server/auth/rest-viewer';
 import { Tracker } from '~/server/clickhouse/client';
 import {
   ensureRegisterAppBlockRuntimeMetrics,
@@ -187,10 +188,14 @@ export default PublicEndpoint(
     // Resolve the session ONCE here so we can derive isAnon, then hand it to the
     // Tracker (3rd ctor arg) so it isn't re-resolved. `isAnon` is SERVER-derived
     // (`!session?.user`) — never from the client body.
-    const session = await getApiAuthSession(
+    const resolved = await getApiAuthSession(
       { req, res },
       { whenBanned: 'anonymous', scope: 'defer' }
     );
+    // `defer` skips applySessionScope's withhold: a scoped key's moderator is no moderator here.
+    const session = resolved?.user
+      ? { ...resolved, user: restModeratorViewer(req, resolved.user) }
+      : resolved;
 
     // 🔴 PRIVATE-RUN MOUNT → NO ClickHouse row, exactly like `secondary` above and for
     // the same reason: this is the OWNER-VISIBLE impression rail, and a private run of a

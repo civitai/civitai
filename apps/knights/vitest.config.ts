@@ -12,5 +12,8 @@ export default defineConfig({
     name: 'app:knights',
     environment: 'node',
     include: ['src/**/*.{test,spec}.ts'],
+    // pglite runs Postgres in WASM; its tests and setup hooks overrun Vitest's 5 s / 10 s defaults on loaded CI shards.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
   },
 });

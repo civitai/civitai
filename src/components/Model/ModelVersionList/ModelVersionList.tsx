@@ -30,6 +30,7 @@ import {
   getPartnerDisclosure,
   isAdditionalResourceFeeWaived,
   isEvictable,
+  isWeightsLocked,
   isGenerationDisabled,
 } from '~/shared/constants/model-version-flags.constants';
 import { LoadedMark } from '~/components/ResourceLoad/ResourceResidency';
@@ -182,10 +183,12 @@ export function ModelVersionList({
             </ThemeIcon>
           );
 
+          // generatorLoaded tracks file residency, not generation support.
+          const readiness = version.canGenerate ? generatorReadiness(version) : 'cold';
           const versionLabel = (
             <>
-              {features.imageGeneration && generatorReadiness(version) !== 'cold' && (
-                <LoadedMark readiness={generatorReadiness(version)} />
+              {features.imageGeneration && readiness !== 'cold' && (
+                <LoadedMark readiness={readiness} />
               )}
               {version.name}
             </>
@@ -298,6 +301,7 @@ export function ModelVersionList({
                 canGenerate={version.canGenerate}
                 generationDisabled={isGenerationDisabled(version.flags ?? 0)}
                 evictable={isEvictable(version.flags ?? 0)}
+                weightsLocked={isWeightsLocked(version.flags ?? 0)}
                 additionalResourceFeeWaived={isAdditionalResourceFeeWaived(version.flags ?? 0)}
                 partnerDisclosure={getPartnerDisclosure(version.flags ?? 0)}
                 showToggleCoverage={showToggleCoverage}

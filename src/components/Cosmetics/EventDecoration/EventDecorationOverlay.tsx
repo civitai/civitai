@@ -1,3 +1,4 @@
+import { DECORATION_HIT_ATTR } from '~/components/EdgeMedia/video-control-strip';
 import clsx from 'clsx';
 import { useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
 import { useState } from 'react';
@@ -203,9 +204,14 @@ function CardHat({
         original={false}
         className={styles.art}
         optimized
+        loading="lazy"
       />
       {/* Takes the clicks in the hat's shape; clipping the button would cut its shadow and ring. */}
-      <span className={styles.hit} style={{ clipPath: layout.hitArea }} />
+      <span
+        className={styles.hit}
+        style={{ clipPath: layout.hitArea }}
+        {...{ [DECORATION_HIT_ATTR]: '' }}
+      />
     </button>
   );
 

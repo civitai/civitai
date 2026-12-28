@@ -4,7 +4,9 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 
 /**
- * model.getAll decorates each card with its event hat, gated on the viewer it is given. Before
+ * The models feed read (`getModelsFeed` with `modelFeedQueryOptions`, model.getAll's read before its
+ * Node implementation was deleted; still the embed availability check's and, through the options, the
+ * models search's) decorates each card with its event hat, gated on the viewer it is given. Before
  * launch only a flagged viewer sees hats, and a moderator is in every flag audience, so the viewer
  * must be eventViewerOf(ctx): a moderator counts only on a session or a full-access personal key.
  */
@@ -17,7 +19,7 @@ vi.mock('~/server/services/model.service', async (importOriginal) => ({
   getModelsWithImagesAndModelVersions,
 }));
 
-import { getModelsInfiniteHandler } from '~/server/controllers/model.controller';
+import { getModelsFeed } from '~/server/controllers/model.controller';
 
 const moderator = { id: 5, isModerator: true };
 const scopedKey = {
@@ -32,21 +34,21 @@ beforeEach(() => {
   getModelsWithImagesAndModelVersions.mockResolvedValue({ items: [], isPrivate: false });
 });
 
-describe('model.getAll event decoration viewer', () => {
+describe('the models feed read: event decoration viewer', () => {
   it.each([
     ['a session', {}, true],
     ['a scoped token', scopedKey, false],
   ])('asks the hat gate about a moderator on %s', async (_label, credential, isModerator) => {
-    await getModelsInfiniteHandler({
-      input: { limit: 20, browsingLevel: 1 },
-      ctx: {
+    await getModelsFeed(
+      { limit: 20, browsingLevel: 1 } as never,
+      {
         user: moderator,
         ...credential,
         features: {},
         req: { headers: {} },
         cache: { canCache: true },
-      },
-    } as never);
+      } as never
+    );
     const [arg] = getModelsWithImagesAndModelVersions.mock.calls.at(-1)!;
     expect((arg as { eventDecorationViewer?: unknown }).eventDecorationViewer).toEqual({
       id: 5,
@@ -55,21 +57,21 @@ describe('model.getAll event decoration viewer', () => {
   });
 });
 
-describe('model.getAll held-showcase viewer', () => {
+describe('the models feed read: held-showcase viewer', () => {
   it.each([
     ['a session', {}, true],
     ['a scoped token', scopedKey, false],
   ])('exempts a moderator from the hold only on %s', async (_label, credential, heldViewer) => {
-    await getModelsInfiniteHandler({
-      input: { limit: 20, browsingLevel: 1 },
-      ctx: {
+    await getModelsFeed(
+      { limit: 20, browsingLevel: 1 } as never,
+      {
         user: moderator,
         ...credential,
         features: {},
         req: { headers: {} },
         cache: { canCache: true },
-      },
-    } as never);
+      } as never
+    );
     const [arg] = getModelsWithImagesAndModelVersions.mock.calls.at(-1)!;
     expect((arg as { heldViewer?: boolean }).heldViewer).toBe(heldViewer);
   });

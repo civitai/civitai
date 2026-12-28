@@ -15,11 +15,26 @@ export type EdgeImageProps = React.ImgHTMLAttributes<HTMLImageElement> & {
   imageId?: number;
   /** Also serve a variant sized for a 2x display. See `useEdgeUrl`. */
   hiDpi?: boolean;
+  /**
+   * On screen at first paint, and likely the page's largest image: load it now and ahead of the
+   * other images. Overrides `loading`. Give it to the first row of a feed, never to a whole feed —
+   * every priority image competes with the others for the same bandwidth.
+   */
+  priority?: boolean;
 };
+
+/**
+ * `fetchpriority` is lowercase on purpose: React 18 does not know the attribute, warns about the
+ * camelCase spelling, and passes an unknown lowercase one straight through.
+ */
+const PRIORITY_ATTRIBUTES = {
+  loading: 'eager',
+  fetchpriority: 'high',
+} as React.ImgHTMLAttributes<HTMLImageElement>;
 
 export const EdgeImage = forwardRef<HTMLImageElement, EdgeImageProps>(
   (
-    { className, fadeIn, src, options, style, onLoad, onError, imageId, hiDpi, ...props },
+    { className, fadeIn, src, options, style, onLoad, onError, imageId, hiDpi, priority, ...props },
     forwardedRef
   ) => {
     // const ref = useRef<HTMLImageElement>(null);
@@ -57,6 +72,7 @@ export const EdgeImage = forwardRef<HTMLImageElement, EdgeImageProps>(
           setMediaDragData(e.dataTransfer, { url, mediaId: imageId || undefined, type: 'image' });
         }}
         {...props}
+        {...(priority ? PRIORITY_ATTRIBUTES : undefined)}
       />
     );
   }

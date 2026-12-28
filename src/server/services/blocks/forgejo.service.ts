@@ -23,6 +23,7 @@
 import { randomBytes } from 'crypto';
 import { env } from '~/env/server';
 import { logToAxiom } from '~/server/logging/client';
+import { outboundFetch } from '~/server/utils/fetch-timeout';
 import { MAX_FILES_IN_BUNDLE } from '~/server/schema/blocks/publish-request.schema';
 import {
   decideVersionTag,
@@ -1056,7 +1057,9 @@ export async function getPlatformAccountLogin(): Promise<string> {
 // developer so they can `git push` to their own civitai-apps/<slug> repo. The
 // admin token (createForgejoUser / getForgejoUser) creates/looks up the user;
 // the user's OWN HTTP-Basic creds (mintForgejoUserToken) mint their token —
-// Forgejo refuses to mint a user token via the admin PAT.
+// Forgejo refuses to mint a user token via the admin PAT. When the internal
+// token minter is configured, mintForgejoUserTokenViaMinter mints it instead
+// and no user password is used.
 //
 // Isolation: the created user is `restricted:true` + `visibility:'private'`, so
 // it has NO ambient access; write on a specific repo comes only from an explicit
@@ -1179,6 +1182,54 @@ export async function mintForgejoUserToken(opts: {
     throw new Error('Forgejo token mint returned no sha1');
   }
   return token.sha1;
+}
+
+/** True when both FORGEJO_TOKEN_MINTER_URL and FORGEJO_TOKEN_MINTER_SECRET are set. */
+export function isForgejoTokenMinterConfigured(): boolean {
+  return !!env.FORGEJO_TOKEN_MINTER_URL && !!env.FORGEJO_TOKEN_MINTER_SECRET;
+}
+
+/**
+ * Mint a dev user's Forgejo access token through the internal token minter,
+ * without the user's password. Any failure throws, as mintForgejoUserToken does.
+ * The secret is never put in an error message.
+ */
+export async function mintForgejoUserTokenViaMinter(opts: {
+  username: string;
+  name: string;
+  scopes: string[];
+}): Promise<string> {
+  const base = env.FORGEJO_TOKEN_MINTER_URL;
+  const secret = env.FORGEJO_TOKEN_MINTER_SECRET;
+  if (!base || !secret) {
+    throw new Error('Forgejo token minter not configured');
+  }
+  const res = await outboundFetch(`${base.replace(/\/+$/, '')}/mint`, {
+    method: 'POST',
+    headers: {
+      'X-Minter-Secret': secret,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ username: opts.username, name: opts.name, scopes: opts.scopes }),
+    timeoutMs: apiTimeoutMs(),
+  });
+  if (!res.ok) {
+    // The body reaches logs: never let an echoed secret through.
+    const body = (await res.text().catch(() => '')).split(secret).join('[redacted]');
+    throw new Error(`Forgejo token minter ${res.status} ${res.statusText}: ${body.slice(0, 240)}`);
+  }
+  const text = await res.text();
+  let parsed: { token?: unknown } | null = null;
+  try {
+    parsed = text ? (JSON.parse(text) as { token?: unknown }) : null;
+  } catch {
+    throw new Error('Forgejo token minter returned a non-JSON body');
+  }
+  if (typeof parsed?.token !== 'string' || !parsed.token) {
+    throw new Error('Forgejo token minter returned no token');
+  }
+  return parsed.token;
 }
 
 /**

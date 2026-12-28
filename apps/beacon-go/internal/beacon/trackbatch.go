@@ -37,6 +37,9 @@ const (
 	// ReasonTrackFeed: a `feed` event (the feed events recorder, which reads the viewer's session
 	// tier and personal hot-lead state).
 	ReasonTrackFeed = "track-feed"
+	// ReasonTrackImageSidebar: an `imageSidebar` event. Tracker.imageSidebarInteractions inserts into
+	// ClickHouse directly (not through the tracker service), and this service has no sink for it.
+	ReasonTrackImageSidebar = "track-image-sidebar"
 	// ReasonTrackActionUnported: an action type whose schema depends on state not copied here
 	// (Experiment_Exposure: the experiment registry and its variants).
 	ReasonTrackActionUnported = "track-action-unported"
@@ -277,7 +280,7 @@ type trackEvent struct {
 // parseTrackEvents is parseTrackBatch's per-event parse (trackBatchEventSchema, a discriminated union
 // on `kind`) for the kinds this service answers. Any other element is a fallback; when several are,
 // the reason is the first of: an impression with its sink off, a feed event with its sink off, an
-// impression an event-points window may award for, no sample-rate reading, a sampled feed session
+// image sidebar event, an impression an event-points window may award for, no sample-rate reading, a sampled feed session
 // with the feed rows sink off, a sampled session the rate change leaves undecided, a sampled event's
 // page outside the route copy, an unported action type, an invalid event. So with the sinks off the
 // impression and feed rates read as the share of batches carrying one, as they did before those
@@ -285,7 +288,7 @@ type trackEvent struct {
 // ReasonTrackFeedHotLead, is known only once the session is read, after all of these.)
 func (e *Engine) parseTrackEvents(items []jsvalue.Value, sinks Sinks) (trackBatch, error) {
 	b := trackBatch{events: make([]trackEvent, 0, len(items))}
-	var impressionOff, feedOff, points, unported, invalid bool
+	var impressionOff, feedOff, imageSidebar, points, unported, invalid bool
 	var feeds []feedEvent
 	for _, item := range items {
 		kind, data, ok := eventParts(item)
@@ -317,6 +320,8 @@ func (e *Engine) parseTrackEvents(items []jsvalue.Value, sinks Sinks) (trackBatc
 				continue
 			}
 			feeds = append(feeds, ev)
+		case "imageSidebar":
+			imageSidebar = true
 		case "search":
 			ev, ok := parseSearchEvent(data)
 			if !ok {
@@ -343,6 +348,8 @@ func (e *Engine) parseTrackEvents(items []jsvalue.Value, sinks Sinks) (trackBatc
 		return trackBatch{}, fallback.New(ReasonTrackImpression)
 	case feedOff:
 		return trackBatch{}, fallback.New(ReasonTrackFeed)
+	case imageSidebar:
+		return trackBatch{}, fallback.New(ReasonTrackImageSidebar)
 	case points && eventPointsMayAward(e.now()):
 		return trackBatch{}, fallback.New(ReasonTrackImpressionEventPoints)
 	}

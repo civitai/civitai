@@ -1,6 +1,6 @@
 ---
 name: ecosystem-seo-page
-description: Generate a programmatic-SEO "ecosystem hub page" mockup for a Civitai generation ecosystem (Flux, SDXL, Pony, Illustrious, Wan, Qwen, etc.). Produces a self-contained, on-brand HTML landing page that ranks for "<ecosystem> AI", "best <ecosystem> models", "<ecosystem> vs X", "how to run <ecosystem>" and funnels visitors into the generator and membership. Auto-derives what it can from basemodel.constants.ts, asks the dev for the rest, optionally pulls live stats/top-models, then publishes it as an artifact. Use when someone wants an ecosystem landing/SEO page, a hub-page mockup, or to add a page for a new model family.
+description: Generate a programmatic-SEO "ecosystem hub page" mockup for a Civitai generation ecosystem (Flux, SDXL, Pony, Illustrious, Wan, Qwen, etc.). Produces a self-contained, on-brand HTML landing page that ranks for "<ecosystem> AI", "best <ecosystem> models", "<ecosystem> vs X", "how to run <ecosystem>" and funnels visitors into the generator and membership. Auto-derives what it can from the base model catalogue (data.ts), asks the dev for the rest, optionally pulls live stats/top-models, then publishes it as an artifact. Use when someone wants an ecosystem landing/SEO page, a hub-page mockup, or to add a page for a new model family.
 allowed-tools: Read, Write, Edit, Glob, Grep, AskUserQuestion, Artifact, Skill, Bash
 ---
 
@@ -14,17 +14,17 @@ The visual design is **frozen** in [`template.html`](template.html) — it's Civ
 
 ### 1. Identify the ecosystem
 
-Take it from the user's request (`/ecosystem-seo-page Wan`) or ask. Resolve it against `src/shared/constants/basemodel.constants.ts` — grep for the `ECO.<Key>` entry and its `ecosystems`/`baseModelFamilies` records.
+Take it from the user's request (`/ecosystem-seo-page Wan`) or ask. Resolve it against the catalogue, `packages/civitai-shared/src/catalogue/explicit/data.ts`: the `surface` row whose `key` or `name` matches (the picker entry, e.g. `WanVideo`), its family surface (`parentId`, keyed `family:<n>`), and the `baseModel` rows listed on it (`surfaceId`). A page covers an explicit list of base model keys (`baseModels` in its `ECOSYSTEM_SEO` entry, `src/shared/constants/ecosystem-seo.constants.ts`), so settle which ones before anything else.
 
 ### 2. Auto-derive everything you can (don't ask for these)
 
-From `basemodel.constants.ts` and a quick grep of the repo, pull:
+From `data.ts` and a quick grep of the repo, pull:
 
-- **Display name** (`displayName`) → `{{ECO_NAME}}`.
-- **Modality** → image / video / audio / 3D. Determines `{{EXAMPLE_NOUN}}` ("generations" vs "videos"), `{{GEN_NOUN}}` ("Images" vs "Videos"), the example labels, and whether the settings line needs length/fps. `MODEL3D_ECOSYSTEM_IDS` and the video-ecosystem list in the template comment are your guide.
-- **Family / parent** (`parentEcosystemId`, `familyId`) → informs positioning and which peers to compare against (siblings under the same family are natural comparison targets, e.g. Pony/Illustrious/NoobAI all under SDXL).
-- **Open vs API-only** → whether the "Run locally" card is real or should become an "API only, run it here" note.
-- **Generation support** — check the `generation` support entries and the generation graph/handler files to confirm the ecosystem is actually generatable and what the generator deep-link looks like (see step 5).
+- **Display name** (the surface's `name`) → `{{ECO_NAME}}`.
+- **Modality** → image / video / audio / 3D, from the base models' `mediaTypes` (`model3d` for 3D). Determines `{{EXAMPLE_NOUN}}` ("generations" vs "videos"), `{{GEN_NOUN}}` ("Images" vs "Videos"), the example labels, and whether the settings line needs length/fps. The video list in the template comment is your guide.
+- **Family and peers** → the family surface (`parentId`) informs positioning; the other surfaces under it, and base models whose add-ons cross to these by `fit` rows (Pony, Illustrious and NoobAI take each other's LoRAs), are natural comparison targets.
+- **Open vs API-only** → whether the "Run locally" card is real or should become an "API only, run it here" note (the generation row's `apiOnly`).
+- **Generation support** — check the base models' `generation` rows in `baseModelSupport` and the generation graph/handler files to confirm it is actually generatable and what the generator deep-link looks like (see step 5).
 
 ### 3. Ask the dev for what only a human knows
 
@@ -42,7 +42,7 @@ Keep it to one AskUserQuestion round of 2–4 questions where possible. If the u
 
 If the dev opts into live data:
 
-- **Stats & top models** — use the `postgres-query` skill (read-only) to count models per ecosystem and rank the top 6 by downloads/rating, and top LoRAs. Match on the ecosystem's base-model records.
+- **Stats & top models** — use the `postgres-query` skill (read-only) to count models per ecosystem and rank the top 6 by downloads/rating, and top LoRAs. Match `ModelVersion."baseModel"` on the page's base model keys.
 - **Example generations** — real image/prompt/settings triples are the highest-SEO section. Curated example images MUST be **remixable**: the "Remix" button feeds each into the generator, so only pick images whose generation metadata is present and not creator-hidden. Filter the selection query on `i.type = 'image'`, `i."nsfwLevel" BETWEEN 1 AND 1` (PG/SFW), `i."needsReview" IS NULL`, `i."hideMeta" = false`, and `i.meta IS NOT NULL` (ideally `i.meta->>'prompt' IS NOT NULL`). An image with `hideMeta = true` looks fine but opens an empty generator — never feature it. (The runtime service re-checks these and drops any that fail, but curate remixable IDs so all six render.)
 - **Generation counts** — `clickhouse-query` skill if needed.
   Always keep these read-only and scoped; never block the mockup on them — fall back to placeholders.

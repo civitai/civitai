@@ -3,6 +3,8 @@ import { dbWrite } from '~/server/db/client';
 import { UploadType } from '~/server/common/enums';
 import { logToAxiom } from '~/server/logging/client';
 import { handleLogError, throwBadRequestError } from '~/server/utils/errorHandling';
+import { isWeightsLockedStorageKey } from '~/server/services/weights-lock.service';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 
 /**
  * Which url a client may give a model file it creates, or put behind one it replaces. A file's url
@@ -184,7 +186,7 @@ async function isVersionOfSameOwnedModel(
 // stops qualifying its files' urls.
 async function isUrlOfOwnedLiveFile(url: string, userId: number) {
   const file = await dbWrite.modelFile.findFirst({
-    where: { url, replacedAt: null, modelVersion: { model: { userId } } },
+    where: { url, replacedAt: null, deletedAt: null, modelVersion: { model: { userId } } },
     select: { id: true },
   });
   return !!file;
@@ -255,6 +257,28 @@ export function assertBountyEntryFileUrlAllowed({
   );
 }
 
+/**
+ * A weights-locked version's stored files stay on that version: no one, moderators included, may
+ * attach one to another version, or to a version not yet written (`modelVersionId` omitted). Fails
+ * closed: an unreadable locked set throws.
+ */
+export async function assertNotWeightsLockedElsewhere(url: string, modelVersionId?: number) {
+  const parsed = parseUploadObjectUrl(url);
+  const keys = parsed.ok ? [url, parsed.key] : [url];
+  if (!(await isWeightsLockedStorageKey(...keys))) return;
+  if (modelVersionId !== undefined) {
+    // primary: guards the file write that follows.
+    const target = await dbWrite.modelVersion.findUnique({
+      where: { id: modelVersionId },
+      select: { flags: true },
+    });
+    if (target && isWeightsLocked(target.flags)) return;
+  }
+  throw throwBadRequestError(
+    "This file belongs to a version whose weights are locked, so it can't be added here."
+  );
+}
+
 export async function assertClientFileUrlAllowed({
   url,
   userId,
@@ -268,6 +292,7 @@ export async function assertClientFileUrlAllowed({
   modelVersionId: number;
   op: 'create' | 'replace';
 }) {
+  await assertNotWeightsLockedElsewhere(url, modelVersionId);
   if (isModerator) return;
   const miss = await findClientFileUrlMiss({ url, userId, modelVersionId });
   if (!miss) return;

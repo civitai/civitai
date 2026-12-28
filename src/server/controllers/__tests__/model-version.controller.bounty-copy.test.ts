@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { envMock } from '~/__tests__/mocks/env.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 
 // Harness mirrors model-version.controller.licensing-lineage.test.ts.
 
@@ -70,8 +71,17 @@ const createFromBounty = () =>
     },
   } as never);
 
+let lockedUrls: string[];
+
 beforeEach(() => {
   vi.clearAllMocks();
+  installFakeCacheRedis();
+  lockedUrls = [];
+  // The weights-locked set's read.
+  dbMock.dbRead.$queryRaw.mockImplementation((async () =>
+    lockedUrls.map((url) => ({ url }))) as never);
+  dbMock.dbWrite.$queryRaw.mockImplementation((async () =>
+    lockedUrls.map((url) => ({ url }))) as never);
   envMock.set({ S3_UPLOAD_ENDPOINT: R2, S3_UPLOAD_BUCKET: R2_BUCKET });
   dbMock.dbWrite.model.findUnique.mockResolvedValue({ type: 'LORA' });
   dbMock.dbRead.bountyEntry.findFirst.mockResolvedValue({
@@ -113,6 +123,16 @@ describe('upsertModelVersionHandler — files copied from an awarded bounty entr
     ]);
 
     await expect(createFromBounty()).rejects.toThrowError(/can't be copied into a model version/);
+    expect(mockUpsertModelVersion).not.toHaveBeenCalled();
+    expect(mockCreateFile).not.toHaveBeenCalled();
+  });
+
+  it("refuses the author's own upload when it is a weights-locked version's file", async () => {
+    const url = `${R2}/${R2_BUCKET}/default/${AUTHOR}/lora.safetensors`;
+    lockedUrls = [url];
+    mockGetFilesByEntity.mockResolvedValue([entryFile(url)]);
+
+    await expect(createFromBounty()).rejects.toThrowError(/weights are locked/);
     expect(mockUpsertModelVersion).not.toHaveBeenCalled();
     expect(mockCreateFile).not.toHaveBeenCalled();
   });

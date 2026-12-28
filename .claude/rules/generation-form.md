@@ -7,6 +7,10 @@ paths:
 
 # Generation form
 
+Turn a generator ecosystem, workflow or model version on or off with a generation gate rule (the
+`generation-gate-rules` skill), never a feature flag. `no-generator-feature-flag` fails on a new
+flag read in the generation graphs or a new `featureFlag` in the workflow config.
+
 ## The graph owns a field's rules
 Whether a field is required, whether the user can remove it, and which options it offers are set
 in the form-graph graph that defines the field, in its `meta`. The form components only render that

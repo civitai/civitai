@@ -11,13 +11,22 @@ import type { DB } from '@civitai/db-schema/kysely';
 // a relation declared `/// @view`. None of them is given an empty id or status list: the wrappers
 // answer that case without a statement, as Prisma does.
 
-/** The `.com` title of each of these models that has one, unordered. */
-export function listModelSfwNames(db: Kysely<DB>, modelIds: number[]) {
+/** What decides the served face of each of these models that has a .com title or is mature, unordered. */
+export function listModelFaces(db: Kysely<DB>, modelIds: number[]) {
   return db
     .selectFrom('Model')
-    .select(['Model.id', 'Model.sfwName'])
+    .select([
+      'Model.id',
+      'Model.name',
+      'Model.type',
+      'Model.nsfw',
+      'Model.nsfwLevel',
+      'Model.sfwName',
+      'Model.sfwCoverImageId',
+      'Model.meta',
+    ])
     .where('Model.id', 'in', modelIds)
-    .where('Model.sfwName', 'is not', null)
+    .where((eb) => eb.or([eb('Model.sfwName', 'is not', null), eb('Model.nsfw', '=', true)]))
     .execute();
 }
 

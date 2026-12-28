@@ -9,6 +9,15 @@ vi.mock('~/server/clickhouse/client', async (importOriginal) => ({
 }));
 
 import { recordImageScanningResult } from '~/server/services/scanner-audit.service';
+import {
+  decideMinor,
+  MINOR_DECISION_ROUTE,
+  MINOR_DECISION_SOURCE,
+  MINOR_EXPLICIT_ORIGIN,
+  type AgeVerdict,
+  type MinorAuditDecision,
+  type MinorExplicitHit,
+} from '~/server/utils/tag-rules';
 
 const detection = (ageBand: string, under18Probability: number, isMinor: boolean) =>
   ({ ageBand, under18Probability, isMinor } as never);
@@ -22,6 +31,8 @@ const scan = {
   minorDetected: true,
   aiRecognition: { label: 'AI', score: 0.9 },
   animeRecognition: { label: 'Real', score: 0.6 },
+  blockedReason: null,
+  ageFrames: [] as AgeVerdict[],
 };
 
 type Row = Record<string, unknown>;
@@ -84,5 +95,149 @@ describe('recordImageScanningResult', () => {
       scan: { ...scan, ageDetections: [], minorDetected: false },
     });
     expect(row('minor')).toBeUndefined();
+  });
+});
+
+// Written with the age-verdict flag off too, so the off period counts what on would decide.
+describe('the minor decision row', () => {
+  beforeEach(() => mockInsert.mockReset().mockResolvedValue(undefined));
+  const decisionRow = () =>
+    insertedRows().find((r) =>
+      (Object.values(MINOR_DECISION_ROUTE) as unknown[]).includes(r.label)
+    );
+  const offDecision = (minorFrame: boolean, tagMinor: boolean) => {
+    const tagRule = { minor: tagMinor, review: false };
+    const decided = decideMinor({
+      on: false,
+      ageFrames: [
+        { state: 'ran', skipReason: null, minor: minorFrame, child: false, personCount: 1 },
+      ],
+      explicitTagHit: false,
+      tagRule,
+      checkedLevel: 4,
+      isVideo: false,
+      standingClearRuling: false,
+    });
+    return { record: decided.record, tagRuleMinor: tagRule.minor };
+  };
+
+  it('records what on would decide while off, with whether the tag rule flagged', async () => {
+    await recordImageScanningResult({
+      workflowId: 'wf',
+      imageId: 1,
+      scan,
+      minorDecision: offDecision(true, false),
+    });
+    expect(decisionRow()).toMatchObject({
+      label: MINOR_DECISION_ROUTE.review,
+      labelValue: MINOR_DECISION_SOURCE.model,
+      score: 1,
+      triggered: 0,
+    });
+  });
+
+  it('records a tag-rule flag the verdict clears', async () => {
+    await recordImageScanningResult({
+      workflowId: 'wf',
+      imageId: 1,
+      scan,
+      minorDecision: offDecision(false, true),
+    });
+    expect(decisionRow()).toMatchObject({
+      label: MINOR_DECISION_ROUTE.none,
+      labelValue: MINOR_DECISION_SOURCE.none,
+      triggered: 1,
+    });
+  });
+
+  it('writes no row when neither flags', async () => {
+    await recordImageScanningResult({
+      workflowId: 'wf',
+      imageId: 1,
+      scan,
+      minorDecision: offDecision(false, false),
+    });
+    expect(decisionRow()).toBeUndefined();
+  });
+
+  describe('an explicit-tag hit gets a second row, for measurement only', () => {
+    const explicitRow = () =>
+      insertedRows().find((r) =>
+        (Object.values(MINOR_EXPLICIT_ORIGIN) as unknown[]).includes(r.label)
+      );
+    const withExplicit = (
+      explicit: MinorExplicitHit,
+      { state = 'ran', minorFrame = false, tagMinor = false, on = false, ruled = false } = {}
+    ) => {
+      const tagRule = { minor: tagMinor, review: false };
+      const decided = decideMinor({
+        on,
+        ageFrames: [
+          { state, skipReason: null, minor: minorFrame, child: false, personCount: 1 },
+        ] as AgeVerdict[],
+        explicitTagHit: true,
+        tagRule,
+        checkedLevel: 4,
+        isVideo: false,
+        standingClearRuling: ruled,
+      });
+      return { record: decided.record, tagRuleMinor: tagRule.minor, explicit };
+    };
+    const record = (minorDecision: MinorAuditDecision) =>
+      recordImageScanningResult({ workflowId: 'wf', imageId: 1, scan, minorDecision });
+
+    it.each([
+      [
+        'stored, new ids, alone',
+        withExplicit({ stored: true, prompt: false, newOnly: true }),
+        { label: 'md_x1', labelValue: 'md_e1', score: 1, triggered: 0 },
+      ],
+      [
+        'new ids under a standing ruling, with no other minor tag',
+        withExplicit({ stored: true, prompt: false, newOnly: true }, { on: true, ruled: true }),
+        { label: 'md_x1', labelValue: 'md_e1', score: 0, triggered: 0 },
+      ],
+      [
+        'prompt, with an existing id',
+        withExplicit({ stored: false, prompt: true, newOnly: false }),
+        { label: 'md_x2', labelValue: 'md_e0', score: 0 },
+      ],
+      [
+        'both, new ids, but the tag fallback marks it anyway',
+        withExplicit(
+          { stored: true, prompt: true, newOnly: true },
+          { state: 'unknown', tagMinor: true }
+        ),
+        { label: 'md_x3', labelValue: 'md_e1', score: 0 },
+      ],
+      [
+        'new ids, but the model marks it anyway',
+        withExplicit({ stored: true, prompt: false, newOnly: true }, { minorFrame: true }),
+        { label: 'md_x1', labelValue: 'md_e1', score: 0 },
+      ],
+    ])('%s', async (_, minorDecision, expected) => {
+      await record(minorDecision);
+      expect(explicitRow()).toMatchObject(expected);
+    });
+
+    it('is not written without an explicit hit', async () => {
+      await record(offDecision(true, false));
+      expect(decisionRow()).toBeDefined();
+      expect(explicitRow()).toBeUndefined();
+    });
+  });
+
+  it('a row it cannot build is skipped, and the other rows are still written', async () => {
+    const broken = {
+      get record(): never {
+        throw new Error('unreadable');
+      },
+      tagRuleMinor: true,
+    };
+    await expect(
+      recordImageScanningResult({ workflowId: 'wf', imageId: 1, scan, minorDecision: broken })
+    ).resolves.toBeUndefined();
+    expect(decisionRow()).toBeUndefined();
+    expect(row('csam')).toBeDefined();
   });
 });

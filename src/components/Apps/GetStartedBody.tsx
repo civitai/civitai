@@ -1,28 +1,6 @@
-import {
-  Badge,
-  Button,
-  Group,
-  Image,
-  SimpleGrid,
-  Stack,
-  Text,
-  ThemeIcon,
-  Title,
-} from '@mantine/core';
-import {
-  IconBrandGithub,
-  IconDatabase,
-  IconPalette,
-  IconPhoto,
-  IconServer,
-  IconSparkles,
-  IconUser,
-} from '@tabler/icons-react';
-import {
-  APP_SDK_NPM_URL,
-  BLOCKS_REACT_NPM_URL,
-  CIVITAI_CLI_GITHUB_URL,
-} from '~/components/Apps/cliCommands';
+import { Badge, Card, Group, SimpleGrid, Stack, Text, ThemeIcon, Title } from '@mantine/core';
+import { IconMessageChatbot, IconPhoto, IconServer, IconUser } from '@tabler/icons-react';
+import type { ReactNode } from 'react';
 
 /**
  * "App builders" get-started body — the Scope-A soft-launch funnel.
@@ -38,65 +16,57 @@ import {
  * pointed at `/apps/get-started`, a page this consolidation deletes.)
  *
  * NO BUILD ROUTES HERE. This body is what a viewer WITHOUT builder access sees (the pitch,
- * next to the Request access panel), so it does not carry the agent-onboarding prompt: it
+ * around the Request access panel), so it does not carry the agent-onboarding prompt: it
  * needs access to be useful. The prompt lives in the `first-app` state and the workbench's
  * "Developer resources" strip, which only authors reach. (`/apps/build` shows no manual CLI
- * steps in any state.)
+ * steps in any state, and no developer toolkit links either.)
  *
- * Pure presentational (no props, no tRPC / no network) so it renders in
- * isolation in component tests.
+ * LAYOUT: a text-only hero (no image, so the call to action is above the fold at every
+ * width), then the `cta` slot, then "What you get". The call to action is a slot rather than
+ * an import so this stays pure presentational (no tRPC, no network) and renders in isolation
+ * in component tests; `AppsBuildBody` passes the Request access panel.
  */
-export function GetStartedBody() {
+export function GetStartedBody({ cta }: { cta?: ReactNode }) {
   return (
     <Stack gap="xl">
-      {/* Hero — one line, no wall of text */}
-      <Stack gap="xs">
-        <Group gap="xs">
-          <Badge color="blue" variant="light" radius="sm">
-            Beta
-          </Badge>
-        </Group>
-        <Title order={1}>Build on Civitai</Title>
+      {/* Hero — headline, one-line pitch, then the call to action */}
+      <Stack gap="md" align="flex-start">
+        <Badge color="blue" variant="light" radius="sm">
+          Beta
+        </Badge>
+        <Title order={1}>Build your own AI app, no code needed</Title>
         <Text size="lg" c="dimmed">
-          Build on Civitai&apos;s web + AI infrastructure. Tap a catalog of hundreds of thousands of
-          models and generate with Buzz. You focus on creating; we handle the rest.
+          Describe your idea in chat and the App Assistant builds it with you, on Civitai&apos;s
+          models and infrastructure. You don&apos;t need to be a developer.
         </Text>
+        {cta}
       </Stack>
 
-      {/*
-        Banner: 3:2 public asset, cropped to a fixed-height strip. At full width a 3:2 box is
-        ~1300px tall on a wide screen and pushes the Request access panel below the fold. The
-        fixed height still reserves its box before it loads.
-      */}
-      <Image
-        src="/images/apps/civitai-apps-banner.webp"
-        alt="Build apps on Civitai"
-        radius="md"
-        w="100%"
-        h={240}
-        fit="cover"
-      />
-
-      {/* What you get — the platform leverage a dev gets, then the toolkit links */}
-      <Stack gap="sm">
+      {/* What you get — the assistant first, then three plain-language points */}
+      <Stack gap="md">
         <Title order={2}>What you get</Title>
-        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
+        <Card withBorder radius="md" padding="lg" data-testid="get-started-assistant-feature">
+          <Group gap="md" align="flex-start" wrap="nowrap">
+            <ThemeIcon size={48} radius="md" variant="light" color="blue">
+              <IconMessageChatbot size={28} />
+            </ThemeIcon>
+            <Stack gap={4}>
+              <Title order={3}>An AI-powered app builder assistant</Title>
+              <Text size="md">
+                Describe your app in chat. The App Assistant builds it, shows you a live preview,
+                and submits it for review when you&apos;re happy with it.
+              </Text>
+            </Stack>
+          </Group>
+        </Card>
+        <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="md">
           <Group gap="xs" align="flex-start" wrap="nowrap">
-            <ThemeIcon size="md" radius="md" variant="light" color="blue">
+            <ThemeIcon size="md" radius="md" variant="light" color="grape">
               <IconPhoto size={16} />
             </ThemeIcon>
             <Text size="sm">
-              <b>A huge model catalog</b>: search hundreds of thousands of models &amp; images from
-              your app.
-            </Text>
-          </Group>
-          <Group gap="xs" align="flex-start" wrap="nowrap">
-            <ThemeIcon size="md" radius="md" variant="light" color="grape">
-              <IconSparkles size={16} />
-            </ThemeIcon>
-            <Text size="sm">
-              <b>AI generation, no GPUs</b>: run generations on Civitai&apos;s infrastructure, paid
-              in Buzz.
+              <b>Civitai&apos;s models</b>: use the model catalog and AI generation in your app,
+              paid in Buzz.
             </Text>
           </Group>
           <Group gap="xs" align="flex-start" wrap="nowrap">
@@ -104,7 +74,7 @@ export function GetStartedBody() {
               <IconServer size={16} />
             </ThemeIcon>
             <Text size="sm">
-              <b>Hosting handled</b>: we build and host your app; no Docker, no servers.
+              <b>Hosting handled</b>: we run your app for you, no servers to set up.
             </Text>
           </Group>
           <Group gap="xs" align="flex-start" wrap="nowrap">
@@ -112,65 +82,11 @@ export function GetStartedBody() {
               <IconUser size={16} />
             </ThemeIcon>
             <Text size="sm">
-              <b>Built-in identity</b>: your app knows who&apos;s viewing; no auth to wire up.
-            </Text>
-          </Group>
-          <Group gap="xs" align="flex-start" wrap="nowrap">
-            <ThemeIcon size="md" radius="md" variant="light" color="grape">
-              <IconDatabase size={16} />
-            </ThemeIcon>
-            <Text size="sm">
-              <b>Private storage</b>: a per-app key-value store for your data.
-            </Text>
-          </Group>
-          <Group gap="xs" align="flex-start" wrap="nowrap">
-            <ThemeIcon size="md" radius="md" variant="light" color="teal">
-              <IconPalette size={16} />
-            </ThemeIcon>
-            <Text size="sm">
-              <b>Themed UI kit</b>: drop-in components that match Civitai automatically.
+              <b>Sign-in and storage built in</b>: your app knows who&apos;s using it and can save
+              their work.
             </Text>
           </Group>
         </SimpleGrid>
-
-        <Text size="xs" fw={600} c="dimmed" mt="xs">
-          Your toolkit
-        </Text>
-        <Group gap="xs">
-          <Button
-            component="a"
-            href={CIVITAI_CLI_GITHUB_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            variant="light"
-            size="xs"
-            leftSection={<IconBrandGithub size={16} />}
-          >
-            Civitai CLI
-          </Button>
-          <Button
-            component="a"
-            href={BLOCKS_REACT_NPM_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            variant="light"
-            color="grape"
-            size="xs"
-          >
-            @civitai/blocks-react
-          </Button>
-          <Button
-            component="a"
-            href={APP_SDK_NPM_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            variant="light"
-            color="grape"
-            size="xs"
-          >
-            @civitai/app-sdk
-          </Button>
-        </Group>
       </Stack>
     </Stack>
   );

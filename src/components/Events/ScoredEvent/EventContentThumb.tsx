@@ -23,6 +23,7 @@ export function EventContentThumb({
   entityType,
   image,
   hat,
+  frame,
   className,
   wornOn,
   displayWidth = 450,
@@ -31,6 +32,8 @@ export function EventContentThumb({
   entityType: string;
   image: (ImageProps & { entityId: number; entityType: string }) | null;
   hat?: EventDecorationData;
+  /** A content frame, drawn around the card as on a feed card. */
+  frame?: React.ComponentProps<typeof TwCosmeticWrapper>['cosmetic'];
   /** Classes for the card itself (its radius, say). */
   className?: string;
   /**
@@ -93,9 +96,9 @@ export function EventContentThumb({
       )}
     </div>
   );
-  if (!hat) return card;
+  if (!hat && !frame) return card;
   return (
-    <TwCosmeticWrapper eventDecoration={hat} eventDecorationOn={wornOn}>
+    <TwCosmeticWrapper cosmetic={frame} eventDecoration={hat} eventDecorationOn={wornOn}>
       {card}
     </TwCosmeticWrapper>
   );

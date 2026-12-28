@@ -48,7 +48,7 @@ export const LISTING_MEDIA_PLACE = 'the listing’s Media tab (via /apps/build)'
 
 /**
  * A manifest key reaches an on-site listing only when a moderator APPROVES a version carrying it
- * (civitai's approve re-syncs the copy), and a new submit is refused while one waits for review.
+ * (civitai's approve re-syncs the copy); a new submit replaces the user's own version still waiting for review.
  */
 /**
  * The listing's text and links are those manifest keys, set through `update_listing_text`'s card: the
@@ -95,7 +95,8 @@ export const LISTING_FIXES: Readonly<Record<ListingProblemCode, ListingFix>> = {
     by: 'needs_user',
     how: `The user replaces the icon or cover with one within the listing’s rating on ${LISTING_MEDIA_PLACE}.`,
   },
-  // SOURCE_PUBLISH_RULE's terms: offered with ask_choice, and only once the app is live.
+  // SOURCE_PUBLISH_RULE's terms: offered with ask_choice, and only once the app is live. Where the
+  // listing's status is known not approved, listingFixOf gives SOURCE_AFTER_APPROVAL_FIX instead.
   'no-source-repo': {
     by: 'tool',
     tool: PUBLISH_APP_SOURCE,
@@ -111,10 +112,24 @@ export function listingProblemCodeOf(code: unknown): ListingProblemCode | null {
     : null;
 }
 
-/** The fix for `code`; null for a code this build does not know (a newer civitai's). */
-export function listingFixOf(code: unknown): ListingFix | null {
+/**
+ * `no-source-repo`'s fix for a listing known NOT to be approved: civitai refuses to publish the
+ * source of an app that is not live, so there is nothing to offer yet.
+ */
+export const SOURCE_AFTER_APPROVAL_FIX: ListingFix = {
+  by: 'wait',
+  how: 'Publishing its source becomes available once the app is approved; do not offer it before.',
+};
+
+/**
+ * The fix for `code`; null for a code this build does not know (a newer civitai's). `approved`: whether
+ * the listing is approved (`sourcePublishAllowed`), or null when the caller does not know.
+ */
+export function listingFixOf(code: unknown, approved: boolean | null = null): ListingFix | null {
   const known = listingProblemCodeOf(code);
-  return known ? LISTING_FIXES[known] : null;
+  if (!known) return null;
+  if (known === 'no-source-repo' && approved === false) return SOURCE_AFTER_APPROVAL_FIX;
+  return LISTING_FIXES[known];
 }
 
 /** One listing problem as the assistant reads it: what it is, whether it blocks, and its fix. */
@@ -126,15 +141,19 @@ export interface ListingProblemForModel {
   fix: ListingFix | null;
 }
 
-/** `problems` (civitai's `{ code, label, blocking }`) with each one's fix, blocking ones first. */
+/**
+ * `problems` (civitai's `{ code, label, blocking }`) with each one's fix, blocking ones first.
+ * `approved` as {@link listingFixOf}'s.
+ */
 export function withListingFixes(
-  problems: readonly { code?: string | null; label: string; blocking: boolean }[]
+  problems: readonly { code?: string | null; label: string; blocking: boolean }[],
+  approved: boolean | null = null
 ): ListingProblemForModel[] {
   const out = problems.map((p) => ({
     code: p.code ?? '',
     label: p.label,
     blocking: p.blocking,
-    fix: listingFixOf(p.code),
+    fix: listingFixOf(p.code, approved),
   }));
   return [...out.filter((p) => p.blocking), ...out.filter((p) => !p.blocking)];
 }

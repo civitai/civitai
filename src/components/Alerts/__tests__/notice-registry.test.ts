@@ -38,6 +38,7 @@ describe('FEATURE_NOTICES', () => {
     referralTokenShop: 'referral-token-shop-info',
     firstModelPublished: 'first-model-published',
     firstArticlePublished: 'first-article-published',
+    civchanExplainer: 'tree-farm-civchan-explainer',
   };
 
   test.each(Object.entries(ID_AT_ITS_ORIGINAL_CALL_SITE))(

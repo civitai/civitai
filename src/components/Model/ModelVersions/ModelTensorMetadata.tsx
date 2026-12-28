@@ -15,6 +15,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { IconChevronDown, IconChevronRight } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTensorSummary } from '~/components/Model/ModelVersions/useTensorSummary';
 import { resolveActiveFile } from '~/server/utils/model-helpers';
 import type { ModelById } from '~/types/router';
 import { formatBytes, numberWithCommas } from '~/utils/number-helpers';
@@ -25,10 +26,10 @@ import {
   type ModelTensorAnalysis,
   type ModelTensorDisplayGroup,
   type ModelTensorInfo,
+  type ModelTensorSummary,
 } from '~/utils/model-tensor-metadata';
 
 type FileType = ModelById['modelVersions'][number]['files'][number];
-type TensorSummary = Omit<ModelTensorAnalysis, 'tensors'>;
 
 type Props = {
   files: FileType[];
@@ -62,13 +63,7 @@ export function ModelTensorMetadata({ files, userPreferences, enabled, selectedF
   // Summary is always fetched (cheap, server-cached) so the closed header can
   // show the VRAM range at a glance. The full tensor list is only fetched once
   // the accordion is opened.
-  const summaryQuery = useQuery({
-    queryKey: ['model-file-tensor-metadata', selectedFile?.id, 'summary'],
-    queryFn: () => fetchTensorSummary(selectedFile!.id),
-    enabled: !!selectedFile,
-    staleTime: Infinity,
-    gcTime: 30 * 60 * 1000,
-  });
+  const summaryQuery = useTensorSummary(selectedFile?.id);
 
   const detailQuery = useQuery({
     queryKey: ['model-file-tensor-metadata', selectedFile?.id, 'full'],
@@ -158,7 +153,7 @@ export function ModelTensorMetadata({ files, userPreferences, enabled, selectedF
 function VramSegmentedBadge({
   vramEstimate,
 }: {
-  vramEstimate: NonNullable<TensorSummary['vramEstimate']>;
+  vramEstimate: NonNullable<ModelTensorSummary['vramEstimate']>;
 }) {
   const hasRecommended = typeof vramEstimate.recommendedVramBytes === 'number';
   const dividerColor = 'color-mix(in srgb, var(--mantine-color-blue-light-color) 25%, transparent)';
@@ -373,16 +368,6 @@ function TensorTable({ data }: { data: ModelTensorAnalysis }) {
 
 function formatShape(shape: number[]) {
   return `[${shape.map((dimension) => numberWithCommas(dimension)).join(', ')}]`;
-}
-
-async function fetchTensorSummary(fileId: number) {
-  const response = await fetch(buildTensorMetadataUrl(fileId, { summaryOnly: true }));
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(body?.error ?? 'Failed to load tensor metadata');
-  }
-
-  return (await response.json()) as TensorSummary;
 }
 
 async function fetchTensorMetadata(fileId: number) {

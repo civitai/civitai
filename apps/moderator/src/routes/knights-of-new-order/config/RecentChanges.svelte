@@ -1,12 +1,17 @@
-<script lang="ts">
+<script lang="ts" generics="T">
   import * as Collapsible from '@civitai/ui/components/ui/collapsible/index.js';
-  import type { SourcesChange } from '$lib/server/knights/sources-config.service';
-  import { changeSummary } from './config-draft';
+  import type { ConfigChange } from '$lib/server/knights/config-audit';
 
-  let { lastChange }: { lastChange: SourcesChange | null } = $props();
+  let {
+    lastChange,
+    summary,
+  }: {
+    lastChange: ConfigChange<T> | null;
+    summary: (before: T | null, after: T | null) => string;
+  } = $props();
 
   let open = $state(false);
-  const who = (change: SourcesChange) =>
+  const who = (change: ConfigChange<T>) =>
     change.moderatorUsername ?? (change.moderatorId ? `#${change.moderatorId}` : 'unknown');
 </script>
 
@@ -17,7 +22,7 @@
       {who(lastChange)} · <span class="underline">{open ? 'Hide' : 'Show'} details</span>
     </Collapsible.Trigger>
     <Collapsible.Content>
-      <p class="mt-1">{changeSummary(lastChange.before, lastChange.after)}.</p>
+      <p class="mt-1">{summary(lastChange.before, lastChange.after)}.</p>
     </Collapsible.Content>
   </Collapsible.Root>
 {:else}

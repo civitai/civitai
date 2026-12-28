@@ -9,17 +9,23 @@ import {
 import clsx from 'clsx';
 import { useRef } from 'react';
 import { useEdgeUrl } from '~/client-utils/cf-images-utils';
-import { useAudioPeaks } from '~/components/Audio/useAudioPeaks';
 import { Menu, Tooltip } from '~/components/MantineOverlays';
 import { ACCENT_FILL } from '~/components/MusicPlayer/music-accent';
 import { seekMusicPlayer } from '~/components/MusicPlayer/MusicPlayerAudio';
 import { accentAt, dimmed, SongArt } from '~/components/MusicPlayer/MusicPlayerParts';
-import { SONG_WAVEFORM_PEAKS, SongWaveform } from '~/components/MusicPlayer/SongWaveform';
+import { useAudioPeaks } from '~/components/Audio/useAudioPeaks';
+import { SongWaveform } from '~/components/MusicPlayer/SongWaveform';
+import { SONG_WAVEFORM_PEAKS } from '~/shared/constants/song-waveform.constants';
+import { useStoredSongPeaks } from '~/components/MusicPlayer/useStoredSongPeaks';
 import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
 import { useSongListPlays } from '~/components/Music/useSongPlays';
 import { useMusicPlayerCovers } from '~/components/MusicPlayer/useMusicPlayerCover';
-import type { MusicTrack } from '~/store/music-player.store';
-import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
+import type { MusicTrack, SongCreator } from '~/store/music-player.store';
+import {
+  trackCreator,
+  useMusicPlayerStore,
+  useMusicPlayheadStore,
+} from '~/store/music-player.store';
 import {
   clampPlaybackTime,
   formatPlaybackTime,
@@ -33,7 +39,7 @@ export type SongImage = {
   id: number;
   url: string;
   metadata?: unknown;
-  user: { id: number; username?: string | null };
+  user: SongCreator;
 };
 
 /**
@@ -54,7 +60,7 @@ export function songTrack(image: SongImage): MusicTrack {
     url: image.url,
     title: metadata.title ?? '',
     durationSec: metadata.duration ?? 0,
-    creator: { id: image.user.id, username: image.user.username ?? '' },
+    creator: trackCreator(image.user),
   };
 }
 
@@ -107,7 +113,16 @@ export function PostSongTile({
 }) {
   const cover = useMusicPlayerCovers(songIds).get(song.id);
   const plays = useSongListPlays(songIds)[song.id];
-  return <PostSongCard song={song} list={list} coverUrl={cover?.url} plays={plays} />;
+  const loadStoredPeaks = useStoredSongPeaks(song.id);
+  return (
+    <PostSongCard
+      song={song}
+      list={list}
+      coverUrl={cover?.url}
+      plays={plays}
+      loadStoredPeaks={loadStoredPeaks}
+    />
+  );
 }
 
 export function PostSongCard({
@@ -115,12 +130,15 @@ export function PostSongCard({
   list,
   coverUrl,
   plays,
+  loadStoredPeaks,
 }: {
   song: SongImage;
   list: SongList;
   coverUrl?: string;
   /** Undefined until known. */
   plays?: number;
+  /** The song's stored waveform peaks; without it the waveform decodes the audio. */
+  loadStoredPeaks?: () => Promise<number[]>;
 }) {
   const track = songTrack(song);
   const title = track.title || 'Untitled song';
@@ -133,6 +151,7 @@ export function PostSongCard({
     <div className="grid grid-cols-[96px_minmax(0,1fr)] gap-3 p-3 sm:grid-cols-[152px_minmax(0,1fr)] sm:gap-x-5 sm:p-4">
       {/* 96px, not 88: the guard's rating toggle ("PG | MINOR") must fit on it. */}
       <RoutedDialogLink
+        underline="never"
         name="imageDetail"
         state={{ imageId: song.id }}
         aria-label={`Open ${title}`}
@@ -144,9 +163,10 @@ export function PostSongCard({
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           {/* No equalizer: the pause button and the filling waveform already say it is playing. */}
           <RoutedDialogLink
+            underline="never"
             name="imageDetail"
             state={{ imageId: song.id }}
-            className="truncate text-lg font-bold leading-tight text-black hover:underline sm:text-2xl dark:text-white"
+            className="truncate text-lg font-bold leading-tight text-black sm:text-2xl dark:text-white"
           >
             {title}
           </RoutedDialogLink>
@@ -178,6 +198,7 @@ export function PostSongCard({
         isCurrent={isCurrent}
         playing={playing}
         durationSec={track.durationSec}
+        loadStoredPeaks={loadStoredPeaks}
         className="col-span-2 self-end sm:col-span-1 sm:col-start-2"
       />
     </div>
@@ -185,9 +206,9 @@ export function PostSongCard({
 }
 
 /**
- * The song's waveform with its played part, and the time played of its length. Decoded once it nears
- * the viewport; until then, or when decoding fails, a plain progress bar stands in. Seeking a song
- * that is not playing starts it from there.
+ * The song's waveform with its played part, and the time played of its length. Its stored peaks, or
+ * the audio decoded, once it nears the viewport; until then, or when neither is there, a plain
+ * progress bar stands in. Seeking a song that is not playing starts it from there.
  */
 function PostSongWaveform({
   song,
@@ -196,6 +217,7 @@ function PostSongWaveform({
   isCurrent,
   playing,
   durationSec,
+  loadStoredPeaks,
   className,
 }: {
   song: SongImage;
@@ -204,11 +226,12 @@ function PostSongWaveform({
   isCurrent: boolean;
   playing: boolean;
   durationSec: number;
+  loadStoredPeaks?: () => Promise<number[]>;
   className?: string;
 }) {
   const sliderRef = useRef<HTMLDivElement>(null);
   const { url } = useEdgeUrl(song.url, { type: 'audio' });
-  const peaks = useAudioPeaks(url, SONG_WAVEFORM_PEAKS, sliderRef);
+  const peaks = useAudioPeaks(url, SONG_WAVEFORM_PEAKS, sliderRef, { loadStored: loadStoredPeaks });
   const currentTime = useMusicPlayheadStore((s) => (isCurrent ? s.currentTime : 0));
   const progress = playbackProgress(currentTime, durationSec);
 

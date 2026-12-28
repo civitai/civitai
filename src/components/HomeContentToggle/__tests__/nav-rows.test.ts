@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { navRegistry } from '~/components/HomeContentToggle/nav-registry';
-import { matchesDefaults, rowsToConfig, seedRows } from '~/components/HomeContentToggle/nav-rows';
+import {
+  matchesDefaults,
+  navigationWithKeepProfileLabels,
+  rowsToConfig,
+  seedRows,
+} from '~/components/HomeContentToggle/nav-rows';
 import { resolveNavItems } from '~/components/HomeContentToggle/resolve-nav-items';
 import type { UserContentSettings } from '~/server/schema/user.schema';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
@@ -105,5 +110,29 @@ describe('settings modal rows agree with the rendered nav', () => {
     const rows = seedRows(settingsOf(raw));
     const saved = rowsToConfig(rows, true);
     expect(seedRows({ navigation: saved } as UserContentSettings)).toEqual(rows);
+  });
+});
+
+describe('navigationWithKeepProfileLabels', () => {
+  it('turns the switch on without moving a saved bar', () => {
+    const settings = settingsOf({
+      navigation: {
+        bar: ['home', 'models'],
+        more: ['shop'],
+        hidden: ['videos'],
+        showLabels: false,
+      },
+    });
+    const navigation = navigationWithKeepProfileLabels(settings, true);
+
+    expect(navigation?.keepProfileLabels).toBe(true);
+    expect(navigation?.showLabels).toBe(false);
+    expect(seedRows(settingsOf({ navigation }))).toEqual(seedRows(settings));
+  });
+
+  it('turning it off on the default bar saves nothing, so the user keeps tracking the defaults', () => {
+    expect(navigationWithKeepProfileLabels(undefined, false)).toBeUndefined();
+    const navigation = navigationWithKeepProfileLabels(undefined, true);
+    expect(navigationWithKeepProfileLabels(settingsOf({ navigation }), false)).toBeUndefined();
   });
 });

@@ -4,8 +4,10 @@ import type { ButtonProps } from '@mantine/core';
 import {
   IconArrowBackUp,
   IconCheck,
+  IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
+  IconChevronUp,
   IconPlayerPlay,
   IconPlayerStop,
   IconScript,
@@ -41,9 +43,16 @@ import { daysFromNow } from '~/utils/date-helpers';
 export function StickerHistoryButton({
   imageId,
   buttonProps,
+  docked = false,
 }: {
   imageId: number;
   buttonProps?: Partial<ButtonProps>;
+  /**
+   * Pin the panel to the viewport's bottom-right instead of above the button. Above the button
+   * it covers the lower half of a tall image (a Tree Farm tree); bottom-right it sits over the
+   * sidebar, or beside the image when the sidebar is folded.
+   */
+  docked?: boolean;
 }) {
   const [opened, setOpened] = useState(false);
   const close = useStickerHistoryStore((state) => state.close);
@@ -82,7 +91,7 @@ export function StickerHistoryButton({
       width={320}
       position="top"
       shadow="md"
-      withArrow
+      withArrow={!docked}
       withinPortal
     >
       {/* The button is the target directly. A `Tooltip` in between takes the
@@ -104,7 +113,11 @@ export function StickerHistoryButton({
         </Button>
       </Popover.Target>
 
-      <Popover.Dropdown p={0}>
+      {/* Floating UI writes top/left inline; only !important moves a docked panel off them. */}
+      <Popover.Dropdown
+        p={0}
+        className={clsx(docked && '!fixed !bottom-20 !left-auto !right-4 !top-auto')}
+      >
         <StickerHistoryList
           imageId={imageId}
           placements={placements}
@@ -130,6 +143,7 @@ function StickerHistoryList({
   const step = useStickerHistoryStore((state) => (state.imageId === imageId ? state.step : null));
   const setStep = useStickerHistoryStore((state) => state.setStep);
   const close = useStickerHistoryStore((state) => state.close);
+  const [listOpen, setListOpen] = useState(true);
   const beginRun = useStickerHistoryStore((state) => state.beginRun);
   const advanceRun = useStickerHistoryStore((state) => state.advanceRun);
 
@@ -260,6 +274,19 @@ function StickerHistoryList({
           </Text>
         </div>
         <div className="flex items-center gap-1">
+          {/* The list folds away so the replay can run over the whole image on a phone. */}
+          <Tooltip label={listOpen ? 'Hide list' : 'Show list'} withArrow>
+            <LegacyActionIcon
+              size="sm"
+              variant="subtle"
+              color="gray"
+              aria-label={listOpen ? 'Hide sticker list' : 'Show sticker list'}
+              aria-expanded={listOpen}
+              onClick={() => setListOpen((open) => !open)}
+            >
+              {listOpen ? <IconChevronDown size={14} /> : <IconChevronUp size={14} />}
+            </LegacyActionIcon>
+          </Tooltip>
           {/* NOT in a portal. Mantine's popover closes on any click outside its
               own DOM, and a portalled menu is outside it — so choosing a speed
               dismissed the whole panel. Kept inside, the click lands within the
@@ -363,63 +390,65 @@ function StickerHistoryList({
         )}
       </div>
 
-      <ScrollArea.Autosize mah={280}>
-        <ol className="m-0 flex list-none flex-col gap-px p-0">
-          {placements.map((placement, index) => {
-            const art = artwork.get(placement.data.cosmeticId);
-            // Stepping dims what has not been placed yet, so the list and the
-            // image agree about where in the build you are.
-            const shown = step == null || index <= step;
+      {listOpen && (
+        <ScrollArea.Autosize mah={280}>
+          <ol className="m-0 flex list-none flex-col gap-px p-0">
+            {placements.map((placement, index) => {
+              const art = artwork.get(placement.data.cosmeticId);
+              // Stepping dims what has not been placed yet, so the list and the
+              // image agree about where in the build you are.
+              const shown = step == null || index <= step;
 
-            return (
-              <li key={placement.id}>
-                {/* The same hover card the sticker itself has: who placed it,
+              return (
+                <li key={placement.id}>
+                  {/* The same hover card the sticker itself has: who placed it,
                     when, and their creator card. One component, so the answer
                     cannot differ depending on which one you hovered. */}
-                <StickerPlacementHoverCard
-                  placementId={placement.id}
-                  imageId={placement.imageId}
-                  pending={placement.isPending}
-                >
-                  <button
-                    type="button"
-                    onClick={() => stepTo(index)}
-                    className={clsx(
-                      'flex w-full items-center gap-2 border-0 bg-transparent px-3 py-1.5 text-left',
-                      'cursor-pointer hover:bg-gray-1 dark:hover:bg-dark-6',
-                      !shown && 'opacity-40',
-                      step != null && index === step && 'bg-gray-1 dark:bg-dark-6'
-                    )}
+                  <StickerPlacementHoverCard
+                    placementId={placement.id}
+                    imageId={placement.imageId}
+                    pending={placement.isPending}
                   >
-                    <Text size="xs" c="dimmed" className="w-4 shrink-0 tabular-nums">
-                      {index + 1}
-                    </Text>
-                    {art ? (
-                      <EdgeImage
-                        src={art.url}
-                        alt={`:${art.slug}:`}
-                        options={{ width: 64, anim: art.animated, optimized: true }}
-                        className="size-8 shrink-0 object-contain"
-                      />
-                    ) : (
-                      <div className="size-8 shrink-0" />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <Text size="xs" fw={500} className="truncate">
-                        {art?.name ?? 'Sticker'}
+                    <button
+                      type="button"
+                      onClick={() => stepTo(index)}
+                      className={clsx(
+                        'flex w-full items-center gap-2 border-0 bg-transparent px-3 py-1.5 text-left',
+                        'cursor-pointer hover:bg-gray-1 dark:hover:bg-dark-6',
+                        !shown && 'opacity-40',
+                        step != null && index === step && 'bg-gray-1 dark:bg-dark-6'
+                      )}
+                    >
+                      <Text size="xs" c="dimmed" className="w-4 shrink-0 tabular-nums">
+                        {index + 1}
                       </Text>
-                      <Text size="xs" c="dimmed">
-                        {daysFromNow(new Date(placement.placedAt))}
-                        {placement.isPending && ' · awaiting review'}
-                      </Text>
-                    </div>
-                  </button>
-                </StickerPlacementHoverCard>
-              </li>
-            );
-          })}
-        </ol>
-      </ScrollArea.Autosize>
+                      {art ? (
+                        <EdgeImage
+                          src={art.url}
+                          alt={`:${art.slug}:`}
+                          options={{ width: 64, anim: art.animated, optimized: true }}
+                          className="size-8 shrink-0 object-contain"
+                        />
+                      ) : (
+                        <div className="size-8 shrink-0" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <Text size="xs" fw={500} className="truncate">
+                          {art?.name ?? 'Sticker'}
+                        </Text>
+                        <Text size="xs" c="dimmed">
+                          {daysFromNow(new Date(placement.placedAt))}
+                          {placement.isPending && ' · awaiting review'}
+                        </Text>
+                      </div>
+                    </button>
+                  </StickerPlacementHoverCard>
+                </li>
+              );
+            })}
+          </ol>
+        </ScrollArea.Autosize>
+      )}
     </div>
   );
 }

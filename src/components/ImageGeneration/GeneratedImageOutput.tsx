@@ -4,6 +4,7 @@ import type { DragEvent, MouseEvent } from 'react';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
 import type { ImageBlob, StepData } from '~/shared/orchestrator/workflow-data';
 import { mediaDropzoneData } from '~/store/post-image-transmitter.store';
+import { sourceMetadataStore } from '~/store/source-metadata.store';
 
 import { getStepMeta } from './GenerationForm/generation.utils';
 
@@ -14,6 +15,7 @@ export function GeneratedImageOutput({
   onClick,
   onLoaded,
   loaded,
+  priority,
 }: {
   image: ImageBlob;
   step: StepData;
@@ -21,11 +23,15 @@ export function GeneratedImageOutput({
   onClick?: () => void;
   onLoaded?: () => void;
   loaded?: boolean;
+  priority?: boolean;
 }) {
   function handleDragImage(e: DragEvent<HTMLImageElement>) {
     const url = image.url;
-    const meta = getStepMeta(step);
-    if (meta) mediaDropzoneData.setData(url, meta);
+    mediaDropzoneData.setData(url, getStepMeta(step) ?? {}, {
+      workflowId: image.workflowId,
+      blobId: image.id,
+    });
+    sourceMetadataStore.setGenerationSource(image);
     e.dataTransfer.setData('text/uri-list', url);
 
     // Set only the drag-feedback "ghost" (the translucent preview under the cursor).
@@ -67,6 +73,7 @@ export function GeneratedImageOutput({
       src={isLightbox ? image.url : image.previewUrl ?? image.url}
       type="image"
       alt=""
+      priority={priority}
       className={clsx(
         'max-h-full min-h-0 w-auto max-w-full',
         !isLightbox && 'cursor-pointer',

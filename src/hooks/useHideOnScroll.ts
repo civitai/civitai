@@ -11,6 +11,11 @@ type Options = {
   topZone?: number;
   /** The header shows again whenever this changes. */
   resetKey?: unknown;
+  /**
+   * Once hidden, scrolling no longer brings it back: only a change of `resetKey`, of the target or
+   * of any option (this one included) does.
+   */
+  stayHidden?: boolean;
   enabled?: boolean;
 };
 
@@ -26,7 +31,7 @@ type Options = {
  */
 export function useHideOnScroll(
   target: RefObject<HTMLElement> | 'window' | undefined,
-  { distance = 100, topZone = 100, resetKey, enabled = true }: Options = {}
+  { distance = 100, topZone = 100, resetKey, stayHidden = false, enabled = true }: Options = {}
 ) {
   const [hidden, setHidden] = useState(false);
 
@@ -39,6 +44,9 @@ export function useHideOnScroll(
     let lastY = 0;
     let goingDown = false;
     let turnedAt = 0;
+    const show = () => {
+      if (!stayHidden) setHidden(false);
+    };
     const onScroll = (e: Event) => {
       let y: number;
       if (target === 'window') y = window.scrollY;
@@ -54,15 +62,15 @@ export function useHideOnScroll(
         turnedAt = lastY;
       }
       lastY = y;
-      if (y < topZone) setHidden(false);
+      if (y < topZone) show();
       else if (y - turnedAt > distance) setHidden(true);
-      else if (y - turnedAt < -distance) setHidden(false);
+      else if (y - turnedAt < -distance) show();
     };
 
     const options = { capture: target !== 'window', passive: true };
     source.addEventListener('scroll', onScroll, options);
     return () => source.removeEventListener('scroll', onScroll, options);
-  }, [target, distance, topZone, resetKey, enabled]);
+  }, [target, distance, topZone, resetKey, stayHidden, enabled]);
 
   return enabled && hidden;
 }

@@ -129,8 +129,8 @@ func stdlibString(t testing.TB, s string) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-// Expected values are written out by hand from encoding/json's appendString (encode.go, Go 1.26) with
-// escapeHTML=false, NOT computed from the code under test.
+// Expected values are written out by hand from encoding/json's string encoding (Go 1.27, json/v2-backed)
+// with escapeHTML=false, NOT computed from the code under test.
 var stringCases = []struct {
 	name, in, want string
 }{
@@ -152,12 +152,12 @@ var stringCases = []struct {
 	{"line separator", "a\u2028b", `"a\u2028b"`},
 	{"paragraph separator", "\u2029", `"\u2029"`},
 	{"html is not escaped", "<a href='x'>&amp;</a>", `"<a href='x'>&amp;</a>"`},
-	{"invalid byte", "\xff", `"\ufffd"`},
-	{"invalid bytes in text", "a\xfe\xffb", `"a\ufffd\ufffdb"`},
-	{"truncated multibyte", "x\xe2\x82", `"x\ufffd\ufffd"`},
-	{"truncated multibyte mid-string", "\xe2\x82z", `"\ufffd\ufffdz"`},
-	{"surrogate half", "\xed\xa0\x80", `"\ufffd\ufffd\ufffd"`},
-	{"overlong encoding", "\xc0\xaf", `"\ufffd\ufffd"`},
+	{"invalid byte", "\xff", "\"\ufffd\""},
+	{"invalid bytes in text", "a\xfe\xffb", "\"a\ufffd\ufffdb\""},
+	{"truncated multibyte", "x\xe2\x82", "\"x\ufffd\ufffd\""},
+	{"truncated multibyte mid-string", "\xe2\x82z", "\"\ufffd\ufffdz\""},
+	{"surrogate half", "\xed\xa0\x80", "\"\ufffd\ufffd\ufffd\""},
+	{"overlong encoding", "\xc0\xaf", "\"\ufffd\ufffd\""},
 	{"two-byte rune", "café", "\"café\""},
 	{"three-byte rune", "€5", "\"€5\""},
 	{"emoji", "hi 😀!", "\"hi 😀!\""},

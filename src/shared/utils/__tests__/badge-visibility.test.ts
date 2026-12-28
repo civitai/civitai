@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  badgeConflictReasons,
+  getBadgeConflicts,
   isBadgeShownOnProfile,
   keepOwnedBadgeIds,
   withUnownedBadgeIds,
@@ -94,5 +96,51 @@ describe('withUnownedBadgeIds', () => {
 
   it('treats a missing saved list as empty', () => {
     expect(withUnownedBadgeIds([1], undefined, [1])).toEqual([1]);
+  });
+});
+
+// Pins policy from Ellie's Customize spec, HQ profile_redesign_g9th 1.3: conflicts are greyed out, not flipped.
+describe('getBadgeConflicts (HQ profile_redesign_g9th 1.3)', () => {
+  const badges = [
+    { id: 1, url: 'a.png' },
+    { id: 2, url: 'a.png' }, // shares 1's image
+    { id: 3, url: 'b.png' },
+    { id: 4, url: 'c.png' },
+  ];
+  const conflicts = getBadgeConflicts({
+    badges,
+    hiddenIds: [2],
+    highlightedIds: [3],
+    featuredId: 4,
+    getImageUrl: (b) => b.url,
+  });
+
+  it('a badge whose image is hidden cannot be featured, even through a sibling id', () => {
+    expect(conflicts.featured(1)).toBe(badgeConflictReasons.hidden);
+    expect(conflicts.featured(3)).toBeUndefined();
+  });
+
+  it('a hidden badge cannot be pinned', () => {
+    expect(conflicts.highlight([1, 2])).toBe(badgeConflictReasons.hidden);
+    expect(conflicts.highlight([3])).toBeUndefined();
+  });
+
+  it('the featured badge and a pinned badge cannot be hidden', () => {
+    expect(conflicts.hide([4])).toBe(badgeConflictReasons.featured);
+    expect(conflicts.hide([3])).toBe(badgeConflictReasons.highlighted);
+    expect(conflicts.hide([1, 2])).toBeUndefined();
+  });
+
+  it('nothing is blocked without hides, pins or a featured badge', () => {
+    const none = getBadgeConflicts({
+      badges,
+      hiddenIds: [],
+      highlightedIds: [],
+      featuredId: null,
+      getImageUrl: (b) => b.url,
+    });
+    expect(none.featured(1)).toBeUndefined();
+    expect(none.highlight([1, 2])).toBeUndefined();
+    expect(none.hide([4])).toBeUndefined();
   });
 });

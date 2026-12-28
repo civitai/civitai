@@ -14,6 +14,8 @@ import {
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 const { enqueueImageIngestion } = vi.hoisted(() => ({ enqueueImageIngestion: vi.fn() }));
+// A configured request log with nothing in it: an unconfigured one is unread, not empty.
+vi.mock('~/server/clickhouse/client', () => ({ clickhouse: { $query: async () => [] } }));
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageService>()),
   enqueueImageIngestion,
@@ -116,6 +118,7 @@ describe('linkArticleContentImages', () => {
       content: `<p>${img(SHOP_KEY)}${img(FREE_KEY)}</p>`,
       userId: 7,
       ownerId: 7,
+      addedUrls: new Set(),
     });
 
     const created = createManyAndReturn.mock.calls[0][0].data.map((row) => row.url);

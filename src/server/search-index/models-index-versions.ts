@@ -1,15 +1,15 @@
 import type { Prisma } from '@prisma/client';
-import { modelVersionPricingSignals } from '@civitai/buzz';
+import { accessPrice, modelVersionPricingSignals } from '@civitai/buzz';
 import type { RecommendedSettingsSchema } from '~/server/schema/model-version.schema';
 import type { modelSearchIndexSelect } from '~/server/selectors/model.selector';
-import { getVersionAccelerator } from '~/server/search-index/version-accelerator';
 import type { HiddenModelMetrics } from '~/server/utils/model-metric-privacy';
 import type { getModelVersionPaidAccessTerms } from '~/server/services/paid-access.service';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import { getPartnerDisclosure } from '~/shared/constants/model-version-flags.constants';
 import { indexedVersionEligibility } from '~/shared/generation/coverage-fields';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 import { isGeneratorReady } from '~/shared/generation/generator-readiness';
+import { getLoraSamplingMode } from '~/shared/utils/lora-sampling-mode';
+import { indexedVersionPrice } from '~/shared/search/model-price-range-filter';
 
 type IndexedModelVersion = Prisma.ModelGetPayload<{
   select: typeof modelSearchIndexSelect;
@@ -51,7 +51,18 @@ export function toIndexedVersion(version: IndexedModelVersion, hidden: HiddenMod
     hashes: rest.hashes.map((hash) => hash.hash),
     hashData: rest.hashes.map((hash) => ({ hash: hash.hash, type: hash.hashType })),
     settings: rest.settings as RecommendedSettingsSchema,
-    baseModel: rest.baseModel as BaseModel,
+    baseModel: rest.baseModel,
+  };
+}
+
+type PaidAccessTerms = Awaited<ReturnType<typeof getModelVersionPaidAccessTerms>>;
+
+/** The paid-access leaves of a version: the signals Hide Paid reads, and the price filter's price. */
+function versionPricing(paidAccessTerms: PaidAccessTerms, versionId: number) {
+  const paidAccess = paidAccessTerms.get(versionId) ?? null;
+  return {
+    pricing: modelVersionPricingSignals({ paidAccess }),
+    price: indexedVersionPrice(!!paidAccess, accessPrice(paidAccess?.terms)),
   };
 }
 
@@ -64,7 +75,7 @@ export function toIndexedVersions(
     eligibility,
   }: {
     hidden: HiddenModelMetrics;
-    paidAccessTerms: Awaited<ReturnType<typeof getModelVersionPaidAccessTerms>>;
+    paidAccessTerms: PaidAccessTerms;
     eligibility: ReturnType<typeof indexedVersionEligibility>[];
   }
 ) {
@@ -81,22 +92,25 @@ export function toIndexedVersions(
         ...x
       },
       i
-    ) => ({
-      ...x,
-      ...getPartnerDisclosure(flags),
-      // Keeps the column's name but holds readiness — the loaded-only filter reads this.
-      generatorLoaded: isGeneratorReady({ generatorLoaded: x.generatorLoaded, usageControl }),
-      // A turbo block on the version is what makes it a turbo variant; the picker filters on this.
-      turbo: !!(settings as RecommendedSettingsSchema | null)?.turbo,
-      accelerator: getVersionAccelerator(settings),
-      pricing: modelVersionPricingSignals({ paidAccess: paidAccessTerms.get(x.id) ?? null }),
-      metrics: maskHiddenVersionMetrics(vMetrics[0], hidden),
-      hashes: hashes.map((hash) => hash.hash),
-      hashData: hashes.map((hash) => ({ hash: hash.hash, type: hash.hashType })),
-      ...eligibility[i],
-      settings: settings as RecommendedSettingsSchema,
-      baseModel: x.baseModel as BaseModel,
-    })
+    ) => {
+      const samplingMode = getLoraSamplingMode(settings)?.mode ?? null;
+      return {
+        ...x,
+        ...getPartnerDisclosure(flags),
+        // Keeps the column's name but holds readiness — the loaded-only filter reads this.
+        generatorLoaded: isGeneratorReady({ generatorLoaded: x.generatorLoaded, usageControl }),
+        // The turbo filter matches on this flag, not on samplingMode (resource-select.service.ts buildFilter).
+        turbo: samplingMode === 'turbo',
+        samplingMode,
+        ...versionPricing(paidAccessTerms, x.id),
+        metrics: maskHiddenVersionMetrics(vMetrics[0], hidden),
+        hashes: hashes.map((hash) => hash.hash),
+        hashData: hashes.map((hash) => ({ hash: hash.hash, type: hash.hashType })),
+        ...eligibility[i],
+        settings: settings as RecommendedSettingsSchema,
+        baseModel: x.baseModel,
+      };
+    }
   );
 }
 
@@ -104,15 +118,18 @@ export function toIndexedVersions(
  * The partial document the moderator coverage reindex (`/api/mod/search/models-update`) writes:
  * `version` and `versions` replace the stored ones whole, so they follow the same flags rule.
  */
-export function toCoverageUpdateDocument({
-  id,
-  type,
-  modelVersions,
-}: {
-  id: number;
-  type: ModelType;
-  modelVersions: IndexedModelVersion[];
-}) {
+export function toCoverageUpdateDocument(
+  {
+    id,
+    type,
+    modelVersions,
+  }: {
+    id: number;
+    type: ModelType;
+    modelVersions: IndexedModelVersion[];
+  },
+  paidAccessTerms: PaidAccessTerms
+) {
   const [lead] = modelVersions;
   if (!lead) return null;
   const { files: _files, generationCoverage: _gc, flags: leadFlags, ...version } = lead;
@@ -131,6 +148,8 @@ export function toCoverageUpdateDocument({
         ...getPartnerDisclosure(flags),
         // Keeps the column's name but holds readiness — see toIndexedVersions.
         generatorLoaded: isGeneratorReady({ generatorLoaded: x.generatorLoaded, usageControl }),
+        // `versions` is replaced whole, so leaving these out would erase them from the document.
+        ...versionPricing(paidAccessTerms, x.id),
         hashes: hashes.map((hash) => hash.hash),
         ...eligibility[i],
       })

@@ -55,7 +55,11 @@ describe('a yes/no answer and a rating vote with the same outcome', () => {
     await seedImage(pg, 10);
     await seedImage(pg, 11);
     for (const id of [1, 2, 3, 4, 5, 11, 12, 13, 14, 15]) await seedPlayer(pg, id);
-    await pg.exec(`INSERT INTO "NewOrderSmite" ("targetPlayerId") VALUES (1),(11),(5),(15)`);
+    // Only votes cast after a smite work it off, so the smites must predate NOW (not the real clock).
+    await pg.query(
+      `INSERT INTO "NewOrderSmite" ("targetPlayerId","createdAt") SELECT t, $1 FROM unnest(ARRAY[1,11,5,15]) t`,
+      [new Date(NOW.getTime() - 60 * 60 * 1000)]
+    );
 
     await importYesNo(db, [
       {

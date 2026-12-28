@@ -55,11 +55,10 @@ dbMock.dbWrite.$transaction.mockImplementation(async (fn: (tx: unknown) => Promi
 const { createReportHandler } = await import('~/server/controllers/report.controller');
 
 const user = { id: 52, isModerator: false };
-const withMusic = { user, features: { music: true }, track: { report: vi.fn() } } as never;
-const withoutMusic = { user, features: { music: false }, track: { report: vi.fn() } } as never;
+const reporter = { user, features: {}, track: { report: vi.fn() } } as never;
 const report = (
   input: Partial<CreateReportInput> & { details: Record<string, unknown> },
-  ctx = withMusic
+  ctx = reporter
 ) =>
   createReportHandler({
     input: {
@@ -180,20 +179,6 @@ describe('a song the reporter cannot open', () => {
   it('files without a time, like an image', async () => {
     await report({ id: HIDDEN_SONG, details: { violation: 'Graphic violence' } });
     expect(reportCreate).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('a reporter without the music feature', () => {
-  it('files a song report without a time, like an image report', async () => {
-    await report({ details: { violation: 'Graphic violence' } }, withoutMusic);
-    expect(reportCreate).toHaveBeenCalledTimes(1);
-    expect(filedDetails()).not.toHaveProperty('timestampSec');
-  });
-
-  it('has the song rules with the feature on', async () => {
-    await expect(report({ details: { violation: 'Graphic violence' } })).rejects.toMatchObject({
-      message: 'Say when in the song this happens.',
-    });
   });
 });
 

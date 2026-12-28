@@ -11,6 +11,10 @@ export type SimpleBuzzLimit = {
 
 export const SIMPLE_BUZZ_LIMIT_PERIODS = ['day', 'week', 'month'] as const;
 
+export function isSimpleBuzzLimitPeriod(v: unknown): v is SimpleBuzzLimit['period'] {
+  return (SIMPLE_BUZZ_LIMIT_PERIODS as readonly unknown[]).includes(v);
+}
+
 export const SIMPLE_BUZZ_LIMIT_PERIOD_DAYS: Record<SimpleBuzzLimit['period'], number> = {
   day: 1,
   week: 7,

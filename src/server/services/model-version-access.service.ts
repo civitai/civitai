@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { EntityAccessPermission } from '~/server/common/enums';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 
 /**
@@ -117,6 +117,21 @@ export async function getModelVersionAccessPermissions(
     select: { permissions: true },
   });
   return row?.permissions ?? 0;
+}
+
+/** {@link getModelVersionAccessPermissions} for many versions, on the replica; a version with no row is absent. */
+export async function getModelVersionsAccessPermissions(userId: number, modelVersionIds: number[]) {
+  if (!modelVersionIds.length) return new Map<number, number>();
+  const rows = await dbRead.entityAccess.findMany({
+    where: {
+      accessToId: { in: modelVersionIds },
+      accessToType: 'ModelVersion',
+      accessorId: userId,
+      accessorType: 'User',
+    },
+    select: { accessToId: true, permissions: true },
+  });
+  return new Map(rows.map((row) => [row.accessToId, row.permissions]));
 }
 
 /** {@link giftedPermissions} of a row's `meta` column, for a write that must read the row as it is. */

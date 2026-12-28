@@ -5,7 +5,7 @@ import {
   VerifyBusyError,
   VerifyUnavailableError,
 } from '~/server/services/content-credentials.service';
-import { MixedAuthEndpoint } from '~/server/utils/endpoint-helpers';
+import { MixedAuthEndpoint, sendRestRateLimited } from '~/server/utils/endpoint-helpers';
 import { checkPublicApiRateLimit } from '~/server/utils/public-api-rate-limit';
 import { PayloadTooLarge, readRawBody } from '~/server/utils/raw-body';
 import { restErrorBody, type RestErrorCode } from '~/server/utils/rest-error-envelope';
@@ -40,10 +40,12 @@ export default MixedAuthEndpoint(
         : [checkPublicApiRateLimit({ req, family: 'verify', failOpen: false })]
     );
     const blocked = limits.find((l) => !l.allowed);
-    if (blocked && !blocked.allowed) {
-      res.setHeader('Retry-After', String(blocked.retryAfterSeconds));
-      return fail(res, 429, 'Rate limit exceeded, please retry shortly.', 'TOO_MANY_REQUESTS');
-    }
+    if (blocked && !blocked.allowed)
+      return sendRestRateLimited(
+        res,
+        'Rate limit exceeded, please retry shortly.',
+        blocked.rateLimit
+      );
 
     // Required: without it a body the proxy truncated looks complete, and a cut-off signed file
     // reads as tampered.

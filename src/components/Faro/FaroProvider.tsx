@@ -16,7 +16,7 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { type ClassifiableException, classifyException } from '~/utils/faro/classifyException';
 import { buildRumGeoAttributes } from '~/utils/faro/geoAttributes';
 import { buildRumExperimentAttributes } from '~/utils/faro/experimentFlags';
-import { buildRumPageAttributes } from '~/utils/faro/pageAttributes';
+import { buildRumPageAttributes, type RumDeferredSsr } from '~/utils/faro/pageAttributes';
 import { deepRedact } from '~/utils/faro/redact';
 import { resolveFaroSampling } from '~/utils/faro/traceSampler';
 import { buildResourceTimingInstrumentations } from './ResourceTimingInstrumentation';
@@ -205,7 +205,7 @@ interface InitFaroOptions {
    * no session falls out of a Loki logfmt grouping. See geoAttributes.ts.
    */
   geoAttributes: Record<string, string>;
-  /** Per-document `render_mode` / `viewer` page attributes; see pageAttributes.ts. */
+  /** Per-document `render_mode` / `viewer` / `deferred_ssr` page attributes; see pageAttributes.ts. */
   pageAttributes: Record<string, string>;
 }
 
@@ -374,11 +374,13 @@ export function FaroProvider({
   region,
   shell,
   signedIn,
+  deferredSsr,
 }: {
   region?: string | null;
-  /** The hard load's render mode and viewer, frozen by `_app`; see pageAttributes.ts. */
+  /** The hard load's render mode, viewer and loading shell, frozen by `_app`; see pageAttributes.ts. */
   shell: boolean;
   signedIn: boolean;
+  deferredSsr: RumDeferredSsr;
 }) {
   const features = useFeatureFlags();
   const viewerFlagsReady = useShellReady();
@@ -394,7 +396,7 @@ export function FaroProvider({
           resourceTimingCohort,
           experimentAttributes: buildRumExperimentAttributes(features),
           geoAttributes: buildRumGeoAttributes(region),
-          pageAttributes: buildRumPageAttributes({ shell, signedIn }),
+          pageAttributes: buildRumPageAttributes({ shell, signedIn, deferredSsr }),
         });
         // If a prior transition paused an already-initialised instance, resume it.
         if (faroInitStarted) faro?.unpause?.();

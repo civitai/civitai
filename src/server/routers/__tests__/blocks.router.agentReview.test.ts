@@ -232,6 +232,16 @@ describe('blocks.getAgentReview', () => {
   });
 });
 
+describe('blocks.startAgentReview — moderators only', () => {
+  it('🔴 non-moderator: FORBIDDEN, service NOT reached', async () => {
+    const caller = blocksRouter.createCaller(fakeCtx(normalUser) as never);
+    await expect(caller.startAgentReview({ publishRequestId: PUBREQ })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mockStartAgentReview).not.toHaveBeenCalled();
+  });
+});
+
 describe('blocks.startAgentReview — CONFLICT preservation', () => {
   it('moderator + flags on: reaches the service with the server-derived modUserId', async () => {
     const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);

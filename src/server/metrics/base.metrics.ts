@@ -13,6 +13,9 @@ import { REDIS_SYS_KEYS, sysRedis, withSysReadDeadline } from '~/server/redis/cl
 import { logSysRedisFailOpen } from '~/server/redis/fail-open-log';
 import { addToQueue, checkoutQueue } from '~/server/redis/queues';
 
+/** The queue of ids a metric processor refreshes on its next run, whatever their activity. */
+export const metricUpdateQueue = (name: string) => 'metric-update:' + name.toLowerCase();
+
 const DEFAULT_UPDATE_INTERVAL = 60 * 1000;
 const DEFAULT_RANK_REFRESH_INTERVAL = 60 * 60 * 1000;
 
@@ -84,10 +87,7 @@ export function createMetricProcessor({
       if (!shouldUpdate || !metricUpdateAllowed) return;
 
       // Run update
-      // NOTE: must match the casing used in queueUpdate (name.toLowerCase()) below —
-      // otherwise reader/writer keys diverge (e.g. 'metric-update:Post' vs
-      // 'metric-update:post') and every explicitly-queued update is silently dropped.
-      const queue = await checkoutQueue('metric-update:' + name.toLowerCase());
+      const queue = await checkoutQueue(metricUpdateQueue(name));
       ctx.queue = queue.content;
       ctx.lastUpdate = dayjs(lastUpdate).subtract(2, 'minute').toDate(); // Expand window to allow clickhouse tracker to catch up
       await update(ctx);
@@ -137,7 +137,7 @@ export function createMetricProcessor({
     queueUpdate: async (ids: number | number[]) => {
       if (disabled) return;
       if (!Array.isArray(ids)) ids = [ids];
-      await addToQueue('metric-update:' + name.toLowerCase(), ids);
+      await addToQueue(metricUpdateQueue(name), ids);
     },
     lockTime,
   };

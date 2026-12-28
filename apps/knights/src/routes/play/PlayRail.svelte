@@ -32,10 +32,10 @@
 
   const strip = $derived(watchStrip(daily));
   const shieldLine = $derived(
-    daily.shieldKeptStreak
-      ? 'Kept your streak'
-      : daily.shieldCoversToday
+    daily.shieldCoversToday
       ? 'Covers today'
+      : daily.shieldCovered
+      ? `Kept your streak ${daily.shieldCovered}`
       : `${daily.shields} of ${daily.maxShields}`
   );
   // Gold today ticks to its new value when a landed vote refreshes the page's data, as the header's gold counter does.

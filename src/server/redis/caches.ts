@@ -18,6 +18,8 @@
  * Delete this disable once the caches below are lazy — the rule then guards them.
  */
 import { Prisma } from '@prisma/client';
+import { weightsLockedSql } from '~/server/utils/weights-locked-sql';
+import { linkedTargetListableSql } from '~/server/services/linked-component-sql';
 import type { BaseModelType } from '~/server/common/constants';
 import { CacheTTL } from '~/server/common/constants';
 import type { NsfwLevel } from '~/server/common/enums';
@@ -37,6 +39,13 @@ import { readImageTagsViaKysely } from '~/server/redis/image-tags.reads';
 import { userImageVideoCountQuery } from '~/server/redis/user-image-video-count.sql';
 import { imageResourcesQuery } from '~/server/redis/image-resources.sql';
 import { getDbWithoutLagBatch } from '~/server/db/db-lag-helpers';
+import {
+  hotReads13On,
+  int4Only,
+  runHotRead13,
+  type PrismaRawCall,
+} from '~/server/services/hot-reads-13.reads';
+import { runHotRead14ForIds } from '~/server/services/hot-reads-14.reads';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { REDIS_KEYS, redis, type RedisKeyTemplateCache } from '~/server/redis/client';
 import {
@@ -75,7 +84,6 @@ import {
 } from '~/server/redis/l1-switches';
 import type { UserMultiplierRow, UserMultipliers } from '~/server/redis/user-multipliers';
 import { foldUserMultipliers } from '~/server/redis/user-multipliers';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import {
   publicBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
@@ -352,13 +360,47 @@ export async function lookupProfilePictures(ids: (number | undefined)[], fromWri
   return Object.fromEntries(profilePictures.map((x) => [x.userId, imageForViewer(x, false)]));
 }
 
-const profilePictureRawCache = createCachedObject<ProfileImage>({
-  key: REDIS_KEYS.CACHES.PROFILE_PICTURES,
-  idKey: 'userId',
-  staleWhileRevalidate: false, // To avoid delay in creator seeing their new profile picture
-  lookupFn: (ids, fromWrite) => lookupProfilePictures(ids as (number | undefined)[], fromWrite),
-  ttl: CacheTTL.day,
-});
+/**
+ * `cache`, whose bust, refresh and update also delete the ids' entries under `previousKey`: the key
+ * version an app released before the bump still reads and fills (`REDIS_KEYS.CACHES.*_PREVIOUS`).
+ */
+function clearingPreviousKey<T extends object>(
+  cache: CachedObject<T>,
+  previousKey: string
+): CachedObject<T> {
+  // Best-effort: an entry it misses expires with its TTL.
+  const clearPrevious = async (id: number | number[]) => {
+    const ids = (Array.isArray(id) ? id : [id]).filter(isDefined);
+    if (!ids.length) return;
+    await redis
+      .del(ids.map((x) => `${previousKey}:${x}` as RedisKeyTemplateCache))
+      .catch(() => undefined);
+  };
+  return {
+    ...cache,
+    bust: async (id, options) => {
+      await Promise.all([cache.bust(id, options), clearPrevious(id)]);
+    },
+    refresh: async (id) => {
+      await Promise.all([cache.refresh(id), clearPrevious(id)]);
+    },
+    update: async (id, updater) => {
+      const [updated] = await Promise.all([cache.update(id, updater), clearPrevious(id)]);
+      return updated;
+    },
+  };
+}
+
+const profilePictureRawCache = clearingPreviousKey(
+  createCachedObject<ProfileImage>({
+    key: REDIS_KEYS.CACHES.PROFILE_PICTURES,
+    idKey: 'userId',
+    staleWhileRevalidate: false, // To avoid delay in creator seeing their new profile picture
+    lookupFn: (ids, fromWrite) => lookupProfilePictures(ids as (number | undefined)[], fromWrite),
+    ttl: CacheTTL.day,
+  }),
+  REDIS_KEYS.CACHES.PROFILE_PICTURES_PREVIOUS
+);
 /** Strips on read as well as on fill, so what it serves does not depend on how the entry was filled. */
 export const profilePictureCache = {
   ...profilePictureRawCache,
@@ -369,6 +411,36 @@ export const profilePictureCache = {
     ) as typeof pictures;
   },
 };
+
+/**
+ * The frame lookup behind `cosmeticEntityCaches[entity]`: the non-event cosmetic each of `ids`
+ * wears. Run on the primary through `runHotRead14ForIds`.
+ */
+export function entityCosmeticStatement(entity: CosmeticEntity, ids: number[]) {
+  return Prisma.sql`
+          SELECT uc."cosmeticId", uc."equippedToId", uc."data" as "userData", c."createdById"
+          FROM "UserCosmetic" uc
+          JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
+          WHERE uc."equippedToId" IN (${Prisma.join(ids)})
+            AND uc."equippedToType" = '${Prisma.raw(entity)}'::"CosmeticEntity"
+            AND jsonb_typeof(c.data->'event') IS DISTINCT FROM 'string';
+        `;
+}
+
+/**
+ * The event decoration lookup behind `eventDecorationEntityCaches[entity]`, run like
+ * `entityCosmeticStatement`.
+ */
+export function entityEventDecorationStatement(entity: CosmeticEntity, ids: number[]) {
+  return Prisma.sql`
+          SELECT uc."cosmeticId", uc."equippedToId", uc."userId"
+          FROM "UserCosmetic" uc
+          JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
+          WHERE uc."equippedToId" IN (${Prisma.join(ids)})
+            AND uc."equippedToType" = '${Prisma.raw(entity)}'::"CosmeticEntity"
+            AND jsonb_typeof(c.data->'event') = 'string';
+        `;
+}
 
 type EntityCosmeticLookupRaw = {
   equippedToId: number;
@@ -389,14 +461,12 @@ export const cosmeticEntityCaches = Object.fromEntries(
       // Lookup reads the primary, so the bust window guards no replica read; keep it minimal.
       debounceTime: 1,
       lookupFn: async (ids) => {
-        const entityCosmetics = await dbWrite.$queryRaw<EntityCosmeticLookupRaw[]>`
-          SELECT uc."cosmeticId", uc."equippedToId", uc."data" as "userData", c."createdById"
-          FROM "UserCosmetic" uc
-          JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
-          WHERE uc."equippedToId" IN (${Prisma.join(ids as number[])})
-            AND uc."equippedToType" = '${Prisma.raw(entity)}'::"CosmeticEntity"
-            AND jsonb_typeof(c.data->'event') IS DISTINCT FROM 'string';
-        `;
+        const entityCosmetics = await runHotRead14ForIds<EntityCosmeticLookupRaw>(
+          dbWrite,
+          ids as number[],
+          (askedIds) => entityCosmeticStatement(entity as CosmeticEntity, askedIds),
+          'tag'
+        );
         // Unequip-on-withhold doesn't reach content decorated before it shipped, so filter on read too.
         // Only creator cosmetics can be withheld, so a batch of shop frames costs no extra query.
         const withheld = await getWithheldCosmeticIds(
@@ -464,14 +534,12 @@ export const eventDecorationEntityCaches = Object.fromEntries(
       // Lookup reads the primary, so the bust window guards no replica read; keep it minimal.
       debounceTime: 1,
       lookupFn: async (ids) => {
-        const rows = await dbWrite.$queryRaw<EntityEventDecorationLookupRaw[]>`
-          SELECT uc."cosmeticId", uc."equippedToId", uc."userId"
-          FROM "UserCosmetic" uc
-          JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
-          WHERE uc."equippedToId" IN (${Prisma.join(ids as number[])})
-            AND uc."equippedToType" = '${Prisma.raw(entity)}'::"CosmeticEntity"
-            AND jsonb_typeof(c.data->'event') = 'string';
-        `;
+        const rows = await runHotRead14ForIds<EntityEventDecorationLookupRaw>(
+          dbWrite,
+          ids as number[],
+          (askedIds) => entityEventDecorationStatement(entity as CosmeticEntity, askedIds),
+          'tag'
+        );
         // Past this process's cosmetics2 L1: what this builds is cached for a day, so a copy up to
         // the L1 TTL old would outlive the edit that a refresh of cosmetics2 already put in Redis.
         const cosmetics = await cosmeticCache.fetch([...new Set(rows.map((x) => x.cosmeticId))], {
@@ -754,7 +822,7 @@ type ModelVersionDetails = {
   id: number;
   name: string;
   earlyAccessTimeFrame: number;
-  baseModel: BaseModel;
+  baseModel: string;
   baseModelType: BaseModelType;
   createdAt: Date;
   trainingStatus: string;
@@ -810,6 +878,7 @@ export const dataForModelsCache = createCachedObject<ModelDataCache>({
            AND rr.settings->>'isLinkedComponent' = 'true'
            AND rr.settings->>'componentType' = 'VAE'
            AND EXISTS (SELECT 1 FROM "ModelFile" mf WHERE mf.id = (rr.settings->>'fileId')::int)
+           AND ${linkedTargetListableSql(Prisma.sql`rr."resourceId"`)}
          LIMIT 1) AS "vaeId",
         COALESCE(gc.covered, false) AS covered,
         COALESCE(gc."coveredNext", false) AS "coveredNext"
@@ -819,13 +888,18 @@ export const dataForModelsCache = createCachedObject<ModelDataCache>({
       ORDER BY mv."modelId", mv.index;
     `;
 
+    // Mirrored in apps/feed-go/internal/hydrate/modeldata.go.
     const hashes = await db.$queryRaw<{ modelId: number; hash: string }[]>`
-      SELECT "modelId", hash
-      FROM "ModelHash"
+      SELECT h."modelId", h.hash
+      FROM "ModelHash" h
       WHERE
-        "modelId" IN (${Prisma.join(ids)})
-        AND "hashType" = 'SHA256'
-        AND "fileType" IN ('Model', 'Pruned Model');
+        h."modelId" IN (${Prisma.join(ids)})
+        AND h."hashType" = 'SHA256'
+        AND h."fileType" IN ('Model', 'Pruned Model')
+        AND NOT EXISTS (
+          SELECT 1 FROM "ModelVersion" lv
+          WHERE lv.id = h."modelVersionId" AND ${weightsLockedSql('lv')}
+        );
     `;
 
     const results = versions.reduce((acc, { modelId, ...version }) => {
@@ -848,21 +922,66 @@ export const dataForModelsCache = createCachedObject<ModelDataCache>({
   },
 });
 
-// Factory function to create user content counter caches
+/**
+ * How long a "this user has none" marker lives while USER_CONTENT_COUNT_CACHE_NEGATIVE is on.
+ * Shorter than a count's day on purpose: some 0 → 1 moves have no writer to refresh them (a
+ * bounty whose `startsAt` passes, an `nsfwLevel` set later by the rating job, which moves the sfw
+ * and public variants), and this bounds how long those stay hidden.
+ */
+export const USER_CONTENT_COUNT_NOT_FOUND_TTL = CacheTTL.hour;
+
+/**
+ * Every user content counter's statement, in definition order: what the kysely-hot-reads-14
+ * parity suite runs through both executors.
+ */
+export const userContentCountStatements: {
+  counterName: string;
+  statement: (userIds: number[]) => Prisma.Sql;
+  call: PrismaRawCall;
+  replicaOnly: boolean;
+}[] = [];
+
+// Factory function to create user content counter caches. `negative`: a user with no row (count 0,
+// or no review received) is cached as a notFound marker while USER_CONTENT_COUNT_CACHE_NEGATIVE is
+// on. Every writer that can move such a counter from 0 must refresh() it, which overwrites the
+// marker (a row) or deletes it (still none), or bust() it, which turns the marker into a short
+// uncached window (refreshHasReceivedReviewsForModels); one that does neither stays at 0 up to
+// USER_CONTENT_COUNT_NOT_FOUND_TTL. Ledger: src/server/redis/__tests__/user-content-count-writers.test.ts.
+//
+// `statement` builds the counter's read for a set of user ids. It runs on the primary for a
+// refresh (`fromWrite`) unless `replicaOnly`, else on the replica, through `runHotRead14ForIds`
+// (off: Prisma's `$queryRaw` called as `call`, a tag for the counters written as tagged templates,
+// a `Prisma.Sql` for the others, as before).
 const createUserContentCountCache = <T extends Record<string, any>>(
   counterName: string,
-  queryFn: (userIds: number[], fromWrite?: boolean) => Promise<T[]>
+  statement: (userIds: number[]) => Prisma.Sql,
+  {
+    negative = false,
+    call = 'tag',
+    replicaOnly = false,
+  }: { negative?: boolean; call?: PrismaRawCall; replicaOnly?: boolean } = {}
 ) => {
+  userContentCountStatements.push({ counterName, statement, call, replicaOnly });
   return createCachedObject<T>({
     key: `${REDIS_KEYS.CACHES.OVERVIEW_USERS}:${counterName}`,
     idKey: 'id',
     ttl: CacheTTL.day,
-    cacheNotFound: false,
+    // A function: switchable at runtime, and while it answers false (or throws) no marker is
+    // written and any marker found is treated as a miss (@civitai/redis cached-array).
+    cacheNotFound: negative
+      ? () => isFlipt(FLIPT_FEATURE_FLAGS.USER_CONTENT_COUNT_CACHE_NEGATIVE)
+      : false,
+    notFoundTtl: negative ? USER_CONTENT_COUNT_NOT_FOUND_TTL : undefined,
     lookupFn: async (ids, fromWrite) => {
       const goodIds = ids.filter(isDefined);
       if (!goodIds.length) return {};
 
-      const results = await queryFn(goodIds, fromWrite);
+      const results = await runHotRead14ForIds<T>(
+        fromWrite && !replicaOnly ? dbWrite : dbRead,
+        goodIds,
+        statement,
+        call
+      );
       return Object.fromEntries(results.map((x) => [x.id, x]));
     },
   });
@@ -872,7 +991,7 @@ const createUserContentCountCache = <T extends Record<string, any>>(
 type UserModelCount = { id: number; modelCount: number };
 const userModelCountAllCache = createUserContentCountCache<UserModelCount>(
   'modelCount',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "modelCount"
@@ -886,7 +1005,7 @@ const userModelCountAllCache = createUserContentCountCache<UserModelCount>(
 );
 export const userModelCountSfwCache = createUserContentCountCache<UserModelCount>(
   'modelCount:sfw',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "modelCount"
@@ -901,7 +1020,7 @@ export const userModelCountSfwCache = createUserContentCountCache<UserModelCount
 );
 export const userModelCountPublicCache = createUserContentCountCache<UserModelCount>(
   'modelCount:public',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "modelCount"
@@ -930,7 +1049,7 @@ export const userModelCountCache = {
 type UserPostCount = { id: number; postCount: number };
 export const userPostCountCache = createUserContentCountCache<UserPostCount>(
   'postCount',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "postCount"
@@ -944,7 +1063,7 @@ export const userPostCountCache = createUserContentCountCache<UserPostCount>(
 );
 export const userPostCountSfwCache = createUserContentCountCache<UserPostCount>(
   'postCount:sfw',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "postCount"
@@ -959,7 +1078,7 @@ export const userPostCountSfwCache = createUserContentCountCache<UserPostCount>(
 );
 export const userPostCountPublicCache = createUserContentCountCache<UserPostCount>(
   'postCount:public',
-  async (userIds) => dbRead.$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "postCount"
@@ -970,13 +1089,14 @@ export const userPostCountPublicCache = createUserContentCountCache<UserPostCoun
       AND availability != 'Private'
       AND ("nsfwLevel" & ${publicBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
-  `
+  `,
+  { replicaOnly: true }
 );
 
 type UserModel3DCount = { id: number; model3dCount: number };
 export const userModel3DCountCache = createUserContentCountCache<UserModel3DCount>(
   'model3dCount',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "model3dCount"
@@ -986,11 +1106,12 @@ export const userModel3DCountCache = createUserContentCountCache<UserModel3DCoun
       AND "deletedAt" IS NULL
       AND availability != 'Private'
     GROUP BY "userId"
-  `
+  `,
+  { negative: true }
 );
 export const userModel3DCountSfwCache = createUserContentCountCache<UserModel3DCount>(
   'model3dCount:sfw',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "model3dCount"
@@ -1001,11 +1122,12 @@ export const userModel3DCountSfwCache = createUserContentCountCache<UserModel3DC
       AND availability != 'Private'
       AND ("nsfwLevel" & ${sfwBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
-  `
+  `,
+  { negative: true }
 );
 export const userModel3DCountPublicCache = createUserContentCountCache<UserModel3DCount>(
   'model3dCount:public',
-  async (userIds) => dbRead.$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "model3dCount"
@@ -1016,7 +1138,8 @@ export const userModel3DCountPublicCache = createUserContentCountCache<UserModel
       AND availability != 'Private'
       AND ("nsfwLevel" & ${publicBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
-  `
+  `,
+  { negative: true }
 );
 
 type UserImageVideoCount = {
@@ -1028,22 +1151,18 @@ type UserImageVideoCount = {
 };
 export const userImageVideoCountCache = createUserContentCountCache<UserImageVideoCount>(
   'imageVideoCount',
-  async (userIds, fromWrite) =>
-    (fromWrite ? dbWrite : dbRead).$queryRaw(userImageVideoCountQuery(userIds))
+  (userIds) => userImageVideoCountQuery(userIds),
+  { call: 'sql' }
 );
 export const userImageVideoCountSfwCache = createUserContentCountCache<UserImageVideoCount>(
   'imageVideoCount:sfw',
-  async (userIds, fromWrite) =>
-    (fromWrite ? dbWrite : dbRead).$queryRaw(
-      userImageVideoCountQuery(userIds, sfwBrowsingLevelsFlag)
-    )
+  (userIds) => userImageVideoCountQuery(userIds, sfwBrowsingLevelsFlag),
+  { call: 'sql' }
 );
 export const userImageVideoCountPublicCache = createUserContentCountCache<UserImageVideoCount>(
   'imageVideoCount:public',
-  async (userIds, fromWrite) =>
-    (fromWrite ? dbWrite : dbRead).$queryRaw(
-      userImageVideoCountQuery(userIds, publicBrowsingLevelsFlag)
-    )
+  (userIds) => userImageVideoCountQuery(userIds, publicBrowsingLevelsFlag),
+  { call: 'sql' }
 );
 
 const userImageVideoCountVariants = [
@@ -1079,7 +1198,7 @@ export const userImageVideoCountCaches = {
 type UserArticleCount = { id: number; articleCount: number };
 export const userArticleCountCache = createUserContentCountCache<UserArticleCount>(
   'articleCount',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "articleCount"
@@ -1094,7 +1213,7 @@ export const userArticleCountCache = createUserContentCountCache<UserArticleCoun
 );
 export const userArticleCountSfwCache = createUserContentCountCache<UserArticleCount>(
   'articleCount:sfw',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "articleCount"
@@ -1110,7 +1229,7 @@ export const userArticleCountSfwCache = createUserContentCountCache<UserArticleC
 );
 export const userArticleCountPublicCache = createUserContentCountCache<UserArticleCount>(
   'articleCount:public',
-  async (userIds) => dbRead.$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "articleCount"
@@ -1122,13 +1241,14 @@ export const userArticleCountPublicCache = createUserContentCountCache<UserArtic
       AND status = 'Published'::"ArticleStatus"
       AND ("nsfwLevel" & ${publicBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
-  `
+  `,
+  { replicaOnly: true }
 );
 
 type UserBountyCount = { id: number; bountyCount: number };
-export const userBountyCountCache = createUserContentCountCache<UserBountyCount>(
+const userBountyCountAllCache = createUserContentCountCache<UserBountyCount>(
   'bountyCount',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "bountyCount"
@@ -1137,11 +1257,12 @@ export const userBountyCountCache = createUserContentCountCache<UserBountyCount>
       AND "startsAt" <= NOW()
       AND availability != 'Private'
     GROUP BY "userId"
-  `
+  `,
+  { negative: true }
 );
 export const userBountyCountSfwCache = createUserContentCountCache<UserBountyCount>(
   'bountyCount:sfw',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "bountyCount"
@@ -1151,11 +1272,12 @@ export const userBountyCountSfwCache = createUserContentCountCache<UserBountyCou
       AND availability != 'Private'
       AND ("nsfwLevel" & ${sfwBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
-  `
+  `,
+  { negative: true }
 );
 export const userBountyCountPublicCache = createUserContentCountCache<UserBountyCount>(
   'bountyCount:public',
-  async (userIds) => dbRead.$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "bountyCount"
@@ -1165,26 +1287,42 @@ export const userBountyCountPublicCache = createUserContentCountCache<UserBounty
       AND availability != 'Private'
       AND ("nsfwLevel" & ${publicBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
-  `
+  `,
+  { negative: true }
 );
+
+// Creating, editing or refunding a bounty can move the sfw/public counts as well as 'all' (and,
+// with USER_CONTENT_COUNT_CACHE_NEGATIVE on, take any of them off a cached 0), so every
+// bounty-count refresh covers all three variants, as userModelCountCache does for models.
+export const userBountyCountCache = {
+  ...userBountyCountAllCache,
+  refresh: async (userIds: number | number[]) => {
+    await Promise.all([
+      userBountyCountAllCache.refresh(userIds),
+      userBountyCountSfwCache.refresh(userIds),
+      userBountyCountPublicCache.refresh(userIds),
+    ]);
+  },
+};
 
 type UserBountyEntryCount = { id: number; bountyEntryCount: number };
 export const userBountyEntryCountCache = createUserContentCountCache<UserBountyEntryCount>(
   'bountyEntryCount',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "bountyEntryCount"
     FROM "BountyEntry"
     WHERE "userId" IN (${Prisma.join(userIds)})
     GROUP BY "userId"
-  `
+  `,
+  { negative: true }
 );
 
 type UserCollectionCount = { id: number; collectionCount: number };
-export const userCollectionCountCache = createUserContentCountCache<UserCollectionCount>(
+const userCollectionCountAllCache = createUserContentCountCache<UserCollectionCount>(
   'collectionCount',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "collectionCount"
@@ -1192,13 +1330,13 @@ export const userCollectionCountCache = createUserContentCountCache<UserCollecti
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
-      AND "type" IS DISTINCT FROM 'Music'
+      AND "mode" IS DISTINCT FROM 'Folder'
     GROUP BY "userId"
   `
 );
 export const userCollectionCountSfwCache = createUserContentCountCache<UserCollectionCount>(
   'collectionCount:sfw',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "collectionCount"
@@ -1206,14 +1344,14 @@ export const userCollectionCountSfwCache = createUserContentCountCache<UserColle
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
-      AND "type" IS DISTINCT FROM 'Music'
+      AND "mode" IS DISTINCT FROM 'Folder'
       AND ("nsfwLevel" & ${sfwBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
   `
 );
 export const userCollectionCountPublicCache = createUserContentCountCache<UserCollectionCount>(
   'collectionCount:public',
-  async (userIds) => dbRead.$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       "userId" as id,
       COUNT(*)::INT as "collectionCount"
@@ -1221,16 +1359,59 @@ export const userCollectionCountPublicCache = createUserContentCountCache<UserCo
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
-      AND "type" IS DISTINCT FROM 'Music'
+      AND "mode" IS DISTINCT FROM 'Folder'
       AND ("nsfwLevel" & ${publicBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
-  `
+  `,
+  { replicaOnly: true }
+);
+
+// A privacy or mode change can move a collection in or out of the sfw/public counts, so every
+// collection-count refresh covers all three variants.
+export const userCollectionCountCache = {
+  ...userCollectionCountAllCache,
+  refresh: async (userIds: number | number[]) => {
+    await Promise.all([
+      userCollectionCountAllCache.refresh(userIds),
+      userCollectionCountSfwCache.refresh(userIds),
+      userCollectionCountPublicCache.refresh(userIds),
+    ]);
+  },
+};
+
+// Folders are collections, but the Collections tab lists none, so they get their own count. Keep
+// this in step with what getProfileFolders (profile-folders.service.ts) lists for a visitor: Public
+// and not hidden in a row. No cap needed: createFolder refuses past profileFolderLimits.folders.
+type UserFolderCount = { id: number; folderCount: number };
+export const userFolderCountCache = createUserContentCountCache<UserFolderCount>(
+  'folderCount',
+  (userIds) => Prisma.sql`
+    SELECT
+      c."userId" as id,
+      COUNT(*)::INT as "folderCount"
+    FROM "Collection" c
+    WHERE c."userId" IN (${Prisma.join(userIds)})
+      AND c."mode" = 'Folder'
+      AND c."read" = 'Public'
+      AND NOT EXISTS (
+        SELECT 1
+        FROM "UserProfile" up,
+          jsonb_array_elements(COALESCE(up."folderRows", '[]'::jsonb)) r,
+          jsonb_array_elements(COALESCE(r->'folders', '[]'::jsonb)) f
+        WHERE up."userId" = c."userId"
+          AND (f->>'id')::INT = c.id
+          AND (f->>'hidden')::BOOLEAN
+      )
+    GROUP BY c."userId"
+  `,
+  // Most profiles have no folders; every folder write refreshes this.
+  { negative: true }
 );
 
 type UserComicCount = { id: number; comicCount: number };
-export const userComicCountCache = createUserContentCountCache<UserComicCount>(
+const userComicCountAllCache = createUserContentCountCache<UserComicCount>(
   'comicCount',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       p."userId" as id,
       COUNT(DISTINCT p.id)::INT as "comicCount"
@@ -1243,11 +1424,12 @@ export const userComicCountCache = createUserContentCountCache<UserComicCount>(
           AND c."status" = 'Published'
       )
     GROUP BY p."userId"
-  `
+  `,
+  { negative: true }
 );
 export const userComicCountSfwCache = createUserContentCountCache<UserComicCount>(
   'comicCount:sfw',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       p."userId" as id,
       COUNT(DISTINCT p.id)::INT as "comicCount"
@@ -1261,11 +1443,12 @@ export const userComicCountSfwCache = createUserContentCountCache<UserComicCount
           AND c."status" = 'Published'
       )
     GROUP BY p."userId"
-  `
+  `,
+  { negative: true }
 );
 export const userComicCountPublicCache = createUserContentCountCache<UserComicCount>(
   'comicCount:public',
-  async (userIds) => dbRead.$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT
       p."userId" as id,
       COUNT(DISTINCT p.id)::INT as "comicCount"
@@ -1279,13 +1462,43 @@ export const userComicCountPublicCache = createUserContentCountCache<UserComicCo
           AND c."status" = 'Published'
       )
     GROUP BY p."userId"
-  `
+  `,
+  { negative: true }
 );
+
+// Every comic-count refresh covers all three variants, as userModelCountCache does for models.
+export const userComicCountCache = {
+  ...userComicCountAllCache,
+  refresh: async (userIds: number | number[]) => {
+    await Promise.all([
+      userComicCountAllCache.refresh(userIds),
+      userComicCountSfwCache.refresh(userIds),
+      userComicCountPublicCache.refresh(userIds),
+    ]);
+  },
+};
+
+/**
+ * All three comic-count variants, for the users who own `projectIds`. Called when a chapter goes
+ * live: a project counts once it has a Published chapter, so a first publish moves the count off 0
+ * (a cached marker while USER_CONTENT_COUNT_CACHE_NEGATIVE is on).
+ */
+export async function refreshUserComicCountsForProjects(projectIds: number[]) {
+  if (!projectIds.length) return;
+  // primary: read right after the publish write; a lagging replica can miss a just-created project and skip the refresh.
+  const owners = await dbWrite.comicProject.findMany({
+    where: { id: { in: projectIds } },
+    select: { userId: true },
+  });
+  const userIds = [...new Set(owners.map((x) => x.userId))];
+  if (!userIds.length) return;
+  await userComicCountCache.refresh(userIds);
+}
 
 type UserHasReceivedReviews = { id: number; hasReceivedReviews: boolean };
 export const userHasReceivedReviewsCache = createUserContentCountCache<UserHasReceivedReviews>(
   'hasReceivedReviews',
-  async (userIds, fromWrite) => (fromWrite ? dbWrite : dbRead).$queryRaw`
+  (userIds) => Prisma.sql`
     SELECT DISTINCT
       m."userId" as id,
       true as "hasReceivedReviews"
@@ -1294,13 +1507,35 @@ export const userHasReceivedReviewsCache = createUserContentCountCache<UserHasRe
     WHERE m."userId" IN (${Prisma.join(userIds)})
       AND r."userId" != m."userId"
       AND ${Prisma.raw(visibleReviewSql('r'))}
-  `
+  `,
+  { negative: true }
 );
 
 /** For the model owners of reviews that were just released or hidden again. */
 export async function refreshHasReceivedReviews(reviews: { modelOwnerId: number }[]) {
   const ownerIds = [...new Set(reviews.map((review) => review.modelOwnerId))];
   if (ownerIds.length) await userHasReceivedReviewsCache.refresh(ownerIds);
+}
+
+/**
+ * For the owners of `modelIds`, after a review is written straight to one of their models (not
+ * from a post, whose release refreshes through refreshHasReceivedReviews): a first review moves
+ * the owner off "none received" (a cached marker while USER_CONTENT_COUNT_CACHE_NEGATIVE is on).
+ *
+ * Only while that switch is on, and a bust, not a refresh: this runs on every like, and a refresh
+ * re-reads all the owner's reviews on the primary.
+ */
+export async function refreshHasReceivedReviewsForModels(modelIds: number[]) {
+  const ids = [...new Set(modelIds)];
+  if (!ids.length) return;
+  if (!(await isFlipt(FLIPT_FEATURE_FLAGS.USER_CONTENT_COUNT_CACHE_NEGATIVE))) return;
+  // primary: read right after the review write; a lagging replica can miss a just-created model and skip the refresh.
+  const models = await dbWrite.model.findMany({
+    where: { id: { in: ids } },
+    select: { userId: true },
+  });
+  const ownerIds = [...new Set(models.map((model) => model.userId))];
+  if (ownerIds.length) await userHasReceivedReviewsCache.bust(ownerIds);
 }
 
 type UserContentOverview = {
@@ -1315,6 +1550,7 @@ type UserContentOverview = {
   bountyEntryCount: number;
   hasReceivedReviews: boolean;
   collectionCount: number;
+  folderCount: number;
   comicCount: number;
   model3dCount: number;
 };
@@ -1328,6 +1564,7 @@ function mergeOverviewResults(
   bountyCounts: Record<string, UserBountyCount>,
   bountyEntryCounts: Record<string, UserBountyEntryCount>,
   collectionCounts: Record<string, UserCollectionCount>,
+  folderCounts: Record<string, UserFolderCount>,
   reviewFlags: Record<string, UserHasReceivedReviews>,
   comicCounts: Record<string, UserComicCount>,
   model3dCounts: Record<string, UserModel3DCount>
@@ -1346,6 +1583,7 @@ function mergeOverviewResults(
         bountyCount: bountyCounts[id]?.bountyCount ?? 0,
         bountyEntryCount: bountyEntryCounts[id]?.bountyEntryCount ?? 0,
         collectionCount: collectionCounts[id]?.collectionCount ?? 0,
+        folderCount: folderCounts[id]?.folderCount ?? 0,
         comicCount: comicCounts[id]?.comicCount ?? 0,
         hasReceivedReviews: reviewFlags[id]?.hasReceivedReviews ?? false,
         model3dCount: model3dCounts[id]?.model3dCount ?? 0,
@@ -1368,6 +1606,7 @@ export const getUserContentOverview = async (
     bountyCounts,
     bountyEntryCounts,
     collectionCounts,
+    folderCounts,
     reviewFlags,
     comicCounts,
     model3dCounts,
@@ -1379,6 +1618,7 @@ export const getUserContentOverview = async (
     userBountyCountCache.fetch(ids),
     userBountyEntryCountCache.fetch(ids),
     userCollectionCountCache.fetch(ids),
+    userFolderCountCache.fetch(ids), // not NSFW-filtered, as the Folders tab lists
     userHasReceivedReviewsCache.fetch(ids),
     userComicCountCache.fetch(ids),
     userModel3DCountCache.fetch(ids),
@@ -1393,6 +1633,7 @@ export const getUserContentOverview = async (
     bountyCounts,
     bountyEntryCounts,
     collectionCounts,
+    folderCounts,
     reviewFlags,
     comicCounts,
     model3dCounts
@@ -1413,6 +1654,7 @@ export const getUserContentOverviewSfw = async (
     bountyCounts,
     bountyEntryCounts,
     collectionCounts,
+    folderCounts,
     reviewFlags,
     comicCounts,
     model3dCounts,
@@ -1424,6 +1666,7 @@ export const getUserContentOverviewSfw = async (
     userBountyCountSfwCache.fetch(ids),
     userBountyEntryCountCache.fetch(ids), // no nsfwLevel on BountyEntry
     userCollectionCountSfwCache.fetch(ids),
+    userFolderCountCache.fetch(ids), // not NSFW-filtered, as the Folders tab lists
     userHasReceivedReviewsCache.fetch(ids), // not NSFW-filtered
     userComicCountSfwCache.fetch(ids),
     userModel3DCountSfwCache.fetch(ids),
@@ -1438,6 +1681,7 @@ export const getUserContentOverviewSfw = async (
     bountyCounts,
     bountyEntryCounts,
     collectionCounts,
+    folderCounts,
     reviewFlags,
     comicCounts,
     model3dCounts
@@ -1458,6 +1702,7 @@ export const getUserContentOverviewPublic = async (
     bountyCounts,
     bountyEntryCounts,
     collectionCounts,
+    folderCounts,
     reviewFlags,
     comicCounts,
     model3dCounts,
@@ -1469,6 +1714,7 @@ export const getUserContentOverviewPublic = async (
     userBountyCountPublicCache.fetch(ids),
     userBountyEntryCountCache.fetch(ids), // no nsfwLevel on BountyEntry
     userCollectionCountPublicCache.fetch(ids),
+    userFolderCountCache.fetch(ids), // not NSFW-filtered, as the Folders tab lists
     userHasReceivedReviewsCache.fetch(ids), // not NSFW-filtered
     userComicCountPublicCache.fetch(ids),
     userModel3DCountPublicCache.fetch(ids),
@@ -1483,6 +1729,7 @@ export const getUserContentOverviewPublic = async (
     bountyCounts,
     bountyEntryCounts,
     collectionCounts,
+    folderCounts,
     reviewFlags,
     comicCounts,
     model3dCounts
@@ -1506,17 +1753,12 @@ export const userContentOverviewCache = {
       userArticleCountCache.refresh(ids),
       userArticleCountSfwCache.refresh(ids),
       userArticleCountPublicCache.refresh(ids),
-      userBountyCountCache.refresh(ids),
-      userBountyCountSfwCache.refresh(ids),
-      userBountyCountPublicCache.refresh(ids),
+      userBountyCountCache.refresh(ids), // all three variants
       userBountyEntryCountCache.refresh(ids),
-      userCollectionCountCache.refresh(ids),
-      userCollectionCountSfwCache.refresh(ids),
-      userCollectionCountPublicCache.refresh(ids),
+      userCollectionCountCache.refresh(ids), // all three variants
+      userFolderCountCache.refresh(ids),
       userHasReceivedReviewsCache.refresh(ids),
-      userComicCountCache.refresh(ids),
-      userComicCountSfwCache.refresh(ids),
-      userComicCountPublicCache.refresh(ids),
+      userComicCountCache.refresh(ids), // all three variants
       userModel3DCountCache.refresh(ids),
       userModel3DCountSfwCache.refresh(ids),
       userModel3DCountPublicCache.refresh(ids),
@@ -2023,7 +2265,7 @@ export type ImageResourceCacheItem = {
   modelName: string;
   modelType: string;
   versionName: string;
-  baseModel: BaseModel;
+  baseModel: string;
   poi: boolean;
   minor: boolean;
 };
@@ -2032,6 +2274,21 @@ type ImageResourcesCacheItem = {
   imageId: number;
   resources: ImageResourceCacheItem[];
 };
+
+/**
+ * imageResourcesCache's lookup rows (`imageResourcesQuery`) on `db`. `kysely-hot-reads-13` decides
+ * the executor; ids past int4 name no image, so they are left out on that path, as Prisma matched
+ * none of them.
+ */
+export async function readImageResourceRows(
+  db: typeof dbRead | typeof dbWrite,
+  imageIds: number[]
+): Promise<ImageResourceCacheItem[]> {
+  const kyselyOn = hotReads13On();
+  const askedIds = kyselyOn ? int4Only(imageIds) : imageIds;
+  if (askedIds.length === 0) return [];
+  return runHotRead13<ImageResourceCacheItem>(db, imageResourcesQuery(askedIds), kyselyOn, 'sql');
+}
 
 export const imageResourcesCache = createCachedObject<ImageResourcesCacheItem>({
   key: REDIS_KEYS.CACHES.IMAGE_RESOURCES,
@@ -2064,7 +2321,7 @@ export const imageResourcesCache = createCachedObject<ImageResourcesCacheItem>({
     const db = forceWrite ? dbWrite : await getDbWithoutLagBatch('imageResource', imageIds);
     // Ordered by image then model version: the grouping below keeps row order, and that order is
     // the cached order (`modelVersionIds`, and the first Checkpoint's `baseModel`).
-    const resources = await db.$queryRaw<ImageResourceCacheItem[]>(imageResourcesQuery(imageIds));
+    const resources = await readImageResourceRows(db, imageIds);
 
     // Group resources by imageId
     const grouped = resources.reduce((acc, resource) => {
@@ -2081,7 +2338,7 @@ export const imageResourcesCache = createCachedObject<ImageResourcesCacheItem>({
 /** Helper to get the baseModel for an image (from checkpoint resources) */
 export function getBaseModelFromResources(
   resources: ImageResourceCacheItem[] | undefined
-): BaseModel | null {
+): string | null {
   if (!resources) return null;
   const checkpoint = resources.find((r) => r.modelType === 'Checkpoint');
   return checkpoint?.baseModel ?? null;

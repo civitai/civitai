@@ -954,17 +954,11 @@ const chatToolChoiceSchema = z.union([
  * it. `name` and `images` are still rejected, and `images` deliberately so — see
  * the `modalities` note below.
  *
- * 🔴 `content` IS A PLAIN STRING, and that is measured rather than read off the
- * generated type. `UserMessage.content` is typed `Array<ChatCompletionContentPart>`
- * in `@civitai/orchestration-client`, but the orchestrator accepts a bare string and converts
- * it to a single text part — its own doc string on that field says so ("can be a
- * simple string or array of content parts"), and a live submit with string
- * content returned HTTP 200 and polled to `succeeded`. A string is also the only
- * shape this entry WANTS: `ChatCompletionContentPart` carries `imageUrl`, which
- * would put an arbitrary remote URL the orchestrator FETCHES onto the wire from
- * an untrusted iframe — the SSRF primitive `convert-image` bounds with
- * `civitaiHostedImageUrlSchema`. Not exposing the part array avoids the question
- * entirely.
+ * 🔴 `content` IS A PLAIN STRING. `UserMessage.content` also accepts
+ * `ChatCompletionContentPart[]`, but those parts carry `imageUrl`, which would
+ * put an arbitrary remote URL the orchestrator FETCHES onto the wire from an
+ * untrusted iframe — the SSRF primitive `convert-image` bounds with
+ * `civitaiHostedImageUrlSchema`. Do not expose the part array.
  *
  * 🔴 THE ASSISTANT MEMBER IS THE ONE WITH A REFINEMENT, AND IT IS NOT
  * COSMETIC. Both its fields are optional individually — a replayed assistant
@@ -1258,42 +1252,27 @@ export type ChatCompletionStepParams = z.infer<typeof chatCompletionParamsSchema
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * `ChatCompletionInput` with its two TOOL fields corrected.
+ * `ChatCompletionInput` with its two TOOL fields narrowed.
  *
- * 🔴 THE GENERATED TYPES CANNOT EXPRESS A TOOL CALL, AND THAT IS A GENERATOR
- * ARTIFACT RATHER THAN A CONTRACT. Read off `@civitai/orchestration-client`'s `types.gen.d.ts`
- * at the version this repo pins:
- *
- *     ChatCompletionInput.tool_choice?: null;
- *     ChatCompletionTool.parameters?:   null;
- *     ChatCompletionFunction.parameters?: null;
- *
- * All three are `null` — not `unknown`, not a schema type. The C# side holds
- * them as free-form JSON, and the OpenAPI generator emits an untyped
- * schema-less field as `null`. Their own doc comments contradict the types they
- * carry: `tool_choice`'s says it "Can be \"auto\", \"none\", \"required\", or an
- * object specifying a particular function", and `ChatCompletionTool.parameters`
- * is documented as "Server-tool parameters for providers such as OpenRouter".
- *
- * So the generated type says a tool call is impossible while the generated DOC
- * says how to make one, and the wire accepts it — a real submit carrying a
- * `tools` array and a tool choice was accepted, echoed back in the
- * orchestrator's normalised input, and priced (its tool-definition token
- * estimator is a first-class part of its cost path).
+ * 🔴 THE GENERATED TYPES LEAVE A TOOL CALL UNCHECKED. `tool_choice` and the
+ * `parameters` of `ChatCompletionTool`/`ChatCompletionFunction` are `unknown`
+ * (the C# side holds them as free-form JSON), so they accept any value. Their
+ * doc comments give the real shapes: `tool_choice` "Can be \"auto\", \"none\",
+ * \"required\", or an object specifying a particular function". A real submit
+ * carrying a `tools` array and a tool choice was accepted, echoed back in the
+ * orchestrator's normalised input, and priced.
  *
  * 🔴 WHY A NARROW INTERSECTION AND NOT A CAST. `buildChatCompletionInput`'s
  * declared return type is the anchor that makes every field NAME load-bearing —
  * a rename on the orchestrator's input contract is a build failure here rather
  * than a request the orchestrator silently ignores. An `as ChatCompletionInput`
  * would throw that away for the whole object to fix two fields. `Omit`-ing
- * exactly the two lossy fields and re-declaring them keeps `model`, `messages`,
- * `maxTokens` and `temperature` anchored, and records IN THE TYPE which two
- * fields this repo is not able to check against the generator.
+ * exactly those two fields and re-declaring them keeps `model`, `messages`,
+ * `maxTokens` and `temperature` anchored, and checks the tool fields here even
+ * though the generator does not.
  *
- * 🔴 IF THE GENERATOR IS EVER FIXED, DELETE THIS. Once `tool_choice` and
- * `parameters` carry real types upstream, the `Omit` starts hiding a contract
- * this file could otherwise be checked against — at which point it is no longer
- * a workaround, it is the thing it was written to avoid.
+ * 🔴 ONCE UPSTREAM GIVES THESE REAL TYPES, DELETE THIS: the `Omit` would then
+ * hide a contract this file could be checked against.
  */
 type ChatCompletionToolChoiceWire =
   | 'auto'
@@ -1315,11 +1294,7 @@ type ChatCompletionInputWithTools = Omit<ChatCompletionInput, 'tools' | 'tool_ch
  *
  * Declaring the return type is what makes the field NAMES load-bearing: a
  * renamed or retyped field on the orchestrator's own input contract is a build
- * failure here rather than a request the orchestrator ignores. `messages` is
- * anchored to `ChatCompletionInput`'s own `Array<ChatCompletionMessage>` (the
- * `{ role: string }` base) rather than to `UserMessage`, because that alias's
- * `content: Array<ChatCompletionContentPart>` contradicts the measured wire
- * behaviour — see `chatMessageSchema`.
+ * failure here rather than a request the orchestrator ignores.
  *
  * 🔴 THE WIRE NAME IS `tool_choice`, SNAKE-CASED, WHILE THE PARAM IS
  * `toolChoice`. That asymmetry is deliberate and is read off the generated type,

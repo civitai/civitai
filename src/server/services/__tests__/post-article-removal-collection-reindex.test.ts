@@ -21,7 +21,6 @@ const { mockCollectionsQueueUpdate, mockQueueImageSearchIndexUpdate, mockArticle
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageService>()),
   queueImageSearchIndexUpdate: mockQueueImageSearchIndexUpdate,
-  invalidateManyImageExistence: vi.fn(),
   deleteImageFromS3: vi.fn(),
 }));
 

@@ -1,4 +1,6 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 
 const { mockCreateModelFileScanRequest, mockModelFileScanSubmissionError, mockLimitConcurrency } =
   vi.hoisted(() => {
@@ -33,6 +35,11 @@ vi.mock('~/server/services/orchestrator/orchestrator.service', () => ({
   ModelFileScanSubmissionError: mockModelFileScanSubmissionError,
 }));
 
+// The batch selection runs as real SQL against PGlite; Prisma, which only shapes the picked rows,
+// is mocked.
+const holder = vi.hoisted(() => ({ pg: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => ({ kyselyWrite: pgliteKysely(() => holder.pg) }));
+
 vi.mock('~/server/utils/concurrency-helpers', () => ({
   limitConcurrency: mockLimitConcurrency,
 }));
@@ -66,7 +73,28 @@ async function runJob<T extends { run: (ctx: any) => { result: Promise<unknown> 
   return await job.run(ctx).result;
 }
 
-beforeEach(() => {
+/** Makes `rows` the run's batch: due in the database, and what the shaping query returns. */
+async function pending<T extends { id: number }>(rows: T[]) {
+  for (const { id } of rows)
+    await holder.pg.query('INSERT INTO "ModelFile" (id) VALUES ($1)', [id]);
+  mockDbWrite.modelFile.findMany.mockResolvedValue(rows);
+}
+
+beforeAll(async () => {
+  holder.pg = await PGlite.create();
+  await holder.pg.exec(`
+    CREATE TYPE "ScanResultCode" AS ENUM ('Pending', 'Success', 'Danger', 'Error');
+    CREATE TABLE "ModelFile" (
+      id int PRIMARY KEY, type text NOT NULL DEFAULT 'Model',
+      "virusScanResult" "ScanResultCode" NOT NULL DEFAULT 'Pending', "exists" boolean,
+      "scanRequestedAt" timestamp(3), "rawScanResult" jsonb
+    );
+  `);
+}, 60_000);
+afterAll(() => holder.pg?.close());
+
+beforeEach(async () => {
+  await holder.pg.exec('TRUNCATE "ModelFile"');
   vi.useFakeTimers();
   vi.setSystemTime(FIXED_NOW);
   // Reset call records but keep mockResolvedValue defaults set above.
@@ -84,7 +112,7 @@ afterEach(() => {
 
 describe('scanFilesFallbackJob', () => {
   it('returns submitted=0 with no DB writes when no pending files', async () => {
-    mockDbWrite.modelFile.findMany.mockResolvedValue([]);
+    await pending([]);
 
     const result = await runJob(scanFilesFallbackJob);
 
@@ -94,7 +122,7 @@ describe('scanFilesFallbackJob', () => {
   });
 
   it('marks the batch as scanRequestedAt=now upfront before per-file submission', async () => {
-    mockDbWrite.modelFile.findMany.mockResolvedValue([
+    await pending([
       {
         id: 1,
         modelVersion: { id: 10, baseModel: 'SD 1.5', model: { id: 100, type: 'Checkpoint' } },
@@ -115,7 +143,7 @@ describe('scanFilesFallbackJob', () => {
   });
 
   it('calls createModelFileScanRequest per file at normal priority and counts submitted', async () => {
-    mockDbWrite.modelFile.findMany.mockResolvedValue([
+    await pending([
       {
         id: 1,
         modelVersion: { id: 10, baseModel: 'SD 1.5', model: { id: 100, type: 'Checkpoint' } },
@@ -137,7 +165,7 @@ describe('scanFilesFallbackJob', () => {
   });
 
   it('backs off files with a null modelVersion (soft-deleted) instead of resetting them', async () => {
-    mockDbWrite.modelFile.findMany.mockResolvedValue([{ id: 99, modelVersion: null }]);
+    await pending([{ id: 99, modelVersion: null }]);
 
     const result = await runJob(scanFilesFallbackJob);
 
@@ -156,7 +184,7 @@ describe('scanFilesFallbackJob', () => {
   });
 
   it('on submission failure, backs off scanRequestedAt', async () => {
-    mockDbWrite.modelFile.findMany.mockResolvedValue([
+    await pending([
       {
         id: 5,
         modelVersion: { id: 50, baseModel: 'SD 1.5', model: { id: 500, type: 'Checkpoint' } },
@@ -174,7 +202,7 @@ describe('scanFilesFallbackJob', () => {
   });
 
   it('on ModelFileScanSubmissionError code=not-found, tombstones via exists=false (no scanRequestedAt reset)', async () => {
-    mockDbWrite.modelFile.findMany.mockResolvedValue([
+    await pending([
       {
         id: 7,
         modelVersion: { id: 70, baseModel: 'SD 1.5', model: { id: 700, type: 'Checkpoint' } },
@@ -210,7 +238,7 @@ describe('scanFilesFallbackJob', () => {
   });
 
   it('on ModelFileScanSubmissionError code=transient, backs off scanRequestedAt (no tombstone)', async () => {
-    mockDbWrite.modelFile.findMany.mockResolvedValue([
+    await pending([
       {
         id: 8,
         modelVersion: { id: 80, baseModel: 'SDXL', model: { id: 800, type: 'LORA' } },
@@ -247,8 +275,8 @@ describe('scanFilesFallbackJob', () => {
   });
 
   describe('an orchestrator 429', () => {
-    const rejectWith = (status: number, retryAfter: number) => {
-      mockDbWrite.modelFile.findMany.mockResolvedValue([
+    const rejectWith = async (status: number, retryAfter: number) => {
+      await pending([
         { id: 9, modelVersion: { id: 90, baseModel: 'SDXL', model: { id: 900, type: 'LORA' } } },
       ]);
       mockCreateModelFileScanRequest.mockRejectedValue(
@@ -263,7 +291,7 @@ describe('scanFilesFallbackJob', () => {
     };
 
     it('retries at Retry-After instead of the 30-minute failure back-off', async () => {
-      rejectWith(429, 420);
+      await rejectWith(429, 420);
 
       await runJob(scanFilesFallbackJob);
 
@@ -275,7 +303,7 @@ describe('scanFilesFallbackJob', () => {
     });
 
     it('floors a short Retry-After at one 5-minute tick', async () => {
-      rejectWith(429, 20);
+      await rejectWith(429, 20);
 
       await runJob(scanFilesFallbackJob);
 
@@ -286,7 +314,7 @@ describe('scanFilesFallbackJob', () => {
     });
 
     it('control: a 503 carrying Retry-After keeps the 30-minute back-off', async () => {
-      rejectWith(503, 420);
+      await rejectWith(503, 420);
 
       await runJob(scanFilesFallbackJob);
 
@@ -298,7 +326,7 @@ describe('scanFilesFallbackJob', () => {
   });
 
   it('processes mixed batches: counts per-file successes and failures correctly', async () => {
-    mockDbWrite.modelFile.findMany.mockResolvedValue([
+    await pending([
       {
         id: 1,
         modelVersion: { id: 10, baseModel: 'SD 1.5', model: { id: 100, type: 'Checkpoint' } },
@@ -319,55 +347,6 @@ describe('scanFilesFallbackJob', () => {
   });
 });
 
-describe('scanFilesFallbackJob fairness ordering', () => {
-  it('sorts unattempted files first, then oldest id, as one total order', async () => {
-    mockDbWrite.modelFile.findMany.mockResolvedValue([]);
-
-    await runJob(scanFilesFallbackJob);
-
-    // ONE assertion deliberately, on the whole array literal. Array deep
-    // equality pins length, element order and element identity at once, so this
-    // single expectation covers every way the sort can be wrong:
-    //
-    //  - `nulls: 'first'` replaced or dropped. Load-bearing: Postgres orders ASC
-    //    with NULLS LAST by default, so the bare `'asc'` string sorts
-    //    unattempted files LAST — the exact inverse of what fairness needs.
-    //  - `sort` flipped to 'desc'.
-    //  - the `{ id: 'asc' }` tiebreaker removed, reversed, or moved to another
-    //    column. It is what makes the order TOTAL: sorting on the nullable
-    //    column alone leaves big ties (every NULL ties with every other NULL,
-    //    and the upfront updateMany stamps one identical timestamp across the
-    //    whole batch) that Postgres may break arbitrarily and differently on
-    //    each run.
-    //  - the array collapsed to a bare object.
-    //
-    // 🔴 Earlier revisions of this file split those into extra tests that
-    // re-checked pieces of this same literal. They contributed no unique kill,
-    // and adding the tiebreaker silently made one of them VACUOUS: it asserted
-    // `orderBy` was not the one-element bare form, which a two-element array can
-    // never equal regardless of what is inside it. A test that reads as coverage
-    // while providing none is worse than no test, so they are gone rather than
-    // left to reassure the next reader.
-    expect(mockDbWrite.modelFile.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        orderBy: [{ scanRequestedAt: { sort: 'asc', nulls: 'first' } }, { id: 'asc' }],
-      })
-    );
-  });
-});
-
-describe('scanFilesFallbackJob and Training Data', () => {
-  it('never picks a Training Data zip, which has its own scan', async () => {
-    mockDbWrite.modelFile.findMany.mockResolvedValue([]);
-
-    await runJob(scanFilesFallbackJob);
-
-    expect(mockDbWrite.modelFile.findMany.mock.calls[0][0].where.type).toEqual({
-      not: 'Training Data',
-    });
-  });
-});
-
 describe('scanFilesFallbackJob per-run budget', () => {
   // Two files; the first submission burns PAST_BUDGET_MS of wall clock, so the
   // second must be refused admission rather than started.
@@ -383,7 +362,7 @@ describe('scanFilesFallbackJob per-run budget', () => {
   ];
 
   it('stops starting new submissions once the run budget is spent', async () => {
-    mockDbWrite.modelFile.findMany.mockResolvedValue(twoFiles);
+    await pending(twoFiles);
     mockCreateModelFileScanRequest.mockImplementation(async () => {
       vi.setSystemTime(new Date(FIXED_NOW.getTime() + PAST_BUDGET_MS));
     });
@@ -402,7 +381,7 @@ describe('scanFilesFallbackJob per-run budget', () => {
   });
 
   it('releases a budget-skipped file with scanRequestedAt=null, not the retry backoff', async () => {
-    mockDbWrite.modelFile.findMany.mockResolvedValue(twoFiles);
+    await pending(twoFiles);
     mockCreateModelFileScanRequest.mockImplementation(async () => {
       vi.setSystemTime(new Date(FIXED_NOW.getTime() + PAST_BUDGET_MS));
     });
@@ -429,7 +408,7 @@ describe('scanFilesFallbackJob per-run budget', () => {
   // The literals are written out rather than derived from the constant, so
   // moving the constant in either direction fails one of these.
   it('still submits at one millisecond under the budget', async () => {
-    mockDbWrite.modelFile.findMany.mockResolvedValue(twoFiles);
+    await pending(twoFiles);
     mockCreateModelFileScanRequest.mockImplementation(async () => {
       vi.setSystemTime(new Date(FIXED_NOW.getTime() + 179_999));
     });
@@ -441,7 +420,7 @@ describe('scanFilesFallbackJob per-run budget', () => {
   });
 
   it('still submits at exactly the budget (the bound is exclusive)', async () => {
-    mockDbWrite.modelFile.findMany.mockResolvedValue(twoFiles);
+    await pending(twoFiles);
     mockCreateModelFileScanRequest.mockImplementation(async () => {
       vi.setSystemTime(new Date(FIXED_NOW.getTime() + 180_000));
     });
@@ -456,7 +435,7 @@ describe('scanFilesFallbackJob per-run budget', () => {
   });
 
   it('skips at one millisecond over the budget', async () => {
-    mockDbWrite.modelFile.findMany.mockResolvedValue(twoFiles);
+    await pending(twoFiles);
     mockCreateModelFileScanRequest.mockImplementation(async () => {
       vi.setSystemTime(new Date(FIXED_NOW.getTime() + 180_001));
     });
@@ -478,6 +457,7 @@ describe('scanFilesFallbackJob per-run budget', () => {
     // INSIDE it makes the query itself consume the entire budget. With the
     // clock started before the query, nothing may be admitted; with it started
     // after, elapsed time reads as 0 and everything is admitted.
+    await pending(twoFiles);
     mockDbWrite.modelFile.findMany.mockImplementation(async () => {
       vi.setSystemTime(new Date(FIXED_NOW.getTime() + 180_001));
       return twoFiles;
@@ -490,7 +470,7 @@ describe('scanFilesFallbackJob per-run budget', () => {
   });
 
   it('does not skip when the run stays inside the budget', async () => {
-    mockDbWrite.modelFile.findMany.mockResolvedValue(twoFiles);
+    await pending(twoFiles);
     // Well inside 180s, and a different magnitude from PAST_BUDGET_MS.
     mockCreateModelFileScanRequest.mockImplementation(async () => {
       vi.setSystemTime(new Date(FIXED_NOW.getTime() + 1_000));
@@ -500,5 +480,153 @@ describe('scanFilesFallbackJob per-run budget', () => {
 
     expect(mockCreateModelFileScanRequest).toHaveBeenCalledTimes(2);
     expect(result).toEqual({ submitted: 2, failed: 0, skipped: 0 });
+  });
+});
+
+describe('scanFilesFallbackJob batch selection', () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  type Row = {
+    id: number;
+    type?: string;
+    virusScanResult?: string;
+    exists?: boolean;
+    scanRequestedAt?: Date;
+    rawScanResult?: unknown;
+  };
+
+  /** The file ids a run over `rows` submits, in submission order. */
+  let beforeRun: (() => Promise<unknown>) | undefined;
+  beforeEach(() => {
+    beforeRun = undefined;
+  });
+
+  async function submittedFrom(...rows: Row[]) {
+    for (const r of rows) {
+      await holder.pg.query(
+        `INSERT INTO "ModelFile" (id, type, "virusScanResult", "exists", "scanRequestedAt", "rawScanResult")
+         VALUES ($1, $2, $3::"ScanResultCode", $4, $5, $6::jsonb)`,
+        [
+          r.id,
+          r.type ?? 'Model',
+          r.virusScanResult ?? 'Pending',
+          r.exists ?? null,
+          r.scanRequestedAt ?? null,
+          r.rawScanResult === undefined ? null : JSON.stringify(r.rawScanResult),
+        ]
+      );
+    }
+    // Shapes the rows asked for by id, reversed: the submission order must come from the selection.
+    // A virusScanResult clause is answered from the rows as they stand now.
+    mockDbWrite.modelFile.findMany.mockImplementation((async (args: {
+      where?: { id?: { in?: number[] }; virusScanResult?: string };
+    }) => {
+      const { rows: now } = await holder.pg.query<{ id: number; virusScanResult: string }>(
+        'SELECT id, "virusScanResult" FROM "ModelFile"'
+      );
+      const verdict = new Map(now.map((r) => [r.id, r.virusScanResult]));
+      return [...(args.where?.id?.in ?? rows.map((r) => r.id))]
+        .reverse()
+        .filter(
+          (id) => !args.where?.virusScanResult || verdict.get(id) === args.where.virusScanResult
+        )
+        .map((id) => ({
+          id,
+          url: `s3://bucket/${id}`,
+          modelVersion: { id: id * 10, baseModel: 'SDXL', model: { id: id * 100, type: 'LORA' } },
+        }));
+    }) as never);
+    mockCreateModelFileScanRequest.mockResolvedValue(undefined);
+    await beforeRun?.();
+
+    await runJob(scanFilesFallbackJob);
+    return mockCreateModelFileScanRequest.mock.calls.map(([input]) => input.fileId);
+  }
+
+  const steps = (...s: unknown[]) => ({ source: 'orchestrator', workflowId: 'wf', steps: s });
+  const clam = (status: string) => ({ $type: 'modelClamScan', output: { status } });
+
+  it('does not resubmit a Pending file whose last virus scan came back unverified', async () => {
+    const submitted = await submittedFrom(
+      { id: 1, rawScanResult: steps(clam('limitsExceeded')) },
+      { id: 2, rawScanResult: steps({ $type: 'modelHash', output: {} }, clam('encrypted')) },
+      { id: 3 },
+      { id: 4, rawScanResult: steps(clam('LimitsExceeded')) }
+    );
+
+    expect(submitted).toEqual([3]);
+  });
+
+  it('still picks a file with no stored result, no steps, or any other virus verdict', async () => {
+    const submitted = await submittedFrom(
+      { id: 1 }, // SQL NULL: a new upload
+      { id: 2, rawScanResult: null }, // JSON null
+      { id: 3, rawScanResult: {} },
+      { id: 4, rawScanResult: { steps: null } },
+      { id: 5, rawScanResult: { steps: {} } },
+      { id: 6, rawScanResult: { steps: 'x' } },
+      { id: 7, rawScanResult: 'a string' },
+      { id: 8, rawScanResult: steps() },
+      { id: 9, rawScanResult: steps(clam('clean')) },
+      { id: 10, rawScanResult: steps(clam('error')) },
+      { id: 11, rawScanResult: steps({ $type: 'modelClamScan' }) },
+      {
+        id: 12,
+        rawScanResult: steps({ $type: 'modelPickleScan', output: { status: 'encrypted' } }),
+      },
+      { id: 13, rawScanResult: { output: { status: 'limitsExceeded' } } }
+    );
+
+    expect(submitted).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+  });
+
+  it('picks only Pending, non-Training-Data files that exist and are not recently requested', async () => {
+    const submitted = await submittedFrom(
+      { id: 1 },
+      { id: 2, virusScanResult: 'Success' },
+      { id: 3, virusScanResult: 'Error' },
+      { id: 4, type: 'Training Data' },
+      { id: 5, exists: false },
+      { id: 6, exists: true },
+      { id: 7, scanRequestedAt: new Date(FIXED_NOW.getTime() - 60_000) },
+      { id: 8, scanRequestedAt: new Date(FIXED_NOW.getTime() - DAY_MS - 60_000) }
+    );
+
+    expect(submitted).toEqual([1, 6, 8]);
+  });
+
+  it('orders unattempted files first, then the longest-waiting, then by id', async () => {
+    const daysAgo = (days: number) => new Date(FIXED_NOW.getTime() - days * DAY_MS);
+    const submitted = await submittedFrom(
+      // Ties are inserted in descending id order, so only the id tiebreaker gives ascending.
+      { id: 5 },
+      { id: 4, scanRequestedAt: daysAgo(3) },
+      { id: 3 },
+      { id: 2, scanRequestedAt: daysAgo(3) },
+      { id: 1, scanRequestedAt: daysAgo(2) }
+    );
+
+    expect(submitted).toEqual([3, 5, 2, 4, 1]);
+  });
+
+  it('submits one batch per run when more files are due', async () => {
+    const batchSize = 200;
+    const rows = Array.from({ length: batchSize + 1 }, (_, i) => ({ id: i + 1 }));
+    const submitted = await submittedFrom(...rows);
+
+    expect(submitted).toEqual(rows.slice(0, batchSize).map((r) => r.id));
+  });
+
+  it('does not submit a file whose verdict landed after it was selected', async () => {
+    // The webhook settles file 2 between the selection query and the read that shapes the batch.
+    beforeRun = async () => {
+      const shape = mockDbWrite.modelFile.findMany.getMockImplementation()!;
+      mockDbWrite.modelFile.findMany.mockImplementation((async (args: unknown) => {
+        await holder.pg.query(`UPDATE "ModelFile" SET "virusScanResult" = 'Success' WHERE id = 2`);
+        return shape(args as never);
+      }) as never);
+    };
+    const submitted = await submittedFrom({ id: 1 }, { id: 2 }, { id: 3 });
+
+    expect(submitted).toEqual([1, 3]);
   });
 });

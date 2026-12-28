@@ -184,3 +184,47 @@ describe('collection.getById held cover', () => {
     });
   });
 });
+
+// `generationDataRequiresLogin`: while it is on, a signed-out viewer gets the collection's cover
+// without `meta` (prompt, settings). Off, or signed in, unchanged.
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
+describe('the cover and generationDataRequiresLogin', () => {
+  const META = { prompt: 'a lighthouse at dusk', seed: 42 };
+  const coverMeta = async (user: object | undefined, flagOn: boolean) => {
+    arrange();
+    mockGetCollectionById.mockResolvedValue({
+      id: 10,
+      userId: 999,
+      mode: 'Contest',
+      read: 'Public',
+      write: 'Public',
+      coverHidden: false,
+      image: {
+        id: 100,
+        userId: IMAGE_OWNER,
+        nsfwLevel: 1,
+        meta: { ...META },
+        tags: [{ tag: { id: OTHER_TAG } }],
+      },
+    });
+    const ctx = {
+      user,
+      features: { canViewNsfw: true, ...(flagOn ? { generationDataRequiresLogin: true } : {}) },
+      req: { headers: { host: 'example.test' } },
+    } as unknown as Context;
+    const { collection } = await getCollectionByIdHandler({ ctx, input: { id: 10 } });
+    expect(collection?.image?.id).toBe(100);
+    return (collection?.image as { meta?: unknown } | null)?.meta;
+  };
+
+  it('ON, signed out: no meta', async () => {
+    expect(await coverMeta(undefined, true)).toBeNull();
+  });
+
+  it.each([
+    ['OFF, signed out', undefined, false],
+    ['ON, signed in', mature, true],
+  ] as const)('%s: unchanged', async (_l, user, flagOn) => {
+    expect(await coverMeta(user, flagOn)).toEqual(META);
+  });
+});

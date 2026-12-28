@@ -5,7 +5,10 @@ import {
   isPublicArticle,
   isShareableArticleStatus,
 } from '~/server/services/text-scan/public-content';
-import { articleTextScanFields } from '~/server/services/article-ingestion.helpers';
+import {
+  articleCategoryTextFields,
+  articleTextScanFields,
+} from '~/server/services/article-ingestion.helpers';
 
 registerTextScanProfile({
   entityType: 'Article',
@@ -44,6 +47,7 @@ registerTextScanProfile({
           notPublic: !isPublicArticle(a, shared.has(a.id)),
           declared: { nsfwLevel: a.userNsfwLevel },
           fields: articleTextScanFields(a.title, a.content),
+          categoryFields: articleCategoryTextFields(a.title, a.content),
         },
       ])
     );

@@ -108,10 +108,24 @@ export const CRUCIBLE_MAX_ALLOWED_RESOURCES = 10;
 export const CRUCIBLE_MAX_STARTING_IMAGES = 4;
 /**
  * What the starting-image check does with an entry that edits none of them: shadow only records the
- * verdict, flag reports it to moderators and keeps it, enforce removes it.
+ * verdict, flag reports it (to moderators, or to the owner's review queue) and keeps it, enforce
+ * removes it.
  */
 export const CRUCIBLE_STARTING_IMAGE_MODES = ['shadow', 'flag', 'enforce'] as const;
 export type CrucibleStartingImageMode = (typeof CRUCIBLE_STARTING_IMAGE_MODES)[number];
+/** The checks whose flags land in a crucible owner's review queue. */
+export const CRUCIBLE_REVIEW_CHECKS = ['starting-image', 'theme'] as const;
+export type CrucibleReviewCheck = (typeof CRUCIBLE_REVIEW_CHECKS)[number];
+/**
+ * Only moderators may switch a crucible to enforce until the judge has a track record; a crucible a
+ * moderator already set to enforce stays so.
+ */
+export const canChooseStartingImageMode = (
+  mode: CrucibleStartingImageMode | null,
+  { isModerator, currentMode }: { isModerator: boolean; currentMode: string | null }
+) => mode !== 'enforce' || isModerator || currentMode === 'enforce';
+export const STARTING_IMAGE_ENFORCE_MOD_ONLY =
+  'Only moderators can set a crucible to remove entries that miss its starting images.';
 
 export const CRUCIBLE_MAX_ALLOWED_BASE_MODELS = 10;
 
@@ -185,8 +199,8 @@ export const crucibleSupportsVideoSettings = (contentType: MediaType) =>
 export const CRUCIBLE_CLIP_LENGTH_TOLERANCE_SECONDS = 0.5;
 
 /**
- * Whether a clip may be entered. A crucible with no `maxClipSeconds` takes any length, and a
- * video whose duration was never recorded is accepted rather than blocked on missing metadata.
+ * Whether a clip may be entered. A crucible with no `maxClipSeconds` takes any length. An unknown
+ * duration passes, so a caller that must not admit one has to measure it first.
  */
 export const clipLengthAllowed = (durationSeconds: number | null, maxClipSeconds: number | null) =>
   maxClipSeconds == null ||

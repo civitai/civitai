@@ -81,6 +81,10 @@ func TestCompareResponseHeadersREST(t *testing.T) {
 		{"x-frame-options differ", map[string]string{"x-frame-options": "DENY"}, map[string]string{"x-frame-options": "SAMEORIGIN"},
 			[]string{"header:x-frame-options/value"}},
 		{"x-expires only on node", nil, map[string]string{"x-expires": "2026-11-21T00:00:00.000Z"}, []string{"header:x-expires/missing-in-go"}},
+		{"x-expires only from go", map[string]string{"x-expires": "2026-11-21T00:00:00.000Z"}, nil, []string{"header:x-expires/missing-in-node"}},
+		// The moment of each side's own check plus a minute: a replay cannot share it, so by presence.
+		{"x-expires by presence", map[string]string{"x-expires": "2026-11-21T00:01:00.000Z"},
+			map[string]string{"x-expires": "2026-11-21T00:01:00.250Z"}, []string{}},
 	}
 	for _, c := range cases {
 		if got := categories(CompareResponseHeaders(c.goHeaders, c.node, RESTComparedHeaders)); !reflect.DeepEqual(got, c.want) {

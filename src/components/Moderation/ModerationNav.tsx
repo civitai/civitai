@@ -80,6 +80,7 @@ export function ModerationNav() {
           label: 'Featured Collections',
           href: '/moderator/home-blocks/featured-collections',
         },
+        { label: 'Landing Spotlight', href: '/moderator/spotlight' },
         {
           label: 'Rewards & Bonus Events',
           href: '/moderator/rewards-bonus-events',

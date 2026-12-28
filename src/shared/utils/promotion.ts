@@ -27,26 +27,12 @@ export const isPromotionRunDays = (days: unknown): days is PromotionRunDays =>
 
 /**
  * Where a sponsored item goes in a list: after the pinned items, or second when
- * there are none, so the list still opens on an organic item. The gallery server
- * and client both splice by this, and must agree.
+ * there are none, so the list still opens on an organic item. The gallery client
+ * splices by this, and the Go feed service's gallery (`sponsoredSlotIndex` in
+ * apps/feed-go/internal/feed) the same way: they must agree.
  */
 export const sponsoredSlotIndex = (pinnedCount: number, length: number) =>
   pinnedCount || Math.min(1, length);
-
-/**
- * The level a sponsored gallery post is fetched at: the viewer's level before
- * the gallery's current cap, held to what the run may be served at. Both
- * request levels arrive already clamped to the domain by `applyDomainFeature`.
- */
-export const sponsoredBrowsingLevel = ({
-  browsingLevel,
-  preCapBrowsingLevel,
-  servingLevel,
-}: {
-  browsingLevel: number;
-  preCapBrowsingLevel?: number;
-  servingLevel: number;
-}) => Flags.intersection(preCapBrowsingLevel ?? browsingLevel, servingLevel);
 
 /** What a buyer is told a decline costs them, from the host's percent and the fee in Buzz. */
 export const promotionDeclineTerms = (percent: number, fee: number) =>
@@ -150,6 +136,7 @@ export type GalleryHostSettings = {
   hiddenUserIds: number[];
   hiddenTagIds: number[];
   hiddenImageIds: number[];
+  hiddenPostIds: number[];
 };
 
 export type GalleryPromotionRefusal = 'noImages' | 'unrated' | 'aboveMaxLevel' | 'hiddenByHost';
@@ -161,14 +148,20 @@ export type GalleryPromotionRefusal = 'noImages' | 'unrated' | 'aboveMaxLevel' |
  *
  * `hiddenByHost` covers the promoter, a tag and an image alike, so a refusal
  * never tells the buyer which of the host's private lists they are on.
+ *
+ * Any hidden image refuses the whole post. The same hidden lists are also read by
+ * passesGalleryRules (per image), notifyNewlyPinnedPosts (notifies if any image is visible) and
+ * feed-go's GallerySettings (gallery.go). A change to what counts as hidden likely belongs in each.
  */
 export function galleryPromotionRefusal({
   placerId,
+  postId,
   images,
   host,
   maxLevel,
 }: {
   placerId: number;
+  postId: number;
   images: PromotedImage[];
   host: GalleryHostSettings;
   maxLevel: number;
@@ -181,6 +174,7 @@ export function galleryPromotionRefusal({
   const hiddenImages = new Set(host.hiddenImageIds);
   const hidden =
     host.hiddenUserIds.includes(placerId) ||
+    host.hiddenPostIds.includes(postId) ||
     images.some(
       (image) => hiddenImages.has(image.id) || image.tagIds.some((tagId) => hiddenTags.has(tagId))
     );

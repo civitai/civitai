@@ -1,11 +1,19 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { TRPCError } from '@trpc/server';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
-import { withholdTrainingOutputs } from '~/server/services/orchestrator/training/studio-withheld-outputs';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
+import {
+  withholdTrainingOutputs,
+  withoutTrainingWeightHandlesFor,
+} from '~/server/services/orchestrator/training/studio-withheld-outputs';
 import { acceptGenerationLicense } from '~/server/services/generation-license.service';
 import { generatorAcceptsBoostRequired } from '~/server/services/generation/coverage-source';
 import { assertSourceMetadataWithinCap } from '~/server/services/orchestrator/source-metadata-cap';
 import { assertGenerationInputsUsable } from '~/server/services/generation-input-urls';
 import * as z from 'zod';
+import { getPostedOutputs } from '~/server/services/generated-image-source.service';
+import { getKyselyWithoutLag } from '~/server/db/db-lag-helpers';
+import { POSTED_OUTPUTS_MAX_IDS } from '~/shared/constants/generation.constants';
 import {
   boostWorkflow,
   buildGenerationContext,
@@ -23,6 +31,7 @@ import { getWorkflow as clientGetWorkflow } from '@civitai/orchestration-client'
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import {
   logToAxiom,
+  safeError,
   classifyErrorFault,
   buildServerFaultErrorLog,
   markServerFaultLogged,
@@ -63,12 +72,23 @@ import {
   patchWorkflowTags,
   queryWorkflows,
 } from '~/server/services/orchestrator/workflows';
-import { withoutTrainingWeightHandles } from '~/server/services/orchestrator/training/workflow-epoch-urls';
 import { enhancePrompt } from '~/server/services/orchestrator/promptEnhancement';
 import { promptEnhancementSchema } from '~/server/schema/orchestrator/promptEnhancement.schema';
 import { getRequiredFeatureFlagForWorkflow } from '~/shared/generation/config/workflows';
 import { patchWorkflowSteps } from '~/server/services/orchestrator/workflowSteps';
 import {
+  GENERATION_DISPUTE_NOTE_MAX,
+  GENERATION_DISPUTE_STATE_MAX_IDS,
+} from '@civitai/shared/generation-dispute';
+import {
+  fileGenerationDispute,
+  getGenerationDisputeRevocation,
+  getGenerationDisputeStates,
+  readRequestAsOwnerSees,
+} from '~/server/services/generation-dispute.service';
+import { getUsageLimits } from '~/server/services/usage-limits.service';
+import {
+  guardFlagEnabled,
   guardedProcedure,
   isFlagProtected,
   middleware,
@@ -207,6 +227,13 @@ const orchestratorOwnWorkProcedure = protectedProcedure
   .use(orchestratorMiddlewareFor({ allowRestricted: true }))
   .use(enforceGenerationVersion)
   .use(regionProxyMiddleware);
+// Filing a generation dispute: the flag first, so a caller without it is refused before the token
+// read or anything else. A restricted account gets no token here: filing sends moderators a note.
+const generationDisputeProcedure = protectedProcedure
+  .use(isFlagProtected('generationBlockDisputes'))
+  .use(orchestratorMiddleware)
+  .use(enforceGenerationVersion)
+  .use(regionProxyMiddleware);
 const orchestratorGuardedProcedure = guardedProcedure
   .use(orchestratorMiddleware)
   .use(experimentalMiddleware)
@@ -275,7 +302,7 @@ export const orchestratorRouter = router({
     }),
   expandServiceDealPrompt: orchestratorEnhanceProcedure
     .use(isFlagProtected('creatorServices'))
-    .use(rateLimit({ limit: 60, period: 3600 }))
+    .use(rateLimit(usageLimits('service-deals.prompt-expansions')))
     .meta({ requiredScope: TokenScope.AIServicesWrite })
     .input(expandServiceDealPromptSchema)
     .mutation(({ ctx, input }) =>
@@ -300,12 +327,7 @@ export const orchestratorRouter = router({
         hideMatureContent: ctx.hideMatureContent,
       });
       const items = await withholdTrainingOutputs(ctx.user, result.items);
-      return {
-        ...result,
-        items: items.map((workflow) =>
-          withoutTrainingWeightHandles(workflow, { isModerator: ctx.user.isModerator })
-        ),
-      };
+      return { ...result, items: await withoutTrainingWeightHandlesFor(ctx.user, items) };
     }),
   getWorkflow: orchestratorOwnWorkProcedure
     .meta({ requiredScope: TokenScope.AIServicesRead })
@@ -316,7 +338,8 @@ export const orchestratorRouter = router({
         path: { workflowId: input.workflowId },
       });
       const [gated] = await withholdTrainingOutputs(ctx.user, [workflow]);
-      return withoutTrainingWeightHandles(gated, { isModerator: ctx.user.isModerator });
+      const [visible] = await withoutTrainingWeightHandlesFor(ctx.user, [gated]);
+      return visible;
     }),
   // #endregion
 
@@ -337,7 +360,29 @@ export const orchestratorRouter = router({
     .meta({ requiredScope: TokenScope.AIServicesWrite })
     .input(workflowIdSchema)
     .mutation(async ({ ctx, input }) => {
-      const result = await cancelWorkflow({ ...input, token: ctx.token });
+      // Without throwOnError a refused cancel resolves as success.
+      const result = await cancelWorkflow({
+        ...input,
+        token: ctx.token,
+        throwOnError: true,
+      }).catch((e: Error & { status?: number }) => {
+        logToAxiom({
+          name: 'orchestrator-cancel-workflow',
+          type: 'info',
+          workflowId: input.workflowId,
+          status: e.status,
+          error: safeError(e),
+        });
+        // Only these mean the job is past cancelling; auth, rate-limit and 5xx are worth a retry.
+        const refused = e.status === 400 || e.status === 409;
+        throw new TRPCError({
+          code: refused ? 'BAD_REQUEST' : 'INTERNAL_SERVER_ERROR',
+          message: refused
+            ? 'This job can no longer be cancelled.'
+            : 'Could not cancel this job. Please try again.',
+          cause: e,
+        });
+      });
       // Bust so a refetch within the TTL doesn't show the cancelled workflow
       // back in a non-cancelled state. Owner is ctx.user.id (own token).
       bustQueriedWorkflowsCache(ctx.user.id).catch(() => null);
@@ -362,9 +407,7 @@ export const orchestratorRouter = router({
   getBoostCost: orchestratorProcedure
     // Each call is a whatif PUT to the orchestrator, and a window focus re-prices every boostable
     // card at once.
-    .use(
-      rateLimit([{ limit: 120, period: 60 }], undefined, { sharedKey: 'orchestrator:boost-cost' })
-    )
+    .use(rateLimit(usageLimits('generation.boost-cost-reads')))
     .input(workflowIdSchema)
     .query(({ ctx, input }) =>
       getWorkflowBoostCost({ token: ctx.token, workflowId: input.workflowId })
@@ -472,6 +515,74 @@ export const orchestratorRouter = router({
         cache: true,
       })
     ),
+  getPostedOutputs: protectedProcedure
+    .meta({ requiredScope: TokenScope.AIServicesRead })
+    .input(z.object({ blobIds: z.array(z.string().max(64)).max(POSTED_OUTPUTS_MAX_IDS) }))
+    .query(async ({ ctx, input }) =>
+      getPostedOutputs(
+        { userId: ctx.user.id, blobIds: input.blobIds },
+        await getKyselyWithoutLag('userPostedOutputs', ctx.user.id)
+      )
+    ),
+  /** File a dispute of a request's blocked outputs (one per request, ever; capped per day). */
+  fileGenerationDispute: generationDisputeProcedure
+    .meta({ requiredScope: TokenScope.AIServicesWrite })
+    .input(
+      z.object({
+        workflowId: z.string().min(1).max(128),
+        note: z.string().max(GENERATION_DISPUTE_NOTE_MAX).optional(),
+      })
+    )
+    // Every attempt, refused or not, then the daily cap, counted only when filed (its slot is held
+    // while the filing runs).
+    .use(rateLimit(usageLimits('generation-disputes.attempts-hourly')))
+    .use(rateLimit(usageLimits('generation-disputes.daily'), undefined, { onlyCountSuccess: true }))
+    .mutation(({ ctx, input }) =>
+      fileGenerationDispute(
+        { user: ctx.user, workflowId: input.workflowId, note: input.note },
+        {
+          readRequest: () =>
+            readRequestAsOwnerSees({
+              token: ctx.token,
+              workflowId: input.workflowId,
+              domain: ctx.domain,
+              user: ctx.user,
+            }),
+        }
+      )
+    ),
+  /**
+   * The owner's disputes among these requests, whether they are turned off, and the disputes left
+   * today (from the bucket that enforces the cap). Nothing with the flag off. The client asks only
+   * for requests with a blocked output.
+   */
+  getGenerationDisputes: protectedProcedure
+    .meta({ requiredScope: TokenScope.AIServicesRead })
+    .input(
+      z.object({
+        workflowIds: z.array(z.string().max(128)).max(GENERATION_DISPUTE_STATE_MAX_IDS),
+      })
+    )
+    .query(async ({ ctx, input }) => {
+      if (!guardFlagEnabled(ctx, 'generationBlockDisputes')) return null;
+      const db = await getKyselyWithoutLag('userGenerationDisputes', ctx.user.id);
+      const [disputes, revocation, { limits }] = await Promise.all([
+        getGenerationDisputeStates({ userId: ctx.user.id, workflowIds: input.workflowIds }, db),
+        getGenerationDisputeRevocation(ctx.user.id, db),
+        getUsageLimits({
+          user: ctx.user,
+          req: ctx.req,
+          tokenScope: ctx.tokenScope,
+          ids: ['generation-disputes.daily'],
+        }),
+      ]);
+      const cap = limits.find((l) => l.id === 'generation-disputes.daily');
+      return {
+        disputes,
+        revokedUntil: revocation?.revokedUntil ?? null,
+        limit: cap ? { limit: cap.limit, remaining: cap.remaining, nextAt: cap.nextAt } : null,
+      };
+    }),
   // #region [Generation Graph V2 endpoints]
   acceptGenerationLicense: protectedProcedure
     .meta({ requiredScope: TokenScope.AIServicesWrite })
@@ -661,10 +772,8 @@ export const orchestratorRouter = router({
       assertGenerationStatusAllows(status, { isModerator: ctx.user.isModerator, tier: userTier });
 
       // Rides alongside the graph input rather than inside it — it is not a graph node.
-      const { downloadPriority, acceptBoostRequired, ...graphInput } = (input ?? {}) as Record<
-        string,
-        unknown
-      >;
+      const { downloadPriority, acceptBoostRequired, civitaiTip, creatorTip, ...graphInput } =
+        (input ?? {}) as Record<string, unknown>;
 
       try {
         return await whatIfFromGraph({
@@ -678,6 +787,8 @@ export const orchestratorRouter = router({
           downloadPriority: downloadPriority === 'high' ? 'high' : undefined,
           acceptBoostRequired: generatorAcceptsBoostRequired(acceptBoostRequired, ctx),
           inputGate: { entry: 'whatIfFromGraph', isApiCaller: ctx.apiKeyId != null },
+          civitaiTip: typeof civitaiTip === 'number' ? civitaiTip : undefined,
+          creatorTip: typeof creatorTip === 'number' ? creatorTip : undefined,
         });
       } catch (e) {
         // ~94% of failures here are EXPECTED client-fault validation (BAD_REQUEST
@@ -744,7 +855,7 @@ export const orchestratorRouter = router({
       const image = await getImage({
         id: input.imageId,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user.isModerator,
+        isModerator: actsAsModerator(ctx),
       });
       if (!image) throw new TRPCError({ code: 'NOT_FOUND', message: 'Image not found' });
 
@@ -781,8 +892,7 @@ export const orchestratorRouter = router({
       const image = await assertImageVisibleToViewer({
         id: input.imageId,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user.isModerator,
-        music: !!ctx.features?.music,
+        isModerator: actsAsModerator(ctx),
         // The mint is a write: a cache "not blocked" is confirmed on the primary.
         confirmBlockOnPrimary: true,
       });
@@ -894,6 +1004,7 @@ export const orchestratorRouter = router({
       getWorkflowStatusUpdate({
         token: ctx.token,
         workflowId: input.workflowId,
+        userId: ctx.user.id,
         isModerator: ctx.user.isModerator,
       })
     ),

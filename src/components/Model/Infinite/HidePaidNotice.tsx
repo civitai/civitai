@@ -1,5 +1,4 @@
-import { Button, Text } from '@mantine/core';
-import { IconFilterOff } from '@tabler/icons-react';
+import { FeedFilterNotice } from '~/components/Model/Infinite/FeedFilterNotice';
 import { useModelQueryParams } from '~/components/Model/model.utils';
 import { useFiltersContext } from '~/providers/FiltersProvider';
 
@@ -14,17 +13,8 @@ export function HidePaidNotice() {
   };
 
   return (
-    <div
-      role="status"
-      className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-gray-1 px-3 py-2 dark:bg-dark-6"
-    >
-      <IconFilterOff size={16} className="shrink-0" aria-hidden />
-      <Text size="sm" className="min-w-0 flex-1">
-        Hiding paid models. Models with a free version show that version.
-      </Text>
-      <Button size="compact-sm" variant="light" onClick={showAll}>
-        Show all
-      </Button>
-    </div>
+    <FeedFilterNotice onShowAll={showAll}>
+      Hiding paid models. Models with a free version show that version.
+    </FeedFilterNotice>
   );
 }

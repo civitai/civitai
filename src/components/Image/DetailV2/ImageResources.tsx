@@ -4,6 +4,7 @@ import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { IconX } from '@tabler/icons-react';
 import { uniqBy } from 'lodash-es';
 import { useMemo } from 'react';
+import { GenerationDataSignIn } from '~/components/Image/DetailV2/GenerationDataSignIn';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { ModeratorLookupIcon } from '~/components/Moderation/ModeratorLookupMenuItem';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
@@ -13,6 +14,7 @@ import { sortByModelTypes } from '~/utils/array-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { getDisplayName, getModelUrl } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
+import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
 
 const LIMIT = 3;
 
@@ -23,7 +25,7 @@ export function ImageResources({ imageId }: { imageId: number }) {
     defaultValue: false,
   });
 
-  const { data, isLoading } = trpc.image.getGenerationData.useQuery({ id: imageId });
+  const { data, isLoading, signInRequired } = useImageGenerationData(imageId);
 
   const resources = useMemo(() => {
     return (
@@ -42,6 +44,14 @@ export function ImageResources({ imageId }: { imageId: number }) {
         }) ?? []
     );
   }, [data]);
+
+  if (signInRequired)
+    return (
+      <div className="flex flex-col gap-1.5">
+        <Text className="text-lg font-semibold">Resources used</Text>
+        <GenerationDataSignIn />
+      </div>
+    );
 
   if (!resources.length) return null;
 

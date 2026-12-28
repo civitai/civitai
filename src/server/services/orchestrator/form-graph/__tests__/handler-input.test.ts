@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
-import { getEcosystemStates } from '~/shared/form-graph/generation/ecosystem-gates';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
+import { getSurfaceStates } from '~/shared/form-graph/generation/surface-gates';
 import type { GenerationCtx } from '~/shared/generation/context';
 import type { GenerationHandlerCtx, GenerationData } from '../../orchestration-new.service';
 import type * as FliptClient from '~/server/flipt/client';
@@ -14,12 +16,15 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 }));
 
 import { hiDreamO1AspectRatiosByResolution } from '~/shared/form-graph/generation/image/hi-dream-o1.graph';
+import { nanoBananaVersionIds } from '~/shared/form-graph/generation/image/nano-banana.graph';
 import { openaiVersionIds } from '~/shared/form-graph/generation/image/openai.graph';
 import { seedreamVersionIds } from '~/shared/form-graph/generation/image/seedream.graph';
 import { flux3VideoVersionIds } from '~/shared/generation/version-ids';
+import { flux3VersionIds } from '~/shared/form-graph/generation/image/flux3.graph';
 import { geminiOmniVersionIds } from '~/shared/form-graph/generation/video/gemini-omni.graph';
 import { createFlux3VideoInput } from '../flux3-video.handler';
 import { createFormGraphStepInput } from '../index';
+import { versionIdsInStepInputs } from '../../step-input-versions';
 
 /**
  * What each handler actually puts on the wire, asserted absolutely.
@@ -45,9 +50,12 @@ const BASE: GenerationCtx = {
   gateRules: [],
 };
 
+/** A fake of the resolved AIR map: every version resolves to `air(id)`. */
+const airMap = (air: (id: number) => string) => ({ get: air, getOrThrow: air });
+
 const ctx = {
-  airs: { getOrThrow: (id: number) => `urn:air:test:${id}` },
-  user: { id: 1, isModerator: false },
+  airs: airMap((id) => `urn:air:test:${id}`),
+  user: { id: 1, isModerator: false, isMember: false },
   baseStepIndex: 0,
 } as unknown as GenerationHandlerCtx;
 
@@ -63,10 +71,12 @@ const IMAGE2 = { url: 'https://example.com/b.png', width: 1216, height: 832 };
  * assertion about whatever answered instead, which still passes.
  */
 async function dispatch({
-  expectEcosystem,
+  expectSurface,
   expectWorkflow,
   expectFlags,
   gateRules,
+  isMember = false,
+  airs,
   ...input
 }: Record<string, unknown>) {
   const ext = {
@@ -74,14 +84,16 @@ async function dispatch({
     flags: { ...BASE.flags, ...(expectFlags as object) } as GenerationCtx['flags'],
     gateRules: (gateRules as GenerationCtx['gateRules']) ?? BASE.gateRules,
   };
-  const parsed = generationHub.parse(input, ext);
+  const selection = normalizeSelection(input);
+  const parsed = generationHub.parse(selection, ext);
   if (!parsed.success) throw new Error(`parse failed: ${JSON.stringify(parsed.errors)}`);
 
-  const parsedEco = (parsed.data as { ecosystem?: string }).ecosystem;
-  if (parsedEco !== (expectEcosystem ?? input.ecosystem))
+  const parsedSurface = (parsed.data as { surface?: string }).surface;
+  const labelled = expectSurface ?? getSurfaceKeyFor(selection.baseModel as string | undefined);
+  if (!labelled || parsedSurface !== labelled)
     throw new Error(
-      `case labeled ${String(input.ecosystem)} parsed to ${String(
-        parsedEco
+      `case labeled ${String(input.ecosystem)} parsed to surface ${String(
+        parsedSurface
       )} — redirected, not testing the named handler`
     );
 
@@ -93,7 +105,11 @@ async function dispatch({
       )} — a migrated or retired workflow key, not testing the named workflow`
     );
 
-  return createFormGraphStepInput(parsed.data as GenerationData, ctx);
+  return createFormGraphStepInput(parsed.data as GenerationData, {
+    ...ctx,
+    ...(airs ? { airs: airs as GenerationHandlerCtx['airs'] } : {}),
+    user: { ...ctx.user, isMember: isMember as boolean },
+  });
 }
 
 const firstInput = (steps: unknown[]) => (steps[0] as { input: unknown }).input;
@@ -144,6 +160,41 @@ describe('flux3.handler', () => {
       resolution: '1k',
       images: [IMAGE.url, IMAGE2.url],
     });
+  });
+
+  it('3.1 is the default and sends version 3.1', async () => {
+    const create = await dispatch({ workflow: 'txt2img', ecosystem: 'Flux3', prompt: 'a cat' });
+    expect(firstInput(create)).toMatchObject({ model: 'flux3', version: '3.1' });
+  });
+
+  it('a user gated from 3.1 defaults to FLUX 3 and sends no version', async () => {
+    const create = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Flux3',
+      prompt: 'a cat',
+      gateRules: [
+        {
+          availableTo: 'moderators',
+          presentation: 'hidden',
+          ecosystems: [],
+          workflows: [],
+          modelVersionIds: [flux3VersionIds['3.1']],
+        },
+      ],
+    });
+    expect(firstInput(create)).toMatchObject({ model: 'flux3' });
+    expect(firstInput(create)).not.toHaveProperty('version');
+  });
+
+  it('picking FLUX 3 sends no version', async () => {
+    const create = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Flux3',
+      prompt: 'a cat',
+      model: { id: flux3VersionIds['3'] },
+    });
+    expect(firstInput(create)).toMatchObject({ model: 'flux3' });
+    expect(firstInput(create)).not.toHaveProperty('version');
   });
 });
 
@@ -270,6 +321,89 @@ describe('flux3-video.handler', () => {
     });
     expect(firstInput(steps)).not.toHaveProperty('images');
   });
+
+  describe('v3.1', () => {
+    const V31 = flux3VideoVersionIds['v3.1'];
+
+    it('text to video sends Turbo as fast, the resolution and the ratio, and no audio or seed field', async () => {
+      const steps = await dispatch({
+        workflow: 'txt2vid',
+        ecosystem: 'Flux3Video',
+        model: { id: V31 },
+        prompt: 'a cat',
+        resolution: '2160p',
+        aspectRatio: '9:16',
+        duration: 10,
+        turbo: true,
+      });
+      expect(firstInput(steps)).toEqual({
+        engine: 'flux',
+        version: 'v3.1',
+        operation: 'textToVideo',
+        prompt: 'a cat',
+        resolution: '2160p',
+        aspectRatio: '9:16',
+        duration: 10,
+        fast: true,
+      });
+    });
+
+    it('image to video sends the first frame as image, with Turbo off by default', async () => {
+      const steps = await dispatch({
+        workflow: 'img2vid',
+        ecosystem: 'Flux3Video',
+        model: { id: V31 },
+        prompt: 'a cat',
+        images: [IMAGE],
+      });
+      expect(firstInput(steps)).toMatchObject({
+        version: 'v3.1',
+        operation: 'imageToVideo',
+        image: IMAGE.url,
+        aspectRatio: 'auto',
+        fast: false,
+      });
+    });
+
+    it('reference to video picked on v3.0 goes out on v3.1 with every reference image', async () => {
+      const steps = await dispatch({
+        workflow: 'img2vid:ref2vid',
+        ecosystem: 'Flux3Video',
+        model: { id: flux3VideoVersionIds['v3.0'] },
+        prompt: 'image 1 meets image 2',
+        images: [IMAGE, IMAGE2],
+        aspectRatio: '1:1',
+      });
+      expect(firstInput(steps)).toMatchObject({
+        version: 'v3.1',
+        operation: 'referenceToVideo',
+        images: [IMAGE.url, IMAGE2.url],
+        aspectRatio: '1:1',
+      });
+    });
+
+    it.each(['v3', 'max'])(
+      'refuses reference to video when the picker has swapped v3.1 for %s',
+      (version) => {
+        const data = {
+          workflow: 'img2vid:ref2vid',
+          ecosystem: 'Flux3Video',
+          flux3VideoVersion: version,
+          model: { id: flux3VideoVersionIds['v3.0'], model: { type: 'Checkpoint' } },
+          prompt: 'a cat',
+          images: [IMAGE],
+          duration: 5,
+          resolution: '720p',
+          generateAudio: false,
+          draft: false,
+        } as never;
+
+        expect(() => createFlux3VideoInput(data, ctx)).toThrow(
+          'Reference to video needs Flux 3 Video v3.1'
+        );
+      }
+    );
+  });
 });
 
 describe('krea3.handler', () => {
@@ -382,7 +516,7 @@ describe('seedream.handler', () => {
   ];
   const modelMeta = (gateRules: GenerationCtx['gateRules']) => {
     const store = generationHub.createStore({ ext: { ...BASE, gateRules } });
-    store.set({ workflow: 'txt2img', ecosystem: 'Seedream' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'Seedream' }));
     return store.getField('model')?.meta as {
       versions?: { options: { label: string; value: number; newUntil?: Date }[] };
       defaultModelId?: number;
@@ -444,7 +578,7 @@ describe('seedream.handler', () => {
   // Like v5.0-pro, v5.5 is offered at 2K only, with no 2K/4K toggle.
   it('v5.5 has no resolution toggle and sends 2K sizes', async () => {
     const store = generationHub.createStore({ ext: BASE });
-    store.set({ workflow: 'txt2img', ecosystem: 'Seedream' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'Seedream' }));
     expect(store.getField('resolution')).toBeNull();
     // the toggle exists for v4.5, so the null above is about v5.5
     store.set({
@@ -558,12 +692,12 @@ describe('gemini-omni.handler', () => {
   // first/last frame (two).
   it('refuses reference to video with fewer than three images', () => {
     const parsed = generationHub.parse(
-      {
+      normalizeSelection({
         workflow: 'img2vid:ref2vid',
         ecosystem: 'GeminiOmni',
         prompt: 'a cat',
         images: [IMAGE, IMAGE2],
-      },
+      }),
       BASE
     );
     expect(parsed.success).toBe(false);
@@ -669,12 +803,12 @@ describe('minimax-h3-image.handler', () => {
       Array.from({ length: n }, (_, i) => ({ ...IMAGE, url: `https://example.com/${i}.png` }));
     const parse = (n: number) =>
       generationHub.parse(
-        {
+        normalizeSelection({
           workflow: 'img2img:edit',
           ecosystem: 'MiniMaxH3Image',
           prompt: 'a cat',
           images: images(n),
-        },
+        }),
         BASE
       );
     const sixteen = parse(16);
@@ -686,18 +820,22 @@ describe('minimax-h3-image.handler', () => {
   });
 
   it('a hiding gate rule takes it out of the picker, and a submission naming it never reaches it', () => {
-    const input = { workflow: 'txt2img', ecosystem: 'MiniMaxH3Image', prompt: 'a cat' };
-    const ecosystemOf = (ext: GenerationCtx) => {
+    const input = normalizeSelection({
+      workflow: 'txt2img',
+      ecosystem: 'MiniMaxH3Image',
+      prompt: 'a cat',
+    });
+    const surfaceOf = (ext: GenerationCtx) => {
       const parsed = generationHub.parse(input, ext);
-      return parsed.success ? (parsed.data as { ecosystem: string }).ecosystem : undefined;
+      return parsed.success ? (parsed.data as { surface: string }).surface : undefined;
     };
-    expect(ecosystemOf(BASE)).toBe('MiniMaxH3Image');
-    expect(ecosystemOf({ ...BASE, gateRules: GATED })).not.toBe('MiniMaxH3Image');
+    expect(surfaceOf(BASE)).toBe('MiniMaxH3Image');
+    expect(surfaceOf({ ...BASE, gateRules: GATED })).not.toBe('MiniMaxH3Image');
 
-    expect(getEcosystemStates('txt2img', BASE).compatibleEcosystems).toContain('MiniMaxH3Image');
-    const gated = getEcosystemStates('txt2img', { ...BASE, gateRules: GATED });
-    expect(gated.compatibleEcosystems).not.toContain('MiniMaxH3Image');
-    expect(gated.hiddenEcosystems).toContain('MiniMaxH3Image');
+    expect(getSurfaceStates('txt2img', BASE).compatibleSurfaces).toContain('MiniMaxH3Image');
+    const gated = getSurfaceStates('txt2img', { ...BASE, gateRules: GATED });
+    expect(gated.compatibleSurfaces).not.toContain('MiniMaxH3Image');
+    expect(gated.hiddenSurfaces).toContain('MiniMaxH3Image');
   });
 });
 
@@ -744,16 +882,32 @@ describe('ideogram.handler', () => {
     });
   });
 
-  it('4.6 transparent sends a transparent background as png', async () => {
+  it('4.6 transparent sends a transparent background with png output', async () => {
     const v46 = await dispatch({
       workflow: 'txt2img',
       ecosystem: 'Ideogram',
       prompt: 'a logo',
       seed: 42,
       model: 3480351,
+      outputFormat: 'png',
       transparent: true,
     });
     expect(firstInput(v46)).toMatchObject({ background: 'transparent', outputFormat: 'png' });
+  });
+
+  it('4.6 drops transparent on jpeg output', async () => {
+    const v46 = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Ideogram',
+      prompt: 'a logo',
+      seed: 42,
+      model: 3480351,
+      outputFormat: 'jpeg',
+      transparent: true,
+    });
+    const input = firstInput(v46);
+    expect(input).toMatchObject({ outputFormat: 'jpeg' });
+    expect(input).not.toHaveProperty('background');
   });
 
   // ideogram46 rejects a background on high-precision edits.
@@ -915,7 +1069,9 @@ describe('hi-dream-o1.handler', () => {
 
   it('a saved 1K comes back on returning from edit to txt2img', () => {
     const store = generationHub.createStore({ ext: BASE });
-    store.set({ workflow: 'txt2img', ecosystem: 'HiDream-O1', prompt: 'a cat' });
+    store.set(
+      normalizeSelection({ workflow: 'txt2img', ecosystem: 'HiDream-O1', prompt: 'a cat' })
+    );
     store.set({ resolution: '1K' });
     const resolution = () => (store.getSnapshot().state as { resolution?: string }).resolution;
 
@@ -1006,9 +1162,9 @@ describe('flux3-klein.handler', () => {
     });
     const input = firstInput(steps) as Record<string, unknown>;
     expect(input).toMatchObject({
-      engine: 'comfy',
-      ecosystem: 'flux3Klein',
-      model: 'distilled',
+      engine: 'fal',
+      model: 'flux3Klein',
+      modelVersion: 'distilled',
       operation: 'createImage',
     });
     expect(input.steps).toBeUndefined();
@@ -1027,7 +1183,7 @@ describe('flux3-klein.handler', () => {
       cfgScale: 4,
     });
     expect(firstInput(steps)).toMatchObject({
-      model: 'base',
+      modelVersion: 'base',
       steps: 40,
       cfgScale: 4,
       negativePrompt: 'blurry',
@@ -1044,6 +1200,61 @@ describe('flux3-klein.handler', () => {
     expect(firstInput(steps)).toMatchObject({
       operation: 'editImage',
       images: [IMAGE.url, IMAGE2.url],
+    });
+  });
+});
+
+describe('flux2-klein.handler', () => {
+  it('9B runs on fal: 8 steps, no sampler, scheduler or negative prompt', async () => {
+    const steps = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Flux2Klein_9B',
+      prompt: 'a cat',
+      negativePrompt: 'blurry',
+    });
+    const input = firstInput(steps) as Record<string, unknown>;
+    expect(input).toMatchObject({ engine: 'flux2', model: 'klein', modelVersion: '9b', steps: 8 });
+    expect(input.sampleMethod).toBeUndefined();
+    expect(input.schedule).toBeUndefined();
+    expect(input.negativePrompt).toBeUndefined();
+  });
+
+  it('9B sends the steps picked on its slider', async () => {
+    const steps = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Flux2Klein_9B',
+      prompt: 'a cat',
+      steps: 6,
+    });
+    expect(firstInput(steps)).toMatchObject({ modelVersion: '9b', steps: 6 });
+  });
+
+  it('9B Base runs on fal: no sampler or scheduler, but its negative prompt and steps', async () => {
+    const steps = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Flux2Klein_9B_base',
+      prompt: 'a cat',
+      negativePrompt: 'blurry',
+      steps: 40,
+    });
+    const input = firstInput(steps) as Record<string, unknown>;
+    expect(input).toMatchObject({ modelVersion: '9b-base', negativePrompt: 'blurry', steps: 40 });
+    expect(input.sampleMethod).toBeUndefined();
+    expect(input.schedule).toBeUndefined();
+  });
+
+  it('4B Base keeps its sd.cpp sampler and negative prompt', async () => {
+    const steps = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'Flux2Klein_4B_base',
+      prompt: 'a cat',
+      negativePrompt: 'blurry',
+    });
+    expect(firstInput(steps)).toMatchObject({
+      modelVersion: '4b-base',
+      sampleMethod: 'euler',
+      schedule: 'simple',
+      negativePrompt: 'blurry',
     });
   });
 });
@@ -1080,7 +1291,7 @@ describe('moss-image.handler', () => {
       quantity: 2,
     });
     expect((firstInput(steps) as { loras?: unknown }).loras).toEqual({ 'urn:air:test:111': 0.8 });
-    expect(firstInput(steps)).not.toHaveProperty('diffusionModel');
+    expect(firstInput(steps)).toHaveProperty('diffusionModel', 'urn:air:test:3409867');
   });
 
   it('a creator checkpoint reaches the orchestrator as diffusionModel', async () => {
@@ -1120,28 +1331,42 @@ describe('moss-image.handler', () => {
     expect(firstInput(steps)).toMatchObject({
       ecosystem: 'mossImage',
       model: 'base',
-      steps: 25,
+      steps: 40,
       cfgScale: 3,
     });
-    expect(firstInput(steps)).not.toHaveProperty('diffusionModel');
+    expect(firstInput(steps)).toHaveProperty('diffusionModel', 'urn:air:test:3409868');
+  });
+
+  // The user picked another file of the official version (docs/features/paid-model-loading.md,
+  // "The user's pick"); `model` alone would load the default weights.
+  it('the Base version pinned to another file sends that file as diffusionModel', async () => {
+    const pinned = 'urn:air:mossimage:diffusionmodel:civitai:3005406@3409868+3301907';
+    const steps = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'MossImage',
+      model: { id: 3409868, baseModel: 'MOSS Image' },
+      prompt: 'a cat',
+      airs: airMap(() => pinned),
+    });
+    expect(firstInput(steps)).toMatchObject({ model: 'base', diffusionModel: pinned });
   });
 });
 
 describe('the dispatcher itself', () => {
   // A new family added without a case arm must not fall through to whatever the switch
   // ends on. This string is the only thing standing between that and a silent mis-route.
-  it('an unknown ecosystem is a loud error, not a silent fallthrough', async () => {
+  it('an unknown surface is a loud error, not a silent fallthrough', async () => {
     await expect(
       createFormGraphStepInput(
         {
           workflow: 'txt2img',
-          ecosystem: 'NotAnEcosystem',
+          surface: 'NotASurface',
           prompt: 'a cat',
           seed: 42,
         } as unknown as GenerationData,
         ctx
       )
-    ).rejects.toThrow(/no handler for ecosystem/);
+    ).rejects.toThrow(/no handler for surface "NotASurface"/);
   });
 });
 
@@ -1292,6 +1517,250 @@ describe('the imageGen handlers pin their payloads, not just their engine', () =
     expect(gen[0]!.input).toHaveProperty('controlNets');
   });
 
+  it('nano banana standard is swapped for pro when editing', async () => {
+    const steps = await dispatch({
+      workflow: 'img2img:edit',
+      ecosystem: 'NanoBanana',
+      prompt: 'a cat',
+      seed: 42,
+      model: nanoBananaVersionIds.standard,
+      images: [IMAGE],
+    });
+    expect(firstInput(steps)).toMatchObject({ engine: 'google', model: 'nano-banana-pro' });
+  });
+
+  it.each(['txt2img', 'img2img:edit'])('nano banana defaults to pro on %s', async (workflow) => {
+    const steps = await dispatch({
+      workflow,
+      ecosystem: 'NanoBanana',
+      prompt: 'a cat',
+      seed: 42,
+      ...(workflow === 'txt2img' ? {} : { images: [IMAGE] }),
+    });
+    expect(firstInput(steps)).toMatchObject({ engine: 'google', model: 'nano-banana-pro' });
+  });
+
+  it('nano banana standard still creates on txt2img', async () => {
+    const steps = await dispatch({
+      workflow: 'txt2img',
+      ecosystem: 'NanoBanana',
+      prompt: 'a cat',
+      seed: 42,
+      model: nanoBananaVersionIds.standard,
+    });
+    expect(firstInput(steps)).toMatchObject({
+      engine: 'gemini',
+      model: '2.5-flash',
+      operation: 'createImage',
+    });
+  });
+
+  describe('sd chained workflows', () => {
+    type Step = { $type: string; input: Record<string, unknown>; metadata?: unknown };
+    const SOURCE = { url: 'https://example.com/src.png', width: 1024, height: 1024 };
+    const sdDispatch = async (input: Record<string, unknown>) =>
+      (await dispatch({
+        ecosystem: 'SDXL',
+        prompt: 'a cat',
+        seed: 42,
+        model: 1,
+        ...input,
+      })) as Step[];
+
+    it.each([
+      ['txt2img:face-fix', { aspectRatio: '1:1' }],
+      ['img2img:face-fix', { images: [SOURCE] }],
+      ['img2img:hires-fix', { images: [SOURCE] }],
+      ['img2img', { images: [SOURCE] }],
+    ])(
+      '%s sends the checkpoint, prompt and resources to every diffusion step',
+      async (workflow, input) => {
+        const steps = await sdDispatch({
+          workflow,
+          ...input,
+          negativePrompt: 'blurry',
+          sampler: 'Euler a',
+          clipSkip: 3,
+          denoise: 0.45,
+          vae: { id: 333, baseModel: 'SDXL 1.0', model: { type: 'VAE' } },
+          resources: [
+            { id: 111, baseModel: 'SDXL 1.0', model: { type: 'LORA' }, strength: 0.8 },
+            { id: 222, baseModel: 'SDXL 1.0', model: { type: 'TextualInversion' }, strength: 1 },
+          ],
+        });
+        const diffusion = steps.filter((s) => s.$type !== 'imageUpscaler');
+        expect(diffusion.length).toBeGreaterThan(0);
+        for (const step of diffusion) {
+          expect(step.input).toMatchObject({
+            checkpointModel: 'urn:air:test:1',
+            vaeModel: 'urn:air:test:333',
+            prompt: 'a cat',
+            negativePrompt: 'blurry',
+            sampler: 'euler_ancestral',
+            scheduler: 'normal',
+            clipSkip: 3,
+            embeddings: ['urn:air:test:222'],
+          });
+          // Exact: an embedding or a stray resource must not ride along as a LoRA.
+          expect(step.input.loras).toEqual({ 'urn:air:test:111': 0.8 });
+          if (step.$type === 'imageFaceFix' || step.input.operation === 'createVariant')
+            expect(step.input.strength).toBe(0.45);
+        }
+      }
+    );
+
+    it('img2img is one createVariant at the source size', async () => {
+      const steps = await sdDispatch({ workflow: 'img2img', images: [SOURCE], denoise: 0.6 });
+      expect(steps).toHaveLength(1);
+      expect(steps[0]).toMatchObject({
+        $type: 'imageGen',
+        input: {
+          engine: 'comfy',
+          ecosystem: 'sdxl',
+          operation: 'createVariant',
+          image: SOURCE.url,
+          width: 1024,
+          height: 1024,
+          strength: 0.6,
+        },
+      });
+    });
+
+    it('face fix on an image is one imageFaceFix step carrying denoise as strength', async () => {
+      const steps = await sdDispatch({
+        workflow: 'img2img:face-fix',
+        images: [SOURCE],
+        denoise: 0.4,
+        quantity: 2,
+      });
+      expect(steps).toHaveLength(1);
+      expect(steps[0]).toMatchObject({
+        $type: 'imageFaceFix',
+        input: { image: SOURCE.url, strength: 0.4, quantity: 2, seed: 42 },
+      });
+    });
+
+    // Each requested image returns its base and its fixed image, as the Comfy templates did (#11640 hid the base).
+    it('txt2img face fix shows the generated images and fixes each from its own output', async () => {
+      const steps = await sdDispatch({
+        workflow: 'txt2img:face-fix',
+        aspectRatio: '1:1',
+        quantity: 2,
+      });
+      expect(steps.map((s) => s.$type)).toEqual(['imageGen', 'imageFaceFix', 'imageFaceFix']);
+      expect(steps[0]).toMatchObject({ input: { operation: 'createImage', quantity: 2 } });
+      expect(steps[0]!.metadata).toBeUndefined();
+      expect(steps[1]!.input).toMatchObject({
+        image: { $ref: '$0', path: 'output.images[0].url' },
+        seed: 42,
+        quantity: 1,
+      });
+      expect(steps[2]!.input).toMatchObject({
+        image: { $ref: '$0', path: 'output.images[1].url' },
+        seed: 43,
+      });
+    });
+
+    it('hires upscales then re-diffuses at the upscaled size, hiding the upscale', async () => {
+      const steps = await sdDispatch({ workflow: 'img2img:hires-fix', images: [SOURCE] });
+      expect(steps.map((s) => s.$type)).toEqual(['imageUpscaler', 'imageGen']);
+      expect(steps[0]).toMatchObject({
+        input: { engine: 'comfy', image: SOURCE.url, scale: 1.5 },
+        metadata: { suppressOutput: true },
+      });
+      expect(steps[1]!.input).toMatchObject({
+        operation: 'createVariant',
+        image: { $ref: '$0', path: 'output.blob.url' },
+        width: 1536,
+        height: 1536,
+      });
+    });
+
+    it('hires keeps a non-square source in proportion', async () => {
+      const wide = { url: SOURCE.url, width: 1024, height: 768 };
+      const steps = await sdDispatch({ workflow: 'img2img:hires-fix', images: [wide] });
+      expect(steps[0]!.input).toMatchObject({ scale: 1.5 });
+      expect(steps[1]!.input).toMatchObject({ width: 1536, height: 1152 });
+    });
+
+    it('txt2img hires shows the generated images, then upscales and re-diffuses each', async () => {
+      const steps = await sdDispatch({
+        workflow: 'txt2img:hires-fix',
+        aspectRatio: '1:1',
+        quantity: 2,
+      });
+      expect(steps.map((s) => s.$type)).toEqual([
+        'imageGen',
+        'imageUpscaler',
+        'imageGen',
+        'imageUpscaler',
+        'imageGen',
+      ]);
+      expect(steps[0]!.metadata).toBeUndefined();
+      expect(steps[0]!.input).toMatchObject({ width: 1024, height: 1024 });
+      expect(steps[3]).toMatchObject({
+        input: { image: { $ref: '$0', path: 'output.images[1].url' }, scale: 1.5 },
+        metadata: { suppressOutput: true },
+      });
+      expect(steps[4]!.input).toMatchObject({
+        operation: 'createVariant',
+        image: { $ref: '$3', path: 'output.blob.url' },
+        width: 1536,
+        height: 1536,
+        seed: 43,
+        quantity: 1,
+      });
+    });
+
+    it.each([
+      ['txt2img:hires-fix', { aspectRatio: '1:1' }],
+      ['img2img:hires-fix', { images: [SOURCE] }],
+    ])(
+      '%s sends a non-member the chosen format only on the steps not marked suppressOutput',
+      async (workflow, input) => {
+        const steps = await sdDispatch({ workflow, ...input, quantity: 2, outputFormat: 'png' });
+        const isHidden = (step: Step) =>
+          (step.metadata as { suppressOutput?: boolean })?.suppressOutput === true;
+        for (const step of steps)
+          expect(step.input.outputFormat).toBe(isHidden(step) ? 'jpeg' : 'png');
+        expect(steps.some(isHidden)).toBe(true);
+        expect(steps.some((s) => s.input.outputFormat === 'png')).toBe(true);
+      }
+    );
+
+    it('a member keeps the chosen format on every hires step, hidden ones included', async () => {
+      const steps = await sdDispatch({
+        workflow: 'txt2img:hires-fix',
+        aspectRatio: '1:1',
+        quantity: 2,
+        outputFormat: 'png',
+        isMember: true,
+      });
+      expect(steps.map((s) => s.input.outputFormat)).toEqual(['png', 'png', 'png', 'png', 'png']);
+    });
+
+    // The orchestrator refuses a createVariant size that is not a multiple of 16.
+    it.each([
+      ['img2img', 1008, 752],
+      ['img2img:hires-fix', 1504, 1120],
+    ])('%s on a 1000x750 source asks createVariant for multiples of 16', async (workflow, w, h) => {
+      const odd = { url: SOURCE.url, width: 1000, height: 750 };
+      const steps = await sdDispatch({ workflow, images: [odd] });
+      expect(steps.at(-1)!.input).toMatchObject({
+        operation: 'createVariant',
+        width: w,
+        height: h,
+      });
+    });
+
+    it('hires never asks createVariant for more than 3840 per side', async () => {
+      const big = { url: SOURCE.url, width: 3600, height: 2400 };
+      const steps = await sdDispatch({ workflow: 'img2img:hires-fix', images: [big] });
+      const { width, height } = steps[1]!.input as { width: number; height: number };
+      expect(Math.max(width, height)).toBeLessThanOrEqual(3840);
+    });
+  });
+
   // The emitted model literal, not just the engine: a version-id-to-model mapping both
   // lanes got wrong would have passed the old differential.
   it.each([
@@ -1369,7 +1838,7 @@ describe('qwen 2.1', () => {
     expect(firstInput(steps)).not.toHaveProperty('images');
     expect(firstInput(steps)).not.toHaveProperty('resolution');
     // The hosted default is what `model: '2.1'` already means to the orchestrator.
-    expect(firstInput(steps)).not.toHaveProperty('diffusionModel');
+    expect(firstInput(steps)).toHaveProperty('diffusionModel', 'urn:air:test:3352534');
   });
 
   it('sends ten references and resolution without read-only edit dimensions', async () => {
@@ -1399,7 +1868,7 @@ describe('qwen 2.1', () => {
     });
     expect(firstInput(steps)).not.toHaveProperty('width');
     expect(firstInput(steps)).not.toHaveProperty('height');
-    expect(firstInput(steps)).not.toHaveProperty('diffusionModel');
+    expect(firstInput(steps)).toHaveProperty('diffusionModel', 'urn:air:test:3352534');
   });
 
   // Fed straight to the dispatcher, bypassing `parse`: the picker is model-locked, so the
@@ -1408,7 +1877,8 @@ describe('qwen 2.1', () => {
   it('names a non-default checkpoint as diffusionModel', async () => {
     const data = {
       workflow: 'txt2img',
-      ecosystem: 'Qwen21',
+      surface: 'Qwen21',
+      baseModel: 'Qwen 2.1',
       prompt: 'a teapot',
       seed: 42,
       resolution: '1K',
@@ -1419,6 +1889,28 @@ describe('qwen 2.1', () => {
     const steps = await createFormGraphStepInput(data, ctx);
     expect(firstInput(steps)).toMatchObject({ diffusionModel: 'urn:air:test:424242' });
   });
+
+  it.each(['txt2img', 'img2img:edit'])(
+    'runs Qwen 2.1 Turbo as the 2.1-turbo build, with its checkpoint, for %s',
+    async (workflow) => {
+      const steps = await dispatch({
+        workflow,
+        baseModel: 'Qwen 2.1 Turbo',
+        prompt: 'a teapot',
+        seed: 42,
+        aspectRatio: '1:1',
+        images: [IMAGE],
+        cfgScale: 1.5,
+      });
+      expect(firstInput(steps)).toMatchObject({
+        engine: 'comfy',
+        ecosystem: 'qwen',
+        model: '2.1-turbo',
+        cfgScale: 1.5,
+        diffusionModel: expect.stringMatching(/^urn:air:/),
+      });
+    }
+  );
 });
 
 describe('wan v2.2', () => {
@@ -1442,6 +1934,101 @@ describe('wan v2.2', () => {
     } finally {
       wan22MultiStep = false;
     }
+  });
+});
+
+// These handlers name a hosted build in `model` and send the checkpoint's AIR as diffusionModel;
+// a picked file is the `+<fileId>` form of it (docs/features/paid-model-loading.md, "The user's pick").
+describe('a picked file on a build-naming handler', () => {
+  const pinned = airMap((id) => `urn:air:test:checkpoint:civitai:1@${id}+77`);
+  const unpinned = airMap((id) => `urn:air:test:checkpoint:civitai:1@${id}`);
+  const ar = { value: '1:1', width: 1024, height: 1024 };
+
+  it.each([
+    [
+      'Krea 2 official',
+      {
+        workflow: 'txt2img',
+        ecosystem: 'Krea2',
+        prompt: 'a cat',
+        model: { id: 3072332, baseModel: 'Krea 2 Turbo' },
+      },
+    ],
+    [
+      'Qwen 2.1 default',
+      {
+        workflow: 'txt2img',
+        ecosystem: 'Qwen21',
+        prompt: 'a cat',
+        resolution: '1K',
+        aspectRatio: ar,
+      },
+    ],
+    ['Boogu', { workflow: 'txt2img', ecosystem: 'Boogu', prompt: 'a cat' }],
+    ['Ernie', { workflow: 'txt2img', ecosystem: 'Ernie', prompt: 'a cat', aspectRatio: ar }],
+    ['Lens', { workflow: 'txt2img', ecosystem: 'Lens', prompt: 'a cat', aspectRatio: ar }],
+    ['LTXV 2.3', { workflow: 'txt2vid', ecosystem: 'LTXV23', prompt: 'a cat' }],
+    ['LTXV 2.5', { workflow: 'txt2vid', ecosystem: 'LTXV25', prompt: 'a cat' }],
+    [
+      'LTXV 2.5 first-last frame',
+      {
+        workflow: 'img2vid:first-last',
+        ecosystem: 'LTXV25',
+        prompt: 'a cat',
+        images: [IMAGE, IMAGE2],
+      },
+    ],
+  ])('%s sends the checkpoint, picked file or not', async (_, input) => {
+    const withPick = await dispatch({ ...input, airs: pinned });
+    expect(firstInput(withPick)).toMatchObject({ diffusionModel: expect.stringMatching(/\+77$/) });
+
+    const withoutPick = await dispatch({ ...input, airs: unpinned });
+    expect(firstInput(withoutPick)).toMatchObject({
+      diffusionModel: expect.stringMatching(/@\d+$/),
+    });
+  });
+});
+
+describe('versionIdsInStepInputs, on what each handler sends', () => {
+  // A pick applies only where a step input names the checkpoint; elsewhere the version names a
+  // build or a provider model, and nothing on the wire would carry the picked file.
+  async function usesCheckpoint(input: Record<string, unknown>) {
+    const selection = normalizeSelection(input);
+    const parsed = generationHub.parse(selection, BASE);
+    if (!parsed.success) throw new Error(`parse failed: ${JSON.stringify(parsed.errors)}`);
+    const data = parsed.data as GenerationData & { surface?: string; model?: { id: number } };
+    expect(data.surface).toBe(getSurfaceKeyFor(selection.baseModel as string | undefined));
+    if (input.model) expect(data.model?.id).toBe((input.model as { id: number }).id);
+    // Every version resolves to a civitai AIR, as the orchestrator echoes the step input back.
+    const air = (id: number) => `urn:air:sdxl:checkpoint:civitai:1@${id}`;
+    const steps = await createFormGraphStepInput(data, {
+      ...ctx,
+      airs: airMap(air),
+    } as unknown as GenerationHandlerCtx);
+    return versionIdsInStepInputs(steps).has(data.model?.id ?? 0);
+  }
+
+  it.each([
+    ['SDXL', { workflow: 'txt2img', ecosystem: 'SDXL' }],
+    ['Flux.1', { workflow: 'txt2img', ecosystem: 'Flux1' }],
+    ['Qwen 2.1', { workflow: 'txt2img', ecosystem: 'Qwen21' }],
+    ['Wan 2.1', { workflow: 'txt2vid', ecosystem: 'WanVideo14B_T2V' }],
+    ['MiniMax H3 comfy', { workflow: 'txt2vid', ecosystem: 'MiniMaxH3' }],
+  ])('applies on %s, whose job loads the checkpoint', async (_, input) => {
+    expect(await usesCheckpoint({ prompt: 'a cat', ...input })).toBe(true);
+  });
+
+  it.each([
+    ['Qwen', { workflow: 'txt2img', ecosystem: 'Qwen' }],
+    ['Flux.2 Klein 9B', { workflow: 'txt2img', ecosystem: 'Flux2Klein_9B' }],
+    ['Flux.3 Klein', { workflow: 'txt2img', ecosystem: 'Flux3Klein' }],
+    ['LTXV2', { workflow: 'txt2vid', ecosystem: 'LTXV2' }],
+    ['Ideogram', { workflow: 'txt2img', ecosystem: 'Ideogram' }],
+    ['YuE2', { workflow: 'txt2music', ecosystem: 'YuE2' }],
+    ['MiniMax Music 3', { workflow: 'txt2music', ecosystem: 'MiniMaxMusic3' }],
+    ['MiniMax H3 api', { workflow: 'txt2vid', ecosystem: 'MiniMaxH3', model: { id: 3183239 } }],
+  ])('does not apply on %s, whose job never loads the checkpoint', async (_, input) => {
+    expect(await usesCheckpoint({ prompt: 'a cat', ...input })).toBe(false);
   });
 });
 

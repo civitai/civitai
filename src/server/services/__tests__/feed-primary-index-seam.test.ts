@@ -1,11 +1,14 @@
 import { PGlite } from '@electric-sql/pglite';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as PromClient from '~/server/prom/client';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
 import type * as FeedPrimary from '~/server/services/feed-primary.service';
 import type * as UserHubService from '~/server/services/user-hub.service';
 import type { ResolvedHubSources } from '~/server/services/user-hub.service';
+import type * as RedisCaches from '~/server/redis/caches';
+import { constants } from '~/server/common/constants';
+import { TREE_FARM_2026_ENDS_AT } from '~/shared/constants/treefarm2026.constants';
 
 vi.mock('~/server/prom/client', async (importOriginal) => {
   const actual = await importOriginal<typeof PromClient>();
@@ -66,6 +69,11 @@ vi.mock('~/server/services/blocked-browsing-tags.service', () => ({
 }));
 
 const newCreatorIds = vi.fn((): number[] => []);
+const follows = vi.fn((): number[] => []);
+vi.mock('~/server/redis/caches', async (importOriginal) => ({
+  ...(await importOriginal<typeof RedisCaches>()),
+  getUserFollows: vi.fn(async () => follows()),
+}));
 vi.mock('~/server/flipt/client', async (importOriginal) => {
   const actual = await importOriginal<typeof FliptClient>();
   return {
@@ -200,6 +208,45 @@ describe('getAllImagesIndex on the feed service', () => {
     const r = await getAllImagesIndex({ ...request(), newCreators: true });
     expect(r).toMatchObject({ items: [], source: 'feed' });
     expect(fetchFeedPrimary).not.toHaveBeenCalled();
+  });
+
+  // Decision (hq:feed_service_exclude_19zf): during the event CivitaiOfficial posts almost nothing
+  // but trees, so it is not asked of the feed at all and its Followed page is not trees the hydrate
+  // drops. If you are removing this, those followers go back to near-empty Followed pages.
+  describe('Followed, while Tree Farm runs', () => {
+    const OFFICIAL = constants.system.officialUserId;
+    const followed = () =>
+      ({ ...request(), sort: 'Newest', period: 'AllTime', followed: true } as Parameters<
+        typeof getAllImagesIndex
+      >[0]);
+    const sentUserIds = () =>
+      new URLSearchParams(fetchFeedPrimary.mock.calls[0][0] as string).get('userIds');
+    const at = (date: Date) => vi.useFakeTimers({ toFake: ['Date'], now: date });
+    afterEach(() => vi.useRealTimers());
+
+    it('leaves CivitaiOfficial out of the follow list sent to the feed', async () => {
+      at(new Date(TREE_FARM_2026_ENDS_AT.getTime() - 1));
+      follows.mockReturnValue([7, OFFICIAL]);
+      fetchFeedPrimary.mockResolvedValue({ status: 200, ms: 3, ids: [], nextCursor: undefined });
+      await getAllImagesIndex(followed());
+      expect(sentUserIds()).toBe('7');
+    });
+
+    it('serves an empty page to a viewer who follows only CivitaiOfficial', async () => {
+      at(new Date(TREE_FARM_2026_ENDS_AT.getTime() - 1));
+      follows.mockReturnValue([OFFICIAL]);
+      const r = await getAllImagesIndex(followed());
+      expect(r).toMatchObject({ items: [], source: 'feed' });
+      expect(fetchFeedPrimary).not.toHaveBeenCalled();
+    });
+
+    it('sends CivitaiOfficial again once the event has ended', async () => {
+      at(TREE_FARM_2026_ENDS_AT);
+      follows.mockReturnValue([7, OFFICIAL]);
+      fetchFeedPrimary.mockResolvedValue({ status: 200, ms: 3, ids: [], nextCursor: undefined });
+      await getAllImagesIndex(followed());
+      expect(sentUserIds()).toBe(`7,${OFFICIAL}`);
+    });
   });
 
   describe('hubs', () => {

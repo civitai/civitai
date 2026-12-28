@@ -36,16 +36,20 @@ export const itemKey = (questionKey: string, src: string) => `${questionKey}:${s
 export const MAX_EXCLUDED = 24;
 
 /**
- * Items kept downloaded ahead of the one on screen (the first READY_TARGET of them decoded). Kept short: under load an item
- * resolves within seconds, and one held longer is often closed by the time it is judged (11-18: about 1 in 4 votes).
+ * Items kept downloaded ahead of the one on screen (the first READY_TARGET of them decoded). Deep enough that a fast player
+ * does not run it dry while a refill is on its way; an item that settles while it waits is dropped by the live updates, and
+ * a judgment that still lands on one counts toward the Watch. Raise it only while the share of stale judgments stays low.
  */
-export const BUFFER_TARGET = 3;
+export const BUFFER_TARGET = 6;
 
 /** How many of the buffered items, from the front, are decoded and ready to be shown at once. */
 export const READY_TARGET = 3;
 
 /** More are asked for whenever this many or fewer are buffered. */
-export const REFILL_AT = 2;
+export const REFILL_AT = 3;
+
+/** How long a judgment waits for the next item to be ready before it posts the form and reloads the page instead. */
+export const HEAD_WAIT_MS = 4000;
 
 export const NETWORK_NOTICE =
   'Your last judgment may not have been recorded: check your connection.';
@@ -55,15 +59,18 @@ const NOT_COUNTED = 'That judgment was not counted.';
 
 export const HEART_CUE = '+1 toward your next heart';
 
+export const SHIELD_CUE = 'Shield used: it blocked a smite';
+
 /**
- * The cue a recorded vote earns: a right skill check while a smite weighed on the player when they answered (`smitesBefore`,
- * read at the press, since the page data may already be fresher).
+ * The cue a recorded vote earns: a failed skill check whose smite a shield blocked, or a right one while a smite weighed on
+ * the player when they answered (`smitesBefore`, read at the press, since the page data may already be fresher).
  */
 export function skillCheckCue(
   result: Record<string, unknown> | undefined,
   smitesBefore: number
 ): string | null {
-  const check = result?.check as { verdict?: unknown } | undefined;
+  const check = result?.check as { verdict?: unknown; consequence?: unknown } | undefined;
+  if (check?.consequence === 'shielded') return SHIELD_CUE;
   return check?.verdict === 'correct' && smitesBefore > 0 ? HEART_CUE : null;
 }
 
@@ -84,35 +91,41 @@ export const refusedNote = (message: string) =>
     ? message
     : `${message} ${NOT_COUNTED}`;
 
+/** Shorter than the server's wait before a skill check repeats, or a page left open would refuse the repeat as already sent. */
+export const SENT_KEPT_MS = 86_400_000;
+
 /**
- * Bookkeeping for votes posted in the background: an item is sent once (by key, since its token changes each time it is
+ * Bookkeeping for votes posted in the background: an item is sent at most once a day (by key, since its token changes each time it is
  * served), and the next stretch is asked for without the items whose votes may not have landed yet or that would not load.
  */
 export function createVoteTracker() {
-  const sent: { key: string; token: string; vote: boolean; live: boolean }[] = [];
+  type Sent = { key: string; token: string; vote: boolean; live: boolean; at: number };
+  const sent: Sent[] = [];
   let avoided: string[] = [];
   let inFlight = 0;
+  const kept = (entry: Sent) => entry.live || Date.now() - entry.at < SENT_KEPT_MS;
+  const has = (key: string): boolean => sent.some((it) => it.key === key && kept(it));
+  const forget = (key: string) => {
+    const at = sent.findIndex((entry) => entry.key === key);
+    if (at >= 0) sent.splice(at, 1);
+  };
   return {
-    /** False when this item was already sent; the caller must not post it again. */
+    /** False when this item is in flight or was sent within `SENT_KEPT_MS`; the caller must not post it again. */
     claim(key: string, token: string, vote = true): boolean {
-      if (sent.some((entry) => entry.key === key)) return false;
-      sent.push({ key, token, vote, live: true });
+      if (has(key)) return false;
+      forget(key);
+      sent.push({ key, token, vote, live: true, at: Date.now() });
       inFlight += 1;
       return true;
     },
-    has(key: string): boolean {
-      return sent.some((entry) => entry.key === key);
-    },
+    has,
     settle(key?: string) {
       inFlight = Math.max(0, inFlight - 1);
       const entry = sent.find((it) => it.key === key);
       if (entry) entry.live = false;
     },
     /** A vote that never reached the server: the item may be served again, and must be votable when it is. */
-    release(key: string) {
-      const at = sent.findIndex((entry) => entry.key === key);
-      if (at >= 0) sent.splice(at, 1);
-    },
+    release: forget,
     /** An item that could not be loaded: left out of the next stretches, though nothing was sent for it. */
     avoid(token: string) {
       if (avoided.includes(token)) return;
@@ -129,7 +142,7 @@ export function createVoteTracker() {
       return sent.filter((entry) => entry.vote && entry.live).map((entry) => entry.token);
     },
     excluded(current: string): string[] {
-      const tokens = [...avoided, ...sent.map((entry) => entry.token)];
+      const tokens = [...avoided, ...sent.filter(kept).map((entry) => entry.token)];
       return [...tokens.filter((token) => token !== current), current].slice(-MAX_EXCLUDED);
     },
   };
@@ -140,8 +153,8 @@ type Buffered = { item: PickedItem; decoded: boolean; claimed: boolean };
 /**
  * Items fetched ahead of the one on screen, in the order they were picked, in two layers: all of them are downloaded (their
  * image requested into the browser cache), and the first `ready` are also decoded and can be shown at once. Consuming one
- * promotes the next downloaded item into the decoded window. Only an item whose key is neither buffered nor already known
- * (sent, on screen) gets in, so a repeat, a re-sealed token or a stale reply cannot show an item twice.
+ * promotes the next downloaded item into the decoded window. Only an item whose key is neither buffered nor known (sent within
+ * `SENT_KEPT_MS`, or on screen) gets in, so a re-sealed token or a stale reply cannot show an item twice.
  */
 export function createItemBuffer({
   total = BUFFER_TARGET,
@@ -206,6 +219,43 @@ export function createItemBuffer({
     /** How many to ask for to fill the buffer. */
     missing(): number {
       return Math.max(0, total - items.length);
+    },
+  };
+}
+
+/**
+ * Waits for the buffer's head to be decoded, so a judgment pressed while the buffer is still filling moves on in place
+ * instead of reloading the page. `notify` makes the waiters look again; call it whenever the buffer or the refill changes.
+ * Resolves with the head, or null once nothing is buffered or on its way, or when the time runs out.
+ */
+export function createHeadWaiter({
+  peek,
+  pending,
+}: {
+  peek: () => PickedItem | null;
+  pending: () => boolean;
+}) {
+  let wake: (() => void)[] = [];
+  return {
+    notify() {
+      const woken = wake;
+      wake = [];
+      for (const resume of woken) resume();
+    },
+    async wait(timeoutMs: number): Promise<PickedItem | null> {
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        const head = peek();
+        if (head || !pending()) return head;
+        const left = deadline - Date.now();
+        if (left <= 0) return null;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await new Promise<void>((resume) => {
+          wake.push(resume);
+          timer = setTimeout(resume, left);
+        });
+        clearTimeout(timer);
+      }
     },
   };
 }

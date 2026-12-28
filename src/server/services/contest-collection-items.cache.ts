@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { CacheTTL } from '~/server/common/constants';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
+import { hotReads13On, int4Only, runHotRead13 } from '~/server/services/hot-reads-13.reads';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { createCachedObject } from '~/server/utils/cache-helpers';
 import type { CollectionItemRejectionReason } from '~/shared/utils/prisma/enums';
@@ -45,7 +46,21 @@ export async function queryContestCollectionItems(
   imageIds: number[]
 ): Promise<ContestCollectionItem[]> {
   if (!imageIds.length) return [];
-  return dbRead.$queryRaw<ContestCollectionItem[]>`
+  // `kysely-hot-reads-13` decides the executor. Ids past int4 name no image: Prisma matched none.
+  const kyselyOn = hotReads13On();
+  const askedIds = kyselyOn ? int4Only(imageIds) : imageIds;
+  if (!askedIds.length) return [];
+  return runHotRead13<ContestCollectionItem>(
+    dbRead,
+    contestCollectionItemsStatement(askedIds),
+    kyselyOn,
+    'tag'
+  );
+}
+
+/** `queryContestCollectionItems`' statement. */
+export function contestCollectionItemsStatement(imageIds: number[]): Prisma.Sql {
+  return Prisma.sql`
     SELECT
       ci.id,
       ci."imageId",

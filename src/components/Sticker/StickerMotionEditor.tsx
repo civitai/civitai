@@ -18,6 +18,7 @@ import {
 } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { PAGE_MODAL_Z_INDEX } from '~/components/Dialog/Templates/PageModal';
+import { useMusicPlayerBarHeight } from '~/components/MusicPlayer/useMusicPlayerBarHeight';
 import { STICKER_EDITOR_ATTR } from '~/components/EmblaCarousel/watchTouchDrag';
 import { Menu } from '~/components/MantineOverlays';
 import {
@@ -396,6 +397,8 @@ function TrayModeToggle({
 }) {
   const tray = useStore((state) => state.tray);
   const [trayHeight, setTrayHeight] = useState<number | null>(null);
+  // The tray sits on the music player bar when it shows (`StickerPlacementTray`).
+  const playerBarHeight = useMusicPlayerBarHeight();
 
   useEffect(() => {
     if (!tray) return;
@@ -418,7 +421,7 @@ function TrayModeToggle({
           position: 'fixed',
           left: 0,
           right: 0,
-          bottom: trayHeight,
+          bottom: trayHeight + playerBarHeight,
           zIndex: PAGE_MODAL_Z_INDEX + 1,
         }}
       >

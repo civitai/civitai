@@ -1,6 +1,10 @@
 import { pgDbRead } from '~/server/db/pgDb';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { REACTION_METRICS } from '~/server/services/metric-reconciliation.service';
+import {
+  getMetricsSecondaryWriter,
+  insertMetricsSecondary,
+} from '~/server/services/metrics-secondary-dual-write';
 
 /**
  * Compensating-event repair for image reaction metrics.
@@ -65,6 +69,18 @@ type EventRow = {
   createdAt: string;
 };
 
+/**
+ * `createdAt` as the secondary store gets it: epoch seconds, not the zone-less
+ * `'YYYY-MM-DD HH:MM:SS'` string the primary gets. ClickHouse reads a DateTime string in the
+ * server's own time zone and a number as an absolute instant. The string holds UTC (it is
+ * formatted from UTC in SQL, and the primary store's timezone is UTC), so it is read as UTC here
+ * and the secondary row is the same instant whatever that server's zone. A string not in that
+ * format becomes NaN, which the secondary refuses: logged and dropped, never thrown.
+ */
+export function utcDateTimeToEpochSeconds(value: string): number {
+  return Math.floor(Date.parse(`${value.replace(' ', 'T')}Z`) / 1000);
+}
+
 const key = (imageId: number, userId: number, reaction: string) =>
   `${imageId}|${userId}|${reaction}`;
 
@@ -109,6 +125,8 @@ export async function repairReactionMetrics(
 
   const { clickhouse } = await import('~/server/clickhouse/client');
   if (!clickhouse) throw new Error('clickhouse client unavailable');
+  // Read once per run, so every batch of one run takes the same path. A dry run writes nowhere.
+  const secondary = dryRun ? null : await getMetricsSecondaryWriter();
 
   const targets = imageIds.slice(0, MAX_IMAGES_PER_RUN);
   const imagesSkippedOverCap = imageIds.length - targets.length;
@@ -246,6 +264,14 @@ export async function repairReactionMetrics(
         clickhouse_settings: { max_memory_usage: String(CH_MEMORY_LIMIT) },
       });
       inserted = true;
+      // Only after the primary insert landed, and never fails the repair: a dropped batch reaches
+      // the secondary store through its catch-up job instead.
+      if (secondary)
+        await insertMetricsSecondary(secondary, {
+          table: 'entityMetricEvents_month',
+          values: values.map((v) => ({ ...v, createdAt: utcDateTimeToEpochSeconds(v.createdAt) })),
+          source: 'metric-reaction-repair',
+        });
     }
   }
 

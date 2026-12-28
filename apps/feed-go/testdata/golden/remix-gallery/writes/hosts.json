@@ -1,0 +1,30 @@
+{
+  "writtenAt": "2026-12-03T12:00:00.123Z",
+  "writes": [
+    {
+      "key": "packed:caches:remix-gallery-hosts:300",
+      "ex": 86400,
+      "nx": true,
+      "value": {
+        "hostId": 300,
+        "cachedAt": {
+          "$date": "2026-12-03T12:00:00.123Z"
+        }
+      },
+      "packed": "3gACpmhvc3RJZM0BLKhjYWNoZWRBdNf/HVNTAGsRWcA="
+    },
+    {
+      "key": "packed:caches:remix-gallery-hosts:400",
+      "ex": 86400,
+      "nx": true,
+      "value": {
+        "hostId": 400,
+        "notFound": true,
+        "cachedAt": {
+          "$date": "2026-12-03T12:00:00.123Z"
+        }
+      },
+      "packed": "3gADpmhvc3RJZM0BkKhub3RGb3VuZMOoY2FjaGVkQXTX/x1TUwBrEVnA"
+    }
+  ]
+}

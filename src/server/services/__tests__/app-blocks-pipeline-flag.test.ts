@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  * Decision 1 — dedicated PIPELINE flag.
  *
  * `isAppBlocksPipelineEnabled()` is the global (no-user) gate the build/publish
- * webhooks (`build-callback`, `git-push`, `workflow-completed`) use. It MUST:
+ * webhooks (`build-callback`, `git-push`) use. It MUST:
  *   - evaluate the `app-blocks-pipeline-enabled` flag key (NOT the user-facing
  *     `app-blocks-enabled` flag) — proving the pipeline is decoupled from the
  *     mod-segmented user feature;

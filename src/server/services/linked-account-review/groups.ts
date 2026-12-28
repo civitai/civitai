@@ -56,11 +56,16 @@ function sharedIpCounts(pairs: Set<string>, signIns: SignIn[], cap: number) {
   return shared;
 }
 
-export function findLinkedGroups(
-  flows: FlowInput,
-  signIns: SignIn[],
-  t: Thresholds
-): { candidatePairs: number; linkedPairs: number; groups: LinkedGroup[] } {
+export type LinkedGroups = {
+  candidatePairs: number;
+  linkedPairs: number;
+  /** Groups with at least one triggering member: what the run files. */
+  groups: LinkedGroup[];
+  /** Every linked group, triggering or not. */
+  linkedGroups: LinkedGroup[];
+};
+
+export function findLinkedGroups(flows: FlowInput, signIns: SignIn[], t: Thresholds): LinkedGroups {
   const pairs = new Set<string>();
   for (const e of [...flows.stickers, ...flows.buzz]) {
     if (e.from !== e.to) pairs.add(pairKey(e.from, e.to));
@@ -136,11 +141,12 @@ export function findLinkedGroups(
     byRoot.set(root, [...(byRoot.get(root) ?? []), member]);
   }
 
-  const groups = [...byRoot.values()]
-    .filter((members) => members.some((m) => m.triggers))
-    .map((members) => ({ members: members.sort((a, b) => a.userId - b.userId) }));
+  const linkedGroups = [...byRoot.values()].map((members) => ({
+    members: members.sort((a, b) => a.userId - b.userId),
+  }));
+  const groups = linkedGroups.filter((g) => g.members.some((m) => m.triggers));
 
-  return { candidatePairs: pairs.size, linkedPairs: linked.length, groups };
+  return { candidatePairs: pairs.size, linkedPairs: linked.length, groups, linkedGroups };
 }
 
 export type ControlState = 'grouped' | 'split' | 'missing' | 'unset';
@@ -151,6 +157,49 @@ export function controlState(groups: LinkedGroup[], controlUserIds: number[]): C
   if (holding.length === 0) return 'missing';
   const found = holding.flatMap((g) => g.members).filter((m) => controlUserIds.includes(m.userId));
   return holding.length === 1 && found.length === controlUserIds.length ? 'grouped' : 'split';
+}
+
+export type ControlVerdict =
+  | 'grouped'
+  | 'no-flow'
+  | 'no-shared-ips'
+  | 'group-not-triggered'
+  | 'other-group';
+/** 1-based position in the configured control list, so logs never carry the account id. */
+export type ControlPosition = { position: number; verdict: ControlVerdict };
+
+/** Why each control account is or is not in the group that holds most of the control. */
+export function controlPositions(
+  flows: FlowInput,
+  found: Pick<LinkedGroups, 'groups' | 'linkedGroups'>,
+  controlUserIds: number[]
+): ControlPosition[] {
+  const withFlow = new Set(candidateUsers(flows));
+  const indexOf = (groups: LinkedGroup[]) =>
+    new Map(groups.flatMap((g, i) => g.members.map((m) => [m.userId, i] as const)));
+  const linkedAt = indexOf(found.linkedGroups);
+  const triggeringAt = indexOf(found.groups);
+
+  const held = new Map<number, number>();
+  for (const id of controlUserIds) {
+    const i = triggeringAt.get(id);
+    if (i !== undefined) held.set(i, (held.get(i) ?? 0) + 1);
+  }
+  let anchor: number | undefined;
+  for (const [i, n] of held) if (anchor === undefined || n > held.get(anchor)!) anchor = i;
+
+  return controlUserIds.map((id, i) => {
+    const verdict: ControlVerdict = !withFlow.has(id)
+      ? 'no-flow'
+      : !linkedAt.has(id)
+      ? 'no-shared-ips'
+      : !triggeringAt.has(id)
+      ? 'group-not-triggered'
+      : triggeringAt.get(id) !== anchor
+      ? 'other-group'
+      : 'grouped';
+    return { position: i + 1, verdict };
+  });
 }
 
 export const groupSignature = (g: LinkedGroup) => g.members.map((m) => m.userId).join(',');

@@ -1,4 +1,4 @@
-import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { isAboveSfwLevel } from '~/shared/constants/browsingLevel.constants';
 import { ModelFileVisibility } from '~/shared/utils/prisma/enums';
 
 /** A training dataset is public only when its owner holds the rights and chose to share it. */
@@ -25,5 +25,5 @@ export function trainingDataServableOnHost(
   if (redCapable) return true;
   if (metadata?.fullyRated === false) return false;
   const level = metadata?.nsfwLevel;
-  return typeof level !== 'number' || (level & ~sfwBrowsingLevelsFlag) === 0;
+  return typeof level !== 'number' || !isAboveSfwLevel(level);
 }

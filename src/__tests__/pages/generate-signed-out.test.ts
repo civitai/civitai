@@ -32,3 +32,44 @@ describe('/generate for a signed-out visitor', () => {
     expect(await visit(false)).toEqual({ notFound: true });
   });
 });
+
+describe('/generate document script for the queue (generatorQueueEarly)', () => {
+  const resolve = page.getServerSideProps.resolver as unknown as (args: {
+    session: { user: { id: number; muted?: boolean } } | null;
+    features: { imageGeneration: boolean; generatorQueueEarly?: boolean };
+    isClient?: boolean;
+    ctx: { req: { url: string } };
+  }) => Promise<unknown>;
+  const load = ({
+    flag,
+    muted,
+    isClient = false,
+    signedIn = true,
+  }: {
+    flag?: boolean;
+    muted?: boolean;
+    isClient?: boolean;
+    signedIn?: boolean;
+  }) =>
+    resolve({
+      session: signedIn ? { user: { id: 1, muted } } : null,
+      features: { imageGeneration: true, generatorQueueEarly: flag },
+      isClient,
+      ctx: { req: { url: '/generate' } },
+    });
+
+  it('asks the document for the script on a full load for a signed-in viewer with the flag on', async () => {
+    expect(await load({ flag: true })).toEqual({ props: { generatorQueueEarly: true } });
+  });
+
+  it('flag off or missing: the props are unchanged', async () => {
+    expect(await load({ flag: false })).toBeUndefined();
+    expect(await load({})).toBeUndefined();
+  });
+
+  it('never for a client navigation, a signed-out visitor or a muted viewer', async () => {
+    expect(await load({ flag: true, isClient: true })).toBeUndefined();
+    expect(await load({ flag: true, signedIn: false })).toBeUndefined();
+    expect(await load({ flag: true, muted: true })).toBeUndefined();
+  });
+});

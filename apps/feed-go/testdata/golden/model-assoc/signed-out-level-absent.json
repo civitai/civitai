@@ -3,11 +3,13 @@
   "request": {
     "input": "{\"json\":{\"fromId\":9001,\"type\":\"Suggested\"}}",
     "viewer": null,
-    "cap": 1
+    "cap": 1,
+    "green": false
   },
   "config": {
     "coverageNext": true,
-    "promotions": "off"
+    "promotions": "off",
+    "wildcards": "unknown"
   },
   "world": {
     "source": {
@@ -67,6 +69,24 @@
         "{not json"
       ]
     },
+    "wildcardSets": [
+      {
+        "id": 91,
+        "kind": "System",
+        "modelVersionId": 6008,
+        "isInvalidated": false,
+        "usable": true,
+        "nsfw": false
+      },
+      {
+        "id": 92,
+        "kind": "System",
+        "modelVersionId": 6015,
+        "isInvalidated": false,
+        "usable": true,
+        "nsfw": true
+      }
+    ],
     "users": {
       "1001": {
         "username": "artist_one",
@@ -113,7 +133,8 @@
           "commentCount": 1,
           "collectedCount": 7,
           "tippedAmountCount": 0
-        }
+        },
+        "modelNsfwLevel": 1
       },
       {
         "id": 5002,
@@ -143,7 +164,8 @@
           "commentCount": 2,
           "collectedCount": 3,
           "tippedAmountCount": 4
-        }
+        },
+        "modelNsfwLevel": 5
       },
       {
         "id": 5003,
@@ -173,7 +195,8 @@
           "commentCount": 2,
           "collectedCount": 3,
           "tippedAmountCount": 4
-        }
+        },
+        "modelNsfwLevel": 1
       }
     ],
     "modelData": {
@@ -368,6 +391,23 @@
             "description": "red"
           }
         ]
+      },
+      "5015": {
+        "hashes": [],
+        "tagIds": [],
+        "versions": [
+          {
+            "id": 6015,
+            "name": "v6015",
+            "baseModel": "Other",
+            "status": "Published",
+            "availability": "Public",
+            "nsfwLevel": 1,
+            "flags": 0,
+            "covered": true,
+            "coveredNext": true
+          }
+        ]
       }
     },
     "imageRows": [
@@ -447,7 +487,9 @@
       6001,
       6002,
       6003
-    ]
+    ],
+    "wildcardVersionIds": null,
+    "wildcardSfwOnly": null
   },
   "expect": {
     "envelope": {

@@ -1,3 +1,5 @@
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { timeSemanticSearch } from '~/server/metrics/semantic-search.metrics';
 import { rateLimit } from '~/server/middleware.trpc';
 import { refuseProfaneSearch } from '~/server/utils/refuse-profane-search';
@@ -11,12 +13,7 @@ export const semanticComicSearchRouter = router({
     .use(timeSemanticSearch('comics'))
     .use(isFlagProtected('semanticComicSearch'))
     // Signed-out visitors share an IP bucket, so theirs is lower.
-    .use(
-      rateLimit([
-        { limit: 20, period: 60 },
-        { limit: 60, period: 60, userReq: () => true },
-      ])
-    )
+    .use(rateLimit(usageLimits('search.semantic-signed-out', 'search.semantic')))
     .input(semanticComicSearchSchema)
     .use(refuseProfaneSearch)
     .query(async ({ input, ctx }) => {
@@ -24,6 +21,7 @@ export const semanticComicSearchRouter = router({
       const result = await searchSemanticComics({
         input,
         user: ctx.user,
+        asModerator: actsAsModerator(ctx),
         browsingLevelCap: requestDomainBrowsingLevelCap(ctx),
         track: ctx.track,
       });

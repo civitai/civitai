@@ -1,4 +1,5 @@
 import { createHash, createPrivateKey, createPublicKey, randomBytes, type KeyObject } from 'crypto';
+import { isAboveSfwLevel } from '~/shared/constants/browsingLevel.constants';
 import { SignJWT } from 'jose';
 import { env } from '~/env/server';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
@@ -17,6 +18,7 @@ export const BLOCK_TOKEN_AUDIENCE = 'civitai-app-block';
 // the two values would silently 401 (fail-closed but confusing).
 export const DEV_TOKEN_LIFETIME_SECONDS = BLOCK_TOKEN_LIFETIMES_SECONDS.dev;
 export const RUNNER_TOKEN_LIFETIME_SECONDS = BLOCK_TOKEN_LIFETIMES_SECONDS.runner;
+export const DELEGATE_TOKEN_LIFETIME_SECONDS = BLOCK_TOKEN_LIFETIMES_SECONDS.delegate;
 const RATE_LIMIT_WINDOW_SECONDS = BLOCK_TOKEN_MINT_RATE_LIMIT.windowSeconds;
 const RATE_LIMIT_MAX = BLOCK_TOKEN_MINT_RATE_LIMIT.max;
 
@@ -143,6 +145,8 @@ export function getBlockTokenVerificationKeysByKid(): Map<string, KeyObject> {
 
 export interface SignBlockTokenInput {
   userId: number | null; // null → anonymous viewer
+  /** A moderator's impersonation of `userId`; the token ends no later than it does. */
+  impersonation?: { impersonatedBy: number; impExp: number; impId: string; staffActAs?: true };
   blockId: string;
   appId: string;
   /**
@@ -287,6 +291,16 @@ export interface SignBlockTokenInput {
    * `reviewRunForReal` or `privateRun` (the verifier refuses those combinations too).
    */
   runner?: { runId: string; authorizationId: string; runKey: string };
+  /**
+   * An agent's token for one app, minted for the delegate client holding the user's grant:
+   * stamps `mintOrigin: 'delegate'` and `delegateClientId`. Only for a signed-in subject, and
+   * never with `runner`, `dev`, `reviewRunForReal` or `privateRun` (the verifier refuses those too).
+   */
+  delegate?: { clientId: string };
+  /** The app version the page's frame loaded; see `BlockTokenClaims.runningVersionSha`. */
+  runningVersionSha?: string | null;
+  /** The run-page load this token is for; see `BlockTokenClaims.mountId`. */
+  mountId?: string;
 }
 
 export interface SignBlockTokenResult {
@@ -339,14 +353,42 @@ export class BlockTokenService {
         'block token: a runner token needs a user subject and no dev/review/private-run claim'
       );
     }
+    if (
+      input.delegate &&
+      (input.userId == null ||
+        input.runner !== undefined ||
+        input.dev === true ||
+        input.reviewRunForReal === true ||
+        input.privateRun === true ||
+        input.delegate.clientId === '')
+    ) {
+      throw new Error(
+        'block token: a delegate token needs a user subject, a client id and no runner/dev/review/private-run claim'
+      );
+    }
     const lifetime = input.runner
       ? BLOCK_TOKEN_LIFETIMES_SECONDS.runner
+      : input.delegate
+      ? BLOCK_TOKEN_LIFETIMES_SECONDS.delegate
       : input.dev === true
       ? BLOCK_TOKEN_LIFETIMES_SECONDS.dev
       : input.scopes.some(isSettingsScope)
       ? BLOCK_TOKEN_LIFETIMES_SECONDS.settings
       : BLOCK_TOKEN_LIFETIMES_SECONDS.default;
-    const exp = iat + lifetime;
+    const exp = input.impersonation
+      ? Math.min(iat + lifetime, Math.floor(input.impersonation.impExp / 1000))
+      : iat + lifetime;
+    if (
+      input.impersonation &&
+      (input.userId == null ||
+        exp <= iat ||
+        input.runner !== undefined ||
+        input.delegate !== undefined ||
+        input.dev === true ||
+        input.reviewRunForReal === true)
+    ) {
+      throw new Error('block token: an impersonated token needs a user, time left and no other kind');
+    }
     // Built through the shared encoder rather than open-coded. This template used to be
     // written here AND in `block-revocation.service` (whose docblock claimed to be "THE
     // ONE PLACE this format is written on the WRITE side" while this line existed), and
@@ -376,8 +418,23 @@ export class BlockTokenService {
     if (typeof input.viewerBrowsingLevel === 'number') {
       claims.viewerBrowsingLevel = input.viewerBrowsingLevel;
     }
+    if (
+      typeof input.maxBrowsingLevel === 'number' &&
+      isAboveSfwLevel(input.maxBrowsingLevel) &&
+      input.domain !== 'red'
+    ) {
+      // Any token not on 'red' reads as 'com' for a doc-store origin stamp (writerOriginOf),
+      // which is only true while every such token is held to the SFW ceiling.
+      throw new Error('A block token above the SFW browsing ceiling must carry the red domain');
+    }
     if (input.domain != null) {
       claims.domain = input.domain;
+    }
+    if (input.runningVersionSha !== undefined) {
+      claims.runningVersionSha = input.runningVersionSha;
+    }
+    if (input.mountId !== undefined) {
+      claims.mountId = input.mountId;
     }
     // DEV marker — stamped ONLY for dev:live tokens. The verifier reads this
     // (after signature + iss/aud/exp validation) to pick the per-token-type
@@ -392,12 +449,22 @@ export class BlockTokenService {
       claims.authorizationId = input.runner.authorizationId;
       claims.runKey = input.runner.runKey;
     }
+    if (input.delegate) {
+      claims.mintOrigin = 'delegate';
+      claims.delegateClientId = input.delegate.clientId;
+    }
     // RUN-FOR-REAL marker — stamped ONLY for a mod's consent-gated review
     // run-for-real token. Read (after signature validation) by the runtime spend
     // paths to select the tight per-(mod, publishRequestId) aggregate Buzz cap.
     // Stamped only when explicitly true so a normal token never carries it.
     if (input.reviewRunForReal === true) {
       claims.reviewRunForReal = true;
+    }
+    if (input.impersonation) {
+      claims.impersonatedBy = input.impersonation.impersonatedBy;
+      claims.impExp = input.impersonation.impExp;
+      claims.impId = input.impersonation.impId;
+      if (input.impersonation.staffActAs === true) claims.staffActAs = true;
     }
     // 🔴 THE `privateRun` + `dev` COMBINATION IS REFUSED AT THE SIGNER, NOT WARNED
     // ABOUT IN A COMMENT. The input docblock declares this a MUST-NEVER because

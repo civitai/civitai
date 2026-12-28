@@ -10,6 +10,7 @@
 import { maxOrchestratorImageFileSize } from '~/server/common/constants';
 import { ENGINE_INPUT_IMAGE_MIME_TYPE, VIDEO_MIME_TYPE } from '~/shared/constants/mime-types';
 import { CONSUMER_BLOB_MAX_UPLOAD_BYTES } from '~/utils/consumer-blob-upload';
+import { isMp3 } from '~/shared/utils/mp3-magic-bytes';
 import {
   admitSaveBytes,
   saveBytesWindowHasRoom,
@@ -152,14 +153,6 @@ function isWebm(u8: Uint8Array): boolean {
     u8[3] === 0xa3 &&
     containsAscii(u8, 64, 'webm')
   );
-}
-
-function isMp3(u8: Uint8Array): boolean {
-  if (ascii(u8, 0, 'ID3')) return true;
-  if (u8.length < 2 || u8[0] !== 0xff || (u8[1] & 0xe0) !== 0xe0) return false;
-  const layer = (u8[1] >> 1) & 0x03;
-  const version = (u8[1] >> 3) & 0x03;
-  return layer !== 0 && version !== 1;
 }
 
 /**

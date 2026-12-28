@@ -80,7 +80,7 @@ func TestSharedReadsWithoutAServiceClientWarn(t *testing.T) {
 	}
 	// A service client set with shared reads off is named as ignored.
 	c, err = loadWith(relayEnv(), map[string]string{"APP_DATA_SERVICE_CLIENT_ID": "svc-client-7a", "APP_DATA_SERVICE_CLIENT_SECRET": "x"})
-	if err != nil || len(c.Warnings()) != 1 || !strings.Contains(c.Warnings()[0], "APP_DATA_SERVICE_CLIENT_ID set without shared reads") {
+	if err != nil || len(c.Warnings()) != 1 || !strings.Contains(c.Warnings()[0], "APP_DATA_SERVICE_CLIENT_ID set without shared reads (APP_DATA_WRITES and APP_DATA_REGISTRY_URL) or registration") {
 		t.Fatalf("service client, shared off: %v %v", c.Warnings(), err)
 	}
 }

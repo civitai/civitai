@@ -20,6 +20,7 @@
 
 -- A row is written `pending` BEFORE the submit, then set `submitted` (with its workflow) or
 -- `submit-failed`. A row left `pending` is a submit whose outcome is unknown.
+-- An image the probe refuses gets a `refused` row, settled at once, that counts toward the limits.
 CREATE TABLE IF NOT EXISTS image_scan_probe_run (
   id              bigserial   PRIMARY KEY,
   created_at      timestamptz NOT NULL DEFAULT now(),
@@ -54,9 +55,11 @@ CREATE INDEX IF NOT EXISTS image_scan_probe_run_tripped
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'image_scan_probe_run'::regclass AND conname = 'image_scan_probe_run_status_valid') THEN
+  -- Replaced when the live one predates `refused`, so a re-run upgrades an earlier apply.
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'image_scan_probe_run'::regclass AND conname = 'image_scan_probe_run_status_valid' AND pg_get_constraintdef(oid) LIKE '%refused%') THEN
+    ALTER TABLE image_scan_probe_run DROP CONSTRAINT IF EXISTS image_scan_probe_run_status_valid;
     ALTER TABLE image_scan_probe_run ADD CONSTRAINT image_scan_probe_run_status_valid
-      CHECK (status IN ('pending', 'submitted', 'submit-failed'));
+      CHECK (status IN ('pending', 'submitted', 'submit-failed', 'refused'));
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'image_scan_probe_run'::regclass AND conname = 'image_scan_probe_run_cached_valid') THEN

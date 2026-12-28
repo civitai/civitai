@@ -21,6 +21,7 @@ export type BatchSubmissionPayload = {
   tools: number[];
   techniques: number[];
   resourceIds: number[];
+  hideMeta: boolean;
 };
 
 type Created = { postId: number; publishedAt: string; alreadyCreated?: true };
@@ -94,6 +95,7 @@ export function BatchProgressModal({
           tools: payload.tools,
           techniques: payload.techniques,
           resourceIds: payload.resourceIds,
+          hideMeta: payload.hideMeta,
           posts: chunk.map((post) => ({
             clientKey: clientKeyFor(post),
             title: post.title,

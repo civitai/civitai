@@ -1,14 +1,7 @@
 import { blockedWords } from '@civitai/mod-utils/profanity/lists';
 import { cleanWord, isUsableBlockedEntry } from '@civitai/mod-utils/profanity/word-rules';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { createProfanityFilter } from '~/libs/profanity-simple';
-import type * as FliptClient from '~/server/flipt/client';
-
-const h = vi.hoisted(() => ({ flagOn: true, listReads: 0 }));
-vi.mock('~/server/flipt/client', async (importOriginal) => ({
-  ...(await importOriginal<typeof FliptClient>()),
-  isFlipt: async () => h.flagOn,
-}));
 
 import { setProfanityListReaderForTests } from '~/server/services/profanity-list.service';
 import {
@@ -30,16 +23,10 @@ const WORD = blockedWords
   ) as string;
 const CLEAN = 'a perfectly ordinary sentence';
 
-// Flag on, with the shipped lists as the list read, so a word from the shipped file is masked.
-// The reads are counted: every filter is built from one, so none means no text was scanned.
+// The shipped lists as the list read, so a word from the shipped file is masked.
 beforeEach(() => {
-  h.flagOn = true;
-  h.listReads = 0;
   setProfanityListReaderForTests({
-    read: async () => {
-      h.listReads += 1;
-      return { blocked: null, allowed: null, source: 'fallback' };
-    },
+    read: async () => ({ blocked: null, allowed: null, source: 'fallback' }),
   });
 });
 afterAll(() => setProfanityListReaderForTests());
@@ -47,40 +34,6 @@ afterAll(() => setProfanityListReaderForTests());
 // Every masking assertion below needs a word the shipped list masks.
 it('has a shipped word to mask', () => {
   expect(!!WORD && createProfanityFilter().clean(WORD) !== WORD).toBe(true);
-});
-
-// To whoever wants masking to run with the flag off: the flag-off read path must cost and answer
-// what it did before this moved to the server. The timing that would justify more is a flag-on
-// precondition.
-describe('with profanity-managed-list off', () => {
-  beforeEach(() => {
-    h.flagOn = false;
-  });
-
-  it('comments: no list is read and nothing is masked', async () => {
-    expect(await maskProfanityInHtml([`<p>${WORD}</p>`, CLEAN])).toEqual([undefined, undefined]);
-    expect(h.listReads).toBe(0);
-  });
-
-  it('reviews: the input is returned as it is', async () => {
-    const reviews = [{ id: 1, details: `<p>${WORD}</p>` }];
-    const out = await withMaskedDetails(reviews);
-    expect(out).toBe(reviews);
-    expect(out[0]).not.toHaveProperty('maskedDetails');
-    expect(h.listReads).toBe(0);
-  });
-
-  it('chat: the input is returned as it is, and a single message is not masked', async () => {
-    const messages = [{ content: WORD, referenceMessage: { content: WORD } }];
-    const out = await withMaskedChatContent(messages);
-    expect(out).toBe(messages);
-    expect(out[0]).not.toHaveProperty('maskedContent');
-    expect(out[0].referenceMessage).not.toHaveProperty('maskedContent');
-    expect(await maskProfanityInChat([WORD])).toEqual([undefined]);
-    const [chat] = await withMaskedChatPreviews([{ id: 1, messages: [{ content: WORD }] }]);
-    expect(chat.messages[0]).not.toHaveProperty('maskedContent');
-    expect(h.listReads).toBe(0);
-  });
 });
 
 describe('maskProfanityInHtml', () => {

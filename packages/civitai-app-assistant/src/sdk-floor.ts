@@ -16,7 +16,7 @@ export const CIVITAI_SDK = '@civitai/sdk';
  * Keep its patch at 0: the runner judges major.minor, the server's submit advisory full SemVer,
  * and the two agree only while the floor is `X.Y.0`.
  */
-export const CIVITAI_SDK_FLOOR = '0.33.0';
+export const CIVITAI_SDK_FLOOR = '0.38.0';
 
 /** The React bindings most App Blocks use alongside `@civitai/sdk`. */
 export const CIVITAI_BLOCKS_REACT = '@civitai/blocks-react';

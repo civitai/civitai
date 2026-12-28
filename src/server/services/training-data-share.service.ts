@@ -45,7 +45,7 @@ export async function getStudioDatasetShare(
   const [row] = await dbWrite.$queryRaw<Pick<DatasetRow, 'metadata'>[]>`
     SELECT metadata FROM "ModelFile"
     WHERE "modelVersionId" = ${modelVersionId} AND type = 'Training Data'
-      AND metadata ? 'selectedEpochUrl'
+      AND metadata ? 'selectedEpochUrl' AND "deletedAt" IS NULL
     ORDER BY id LIMIT 1`;
   return row ? normalizeTrainingDataShare(row.metadata ?? {}) : null;
 }
@@ -67,7 +67,7 @@ export async function setStudioDatasetShare(
     const [row] = await tx.$queryRaw<DatasetRow[]>`
       SELECT mf.id, mf."sizeKB", mf.metadata FROM "ModelFile" mf
       WHERE mf."modelVersionId" = ${modelVersionId} AND mf.type = 'Training Data'
-        AND mf.metadata ? 'selectedEpochUrl'
+        AND mf.metadata ? 'selectedEpochUrl' AND mf."deletedAt" IS NULL
         ${
           ownerId === undefined
             ? Prisma.empty

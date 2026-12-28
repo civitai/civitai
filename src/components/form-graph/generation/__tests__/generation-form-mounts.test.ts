@@ -50,7 +50,7 @@ describe('the generation form', () => {
     expect(lane).toContain('useGenerationTour()');
   });
 
-  it.each(['<GrokEcosystemAlert', '<SeedanceImg2VidAlert'])('mounts %s', (mount) => {
+  it.each(['<GrokSurfaceAlert', '<SeedanceImg2VidAlert'])('mounts %s', (mount) => {
     expect(lane).toContain(mount);
   });
 
@@ -76,9 +76,9 @@ describe('the generation form', () => {
     }
   });
 
-  it('gives the workflow and ecosystem pickers their compatibility props', () => {
+  it('gives the workflow and base model pickers their compatibility props', () => {
     expect(lane).toContain('isCompatible={compatibility.isWorkflowCompatible}');
-    expect(lane).toContain('isCompatible={compatibility.isEcosystemKeyCompatible}');
+    expect(lane).toContain('isCompatible={compatibility.isSurfaceCompatible}');
     // Whitespace-tolerant: prettier wraps this prop across lines when the picker sits inside a
     // render prop, and the wrap is formatting, not a regression.
     expect(lane).toMatch(/getTargetWorkflow=\{\(key\)\s*=>\s*compatibility\.getTargetWorkflow/);

@@ -19,7 +19,8 @@ const AIR_ALLOWLIST = [
   'src/server/utils/resource-air.ts',
   // A model-file scan addresses one file by id, not a generation resource.
   'src/shared/utils/model-file-scan-air.ts',
-  // Epoch resources are orchestrator-hosted; the civitai arm takes its file from getGenerationFile.
+  // Epoch resources are orchestrator-hosted; the civitai arm takes its file from
+  // resolveGenerationFile.
   'src/server/services/generation/generation.service.ts',
   // What the orchestrator reads. Default pick is getGenerationFile; an explicit modelFileId adds
   // `+<fileId>`, and the epoch arm addresses an orchestrator-hosted file, not a civitai one.
@@ -103,11 +104,13 @@ describe('the generation file is chosen in one place', () => {
     expect(read(rel)).not.toMatch(/\b(getPrimaryFile|resolveActiveFile)\(/);
   });
 
+  // The generator resolves a user's file pick through resolveGenerationFile, whose default is
+  // getGenerationFile's.
   it.each([
-    'src/server/services/generation/generation.service.ts',
-    'src/pages/api/v1/model-versions/mini/[id].ts',
-  ])('%s picks its generation file with getGenerationFile', (rel) => {
-    expect(read(rel)).toMatch(/\bgetGenerationFile\(/);
+    ['src/server/services/generation/generation.service.ts', /\bresolveGenerationFile\(/],
+    ['src/pages/api/v1/model-versions/mini/[id].ts', /\bgetGenerationFile\(/],
+  ])('%s picks its generation file through getGenerationFile', (rel, picker) => {
+    expect(read(rel)).toMatch(picker);
   });
 });
 

@@ -45,8 +45,8 @@ import { registerCounterWithLabels, registerHistogram } from '@civitai/telemetry
  *                   size: the series to divide against that procedure's own wall time.
  *                   🔴 IT COUNTS CALLS, NOT SUBMISSIONS — the same caveat `preset` carries below,
  *                   and it applies here too. `generateFromGraph` audits TWICE and BOTH sites derive
- *                   this label: the prompt gate on `data.prompt`, and the ACE Audio creative-field
- *                   audit on `musicDescription`/`lyrics`. So a submission carrying both contributes
+ *                   this label: the prompt gate on `data.prompt`, and the audio creative-field
+ *                   audit on lyrics and spoken words. So a submission carrying both contributes
  *                   2, an ordinary image submission 1, and one whose prompt is blank 0 — the gates
  *                   are enumerated in the `preset` note below. Divide with that in mind.
  * - `preset`      — surface `preset`: the SAME `generateFromGraph` code reached through
@@ -81,10 +81,10 @@ import { registerCounterWithLabels, registerHistogram } from '@civitai/telemetry
  *                   claimed a round ago. That holds only for a REGEX block. An external flag is
  *                   raised AFTER the classifier answers (`promptAuditing.ts:301`), so a panel the
  *                   second gate blocks has already paid both calls and contributes 2.
- *                   (The ACE Audio creative-field audit in `generateFromGraph` derives `preset`
+ *                   (The audio creative-field audit in `generateFromGraph` derives `preset`
  *                   too, but `buildPresetGraphInput` emits only txt2img/img2img input, so as of
  *                   today it contributes nothing here. A preset graph that ever carried
- *                   `musicDescription`/`lyrics` would add a fourth, again-different rate.)
+ *                   lyrics or spoken words would add a fourth, again-different rate.)
  *                   🔴 THE TRADE THIS PR MADE, so nobody re-derives it as a bug: before it, the
  *                   cron's explicit gate declared nothing and fell to `other` — which inflated
  *                   `other` and undercounted the cron here, but held `preset` to no more than one
@@ -296,6 +296,32 @@ export function observeExternalModeration(
 export function recordExternalModerationSkipped(source: ExternalModerationSource): void {
   try {
     skippedCounter.inc({ source: clampExternalModerationSource(source) });
+  } catch {
+    // Observability must never break the moderation path. Swallow any prom-client error.
+  }
+}
+
+export type ExternalModerationRetryReason = 'timeout' | 'server_error';
+
+const retryCounter = registerCounterWithLabels({
+  name: 'external_moderation_retry_total',
+  help:
+    'Count of extModeration.moderatePrompt calls that sent the classifier request a second time, by ' +
+    'source, reason (timeout = the first attempt hit its share of the deadline; server_error = a ' +
+    'provider 5xx) and result (ok | failed). The duration histogram still records the call once, ' +
+    'under its final outcome, so outcome=ok includes calls that were ok only after a retry; this ' +
+    'counter is how to tell them apart.',
+  labelNames: ['source', 'reason', 'result'] as const,
+});
+
+/** Record ONE retried `moderatePrompt` call. Cheap + TOTAL (never throws), same reasoning as above. */
+export function recordExternalModerationRetry(
+  source: ExternalModerationSource,
+  reason: ExternalModerationRetryReason,
+  result: 'ok' | 'failed'
+): void {
+  try {
+    retryCounter.inc({ source: clampExternalModerationSource(source), reason, result });
   } catch {
     // Observability must never break the moderation path. Swallow any prom-client error.
   }

@@ -72,6 +72,24 @@ describe('selectUnratedOutputs', () => {
       ])
     ).toEqual(['c', 'd', 'e']);
   });
+
+  // Params written since the base model selection carry no ecosystem key.
+  it('skips it when the params record a base model', () => {
+    const veo = { params: { baseModel: 'Veo 3' } };
+    const sdxl = { params: { baseModel: 'SDXL 1.0' } };
+    expect(
+      select([
+        {
+          id: 'veo',
+          steps: [{ $type: 'videoGen', metadata: veo, output: [image('a', { type: 'video' })] }],
+        },
+        {
+          id: 'sdxl',
+          steps: [{ $type: 'videoGen', metadata: sdxl, output: [image('b', { type: 'video' })] }],
+        },
+      ])
+    ).toEqual(['b']);
+  });
 });
 
 describe('createUnratedOutputWatcher', () => {
@@ -307,6 +325,13 @@ describe('readBlobVerdict', () => {
     await expect(readBlobVerdict('https://orchestrator/blob')).resolves.toEqual({
       nsfwLevel: 'pg13',
       blockedReason: undefined,
+    });
+  });
+
+  it('reads the ceiling the blob puts on what is made from it', async () => {
+    respond(204, { 'X-NSFW-Level': 'PG', 'X-Output-NSFW-Ceiling': 'PG13' });
+    await expect(readBlobVerdict('https://orchestrator/blob')).resolves.toMatchObject({
+      outputCeiling: 'pg13',
     });
   });
 

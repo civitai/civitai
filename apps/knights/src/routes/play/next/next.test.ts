@@ -125,7 +125,7 @@ describe('GET /play/next', () => {
       question: { key: 'q' },
       item: { src: 'cdn/k42', width: 10, height: 20 },
     });
-    expect(openItem('secret', 7, body.next.item.id)).toEqual({ kind: 'queue', id: 42 });
+    expect(openItem('secret', 7, body.next.item.id)).toMatchObject({ kind: 'queue', id: 42 });
   });
 
   it('leaves out every named item, by kind, and rolls from them instead of from the last vote', async () => {
@@ -164,7 +164,11 @@ describe('GET /play/next', () => {
       token('queue', 8),
       token('yesno', 3),
     ]);
-    expect(servedHistory.mock.calls.map((call) => call[2])).toEqual([
+    expect(
+      servedHistory.mock.calls.map((call) =>
+        call[2].map(({ kind, id }: { kind: string; id: number }) => ({ kind, id }))
+      )
+    ).toEqual([
       [
         { kind: 'queue', id: 9 },
         { kind: 'yesno', id: 3 },
@@ -205,7 +209,7 @@ describe('GET /play/next', () => {
       question: { key: 'q', kind: 'rating', prompt: 'Rate it', options: [] },
     });
     const { body } = await ask([token('queue', 9)]);
-    expect(openItem('secret', 7, body.next.item.id)).toEqual({ kind: 'hidden', id: 5 });
+    expect(openItem('secret', 7, body.next.item.id)).toMatchObject({ kind: 'hidden', id: 5 });
   });
 
   describe('the yes/no questions switch in Knights settings', () => {
@@ -244,7 +248,7 @@ describe('GET /play/next', () => {
       const { body } = await ask([token('queue', 9)]);
 
       expect(playerPrefs).toHaveBeenCalledWith(PRIMARY, 7, true);
-      expect(openItem('secret', 7, body.next.item.id)).toEqual({ kind: 'yesno', id: 77 });
+      expect(openItem('secret', 7, body.next.item.id)).toMatchObject({ kind: 'yesno', id: 77 });
     });
   });
 
@@ -311,10 +315,10 @@ describe('GET /play/next', () => {
       expect(ids((await ask([], {}, -2)).body)).toEqual([1]);
     });
 
-    it('serves up to a full buffer (3) in one request and no more', async () => {
+    it('serves up to a full buffer (6) in one request and no more', async () => {
       queueOfFive(30);
-      expect(ids((await ask([], {}, 3)).body)).toEqual([1, 2, 3]);
-      expect(ids((await ask([], {}, 50)).body)).toHaveLength(3);
+      expect(ids((await ask([], {}, 6)).body)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(ids((await ask([], {}, 50)).body)).toHaveLength(6);
     });
 
     it('reads as many named items as a full buffer, the item on screen and the votes in flight', async () => {

@@ -35,7 +35,7 @@ import {
 import { getImageDimensions } from '~/utils/image-utils';
 import { ExifParser } from '~/utils/metadata';
 import clsx from 'clsx';
-import { almostEqual, formatBytes } from '~/utils/number-helpers';
+import { almostEqual, formatByteLimit } from '~/utils/number-helpers';
 import { Dropzone } from '@mantine/dropzone';
 import { IMAGE_MIME_TYPE } from '~/shared/constants/mime-types';
 import { IconFileSearch, IconPalette, IconPhoto, IconUpload, IconX } from '@tabler/icons-react';
@@ -73,6 +73,10 @@ import { isMediaHost } from '~/shared/utils/media-host';
 import { toOriginalEdgeUrl } from '~/client-utils/edge-url';
 import { isCivitaiSiteUrl } from '~/utils/civitai-url';
 import { env } from '~/env/client';
+import {
+  UNMARKED_SOURCE_IMAGE_HINT,
+  UNMARKED_SOURCE_IMAGES_HINT,
+} from '~/shared/constants/mature-source.constants';
 
 type AspectRatio = `${number}:${number}`;
 
@@ -222,7 +226,7 @@ function MetadataAction({ url, apply }: { url: string; apply?: ImageMetadataAppl
 }
 
 const iconSize = 18;
-const maxSizeFormatted = formatBytes(maxOrchestratorImageFileSize);
+const maxSizeFormatted = formatByteLimit(maxOrchestratorImageFileSize);
 
 const IMAGE_PREP_TIMEOUT_ERROR =
   "Couldn't process this image on your device. Try a smaller photo or a screenshot.";
@@ -675,7 +679,8 @@ export function SourceImageUploadMultiple({
     if (warnOnMissingAiMetadata && value) {
       for (const { url } of value) {
         if (!missingAiMetadata[url]) {
-          fetchBlobAsFile(url).then(async (file) => {
+          // A CDN variant can have lost the metadata its stored original carries.
+          fetchBlobAsFile(toOriginalEdgeUrl(url)).then(async (file) => {
             if (file) {
               const parser = await ExifParser(file);
               const meta = await parser.getMetadata();
@@ -842,7 +847,7 @@ export function SourceImageUploadMultiple({
     if (!value?.length) return;
     for (const { url } of value) {
       if (sourceMetadataStore.getMetadata(url)?.exifExtracted) continue;
-      extractSourceMetadataFromUrl(url).then((metadata) => {
+      extractSourceMetadataFromUrl(toOriginalEdgeUrl(url)).then((metadata) => {
         sourceMetadataStore.setMetadata(url, { ...(metadata ?? {}), exifExtracted: true });
       });
     }
@@ -873,6 +878,11 @@ export function SourceImageUploadMultiple({
   // TODO - better error messaging
 
   const imagesMissingMetadataCount = previewImages.filter((x) => missingAiMetadata[x.url]).length;
+  const missingMetadataAlert = imagesMissingMetadataCount > 0 && (
+    <Alert color="yellow">
+      {imagesMissingMetadataCount > 1 ? UNMARKED_SOURCE_IMAGES_HINT : UNMARKED_SOURCE_IMAGE_HINT}
+    </Alert>
+  );
   const _error = initialError ?? error;
 
   // Starts a queued card. Every update finds the card by id: two cards can share a url.
@@ -1771,12 +1781,7 @@ export function SourceImageUploadMultiple({
           {_error && <Alert color="red">{_error}</Alert>}
           {unreadablePickAlert}
           {signInAlert}
-          {imagesMissingMetadataCount > 0 && (
-            <Alert color="yellow" title="We couldn't detect valid metadata in one or more images.">
-              Outputs based on these images must be PG, PG-13, or they will be blocked and you will
-              not be refunded.
-            </Alert>
-          )}
+          {missingMetadataAlert}
         </div>
       ) : isSingleMode ? (
         <div className="flex w-full flex-col gap-2" id={id}>
@@ -1784,12 +1789,7 @@ export function SourceImageUploadMultiple({
           {_error && <Alert color="red">{_error}</Alert>}
           {unreadablePickAlert}
           {signInAlert}
-          {imagesMissingMetadataCount > 0 && (
-            <Alert color="yellow" title="We couldn't detect valid metadata in this image.">
-              Outputs based on this image must be PG, PG-13, or they will be blocked and you will
-              not be refunded.
-            </Alert>
-          )}
+          {missingMetadataAlert}
         </div>
       ) : (
         <div className="flex flex-col gap-3" id={id}>
@@ -1798,18 +1798,7 @@ export function SourceImageUploadMultiple({
           {_error && <Alert color="red">{_error}</Alert>}
           {unreadablePickAlert}
           {signInAlert}
-          {imagesMissingMetadataCount > 0 && (
-            <Alert
-              color="yellow"
-              title={`We couldn't detect valid metadata in ${
-                imagesMissingMetadataCount > 1 ? 'these images' : 'this image'
-              }.`}
-            >
-              {`Outputs based on ${
-                imagesMissingMetadataCount > 1 ? 'these images' : 'this image'
-              } must be PG, PG-13, or they will be blocked and you will not be refunded.`}
-            </Alert>
-          )}
+          {missingMetadataAlert}
         </div>
       )}
     </Provider>
@@ -2277,6 +2266,7 @@ export async function uploadOrchestratorImage(
         url: src,
         ...originalSize,
         available: true,
+        blockedReason: null,
         pickReadFailure: false,
         reads: reads(),
         type: 'image',

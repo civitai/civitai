@@ -1,14 +1,13 @@
 /**
  * Step-input router: `generationHub.parse().data` in, @civitai/orchestration-client steps out.
- * An unrouted ecosystem is a loud error rather than a silent fallthrough —
+ * An unrouted surface is a loud error rather than a silent fallthrough —
  * reaching here with one means the caller routed a family this has no handler for.
  *
- * `data.ecosystem` is the WIRE value — for wan that is the derived backend
- * key, which is exactly what the version lookup wants.
+ * `data.baseModel` is the WIRE value — for wan and ltx that is the derived backend
+ * base model, which is exactly what the version lookup wants.
  */
 
 import { maxRandomSeed } from '~/server/common/constants';
-import { isWanEcosystem } from '~/shared/form-graph/generation/video/wan.graph';
 import type { GenerationHandlerCtx, StepInput } from '../handlers';
 import { createChromaInput } from './chroma.handler';
 import { createFluxInput } from './flux.handler';
@@ -24,7 +23,6 @@ import { createKrea3Input } from './krea3.handler';
 import { createMinimaxH3ImageInput } from './minimax-h3-image.handler';
 import { createFibo2Input } from './fibo2.handler';
 import { createPonyV7Input } from './pony-v7.handler';
-import { createReveInput } from './reve.handler';
 import { createMingInput } from './ming.handler';
 import { createMuseImageInput } from './muse-image.handler';
 import { createMAIInput } from './mai.handler';
@@ -41,11 +39,12 @@ import { createQwenInput } from './qwen.handler';
 import { createNanoBananaInput } from './nano-banana.handler';
 import { createWanImageInput } from './wan-image.handler';
 import { createGrokImageInput, createGrokVideoInput } from './grok.handler';
-import { createMochiInput } from './mochi.handler';
 import { createHunyuanInput } from './hunyuan.handler';
 import { createFlux3VideoInput } from './flux3-video.handler';
 import { createMiniMaxInput } from './minimax.handler';
 import { createHappyHorseInput } from './happy-horse.handler';
+import { createHappyWanInput } from './happy-wan.handler';
+import { createMuseVideoInput } from './muse-video.handler';
 import { createVeo3Input } from './veo3.handler';
 import { createGeminiOmniInput } from './gemini-omni.handler';
 import { createViduInput } from './vidu.handler';
@@ -67,9 +66,9 @@ import { createStableDiffusionInput } from './stable-diffusion.handler';
 import { createWanSteps } from './wan.handler';
 import type { WanGenerationData } from './wan.handler';
 import { createZImageInput } from './z-image.handler';
-import type { EcosystemGenerationData } from './types';
+import type { SurfaceGenerationData } from './types';
 
-export type { EcosystemGenerationData, GenerationData, LooseGenerationData } from './types';
+export type { SurfaceGenerationData, GenerationData, LooseGenerationData } from './types';
 export { createChromaInput } from './chroma.handler';
 export { createFluxInput } from './flux.handler';
 export { createFluxKontextInput } from './flux-kontext.handler';
@@ -84,7 +83,6 @@ export { createKrea3Input } from './krea3.handler';
 export { createMinimaxH3ImageInput } from './minimax-h3-image.handler';
 export { createFibo2Input } from './fibo2.handler';
 export { createPonyV7Input } from './pony-v7.handler';
-export { createReveInput } from './reve.handler';
 export { createMingInput } from './ming.handler';
 export { createMuseImageInput } from './muse-image.handler';
 export { createMAIInput } from './mai.handler';
@@ -101,11 +99,12 @@ export { createQwenInput } from './qwen.handler';
 export { createNanoBananaInput } from './nano-banana.handler';
 export { createWanImageInput } from './wan-image.handler';
 export { createGrokImageInput, createGrokVideoInput } from './grok.handler';
-export { createMochiInput } from './mochi.handler';
 export { createHunyuanInput } from './hunyuan.handler';
 export { createFlux3VideoInput } from './flux3-video.handler';
 export { createMiniMaxInput } from './minimax.handler';
 export { createHappyHorseInput } from './happy-horse.handler';
+export { createHappyWanInput } from './happy-wan.handler';
+export { createMuseVideoInput } from './muse-video.handler';
 export { createVeo3Input } from './veo3.handler';
 export { createGeminiOmniInput } from './gemini-omni.handler';
 export { createViduInput } from './vidu.handler';
@@ -128,7 +127,7 @@ export { createWanSteps } from './wan.handler';
 export { createZImageInput } from './z-image.handler';
 
 export async function createFormGraphStepInput(
-  data: EcosystemGenerationData,
+  data: SurfaceGenerationData,
   handlerCtx: GenerationHandlerCtx
 ): Promise<StepInput[]> {
   const normalizedData = withSeed(data);
@@ -148,12 +147,13 @@ function withSeed<T extends object>(data: T): T {
 }
 
 function createStep(
-  data: EcosystemGenerationData,
+  data: SurfaceGenerationData,
   handlerCtx: GenerationHandlerCtx
 ): Promise<StepInput[]> | StepInput[] {
-  if (isWanEcosystem(data.ecosystem)) return createWanSteps(data as WanGenerationData, handlerCtx);
-
-  switch (data.ecosystem) {
+  switch (data.surface) {
+    case 'WanVideo':
+    case 'WanVideo30':
+      return createWanSteps(data as WanGenerationData, handlerCtx);
     case 'SD1':
     case 'SDXL':
     case 'Pony':
@@ -161,8 +161,7 @@ function createStep(
     case 'NoobAI':
       return createStableDiffusionInput(data, handlerCtx);
 
-    case 'ZImageTurbo':
-    case 'ZImageBase':
+    case 'ZImage':
       return createZImageInput(data, handlerCtx);
 
     case 'Chroma':
@@ -180,14 +179,10 @@ function createStep(
     case 'Flux3':
       return createFlux3Input(data, handlerCtx);
 
-    case 'Flux2Klein_9B':
-    case 'Flux2Klein_9B_base':
-    case 'Flux2Klein_4B':
-    case 'Flux2Klein_4B_base':
+    case 'Flux2Klein':
       return createFlux2KleinInput(data, handlerCtx);
 
     case 'Flux3Klein':
-    case 'Flux3Klein_base':
       return createFlux3KleinInput(data, handlerCtx);
 
     case 'MossImage':
@@ -208,8 +203,6 @@ function createStep(
     case 'PonyV7':
       return createPonyV7Input(data, handlerCtx);
 
-    case 'Reve':
-      return createReveInput(data, handlerCtx);
     case 'Ming':
       return createMingInput(data, handlerCtx);
     case 'MuseImage':
@@ -254,7 +247,7 @@ function createStep(
     case 'NanoBanana':
       return createNanoBananaInput(data, handlerCtx);
 
-    case 'WanImage27':
+    case 'WanImage':
       return createWanImageInput(data, handlerCtx);
 
     case 'Grok': {
@@ -267,16 +260,11 @@ function createStep(
         : createGrokImageInput(data, handlerCtx);
     }
 
-    case 'LTXV2':
-    case 'LTXV23':
-    case 'LTXV25':
+    case 'LTXV':
       return createLTXInput(data, handlerCtx);
 
     case 'Seedance':
       return createSeedanceInput(data, handlerCtx);
-
-    case 'Mochi':
-      return createMochiInput(data, handlerCtx);
 
     case 'HyV1':
       return createHunyuanInput(data, handlerCtx);
@@ -289,6 +277,10 @@ function createStep(
 
     case 'HappyHorse':
       return createHappyHorseInput(data, handlerCtx);
+    case 'HappyWan':
+      return createHappyWanInput(data, handlerCtx);
+    case 'MuseVideo':
+      return createMuseVideoInput(data, handlerCtx);
 
     case 'Veo3':
       return createVeo3Input(data, handlerCtx);
@@ -330,9 +322,7 @@ function createStep(
 
     default:
       throw new Error(
-        `form-graph lane has no handler for ecosystem "${
-          (data as { ecosystem?: string }).ecosystem
-        }"`
+        `form-graph lane has no handler for surface "${(data as { surface?: string }).surface}"`
       );
   }
 }

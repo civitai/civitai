@@ -1,9 +1,9 @@
-// The generator on a phone. Its bottom edge rises with the on-screen keyboard (set by
-// MobileGenerator), so the open form's footer sits above it instead of under it.
+// The generator on a phone. Its bottom edge rises with the on-screen keyboard or the music player's
+// bar (set by MobileGenerator), so the open form's footer sits above them instead of under them.
 .root {
   position: fixed;
   inset: 0;
-  bottom: var(--generator-keyboard, 0px);
+  bottom: var(--generator-bottom, 0px);
   // Fixed, so it pays its own inset: the header stays clear of the status bar.
   padding-top: var(--safe-area-inset-top, 0px);
   z-index: 210;

@@ -6,6 +6,7 @@ import { RESP_TYPES } from 'redis';
 import slugify from 'slugify';
 import { loadRedisEnv, type RedisConfig } from './env';
 import { withCommandDeadline, withTimeout } from './deadline';
+import { waitForRedisReady } from './ready';
 import {
   createClusterReconnectStrategy,
   pickRediscoverStartNode,
@@ -1213,6 +1214,8 @@ export function sentinelSubClientError(
  */
 export interface InstrumentCommandsOptions {
   deadlineMs?: number;
+  /** Single-node cache client: how long a command waits for the connection before it is refused. */
+  readyWaitMs?: number;
   slowCommandMs?: number;
   routingRetryEnabled?: boolean;
   routingRetryMax?: number;
@@ -1313,6 +1316,8 @@ export function trackClusterCommands<T>(
   return withCommandDeadline(executed, deadlineMs).finally(done);
 }
 
+const CACHE_READY_WAIT_MS = 2_000;
+
 /**
  * Wrap the per-client command chokepoint so EVERY command is counted in the inflight gauge
  * and timed. The chokepoint differs by kind: SINGLE client -> `sendCommand`; CLUSTER client
@@ -1341,6 +1346,13 @@ export function instrumentCommands(
     return;
   }
   const wrapWithDeadline = isClusterClient && clientLabel === 'cluster';
+  // The cache-command deadline covers the single-node cache client too, not just the cluster.
+  const cacheDeadline = clientLabel === 'cluster';
+  // A single client has no offline queue (disableOfflineQueue), so the single-node cache client
+  // waits here for the connection instead: a command whose wait runs out is refused unsent, never
+  // replayed on reconnect after its caller gave up (a late cache write could undo an invalidation).
+  const readyWaitMs =
+    clientLabel === 'cluster' && !isClusterClient ? opts.readyWaitMs ?? CACHE_READY_WAIT_MS : 0;
   const deadlineMs = opts.deadlineMs ?? config?.clusterCommandTimeoutMs ?? 0;
   // Self-heal SLOW-SETTLE threshold (cluster only): a command whose observed settle duration
   // reaches this counts as a wedge hit for the deadline-hit trigger. Sourced at SETTLE time (done)
@@ -1394,7 +1406,7 @@ export function instrumentCommands(
     // retry guard below sees it uniformly with an async reject. Defined as a thunk so the routing
     // guard can re-invoke it for a retry — safe because a transient routing error means the
     // command NEVER reached a node (no double-execution).
-    const runOnce = () =>
+    const send = () =>
       new Promise<any>((resolve, reject) => {
         try {
           resolve(original.apply(this, args));
@@ -1402,13 +1414,21 @@ export function instrumentCommands(
           reject(err);
         }
       });
+    const runOnce = () =>
+      self.isReady !== false || readyWaitMs <= 0
+        ? send()
+        : waitForRedisReady(self, readyWaitMs).then((ready) =>
+            ready
+              ? send()
+              : Promise.reject(new Error(`redis cache client not connected after ${readyWaitMs}ms`))
+          );
 
     // Retry-after-rediscover for the TRANSIENT cluster-routing throw — CLUSTER client ONLY (the
     // topology-churn 500 wave #2665 doesn't cover; see cluster-routing-retry.ts). Sits AROUND
     // node selection, INSIDE the single inflight inc/dec + deadline accounting: the retried
     // attempts are SEQUENTIAL (await), never overlapping, so this is ONE inflight unit regardless
-    // of retries (no double-count, done() fires exactly once). The sys client (wrapWithDeadline=
-    // false) gets no routing guard. Default-on; the
+    // of retries (no double-count, done() fires exactly once). Non-cluster clients
+    // (wrapWithDeadline=false) get no routing guard. Default-on; the
     // REDIS_CLUSTER_ROUTING_RETRY_ENABLED=false kill-switch passes runOnce() straight through.
     // The `rediscover` hook is a FIRE-AND-FORGET nudge: triggerTopologyRediscovery returns
     // undefined (it does not await the rediscover promise), so the guard's backoff — not this call —
@@ -1433,7 +1453,7 @@ export function instrumentCommands(
         })
       : runOnce();
 
-    // Bound the cluster command so a never-settling `_execute` still reaches done()
+    // Bound the cache command (cacheDeadline) so a never-settling one still reaches done()
     // (gauge dec'd, handler unparked). No-op when the deadline env is 0/disabled. The sys
     // client gets its own, longer backstop (REDIS_SYS_COMMAND_TIMEOUT_MS — longer than the sys
     // watchdog's sustained window, see env.ts). withCommandDeadline reaps the late
@@ -1451,7 +1471,7 @@ export function instrumentCommands(
         () => sysTimeouts.recordSuccess(),
         () => undefined
       );
-    const settled = wrapWithDeadline
+    const settled = cacheDeadline
       ? withCommandDeadline(executed, deadlineMs)
       : sysDeadlineMs > 0
       ? withTimeout(
@@ -1479,7 +1499,8 @@ function getBaseClient(type: 'cache' | 'system') {
   const isSystem = type === 'system';
   const socketTimeoutMs = isSystem ? config.sysSocketTimeoutMs : config.socketTimeoutMs;
 
-  // System-only guards (the cache client keeps node-redis defaults):
+  // Guards for the single client. (1) is sys-only; (2) also covers a single-node cache client, which
+  // waits for its connection in instrumentCommands instead (cluster node clients keep the defaults):
   // 1. commandsQueueMaxLength — with socketTimeout disabled a silent half-open is only cleared
   //    by OS TCP keepalive (minutes); the cap fast-fails new commands so the reply queue can't
   //    grow unbounded toward OOM (fail-open callers catch the rejection).
@@ -1633,7 +1654,7 @@ function getBaseClient(type: 'cache' | 'system') {
         socket: socketConfig,
         pingInterval,
         ...(commandsQueueMaxLength ? { commandsQueueMaxLength } : {}),
-        ...(isSystem ? { disableOfflineQueue: true } : {}),
+        disableOfflineQueue: true,
       });
 
   // Sentinel observability — count topology changes + sub-client errors (PR #2331). Counters
@@ -1814,8 +1835,8 @@ function getBaseClient(type: 'cache' | 'system') {
   }
 
   // Non-cluster client - use the normal flow
-  // Don't await here - let connection happen in background
-  // The client will queue commands until connected
+  // Don't await here - let connection happen in background. With disableOfflineQueue nothing is
+  // queued meanwhile: cache commands wait for the connection in instrumentCommands.
   log(`Calling connect() for ${type} (single) client...`);
   // sys: a connect() that gives up and closes the client (RedisSentinel on node-redis 6) is retried.
   (isSystem ? connectSysClient(baseClient) : baseClient.connect())
@@ -2284,6 +2305,15 @@ export const REDIS_SYS_KEYS = {
     LINK_ID: 'dl:linkid',
     CRED_LINKS: 'dl:links:cred',
   },
+  REGISTRY_ADAPTER: {
+    // Service self-registrations of the registry adapter (src/server/registry-adapter/registrations.ts):
+    // a hash per registered URN at `system:registry-adapter:registrations:${truncated sha256 of the URN}`
+    // (urn, clientId, body, leaseId, registeredAt, lastHeartbeat), and the set of registered URNs at
+    // `system:registry-adapter:registrations:index`. NO TTL on purpose: a lease's expiry is a time
+    // field the adapter evaluates, so an eviction can never drop a live tenant from the registry.
+    // Bounded by the adapter's caps (200 registrations).
+    REGISTRATIONS: 'system:registry-adapter:registrations',
+  },
   APP: {
     // Review batches written before they moved to the cluster (REDIS_KEYS.APP.REVIEW_BATCH): read by
     // the moderator app only as the fallback for those batches. Remove with that fallback, after
@@ -2300,6 +2330,10 @@ export const REDIS_SYS_KEYS = {
   DEVICE: {
     // Per-browser account-switch set — hash `device:accounts:${deviceId}` of userId → lastSwitchedAt.
     ACCOUNTS: 'device:accounts',
+    // The account the hub last signed this browser in as — `auth:device-active:${deviceId}` =
+    // `${userId}:${writtenAtMs}`, written only while the browser has an account list. Signed-in apps read it on a
+    // page load to follow an account switch. TTL = the account list's.
+    ACTIVE: 'auth:device-active',
   },
   SWAP: {
     // Single-use marker for redeemed cross-domain swap tokens — `swap:used:${jti}` (TTL = swap max age).
@@ -2534,6 +2568,11 @@ export const REDIS_SYS_KEYS = {
      * ("how much may a mod spend vetting this SUBMISSION" vs "…diagnosing this
      * TAKEN-DOWN APP"). Same atomic INCRBY reserve-and-refund + hard-TTL EX shape as
      * the sibling BLOCKS caps, on `sysRedis`, fail-CLOSED on a redis error.
+     *
+     * Two more arities, for a moderator acting as a staff account:
+     * `:mod:<moderatorId>` (one ceiling per moderator, across every account and app) and
+     * `:mod:<moderatorId>:<userId>:<appBlockId>` (the daily budget the moderator granted).
+     * `mod` is never a user id, so neither collides with the viewer arity.
      */
     PRIVATE_RUN_BUZZ_CAP: 'system:blocks:private-run-buzz-cap',
     /**
@@ -2568,10 +2607,6 @@ export const REDIS_SYS_KEYS = {
      * block-quote-grant.service.
      */
     STEP_QUOTE: 'system:blocks:step-quote',
-  },
-  DOWNLOAD: {
-    LIMITS: 'download:limits',
-    COUNT: 'download:count',
   },
   GENERATION: {
     LIMITS: 'generation:limits',
@@ -2683,9 +2718,13 @@ export const REDIS_SYS_KEYS = {
     GENERATION_INPUT_EXTERNAL_HOST_USERS: 'system:generation-input-external-host-users',
     // Hash { sampleRate: '0'..'1', until?: ISO-8601 | epoch ms }; missing or 0 = off.
     FEED_REQUEST_CAPTURE: 'system:feed-request-capture',
-    // Hash { sampleRate: '0'..'1', until?: ISO-8601 | epoch ms }: the semanticSearchAudit
-    // ClickHouse rows. Missing or 0 = off.
+    // Hash { sampleRate: '0'..'1', until?: ISO-8601 | epoch ms, refusalsOff?: '1' }: the
+    // semanticSearchAudit ClickHouse rows. Missing or 0 = off, except refused searches, which are
+    // logged unless refusalsOff is '1'.
     SEMANTIC_SEARCH_AUDIT: 'system:semantic-search-audit',
+    // Sorted set, score = prepared at (ms): each no-source search upload not yet decided, so the
+    // sweep job decides and alerts it whether or not the uploader polls. See image-search-upload.service.ts.
+    SEARCH_UPLOAD_NO_SOURCE_SWEEP: 'system:search-upload-no-source-sweep',
     // Hash { sampleRate, until?, timeoutMs?, maxInflight? }: mirror a share of image-feed
     // searches to the candidate feed service and record the comparison. Off when missing.
     FEED_SHADOW: 'system:feed-shadow',
@@ -2729,11 +2768,9 @@ export const REDIS_SYS_KEYS = {
   },
   LIMITS: {
     EMAIL_VERIFICATIONS: 'limits:email-verifications',
-    CHAT_MESSAGES: 'limits:chat-messages',
   },
   COUNTERS: {
     EMAIL_VERIFICATIONS: 'counters:email-verifications',
-    CHAT_MESSAGES: 'counters:chat-messages',
   },
   INDEXES: {
     IMAGE_DELETED: 'indexes:image-deleted',
@@ -2988,9 +3025,6 @@ export const REDIS_SYS_KEYS = {
      */
     REGION_WARNING: 'system:content:region-warning',
   },
-  CACHES: {
-    IMAGE_EXISTS: 'feed:image:exists',
-  },
   WEBHOOKS: {
     MODEL_FILE_SCAN_PROCESSED: 'webhooks:model-file-scan:processed',
     // Civitai AIR checkouts already sent to AIR — `webhooks:stripe:air-notified:${checkoutSessionId}`.
@@ -3004,12 +3038,18 @@ export const REDIS_SYS_KEYS = {
   },
   RETOOL_ENDPOINT: {
     RATE_LIMIT: 'retool-endpoint:rate-limit',
+    // `moderator-endpoint:exchange-jti:${jti}` → set once when an exchanged token is used; a replay
+    // finds it. Outlives every such token (they live at most 60 s).
+    EXCHANGE_JTI: 'moderator-endpoint:exchange-jti',
   },
   HEADLESS_POST: {
     IDEMPOTENCY: 'headless-post:idempotency',
   },
   MESSAGE_AS_CIVITAI: {
     IDEMPOTENCY: 'message-as-civitai:idempotency',
+  },
+  BLOCK_PUBLISH_OUTPUT: {
+    IDEMPOTENCY: 'block-publish-output:idempotency',
   },
   CRUCIBLE: {
     ELO: 'crucible:elo',
@@ -3037,8 +3077,25 @@ export const REDIS_SYS_KEYS = {
 // `RedisKeyStringsCache` / `RedisKeyTemplateCache` are derived from these literals and are
 // unchanged by the prefixing.
 const REDIS_KEYS_UNPREFIXED = {
+  // The daily challenge cover job's brakes (challenge-cover-gen.ts): a per-day submission count,
+  // an hourly failure count, the breaker's pause and its alert throttle. All expire.
+  DAILY_CHALLENGE_COVER: {
+    SUBMISSIONS: 'daily-challenge-cover:submissions',
+    FAILURES: 'daily-challenge-cover:failures',
+    BREAKER: 'daily-challenge-cover:breaker',
+    ALERT: 'daily-challenge-cover:alert',
+  },
   POST_INTENT: {
     RATE_LIMIT: 'post-intent:rate-limit',
+  },
+  POST_BATCH: {
+    /**
+     * `<prefix>:<userId>:<clientKey>` → the id of the post a scheduled-batch attempt created, EX 6h,
+     * so a retry of that attempt gets the post back. Losing it early falls back to matching the
+     * post's first upload, which only finds a post still scheduled: a retry of a post that has
+     * gone live then creates a duplicate (post-batch.service.ts `createdPostKey`).
+     */
+    CREATED: 'post-batch:created',
   },
   STICKER_AUTO_TRACK: {
     // Suffix `:<userId>:<UTC day>`.
@@ -3046,7 +3103,22 @@ const REDIS_KEYS_UNPREFIXED = {
   },
   BLOCKS: {
     REGISTRY: 'packed:caches:block-registry',
+    /**
+     * When the orchestrator first answered NOT_FOUND for a final attempt's workflow; value epoch ms.
+     * Suffix `:<attemptId>`.
+     */
+    RECIPE_RUNNER_WORKFLOW_GONE: 'blocks:recipe-runner-workflow-gone',
     TOKEN_RATE_LIMIT: 'blocks:token-rate-limit',
+    /**
+     * A moderator's grant to an app while acting as a staff account, keyed
+     * `:<moderatorId>:<userId>:<impExp>:<impId>:<appBlockId>` so it belongs to one
+     * impersonation and ends with it (TTL = the impersonation's remaining life). Evicted
+     * means no grant.
+     */
+    STAFF_ACT_AS_GRANT: 'blocks:staff-act-as-grant',
+    // Workflow ids submitted through the bridge under one block token (`:<jti>`), for the
+    // publish-without-confirm path. TTL: the token's remaining life plus a margin.
+    STANDING_MOUNT_WORKFLOWS: 'blocks:standing-mount-workflows',
     // Per-blockInstanceId revocation marker; block-scope middleware 403s when present.
     // TTL is MAX_BLOCK_TOKEN_LIFETIME_SECONDS — the longest token it must outlive
     // (the dev token), NOT 15 minutes as this line said until 2026-09-16.
@@ -3097,6 +3169,12 @@ const REDIS_KEYS_UNPREFIXED = {
     // (capped). Present ⇒ the token was already used, so the submit is refused as a replay.
     // See `src/server/services/blocks/github-actions-oidc.service.ts`.
     ACTIONS_OIDC_JTI: 'blocks:actions-oidc-jti',
+    // The GitHub repositories refused personal-key submits from GitHub Actions came from, offered to
+    // the app's owner to link: `${ACTIONS_REPOSITORY_PROPOSAL}:${appBlockId}`, a HASH of GitHub
+    // repository id -> JSON proposal (one field per repository, capped), 7-day TTL on the key.
+    // Only proposals: the link itself is the owner's confirmation, stored on `app_blocks`.
+    // See `src/server/services/blocks/actions-repository-link.service.ts`.
+    ACTIONS_REPOSITORY_PROPOSAL: 'blocks:actions-repository-proposal',
     // One-use marker for a recipe-runner block token at submit: `${RUNNER_SUBMIT_JTI}:${jti}`, SET NX
     // with a TTL just past the token's expiry (verifier clock tolerance). The attempt ledger bounds a
     // replay if it is evicted.
@@ -3137,6 +3215,12 @@ const REDIS_KEYS_UNPREFIXED = {
     // FORKABLE APPS: per-user fork starts in one window
     // (`system:blocks:fork-rate-limit:${userId}:${windowSeconds}`).
     FORK_RATE_LIMIT: 'system:blocks:fork-rate-limit',
+    // "WORK ON THIS APP": per-user work-seed starts in one window
+    // (`system:blocks:work-rate-limit:${userId}:${windowSeconds}`).
+    WORK_RATE_LIMIT: 'system:blocks:work-rate-limit',
+    // "WORK ON THIS APP": a version's source fingerprint, by publish-request id (its bytes never
+    // change): `system:blocks:work-fingerprint:${publishRequestId}`.
+    WORK_FINGERPRINT: 'system:blocks:work-fingerprint',
     // New-submission moderator alerts per submitter per UTC hour
     // (`system:blocks:review-submission-alerts:${userId}:${YYYY-MM-DDTHH}`).
     REVIEW_SUBMISSION_ALERTS: 'system:blocks:review-submission-alerts',
@@ -3200,6 +3284,10 @@ const REDIS_KEYS_UNPREFIXED = {
     DEV_TUNNEL_USER: 'system:blocks:dev-tunnel',
   },
   DOWNLOAD: {
+    /**
+     * `<prefix>:<userKey>`: the download limiter's per-user count, EX 1h. Seeded from
+     * `fetchDownloadCount` on a miss, then INCRBY per counted download (rate-limiting.ts).
+     */
     COUNT: 'download:count',
     /*
       Use: requests for one file by one user in the last day, so repeats of a file (a resumed
@@ -3234,6 +3322,10 @@ const REDIS_KEYS_UNPREFIXED = {
   EMAIL_VERIFICATION: 'email:verification',
   SESSION: {
     USER_TOKENS: 'session:user-tokens2',
+    // `${SWITCH_FOLLOW}:${sha256(ticket)}` → the account civitai.com just switched to, for the hub to follow when
+    // the browser visits /switch/follow with that ticket. Short TTL, deleted on first read; a lost ticket only
+    // means the hub does not follow.
+    SWITCH_FOLLOW: 'session:switch-follow',
   },
   BUZZ_EVENTS: 'buzz-events',
   GENERATION: {
@@ -3347,6 +3439,9 @@ const REDIS_KEYS_UNPREFIXED = {
     // `app:review-sheet:session:{<sha256(token)>}` — one general-tier review sheet session, and
     // `…:batches` beside it, the batches it holds. Tagged so one DEL ends both.
     REVIEW_SHEET_SESSION: 'app:review-sheet:session',
+    // `app:orchestrator-token:<userId>` — the hub access token a moderator signed in to the orchestrator
+    // with from the moderator app, kept until it expires. A lost one signs them in again without a prompt.
+    ORCHESTRATOR_TOKEN: 'app:orchestrator-token',
   },
   IMAGE_UPLOAD: {
     // Chunked upload-relay session — hash `system:image-upload:relay-session:${sessionId}` holding
@@ -3359,12 +3454,16 @@ const REDIS_KEYS_UNPREFIXED = {
     HQ_FILING: 'system:feedback:hq-filing',
   },
   TRAINING_DATA_SCAN: {
-    // Self-heal resubmits per zip — `system:training-data-scan:heal-attempts:${fileId}:${urlHash}`.
+    // Resubmits per zip, from any counted path — `system:training-data-scan:heal-attempts:${fileId}:${urlHash}`.
     HEAL_ATTEMPTS: 'system:training-data-scan:heal-attempts',
     // Definite "can't read the zip" answers per zip — same key shape.
     HEAL_UNREADABLE: 'system:training-data-scan:heal-unreadable',
-    // Self-heal workflows already taken back — `system:training-data-scan:heal-taken-back:${workflowId}`.
+    // Counted resubmit workflows already taken back — `system:training-data-scan:heal-taken-back:${workflowId}`.
     HEAL_TAKEN_BACK: 'system:training-data-scan:heal-taken-back',
+    // Scans whose archive listing failed, per zip — same key shape as HEAL_ATTEMPTS.
+    EXTRACTION_FAILURES: 'system:training-data-scan:extraction-failures',
+    // Workflows already counted there — `system:training-data-scan:extraction-failure-counted:${workflowId}`.
+    EXTRACTION_FAILURE_COUNTED: 'system:training-data-scan:extraction-failure-counted',
   },
   WEBHOOKS: {
     // Delivery ids already handled by the HQ task webhook — `webhooks:hq:processed:${webhookId}`.
@@ -3373,10 +3472,15 @@ const REDIS_KEYS_UNPREFIXED = {
     // Once-an-hour marker per version and per file for the orchestrator cache bust after a failed
     // scan; a lost marker costs one more bust.
     MODEL_FILE_SCAN_FAILURE_BUST: 'webhooks:model-file-scan:failure-bust',
+    // Per file, what a maintenance rescan's result did, read back by the rescan script for its stop
+    // rule and summary. A lost entry reads as still in flight.
+    MODEL_FILE_MAINTENANCE_RESCAN_RESULT: 'webhooks:model-file-scan:maintenance-result',
   },
   REMIX_APP: {
     // A choice ask's per-option prices, per run, segment and step, while that ask is open.
     OPTION_PRICES: 'remix-app:option-prices',
+    // One error log per workflow whose run details do not verify, so polling does not repeat it.
+    SEAL_LOGGED: 'remix-app:seal-logged',
     // A fresh random token after every mod write; the registry cache key carries it. Kept longer
     // than a registry cache entry lives, so when it expires no entry of the generation readers fall
     // back to is still alive.
@@ -3386,6 +3490,8 @@ const REDIS_KEYS_UNPREFIXED = {
     ECOSYSTEM_SEO: 'packed:caches:ecosystem-seo',
     TEXT_SCAN_PROMPTS: 'packed:caches:text-scan-prompts',
     RESOURCE_LOAD_RESIDENCY: 'packed:caches:resource-load-residency',
+    // Keyed by ModelFile id, whose range overlaps version ids, so never reuse the version key above.
+    RESOURCE_LOAD_FILE_RESIDENCY: 'packed:caches:resource-load-file-residency',
     // Full resource-intent responses (degraded ones under a short TTL). The v1
     // segment pins the response shape; see resource-intent.service.ts for the
     // rest of the key (…:<sha256> of prompt|baseModel|browsingLevel|cap|specVersion).
@@ -3408,6 +3514,14 @@ const REDIS_KEYS_UNPREFIXED = {
     ACCOUNT_STANDING: 'packed:caches:account-standing',
     // The song ids with the most plays in the last 7 days, for /music's "Rising this week". See song-rising.service.ts.
     RISING_SONGS: 'packed:caches:rising-songs',
+    // `<prefix>:<songId>` — the workflow id of a song's waveform measurement still running, and a
+    // marker after one failed. See song-peaks.service.ts.
+    SONG_PEAKS_RUNNING: 'packed:caches:song-peaks-running',
+    SONG_PEAKS_FAILED: 'packed:caches:song-peaks-failed',
+    // `<prefix>:<songId>` — the workflow id of a song's music tagging still running, and a marker
+    // after one failed. See song-music-tags.service.ts.
+    SONG_TAGGING_RUNNING: 'packed:caches:song-tagging-running',
+    SONG_TAGGING_FAILED: 'packed:caches:song-tagging-failed',
     // `<prefix>:<blobId>` — an App Block media blob's scan verdict. See blobRatings.ts `readBlobState`.
     BLOCK_MEDIA_BLOB_STATE: 'packed:caches:block-media-blob-state',
     // `<prefix>:<blobId>` — set after a failed, timed-out or pending verdict read (see `BLOB_STATE_BACKOFF_SECONDS`).
@@ -3422,6 +3536,11 @@ const REDIS_KEYS_UNPREFIXED = {
     // `<prefix>:<userId>` — held while one of the viewer's upload searches runs, so the daily count is
     // never read and written by two at once.
     SEARCH_UPLOAD_SEARCHING: 'packed:caches:search-upload-searching',
+    // `<prefix>:<checkId>` — see is-this-ai-watermark.service.ts (CheckRecord, TTL).
+    IS_THIS_AI_CHECK: 'packed:caches:is-this-ai-check',
+    // `<prefix>:<userId>:<blobId>` — the viewer's latest check of that blob, reused by a repeat
+    // unless it could not answer.
+    IS_THIS_AI_CHECK_REF: 'packed:caches:is-this-ai-check-ref',
     FILES_FOR_MODEL_VERSION: 'packed:caches:files-for-model-version-2',
     MULTIPLIERS_FOR_USER: 'packed:caches:multipliers-for-user',
     TAG_IDS_FOR_IMAGES: 'packed:caches:tag-ids-for-images',
@@ -3430,6 +3549,9 @@ const REDIS_KEYS_UNPREFIXED = {
     // `<prefix>:<clientId>:<resource>`
     HUB_SERVICE_TOKEN: 'packed:caches:hub-service-token',
     FEATURE_PAGES_VIEWER_HANDLE: 'packed:caches:feature-pages-viewer-handle',
+    // `<prefix>:count:<subject>` and `<prefix>:list:<subject>:<limit>:<after>` (verified connector
+    // answers), and `<prefix>:topic:<subject>` (whether civitai holds a topic for the subject).
+    FEATURE_PAGES_LIVE_READ: 'packed:caches:feature-pages-live-read',
     // `<prefix>:row:<surface>:<entityType>:<entityId>` (a cached space row) and
     // `<prefix>:written:<surface>:<entityType>:<entityId>` (when that row was last written) —
     // the display read of a placement space. See placement-space.service.ts.
@@ -3438,7 +3560,13 @@ const REDIS_KEYS_UNPREFIXED = {
     USER_OWNED_STICKER: 'packed:caches:user-owned-sticker',
     COSMETICS_OLD: 'packed:caches:cosmetics',
     COSMETICS: 'packed:caches:cosmetics2',
-    PROFILE_PICTURES: 'packed:caches:profile-pictures:v4',
+    DEFAULT_COSMETICS: 'packed:caches:default-cosmetics',
+    PROFILE_PICTURES: 'packed:caches:profile-pictures:v5',
+    // The version before PROFILE_PICTURES: the main and moderator apps clear it beside the new one
+    // until every app that reads it (main, moderator, feed-go) runs the new key. Feed-go may release
+    // in any order; moderator must release no later than main, as an older moderator build clears
+    // only this one. Remove a release after all three run the new key.
+    PROFILE_PICTURES_PREVIOUS: 'packed:caches:profile-pictures:v4',
     // `<prefix>:<folderId>` — a profile folder's item counts and card items, as visitors see them.
     // See profile-folder-reads.service.ts.
     PROFILE_FOLDER_SUMMARIES: 'packed:caches:profile-folder-level-summaries',
@@ -3447,7 +3575,6 @@ const REDIS_KEYS_UNPREFIXED = {
     EDGE_CACHED: 'packed:caches:edge-cache',
     TAGGED_CACHE: 'packed:caches:tagged-cache',
     DATA_FOR_MODEL: 'packed:caches:data-for-model-2',
-    PUBLIC_MODEL_RESPONSE: 'packed:caches:public-model-response',
     BLOCKED_USERS: 'packed:caches:blocked-users',
     BLOCKED_BY_USERS: 'packed:caches:blocked-by-users',
     BASIC_USERS: 'packed:caches:basic-users',
@@ -3458,16 +3585,28 @@ const REDIS_KEYS_UNPREFIXED = {
     },
     OVERVIEW_USERS: 'packed:caches:overview-users',
     FEATURED_MODELS: 'packed:featured-models-2',
+    // Integer (INCRBY), no TTL: bumped by every bustFeaturedModelsCache after the entry above is
+    // refilled. Each pod drops its in-process copy of the featured list when this moves.
+    FEATURED_MODELS_STAMP: 'caches:featured-models-stamp',
     OFFICIAL_MODELS: 'packed:caches:official-models',
+    // Per model id, 60 s: the resource picker's official-pin records (officialPinRecordsCache in
+    // src/server/services/resource-select.service.ts). feed-go reads it (apps/feed-go/internal/
+    // resourceselect/pin.go: KeyOfficialPin), so the name is shared: change both or neither.
+    RESOURCE_SELECT_OFFICIAL_PIN: 'packed:caches:resource-select-official-pin',
     // Per viewer and browsing level: the model ids that lead their first page of Hot.
     PERSONAL_HOT_LEAD: 'packed:caches:personal-hot-lead',
     // Global: models with a recent new version, the lead's candidates.
     PERSONAL_HOT_LEAD_CANDIDATES: 'packed:caches:personal-hot-lead-candidates',
+    // Per domain and browsing level: the /models landing's Hot row, as a signed-out viewer sees it.
+    MODELS_LANDING_HOT: 'packed:caches:models-landing-hot',
+    LANDING_SPOTLIGHT: 'packed:caches:landing-spotlight',
     HOME_BLOCKS_PERMANENT: 'packed:caches:home-blocks-permanent',
     HOME_BLOCKS_SYSTEM: 'packed:caches:home-blocks-system',
     IMAGE_META: 'packed:caches:image-meta',
     IMAGE_METADATA: 'packed:caches:image-metadata',
     ANNOUNCEMENTS: 'packed:caches:announcement',
+    // Per user and live targeted-announcement set: the ids of those the user is targeted by.
+    ANNOUNCEMENT_MEMBERSHIP: 'packed:caches:announcement-membership',
     THUMBNAILS: 'packed:caches:thumbnails',
     IMAGE_METRICS: 'packed:caches:image-metrics',
     ARTICLE_STATS: 'packed:caches:article-stats',
@@ -3568,6 +3707,9 @@ const REDIS_KEYS_UNPREFIXED = {
     CONTEST_COMMUNITY_SCORE: 'packed:caches:contest-community-score',
     // Contest entries per image; see src/server/services/contest-collection-items.cache.ts.
     CONTEST_COLLECTION_ITEMS: 'packed:caches:contest-collection-items',
+    // Public collections holding each image, for the image page; see
+    // src/server/services/image-public-collections.service.ts.
+    IMAGE_PUBLIC_COLLECTIONS: 'packed:caches:image-public-collections',
     // Which host images have any remix-gallery placement, so the card and gallery reads skip
     // the database for the hosts that have none; see
     // src/server/services/remix-gallery-hosts.cache.ts.
@@ -3588,12 +3730,20 @@ const REDIS_KEYS_UNPREFIXED = {
     // `<ownerId>:<blobId>` -> a freshly signed url for a published training epoch, re-signed with
     // the owner's orchestrator token. Short TTL, well under the signed lifetime; see mini/[id].ts.
     EPOCH_BLOB_RESIGNED_URL: 'packed:caches:epoch-blob-resigned-url',
+    // Storage keys of every file on a weights-locked version. See weights-lock.service.
+    WEIGHTS_LOCKED_KEYS: 'packed:caches:weights-locked-keys',
     // Per-user creator card (`user.getCreator` by id): the user row slice, links, stats, rank,
     // worn cosmetics and published-model count. Short TTL; busted on profile writes and on every
     // session refresh. See user-creator.service.
     USER_CREATOR: 'packed:caches:user-creator',
     // userId -> the event hat their avatar shows during the event (src/server/events/showcase-hat.ts).
     SHOWCASE_HAT: 'packed:caches:showcase-hat',
+    // Tree Farm shipped-tree image id -> its ornament and people counts and first placers
+    // (src/server/events/tree-farm/tree-card.ts).
+    TREE_FARM_TREE_CARD: 'packed:caches:tree-farm-tree-card',
+    // `<prefix>:<userId>:<UTC date>` -> that player's ornaments ready to hang today, for the event
+    // strip (getMyReadyCount, src/server/events/tree-farm/tree-farm.service.ts).
+    TREE_FARM_READY_COUNT: 'packed:caches:tree-farm-ready-count',
     // Bearer-credential lookup: `<prefix>:<hash of the key>` -> the ApiKey row the bearer path
     // reads. Personal and system keys only, positive results only, short TTL, tombstoned on
     // revocation. See src/server/auth/api-key-principal-cache.ts.
@@ -3601,6 +3751,28 @@ const REDIS_KEYS_UNPREFIXED = {
     // `<prefix>:<apiKeyId>` — set-if-absent marker that lets one request per key per hour write
     // `ApiKey.lastUsedAt`. Plain string value.
     API_KEY_LAST_USED: 'caches:api-key-last-used',
+    // `<prefix>:<window>:<client address>` -> hash of accountId -> the first API key id that account
+    // presented from that address in the window. One fixed window per key, with a TTL; see
+    // src/server/auth/api-key-client-accounts.ts.
+    API_KEY_CLIENT_ACCOUNTS: 'caches:api-key-client-accounts',
+    // `<prefix>:<window>:<client address>` -> count of privileged-route refusals the app issued to
+    // that address in the window, with a TTL; see src/server/auth/privileged-route-rejections.ts.
+    PRIVILEGED_ROUTE_REJECTIONS: 'caches:privileged-route-rejections',
+    // `<prefix>:<window>:<client address>:<apiKeyId>` — set-if-absent marker so that signal reports
+    // a key from an address once per window. Plain string value, with a TTL.
+    API_KEY_REJECTED_CLIENT_REPORTED: 'caches:api-key-rejected-client-reported',
+    // `<prefix>:<YYYY-MM-DD>` (UTC day) -> HyperLogLog of the ids of the personal API keys that
+    // authenticated through `?token=` that day; the users' ids in PERSONAL_KEY_QUERY_USERS. Ids
+    // only, never a key. A few days' TTL; see src/server/auth/personal-key-auth-metrics.ts.
+    PERSONAL_KEY_QUERY_KEYS: 'caches:personal-key-query-keys',
+    PERSONAL_KEY_QUERY_USERS: 'caches:personal-key-query-users',
+    // `<prefix>:<ip|net>:<window>:<client address or network>` -> count of failed API-key
+    // authentications from that source in the fixed window, with a TTL of one window. No key
+    // material. See src/server/auth/api-key-auth-throttle.ts.
+    API_KEY_AUTH_FAILURES: 'caches:api-key-auth-failures',
+    // `<prefix>:<ip|net>:<client address or network>` -> the epoch ms its cooldown ends, set if
+    // absent with a TTL of the cooldown. See src/server/auth/api-key-auth-throttle.ts.
+    API_KEY_AUTH_COOLDOWN: 'caches:api-key-auth-cooldown',
   },
   RESEARCH: {
     RATINGS_COUNT: 'research:ratings-count',
@@ -3611,8 +3783,12 @@ const REDIS_KEYS_UNPREFIXED = {
     EMAIL_VERIFICATIONS: 'counters:email-verifications',
     BUG_REPORTS: 'counters:bug-reports',
     FEATURE_PAGES_LIFTS: 'counters:feature-pages-lifts',
+    /** `<prefix>:<userId>`: chat messages sent in the hour from the first, EX 1h (chat.service.ts). */
+    CHAT_MESSAGES: 'counters:chat-messages',
   },
   LIVE_NOW: 'live-now',
+  // Footer Status dot state from status.civitai.com, written by the site-status-poll job.
+  SITE_STATUS: 'site-status',
   TAG: 'tag',
   EVENT: {
     BASE: 'event', // special case
@@ -3710,6 +3886,28 @@ const REDIS_KEYS_UNPREFIXED = {
     SCAN_UPDATE: 'article:scan-update',
     RESCAN: 'article:rescan',
   },
+  SSR: {
+    /*
+      Use: full-page renders of one URL by one viewer in one fixed window, for the same-URL
+      reload-loop guard (src/server/utils/ssr-loop-guard.ts). Losing an entry only delays a trip.
+      Structure: integer, key = `ssr:same-url-loop:{<subject>|<urlHash>}:<windowIndex>`, INCR +
+      EXPIRE (SSR_LOOP_KEY_TTL_SECONDS) per render. The hash tag keeps one viewer's windows in one slot, so the MULTI
+      that reads the previous windows never spans slots.
+     */
+    SAME_URL_LOOP: 'ssr:same-url-loop',
+  },
+  CRAWLER_BUDGET: {
+    /*
+      Use: requests from one known crawler family on one surface (page renders, tRPC requests) in
+      one fixed window, counted across every server, for the crawler budget
+      (src/server/utils/crawler-budget.server.ts). Losing an entry only lets that family through
+      for the rest of the window.
+      Structure: integer, key = `crawler-budget:<surface>:<family>`, INCRBY + EXPIRE
+      (CRAWLER_BUDGET_WINDOW_SECONDS) through the shared fixed-window helper. One key per family and
+      surface, so at most eight keys exist at a time.
+     */
+    BASE: 'crawler-budget',
+  },
   REACTION: {
     /*
       Use: marks a reaction toggle arriving, so a reverse toggle on the same user, entity and
@@ -3747,11 +3945,27 @@ const REDIS_KEYS_UNPREFIXED = {
      */
     CATEGORY_RETRIES: 'text-scan:category-retries',
     /*
+      Use: the text hash the last submitted category call read, so a save whose scan is skipped
+        re-asks only when the category text changed (a media-only article edit). Lost on eviction,
+        the next save of that entity sends one more call.
+      Structure: string, TTL 31d, key = `text-scan:category-sent:${entityType}:${entityId}`.
+     */
+    CATEGORY_SENT: 'text-scan:category-sent',
+    /*
       Use: one moderator resolution of a re-detected poi/minor label at a time, per model and label
         (`resolveTextScanRedetection`). Expires on its own if the process dies mid-ruling.
       Structure: string, set NX with EX, key suffix = "<modelId>:<label>"
      */
     REDETECTION_LOCK: 'system:text-scan:redetection-lock',
+  },
+  V3_SHADOW: {
+    /*
+      Use: a V3 shadow producer's daily budget, reserved before each submit, so in-flight work counts
+        (`admit` in src/server/services/v3-shadow/producer.ts). Lost on eviction, a producer may spend up to
+        one more day's cap that day.
+      Structure: integer (INCRBY), TTL 2d, key = `v3-shadow:budget:{${producer}:${yyyy-mm-dd}}:${rows|spend}`.
+     */
+    BUDGET: 'v3-shadow:budget',
   },
   MEMBERSHIP_EXTEND: {
     // Per-member lock around a moderator's Stripe membership extend, cancel or re-sync.
@@ -3770,6 +3984,11 @@ const REDIS_KEYS_UNPREFIXED = {
     // `system:registry-adapter:stream-states:${truncated sha256 of the stream schema}`. Digests
     // that fall off it are deleted, which bounds what one stream keeps; same TTL as the snapshots.
     STREAM_STATES: 'system:registry-adapter:stream-states',
+    // The last signing seq issued for one signed entity, with a hash of the content it was issued
+    // for — JSON `{ contentHash, seq }` at
+    // `system:registry-adapter:signing-seq:${truncated sha256 of the entity URN}`. Long TTL,
+    // refreshed on every write. A lost one only moves that entity's next seq to the current time.
+    SIGNING_SEQ: 'system:registry-adapter:signing-seq',
   },
   CRUCIBLE: {
     USER_BUZZ_WON: 'packed:caches:crucible:user-buzz-won',

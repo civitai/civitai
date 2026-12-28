@@ -5,6 +5,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as Flipt from '~/server/flipt/client';
 import type { HealCounts, HealDeps } from '~/server/jobs/csam-blocklist-self-heal';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * The CSAM blocklist self-heal: which hashes it repairs, which it must never touch, and the SQL
@@ -261,11 +262,12 @@ describe('the candidate SQL, on real Postgres', () => {
       CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb, "createdAt" timestamp(3));
       CREATE TABLE "BlockedImage" (hash bigint PRIMARY KEY, reason text);
     `);
+    await applyCsamReportListing((sql) => pg.exec(sql));
   });
 
   beforeEach(async () => {
     await pg.exec(`
-      TRUNCATE "Image", "CsamReport", "BlockedImage";
+      TRUNCATE "Image", "CsamReport", "CsamReportListedImage", "BlockedImage";
       INSERT INTO "Image" VALUES
         (1, 7, 'Blocked', 'CSAM', -4276845791567733103), -- listed, removed for CSAM
         (2, 7, 'Blocked', 'CSAM', 202),                  -- the account's other image: sweep
@@ -309,7 +311,7 @@ describe('the candidate SQL, on real Postgres', () => {
 
   it('heals a comma-list CSAM removal that the exact sweep count leaves out', async () => {
     await pg.exec(`
-      TRUNCATE "Image", "CsamReport";
+      TRUNCATE "Image", "CsamReport", "CsamReportListedImage";
       INSERT INTO "Image" VALUES (11, 8, 'Blocked', 'TOS,csam', 211), (13, 8, 'Blocked', 'TOS,csam', 213);
       INSERT INTO "CsamReport" ("userId", images, "createdAt") VALUES (8, '[11]', '2026-11-20');
     `);

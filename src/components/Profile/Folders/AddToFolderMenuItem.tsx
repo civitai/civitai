@@ -4,7 +4,7 @@ import { openDialog } from '~/components/Dialog/openDialog';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { FolderItemType } from '~/server/services/profile-folder-guard';
 
-/** "Add to folder" for one of the owner's own images, models or articles; folders live on the redesigned profile. */
+/** "Add to folder" for one of the owner's own images, models, articles or posts; folders live on the redesigned profile. */
 export function AddToFolderMenuItem({ type, id }: { type: FolderItemType; id: number }) {
   const features = useFeatureFlags();
   if (!features.profileRedesign || !features.profileFolders) return null;
@@ -15,7 +15,8 @@ export function AddToFolderMenuItem({ type, id }: { type: FolderItemType; id: nu
         openDialog(() => import('~/components/Profile/Folders/AddToFolderModal'), { type, id })
       }
     >
-      Add to folder
+      {/* A post's card also carries its image's own "Add to folder". */}
+      {type === 'Post' ? 'Add post to folder' : 'Add to folder'}
     </Menu.Item>
   );
 }

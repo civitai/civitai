@@ -3,6 +3,8 @@ import {
   IconArrowsDiagonal,
   IconPlayerPauseFilled,
   IconPlayerPlayFilled,
+  IconPlayerSkipBackFilled,
+  IconPlayerSkipForwardFilled,
   IconX,
 } from '@tabler/icons-react';
 import clsx from 'clsx';
@@ -28,8 +30,8 @@ type Drag = { x: number; y: number; origin: Pixels; moved: boolean; last: Pixels
 
 /**
  * The minimized player (Pencil `xtQOw`, hover `wO9tw`): a round cover with a progress ring that can
- * be dragged anywhere in the window. Hover or keyboard focus shows play/pause, expand and close;
- * on touch, the first tap shows them.
+ * be dragged anywhere in the window. Hover or keyboard focus shows play/pause, expand, close,
+ * previous and next; on touch, the first tap shows them.
  */
 export function MusicPlayerMinimized() {
   const track = useMusicPlayerStore((s) => s.current);
@@ -173,6 +175,20 @@ function Minimized({ track }: { track: MusicTrack }) {
           onClick={() => store().close()}
         >
           <IconX size={12} />
+        </CornerButton>
+        <CornerButton
+          label="Previous"
+          className="-left-1 top-[60px]"
+          onClick={() => store().previous()}
+        >
+          <IconPlayerSkipBackFilled size={12} />
+        </CornerButton>
+        <CornerButton
+          label="Next"
+          className="left-[60px] top-[60px]"
+          onClick={() => store().next()}
+        >
+          <IconPlayerSkipForwardFilled size={12} />
         </CornerButton>
       </div>
     </div>

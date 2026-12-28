@@ -59,12 +59,16 @@ export const eventPointsExcludedFromSql = (u: Prisma.Sql = Prisma.raw('u')) => {
  * as 0), and not banned, deleted or excluded from event points.
  */
 export const eventPlayerEligibleSql = (startDate: Date, u: Prisma.Sql = Prisma.raw('u')) =>
-  Prisma.sql`COALESCE(((${u}."createdAt" < ${startDate}
+  Prisma.sql`COALESCE((${eventAccountOldEnoughSql(startDate, u)}
+        AND ${eventInGoodStandingSql(u)}), false)`;
+
+/** eventPlayerEligibleSql's age-or-tier half alone: older than `startDate` or at the Spark tier. */
+export const eventAccountOldEnoughSql = (startDate: Date, u: Prisma.Sql = Prisma.raw('u')) =>
+  Prisma.sql`(${u}."createdAt" < ${startDate}
           OR CASE WHEN jsonb_typeof(${u}.meta -> 'scores' -> 'total') = 'number'
             THEN (${u}.meta -> 'scores' ->> 'total')::numeric ELSE 0 END >= (
               SELECT threshold FROM "CreatorMilestone" WHERE key = ${TURF_SCORE_TIER_KEY}
-            ))
-        AND ${eventInGoodStandingSql(u)}), false)`;
+            ))`;
 
 /**
  * Whether the user aliased `u` misses eventPlayerEligibleSql only on account age and tier. A banned

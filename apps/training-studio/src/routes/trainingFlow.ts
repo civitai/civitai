@@ -26,6 +26,7 @@ import {
   extraParamCapabilities,
   extraParamDefaults,
   isProdigy,
+  KOHYA_WARNING_FLAG_KEY,
   teTrainingUnsupportedReason,
   MAX_NON_PRODIGY_LR,
   paramsForVersion,
@@ -164,6 +165,23 @@ export const runEngine = (run: Run): string => {
   const v = runVersion(run);
   return run.engine ?? v.engine ?? v.engines?.[0] ?? 'ai-toolkit';
 };
+const KOHYA_WARNING_FAILING =
+  'Kohya trainings are failing more often than usual right now. Failed runs are refunded.';
+const KOHYA_WARNING_ALTERNATIVE = 'AI Toolkit trainings are running normally.';
+
+/** The Kohya failure warning for these runs, or null when the flag is off or no run trains on Kohya.
+ *  V-Pred has no AI Toolkit option, so the alternative is left out unless another Kohya run could use it. */
+export function kohyaWarning(
+  runs: readonly Run[],
+  enabledFlags: ReadonlySet<string>
+): string | null {
+  if (!enabledFlags.has(KOHYA_WARNING_FLAG_KEY)) return null;
+  const kohyaRuns = runs.filter((run) => runEngine(run) === 'kohya');
+  if (kohyaRuns.length === 0) return null;
+  const allVPred = kohyaRuns.every((run) => runVersion(run).vPrediction);
+  return allVPred ? KOHYA_WARNING_FAILING : `${KOHYA_WARNING_FAILING} ${KOHYA_WARNING_ALTERNATIVE}`;
+}
+
 export const runSupportsKohya = (run: Run): boolean => !!kohyaFamily(runVersion(run).ecosystem);
 /** A card's versions share one ecosystem, so its first decides whether the card trains on Kohya. */
 export const cardSupportsKohya = (card: ModelCard): boolean =>
@@ -242,6 +260,10 @@ export function versionOptions(
       : []),
   ];
 }
+
+/** Custom appears for this card only under Kohya: AI Toolkit trains it on the official base alone. */
+export const customOnlyOnKohya = (card: ModelCard): boolean =>
+  !allowsCustomBase(card) && cardSupportsKohya(card);
 
 /** A run on the card's first version the viewer can see (`enabledFlags` omitted → `versions[0]`),
  *  skipping a version that is down when `status` is given and another one is up. */
@@ -354,13 +376,27 @@ export function setVerdicts(images: Img[], verdicts: Record<string, boolean> | u
   return changed;
 }
 
-/** Apply a v2 rating answer: set its verdicts on `images` in place, and return Review's count unless
- *  the answer says Review should keep its own (null). */
+/** Set each upload rating the server read (X-NSFW-Level) on the image it names, in place like
+ *  `setVerdicts`, so the Data step counts the images the server's mature count did. */
+export function setLevels(images: Img[], levels: Record<string, string> | undefined) {
+  for (const img of images) {
+    const level = img.blobId !== undefined ? levels?.[img.blobId] : undefined;
+    if (typeof level === 'string') img.nsfwLevel = level;
+  }
+}
+
+/** Apply a v2 rating answer: set its verdicts and upload ratings on `images` in place, and return
+ *  Review's count unless the answer says Review should keep its own (null). */
 export function applyRatingAnswer(
   images: Img[],
-  answer: { matureCount: number | null; verdicts?: Record<string, boolean> }
+  answer: {
+    matureCount: number | null;
+    verdicts?: Record<string, boolean>;
+    levels?: Record<string, string>;
+  }
 ): number | undefined {
   setVerdicts(images, answer.verdicts);
+  setLevels(images, answer.levels);
   return answer.matureCount ?? undefined;
 }
 
@@ -528,6 +564,22 @@ export function repeatExt(img: Pick<Img, 'name' | 'blobId' | 'mediaType'>): stri
   for (const ext of [img.name.split('.').pop(), img.blobId && extOfAir(img.blobId)])
     if (ext && mediaOfExt(ext)) return ext.toLowerCase();
   return DEFAULT_EXT[img.mediaType];
+}
+
+/** The Edit-tags window's prev/next order plus every image that finished uploading after it opened,
+ *  appended whether or not it matches the grid's filter (a new untagged image joins a "Labeled" pass).
+ *  Images already uploaded at open (`settledAtOpen`) are never added, so tagging one that moves it into
+ *  the filtered view doesn't grow the pass. Returns `sequence` itself when nothing is new. */
+export function withLateUploads(
+  sequence: number[],
+  images: Pick<Img, 'id' | 'status'>[],
+  settledAtOpen: ReadonlySet<number>
+): number[] {
+  const known = new Set(sequence);
+  const late = images
+    .filter((i) => i.status === 'uploaded' && !settledAtOpen.has(i.id) && !known.has(i.id))
+    .map((i) => i.id);
+  return late.length ? [...sequence, ...late] : sequence;
 }
 
 /** An image counts toward the trainable dataset once its bytes are uploaded and it passed the scan. */
@@ -793,8 +845,10 @@ function cardBaseQuote(prices: Record<string, number>, cardType: string): number
 export function cardFromPrice(
   prices: Record<string, number>,
   cardType: string,
-  enabledFlags?: ReadonlySet<string>
+  enabledFlags?: ReadonlySet<string>,
+  engine?: string
 ): number | null {
+  if (engine === 'kohya') return prices[`kohya:${cardType}`] ?? null;
   const card = cardByType(cardType);
   const first = card && visibleVersions(card, enabledFlags)[0];
   if (card && first && first !== card.versions[0])
@@ -804,7 +858,7 @@ export function cardFromPrice(
 
 /** One run's "from" quote: its own version's, where the sweep quoted it, else the card's. */
 export function runFromPrice(prices: Record<string, number>, run: Run): number | null {
-  if (runEngine(run) === 'kohya') return prices[`kohya:${run.cardType}`] ?? null;
+  if (runEngine(run) === 'kohya') return cardFromPrice(prices, run.cardType, undefined, 'kohya');
   const card = cardByType(run.cardType);
   const own =
     card && run.versionKey !== card.versions[0]?.key
@@ -1196,6 +1250,31 @@ export function labelTextAfterSwitch(
   return choice === 'relabel' && !source && canAutoLabelImage(img) ? '' : kept;
 }
 
+/** The label mode the Data step opens on after Select's Continue, with every image's label carried
+ *  into it. A model that can't take the dataset's current mode (tags into a captions-only model) used
+ *  to change the mode and leave the labels in the old field, where the new mode reads them as
+ *  empty: the dataset looked unlabeled and trained on nothing. They are converted here, the same
+ *  text the Data step's "convert" choice keeps, and a switch back converts them again. */
+export function labelModeOnContinue(
+  images: Img[],
+  previous: ModelCard | null,
+  runs: ModelCard[],
+  current: LabelType
+): LabelType {
+  const labeled = images.some(isLabeled);
+  const next =
+    sweepLabelMode(runs, previous, current, labeled) ??
+    labelModeForCard(previous, runs[0]!, current, labeled);
+  if (next !== current) {
+    for (const img of images) {
+      const parsed = parseLabel(labelTextAfterSwitch(img, current, 'convert'), next);
+      img.tags = parsed.tags;
+      img.caption = parsed.caption;
+    }
+  }
+  return next;
+}
+
 /** Tag-text splitting, shared by every tag-entry path (parseLabel, the label editor, the exclude
  *  list, mass rename) — one definition so a comma/newline paste can't split differently per path.
  *  Dedupe stays at the call sites; their policies genuinely differ. */
@@ -1269,26 +1348,48 @@ export function parseLabel(text: string, mode: LabelType): { tags: string[]; cap
 /** Where an auto-label result goes relative to the label an image already has. */
 export type LabelPosition = 'after' | 'before' | 'replace';
 
+export interface AutoTagShape {
+  maxTags?: number | null;
+  prepend?: string[];
+}
+
+/** The tag-limit field's value: a whole number of at least 1, or null (no limit) for anything else. */
+export function parseTagLimit(value: unknown): number | null {
+  const n = typeof value === 'string' && !value.trim() ? NaN : Math.floor(Number(value));
+  return Number.isFinite(n) && n >= 1 ? n : null;
+}
+
 /** An image's label after an auto-label result lands. Only the dataset format's field reaches
  *  training (labelString), so a tagger result on a caption dataset — or a caption on a tag dataset —
- *  is written into that field, which is how one .txt ends up holding both. `exclude` filters tagger
- *  output only. An empty result keeps the label. */
+ *  is written into that field, which is how one .txt ends up holding both. `exclude` and `maxTags`
+ *  apply to tagger output only (the tagger sends its tags most confident first, so the limit keeps the
+ *  best), after exclusion. `prepend` leads the merged tags whatever the position (so keep-tokens keeps
+ *  it) and isn't counted against the limit. An empty result keeps the label. */
 export function mergeAutoLabel(
   img: Pick<Img, 'tags' | 'caption'>,
   result: { tags?: string[]; caption?: string },
   format: LabelType,
   position: LabelPosition,
-  exclude: TagExcluder
+  exclude: TagExcluder,
+  { maxTags, prepend = [] }: AutoTagShape = {}
 ): { tags: string[]; caption: string } {
-  const newTags = [...new Set(result.tags ?? [])].filter((t) => !exclude(t));
+  const newTags = [...new Set(result.tags ?? [])]
+    .filter((t) => !exclude(t))
+    .slice(0, maxTags ?? undefined);
   const newCaption = result.caption?.trim() ?? '';
 
   if (format === 'tag') {
-    const incoming = newTags.length ? newTags : splitTags(newCaption);
-    if (!incoming.length) return { tags: img.tags, caption: img.caption };
-    if (position === 'replace') return { tags: incoming, caption: img.caption };
-    const [first, second] = position === 'after' ? [img.tags, incoming] : [incoming, img.tags];
-    return { tags: [...new Set([...first, ...second])], caption: img.caption };
+    const labeled = newTags.length ? newTags : splitTags(newCaption);
+    if (!labeled.length) return { tags: img.tags, caption: img.caption };
+    const [first, second] =
+      position === 'replace'
+        ? [labeled, []]
+        : position === 'after'
+        ? [img.tags, labeled]
+        : [labeled, img.tags];
+    const leading = new Set(prepend.map((t) => t.toLowerCase()));
+    const rest = [...first, ...second].filter((t) => !leading.has(t.toLowerCase()));
+    return { tags: [...new Set([...prepend, ...rest])], caption: img.caption };
   }
 
   const incoming = newTags.length ? newTags.join(', ') : newCaption;

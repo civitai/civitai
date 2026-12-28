@@ -171,3 +171,4 @@ let usingNextRouter = false;
 export const setUsingNextRouter = (value: boolean) => {
   usingNextRouter = value;
 };
+export const isUsingNextRouter = () => usingNextRouter;

@@ -8,7 +8,7 @@ import {
   crucibleOwnerRemovalReasonKeys,
 } from '~/utils/crucible-helpers';
 import { eventTagSchema, eventTagsSchema } from '~/server/schema/event-tag.schema';
-import { baseModelByName } from '~/shared/constants/basemodel.constants';
+import { getBaseModel } from '@civitai/shared/basemodel2';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import {
   CRUCIBLE_CONTENT_TYPES,
@@ -36,6 +36,7 @@ import {
   CRUCIBLE_NAME_MAX_LENGTH,
   CRUCIBLE_PRIZE_CUSTOMIZATION_COST,
   CRUCIBLE_RESOURCE_REQUIREMENTS_COST,
+  CRUCIBLE_REVIEW_CHECKS,
   CRUCIBLE_TAKEDOWN_REASON_LENGTH,
   getMaxCrucibleStartAt,
   getPrizeDistributionTotal,
@@ -135,7 +136,7 @@ export function calculateCrucibleSetupCost(
 }
 
 const allowedBaseModelsSchema = z
-  .array(z.string().refine((name) => baseModelByName.has(name), { message: 'Unknown base model' }))
+  .array(z.string().refine((name) => !!getBaseModel(name), { message: 'Unknown base model' }))
   .max(CRUCIBLE_MAX_ALLOWED_BASE_MODELS)
   .transform((names) => [...new Set(names)]);
 
@@ -488,6 +489,29 @@ export const ownerRemoveCrucibleEntrySchema = z
   .object({
     entryId: z.number(),
     reason: z.enum(crucibleOwnerRemovalReasonKeys),
+    note: z.string().trim().max(CRUCIBLE_OWNER_REMOVAL_NOTE_MAX_LENGTH).optional(),
+  })
+  .refine((input) => input.reason !== 'other' || !!input.note, {
+    message: 'Say why you are removing this entry',
+    path: ['note'],
+  });
+
+export type GetFlaggedCrucibleEntriesSchema = z.infer<typeof getFlaggedCrucibleEntriesSchema>;
+export const getFlaggedCrucibleEntriesSchema = z.object({
+  crucibleId: z.number().int().optional(),
+  scope: z.enum(['owned', 'all']).default('owned'),
+  cursor: z.number().int().optional(),
+  limit: z.number().int().min(1).max(50).default(20),
+  browsingLevel: z.number().int().min(0).optional(),
+});
+
+export type ReviewFlaggedCrucibleEntrySchema = z.infer<typeof reviewFlaggedCrucibleEntrySchema>;
+export const reviewFlaggedCrucibleEntrySchema = z
+  .object({
+    entryId: z.number().int(),
+    check: z.enum(CRUCIBLE_REVIEW_CHECKS),
+    decision: z.enum(['keep', 'remove']),
+    reason: z.enum(crucibleOwnerRemovalReasonKeys).optional(),
     note: z.string().trim().max(CRUCIBLE_OWNER_REMOVAL_NOTE_MAX_LENGTH).optional(),
   })
   .refine((input) => input.reason !== 'other' || !!input.note, {

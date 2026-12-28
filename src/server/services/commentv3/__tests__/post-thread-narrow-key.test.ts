@@ -13,12 +13,8 @@ const narrowKey = {
 // The database is the boundary: the surface's own `where` decides, so the stub answers as a post
 // row would for that `where`: a draft of AUTHOR's is found only through the author branch.
 beforeEach(() => {
-  dbMock.dbRead.post.findFirst.mockImplementation((async ({
-    where,
-  }: {
-    where: { OR?: unknown[] };
-  }) =>
-    JSON.stringify(where.OR ?? []).includes(`{"userId":${AUTHOR}}`) ? { id: 1 } : null) as never);
+  dbMock.dbRead.post.findFirst.mockImplementation((async ({ where }: { where: unknown }) =>
+    JSON.stringify(where).includes(`{"userId":${AUTHOR}}`) ? { id: 1 } : null) as never);
 });
 
 const read = (ctx: Record<string, unknown>) =>

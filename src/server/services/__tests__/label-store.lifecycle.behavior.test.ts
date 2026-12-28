@@ -761,8 +761,11 @@ describe('the reader role', () => {
   it('every reader view is a security barrier, and the feed still pages on its index', async () => {
     expect(
       await rows(
+        // The V3 allow-list views are owner-only, read by its definer functions, and not barriers: a barrier would
+        // stop the sweep's join pushing its id condition in, and judge every image.
         `SELECT c.relname, c.reloptions FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-         WHERE n.nspname = 'label_store' AND c.relkind = 'v' ORDER BY c.relname`
+         WHERE n.nspname = 'label_store' AND c.relkind = 'v'
+           AND c.relname NOT IN ('v3_image_held', 'v3_image_allowed') ORDER BY c.relname`
       )
     ).toEqual(
       [

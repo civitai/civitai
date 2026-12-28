@@ -9,6 +9,7 @@ import {
   useClearRefinements,
   useConfigure,
   useRange,
+  useCurrentRefinements,
   useRefinementList,
   useSearchBox,
   useSortBy,
@@ -120,6 +121,7 @@ export function SearchableMultiSelectRefinementList({
   title,
   renderOption,
   remoteSearch = true,
+  lookupItems,
   ...props
 }: RefinementListProps & {
   title: string;
@@ -130,14 +132,27 @@ export function SearchableMultiSelectRefinementList({
    * MultiSelect's own client-side filter would still match.
    */
   remoteSearch?: boolean;
+  /**
+   * Finds values outside the current results (e.g. any username). The facet list only holds
+   * values with hits for the current query, so a value found here can be selected and show zero
+   * results instead of being unselectable. A failed lookup falls back to the facet values.
+   */
+  lookupItems?: (query: string) => Promise<string[]>;
 }) {
   const { items, refine, searchForItems } = useRefinementList({ ...props });
   const [searchValue, setSearchValue] = useState('');
   const [debouncedSearchValue] = useDebouncedValue(searchValue, 300);
-  // We need to keep the state of the select here because the items may dissapear while searching.
-  const [refinedItems, setRefinedItems] = useState<typeof items>(
-    (items ?? []).filter((item) => item.isRefined) ?? []
-  );
+  // Facet `items` drop a refined value once the current query has no results for it, so the
+  // selection is read from the refinement state, which keeps it.
+  const { items: currentRefinements } = useCurrentRefinements({
+    includedAttributes: [props.attribute],
+  });
+  const refinedItems = (currentRefinements[0]?.refinements ?? []).map((refinement) => ({
+    label: refinement.label,
+    value: String(refinement.value),
+    isRefined: true,
+    count: refinement.count ?? 0,
+  })) as typeof items;
 
   // The facet index matches word prefixes only; keep the idle list so a remote miss doesn't hide
   // substring matches the MultiSelect would show.
@@ -147,34 +162,15 @@ export function SearchableMultiSelectRefinementList({
     if (remoteSearch && !isSearching) setLoadedItems(items);
   }, [items, isSearching, remoteSearch]);
 
-  const selectableItems = uniqBy([...refinedItems, ...loadedItems, ...items], 'value');
+  const [lookedUp, setLookedUp] = useState<typeof items>([]);
+  const selectableItems = uniqBy([...refinedItems, ...lookedUp, ...loadedItems, ...items], 'value');
 
   const onUpdateSelection = (updatedSelectedItems: string[]) => {
-    const addedItems = updatedSelectedItems.length > refinedItems.length;
-    if (addedItems) {
-      // Get the last item:
-      const lastAddedValue = updatedSelectedItems[updatedSelectedItems.length - 1];
-      const item = selectableItems.find((item) => item.value === lastAddedValue);
-
-      if (!item) {
-        return;
-      }
-
-      refine(item.value);
-      setRefinedItems([...refinedItems, item]);
-    } else {
-      // Remove the item that was removed:
-      const removedItem = refinedItems.filter(
-        (item) => !updatedSelectedItems.includes(item.value)
-      )[0];
-
-      if (!removedItem) {
-        return;
-      }
-
-      refine(removedItem.value);
-      setRefinedItems(refinedItems.filter((item) => item.value !== removedItem.value));
-    }
+    const selected = new Set(refinedItems.map((item) => item.value));
+    const toggled = updatedSelectedItems.find((value) => !selected.has(value));
+    const removed = refinedItems.find((item) => !updatedSelectedItems.includes(item.value));
+    const value = toggled ?? removed?.value;
+    if (value && (removed || selectableItems.some((item) => item.value === value))) refine(value);
   };
 
   useEffect(() => {
@@ -184,16 +180,25 @@ export function SearchableMultiSelectRefinementList({
   }, [debouncedSearchValue]);
 
   useEffect(() => {
-    const itemsAreRefined = items.filter((item) => item.isRefined);
-
-    if (refinedItems.length === 0 && itemsAreRefined.length > 0) {
-      // On initial render refine items
-      setRefinedItems(itemsAreRefined);
-    } else if (itemsAreRefined.length === 0 && refinedItems.length > 0) {
-      // On clear all filters
-      setRefinedItems([]);
-    }
-  }, [items, refinedItems]);
+    if (!lookupItems) return;
+    let cancelled = false;
+    lookupItems(debouncedSearchValue)
+      .then((values) => {
+        if (cancelled) return;
+        setLookedUp(
+          values.map(
+            (value) =>
+              ({ label: value, value, isRefined: false, count: 0 } as (typeof items)[number])
+          )
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setLookedUp([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedSearchValue]);
 
   const data = selectableItems.map((item) => ({
     label: item.label,
@@ -221,7 +226,17 @@ export function SearchableMultiSelectRefinementList({
             onSearchChange={setSearchValue}
             placeholder={`Search ${title}`}
             renderOption={renderOption}
-            nothingFoundMessage={<TimeoutLoader renderTimeout={() => <span>Nothing found</span>} />}
+            nothingFoundMessage={
+              <TimeoutLoader
+                renderTimeout={() => (
+                  <span>
+                    {lookupItems
+                      ? `No ${title.toLowerCase()} found`
+                      : `Nothing to show. This filter only lists values that appear in results for your current search.`}
+                  </span>
+                )}
+              />
+            }
           />
         </Accordion.Panel>
       </Accordion.Item>

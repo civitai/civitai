@@ -67,5 +67,5 @@ export default ModEndpoint(
       return handleEndpointError(res, e);
     }
   },
-  ['GET']
+  ['POST']
 );

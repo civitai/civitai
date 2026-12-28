@@ -228,7 +228,7 @@ describe('story sparks across a version publish lifecycle', () => {
 
 describe('reviews written from the posts of a version', () => {
   // The guarded post UPDATE returns the posts it moved; an already-public post is not among them.
-  const postUpdateMoves = (rows: { id: number }[]) =>
+  const postUpdateMoves = (rows: { id: number; publishedAt: Date | null }[]) =>
     dbMock.dbWrite.$queryRaw.mockImplementation((async (strings: TemplateStringsArray) =>
       Array.isArray(strings) && /UPDATE "Post"/.test(strings.join('?')) ? rows : []) as never);
 
@@ -237,12 +237,29 @@ describe('reviews written from the posts of a version', () => {
   });
 
   it('releases only the posts the publish moved, flagging the ones put back under their old date', async () => {
-    postUpdateMoves([{ id: 5 }]);
+    postUpdateMoves([{ id: 5, publishedAt: new Date('2026-01-01') }]);
 
     await publishModelVersionById({ id: VERSION_ID, enforceTakedown: false, republishing: true });
 
     expect(syncReviewsOfMovedPosts).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ change: 'publish', postIds: [5] })
+    );
+  });
+
+  // A takedown or a queued delete keeps post 7 down: its trigger nulled the publish.
+  it('gives a post the publish left down none of the after-publish work', async () => {
+    postUpdateMoves([
+      { id: 5, publishedAt: new Date('2026-01-01') },
+      { id: 7, publishedAt: null },
+    ]);
+
+    await publishModelVersionById({ id: VERSION_ID, enforceTakedown: false, republishing: true });
+
+    expect(syncReviewsOfMovedPosts).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ change: 'publish', postIds: [5] })
+    );
+    expect(dbMock.dbWrite.post.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: { notIn: [7] } }) })
     );
   });
 

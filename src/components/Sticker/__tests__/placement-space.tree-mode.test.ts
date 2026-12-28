@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { freeOfferFor } from '~/components/Sticker/free-offer';
 import { placementReadsServer, placementSpaceFor } from '~/components/Sticker/placement.util';
+import { stickerMaxScale } from '~/shared/utils/sticker-placement';
 
 /**
  * Tree Farm trees skip the placement-space and free-standing reads and show a priceless space.
@@ -21,6 +22,14 @@ describe('placement reads', () => {
     const space = placementSpaceFor(true, server);
     expect(space).toMatchObject({ mode: 'auto', price: 0 });
     expect(freeOfferFor(space as never, { remaining: 3, usedHere: false } as never)).toBeNull();
+  });
+
+  it('closes a full or shipped tree, so no add menu is offered on it', () => {
+    expect(placementSpaceFor(true, server, 0.12, false)).toMatchObject({ mode: 'off' });
+  });
+
+  it("caps a tree at the line's ornament ceiling, not the server space's", () => {
+    expect(stickerMaxScale(placementSpaceFor(true, server, 0.12)?.settings)).toBe(0.12);
   });
 
   it('still waits for an image id before asking the server', () => {

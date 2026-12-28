@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { flagSetAtSql, moderatorSetSince } from '~/server/services/text-scan/flag-sql';
 import { uniq } from 'lodash-es';
 import type { Tracker } from '~/server/clickhouse/client';
 import { constants } from '~/server/common/constants';
@@ -15,7 +16,6 @@ import {
   restoreOwnerFlagOverride,
   setModelPoi,
 } from '~/server/services/model.service';
-import { bustPublicModelResponseCache } from '~/server/services/model-version.service';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { updateModelNsfwLevels } from '~/server/services/nsfwLevels.service';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
@@ -46,29 +46,30 @@ const poiSeedPredicate = Prisma.sql`
   ), true)
 `;
 
-/** A text-scan verdict no moderator has ruled on or set by hand since. COALESCE: with no text-scan
- *  entry `?` yields NULL, which would read as neither. Needs `m`. */
-const machineOnlySeedSql = Prisma.sql`
-  COALESCE(
-    m.meta->${TEXT_SCAN_FLAGS_KEY}->'poi' ? 'workflowId'
-    AND NOT (m.meta->${TEXT_SCAN_FLAGS_KEY}->'poi' ? 'appealUpheld')
-    AND NOT EXISTS (
-      SELECT 1 FROM "ModActivity" ma
-      WHERE ma."entityType" = 'model' AND ma."entityId" = m.id AND ma.activity = 'setPoi'
-        AND ma."createdAt" >= COALESCE(
-          (m.meta->${TEXT_SCAN_FLAGS_KEY}->'poi'->>'at')::timestamptz, '-infinity'::timestamptz
-        )
-    ),
-    false
+/** A moderator stands behind the seed's flag: one set it by hand at or after the current text-scan
+ *  verdict (any time, with none), or kept that verdict on review. A lock with neither on record, or
+ *  one recorded by the system user or a non-moderator, is only a lead. Needs `m`. */
+const moderatorConfirmedSeedSql = Prisma.sql`(
+  EXISTS (
+    SELECT 1 FROM "ModActivity" ma
+    JOIN "User" u ON u.id = ma."userId" AND u."isModerator"
+    WHERE ma."entityType" = 'model' AND ma."entityId" = m.id AND ma.activity = 'setPoi'
+      AND ma."userId" > 0
+      AND ma."createdAt" >= ${flagSetAtSql('poi')}
   )
-`;
+  OR EXISTS (
+    SELECT 1 FROM "User" u
+    WHERE u.id = (m.meta->${TEXT_SCAN_FLAGS_KEY}->'poi'->'appealUpheld'->>'by')::int
+      AND u.id > 0 AND u."isModerator"
+  )
+)`;
 
 export type PoiHashSeed = { modelId: number; userId: number; human: boolean };
 
 export async function findPoiHashSeeds(sha256: string): Promise<PoiHashSeed[]> {
   if (!sha256) return [];
   return dbRead.$queryRaw<PoiHashSeed[]>`
-    SELECT DISTINCT m.id AS "modelId", m."userId", NOT ${machineOnlySeedSql} AS human
+    SELECT DISTINCT m.id AS "modelId", m."userId", ${moderatorConfirmedSeedSql} AS human
     FROM "ModelFileHash" mfh
     JOIN "ModelFile" mf ON mf.id = mfh."fileId" AND mf.type = ${MINOR_HASH_FILE_TYPE}
     JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
@@ -351,11 +352,10 @@ const asQueuedSql = (fromAppeal?: boolean) =>
   !fromAppeal
     ? Prisma.sql`
       AND m.meta->${POI_FLAG_SNAPSHOT_KEY}->>'source' = 'auto'
-      AND NOT EXISTS (
-        SELECT 1 FROM "ModActivity" ma
-        WHERE ma."entityType" = 'model' AND ma."entityId" = m.id AND ma.activity = 'setPoi'
-          AND ma."createdAt" > (m.meta->${POI_FLAG_SNAPSHOT_KEY}->>'at')::timestamptz
-      )`
+      AND NOT ${moderatorSetSince(
+        'setPoi',
+        Prisma.sql`(m.meta->${POI_FLAG_SNAPSHOT_KEY}->>'at')::timestamptz`
+      )}`
     : Prisma.empty;
 
 /** Flags a model still waiting on its match, re-checked under the row lock: another moderator may have
@@ -485,7 +485,6 @@ export async function revertPoiHashAutoFlag({
   `;
   await restoreOwnerFlagOverride(modelId, { revertedFlag: 'poi' });
   await updateModelNsfwLevels([modelId]);
-  await bustPublicModelResponseCache(modelId);
   // The restore moves sfwOnly and the gallery level after setModelPoi's own cache bust.
   await bustModelGallerySettings([modelId]);
   return { reverted: 1 };

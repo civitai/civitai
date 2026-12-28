@@ -11,6 +11,9 @@ export type ServedStatus = typeof REFERENCE_STATUS.active | typeof REFERENCE_STA
  * Reference images of the given pools, in `statuses` (active by default), whose image the public feeds would show. A
  * mod-confirmed skill check also needs its image free of any review or hold (`skillCheckEligible`), checked on every
  * read. The apprenticeship and hidden checks both read through this.
+ *
+ * A CASE on the pool, not an OR of two pool-guarded ANDs: from the OR, Postgres extracts `servable OR
+ * skillCheckEligible` as an extra filter on the image, so every row paid both gates.
  */
 export function servableReferences(
   db: Kysely<DB> | Transaction<DB>,
@@ -25,10 +28,12 @@ export function servableReferences(
     .where('r.status', 'in', statuses)
     .where((eb) =>
       pools.includes(REFERENCE_POOL.skillCheck)
-        ? eb.or([
-            eb.and([eb('r.pool', '!=', REFERENCE_POOL.skillCheck), servableImage(eb)]),
-            eb.and([eb('r.pool', '=', REFERENCE_POOL.skillCheck), skillCheckEligible(eb)]),
-          ])
+        ? eb
+            .case()
+            .when('r.pool', '=', REFERENCE_POOL.skillCheck)
+            .then(skillCheckEligible(eb))
+            .else(servableImage(eb))
+            .end()
         : servableImage(eb)
     );
 }

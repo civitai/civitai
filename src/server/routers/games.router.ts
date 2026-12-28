@@ -38,6 +38,7 @@ import {
   moderatorProcedure,
   protectedProcedure,
   router,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import { isV1KnightsLive } from '~/server/games/new-order/v1-gate';
 import { NewOrderRankType } from '~/shared/utils/prisma/enums';
@@ -86,6 +87,7 @@ async function createGameInstance(code: string) {
 export const gamesRouter = router({
   chopped: router({
     start: protectedProcedure
+      .use(refuseImpersonatedMoney)
       .meta({ requiredScope: TokenScope.SocialWrite, blockApiKeys: true })
       .input(newGameSchema)
       .mutation(async ({ ctx, input }) => {

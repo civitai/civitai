@@ -96,7 +96,7 @@ func TestServeGalleryFilterKeysFeedPage(t *testing.T) {
 	serve := func(input string) ([]string, error) {
 		t.Helper()
 		feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
-		d := &Deps{Feed: feed, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return time.Unix(0, 0) }}
+		d := &Deps{Model3Ds: model3dServed5, Feed: feed, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return time.Unix(0, 0) }}
 		in, err := ParseGallery(parseObj(t, input), filtersOn)
 		if err != nil {
 			t.Fatalf("%s: %v", input, err)
@@ -134,7 +134,7 @@ func TestServeGalleryNotPublishedAuthorization(t *testing.T) {
 			t.Fatal(err)
 		}
 		db := &recordingDB{}
-		d := &Deps{DB: db, Now: func() time.Time { return time.Unix(0, 0) }}
+		d := &Deps{Model3Ds: model3dServed5, DB: db, Now: func() time.Time { return time.Unix(0, 0) }}
 		_, _ = Serve(context.Background(), d, Request{Input: in, Viewer: c.viewer})
 		if len(db.sql) != 1 || strings.Contains(db.sql[0], `(p."publishedAt" IS NULL)`) != c.draft {
 			t.Errorf("%s: page SQL %d, draft clause %v, want %v", c.name, len(db.sql), len(db.sql) == 1 && strings.Contains(db.sql[0], `(p."publishedAt" IS NULL)`), c.draft)
@@ -149,12 +149,12 @@ func TestServeGalleryBaseModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = Serve(context.Background(), &Deps{Feed: feed, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return time.Unix(0, 0) }}, Request{Input: in})
+	_, _ = Serve(context.Background(), &Deps{Model3Ds: model3dServed5, Feed: feed, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return time.Unix(0, 0) }}, Request{Input: in})
 	if len(feed.queries) != 1 || !strings.Contains(feed.queries[0], "&baseModels=SDXL+1.0&") {
 		t.Fatalf("feed queries %v: want one carrying baseModels=SDXL+1.0", feed.queries)
 	}
 	db := &recordingDB{}
-	_, _ = Serve(context.Background(), &Deps{DB: db, Now: func() time.Time { return time.Unix(0, 0) }}, Request{Input: in})
+	_, _ = Serve(context.Background(), &Deps{Model3Ds: model3dServed5, DB: db, Now: func() time.Time { return time.Unix(0, 0) }}, Request{Input: in})
 	if len(db.sql) != 1 || !strings.Contains(db.sql[0], `mv."baseModel" = ANY(`) {
 		t.Fatalf("page SQL %v: want the base-model clause", db.sql)
 	}
@@ -169,7 +169,7 @@ func TestServeGalleryNewCreators(t *testing.T) {
 		cache := testkit.NewRedis()
 		cache.SetString(NewCreatorsKey+":images-new", packedBoard(board, float64(now.UnixMilli())))
 		feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
-		d := &Deps{Feed: feed, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return now }}
+		d := &Deps{Model3Ds: model3dServed5, Feed: feed, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return now }}
 		if configured {
 			d.NewCreators = &NewCreatorBoards{Cache: cache, Now: func() time.Time { return now }}
 		}

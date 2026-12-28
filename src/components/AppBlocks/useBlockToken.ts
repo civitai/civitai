@@ -91,6 +91,11 @@ export function readMintAppData(value: unknown): { url: string; slug: string } |
 export interface UseBlockTokenOptions {
   /** A dev-tunnel preview: the mint then signs no document-store scopes. */
   devTunnel?: boolean;
+  /**
+   * The app version (commit sha) the frame loaded, `null` for an app without one. Signed into a
+   * page token so a publish without asking runs only on the version the viewer opted in on.
+   */
+  runningVersionSha?: string | null;
 }
 
 const REFRESH_LEAD_MS = 2 * 60 * 1000; // refresh 2 minutes before expiry
@@ -200,6 +205,11 @@ export function useBlockToken(
   // re-key `requestToken` (and so re-mint) on every render.
   const devTunnelRef = useRef<boolean>(options.devTunnel === true);
   devTunnelRef.current = options.devTunnel === true;
+  const runningVersionShaRef = useRef(options.runningVersionSha);
+  runningVersionShaRef.current = options.runningVersionSha;
+  // One id per app load, sent on every mint so each re-minted token names the same load. A new
+  // `blockInstanceId` (a soft navigation to another app) is a new load.
+  const mountIdRef = useRef<{ blockInstanceId: string; id: string } | null>(null);
 
   const requestToken = useCallback(async (): Promise<void> => {
     // 🔴 BAIL BEFORE CLAIMING `abortRef`. This check used to sit just below the
@@ -233,6 +243,10 @@ export function useBlockToken(
     inFlightRef.current = true;
 
     const instanceId = install.blockInstanceId;
+    if (mountIdRef.current?.blockInstanceId !== instanceId) {
+      mountIdRef.current = { blockInstanceId: instanceId, id: crypto.randomUUID() };
+    }
+    const mountId = mountIdRef.current.id;
     const fetchOnce = async (signal: AbortSignal): Promise<TokenResponse> => {
       for (let attempt = 0; attempt < 2; attempt++) {
         const res = await fetch('/api/v1/block-tokens', {
@@ -244,6 +258,10 @@ export function useBlockToken(
             blockInstanceId: instanceId,
             slotContext: contextRef.current,
             ...(devTunnelRef.current ? { devTunnel: true } : {}),
+            ...(runningVersionShaRef.current !== undefined
+              ? { runningVersionSha: runningVersionShaRef.current }
+              : {}),
+            mountId,
           }),
         });
         if (res.status === 429 && attempt === 0) {

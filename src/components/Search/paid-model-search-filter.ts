@@ -27,3 +27,10 @@ export const HIDE_PAID_MODELS_FILTER = 'NOT hasActivePaidAccess = true';
 export function paidModelsSearchFilterClause(enabled: boolean, hidePaid: boolean) {
   return enabled && hidePaid ? HIDE_PAID_MODELS_FILTER : null;
 }
+
+/** Unlike hide-paid, an equality is right here: free documents lack the attribute and are meant to drop out. */
+export const HIDE_FREE_MODELS_FILTER = 'hasActivePaidAccess = true';
+
+export function freeModelsSearchFilterClause(enabled: boolean, hideFree: boolean) {
+  return enabled && hideFree ? HIDE_FREE_MODELS_FILTER : null;
+}

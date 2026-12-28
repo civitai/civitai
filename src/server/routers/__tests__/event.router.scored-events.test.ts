@@ -117,6 +117,14 @@ describe('scored-event route access', () => {
     );
   });
 
+  // A frame has no event: the input must validate without one.
+  it('serves getPlaceableContentPage for a frame, with no event', async () => {
+    await callerFor({ id: 7 }).getPlaceableContentPage({ entityType: 'Model' });
+    expect(service.getPlaceableEventContentPage).toHaveBeenCalledWith(
+      expect.objectContaining({ user: { id: 7, isModerator: false }, entityType: 'Model' })
+    );
+  });
+
   it('serves standings and per-cosmetic scores to a signed-out caller', async () => {
     await callerFor(undefined).getStandings({ event: 'birthday2026' });
     await callerFor(undefined).getCosmeticScores({ event: 'birthday2026', cosmetics: [] });

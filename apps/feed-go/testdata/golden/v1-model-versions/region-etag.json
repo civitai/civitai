@@ -1,0 +1,477 @@
+{
+  "about": "GET /api/v1/model-versions/[id]: the shapes feed-go answers with FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG. Each expect is the REAL Node app's answer, measured by src/tests/api/v1/model-versions/region-etag-golden.test.ts (the handler and its MixedAuthEndpoint; Node's http parser and Next's fresh), which required it until the handler's deletion (DESIGN.md §20.8: a frozen record since); feed-go is held to the same file (internal/v1models/modelversion_region_golden_test.go, internal/server/v1modelversions_region_etag_test.go). Never derived from the Go port.",
+  "now": "2026-06-15T12:00:00.000Z",
+  "region": {
+    "versionId": 6001,
+    "modelId": 5001,
+    "cases": [
+      {
+        "name": "restricted, found: an SFW version of a model with a .com face",
+        "restricted": true,
+        "found": true,
+        "versionNsfwLevel": 1,
+        "model": {
+          "name": "My Model",
+          "sfwName": "Com Name",
+          "nsfw": false,
+          "nsfwLevel": 1,
+          "sfwCoverImageId": null
+        },
+        "imageLevels": [1, 4, 2],
+        "expect": {
+          "status": 200,
+          "cacheControl": "private, no-store",
+          "level": 3,
+          "modelName": "Com Name",
+          "description": null,
+          "imageLevels": [1, 2],
+          "fileNames": ["model.safetensors"]
+        }
+      },
+      {
+        "name": "restricted, found: a mature model's complete .com face",
+        "restricted": true,
+        "found": true,
+        "versionNsfwLevel": 2,
+        "model": {
+          "name": "Mature Model",
+          "sfwName": "Com Mature",
+          "nsfw": true,
+          "nsfwLevel": 30,
+          "sfwCoverImageId": 9001
+        },
+        "imageLevels": [2, 8],
+        "expect": {
+          "status": 200,
+          "cacheControl": "private, no-store",
+          "level": 3,
+          "modelName": "Com Mature",
+          "description": null,
+          "imageLevels": [2],
+          "fileNames": ["model.safetensors"]
+        }
+      },
+      {
+        "name": "restricted, found: a mature model with no .com cover keeps its stored name",
+        "restricted": true,
+        "found": true,
+        "versionNsfwLevel": 1,
+        "model": {
+          "name": "Mature Model",
+          "sfwName": "Com Mature",
+          "nsfw": true,
+          "nsfwLevel": 30,
+          "sfwCoverImageId": null
+        },
+        "imageLevels": [1],
+        "expect": {
+          "status": 200,
+          "cacheControl": "private, no-store",
+          "level": 3,
+          "modelName": "Mature Model",
+          "description": "<p>d</p>",
+          "imageLevels": [1],
+          "fileNames": ["custom.safetensors"]
+        }
+      },
+      {
+        "name": "restricted, found: no .com face",
+        "restricted": true,
+        "found": true,
+        "versionNsfwLevel": 3,
+        "model": {
+          "name": "My Model",
+          "sfwName": null,
+          "nsfw": false,
+          "nsfwLevel": 3,
+          "sfwCoverImageId": null
+        },
+        "imageLevels": [1, 2, 16],
+        "expect": {
+          "status": 200,
+          "cacheControl": "private, no-store",
+          "level": 3,
+          "modelName": "My Model",
+          "description": "<p>d</p>",
+          "imageLevels": [1, 2],
+          "fileNames": ["custom.safetensors"]
+        }
+      },
+      {
+        "name": "restricted, found: a plain SFW version (only the region keeps it from the shared cache)",
+        "restricted": true,
+        "found": true,
+        "versionNsfwLevel": 1,
+        "model": {
+          "name": "My Model",
+          "sfwName": null,
+          "nsfw": false,
+          "nsfwLevel": 1,
+          "sfwCoverImageId": null
+        },
+        "imageLevels": [1],
+        "expect": {
+          "status": 200,
+          "cacheControl": "private, no-store",
+          "level": 3,
+          "modelName": "My Model",
+          "description": "<p>d</p>",
+          "imageLevels": [1],
+          "fileNames": ["custom.safetensors"]
+        }
+      },
+      {
+        "name": "restricted, not found: a mature version",
+        "restricted": true,
+        "found": true,
+        "versionNsfwLevel": 4,
+        "model": {
+          "name": "My Model",
+          "sfwName": null,
+          "nsfw": false,
+          "nsfwLevel": 4,
+          "sfwCoverImageId": null
+        },
+        "imageLevels": [4],
+        "expect": {
+          "status": 404,
+          "cacheControl": "private, no-store",
+          "level": 3,
+          "body": { "error": "Model not found" }
+        }
+      },
+      {
+        "name": "restricted, not found: an unknown version",
+        "restricted": true,
+        "found": false,
+        "versionNsfwLevel": 1,
+        "model": {
+          "name": "My Model",
+          "sfwName": null,
+          "nsfw": false,
+          "nsfwLevel": 1,
+          "sfwCoverImageId": null
+        },
+        "imageLevels": [],
+        "expect": {
+          "status": 404,
+          "cacheControl": "private, no-store",
+          "level": 3,
+          "body": { "error": "Model not found" }
+        }
+      },
+      {
+        "name": "restricted, not found: a hidden (poi) version, signed out",
+        "restricted": true,
+        "found": true,
+        "poi": true,
+        "versionNsfwLevel": 1,
+        "model": {
+          "name": "My Model",
+          "sfwName": null,
+          "nsfw": false,
+          "nsfwLevel": 1,
+          "sfwCoverImageId": null
+        },
+        "imageLevels": [1],
+        "expect": {
+          "status": 404,
+          "cacheControl": "private, no-store",
+          "level": 3,
+          "body": { "error": "Model not found" }
+        }
+      },
+      {
+        "name": "restricted: no primary file",
+        "restricted": true,
+        "found": true,
+        "noFiles": true,
+        "versionNsfwLevel": 1,
+        "model": {
+          "name": "My Model",
+          "sfwName": null,
+          "nsfw": false,
+          "nsfwLevel": 1,
+          "sfwCoverImageId": null
+        },
+        "imageLevels": [1],
+        "expect": {
+          "status": 404,
+          "cacheControl": "public, s-maxage=300, stale-while-revalidate=150",
+          "level": 3,
+          "body": { "error": "Missing model file" }
+        }
+      },
+      {
+        "name": "control, unrestricted: the same .com-faced model",
+        "restricted": false,
+        "found": true,
+        "versionNsfwLevel": 1,
+        "model": {
+          "name": "My Model",
+          "sfwName": "Com Name",
+          "nsfw": false,
+          "nsfwLevel": 1,
+          "sfwCoverImageId": null
+        },
+        "imageLevels": [1, 4, 2],
+        "expect": {
+          "status": 200,
+          "cacheControl": "private, no-store",
+          "level": 31,
+          "modelName": "My Model",
+          "description": "<p>d</p>",
+          "imageLevels": [1, 4, 2],
+          "fileNames": ["custom.safetensors"]
+        }
+      },
+      {
+        "name": "control, unrestricted: an SFW model with no face",
+        "restricted": false,
+        "found": true,
+        "versionNsfwLevel": 1,
+        "model": {
+          "name": "My Model",
+          "sfwName": null,
+          "nsfw": false,
+          "nsfwLevel": 1,
+          "sfwCoverImageId": null
+        },
+        "imageLevels": [1],
+        "expect": {
+          "status": 200,
+          "cacheControl": "public, s-maxage=300, stale-while-revalidate=150",
+          "level": 31,
+          "modelName": "My Model",
+          "description": "<p>d</p>",
+          "imageLevels": [1],
+          "fileNames": ["custom.safetensors"]
+        }
+      },
+      {
+        "name": "control, unrestricted: an unknown version",
+        "restricted": false,
+        "found": false,
+        "versionNsfwLevel": 1,
+        "model": {
+          "name": "My Model",
+          "sfwName": null,
+          "nsfw": false,
+          "nsfwLevel": 1,
+          "sfwCoverImageId": null
+        },
+        "imageLevels": [],
+        "expect": {
+          "status": 404,
+          "cacheControl": "public, s-maxage=300, stale-while-revalidate=150",
+          "level": 31,
+          "body": { "error": "Model not found" }
+        }
+      }
+    ]
+  },
+  "etag": {
+    "statement": "SELECT replay_lsn::text FROM get_replication_status() where application_name like 'ro-c16-%'",
+    "cases": [
+      {
+        "name": "no etag",
+        "query": "",
+        "replay": ["0/5"],
+        "expect": { "checked": false, "xExpires": null }
+      },
+      {
+        "name": "an empty etag",
+        "query": "etag=",
+        "replay": ["0/5"],
+        "expect": { "checked": false, "xExpires": null }
+      },
+      {
+        "name": "replicas past it",
+        "query": "etag=0%2F10",
+        "replay": ["0/20", "0/10"],
+        "expect": { "checked": true, "xExpires": null }
+      },
+      {
+        "name": "a replica behind it",
+        "query": "etag=0%2F10",
+        "replay": ["0/20", "0/5"],
+        "expect": { "checked": true, "xExpires": "2026-06-15T12:01:00.000Z" }
+      },
+      {
+        "name": "no replica row",
+        "query": "etag=0%2F10",
+        "replay": [],
+        "expect": { "checked": true, "xExpires": null }
+      },
+      {
+        "name": "the read fails",
+        "query": "etag=0%2F10",
+        "replay": "error",
+        "expect": { "checked": true, "xExpires": "2026-06-15T12:01:00.000Z" }
+      },
+      {
+        "name": "a null replay position",
+        "query": "etag=0%2F10",
+        "replay": ["0/20", null],
+        "expect": { "checked": true, "xExpires": "2026-06-15T12:01:00.000Z" }
+      },
+      {
+        "name": "a malformed escape in the etag",
+        "query": "etag=%zz",
+        "replay": ["0/20"],
+        "expect": { "checked": true, "xExpires": "2026-06-15T12:01:00.000Z" }
+      },
+      {
+        "name": "a malformed escape in another key",
+        "query": "x=%zz&etag=0%2F10",
+        "replay": ["0/20"],
+        "expect": { "checked": true, "xExpires": null }
+      },
+      {
+        "name": "a malformed escape, no etag",
+        "query": "x=%zz",
+        "replay": ["0/5"],
+        "expect": { "checked": false, "xExpires": null }
+      },
+      {
+        "name": "an escape that is not UTF-8",
+        "query": "etag=%E2%82",
+        "replay": ["0/20"],
+        "expect": { "checked": true, "xExpires": "2026-06-15T12:01:00.000Z" }
+      },
+      {
+        "name": "two etags, the first empty",
+        "query": "etag=&etag=0%2F10",
+        "replay": ["0/20"],
+        "expect": { "checked": true, "xExpires": "2026-06-15T12:01:00.000Z" }
+      },
+      {
+        "name": "two etags, the first read",
+        "query": "etag=0%2F10&etag=0%2F30",
+        "replay": ["0/20"],
+        "expect": { "checked": true, "xExpires": null }
+      },
+      {
+        "name": "parseInt's prefix, sign and trailing junk",
+        "query": "etag=0x0%2F%2BAzz",
+        "replay": ["0/B"],
+        "expect": { "checked": true, "xExpires": null }
+      },
+      {
+        "name": "parseInt's prefix, at the boundary",
+        "query": "etag=0x0%2F0xC",
+        "replay": ["0/B"],
+        "expect": { "checked": true, "xExpires": "2026-06-15T12:01:00.000Z" }
+      },
+      {
+        "name": "parseInt's leading whitespace",
+        "query": "etag=%C2%A01%2F0",
+        "replay": ["1/0"],
+        "expect": { "checked": true, "xExpires": null }
+      },
+      {
+        "name": "an etag without a slash",
+        "query": "etag=5",
+        "replay": ["5/9"],
+        "expect": { "checked": true, "xExpires": "2026-06-15T12:01:00.000Z" }
+      },
+      {
+        "name": "a higher first part",
+        "query": "etag=1%2F0",
+        "replay": ["2/0"],
+        "expect": { "checked": true, "xExpires": null }
+      },
+      {
+        "name": "a lower first part",
+        "query": "etag=3%2F0",
+        "replay": ["2/FFFFFFFF"],
+        "expect": { "checked": true, "xExpires": "2026-06-15T12:01:00.000Z" }
+      },
+      {
+        "name": "a negative first part",
+        "query": "etag=-1%2F0",
+        "replay": ["0/5"],
+        "expect": { "checked": true, "xExpires": null }
+      }
+    ]
+  },
+  "conditional": {
+    "etag": "W/\"x\"",
+    "cases": [
+      { "name": "one If-None-Match, matching", "lines": ["If-None-Match: W/\"x\""], "fresh": true },
+      {
+        "name": "two If-None-Match lines, the second matching",
+        "lines": ["If-None-Match: \"a\"", "If-None-Match: W/\"x\""],
+        "fresh": true
+      },
+      {
+        "name": "two If-None-Match lines, the first empty",
+        "lines": ["If-None-Match: ", "If-None-Match: W/\"x\""],
+        "fresh": true
+      },
+      {
+        "name": "two If-None-Match lines, neither matching",
+        "lines": ["If-None-Match: \"a\"", "If-None-Match: \"b\""],
+        "fresh": false
+      },
+      {
+        "name": "If-Modified-Since twice, the first empty, no If-None-Match",
+        "lines": ["If-Modified-Since: ", "If-Modified-Since: Tue, 01 Jan 2030 00:00:00 GMT"],
+        "fresh": false
+      },
+      {
+        "name": "a match, If-Modified-Since twice, the first empty",
+        "lines": [
+          "If-None-Match: W/\"x\"",
+          "If-Modified-Since: ",
+          "If-Modified-Since: Tue, 01 Jan 2030 00:00:00 GMT"
+        ],
+        "fresh": true
+      },
+      {
+        "name": "a match, If-Modified-Since twice, the first set",
+        "lines": [
+          "If-None-Match: W/\"x\"",
+          "If-Modified-Since: Tue, 01 Jan 2030 00:00:00 GMT",
+          "If-Modified-Since: "
+        ],
+        "fresh": false
+      },
+      {
+        "name": "a match, Cache-Control twice, the second no-cache",
+        "lines": ["If-None-Match: W/\"x\"", "Cache-Control: max-age=0", "Cache-Control: no-cache"],
+        "fresh": false
+      },
+      {
+        "name": "a match beside a token outside ASCII",
+        "lines": ["If-None-Match: \"\u00c3\u00a9\", W/\"x\""],
+        "fresh": true
+      },
+      {
+        "name": "only a token outside ASCII",
+        "lines": ["If-None-Match: \"\u00c3\u00a9\""],
+        "fresh": false
+      },
+      {
+        "name": "a match, no-cache after a latin1 no-break space",
+        "lines": ["If-None-Match: W/\"x\"", "Cache-Control: \u00a0no-cache"],
+        "fresh": false
+      },
+      {
+        "name": "a match, no-cache after a UTF-8 no-break space",
+        "lines": ["If-None-Match: W/\"x\"", "Cache-Control: \u00c2\u00a0no-cache\u00a0"],
+        "fresh": true
+      },
+      {
+        "name": "a match behind a no-break space",
+        "lines": ["If-None-Match: \u00a0W/\"x\""],
+        "fresh": false
+      },
+      {
+        "name": "an If-Modified-Since outside ASCII",
+        "lines": ["If-Modified-Since: \u00c3\u00a9"],
+        "fresh": false
+      }
+    ]
+  }
+}

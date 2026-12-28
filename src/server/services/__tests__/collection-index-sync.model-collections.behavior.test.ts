@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /** Runs the model-to-collections lookups' real queries against an in-process Postgres. */
 
@@ -72,6 +73,7 @@ beforeAll(async () => {
     INSERT INTO "Article" (id, "coverId", "bannerId") VALUES (47, 1000, NULL), (48, NULL, 1001);
     INSERT INTO "CollectionItem" ("collectionId", "articleId") VALUES (18, 47), (19, 48);
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
   for (const client of [dbMock.dbRead, dbMock.dbWrite])
     (client.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(
       pgliteRaw(db).queryRaw

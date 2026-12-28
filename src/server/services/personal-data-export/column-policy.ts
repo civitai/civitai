@@ -106,6 +106,8 @@ export const NOTE_COLUMNS: Record<string, readonly string[]> = {
   CreatorScoreGrant: ['reason', 'revokeReason'],
   UserRestriction: ['resolvedReason'],
   Appeal: ['resolvedReason'],
+  // `resolvedMessage` is what the user was told, so it is exported with the row.
+  GenerationDispute: ['resolvedReason', 'internalNote', 'refundNote'],
   UserStrike: ['voidReason'],
   CashWithdrawal: ['note'],
   BlockBuzzAttribution: ['holdReason'],

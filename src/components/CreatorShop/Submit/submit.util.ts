@@ -7,7 +7,7 @@ import {
   cosmeticImageRequirements,
 } from '~/server/schema/creator-shop.schema';
 import { CosmeticShopItemStatus, CosmeticType, MediaType } from '~/shared/utils/prisma/enums';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 
 export type PreviewCosmetic = ComponentProps<typeof CosmeticPreview>['cosmetic'];
 
@@ -24,8 +24,28 @@ export const buildData = (
   if (type === CosmeticType.Badge) return { url: imageId, animated };
   if (type === CosmeticType.ProfileBackground)
     return { url: imageId, type: MediaType.image, animated };
-  if (type === CosmeticType.SidebarBackground) return { url: imageId, type: MediaType.image };
+  if (type === CosmeticType.SidebarBackground)
+    return { url: imageId, type: MediaType.image, animated };
   return { url: imageId };
+};
+
+// The art the submit form previews, or null for no preview. A sidebar background is judged by
+// where the avatar lands on it, so it previews from the picked file at once: while it uploads,
+// and when it fails a check, which is when the creator is reworking it.
+export const previewArtUrl = ({
+  type,
+  artOk,
+  imageId,
+  localUrl,
+}: {
+  type: CosmeticType;
+  artOk: boolean;
+  imageId: string | null;
+  localUrl: string | null;
+}) => {
+  if (artOk) return imageId;
+  if (type === CosmeticType.SidebarBackground) return localUrl ?? imageId;
+  return null;
 };
 
 export const existingArtUrl = (item?: CreatorShopManageItem) =>
@@ -52,6 +72,6 @@ export function requirementRows(type: CosmeticType, maxSize: number): AutoCheck[
   ];
   if (req.requireTransparency)
     rows.push({ key: 'transparency', label: 'Transparent background', passed: false });
-  rows.push({ key: 'size', label: `Under ${formatBytes(maxSize)}`, passed: false });
+  rows.push({ key: 'size', label: `Under ${formatByteLimit(maxSize)}`, passed: false });
   return rows;
 }

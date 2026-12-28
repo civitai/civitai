@@ -102,6 +102,25 @@ describe('getImageHandler', () => {
     expect(await urlFor(someoneElse, NsfwLevel.PG13)).toBe('media-key');
   });
 
+  it("lets a moderator past the owner's block on a session, and not on a scoped key", async () => {
+    blocked.mockResolvedValue(true);
+    try {
+      const moderator = { id: 5, isModerator: true };
+      expect(await urlFor(ctxFor({ canViewNsfw: true, user: moderator }), NsfwLevel.PG)).toBe(
+        'media-key'
+      );
+      image.mockResolvedValueOnce(rated(NsfwLevel.PG));
+      await expect(
+        getImageHandler({
+          input: { id: 1 },
+          ctx: ctxFor({ canViewNsfw: true, user: moderator, token: 'scoped' }),
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    } finally {
+      blocked.mockResolvedValue(false);
+    }
+  });
+
   it("gives a manager of the post's collection the media they judge", async () => {
     const judge = ctxFor({ canViewNsfw: false, user: { id: 42 } });
     manages.mockImplementation(async ({ postId, userId }) => postId === POST_ID && userId === 42);

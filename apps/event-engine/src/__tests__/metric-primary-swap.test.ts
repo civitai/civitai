@@ -103,6 +103,7 @@ function routed(swap: PrimarySwapConfig, cfg: SecondaryClickhouseConfig = second
     10_000,
     500_000,
     routing.secondary,
+    undefined,
     routing.primaryInsert
   );
   const commits: Map<string, string>[] = [];
@@ -163,7 +164,7 @@ describe('swap off: inserts exactly as before', () => {
     expect(r.shared.client.close).not.toHaveBeenCalled();
   });
 
-  test('with the tee on, the copy still goes to the secondary with insert_quorum=2', async () => {
+  test('with the tee on, the copy still goes to the secondary, with no client insert_quorum', async () => {
     const r = routed(SWAP_OFF, { ...secondaryCfg, enabled: true });
     expect(r.routing.secondary).toBeInstanceOf(SecondaryMetricTee);
     expect(r.make).toHaveBeenCalledTimes(1);
@@ -173,7 +174,7 @@ describe('swap off: inserts exactly as before', () => {
     expect(r.shared.inserts.map((i) => i.values)).toEqual([rows(2, 2)]);
     expect(r.made[0].inserts).toHaveLength(1);
     expect(r.made[0].inserts[0].table).toBe('swap_db.swap_events_table');
-    expect(r.made[0].inserts[0].clickhouse_settings).toEqual({ insert_quorum: '2' });
+    expect(r.made[0].inserts[0]).not.toHaveProperty('clickhouse_settings');
   });
 
   test('EventProcessor: the batcher inserts through the processor client', () => {
@@ -249,7 +250,6 @@ describe('swap on', () => {
       table: 'swap_db.swap_events_table',
       values: rows(4, 3),
       format: 'JSONEachRow',
-      clickhouse_settings: { insert_quorum: '2' },
     });
 
     expect(r.made[1].inserts).toHaveLength(1);
@@ -257,7 +257,7 @@ describe('swap on', () => {
     expect(copy.table).toBe(TABLE);
     expect(copy.values).toEqual(rows(4, 3));
     expect(copy.format).toBe('JSONEachRow');
-    // No insert_quorum (or any setting) toward the default store.
+    // No insert_quorum (or any setting) in either direction: the server profile owns it.
     expect(copy).not.toHaveProperty('clickhouse_settings');
     expect(r.commits).toEqual([new Map([['m:2', '88']])]);
   });
@@ -306,6 +306,7 @@ describe('swap on', () => {
       10_000,
       4,
       null,
+      undefined,
       routing.primaryInsert
     );
     for (const e of events(4, 5)) batcher.add(e);
@@ -408,6 +409,7 @@ describe('swap on', () => {
       1_000_000,
       undefined,
       routing.secondary,
+      undefined,
       routing.primaryInsert
     );
     const droppedBefore = await counter(secondaryTeeMetrics.rowsDropped, { reason: 'overflow' });

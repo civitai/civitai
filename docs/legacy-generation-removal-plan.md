@@ -51,7 +51,8 @@ imported from `common.ts` was `updateWorkflow`.
 
 - **Deleted** `comfy/comfy.ts`, `textToImage/textToImage.ts`, and the unused API endpoint
   `pages/api/generation/workflows/[workflowId]/index.ts`. Kept `comfy/comfy.utils.ts` +
-  `comfy/comfy.types.ts` (live).
+  `comfy/comfy.types.ts` (live then; both removed later, when the SD generator moved to typed
+  orchestrator steps).
 - **`common.ts` deleted** — `updateWorkflow` moved into `orchestration-new.service.ts` (next to
   `formatGenerationResponse2`, which it calls), `orchestrator.router.ts` repointed. The whole orphaned
   closure went with it: the `formatGenerationResponse` formatter tree (incl. `formatVideoGenStep`),

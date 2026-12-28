@@ -4,7 +4,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as DbLagHelpers from '~/server/db/db-lag-helpers';
 import type * as Caches from '~/server/redis/caches';
-import type * as FeatureFlags from '~/server/services/feature-flags.service';
 import type * as ImageService from '~/server/services/image.service';
 import type * as UrlOwnership from '~/server/services/image-url-ownership';
 import type * as Orchestrator from '~/server/services/orchestrator/orchestrator.service';
@@ -18,15 +17,10 @@ import type { SessionUser } from '~/types/session';
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 const mocks = vi.hoisted(() => ({
-  music: true,
   deleteImages: vi.fn(),
   createImageIngestionRequest: vi.fn(),
 }));
 
-vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlags>()),
-  getFeatureFlagsLazy: () => ({ music: mocks.music }),
-}));
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageService>()),
   deleteImages: mocks.deleteImages,
@@ -148,7 +142,6 @@ afterAll(() => db.close());
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  mocks.music = true;
   mocks.createImageIngestionRequest.mockResolvedValue({
     data: { id: 'wf-cover' },
     useImageScanning: false,
@@ -197,8 +190,17 @@ const upload = (overrides: Record<string, unknown> = {}) => ({
 });
 
 /** Through the procedure's own input schema, as the router hands it over. */
-const setCover = (user: SessionUser, overrides: Record<string, unknown> = {}, id = SONG) =>
-  setSongCover({ ...setSongCoverSchema.parse({ id, cover: upload(overrides) }), user });
+const setCover = (
+  user: SessionUser,
+  overrides: Record<string, unknown> = {},
+  id = SONG,
+  asModerator = !!user.isModerator
+) =>
+  setSongCover({
+    ...setSongCoverSchema.parse({ id, cover: upload(overrides) }),
+    user,
+    asModerator,
+  });
 
 async function songMetadata() {
   return (await row(SONG)).metadata as Record<string, unknown>;
@@ -281,19 +283,17 @@ describe('setSongCover', () => {
       setSongCoverSchema.parse({ id: SONG, cover: upload({ type: 'audio' }) })
     ).toThrow();
     await expect(
-      setSongCover({ id: SONG, cover: upload({ type: 'video' }) as never, user: owner })
+      setSongCover({
+        id: SONG,
+        cover: upload({ type: 'video' }) as never,
+        user: owner,
+        asModerator: false,
+      })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     await expect(setCover(owner, { mimeType: 'audio/mpeg' })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
 
-    expect(await rows('id <> $1', [SONG])).toEqual([]);
-  });
-
-  it('refuses a user without the music flag', async () => {
-    mocks.music = false;
-
-    await expect(setCover(owner)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(await rows('id <> $1', [SONG])).toEqual([]);
   });
 
@@ -364,5 +364,24 @@ describe('setSongCover', () => {
     expect(await linkedCover()).toBe(31);
     expect(await rows('url = $1', [NEW_KEY])).toHaveLength(1);
     expect(mocks.deleteImages).not.toHaveBeenCalled();
+  });
+
+  it('🔴 tells the owner that a reused cover row is blocked, not why', async () => {
+    await insert({ id: 31, userId: OWNER, url: NEW_KEY, metadata: { parentId: SONG } });
+    await db.query(
+      `UPDATE "Image" SET ingestion = 'Blocked', "blockedFor" = 'moderated' WHERE id = 31`
+    );
+
+    expect(await setCover(owner)).toMatchObject({ id: 31, ingestion: 'Blocked', blockedFor: null });
+    expect(await setCover(moderator)).toMatchObject({ id: 31, blockedFor: 'moderated' });
+  });
+
+  it('🔴 gives a moderator on a scoped key the owner view of it', async () => {
+    await insert({ id: 31, userId: OWNER, url: NEW_KEY, metadata: { parentId: SONG } });
+    await db.query(
+      `UPDATE "Image" SET ingestion = 'Blocked', "blockedFor" = 'moderated' WHERE id = 31`
+    );
+
+    expect(await setCover(moderator, {}, SONG, false)).toMatchObject({ id: 31, blockedFor: null });
   });
 });

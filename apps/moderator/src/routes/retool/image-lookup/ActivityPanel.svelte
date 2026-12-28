@@ -172,7 +172,9 @@
           <li class="flex flex-wrap items-baseline gap-x-2">
             <Badge variant="secondary">{activityLabel(a.activity)}</Badge>
             <span class="text-xs text-dark-2">
-              {a.moderatorUsername ?? (a.moderatorId ? `#${a.moderatorId}` : 'system')} · {dateTime(
+              {a.byOwner
+                ? 'owner'
+                : a.moderatorUsername ?? (a.moderatorId ? `#${a.moderatorId}` : 'system')} · {dateTime(
                 a.createdAt
               )}
             </span>

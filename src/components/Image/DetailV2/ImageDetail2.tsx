@@ -1,4 +1,5 @@
 import { imageStatsToReactionMetrics } from '~/components/Reaction/image-reaction-metrics';
+import { useImageStatsFillIn } from '~/components/Image/hooks/useImageStatsFillIn';
 import { storedSongDurationSec } from '~/shared/utils/song-play';
 import type { ActionIconProps, BadgeProps, ButtonProps } from '@mantine/core';
 import {
@@ -35,6 +36,7 @@ import {
   IconShare3,
 } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useIsomorphicLayoutEffect } from '~/hooks/useIsomorphicLayoutEffect';
 import {
   StorylineChapterDescription,
   StorylineStageOverlay,
@@ -48,10 +50,16 @@ import {
 } from '~/components/Storyline/storyline-mode.utils';
 import { useRouter } from 'next/router';
 import clsx from 'clsx';
-import { STICKER_REVEAL_PARAM, stickerRevealRequested } from '~/components/Placement/queue-routes';
+import {
+  STICKER_HIGHLIGHT_PARAM,
+  STICKER_REVEAL_PARAM,
+  stickerHighlightRequested,
+  stickerRevealRequested,
+} from '~/components/Placement/queue-routes';
+import { useStickerHighlight } from '~/store/sticker-highlight.store';
 import { useStickerRevealParam } from '~/store/sticker-reveal.store';
 import { env } from '~/env/client';
-import { AdhesiveAd } from '~/components/Ads/AdhesiveAd';
+import { AdhesiveAd, ImageDetailFooterAd, useBottomAdHidden } from '~/components/Ads/AdhesiveAd';
 import { AdSide } from '~/components/Ads/AdPlacements';
 import { NoAdsOnPage } from '~/components/Ads/AdsProvider';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
@@ -71,7 +79,6 @@ import { PostingToModel3DCard } from '~/components/Model3D/Posting/PostingToMode
 import { ImageContextMenu } from '~/components/Image/ContextMenu/ImageContextMenu';
 import { ReportChapterMenuItem } from '~/components/Storyline/ReportChapterMenuItem';
 import { StorylineChapterRemoveItem } from '~/components/Storyline/StorylineChapterRemoveItem';
-import { ImageDetailComments } from '~/components/Image/Detail/ImageDetailComments';
 import { CommentSection } from '~/components/CommentsV3/CommentSection';
 import { useImageDetailContext } from '~/components/Image/Detail/ImageDetailProvider';
 import { anchorImageIndex } from '~/components/Image/Detail/detail-items';
@@ -89,6 +96,12 @@ import {
 import { isImageDetailPoiHidden } from '~/components/Image/DetailV2/image-detail-main-media';
 import { ImageExternalMeta } from '~/components/Image/DetailV2/ImageExternalMeta';
 import { ImageGenerationData } from '~/components/Image/DetailV2/ImageGenerationData';
+import { ImageDiscussionCard } from '~/components/Image/DetailV2/ImageDiscussionCard';
+import { ImageExploreCard } from '~/components/Image/DetailV2/ImageExploreCard';
+import { ImageHowMadeCard } from '~/components/Image/DetailV2/ImageHowMadeCard';
+import { ImageDetailPostSummary } from '~/components/Image/DetailV2/ImageDetailPostSummary';
+import { ImageSidebarEventsProvider } from '~/components/Image/DetailV2/ImageSidebarEvents';
+import { ImageTagsCard } from '~/components/Image/DetailV2/ImageTagsCard';
 import { ImagePublishedWithApp } from '~/components/Image/DetailV2/ImagePublishedWithApp';
 import { RemixGalleryCard } from '~/components/RemixGallery/RemixGalleryCard';
 import { ImageProcess } from '~/components/Image/DetailV2/ImageProcess';
@@ -124,7 +137,7 @@ import { TrackView } from '~/components/TrackView/TrackView';
 import { VotableTags } from '~/components/VotableTags/VotableTags';
 import { useCarouselNavigation } from '~/hooks/useCarouselNavigation';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useIsMobile } from '~/hooks/useIsMobile';
+import { useIsMobile, useIsMobileDevice } from '~/hooks/useIsMobile';
 import { BrowsingSettingsAddonsProvider } from '~/providers/BrowsingSettingsAddonsProvider';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
@@ -134,8 +147,9 @@ import { RemixMenu, isRemixMenuVisible } from '~/components/Image/Remix/RemixMen
 import { useRemixTrayClearanceRef } from '~/store/remix-tray-clearance.store';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { ClientOnlySection } from '~/components/ClientOnlySection/ClientOnlySection';
-import { isSongDetail } from '~/components/Music/SongDetail/SongDetailStage';
 import { SongContextMenu } from '~/components/Music/SongContextMenu';
+import { songTitle } from '~/server/services/audio-scan/song-title';
+import { songPageMeta } from '~/components/Music/SongDetail/song-page-meta';
 import { SongMoreFromCard } from '~/components/Music/SongDetail/SongMoreFromCard';
 import { SongStageBackdrop } from '~/components/Music/SongDetail/SongStageBackdrop';
 import { SongUpNextButton } from '~/components/Music/SongDetail/SongUpNextButton';
@@ -180,6 +194,87 @@ export function ImageDetail2({ deferredSsr }: { deferredSsr?: boolean } = {}) {
   );
 }
 
+// `expandFor` and the sidebar key on a number: a comment id, or this for the comments as a whole.
+const COMMENTS_LINK = -1;
+// What sits above the Discussion (tags, the post, generation data) loads after it lands.
+const HOLD_DISCUSSION_MS = 3000;
+
+/**
+ * The scroll container `element` is in. A scroll area that has not measured yet has `overflow:
+ * hidden`, and still scrolls from script.
+ */
+function nearestScrollContainer(element: HTMLElement) {
+  let node = element.parentElement;
+  while (node && ['visible', 'clip'].includes(getComputedStyle(node).overflowY))
+    node = node.parentElement;
+  return node;
+}
+
+/**
+ * Scrolls the sidebar (the sheet on a phone) to the Discussion for `imageId`, and holds it there
+ * while the sections around it load, until the reader scrolls or a few seconds pass. Only the
+ * nearest scroll area moves: `scrollIntoView` would also scroll the stage's clipped containers.
+ *
+ * While it holds, the column is padded by a whole scroll area, so nothing below the Discussion
+ * shrinking can pull it down: a resize observer corrects that only a frame later when another
+ * observer's resize came first in the frame. The hold's end trims the padding to what still keeps
+ * the Discussion at the top.
+ */
+function useLandOnDiscussion(target: HTMLDivElement | null, imageId: number | undefined) {
+  // Before paint, so the first frame the Discussion is in is already landed; a detail mounted again
+  // (the creator's songs replacing a lone song) lands in place.
+  useIsomorphicLayoutEffect(() => {
+    const column = target?.parentElement;
+    if (imageId === undefined || !target || !column) return;
+    const basePadding = parseFloat(getComputedStyle(column).paddingBottom);
+    let frame = 0;
+    const land = () => {
+      const scroller = nearestScrollContainer(target);
+      if (!scroller) {
+        // Hidden until there is one to scroll, retried each frame.
+        column.style.visibility = 'hidden';
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(land);
+        return;
+      }
+      column.style.paddingBottom = `${basePadding + scroller.clientHeight}px`;
+      scroller.scrollTop +=
+        target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      column.style.visibility = '';
+    };
+    land();
+    const observer = new ResizeObserver(land);
+    observer.observe(column);
+    observer.observe(target);
+    let holding = true;
+    const stop = () => {
+      if (!holding) return;
+      holding = false;
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      column.style.visibility = '';
+      const scroller = nearestScrollContainer(target);
+      if (!scroller) return;
+      const padding = parseFloat(column.style.paddingBottom) || basePadding;
+      const below =
+        column.getBoundingClientRect().bottom -
+        target.getBoundingClientRect().top -
+        (padding - basePadding);
+      const short = scroller.clientHeight - below;
+      column.style.paddingBottom = short > 0 ? `${basePadding + short}px` : '';
+    };
+    const timer = setTimeout(stop, HOLD_DISCUSSION_MS);
+    const readerEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+    for (const event of readerEvents) window.addEventListener(event, stop, { passive: true });
+    return () => {
+      stop();
+      clearTimeout(timer);
+      for (const event of readerEvents) window.removeEventListener(event, stop);
+      column.style.paddingBottom = '';
+    };
+  }, [target, imageId]);
+}
+
 function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   const theme = useMantineTheme();
   const currentUser = useCurrentUser();
@@ -199,6 +294,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     collection,
     hideReactions,
     highlight,
+    comments,
   } = useImageDetailContext();
 
   const [storedSidebarOpen, setSidebarOpen] = useLocalStorage({
@@ -208,14 +304,16 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   // A link to a comment (`?highlight=`, as the music player's timed comments open it) shows the
   // sidebar the comment is in, even when the reader folded it away; from the first render, since
   // the comment section scrolls to it on mount.
+  // A link to the comments (`?comments=1`, the phone player's comments button) does the same.
+  const linkedTo = highlight ?? (comments ? COMMENTS_LINK : undefined);
   const [sidebarShownFor, setSidebarShownFor] = useState<number>();
-  const showingHighlight = highlight !== undefined && highlight !== sidebarShownFor;
+  const showingHighlight = linkedTo !== undefined && linkedTo !== sidebarShownFor;
   const sidebarOpen = storedSidebarOpen || showingHighlight;
   useEffect(() => {
     if (!showingHighlight) return;
     setSidebarOpen(true);
-    setSidebarShownFor(highlight);
-  }, [showingHighlight, highlight, setSidebarOpen]);
+    setSidebarShownFor(linkedTo);
+  }, [showingHighlight, linkedTo, setSidebarOpen]);
 
   // Here rather than in the overlay: the overlay is behind the `safe` gate in
   // the carousel, so on a blurred image it never mounts and the link would
@@ -230,7 +328,9 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   // does not diff). If a routed-dialog writer ever appears, that is the cost to
   // solve, and the answer is a second non-persisted store rather than a guard
   // inside the effect.
-  useStickerRevealParam(stickerRevealRequested(useRouter().query[STICKER_REVEAL_PARAM]));
+  const { query: routerQuery } = useRouter();
+  useStickerRevealParam(stickerRevealRequested(routerQuery[STICKER_REVEAL_PARAM]));
+  useStickerHighlight(stickerHighlightRequested(routerQuery[STICKER_HIGHLIGHT_PARAM]));
 
   const videoRef = useRef<EdgeVideoRef | null>(null);
   const adContainerRef = useRef<HTMLDivElement | null>(null);
@@ -240,6 +340,9 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   const storyline = useStorylineMode();
   // The header's `@max-md`, for the ⋯ menu, which is portaled out of the container.
   const narrowStage = useIsMobile({ breakpoint: 'md' });
+  // Device, not stage width: matches AdhesiveAd's own gate.
+  const mobileDevice = useIsMobileDevice();
+  const bottomAdHidden = useBottomAdHidden();
   const isLastImage = getStorylineStep(carouselNavigation.index, items.length, 'next') === 'end';
   const navigation = withStorylineNavigation(
     carouselNavigation,
@@ -268,6 +371,10 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   const text = current?.type === 'text' ? current.text : undefined;
   const anchorItem = items[anchorImageIndex(items, carouselNavigation.index)];
   const image = anchorItem?.type === 'image' ? anchorItem.image : undefined;
+  // State, not a ref: the sidebar's tail mounts after the detail does. Held only for a link to
+  // the comments, so other details don't render again when it mounts.
+  const [discussion, setDiscussion] = useState<HTMLDivElement | null>(null);
+  useLandOnDiscussion(discussion, comments && !text ? image?.id : undefined);
   const { data: textPost } = trpc.post.get.useQuery({ id: text?.postId ?? 0 }, { enabled: !!text });
 
   const railChapterIds = useMemo(
@@ -353,7 +460,8 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   // Only `image.get` carries it; a feed item never does.
   const deleteAfterReview = 'deleteAfterReview' in image && !!image.deleteAfterReview;
   const canRemix = isRemixMenuVisible(image);
-  const isSong = isSongDetail(image, features);
+  const isSong = image.type === 'audio';
+  const downloadTitle = isSong ? songTitle(image.metadata) : undefined;
 
   const IconChevron = !active ? IconChevronUp : IconChevronDown;
   const IconLayoutSidebarRight = !sidebarOpen
@@ -480,8 +588,9 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
       {!text && !withStoryline && narrowStage && takesHats(image) && (
         <HatTurfDetailControls imageId={image.id} large />
       )}
-      {/* Off the reaction row on a phone: beside the reactions it squeezed their counts. */}
-      {!text && !withStoryline && narrowStage && (
+      {/* Off the reaction row on a phone: beside the reactions it squeezed their counts. Not on a
+          song: a sticker can't be placed on one yet. */}
+      {!text && !withStoryline && narrowStage && !isSong && (
         <ReactionSettingsProvider settings={{ buttonStyling: pillStyling(36) }}>
           <StickerPlacementBar imageId={image.id} imageNsfwLevel={image.nsfwLevel} />
         </ReactionSettingsProvider>
@@ -494,6 +603,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     image.user.username ? `by ${image.user.username}` : 'to civitai'
   }`;
 
+  const songMeta = isSong ? songPageMeta(image) : undefined;
   const mediaSchema = buildImageMediaSchema({ image, title, baseUrl: env.NEXT_PUBLIC_BASE_URL });
 
   // One `<Gated>` (rating gate and `<head>`) for the full page and for the shell.
@@ -501,13 +611,18 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     contentNsfwLevel: imageDetailGateLevel(image, forcedBrowsingLevel),
     bypassRating: isOwner || !!currentUser?.isModerator,
     meta: {
-      title,
-      images: image,
-      ogEndpoint: `/api/og?type=image&id=${image.id}`,
+      // A song brings its own title; `title` in front of the spread would be dead code (TS2783).
+      ...(songMeta ?? {
+        title,
+        images: image,
+        ogEndpoint: `/api/og?type=image&id=${image.id}`,
+        schema: mediaSchema,
+      }),
       canonical: `/images/${image.id}`,
-      schema: mediaSchema,
       breadcrumb: buildBreadcrumbSchema(env.NEXT_PUBLIC_BASE_URL ?? '', [
-        { name: isVideo ? 'Videos' : 'Images', path: isVideo ? '/videos' : '/images' },
+        isSong
+          ? { name: 'Music', path: '/music' }
+          : { name: isVideo ? 'Videos' : 'Images', path: isVideo ? '/videos' : '/images' },
         { name: title },
       ]),
       // Deindexed on every domain, videos included. The only per-page text is the prompt, which
@@ -623,7 +738,12 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                                 </TextSlideMenu>
                               </>
                             ) : (
-                              <DownloadImage src={image.url} type={image.type} name={image.name}>
+                              <DownloadImage
+                                src={image.url}
+                                type={image.type}
+                                name={image.name}
+                                title={downloadTitle}
+                              >
                                 {({ onClick: download, isLoading: downloading, progress }) => (
                                   <>
                                     {/* `url` is null when the media is withheld from this viewer. */}
@@ -774,6 +894,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           connect={connect}
                           onSettle={handleSettle}
                           loop={!storyline.active}
+                          seamlessLoopVideos
                           {...navigation}
                         />
                         <StorylineStageOverlay
@@ -797,11 +918,12 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           >
                             <ImageDetailReactions image={image} />
                             {/* On a phone it is in the bottom bar. */}
-                            {!narrowStage && (
+                            {!narrowStage && !isSong && (
                               <StickerPlacementBar
                                 imageId={image.id}
                                 imageNsfwLevel={image.nsfwLevel}
                                 className="ml-2"
+                                historyDocked
                               />
                             )}
                             {!narrowStage && takesHats(image) && (
@@ -829,13 +951,14 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                     </>
                   )}
                 </ImageGuard2>
+                {!hideAds && !bottomAdHidden && mobileDevice !== true && <ImageDetailFooterAd />}
               </div>
               <div
                 className={`@max-md:absolute @max-md:inset-0 ${
                   !active
                     ? // COLLAPSED, and on `/images/[imageId]` this 60px strip is the
-                      // bottom of the layout viewport whenever `hideAds` suppresses
-                      // the ad bar below it — the route passes `footer: null`, so
+                      // bottom of the layout viewport whenever no ad bar renders below
+                      // it — the route passes `footer: null`, so
                       // nothing else is down there. The strip has to grow by the
                       // inset or its controls sit 12px above the physical bottom,
                       // i.e. inside the home indicator. Same expression as the
@@ -1030,33 +1153,63 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           </CollapsibleCard>
                         </>
                       ) : (
-                        <>
-                          <VotableTags
-                            entityType="image"
-                            entityId={image.id}
-                            canAdd
-                            collapsible
-                            nsfwLevel={image.nsfwLevel}
-                            mediaType={image.type}
-                          />
-                          <ImageDetailPostCard post={post} />
-                          <ImageProcess imageId={image.id} />
-                          <ImageRemixOfDetails imageId={image.id} />
+                        <ImageSidebarEventsProvider
+                          imageId={image.id}
+                          howMade={!!features.imageDetailSidebarV2}
+                        >
+                          {features.imageDetailSidebarV2 && image.postId && (
+                            <ImageDetailPostSummary imageId={image.id} postId={image.postId} />
+                          )}
+                          {features.imageDetailSidebarV2 && (
+                            <ImageTagsCard
+                              imageId={image.id}
+                              nsfwLevel={image.nsfwLevel}
+                              mediaType={image.type}
+                            />
+                          )}
+                          {!features.imageDetailSidebarV2 && (
+                            <VotableTags
+                              entityType="image"
+                              entityId={image.id}
+                              canAdd
+                              collapsible
+                              nsfwLevel={image.nsfwLevel}
+                              mediaType={image.type}
+                            />
+                          )}
+                          {!features.imageDetailSidebarV2 && <ImageDetailPostCard post={post} />}
+                          {features.imageDetailSidebarV2 ? (
+                            <ImageHowMadeCard imageId={image.id} />
+                          ) : (
+                            <>
+                              <ImageProcess imageId={image.id} />
+                              <ImageRemixOfDetails imageId={image.id} />
+                            </>
+                          )}
                           {/* Its copy and its entries are for images and videos. */}
-                          {!isSong && <RemixGalleryCard imageId={image.id} />}
-                          <ImageGenerationData imageId={image.id} collapsible />
-                          <CollapsibleCard
-                            title="Discussion"
-                            icon={<IconBrandWechat />}
-                            storageKey="discussion"
-                            expandFor={highlight}
-                          >
-                            <ImageDetailComments
+                          {!features.imageDetailSidebarV2 && !isSong && (
+                            <RemixGalleryCard imageId={image.id} />
+                          )}
+                          {!features.imageDetailSidebarV2 && (
+                            <ImageGenerationData imageId={image.id} collapsible />
+                          )}
+                          {features.imageDetailSidebarV2 && (
+                            <ImageExploreCard
+                              key={image.id}
+                              imageId={image.id}
+                              isSong={isSong}
+                              anchor={image}
+                            />
+                          )}
+                          <div ref={comments ? setDiscussion : undefined}>
+                            <ImageDiscussionCard
+                              key={image.id}
                               imageId={image.id}
                               userId={image.user.id}
                               song={isSong ? image : undefined}
+                              linkedTo={linkedTo}
                             />
-                          </CollapsibleCard>
+                          </div>
                           {isSong && <SongMoreFromCard song={image} />}
                           <ImageContestCollectionDetails
                             key={currentUser?.id}
@@ -1066,14 +1219,14 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                             userId={currentUser?.id}
                           />
                           <ImageExternalMeta imageId={image.id} />
-                        </>
+                        </ImageSidebarEventsProvider>
                       )}
                     </ClientOnlySection>
                   </div>
                 </ScrollArea>
               </div>
             </div>
-            {hideAds ? <NoAdsOnPage /> : <AdhesiveAd closeable={false} preserveLayout />}
+            {hideAds ? <NoAdsOnPage /> : !bottomAdHidden && <AdhesiveAd />}
           </div>
         </BrowsingSettingsAddonsProvider>
       </BrowsingLevelProvider>
@@ -1091,12 +1244,9 @@ function ImageDetailReactions({
     ownerId: image.user.id,
     reactions: image.reactions,
   });
+  const stats = useImageStatsFillIn(image.id, image.stats);
   return (
-    <Metrics
-      entityType="Image"
-      entityId={image.id}
-      initial={imageStatsToReactionMetrics(image.stats)}
-    >
+    <Metrics entityType="Image" entityId={image.id} initial={imageStatsToReactionMetrics(stats)}>
       {(metrics) => (
         <ImageReactorsPreview imageId={image.id} ownerId={image.user.id}>
           <Reactions
@@ -1104,7 +1254,7 @@ function ImageDetailReactions({
             entityType="image"
             reactions={image.reactions}
             metrics={metrics}
-            metricsUnknown={image.stats?.statsUnknown}
+            metricsUnknown={stats?.statsUnknown}
             targetUserId={image.user.id}
             disableBuzzTip={image.poi}
             // Wrap, never shrink: a shrunk pill cuts its count off.

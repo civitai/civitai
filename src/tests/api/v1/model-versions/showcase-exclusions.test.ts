@@ -6,10 +6,12 @@ import { DEFAULT_BROWSING_SETTINGS_ADDONS } from '~/shared/constants/browsing-se
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 /**
- * GET /api/v1/model-versions/[id], GET by-hash/[hash] and POST by-hash serve a version's showcase
+ * GET /api/v1/model-versions/by-hash/[hash] and POST by-hash serve a version's showcase
  * at the request's level, with the browsing-settings exclusions (tags, poi, minor) resolved at that
  * level, and keep out of the shared cache any body a caller in another region could see differently.
  * The exclusions are the real `getShowcaseImageFilter` over the default browsing-settings addons.
+ * (GET /api/v1/model-versions/[id] forwards to the Go feed service now; its Node cases went with its
+ * handler. The shaping they ran through is the one by-hash still calls.)
  */
 
 const mockGetImages = vi.hoisted(() => vi.fn());
@@ -185,16 +187,11 @@ function fakeRes() {
   };
 }
 
-type Route = 'id' | 'by-hash' | 'by-hash batch';
+type Route = 'by-hash' | 'by-hash batch';
 
 async function call(route: Route, host: string) {
   const res = fakeRes();
   const headers = { host };
-  if (route === 'id') {
-    const handler = (await import('~/pages/api/v1/model-versions/[id]')).default as any;
-    await handler({ method: 'GET', query: { id: String(VERSION), nsfw: 'true' }, headers }, res);
-    return { res, version: res.body };
-  }
   if (route === 'by-hash') {
     const handler = (await import('~/pages/api/v1/model-versions/by-hash/[hash]')).default as any;
     await handler({ method: 'GET', query: { hash: 'a'.repeat(64), nsfw: 'true' }, headers }, res);
@@ -208,10 +205,12 @@ async function call(route: Route, host: string) {
 function serve(
   versionNsfwLevel: number,
   images: ReturnType<typeof image>[],
-  sfwName: string | null = null
+  sfwName: string | null = null,
+  nsfw = false
 ) {
   showcase = images;
-  const version = modelVersion(versionNsfwLevel, sfwName);
+  const stored = modelVersion(versionNsfwLevel, sfwName);
+  const version = { ...stored, model: { ...stored.model, nsfw } };
   // The version row, and the version showcase's rows: a hidden owner image when the test curates it.
   dbMock.dbRead.$queryRaw.mockImplementation((async (query: string[]) =>
     !query.join('').includes('FROM "ModelVersionShowcaseItem" s')
@@ -237,7 +236,7 @@ const noStore = (res: ReturnType<typeof fakeRes>) =>
   res.headers['Cache-Control'] === 'private, no-store';
 
 const MIXED = [UNTAGGED_PG, CHILD_R, POI_R, MINOR_R, PEOPLE_PG, UNTAGGED_R, NO_TAG_ROWS_PG];
-const ROUTES: Route[] = ['id', 'by-hash', 'by-hash batch'];
+const ROUTES: Route[] = ['by-hash', 'by-hash batch'];
 const HOSTS = ['civitai.com', 'civitai.red'];
 
 beforeEach(() => {
@@ -296,6 +295,14 @@ describe.each(ROUTES)('%s, anonymous', (route) => {
       serve(NsfwLevel.PG, [UNTAGGED_PG], 'Safe name');
       const { res, version } = await call(route, 'civitai.com');
       expect(version.model.name).toBe('M');
+      expect(noStore(res)).toBe(true);
+    });
+
+    // Until the version's level is restamped after the model is marked mature.
+    it('keeps out an SFW version of a mature model with no civitai.com face', async () => {
+      region.restricted = false;
+      serve(NsfwLevel.PG, [UNTAGGED_PG], null, true);
+      const { res } = await call(route, 'civitai.com');
       expect(noStore(res)).toBe(true);
     });
 
@@ -420,19 +427,6 @@ describe.each(ROUTES)('%s, minor-flagged images', (route) => {
       expect(servedIds(version)).toEqual([MINOR_PG.id]);
       expect(noStore(res)).toBe(true);
     });
-  });
-});
-
-describe('id, a version the region is not served', () => {
-  it.each([
-    [true, true],
-    [false, false],
-  ])('404 kept out of the shared cache: restricted %s → %s', async (restricted, kept) => {
-    region.restricted = restricted;
-    dbMock.dbRead.$queryRaw.mockResolvedValue([]);
-    const { res } = await call('id', 'civitai.com');
-    expect(res.statusCode).toBe(404);
-    expect(noStore(res)).toBe(kept);
   });
 });
 

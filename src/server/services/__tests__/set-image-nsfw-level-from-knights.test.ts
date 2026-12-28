@@ -10,6 +10,7 @@ import {
   CSAM_LINK_TABLES_SQL,
   WITHHELD_TABLES_SQL,
 } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -143,6 +144,7 @@ beforeAll(async () => {
       "articleId" int, "model3dId" int);
     CREATE TABLE "Model3D" (id int PRIMARY KEY, "thumbnailImageId" int);
   `);
+  await applyCsamReportListing((sql) => holder.pg.exec(sql));
 });
 afterAll(async () => {
   await holder.pg.close();

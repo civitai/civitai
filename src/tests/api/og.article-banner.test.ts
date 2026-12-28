@@ -150,7 +150,7 @@ describe('/api/og?type=article images listed on a report', () => {
       strings: TemplateStringsArray,
       ...values: unknown[]
     ) =>
-      Prisma.sql(strings, ...(values as never[])).sql.includes('"CsamReport"')
+      /"CsamReport(ListedImage)?"/.test(Prisma.sql(strings, ...(values as never[])).sql)
         ? ids.map((id) => ({ id }))
         : []) as never);
 

@@ -306,13 +306,13 @@ CREATE TABLE IF NOT EXISTS "KnightsApprenticeAnswer" (
     )
 );
 
--- Partial, so not expressible in Prisma. The (player, image, question) key keeps the no-repeat rule across a deleted and
--- re-added reference.
-CREATE UNIQUE INDEX IF NOT EXISTS "KnightsApprenticeAnswer_player_reference_key"
+-- Partial, so not expressible in Prisma. Plain, not unique: an Acolyte answers an item once per career, and a career
+-- reset deals it again (20280121120000_knights_apprentice_answer_repeat_after_reset drops the unique keys these were).
+CREATE INDEX IF NOT EXISTS "KnightsApprenticeAnswer_player_reference_idx"
   ON "KnightsApprenticeAnswer" ("playerId", "referenceId") WHERE "referenceId" IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS "KnightsApprenticeAnswer_player_yesno_key"
+CREATE INDEX IF NOT EXISTS "KnightsApprenticeAnswer_player_yesno_idx"
   ON "KnightsApprenticeAnswer" ("playerId", "yesNoReferenceId") WHERE "yesNoReferenceId" IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS "KnightsApprenticeAnswer_player_image_question_key"
+CREATE INDEX IF NOT EXISTS "KnightsApprenticeAnswer_player_image_question_idx"
   ON "KnightsApprenticeAnswer" ("playerId", "imageId", "questionKey") WHERE "imageId" IS NOT NULL;
 -- A player's latest answers, newest first.
 CREATE INDEX IF NOT EXISTS "KnightsApprenticeAnswer_playerId_id_idx"

@@ -2,7 +2,8 @@ import { Card, Text } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import { IconChevronDown, IconChevronUp } from '@tabler/icons-react';
 import clsx from 'clsx';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode, type SyntheticEvent } from 'react';
+import { collapsibleCardStorageKey } from '~/components/Image/DetailV2/image-sidebar-storage';
 
 /**
  * A titled section of the image detail sidebar that can be folded away.
@@ -21,15 +22,19 @@ import { useEffect, useState, type ReactNode } from 'react';
 export function CollapsibleCard({
   title,
   icon,
+  summary,
   actions,
   storageKey,
   defaultOpen = true,
   rounded = true,
   expandFor,
+  onToggle,
   children,
 }: {
   title: string;
   icon?: ReactNode;
+  /** Shown in place of the title while folded. Its links follow without toggling the card. */
+  summary?: ReactNode;
   /** Sits beside the title and outside the toggle — a copy button in a button. */
   actions?: ReactNode;
   /** Distinct per section. Shared across images on purpose: the preference is
@@ -39,10 +44,12 @@ export function CollapsibleCard({
   rounded?: boolean;
   /** Opens a folded section for this value (a link into it); each new value opens it again. */
   expandFor?: number;
+  /** The reader opened or folded it (not `expandFor` opening it). */
+  onToggle?: (open: boolean) => void;
   children: ReactNode;
 }) {
   const [stored, setOpen] = useLocalStorage({
-    key: `image-detail-section:${storageKey}`,
+    key: collapsibleCardStorageKey(storageKey),
     defaultValue: defaultOpen,
   });
   // Open from the first render, before the stored choice is rewritten: what is inside reacts on mount
@@ -64,6 +71,10 @@ export function CollapsibleCard({
   }, [open]);
 
   const Chevron = open ? IconChevronUp : IconChevronDown;
+  const toggle = () => {
+    setOpen((o) => !o);
+    onToggle?.(!open);
+  };
 
   return (
     <Card className={clsx('flex flex-col gap-3', rounded ? 'rounded-xl' : 'rounded-none')}>
@@ -78,20 +89,26 @@ export function CollapsibleCard({
         tabIndex={0}
         aria-expanded={open}
         aria-label={`${open ? 'Collapse' : 'Expand'} ${title}`}
-        onClick={() => setOpen((o) => !o)}
+        onClick={toggle}
         onKeyDown={(event) => {
           if (event.key !== 'Enter' && event.key !== ' ') return;
           // Space scrolls the sidebar otherwise, which on a collapse control is
           // the panel appearing to jump rather than to fold.
           event.preventDefault();
-          setOpen((o) => !o);
+          toggle();
         }}
         className="flex cursor-pointer select-none items-center gap-3"
       >
-        <Text className="flex items-center gap-2 text-xl font-semibold">
-          {icon}
-          <span>{title}</span>
-        </Text>
+        {summary && !open ? (
+          <div onClick={stopOnLink} onKeyDown={stopOnLink} className="min-w-0 flex-1">
+            {summary}
+          </div>
+        ) : (
+          <Text className="flex items-center gap-2 text-xl font-semibold">
+            {icon}
+            <span>{title}</span>
+          </Text>
+        )}
         {open && (
           <div
             onClick={(event) => event.stopPropagation()}
@@ -114,3 +131,7 @@ export function CollapsibleCard({
     </Card>
   );
 }
+
+const stopOnLink = (event: SyntheticEvent) => {
+  if ((event.target as Element).closest('a')) event.stopPropagation();
+};

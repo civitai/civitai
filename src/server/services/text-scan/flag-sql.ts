@@ -16,6 +16,30 @@ const labelRef = (label: LabelRef) => (typeof label === 'string' ? labelLiteral(
 export const flagEntryPath = (label: LabelRef) =>
   Prisma.sql`(m.meta->${TEXT_SCAN_FLAGS_KEY}->${labelRef(label)})`;
 
+// A flag with no recorded time reaches back to the start, so every ruling counts as after it.
+export const flagSetAtSql = (label: LabelRef) =>
+  Prisma.sql`COALESCE((${flagEntryPath(label)}->>'at')::timestamptz, '-infinity'::timestamptz)`;
+
+// A moderator set the label by hand after `since`: a model `ModActivity` row with that activity.
+// `orAt` counts a tie as after, the rule on the text-scan clock; the snapshot clocks stay strict.
+const RULING_ACTIVITY = {
+  setMinor: Prisma.raw(`'setMinor'`),
+  setPoi: Prisma.raw(`'setPoi'`),
+} as const;
+export const moderatorSetSince = (
+  activity: keyof typeof RULING_ACTIVITY,
+  since: Prisma.Sql,
+  { orAt = false } = {}
+) => Prisma.sql`
+  EXISTS (
+    SELECT 1 FROM "ModActivity" ma
+    WHERE ma."entityType" = 'model'
+      AND ma."entityId" = m.id
+      AND ma.activity = ${RULING_ACTIVITY[activity]}
+      AND ma."createdAt" ${orAt ? Prisma.sql`>=` : Prisma.sql`>`} ${since}
+  )
+`;
+
 // A write that replaces or overwrites a decision on the label entry moves the old one into a bounded
 // history instead of dropping it. `carry` names the decisions being superseded; empty when there is
 // nothing to carry. The live decision keeps its note; history is copied whole into `rulings[]` up to

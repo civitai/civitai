@@ -3,9 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 /**
- * Removing several items from one collection (a folder's "move"): every item is removed, with the
- * single remove's checks applied per item, the permissions read once and the item rows read in
- * one query each. A refused item removes none. Ids are invented.
+ * Removing several items from one collection (a folder's "move", the collection page's select
+ * mode): every item is removed, with the single remove's checks applied per item, the permissions
+ * read once and the item rows read in one query each. A refused item removes none. Ids are
+ * invented.
  */
 
 const { removeCollectionItems } = await import('~/server/services/collection.service');
@@ -14,12 +15,14 @@ const COLLECTION = 10;
 const OWNER = 5;
 const STRANGER = 6;
 const CONTRIBUTOR = 7;
+const OTHER_COLLECTION = 11;
 const ITEM_IDS = Array.from({ length: 23 }, (_, i) => 100 + i);
 
 let permissionReads = 0;
 let itemReads = 0;
 let rowReads = 0;
-let manage = true;
+// The caller's contributor permissions on the collection; null when they are no contributor.
+let callerPermissions: string[] | null;
 // Who owns each item; the owner unless a test says otherwise.
 let itemOwner: (id: number) => number;
 
@@ -29,7 +32,7 @@ const sqlOf = (strings: TemplateStringsArray, values: unknown[]) =>
 beforeEach(() => {
   vi.clearAllMocks();
   permissionReads = itemReads = rowReads = 0;
-  manage = true;
+  callerPermissions = ['MANAGE', 'ADD', 'VIEW'];
   itemOwner = () => OWNER;
   dbMock.dbRead.$queryRaw.mockImplementation((async (
     strings: TemplateStringsArray,
@@ -46,7 +49,7 @@ beforeEach(() => {
           userId: OWNER,
           type: 'Model',
           mode: null,
-          contributorPermissions: manage ? ['MANAGE', 'ADD', 'VIEW'] : ['ADD', 'VIEW'],
+          contributorPermissions: callerPermissions,
           collaborationDisabledAt: null,
         },
       ];
@@ -81,7 +84,7 @@ describe('removeCollectionItems', () => {
 
   it("removes none when a contributor's batch holds one item someone else added", async () => {
     // A contributor without MANAGE: they may remove what they own or added, nothing else.
-    manage = false;
+    callerPermissions = ['ADD', 'VIEW'];
     itemOwner = (id) => (id === ITEM_IDS[5] ? STRANGER : CONTRIBUTOR);
     dbMock.dbWrite.$queryRaw.mockImplementation((async (
       strings: TemplateStringsArray,
@@ -96,5 +99,41 @@ describe('removeCollectionItems', () => {
 
     await expect(remove(CONTRIBUTOR)).rejects.toThrow(/permission/);
     expect(dbMock.dbWrite.collectionItem.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("removes nothing from someone else's collection for a caller with no role on it", async () => {
+    callerPermissions = null;
+    await expect(remove(STRANGER)).rejects.toThrow(/permission/);
+    expect(dbMock.dbWrite.collectionItem.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("deletes only the named collection's rows when the same items sit in another collection", async () => {
+    const table = [COLLECTION, OTHER_COLLECTION].flatMap((collectionId) =>
+      ITEM_IDS.map((itemId) => ({
+        id: collectionId * 10_000 + itemId,
+        collectionId,
+        itemId,
+        addedById: OWNER,
+        note: null,
+      }))
+    );
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      const query = sqlOf(strings, values);
+      // The fake filters on the bound id, so pin that the statement compares it for equality.
+      expect(query.text).toMatch(/"collectionId" = \$1 AND/);
+      const [collectionId, ...ids] = query.values as number[];
+      return table.filter((row) => row.collectionId === collectionId && ids.includes(row.itemId));
+    }) as never);
+
+    await remove();
+    expect(deleted().sort()).toEqual(
+      table
+        .filter((row) => row.collectionId === COLLECTION)
+        .map((row) => row.id)
+        .sort()
+    );
   });
 });

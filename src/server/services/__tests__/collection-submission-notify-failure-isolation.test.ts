@@ -94,7 +94,6 @@ function submit() {
 describe('saveItemInCollections — submission-notify failure isolation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockDbWrite.$transaction.mockResolvedValue(undefined);
     arrangeReviewCollection();
   });
 

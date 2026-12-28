@@ -47,6 +47,7 @@ import type { TrainingStep, Workflow } from '@civitai/orchestration-client';
 import { TRPCError } from '@trpc/server';
 import type { SessionUser } from '~/types/session';
 import {
+  assertBaseModelPublishableBy,
   assertTrainingSourcePublishable,
   createDraftModelFromWorkflow,
   createDraftVersionFromWorkflow,
@@ -323,12 +324,12 @@ describe('createDraftModelFromWorkflow', () => {
         selectedEpochNumber: 3,
       })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    expect(mockWithheld).toHaveBeenCalledWith(USER.id, ['wf-studio-1']);
+    expect(mockWithheld).toHaveBeenCalledWith(USER.id, ['wf-studio-1'], { lockedOnly: false });
     expect(mockUpsertModel).not.toHaveBeenCalled();
   });
 
-  it('lets a moderator through without asking', async () => {
-    mockWithheld.mockResolvedValue(['wf-studio-1']);
+  it('lets a moderator through a taken-down or deleted run, asking only about the lock', async () => {
+    mockWithheld.mockResolvedValue([]);
     mockFindDrafts.mockResolvedValue([{ id: 77, modelVersions: [{ id: 88 }] }] as never);
     const result = await createDraftModelFromWorkflow({
       user: { ...USER, isModerator: true } as SessionUser,
@@ -336,7 +337,21 @@ describe('createDraftModelFromWorkflow', () => {
       selectedEpochNumber: 3,
     });
     expect(result.selectedEpoch?.modelUrl).toBe('https://blobs/epoch-3');
-    expect(mockWithheld).not.toHaveBeenCalled();
+    expect(mockWithheld).toHaveBeenCalledWith(USER.id, ['wf-studio-1'], { lockedOnly: true });
+  });
+
+  it('refuses a moderator a run whose version is weights-locked', async () => {
+    // docs/features/weights-lock.md: the lock refuses before any moderator exception; a moderator's
+    // only exemption on a locked version is a moderation remedy (takedown, delete).
+    mockWithheld.mockResolvedValue(['wf-studio-1']);
+    await expect(
+      createDraftModelFromWorkflow({
+        user: { ...USER, isModerator: true } as SessionUser,
+        workflow: studioWorkflow(),
+        selectedEpochNumber: 3,
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(mockUpsertModel).not.toHaveBeenCalled();
   });
 
   it('cuts a run name over 150 characters to 150 instead of failing the publish', async () => {
@@ -612,34 +627,6 @@ describe('createDraftModelFromWorkflow', () => {
       selectedEpochNumber: 1,
     });
     expect(mockUpsertModelVersion.mock.calls[0][0].baseModel).toBe('ACE Audio');
-  });
-
-  describe('a run on a hidden base model', () => {
-    const yue2Run = () => {
-      const base = studioWorkflow() as unknown as { steps: { input: Record<string, unknown> }[] };
-      base.steps[0].input = { ...base.steps[0].input, ecosystem: 'yue2' };
-      return base as unknown as Workflow;
-    };
-
-    it('refuses a creator before any write', async () => {
-      const draft = createDraftModelFromWorkflow({
-        user: USER,
-        workflow: yue2Run(),
-        selectedEpochNumber: 1,
-      });
-      await expect(draft).rejects.toThrow(/can't be created/);
-      await expect(draft).rejects.toMatchObject({ cause: { reason: 'unsupported-base' } });
-      expect(mockUpsertModel).not.toHaveBeenCalled();
-    });
-
-    it('lets a moderator create the draft', async () => {
-      await createDraftModelFromWorkflow({
-        user: { ...USER, isModerator: true } as SessionUser,
-        workflow: yue2Run(),
-        selectedEpochNumber: 1,
-      });
-      expect(mockUpsertModelVersion.mock.calls[0][0].baseModel).toBe('YuE2');
-    });
   });
 
   it('writes a NoobAI Eps version whose trainingDetails base the schema accepts', async () => {
@@ -1387,5 +1374,29 @@ describe('createDraftVersionFromWorkflow', () => {
     ).rejects.toSatisfy(isTrainingNotApprovedRefusal);
     expect(mockFindDrafts).not.toHaveBeenCalled();
     expect(mockFindFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe('assertBaseModelPublishableBy', () => {
+  const HIDDEN = 'Fibo 2.0 Turbo';
+
+  it('refuses a creator a hidden base model', () => {
+    let error: unknown;
+    try {
+      assertBaseModelPublishableBy(USER, HIDDEN);
+    } catch (e) {
+      error = e;
+    }
+    expect(getPublishRefusalReason(error)).toBe('unsupported-base');
+  });
+
+  it('lets a moderator publish on a hidden base model', () => {
+    expect(() =>
+      assertBaseModelPublishableBy({ ...USER, isModerator: true } as SessionUser, HIDDEN)
+    ).not.toThrow();
+  });
+
+  it('lets a creator publish on a shown base model', () => {
+    expect(() => assertBaseModelPublishableBy(USER, 'Fibo 2.0')).not.toThrow();
   });
 });

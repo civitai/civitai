@@ -9,6 +9,12 @@ import { saveCollectionItemInputSchema } from '~/server/schema/collection.schema
 const mockDbRead = dbMock.dbRead;
 const mockDbWrite = dbMock.dbWrite;
 
+/** The entry upsert's call: the only raw dbWrite query that inserts into CollectionItem. */
+const upsertCall = () =>
+  mockDbWrite.$queryRaw.mock.calls.find((call) =>
+    (call[0] as string[]).join('').includes('INSERT INTO "CollectionItem"')
+  );
+
 // Whether the item may be added is covered by collection-item-visibility's own tests.
 vi.mock('~/server/services/collection-item-visibility', async (importOriginal) => ({
   ...(await importOriginal<typeof CollectionItemVisibility>()),
@@ -75,8 +81,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockDbRead.collectionItem.findMany.mockResolvedValue([]);
   mockDbRead.$queryRaw.mockResolvedValue([permissionRow]);
-  mockDbWrite.$executeRaw.mockReturnValue('insert' as never);
-  mockDbWrite.$transaction.mockResolvedValue([]);
 });
 
 describe('saving a 3D model to a collection', () => {
@@ -97,8 +101,8 @@ describe('saving a 3D model to a collection', () => {
 
     await expect(save()).resolves.toBe('added');
 
-    expect(mockDbWrite.$executeRaw).toHaveBeenCalledTimes(1);
-    const [strings, ...values] = mockDbWrite.$executeRaw.mock.calls[0] as unknown[];
+    expect(upsertCall()).toBeDefined();
+    const [strings, ...values] = upsertCall()! as unknown[];
     expect(JSON.stringify([strings, values])).toContain('model3dId');
     const payload = values.find((v): v is string => typeof v === 'string');
     expect(JSON.parse(payload ?? '[]')).toEqual([
@@ -110,14 +114,14 @@ describe('saving a 3D model to a collection', () => {
     mockDbRead.collection.findMany.mockResolvedValue([collectionRow({ type: 'Model' })]);
 
     await expect(save()).rejects.toThrow('Collection type mismatch');
-    expect(mockDbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(upsertCall()).toBeUndefined();
   });
 
   it('refuses a contest collection, which has no 3D model entry checks', async () => {
     mockDbRead.collection.findMany.mockResolvedValue([collectionRow({ mode: 'Contest' })]);
 
     await expect(save()).rejects.toThrow('3D models cannot be entered into contest collections');
-    expect(mockDbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(upsertCall()).toBeUndefined();
   });
 
   it('refuses a submission that would land in a review queue', async () => {
@@ -131,7 +135,7 @@ describe('saving a 3D model to a collection', () => {
     await expect(save()).rejects.toThrow(
       '3D models cannot be submitted to collections that review entries'
     );
-    expect(mockDbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(upsertCall()).toBeUndefined();
   });
 
   it('refuses creating a contest collection of 3D models', async () => {
@@ -203,7 +207,7 @@ describe('Model3D collection ownership', () => {
     mockDbRead.$queryRaw
       .mockResolvedValueOnce([permissionRow])
       .mockResolvedValueOnce([{ userId: USER_ID }]);
-    mockDbWrite.$queryRaw.mockResolvedValue([{ id: 555, addedById: USER_ID, note: null }]);
+    mockDbWrite.$queryRaw.mockResolvedValueOnce([{ id: 555, addedById: USER_ID, note: null }]);
     mockDbRead.user.findFirst.mockResolvedValue(null);
     mockDbWrite.collectionItem.deleteMany.mockResolvedValue({ count: 1 } as never);
 

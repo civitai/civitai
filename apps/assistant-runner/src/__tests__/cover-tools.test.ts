@@ -145,7 +145,7 @@ describe('generate_app_cover on the runner', () => {
       error?: string;
     };
     expect(result.error).toBe(
-      'This app has no store listing yet. Publish it first, then a cover can be made for its listing.'
+      'This app has no store listing yet. It gets one, as a draft, once App Assistant has checked the app is ready.'
     );
     expect(covers.estimator.estimateWorkflow).not.toHaveBeenCalled();
     expect(covers.estimator.submitWorkflow).not.toHaveBeenCalled();

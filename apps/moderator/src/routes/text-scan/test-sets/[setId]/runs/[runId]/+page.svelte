@@ -61,6 +61,7 @@
     {report.run.status} · started {dateTime(report.run.startedAt ?? report.run.createdAt)}
     {#if report.run.finishedAt && !active}· finished {dateTime(report.run.finishedAt)}{/if}
     · versions <span class="font-mono">{versions}</span>
+    · model <span class="font-mono">{report.run.model}</span>
     {#if report.run.overriddenKeys.length}· draft of {report.run.overriddenKeys.join(', ')}{/if}
   </p>
   {#if report.baselineRun}
@@ -72,6 +73,7 @@
       >
         baseline #{report.baselineRun.id}
       </a>
+      on <span class="font-mono">{report.baselineRun.model}</span>
     </p>
   {/if}
   {#if report.run.failure}<p class="mt-2 text-sm text-red-300">{report.run.failure}</p>{/if}

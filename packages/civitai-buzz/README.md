@@ -53,8 +53,12 @@ await buzzService.createTransaction({ fromAccountId, toAccountId, amount, type, 
 On a non-2xx status the client throws `BuzzApiError` (carrying `status`), or the result of `mapError` if
 provided.
 
+With a service client configured (below), a request the service refuses with 401 is sent once more with a
+fresh token.
+
 ## Env
 
-| Var             | Required  | Notes                                         |
-| --------------- | --------- | --------------------------------------------- |
-| `BUZZ_ENDPOINT` | prod only | base URL of the buzz service; optional in dev |
+| Var                                                     | Required  | Notes                                                                                                                                                                                                                     |
+| ------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BUZZ_ENDPOINT`                                         | prod only | base URL of the buzz service; optional in dev                                                                                                                                                                             |
+| `BUZZ_CLIENT_ID`, `BUZZ_CLIENT_SECRET`, `BUZZ_RESOURCE` | no        | the app's auth-hub service client and the buzz service's resource at the hub. Set together, every request carries the client's token (see docs/auth/service-clients.md); the hub address comes from `@civitai/auth`'s env |

@@ -2,12 +2,15 @@ import {
   COVER_LISTING_UNREADABLE,
   COVER_NOT_SET_UP,
   GENERATE_APP_COVER,
+  LISTING_UNREADABLE,
+  assistantListingAnswerOf,
   createCoverArt,
   listingMediaFrom,
   priceCover,
   type AppCoverWorkflow,
   type CoverEstimator,
   type CoverListing,
+  type ReadAssistantListing,
 } from '@civitai/app-assistant';
 import type { ChatTool } from '@civitai/components-chat/core';
 
@@ -29,7 +32,16 @@ const REQUEST_TIMEOUT_MS = 30_000;
 export interface CoverListings {
   /** The user's own listing for `app`; null when they have none. Throws a message for the user. */
   listing(app: string, signal?: AbortSignal): Promise<CoverListing | null>;
+  /**
+   * The user's own store listing for `app` as App Assistant judges it (`listing-state.ts`), a draft
+   * made first with `ensure`: what report_ready, submit_for_review and show_listing read. Absent,
+   * the runner reads no listing (show_listing says it cannot) and its gate judges none.
+   */
+  assistantListing?: ReadAssistantListing;
 }
+
+/** civitai's endpoint for {@link CoverListings.assistantListing}, under {@link COVER_PATH}. */
+export const ASSISTANT_LISTING_ENDPOINT = 'assistant-listing';
 
 /** civitai would not do it: `error` is written for the user. */
 export class CoverRefusedError extends Error {
@@ -84,13 +96,27 @@ export class CivitaiCovers {
           ...(media ? { media } : {}),
         };
       },
+      assistantListing: async (app, { ensure, manifest }, signal) => {
+        const answer = (await this.#post(
+          grant,
+          { app, ensure, manifest },
+          signal,
+          ASSISTANT_LISTING_ENDPOINT
+        )) as { listing?: unknown } | null;
+        // Re-read field by field: the page draws its card from it.
+        const read = assistantListingAnswerOf(answer?.listing);
+        if (read === undefined || (read && 'listingId' in read && read.app !== app))
+          throw new CoverRefusedError(LISTING_UNREADABLE, 503, 'unavailable');
+        return read;
+      },
     };
   }
 
   async #post(
     grant: () => Promise<string | null>,
     body: Record<string, unknown>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    endpoint = 'listing'
   ): Promise<unknown> {
     const { civitaiUrl, secret, log } = this.#options;
     const token = await grant();
@@ -104,7 +130,7 @@ export class CivitaiCovers {
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     let response: Response;
     try {
-      response = await doFetch(`${civitaiUrl.replace(/\/+$/, '')}/${COVER_PATH}/listing`, {
+      response = await doFetch(`${civitaiUrl.replace(/\/+$/, '')}/${COVER_PATH}/${endpoint}`, {
         method: 'POST',
         headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
         body: JSON.stringify({ grant: token, ...body }),

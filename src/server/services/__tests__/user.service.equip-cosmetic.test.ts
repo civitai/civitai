@@ -7,12 +7,15 @@ vi.mock('~/server/flipt/tester-segment', async () => {
 });
 
 const { equipCosmetic, CosmeticEquipRefusedError } = await import('~/server/services/user.service');
+const { CosmeticFlag } = await import('~/shared/constants/cosmetic-flags.constants');
 
 const ownershipQuery = expect.objectContaining({
   where: { userId: 9, cosmeticId: { in: [5] } },
 });
 const owned = (type: string, data: object = { url: 'x.png' }) =>
-  [{ obtainedAt: new Date(), cosmetic: { type, data } }] as never;
+  [{ cosmeticId: 5, obtainedAt: new Date(), cosmetic: { type, data } }] as never;
+const sidebarBackground = (flags: number) =>
+  [{ id: 5, flags, availableStart: null, availableEnd: null }] as never;
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -50,10 +53,25 @@ describe('equipCosmetic', () => {
     ],
   ])('refuses with a typed error and the same message: %s', async (message, rows) => {
     dbMock.dbRead.userCosmetic.findMany.mockResolvedValue(rows as never);
+    dbMock.dbWrite.cosmetic.findMany.mockResolvedValue(sidebarBackground(CosmeticFlag.None));
 
     const error = await equipCosmetic({ userId: 9, cosmeticId: 5 }).catch((e) => e);
     expect(error).toBeInstanceOf(CosmeticEquipRefusedError);
     expect(error).toBeInstanceOf(Error);
     expect(error.message).toBe(message);
+  });
+
+  it('grants an unowned default cosmetic, then equips it from the primary', async () => {
+    dbMock.dbRead.userCosmetic.findMany.mockResolvedValue([] as never);
+    dbMock.dbWrite.cosmetic.findMany.mockResolvedValue(sidebarBackground(CosmeticFlag.Default));
+    dbMock.dbWrite.userCosmetic.findMany.mockResolvedValue(owned('SidebarBackground'));
+
+    await expect(equipCosmetic({ userId: 9, cosmeticId: 5 })).resolves.toBeUndefined();
+
+    expect(dbMock.dbWrite.userCosmetic.createMany).toHaveBeenCalledWith({
+      data: [{ userId: 9, cosmeticId: 5 }],
+      skipDuplicates: true,
+    });
+    expect(dbMock.dbWrite.$transaction).toHaveBeenCalledTimes(1);
   });
 });

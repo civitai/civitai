@@ -42,6 +42,7 @@ import {
   TruncatedBodyError,
   tryAcquireRelaySlot,
 } from '~/pages/api/v1/image-upload/relay';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 // CHUNKED variant of the upload relay (`relay.ts`), for images larger than one request body can
 // carry through this path. Same fallback-only contract, same auth/origin guard, same per-pod
@@ -78,7 +79,7 @@ export const CHUNKED_RELAY_PIECE_BYTES = 8 * 1024 * 1024;
 export const CHUNKED_RELAY_MAX_BYTES = constants.mediaUpload.maxImageFileSize;
 
 /** One emit per invocation, by construction — the same split as `relay.ts`'s handler. */
-export default async function imageUploadRelayChunked(req: NextApiRequest, res: NextApiResponse) {
+async function imageUploadRelayChunked(req: NextApiRequest, res: NextApiResponse) {
   instrumentApiResponse(req, res);
   const producer = sanitizeImageUploadRelayProducer(
     req.headers[IMAGE_UPLOAD_RELAY_PRODUCER_HEADER]
@@ -359,3 +360,5 @@ function sessionNotFound(res: NextApiResponse): ImageUploadRelayOutcome {
 function firstValue(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value;
 }
+
+export default withPreviewApiGate(imageUploadRelayChunked);

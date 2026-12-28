@@ -65,4 +65,8 @@ export interface Session {
   needsCookieRefresh?: boolean;
   /** Moderator impersonation (F): the moderator's id when this session is impersonating someone. */
   impersonatedBy?: number;
+  /** With `impersonatedBy`: when the impersonation ends (epoch ms). */
+  impExp?: number;
+  /** With `impersonatedBy`: the id of this impersonation start. */
+  impId?: string;
 }

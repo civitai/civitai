@@ -254,25 +254,34 @@ export function buildCandidatesQuery({
 }
 
 /**
- * `rows` without images the shared image gate ("KnightsImageGate") does not mark servable (no gate
- * row is not servable), then without any row, of any media type, whose pHash a held image has.
- * Videos and audio bypass the gate, which marks every non-image unservable; until a video gate
- * exists, the twin check is the only one they get here.
+ * `rows` without the ones the shared image gate ("KnightsImageGate") does not mark servable (no
+ * gate row is not servable), then without any whose pHash a held image has. The candidate query has no
+ * post checks; the gate view's `servable` column (`imageGateViewSql`,
+ * apps/knights/src/lib/server/image-gate.ts) carries them, and it marks every video and audio
+ * unservable, so none is auto-featured until a video gate exists.
  */
-export async function withoutUnservable<T extends { imageId: number; type: string }>(
+export async function withoutUnservable<T extends { imageId: number }>(
   rows: T[],
   query: (sql: Prisma.Sql) => Promise<{ imageId: number }[]> = (sql) => dbRead.$queryRaw(sql)
 ) {
-  // Anything not known to be video or audio is treated as an image, so it must pass the gate.
-  const isImage = (r: T) => r.type !== 'video' && r.type !== 'audio';
-  const images = rows.filter(isImage).map((r) => r.imageId);
-  const servable = await readGate(images, Prisma.sql`g.servable`, query);
-  const kept = rows.filter((r) => !isImage(r) || servable.has(r.imageId));
-  if (!kept.length) return kept;
-  const twins = new Set(
-    (await query(buildPHashTwinSql(kept.map((r) => r.imageId)))).map((r) => r.imageId)
+  const servable = await readGate(
+    rows.map((r) => r.imageId),
+    Prisma.sql`g.servable`,
+    query
   );
-  return kept.filter((r) => !twins.has(r.imageId));
+  const gated = rows.filter((r) => servable.has(r.imageId));
+  const twins = gated.length
+    ? new Set((await query(buildPHashTwinSql(gated.map((r) => r.imageId)))).map((r) => r.imageId))
+    : new Set<number>();
+  const kept = gated.filter((r) => !twins.has(r.imageId));
+  return {
+    kept,
+    gate: {
+      rowsIn: rows.length,
+      unservable: rows.length - gated.length,
+      twins: gated.length - kept.length,
+    },
+  };
 }
 
 async function fetchCandidates(args: {
@@ -291,10 +300,11 @@ async function fetchCandidates(args: {
     }[]
   >(buildCandidatesQuery(args));
 
-  return (await withoutUnservable(rows)).map(({ type: _type, ...r }) => ({
-    ...r,
-    reactions: Number(r.reactions),
-  }));
+  const { kept, gate } = await withoutUnservable(rows);
+  return {
+    candidates: kept.map(({ type: _type, ...r }) => ({ ...r, reactions: Number(r.reactions) })),
+    gate,
+  };
 }
 
 /**
@@ -386,7 +396,7 @@ export async function runAutoFeatureImages({
   if (eligible === null) return { reason: 'eligibility-state-missing' as const };
   if (eligible.length === 0) return { reason: 'no-eligible-collections' as const };
 
-  const [fetched, counts] = await Promise.all([
+  const [{ candidates: fetched, gate }, counts] = await Promise.all([
     fetchCandidates({
       collectionIds: eligible,
       targetCollectionId: config.collectionId,
@@ -430,8 +440,9 @@ export async function runAutoFeatureImages({
     dryRun,
     windowDays: config.windowDays,
     capWindowDays: config.capWindowDays,
-    // Before exclusion; `excluded` of them were dropped.
+    // After the gate, before exclusion; `excluded` of them were dropped.
     candidates: fetched.length,
+    gate,
     excluded,
     exclusionFlag,
     selector: {

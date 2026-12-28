@@ -61,7 +61,7 @@ import { getFeaturedModels } from '~/server/services/model.service';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
-const noHiddenGates = { ecosystems: new Set<string>(), versionIds: new Set<number>() };
+const noHiddenGates = { baseModels: new Set<string>(), versionIds: new Set<number>() };
 
 // A published, covered, public version owned by someone else — generatable in
 // every respect EXCEPT whatever `flags` says.

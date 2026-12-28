@@ -152,6 +152,7 @@ describe('LISTING_STATUS_CHANGING_MODERATION_ACTIONS', () => {
       'storage-doc-unhide',
       'storage-doc-delete',
       'storage-doc-dismiss',
+      'storage-doc-release',
       // Document-store data migration of one collection: the store's rows, not `app_listings`.
       'storage-mark-migration',
       'storage-collection-purge',
@@ -190,6 +191,7 @@ describe('LISTING_STATUS_CHANGING_MODERATION_ACTIONS', () => {
     'storage-doc-unhide',
     'storage-doc-delete',
     'storage-doc-dismiss',
+    'storage-doc-release',
     // A moderator migrated or purged one collection of the app's document store.
     'storage-mark-migration',
     'storage-collection-purge',

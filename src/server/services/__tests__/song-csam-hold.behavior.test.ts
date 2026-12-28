@@ -1,4 +1,5 @@
 import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,7 +9,6 @@ import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import type { Prisma } from '@prisma/client';
 import type * as DbHelpers from '~/server/db/db-helpers';
-import type * as FliptClient from '~/server/flipt/client';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
 /**
@@ -30,12 +30,6 @@ vi.mock('~/server/db/db-helpers', async (importOriginal) => ({
     feed.statement = statement;
     throw FEED_CAPTURED;
   }),
-}));
-// Flipt answers the `music` flag: on for every viewer here.
-vi.mock('~/server/flipt/client', async (importOriginal) => ({
-  ...(await importOriginal<typeof FliptClient>()),
-  ensureFliptInitialized: async () => undefined,
-  isFliptSync: (key: string) => (key === 'music' ? true : null),
 }));
 
 const { trackLyricsModerationAdapter } = await import(
@@ -142,7 +136,12 @@ const SCHEMA = `
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 
 beforeAll(async () => {
-  h = await startPglitePrisma(SCHEMA);
+  h = await startPglitePrisma(
+    SCHEMA +
+      WITHHELD_RULE_TABLES_SQL +
+      // A dismissal clears the song's post takedown, which reads both statuses.
+      'ALTER TABLE "ModelVersion" ADD COLUMN status text; ALTER TABLE "Model" ADD COLUMN status text;'
+  );
   const triggers = readFileSync(
     path.resolve(
       __dirname,
@@ -280,7 +279,8 @@ describe('a csam hold on the lyrics', () => {
     expect(await visibleTo()).toEqual([]);
     expect(await feedSongs(STRANGER)).toEqual([]);
     expect(await feedSongs()).toEqual([]);
-    expect(await visibleTo(MOD, true)).toEqual([SONG]);
+    // The CSAM review's hold, withheld from moderators too (`moderatorWithheldSql`).
+    expect(await visibleTo(MOD, true)).toEqual([]);
     expect(await visibleTo(OWNER)).toEqual([]);
     expect(await feedSongs(OWNER)).toEqual([]);
   });
@@ -307,6 +307,24 @@ describe('a csam hold on the lyrics', () => {
     await decide('dismiss');
 
     expect(await song()).toEqual({ needsReview: 'modRule', marker: null });
+  });
+
+  it("removes the hold's takedown entry from the song's post when the hold is dismissed", async () => {
+    await scanLyrics();
+    const [hold] = await q<{ id: number }>(`SELECT id FROM "TextScanHold"`);
+    // What a confirm that failed after taking the post down leaves behind on a still-Pending hold.
+    await h.pg.query(
+      `UPDATE "Post" SET "publishedAt" = NULL, metadata = jsonb_build_object('takedown',
+         jsonb_build_object('hold:' || $1::int, '{"kind":"rules"}'::jsonb)) WHERE id = 1`,
+      [hold.id]
+    );
+
+    await decide('dismiss');
+
+    const [post] = await q<{ takedown: unknown }>(
+      `SELECT metadata->'takedown' AS takedown FROM "Post" WHERE id = 1`
+    );
+    expect(post.takedown).toBeNull();
   });
 
   it('writes no hold when the flag write fails', async () => {

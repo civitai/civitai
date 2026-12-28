@@ -1,0 +1,90 @@
+{
+  "name": "featured-model-version-unscoped",
+  "description": "A FeaturedModelVersion block on a host no color names: no domain, the `unscoped` key segment, and the block's fixed `pg` identifier.",
+  "request": {
+    "host": "unknown.example.test",
+    "input": "{\"json\":{\"id\":103}}"
+  },
+  "db": {
+    "homeBlock": {
+      "id": 103,
+      "metadata": "{\"link\": \"/models\", \"title\": \"Featured models\", \"linkText\": \"More models\"}",
+      "type": "FeaturedModelVersion",
+      "userId": -1,
+      "sourceId": null
+    }
+  },
+  "redis": {
+    "key": "packed:home-blocks:FeaturedModelVersion:pg:unscoped",
+    "packed": "3gAGomlkZ6htZXRhZGF0Yd4AA6V0aXRsZa9GZWF0dXJlZCBtb2RlbHOkbGlua6cvbW9kZWxzqGxpbmtUZXh0q01vcmUgbW9kZWxzpHR5cGW0RmVhdHVyZWRNb2RlbFZlcnNpb26mdXNlcklk/6hzb3VyY2VJZMCuZmVhdHVyZWRNb2RlbHOR3gAKomlkzQfRpG5hbWWsQSBjaGVja3BvaW50pHR5cGWqQ2hlY2twb2ludKRuc2Z3wq1sYXN0VmVyc2lvbkF01/93NZQAawqKAKtwdWJsaXNoZWRBdNb/aVW5AKRyYW5r3gACtGRvd25sb2FkQ291bnRBbGxUaW1lCrR0aHVtYnNVcENvdW50QWxsVGltZQSkdXNlct4ABqJpZM0D6qh1c2VybmFtZaRiZXRhqWRlbGV0ZWRBdMClaW1hZ2XArnByb2ZpbGVQaWN0dXJl1AAAqWNvc21ldGljc5CmaW1hZ2Vzkd4ABKJpZM0fpaN1cmzZJDAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDEwMaljcmVhdGVkQXTW/2sKijyobWV0YWRhdGHeAAKld2lkdGjNAgCmaGVpZ2h0zQMAp3ZlcnNpb27eAASiaWTNC7mpY3JlYXRlZEF01v9rCooAqWJhc2VNb2RlbKhTRFhMIDEuMK50cmFpbmluZ1N0YXR1c8A=",
+    "value": {
+      "id": 103,
+      "metadata": {
+        "title": "Featured models",
+        "link": "/models",
+        "linkText": "More models"
+      },
+      "type": "FeaturedModelVersion",
+      "userId": -1,
+      "sourceId": null,
+      "featuredModels": [
+        {
+          "id": 2001,
+          "name": "A checkpoint",
+          "type": "Checkpoint",
+          "nsfw": false,
+          "lastVersionAt": {
+            "$date": "2026-11-28T08:00:00.500Z"
+          },
+          "publishedAt": {
+            "$date": "2026-01-01T00:00:00.000Z"
+          },
+          "rank": {
+            "downloadCountAllTime": 10,
+            "thumbsUpCountAllTime": 4
+          },
+          "user": {
+            "id": 1002,
+            "username": "beta",
+            "deletedAt": null,
+            "image": null,
+            "profilePicture": {
+              "$undefined": true
+            },
+            "cosmetics": []
+          },
+          "images": [
+            {
+              "id": 8101,
+              "url": "00000000-0000-4000-8000-000000000101",
+              "createdAt": {
+                "$date": "2026-11-28T08:01:00.000Z"
+              },
+              "metadata": {
+                "width": 512,
+                "height": 768
+              }
+            }
+          ],
+          "version": {
+            "id": 3001,
+            "createdAt": {
+              "$date": "2026-11-28T08:00:00.000Z"
+            },
+            "baseModel": "SDXL 1.0",
+            "trainingStatus": null
+          }
+        }
+      ]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "cache-control": "public, max-age=60, s-maxage=60, stale-while-revalidate=30",
+      "content-type": "application/json",
+      "vary": "trpc-accept, accept"
+    },
+    "body": "{\"result\":{\"data\":{\"json\":{\"id\":103,\"metadata\":{\"link\":\"/models\",\"title\":\"Featured models\",\"linkText\":\"More models\"},\"type\":\"FeaturedModelVersion\",\"userId\":-1,\"sourceId\":null,\"featuredModels\":[{\"id\":2001,\"name\":\"A checkpoint\",\"type\":\"Checkpoint\",\"nsfw\":false,\"lastVersionAt\":\"2026-11-28T08:00:00.500Z\",\"publishedAt\":\"2026-01-01T00:00:00.000Z\",\"rank\":{\"downloadCountAllTime\":10,\"thumbsUpCountAllTime\":4},\"user\":{\"id\":1002,\"username\":\"beta\",\"deletedAt\":null,\"image\":null,\"profilePicture\":null,\"cosmetics\":[]},\"images\":[{\"id\":8101,\"url\":\"00000000-0000-4000-8000-000000000101\",\"createdAt\":\"2026-11-28T08:01:00.000Z\",\"metadata\":{\"width\":512,\"height\":768}}],\"version\":{\"id\":3001,\"createdAt\":\"2026-11-28T08:00:00.000Z\",\"baseModel\":\"SDXL 1.0\",\"trainingStatus\":null}}]},\"meta\":{\"values\":{\"featuredModels.0.lastVersionAt\":[\"Date\"],\"featuredModels.0.publishedAt\":[\"Date\"],\"featuredModels.0.user.profilePicture\":[\"undefined\"],\"featuredModels.0.images.0.createdAt\":[\"Date\"],\"featuredModels.0.version.createdAt\":[\"Date\"]},\"v\":1}}}}"
+  }
+}

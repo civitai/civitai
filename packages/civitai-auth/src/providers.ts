@@ -3,6 +3,8 @@
 // (apps/auth .../providers.ts); the provider id→name/icon descriptors live in their sole consumer (the main
 // app's AccountsCard) since the hub renders its own login UI.
 
+import { SELECT_ACCOUNT_PROMPT } from './constants';
+
 /** Canonical upstream-provider id union — the hub keys its provider config (apps/auth) on this. */
 export type ProviderId = 'discord' | 'google' | 'github' | 'reddit';
 
@@ -50,4 +52,12 @@ export function hubLogoutUrl(hubBase: string, returnUrl?: string): string {
   const url = new URL('/logout', hubBase);
   if (returnUrl) url.searchParams.set('returnUrl', returnUrl);
   return url.toString();
+}
+
+/**
+ * The hub sign-in that lets a user already signed in pick or add another account, returning to `returnUrl`
+ * (absolute, a trusted host) after.
+ */
+export function switchAccountUrl(hubBase: string, returnUrl: string): string {
+  return hubLoginUrl(hubBase, { returnUrl, prompt: SELECT_ACCOUNT_PROMPT });
 }

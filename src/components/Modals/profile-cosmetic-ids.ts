@@ -10,3 +10,9 @@ export function changedCosmeticId(
   if ((current?.id ?? null) === (previous?.id ?? null)) return undefined;
   return current?.id ?? null;
 }
+
+/** Owned cosmetics, then each default cosmetic not already owned. */
+export function withDefaultCosmetics<T extends { id: number }>(owned: T[], defaults: T[]) {
+  const ownedIds = new Set(owned.map((cosmetic) => cosmetic.id));
+  return [...owned, ...defaults.filter((cosmetic) => !ownedIds.has(cosmetic.id))];
+}

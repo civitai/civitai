@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { PGlite } from '@electric-sql/pglite';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 
@@ -46,6 +49,21 @@ vi.mock('~/server/clickhouse/client', () => ({
     userActivity = mockUserActivity;
   },
 }));
+// The review vector set removal runs for real, on a PGlite holding that migration's tables.
+const reviewVectors = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => reviewVectors.db);
+  return { kyselyRead: db, kyselyWrite: db };
+});
+beforeEach(async () => {
+  reviewVectors.db = new PGlite();
+  await reviewVectors.db.exec(
+    readFileSync(
+      'packages/civitai-db-schema/prisma/migrations/20280107120000_review_vector_set/migration.sql',
+      'utf8'
+    )
+  );
+});
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (fn: unknown) => fn }));
 vi.mock('~/server/utils/endpoint-helpers', () => ({
   handleEndpointError: (

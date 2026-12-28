@@ -91,6 +91,7 @@ const withPrefs = (override: Extra) =>
 describe('manifest storage — accepted declarations', () => {
   it.each<[string, unknown]>([
     ['private prefs', manifest({ collections: { prefs: PREFS } }, [STORAGE])],
+    ['a host-stamped origin field', withRequests({ stampOrigin: 'origin' })],
     [
       'private prefs + ledger with an index',
       manifest({ collections: { prefs: PREFS, ledger: LEDGER } }, [STORAGE]),
@@ -149,6 +150,19 @@ describe('manifest storage — accepted declarations', () => {
         { scopeJustifications: JUSTIFIED }
       ),
     ],
+    [
+      // Accept twin of the showAuthor refusal below: the same collection with showAuthor on.
+      'clips: keyedBy "author" with showAuthor on a shared write "own" collection',
+      manifest(
+        {
+          collections: {
+            clips: { visibility: 'shared', write: 'own', keyedBy: 'author', showAuthor: true },
+          },
+        },
+        [STORAGE, PUBLISH],
+        { scopeJustifications: JUSTIFIED }
+      ),
+    ],
     ['kind "docs" stated explicitly', withPrefs({ kind: 'docs' })],
     ['a 3-segment index path', withPrefs({ indexes: { 'meta.round.n': 'number' } })],
     [
@@ -194,9 +208,66 @@ describe('manifest storage — shape rules', () => {
       'storage.collections.prefs.counters applies only to shared collections',
     ],
     [
+      // 🔴 Every key names its author's namespace: served only where the author is shown anyway.
+      'keyedBy "author" without showAuthor',
+      manifest(
+        { collections: { clips: { visibility: 'shared', write: 'own', keyedBy: 'author' } } },
+        [STORAGE, PUBLISH],
+        { scopeJustifications: JUSTIFIED }
+      ),
+      'storage.collections.clips.keyedBy "author" needs showAuthor: true — every key names its author\'s namespace',
+    ],
+    [
+      'keyedBy "author" with showAuthor false',
+      manifest(
+        {
+          collections: {
+            clips: { visibility: 'shared', write: 'own', keyedBy: 'author', showAuthor: false },
+          },
+        },
+        [STORAGE, PUBLISH],
+        { scopeJustifications: JUSTIFIED }
+      ),
+      'storage.collections.clips.keyedBy "author" needs showAuthor: true — every key names its author\'s namespace',
+    ],
+    [
       'showAuthor on a private collection',
       withPrefs({ showAuthor: true }),
       'storage.collections.prefs.showAuthor applies only to shared collections',
+    ],
+    [
+      'a stampOrigin that is not a field name',
+      withRequests({ stampOrigin: 'data.origin' }),
+      'storage.collections.requests.stampOrigin must be a field name (letters, digits, _; at most 64)',
+    ],
+    [
+      'a migration op on the stampOrigin field',
+      withRequests({ stampOrigin: 'origin', migrations: [{ op: 'remove', path: '/origin' }] }),
+      'storage.collections.requests.migrations[0] touches /origin, the stampOrigin field — the host sets it on every write and a migration keeps it as stored',
+    ],
+    [
+      'a rename onto the stampOrigin field',
+      withRequests({
+        stampOrigin: 'origin',
+        migrations: [{ op: 'rename', from: '/site', to: '/origin' }],
+      }),
+      'storage.collections.requests.migrations[0] touches /origin, the stampOrigin field — the host sets it on every write and a migration keeps it as stored',
+    ],
+    [
+      'a rename away from the stampOrigin field',
+      withRequests({
+        stampOrigin: 'origin',
+        migrations: [{ op: 'rename', from: '/origin', to: '/site' }],
+      }),
+      'storage.collections.requests.migrations[0] touches /origin, the stampOrigin field — the host sets it on every write and a migration keeps it as stored',
+    ],
+    [
+      'a migration op inside the stampOrigin field',
+      withRequests({
+        stampOrigin: 'origin',
+        migrations: [{ op: 'default', path: '/origin/x', value: 1 }],
+      }),
+      'storage.collections.requests.migrations[0] touches /origin, the stampOrigin field — the host sets it on every write and a migration keeps it as stored',
     ],
     [
       'dailyWritesPerAuthor on a private collection',
@@ -574,11 +645,14 @@ describe('manifest storage — scope rules', () => {
     [[STORAGE], { collections: { prefs: PREFS } }],
     [[STORAGE, PUBLISH], { collections: { requests: REQUESTS } }],
   ])('auth "oauth" is refused alongside %j', (scopes, storage) => {
-    const result = validate(
-      manifest(storage, scopes, {
+    // `user:read:self` (and the UserRead bit it needs) declared so the separate
+    // oauth-baseline-scope rule stays silent and this case is red only for storage.
+    const result = BlockManifestValidator.validate(
+      manifest(storage, [...scopes, 'user:read:self'], {
         auth: 'oauth',
         ...(scopes.includes(PUBLISH) ? { scopeJustifications: JUSTIFIED } : {}),
-      })
+      }),
+      { ...APP_CTX, allowedScopes: APP_CTX.allowedScopes | TokenScope.UserRead }
     );
     expect(result.valid).toBe(false);
     if (!result.valid) {

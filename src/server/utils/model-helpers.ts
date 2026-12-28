@@ -34,10 +34,10 @@ const fpServingPreference: Record<ModelFileFp, number> = {
   fp8: 1,
   fp8_scaled: 2,
   fp8_mixed: 3,
-  bf16: 4,
-  fp16: 5,
-  fp32: 6,
-  int8: 7,
+  int8: 4,
+  bf16: 5,
+  fp16: 6,
+  fp32: 7,
   mxfp8: 8,
   nvfp4: 9,
   nf4: 10,
@@ -260,7 +260,7 @@ const quantQualityRank: Record<ModelFileQuantType, number> = {
  * Sorts files by quality (best quality first), per fpQualityRank / quantQualityRank.
  * Full size > pruned size
  */
-function sortByQuality<T extends FileFormatType>(files: T[]): T[] {
+export function sortByQuality<T extends FileFormatType>(files: T[]): T[] {
   return [...files].sort((a, b) => {
     const metaA = a.metadata ?? {};
     const metaB = b.metadata ?? {};

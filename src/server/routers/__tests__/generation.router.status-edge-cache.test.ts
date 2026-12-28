@@ -36,10 +36,6 @@ vi.mock('~/server/services/wildcard-pack.service', () => ({
 vi.mock('~/server/services/resource-file.service', () => ({
   resolveResourceFileForUser: vi.fn(),
 }));
-vi.mock('~/server/services/orchestrator/comfy/comfy.utils', () => ({
-  getWorkflowDefinitions: vi.fn(),
-  setWorkflowDefinition: vi.fn(),
-}));
 vi.mock('~/server/middleware.trpc', async (importOriginal) => {
   const { middleware } = await import('~/server/trpc');
   const passthrough = () => middleware(async ({ next }) => next());

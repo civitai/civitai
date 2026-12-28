@@ -11,9 +11,11 @@
 
   const now = nowTick();
 
+  // "More limits" rows stay on the account page, behind "See all usage".
+  const shown = $derived(limits.filter((row) => row.display !== 'more'));
   const areas = $derived.by(() => {
     const byArea = new Map<string, UsageLimitRow[]>();
-    for (const row of limits) byArea.set(row.area, [...(byArea.get(row.area) ?? []), row]);
+    for (const row of shown) byArea.set(row.area, [...(byArea.get(row.area) ?? []), row]);
     return [...byArea].map(([area, rows]) => ({ area, caption: windowCaption(rows), rows }));
   });
 </script>
@@ -23,7 +25,7 @@
     <p class="text-xs uppercase tracking-wide text-dark-2">Usage limits</p>
     <a {href} class="text-xs text-dark-2 hover:text-white">See all usage →</a>
   </div>
-  {#if limits.length === 0}
+  {#if shown.length === 0}
     <p class="text-sm text-dark-2">No limits apply to you right now.</p>
   {:else}
     <div class="grid grid-cols-1 gap-4 md:grid-cols-2">

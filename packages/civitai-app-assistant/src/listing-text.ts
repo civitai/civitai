@@ -1,3 +1,7 @@
+import {
+  MARKETPLACE_CATEGORIES,
+  isMarketplaceCategory,
+} from '@civitai/shared/marketplace-categories';
 import type { AssistantTool, ToolResult } from './tool';
 
 /**
@@ -6,7 +10,9 @@ import type { AssistantTool, ToolResult } from './tool';
  * An on-site listing takes these only from the manifest, when a moderator approves a version that
  * has them; the listing editor cannot change them on the listing. The call writes nothing: the user
  * sees a card with the old and new values, and only their press writes the file. The page's card
- * checks each value as a submit would and refuses one that a submit would refuse.
+ * checks each value as a submit would and refuses one that a submit would refuse. The category is
+ * also checked here, against the same set (`MARKETPLACE_CATEGORIES`): a refused call is an error the
+ * model reads and retries, where a refused card leaves the user stuck.
  */
 export const UPDATE_LISTING_TEXT = 'update_listing_text' as const;
 
@@ -26,6 +32,19 @@ export const NO_LISTING_TEXT_CHANGES =
   'Give at least one of description, tagline, category, repository or bugs.';
 export const ONLY_LISTING_TEXT_FIELDS =
   'update_listing_text sets only description, tagline, category, repository and bugs in block.manifest.json.';
+/**
+ * A category outside the store's set. The tool refuses it itself, so the model reads why and calls
+ * again with one of them, rather than offering a card that can only refuse it.
+ */
+export const LISTING_CATEGORY_REFUSED = `category must be one of ${MARKETPLACE_CATEGORIES.join(
+  ', '
+)}. Call update_listing_text again with one of them.`;
+
+/** `value` as one of the store's categories (lowercased: the set is), or null. */
+export function listingCategoryOf(value: string): string | null {
+  const category = value.trim().toLowerCase();
+  return isMarketplaceCategory(category) ? category : null;
+}
 
 /** What an `update_listing_text` call returns; the page shows the card for it. */
 export interface ListingTextOffer {
@@ -89,7 +108,11 @@ export function createListingTextTools({
       properties: {
         description: { type: 'string', description: 'What the app does, for its store page.' },
         tagline: { type: 'string', description: 'One short line under the app’s name.' },
-        category: { type: 'string', description: 'The store category.' },
+        category: {
+          type: 'string',
+          enum: [...MARKETPLACE_CATEGORIES],
+          description: 'The store category, one of these exactly.',
+        },
         repository: {
           type: 'string',
           description: 'The public source repository, https://<host>/<owner>/<repo>.',
@@ -107,6 +130,12 @@ export function createListingTextTools({
           throw new Error(ONLY_LISTING_TEXT_FIELDS);
         if (typeof value !== 'string' || !value.trim())
           throw new Error(`${key} must be text that is not blank.`);
+        if (key === 'category') {
+          const category = listingCategoryOf(value);
+          if (!category) throw new Error(LISTING_CATEGORY_REFUSED);
+          changes.category = category;
+          continue;
+        }
         changes[key as ListingTextField] = value.trim();
       }
       if (Object.keys(changes).length === 0) throw new Error(NO_LISTING_TEXT_CHANGES);

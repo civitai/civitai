@@ -41,6 +41,8 @@ export type CsamHoldRow = {
   live: boolean | null;
   status: string;
   decidedAt: Date | null;
+  /** Who decided it: a reversal is refused to the moderator who confirmed. */
+  decidedById: number | null;
   decidedByUsername: string | null;
   decisionNote: string | null;
   decision: string | null;
@@ -263,6 +265,7 @@ export async function listCsamHolds({
       'h.meta',
       'h.status',
       'h.decidedAt',
+      'h.decidedById',
       'd.username as decidedByUsername',
       'h.decisionNote',
       'ph.status as priorStatus',
@@ -341,6 +344,7 @@ export async function listCsamHolds({
       priorDecidedAt: row.priorDecidedAt ?? null,
       priorDecidedByUsername: row.priorDecidedByUsername ?? null,
       username: row.username ?? null,
+      decidedById: row.decidedById ?? null,
       decidedByUsername: row.decidedByUsername ?? null,
       title: row.title ?? null,
       live: row.live ?? null,

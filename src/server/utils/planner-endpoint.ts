@@ -4,7 +4,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { Tracker } from '~/server/clickhouse/client';
 import type { Context } from '~/server/createContext';
 import { appRouter } from '~/server/routers';
-import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
+import { withTrpcModeratorView } from '~/server/auth/full-user-credential';
 import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
 import { createCallerFactory } from '~/server/trpc';
 import { resolveClientIpOrNull } from '~/server/utils/client-ip';
@@ -35,7 +35,7 @@ export function createPlannerCaller(
 ) {
   const requestContext = ((req as NextApiRequest & { context?: RequestContext }).context ??
     {}) as RequestContext;
-  const user = withModeratorRightsFor(sessionUser, requestContext) ?? sessionUser;
+  const user = withTrpcModeratorView(sessionUser, requestContext)!;
   const track = new Tracker(req, res, { user });
   track.setProvenance({ subject: requestContext.subject, apiKeyId: requestContext.apiKeyId });
 

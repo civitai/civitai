@@ -10,6 +10,7 @@ export const folderItemTypes = [
   CollectionType.Model,
   CollectionType.Image,
   CollectionType.Article,
+  CollectionType.Post,
 ] as const;
 export type FolderItemType = (typeof folderItemTypes)[number];
 
@@ -58,7 +59,7 @@ export async function assertFolderWriteAllowed({
 
   if (!items || !items.ids.length) return;
   if (!(folderItemTypes as readonly CollectionType[]).includes(items.type))
-    throw throwBadRequestError('Folders hold models, images and articles');
+    throw throwBadRequestError('Folders hold models, images, articles and posts');
 
   // No moderator exemption: a folder holds its owner's own work, whoever files it.
   const ownerIds = uniq(folders.map((folder) => folder.userId));
@@ -68,6 +69,7 @@ export async function assertFolderWriteAllowed({
     modelIds: items.type === CollectionType.Model ? items.ids : [],
     imageIds: items.type === CollectionType.Image ? items.ids : [],
     articleIds: items.type === CollectionType.Article ? items.ids : [],
+    postIds: items.type === CollectionType.Post ? items.ids : [],
   });
   if (!owned) throw throwAuthorizationError("A folder can only hold its owner's own content");
 }

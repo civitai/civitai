@@ -19,7 +19,7 @@ func FuzzParse(f *testing.F) {
 	f.Add([]byte(`{"json":{"query":"x","collectionId":3}}`))
 	f.Add([]byte(`{"json":{"cursor":"|5","sort":"Oldest","earlyAccess":"yes","archived":1}}`))
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		m, err := trpc.DecodeEnvelope(raw)
+		m, err := trpc.DecodeEnvelope(raw, trpc.DecodeOptions{})
 		if err != nil {
 			return
 		}

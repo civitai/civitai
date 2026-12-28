@@ -4,16 +4,16 @@ import type {
   ComfyMiniMaxH3ImageToVideoInput,
   ComfyMiniMaxH3ReferenceToVideoInput,
   MiniMaxH3VideoGenInput,
-  VideoGenStepTemplate,
+  VideoGenStepTemplateWritable,
 } from '@civitai/orchestration-client';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import type {
-  ComfyMiniMaxH3ControlVideoInput,
+  ComfyMiniMaxH3ControlVideoInputWritable,
   HeyGenVideoGenInput,
   MiniMaxH3MaxImageToVideoInput,
   MiniMaxH3MaxReferenceToVideoInput,
   MiniMaxH3MaxTextToVideoInput,
-  PreprocessVideoStepTemplate,
+  PreprocessVideoStepTemplateWritable,
 } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import { resolveImageDimensions } from '~/utils/aspect-ratio-helpers';
@@ -24,15 +24,15 @@ import {
 import { buildControlVideoStep } from '../handlers/control-video.helper';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 const minimaxComfyDefaultAspectRatio =
   minimaxComfyAspectRatios.find((option) => option.value === MINIMAX_DEFAULT_ASPECT_RATIO) ??
   minimaxComfyAspectRatios[0];
 
 export const createMiniMaxInput = defineHandler<
-  EcosystemData<'MiniMaxH3'>,
-  (VideoGenStepTemplate | PreprocessVideoStepTemplate)[]
+  SurfaceData<'MiniMaxH3'>,
+  (VideoGenStepTemplateWritable | PreprocessVideoStepTemplateWritable)[]
 >((data, ctx) => {
   const images = data.images;
   const isRef2Vid = data.workflow === 'img2vid:ref2vid';
@@ -82,7 +82,7 @@ export const createMiniMaxInput = defineHandler<
         ...controlVideo.preprocessSteps,
         {
           $type: 'videoGen',
-          input: removeEmpty<ComfyMiniMaxH3ControlVideoInput>({
+          input: removeEmpty<ComfyMiniMaxH3ControlVideoInputWritable>({
             ...shared,
             operation: 'controlVideo',
             ...controlVideo.control,

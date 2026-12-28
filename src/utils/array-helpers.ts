@@ -104,9 +104,9 @@ export function indexOfOr<T>(array: T[], value: T, or: number) {
  * key repeat across mounts. That belongs at the caller, not here: the paging callers need the
  * order they hand over left alone.
  */
-export function chunkIds(ids: number[], size: number): number[][] {
+export function chunkIds<T extends number | string>(ids: T[], size: number): T[][] {
   const unique = [...new Set(ids)];
-  const result: number[][] = [];
+  const result: T[][] = [];
   for (let i = 0; i < unique.length; i += size) result.push(unique.slice(i, i + size));
   return result;
 }

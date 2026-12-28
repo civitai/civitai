@@ -8,7 +8,9 @@ vi.mock('~/server/services/notification-feed.service', async (importOriginal) =>
   ...(await importOriginal<typeof NotificationFeedService>()),
   getUserNotifications: mockGetUserNotifications,
 }));
-vi.mock('~/server/utils/browsing-level', () => ({ getRequestBrowsingLevel: () => 1 }));
+vi.mock('~/server/utils/browsing-level', () => ({
+  modelFaceReader: () => ({ site: 'com', showSfwFace: true }),
+}));
 
 import { getUserNotificationsInfiniteHandler } from '../notification.controller';
 

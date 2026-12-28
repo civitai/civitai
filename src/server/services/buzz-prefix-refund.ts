@@ -1,4 +1,9 @@
-import type { BuzzReadOptions } from '@civitai/buzz';
+import {
+  isConflictWithRefundOnLedger as isConflictOnLedger,
+  refundTransactionOnce as refundTransactionOnceWith,
+  type BuzzReadOptions,
+  type BuzzWriteOptions,
+} from '@civitai/buzz';
 import type { RefundMultiAccountTransactionInput } from '~/server/schema/buzz.schema';
 import {
   getMultiAccountTransactionsByPrefix,
@@ -24,12 +29,18 @@ export type PrefixRefundResult = {
  * The prefix refund is all-or-nothing: it answers 409 when ANY leg already has a refund and then
  * reverses none of the others. So a 409 is not "done": the legs are listed, and each one still
  * missing its `refund-<transactionId>` is reversed on its own.
+ *
+ * `opts` bounds each ledger call, for a caller holding a charge-key lock: `refund` every refund,
+ * `read` every lookup.
  */
 export async function refundAllLegsByPrefix(
-  input: RefundMultiAccountTransactionInput
+  input: RefundMultiAccountTransactionInput,
+  opts?: PrefixRefundOptions
 ): Promise<PrefixRefundResult> {
   try {
-    const { refundedTransactions } = await refundMultiAccountTransaction(input);
+    const { refundedTransactions } = await (opts?.refund
+      ? refundMultiAccountTransaction(input, opts.refund)
+      : refundMultiAccountTransaction(input));
     return {
       refundedLegs: refundedTransactions.length,
       refundedAmount: refundedTransactions.reduce((total, leg) => total + leg.amount, 0),
@@ -40,43 +51,40 @@ export async function refundAllLegsByPrefix(
     if (status === 404) return { refundedLegs: 0, refundedAmount: 0, alreadyRefundedLegs: 0 };
     if (status !== 409) throw error;
   }
-  return refundMissingLegs(input);
+  return refundMissingLegs(input, opts);
 }
 
+export type PrefixRefundOptions = { refund?: BuzzWriteOptions; read?: BuzzReadOptions };
+
 /**
- * Refunds one transaction, treating "already refunded" as done. Buzz may answer a repeat refund 200
- * or 409, and the client's own retry after a lost response gets the same 409. A 409 counts as done
- * only when `refund-<transactionId>` is on the ledger, so any other conflict still throws.
- *
- * `created` says whether THIS call made the refund. A 409 with the refund on the ledger is `false`.
- * Because a repeat can also answer 200, a caller that must not count someone else's refund passes
- * `readLedgerFirst`: the ledger is read before the call, and a refund already there is returned as
- * `created: false` without calling Buzz.
+ * Refunds one transaction, treating "already refunded" as done: `refundTransactionOnce` in
+ * `@civitai/buzz`, on this app's Buzz client.
  */
-export async function refundTransactionOnce(
+export const refundTransactionOnce = (
   transactionId: string,
   description?: string,
   details?: MixedObject,
   opts?: { readLedgerFirst?: boolean }
-): Promise<{ transactionId: string; created: boolean }> {
-  if (
-    opts?.readLedgerFirst &&
-    (await getTransactionByExternalId(refundExternalTransactionId(transactionId)))
-  )
-    return { transactionId, created: false };
-  try {
-    const result = await refundTransaction(transactionId, description, details);
-    return { ...result, created: true };
-  } catch (error) {
-    if (!(await isConflictWithRefundOnLedger(error, transactionId))) throw error;
-    return { transactionId, created: false };
-  }
-}
+) =>
+  refundTransactionOnceWith(
+    {
+      refund: (id, desc, d) => refundTransaction(id, desc, d),
+      readByExternalId: (externalId) => getTransactionByExternalId(externalId),
+    },
+    transactionId,
+    description,
+    details,
+    opts
+  );
 
-async function isConflictWithRefundOnLedger(error: unknown, transactionId: string) {
-  if (getBuzzApiStatus(error) !== 409) return false;
-  return !!(await getTransactionByExternalId(refundExternalTransactionId(transactionId)));
-}
+const isConflictWithRefundOnLedger = (
+  error: unknown,
+  transactionId: string,
+  read?: BuzzReadOptions
+) =>
+  isConflictOnLedger(error, transactionId, (externalId) =>
+    read ? getTransactionByExternalId(externalId, read) : getTransactionByExternalId(externalId)
+  );
 
 type PrefixLeg = Awaited<ReturnType<typeof getMultiAccountTransactionsByPrefix>>[number];
 
@@ -105,12 +113,13 @@ export async function getPrefixRefundState(
   return state;
 }
 
-async function refundMissingLegs({
-  externalTransactionIdPrefix,
-  description,
-  details,
-}: RefundMultiAccountTransactionInput): Promise<PrefixRefundResult> {
-  const { reversed, missing } = await getPrefixRefundState(externalTransactionIdPrefix);
+async function refundMissingLegs(
+  { externalTransactionIdPrefix, description, details }: RefundMultiAccountTransactionInput,
+  opts?: PrefixRefundOptions
+): Promise<PrefixRefundResult> {
+  const { reversed, missing } = await (opts?.read
+    ? getPrefixRefundState(externalTransactionIdPrefix, opts.read)
+    : getPrefixRefundState(externalTransactionIdPrefix));
   const legCount = reversed.length + missing.length;
   if (legCount === 0)
     throw new Error(
@@ -125,14 +134,16 @@ async function refundMissingLegs({
   const failures: string[] = [];
   for (const leg of missing) {
     try {
-      await refundTransaction(leg.transactionId, description, details);
+      await (opts?.refund
+        ? refundTransaction(leg.transactionId, description, details, opts.refund)
+        : refundTransaction(leg.transactionId, description, details));
       result.refundedLegs++;
       result.refundedAmount += leg.amount;
     } catch (error) {
       let settled: boolean;
       try {
         // Another attempt reversed this leg between the lookup and the refund.
-        settled = await isConflictWithRefundOnLedger(error, leg.transactionId);
+        settled = await isConflictWithRefundOnLedger(error, leg.transactionId, opts?.read);
       } catch (lookupError) {
         failures.push(
           `${leg.transactionId}: ${messageOf(error)}, and its refund lookup failed: ${messageOf(

@@ -23,7 +23,8 @@ export const IMAGE_VIEW_SLUGS = [...IMAGE_REVIEW_SLUGS, 'csam', 'reported', 'app
 export type ImageViewSlug = (typeof IMAGE_VIEW_SLUGS)[number];
 
 const IMAGE_REVIEW_REASONS: Record<AnyImageReviewType, string> = {
-  minor: 'The scan, the prompt, an attached resource or a collection AI review suggested a minor.',
+  minor:
+    'The scan, the prompt, an attached resource or a collection AI review suggested a minor, or the owner flagged it or asked for a review of the flag.',
   poi: 'The scan, the prompt, an attached resource, or a bounty it belongs to or was entered into suggested a real person.',
   tag: 'An applied tag sends images to review.',
   newUser: 'A mature image from a new account.',

@@ -8,6 +8,9 @@
  */
 
 import { z } from 'zod';
+import { targetBaseModels } from '~/shared/generation/gates';
+
+import { safeInternalPath } from '~/utils/url-helpers';
 
 /**
  * WHO sees the message. Multi-select, evaluated as a union; an empty list means
@@ -33,6 +36,43 @@ export type MessageAudience = z.infer<typeof messageAudienceSchema>;
 export const messageKindSchema = z.enum(['pricing', 'maintenance', 'info']);
 export type MessageKind = z.infer<typeof messageKindSchema>;
 
+const LINK_HOSTS = ['civitai.com', 'civitai.red'];
+
+/**
+ * Where a mod-authored link may point: this site (root-relative) or an https page on
+ * civitai.com / civitai.red (subdomains included). The root-relative rule is `safeInternalPath`'s,
+ * so `//host`, `/\host` and `/.//host` stay refused.
+ */
+export function isAllowedMessageLinkUrl(url: string): boolean {
+  if (url.startsWith('/')) return safeInternalPath(url, '') !== '';
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === 'https:' &&
+      !parsed.username &&
+      !parsed.password &&
+      LINK_HOSTS.some((host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export const messageLinkSchema = z.object({
+  url: z
+    .string()
+    .trim()
+    .max(500)
+    .refine(
+      isAllowedMessageLinkUrl,
+      'Use a /path on this site or an https civitai.com / civitai.red URL'
+    ),
+  label: z.string().trim().max(40).optional(),
+});
+export type MessageLink = z.infer<typeof messageLinkSchema>;
+
+export const DEFAULT_MESSAGE_LINK_LABEL = 'Learn more';
+
 export const generatorMessageSchema = z.object({
   id: z.string(),
   /** Mod-facing name, e.g. "MiniMax H3 price change". */
@@ -41,9 +81,13 @@ export const generatorMessageSchema = z.object({
   /** The copy itself. A message without one has nothing to say and is dropped. */
   message: z.string(),
   dismissible: z.boolean(),
+  /** Optional "learn more" anchor after the copy. Absent on messages saved before it existed. */
+  link: messageLinkSchema.optional(),
   /** Empty = every user. */
   audiences: z.array(messageAudienceSchema).default([]),
-  // Empty across all three = every generation, not "no generations".
+  // Empty across all four targets = every generation, not "no generations".
+  baseModels: z.array(z.string()).default([]),
+  /** The older target, read only when `baseModels` is empty (`targetBaseModels`). */
   ecosystems: z.array(z.string()).default([]),
   workflows: z.array(z.string()).default([]),
   modelVersionIds: z.array(z.number().int().positive()).default([]),
@@ -55,7 +99,7 @@ export type GeneratorMessage = z.infer<typeof generatorMessageSchema>;
 export type MessageUserCtx = { isMember: boolean; tier: string };
 
 export type MessageSelection = {
-  ecosystem?: string;
+  baseModel?: string;
   workflow?: string;
   versionIds?: number[];
 };
@@ -91,9 +135,16 @@ export function messageMatchesSelection(
   message: GeneratorMessage,
   selection: MessageSelection
 ): boolean {
-  const { ecosystems, workflows, modelVersionIds } = message;
-  if (!ecosystems.length && !workflows.length && !modelVersionIds.length) return true;
-  if (selection.ecosystem && ecosystems.includes(selection.ecosystem)) return true;
+  const { workflows, modelVersionIds } = message;
+  if (
+    !message.baseModels.length &&
+    !message.ecosystems.length &&
+    !workflows.length &&
+    !modelVersionIds.length
+  )
+    return true;
+  const baseModels = targetBaseModels(message);
+  if (selection.baseModel && baseModels.includes(selection.baseModel)) return true;
   if (selection.workflow && workflows.includes(selection.workflow)) return true;
   return (selection.versionIds ?? []).some((id) => modelVersionIds.includes(id));
 }

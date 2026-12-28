@@ -136,7 +136,7 @@ export function SettingsCard() {
           </Tooltip>
         )}
 
-        {!!assistantToggleableFeatures && (
+        {assistantToggleableFeatures.length > 0 && (
           <>
             <Divider label="Assistant Preferences" />
             <Stack>

@@ -1,9 +1,11 @@
 import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
+import { WITHHELD_RULE_TABLES_SQL } from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { NsfwLevel } from '~/server/common/enums';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Runs `getEntityCoverImage`'s real query against an in-process Postgres: a cover respects the
@@ -349,16 +351,17 @@ beforeAll(async () => {
     ${postModelTablesSql};
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
+  await db.exec(WITHHELD_RULE_TABLES_SQL);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(raw.queryRaw);
 });
 
 type Viewer = (typeof viewers)[keyof typeof viewers];
-const coverOf = async (entityType: string, entityId: number, viewer: Viewer, music = false) => {
+const coverOf = async (entityType: string, entityId: number, viewer: Viewer) => {
   const covers = await getEntityCoverImage({
     entities: [{ entityType, entityId }],
     viewer,
-    music,
   });
   return covers[0]?.id ?? null;
 };
@@ -549,23 +552,11 @@ describe('getEntityCoverImage respects the parent entity visibility', () => {
   );
 
   it.each(Object.keys(viewers) as (keyof typeof viewers)[])(
-    'gives a post no cover from a song held for csam review, for a %s viewer with the music flag',
+    'gives a post no cover from a song held for csam review, and a song cover otherwise, for a %s viewer',
     async (who) => {
-      expect(await coverOf('Post', 3901, viewers[who], true)).toBeNull();
-      expect(await coverOf('Post', 3902, viewers[who], true)).toBe(3912);
-    }
-  );
-
-  it.each([
-    ['anonymous', null],
-    ['stranger', null],
-    ['owner', 3912],
-    ['moderator', 3912],
-  ] as const)(
-    'gives a post a song cover without the music flag only for its owner and moderators: %s',
-    async (who, cover) => {
-      expect(await coverOf('Post', 3902, viewers[who])).toBe(cover);
-      expect(await coverOf('Image', 3912, viewers[who])).toBe(cover);
+      expect(await coverOf('Post', 3901, viewers[who])).toBeNull();
+      expect(await coverOf('Post', 3902, viewers[who])).toBe(3912);
+      expect(await coverOf('Image', 3912, viewers[who])).toBe(3912);
     }
   );
 

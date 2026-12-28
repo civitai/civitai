@@ -1,0 +1,37 @@
+{
+  "description": "both / and \\ separate path segments, and trailing separators are skipped",
+  "input": {
+    "ss_tag_frequency": {
+      "/data/2_other/": {
+        "a": 1
+      },
+      "mixed\\dirs/3_set\\\\": {
+        "a": 1
+      }
+    }
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "2_other",
+        "imageCount": null,
+        "tagCount": 1
+      },
+      {
+        "name": "3_set",
+        "imageCount": null,
+        "tagCount": 1
+      }
+    ],
+    "tags": [
+      {
+        "tag": "a",
+        "count": 2
+      }
+    ],
+    "distinctTags": 1,
+    "truncated": false
+  }
+}

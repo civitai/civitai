@@ -6,15 +6,20 @@ import type * as Caches from '~/server/redis/caches';
 // The moderation limits on the private flow live in the service; the handler's job is to tell it
 // whether the caller is a moderator, and to let its refusal through unchanged.
 
-const { mockPublishPrivateModel, mockGetModel } = vi.hoisted(() => ({
-  mockPublishPrivateModel: vi.fn(),
-  mockGetModel: vi.fn(),
-}));
+const { mockPublishPrivateModel, mockGetModel, mockUpsertModel, mockPrivateModelFromTraining } =
+  vi.hoisted(() => ({
+    mockPublishPrivateModel: vi.fn(),
+    mockGetModel: vi.fn(),
+    mockUpsertModel: vi.fn(),
+    mockPrivateModelFromTraining: vi.fn(),
+  }));
 
 vi.mock('~/server/services/model.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ModelService>()),
   publishPrivateModel: mockPublishPrivateModel,
   getModel: mockGetModel,
+  upsertModel: mockUpsertModel,
+  privateModelFromTraining: mockPrivateModelFromTraining,
 }));
 vi.mock('~/server/redis/caches', async (importOriginal) => ({
   ...(await importOriginal<typeof Caches>()),
@@ -25,7 +30,11 @@ vi.mock('~/server/events', () => ({
 }));
 
 import { TRPCError } from '@trpc/server';
-import { publishPrivateModelHandler } from '~/server/controllers/model.controller';
+import {
+  privateModelFromTrainingHandler,
+  publishPrivateModelHandler,
+  upsertModelHandler,
+} from '~/server/controllers/model.controller';
 
 const MODEL_ID = 42;
 const OWNER_ID = 7;
@@ -65,5 +74,38 @@ describe('publishPrivateModelHandler', () => {
     mockPublishPrivateModel.mockRejectedValue(new TRPCError({ code: 'UNAUTHORIZED' }));
 
     await expect(publish(false)).rejects.toBeInstanceOf(TRPCError);
+  });
+});
+
+describe('an impersonated model save', () => {
+  const MODERATOR_ID = 9;
+  const ctx = {
+    user: { id: OWNER_ID, isModerator: false },
+    impersonatedBy: MODERATOR_ID,
+    track: { modelEvent: vi.fn().mockResolvedValue(undefined), post: vi.fn() },
+  };
+
+  it('upsertModelHandler hands the service the impersonating moderator, for the moderation log', async () => {
+    mockUpsertModel.mockResolvedValue({ id: MODEL_ID, nsfwLevel: 1 });
+
+    await upsertModelHandler({ input: { id: MODEL_ID, name: 'Renamed' }, ctx } as never);
+
+    expect(mockUpsertModel).toHaveBeenCalledWith(
+      expect.objectContaining({ impersonatedBy: MODERATOR_ID, tracker: ctx.track })
+    );
+  });
+
+  it('privateModelFromTrainingHandler hands the service the impersonating moderator and the tracker', async () => {
+    mockPrivateModelFromTraining.mockResolvedValue({ id: MODEL_ID, modelVersions: [] });
+
+    await privateModelFromTrainingHandler({
+      input: { id: MODEL_ID, name: 'Renamed', sfwOnly: true },
+      // A moderator session skips the subscription check, which reads the database.
+      ctx: { ...ctx, user: { id: OWNER_ID, isModerator: true } },
+    } as never);
+
+    expect(mockPrivateModelFromTraining).toHaveBeenCalledWith(
+      expect.objectContaining({ impersonatedBy: MODERATOR_ID, tracker: ctx.track })
+    );
   });
 });

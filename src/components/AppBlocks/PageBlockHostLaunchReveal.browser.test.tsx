@@ -178,6 +178,22 @@ async function driveToReady() {
 const iframeEl = () => page.getByTestId('app-page-iframe').element() as HTMLIFrameElement;
 const overlayEl = () => page.getByTestId('app-page-loading').element() as HTMLElement;
 
+/** Timers only: React's scheduler, rAF and the browser driver stay on real time. */
+const useVirtualClock = () =>
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+
+/**
+ * The veil is held for one LAUNCH_REVEAL_MS fade after BLOCK_READY, on a timer. Step it on the
+ * virtual clock: polling for it in real time raced `vi.waitFor`'s 1s budget on a CI shard.
+ */
+async function finishLaunchReveal() {
+  expect(page.getByTestId('app-page-loading').query()?.getAttribute('data-revealing')).toBe('true');
+  await vi.advanceTimersByTimeAsync(LAUNCH_REVEAL_MS);
+  // Let React commit the unmount the timer scheduled, without spending more virtual time.
+  for (let i = 0; i < 6; i++) await vi.advanceTimersByTimeAsync(0);
+  expect(page.getByTestId('app-page-loading').query()).toBeNull();
+}
+
 beforeEach(() => {
   mocks.reduceMotion = false;
 });
@@ -367,6 +383,7 @@ describe('PageBlockHost launch reveal — branded loading', () => {
 
 describe('PageBlockHost launch reveal — reveal on ready', () => {
   test('the block is hidden while handshaking and REVEALED (with a transition) on BLOCK_READY', async () => {
+    useVirtualClock();
     renderWithProviders(<PageBlockHost {...baseProps} onConsentGranted={vi.fn()} />);
 
     await expect.element(page.getByTestId('app-page-loading')).toBeInTheDocument();
@@ -391,25 +408,19 @@ describe('PageBlockHost launch reveal — reveal on ready', () => {
     expect(after.style.transition).toContain('opacity');
 
     // …and the launch veil finishes its fade and unmounts (it can never linger).
-    await vi.waitFor(() => {
-      expect(page.getByTestId('app-page-loading').query()).toBeNull();
-    });
+    await finishLaunchReveal();
   });
 
   test('while fading out, the veil is hidden from the a11y tree (no stale "loading" announcement)', async () => {
+    useVirtualClock();
     renderWithProviders(<PageBlockHost {...baseProps} onConsentGranted={vi.fn()} />);
     await driveToReady();
-    // The veil may already be unmounted (fast machine) — either way it must NOT
-    // still be announcing itself as a busy live region.
-    const el = page.getByTestId('app-page-loading').query();
-    if (el) {
-      expect(el.getAttribute('aria-hidden')).toBe('true');
-      expect(el.getAttribute('role')).toBeNull();
-      expect((el as HTMLElement).style.opacity).toBe('0');
-    }
-    await vi.waitFor(() => {
-      expect(page.getByTestId('app-page-loading').query()).toBeNull();
-    });
+    // Mid-fade: it must NOT still be announcing itself as a busy live region.
+    const el = overlayEl();
+    expect(el.getAttribute('aria-hidden')).toBe('true');
+    expect(el.getAttribute('role')).toBeNull();
+    expect(el.style.opacity).toBe('0');
+    await finishLaunchReveal();
   });
 });
 

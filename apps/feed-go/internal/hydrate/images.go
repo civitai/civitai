@@ -310,15 +310,34 @@ func (s *Sources) Reactions(ctx context.Context, imageIDs []int, viewerID int) (
 	return out, nil
 }
 
-// VisibleModel3DIDs is getVisibleModel3DIds: a linked Model3D id stays only when the viewer may see it
-// (moderator, owner, or published and not deleted — model3d.visibility.ts).
+// model3dServableSQL is canServeModel3DById (model3d.service.ts) for a non-moderator $2 (0 signed out):
+// the owner's own, or published, not deleted, not at the Blocked level, no ToS violation, not
+// Private and an owner neither banned nor deleted; a POI model only to its owner.
+const model3dServableSQL = `SELECT m.id FROM "Model3D" m
+WHERE m.id = ANY($1::int[])
+  AND (
+    ($2 <> 0 AND m."userId" = $2)
+    OR (
+      m.status = 'Published' AND m."deletedAt" IS NULL AND m."nsfwLevel" <> 32
+      AND NOT m."tosViolation" AND m.availability <> 'Private'
+      AND EXISTS (SELECT 1 FROM "User" u WHERE u.id = m."userId" AND u."bannedAt" IS NULL AND u."deletedAt" IS NULL)
+    )
+  )
+  AND (NOT m.poi OR ($2 <> 0 AND m."userId" = $2))`
+
+// VisibleModel3DIDs is getVisibleModel3DIds: a linked Model3D id stays only where the by-id reads
+// would answer the viewer. A moderator keeps every id that exists.
 func (s *Sources) VisibleModel3DIDs(ctx context.Context, ids []int, viewerID int, isModerator bool) (map[int]bool, error) {
 	out := map[int]bool{}
 	ids = Unique(ids)
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := s.Replica.Query(ctx, `SELECT id, "userId", status, "deletedAt" FROM "Model3D" WHERE id = ANY($1::int[])`, ids)
+	query, args := model3dServableSQL, []any{ids, viewerID}
+	if isModerator {
+		query, args = `SELECT id FROM "Model3D" WHERE id = ANY($1::int[])`, []any{ids}
+	}
+	rows, err := s.Replica.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -328,11 +347,7 @@ func (s *Sources) VisibleModel3DIDs(ctx context.Context, ids []int, viewerID int
 	}
 	for _, m := range maps {
 		id, _ := Int(m["id"])
-		owner, _ := Int(m["userId"])
-		status, _ := m["status"].(string)
-		if isModerator || (viewerID != 0 && owner == viewerID) || (status == "Published" && m["deletedAt"] == nil) {
-			out[id] = true
-		}
+		out[id] = true
 	}
 	return out, nil
 }

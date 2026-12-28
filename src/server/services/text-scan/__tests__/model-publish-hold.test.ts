@@ -73,7 +73,6 @@ vi.mock('~/server/services/image.service', () => ({
 vi.mock('~/server/services/model-file.service', () => ({ getFilesForModelVersionCache: {} }));
 vi.mock('~/server/services/model-version.service', () => ({
   bustMvCache: vi.fn(),
-  bustPublicModelResponseCache: vi.fn(),
   createModelVersionPostFromTraining: vi.fn(),
   publishModelVersionsWithEarlyAccess: vi.fn(),
 }));
@@ -201,7 +200,7 @@ describe('publishModelById — Model rules literal hold', () => {
 
     expect(mockTx.model.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: MODEL_ID, status: { notIn: ['UnpublishedViolation', 'Deleted'] } },
+        where: { id: MODEL_ID, status: { notIn: ['Deleted', 'UnpublishedViolation'] } },
       })
     );
   });

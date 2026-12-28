@@ -6,7 +6,6 @@ import {
   imageNotRestrictedWhere,
   imageRestrictedSql,
   isImageNotRestricted,
-  type RestrictableImage,
 } from '~/server/common/image-visibility';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
 import { NsfwLevel } from '~/server/common/enums';
@@ -81,7 +80,9 @@ describe('isImageNotRestricted', () => {
     }>(`SELECT * FROM "Image" ORDER BY id`);
     // The column is NOT NULL in production; the NULL rows here deliberately pin the twin's fail-closed arm.
     const shown = rows
-      .filter((row) => isImageNotRestricted(row as RestrictableImage, viewerId))
+      .filter((row) =>
+        isImageNotRestricted(row as Parameters<typeof isImageNotRestricted>[0], viewerId)
+      )
       .map((row) => row.id);
     expect(shown).toEqual(await ids(imageNotRestrictedSql({ viewerId })));
   });

@@ -20,7 +20,7 @@ import type { SessionUser } from '~/types/session';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 
 /**
- * Each `ssrSignedInSkipPrefetch*` flag changes what its page server-renders for whoever has it, so
+ * Each flag below changes what its page server-renders for whoever has it, so
  * each ships dark for everyone, moderators included, and only its own Flipt rollout turns it on.
  */
 const FLAGS = [
@@ -28,6 +28,10 @@ const FLAGS = [
   ['ssrSignedInSkipPrefetchImages', 'ssr-signed-in-skip-prefetch-images'],
   ['ssrSignedInSkipPrefetchPosts', 'ssr-signed-in-skip-prefetch-posts'],
   ['ssrSignedInSkipPrefetchUser', 'ssr-signed-in-skip-prefetch-user'],
+  // The model page shell's first carousel picture (`ssrSignedInSkipPrefetch`'s `skip` arm only).
+  ['ssrModelShellHero', 'ssr-model-shell-hero'],
+  // A bare `/models/[id]` URL renders in place instead of redirecting to its slug.
+  ['modelBareUrlInPlace', 'model-bare-url-in-place'],
 ] as const;
 
 describe.each(FLAGS.map(([flag, key], i) => ({ flag, key, i })))(

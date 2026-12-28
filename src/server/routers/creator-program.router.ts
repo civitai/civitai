@@ -15,7 +15,11 @@ import {
   joinCreatorsProgram,
   withdrawCash,
 } from '~/server/services/creator-program.service';
-import { protectedProcedure, router } from '~/server/trpc';
+import {
+  protectedProcedure,
+  router,
+  refuseImpersonatedMoney,
+} from '~/server/trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 export const creatorProgramRouter = router({
@@ -23,6 +27,7 @@ export const creatorProgramRouter = router({
     .meta({ requiredScope: TokenScope.UserRead })
     .query(({ ctx }) => getCreatorRequirements(ctx.user.id)),
   joinCreatorsProgram: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.UserWrite })
     .mutation(({ ctx }) => {
       return joinCreatorsProgram(ctx.user.id);
@@ -42,17 +47,20 @@ export const creatorProgramRouter = router({
     .query(({ ctx }) => getWithdrawalHistory(ctx.user.id)),
 
   bankBuzz: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full, blockApiKeys: true })
     .input(bankBuzzSchema)
     .mutation(({ ctx, input }) => {
       return bankBuzz(ctx.user.id, input.amount, input.accountType, input.idempotencyKey);
     }),
   extractBuzz: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full, blockApiKeys: true })
     .mutation(({ ctx }) => {
       return extractBuzz(ctx.user.id);
     }),
   withdrawCash: protectedProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.Full, blockApiKeys: true })
     .input(withdrawCashSchema)
     .mutation(({ ctx, input }) => {

@@ -13,6 +13,7 @@ import {
 } from '~/components/Crucible/crucible-create-form';
 import {
   CrucibleUpsertWizard,
+  type CrucibleCreateLimits,
   useCrucibleWizardForm,
 } from '~/components/Crucible/CrucibleUpsertWizard';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -21,6 +22,7 @@ import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { getLoginLink } from '~/utils/login-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
+import type { RouterOutput } from '~/types/router';
 
 export const getServerSideProps = createServerSideProps({
   useSession: true,
@@ -37,6 +39,21 @@ export const getServerSideProps = createServerSideProps({
     if (session.user?.muted) return { notFound: true };
   },
 });
+
+type CreateEligibility = RouterOutput['crucible']['getCreateEligibility'];
+
+/** The limits the wizard states, from the requirements the server resolved. */
+function createLimitsOf(
+  eligibility: CreateEligibility | undefined
+): CrucibleCreateLimits | undefined {
+  const daily = eligibility?.requirements.find((r) => r.key === 'dailyLimit');
+  if (!daily || daily.key !== 'dailyLimit') return undefined;
+  const active = eligibility?.requirements.find((r) => r.key === 'activeLimit');
+  return {
+    dailyLimit: daily.limit,
+    activeLimitsByTier: active?.key === 'activeLimit' ? active.limitsByTier : undefined,
+  };
+}
 
 export default function CrucibleCreate() {
   const router = useRouter();
@@ -106,6 +123,7 @@ export default function CrucibleCreate() {
         form={form}
         loading={createCrucibleMutation.isPending || createCrucibleMutation.isSuccess}
         onSubmit={handleSubmit}
+        createLimits={createLimitsOf(createEligibility)}
       />
     </Container>
   );

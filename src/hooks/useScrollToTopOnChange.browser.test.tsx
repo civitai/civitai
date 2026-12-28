@@ -6,7 +6,7 @@ import { useScrollToTopOnChange } from '~/hooks/useScrollToTopOnChange';
 import { renderWithProviders } from '../../test/component-setup';
 
 // A new image search swapped its results in place, leaving the viewer far below the best match
-// (tester report, fxlhx6vrqavz). Browser mode because the assertions are real scroll positions.
+// (tester report). Browser mode because the assertions are real scroll positions.
 
 function Results({ searchKey, pages }: { searchKey: string | undefined; pages: number }) {
   useScrollToTopOnChange(searchKey);

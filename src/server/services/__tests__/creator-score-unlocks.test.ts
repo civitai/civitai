@@ -195,6 +195,11 @@ describe('creator score unlock registry', () => {
         },
         recentCount: 0,
         activeCount: 0,
+        limits: {
+          dailyLimit: 5,
+          activeLimit: 1,
+          activeLimitsByTier: { free: 1, founder: 2, bronze: 2, silver: 3, gold: 5 },
+        },
       }).requirements.find((r) => r.key === 'score')?.met;
     expect(scoreMet(minScore - 1)).toBe(false);
     expect(scoreMet(minScore)).toBe(true);

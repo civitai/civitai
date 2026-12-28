@@ -49,7 +49,13 @@ export function HatArt({
       <EdgeMedia
         src={url}
         width={width}
-        className={clsx('drop-shadow-[0_6px_10px_rgba(0,0,0,0.35)]', box ? 'absolute' : 'w-3/5')}
+        className={clsx(
+          'drop-shadow-[0_6px_10px_rgba(0,0,0,0.35)]',
+          box
+            ? 'absolute'
+            : // 60% wide as ever, but capped in height: tall art can no longer grow the square.
+              'absolute inset-0 m-auto w-3/5 max-h-[80%] object-contain'
+        )}
         style={
           box
             ? {

@@ -22,6 +22,8 @@ import { cloneElement, useMemo, useState } from 'react';
 import { IconBadge } from '~/components/IconBadge/IconBadge';
 import { ThumbsUpIcon } from '~/components/ThumbsIcon/ThumbsIcon';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { GenerationDataSignIn } from '~/components/Image/DetailV2/GenerationDataSignIn';
+import { useGenerationDataSignInRequired } from '~/hooks/useGenerationDataSignInRequired';
 import { useEngagedModelsMembership } from '~/hooks/useEngagedModelMembership';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { abbreviateNumber } from '~/utils/number-helpers';
@@ -42,9 +44,10 @@ export function ImageResources({ imageId }: { imageId: number }) {
     defaultValue: false,
   });
 
+  const signInRequired = useGenerationDataSignInRequired();
   const { data, isLoading } = trpc.image.getResources.useQuery(
     { id: imageId },
-    { trpc: { context: { skipBatch: true } } }
+    { enabled: !signInRequired, trpc: { context: { skipBatch: true } } }
   );
 
   // PR2: per-visible-set membership for just the resources shown on this image.
@@ -126,6 +129,8 @@ export function ImageResources({ imageId }: { imageId: number }) {
         ),
     });
   };
+
+  if (signInRequired) return <GenerationDataSignIn />;
 
   return (
     <Stack gap={4}>

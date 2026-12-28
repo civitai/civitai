@@ -35,6 +35,13 @@ const { mockRunModelSearch, mockResolveModelSearchIds, mockCheckRateLimit } = vi
 
 const claimsBox: { claims: BlockTokenClaims | undefined } = { claims: undefined };
 
+// As in production: civitai.red is both the blue and the red domain.
+vi.hoisted(() => {
+  vi.stubEnv('SERVER_DOMAIN_GREEN', 'civitai.com');
+  vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.red');
+  vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
+});
+
 vi.mock('~/server/services/model-search.service', () => ({
   runModelSearch: mockRunModelSearch,
   resolveModelSearchIds: mockResolveModelSearchIds,
@@ -78,7 +85,8 @@ vi.mock('~/server/utils/pagination-helpers', () => ({
  * DOMAIN clamp reads the domain alone; the viewer-level cases set it.
  */
 function fakeClaims(over: Partial<BlockTokenClaims>): BlockTokenClaims {
-  const viewer = 'viewerBrowsingLevel' in over ? {} : { viewerBrowsingLevel: over.maxBrowsingLevel };
+  const viewer =
+    'viewerBrowsingLevel' in over ? {} : { viewerBrowsingLevel: over.maxBrowsingLevel };
   return {
     iss: 'civitai',
     aud: 'civitai-app-block',
@@ -116,14 +124,18 @@ function fakeRes() {
   return res as NextApiResponse & { statusCode?: number; body?: any; headers: any };
 }
 
-async function invoke(method: 'GET' | 'POST' | 'DELETE', body?: unknown) {
+async function invoke(
+  method: 'GET' | 'POST' | 'DELETE',
+  body?: unknown,
+  headers: Record<string, string> = {}
+) {
   const mod = await import('~/pages/api/v1/blocks/tools');
   const handler = mod.default as (req: NextApiRequest, res: NextApiResponse) => Promise<void>;
   const req = {
     method,
     query: {},
     body,
-    headers: {},
+    headers,
     url: '/api/v1/blocks/tools',
   } as unknown as NextApiRequest;
   const res = fakeRes();
@@ -248,7 +260,10 @@ describe('🔴 /api/v1/blocks/tools — the maturity clamp is applied IN THIS HA
   });
 
   it('🔴 RED domain + a PG-only viewer → the tool searches at PG, SFW-only', async () => {
-    claimsBox.claims = fakeClaims({ maxBrowsingLevel: allBrowsingLevelsFlag, viewerBrowsingLevel: 1 });
+    claimsBox.claims = fakeClaims({
+      maxBrowsingLevel: allBrowsingLevelsFlag,
+      viewerBrowsingLevel: 1,
+    });
     const res = await invoke('POST', { name: 'search_models', arguments: { query: 'x' } });
     const [, ctx] = mockRunModelSearch.mock.calls[0];
     expect(ctx.browsingLevel).toBe(1);
@@ -894,5 +909,30 @@ describe('🔴 /api/v1/blocks/tools — the fail-open filters stay OUT', () => {
       arguments: { baseModels: ['Pony'], supportsGeneration: true, sort: 'Most Liked' },
     });
     expect(res.statusCode).toBe(200);
+  });
+});
+
+// As on blocks/models: a token held to SFW names files under the .com face, whatever the host.
+describe('/api/v1/blocks/tools — file-name face follows the clamp', () => {
+  const red = { host: 'civitai.red' };
+  const search = { name: 'search_models', arguments: { query: 'x' } };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    regionBox.restricted = false;
+    mockRunModelSearch.mockResolvedValue({ items: [], nextCursor: undefined });
+    mockResolveModelSearchIds.mockResolvedValue({ searchIds: [], nextCursor: undefined });
+    mockCheckRateLimit.mockResolvedValue({ allowed: true });
+  });
+
+  it('an SFW-ceiling token on a .red host, unrestricted region, names files under the .com face', async () => {
+    claimsBox.claims = fakeClaims({ maxBrowsingLevel: sfwBrowsingLevelsFlag, domain: 'red' });
+    await invoke('POST', search, red);
+    expect(mockRunModelSearch.mock.calls[0][1].fileShowSfwFace).toBe(true);
+  });
+
+  it('an unclamped token on a .red host names files as the download does (stored face)', async () => {
+    claimsBox.claims = fakeClaims({ maxBrowsingLevel: allBrowsingLevelsFlag, domain: 'red' });
+    await invoke('POST', search, red);
+    expect(mockRunModelSearch.mock.calls[0][1].fileShowSfwFace).toBe(false);
   });
 });

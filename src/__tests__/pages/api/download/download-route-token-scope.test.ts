@@ -6,7 +6,7 @@ import {
   PostgresQueryCompiler,
   type DatabaseConnection,
 } from 'kysely';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
 import { TokenScope, TokenScopePresets } from '~/shared/constants/token-scope.constants';
 
@@ -65,6 +65,13 @@ vi.mock('~/server/services/file.service', () => ({
   getFileForModelVersion: mockGetFileForModelVersion,
   getDownloadFilename: () => 'file.safetensors',
 }));
+// The restriction list and the hosts are read from the environment at import; ZZ is restricted, US is not.
+const region = vi.hoisted(() => {
+  vi.stubEnv('REGION_RESTRICTION_CONFIG', 'ZZ:2000-01-01');
+  vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.com');
+  vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
+  return { restricted: false, host: undefined as string | undefined };
+});
 vi.mock('~/server/services/user.service', () => ({
   bustUserDownloadsCache: vi.fn().mockResolvedValue(undefined),
 }));
@@ -154,6 +161,8 @@ async function download(route: (typeof ROUTES)[number], caller: Caller | null) {
     query: { ...query, ...(queryToken ? { token: 'the-key' } : {}) },
     headers: {
       'user-agent': 'python-requests/2.31',
+      'cf-ipcountry': region.restricted ? 'ZZ' : 'US',
+      ...(region.host ? { host: region.host } : {}),
       ...(caller?.context && !queryToken ? { authorization: 'Bearer the-key' } : {}),
     },
     socket: { remoteAddress: '203.0.113.7' },
@@ -271,6 +280,32 @@ describe.each(ROUTES)('%s under enforce', (...route) => {
       'https://storage.example/draft'
     );
   });
+});
+
+// The file is named by the .com face for a caller in a restricted region or on a civitai.com host
+// (`downloadNameShowsSfwFace`), which API v1 also uses to name the files it lists.
+describe.each(ROUTES)('%s names the file by the API face', (...route) => {
+  afterEach(() => {
+    region.restricted = false;
+    region.host = undefined;
+  });
+
+  it.each([
+    ['unrestricted', 'red', false],
+    ['restricted', 'red', true],
+    ['unrestricted', 'com', true],
+    ['restricted', 'com', true],
+  ] as const)(
+    'a caller in a %s region on the %s host gets showSfwFace %s',
+    async (where, site, expected) => {
+      region.restricted = where === 'restricted';
+      region.host = site === 'red' ? 'civitai.red' : 'civitai.com';
+      await download(route, { user: { id: OWNER_ID } });
+      expect(mockGetFileForModelVersion).toHaveBeenCalledWith(
+        expect.objectContaining({ showSfwFace: expected })
+      );
+    }
+  );
 });
 
 describe.each(ROUTES)('%s, a moderator', (...route) => {

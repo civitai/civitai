@@ -53,11 +53,19 @@ vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOri
 }));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 
-const { submitVersion } = await import('~/server/services/blocks/publish-request.service');
+const { submitVersion, appOwnedByAnotherUser, OWNER_ONLY_NEW_APP } = await import(
+  '~/server/services/blocks/publish-request.service'
+);
 const { GithubActionsOidcRefusal } = await import(
   '~/server/services/blocks/github-actions-oidc.service'
 );
+const {
+  AppBlocksAuthorCredentialRefusal,
+  ACTIONS_SUBMIT_REPOSITORY_MISMATCH,
+  ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED,
+} = await import('~/server/auth/full-user-credential');
 
 const SLUG = 'tide-chart-oidc-7e21';
 const VERSION = '2.3.4';
@@ -190,5 +198,192 @@ describe('submitVersion — GitHub Actions OIDC token', () => {
     });
     expect(result.publishRequestId).toMatch(/^pubreq_/);
     expect(result.actionsRunSourceRecorded).toBe(false);
+  });
+});
+
+/** A personal (`User`) API key, as the v1 submit route passes it for a submit from GitHub Actions. */
+const PERSONAL_KEY = {
+  user: { id: SUBMITTER_ID, isModerator: false },
+  apiKeyId: 5120,
+  apiKeyType: 'User' as const,
+  subject: { type: 'apiKey' as const, id: 5120 },
+  tokenScope: TokenScope.Full,
+};
+const EXISTING_APP = {
+  id: 'ab_tide_chart_04',
+  appId: 'app_tide_chart_04',
+  trustTier: 'unverified',
+  app: { userId: SUBMITTER_ID, allowedOrigins: [] },
+};
+
+/**
+ * The app's linked repository as the raw link read (`app_blocks.actions_repository_*`) returns it;
+ * every other raw read answers empty.
+ */
+function linkRowIs(row: { repositoryId: string; repositoryOwnerId: string } | null) {
+  dbMock.dbRead.$queryRaw.mockImplementation((async (strings: TemplateStringsArray) =>
+    strings.join('?').includes('"actions_repository_id" AS "repositoryId"') && row
+      ? [
+          {
+            ...row,
+            repository: 'tidal-labs/tide-chart',
+            linkedByUserId: SUBMITTER_ID,
+            linkedAt: null,
+          },
+        ]
+      : []) as never);
+}
+
+describe('submitVersion — a personal API key from GitHub Actions (actionsSubmitCredential)', () => {
+  beforeEach(() => {
+    dbMock.dbRead.appBlock.findFirst.mockResolvedValue(EXISTING_APP);
+    // The submitter owns the app (`mayShipAppVersion` → `resolveAppAccess`).
+    dbMock.dbRead.appBlock.findUnique.mockResolvedValue({
+      id: EXISTING_APP.id,
+      app: { userId: SUBMITTER_ID },
+      appListing: null,
+    });
+  });
+
+  it('a verified run from the linked repository: allowed, stored, and the first-submit pin is not consulted', async () => {
+    linkRowIs({ repositoryId: SOURCE.repositoryId, repositoryOwnerId: SOURCE.repositoryOwnerId });
+    const result = await submitVersion({
+      bundleBuffer: await bundle(),
+      submittedByUserId: SUBMITTER_ID,
+      submitterIsModerator: false,
+      githubOidcToken: TOKEN,
+      actionsSubmitCredential: PERSONAL_KEY,
+    });
+    expect(m.verify).toHaveBeenCalledTimes(1);
+    expect(result.publishRequestId).toMatch(/^pubreq_/);
+    expect(m.write).toHaveBeenCalledWith(expect.anything(), result.publishRequestId, SOURCE);
+    expect(m.pin).not.toHaveBeenCalled();
+  });
+
+  it('a verified run from another repository: refused, nothing uploaded, created or recorded', async () => {
+    linkRowIs({ repositoryId: '845120999', repositoryOwnerId: SOURCE.repositoryOwnerId });
+    await expect(
+      submitVersion({
+        bundleBuffer: await bundle(),
+        submittedByUserId: SUBMITTER_ID,
+        submitterIsModerator: false,
+        githubOidcToken: TOKEN,
+        actionsSubmitCredential: PERSONAL_KEY,
+      })
+    ).rejects.toEqual(new AppBlocksAuthorCredentialRefusal(ACTIONS_SUBMIT_REPOSITORY_MISMATCH));
+    expect(m.putObject).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    expect(m.write).not.toHaveBeenCalled();
+  });
+
+  it('no linked repository: refused before any side effect', async () => {
+    linkRowIs(null);
+    await expect(
+      submitVersion({
+        bundleBuffer: await bundle(),
+        submittedByUserId: SUBMITTER_ID,
+        submitterIsModerator: false,
+        githubOidcToken: TOKEN,
+        actionsSubmitCredential: PERSONAL_KEY,
+      })
+    ).rejects.toEqual(new AppBlocksAuthorCredentialRefusal(ACTIONS_SUBMIT_REPOSITORY_NOT_LINKED));
+    expect(m.putObject).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('no token: refused before anything is read, verified or uploaded', async () => {
+    await expect(
+      submitVersion({
+        bundleBuffer: await bundle(),
+        submittedByUserId: SUBMITTER_ID,
+        submitterIsModerator: false,
+        actionsSubmitCredential: PERSONAL_KEY,
+      })
+    ).rejects.toBeInstanceOf(AppBlocksAuthorCredentialRefusal);
+    expect(m.verify).not.toHaveBeenCalled();
+    expect(dbMock.dbRead.appBlock.findFirst).not.toHaveBeenCalled();
+    expect(m.putObject).not.toHaveBeenCalled();
+  });
+
+  it('without actionsSubmitCredential (a session or `civitai login`): the pin, never the link', async () => {
+    linkRowIs(null);
+    await submitVersion({
+      bundleBuffer: await bundle(),
+      submittedByUserId: SUBMITTER_ID,
+      submitterIsModerator: false,
+      githubOidcToken: TOKEN,
+    });
+    expect(m.pin).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('submitVersion — ownerOnly (a staff account acted as by a moderator)', () => {
+  const OWNER_ID = 4410;
+  const editorOfExistingApp = () => {
+    dbMock.dbRead.appBlock.findFirst.mockResolvedValue({
+      ...EXISTING_APP,
+      app: { userId: OWNER_ID, allowedOrigins: [] },
+    });
+    dbMock.dbRead.appBlock.findUnique.mockResolvedValue({
+      id: EXISTING_APP.id,
+      app: { userId: OWNER_ID },
+      appListing: { id: 'al_tide_chart_04' },
+    } as never);
+    dbMock.dbRead.appCollaborator.findFirst.mockResolvedValue({ userId: SUBMITTER_ID } as never);
+  };
+
+  it('an accepted editor is refused, and nothing is uploaded', async () => {
+    editorOfExistingApp();
+    await expect(
+      submitVersion({
+        bundleBuffer: await bundle(),
+        submittedByUserId: SUBMITTER_ID,
+        submitterIsModerator: false,
+        ownerOnly: true,
+      })
+    ).rejects.toThrow(appOwnedByAnotherUser(SLUG));
+    expect(m.putObject).not.toHaveBeenCalled();
+  });
+
+  it('the owner may submit under ownerOnly', async () => {
+    editorOfExistingApp();
+    const result = await submitVersion({
+      bundleBuffer: await bundle(),
+      submittedByUserId: OWNER_ID,
+      submitterIsModerator: false,
+      ownerOnly: true,
+    });
+    expect(result.publishRequestId).toMatch(/^pubreq_/);
+  });
+
+  it('a new slug is refused under ownerOnly, and nothing is uploaded', async () => {
+    await expect(
+      submitVersion({
+        bundleBuffer: await bundle(),
+        submittedByUserId: OWNER_ID,
+        submitterIsModerator: false,
+        ownerOnly: true,
+      })
+    ).rejects.toThrow(OWNER_ONLY_NEW_APP);
+    expect(m.putObject).not.toHaveBeenCalled();
+  });
+
+  it('control: the same new slug without ownerOnly is queued', async () => {
+    const result = await submitVersion({
+      bundleBuffer: await bundle(),
+      submittedByUserId: OWNER_ID,
+      submitterIsModerator: false,
+    });
+    expect(result.publishRequestId).toMatch(/^pubreq_/);
+  });
+
+  it('the same editor without ownerOnly may submit', async () => {
+    editorOfExistingApp();
+    const result = await submitVersion({
+      bundleBuffer: await bundle(),
+      submittedByUserId: SUBMITTER_ID,
+      submitterIsModerator: false,
+    });
+    expect(result.publishRequestId).toMatch(/^pubreq_/);
   });
 });

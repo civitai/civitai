@@ -13,6 +13,7 @@ import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { OpenInViewerLink } from '~/components/CardTemplates/OpenInViewerLink';
+import { guardLabelFor, SongCardArt } from '~/components/Cards/SongCardArt';
 import type { VideoMetadata } from '~/server/schema/media.schema';
 import type { ContentDecorationCosmetic } from '~/server/selectors/cosmetic.selector';
 import type { MediaType } from '~/shared/utils/prisma/enums';
@@ -85,6 +86,8 @@ export type AspectRatioImageCardProps<T extends DialogKey> = {
    * centered "This image is rated X" overlay rendered by ImageGuard2.
    */
   alwaysVisibleBadge?: boolean;
+  /** Thumbnail use: no corner level/flag badge, which would cover a small tile. Blurring still applies. */
+  hideLevelBadge?: boolean;
   /** Accessible fallback alt text when the image itself has no name (e.g. the card's title). */
   alt?: string;
   /**
@@ -96,6 +99,12 @@ export type AspectRatioImageCardProps<T extends DialogKey> = {
   impression?: ImpressionTarget;
   /** Safe videos play in place on click, with sound; a corner link opens `routedDialog` when given. */
   playInPlace?: boolean;
+  /**
+   * On screen at first paint (the first row of a feed that opts in). The media mounts and shows
+   * without waiting for the visibility observer, and loads ahead of the rest. See `EdgeMedia`'s
+   * `priority`.
+   */
+  priority?: boolean;
 } & ContentTypeProps;
 
 const IMAGE_CARD_WIDTH = 450;
@@ -121,10 +130,12 @@ export function AspectRatioImageCard<T extends DialogKey>({
   isRemix,
   explain,
   alwaysVisibleBadge,
+  hideLevelBadge,
   alt,
   impression,
   mediaWidth = IMAGE_CARD_WIDTH,
   playInPlace,
+  priority,
 }: AspectRatioImageCardProps<T>) {
   const features = useFeatureFlags();
   const playsInPlace = !!playInPlace && image?.type === 'video';
@@ -152,8 +163,10 @@ export function AspectRatioImageCard<T extends DialogKey>({
       eventDecorationOn={eventDecorationOn}
       className={className}
       impressions={impressions}
+      priority={priority}
       render={({ inView }) => {
-        if (!inView) return null;
+        // Priority cards mount media at once instead of waiting for the visibility observer.
+        if (!inView && !priority) return null;
 
         if (!image) {
           return (
@@ -196,13 +209,46 @@ export function AspectRatioImageCard<T extends DialogKey>({
             connectType={contentType as any}
             image={image}
             explain={explain}
+            explainLabel={guardLabelFor(image.type)}
           >
             {(safe) => {
               // Never for blurred media: that keeps its link, as on every other card.
               const inPlace = safe && playsInPlace;
-              const media = !safe ? (
-                image.hash ? (
-                  <MediaHash {...image} />
+              const media =
+                image.type === 'audio' ? (
+                  <SongCardArt
+                    songId={image.id}
+                    showCover={safe}
+                    // SongArt requests twice its width.
+                    width={mediaWidth / 2}
+                    iconSize={48}
+                    className="size-full"
+                    gradient
+                  />
+                ) : !safe ? (
+                  image.hash ? (
+                    <MediaHash {...image} />
+                  ) : (
+                    <EdgeMedia2
+                      metadata={image.metadata as MixedObject}
+                      src={image.url}
+                      name={image.name ?? image.id.toString()}
+                      alt={image.name ?? alt ?? undefined}
+                      type={image.type}
+                      imageId={image.id}
+                      thumbnailUrl={image.thumbnailUrl}
+                      placeholder="empty"
+                      className={clsx(styles.image, styles.blurred, {
+                        [styles.top]: originalAspectRatio < 1,
+                      })}
+                      wrapperProps={{ className: 'flex-1 h-full' }}
+                      width={mediaWidth}
+                      hiDpi={features.hiDpiPreviews}
+                      sourceWidth={image.width}
+                      contain
+                      priority={priority}
+                    />
+                  )
                 ) : (
                   <EdgeMedia2
                     metadata={image.metadata as MixedObject}
@@ -213,45 +259,26 @@ export function AspectRatioImageCard<T extends DialogKey>({
                     imageId={image.id}
                     thumbnailUrl={image.thumbnailUrl}
                     placeholder="empty"
-                    className={clsx(styles.image, styles.blurred, {
+                    className={clsx(styles.image, {
                       [styles.top]: originalAspectRatio < 1,
                     })}
                     wrapperProps={{ className: 'flex-1 h-full' }}
-                    width={mediaWidth}
+                    width={originalAspectRatio > 1 ? mediaWidth * originalAspectRatio : mediaWidth}
                     hiDpi={features.hiDpiPreviews}
                     sourceWidth={image.width}
+                    skip={
+                      image.type === 'video'
+                        ? getSkipValue({
+                            type: image.type,
+                            metadata: image.metadata as VideoMetadata,
+                          })
+                        : undefined
+                    }
                     contain
+                    priority={priority}
+                    videoProps={inPlace ? { tapToPlay: true, keepPlaying: true } : undefined}
                   />
-                )
-              ) : (
-                <EdgeMedia2
-                  metadata={image.metadata as MixedObject}
-                  src={image.url}
-                  name={image.name ?? image.id.toString()}
-                  alt={image.name ?? alt ?? undefined}
-                  type={image.type}
-                  imageId={image.id}
-                  thumbnailUrl={image.thumbnailUrl}
-                  placeholder="empty"
-                  className={clsx(styles.image, {
-                    [styles.top]: originalAspectRatio < 1,
-                  })}
-                  wrapperProps={{ className: 'flex-1 h-full' }}
-                  width={originalAspectRatio > 1 ? mediaWidth * originalAspectRatio : mediaWidth}
-                  hiDpi={features.hiDpiPreviews}
-                  sourceWidth={image.width}
-                  skip={
-                    image.type === 'video'
-                      ? getSkipValue({
-                          type: image.type,
-                          metadata: image.metadata as VideoMetadata,
-                        })
-                      : undefined
-                  }
-                  contain
-                  videoProps={inPlace ? { tapToPlay: true, keepPlaying: true } : undefined}
-                />
-              );
+                );
 
               return (
                 <>
@@ -274,10 +301,12 @@ export function AspectRatioImageCard<T extends DialogKey>({
                   )}
                   {overlay && (typeof overlay === 'function' ? overlay({ safe }) : overlay)}
                   <div className={cardStyles.header}>
-                    <ImageGuard2.BlurToggle
-                      className={cardStyles.chip}
-                      alwaysVisible={alwaysVisibleBadge}
-                    />
+                    {!hideLevelBadge && (
+                      <ImageGuard2.BlurToggle
+                        className={cardStyles.chip}
+                        alwaysVisible={alwaysVisibleBadge}
+                      />
+                    )}
                     {inPlace && routedDialog && <OpenInViewerLink routedDialog={routedDialog} />}
                     {typeof header === 'function' ? header({ safe }) : header}
                   </div>

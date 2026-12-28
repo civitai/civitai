@@ -1,81 +1,73 @@
-import { ecosystemByKey, getEcosystemDefaults } from '~/shared/constants/basemodel.constants';
+import { getSurfaceKeyFor, isModelLocked } from '@civitai/shared/basemodel2';
 import { DRAFT_WORKFLOW } from '~/shared/constants/generation.constants';
-import { getWorkflowsForEcosystem, isWorkflowAvailable } from '~/shared/generation/config';
-import { ecosystemKeyForBaseModel } from './checkpoint';
+import {
+  getDefaultBaseModelForWorkflow,
+  getWorkflowsFor,
+  isWorkflowAvailableFor,
+} from '~/shared/generation/config/workflow-availability';
+import { normalizeSelection } from './base-model';
 import { booguVersionIds } from './image/boogu.graph';
 import { viduVersionIds } from '~/shared/generation/version-ids';
 
 /**
- * Selector reconciliation: a model whose baseModel
- * belongs to another ecosystem drags `ecosystem` (and, when that ecosystem
- * doesn't support the current workflow, `workflow`) with it. ONE pure policy with
+ * Selector reconciliation: a model whose baseModel differs from the selection
+ * drags `baseModel` (and, when that base model doesn't offer the current
+ * workflow, `workflow`) with it. ONE pure policy with
  * two adapters — a raw→raw normalizer applied before `parse` at the server
  * boundary, and a store rule for interactive edits. The derivation depends
  * only on raw-visible facts, so the normalizer is idempotent by construction:
- * a second pass sees `ecosystem === modelEco` and returns nothing.
+ * a second pass sees the model's base model selected and returns nothing.
  */
 
 // a type (not interface) so its implicit index signature satisfies the rule
 // contract's Record<string, unknown> return
 export type SelectorCorrection = {
-  ecosystem?: string;
+  baseModel?: string;
   workflow?: string;
 };
 
+type Selection = { baseModel: string | undefined; workflow: string | undefined };
+
+const FLUX_SURFACES = new Set(['Flux1', 'FluxKrea']);
+
+/** Surfaces that are builds of one model family, for the model lock: Flux and Flux Krea. */
+const lockFamilyOf = (surface: string) => (FLUX_SURFACES.has(surface) ? 'Flux' : surface);
+
 /**
- * The policy, as a pure function. Returns the selector
- * rewrite a cross-ecosystem model implies, or undefined when nothing moves.
- * The workflow fallback is the target ecosystem's FIRST
- * configured workflow, unfiltered.
+ * The policy, as a pure function. Returns the selector rewrite a model of another base model
+ * implies, or undefined when nothing moves. A sibling on the selection's surface (an SDXL
+ * Lightning checkpoint on SDXL 1.0, a Wan version) moves the base model only. The workflow
+ * fallback is the target base model's FIRST configured workflow.
  */
 export function deriveSelectorsFromModel(
   model: { id?: number; baseModel?: string } | undefined,
-  current: { ecosystem: string | undefined; workflow: string | undefined }
+  current: Selection
 ): SelectorCorrection | undefined {
-  const modelEco = model?.baseModel ? ecosystemKeyForBaseModel(model.baseModel) : undefined;
-  if (!modelEco || modelEco === current.ecosystem) return undefined;
+  const target = model?.baseModel;
+  const targetSurface = getSurfaceKeyFor(target);
+  if (!target || !targetSurface || target === current.baseModel) return undefined;
+  const surface = getSurfaceKeyFor(current.baseModel);
+  if (targetSurface === surface) return { baseModel: target };
 
-  // A LOCKED model slot beats a cross-FAMILY model: the locked substitution replaces
-  // it before anything could switch on it, so no switch happens there. Version SIBLINGS (LTXV23 on LTXV2, wan on wan) are
-  // valid entries in the locked picker's own version list, so they re-pick the
-  // version branch — the lock does not apply.
+  // A LOCKED model slot beats a model of another family: the locked substitution replaces it
+  // before anything could switch on it, so no switch happens there.
   if (
-    current.ecosystem &&
-    familyOf(modelEco) !== familyOf(current.ecosystem) &&
-    isModelLocked(current.ecosystem, current.workflow)
+    surface &&
+    lockFamilyOf(targetSurface) !== lockFamilyOf(surface) &&
+    isLockedSlot(current.baseModel!, surface, current.workflow)
   )
     return undefined;
 
-  const target = ecosystemByKey.get(modelEco);
-  if (!target) return undefined;
-
   const workflow = current.workflow ?? 'txt2img';
-  if (isWorkflowAvailable(workflow, target.id)) {
-    return { ecosystem: modelEco };
-  }
-
-  const compatibleWorkflows = getWorkflowsForEcosystem(target.id);
-  if (compatibleWorkflows.length === 0) return undefined; // don't switch
-  return { ecosystem: modelEco, workflow: compatibleWorkflows[0].id };
+  if (isWorkflowAvailableFor(workflow, target)) return { baseModel: target };
+  const fallback = getWorkflowsFor(target).find((w) => getDefaultBaseModelForWorkflow(w.id));
+  return fallback ? { baseModel: target, workflow: fallback.id } : undefined; // else don't switch
 }
 
-/** Ecosystems that are versions of one picker family collapse to one key. */
-function familyOf(ecosystem: string): string {
-  if (ecosystem.startsWith('LTX')) return 'LTX';
-  if (ecosystem.startsWith('WanVideo')) return 'WanVideo';
-  if (ecosystem.startsWith('Flux2Klein')) return 'Flux2Klein';
-  if (ecosystem.startsWith('Flux3Klein')) return 'Flux3Klein';
-  if (ecosystem === 'Flux1' || ecosystem === 'FluxKrea') return 'Flux';
-  return ecosystem;
-}
-
-function isModelLocked(ecosystem: string, workflow: string | undefined): boolean {
+function isLockedSlot(baseModel: string, surface: string, workflow: string | undefined): boolean {
   // Flux draft locks its picker to the draft build (flux.graph.ts's modelLocked)
-  if ((ecosystem === 'Flux1' || ecosystem === 'FluxKrea') && workflow === DRAFT_WORKFLOW)
-    return true;
-  const eco = ecosystemByKey.get(ecosystem);
-  if (!eco) return false;
-  return getEcosystemDefaults(eco.id)?.modelLocked ?? false;
+  if (FLUX_SURFACES.has(surface) && workflow === DRAFT_WORKFLOW) return true;
+  return isModelLocked(baseModel);
 }
 
 /**
@@ -95,14 +87,15 @@ const workflowScopedVersions: Record<string, Record<string, ReadonlySet<number>>
 
 export function deriveWorkflowFromModel(
   model: { id?: number } | undefined,
-  current: { ecosystem: string | undefined; workflow: string | undefined }
+  current: Selection
 ): SelectorCorrection | undefined {
   const id = model?.id;
+  const surface = getSurfaceKeyFor(current.baseModel);
   // The Flux draft build only runs under the draft workflow. Moving the workflow (not swapping the
   // model to standard) is what keeps a non-interactive caller — an App Block, a remix — from being
   // billed for a build it didn't ask for.
   if (
-    (current.ecosystem === 'Flux1' || current.ecosystem === 'FluxKrea') &&
+    FLUX_SURFACES.has(surface ?? '') &&
     id === FLUX_DRAFT_ID &&
     current.workflow !== DRAFT_WORKFLOW
   ) {
@@ -110,22 +103,18 @@ export function deriveWorkflowFromModel(
   }
   // Vidu Q3 has no reference-to-video operation, so picking the Q3 build drops the
   // workflow back to plain img2vid
-  if (
-    current.ecosystem === 'Vidu' &&
-    id === viduVersionIds.q3 &&
-    current.workflow === 'img2vid:ref2vid'
-  ) {
+  if (surface === 'Vidu' && id === viduVersionIds.q3 && current.workflow === 'img2vid:ref2vid') {
     return { workflow: 'img2vid' };
   }
   // Vidu Q4 has no text-to-video or last-frame input: both land on plain img2vid
   if (
-    current.ecosystem === 'Vidu' &&
+    surface === 'Vidu' &&
     id === viduVersionIds.q4 &&
     (current.workflow === 'txt2vid' || current.workflow === 'img2vid:first-last')
   ) {
     return { workflow: 'img2vid' };
   }
-  const table = current.ecosystem ? workflowScopedVersions[current.ecosystem] : undefined;
+  const table = surface ? workflowScopedVersions[surface] : undefined;
   if (!table || id == null) return undefined;
   const workflow = current.workflow ?? 'txt2img';
   const keys = Object.keys(table);
@@ -140,49 +129,49 @@ export function deriveWorkflowFromModel(
 /** Both model-driven corrections, composed — what the adapters apply. */
 export function deriveCorrectionsFromModel(
   model: { id?: number; baseModel?: string } | undefined,
-  current: { ecosystem: string | undefined; workflow: string | undefined }
+  current: Selection
 ): SelectorCorrection | undefined {
-  const eco = deriveSelectorsFromModel(model, current);
-  const wf = deriveWorkflowFromModel(model, {
-    ecosystem: eco?.ecosystem ?? current.ecosystem,
-    workflow: eco?.workflow ?? current.workflow,
-  });
-  if (!eco && !wf) return undefined;
-  return { ...eco, ...wf };
+  const selection = deriveSelectorsFromModel(model, current);
+  const wf = deriveWorkflowFromModel(model, corrected(current, selection));
+  if (!selection && !wf) return undefined;
+  return { ...selection, ...wf };
 }
 
+/** The selection after a correction. */
+const corrected = (current: Selection, c: SelectorCorrection | undefined): Selection => ({
+  baseModel: c?.baseModel ?? current.baseModel,
+  workflow: c?.workflow ?? current.workflow,
+});
+
 /**
- * The within-family variant the family graphs' `effectiveEcosystem` computeds
- * use at parse time: accept the switch only when the current workflow survives
- * it (a family graph cannot change the workflow mid-parse).
+ * The base model the family graphs' derived `effectiveSurface` reads at parse time: the model's,
+ * accepted only when the current workflow survives it (a family graph cannot change the workflow
+ * mid-parse).
  */
-export function effectiveEcosystemOf(
+export function effectiveBaseModelOf(
   model: { id?: number; baseModel?: string } | undefined,
-  ecosystem: string,
+  baseModel: string,
   workflow: string
 ): string {
-  const corrected = deriveSelectorsFromModel(model, { ecosystem, workflow });
-  return corrected?.ecosystem && !corrected.workflow ? corrected.ecosystem : ecosystem;
+  const correction = deriveSelectorsFromModel(model, { baseModel, workflow });
+  return correction?.baseModel && !correction.workflow ? correction.baseModel : baseModel;
 }
 
 /**
  * The store-side adapter: attach with `.effect(modelSelectorRules)` on a hub
- * that owns `ecosystem`. Fires when a patch sets `model`, reads the effective
+ * that owns `baseModel`. Fires when a patch sets `model`, reads the effective
  * selectors, and adds the same correction the parse boundary would apply — so
  * an interactive pick and a stored draft reconcile identically.
  */
 export const modelSelectorRules = {
   model: (
     value: unknown,
-    { next }: { next: { ecosystem?: string; workflow?: string } }
+    { next }: { next: { baseModel?: string; workflow?: string } }
   ): SelectorCorrection | undefined => {
     const model = looseModel(value);
-    const current = { ecosystem: next.ecosystem, workflow: next.workflow };
+    const current = { baseModel: next.baseModel, workflow: next.workflow };
     const base = deriveCorrectionsFromModel(model, current);
-    const flux = fluxDraftWorkflowFor(model, {
-      ecosystem: base?.ecosystem ?? current.ecosystem,
-      workflow: base?.workflow ?? current.workflow,
-    });
+    const flux = fluxDraftWorkflowFor(model, corrected(current, base));
     if (!base && !flux) return undefined;
     return { ...base, ...flux };
   },
@@ -202,9 +191,9 @@ export const FLUX_MODE_IDS = new Set([699279, 691639, 922358, 2068000, 1088507])
  */
 function fluxDraftWorkflowFor(
   model: { id?: number } | undefined,
-  current: { ecosystem: string | undefined; workflow: string | undefined }
+  current: Selection
 ): SelectorCorrection | undefined {
-  if (current.ecosystem !== 'Flux1' && current.ecosystem !== 'FluxKrea') return undefined;
+  if (!FLUX_SURFACES.has(getSurfaceKeyFor(current.baseModel) ?? '')) return undefined;
   const id = model?.id;
   if (id == null || !FLUX_MODE_IDS.has(id)) return undefined;
   if (id !== FLUX_DRAFT_ID && current.workflow === DRAFT_WORKFLOW) return { workflow: 'txt2img' };
@@ -232,19 +221,13 @@ function looseModel(value: unknown): { id?: number; baseModel?: string } | undef
  * beside `normalizeInput` in the server adapter. Never throws — an unreadable shape is a no-op and
  * the graph's own schemas deal with it.
  */
-export function reconcileSelectors(raw: Record<string, unknown>): ReconcileResult {
+export function reconcileSelectors(input: Record<string, unknown>): ReconcileResult {
+  const raw = normalizeSelection(input);
   const model = looseModel(raw.model);
-  const corrected = deriveCorrectionsFromModel(model, {
-    ecosystem: typeof raw.ecosystem === 'string' ? raw.ecosystem : undefined,
+  const correction = deriveCorrectionsFromModel(model, {
     workflow: typeof raw.workflow === 'string' ? raw.workflow : undefined,
+    baseModel: typeof raw.baseModel === 'string' ? raw.baseModel : undefined,
   });
-  if (!corrected) return { raw };
-  return {
-    raw: {
-      ...raw,
-      ...(corrected.ecosystem ? { ecosystem: corrected.ecosystem } : {}),
-      ...(corrected.workflow ? { workflow: corrected.workflow } : {}),
-    },
-    note: { reason: 'model_wins', ...corrected },
-  };
+  if (!correction) return { raw };
+  return { raw: { ...raw, ...correction }, note: { reason: 'model_wins', ...correction } };
 }

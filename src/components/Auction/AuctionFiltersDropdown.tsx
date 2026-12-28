@@ -1,18 +1,18 @@
-import { Chip, Divider, Drawer, Group, Indicator, Stack } from '@mantine/core';
+import { Chip, Divider, Drawer, Group, Indicator, Stack, ScrollArea } from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
 import { IconFilter } from '@tabler/icons-react';
 import { useCallback } from 'react';
 import { FilterButton } from '~/components/Buttons/FilterButton';
 import { FilterChip } from '~/components/Filters/FilterChip';
+import { fitDropdownStyle, fitPopoverMiddlewares } from '~/components/Filters/fitPopover';
 import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import { useIsMobile } from '~/hooks/useIsMobile';
 import { useFiltersContext } from '~/providers/FiltersProvider';
 import { getDisplayName } from '~/utils/string-helpers';
 import classes from './AuctionFiltersDropdown.module.scss';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 
-export const AuctionFiltersDropdown = ({ baseModels }: { baseModels: BaseModel[] }) => {
+export const AuctionFiltersDropdown = ({ baseModels }: { baseModels: string[] }) => {
   const mobile = useIsMobile();
 
   const { filters: committedFilters, setFilters } = useFiltersContext((state) => ({
@@ -61,7 +61,7 @@ export const AuctionFiltersDropdown = ({ baseModels }: { baseModels: BaseModel[]
         <Divider label="Base model" classNames={{ label: 'font-bold text-sm' }} mb="sm" />
         <Chip.Group
           value={(mergedFilters.baseModels as string[]) ?? []}
-          onChange={(baseModels) => patchPending({ baseModels: baseModels as BaseModel[] })}
+          onChange={(baseModels) => patchPending({ baseModels })}
           multiple
         >
           <Group gap={8} my={4}>
@@ -125,11 +125,13 @@ export const AuctionFiltersDropdown = ({ baseModels }: { baseModels: BaseModel[]
       onChange={(next) => {
         if (!next) close();
       }}
-      middlewares={{ flip: true, shift: true }}
+      middlewares={fitPopoverMiddlewares}
     >
       <Popover.Target>{target}</Popover.Target>
-      <Popover.Dropdown maw={468} p={0} w="100%">
-        {dropdownBody}
+      <Popover.Dropdown maw={468} p={0} w="100%" style={fitDropdownStyle}>
+        <ScrollArea.Autosize mih={0} type="hover">
+          {dropdownBody}
+        </ScrollArea.Autosize>
         {dropdownFooter}
       </Popover.Dropdown>
     </Popover>

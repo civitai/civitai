@@ -122,10 +122,12 @@ export function AppsPageLayout({
    * ⚠️ `'center'` GIVES UP THE CROSS-ROUTE LEFT EDGE FOR THAT PAGE, deliberately. The
    * listing DETAIL page (`/apps/store-preview/[slug]`) uses it: a product decision to
    * centre the detail page the way the site's other detail pages are centred, taken
-   * knowing its content will no longer start at the same x as the store grid's. The rail
-   * is in a different column and does not move. A NAMED prop rather than a wrapper the
-   * page adds itself, so the exception is visible at the call site and in one place here
-   * — not a second centring mechanism the alignment guards cannot see.
+   * knowing its content will no longer start at the same x as the store grid's. So does
+   * `/apps/build`'s `request` mode (the recruiting pitch for a viewer without builder
+   * access, often shown with no rail). The rail is in a different column and does not
+   * move. A NAMED prop rather than a wrapper the page adds itself, so the exception is
+   * visible at the call site and in one place here — not a second centring mechanism the
+   * alignment guards cannot see.
    */
   align?: 'start' | 'center';
   /** Rendered at the foot of the rail; told whether the rail is collapsed. */

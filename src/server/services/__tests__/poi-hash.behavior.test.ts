@@ -69,9 +69,7 @@ vi.mock('~/server/db/pgDb', async (importOriginal) => ({
   },
 }));
 vi.mock('~/server/services/nsfwLevels.service', () => ({ updateModelNsfwLevels: vi.fn() }));
-vi.mock('~/server/services/model-version.service', () => ({
-  bustPublicModelResponseCache: vi.fn(),
-}));
+vi.mock('~/server/services/model-version.service', () => ({}));
 vi.mock('~/server/services/moderator.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ModeratorService>()),
   trackModActivity: vi.fn(async () => undefined),
@@ -86,10 +84,16 @@ const {
   revertPoiHashAutoFlag,
   sweepPoiHashMatches,
 } = await import('~/server/services/poi-hash.service');
+const { minorRevertRefusal, moderatorSetMinorSinceTextScanFlag } = await import(
+  '~/server/services/minor-hash.service'
+);
 
-const MOD_SEED = 10; // owner 1, set by a moderator: no text-scan entry, no setPoi row
+const MOD_SEED = 10; // owner 1, set by a moderator by hand: no text-scan entry
 const SCAN_SEED = 20; // owner 2, an unruled text-scan verdict
 const UPHELD_SEED = 30; // owner 3, a text-scan verdict a moderator kept
+const MODERATOR = 900;
+const MEMBER = 901; // not a moderator
+const SYSTEM = -1;
 const SELF_DECLARED = 40; // owner 4, poi but never locked
 const AUTO_SEED = 50; // owner 5, applied by this feature and never confirmed
 
@@ -113,6 +117,9 @@ beforeAll(async () => {
     CREATE TABLE "ModActivity" (id serial, "userId" int, activity text, "entityType" text,
       "entityId" int, "createdAt" timestamp(3) DEFAULT now());
     CREATE TABLE "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);
+    CREATE TABLE "User" (id int PRIMARY KEY, "isModerator" bool);
+    -- The system user is a moderator account here, so only the userId guard keeps it out.
+    INSERT INTO "User" VALUES (${MODERATOR}, true), (${MEMBER}, false), (${SYSTEM}, true);
   `);
   const raw = pgliteRaw(pg);
   for (const client of [dbMock.dbRead, dbMock.dbWrite]) {
@@ -182,8 +189,10 @@ beforeEach(async () => {
     UPHELD_SEED,
     3,
     `poi = true, "lockedProperties" = ${LOCKED},
-     meta = '{"textScanFlags":{"poi":{"workflowId":"w","appealUpheld":{"at":"2026-01-01"}}}}'`
+     meta = '{"textScanFlags":{"poi":{"workflowId":"w","appealUpheld":{"at":"2026-01-01","by":${MODERATOR}}}}}'`
   );
+  await pg.exec(`INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId")
+    VALUES (${MODERATOR}, 'setPoi', 'model', ${MOD_SEED})`);
   await addModel(SELF_DECLARED, 4, `poi = true`);
   await addModel(
     AUTO_SEED,
@@ -216,7 +225,7 @@ describe('findPoiHashSeeds', () => {
 
   it('a moderator setting the flag by hand makes a text-scan seed human', async () => {
     await pg.exec(
-      `INSERT INTO "ModActivity" (activity, "entityType", "entityId") VALUES ('setPoi', 'model', ${SCAN_SEED})`
+      `INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId") VALUES (${MODERATOR}, 'setPoi', 'model', ${SCAN_SEED})`
     );
     expect(await findPoiHashSeeds('SCAN')).toEqual([
       { modelId: SCAN_SEED, userId: 2, human: true },
@@ -228,11 +237,11 @@ describe('findPoiHashSeeds', () => {
     await addModel(51, 6, `poi = true, "lockedProperties" = ${LOCKED}`);
     await addFile(51, 'LOST', '30 days');
     await pg.exec(
-      `INSERT INTO "ModActivity" (activity, "entityType", "entityId") VALUES ('setPoiAutoHash', 'model', 51)`
+      `INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId") VALUES (${MODERATOR}, 'setPoiAutoHash', 'model', 51)`
     );
     expect(await findPoiHashSeeds('LOST')).toEqual([]);
     await pg.exec(
-      `INSERT INTO "ModActivity" (activity, "entityType", "entityId", "createdAt") VALUES ('setPoi', 'model', 51, now() + interval '1 second')`
+      `INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId", "createdAt") VALUES (${MODERATOR}, 'setPoi', 'model', 51, now() + interval '1 second')`
     );
     expect(await findPoiHashSeeds('LOST')).toEqual([{ modelId: 51, userId: 6, human: true }]);
   });
@@ -241,17 +250,89 @@ describe('findPoiHashSeeds', () => {
     await pg.exec(`
       UPDATE "Model" SET meta = '{"textScanFlags":{"poi":{"workflowId":"w","at":"2026-06-01T00:00:00Z"}}}'
       WHERE id = ${SCAN_SEED};
-      INSERT INTO "ModActivity" (activity, "entityType", "entityId", "createdAt")
-      VALUES ('setPoi', 'model', ${SCAN_SEED}, '2026-01-01');
+      INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId", "createdAt")
+      VALUES (${MODERATOR}, 'setPoi', 'model', ${SCAN_SEED}, '2026-01-01');
     `);
     expect(await findPoiHashSeeds('SCAN')).toEqual([
       { modelId: SCAN_SEED, userId: 2, human: false },
     ]);
   });
 
+  it('a moderator set at the same instant as the text-scan verdict makes it human', async () => {
+    await pg.exec(`
+      UPDATE "Model" SET meta = '{"textScanFlags":{"poi":{"workflowId":"w","at":"2026-06-01T00:00:00Z"}}}'
+      WHERE id = ${SCAN_SEED};
+      INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId", "createdAt")
+      VALUES (${MODERATOR}, 'setPoi', 'model', ${SCAN_SEED}, '2026-06-01T00:00:00Z');
+    `);
+    expect(await findPoiHashSeeds('SCAN')).toEqual([
+      { modelId: SCAN_SEED, userId: 2, human: true },
+    ]);
+  });
+
+  it('a lock with no moderator set on record is only a lead', async () => {
+    await pg.exec(`TRUNCATE "ModActivity"`);
+    expect(await findPoiHashSeeds('MOD')).toEqual([{ modelId: MOD_SEED, userId: 1, human: false }]);
+    await addModel(11, 1);
+    expect(await scan(11, 1, await addFile(11, 'MOD'), 'MOD')).toBe('queued');
+    expect(setModelPoi).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the system user', SYSTEM],
+    ['a member who is not a moderator', MEMBER],
+    ['nobody', null],
+  ])('a set recorded by %s is only a lead', async (_, userId) => {
+    await pg.exec(`TRUNCATE "ModActivity"`);
+    await pg.query(
+      `INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId") VALUES ($1, 'setPoi', 'model', $2)`,
+      [userId, MOD_SEED]
+    );
+    expect(await findPoiHashSeeds('MOD')).toEqual([{ modelId: MOD_SEED, userId: 1, human: false }]);
+  });
+
+  // A moderator keeping the verdict on review confirms it as much as setting it by hand would.
+  it('a text-scan verdict kept on review counts only when a moderator kept it', async () => {
+    for (const [by, human] of [
+      [MODERATOR, true],
+      [MEMBER, false],
+      [SYSTEM, false],
+    ] as const) {
+      await pg.exec(`UPDATE "Model" SET meta = jsonb_set(meta, '{textScanFlags,poi,appealUpheld,by}',
+        '${by}') WHERE id = ${UPHELD_SEED}`);
+      expect(await findPoiHashSeeds('UPHELD')).toEqual([
+        { modelId: UPHELD_SEED, userId: 3, human },
+      ]);
+    }
+  });
+
   it('a self-declared flag and an unconfirmed hash flag never seed', async () => {
     expect(await findPoiHashSeeds('SELF')).toEqual([]);
     expect(await findPoiHashSeeds('AUTO')).toEqual([]);
+  });
+});
+
+// One model flagged poi and minor at the same instant, with a moderator ruling on each label at the
+// same time: the poi seed and the minor lift must agree on whether that ruling counts.
+describe('poi and minor read a ruling against the text-scan flag the same way', () => {
+  const FLAGGED_AT = '2026-06-01T00:00:00Z';
+  it.each([
+    ['before the flag', '2026-05-31T23:59:59Z', false],
+    ["at the flag's exact time", FLAGGED_AT, true],
+    ['after the flag', '2026-06-01T00:00:01Z', true],
+  ])('a moderator set %s', async (_, ruledAt, counts) => {
+    await pg.exec(`
+      UPDATE "Model" SET meta = '{"textScanFlags":{"poi":{"workflowId":"w","at":"${FLAGGED_AT}"},
+        "minor":{"workflowId":"w","at":"${FLAGGED_AT}"}}}'
+      WHERE id = ${SCAN_SEED};
+      INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId", "createdAt")
+      VALUES (${MODERATOR}, 'setPoi', 'model', ${SCAN_SEED}, '${ruledAt}'),
+             (${MODERATOR}, 'setMinor', 'model', ${SCAN_SEED}, '${ruledAt}');
+    `);
+    expect(await findPoiHashSeeds('SCAN')).toEqual([
+      { modelId: SCAN_SEED, userId: 2, human: counts },
+    ]);
+    expect(await moderatorSetMinorSinceTextScanFlag(SCAN_SEED)).toBe(counts);
   });
 });
 
@@ -545,6 +626,29 @@ describe('the moderator queue rules only a flag still as the hash match applied 
     });
     expect(await confirmPoiHashAutoFlag({ modelId: MODEL, userId: 99 })).toEqual({
       confirmed: 0,
+    });
+  });
+
+  // On the snapshot clock a ruling counts only strictly after the flag, for poi and minor alike: a
+  // set at the flag's own instant leaves the queue free to rule it.
+  it.each([
+    ["at the flag's exact time", '2026-10-01T00:00:00Z', false],
+    ['after the flag', '2026-10-01T00:00:01Z', true],
+  ])('a moderator set %s, on poi and minor snapshots alike', async (_, ruledAt, counts) => {
+    await flagged({ source: 'auto' });
+    await pg.query(
+      `UPDATE "Model" SET meta = meta || '{"minorFlagSnapshot":{"source":"auto","at":"2026-10-01T00:00:00Z"}}'
+       WHERE id = $1`,
+      [MODEL]
+    );
+    await pg.query(
+      `INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId", "createdAt")
+       VALUES (5, 'setPoi', 'model', $1, $2), (5, 'setMinor', 'model', $1, $2)`,
+      [MODEL, ruledAt]
+    );
+    expect(!!(await minorRevertRefusal(MODEL))).toBe(counts);
+    expect(await confirmPoiHashAutoFlag({ modelId: MODEL, userId: 99 })).toEqual({
+      confirmed: counts ? 0 : 1,
     });
   });
 

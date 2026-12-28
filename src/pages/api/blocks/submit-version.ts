@@ -1,16 +1,25 @@
+import { createHash } from 'crypto';
+import { TRPCError } from '@trpc/server';
 import type { NextApiResponse } from 'next';
 import { AppDeveloperTermsNotAcceptedError } from '~/shared/constants/app-developer-terms.constants';
+import { ReplaceDuringApproveError } from '~/shared/utils/publish-request-replaced';
 import { isProd } from '~/env/other';
 import {
   submitVersionParseErrorMessage,
   submitVersionSchema,
 } from '~/server/schema/blocks/publish-request.schema';
+import { refuseWhileImpersonating } from '~/server/auth/refuse-while-impersonating';
+import type { StaffActAsSubject } from '~/server/services/blocks/staff-act-as.service';
 import { isAppBlocksAuthorEnabled, isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
 import { sendSubmitRateLimited, takeSubmitSlot } from '~/server/services/blocks/submit-rate-limit';
 import { AuthedEndpoint } from '~/server/utils/endpoint-helpers';
 import { isAllowedOriginRequest } from '~/server/utils/origin-helpers';
-import { requireFullScopeSession } from '~/server/utils/require-full-scope-session';
+import { getRequestCredential } from '~/server/auth/request-credential';
+import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
+import { respondUnlessAppBlocksAuthorCredential } from '~/server/utils/require-full-scope-session';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
+
+const SUBMIT_REFUSED = "App versions can't be submitted while impersonating";
 
 /**
  * Dedicated upload route for the App Blocks W1 publish-request flow, for a SIGNED-IN BROWSER
@@ -26,9 +35,8 @@ import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants
  * (`src/pages/api/v1/blocks/submit-version.ts`), with the SAME gates, and it hands the bundle
  * to the SAME `submitVersion` service — nothing is published: every submission lands in the
  * moderator review queue as `pending`.
- *   - auth: a signed-in session, or a full-access personal key (`requireFullScopeSession`); an
- *     OAuth-client token never reaches the service here, scoped or not (the CLI route is the
- *     one that takes the `AppBlocksSubmit` scope),
+ *   - auth: a signed-in session, or the `civitai login` token (`respondUnlessAppBlocksAuthorCredential`);
+ *     a personal API key of any scope, Full included, and any other app's token are refused,
  *   - not banned, and the authoring capability (`isAppBlocksAuthorEnabled`, mod floor) — the
  *     CLI route's step 2, verbatim,
  *   - gated on the appBlocks flag (503 when off, mirroring enforceAppBlocksFlag),
@@ -48,9 +56,9 @@ export const config = {
 };
 
 export default AuthedEndpoint(
-  async (req, res: NextApiResponse, user) => {
-    // CSRF guard. This raw route takes the session cookie (or a full-access
-    // personal key) and bypasses the tRPC pipeline, so it never gets
+  async (req, res: NextApiResponse, user, session) => {
+    // CSRF guard. This raw route takes the session cookie (or the `civitai login`
+    // token) and bypasses the tRPC pipeline, so it never gets
     // createContext's same-origin check; in prod a bearer caller without an
     // allowed Origin is refused too (no exemption, unlike createContext). With the
     // prod session cookie set to sameSite:'none', a cross-site HTML form POST
@@ -64,9 +72,24 @@ export default AuthedEndpoint(
       return;
     }
 
-    // A session, or a full-access personal key: never an OAuth-client token (App Assistant's own
-    // tokens included), which only the CLI route judges, by its `AppBlocksSubmit` scope.
-    if (!requireFullScopeSession(req, res)) return;
+    // The App Blocks author credential rule (`appBlocksAuthorCredentialRefusal`): a session, or
+    // the `civitai login` token. A personal API key of any scope, Full included, and any other app's
+    // token (App Assistant's included) are refused 403.
+    if (!respondUnlessAppBlocksAuthorCredential(res, getRequestCredential(req), req)) return;
+    let staffSubject: StaffActAsSubject | undefined;
+    if (session?.impersonatedBy != null) {
+      const { admitStaffSubmitVersion } = await import(
+        '~/server/services/blocks/staff-act-as.service'
+      );
+      try {
+        staffSubject = await admitStaffSubmitVersion({ ...session, user }, SUBMIT_REFUSED);
+      } catch (e) {
+        const unavailable = e instanceof TRPCError && e.code === 'SERVICE_UNAVAILABLE';
+        if (unavailable) res.status(503).json({ message: e.message });
+        else refuseWhileImpersonating(session, res, SUBMIT_REFUSED);
+        return;
+      }
+    }
 
     // Author gate — identical to the CLI route: a banned account never, else the
     // `app-blocks-author` capability (static fallback mod-only). Before the flag and the body,
@@ -122,12 +145,33 @@ export default AuthedEndpoint(
       return;
     }
 
+    if (staffSubject) {
+      const { recordStaffSubmitVersion } = await import(
+        '~/server/services/blocks/staff-act-as.service'
+      );
+      try {
+        const bundleSha256 = createHash('sha256').update(bundleBuffer).digest('hex');
+        await recordStaffSubmitVersion(staffSubject, bundleSha256);
+      } catch (e) {
+        res.status(503).json({ message: e instanceof Error ? e.message : 'Audit unavailable' });
+        return;
+      }
+    }
+
     try {
       const { submitVersion } = await import('~/server/services/blocks/publish-request.service');
       const result = await submitVersion({
         bundleBuffer,
         submittedByUserId: user.id,
-        submitterIsModerator: !!user.isModerator,
+        // Moderator overrides (another owner's app) only on a session: the `civitai login` token
+        // carries no moderator rights here either (`withModeratorRightsFor`), as on the CLI route.
+        submitterIsModerator:
+          session?.impersonatedBy == null &&
+          !!withModeratorRightsFor(user, getRequestCredential(req))?.isModerator,
+        ownerOnly: session?.impersonatedBy != null,
+        submitAuth: (
+          await import('~/server/services/blocks/first-party-autoship.logic')
+        ).submitAuthFromCredential(getRequestCredential(req), session),
         // #4059 — pass the client's provenance CLAIM through untouched. Absent
         // stays absent; the service must not invent a value.
         sourceCommit: parsed.data.sourceCommit,
@@ -136,6 +180,8 @@ export default AuthedEndpoint(
         // `--allow-unmerged-platform-update`: queue a bundle that lacks an unshipped staff platform
         // update (recorded for the moderator); absent, such a bundle is refused 409.
         allowUnmergedPlatformUpdate: parsed.data.allowUnmergedPlatformUpdate,
+        // The developer's "What's new"; optional, screened and stored by the service.
+        changelog: parsed.data.changelog,
         // GitHub Actions OIDC token: dropped here unless `app-blocks-oidc-verified-submit` is on
         // for this submitter, so with the flag off it is never verified or stored.
         // (The verifier module is loaded only when a token was sent.)
@@ -160,11 +206,18 @@ export default AuthedEndpoint(
         ...(result.actionsRunSourceRecorded === undefined
           ? {}
           : { actionsRunSourceRecorded: result.actionsRunSourceRecorded }),
+        // The author's own version in review that this submission replaced, when there was one.
+        ...(result.replaced ? { replaced: result.replaced } : {}),
       });
     } catch (err) {
       // Service throws plain Errors with human-readable messages (bundle too
       // large, missing manifest, invalid blockId / version / name, etc).
       // Surface as 400 so the form can render them inline.
+      // The version this would replace is being approved right now: nothing changed; submit again.
+      if (err instanceof ReplaceDuringApproveError) {
+        res.status(409).json({ message: err.message, code: err.code });
+        return;
+      }
       if (err instanceof AppDeveloperTermsNotAcceptedError) {
         res.status(403).json({ message: err.message });
         return;

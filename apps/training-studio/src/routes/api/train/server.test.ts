@@ -32,11 +32,11 @@ const post = (body: unknown) =>
 
 describe('POST /api/train', () => {
   it('answers 409 with the mature count when a Green-paid run must be repriced as mature', async () => {
-    const refusal = new MatureRepriceError(3);
+    const refusal = new MatureRepriceError(3, { verdicts: { a: true }, levels: { b: 'r' } });
     submitTrainingBatch.mockRejectedValueOnce(refusal);
     await expect(post({ runs: [] })).rejects.toMatchObject({
       status: 409,
-      body: { message: refusal.message, matureCount: 3 },
+      body: { message: refusal.message, matureCount: 3, verdicts: { a: true }, levels: { b: 'r' } },
     });
   });
 
@@ -64,6 +64,15 @@ describe('POST /api/train', () => {
       await post({ runs: [] });
       expect(submitTrainingBatch.mock.calls.at(-1)![5]).toBe(allowed);
     }
+  });
+
+  it("passes where Review's rating stood to the submit's log, and drops a malformed one", async () => {
+    submitTrainingBatch.mockResolvedValue({ workflowIds: ['wf-1'] });
+    const rating = { state: 'rating', startNow: true, unrated: 2 };
+    await post({ runs: [], rating });
+    expect(submitTrainingBatch.mock.calls.at(-1)![6]).toEqual(rating);
+    await post({ runs: [], rating: { state: 'rating', startNow: 'yes', unrated: -1 } });
+    expect(submitTrainingBatch.mock.calls.at(-1)![6]).toBeUndefined();
   });
 
   // The refused answer goes back to the browser only; without this row support can't see why a user's

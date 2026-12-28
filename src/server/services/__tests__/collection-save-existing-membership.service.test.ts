@@ -97,9 +97,6 @@ function arrange({ alreadyInContest }: { alreadyInContest: boolean }) {
     { id: CLOSED_CONTEST_ID, userId: USER_ID, write: 'Private', read: 'Public', type: 'Model' },
     { id: OWN_COLLECTION_ID, userId: USER_ID, write: 'Private', read: 'Public', type: 'Model' },
   ]);
-
-  mockDbWrite.$executeRaw.mockReturnValue('insert' as never);
-  mockDbWrite.$transaction.mockResolvedValue([]);
 }
 
 const save = () =>
@@ -146,7 +143,6 @@ const removeFrom = ({
   ]);
   mockDbWrite.collectionItem.deleteMany.mockReturnValue('delete' as never);
   mockDbWrite.collectionItem.updateMany.mockReturnValue('update' as never);
-  mockDbWrite.$transaction.mockResolvedValue([]);
 
   return saveItemInCollections({
     input: {
@@ -184,8 +180,6 @@ const saveToOthersCollection = ({
       contributorPermissions: null,
     },
   ]);
-  mockDbWrite.$executeRaw.mockReturnValue('insert' as never);
-  mockDbWrite.$transaction.mockResolvedValue([]);
 
   return saveItemInCollections({
     input: {
@@ -260,8 +254,6 @@ const saveToReviewCollection = ({
       contributorPermissions,
     },
   ]);
-  mockDbWrite.$executeRaw.mockReturnValue('insert' as never);
-  mockDbWrite.$transaction.mockResolvedValue([]);
 
   return saveItemInCollections({
     input: {
@@ -277,7 +269,7 @@ const saveToReviewCollection = ({
 // The rows are handed to the INSERT as a jsonb payload rather than as prisma arguments, so the
 // status has to be read back out of it.
 const insertedStatuses = (): string[] =>
-  mockDbWrite.$executeRaw.mock.calls
+  mockDbWrite.$queryRaw.mock.calls
     .flatMap((call) => call.slice(1))
     .filter((value): value is string => typeof value === 'string' && value.startsWith('['))
     .flatMap((value) => JSON.parse(value) as { status: string }[])
@@ -383,6 +375,35 @@ describe('saveItemInCollections with an existing closed-contest membership', () 
     vi.clearAllMocks();
   });
 
+  it('refuses a new single entry when a normal collection is at its cap', async () => {
+    arrange({ alreadyInContest: true });
+    mockDbRead.collection.findMany.mockResolvedValue([
+      collectionRow({ id: OWN_COLLECTION_ID, metadata: { maxItemsPerUser: 2 } }),
+    ]);
+    mockDbRead.collectionItem.findMany.mockResolvedValue([]);
+    mockDbWrite.collectionItem.findMany.mockResolvedValue([]);
+    mockDbWrite.collectionItem.count.mockResolvedValue(2);
+    mockDbWrite.$transaction.mockImplementationOnce(
+      async (write: (tx: typeof mockDbWrite) => unknown) => write(mockDbWrite)
+    );
+    mockDbWrite.$queryRaw.mockClear();
+    await expect(
+      saveItemInCollections({
+        input: {
+          modelId: MODEL_ID,
+          type: 'Model',
+          userId: USER_ID,
+          ownerView: true,
+          impersonatedBy: null,
+          collections: [{ collectionId: OWN_COLLECTION_ID }],
+          removeFromCollectionIds: [],
+        },
+      })
+    ).rejects.toThrow('maximum number');
+    // The entry's upsert is raw SQL on the write client; a refusal runs none.
+    expect(mockDbWrite.$queryRaw).not.toHaveBeenCalled();
+  });
+
   it('saves to an unrelated collection without re-validating the closed contest', async () => {
     arrange({ alreadyInContest: true });
 
@@ -445,9 +466,6 @@ function arrangeFeatured({ alreadyFeatured }: { alreadyFeatured: boolean }) {
           },
         ]
   );
-
-  mockDbWrite.$executeRaw.mockReturnValue('insert' as never);
-  mockDbWrite.$transaction.mockResolvedValue([]);
 }
 
 const featuredProbeRan = () =>
@@ -502,8 +520,6 @@ describe('saveItemInCollections into the featured-models collection', () => {
         ? []
         : [{ id: collectionId, userId: USER_ID, write: 'Private', read: 'Public', type: 'Model' }]
     );
-    mockDbWrite.$executeRaw.mockReturnValue('insert' as never);
-    mockDbWrite.$transaction.mockResolvedValue([]);
     return saveItemInCollections({
       input: {
         modelId: MODEL_ID,

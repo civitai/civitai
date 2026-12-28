@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } fro
 import { page, userEvent } from 'vitest/browser';
 import { StickerMotionEditor } from '~/components/Sticker/StickerMotionEditor';
 import { useStickerPlacementDraftStore as store } from '~/store/sticker-placement-draft.store';
+import { useMusicPlayerStore } from '~/store/music-player.store';
 import { renderWithProviders } from '../../../test/component-setup';
 
 // Diamonds are sized by Tailwind, which component tests do not load, so they are checked as present
@@ -324,6 +325,42 @@ describe('the mode choice while the tray is open', () => {
 
     await expect.poll(() => Math.round(control().bottom)).toBe(Math.round(trayTop));
     expect(control().height).toBeGreaterThan(0);
+  });
+
+  test('stays on top of the tray when the music player bar lifts it', async () => {
+    const BAR = 72;
+    const bar = document.createElement('div');
+    bar.setAttribute('data-music-player-bar', '');
+    Object.assign(bar.style, {
+      position: 'fixed',
+      left: '0',
+      right: '0',
+      bottom: '0',
+      height: `${BAR}px`,
+    });
+    document.body.appendChild(bar);
+    useMusicPlayerStore.setState({
+      current: {
+        id: 1,
+        url: 'song.mp3',
+        title: 'Song',
+        durationSec: 60,
+        creator: { id: 2, username: 'maker' },
+      },
+      view: 'bar',
+    });
+    onTestFinished(() => {
+      useMusicPlayerStore.setState({ current: null, view: 'closed' });
+      bar.remove();
+    });
+    // The tray as StickerPlacementTray lifts it: on the bar.
+    const lifted = openTray();
+    lifted.style.bottom = `${BAR}px`;
+    const trayTop = lifted.getBoundingClientRect().top;
+    const control = () =>
+      page.getByRole('radiogroup', { name: 'Sticker mode' }).element().getBoundingClientRect();
+
+    await expect.poll(() => Math.round(control().bottom)).toBe(Math.round(trayTop));
   });
 
   test('Movement puts the tray away and opens the timeline at the video frame', async () => {

@@ -224,6 +224,16 @@ describe('bringing the saved song back on load', () => {
     expect(storage.map.has(MUSIC_PLAYER_RESUME_KEY)).toBe(false);
   });
 
+  it("a resumed song's creator carries the avatar and cosmetics the re-read returns", async () => {
+    const store = createMusicPlayerStore();
+    const cosmetics = [
+      { cosmetic: { id: 6, type: 'ProfileDecoration', data: { url: 'halo.png' } } },
+    ];
+    const user = { id: 101, username: 'artist1', image: 'avatar.png', cosmetics };
+    await resumeMusicPlayer({ store, storage: savedOf(), fetchSong: async () => image({ user }) });
+    expect(store.getState().current?.creator).toEqual(user);
+  });
+
   it('a network failure restores nothing but keeps the saved song for the next load', async () => {
     const storage = savedOf();
     const store = createMusicPlayerStore();

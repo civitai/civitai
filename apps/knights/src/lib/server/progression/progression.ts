@@ -181,7 +181,7 @@ export async function payOutVotes(
 
   const perPlayer = new Map<
     number,
-    { xp: number; pending: number; earned: number; correct: number }
+    { xp: number; pending: number; earned: number; correctCastAt: Date[] }
   >();
   for (const vote of votes) {
     const reset = vote.createdAt < (startAt.get(vote.playerId) ?? new Date(0));
@@ -193,14 +193,21 @@ export async function payOutVotes(
       .set({ xp: sql<number>`"xp" + ${bulk}`, gold: paid ? gold : 0, settledAt: utc(now) })
       .where('itemId', '=', vote.itemId)
       .where('playerId', '=', vote.playerId)
+      // A skill check can be answered again, so item and player alone can name an older row.
+      .where('createdAt', '=', utc(vote.createdAt))
       .execute();
 
-    const total = perPlayer.get(vote.playerId) ?? { xp: 0, pending: 0, earned: 0, correct: 0 };
+    const total = perPlayer.get(vote.playerId) ?? {
+      xp: 0,
+      pending: 0,
+      earned: 0,
+      correctCastAt: [],
+    };
     total.xp += bulk;
     total.pending += reset ? 0 : gold;
     total.earned += paid ? gold : 0;
     if (paid) {
-      total.correct++;
+      total.correctCastAt.push(vote.createdAt);
       metrics.goldEarned(vote.itemId < 0 ? 'hidden_check' : 'vote', gold);
     }
     perPlayer.set(vote.playerId, total);
@@ -231,7 +238,7 @@ export async function payOutVotes(
       await grantRankBadges(trx, playerId, earned);
       metrics.rankUp(earned, playerId);
     }
-    if (total.correct > 0) await workOffSmites(trx, playerId, now, total.correct);
+    await workOffSmites(trx, playerId, now, total.correctCastAt);
     if (total.xp > 0) xp.push({ playerId, xp: total.xp });
   }
   return { votes: votes.length, xp };

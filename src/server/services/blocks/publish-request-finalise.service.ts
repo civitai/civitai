@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { REMIX_STATUSES } from '~/shared/remix-apps/row.schema';
+import { NO_LONGER_PENDING_REFUSAL } from '~/shared/utils/publish-request-replaced';
 import {
   lockAppBlockClientRows,
   revokeAppBlockOauthTokens,
@@ -79,6 +80,7 @@ export async function finaliseOnsiteApprove(
     holdDecision: { slug: string; overrideReason?: string | null; shownHoldIds?: number[] | null };
     reviewerUserId: number;
     approvalNotes?: string | null;
+    agentReviewOverrideReason?: string | null;
     publishRequestId: string;
     appBlockId: string;
     forgejoCommitSha: string;
@@ -87,6 +89,8 @@ export async function finaliseOnsiteApprove(
     priorVersion?: PriorRuntime;
     /** Unset when the app had no on-site listing before this approve. */
     priorListing?: PriorListing;
+    /** Set only by the first-party auto-approve: its audit row commits with the approve. */
+    firstPartyAutoship?: { impersonatedBy: number; version: string };
   }
 ) {
   const { resolveHoldsAtApprove } = await import('./publish-request-holds.service');
@@ -97,18 +101,56 @@ export async function finaliseOnsiteApprove(
   });
   // A held version stays pending: an 'approved' request is what the next version's review is
   // diffed against, and what every other reader takes as the live version.
-  if (!late.length)
-    await tx.appBlockPublishRequest.update({
-      where: { id: input.publishRequestId },
+  // Compare-and-set on `pending`: a version its author replaced (or withdrew) after the approve's
+  // claim lapsed is never marked approved; the throw rolls this transaction back.
+  if (!late.length) {
+    const { count } = await tx.appBlockPublishRequest.updateMany({
+      where: { id: input.publishRequestId, status: 'pending' },
       data: {
         status: 'approved',
         reviewedByUserId: input.reviewerUserId,
         reviewedAt: new Date(),
         approvalNotes: input.approvalNotes,
+        // Omitted unless set: naming the column fails every approve while the manual-apply
+        // migration is unapplied.
+        ...(input.agentReviewOverrideReason
+          ? { agentReviewOverrideReason: input.agentReviewOverrideReason }
+          : {}),
         forgejoCommitSha: input.forgejoCommitSha,
         appBlockId: input.appBlockId,
       },
     });
+    if (count !== 1) throw new Error(NO_LONGER_PENDING_REFUSAL);
+    if (input.agentReviewOverrideReason)
+      await (
+        await import('~/server/services/moderator.service')
+      ).trackModActivity(
+        input.reviewerUserId,
+        {
+          entityType: 'publishRequest',
+          activity: 'publishRequestAgentReviewOverride',
+          details: { publishRequestId: input.publishRequestId, slug: input.holdDecision.slug },
+        },
+        tx
+      );
+    if (input.firstPartyAutoship)
+      await (
+        await import('~/server/services/moderator.service')
+      ).trackModActivity(
+        input.reviewerUserId,
+        {
+          entityType: 'publishRequest',
+          activity: 'publishRequestFirstPartyAutoApprove',
+          details: {
+            publishRequestId: input.publishRequestId,
+            slug: input.holdDecision.slug,
+            version: input.firstPartyAutoship.version,
+            impersonatedBy: String(input.firstPartyAutoship.impersonatedBy),
+          },
+        },
+        tx
+      );
+  }
   if (late.length) await lockAppBlockClientRows(tx, input.appBlockId);
   // Throws (P2025) for a remix app's row: never suspended or stamped as a store app.
   await tx.appBlock.update({

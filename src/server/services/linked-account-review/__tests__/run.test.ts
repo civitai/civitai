@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import type { LinkedAccountReviewConfig } from '../config';
 import type { FlowEdge, SignIn } from '../groups';
 import type { LinkedAccountReader, Standing } from '../read';
-import { failUnlessRan, runLinkedAccountReview, type FiledStore } from '../run';
+import { CONTROL_AGING_DAYS, failUnlessRan, runLinkedAccountReview, type FiledStore } from '../run';
 
 // Synthetic values throughout; none are the production configuration.
 const CONFIG: LinkedAccountReviewConfig = {
@@ -88,15 +88,17 @@ async function run({
   send = undefined as ((r: AbuseReportInput) => Promise<void>) | undefined,
 } = {}) {
   const reports: AbuseReportInput[] = [];
+  const logs: { name: string; data: Record<string, unknown> }[] = [];
   const result = await runLinkedAccountReview({
     readConfig: async () => (config === null ? null : JSON.stringify({ ...CONFIG, ...config })),
     reader: read,
     filed,
     sendReport: send ?? (async (r) => void reports.push(r)),
     now: () => NOW,
-    log: () => undefined,
+    log: (_level, name, data) => void logs.push({ name, data }),
   });
-  return { result, reports, filed };
+  const logged = (name: string) => logs.find((l) => l.name === name)?.data;
+  return { result, reports, filed, logged, logs };
 }
 
 describe('runLinkedAccountReview', () => {
@@ -276,5 +278,143 @@ describe('runLinkedAccountReview', () => {
     const hub = report.findings.find((f) => f.userId === 200_000)!;
     expect(hub.reason).toContain('-day Buzz to group: 3,990 of 3,990');
     expect(hub.reason).toContain('+374 more');
+  });
+
+  it('names the control positions that fell out, and why, without their ids', async () => {
+    const { result, logged } = await run({ config: { controlUserIds: [A, B, C, D, 9001] } });
+    expect(result).toMatchObject({ status: 'control-failed', control: 'split' });
+    const event = logged('linked-account-review-control');
+    expect(event?.payload).toEqual({ fellOut: [{ position: 5, verdict: 'no-flow' }] });
+    expect(JSON.stringify(event)).not.toContain('9001');
+  });
+
+  it('logs no top-level key that main did not already log', async () => {
+    // The Axiom dataset is at its field limit, so a new top-level key is lost; new data goes
+    // under the `payload` map field. These are the keys main logged before this job changed.
+    const MAIN_KEYS = new Set([
+      'error',
+      'control',
+      'groups',
+      'dry_run',
+      'candidate_pairs',
+      'linked_pairs',
+      'group_accounts',
+      'triggering_accounts',
+      'groups_with_leaderboard_standing',
+      'skipped_all_excluded',
+      'skipped_recently_filed',
+      'skipped_over_cap',
+      'groups_too_large',
+      'groups_due',
+      'findings_due',
+      'control_grouped',
+      'control_split',
+      'control_missing',
+      'control_unset',
+    ]);
+    const DAY = 24 * 60 * 60 * 1000;
+    const aging: LinkedAccountReader = {
+      ...reader(),
+      flows: async (config, since, senders) => {
+        const flows = await reader().flows(config, since);
+        const short =
+          since.getTime() >= NOW.getTime() - (CONFIG.flowDays - CONTROL_AGING_DAYS) * DAY;
+        return {
+          stickers: [],
+          buzz: flows.buzz
+            .filter((e) => !(short && e.from === B && e.to === D))
+            .filter((e) => !senders || senders.includes(e.from)),
+        };
+      },
+    };
+    const broken: LinkedAccountReader = {
+      ...reader(),
+      flows: async (config, since, senders) => {
+        if (senders) throw new Error('down');
+        return reader().flows(config, since);
+      },
+    };
+    const runs = await Promise.all([
+      run({ config: { controlUserIds: [A, B, C, D, 9001] } }),
+      run({ read: aging }),
+      run({ read: broken }),
+      run(),
+    ]);
+    const names = new Set(runs.flatMap((r) => r.logs.map((l) => l.name)));
+    expect([...names].sort()).toEqual([
+      'linked-account-review-control',
+      'linked-account-review-control-aging',
+      'linked-account-review-control-aging-failed',
+      'linked-account-review-control-failed',
+      'linked-account-review-run',
+    ]);
+    const added = runs
+      .flatMap((r) => r.logs)
+      .flatMap((l) => Object.keys(l.data).map((key) => ({ event: l.name, key })))
+      .filter(({ key }) => key !== 'payload' && !MAIN_KEYS.has(key));
+    expect(added).toEqual([]);
+  });
+
+  describe('control aging', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const shortened = (since: Date) =>
+      since.getTime() >= NOW.getTime() - (CONFIG.flowDays - CONTROL_AGING_DAYS) * DAY;
+
+    /** B->D was last sent early in the window, so it leaves it within the aging days. */
+    function agingReader(narrow?: (senders: number[]) => FlowEdge[]): LinkedAccountReader {
+      const base = reader();
+      return {
+        ...base,
+        flows: async (config, since, senders) => {
+          if (senders && narrow) return { stickers: [], buzz: narrow(senders) };
+          const flows = await base.flows(config, since);
+          const buzz = flows.buzz
+            .filter((e) => !(shortened(since) && e.from === B && e.to === D))
+            .filter((e) => !senders || senders.includes(e.from));
+          return { stickers: [], buzz };
+        },
+      };
+    }
+
+    it('warns, by position, when a control link is about to age out', async () => {
+      const { result, logged, reports } = await run({ read: agingReader() });
+      expect(result).toMatchObject({ status: 'filed', control: 'grouped' });
+      expect(logged('linked-account-review-control-aging')).toEqual({
+        payload: { days: CONTROL_AGING_DAYS, positions: [{ position: 4, verdict: 'no-flow' }] },
+      });
+      expect(reports[0].counters).toMatchObject({ control_aging_positions: 1 });
+    });
+
+    it('skips the aging read when a window is no longer than the aging days', async () => {
+      let narrowReads = 0;
+      const { logged } = await run({
+        config: { linkDays: CONTROL_AGING_DAYS },
+        read: agingReader(() => (narrowReads++, [])),
+      });
+      expect(narrowReads).toBe(0);
+      expect(logged('linked-account-review-control-aging')).toBeUndefined();
+    });
+
+    it('stays quiet while every control link outlasts the aging days', async () => {
+      const { logged, reports } = await run();
+      expect(logged('linked-account-review-control-aging')).toBeUndefined();
+      expect(reports[0].counters).toMatchObject({ control_aging_positions: 0 });
+    });
+
+    it('does not warn about a link the narrow read cannot see today either', async () => {
+      const { logged } = await run({ read: agingReader(() => []) });
+      expect(logged('linked-account-review-control-aging')).toBeUndefined();
+    });
+
+    it('still files when the aging read fails', async () => {
+      const failing = agingReader(() => {
+        throw new Error('narrow read down');
+      });
+      const { result, logged } = await run({ read: failing });
+      expect(result).toMatchObject({ status: 'filed' });
+      expect(logged('linked-account-review-control-aging-failed')).toEqual({
+        error: 'narrow read down',
+      });
+    });
   });
 });

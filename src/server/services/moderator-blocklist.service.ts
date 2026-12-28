@@ -1,6 +1,5 @@
 import { TRPCError } from '@trpc/server';
 import {
-  ModeratorClientError,
   type BlocklistAddInput,
   type BlocklistAddRequest,
   type BlocklistEditResult,
@@ -11,6 +10,7 @@ import type { BlocklistType } from '~/server/common/enums';
 import { getBlocklistDTO, type BlocklistDTO } from '~/server/services/blocklist.service';
 import { moderatorApp } from '~/server/services/moderator-app.service';
 import { hasModeratorPageAccess } from '~/server/services/moderator-grants';
+import { asRefusal } from '~/server/utils/moderator-refusal';
 
 // `/api/mod/blocklist/*`: a moderator's API key reaching the moderator app's blocklist edit
 // (`blocklist-edit.ts` there, over the `blocklist-add` / `blocklist-remove` mod actions). The moderator
@@ -32,28 +32,6 @@ const defaultDeps: BlocklistApiDeps = {
   add: (input) => moderatorApp.blocklistAdd(input),
   remove: (input) => moderatorApp.blocklistRemove(input),
 };
-
-const REFUSAL_CODES = {
-  400: 'BAD_REQUEST',
-  403: 'FORBIDDEN',
-  404: 'NOT_FOUND',
-  409: 'CONFLICT',
-} as const satisfies Record<number, TRPCError['code']>;
-
-/**
- * A refusal the moderator app worded for the moderator (a duplicate entry, the floor, a protected tag)
- * keeps its status and message. Anything else, including an ingress 4xx such as a refused credential,
- * is a fault here, not something the caller can fix.
- */
-function asRefusal(e: unknown): never {
-  if (e instanceof ModeratorClientError && e.isPublic && e.status && e.status in REFUSAL_CODES)
-    throw new TRPCError({
-      code: REFUSAL_CODES[e.status as keyof typeof REFUSAL_CODES],
-      message: e.message,
-      cause: e,
-    });
-  throw e;
-}
 
 /** The `/blocklists` page grant, the one the moderator app's lists page requires. */
 async function requirePage(actor: Actor, deps: BlocklistApiDeps) {

@@ -368,11 +368,17 @@ export async function prefixWasRefunded(
   context: PrefixChargeContext,
   opts?: BuzzReadOptions
 ): Promise<boolean> {
+  return (await readPrefixRefundState(prefix, context, opts)).reversed.length > 0;
+}
+
+/** `getPrefixRefundState`, with a failed read as "may have gone through". */
+export async function readPrefixRefundState(
+  prefix: string,
+  context: PrefixChargeContext,
+  opts?: BuzzReadOptions
+) {
   try {
-    const { reversed } = await (opts
-      ? getPrefixRefundState(prefix, opts)
-      : getPrefixRefundState(prefix));
-    return reversed.length > 0;
+    return await (opts ? getPrefixRefundState(prefix, opts) : getPrefixRefundState(prefix));
   } catch (lookupError) {
     throw paymentOutcomeUnknown(
       { externalTransactionId: prefix, ...context },

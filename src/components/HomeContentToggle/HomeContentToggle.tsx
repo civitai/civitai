@@ -4,12 +4,13 @@ import { useLocalStorage } from '@mantine/hooks';
 import { IconCaretDown, IconPointFilled } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useRouter } from 'next/router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { ShellLink } from '~/components/AppLayout/ShellDs/ShellDs';
 import { navIcons } from '~/components/HomeContentToggle/nav-icons';
 import { navRegistry, type NavRegistryEntry } from '~/components/HomeContentToggle/nav-registry';
 import { resolveNavItems } from '~/components/HomeContentToggle/resolve-nav-items';
+import { tabHrefKeepingSearch } from '~/components/Search/search-target';
 import { useCurrentUserSettings } from '~/components/UserSettings/hooks';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -34,11 +35,55 @@ export function useResolvedNav() {
   );
 }
 
+/** Which edges of a horizontal scroller have content past them. */
+function useScrollEdges(ref: React.RefObject<HTMLElement | null>, content: unknown) {
+  const [edges, setEdges] = useState({ start: false, end: false });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    // 1px of slack: Chromium's scroll offset can be fractional while the widths are rounded.
+    const check = () => {
+      const start = el.scrollLeft > 1;
+      const end = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      setEdges((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+    };
+    check();
+    el.addEventListener('scroll', check, { passive: true });
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    return () => {
+      el.removeEventListener('scroll', check);
+      observer.disconnect();
+    };
+    // `content`: the row's box keeps its size when tabs change, so the observer would miss it.
+  }, [ref, content]);
+  return edges;
+}
+
+/** A gradient into the sub-nav's background over one edge of the tab row, while tabs lie past it. */
+function EdgeFade({ side }: { side: 'start' | 'end' }) {
+  return (
+    <div
+      aria-hidden
+      data-edge-fade={side}
+      // Sticky inside the scroller, and a negative margin so it overlays the tabs instead of
+      // taking a slot in the row.
+      className={clsx(
+        'pointer-events-none sticky z-10 h-8 w-12 shrink-0 from-gray-1 to-transparent dark:from-dark-6',
+        side === 'start' ? 'left-0 -mr-12 bg-gradient-to-r' : 'right-0 -ml-12 bg-gradient-to-l'
+      )}
+    />
+  );
+}
+
 export function HomeTabs() {
   const router = useRouter();
   const activePath = router.pathname.split('/')[1] || 'home';
   const { bar, more, showLabels } = useResolvedNav();
-  const ds = !!useFeatureFlags().shellDesignSystemMarkup;
+  const features = useFeatureFlags();
+  const ds = !!features.shellDesignSystemMarkup;
+  const hrefFor = (entry: NavRegistryEntry) =>
+    tabHrefKeepingSearch(features, router.pathname, entry.url, router.query.query);
 
   const [moreOpened, setMoreOpened] = useState(false);
   const [lastSeenChangelog] = useLocalStorage<number>({
@@ -49,6 +94,8 @@ export function HomeTabs() {
   const { data: latestChangelog } = trpc.changelog.getLatest.useQuery();
 
   const hasUnreadChangelog = (latestChangelog ?? 0) > lastSeenChangelog;
+  const rowRef = useRef<HTMLDivElement>(null);
+  const edges = useScrollEdges(rowRef, `${bar.length}:${showLabels}`);
   const isActive = (entry: NavRegistryEntry) =>
     entry.activeMatch
       ? router.pathname.startsWith(entry.activeMatch)
@@ -79,7 +126,13 @@ export function HomeTabs() {
     // second line. `basis: 0` lets both share the line and this row absorb the shortfall by
     // scrolling. `shrink-0` on the More button below is the other half: the shrink then lands on
     // the children, and More is the one that collapses — to an empty 28px circle.
-    <div className="flex flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden px-[calc(0.125rem*var(--mantine-scale,1)+2px)] text-black dark:text-white">
+    // The fades are sticky children pinned to the row's visible edges, not a mask on the row:
+    // a mask clips the More dropdown, which renders inside the row.
+    <div
+      className="flex flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden px-[calc(0.125rem*var(--mantine-scale,1)+2px)] text-black dark:text-white"
+      ref={rowRef}
+    >
+      {edges.start && <EdgeFade side="start" />}
       {bar.map((entry) => {
         const label = getDisplayName(entry.key);
         // Mantine's `disabled` only gates the Transition, not the portal — a disabled Tooltip
@@ -97,7 +150,7 @@ export function HomeTabs() {
             key={entry.key}
             variant="default"
             size="sm"
-            href={entry.url}
+            href={hrefFor(entry)}
             aria-label={showLabels ? undefined : label}
             // Mantine's label slot carried `flex gap-2 items-center capitalize`; the design-system
             // button is already an `inline-flex` row with an 8px gap, so only `capitalize` moves.
@@ -115,7 +168,7 @@ export function HomeTabs() {
             key={entry.key}
             variant="default"
             component={Link}
-            href={entry.url}
+            href={hrefFor(entry)}
             // Icon-only tabs lose their accessible name with the text, so it moves to the label.
             aria-label={showLabels ? undefined : label}
             className={pillClassName}
@@ -166,7 +219,7 @@ export function HomeTabs() {
           </Menu.Target>
           <Menu.Dropdown>
             {more.map((entry) => (
-              <Link legacyBehavior key={entry.key} href={entry.url} passHref>
+              <Link legacyBehavior key={entry.key} href={hrefFor(entry)} passHref>
                 <Menu.Item
                   component="a"
                   leftSection={navIcons[entry.key]({ size: 16 })}
@@ -188,6 +241,7 @@ export function HomeTabs() {
           </Menu.Dropdown>
         </Menu>
       )}
+      {edges.end && <EdgeFade side="end" />}
     </div>
   );
 }

@@ -44,6 +44,7 @@ function toDraft(state: BatchComposerState): ComposerDraft {
     media: state.media.filter((item) => item.status === 'added') as ComposerDraft['media'],
     imagesPerPost: state.imagesPerPost,
     shared: state.shared,
+    hidePrompts: state.hidePrompts,
     presetId: state.presetId,
     promotedNames: state.promotedNames,
     schedule: state.schedule,
@@ -57,6 +58,7 @@ function draftChanged(state: BatchComposerState, previous: BatchComposerState): 
     state.media !== previous.media ||
     state.imagesPerPost !== previous.imagesPerPost ||
     state.shared !== previous.shared ||
+    state.hidePrompts !== previous.hidePrompts ||
     state.presetId !== previous.presetId ||
     state.promotedNames !== previous.promotedNames ||
     state.schedule !== previous.schedule ||

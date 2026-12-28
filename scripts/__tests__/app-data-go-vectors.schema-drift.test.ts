@@ -14,6 +14,10 @@ import {
   renderVectors,
   type Vector,
 } from '../../apps/app-data-go/testdata/golden/gen';
+import {
+  REGISTRATION_BODY_PATH,
+  renderRegistrationBody,
+} from '../../apps/app-data-go/testdata/golden/registration-body.gen';
 
 describe('apps/app-data-go testdata/golden/vectors.json', () => {
   const rendered = renderVectors();
@@ -34,5 +38,35 @@ describe('apps/app-data-go testdata/golden/vectors.json', () => {
     expect(urnOf('todo-app', 'notes', 1_000_000_000)).toBeNull();
     expect(urnOf('Todo-App', 'notes', 1)).toBeNull();
     expect(vectors.filter((v) => v.urn !== null).length).toBe(4);
+  });
+});
+
+// apps/app-data-go registers the app data service entity itself (internal/registration), with a body
+// its Go test compares byte for byte with this committed file: the adapter's own `appDataEntity` body,
+// canonical. Regenerate:
+//
+//   pnpm exec tsx --tsconfig tsconfig.json apps/app-data-go/testdata/golden/registration-body.gen.ts
+describe('apps/app-data-go testdata/golden/registration-body.json', () => {
+  const rendered = renderRegistrationBody();
+
+  it("is the adapter's app data entity body today (regenerate with registration-body.gen.ts)", () => {
+    expect(readFileSync(REGISTRATION_BODY_PATH, 'utf8')).toBe(rendered);
+  });
+
+  // Positive control: the generator ran the real builder (an empty or default body would still write a
+  // file), so fields it is known to build are in it, pinned as literals.
+  it('holds what the builder is known to build', () => {
+    const { urn, endpoint, canonical } = JSON.parse(rendered) as {
+      urn: string;
+      endpoint: string;
+      canonical: string;
+    };
+    expect(urn).toBe('urn:apps.civitai.com:service/app-data@1');
+    expect(endpoint).toBe('https://apps.civitai.com/data/v1');
+    const body = JSON.parse(canonical) as Record<string, unknown>;
+    expect(body.name).toBe('App data');
+    expect(body.endpoint).toBe('https://apps.civitai.com/data/v1');
+    expect(body.api).toEqual({ version: 'v1' });
+    expect(body.auth).toEqual({ required: true, scheme: 'bearer', tokens: ['app-block', 'oauth'] });
   });
 });

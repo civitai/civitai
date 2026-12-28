@@ -1,18 +1,12 @@
-import { env } from '~/env/server';
 import { MINI_MODERATION_EXPIRES_MS } from '~/server/utils/mini-moderation-state';
+import { providerLinkRefreshAt } from '~/server/services/download-link/provider-link-refresh';
 import { blobUrlUsableUntil } from '~/shared/orchestrator/blob-url';
 
 /**
- * How far below the reuse floor a link's refresh lands. Below, not above: a mint reuses a link with
- * at least `DOWNLOAD_LINK_MIN_REUSE_SECONDS` left, so a refresh any earlier would be handed the same
- * link back with an `X-Expires` already past, and reload on every read until the floor.
- */
-const LINK_REFRESH_BELOW_REUSE_MS = 10 * 60 * 1000;
-
-/**
  * Mini's `X-Expires` (ms): when the orchestrator's cached copy of the response goes stale, the
- * earliest of what the response carries that expires, and never more than an hour out for a signed
- * URL. Undefined when nothing applies.
+ * earliest of what the response carries that expires. A moderation block and an epoch URL are kept
+ * at most an hour; a download link until its refresh point (`providerLinkRefreshAt`), hours out for
+ * a fresh one. Undefined when nothing applies.
  */
 export function miniResponseExpiresAt({
   now,
@@ -34,16 +28,13 @@ export function miniResponseExpiresAt({
   if (alreadySet !== undefined && !isNaN(alreadySet)) candidates.push(alreadySet);
   if (moderation) candidates.push(hour);
   // A signed URL's term is capped at the hour, so the rest of the response (coverage, access, fees)
-  // is refreshed as often as the moderation block's, however long the URL is good for.
+  // is refreshed as often as the moderation block's, however long the URL is good for. A download
+  // link is NOT capped: the rest of a link-bearing response is refreshed at the link's own refresh
+  // point (about 4h10m out for a fresh link at the defaults), a longer refresh interval the
+  // orchestration owner agreed to. Access to the file itself is still checked on every fetch.
   const epochUsableUntil = epochUrl ? blobUrlUsableUntil(epochUrl) : undefined;
   if (epochUsableUntil !== undefined) candidates.push(Math.min(epochUsableUntil, hour));
   if (downloadLinkExpiresAt !== undefined)
-    candidates.push(
-      Math.min(
-        downloadLinkExpiresAt -
-          Math.max(0, env.DOWNLOAD_LINK_MIN_REUSE_SECONDS * 1000 - LINK_REFRESH_BELOW_REUSE_MS),
-        hour
-      )
-    );
+    candidates.push(providerLinkRefreshAt(downloadLinkExpiresAt));
   return candidates.length ? Math.min(...candidates) : undefined;
 }

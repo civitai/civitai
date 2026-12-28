@@ -57,6 +57,15 @@ const mocks = vi.hoisted(() => ({
   previewData: { current: undefined as unknown },
   holds: { current: [] as unknown[] },
   placeMutate: vi.fn(),
+  /** `appListings.getReleaseNotesForReview` — the "What's new" card. */
+  releaseNotes: { current: undefined as unknown },
+  /** Every `updateReleaseNotes` input, and every re-read the card asked for after it. */
+  releaseNotesSaved: [] as unknown[],
+  /** The options the card passed to `getReleaseNotesForReview.useQuery` (its poll). */
+  releaseNotesOpts: undefined as
+    | { refetchInterval?: (q: { state: { data: unknown } }) => unknown }
+    | undefined,
+  releaseNotesInvalidated: [] as unknown[],
 }));
 
 // 🔴 `importOriginal` SPREAD, not a wholesale replacement (local-rules/
@@ -149,6 +158,21 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
         'blocks.clearPublishRequestHold': {
           useMutation: () => ({ mutate: vi.fn(), isPending: false }),
         },
+        'appListings.getReleaseNotesForReview': {
+          useQuery: (_input: unknown, opts?: typeof mocks.releaseNotesOpts) => {
+            mocks.releaseNotesOpts = opts;
+            return { data: mocks.releaseNotes.current };
+          },
+        },
+        'appListings.updateReleaseNotes': {
+          useMutation: (opts?: { onSuccess?: () => unknown }) => ({
+            mutate: (input: unknown) => {
+              mocks.releaseNotesSaved.push(input);
+              void opts?.onSuccess?.();
+            },
+            isPending: false,
+          }),
+        },
         'appListings.getListingPreviewForReview': {
           useQuery: () => ({ data: mocks.previewData.current, isLoading: false, error: null }),
         },
@@ -161,6 +185,11 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
             listPendingRequests: { invalidate: mocks.invalidate },
           },
           appListings: {
+            getReleaseNotesForReview: {
+              invalidate: async (input: unknown) => {
+                mocks.releaseNotesInvalidated.push(input);
+              },
+            },
             listPendingRequests: { invalidate: mocks.invalidate },
             listApprovedRequests: { invalidate: mocks.invalidate },
             listRejectedRequests: { invalidate: mocks.invalidate },
@@ -172,6 +201,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
 });
 
 const { OffsiteReviewQueue, OffsiteReviewModal } = await import('./OffsiteReviewQueue');
+const { ReleaseNotesReviewCard } = await import('./ReleaseNotesReviewCard');
 const { buildListingDetailPreview } = await import('./reviewListingPreview');
 
 beforeEach(() => {
@@ -183,6 +213,9 @@ beforeEach(() => {
   mocks.previewData.current = undefined;
   mocks.holds.current = [];
   mocks.placeMutate.mockClear();
+  mocks.releaseNotes.current = undefined;
+  mocks.releaseNotesSaved = [];
+  mocks.releaseNotesInvalidated = [];
 });
 
 /**
@@ -235,6 +268,111 @@ describe('OffsiteReviewQueue — kind-aware review row', () => {
     // The two ENTRY actions present (approve is now gated behind its own click).
     await expect.element(page.getByTestId('apps-offsite-approve-open')).toBeInTheDocument();
     await expect.element(page.getByTestId('apps-offsite-reject-open')).toBeInTheDocument();
+  });
+});
+
+describe('OffsiteReviewModal — release notes ("What\'s new")', () => {
+  const NOTES = {
+    publishRequestId: 'req-1',
+    developerNotes: 'Connect login now remembers you.',
+    generatedNotes: '- Renamed to CI External App Two.',
+    generatedAt: new Date('2026-01-01T00:05:00Z'),
+    editedByUserId: null,
+    editedAt: null,
+    shown: { text: 'Connect login now remembers you.', source: 'developer' },
+    storeEnabled: true,
+  };
+
+  test('🔴 a REVISION shows both texts, labelled, in the first view, instead of the reviewer note', async () => {
+    mocks.releaseNotes.current = NOTES;
+    const revision = {
+      ...OFFSITE_ROW,
+      changelog: 'Connect login now remembers you.',
+      appListing: { ...OFFSITE_ROW.appListing, revisionOfId: 'listing-0' },
+    };
+    renderWithProviders(<OffsiteReviewModal request={revision as never} onClose={vi.fn()} />);
+    const card = page.getByTestId('apps-review-release-notes');
+    await expect.element(card).toBeInTheDocument();
+    expect(
+      document.querySelector('[data-testid="apps-review-release-notes-developer"]')?.textContent
+    ).toBe('Connect login now remembers you.');
+    expect(
+      document.querySelector('[data-testid="apps-review-release-notes-generated"]')?.textContent
+    ).toBe('- Renamed to CI External App Two.');
+    expect(page.getByText('Submitter note').elements()).toHaveLength(0);
+  });
+
+  test("🔴 a moderator's edit is saved with both texts, and the card re-reads them", async () => {
+    mocks.releaseNotes.current = NOTES;
+    renderWithProviders(<ReleaseNotesReviewCard publishRequestId="req-1" editable />);
+    await page.getByTestId('apps-review-release-notes-edit').click();
+    const generated = page.getByTestId('apps-review-release-notes-generated');
+    await userEvent.clear(generated);
+    await userEvent.type(generated, '- Renamed to Photo Sync.');
+    await page.getByTestId('apps-review-release-notes-save').click();
+    expect(mocks.releaseNotesSaved).toEqual([
+      {
+        publishRequestId: 'req-1',
+        developerNotes: 'Connect login now remembers you.',
+        generatedNotes: '- Renamed to Photo Sync.',
+      },
+    ]);
+    expect(mocks.releaseNotesInvalidated).toEqual([{ publishRequestId: 'req-1' }]);
+  });
+
+  test('says when a text is missing, and that the store will show the generated one', async () => {
+    mocks.releaseNotes.current = {
+      ...NOTES,
+      developerNotes: null,
+      shown: { text: '- Renamed to CI External App Two.', source: 'generated' },
+    };
+    renderWithProviders(<ReleaseNotesReviewCard publishRequestId="req-1" editable />);
+    await expect.element(page.getByText('The developer wrote none.')).toBeInTheDocument();
+    await expect.element(page.getByText('store shows the generated notes')).toBeInTheDocument();
+  });
+
+  test('while the store section is off, says what the store WOULD show, not what it shows', async () => {
+    mocks.releaseNotes.current = { ...NOTES, storeEnabled: false };
+    renderWithProviders(<ReleaseNotesReviewCard publishRequestId="req-1" editable />);
+    await expect
+      .element(page.getByText("store would show the developer's notes (not public yet)"))
+      .toBeInTheDocument();
+    expect(page.getByText(/^store shows/).elements()).toHaveLength(0);
+  });
+
+  test('🔴 polls while the generated notes are still coming, then shows them when they land', async () => {
+    const generating = { ...NOTES, generatedNotes: null, generating: true };
+    mocks.releaseNotes.current = generating;
+    const view = await renderWithProviders(
+      <ReleaseNotesReviewCard publishRequestId="req-1" editable />
+    );
+    await expect.element(page.getByText('Generating from the diff…')).toBeInTheDocument();
+    const poll = mocks.releaseNotesOpts?.refetchInterval;
+    expect(poll?.({ state: { data: generating } })).toBe(3000);
+
+    // The next poll answers with the generated text: the card shows it and stops polling.
+    const landed = { ...NOTES, generating: false };
+    mocks.releaseNotes.current = landed;
+    await view.rerender(<ReleaseNotesReviewCard publishRequestId="req-1" editable />);
+    await expect
+      .element(page.getByTestId('apps-review-release-notes-generated'))
+      .toHaveTextContent('- Renamed to CI External App Two.');
+    expect(page.getByText('Generating from the diff…').elements()).toHaveLength(0);
+    expect(mocks.releaseNotesOpts?.refetchInterval?.({ state: { data: landed } })).toBe(false);
+  });
+
+  test('offers no edit on a decided version', async () => {
+    mocks.releaseNotes.current = NOTES;
+    renderWithProviders(<ReleaseNotesReviewCard publishRequestId="req-1" editable={false} />);
+    await expect.element(page.getByTestId('apps-review-release-notes')).toBeInTheDocument();
+    expect(page.getByTestId('apps-review-release-notes-edit').elements()).toHaveLength(0);
+  });
+
+  test('a FIRST submit keeps its reviewer note and shows no release notes', async () => {
+    mocks.releaseNotes.current = NOTES;
+    renderWithProviders(<OffsiteReviewModal request={OFFSITE_ROW} onClose={vi.fn()} />);
+    await expect.element(page.getByText('a note for the reviewer')).toBeInTheDocument();
+    expect(page.getByTestId('apps-review-release-notes').elements()).toHaveLength(0);
   });
 });
 

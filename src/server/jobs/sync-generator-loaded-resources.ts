@@ -7,9 +7,9 @@ import { getLoadedResourceAirs } from '~/server/http/orchestrator/loaded-resourc
 import { modelsSearchIndex } from '~/server/search-index';
 import {
   bustGeneratorLoadedCaches,
+  getResidentVersionIds,
   setGeneratorLoaded,
 } from '~/server/services/generator-loaded.service';
-import { versionIdFromAir } from '~/shared/utils/air';
 import { createJob } from './job';
 
 /** Ids per statement, so the first run does not lock or look up tens of thousands of rows at once. */
@@ -42,13 +42,14 @@ export const syncGeneratorLoadedResources = createJob(
 
     const airs = await getLoadedResourceAirs({ source: 'civitai' });
     if (!airs) return { skipped: 'orchestrator restarting' };
-    const listed = new Set(airs.map(versionIdFromAir).filter((id): id is number => id != null));
+    const listed = new Set((await getResidentVersionIds(airs)).values());
 
-    // An empty list is far likelier an orchestrator restart or an AIR format this parser misses than
-    // a fleet with nothing loaded, and clearing on it would wipe every badge at once.
-    if (!listed.size)
+    // Nearly every listed AIR is a version's default file, so an empty list or a mostly unresolved one
+    // is an orchestrator restart or an AIR format this parser misses, and clearing on it would wipe
+    // almost every badge at once.
+    if (!listed.size || listed.size < airs.length / 2)
       throw new Error(
-        `${airs.length} loaded resources resolved to no model versions; refusing to clear`
+        `${airs.length} loaded resources resolved to ${listed.size} model versions; refusing to clear`
       );
 
     // Diffed here, not in SQL: joining the list makes the planner guess `unnest` yields 10 rows and

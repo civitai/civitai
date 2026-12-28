@@ -92,9 +92,10 @@
         "username": "viewer_three",
         "isModerator": false,
         "bannedAt": null,
-        "tier": null
+        "tier": null,
+        "showNsfw": true
       },
-      "packed": "3gAFomlkzQPrqHVzZXJuYW1lrHZpZXdlcl90aHJlZatpc01vZGVyYXRvcsKoYmFubmVkQXTApHRpZXLA"
+      "packed": "3gAGomlkzQPrqHVzZXJuYW1lrHZpZXdlcl90aHJlZatpc01vZGVyYXRvcsKoYmFubmVkQXTApHRpZXLAqHNob3dOc2Z3ww=="
     },
     "system:blocked-browsing-tags": {
       "raw": "[{\"id\":5161,\"name\":\"blocked_one\"},{\"id\":5351,\"name\":\"blocked_two\"}]"

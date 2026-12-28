@@ -206,7 +206,7 @@
       },
       "packed": "3gADp21vZGVsSWTNE5SmdGFnSWRzkc0CvqhjYWNoZWRBdNb/ai/oFA=="
     },
-    "packed:caches:profile-pictures:v4:1001": {
+    "packed:caches:profile-pictures:v5:1001": {
       "value": {
         "id": 8901,
         "name": null,
@@ -343,6 +343,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1001,
+            "modelNsfwLevel": 1,
             "cursorId": "1|1|5012"
           }
         ]

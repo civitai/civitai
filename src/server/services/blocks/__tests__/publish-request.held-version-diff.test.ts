@@ -32,6 +32,19 @@ const { rows, bundles, resolveHoldsAtApprove, requests } = vi.hoisted(() => {
       Object.assign(row, data);
       return row;
     },
+    // The approved flip is a compare-and-set on the row still being `pending`.
+    updateMany: async ({
+      where,
+      data,
+    }: {
+      where: { id: string; status?: string };
+      data: Partial<Row>;
+    }) => {
+      const row = rows.get(where.id);
+      if (!row || (where.status !== undefined && row.status !== where.status)) return { count: 0 };
+      Object.assign(row, data);
+      return { count: 1 };
+    },
   };
   return { rows, bundles: new Map<string, Buffer>(), resolveHoldsAtApprove: vi.fn(), requests };
 });

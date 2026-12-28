@@ -4,7 +4,10 @@ import { isEqual } from 'lodash-es';
 import { useState } from 'react';
 import { CrucibleStartingImagesFields } from '~/components/Crucible/CrucibleStartingImagesFields';
 import type { StartingImageInput } from '~/server/schema/crucible.schema';
-import type { CrucibleStartingImageMode } from '~/shared/constants/crucible.constants';
+import {
+  canChooseStartingImageMode,
+  type CrucibleStartingImageMode,
+} from '~/shared/constants/crucible.constants';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -83,7 +86,12 @@ export function CrucibleStartingImagesEditor({
           onModeChange={setDraftMode}
           onUploadingChange={setUploading}
           disabled={locked}
-          disabledModes={started && mode !== 'enforce' ? ['enforce'] : []}
+          disabledModes={
+            (started && mode !== 'enforce') ||
+            !canChooseStartingImageMode('enforce', { isModerator, currentMode: mode })
+              ? ['enforce']
+              : []
+          }
         />
         {!locked && (
           <Button

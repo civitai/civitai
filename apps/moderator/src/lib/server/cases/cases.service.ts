@@ -3,6 +3,8 @@ import { moderatorDbStatus, storeUnavailableMessage } from '$lib/moderator-db-st
 import { logAxiomError } from '../axiom';
 import { getSysRedis } from '../redis';
 import { exportState, exportUnsent } from './backlog-import';
+import { decisionAtSql, lateInfoSql, partyNotifiedSql } from './case-decide';
+import { owedCountSql } from './case-state';
 import { pauseSends } from './brake';
 import { acquireRunLock, releaseRunLock, renewRunLock, runLockKey } from './run-lock';
 import { casesDb, noticesOfBatch, type CasesDb } from './cases.db';
@@ -10,7 +12,7 @@ import { readPiiLockdown, type PiiLockdown } from './pii-lockdown';
 import { defaultSendDeps, sendBatch } from './send-notice';
 
 const LOCKDOWN_MESSAGES: Record<Exclude<PiiLockdown, 'ok'>, string> = {
-  open: 'The read-only database role can reach case data (run the read-back in apps/moderator/cases/schema.sql). Case data stays hidden and imports stay off until an infra owner closes it.',
+  open: 'The read-only or Legal database role can reach more case data than it should, or a case table is missing (run the read-backs in apps/moderator/cases/schema.sql; a missing table means the file needs re-running). Case data stays hidden and imports stay off until it is fixed.',
   'no-role':
     'The read-only database role does not exist yet, so the access check cannot pass. Case data stays hidden and imports stay off until it is created and cases/schema.sql is re-run.',
 };
@@ -60,32 +62,48 @@ export async function listFiledCases({
   db = casesDb(),
   limit = 200,
 }: { db?: CasesDb; limit?: number } = {}) {
-  return db
-    .selectFrom('case_record as c')
-    .innerJoin('process_definition_version as v', 'v.id', 'c.definition_version_id')
-    .select([
-      'c.public_ref as publicRef',
-      sql<string>`v.definition->>'title'`.as('title'),
-      'c.state',
-      'c.received_at as receivedAt',
-      'c.due_at as dueAt',
-      'c.minor_flag as minor',
-      'c.is_test as isTest',
-      sql<
-        string | null
-      >`(SELECT n.status FROM case_notice n WHERE n.case_id = c.id ORDER BY n.id DESC LIMIT 1)`.as(
-        'receipt'
-      ),
-      sql<boolean>`EXISTS (SELECT 1 FROM case_event e WHERE e.case_id = c.id AND e.type = 'receipt-unsent')`.as(
-        'receiptUnsent'
-      ),
-    ])
-    .where('c.import_batch_id', 'is', null)
-    .orderBy('c.minor_flag', 'desc')
-    .orderBy(sql`c.due_at`, sql`asc nulls last`)
-    .orderBy('c.received_at', 'desc')
-    .limit(limit)
-    .execute();
+  return (
+    db
+      .selectFrom('case_record as c')
+      .innerJoin('process_definition_version as v', 'v.id', 'c.definition_version_id')
+      .select([
+        'c.public_ref as publicRef',
+        sql<string>`v.definition->>'title'`.as('title'),
+        'c.state',
+        'c.received_at as receivedAt',
+        'c.due_at as dueAt',
+        'c.warn_at as warnAt',
+        sql<boolean>`c.decided_at IS NOT NULL`.as('closed'),
+        owedCountSql(sql.ref('c.id')).as('owed'),
+        'c.minor_flag as minor',
+        'c.is_test as isTest',
+        'c.decision',
+        decisionAtSql(sql.ref('c.id')).as('decidedAt'),
+        partyNotifiedSql(sql.ref('c.id')).as('partyNotified'),
+        sql<boolean>`${lateInfoSql(sql.ref('c.id'), sql.ref('c.decision'))} IS NOT NULL`.as(
+          'lateInfo'
+        ),
+        sql<
+          string | null
+        >`(SELECT n.status FROM case_notice n WHERE n.case_id = c.id ORDER BY n.id DESC LIMIT 1)`.as(
+          'receipt'
+        ),
+        sql<boolean>`EXISTS (SELECT 1 FROM case_event e WHERE e.case_id = c.id AND e.type = 'receipt-unsent')`.as(
+          'receiptUnsent'
+        ),
+      ])
+      .where('c.import_batch_id', 'is', null)
+      // Finished cases go last, so the limit drops them before one that still needs a person.
+      .orderBy(
+        sql`c.decided_at IS NOT NULL AND ${owedCountSql(sql.ref('c.id'))} = 0
+        AND ${lateInfoSql(sql.ref('c.id'), sql.ref('c.decision'))} IS NULL`
+      )
+      .orderBy('c.minor_flag', 'desc')
+      .orderBy(sql`c.due_at`, sql`asc nulls last`)
+      .orderBy('c.received_at', 'desc')
+      .limit(limit)
+      .execute()
+  );
 }
 
 /**

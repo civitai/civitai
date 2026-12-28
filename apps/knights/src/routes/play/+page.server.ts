@@ -38,7 +38,7 @@ import { STALE_REASONS } from './optimistic';
 import { railFor } from '$lib/server/rail-runtime';
 import { castVote, type RejectReason } from '$lib/server/queue/queue.service';
 import { queueDeps } from '$lib/server/queue/runtime';
-import { pauseFor, voteGate } from '$lib/server/vote-limits/runtime';
+import { pauseFor, trippedPauseFor, voteGate } from '$lib/server/vote-limits/runtime';
 import type { Pause } from '$lib/server/vote-limits/gate';
 import { limitedMessage } from '$lib/vote-limit-copy';
 import { hiddenSettings } from '$lib/server/hidden/runtime';
@@ -159,7 +159,8 @@ export const load: PageServerLoad = async ({ locals, depends, url }) => {
   // An Acolyte whose career reset is due falls through to the queue page, which serves nothing until it lands.
   if (status.rank === 'Acolyte' && !muted && !(status.smites >= status.maxSmites)) {
     const view = await getApprentice(db, locals.user.id, {
-      skillCheckRate: (await skillChecks()).enabled ? (await hiddenSettings()).rate : 0,
+      skillCheckRate: (await hiddenSettings()).rate,
+      modConfirmed: (await skillChecks()).enabled,
     });
     if (view.kind !== 'not-acolyte') {
       return {
@@ -238,6 +239,20 @@ async function pauseEnd(userId: number, refused: Pause): Promise<Pause> {
   } catch (error) {
     console.error('knights: could not read the vote lockout', { userId, error });
     return refused;
+  }
+}
+
+/** The vote left a ledger row: it was recorded, or a late judgment counted toward the Watch. */
+const wroteLedgerRow = (outcome: Awaited<ReturnType<typeof recordVote>>) =>
+  'success' in outcome || ('watchCounted' in outcome.data && outcome.data.watchCounted === true);
+
+/** The pause a refusal that tripped a Redis window answers; its own end when the ledger cannot be read. */
+async function trippedEnd(userId: number, tripped: Pause): Promise<Pause> {
+  try {
+    return await trippedPauseFor(db, userId, queueDeps.now(), tripped);
+  } catch (error) {
+    console.error('knights: could not read the vote lockout', { userId, error });
+    return tripped;
   }
 }
 
@@ -360,6 +375,7 @@ async function recordVote(
               answer,
               blockReason,
               isModerator: locals.user.isModerator,
+              servedAt: ref.sealedAt,
               serveJudged: (await skillChecks()).serveJudged,
               skillChecks: (await skillChecks()).enabled,
             },
@@ -434,13 +450,14 @@ export const actions: Actions = {
     }
     const outcome = await voteGate.guard(userId, queueDeps.now(), () => recordVote(parsed, event), {
       moderator: event.locals.user.isModerator,
+      recorded: wroteLedgerRow,
     });
     if (!('until' in outcome)) return outcome;
     refused(outcome.busy ? 'busy' : 'limited', parsed, userId);
     if (outcome.busy) return busyFailure();
     // A running cooldown already covers the shown end (pauses are frozen into it): only a fresh trip reads the ledger.
     const refusedPause = { until: outcome.until, windowSeconds: outcome.windowSeconds ?? null };
-    return limitedFailure(outcome.tripped ? await pauseEnd(userId, refusedPause) : refusedPause);
+    return limitedFailure(outcome.tripped ? await trippedEnd(userId, refusedPause) : refusedPause);
   },
 
   // Moves a player past an item without judging it: no vote, pay, accuracy or Watch credit, and it is not served to them
@@ -556,7 +573,8 @@ export const actions: Actions = {
     const onCard = await standingOnCard(form, locals.user.id);
     const deps = {
       ...apprenticeDeps,
-      skillCheckRate: (await skillChecks()).enabled ? (await hiddenSettings()).rate : 0,
+      skillCheckRate: (await hiddenSettings()).rate,
+      modConfirmed: (await skillChecks()).enabled,
     };
     try {
       const result = await answerApprentice(

@@ -6,12 +6,7 @@ import { SONG_GENRES, songGenreTagName } from '~/shared/constants/song-genres';
 /** The tag id each genre is mirrored as; a genre no song has been published under yet is absent. */
 export type SongGenreTagIds = Partial<Record<SongGenre, number>>;
 
-export async function getSongGenreTagIds({
-  features,
-}: {
-  features: { music?: boolean };
-}): Promise<SongGenreTagIds> {
-  if (!features.music) return {};
+export async function getSongGenreTagIds(): Promise<SongGenreTagIds> {
   const { found, missing } = await tagCacheByName.fetch(SONG_GENRES.map(songGenreTagName));
   if (missing.length) {
     const tags = await dbRead.tag.findMany({

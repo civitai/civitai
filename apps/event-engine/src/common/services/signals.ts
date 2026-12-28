@@ -26,9 +26,9 @@ export class SignalsService {
    *
    * Best-effort telemetry: bounded by a short timeout and retried once on a
    * transient connection-level error (see connection-errors).
-   * On final failure it logs and rethrows so the caller
-   * (`MetricSignals.sendDelta`) records the failure metric and swallows it —
-   * the fire-and-forget contract is unchanged.
+   * On final failure it rethrows without logging: the caller
+   * (`MetricSignals.sendDelta`) records the failure metric, logs at a bounded
+   * rate and swallows it.
    *
    * @param topic The topic to send the signal to
    * @param signalName The name of the signal event
@@ -72,9 +72,6 @@ export class SignalsService {
       }
     }
 
-    // Best-effort telemetry — warn (not error) to reduce log noise, then
-    // rethrow so the caller's failure metric + swallow still apply.
-    console.warn(`[SignalsService] Failed to send signal to topic ${topic}:`, lastError);
     throw lastError;
   }
 

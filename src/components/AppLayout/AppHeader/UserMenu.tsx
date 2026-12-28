@@ -359,7 +359,7 @@ function UserMenuItems({ items }: { items: UserMenuItem[] }) {
 }
 
 export function AccountSwitcher({ onAccountClick }: { onAccountClick: () => void }) {
-  const { accounts, swapAccount, removeAccount } = useAccountContext();
+  const { accounts, swapAccount, switching, removeAccount } = useAccountContext();
   const { handleClose } = useUserMenuContext();
 
   // Confirmed because this sits next to the switch target, so a mis-click is easy — and the roster is
@@ -392,6 +392,7 @@ export function AccountSwitcher({ onAccountClick }: { onAccountClick: () => void
         <div key={k} className="flex items-center pr-2 hover:bg-gray-1 hover:dark:bg-dark-4">
           <UnstyledButton
             onClick={v.active ? undefined : () => swapAccount(v.id)}
+            disabled={switching && !v.active}
             className={clsx(
               'flex flex-1 items-center justify-between gap-2.5 px-4 py-3 @md:px-3 @md:py-2.5',
               { ['cursor-auto']: v.active }

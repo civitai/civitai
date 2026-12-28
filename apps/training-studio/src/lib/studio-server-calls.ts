@@ -3,7 +3,7 @@
 // routes. The shell reaches them with a relative fetch; the web component reaches them through its
 // host's `studioServer` hook.
 import type { StudioBackend, SubmittedBatch, TrainingRunPayload } from '$lib/backend';
-import type { DatasetRatingCount } from '$lib/dataset-rating';
+import type { DatasetRatingCount, SubmitRating } from '$lib/dataset-rating';
 import type { EpochArchive } from '$lib/orchestrator-core';
 import { FILES_PROCESSING_CODE, FilesProcessingError } from '$lib/files-processing';
 import { MatureRepriceError } from '$lib/mature-charge';
@@ -25,6 +25,17 @@ export async function messageOf(res: Response, fallback: string): Promise<string
   return fallback;
 }
 
+type Primitive = { boolean: boolean; string: string };
+
+/** A JSON object's entries of one primitive type; anything else in it is dropped. */
+function recordOf<K extends keyof Primitive>(
+  value: unknown,
+  type: K
+): Record<string, Primitive[K]> {
+  if (!value || typeof value !== 'object') return {};
+  return Object.fromEntries(Object.entries(value).filter(([, v]) => typeof v === type));
+}
+
 /** A refused training submit; a 409 carrying the server's mature count becomes `MatureRepriceError`,
  *  so the caller can show the repriced spend. */
 async function startFailure(res: Response, fallback: string): Promise<Error> {
@@ -32,11 +43,16 @@ async function startFailure(res: Response, fallback: string): Promise<Error> {
     message?: string;
     error?: unknown;
     matureCount?: unknown;
+    verdicts?: unknown;
+    levels?: unknown;
     code?: unknown;
   } | null;
   if (body?.code === FILES_PROCESSING_CODE) return new FilesProcessingError();
   if (res.status === 409 && typeof body?.matureCount === 'number' && body.matureCount > 0)
-    return new MatureRepriceError(body.matureCount);
+    return new MatureRepriceError(body.matureCount, {
+      verdicts: recordOf(body.verdicts, 'boolean'),
+      levels: recordOf(body.levels, 'string'),
+    });
   const reason = res.status !== 401 && typeof body?.error === 'string' ? body.error : undefined;
   return new Error(body?.message || reason || fallback);
 }
@@ -68,8 +84,8 @@ export function studioServerCalls(
   };
 
   return {
-    submitTraining: async (runs: TrainingRunPayload[]) => {
-      const res = await server('/api/train', postJson({ runs }));
+    submitTraining: async (runs: TrainingRunPayload[], rating?: SubmitRating) => {
+      const res = await server('/api/train', postJson({ runs, rating }));
       if (!res.ok)
         throw await startFailure(
           res,

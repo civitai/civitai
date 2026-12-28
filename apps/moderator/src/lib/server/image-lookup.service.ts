@@ -4,7 +4,8 @@ import { getModActivityFor, type ModActivityRow } from './mod-activity';
 import { usersByIds } from './users.service';
 import { getImagesForPost, withholdBatchMedia, type ServedBulkImage } from './bulk-image.service';
 import {
-  restrictedImageIds,
+  listWithheldIds,
+  restrictedImageAccess,
   withheldApprovedAppeal,
   withheldMedia,
   withheldRow,
@@ -37,7 +38,7 @@ export type ImageDetail = {
   userBannedAt: Date | null;
   postId: number | null;
   type: MediaType | null;
-  /** Withheld from this moderator (`restrictedImageIds`): served without anything the bytes could
+  /** Withheld from this moderator (`restrictedImageAccess`): served without anything the bytes could
    *  be found by. */
   restricted: boolean;
   width: number | null;
@@ -177,7 +178,7 @@ export async function getImageLookup(
 ): Promise<ImageLookupResult | null> {
   const found = await getImage(imageId);
   if (!found) return null;
-  if ((await restrictedImageIds([imageId], { csamReview })).has(imageId)) {
+  if ((await restrictedImageAccess([imageId], { csamReview })).kept.has(imageId)) {
     const [reactions, appeals] = await Promise.all([
       getReactions(imageId),
       getLatestApprovedImageAppeals(dbRead, [imageId]),
@@ -288,7 +289,7 @@ export async function getPostLookup(
   };
 }
 
-/** An account's newest images outside one post, each withheld (`restrictedImageIds`) as in the post
+/** An account's newest images outside one post, each withheld (`restrictedImageAccess`) as in the post
  *  view. Not `getImagesForUser`: its count walks every image the account has. */
 export async function getRecentImagesOutsidePost(
   userId: number,
@@ -303,9 +304,10 @@ export async function getRecentImagesOutsidePost(
     .orderBy('i.id', 'desc')
     .limit(limit)
     .execute();
-  const withheld = await restrictedImageIds(
+  const withheld = await listWithheldIds(
     rows.map((r) => r.id),
-    { csamReview }
+    { csamReview },
+    'image-lookup-recent-outside-post'
   );
   return rows.map((r) => (withheld.has(r.id) ? withheldRow(r) : { ...r, restricted: false }));
 }

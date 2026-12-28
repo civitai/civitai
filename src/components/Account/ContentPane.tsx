@@ -14,6 +14,7 @@ import {
 } from '~/components/Account/SettingsLayout';
 import { BrowsingCategories } from '~/components/BrowsingMode/BrowsingCategories';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { PreferredBaseModelsSetting } from '~/components/Account/PreferredBaseModelsSetting';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 
 export function ContentPane() {
@@ -42,6 +43,8 @@ export function ContentPane() {
           <BrowsingCategories />
         </SettingRow>
       </SettingsSection>
+
+      <PreferredBaseModelsSetting />
 
       <HiddenTagsSection flat />
       <HiddenUsersSection flat />

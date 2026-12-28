@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createDocStore, createDocStoreModeration } from '~/server/services/apps/doc-store';
-import type { DocStore, DocStoreModeration } from '~/server/services/apps/doc-store';
+import {
+  createDocStore,
+  createDocStoreMaintenance,
+  createDocStoreModeration,
+} from '~/server/services/apps/doc-store';
+import type { DocStore, DocStoreDb, DocStoreModeration } from '~/server/services/apps/doc-store';
 import type { DocCollection } from '~/server/services/apps/doc-store.types';
 import { createPgliteHarness } from './doc-store.harness';
 import type { Harness } from './doc-store.harness';
@@ -10,6 +14,7 @@ import {
   ctx,
   expectCode,
   freshApp,
+  NS_DEV,
   NS_PROD,
   POSTS,
   PREFS,
@@ -158,7 +163,7 @@ function defineModerationSuite(rls: boolean) {
       await expectCode(mod.get(app, rev, 'posts', 'k'), 'invalid_request');
       await expectCode(mod.setHidden(app, rev, 'posts', 'k', true, MOD), 'invalid_request');
       await expectCode(mod.dismissReports(app, rev, 'posts', 'k'), 'invalid_request');
-      await expectCode(mod.delete(app, rev, 'posts', 'k'), 'invalid_request');
+      await expectCode(mod.delete(app, rev, 'posts', 'k', MOD), 'invalid_request');
     });
   });
 
@@ -192,7 +197,7 @@ function defineModerationSuite(rls: boolean) {
       await store.put(ctx(app, NS_PROD, VIEWER_1), PREFS, 'mine', { a: 1 });
       expect(await mod.get(app, NS_PROD, 'prefs', 'mine')).toBeNull();
       await expectCode(mod.setHidden(app, NS_PROD, 'prefs', 'mine', true, MOD), 'not_found');
-      await expectCode(mod.delete(app, NS_PROD, 'prefs', 'mine'), 'not_found');
+      await expectCode(mod.delete(app, NS_PROD, 'prefs', 'mine', MOD), 'not_found');
       expect(await store.get(ctx(app, NS_PROD, VIEWER_1), PREFS, 'mine')).not.toBeNull();
     });
   });
@@ -411,14 +416,16 @@ function defineModerationSuite(rls: boolean) {
         'version_conflict'
       );
       await expectCode(
-        mod.delete(app, NS_PROD, 'board', 'x', { ifRevision: seen }),
+        mod.delete(app, NS_PROD, 'board', 'x', MOD, { ifRevision: seen }),
         'version_conflict'
       );
       expect(await store.get(v1, BOARD, 'x')).toMatchObject({ version: 2 });
       expect(await h.raw(`SELECT 1 FROM appdata.doc_tomb WHERE app_id = $1`, [app])).toEqual([]);
       // Positive control: the current revision is accepted.
       const current = (await mod.get(app, NS_PROD, 'board', 'x'))!.revision;
-      expect(await mod.delete(app, NS_PROD, 'board', 'x', { ifRevision: current })).toMatchObject({
+      expect(
+        await mod.delete(app, NS_PROD, 'board', 'x', MOD, { ifRevision: current })
+      ).toMatchObject({
         deleted: true,
       });
     });
@@ -434,7 +441,7 @@ function defineModerationSuite(rls: boolean) {
       expect({ seen: seen.version, now: now.version }).toEqual({ seen: 1, now: 1 });
       expect(now.revision).not.toBe(seen.revision);
       await expectCode(
-        mod.delete(app, NS_PROD, 'board', 'x', { ifRevision: seen.revision }),
+        mod.delete(app, NS_PROD, 'board', 'x', MOD, { ifRevision: seen.revision }),
         'version_conflict'
       );
       expect(await store.get(v1, BOARD, 'x')).toMatchObject({
@@ -456,7 +463,7 @@ function defineModerationSuite(rls: boolean) {
       const v1Before = (await store.usage(v1)).viewer!;
       const v2Before = (await store.usage(v2)).viewer!;
 
-      expect(await mod.delete(app, NS_PROD, 'posts', 'd1')).toMatchObject({
+      expect(await mod.delete(app, NS_PROD, 'posts', 'd1', MOD)).toMatchObject({
         deleted: true,
         sizeBytes: OPEN5_BYTES,
       });
@@ -491,23 +498,184 @@ function defineModerationSuite(rls: boolean) {
 
       expect(await store.get(v1, POSTS, 'd1')).toBeNull();
       expect((await store.list(v1, POSTS)).items.map((d) => d.key)).toEqual(['k1', 'k2']);
-      // The key is free again and starts from version 1, with no report.
+      // Released, the key starts again from version 1, with no report.
+      await mod.release(app, NS_PROD, 'posts', 'd1');
       const again = await store.put(v1, POSTS, 'd1', { status: 'open', score: 5 });
       expect(again).toMatchObject({ version: 1 });
       expect((await mod.get(app, NS_PROD, 'posts', 'd1'))?.reportsTotal).toBe(0);
-      await expectCode(mod.delete(app, NS_PROD, 'posts', 'nope'), 'not_found');
+      await expectCode(mod.delete(app, NS_PROD, 'posts', 'nope', MOD), 'not_found');
     });
 
     it('a hidden doc can be deleted; the tombstone takes the delete seq', async () => {
       const app = freshApp('moddelhid');
       await store.put(ctx(app, NS_PROD, VIEWER_1), BOARD, 'x', { text: 'bad' });
       await mod.setHidden(app, NS_PROD, 'board', 'x', true, MOD);
-      const del = await mod.delete(app, NS_PROD, 'board', 'x');
+      const del = await mod.delete(app, NS_PROD, 'board', 'x', MOD);
       const tomb = await h.raw(`SELECT seq FROM appdata.doc_tomb WHERE app_id = $1 AND key = 'x'`, [
         app,
       ]);
       expect(tomb.map((t) => Number(t.seq))).toEqual([del.seq]);
       await assertUsageConsistent(h, app, NS_PROD);
+    });
+  });
+
+  describe('a key a moderator deleted stays closed', () => {
+    const closedRows = async (app: string) =>
+      (
+        await h.raw(
+          `SELECT coll, key, closed_by, author_uid FROM appdata.doc_closed WHERE app_id = $1
+           ORDER BY coll, key`,
+          [app]
+        )
+      ).map((r) => ({ ...r, closed_by: Number(r.closed_by), author_uid: r.author_uid }));
+
+    it('🔴 the author is told moderator_removed, anyone else not_found, on every way to create it', async () => {
+      const app = freshApp('closed');
+      const v1 = ctx(app, NS_PROD, VIEWER_1);
+      const v2 = ctx(app, NS_PROD, VIEWER_2);
+      await store.put(v1, POSTS, 'gone', { status: 'open', score: 5 });
+      await store.put(v1, POSTS, 'kept', { status: 'open' });
+      await report(app, POSTS, 'gone', R1);
+
+      expect(await mod.delete(app, NS_PROD, 'posts', 'gone', MOD)).toMatchObject({ closed: true });
+      expect(await closedRows(app)).toEqual([
+        { coll: 'posts', key: 'gone', closed_by: MOD, author_uid: VIEWER_1 },
+      ]);
+      // Refunded once, by the delete.
+      await assertUsageConsistent(h, app, NS_PROD);
+
+      const body = { status: 'open', score: 5 };
+      await expectCode(store.put(v1, POSTS, 'gone', body), 'moderator_removed');
+      await expectCode(store.put(v1, POSTS, 'gone', body, { ifVersion: 0 }), 'moderator_removed');
+      // Answered before the version check, so a wrong version learns nothing more.
+      await expectCode(store.put(v1, POSTS, 'gone', body, { ifVersion: 3 }), 'moderator_removed');
+      await expectCode(store.create(v1, POSTS, body, { key: 'gone' }), 'moderator_removed');
+      await expectCode(store.put(v2, POSTS, 'gone', body), 'not_found');
+      await expectCode(store.put(v2, POSTS, 'gone', body, { ifVersion: 0 }), 'not_found');
+      expect(await store.get(v1, POSTS, 'gone')).toBeNull();
+
+      // Only that key: another key, the same key in another collection and in another app write.
+      expect(await store.put(v1, POSTS, 'kept', { status: 'edited' })).toMatchObject({
+        version: 2,
+      });
+      expect(await store.put(v1, BOARD, 'gone', { text: 'other collection' })).toMatchObject({
+        version: 1,
+      });
+      const other = freshApp('closedother');
+      expect(await store.put(ctx(other, NS_PROD, VIEWER_1), POSTS, 'gone', body)).toMatchObject({
+        version: 1,
+      });
+      await assertUsageConsistent(h, app, NS_PROD);
+    });
+
+    it.each(['before', 'after'] as const)(
+      "🔴 a close landing %s the create's insert is still refused, and no document is left",
+      async (when) => {
+        const app = freshApp(`closedrace${when}`);
+        // A moderator's close committing between the create's check and its insert, or while its
+        // insert waits on the moderator's delete, played in the create's own transaction.
+        const close = (c: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) =>
+          c.query(
+            `INSERT INTO appdata.doc_closed (app_id, ns, coll, key, closed_by, author_uid)
+             VALUES ($1, $2, 'posts', 'late', $3, $4) ON CONFLICT DO NOTHING`,
+            [app, NS_PROD, MOD, VIEWER_1]
+          );
+        const racing: DocStoreDb = {
+          async connect() {
+            const inner = await h.db.connect();
+            return {
+              async query(sql: string, params?: unknown[]) {
+                const isInsert =
+                  /^INSERT INTO appdata\.doc AS d\b/.test(sql) && params?.[4] === 'late';
+                if (isInsert && when === 'before') await close(inner);
+                const out = await inner.query(sql, params);
+                if (isInsert && when === 'after') await close(inner);
+                return out;
+              },
+              release: () => inner.release(),
+            };
+          },
+        };
+        await expectCode(
+          createDocStore({ db: racing }).put(ctx(app, NS_PROD, VIEWER_1), POSTS, 'late', {
+            status: 'open',
+          }),
+          'moderator_removed'
+        );
+        expect(await store.get(ctx(app, NS_PROD, VIEWER_1), POSTS, 'late')).toBeNull();
+        await assertUsageConsistent(h, app, NS_PROD);
+      }
+    );
+
+    it("🔴 an author's own delete leaves no record: the key can be written again", async () => {
+      const app = freshApp('closedown');
+      const v1 = ctx(app, NS_PROD, VIEWER_1);
+      await store.put(v1, POSTS, 'mine', { status: 'open' });
+      expect(await store.delete(v1, POSTS, 'mine')).toMatchObject({ deleted: true });
+      expect(await closedRows(app)).toEqual([]);
+      expect(await store.put(v1, POSTS, 'mine', { status: 'again' })).toMatchObject({ version: 1 });
+    });
+
+    it('🔴 release reopens the key for its author and everyone else, and is listed until then', async () => {
+      const app = freshApp('closedrel');
+      const v1 = ctx(app, NS_PROD, VIEWER_1);
+      await store.put(v1, POSTS, 'r1', { status: 'open' });
+      await store.put(v1, BOARD, 'r2', { text: 'x' });
+      await mod.delete(app, NS_PROD, 'posts', 'r1', MOD);
+      await mod.delete(app, NS_PROD, 'board', 'r2', MOD);
+      expect(
+        (await mod.listClosed(app, NS_PROD, { limit: 10 })).map((k) => [
+          k.collection,
+          k.key,
+          k.closedBy,
+          k.authorUid,
+        ])
+      ).toEqual(
+        expect.arrayContaining([
+          ['posts', 'r1', MOD, VIEWER_1],
+          ['board', 'r2', MOD, VIEWER_1],
+        ])
+      );
+
+      expect(await mod.release(app, NS_PROD, 'posts', 'r1')).toMatchObject({
+        collection: 'posts',
+        key: 'r1',
+        closedBy: MOD,
+        authorUid: VIEWER_1,
+      });
+      expect(await store.put(v1, POSTS, 'r1', { status: 'back' })).toMatchObject({ version: 1 });
+      expect((await mod.listClosed(app, NS_PROD, { limit: 10 })).map((k) => k.key)).toEqual(['r2']);
+      // The other key stays closed; releasing a key that is not closed is not_found.
+      await expectCode(store.put(v1, BOARD, 'r2', { text: 'x' }), 'moderator_removed');
+      await expectCode(mod.release(app, NS_PROD, 'posts', 'r1'), 'not_found');
+      await expectCode(mod.release(app, `rev:${app}`, 'posts', 'r1'), 'invalid_request');
+    });
+
+    it("wiping the author's account keeps the key closed and forgets whose it was", async () => {
+      const app = freshApp('closedwipe');
+      const v1 = ctx(app, NS_PROD, VIEWER_1);
+      await store.put(v1, POSTS, 'w1', { status: 'open' });
+      await mod.delete(app, NS_PROD, 'posts', 'w1', MOD);
+      await createDocStoreMaintenance({ db: h.db }).wipeAccount(VIEWER_1);
+      expect(await closedRows(app)).toEqual([
+        { coll: 'posts', key: 'w1', closed_by: MOD, author_uid: null },
+      ]);
+      await expectCode(
+        store.put(ctx(app, NS_PROD, VIEWER_2), POSTS, 'w1', { status: 'x' }),
+        'not_found'
+      );
+    });
+
+    it("purging the app removes its closed keys and no other app's", async () => {
+      const app = freshApp('closedpurge');
+      const keep = freshApp('closedkeep');
+      for (const a of [app, keep]) {
+        await store.put(ctx(a, NS_PROD, VIEWER_1), POSTS, 'p', { status: 'open' });
+        await mod.delete(a, NS_PROD, 'posts', 'p', MOD);
+      }
+      await createDocStoreMaintenance({ db: h.db }).purgeApp(app);
+      expect(await closedRows(app)).toEqual([]);
+      expect(await closedRows(keep)).toHaveLength(1);
     });
   });
 
@@ -534,13 +702,156 @@ function defineModerationSuite(rls: boolean) {
       await mod.setHidden(a, NS_PROD, 'posts', 'same', true, MOD);
       expect(await store.get(ctx(b, NS_PROD, VIEWER_1), POSTS, 'same')).not.toBeNull();
       await expectCode(mod.setHidden(a, NS_PROD, 'posts', 'only_b', true, MOD), 'not_found');
-      await expectCode(mod.delete(a, NS_PROD, 'posts', 'only_b'), 'not_found');
-      await mod.delete(a, NS_PROD, 'posts', 'same');
+      await expectCode(mod.delete(a, NS_PROD, 'posts', 'only_b', MOD), 'not_found');
+      await mod.delete(a, NS_PROD, 'posts', 'same', MOD);
 
       expect(await bSnapshot()).toEqual(bBefore);
       expect(await mod.get(a, NS_PROD, 'posts', 'same')).toBeNull();
       await assertUsageConsistent(h, a, NS_PROD);
       await assertUsageConsistent(h, b, NS_PROD);
+    });
+  });
+
+  describe('per-app browse (listByApp)', () => {
+    /**
+     * App `a`, collection `posts`, shared docs by updated_at: p_old (V1) < p_mid (V2, hidden) <
+     * p_rep (V1, 2 reports) < p_same1 (V1) < p_same2 (V2). The last two were updated in the SAME
+     * millisecond, 1µs apart, so a cursor that dropped the microseconds would skip or repeat one.
+     * Beside them, all of which must never be listed: a doc in `a`'s `board` collection updated
+     * later than all of them, a private doc in `a`, a doc in `a`'s dev namespace, and in app `b`
+     * a `posts` doc updated later than all of them with a key `a` also has.
+     */
+    const UPDATED: Record<string, string> = {
+      p_old: '2026-01-01T08:00:00.000000Z',
+      p_mid: '2026-01-02T09:30:00.000000Z',
+      p_rep: '2026-01-03T10:45:00.000000Z',
+      p_same1: '2026-01-04T11:15:00.123401Z',
+      p_same2: '2026-01-04T11:15:00.123402Z',
+    };
+    const NEWEST_FIRST = ['p_same2', 'p_same1', 'p_rep', 'p_mid', 'p_old'];
+
+    async function seedBrowse() {
+      const a = freshApp('modbrA');
+      const b = freshApp('modbrB');
+      const v1 = ctx(a, NS_PROD, VIEWER_1);
+      const v2 = ctx(a, NS_PROD, VIEWER_2);
+      await store.put(v1, POSTS, 'p_old', { status: 'open' });
+      await store.put(v2, POSTS, 'p_mid', { status: 'open' });
+      await store.put(v1, POSTS, 'p_rep', { status: 'open' });
+      await store.put(v1, POSTS, 'p_same1', { status: 'open' });
+      await store.put(v2, POSTS, 'p_same2', { status: 'open' });
+      await report(a, POSTS, 'p_rep', R1, R4);
+      await mod.setHidden(a, NS_PROD, 'posts', 'p_mid', true, MOD);
+      await store.put(v1, BOARD, 'b_other', { text: 'hi' });
+      await store.put(v1, PREFS, 'mine', { a: 1 });
+      await store.put(ctx(a, NS_DEV, VIEWER_1), POSTS, 'p_dev', { status: 'open' });
+      await store.put(ctx(b, NS_PROD, VIEWER_1), POSTS, 'p_old', { status: 'open' });
+      await store.put(ctx(b, NS_PROD, VIEWER_1), POSTS, 'p_b_newest', { status: 'open' });
+      for (const [key, at] of Object.entries(UPDATED)) {
+        await h.raw(
+          `UPDATE appdata.doc SET updated_at = $3::timestamptz WHERE app_id = $1 AND ns = $2 AND key = $4`,
+          [a, NS_PROD, at, key]
+        );
+      }
+      await h.raw(
+        `UPDATE appdata.doc SET updated_at = '2026-06-01T00:00:00Z' WHERE app_id = $1 OR ns = $2 OR key = 'b_other'`,
+        [b, NS_DEV]
+      );
+      await h.raw(
+        `UPDATE appdata.doc SET updated_at = '2026-06-02T00:00:00Z' WHERE app_id = $1 AND key = 'p_b_newest'`,
+        [b]
+      );
+      return { a, b };
+    }
+    const browse = (
+      app: string,
+      opts: Partial<Parameters<DocStoreModeration['listByApp']>[2]> = {}
+    ) => mod.listByApp(app, NS_PROD, { collection: 'posts', status: 'all', limit: 50, ...opts });
+    const keysOf = (rows: { key: string }[]) => rows.map((r) => r.key);
+
+    it('lists one collection of one app, most recently updated first, hidden included, with reports and hidden_by', async () => {
+      const { a } = await seedBrowse();
+      const rows = await browse(a);
+      expect(keysOf(rows)).toEqual(NEWEST_FIRST);
+      expect(rows.every((r) => r.collection === 'posts')).toBe(true);
+      const byKey = new Map(rows.map((r) => [r.key, r]));
+      expect(byKey.get('p_mid')).toMatchObject({ authorUid: VIEWER_2, hiddenBy: MOD });
+      expect(byKey.get('p_mid')!.hiddenAt).toBeInstanceOf(Date);
+      expect(byKey.get('p_rep')).toMatchObject({ reports: 2, hiddenAt: null });
+      expect(byKey.get('p_old')).toMatchObject({ reports: 0, authorUid: VIEWER_1 });
+    });
+
+    it('never lists another app, another collection, another namespace, or a private doc; the named app’s shared docs DO list', async () => {
+      const { a, b } = await seedBrowse();
+      const keys = keysOf(await browse(a));
+      expect(keys).not.toContain('p_b_newest');
+      expect(keys).not.toContain('b_other');
+      expect(keys).not.toContain('p_dev');
+      expect(keys).not.toContain('mine');
+      // A private collection's documents are per viewer (scope_uid = the viewer), never shared:
+      // even naming that collection lists none, while the viewer's own read has it.
+      expect(await browse(a, { collection: 'prefs' })).toEqual([]);
+      expect(await store.get(ctx(a, NS_PROD, VIEWER_1), PREFS, 'mine')).not.toBeNull();
+      // `b` holds a `p_old` too: `a` lists exactly one, and `b` lists only its own.
+      expect(keys.filter((k) => k === 'p_old')).toHaveLength(1);
+      // Positive controls: each excluded doc IS there for the read that names it.
+      expect(keysOf(await browse(b))).toEqual(['p_b_newest', 'p_old']);
+      expect(keysOf(await browse(a, { collection: 'board' }))).toEqual(['b_other']);
+      expect(
+        keysOf(await mod.listByApp(a, NS_DEV, { collection: 'posts', status: 'all', limit: 5 }))
+      ).toEqual(['p_dev']);
+    });
+
+    it('pages by (updated_at, key) with no repeat and no skip, also within one millisecond', async () => {
+      const { a } = await seedBrowse();
+      const seen: string[] = [];
+      let after: Parameters<DocStoreModeration['listByApp']>[2]['after'];
+      for (let i = 0; i < 10; i += 1) {
+        const page = await browse(a, { limit: 2, after });
+        if (page.length === 0) break;
+        seen.push(...keysOf(page));
+        after = page[page.length - 1].cursor;
+      }
+      expect(seen).toEqual(NEWEST_FIRST);
+      const [first] = await browse(a, { limit: 1 });
+      expect(first.cursor).toEqual({ updatedAt: UPDATED.p_same2, key: 'p_same2' });
+    });
+
+    it('status hidden lists only hidden docs; visible only the others', async () => {
+      const { a } = await seedBrowse();
+      expect(keysOf(await browse(a, { status: 'hidden' }))).toEqual(['p_mid']);
+      expect(keysOf(await browse(a, { status: 'visible' }))).toEqual(
+        NEWEST_FIRST.filter((k) => k !== 'p_mid')
+      );
+    });
+
+    it('filters by author', async () => {
+      const { a } = await seedBrowse();
+      expect(keysOf(await browse(a, { authorUid: VIEWER_2 }))).toEqual(['p_same2', 'p_mid']);
+      expect(keysOf(await browse(a, { authorUid: VIEWER_1 }))).toEqual([
+        'p_same1',
+        'p_rep',
+        'p_old',
+      ]);
+      expect(await browse(a, { authorUid: VIEWER_2, status: 'visible' })).toHaveLength(1);
+    });
+
+    it('refuses a missing or bad collection, a bad limit, cursor, author or status, and a rev: namespace', async () => {
+      const { a } = await seedBrowse();
+      await expectCode(browse(a, { collection: undefined as never }), 'invalid_request');
+      await expectCode(browse(a, { collection: 'Bad-Name' }), 'invalid_request');
+      await expectCode(browse(a, { limit: 0 }), 'invalid_request');
+      await expectCode(browse(a, { limit: 102 }), 'invalid_request');
+      await expectCode(browse(a, { authorUid: -3 }), 'invalid_request');
+      await expectCode(browse(a, { status: 'open' as never }), 'invalid_request');
+      await expectCode(
+        browse(a, { after: { updatedAt: '2026-01-04T11:15:00.123Z', key: 'p' } }),
+        'invalid_request'
+      );
+      await expectCode(
+        mod.listByApp(a, 'rev:pubreq_MODBR:9001', { collection: 'posts', status: 'all', limit: 5 }),
+        'invalid_request'
+      );
     });
   });
 }
@@ -646,6 +957,34 @@ describe('the queue reads what it lists, not the whole app (its own database, so
 
 describe('doc-store moderation on PGlite — RLS disabled: the module predicates alone', () => {
   defineModerationSuite(false);
+});
+
+describe('a datastore without the closed-keys table behaves as before it', () => {
+  let h: Harness;
+  beforeAll(async () => {
+    h = await createPgliteHarness({ rls: true, docClosed: false });
+  });
+  afterAll(async () => {
+    await h?.close();
+  });
+
+  it('a moderator delete closes nothing, the key can be written again, and purge still runs', async () => {
+    const store = createDocStore({ db: h.db });
+    const mod = createDocStoreModeration({ db: h.db });
+    const app = freshApp('noclosed');
+    const v1 = ctx(app, NS_PROD, VIEWER_1);
+    await store.put(v1, POSTS, 'k', { status: 'open' });
+    expect(await mod.delete(app, NS_PROD, 'posts', 'k', MOD)).toMatchObject({
+      deleted: true,
+      closed: false,
+    });
+    expect(await store.put(v1, POSTS, 'k', { status: 'again' })).toMatchObject({ version: 1 });
+    expect(await mod.listClosed(app, NS_PROD, { limit: 10 })).toEqual([]);
+    await expectCode(mod.release(app, NS_PROD, 'posts', 'k'), 'not_found');
+    expect(await createDocStoreMaintenance({ db: h.db }).purgeApp(app)).toMatchObject({
+      done: true,
+    });
+  });
 });
 
 describe('doc-store moderation on PGlite — RLS on: both layers', () => {

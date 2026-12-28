@@ -193,7 +193,7 @@ func TestV1ImagesServeCrawlers(t *testing.T) {
 
 // The port labels are literals, seeded in this order.
 func TestV1ImagesPortLabels(t *testing.T) {
-	want := "input-number,input-username,input-period,input-type,input-ids,tags,date-cursor,input-fraction,input-spelling,other-methods,crawlers"
+	want := "input-number,input-username,input-period,input-type,input-ids,tags,date-cursor,input-fraction,input-spelling,input-routing,other-methods,crawlers"
 	if got := strings.Join(V1ImagesPorts(), ","); got != want {
 		t.Fatalf("ports %s, want %s", got, want)
 	}
@@ -254,6 +254,52 @@ func TestV1ImagesAnswerInputSpellingEndToEnd(t *testing.T) {
 			if routeFallbacks(t, reg, EndpointV1Images, c.acceptedReason) != 1 || inputPortCount(t, reg, c.port, V1ImagesPortHandedBack) != 1 {
 				t.Errorf("%s: %s, want handed back under %s, counted handed-back on %s", c.name, c.accepted, c.acceptedReason, c.port)
 			}
+		}
+	}
+}
+
+// The app's 400 to `imageId=12ab34cd&nsfw=X&limit=1` (numericString's custom issue on imageId, the
+// app's own imagesEndpointSchema over Next's req.query, zod 4.6.7, 2026-12-02); the ETag is Next's
+// generateETag over the body (next/dist/server/lib/etag.js, node; the same call gives limitNaNETag).
+const (
+	imageIDNaNBody = `{"error":{"name":"ZodError","message":"[\n  {\n    \"message\": \"'12ab34cd' cannot be converted to a number\",\n    \"code\": \"custom\",\n    \"path\": [\n      \"imageId\"\n    ]\n  }\n]"}}`
+	imageIDNaNETag = `"27d5y3lo5g5c"`
+)
+
+// FEED_GO_V1_IMAGES_ANSWER_INPUT_ROUTING end to end (the real computeV1For, the production switches
+// FEED_GO_V1_IMAGES_SERVE_IMAGE_ID and _ANSWER_INPUT_NUMBER on): an imageId Number() reads as NaN
+// is the app's 400 with the wrapper's headers, counted fixed_answer and answered on input-number and
+// input-routing, nothing proxied. `imageId=0` alone (no issue) is still handed back v1-image-id,
+// counted nowhere on input-routing. Off, the NaN imageId is the v1-input-number fallback, proxied.
+// Red before the change: proxied with the switch on too.
+func TestV1ImagesAnswerInputRoutingEndToEnd(t *testing.T) {
+	json := "application/json; charset=utf-8"
+	for _, on := range []bool{true, false} {
+		reg := prometheus.NewRegistry()
+		s, up, _ := serveV1ImagesServer(t, reg, true)
+		s.computeV1Fn = nil
+		s.V1 = &feed.V1Deps{Ports: feed.V1Ports{ImageID: true, AnswerInputNumber: true, AnswerInputRouting: on}}
+		w := httptest.NewRecorder()
+		s.ServeV1ImagesHTTP(w, methodRequest(http.MethodGet, "/api/v1/images?imageId=12ab34cd&nsfw=X&limit=1", nil, nil))
+		s.ServeV1ImagesHTTP(httptest.NewRecorder(), methodRequest(http.MethodGet, "/api/v1/images?imageId=0", nil, nil))
+		if !on {
+			if w.Code != http.StatusTeapot || up.count() != 2 || routeFallbacks(t, reg, EndpointV1Images, "v1-input-number") != 1 ||
+				routeFallbacks(t, reg, EndpointV1Images, "v1-image-id") != 1 ||
+				inputPortCount(t, reg, feed.V1PortInputRouting, V1ImagesPortAnswered) != 0 {
+				t.Errorf("off: code=%d proxied=%d, want 418, 2 (v1-input-number, v1-image-id), nothing on input-routing", w.Code, up.count())
+			}
+			continue
+		}
+		checkAnswer(t, "imageId=12ab34cd&nsfw=X&limit=1", w, 400,
+			restHeaders(map[string]string{"cache-control": publicCC, "etag": imageIDNaNETag, "content-type": json}), imageIDNaNBody)
+		if up.count() != 1 || fixedCount(t, reg, EndpointV1Images) != 1 ||
+			inputPortCount(t, reg, feed.V1PortInputNumber, V1ImagesPortAnswered) != 1 ||
+			inputPortCount(t, reg, feed.V1PortInputRouting, V1ImagesPortAnswered) != 1 {
+			t.Errorf("proxied=%d fixed=%v, want 1 (imageId=0), 1, answered once on input-number and input-routing",
+				up.count(), fixedCount(t, reg, EndpointV1Images))
+		}
+		if routeFallbacks(t, reg, EndpointV1Images, "v1-image-id") != 1 || inputPortCount(t, reg, feed.V1PortInputRouting, V1ImagesPortHandedBack) != 0 {
+			t.Errorf("imageId=0: want handed back v1-image-id, not counted on input-routing")
 		}
 	}
 }

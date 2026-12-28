@@ -229,7 +229,7 @@ describe('toggleBookmarked — only what the user may see', () => {
 });
 
 describe('toggleBookmarked — Liked Songs', () => {
-  const song = { entityId: 10, type: CollectionType.Music, userId: 42, canUseMusic: true };
+  const song = { entityId: 10, type: CollectionType.Music, userId: 42 };
 
   it('saves a song to a new Liked Songs collection by its imageId', async () => {
     dbMock.dbRead.image.findUnique.mockResolvedValueOnce({ type: 'audio' } as never);

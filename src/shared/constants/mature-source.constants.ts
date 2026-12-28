@@ -5,7 +5,7 @@ import { minimaxVersionIds } from '~/shared/generation/version-ids';
  * hosted or Max ones: those run behind a provider content filter of their own.
  */
 export const MATURE_SOURCE_ALTERNATIVE = {
-  ecosystem: 'MiniMaxH3',
+  baseModel: 'MiniMax H3',
   modelId: minimaxVersionIds.comfy,
   label: 'MiniMax H3',
 } as const;
@@ -18,6 +18,9 @@ export const MATURE_SOURCE_HINT = `If your source image is rated above PG-13, tr
 /** On a source image with no generation metadata, before the run: the cap is the orchestrator's call. */
 export const UNMARKED_SOURCE_IMAGE_HINT =
   "No generation metadata found, so results from this image may be limited to PG-13. If it's a Civitai image, use its Download button or drag it in from the site.";
+
+export const UNMARKED_SOURCE_IMAGES_HINT =
+  "No generation metadata found on some of these images, so results may be limited to PG-13. If they're Civitai images, use their Download button or drag them in from the site.";
 
 /** Shown when a run is limited to PG-13 because of its source image. */
 export const UNMARKED_SOURCE_IMAGE_MESSAGE =

@@ -126,6 +126,29 @@ describe('createKyselyClients applies pool defaults', () => {
     }
   );
 
+  it('shares one pool when the replica string equals the primary', () => {
+    // Two pools on one URL double the connections a capped role can open.
+    const { dbRead, dbWrite } = createKyselyClients<TestDB>({
+      connectionString: PRIMARY_URL,
+      replicaConnectionString: PRIMARY_URL,
+      sslNoVerify: true,
+    });
+
+    expect(createdPools).toHaveLength(1);
+    expect(dbRead).toBe(dbWrite);
+  });
+
+  it('keeps the default max when the caller passes max: undefined', () => {
+    // Apps pass `max: poolMaxFromEnv(...)`, which is undefined when the env leaves it unset.
+    createKyselyClients<TestDB>({
+      connectionString: PRIMARY_URL,
+      max: undefined,
+      singleClient: true,
+    });
+
+    expect(createdPools[0].options.max).toBe(20);
+  });
+
   it('forces sslmode=no-verify on both pools, and still applies the defaults', () => {
     // Pins an ORDER DEPENDENCY that the defaults object introduced. `config` snapshots
     // `poolConfig.connectionString`, so the sslNoVerify rewrite has to run BEFORE that snapshot.

@@ -1,24 +1,23 @@
 # Image feed benchmark
 
+> **Node's `image.getImagesAsPostsInfinite` is deleted** (the Go feed service computes it; the
+> procedure forwards there). The `node` arm (`server.cjs`, a standalone server calling the procedure's
+> code) is deleted with it, and a `next` target now measures the app's thin forwarder in front of the
+> `go` arm, not a Node implementation. `capture` and the `go` arm still work; the Node-against-Go
+> comparison below describes runs made before the deletion.
+
 Is the latency feed-go saves on `image.getImagesAsPostsInfinite` Node itself, or what the main app
-wraps around the procedure (Next.js, tRPC, a process shared with every other endpoint)? Three arms,
-the same replayed requests, the same rate, identically sized pods, each arm otherwise idle:
+wraps around the procedure (Next.js, tRPC, a process shared with every other endpoint)? Three arms
+were run, the same replayed requests, the same rate, identically sized pods, each arm otherwise idle:
 
-| arm    | what serves the request                                                                                                                                                              |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `go`   | feed-go (`apps/feed-go`), its public listener                                                                                                                                        |
-| `node` | `server.cjs` here: a bare `node:http` server that calls the procedure's code directly (`src/server/feed-bench/images-as-posts-standalone.ts`) — no Next.js request handling, no tRPC |
-| `next` | the web image as the API pools run it (Next.js + the tRPC route), serving nothing else                                                                                               |
+| arm    | what served the request                                                                        |
+| ------ | ---------------------------------------------------------------------------------------------- |
+| `go`   | feed-go (`apps/feed-go`), its public listener                                                  |
+| `node` | (deleted) a bare `node:http` server calling the procedure's code directly, no Next.js, no tRPC |
+| `next` | the web image as the API pools ran it (Next.js + the tRPC route), serving nothing else         |
 
-`node` and `next` run the SAME image: `server.cjs` loads the compiled page module
-`/api/internal/feed-bench` (a 404 under Next) and calls the function its default export carries, so
-both arms run the same build of the same modules, with the same `instrumentation.ts` boot. The
-standalone function's doc lists the steps it keeps and what the tRPC path adds around them;
-`src/server/feed-bench/__tests__/images-as-posts-standalone.parity.test.ts` pins that it answers
-the tRPC route's bytes for feed-go's golden inputs.
-
-The difference `next - node` is the Next.js + tRPC cost; `node - go` is Node against Go for the same
-work; the captured in-situ span durations of the Next pool against `next` show what sharing a pool
+The difference `next - node` was the Next.js + tRPC cost; `node - go` Node against Go for the same
+work; the captured in-situ span durations of the Next pool against `next` showed what sharing a pool
 with other endpoints adds (garbage collection and event-loop contention included).
 
 ## Harness (`bench.cjs`)

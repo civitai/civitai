@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { ornamentCosmeticSql } from '~/server/events/tree-farm/ornament-row';
-import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
+import { treeFarmHangerSql } from '~/server/events/tree-farm/player';
 import { cosmeticCache, refreshOwnedStickerCache } from '~/server/redis/caches';
 import { ITEM_HOLDER_BUSY_MESSAGE, lockItemHolder } from '~/server/services/item-holder-lock';
 import {
@@ -60,7 +60,7 @@ export async function claimTreeFarmStarter({
         throw throwBadRequestError('That is not a starter ornament');
 
       const [player] = await tx.$queryRaw<{ ok: boolean }[]>`
-        SELECT ${treeFarmPlayerSql()} AS ok FROM "User" u WHERE u.id = ${userId}
+        SELECT ${treeFarmHangerSql()} AS ok FROM "User" u WHERE u.id = ${userId}
       `;
       if (!player?.ok) throw throwAuthorizationError("You can't pick a starter ornament right now");
 

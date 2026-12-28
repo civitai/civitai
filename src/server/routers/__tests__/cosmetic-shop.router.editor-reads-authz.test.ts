@@ -177,4 +177,11 @@ describe('the cosmetic shop editor reads and section placements are moderator-on
       expect(read.mock).toHaveBeenCalledTimes(1);
     });
   }
+
+  // The section's cover is kept for its uploader on the owner view (civitai/civitai#11750).
+  it('getSectionById reads as the calling moderator with their owner view', async () => {
+    await cosmeticShopRouter.createCaller(fakeCtx(mod) as never).getSectionById({ id: 2 });
+
+    expect(mockGetSectionById).toHaveBeenCalledWith({ id: 2 }, { userId: mod.id, asOwner: true });
+  });
 });

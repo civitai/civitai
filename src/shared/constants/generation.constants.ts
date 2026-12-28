@@ -9,14 +9,6 @@ import { Scheduler } from '@civitai/orchestration-client';
 import type { MantineColor } from '@mantine/core';
 import type { Sampler } from '~/server/common/constants';
 import { maxUpscaleSize, minDownscaleSize, maxRandomSeed } from '~/server/common/constants';
-import type { TextToImageParams } from '~/server/schema/orchestrator/textToImage.schema';
-import type { WorkflowDefinition } from '~/server/services/orchestrator/types';
-import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
-import {
-  getBaseModelGroup,
-  getBaseModelMediaType,
-  getResourceGenerationSupport,
-} from '~/shared/constants/basemodel.constants';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 import { MEGAPIXEL, type CustomDimensionLimits } from '~/utils/aspect-ratio-helpers';
 import { findClosest } from '~/utils/number-helpers';
@@ -31,6 +23,9 @@ export const GENERATION_UPDATE_HEADER = 'x-generation-update-required';
 
 /** Maximum seed value that can be input (unsigned 32-bit integer max) */
 export const MAX_SEED = 4294967295;
+
+/** Max blob ids per `orchestrator.getPostedOutputs` call. */
+export const POSTED_OUTPUTS_MAX_IDS = 500;
 
 /** Maximum seed value for random generation (signed 32-bit integer max) */
 export { maxRandomSeed as MAX_RANDOM_SEED };
@@ -158,7 +153,7 @@ export const DRAFT_WORKFLOW = 'txt2img:draft';
 type SliderRange = { min: number; max: number; default: number };
 
 /**
- * SD's `txt2img:draft`: an accelerator LoRA the server adds unseen, and the steps/CFG range and
+ * SD's `txt2img:draft`: a sampling mode LoRA the server adds unseen, and the steps/CFG range and
  * sampler it is trained for.
  */
 export type SdDraftMode = {
@@ -323,141 +318,6 @@ export const samplersToSdCppSamplers: Record<
   undefined: { sampleMethod: 'dpm++2m', schedule: 'karras' },
 };
 
-// #region [utils]
-export function getBaseModelSetType(baseModel?: string, defaultType: BaseModelGroup = 'SD1') {
-  if (!baseModel) return defaultType;
-  return getBaseModelGroup(baseModel ?? defaultType);
-}
-
-export function getIsSdxl(baseModel?: string) {
-  return baseModel ? getBaseModelSetType(baseModel) === 'SDXL' : false;
-}
-
-export function getIsHiDream(baseModel?: string) {
-  const baseModelSetType = getBaseModelSetType(baseModel);
-  return baseModelSetType === 'HiDream';
-}
-
-export function getIsFlux(baseModel?: string) {
-  const baseModelSetType = getBaseModelSetType(baseModel);
-  return baseModelSetType === 'Flux1' || baseModelSetType === 'FluxKrea';
-}
-
-export function getIsFluxStandard(modelId: number) {
-  return modelId === fluxStandardModelId;
-}
-
-export function getIsSD3(baseModel?: string) {
-  const baseModelSetType = getBaseModelSetType(baseModel);
-  return baseModelSetType === 'SD3' || baseModelSetType === 'SD3_5M';
-}
-
-export function getIsQwen(baseModel?: string) {
-  const baseModelSetType = getBaseModelSetType(baseModel);
-  return baseModelSetType === 'Qwen';
-}
-
-export function getIsChroma(baseModel?: string) {
-  const baseModelSetType = getBaseModelSetType(baseModel);
-  return baseModelSetType === 'Chroma';
-}
-
-export function getIsFlux2(baseModel?: string) {
-  const baseModelSetType = getBaseModelSetType(baseModel);
-  return baseModelSetType === 'Flux2';
-}
-
-export function getIsZImageTurbo(baseModel?: string) {
-  const baseModelSetType = getBaseModelSetType(baseModel);
-  return baseModelSetType === 'ZImageTurbo';
-}
-
-export function getIsZImageBase(baseModel?: string) {
-  const baseModelSetType = getBaseModelSetType(baseModel);
-  return baseModelSetType === 'ZImageBase';
-}
-
-export function getBaseModelFromResources<T extends { modelType: ModelType; baseModel: string }>(
-  resources: T[]
-): BaseModelGroup | undefined {
-  const checkpoint = resources.find((x) => x.modelType === 'Checkpoint');
-  if (checkpoint) return getBaseModelGroup(checkpoint.baseModel);
-
-  if (resources.length === 0) return undefined;
-
-  // Get ecosystem groups for each resource, excluding 'Other' (unresolvable)
-  const resourceGroups = resources
-    .map((x) => getBaseModelGroup(x.baseModel))
-    .filter((g): g is string => g !== undefined && g !== 'Other');
-
-  if (resourceGroups.length === 0) return undefined;
-
-  // If all resources map to the same group, use it directly
-  const uniqueGroups = [...new Set(resourceGroups)];
-  if (uniqueGroups.length === 1) return uniqueGroups[0];
-
-  // Multiple groups: score each candidate by how many resources are compatible with it.
-  // On tie, the first group encountered wins (preserves resource order intent).
-  let bestGroup = uniqueGroups[0];
-  let bestScore = 0;
-
-  for (const candidateGroup of uniqueGroups) {
-    let score = 0;
-    for (const resource of resources) {
-      const support = getResourceGenerationSupport(
-        candidateGroup,
-        resource.baseModel,
-        resource.modelType
-      );
-      if (support !== null) score++;
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      bestGroup = candidateGroup;
-    }
-  }
-
-  return bestGroup;
-}
-
-export function getBaseModelFromResourcesWithDefault<
-  T extends { modelType: ModelType; baseModel: string }
->(resources: T[]) {
-  return getBaseModelFromResources(resources) ?? 'SD1';
-}
-
-export function getResourceGenerationType(
-  baseModel: ReturnType<typeof getBaseModelFromResourcesWithDefault>
-) {
-  return getBaseModelMediaType(baseModel);
-}
-
-export function getWorkflowDefinitionFeatures(workflow?: {
-  features?: WorkflowDefinition['features'];
-}) {
-  return {
-    draft: workflow?.features?.includes('draft') ?? false,
-    denoise: workflow?.features?.includes('denoise') ?? false,
-    upscaleWidth: workflow?.features?.includes('upscale') ?? false,
-    upscaleHeight: workflow?.features?.includes('upscale') ?? false,
-    image: workflow?.features?.includes('image') ?? false,
-  };
-}
-
-export function sanitizeParamsByWorkflowDefinition(
-  params: TextToImageParams,
-  workflow?: {
-    features?: WorkflowDefinition['features'];
-  }
-) {
-  const features = getWorkflowDefinitionFeatures(workflow);
-  for (const key in features) {
-    if (!features[key as keyof typeof features]) delete (params as any)[key];
-  }
-}
-
-// #endregion
-
 // #region [config]
 export const miscModelTypes: ModelType[] = [
   'AestheticGradient',
@@ -476,7 +336,6 @@ export const miscModelTypes: ModelType[] = [
   'Other',
 ] as const;
 
-const fluxStandardModelId = 618692;
 export const fluxStandardAir = 'urn:air:flux1:checkpoint:civitai:618692@691639';
 export const fluxUltraAir = 'urn:air:flux1:checkpoint:civitai:618692@1088507';
 export const fluxDraftAir = 'urn:air:flux1:checkpoint:civitai:618692@699279';
@@ -485,10 +344,10 @@ export const fluxUltraAirId = 1088507;
 export const fluxProAirId = 922358;
 export const ponyV7Air = 'urn:air:auraflow:checkpoint:civitai:1901521@2152373';
 
-// Ecosystems that expose the `enhancedCompatibility` toggle — txt2img only.
+// Surfaces that expose the `enhancedCompatibility` toggle — txt2img only.
 // Off (the default) runs sdcpp; on runs comfy. Pony/Illustrious/NoobAI are SDXL derivatives and
 // stay on sdcpp with SDXL.
-export const EXPERIMENTAL_MODE_SUPPORTED_MODELS: string[] = [
+export const EXPERIMENTAL_MODE_SUPPORTED_SURFACES: string[] = [
   'SD1',
   'SDXL',
   'Pony',
@@ -496,34 +355,28 @@ export const EXPERIMENTAL_MODE_SUPPORTED_MODELS: string[] = [
   'NoobAI',
 ];
 
-// Ecosystems that qualify for the 2-for-1 quantity bonus + footer alert. Historical name: membership
-// is a pricing decision, not "runs on sdcpp" (Flux2Klein submits 'flux2').
-export const SDCPP_SUPPORTED_ECOSYSTEMS: string[] = [
-  ...EXPERIMENTAL_MODE_SUPPORTED_MODELS,
-  'Flux2Klein_9B',
-  'Flux2Klein_9B_base',
-  'Flux2Klein_4B',
-  'Flux2Klein_4B_base',
-  'Flux3Klein',
-  'Flux3Klein_base',
-];
+// The 2-for-1 bonus: whole surfaces, plus base models on a surface that does not qualify. Historical
+// name: membership is a pricing decision, not "runs on sdcpp" (Flux2Klein submits 'flux2'). Klein 9B
+// and Flux.3 Klein are absent on purpose: they run on fal, where every bonus image is billed.
+export const SDCPP_SUPPORTED_SURFACES: string[] = [...EXPERIMENTAL_MODE_SUPPORTED_SURFACES];
+export const SDCPP_SUPPORTED_BASE_MODELS: string[] = ['Flux.2 Klein 4B', 'Flux.2 Klein 4B-base'];
 
 // Flux Pro 1.1 / Ultra: excluded from the sdcpp 2-for-1 bonus and its footer alert.
 export const SDCPP_EXCLUDED_MODEL_IDS: number[] = [fluxProAirId, fluxUltraAirId];
 
 export function usesComfyEngine({
-  ecosystem,
+  surface,
   enhancedCompatibility,
 }: {
-  ecosystem: string;
+  surface: string;
   enhancedCompatibility?: boolean;
 }): boolean {
-  return EXPERIMENTAL_MODE_SUPPORTED_MODELS.includes(ecosystem) && enhancedCompatibility === true;
+  return EXPERIMENTAL_MODE_SUPPORTED_SURFACES.includes(surface) && enhancedCompatibility === true;
 }
 
-// Per-tier per-request video quantity for ecosystems that batch multiple
+// Per-tier per-request video quantity for base models that batch multiple
 // outputs in a single job. Drives `ext.limits.vidQuantity` and the quantity
-// node max for those ecosystems. Founder treated as gold so legacy paid
+// node max for those base models. Founder treated as gold so legacy paid
 // members retain the highest cap.
 export const VID_QUANTITY_BY_TIER: Record<
   'free' | 'founder' | 'bronze' | 'silver' | 'gold',
@@ -540,7 +393,7 @@ export const VID_MAX_QUANTITY = Math.max(...Object.values(VID_QUANTITY_BY_TIER))
 // Ecosystems whose engine produces several videos from one job (Seed +
 // slotIndex), so the quantity node applies to video output and the tier cap
 // is worth upselling against.
-export const VID_QUANTITY_ECOSYSTEMS = new Set<string>(['LTXV23', 'LTXV25']);
+export const VID_QUANTITY_BASE_MODELS = new Set<string>(['LTXV 2.3', 'LTXV 2.5']);
 export const fluxModeOptions = [
   { label: 'Draft', value: fluxDraftAir },
   { label: 'Standard', value: fluxStandardAir },
@@ -560,10 +413,10 @@ export const fluxModeOptions = [
 
 /**
  * Resolution tiers used across generation ecosystems.
- * - 480p / 720p / 1080p: video tiers (short side ≈ named pixels)
+ * - 480p / 720p / 1080p / 1440p / 2160p: video tiers (short side ≈ named pixels)
  * - 2K / 4K: image tiers (long side ≈ 2560 / 4096)
  */
-export type GenerationResolution = '480p' | '720p' | '1080p' | '2K' | '4K';
+export type GenerationResolution = '480p' | '720p' | '1080p' | '1440p' | '2160p' | '2K' | '4K';
 
 export type GenerationAspectRatio =
   | '21:9'
@@ -626,6 +479,22 @@ export const aspectRatioDimensions: Record<
     '4:5': { width: 864, height: 1080 },
     '2:3': { width: 1080, height: 1620 },
     '9:16': { width: 1080, height: 1920 },
+  },
+  '1440p': {
+    '21:9': { width: 3360, height: 1440 },
+    '16:9': { width: 2560, height: 1440 },
+    '4:3': { width: 1920, height: 1440 },
+    '1:1': { width: 1440, height: 1440 },
+    '3:4': { width: 1440, height: 1920 },
+    '9:16': { width: 1440, height: 2560 },
+  },
+  '2160p': {
+    '21:9': { width: 5040, height: 2160 },
+    '16:9': { width: 3840, height: 2160 },
+    '4:3': { width: 2880, height: 2160 },
+    '1:1': { width: 2160, height: 2160 },
+    '3:4': { width: 2160, height: 2880 },
+    '9:16': { width: 2160, height: 3840 },
   },
   '2K': {
     '21:9': { width: 3360, height: 1440 },

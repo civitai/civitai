@@ -14,6 +14,7 @@ import {
   throwServiceUnavailableError,
 } from '~/server/utils/errorHandling';
 import { NewOrderRankType } from '~/shared/utils/prisma/enums';
+import { NEW_ORDER_VOTE_LIMIT_DEFAULTS } from '@civitai/shared/new-order-config';
 
 type NewOrderRedisKeyString = Values<typeof REDIS_SYS_KEYS.NEW_ORDER>;
 type NewOrderRedisKey = `${NewOrderRedisKeyString}${'' | `:${string}`}`;
@@ -932,12 +933,10 @@ export async function getVotingCooldownUntil(userId: number): Promise<number | n
  * fail-closed on every vote, surfacing a permanent fake "60s cooldown" (the
  * `cooldownUntil: 0` → `: 60` fallback in the service) that never cleared.
  * These defaults keep prolific legit voters playing while still capping bots;
- * mods re-tune the live values via the `mod/new-order/rate-limit-config` PUT.
+ * moderators re-tune the live values on the moderator app's Knights Config page.
  */
 export const DEFAULT_VOTING_RATE_LIMIT_CONFIG: VotingRateLimitConfig = {
-  perMinute: 40,
-  perHour: 600,
-  perDay: 3000,
+  ...NEW_ORDER_VOTE_LIMIT_DEFAULTS,
 };
 
 /**

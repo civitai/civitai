@@ -103,20 +103,22 @@ func TestPendingImageQuery(t *testing.T) {
 		{"viewer", pendingImageQuery{VersionIDs: []int{50}, ViewerID: 7, Level: 1},
 			[]string{
 				`AND p."publishedAt" IS NOT NULL AND i."tosViolation" = FALSE AND (i."blockedFor" IS NULL OR (i."userId" = $2 AND`,
-				`AND (i."needsReview" IS NULL OR i."userId" = $3) AND (i."acceptableMinor" = FALSE OR i."userId" = $4) AND (i."userId" = $5 OR i."nsfwLevel" = 0 OR ("i"."ingestion" = 'Scanned'::"ImageIngestionStatus"`,
-				`AND (i."needsReview" IS NULL OR i."needsReview" NOT IN ($6,$7)) AND ((i."nsfwLevel" & $8) != 0 OR (i."nsfwLevel" = 0 AND i."userId" = $9)) AND (NOT`,
-				`OR i."userId" = $10) AND ((i."nsfwLevel" & 60) = 0 OR NOT i."modelRestricted" OR i."userId" = $11) ORDER BY i."postId", i.index, i.id LIMIT $12`,
+				// blockedMediaListConditions: the owner's own Blocked scan with no reason is withheld too.
+				`AND ("i"."userId" <> $3 OR (CASE WHEN "i"."blockedFor" IS NOT NULL THEN "i"."blockedFor" IN ('AiNotVerified') ELSE "i"."ingestion" <> 'Blocked'::"ImageIngestionStatus" END)) AND`,
+				`AND (i."needsReview" IS NULL OR i."userId" = $4) AND (i."acceptableMinor" = FALSE OR i."userId" = $5) AND (i."userId" = $6 OR i."nsfwLevel" = 0 OR ("i"."ingestion" = 'Scanned'::"ImageIngestionStatus"`,
+				`AND (i."needsReview" IS NULL OR i."needsReview" NOT IN ($7,$8)) AND ((i."nsfwLevel" & $9) != 0 OR (i."nsfwLevel" = 0 AND i."userId" = $10)) AND (NOT`,
+				`OR i."userId" = $11) AND ((i."nsfwLevel" & 60) = 0 OR NOT i."modelRestricted" OR i."userId" = $12) ORDER BY i."postId", i.index, i.id LIMIT $13`,
 			},
-			[]any{[]int{50}, 7, 7, 7, 7, "csam", "minor", 1, 7, 7, 7, 20}},
+			[]any{[]int{50}, 7, 7, 7, 7, 7, "csam", "minor", 1, 7, 7, 7, 20}},
 		{"signed out", pendingImageQuery{VersionIDs: []int{50}, Level: 3},
 			[]string{
-				`AND p."publishedAt" IS NOT NULL AND i."tosViolation" = FALSE AND (i."blockedFor" IS NULL) AND i."needsReview" IS NULL AND i."acceptableMinor" = FALSE AND (i."nsfwLevel" & $2) != 0 AND ("i"."ingestion" = 'Scanned'`,
+				`AND p."publishedAt" IS NOT NULL AND i."tosViolation" = FALSE AND (i."blockedFor" IS NULL) AND TRUE AND i."needsReview" IS NULL AND i."acceptableMinor" = FALSE AND (i."nsfwLevel" & $2) != 0 AND ("i"."ingestion" = 'Scanned'`,
 				`AND ((i."nsfwLevel" & 60) = 0 OR NOT i."modelRestricted") ORDER BY i."postId", i.index, i.id LIMIT $3`,
 			},
 			[]any{[]int{50}, 3, 20}},
 		{"viewer, only a blocked bit", pendingImageQuery{VersionIDs: []int{50}, ViewerID: 7, Level: 32},
-			[]string{`AND i."needsReview" IS NULL AND i."acceptableMinor" = FALSE AND (i."nsfwLevel" & $3) != 0 AND`},
-			[]any{[]int{50}, 7, browsing.AllLevels}},
+			[]string{`AND i."needsReview" IS NULL AND i."acceptableMinor" = FALSE AND (i."nsfwLevel" & $4) != 0 AND`},
+			[]any{[]int{50}, 7, 7, browsing.AllLevels}},
 	} {
 		sql, args := c.q.build()
 		got := norm(sql)

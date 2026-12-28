@@ -7,6 +7,7 @@ import { dbWrite } from '~/server/db/client';
 import { bustAppListingCatalogCache } from '~/server/services/blocks/app-listing.service';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import {
+  isAppBlocksArtifactDigestEnabled,
   isAppBlocksPerAppObjectsEnabled,
   isAppBlocksPipelineEnabled,
 } from '~/server/services/app-blocks-flag';
@@ -19,9 +20,20 @@ import {
   recordBuildAttempt,
 } from '~/server/services/blocks/build-attempts.service';
 import { buildFailureDeployDetail } from '~/server/services/blocks/build-failure-reason';
+import { checkCallbackTimestamp } from '~/server/services/blocks/callback-timestamp';
 import { deriveFailureClass, parseBuildSignals } from '~/server/services/blocks/build-signals';
 import { markRequestDeployState } from '~/server/services/blocks/publish-request.service';
 import { recordAppBlockBuildOutcome } from '~/server/prom/app-block-build.metrics';
+import { recordArtifactDigestComparison } from '~/server/prom/app-block-artifact-digest.metrics';
+import {
+  recordCurrentArtifactDigest,
+  recordShippedArtifactDigest,
+} from '~/server/services/blocks/artifact-digest.service';
+import {
+  compareArtifactDigests,
+  parseArtifactDigest,
+  type ArtifactDigestComparison,
+} from '~/shared/utils/app-artifact-digest';
 import { DEPLOY_FAILURE_DETAIL } from '~/shared/constants/app-block-deploy.constants';
 
 /**
@@ -71,10 +83,9 @@ type CallbackBody = {
   // "Succeeded" / "Failed" / "Cancelled" / ..., or "None" when the run failed
   // before its final publish step (the reported status is that step's).
   status?: string;
-  // F5 — integer unix-epoch-SECONDS timestamp the SIGNER (the datapacket-talos
-  // app-blocks-callback Tekton task) stamps INSIDE the body BEFORE the HMAC, so
-  // it is covered by the signature. Validated for skew below. ABSENT/non-finite
-  // is ALLOWED (enforce-if-present rollout tolerance).
+  // F5 — integer unix-epoch-SECONDS timestamp the signer stamps INSIDE the body
+  // before the HMAC, so it is covered by the signature. Required; see
+  // `checkCallbackTimestamp`.
   ts?: unknown;
   // OPTIONAL sanitized excerpt of WHY the build failed, emitted by the build
   // pipeline ONLY on a non-success outcome and only when a non-empty excerpt
@@ -90,51 +101,11 @@ type CallbackBody = {
   // OPTIONAL structured signals (`failedStep`, `pipelineStatus`, `failedReason`, `runId`).
   // Not typed here: `parseBuildSignals` reads them off the parsed body, validates each
   // one on its own, and drops (and logs) an invalid one without rejecting the callback.
+  // OPTIONAL `sha256:<64 hex>` digest of the live build's output
+  // (`~/shared/utils/app-artifact-digest`), sent only on a successful build that computed one.
+  // Absent or malformed reads as "no digest"; it never fails the callback.
+  artifactDigest?: unknown;
 };
-
-// F5 — allowed clock skew between the callback signer and this receiver, in
-// seconds. The live talos callback task (app-blocks-pipeline.yaml) ALREADY
-// signs `ts`; this check activates that signal. A replayed callback carries its
-// original (now-stale) `ts` inside the signed body, so it fails this window.
-// 300s mirrors the trigger leg (app-blocks-trigger.py TS_SKEW_SECONDS=300).
-const TS_TOLERANCE_SECONDS = 300;
-
-/**
- * Replay-freshness decision for the (already HMAC-verified) callback `ts` (F5).
- *
- * Reconciliation with the #2510 redis dedup: #2510 dedups the apply path on
- * (appBlockId, sha) but (a) FAILS OPEN on a Redis error and (b) only covers a
- * single 10-minute window — it is replay-de-dup, NOT cross-window freshness, and
- * the #2510 comment itself flags "durable cross-window replay protection still
- * needs a caller-supplied signed timestamp/nonce" as a follow-up. This is that
- * follow-up: an HMAC-BOUND freshness check that does NOT fail open and bounds
- * the replay window to ±300s regardless of Redis health. The two are
- * complementary, not redundant.
- *
- *   - absent / null → allow (rollout tolerance — the signer leg is independent;
- *     the live talos task already emits ts, so this is effectively always on in
- *     prod, but enforce-if-present avoids a deploy-ordering outage).
- *   - present + a finite number within ±TS_TOLERANCE_SECONDS of now → allow.
- *   - present + non-finite / out-of-tolerance → reject.
- *
- * Pure + exported so the skew window is unit-tested without driving the handler.
- */
-export function checkCallbackTimestamp(
-  ts: unknown,
-  nowSec: number = Math.floor(Date.now() / 1000)
-): { ok: true } | { ok: false; reason: string } {
-  if (ts === undefined || ts === null) return { ok: true }; // enforce-if-present
-  if (typeof ts !== 'number' || !Number.isFinite(ts)) {
-    return { ok: false, reason: 'ts present but not a finite number' };
-  }
-  if (Math.abs(nowSec - ts) > TS_TOLERANCE_SECONDS) {
-    return {
-      ok: false,
-      reason: `ts skew ${Math.abs(nowSec - ts)}s exceeds ${TS_TOLERANCE_SECONDS}s`,
-    };
-  }
-  return { ok: true };
-}
 
 function safeEqualHex(a: string, b: string): boolean {
   const A = Buffer.from(a, 'hex');
@@ -187,10 +158,9 @@ export function expectedImageRef(slug: string, sha: string): string {
   return liveAppImageRef(slug, sha);
 }
 
-// Replay guard (audit LOW). The payload's signed `ts` (see
-// `checkCallbackTimestamp`) rejects a replay older than ±TS_TOLERANCE_SECONDS, but
-// it is enforce-if-present and there is no nonce, so inside that window — or from
-// a sender that omits `ts` — a captured signature-valid request could still be
+// Replay guard (audit LOW). The payload's required signed `ts` (see
+// `checkCallbackTimestamp`) rejects a replay outside its fixed window, but there is
+// no nonce, so inside that window a captured signature-valid request could still be
 // replayed to re-trigger the apply Job. Dedup the apply path on (appBlockId, sha) with the redis client's
 // purpose-built atomic primitive `setNxKeepTtlWithEx` — a single Lua
 // `SET NX` (+`EXPIRE`) that returns a typed `boolean` (true = newly set).
@@ -210,8 +180,7 @@ export function expectedImageRef(slug: string, sha: string): string {
 // clears on a Job-creation failure. The TTL is only the backstop for the
 // can't-clear cases (apply 'timeout' where the Job may still run, or a
 // watcher-crash / pod-restart). Cross-window replay protection is the signed-`ts`
-// freshness check above, which, unlike this dedup, does not depend on Redis (but
-// allows a callback with no `ts`).
+// freshness check, which, unlike this dedup, does not depend on Redis.
 const APPLY_DEDUP_TTL_SECONDS = 10 * 60; // > worst-case first attempt (~60s trigger + 8m apply)
 
 // How long the watcher waits for the apply Job. ONE attempt's slowest normal path is the smoke
@@ -225,7 +194,7 @@ const APPLY_DEDUP_TTL_SECONDS = 10 * 60; // > worst-case first attempt (~60s tri
 // Must stay below APPLY_DEDUP_TTL_SECONDS minus the trigger time.
 const APPLY_WATCH_TIMEOUT_MS = 8 * 60 * 1000;
 function applyDedupKey(appBlockId: string, sha: string): string {
-  // Reuse the block rate-limit key family (same convention as workflow-completed).
+  // Reuse the block rate-limit key family.
   return `${REDIS_KEYS.BLOCKS.TOKEN_RATE_LIMIT}:apply:${appBlockId}:${sha}`;
 }
 async function markApplyTriggered(appBlockId: string, sha: string): Promise<boolean> {
@@ -237,8 +206,7 @@ async function markApplyTriggered(appBlockId: string, sha: string): Promise<bool
       APPLY_DEDUP_TTL_SECONDS
     );
   } catch {
-    // Fail OPEN: unlike workflow-completed (which fails closed to avoid
-    // double-billing), a Redis incident here must not block a real deploy.
+    // Fail OPEN: a Redis outage here must not block a real deploy.
     // The HMAC secret + imageRef↔slug/sha binding already bound the blast
     // radius, so losing replay-dedup during an outage is the lesser evil.
     return true;
@@ -273,8 +241,8 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     return;
   }
 
-  // Kill switch: honour the PIPELINE flag like the sibling webhooks
-  // (git-push, workflow-completed). When the pipeline is dark, no legitimate
+  // Kill switch: honour the PIPELINE flag like the sibling webhook
+  // (git-push). When the pipeline is dark, no legitimate
   // build callback should fire — refuse so the apply/deploy chain can't run
   // independent of the flag. Decision 1: gated on the dedicated global
   // `app-blocks-pipeline-enabled` flag (NOT the mod-segmented user flag), so the
@@ -309,12 +277,9 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     return;
   }
 
-  // F5 — replay-freshness on the (now HMAC-verified) `ts`. The signer stamps
-  // `ts` inside the signed body, so a replayed callback carries its original
-  // stale value and is rejected here. An absent `ts` is allowed for rollout
-  // tolerance (enforce-if-present). This is HMAC-bound defence-in-depth on top
-  // of the #2510 redis dedup, which fails OPEN and is only single-window — see
-  // checkCallbackTimestamp's doc comment for the reconciliation.
+  // F5 — replay freshness on the (now HMAC-verified) `ts`; a body without one is
+  // rejected. Unlike the redis apply dedup below, this does not fail open when
+  // Redis is down and is not limited to one dedup window.
   const tsCheck = checkCallbackTimestamp(body.ts);
   if (!tsCheck.ok) {
     // eslint-disable-next-line no-console
@@ -436,6 +401,7 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     description: 'Applying to civitai-apps',
   });
   await markRequestDeployState(body.slug, body.sha, 'deploying');
+  const liveDigest = await recordLiveBuildDigest(body);
   await recordBuildAttempt({
     mode: 'build',
     status: 'succeeded',
@@ -507,8 +473,57 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     slug: body.slug,
     sha: body.sha,
     jobName: applyJob.name,
+    ...(liveDigest !== undefined ? { artifactDigest: liveDigest } : {}),
   });
 });
+
+/**
+ * ARTIFACT DIGEST, SHADOW (flag `app-blocks-artifact-digest`): the live build's output digest is
+ * stored on the approved request it deploys and compared with that request's approved-digest
+ * shadow (the reviewed digest approve saw; non-binding). The result is counted
+ * (`app-block-artifact-digest.metrics`) and logged, and is derivable at any time from the two stored
+ * digests. MEASURED ONLY: the deploy goes ahead whatever the comparison says.
+ *
+ * Returns what the deploy watcher records as the app's current digest once the deploy succeeds:
+ * the digest, or `null` when the flag is on and this build reported none (so the previous
+ * version's digest is cleared, never left standing for the new one). `undefined` when the flag is
+ * off or anything failed: the watcher then writes nothing. Never throws.
+ */
+export async function recordLiveBuildDigest(body: {
+  slug?: string;
+  sha?: string;
+  artifactDigest?: unknown;
+}): Promise<string | null | undefined> {
+  if (!body.slug || !body.sha) return undefined;
+  const digest = parseArtifactDigest(body.artifactDigest);
+  try {
+    if (!(await isAppBlocksArtifactDigestEnabled())) return undefined;
+    if (!digest) return null;
+    const stored = await recordShippedArtifactDigest(dbWrite, {
+      slug: body.slug,
+      sha: body.sha,
+      digest,
+    });
+    if (stored !== 'not-recorded') {
+      const result: ArtifactDigestComparison = compareArtifactDigests(
+        stored.approvedShadow,
+        digest
+      );
+      recordArtifactDigestComparison(result);
+      // eslint-disable-next-line no-console
+      console.info(
+        `[build-callback] artifact digest (shadow) slug=${body.slug} sha=${body.sha.slice(
+          0,
+          12
+        )} result=${result}`
+      );
+    }
+  } catch {
+    // never let the shadow measurement touch the deploy
+    return undefined;
+  }
+  return digest;
+}
 
 /**
  * Fire-and-forget watcher: poll the apply Job until terminal, then
@@ -521,6 +536,9 @@ async function watchApplyJobAndRecord(args: {
   slug: string;
   sha: string;
   jobName: string;
+  /** The live build's output digest (flag on and reported), recorded once the deploy succeeds. */
+  /** What to record as the app's current digest (see `recordLiveBuildDigest`); absent: nothing. */
+  artifactDigest?: string | null;
 }): Promise<void> {
   try {
     const outcome = await waitForApplyJob(args.jobName, { timeoutMs: APPLY_WATCH_TIMEOUT_MS });
@@ -537,6 +555,9 @@ async function watchApplyJobAndRecord(args: {
       await bustAppListingCatalogCache().catch(() => undefined);
 
       await markRequestDeployState(args.slug, args.sha, 'live');
+      if (args.artifactDigest !== undefined) {
+        await recordCurrentArtifactDigest(dbWrite, args.appBlockId, args.artifactDigest);
+      }
       // This publish wrote the app's live pointer, so it is no longer taken down; a delist that
       // landed while it ran is taken down again (flag-gated inside; never throws).
       void import('~/server/services/blocks/live-unpublish.service')

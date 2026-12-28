@@ -1,4 +1,5 @@
 import { Center, Loader, Stack, Text, ThemeIcon, Title } from '@mantine/core';
+import { searchUsernames } from '~/components/Search/searchUsernames';
 import { useInstantSearch } from 'react-instantsearch';
 
 import { IconCloudOff } from '@tabler/icons-react';
@@ -45,7 +46,12 @@ const RenderFilters = () => {
         ]}
       />
       <ChipRefinementList title="Filter by type" attribute="type" sortBy={['name']} />
-      <SearchableMultiSelectRefinementList title="Users" attribute="user.username" searchable />
+      <SearchableMultiSelectRefinementList
+        title="Users"
+        attribute="user.username"
+        searchable
+        lookupItems={searchUsernames}
+      />
     </>
   );
 };

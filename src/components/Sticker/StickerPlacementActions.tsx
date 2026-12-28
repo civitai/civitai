@@ -5,6 +5,7 @@ import clsx from 'clsx';
 import { useState } from 'react';
 import { declineConsequence } from '~/components/Sticker/payout-copy';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
+import { useSettlePendingPlacements } from '~/components/Notifications/notifications.utils';
 import { trpc } from '~/utils/trpc';
 
 /**
@@ -62,6 +63,7 @@ export function StickerPlacementActions({
   const [confirming, setConfirming] = useState(false);
   const [approving, setApproving] = useState(false);
   const utils = trpc.useUtils();
+  const settlePendingPlacements = useSettlePendingPlacements();
 
   const act = trpc.placement.actOnStickers.useMutation({
     onSuccess: (result) => {
@@ -77,12 +79,9 @@ export function StickerPlacementActions({
       // Not awaited: the buttons stay disabled while this callback runs, and the
       // refetches have nothing to do with whether the action went through.
       void utils.placement.invalidate();
-      // The user-menu badge counts these, and it rides on `checkNotifications`,
-      // which is `staleTime: Infinity` with no invalidation anywhere — so
-      // without this an owner who just cleared their whole queue keeps a badge
-      // advertising the number they started the session with, pointing at
-      // nothing. Answering a placement is the one event that changes it.
-      void utils.user.checkNotifications.invalidate();
+      // The user-menu badge and the /placements segment counts ride on `checkNotifications`
+      // (`staleTime: Infinity`), so answering a placement has to move them here.
+      settlePendingPlacements('sticker', result.settled);
       setConfirming(false);
       setApproving(false);
       onDone?.(result.failed.length);

@@ -1,0 +1,14 @@
+{
+  "name": "article-zero-id",
+  "procedure": "entityCollaborator.get",
+  "userId": 7001,
+  "input": {
+    "entityId": 0,
+    "entityType": "Article"
+  },
+  "statements": [],
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[]}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[]]\"}}"
+  }
+}

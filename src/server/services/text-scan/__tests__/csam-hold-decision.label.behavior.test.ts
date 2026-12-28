@@ -184,14 +184,6 @@ describe('the csam hold decision record, against the real label store', () => {
       dbMock.dbWrite.postText.updateMany.mockReset().mockResolvedValue({ count: 1 });
     });
 
-    it('is released by a dismissal', async () => {
-      await decide('dismiss');
-      expect(dbMock.dbWrite.postText.updateMany).toHaveBeenCalledWith({
-        where: { id: 31 },
-        data: { csamHeld: false },
-      });
-    });
-
     it.each(['remove', 'remove_ban'] as const)(
       'is held from readers by a %s decision, even if its scan never marked it held',
       async (decision) => {

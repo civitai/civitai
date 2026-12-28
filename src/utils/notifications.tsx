@@ -19,6 +19,10 @@ import type {
 import { NextLink } from '~/components/NextLink/NextLink';
 import { parseErrorRef } from '~/utils/feedback/errorRef';
 import { getRateLimit, withRetryText } from '~/utils/rate-limit';
+import {
+  REQUESTS_PAUSED_MESSAGE,
+  showRequestsPausedNotification,
+} from '~/utils/trpc-requests-paused';
 
 let ReportProblemButton:
   | ComponentType<React.ComponentProps<typeof ReportProblemButtonComponent>>
@@ -94,6 +98,10 @@ export function showErrorNotification({
   /** Unset: the provider's default corner. */
   position?: NotificationData['position'];
 }) {
+  if (!Array.isArray(error) && error.message === REQUESTS_PAUSED_MESSAGE) {
+    showRequestsPausedNotification();
+    return;
+  }
   const message = Array.isArray(error) ? (
     <ul>
       {error.map((e, index) => (

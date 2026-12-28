@@ -13,8 +13,10 @@ import (
 // Node's 451 on `/api/search/*` (src/pages/api/search/[...path].ts): MixedAuthEndpoint sets the Vary,
 // the CORS headers and, for a request with no credential and no verified crawler, the public
 // Cache-Control (addPublicCacheHeaders at its default max-age), then the handler's first statement,
-// applyApiRequestPolicy, ends the response with the policy's status, Content-Type and body. Pinned on
-// the Node side by site-search.route.test.ts ("a blocked region's 451 carries the wrapper's headers").
+// applyApiRequestPolicy, ends the response with the policy's status, Content-Type and body. Node keeps
+// that answer after its implementation of the route was deleted (it answers a blocked region before
+// forwarding), pinned on the Node side by site-search.route.test.ts ("a blocked region is the request
+// policy's 451 with the wrapper's headers").
 const searchRegionBlockedBody = `{"error":"Access to this service is not available in your region due to legal restrictions.","code":"REGION_BLOCKED"}`
 
 var searchRegionBlockedHeaders = searchCORS(map[string]string{

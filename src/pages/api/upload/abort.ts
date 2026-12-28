@@ -10,6 +10,7 @@ import {
 import { logToAxiom } from '~/server/logging/client';
 import { sanitizeRelayFallbackOutcome } from '~/utils/relay-fallback-outcome';
 import { UPLOAD_SCOPE } from '~/server/auth/route-scopes';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 /**
  * Sanitize the caller-supplied failure object before it reaches the event stream.
@@ -193,4 +194,4 @@ const upload = async (req: NextApiRequest, res: NextApiResponse) => {
   }
 };
 
-export default upload;
+export default withPreviewApiGate(upload);

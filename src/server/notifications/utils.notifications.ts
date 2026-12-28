@@ -42,6 +42,7 @@ import { featuredNotifications } from '~/server/notifications/featured.notificat
 import { creatorMilestoneNotifications } from '~/server/notifications/creator-milestone.notifications';
 import { creatorAnnouncementNotifications } from '~/server/notifications/creator-announcement.notifications';
 import { followNotifications } from '~/server/notifications/follow.notifications';
+import { generationDisputeNotifications } from '~/server/notifications/generation-dispute.notifications';
 import { generationMuteNotifications } from '~/server/notifications/generation-mute.notifications';
 import { reviewMuteNotifications } from '~/server/notifications/review-mute.notifications';
 import { imageNotifications } from '~/server/notifications/image.notifications';
@@ -101,6 +102,7 @@ export const notificationProcessors = {
   ...creatorsProgramNotifications,
   ...followNotifications,
   ...generationMuteNotifications,
+  ...generationDisputeNotifications,
   ...reviewMuteNotifications,
   ...cosmeticShopNotifications,
   ...challengeNotifications,

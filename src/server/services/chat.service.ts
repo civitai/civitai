@@ -24,7 +24,7 @@ import { getUserSettings } from '~/server/services/user.service';
 import { withSignals } from '~/server/signals/wrapper';
 import { decideDmRouting, inReadWindow, memberPreviewWindow } from '~/server/utils/chat';
 import { normalizeChatName, resolveChatIdentity } from '~/server/utils/chat-group';
-import { REDIS_SYS_KEYS } from '~/server/redis/client';
+import { REDIS_KEYS } from '~/server/redis/client';
 import { truncateAuditValue, type ChatAuditRow } from '~/server/common/chat-audit.constants';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 import { safeUnfurl } from '~/server/utils/safe-unfurl';
@@ -34,6 +34,9 @@ import {
 } from '~/server/services/blocklist.service';
 import { getOwnedStickerCosmetics } from '~/server/services/cosmetic.service';
 import { createLimiter } from '~/server/utils/rate-limiting';
+import { throwUsageLimited } from '~/server/utils/rate-limit-error';
+import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
+import { isNewAccount } from '~/shared/constants/usage-limits';
 import { resolveStickerTokens, stripStickerTokens } from '~/shared/utils/sticker-token';
 import { MAX_CHAT_MEMBERS } from '~/shared/utils/chat';
 import { ChatMemberStatus, ChatMessageType, UserEngagementType } from '~/shared/utils/prisma/enums';
@@ -45,16 +48,13 @@ export const maxChats = 1000;
 export const maxChatsPerDay = 10;
 export const maxUsersPerChat = MAX_CHAT_MEMBERS;
 
-// Message rate limiting — stricter for new accounts (< 7 days old)
-const newAccountAgeDays = 7;
-const newAccountMessageLimit = 20; // per hour
-const normalMessageLimit = 100; // per hour
-
+// Hourly message limits, stricter for new accounts: `chat.messages-hourly` and
+// `chat.messages-hourly-new-account` in the usage-limit registry.
+const MESSAGE_WINDOW_SECONDS = 60 * 60;
 const messageLimiter = createLimiter({
-  counterKey: REDIS_SYS_KEYS.COUNTERS.CHAT_MESSAGES,
-  limitKey: REDIS_SYS_KEYS.LIMITS.CHAT_MESSAGES,
+  counterKey: REDIS_KEYS.COUNTERS.CHAT_MESSAGES,
   fetchCount: async () => 0,
-  refetchInterval: 60 * 60, // 1 hour window
+  refetchInterval: MESSAGE_WINDOW_SECONDS,
 });
 
 /**
@@ -93,7 +93,7 @@ const evaluateDmPolicies = async ({
   const followedBySender = new Set(
     follows.filter((f) => f.userId === userId).map((f) => f.targetUserId)
   );
-  const senderIsNew = !!sender && dayjs().diff(dayjs(sender.createdAt), 'day') < newAccountAgeDays;
+  const senderIsNew = !!sender && isNewAccount(sender.createdAt);
 
   // @ai: delete this gate (and `getChatRedesignRecipients`) when chat-redesign ramps to
   // public. Until then the `following` default only applies to recipients who can see
@@ -747,16 +747,28 @@ export const createMessage = async ({
     await throwOnBlockedLinkDomain(scannableContent);
     await throwOnBlockedMessagePattern(scannableContent);
 
-    // Rate limit messages — stricter for new accounts
     const user = await dbRead.user.findUnique({
       where: { id: userId },
       select: { createdAt: true },
     });
-    const accountAgeDays = user ? dayjs().diff(dayjs(user.createdAt), 'day') : Infinity;
-    const limit = accountAgeDays < newAccountAgeDays ? newAccountMessageLimit : normalMessageLimit;
+    const subject = { id: userId, createdAt: user?.createdAt };
+    const [newAccount, normal] = await Promise.all([
+      resolveUsageLimit('chat.messages-hourly-new-account', subject),
+      resolveUsageLimit('chat.messages-hourly', subject),
+    ]);
+    const { id, limit } = newAccount.applies
+      ? { id: 'chat.messages-hourly-new-account' as const, limit: newAccount.limit }
+      : { id: 'chat.messages-hourly' as const, limit: normal.limit };
     const count = await messageLimiter.increment(userId.toString());
     if (count > limit) {
-      throw throwBadRequestError('You are sending messages too quickly. Please try again later.');
+      // The counter's window starts at the first send; its time left isn't read, so the whole
+      // window is the most a caller could wait.
+      throwUsageLimited(
+        id,
+        MESSAGE_WINDOW_SECONDS,
+        'You are sending messages too quickly. Please try again later.',
+        { limit, used: count - 1, windowSeconds: MESSAGE_WINDOW_SECONDS }
+      );
     }
   }
 

@@ -158,7 +158,7 @@ type ChallengeDbRow = Omit<
   judgeId: number | null;
 };
 
-const challengeCoverImageSql = Prisma.sql`${imageNotRestrictedSql()} AND ${challengeCoverSql()}`;
+export const challengeCoverImageSql = Prisma.sql`${imageNotRestrictedSql()} AND ${challengeCoverSql()}`;
 
 // Shared column list for both the single-row and batched challenge lookups — keeps the two
 // queries (and their cover-image subquery hydration) from drifting apart.
@@ -1277,6 +1277,8 @@ export type RecentEntry = {
   userId: number;
   username: string;
   url: string;
+  width?: number | null;
+  height?: number | null;
   nsfwLevel: number;
   /** Read by the review shadow's gate; absent means not sendable. */
   ingestion?: string;

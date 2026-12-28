@@ -44,7 +44,7 @@ import {
 } from '~/components/Vault/vault.util';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { getLoginLink } from '~/utils/login-helpers';
-import { formatKBytes } from '~/utils/number-helpers';
+import { formatKByteLimit, formatKBytes } from '~/utils/number-helpers';
 import { useQueryVaultItems } from '../../components/Vault/vault.util';
 import type {
   GetPaginatedVaultItemsSchema,
@@ -587,7 +587,7 @@ export default function CivitaiVault() {
                     color={progress >= 100 ? 'red' : 'blue'}
                   />
                   <Text align="right">
-                    {progress.toFixed(2)}% of {formatKBytes(vault.storageKb, 0)} Used
+                    {progress.toFixed(2)}% of {formatKByteLimit(vault.storageKb, 0)} Used
                   </Text>
                 </Stack>
               )}

@@ -656,3 +656,56 @@ describe('useApplyHiddenPreferences with ignoreViewerHidden (#10115)', () => {
     expect(run(null)).toEqual([]);
   });
 });
+
+// ============================================================================
+// Resource picker notice: models the browsing level hides, including the ones the
+// row-level check lets through but whose every image is above the viewer's level.
+// `hiddenCount` (what feeds read) must not change.
+// ============================================================================
+describe('useApplyHiddenPreferences — hiddenByBrowsingLevel', () => {
+  const hiddenFor = (models: Parameters<typeof runModels>[0]) => {
+    const { result, unmount } = renderHook(() =>
+      useApplyHiddenPreferences({ type: 'models', data: models })
+    );
+    const out = {
+      hiddenByBrowsingLevel: result.current.hiddenByBrowsingLevel,
+      hiddenByPreferences: result.current.hiddenByPreferences,
+      hiddenCount: result.current.hiddenCount,
+    };
+    unmount();
+    return out;
+  };
+
+  it('counts a model whose only images are above the level, without touching hiddenCount', () => {
+    const out = hiddenFor([makeModel('keep'), makeModel('drop')]);
+
+    expect(out.hiddenByBrowsingLevel).toBe(1);
+    expect(out.hiddenCount).toBe(0);
+    expect(out.hiddenByPreferences).toBe(0);
+  });
+
+  it('counts a model the row-level check hides, once, and keeps it in hiddenCount', () => {
+    const rowHidden = { ...makeModel('keep'), nsfwLevel: 4 };
+
+    const out = hiddenFor([makeModel('keep'), rowHidden]);
+
+    expect(out.hiddenByBrowsingLevel).toBe(1);
+    expect(out.hiddenCount).toBe(1);
+    expect(out.hiddenByPreferences).toBe(0);
+  });
+
+  it('is zero when nothing is hidden', () => {
+    const out = hiddenFor([makeModel('keep'), makeModel('keep')]);
+
+    expect(out.hiddenByBrowsingLevel).toBe(0);
+    expect(out.hiddenByPreferences).toBe(0);
+  });
+
+  it('does not count an imageless model as level-hidden', () => {
+    const imageless = { ...makeModel('keep'), images: [] };
+
+    const out = hiddenFor([imageless]);
+
+    expect(out.hiddenByBrowsingLevel).toBe(0);
+  });
+});

@@ -1,5 +1,8 @@
+import '../../../test/cascade-layer-order.css';
+import '@mantine/core/styles.layer.css';
+import '~/styles/globals.css';
 import { NsfwLevel } from '~/server/common/enums';
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type * as PlacementUtil from '~/components/Sticker/placement.util';
 import type * as StickerUtil from '~/components/Sticker/sticker.util';
@@ -9,6 +12,8 @@ import { renderWithProviders } from '../../../test/component-setup';
 import { makeTrpcProxy } from '../../../test/trpcProxyStub';
 import { IsClientProvider } from '~/providers/IsClientProvider';
 import { StickerPlacementTray } from '~/components/Sticker/StickerPlacementTray';
+import { STICKER_EDITOR_ATTR } from '~/components/EmblaCarousel/watchTouchDrag';
+import { useMusicPlayerStore } from '~/store/music-player.store';
 
 /**
  * The tray's pre-commit reason: why free is unavailable, said while both options
@@ -222,5 +227,46 @@ describe('StickerPlacementTray — the reason free is unavailable', () => {
     // to explain, because nobody was offered anything.
     await expect.element(page.getByText(/100 Buzz \+ one sticker use/)).toBeInTheDocument();
     expect(page.getByText(/used today's free placement/).elements()).toHaveLength(0);
+  });
+});
+
+describe('StickerPlacementTray — with the music player bar open', () => {
+  const BAR = 72;
+  const trayBox = () => document.querySelector(`[${STICKER_EDITOR_ATTR}]`)!.getBoundingClientRect();
+
+  afterEach(() => {
+    useMusicPlayerStore.setState({ current: null, view: 'closed' });
+    document.querySelector('[data-music-player-bar]')?.remove();
+  });
+
+  test('sits on the bar, not under it', async () => {
+    // The bar as the site draws it: the page's bottom row, over the tray's layer.
+    const bar = document.createElement('div');
+    bar.setAttribute('data-music-player-bar', '');
+    Object.assign(bar.style, {
+      position: 'fixed',
+      left: '0',
+      right: '0',
+      bottom: '0',
+      height: `${BAR}px`,
+    });
+    document.body.append(bar);
+    useMusicPlayerStore.setState({
+      current: {
+        id: 1,
+        url: 'song.mp3',
+        title: 'Song',
+        durationSec: 60,
+        creator: { id: 2, username: 'maker' },
+      },
+      view: 'bar',
+    });
+    await renderTray();
+    await expect.poll(() => trayBox().bottom).toBe(window.innerHeight - BAR);
+  });
+
+  test('without the bar, sits at the bottom of the window', async () => {
+    await renderTray();
+    expect(trayBox().bottom).toBe(window.innerHeight);
   });
 });

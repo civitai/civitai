@@ -48,8 +48,11 @@ import type { PostAppChip } from '~/server/services/blocks/post-app-chip.logic';
 import { readAppIdMarker } from '~/server/services/blocks/post-app-chip.logic';
 import { readAppChip } from '~/server/services/blocks/post-app-chip.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
-import { canSeeSongs } from '~/server/services/song-visibility-sql';
-import { viewerCanSeeImageMedia, type MediaViewer } from '~/server/utils/image-media-visibility';
+import {
+  actsAsModerator,
+  viewerCanSeeImageMedia,
+  type MediaViewer,
+} from '~/server/utils/image-media-visibility';
 
 /**
  * Resolve the chip for image `imageId` as THIS viewer would see it, or `null`.
@@ -80,8 +83,7 @@ export async function readImageAppChip({
         visible = await assertImageVisibleToViewer({
           id: imageId,
           userId: ownerOrModeratorViewer(ctx)?.id,
-          isModerator: ctx.user?.isModerator,
-          music: canSeeSongs(ctx.user ?? undefined),
+          isModerator: actsAsModerator(ctx),
           ownerSeesHeld: isSessionOrFullUserKey(ctx),
         });
       } catch (err) {

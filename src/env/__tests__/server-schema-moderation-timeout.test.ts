@@ -26,3 +26,23 @@ describe('EXTERNAL_MODERATION_TIMEOUT_MS env clamp', () => {
     expect(field.parse('60000')).toBe(60000); // upper bound inclusive
   });
 });
+
+describe('external moderation attempt knobs', () => {
+  const attempt = serverSchema.shape.EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS;
+  const retries = serverSchema.shape.EXTERNAL_MODERATION_RETRIES;
+
+  it('defaults to a 2000 ms attempt and one resend', () => {
+    expect(attempt.parse(undefined)).toBe(2000);
+    expect(retries.parse(undefined)).toBe(1);
+  });
+
+  it('takes 0 resends as the off switch', () => {
+    expect(retries.parse('0')).toBe(0);
+  });
+
+  it('falls back on out-of-range or garbage values', () => {
+    for (const bad of ['99', '60001', 'abc']) expect(attempt.parse(bad)).toBe(2000);
+    for (const bad of ['-1', '3', '1.5', 'abc']) expect(retries.parse(bad)).toBe(1);
+    expect(retries.parse('2')).toBe(2);
+  });
+});

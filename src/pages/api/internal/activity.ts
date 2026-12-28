@@ -3,6 +3,8 @@ import * as z from 'zod';
 import { Tracker } from '~/server/clickhouse/client';
 import { checkActivityRateLimit } from '~/server/utils/activity-rate-limit';
 import { resolveClientIpOrNull } from '~/server/utils/client-ip';
+import { sendRestRateLimited } from '~/server/utils/endpoint-helpers';
+import { rateLimitMetaFor } from '~/server/utils/rate-limit-error';
 import { REST_ERROR_CODE, restErrorBody } from '~/server/utils/rest-error-envelope';
 import {
   ACTIVITY_BATCH_MAX,
@@ -48,13 +50,12 @@ export default async function activity(req: NextApiRequest, res: NextApiResponse
   const ip = resolveClientIpOrNull(req);
   if (ip) {
     const limit = await checkActivityRateLimit(ip);
-    if (!limit.allowed) {
-      res.setHeader('Retry-After', String(limit.retryAfterSeconds));
-      res.setHeader('Cache-Control', 'no-store');
-      return res
-        .status(429)
-        .json(restErrorBody(REST_ERROR_CODE.TOO_MANY_REQUESTS, 'Too many activity reports'));
-    }
+    if (!limit.allowed)
+      return sendRestRateLimited(
+        res,
+        'Too many activity reports',
+        rateLimitMetaFor(limit.retryAfterSeconds)
+      );
   }
 
   const tracker = new Tracker(req, res);

@@ -18,6 +18,7 @@ import type * as BlockGoodsService from '~/server/services/blocks/block-goods.se
 import type * as FeatureFlagsService from '~/server/services/feature-flags.service';
 import type * as ScopeGrantService from '~/server/services/blocks/scope-grant.service';
 import type * as GenerationService from '~/server/services/generation/generation.service';
+import type * as ImageSearchService from '~/server/services/image-search.service';
 
 /**
  * CHARACTERISATION — every REST route wrapped in `withBlockScope`, today.
@@ -123,7 +124,7 @@ vi.mock('~/server/services/app-blocks-flag', async (importOriginal) => ({
 }));
 // The held-image filter reads post and model caches; this table is about admission, not images.
 vi.mock('~/server/services/image-search.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('~/server/services/image-search.service')>()),
+  ...(await importOriginal<typeof ImageSearchService>()),
   withoutHeldImages: async <T>(items: T[]) => items,
 }));
 vi.mock('~/server/services/block-revocation.service', () => ({
@@ -241,6 +242,10 @@ vi.mock('~/server/utils/shared-storage-rate-limit', async (importOriginal) => {
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { env } from '~/__tests__/mocks/env.mock';
 import { BlockTokenService } from '~/server/services/block-token.service';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { resetFeedGoForwarderForTests } from '~/server/trpc/feed-go-forwarder';
+import { createRealApiPair } from '~/server/utils/__tests__/real-api-response';
 import { OnboardingSteps } from '~/server/common/enums';
 
 /** A body every workflow route's schema accepts (the shape the workflow suites use). */
@@ -502,6 +507,12 @@ const ROUTES: Record<string, RouteSpec> = {
     load: () => import('~/pages/api/v1/blocks/workflows/estimate'),
     method: 'POST',
     body: { body: WORKFLOW_BODY },
+    scope: 'ai:write:budgeted',
+  },
+  'src/pages/api/v1/blocks/generation-sources/persist.ts': {
+    load: () => import('~/pages/api/v1/blocks/generation-sources/persist'),
+    method: 'POST',
+    body: { workflowId: 'wf_1', imageIndex: 0 },
     scope: 'ai:write:budgeted',
   },
   'src/pages/api/v1/blocks/workflows/poll.ts': {
@@ -6806,6 +6817,162 @@ const EXPECTED: Record<string, Record<CellName, Exact | Passed>> = {
       ['ai:write:budgeted']
     ),
   },
+  'src/pages/api/v1/blocks/generation-sources/persist.ts': {
+    // Every admitted cell is a page token, never a delegate one, so the handler refuses it.
+    'no bearer': X(401, { error: 'Delegate block token required' }, false, [], [], null),
+    'wrong method, no bearer': X(405, { error: 'Method not allowed' }, false, [], [], null),
+    'non-JWT bearer (OAuth tokens off)': X(
+      401,
+      { error: 'Delegate block token required' },
+      false,
+      [],
+      [],
+      null
+    ),
+    'runtime flag off, valid JWT': X(
+      401,
+      { error: 'Delegate block token required' },
+      false,
+      [],
+      [],
+      null
+    ),
+    'bad JWT': X(401, { error: 'invalid block token' }, false, [], [], null),
+    revoked: X(
+      403,
+      { error: 'block instance revoked', code: 'instance_revoked' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'not approved': X(
+      403,
+      { error: 'app block is not approved', code: 'app_not_approved' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'revoked AND not approved': X(
+      403,
+      { error: 'block instance revoked', code: 'instance_revoked' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'missing scope': X(
+      403,
+      { error: 'missing required scope: ai:write:budgeted', code: 'insufficient_scope' },
+      false,
+      [],
+      [],
+      null
+    ),
+    'token carries an unknown scope': X(
+      403,
+      { error: 'unknown scope: made:up:scope', code: 'context_binding' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'anonymous subject': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      [],
+      ['ai:write:budgeted']
+    ),
+    'ai:write:budgeted without a positive buzzBudget': X(
+      403,
+      { error: 'ai:write:budgeted requires positive buzzBudget claim', code: 'context_binding' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'rate limited': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      ['ai:write:budgeted']
+    ),
+    'hub OAuth token': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_hubrow"}'],
+      ['ai:write:budgeted']
+    ),
+    'missing approval row': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      ['ai:write:budgeted']
+    ),
+    'approval row read throws': X(
+      503,
+      { error: 'app block status unavailable' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'consent revoked for the route scope': X(
+      403,
+      { error: 'consent revoked for scope: ai:write:budgeted', code: 'consent_revoked' },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'consent marker unavailable': X(
+      503,
+      {
+        error: 'permission state is temporarily unavailable — retry shortly',
+        code: 'permission_state_unavailable',
+      },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'consent marker unavailable AND not approved': X(
+      503,
+      {
+        error: 'permission state is temporarily unavailable — retry shortly',
+        code: 'permission_state_unavailable',
+      },
+      false,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      null
+    ),
+    'dev token, no approval row': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      ['ai:write:budgeted']
+    ),
+    'private-run token, row not approved': X(
+      401,
+      { error: 'Delegate block token required' },
+      true,
+      [],
+      ['consent-lookup:{"userId":42,"appBlockId":"apb_claim"}'],
+      ['ai:write:budgeted']
+    ),
+  },
   'src/pages/api/v1/blocks/workflows/poll.ts': {
     'no bearer': X(401, { error: 'Block token required' }, false, [], [], null),
     'wrong method, no bearer': X(405, { error: 'Method not allowed' }, false, [], [], null),
@@ -7447,4 +7614,148 @@ describe('withBlockScope REST routes — characterisation table', () => {
       });
     }
   }
+});
+
+/**
+ * `GET /api/v1/models/[id]` after its Node implementation was deleted (operator decision 2026-12-01,
+ * "Node checks, Go serves"): `withBlockScope` still verifies a block token, its approval and its scope
+ * here, and refuses here; an admitted call is forwarded to the Go feed service as the ANONYMOUS public
+ * request (no Authorization, no `token` pair, no Origin), and the block path's own response headers
+ * win over the Go answer's. Driven through the real route and the real middleware, on the real
+ * `node:http` request and response classes, against a loopback Go service.
+ *
+ * Body parity: the deleted handler built the block body and the anonymous body with the same
+ * builder call (the same id and level), the level read from the region alone (its block
+ * branch only skipped the origin cache), so the block body was the public one. That handler is gone
+ * from this tree, so the equivalence cannot be re-run here; what is pinned instead is that the Go
+ * service is asked exactly the request an anonymous caller sends, so it can only answer the public
+ * body.
+ */
+describe('GET /api/v1/models/[id]: a block-scoped call is forwarded as the anonymous request', () => {
+  type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders };
+  const seen: Seen[] = [];
+  const GO_BODY = '{"id":7,"name":"Model 7"}';
+  let server: http.Server;
+
+  beforeEach(async () => {
+    seen.length = 0;
+    server = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        seen.push({ method: req.method ?? '', url: req.url ?? '', headers: req.headers });
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'private, no-store',
+          vary: 'Authorization',
+          etag: '"go-etag"',
+          'x-feed-go-served': 'go',
+        });
+        res.end(GO_BODY);
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    process.env.FEED_GO_PUBLIC_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    resetFeedGoForwarderForTests();
+  });
+
+  afterEach(async () => {
+    delete process.env.FEED_GO_PUBLIC_URL;
+    resetFeedGoForwarderForTests();
+    await new Promise((r) => server.close(r));
+  });
+
+  async function get(query: string, headers: Record<string, string> = {}) {
+    const mod = await import('~/pages/api/v1/models/[id]');
+    const { req, res, header } = createRealApiPair({
+      method: 'GET',
+      url: `/api/v1/models/7${query ? `?${query}` : ''}`,
+      query: { ...Object.fromEntries(new URLSearchParams(query)), id: '7' },
+      headers: { host: 'civitai.example', 'cf-ipcountry': 'DE', ...headers },
+    });
+    const chunks: Buffer[] = [];
+    const end = res.end.bind(res) as (...args: unknown[]) => unknown;
+    (res as unknown as { end: (...args: unknown[]) => unknown }).end = (...args: unknown[]) => {
+      const [chunk] = args;
+      if (typeof chunk === 'string' || chunk instanceof Uint8Array) chunks.push(Buffer.from(chunk));
+      return end(...args);
+    };
+    await (mod.default as (req: unknown, res: unknown) => Promise<void>)(req, res);
+    return {
+      status: res.statusCode,
+      header,
+      body: Buffer.concat(chunks).toString('utf8'),
+      admitted: (req as { blockClaims?: unknown }).blockClaims !== undefined,
+    };
+  }
+
+  /** What the Go service was sent, but the headers that differ per connection. */
+  const asked = (s: Seen) => {
+    const { connection: _c, ...headers } = s.headers;
+    return { method: s.method, url: s.url, headers };
+  };
+
+  it("an admitted block JWT: forwarded with no Authorization and no token; the block's headers win", async () => {
+    const token = await mint({ scopes: ['models:read:self'] });
+    const got = await get(`nsfw=true&token=${token}`, { authorization: `Bearer ${token}` });
+    expect(got.admitted).toBe(true);
+    expect(got.status).toBe(200);
+    expect(got.body).toBe(GO_BODY);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].url).toBe('/api/v1/models/7?nsfw=true');
+    expect(seen[0].headers.authorization).toBeUndefined();
+    expect(seen[0].headers['x-feed-go-no-handback']).toBe('1');
+    expect(JSON.stringify(seen[0])).not.toContain(token);
+    // withBlockScope's Cache-Control, not the Go answer's; the Go answer's anonymous Vary is not
+    // written over the block path's (which owns Vary).
+    expect(got.header('cache-control')).toBe(
+      'private, no-store, no-cache, must-revalidate, max-age=0'
+    );
+    expect(got.header('vary')).not.toBe('Authorization');
+    // Not a header the block path owns: the Go answer's.
+    expect(got.header('etag')).toBe('"go-etag"');
+  });
+
+  it('the Go service is asked exactly what an anonymous caller asks (the body is the public one)', async () => {
+    const token = await mint({ scopes: ['models:read:self'] });
+    const block = await get('nsfw=true', { authorization: `Bearer ${token}` });
+    const anonymous = await get('nsfw=true');
+    expect(block.admitted).toBe(true);
+    expect(anonymous.admitted).toBe(false);
+    expect(seen).toHaveLength(2);
+    expect(asked(seen[0])).toEqual(asked(seen[1]));
+  });
+
+  it("a refused block token is Node's own 401, and nothing is forwarded", async () => {
+    const got = await get('', { authorization: `Bearer ${BAD_JWT}` });
+    expect(got.status).toBe(401);
+    expect(JSON.parse(got.body)).toEqual({ error: 'invalid block token' });
+    expect(seen).toEqual([]);
+  });
+
+  it('a bearer that is not a block token is not admitted, and is forwarded without its credential too', async () => {
+    const plain = await get('nsfw=true&token=k-query', { authorization: 'Bearer opaque-api-key' });
+    const anonymous = await get('nsfw=true');
+    expect(plain.admitted).toBe(false);
+    expect(plain.status).toBe(200);
+    expect(seen).toHaveLength(2);
+    expect(seen[0].url).toBe('/api/v1/models/7?nsfw=true');
+    expect(seen[0].headers.authorization).toBeUndefined();
+    expect(asked(seen[0])).toEqual(asked(seen[1]));
+    // Not the block path: PublicEndpoint's credentialed Vary is kept, Cache-Control is the Go answer's.
+    expect(plain.header('vary')).toBe('Authorization, Cookie');
+    expect(plain.header('cache-control')).toBe('private, no-store');
+    expect(anonymous.admitted).toBe(false);
+  });
+
+  // Node's own work with a non-block credential still runs before the forward: with hub OAuth
+  // tokens on, withBlockScope reads the bearer's session (getSessionFromBearerToken, whose read
+  // claims the hourly lastUsedAt write) before the handler forwards without it.
+  it("a hub-token read runs first: the bearer's session is read, then the request is forwarded without it", async () => {
+    env.APP_BLOCK_OAUTH_TOKENS_ENABLED = true;
+    const got = await get('nsfw=true', { authorization: 'Bearer opaque-api-key' });
+    expect(h.getSessionFromBearerToken).toHaveBeenCalledWith('opaque-api-key');
+    expect(got.admitted).toBe(false);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].headers.authorization).toBeUndefined();
+  });
 });

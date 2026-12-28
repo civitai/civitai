@@ -396,8 +396,9 @@ describe('the measure box, on the rendered tree', () => {
 });
 
 describe('`align="center"` — the one declared opt-out from the shared left edge', () => {
-  // The listing DETAIL page centres its measured body (a product decision; see `align` on
-  // the layout). Everything above pins the DEFAULT, which renders no `align` at all; these
+  // Two pages use it: the listing DETAIL page and `/apps/build`'s request mode each centre
+  // their measured body (product decisions; see `align` on the layout). Everything above
+  // pins the DEFAULT, which renders no `align` at all; these
   // pin that the opt-out does what it says and changes nothing else.
   it('centres the MEASURED body box with auto inline margins', () => {
     const t = renderLayout(1068, false, 'center');

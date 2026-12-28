@@ -1,0 +1,76 @@
+{
+  "name": "collection-system-www",
+  "description": "A system (userId -1) Collection block on the www green alias: domain green, keyed by the collection id. The shared audience needs no viewer (getCollectionBlockAudience: blockUserId -1).",
+  "request": {
+    "host": "www.green.example.test",
+    "input": "{\"json\":{\"id\":105}}"
+  },
+  "db": {
+    "homeBlock": {
+      "id": 105,
+      "metadata": "{\"link\": \"/collections/42\", \"title\": \"Featured images\", \"collection\": {\"id\": 42, \"rows\": 2, \"limit\": 8}}",
+      "type": "Collection",
+      "userId": -1,
+      "sourceId": null
+    }
+  },
+  "redis": {
+    "key": "packed:home-blocks:Collection:42:green",
+    "packed": "3gAGomlkaahtZXRhZGF0Yd4AAqV0aXRsZa9GZWF0dXJlZCBpbWFnZXOqY29sbGVjdGlvbt4AAaJpZCqkdHlwZapDb2xsZWN0aW9upnVzZXJJZP+oc291cmNlSWTAqmNvbGxlY3Rpb27eAAeiaWQqpG5hbWWoRmVhdHVyZWSkcmVhZKZQdWJsaWOkdHlwZaVJbWFnZaljcmVhdGVkQXTX/wC3GwBkAWNnpHVzZXLeAAaiaWT/qHVzZXJuYW1lp2Npdml0YWmpZGVsZXRlZEF0wKVpbWFnZcCucHJvZmlsZVBpY3R1cmXUAACpY29zbWV0aWNzkKVpdGVtc5HeAAOiaWTNIymkdHlwZaVpbWFnZaRkYXRh3gADomlkzSBtqWNyZWF0ZWRBdNb/axAIQKVzdGF0c9QAAA==",
+    "value": {
+      "id": 105,
+      "metadata": {
+        "title": "Featured images",
+        "collection": {
+          "id": 42
+        }
+      },
+      "type": "Collection",
+      "userId": -1,
+      "sourceId": null,
+      "collection": {
+        "id": 42,
+        "name": "Featured",
+        "read": "Public",
+        "type": "Image",
+        "createdAt": {
+          "$date": "2023-03-03T03:03:03.003Z"
+        },
+        "user": {
+          "id": -1,
+          "username": "civitai",
+          "deletedAt": null,
+          "image": null,
+          "profilePicture": {
+            "$undefined": true
+          },
+          "cosmetics": []
+        },
+        "items": [
+          {
+            "id": 9001,
+            "type": "image",
+            "data": {
+              "id": 8301,
+              "createdAt": {
+                "$date": "2026-12-02T12:00:00.000Z"
+              },
+              "stats": {
+                "$undefined": true
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "cache-control": "public, max-age=60, s-maxage=60, stale-while-revalidate=30",
+      "content-type": "application/json",
+      "vary": "trpc-accept, accept"
+    },
+    "body": "{\"result\":{\"data\":{\"json\":{\"id\":105,\"metadata\":{\"link\":\"/collections/42\",\"title\":\"Featured images\",\"collection\":{\"id\":42,\"rows\":2,\"limit\":8}},\"type\":\"Collection\",\"userId\":-1,\"sourceId\":null,\"collection\":{\"id\":42,\"name\":\"Featured\",\"read\":\"Public\",\"type\":\"Image\",\"createdAt\":\"2023-03-03T03:03:03.003Z\",\"user\":{\"id\":-1,\"username\":\"civitai\",\"deletedAt\":null,\"image\":null,\"profilePicture\":null,\"cosmetics\":[]},\"items\":[{\"id\":9001,\"type\":\"image\",\"data\":{\"id\":8301,\"createdAt\":\"2026-12-02T12:00:00.000Z\",\"stats\":null}}]}},\"meta\":{\"values\":{\"collection.createdAt\":[\"Date\"],\"collection.user.profilePicture\":[\"undefined\"],\"collection.items.0.data.createdAt\":[\"Date\"],\"collection.items.0.data.stats\":[\"undefined\"]},\"v\":1}}}}"
+  }
+}

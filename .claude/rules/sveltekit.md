@@ -4,6 +4,7 @@ paths:
   - "apps/auth/**"
   - "apps/creator-studio/**"
   - "apps/training-studio/**"
+  - "apps/quant-studio/**"
 ---
 
 # SvelteKit apps

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -26,11 +27,11 @@ import (
 // generated corpus of every msgpack code in record-like shapes, byte-level mutations of the goldens,
 // and the fuzzer's inputs (FuzzUnpackMatchesOracle).
 
-// oraclePacked is one golden cache value: its Redis key, its cache (the key without its id) and its
-// bytes.
+// oraclePacked is one golden cache value: its Redis key, its cache (the key without its id), its
+// bytes and the fixture file it came from.
 type oraclePacked struct {
-	key, cache string
-	b          []byte
+	key, cache, file string
+	b                []byte
 }
 
 // allGoldenPacked is every packed value of every golden fixture (all endpoints), sorted by fixture
@@ -61,7 +62,7 @@ func allGoldenPacked(tb testing.TB) []oraclePacked {
 					if err != nil {
 						tb.Fatalf("%s %s: %v", f, key, err)
 					}
-					out = append(out, oraclePacked{key: key, cache: cacheOfKey(key), b: b})
+					out = append(out, oraclePacked{key: key, cache: cacheOfKey(key), file: f, b: b})
 				}
 				keys := make([]string, 0, len(t))
 				for k := range t {
@@ -237,6 +238,9 @@ func sameAsOracle(tb testing.TB, label string, raw []byte) {
 			tb.Fatalf("%s: int-list Unpack(% x): %s", label, raw, d)
 		}
 	}
+	if d := diffImageTagsTyped(raw); d != "" {
+		tb.Fatalf("%s: as an image-tags entry (% x): %s", label, raw, d)
+	}
 }
 
 // Every golden cache value (msgpackr's own bytes, every endpoint's fixtures) decodes to the oracle's
@@ -306,6 +310,14 @@ func oracleDecodeBytes(b []byte, ttl time.Duration, now time.Time, ordered bool)
 
 // diffEntry is "" when the oracle's entry a and the reader's b are the same.
 func diffEntry(a, b Entry) string {
+	if b.imageTags != nil {
+		// An image-tags entry: its `tags` decode typed (diffImageTagsTyped holds the typed answer
+		// equal to the generic one); the rest of the record as any other.
+		if a.Value != nil {
+			a.Value = maps.Clone(a.Value)
+			delete(a.Value, "tags")
+		}
+	}
 	if a.NotFound != b.NotFound || a.Stale != b.Stale || !a.CachedAt.Equal(b.CachedAt) || a.CachedAt != b.CachedAt || a.isOrdered != b.isOrdered {
 		return fmt.Sprintf("entry %+v, reader %+v", a, b)
 	}
@@ -359,6 +371,14 @@ func TestPackedReadMatchesOracle(t *testing.T) {
 				if ok {
 					if d := diffEntry(want, e); d != "" {
 						t.Fatalf("%s as %s (ttl %v): %s", p.key, c, ttl, d)
+					}
+					if (e.imageTags != nil) != opts.imageTags {
+						t.Fatalf("%s as %s: typed image tags %v", p.key, c, e.imageTags != nil)
+					}
+					if opts.imageTags {
+						if d := diffImageTagsTyped(p.b); d != "" {
+							t.Fatalf("%s as %s (ttl %v): %s", p.key, c, ttl, d)
+						}
 					}
 				}
 			}

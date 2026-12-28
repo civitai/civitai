@@ -91,9 +91,8 @@ gives you is not a population:
 
 - **A. Deliberately dropped by a committed migration.** All 688 files under
   `prisma/migrations` scanned for `ADD`/`DROP CONSTRAINT` on each of the 37 expected
-  constraint names, keeping those whose *last* recorded operation is a `DROP`. Three:
-  **`Article.coverId`** (`20250614053144_remove_article_cover_id_fkey`, a migration whose
-  entire content is that one drop); **`ImageConnection.imageId`** (dropped by
+  constraint names, keeping those whose *last* recorded operation is a `DROP`. Two:
+  **`ImageConnection.imageId`** (dropped by
   `20240307231126_nsfw_level_update_queue` — the same migration that drops the four
   `CollectionItem` keys and introduces `JobQueue`, i.e. the deliberate replacement of
   FK-enforced cleanup with an application-level queue); and **`TagsOnImageNew.imageId`**,
@@ -102,7 +101,7 @@ gives you is not a population:
   `20250314203912_drop_tags_on_image`, one day after the trigger took over.
 
   🔴 **What the criterion actually depends on.** Applied literally to every constraint name
-  in the schema it returns eight, not three; it narrows to three only in conjunction with
+  in the schema it returns seven, not two; it narrows to two only in conjunction with
   the live catalog, i.e. restricted to relations that are *also* currently missing their
   foreign key. A `RENAME CONSTRAINT` is invisible to a last-operation timeline (one did
   occur, `ModelHash.modelVersionId`, and was filtered out by the catalog restriction rather

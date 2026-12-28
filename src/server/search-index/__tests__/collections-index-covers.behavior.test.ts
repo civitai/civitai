@@ -3,6 +3,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type * as RedisCaches from '~/server/redis/caches';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * The collections search index carries a collection's own cover only when a stranger could see
@@ -321,6 +322,7 @@ beforeAll(async () => {
     INSERT INTO "CollectionItem" (id, "collectionId", "imageId") VALUES
       (9021, 9001, 9012), (9022, 9002, 9011);
   `);
+  await applyCsamReportListing((sql) => pg.exec(sql));
 });
 afterAll(() => pg.close());
 
@@ -535,13 +537,12 @@ describe('collections search index covers from a banner-only Article item', () =
   });
 });
 
-// The index is read by everyone, and no one without the music flag sees a song.
 describe('collections search index songs', () => {
-  it('drops a song cover, falling through to the item covers', async () => {
-    expect(await pull(9001)).toMatchObject({ cover: null, itemCovers: [9012] });
+  it('keeps a song cover', async () => {
+    expect(await pull(9001)).toMatchObject({ cover: 9011, itemCovers: [] });
   });
 
-  it('takes no song item as a cover', async () => {
-    expect(await pull(9002)).toMatchObject({ cover: null, itemCovers: [] });
+  it('takes a song item as a cover', async () => {
+    expect(await pull(9002)).toMatchObject({ cover: null, itemCovers: [9011] });
   });
 });

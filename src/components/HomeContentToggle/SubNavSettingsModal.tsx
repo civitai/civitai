@@ -1,5 +1,6 @@
+import { restrictToVerticalAxis } from '~/utils/dnd-kit-modifiers';
 import { Button, Group, Modal, Paper, Stack, Switch, Text } from '@mantine/core';
-import type { DragEndEvent, DragOverEvent, Modifier, UniqueIdentifier } from '@dnd-kit/core';
+import type { DragEndEvent, DragOverEvent, UniqueIdentifier } from '@dnd-kit/core';
 import {
   DndContext,
   KeyboardSensor,
@@ -34,9 +35,6 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { NavKey } from '~/shared/constants/nav.constants';
 import { getDisplayName } from '~/utils/string-helpers';
-
-// Rows only reorder up/down; the horizontal axis carries no meaning in either group.
-const restrictToVerticalAxis: Modifier = ({ transform }) => ({ ...transform, x: 0 });
 
 const GROUP_LABELS: Record<NavGroup, { title: string; hint: string }> = {
   bar: { title: 'Primary menu', hint: 'Shown as tabs, in this order.' },

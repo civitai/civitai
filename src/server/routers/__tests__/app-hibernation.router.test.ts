@@ -102,6 +102,28 @@ describe('appHibernation router', () => {
     expect(h.world.ticketsMap.size).toBe(1);
   });
 
+  it('an impersonated session mints no wake ticket and deletes nothing; the owner’s own session does both', async () => {
+    const impersonated = appHibernationRouter.createCaller({
+      ...trpcCtx(OWNER),
+      impersonatedBy: 5,
+    } as never);
+    await expect(impersonated.getWakeSeed({ app: APP })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: "Sleeping apps can't be woken while impersonating",
+    });
+    await expect(impersonated.deleteMine({ app: APP })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: "Sleeping apps can't be deleted while impersonating",
+    });
+    expect(h.world.ticketsMap.size).toBe(0);
+    expect(h.world.rows.size).toBe(1);
+
+    await caller(OWNER).getWakeSeed({ app: APP });
+    expect(h.world.ticketsMap.size).toBe(1);
+    expect(await caller(OWNER).deleteMine({ app: APP })).toEqual({ deleted: APP });
+    expect(h.world.rows.size).toBe(0);
+  });
+
   it('delete removes the row and its objects; a stranger cannot delete it', async () => {
     await expect(caller(STRANGER).deleteMine({ app: APP })).rejects.toMatchObject({
       code: 'NOT_FOUND',

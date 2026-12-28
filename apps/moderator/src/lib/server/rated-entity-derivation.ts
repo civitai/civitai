@@ -1,5 +1,6 @@
 import type { Kysely, Transaction } from 'kysely';
 import { sql } from '@civitai/db/kysely';
+import { articleScannedImageLevelText } from '@civitai/db-queries/article-nsfw-level';
 import type { DB } from '@civitai/db-schema/kysely';
 import {
   articleModerationFloorText,
@@ -9,32 +10,14 @@ import {
 } from '@civitai/shared/rated-entity-sql';
 import { collectionRatingLevel } from '@civitai/shared/rating-review';
 
+/** The Scanned-only auto-approve reading, as the main app's `computeArticleDerivedNsfwLevel`; not the level the article is written with. */
 export async function computeArticleDerivedNsfwLevel(
   db: Kysely<DB> | Transaction<DB>,
   articleId: number
 ): Promise<number | null> {
   const result = await sql<{ derived: number | null }>`
     WITH level AS (
-      SELECT
-        a.id,
-        GREATEST(
-          COALESCE(max(cover."nsfwLevel"), 0),
-          COALESCE(max(banner."nsfwLevel"), 0),
-          COALESCE(max(content_imgs."nsfwLevel"), 0)
-        ) AS "nsfwLevel"
-      FROM "Article" a
-      LEFT JOIN "Image" cover
-        ON a."coverId" = cover.id
-        AND cover."ingestion" = 'Scanned'
-      LEFT JOIN "Image" banner
-        ON a."bannerId" = banner.id
-        AND banner."ingestion" = 'Scanned'
-      LEFT JOIN "ImageConnection" ic
-        ON ic."entityId" = a.id
-        AND ic."entityType" = 'Article'
-      LEFT JOIN "Image" content_imgs
-        ON ic."imageId" = content_imgs.id
-        AND content_imgs."ingestion" = 'Scanned'
+      ${sql.raw(articleScannedImageLevelText())}
       WHERE a.id = ${articleId}
       GROUP BY a.id
     ),

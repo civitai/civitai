@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import type * as DbLagHelpers from '~/server/db/db-lag-helpers';
+import type * as RedisCaches from '~/server/redis/caches';
 
 // Unit tests for upsertArticle's lockedProperties enforcement — locks are read from the
 // stored row, never from the client payload. article.service.ts has a large import graph,
@@ -23,15 +25,18 @@ vi.mock('~/server/services/blocklist.service', () => ({
 // instead of blocking on infra. `importOriginal` keeps every other export real
 // so the rest of the large import graph is untouched.
 vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('~/server/db/db-lag-helpers')>()),
-  preventReplicationLag: vi.fn(async () => {}),
+  ...(await importOriginal<typeof DbLagHelpers>()),
+  preventReplicationLag: vi.fn(async () => undefined),
   getDbWithoutLag: vi.fn(async () => mockDbRead),
 }));
 vi.mock('~/server/redis/caches', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('~/server/redis/caches')>();
+  const actual = await importOriginal<typeof RedisCaches>();
   return {
     ...actual,
-    userArticleCountCache: { ...actual.userArticleCountCache, refresh: vi.fn(async () => {}) },
+    userArticleCountCache: {
+      ...actual.userArticleCountCache,
+      refresh: vi.fn(async () => undefined),
+    },
   };
 });
 
@@ -182,6 +187,19 @@ describe('upsertArticle — status while unpublished for a violation', () => {
 
     expect(mockDbWrite.article.update).toHaveBeenCalled();
   });
+
+  // The moderator app's "Clear violation" (`clearArticleViolation`) leaves the article Unpublished,
+  // or Draft for a blocked draft; the owner then republishes through this path.
+  it.each(['Unpublished', 'Draft'])(
+    'lets the owner publish once a moderator has cleared it to %s',
+    async (cleared) => {
+      mockStored({ status: cleared });
+
+      await upsert({ status: 'Published', content: 'fixed' });
+
+      expect(updateData()).toMatchObject({ status: 'Published', content: 'fixed' });
+    }
+  );
 });
 
 describe('upsertArticle — write guard against a status changed during the save', () => {
@@ -232,5 +250,40 @@ describe('upsertArticle — write guard against a status changed during the save
     await expect(upsert({ status: 'Draft' })).rejects.toThrow(/published while you were editing/);
 
     expect(updateWhere()).toEqual({ id: ARTICLE_ID, status: 'Draft', publishedAt: null });
+  });
+});
+
+// The save answer reaches the author's browser: only what the banner renders, never who took the
+// article down or the moderator's note (civitai/civitai#12593).
+describe('upsertArticle — the answer for an article a moderator took down', () => {
+  const record = {
+    unpublishedReason: 'made-up-reason',
+    customMessage: 'note',
+    unpublishedBy: MODERATOR_ID,
+  };
+  beforeEach(() => {
+    mockStored({ status: 'UnpublishedViolation' });
+    mockDbWrite.article.update.mockResolvedValue({
+      id: ARTICLE_ID,
+      userId: OWNER_ID,
+      content: 'Some content',
+      status: 'UnpublishedViolation',
+      metadata: record,
+      tags: [],
+    });
+  });
+
+  it('gives its author only what the banner renders', async () => {
+    const saved = (await upsert({ status: undefined })) as { metadata: unknown };
+    expect(saved.metadata).toEqual({ unpublishedReason: 'terms-of-service' });
+  });
+
+  it('gives a moderator the whole record', async () => {
+    const saved = (await upsert({
+      userId: MODERATOR_ID,
+      isModerator: true,
+      status: undefined,
+    })) as { metadata: unknown };
+    expect(saved.metadata).toEqual(record);
   });
 });

@@ -107,11 +107,20 @@ export const crossDomainHandoffTotal = new Counter({
   registers: [register],
 });
 
+export const accountChooserTotal = new Counter({
+  name: 'hub_account_chooser_total',
+  help: 'Account chooser picks and their use at /authorize, by outcome.',
+  labelNames: ['outcome'] as const,
+  registers: [register],
+});
+
 /**
  * Outcome of consuming that record at /api/auth/oauth/authorize.
  *   matched          — record spent; the authorization uses the freshly authenticated identity
  *   domain_mismatch  — record belongs to a different spoke family; left alone, session used instead
- *   absent           — no usable record (expired, already spent, corrupt, or redis unavailable)
+ *   absent           — no usable record (expired, corrupt)
+ *   spent            — record already claimed by a concurrent or repeated request; no authorizing user
+ *   store_error      — cookie present but redis unavailable or erroring; no authorizing user, sign-in again
  * A `matched` count well below `issued` means records are being minted and never redeemed — the hop is
  * broken (cookie not arriving, or the domains disagree), and every one of those logins silently re-pointed
  * civitai.com.
@@ -201,3 +210,21 @@ export const runnerGrantTotal = new Counter({
   registers: [register],
 });
 for (const outcome of RUNNER_GRANT_OUTCOMES) runnerGrantTotal.inc({ outcome }, 0);
+
+/**
+ * Session-user records refused because their id is not the one asked for, by where the
+ * record was found: `cache` (the shared session cache), `database` (the user row read to produce one) or `mint`
+ * (a record checked after it was produced, up to signing a session for it). `moderator` is whether the refused
+ * record is a moderator's.
+ */
+export const SESSION_ID_MISMATCH_SOURCES = ['cache', 'database', 'mint'] as const;
+export type SessionIdMismatchSource = (typeof SESSION_ID_MISMATCH_SOURCES)[number];
+export const sessionIdMismatchTotal = new Counter({
+  name: 'civitai_session_id_mismatch_total',
+  help: 'Session-user records refused for not matching the requested id, labeled by source and moderator.',
+  labelNames: ['source', 'moderator'] as const,
+  registers: [register],
+});
+for (const source of SESSION_ID_MISMATCH_SOURCES) {
+  for (const moderator of ['true', 'false']) sessionIdMismatchTotal.inc({ source, moderator }, 0);
+}

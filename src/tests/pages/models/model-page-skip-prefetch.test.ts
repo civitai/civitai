@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ModelVersionService from '~/server/services/model-version.service';
 import type * as CommonService from '~/server/services/common.service';
-import type * as BrowsingLevelUtils from '~/server/utils/browsing-level';
+import type * as SystemCache from '~/server/services/system-cache';
 import {
   SSR_PREFETCH_COHORT_REQ_KEY,
   SSR_PREFETCH_ROUTE_REQ_KEY,
@@ -27,6 +27,7 @@ import * as F from './model-page-fixture';
 const m = vi.hoisted(() => ({
   version: null as null | Record<string, unknown>,
   hasAccess: true,
+  malformedAddons: false,
 }));
 
 vi.mock('~/server/utils/server-side-helpers', () => ({
@@ -41,12 +42,23 @@ vi.mock('~/server/services/common.service', async (importOriginal) => ({
   hasEntityAccess: async ({ entityIds }: { entityIds: number[] }) =>
     entityIds.map((entityId) => ({ entityId, hasAccess: m.hasAccess })),
 }));
-vi.mock('~/server/utils/browsing-level', async (importOriginal) => ({
-  ...(await importOriginal<typeof BrowsingLevelUtils>()),
-  getServerImageQueryFilters: async () => ({ excludedTagIds: [] }),
-}));
+// The carousel prefetch's filters come from the real `getServerImageQueryFilters`, over the
+// default addon list `_app` and the client provider also use, so the input it records is the one
+// production sends (`CAROUSEL_SERVER_INPUT`). `malformedAddons` hands it a stored payload that is
+// not a list (nothing validates it), so resolving the addons throws inside the prefetch.
+vi.mock('~/server/services/system-cache', async (importOriginal) => {
+  const { DEFAULT_BROWSING_SETTINGS_ADDONS } = await import(
+    '~/shared/constants/browsing-settings-addons'
+  );
+  return {
+    ...(await importOriginal<typeof SystemCache>()),
+    getBrowsingSettingAddons: async () =>
+      m.malformedAddons ? { entries: 'not a list' } : DEFAULT_BROWSING_SETTINGS_ADDONS,
+  };
+});
 
 const { getServerSideProps } = await import('~/pages/models/[id]/[[...slug]]');
+const { resolveModelDetailPageData } = await import('~/server/page-data/model-detail');
 
 const PUBLIC_VERSION = {
   id: F.VERSION_IDS[0],
@@ -63,7 +75,7 @@ type Call = { proc: string; method: string; input: unknown };
 type GetById = 'model' | 'not-found';
 
 /** An `ssg` helper that records every `<router>.<procedure>.<method>(input)` call. */
-function recordingSsg(calls: Call[], getById: GetById) {
+function recordingSsg(calls: Call[], getById: GetById, model: unknown = F.MODEL) {
   return new Proxy(
     {},
     {
@@ -76,7 +88,7 @@ function recordingSsg(calls: Call[], getById: GetById) {
                 calls.push({ proc: `${router}.${proc}`, method: 'fetch', input });
                 if (router === 'model' && proc === 'getById') {
                   if (getById === 'not-found') throw { code: 'NOT_FOUND' };
-                  return F.MODEL;
+                  return model;
                 }
                 return null;
               },
@@ -105,6 +117,10 @@ async function run({
   url = `/models/${F.MODEL_ID}/${SLUG}`,
   getById = 'model',
   id = String(F.MODEL_ID),
+  pageData = false,
+  hero = false,
+  bareInPlace = false,
+  model,
 }: {
   flag: boolean;
   viewer?: Viewer;
@@ -117,12 +133,23 @@ async function run({
   url?: string;
   getById?: GetById;
   id?: string;
+  /** Drive the shared resolver as the static shell's page-data endpoint does. */
+  pageData?: boolean;
+  /** `ssrModelShellHero`. */
+  hero?: boolean;
+  /** `modelBareUrlInPlace`. */
+  bareInPlace?: boolean;
+  /** What `model.getById` returns (default `F.MODEL`). */
+  model?: unknown;
 }) {
   const calls: Call[] = [];
   const req: Record<string, unknown> = { url, headers, ...reqMarks };
-  const resolver = getServerSideProps as unknown as (args: unknown) => Promise<unknown>;
+  const resolver = (pageData
+    ? (args: Parameters<typeof resolveModelDetailPageData>[0]) =>
+        resolveModelDetailPageData({ ...args, pageData: true })
+    : getServerSideProps) as unknown as (args: unknown) => Promise<unknown>;
   const result = await resolver({
-    ssg: recordingSsg(calls, getById),
+    ssg: recordingSsg(calls, getById, model),
     ctx: {
       params: { id, slug: slug ?? undefined },
       query: { id, ...(slug ? { slug } : {}), ...query },
@@ -130,20 +157,26 @@ async function run({
       res: {},
     },
     session: viewer === 'signed-in' ? SIGNED_IN : null,
-    features: { ssrSignedInSkipPrefetch: flag },
+    features: {
+      ssrSignedInSkipPrefetch: flag,
+      ...(hero ? { ssrModelShellHero: true } : {}),
+      ...(bareInPlace ? { modelBareUrlInPlace: true } : {}),
+    },
   });
   return {
     result,
+    calls,
     procs: calls.map((c) => `${c.method} ${c.proc}`).sort(),
     cohort: req[SSR_PREFETCH_COHORT_REQ_KEY],
     route: req[SSR_PREFETCH_ROUTE_REQ_KEY],
   };
 }
 
+// No `common.getEntityAccess`: `F.MODEL`'s versions have no paid-access gate, and it is prefetched
+// only behind a live one (`model-page-entity-access-prefetch.test.ts`).
 const FULL_SIGNED_IN = [
   'fetch model.getById',
   'prefetch blocks.listForModel',
-  'prefetch common.getEntityAccess',
   'prefetch hiddenPreferences.getHidden',
   'prefetch model.getCollectionShowcase',
   'prefetch resourceReview.getUserResourceReview',
@@ -167,6 +200,7 @@ const page = (deferredSsr: boolean) => ({
 beforeEach(() => {
   m.version = PUBLIC_VERSION;
   m.hasAccess = true;
+  m.malformedAddons = false;
 });
 
 describe('model page getServerSideProps — ssrSignedInSkipPrefetch', () => {
@@ -226,6 +260,93 @@ describe('model page getServerSideProps — ssrSignedInSkipPrefetch', () => {
     expect(procs).toEqual(FULL_SIGNED_IN);
     expect(result).toEqual(page(false));
     expect(cohort).toBeUndefined();
+  });
+});
+
+/**
+ * `ssrModelShellHero`: the `skip` arm's shell renders the carousel, so it also prefetches the
+ * carousel's image list — under exactly the full render's input, so the client finds it in the
+ * cache — and tells the page so. It changes nothing outside the `skip` arm.
+ */
+describe('model page getServerSideProps — ssrModelShellHero', () => {
+  it('ON + skip + signed in: model.getById, the hidden preferences and the carousel images; the page renders its hero shell', async () => {
+    const { result, procs, cohort } = await run({ flag: true, hero: true });
+
+    expect(procs).toEqual([
+      'fetch model.getById',
+      'prefetch hiddenPreferences.getHidden',
+      'prefetchInfinite image.getInfinite',
+    ]);
+    expect(result).toEqual({
+      ...page(true),
+      props: { ...page(true).props, shellHero: true },
+    });
+    expect(cohort).toBe('skip');
+  });
+
+  it("the shell prefetches the carousel with the full render's exact input", async () => {
+    const shell = (await run({ flag: true, hero: true })).calls;
+    const full = (await run({ flag: false })).calls;
+    const images = (calls: Call[]) => calls.filter((c) => c.proc === 'image.getInfinite');
+
+    expect(images(shell)).toHaveLength(1);
+    expect(images(shell)).toEqual(images(full));
+    // The whole input, filters included, as a literal: the shell-hero harness seeds the client
+    // cache under the key built from this alone, and asserts the client never asks for it again.
+    expect(images(shell)[0].input).toEqual(F.CAROUSEL_SERVER_INPUT);
+  });
+
+  // An error anywhere in the carousel prefetch (here the addons/filters step, before
+  // `prefetchImageInfiniteForSsr`) must not fail getServerSideProps: the page renders, and the
+  // client fetches the carousel itself.
+  it.each([
+    ['ON + skip, hero shell', { flag: true, hero: true }, { shellHero: true as const }, true],
+    ['OFF, full render', { flag: false }, {}, false],
+  ])(
+    'a carousel prefetch that throws before the query (%s) still renders the page',
+    async (_, args, extraProps, deferredSsr) => {
+      m.malformedAddons = true;
+      const { result, procs } = await run(args);
+
+      expect(procs).not.toContain('prefetchInfinite image.getInfinite');
+      expect(result).toEqual({
+        ...page(deferredSsr),
+        props: { ...page(deferredSsr).props, ...extraProps },
+      });
+    }
+  );
+
+  it('OFF (the trial off): the full prefetch set and props, as without it', async () => {
+    const { result, procs, cohort } = await run({ flag: false, hero: true });
+
+    expect(procs).toEqual(FULL_SIGNED_IN);
+    expect(result).toEqual(page(false));
+    expect(cohort).toBe('full');
+  });
+
+  it('anonymous: the full anonymous prefetch set, as without it', async () => {
+    const { result, procs } = await run({ flag: true, hero: true, viewer: 'anonymous' });
+
+    expect(procs).toEqual(FULL_ANONYMOUS);
+    expect(result).toEqual(page(false));
+  });
+
+  it("the static shell's page data: the skip set, no carousel, no hero", async () => {
+    const { result, procs } = await run({ flag: true, hero: true, pageData: true });
+
+    expect(procs).toEqual(['fetch model.getById', 'prefetch hiddenPreferences.getHidden']);
+    expect(result).toEqual(page(true));
+  });
+
+  it('a taken-down model: the hero shell, with no carousel images (they are withheld)', async () => {
+    const { result, procs } = await run({
+      flag: true,
+      hero: true,
+      model: { ...F.MODEL, mode: 'TakenDown' },
+    });
+
+    expect(procs).toEqual(['fetch model.getById', 'prefetch hiddenPreferences.getHidden']);
+    expect(result).toEqual({ ...page(true), props: { ...page(true).props, shellHero: true } });
   });
 });
 
@@ -296,6 +417,160 @@ describe.each(ARMS)('model page 404 and redirect outcomes — $name', ({ flag, v
         destination: `/models/${F.MODEL_ID}/${SLUG}?modelVersionId=${F.VERSION_IDS[0]}`,
         permanent: false,
       },
+    });
+  });
+});
+
+/**
+ * `modelBareUrlInPlace`: a person's `/models/<id>` (no slug segment, any query) renders the page in
+ * place rather than redirecting to `/models/<id>/<slug>` — the same render as at the slug URL.
+ * Crawlers (verified, bot-cache candidates, automated User-Agents), a wrong slug and the static
+ * shell's page data keep the redirect. Flag OFF is the `ARMS` cases above: the redirect.
+ */
+describe('model page getServerSideProps — modelBareUrlInPlace', () => {
+  const BROWSER_UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36';
+  const BARE_URL = `/models/${F.MODEL_ID}`;
+  const REDIRECT = {
+    redirect: { destination: `/models/${F.MODEL_ID}/${SLUG}`, permanent: true },
+  };
+
+  it('ON + anonymous, bare id: renders in place with the full anonymous prefetch set', async () => {
+    const { result, procs } = await run({
+      flag: false,
+      viewer: 'anonymous',
+      slug: null,
+      url: BARE_URL,
+      headers: { 'user-agent': BROWSER_UA },
+      bareInPlace: true,
+    });
+
+    expect(result).toEqual(page(false));
+    expect(procs).toEqual(FULL_ANONYMOUS);
+  });
+
+  it('ON + signed in, bare id: renders in place, in whichever trial arm it falls', async () => {
+    const full = await run({
+      flag: false,
+      slug: null,
+      url: BARE_URL,
+      headers: { 'user-agent': BROWSER_UA },
+      bareInPlace: true,
+    });
+    expect(full.result).toEqual(page(false));
+    expect(full.procs).toEqual(FULL_SIGNED_IN);
+
+    const skip = await run({
+      flag: true,
+      slug: null,
+      url: BARE_URL,
+      headers: { 'user-agent': BROWSER_UA },
+      bareInPlace: true,
+    });
+    expect(skip.result).toEqual(page(true));
+    expect(skip.cohort).toBe('skip');
+  });
+
+  it('ON + anonymous, bare id with a query: renders in place (it was a 307)', async () => {
+    const { result, procs } = await run({
+      flag: false,
+      viewer: 'anonymous',
+      slug: null,
+      url: `${BARE_URL}?modelVersionId=${F.VERSION_IDS[1]}`,
+      query: { modelVersionId: String(F.VERSION_IDS[1]) },
+      headers: { 'user-agent': BROWSER_UA },
+      bareInPlace: true,
+    });
+
+    expect(result).toEqual(page(false));
+    expect(procs).toEqual(FULL_ANONYMOUS);
+  });
+
+  it('ON, a wrong slug: still redirects, keeping the query', async () => {
+    const { result } = await run({
+      flag: false,
+      viewer: 'anonymous',
+      slug: ['old-name'],
+      query: { modelVersionId: String(F.VERSION_IDS[0]) },
+      headers: { 'user-agent': BROWSER_UA },
+      bareInPlace: true,
+    });
+
+    expect(result).toEqual({
+      redirect: {
+        destination: `/models/${F.MODEL_ID}/${SLUG}?modelVersionId=${F.VERSION_IDS[0]}`,
+        permanent: false,
+      },
+    });
+  });
+
+  it.each<[string, Record<string, string>, Record<string, unknown>]>([
+    ['a verified bot', { 'user-agent': BROWSER_UA, 'x-civitai-verified-bot': 'googlebot' }, {}],
+    ['a bot-cache candidate', { 'user-agent': BROWSER_UA }, { [BOT_CACHE_REQ_KEY]: 'models' }],
+    [
+      'an unverified crawler User-Agent',
+      { 'user-agent': 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)' },
+      {},
+    ],
+    ['a link-preview fetcher', { 'user-agent': 'Discordbot/2.0' }, {}],
+  ])('ON, but %s: the permanent redirect, as with the flag off', async (_, headers, reqMarks) => {
+    const { result, procs } = await run({
+      flag: false,
+      viewer: 'anonymous',
+      slug: null,
+      url: BARE_URL,
+      headers,
+      reqMarks,
+      bareInPlace: true,
+    });
+
+    expect(result).toEqual(REDIRECT);
+    expect(procs).toEqual(['fetch model.getById']);
+  });
+
+  it("ON, the static shell's page data: the redirect answer, unchanged", async () => {
+    const { result } = await run({
+      flag: false,
+      slug: null,
+      url: BARE_URL,
+      headers: { 'user-agent': BROWSER_UA },
+      pageData: true,
+      bareInPlace: true,
+    });
+
+    expect(result).toEqual(REDIRECT);
+  });
+});
+
+/**
+ * The static shell's page data (`GET /api/page-data/models/[id]/[[...slug]]`, behind the dark
+ * `shellModels`) calls the page's own resolver with `pageData`: the `skip` arm's two queries, in
+ * any trial state, and no cohort mark — the request renders no page, so the A/B must not count it.
+ */
+describe('model page resolver — pageData (static shell page data)', () => {
+  it.each<[string, boolean, Viewer]>([
+    ['trial OFF, signed in', false, 'signed-in'],
+    ['trial ON, signed in', true, 'signed-in'],
+    ['trial OFF, anonymous', false, 'anonymous'],
+  ])('%s: only model.getById and the hidden preferences, no cohort', async (_, flag, viewer) => {
+    const { result, procs, cohort, route } = await run({ flag, viewer, pageData: true });
+
+    expect(procs).toEqual(['fetch model.getById', 'prefetch hiddenPreferences.getHidden']);
+    expect(result).toEqual(page(true));
+    expect(cohort).toBeUndefined();
+    expect(route).toBeUndefined();
+  });
+
+  it('the same 404 as the page', async () => {
+    const { result, procs } = await run({ flag: false, getById: 'not-found', pageData: true });
+    expect(result).toEqual({ notFound: true });
+    expect(procs).toEqual(['fetch model.getById']);
+  });
+
+  it('the same slug redirect as the page', async () => {
+    const { result } = await run({ flag: false, slug: null, pageData: true });
+    expect(result).toEqual({
+      redirect: { destination: `/models/${F.MODEL_ID}/${SLUG}`, permanent: true },
     });
   });
 });

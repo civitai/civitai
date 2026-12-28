@@ -1,0 +1,45 @@
+{
+  "name": "equal-discounts-first-wins",
+  "now": "2026-12-04T10:00:00.000Z",
+  "request": {
+    "input": "{\"json\":{\"ids\":[61],\"authed\":true}}"
+  },
+  "redis": {},
+  "expect": {
+    "statements": [
+      {
+        "name": "lookup",
+        "sql": "\n    SELECT\n      mv.\"modelId\" AS \"modelId\", s.id AS \"saleId\", m.\"userId\" AS \"ownerId\",\n      pa.terms AS \"terms\",\n      s.\"startsAt\" AS \"startsAt\", s.\"endsAt\" AS \"endsAt\",\n      s.\"discountType\" AS \"discountType\", s.\"discountAmount\" AS \"discountAmount\"\n    FROM \"ModelVersionSaleItem\" si\n    JOIN \"ModelVersionSale\" s ON s.id = si.\"saleId\"\n    JOIN \"ModelVersion\" mv ON mv.id = si.\"modelVersionId\"\n    JOIN \"Model\" m ON m.id = mv.\"modelId\"\n    JOIN \"PaidAccess\" pa ON pa.\"entityType\" = 'ModelVersion' AND pa.\"entityId\" = mv.id\n    WHERE mv.\"modelId\" IN ($1)\n      AND mv.status = 'Published'::\"ModelStatus\"\n      AND pa.\"timeframeDays\" IS NULL\n      AND s.\"userId\" = m.\"userId\"\n      AND s.\"endsAt\" > $2\n      AND (s.\"canceledAt\" IS NULL OR s.\"canceledAt\" > $3)\n    ORDER BY mv.\"modelId\", s.\"endsAt\"\n  ",
+        "args": [
+          61,
+          "2026-12-04T10:00:00.000Z",
+          "2026-12-04T10:00:00.000Z"
+        ],
+        "rows": [
+          {
+            "modelId": 61,
+            "saleId": 611,
+            "ownerId": 9001,
+            "terms": "{\"download\":{\"price\":1000}}",
+            "startsAt": "2026-12-01T00:00:00.000Z",
+            "endsAt": "2026-12-05T00:00:00.000Z",
+            "discountType": "Percent",
+            "discountAmount": 10
+          },
+          {
+            "modelId": 61,
+            "saleId": 612,
+            "ownerId": 9001,
+            "terms": "{\"download\":{\"price\":1000}}",
+            "startsAt": "2026-12-02T00:00:00.000Z",
+            "endsAt": "2026-12-07T00:00:00.000Z",
+            "discountType": "Fixed",
+            "discountAmount": 100
+          }
+        ]
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"61\":{\"endsAt\":\"2026-12-05T00:00:00.000Z\",\"discountType\":\"Percent\",\"discountAmount\":10}},\"meta\":{\"values\":{\"61.endsAt\":[\"Date\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"61\\\":1},{\\\"endsAt\\\":2,\\\"discountType\\\":3,\\\"discountAmount\\\":4},[\\\"Date\\\",\\\"2026-12-05T00:00:00.000Z\\\"],\\\"Percent\\\",10]\"}}"
+  }
+}

@@ -19,7 +19,7 @@
   import { enhance } from '$app/forms';
   import type { SubmitFunction } from '@sveltejs/kit';
   import ConfirmSubmit from '$lib/components/ConfirmSubmit.svelte';
-  import CsamQueueTabs from './CsamQueueTabs.svelte';
+  import QueueGroupTabs from './QueueGroupTabs.svelte';
 
   let {
     data,
@@ -55,7 +55,7 @@
 
 <header class="page-header flex flex-wrap items-center justify-between gap-2">
   <h1>{data.title}</h1>
-  <CsamQueueTabs active="user" level={data.level} />
+  <QueueGroupTabs view="csam" active="grouped" level={data.level} />
 </header>
 
 {#if form?.error}

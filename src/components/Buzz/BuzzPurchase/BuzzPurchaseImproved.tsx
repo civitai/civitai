@@ -27,8 +27,6 @@ import {
 } from '@tabler/icons-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Fragment } from 'react';
-import PaddleTransactionModal from '~/components/Paddle/PaddleTransacionModal';
-import { useMutatePaddle } from '~/components/Paddle/util';
 import { usePaymentProvider } from '~/components/Payments/usePaymentProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { NumberInputWrapper } from '~/libs/form/components/NumberInputWrapper';
@@ -71,7 +69,7 @@ import {
   TurnstileWidget,
 } from '~/components/TurnstileWidget/TurnstileWidget';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
-import { buzzAmountToUnitAmount } from '~/shared/utils/buzz-charge';
+import { buzzAmountToUnitAmount, resolveInitialBuzzSelection } from '~/shared/utils/buzz-charge';
 import { BuzzTypeSelector } from '~/components/Buzz/BuzzPurchase/BuzzTypeSelector';
 import { useBuzzCurrencyConfig } from '~/components/Currency/useCurrencyConfig';
 import { GreenEnvironmentRedirect } from '~/components/Purchase/GreenEnvironmentRedirect';
@@ -90,6 +88,8 @@ export type BuzzPurchaseImprovedProps = {
   purchaseSuccessMessage?: (purchasedBalance: number) => React.ReactNode;
   onPurchaseSuccess?: () => void;
   minBuzzAmount?: number;
+  /** Buzz amount from `?amount=`: preselects the matching package, else prefills the custom amount. Ignored when `minBuzzAmount` is set. */
+  initialBuzzAmount?: string | number;
   onCancel?: () => void;
   initialBuzzType?: BuzzSpendType;
   onSelectedUnitAmountChange?: (unitAmount: number | undefined) => void;
@@ -138,8 +138,6 @@ const BuzzPurchasePaymentButton = ({
       ),
     [buzzAmount, purchaseSuccessMessage]
   );
-
-  const { processCompleteBuzzTransaction } = useMutatePaddle();
 
   const { completeStripeBuzzPurchaseMutation } = useQueryBuzzPackages({
     onPurchaseSuccess: () => {
@@ -230,48 +228,13 @@ const BuzzPurchasePaymentButton = ({
     }
   };
 
-  const handlePaddleSubmit = async () => {
-    if (!onValidate()) {
-      return;
-    }
-
-    if (!currentUser) {
-      return;
-    }
-
-    dialogStore.trigger({
-      component: PaddleTransactionModal,
-      props: {
-        unitAmount,
-        currency: 'USD',
-        message: (
-          <Stack>
-            <Text>
-              You are about to purchase{' '}
-              <CurrencyBadge currency={Currency.BUZZ} unitAmount={buzzAmount} />
-            </Text>
-            <Text>Please fill in your data and complete your purchase.</Text>
-          </Stack>
-        ),
-        successMessage,
-        onSuccess: async (transactionId) => {
-          await processCompleteBuzzTransaction({ id: transactionId });
-          onPurchaseSuccess?.();
-        },
-      },
-    });
-  };
-
   // Force Stripe for green buzz, otherwise use default provider
   const shouldUseStripe = buzzType === 'green' || paymentProvider === 'Stripe';
-  const shouldUsePaddle = buzzType !== 'green' && paymentProvider === 'Paddle';
 
   return (
     <Button
       disabled={disabled || features.disablePayments}
-      onClick={
-        shouldUsePaddle ? handlePaddleSubmit : shouldUseStripe ? handleStripeSubmit : undefined
-      }
+      onClick={shouldUseStripe ? handleStripeSubmit : undefined}
       size="md"
       radius="md"
       variant="light"
@@ -296,6 +259,7 @@ export const BuzzPurchaseImproved = ({
   message,
   onPurchaseSuccess,
   minBuzzAmount,
+  initialBuzzAmount,
   onCancel,
   purchaseSuccessMessage,
   initialBuzzType,
@@ -312,6 +276,7 @@ export const BuzzPurchaseImproved = ({
   const [customBuzzAmount, setCustomBuzzAmount] = useState<number | undefined>();
   const [customAmount, setCustomAmount] = useState<number | undefined>();
   const [activeControl, setActiveControl] = useState<string | null>(null);
+  const appliedInitialAmount = useRef(false);
   // Green uses Stripe which has a higher minimum charge due to processing fees
   const effectiveMinCharge = features.isGreen
     ? buzzConstants.minStripeChargeAmount
@@ -381,7 +346,28 @@ export const BuzzPurchaseImproved = ({
   // const onValidate = () => {
 
   useEffect(() => {
-    if (packages.length && !selectedPrice && !minBuzzAmount && !customAmount) {
+    let appliedInitial = false;
+    const initial =
+      packages.length && !minBuzzAmount && !appliedInitialAmount.current
+        ? resolveInitialBuzzSelection(packages, initialBuzzAmount, {
+            minCharge: effectiveMinCharge,
+            maxCharge: buzzConstants.maxChargeAmount,
+          })
+        : undefined;
+    if (initial) {
+      appliedInitialAmount.current = true;
+      appliedInitial = true;
+      if (initial.kind === 'package') {
+        setSelectedPrice(initial.pkg);
+      } else {
+        setSelectedPrice(null);
+        setActiveControl('customAmount');
+        setCustomBuzzAmount(initial.buzzAmount);
+        setCustomAmount(initial.unitAmount);
+      }
+    }
+
+    if (packages.length && !appliedInitial && !selectedPrice && !minBuzzAmount && !customAmount) {
       setSelectedPrice(packages[0]);
     }
 
@@ -395,7 +381,7 @@ export const BuzzPurchaseImproved = ({
   useEffect(() => {
     if (selectedBuzzType === 'green' && !features.isGreen) {
       // Redirect:
-      const query = { minBuzzAmount: minBuzzAmount };
+      const query = { minBuzzAmount: minBuzzAmount, amount: initialBuzzAmount };
 
       window.open(
         syncAccount(`//${serverDomains.green}/purchase/buzz?${QS.stringify(query)}`),
@@ -403,7 +389,14 @@ export const BuzzPurchaseImproved = ({
         'noreferrer'
       );
     }
-  }, [selectedBuzzType, features.isGreen, minBuzzAmount, serverDomains.green, syncAccount]);
+  }, [
+    selectedBuzzType,
+    features.isGreen,
+    minBuzzAmount,
+    initialBuzzAmount,
+    serverDomains.green,
+    syncAccount,
+  ]);
 
   // Same derivation as the effect above that seeds `customAmount`, so the placeholder shows the
   // amount the user will actually be charged. Previously an un-ceiled `/ 10`: for a fractional
@@ -421,7 +414,7 @@ export const BuzzPurchaseImproved = ({
     return (
       <GreenEnvironmentRedirect
         destinationPath="/purchase/buzz"
-        queryParams={{ minBuzzAmount }}
+        queryParams={{ minBuzzAmount, amount: initialBuzzAmount }}
         title="Redirecting to Green Buzz Purchase"
         heading="Redirecting to Green Buzz Purchase"
         description="A new window should open and redirect you to the Green Buzz purchase screen."
@@ -601,7 +594,7 @@ export const BuzzPurchaseImproved = ({
                                     // cents, which Stripe answers with `Invalid integer`.
                                     // `buzzAmountToUnitAmount` owns the rule (and why it
                                     // ceils); it is the only derivation that reaches every
-                                    // provider. All four provider schemas now carry `.int()`
+                                    // provider. The provider route schemas now carry `.int()`
                                     // as well, so this is no longer the sole defence.
                                     // The USD field beside this one needs no such guard:
                                     // NumberInputWrapper already applies

@@ -9,6 +9,7 @@ import type * as ClickhouseClient from '~/server/clickhouse/client';
 import { TagSource, ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import type * as BlocklistService from '~/server/services/blocklist.service';
 import type * as FliptClient from '~/server/flipt/client';
+import { MINOR_DECISION_ROUTE, MINOR_DECISION_SOURCE } from '~/server/utils/tag-rules';
 
 const {
   mockDbWrite,
@@ -150,7 +151,11 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
   return {
     ...actual,
     isFlipt: (flag: string, ...rest: unknown[]) =>
-      fliptOn.has(flag) ? Promise.resolve(true) : (actual.isFlipt as any)(flag, ...rest),
+      fliptOn.has(flag)
+        ? Promise.resolve(true)
+        : flag === actual.FLIPT_FEATURE_FLAGS.SCAN_AGE_VERDICT
+        ? Promise.resolve(false)
+        : (actual.isFlipt as any)(flag, ...rest),
   };
 });
 
@@ -1160,6 +1165,8 @@ describe('image-scan-result webhook - pipeline tests', () => {
         ['x', 'nsfw_level', 1],
         ['csam', '', 1],
         ['minor', '21-24', 0],
+        // The tag rule flags a minor tag the age verdict clears.
+        [MINOR_DECISION_ROUTE.none, MINOR_DECISION_SOURCE.none, 1],
         ['ai', 'ai_recognition', 1],
         ['anime', 'anime_recognition', 1],
       ]);

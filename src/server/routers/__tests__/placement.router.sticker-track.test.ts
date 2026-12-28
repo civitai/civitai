@@ -2,18 +2,24 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as StickerPlacementService from '~/server/services/sticker-placement.service';
 import { encodeStickerTrack } from '~/shared/utils/sticker-track';
 
-const { createStickerPlacement, getStickerPlacementTracks } = vi.hoisted(() => ({
-  createStickerPlacement: vi.fn(async () => ({ id: 1 })),
-  getStickerPlacementTracks: vi.fn(async () => [{ id: 1, track: {} }]),
-}));
+const { assertImageMediaVisible, createStickerPlacement, getStickerPlacementTracks } = vi.hoisted(
+  () => ({
+    assertImageMediaVisible: vi.fn(async (..._a: unknown[]): Promise<void> => undefined),
+    createStickerPlacement: vi.fn(async () => ({ id: 1 })),
+    getStickerPlacementTracks: vi.fn(async () => [{ id: 1, track: {} }]),
+  })
+);
 
 vi.mock('~/server/services/sticker-placement.service', async (importOriginal) => ({
   ...(await importOriginal<typeof StickerPlacementService>()),
+  assertImageMediaVisible,
   createStickerPlacement,
   getStickerPlacementTracks,
 }));
 
+import { TRPCError } from '@trpc/server';
 import {
+  PLACER,
   STICKER_DATA,
   placementCaller,
 } from '~/server/routers/__tests__/placement.router.test-utils';
@@ -84,4 +90,37 @@ describe('placement router — moving stickers sit behind their own flag', () =>
       expect.objectContaining({ imageId: 99, viewerId: 4242 })
     );
   });
+});
+
+describe('placement router — the placer must be able to see the image', () => {
+  const flags = { stickerVideoTracks: true, stickerAutoTrack: true };
+  const routes = [
+    {
+      name: 'createSticker',
+      call: () =>
+        placementCaller({ features: flags }).createSticker({ imageId: 99, data: STICKER_DATA }),
+    },
+    {
+      name: 'startStickerAutoTrack',
+      call: () =>
+        placementCaller({ features: flags }).startStickerAutoTrack({
+          imageId: 99,
+          pose: { x: STICKER_DATA.x, y: STICKER_DATA.y, scale: STICKER_DATA.scale, rotation: 0 },
+          startMs: 0,
+        }),
+    },
+  ];
+
+  it.each(routes)(
+    '$name refuses an image the placer cannot see, before any placement work',
+    async (route) => {
+      assertImageMediaVisible.mockRejectedValueOnce(new TRPCError({ code: 'NOT_FOUND' }));
+      await expect(route.call()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(assertImageMediaVisible).toHaveBeenCalledWith(
+        expect.objectContaining({ user: expect.objectContaining({ id: PLACER }) }),
+        99
+      );
+      expect(createStickerPlacement).not.toHaveBeenCalled();
+    }
+  );
 });

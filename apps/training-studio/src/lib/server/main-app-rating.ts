@@ -7,7 +7,8 @@ const LIMITED_PAUSE_MS = 60_000;
 export type MainAppRating =
   /** The main app's verdict at the user's mature level; null when the rater gave none. */
   | { mature: boolean | null }
-  | { limited: true; retryAfterMs: number }
+  /** `global`: the limit for every user ran out, not this user's. */
+  | { limited: true; retryAfterMs: number; global?: true }
   /** A 4xx: the main app refused before submitting anything. */
   | { refused: true }
   | null;
@@ -29,9 +30,11 @@ export async function mainAppRateImage(
   });
   if (res.status === 429) {
     const seconds = Number(res.headers.get('retry-after'));
+    const body = (await res.json().catch(() => null)) as { global?: unknown } | null;
     return {
       limited: true,
       retryAfterMs: Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : LIMITED_PAUSE_MS,
+      ...(body?.global === true && { global: true as const }),
     };
   }
   if (res.status >= 400 && res.status < 500) return { refused: true };

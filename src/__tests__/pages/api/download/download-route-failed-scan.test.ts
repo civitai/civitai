@@ -87,3 +87,28 @@ describe('the download route refuses a file that failed its scan', () => {
     expect(res.send).toHaveBeenCalledWith(MESSAGE);
   });
 });
+
+// Training data the 30-day cleanup deleted keeps its row, so a saved link still resolves to it: it
+// is answered 410 with a reason rather than the bare 404 a storage miss gives.
+describe('the download route answers purged training data', () => {
+  const REMOVED = 'Training data removed after 30 days';
+  beforeEach(() => {
+    mockGetFileForModelVersion.mockResolvedValue({ status: 'data-removed' });
+  });
+
+  it('answers an API client 410 with the reason as JSON', async () => {
+    const res = await run();
+
+    expect(res.status).toHaveBeenCalledWith(410);
+    expect(res.json).toHaveBeenCalledWith({ error: REMOVED });
+  });
+
+  it('answers a browser 410 with the reason as text', async () => {
+    const res = await run(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
+    );
+
+    expect(res.status).toHaveBeenCalledWith(410);
+    expect(res.send).toHaveBeenCalledWith(REMOVED);
+  });
+});

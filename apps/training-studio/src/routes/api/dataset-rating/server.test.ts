@@ -4,6 +4,8 @@ const rating = vi.hoisted(() => ({ on: false }));
 const countDatasetMature = vi.hoisted(() => vi.fn());
 const warmDatasetRating = vi.hoisted(() => vi.fn());
 const allowance = vi.hoisted(() => ({ lookups: 1 }));
+const paused = vi.hoisted(() => ({ value: false }));
+const order = vi.hoisted(() => [] as string[]);
 
 // Empty: the client's dist imports a directory, which Node's ESM loader refuses; the route needs none of it.
 vi.mock('@civitai/orchestration-client', () => ({}));
@@ -12,14 +14,22 @@ vi.mock('$lib/server/orchestrator', () => ({ orchestratorClient: () => ({}) }));
 vi.mock('$lib/server/dataset-rating', () => ({
   datasetRatingFor: async () =>
     rating.on ? { matureLevel: 1, read: async () => new Map() } : undefined,
-  warmDatasetRating: (...args: unknown[]) => warmDatasetRating(...args),
+  warmDatasetRating: (...args: unknown[]) => {
+    order.push('warm');
+    return warmDatasetRating(...args);
+  },
   claimDaily: async () => allowance.lookups,
+  ratingPaused: async () => {
+    order.push('paused');
+    return paused.value;
+  },
 }));
 vi.mock('$lib/train-core', () => ({
   countDatasetMature: (...args: unknown[]) => countDatasetMature(...args),
 }));
 
 const { POST } = await import('./+server');
+const { datasetLogRef } = await import('$lib/server/dataset-ref');
 
 const post = (body: unknown) =>
   POST({
@@ -34,6 +44,8 @@ const post = (body: unknown) =>
 beforeEach(() => {
   rating.on = false;
   allowance.lookups = 1;
+  paused.value = false;
+  order.length = 0;
   countDatasetMature.mockReset();
   warmDatasetRating.mockReset();
 });
@@ -59,9 +71,16 @@ describe('POST /api/dataset-rating', () => {
       enabled: true,
       matureCount: 1,
       unrated: 2,
+      paused: false,
       verdicts: { a: true },
     });
-    expect(warmDatasetRating).toHaveBeenCalledWith('token', 1, 1, ['b'], 'session=abc');
+    expect(warmDatasetRating.mock.calls[0]!.slice(0, 5)).toEqual([
+      'token',
+      1,
+      1,
+      ['b'],
+      'session=abc',
+    ]);
     expect(countDatasetMature.mock.calls[0]![1]).toEqual(['a', 'b', 'c']);
   });
 
@@ -79,9 +98,64 @@ describe('POST /api/dataset-rating', () => {
       enabled: true,
       matureCount: null,
       unrated: 2,
+      paused: false,
       verdicts: { c: false },
     });
-    expect(warmDatasetRating).toHaveBeenCalledWith('token', 1, 1, ['a'], 'session=abc');
+    expect(warmDatasetRating.mock.calls[0]!.slice(0, 5)).toEqual([
+      'token',
+      1,
+      1,
+      ['a'],
+      'session=abc',
+    ]);
+  });
+
+  it("tags the job with the whole dataset's log id, the one its submit gets", async () => {
+    rating.on = true;
+    process.env.TRAINING_STUDIO_LOG_REF_SECRET = 'test-secret';
+    try {
+      countDatasetMature.mockResolvedValueOnce({
+        images: 2,
+        mature: 0,
+        failed: 0,
+        rated: 1,
+        unratedKeys: ['b'],
+        verdicts: { a: false },
+      });
+      await post({ blobIds: ['a', 'b'] });
+      const ref = warmDatasetRating.mock.calls[0]![6];
+      expect(ref).toMatch(/^[0-9a-f]{32}$/);
+      // The submit counts the same files in its own order.
+      expect(ref).toBe(datasetLogRef(['b', 'a']));
+      expect(ref).not.toBe(datasetLogRef(['b']));
+    } finally {
+      delete process.env.TRAINING_STUDIO_LOG_REF_SECRET;
+    }
+  });
+
+  it('says when the unrated images are not being rated for now, and never for a fully rated dataset', async () => {
+    rating.on = true;
+    paused.value = true;
+    const counted = (rated: number) => ({
+      images: 2,
+      mature: 0,
+      failed: 0,
+      rated,
+      unratedKeys: rated === 2 ? [] : ['b'],
+      verdicts: {},
+    });
+    countDatasetMature.mockResolvedValueOnce(counted(1));
+    expect(await (await post({ blobIds: ['a', 'b'] })).json()).toMatchObject({
+      unrated: 1,
+      paused: true,
+    });
+    // Read before the job claims its sends, which would read as the cap spent.
+    expect(order).toEqual(['paused', 'warm']);
+    countDatasetMature.mockResolvedValueOnce(counted(2));
+    expect(await (await post({ blobIds: ['a', 'b'] })).json()).toMatchObject({
+      unrated: 0,
+      paused: false,
+    });
   });
 
   it("past today's allowance: off, and nothing is looked up", async () => {

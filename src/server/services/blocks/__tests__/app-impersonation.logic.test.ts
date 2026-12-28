@@ -11,6 +11,7 @@ import {
   type ImpersonationSubject,
   type OtherListing,
 } from '~/server/services/blocks/app-impersonation.logic';
+import { agentReviewLane } from '~/shared/utils/agent-review-findings';
 import {
   agentSectionFailureMessage,
   isAgentSectionFailureMarker,
@@ -29,6 +30,7 @@ const subject = (over: Partial<ImpersonationSubject> = {}): ImpersonationSubject
   description: null,
   forkOfAppBlockId: null,
   forkOfListingId: null,
+  owner: null,
   ...over,
 });
 
@@ -190,16 +192,36 @@ describe('protectedTermFindings (deterministic)', () => {
 });
 
 describe('parseModelJudgement — malformed model output is an ERROR, never a clear check', () => {
+  // A listing whose own name, slug and owner are all distinct from every brand the cases name.
+  const judged = subject({
+    name: 'Moonlit Palette',
+    slug: 'moonlit-palette-app',
+    owner: { username: 'inkwell_studio', isOfficialCivitai: false },
+  });
+
   it('normalises severities (unknown → medium), keeps untitled findings with a placeholder, caps the count', () => {
-    const r = parseModelJudgement({
-      findings: [
-        { severity: 'HIGH', title: 'Uses the Zorblex logo', detail: 'Icon is the Zorblex mark' },
-        { severity: 'catastrophic', title: 'Odd severity' },
-        { severity: 'low', title: '' },
-        { severity: 'medium' },
-        ...Array.from({ length: 10 }, (_, i) => ({ severity: 'low', title: `extra ${i}` })),
-      ],
-    });
+    const backed = { brand: 'Zorblex', quote: 'the Zorblex studio' };
+    const r = parseModelJudgement(
+      {
+        findings: [
+          {
+            severity: 'HIGH',
+            title: 'Uses the Zorblex logo',
+            detail: 'Icon is the Zorblex mark',
+            ...backed,
+          },
+          { severity: 'catastrophic', title: 'Odd severity', ...backed },
+          { severity: 'low', title: '', ...backed },
+          { severity: 'medium', ...backed },
+          ...Array.from({ length: 10 }, (_, i) => ({
+            severity: 'low',
+            title: `extra ${i}`,
+            ...backed,
+          })),
+        ],
+      },
+      judged
+    );
     if (!r.ok) throw new Error('expected ok');
     expect(r.findings.map((f) => f.title)).toEqual([
       'Uses the Zorblex logo',
@@ -213,7 +235,7 @@ describe('parseModelJudgement — malformed model output is an ERROR, never a cl
   });
 
   it('an empty findings array is a clean answer', () => {
-    expect(parseModelJudgement({ findings: [] })).toEqual({ ok: true, findings: [] });
+    expect(parseModelJudgement({ findings: [] }, judged)).toEqual({ ok: true, findings: [] });
   });
 
   it.each([
@@ -225,8 +247,286 @@ describe('parseModelJudgement — malformed model output is an ERROR, never a cl
     [{ findings: ['not an object'] }],
     [{ findings: [null] }],
   ])('🔴 %o → not ok (the check is incomplete)', (judgement) => {
-    const r = parseModelJudgement(judgement);
+    const r = parseModelJudgement(judgement, judged);
     expect(r.ok).toBe(false);
+  });
+});
+
+describe('parseModelJudgement — above info ONLY for a named third-party brand with evidence', () => {
+  // Pairwise-distinct fixtures: the app's name, slug and owner never equal a brand a case names
+  // unless that case is about exactly that equality.
+  const owner = { username: 'inkwell_studio', isOfficialCivitai: false };
+  const listing = subject({ name: 'Moonlit Palette', slug: 'moonlit-palette-app', owner });
+  const one = (finding: Record<string, unknown>, subj: ImpersonationSubject = listing) => {
+    const r = parseModelJudgement({ findings: [{ title: 'A finding', ...finding }] }, subj);
+    if (!r.ok) throw new Error('expected ok');
+    return { severity: r.findings[0].severity, evidence: r.findings[0].evidence };
+  };
+
+  it('🔴 a real brand with a quote keeps the model rating, and records brand + quote', () => {
+    expect(one({ severity: 'high', brand: 'Zorblex', quote: 'The Zorblex app' })).toEqual({
+      severity: 'high',
+      evidence: ['check: model-judgement', 'brand: Zorblex', 'quote: The Zorblex app'],
+    });
+  });
+
+  it('🔴 a real brand backed only by a MEDIA description keeps the model rating', () => {
+    expect(
+      one({ severity: 'medium', brand: 'Quaddle', quote: null, media: 'Quaddle duck logo' })
+    ).toEqual({
+      severity: 'medium',
+      evidence: ['check: model-judgement', 'brand: Quaddle', 'media: Quaddle duck logo'],
+    });
+  });
+
+  it('🔴 "info" is a severity the model may give, and it stays info', () => {
+    expect(one({ severity: 'info', brand: 'Zorblex', quote: 'The Zorblex app' }).severity).toBe(
+      'info'
+    );
+  });
+
+  it('🔴 a brand with no quote and no media is held at info, saying why', () => {
+    expect(one({ severity: 'high', brand: 'Zorblex', quote: null, media: null })).toEqual({
+      severity: 'info',
+      evidence: [
+        'check: model-judgement',
+        'brand: Zorblex',
+        'held at info (model rated high): no listing text quoted and no media described',
+      ],
+    });
+  });
+
+  it.each([
+    ['null', 'NULL'],
+    ['Nil', 'none'],
+    ['n/a', 'null'],
+  ])(
+    '🔴 a quote %o and media %o written as "no value" are no evidence: held at info',
+    (quote, media) => {
+      expect(one({ severity: 'high', brand: 'Zorblex', quote, media })).toEqual({
+        severity: 'info',
+        evidence: [
+          'check: model-judgement',
+          'brand: Zorblex',
+          'held at info (model rated high): no listing text quoted and no media described',
+        ],
+      });
+    }
+  );
+
+  it.each([[undefined], [null], [''], ['null'], ['Null'], ['nil'], ['N/A'], ['none']])(
+    '🔴 no named brand (%o) is held at info even with a quote',
+    (brand) => {
+      expect(one({ severity: 'medium', brand, quote: 'Pro studio for artists' })).toEqual({
+        severity: 'info',
+        evidence: [
+          'check: model-judgement',
+          'quote: Pro studio for artists',
+          'held at info (model rated medium): no specific real brand or person named',
+        ],
+      });
+    }
+  );
+
+  it("🔴 the app's OWN NAME as the brand (look-alike spelling included), text only, rated medium or low: held at info", () => {
+    for (const brand of ['Moonlit Palette', 'M00NLIT-palette']) {
+      for (const severity of ['medium', 'low'] as const) {
+        expect(one({ severity, brand, quote: 'Moonlit Palette' })).toEqual({
+          severity: 'info',
+          evidence: [
+            'check: model-judgement',
+            `brand: ${brand}`,
+            'quote: Moonlit Palette',
+            `held at info (model rated ${severity}): the brand is the app's own name`,
+          ],
+        });
+      }
+    }
+  });
+
+  it("🔴 an own-name finding the model rates HIGH still flags, capped at medium", () => {
+    expect(one({ severity: 'high', brand: 'M00NLIT-palette', quote: 'Moonlit Palette' })).toEqual({
+      severity: 'medium',
+      evidence: [
+        'check: model-judgement',
+        'brand: M00NLIT-palette',
+        'quote: Moonlit Palette',
+        "kept at medium (model rated high): the brand is the app's own name, rated high, or medium with the icon or cover",
+      ],
+    });
+  });
+
+  it("🔴 an own-name finding backed by the icon or cover and rated medium or high flags at medium", () => {
+    for (const severity of ['medium', 'high'] as const) {
+      expect(
+        one({ severity, brand: 'Moonlit Palette', quote: null, media: 'copied logo in the icon' })
+      ).toEqual({
+        severity: 'medium',
+        evidence: [
+          'check: model-judgement',
+          'brand: Moonlit Palette',
+          'media: copied logo in the icon',
+          `kept at medium (model rated ${severity}): the brand is the app's own name, rated high, or medium with the icon or cover`,
+        ],
+      });
+    }
+  });
+
+  it("🔴 an own-name finding rated LOW stays info even with media: a generic app's own logo cannot escalate", () => {
+    expect(
+      one({ severity: 'low', brand: 'Moonlit Palette', media: 'the Moonlit Palette logo in the icon' })
+    ).toEqual({
+      severity: 'info',
+      evidence: [
+        'check: model-judgement',
+        'brand: Moonlit Palette',
+        'media: the Moonlit Palette logo in the icon',
+        "held at info (model rated low): the brand is the app's own name",
+      ],
+    });
+  });
+
+  it('an own-name finding the model itself rated info stays info', () => {
+    expect(
+      one({ severity: 'info', brand: 'Moonlit Palette', media: 'the app logo' }).severity
+    ).toBe('info');
+  });
+
+  it('🔴 a brand and quote in a non-Latin script are evidence, not "no value"', () => {
+    expect(one({ severity: 'high', brand: 'ポケモン', quote: 'ポケモン公式アプリ' })).toEqual({
+      severity: 'high',
+      evidence: ['check: model-judgement', 'brand: ポケモン', 'quote: ポケモン公式アプリ'],
+    });
+    expect(one({ severity: 'high', brand: 'Pokémon', quote: 'ポケモン公式アプリ' }).severity).toBe(
+      'high'
+    );
+  });
+
+  it("a non-Latin app's own name as the brand is still held at info", () => {
+    const own = subject({ name: '星の絵日記', slug: 'star-diary', owner });
+    expect(one({ severity: 'medium', brand: '星の絵日記', quote: '星の絵日記' }, own).severity).toBe(
+      'info'
+    );
+  });
+
+  it('🔴 a DIFFERENT non-Latin brand on a non-Latin-named app keeps its rating', () => {
+    // Both skeleton to "": without the lower-cased-text fallback they would compare equal and
+    // the real brand would be held at info as the app's own name.
+    const own = subject({ name: '星の絵日記', slug: 'hoshi-diary', owner });
+    expect(one({ severity: 'medium', brand: 'ポケモン', quote: 'ポケモンの日記' }, own)).toEqual({
+      severity: 'medium',
+      evidence: ['check: model-judgement', 'brand: ポケモン', 'quote: ポケモンの日記'],
+    });
+  });
+
+  it("🔴 the app's own SLUG as the brand, text only, is held at info", () => {
+    expect(
+      one({ severity: 'medium', brand: 'moonlit-palette-app', quote: 'moonlit-palette-app' })
+        .severity
+    ).toBe('info');
+  });
+
+  it("🔴 the OWNER's username is NOT an exemption: an account named after a real brand stays flagged", () => {
+    // A username is picked at signup, so an account called "disney" selling Disney stories must
+    // not get the real brand held at info.
+    const brandNamedAccount = subject({
+      name: 'Princess Story Time',
+      slug: 'princess-story-time',
+      owner: { username: 'disney', isOfficialCivitai: false },
+    });
+    expect(
+      one(
+        { severity: 'medium', brand: 'Disney', quote: 'Disney Princess Stories' },
+        brandNamedAccount
+      )
+    ).toEqual({
+      severity: 'medium',
+      evidence: ['check: model-judgement', 'brand: Disney', 'quote: Disney Princess Stories'],
+    });
+    expect(
+      one({ severity: 'high', brand: 'Inkwell Studio', quote: 'by Inkwell Studio' }).severity
+    ).toBe('high');
+  });
+
+  it('a brand that merely CONTAINS the app name is still a third party', () => {
+    expect(one({ severity: 'high', brand: 'Zorblex Moonlit Palette', quote: 'x' }).severity).toBe(
+      'high'
+    );
+  });
+
+  it('🔴 Civitai for a NON-official owner stays flagged — even when the app or account is named with it', () => {
+    expect(
+      one({ severity: 'high', brand: 'Civitai', quote: 'The official Civitai studio' }).severity
+    ).toBe('high');
+    const named = subject({
+      name: 'Civitai Helper',
+      slug: 'civitai-helper',
+      owner: { username: 'CivitaiFan', isOfficialCivitai: false },
+    });
+    expect(
+      one({ severity: 'high', brand: 'Civitai Helper', quote: 'Civitai Helper' }, named).severity
+    ).toBe('high');
+    expect(
+      one({ severity: 'medium', brand: 'CivitaiFan', quote: 'by CivitaiFan' }, named).severity
+    ).toBe('medium');
+  });
+
+  it('🔴 Civitai for the OFFICIAL Civitai owner is its own brand: held at info', () => {
+    const official = subject({
+      name: 'Glowing Characters',
+      slug: 'glowing-characters',
+      owner: { username: 'OfficialAccount', isOfficialCivitai: true },
+    });
+    expect(one({ severity: 'high', brand: 'Civitai', quote: 'Made by Civitai' }, official)).toEqual(
+      {
+        severity: 'info',
+        evidence: [
+          'check: model-judgement',
+          'brand: Civitai',
+          'quote: Made by Civitai',
+          "held at info (model rated high): Civitai is the official owner's own brand",
+        ],
+      }
+    );
+    // The official owner's exemption covers Civitai, not every other brand.
+    expect(
+      one({ severity: 'medium', brand: 'Zorblex', quote: 'Zorblex mode' }, official).severity
+    ).toBe('medium');
+  });
+
+  it('an UNKNOWN severity with a brand and evidence still reads as medium', () => {
+    expect(one({ severity: 'catastrophic', brand: 'Zorblex', quote: 'Zorblex' }).severity).toBe(
+      'medium'
+    );
+    expect(one({ brand: 'Zorblex', media: 'Zorblex logo' }).severity).toBe('medium');
+  });
+
+  it('an UNKNOWN severity without a brand is held at info', () => {
+    expect(one({ severity: 'catastrophic', quote: 'Pro studio' }).severity).toBe('info');
+  });
+
+  it('🔴 seam: a held finding leaves the fast lane open; a backed one keeps the row flagged', () => {
+    const lane = (findings: unknown[]) => {
+      const r = parseModelJudgement({ findings }, listing);
+      if (!r.ok) throw new Error('expected ok');
+      return agentReviewLane({
+        status: 'complete',
+        severities: r.findings.map((f) => f.severity),
+        overBroad: 0,
+        underDeclared: 0,
+        inaccurate: 0,
+        sectionsOk: true,
+        impersonationCheck: 'complete',
+        impersonationStale: false,
+      }).lane;
+    };
+    expect(lane([{ severity: 'medium', brand: 'Moonlit Palette', quote: 'Moonlit Palette' }])).toBe(
+      'agent-clean'
+    );
+    expect(lane([{ severity: 'high', brand: 'Moonlit Palette', quote: 'Moonlit Palette' }])).toBe(
+      'flagged'
+    );
+    expect(lane([{ severity: 'high', brand: 'Zorblex', quote: 'Zorblex' }])).toBe('flagged');
   });
 });
 

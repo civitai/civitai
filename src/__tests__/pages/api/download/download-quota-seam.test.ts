@@ -31,7 +31,6 @@ const {
   limiterOptions,
   mockGetServerAuthSession,
   mockGetFileForModelVersion,
-  mockHasExceededLimit,
   mockIncrement,
   mockChQuery,
 } = vi.hoisted(() => ({
@@ -41,7 +40,6 @@ const {
   limiterOptions: {} as Record<string, unknown>,
   mockGetServerAuthSession: vi.fn(),
   mockGetFileForModelVersion: vi.fn(),
-  mockHasExceededLimit: vi.fn(),
   mockIncrement: vi.fn(),
   mockChQuery: vi.fn(),
 }));
@@ -95,7 +93,6 @@ vi.mock('~/server/utils/rate-limiting', () => ({
   createLimiter: (opts: Record<string, unknown>) => {
     Object.assign(limiterOptions, opts);
     return {
-      hasExceededLimit: mockHasExceededLimit,
       increment: mockIncrement,
       getCount: vi.fn(),
     };
@@ -110,6 +107,7 @@ import handler from '~/pages/api/download/models/[modelVersionId]';
 import { fetchDownloadCount } from '~/server/utils/download-count';
 import { getTrustedClientIp } from '~/server/utils/client-ip';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
 // The handler reads the blocklist from the REPLICA only (`dbRead.keyValue.findUnique` in
 // the route). The old fixture aliased dbRead and dbWrite to one spy, so a read routed to
 // the primary would have satisfied it silently; binding dbRead alone makes that
@@ -138,7 +136,7 @@ function run(headers: Record<string, string>, remoteAddress?: string) {
 
 /** The userKey the download quota was charged against on the last request. */
 function chargedKey(): string {
-  const calls = mockHasExceededLimit.mock.calls;
+  const calls = mockIncrement.mock.calls;
   return calls[calls.length - 1][0] as string;
 }
 
@@ -150,9 +148,13 @@ function lastQuery(): string {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockFindUnique.mockResolvedValue(null);
+  // The blocklists find nothing; `downloads.daily` is on, since nothing is counted while it is off.
+  resetUsageLimitConfigCache();
+  mockFindUnique.mockImplementation((async ({ where }: { where: { key: string } }) =>
+    where.key === 'usage-limits'
+      ? { value: { version: 1, limits: { 'downloads.daily': { disabled: false } } } }
+      : null) as never);
   mockGetServerAuthSession.mockResolvedValue(null);
-  mockHasExceededLimit.mockResolvedValue(false);
   mockIncrement.mockResolvedValue(undefined);
   mockChQuery.mockResolvedValue([{ count: 0 }]);
   mockGetFileForModelVersion.mockResolvedValue({
@@ -181,7 +183,7 @@ describe('download quota — the limiter is wired to the real counter', () => {
       'createLimiter was never called — the capture is wired to nothing'
     ).toBeGreaterThan(0);
     expect(limiterOptions).toHaveProperty('counterKey');
-    expect(limiterOptions).toHaveProperty('limitKey');
+    expect(limiterOptions).toHaveProperty('fetchCount');
   });
 
   it('the route hands its limiter the real fetchDownloadCount', () => {
@@ -252,7 +254,7 @@ describe('download quota — the lookup key is the normalized derived address', 
     // refuses rather than inventing a shared one.
     const { promise, res } = run({});
     await promise;
-    expect(mockHasExceededLimit).not.toHaveBeenCalled();
+    expect(mockIncrement).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(403);
   });
 
@@ -276,5 +278,23 @@ describe('download quota — the lookup key is the normalized derived address', 
     expect(folded).toContain(`AND ip = '${FOLDED}'`);
     expect(mapped).toContain("AND ip = '::ffff:203.0.113.7'");
     expect(folded).not.toBe(mapped);
+  });
+});
+
+// A past buyer's download of a Generation-only version: the gate answers success with
+// isDownloadable false, since the version itself is not downloadable. Policy: civitai/civitai#11653.
+describe('download quota — a download served under a past buyer grant', () => {
+  it.each([
+    ['is counted when served under the grant', { grantedDownload: true }, true],
+    ['CONTROL: is not counted on a non-downloadable version without it', {}, false],
+  ])('%s', async (_label, flags, counted) => {
+    const success = await mockGetFileForModelVersion();
+    mockGetFileForModelVersion.mockResolvedValue({ ...success, isDownloadable: false, ...flags });
+
+    const { promise } = run({}, '203.0.113.7');
+    await promise;
+
+    if (counted) expect(mockIncrement).toHaveBeenCalledWith('203.0.113.7');
+    else expect(mockIncrement).not.toHaveBeenCalled();
   });
 });

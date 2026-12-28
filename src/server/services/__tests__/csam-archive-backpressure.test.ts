@@ -299,7 +299,7 @@ vi.mock('~/server/http/orchestrator/flagged-consumers', async (importOriginal) =
 
 vi.mock('~/server/services/file.service', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  getFileForModelVersion: (...args: unknown[]) => mockGetFileForModelVersion(...args),
+  getReportPackTrainingDataFile: (...args: unknown[]) => mockGetFileForModelVersion(...args),
 }));
 
 let mockFetchBlob: (...args: unknown[]) => unknown = () => null;

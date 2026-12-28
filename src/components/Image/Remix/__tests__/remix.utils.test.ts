@@ -173,9 +173,7 @@ describe('engine routing by rating', () => {
   // which looks like a broken generator rather than a routing bug.
   it("never sends a mature image to the safe tier's ecosystem", () => {
     const mature = image({ nsfwLevel: 16 });
-    expect(getRemixEngine('edit', mature).ecosystemKey).not.toBe(
-      REMIX_ENGINES.edit.safe.ecosystemKey
-    );
+    expect(getRemixEngine('edit', mature).baseModel).not.toBe(REMIX_ENGINES.edit.safe.baseModel);
   });
 });
 
@@ -210,6 +208,13 @@ describe('canReusePrompt', () => {
   it('falls back to hasMeta when the prompt flag is absent', () => {
     expect(canReusePrompt(image({ hasMeta: true }))).toBe(true);
     expect(canReusePrompt(image())).toBe(false);
+  });
+
+  // MiniMax and ACE songs store a style and lyrics instead of a prompt.
+  it('offers a song with meta but no prompt', () => {
+    const song = image({ type: MediaType.audio, hasPositivePrompt: false, hasMeta: true });
+    expect(canReusePrompt(song)).toBe(true);
+    expect(canReusePrompt({ ...song, hasMeta: false })).toBe(false);
   });
 });
 

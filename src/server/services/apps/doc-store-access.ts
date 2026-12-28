@@ -138,6 +138,13 @@ async function assertRunEnabled(uid: number): Promise<void> {
   }
 }
 
+/**
+ * `domain` is bound at mint only on a signed block token. A hub bearer's is read from each
+ * request, so its writes stamp `'red'`, the value a client may always choose.
+ */
+const writerOriginOf = (claims: Pick<BlockTokenClaims, 'domain' | 'jti'>): 'com' | 'red' =>
+  isHubTokenClaims(claims) || claims.domain === 'red' ? 'red' : 'com';
+
 export async function resolveStorageAccess(
   claims: BlockTokenClaims,
   opts: { consentUnavailable: boolean }
@@ -181,6 +188,7 @@ export async function resolveStorageAccess(
         appId: publishRequestId,
         ns: reviewNamespace(publishRequestId, viewerUid),
         viewerUid,
+        writerOrigin: writerOriginOf(claims),
       },
       ...declaredStorage(publishRequestId, pr.manifest),
     };
@@ -208,7 +216,7 @@ export async function resolveStorageAccess(
     ...base,
     blockId: claims.blockId,
     tokenKind: claims.dev === true ? 'dev' : isHubTokenClaims(claims) ? 'hub' : 'app',
-    ctx: { appId: approval.appBlockId, ns, viewerUid },
+    ctx: { appId: approval.appBlockId, ns, viewerUid, writerOrigin: writerOriginOf(claims) },
     ...declaredStorage(approval.appBlockId, row?.manifest),
     enforcedManifest: enforcedManifestOf(row),
   };
@@ -348,7 +356,7 @@ export async function resolveImportAccess(
       await dependency(getGrantedScopes({ userId: viewerUid, appBlockId: source.id, db: 'write' }))
     ).has(APP_STORAGE_PUBLISH_SCOPE);
   return {
-    ctx: { appId: source.id, ns: PUBLISHED_NS, viewerUid },
+    ctx: { appId: source.id, ns: PUBLISHED_NS, viewerUid, writerOrigin: consumer.ctx.writerOrigin },
     blockId: from,
     scopes: publishes
       ? [APP_STORAGE_BASE_SCOPE, APP_STORAGE_PUBLISH_SCOPE]

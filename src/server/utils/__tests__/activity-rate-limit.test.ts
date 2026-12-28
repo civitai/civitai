@@ -36,6 +36,7 @@ describe('checkActivityRateLimit', () => {
     await expect(checkActivityRateLimit('198.51.100.9')).resolves.toEqual({
       allowed: false,
       retryAfterSeconds: 30,
+      count: 121,
     });
   });
 

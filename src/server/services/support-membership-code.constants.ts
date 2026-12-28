@@ -6,7 +6,6 @@ export type SupportMembershipCodeTier = (typeof SUPPORT_MEMBERSHIP_CODE_TIERS)[n
 
 export const SUPPORT_MEMBERSHIP_CODE_LIMITS = {
   maxMonths: 6,
-  dailyPerModerator: 10,
   expiryDays: 30,
 } as const;
 

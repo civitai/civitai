@@ -11,6 +11,7 @@ import { useStickerAutoTrackStore as useRuns } from '~/store/sticker-auto-track.
 import type { StickerDraft } from '~/store/sticker-placement-draft.store';
 import { useStickerPlacementDraftStore as useDrafts } from '~/store/sticker-placement-draft.store';
 import { trpc } from '~/utils/trpc';
+import { retryUnlessPaused } from '~/utils/trpc-requests-paused';
 
 const GENERIC_FAILURE = 'Something went wrong on our side. Your sticker stays where you put it.';
 
@@ -114,8 +115,9 @@ function Tracking({
             ? false
             : autoTrackPollDelay(Date.now() - run.startedAt) ?? false,
         refetchIntervalInBackground: true,
-        // A run the server no longer knows will not come back; anything else is worth two retries.
-        retry: (count, error) => error.data?.code !== 'NOT_FOUND' && count < 2,
+        // A run the server no longer knows will not come back.
+        retry: (count, error) =>
+          error.data?.code !== 'NOT_FOUND' && retryUnlessPaused(2)(count, error),
       }
     );
 

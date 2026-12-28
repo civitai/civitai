@@ -266,6 +266,71 @@ describe('PageBlockHost PUBLISH_GENERATION_OUTPUTS (consent-gated publish)', () 
     expect(publishMutate).not.toHaveBeenCalled();
     replies.stop();
   });
+
+  test('items: ONE confirm for every workflow, stating the count, then one mutation call', async () => {
+    const result = {
+      imageIds: [11, 21],
+      items: [
+        { workflowId: 'wf_a', published: [{ index: 0, imageId: 11 }], failedIndexes: [] },
+        { workflowId: 'wf_b', published: [{ index: 1, imageId: 21 }], failedIndexes: [] },
+      ],
+    };
+    publishMutate.mockResolvedValue(result);
+    renderWithProviders(<PageBlockHost {...baseProps} />);
+    await driveToReady();
+    const replies = listenForReply();
+
+    postFromBlock('PUBLISH_GENERATION_OUTPUTS', {
+      requestId: 'rq_batch',
+      items: [
+        { workflowId: 'wf_a', imageIndexes: [0] },
+        { workflowId: 'wf_b', imageIndexes: [1] },
+      ],
+    });
+
+    await vi.waitFor(() => expect(useDialogStore.getState().dialogs).toHaveLength(1));
+    expect(String((lastDialog().props as { message?: unknown }).message)).toContain(
+      'Publish 2 results from 2 generations'
+    );
+    expect(publishMutate).not.toHaveBeenCalled();
+    await (lastDialog().props as ConfirmProps).onConfirm();
+
+    expect(publishMutate).toHaveBeenCalledTimes(1);
+    expect(publishMutate).toHaveBeenCalledWith({
+      blockToken: 'tok_abc',
+      items: [
+        { workflowId: 'wf_a', imageIndexes: [0] },
+        { workflowId: 'wf_b', imageIndexes: [1] },
+      ],
+    });
+    await vi.waitFor(() => {
+      const r = replies.last('PUBLISH_RESULT');
+      if (!r) throw new Error('no reply yet');
+      expect(r.payload).toEqual({ requestId: 'rq_batch', result });
+    });
+    replies.stop();
+  });
+
+  test('a malformed batch is answered with an error, with no confirm and no mutation', async () => {
+    renderWithProviders(<PageBlockHost {...baseProps} />);
+    await driveToReady();
+    const replies = listenForReply();
+
+    postFromBlock('PUBLISH_GENERATION_OUTPUTS', {
+      requestId: 'rq_both',
+      workflowId: 'wf_a',
+      items: [{ workflowId: 'wf_b' }],
+    });
+
+    await vi.waitFor(() => {
+      const r = replies.last('PUBLISH_RESULT');
+      if (!r) throw new Error('no reply yet');
+      expect(r.payload).toEqual({ requestId: 'rq_both', error: 'send either workflowId or items' });
+    });
+    expect(useDialogStore.getState().dialogs).toHaveLength(0);
+    expect(publishMutate).not.toHaveBeenCalled();
+    replies.stop();
+  });
 });
 
 describe('PageBlockHost GET_IMAGES_BY_IDS (per-viewer gated read)', () => {

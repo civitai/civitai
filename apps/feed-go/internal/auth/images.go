@@ -35,7 +35,9 @@ const (
 // ImagesViewer is the images route's reading of a request's API credential.
 type ImagesViewer struct {
 	// User is the session user the credential stands for (SessionUser.APIKey set); nil = signed out
-	// (getSessionFromBearerToken returned no session, so the route answers as for anyone).
+	// (getSessionFromBearerToken returned no session, so the route answers as for anyone). Unless Full,
+	// it is never a moderator: applySessionScope withholds the flag from any other key
+	// (SessionUser.WithoutModerator, a copy; the cached user is unchanged).
 	User *SessionUser
 	// Full reports credentialViews' `isSessionOrFullUserKey`: a full-scope personal key, which reads
 	// content as the user's cookie session does (asOwner, and asModerator for a moderator). False:
@@ -158,6 +160,7 @@ func (r *Resolver) ImagesCredentialWith(ctx context.Context, req *http.Request, 
 		// A sample with no description (a sampler that predates it): the key was not sent.
 		return ImagesViewer{}, "", fallback.New("bearer-token")
 	}
+	ctx = r.withSignalClient(ctx, req)
 	if opts.QueryToken && NoAuthorization(req) && AnyQueryToken(req.URL.RawQuery) {
 		return r.imagesQueryToken(ctx, req, opts)
 	}
@@ -295,16 +298,16 @@ func hasInvalidEscape(s string) bool {
 //
 //   - a client-credentials or runner token: signed out (getSessionFromBearerToken refuses it);
 //   - a full-scope personal key: the user, Full;
-//   - any other key holding MediaRead or AIServicesRead: the user, not Full, unless the user is a
-//     moderator (`v1-images-key-scoped-moderator`: applySessionScope then withholds the moderator flag
-//     under REST_SCOPE_ENFORCE=enforce only, a setting this service does not read);
+//   - any other key holding MediaRead or AIServicesRead: the user, not Full, a moderator's flag
+//     withheld (SessionUser.WithoutModerator): applySessionScope withholds it in every
+//     REST_SCOPE_ENFORCE mode (withholdsModerator keeps it only for the system user's read-only `apiKey`
+//     keys, and readPrincipal refuses that user), so the session reads as a plain user's;
 //   - any other key: `v1-images-key-scope`, unless opts.KeyScope names the app's REST_SCOPE_ENFORCE
 //     (imagesKeyScope): applySessionScope(scope: {anyOf: [MediaRead, AIServicesRead]}) then returns
 //     no session under `enforce` (signed out, whatever the user: getApiAuthSession's `insufficient`
 //     defaults to 'anonymous', so no 403), and the session as resolved under `off` and `report` (the
-//     user, neither view; a moderator is handed back `v1-images-key-scope-moderator`, as the scoped
-//     moderator is). `report` also logs a rest-scope-decision event to Axiom, which this service does
-//     not write.
+//     user, neither view, a moderator's flag withheld as the scoped moderator's is). `report` also
+//     logs a rest-scope-decision event to Axiom, which this service does not write.
 //
 // With opts.Uncacheable a key the app never caches (an OAuth client's key, an `Access` token) is read
 // from the primary as getSessionFromBearerToken reads it (readPrincipalWith) and is never a full-scope
@@ -325,7 +328,7 @@ func (r *Resolver) imagesKey(ctx context.Context, hash string, opts ImagesOption
 	}
 	// What the route counts, carried on every return below, a fallback's included.
 	marks := ImagesViewer{Uncacheable: apiKey.uncacheable}
-	if apiKey.scope&(ScopeClientCredentialsOnly|ScopeRunnerOnly) != 0 {
+	if apiKey.scope&scopeMintOnly != 0 {
 		// getSessionFromBearerToken's own refusal, before any scope is applied: no session.
 		return marks, class, nil
 	}
@@ -333,21 +336,23 @@ func (r *Resolver) imagesKey(ctx context.Context, hash string, opts ImagesOption
 	if marks.ShortOfScope && opts.KeyScope == "enforce" {
 		// applySessionScope under `enforce`: no session for a key short of the scope, whoever its
 		// user is (a banned or memorialized user, or one getBearerTokenUser drops, is no session
-		// either), so the user is not read.
+		// either), so the user is not read. getSessionFromBearerToken read it before the scope was
+		// applied, and the app recorded the key then.
+		r.noteKey(ctx, apiKey, false, nil, nil)
 		return marks, class, nil
 	}
 	u, err := r.keyUser(ctx, apiKey)
+	r.noteKey(ctx, apiKey, true, u, err)
 	if err != nil || u == nil {
 		return marks, class, err
 	}
 	if apiKey.fullUserKey() {
 		return ImagesViewer{User: u, Full: true}, class, nil
 	}
+	// Not a full-scope personal key: applySessionScope withholds a moderator's flag (see above).
+	u = u.WithoutModerator()
 	if marks.ShortOfScope {
 		return imagesKeyScope(u, marks, opts.KeyScope, class)
-	}
-	if u.IsModerator {
-		return marks, class, fallback.New("v1-images-key-scoped-moderator")
 	}
 	marks.User = u
 	return marks, class, nil
@@ -356,16 +361,13 @@ func (r *Resolver) imagesKey(ctx context.Context, hash string, opts ImagesOption
 // imagesKeyScope decides a key short of the route's scope whose user u was read, under the app's
 // REST_SCOPE_ENFORCE (enforce: imagesKey answered it already): "" (FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE
 // off) hands it back `v1-images-key-scope`; `off` and `report` pass the session as resolved, so the
-// key's user reads with neither view, as a scoped key's does (credentialViews), and a moderator is
-// handed back `v1-images-key-scope-moderator` (its flag stays on the session there).
+// key's user reads with neither view, as a scoped key's does (credentialViews). u comes with a
+// moderator's flag already withheld (imagesKey), as applySessionScope withholds it in every mode.
 func imagesKeyScope(u *SessionUser, marks ImagesViewer, enforcement, class string) (ImagesViewer, string, error) {
 	switch enforcement {
 	case "off", "report":
 	default:
 		return marks, class, fallback.New("v1-images-key-scope")
-	}
-	if u.IsModerator {
-		return marks, class, fallback.New("v1-images-key-scope-moderator")
 	}
 	marks.User = u
 	return marks, class, nil

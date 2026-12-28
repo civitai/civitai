@@ -1,6 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 
-import { getSessionFromBearerToken } from '~/server/auth/bearer-token';
+import { authenticateRequestBearer } from '~/server/auth/api-key-auth-throttle';
 import { dbRead } from '~/server/db/client';
 import {
   resolveCatalogParentId,
@@ -28,7 +28,9 @@ export async function resolveCatalogCaller(req: NextApiRequest): Promise<Catalog
   const match = typeof header === 'string' ? BEARER_RE.exec(header) : null;
   if (!match || requestCarriesQueryToken(req)) throw invalid();
 
-  const session = await getSessionFromBearerToken(match[1], { allowClientCredentialsOnly: true });
+  const session = await authenticateRequestBearer(req, match[1], {
+    allowClientCredentialsOnly: true,
+  });
   if (
     !session?.user ||
     session.apiKeyType !== ApiKeyType.Access ||

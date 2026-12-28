@@ -2,7 +2,7 @@ import { Kysely, sql } from 'kysely';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { REFERENCE_POOL, REFERENCE_SOURCE, REFERENCE_STATUS } from '@civitai/db/knights';
-import { MODERATOR_QUEUE_RATING_REASON } from './harvest.service';
+import { MODERATOR_QUEUE_RATING_REASON } from '../moderation/activity';
 
 /** A harvested hidden check stays only once this many players answered it and most of them gave its answer. */
 export const KEEP_MIN_PLAYERS = 5;

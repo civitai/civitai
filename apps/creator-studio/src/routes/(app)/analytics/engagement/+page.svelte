@@ -1,5 +1,7 @@
 <script lang="ts">
   import * as Table from '@civitai/ui/components/ui/table/index.js';
+  import { Chart } from '@civitai/ui/components/ui/chart/index.js';
+  import { MultiCombobox } from '@civitai/ui/components/ui/multi-combobox/index.js';
   import {
     IconArrowUp,
     IconArrowDown,
@@ -12,6 +14,8 @@
   import { analyticsPageSize } from '$lib/stores/analytics-page-size';
   import Pagination from '$lib/components/Pagination.svelte';
   import AnalyticsHeader from '$lib/components/AnalyticsHeader.svelte';
+  import { resolveHotRankPicks } from '$lib/analytics/hot-rank-chart';
+  import { hotRankPicks } from '$lib/stores/hot-rank-picks';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
@@ -58,6 +62,54 @@
         ? ` · Hot rank ${data.hotRankAsOf}`
         : ''
   );
+
+  const SERIES_COLORS = ['#4dabf7', '#f783ac', '#ffa94d', '#69db7c', '#a78bfa', '#63e6be', '#ff8787', '#ffd43b'];
+  const history = $derived(data.hotRanks?.history ?? {});
+  const historyDays = $derived(data.hotRanks?.days ?? []);
+  const nameById = $derived(new Map(rows.map((m) => [m.modelId, m.name ?? `Model ${m.modelId}`])));
+  const modelName = (id: number) => nameById.get(id) ?? `Model ${id}`;
+  const pickedIds = $derived(
+    resolveHotRankPicks(hotRankPicks.value, data.hotRanks?.ranks ?? {}, history)
+  );
+  const pickOptions = $derived(
+    Object.keys(history)
+      .map(Number)
+      .sort((a, b) => (hotRank(a) ?? Infinity) - (hotRank(b) ?? Infinity))
+      .map((id) => ({ value: String(id), label: modelName(id) }))
+  );
+  const rankChartData = $derived({
+    labels: historyDays.map((d) => d.slice(5)),
+    datasets: pickedIds.map((id, i) => {
+      const color = SERIES_COLORS[i % SERIES_COLORS.length];
+      return {
+        label: modelName(id),
+        data: history[id] ?? [],
+        borderColor: color,
+        backgroundColor: color,
+        pointRadius: 2,
+        tension: 0.2,
+      };
+    }),
+  });
+  const rankChartOptions = {
+    responsive: true,
+    maintainAspectRatio: false,
+    interaction: { mode: 'index' as const, intersect: false },
+    plugins: {
+      legend: { display: true, position: 'bottom' as const, labels: { boxWidth: 12, font: { size: 11 } } },
+      tooltip: {
+        callbacks: {
+          label: (ctx: { dataset: { label?: string }; parsed: { y: number | null } }) =>
+            ctx.parsed.y === null ? '' : `${ctx.dataset.label}: #${ctx.parsed.y.toLocaleString()}`,
+        },
+      },
+    },
+    scales: {
+      x: { ticks: { maxTicksLimit: 10, autoSkip: true } },
+      // Rank 1 is the best, so it sits at the top.
+      y: { reverse: true, ticks: { precision: 0, callback: (v: number | string) => `#${Number(v).toLocaleString()}` } },
+    },
+  };
 </script>
 
 <AnalyticsHeader />
@@ -70,6 +122,35 @@
     one.
   </div>
 {:else}
+  {#if historyDays.length > 1 && pickOptions.length > 0}
+    <div class="cs-panel mb-4 p-4">
+      <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <p class="text-sm font-medium text-white">
+          Hot rank over time
+          <span class="text-xs text-dark-3"
+            >· last {historyDays.length} nightly snapshots · higher is better · gaps are days a model
+            was not ranked</span
+          >
+        </p>
+        <MultiCombobox
+          options={pickOptions}
+          value={pickedIds.map(String)}
+          onValueChange={(v) => hotRankPicks.set(v.map(Number))}
+          placeholder="Pick models"
+          class="w-full sm:w-96"
+        />
+      </div>
+      {#if pickedIds.length > 0}
+        <div class="h-72">
+          <Chart type="line" data={rankChartData} options={rankChartOptions} class="h-full" />
+        </div>
+      {:else}
+        <div class="flex h-40 items-center justify-center text-sm text-dark-3">
+          Pick one or more models to chart.
+        </div>
+      {/if}
+    </div>
+  {/if}
   <div class="cs-panel p-4">
     <p class="mb-3 text-sm font-medium text-white">
       Engagement by model

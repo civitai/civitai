@@ -65,7 +65,7 @@ import {
 import type { ChallengeDetail } from '~/server/schema/challenge.schema';
 import type { ImageGetInfinite } from '~/types/router';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
-import { downloadGeneratorImages } from '~/utils/generator-import';
+import { downloadGeneratorImages, notifyGeneratorImportFailures } from '~/utils/generator-import';
 import { trpc } from '~/utils/trpc';
 import { useCollection } from '~/components/Collections/collection.utils';
 import {
@@ -293,13 +293,16 @@ export function ChallengeSubmitModal({ challengeId, collectionId }: Props) {
     });
 
     try {
-      const downloadedFiles = await downloadGeneratorImages(generatorSelected);
+      const { files: downloadedFiles, failedCount } = await downloadGeneratorImages(
+        generatorSelected
+      );
 
       if (downloadedFiles.length === 0) {
         hideNotification(importNotifId);
         setError('Failed to download generator images. Please try again.');
         return;
       }
+      notifyGeneratorImportFailures(failedCount);
 
       // Upload to CF and collect image data for the mutation
       const uploaded = await Promise.all(

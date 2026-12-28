@@ -260,6 +260,20 @@ describe('ReviewQueuePage — App feedback tab', () => {
   });
 });
 
+describe('ReviewQueuePage — App content tab views', () => {
+  test('?tab=storage-reports&view=app opens App content on the By app view (picker without an app)', async () => {
+    routerState().query = { tab: 'storage-reports', view: 'app' };
+    renderWithProviders(<ReviewQueuePage />);
+    await expect
+      .element(page.getByRole('tab', { name: /App content/ }))
+      .toHaveAttribute('aria-selected', 'true');
+    await expect.element(page.getByTestId('app-storage-picker')).toBeInTheDocument();
+    await expect.element(page.getByRole('radio', { name: 'By app' })).toBeChecked();
+    // The Reported view is not mounted, so its query is not made.
+    expect(page.getByTestId('doc-store-reports-queue').elements()).toHaveLength(0);
+  });
+});
+
 const accessRequest = (id: number) => ({
   id,
   userId: 9000 + id,
@@ -420,7 +434,7 @@ describe('ReviewQueuePage — the tab bar', () => {
       'Reports',
       'Sub-listings',
       'App feedback',
-      'Storage reports',
+      'App content',
       'Access requests',
       'Approved',
       'Rejected',

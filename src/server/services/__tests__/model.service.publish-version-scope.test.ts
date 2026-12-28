@@ -79,7 +79,6 @@ vi.mock('~/server/services/image.service', () => ({
 vi.mock('~/server/services/model-file.service', () => ({ getFilesForModelVersionCache: {} }));
 vi.mock('~/server/services/model-version.service', () => ({
   bustMvCache: vi.fn(),
-  bustPublicModelResponseCache: vi.fn(),
   createModelVersionPostFromTraining: vi.fn(),
   publishModelVersionsWithEarlyAccess: vi.fn(),
 }));
@@ -230,17 +229,24 @@ describe('publishModelById meta', () => {
 });
 
 describe('publishModelById and the reviews written from its posts', () => {
-  it('releases only the posts the restore moved, flagging those put back under their old date', async () => {
+  // Post 7 is the one a takedown or a queued delete kept down: its trigger nulled the publish.
+  it('releases only the posts the restore moved and put up, and leaves out the one kept down', async () => {
     dbMock.dbWrite.post.findMany.mockResolvedValue([{ id: 5 }, { id: 6 }]);
     mockTx.$queryRaw.mockImplementation((async (strings: TemplateStringsArray) =>
       Array.isArray(strings) && strings.join('?').includes('UPDATE "Post"')
-        ? [{ id: 5 }]
+        ? [
+            { id: 5, publishedAt: new Date('2026-01-01') },
+            { id: 7, publishedAt: null },
+          ]
         : []) as never);
 
     await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
 
     expect(syncReviewsOfMovedPosts).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ change: 'publish', postIds: [5] })
+    );
+    expect(dbMock.dbWrite.post.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: { notIn: [7] } }) })
     );
   });
 });

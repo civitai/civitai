@@ -17,7 +17,7 @@ const SCHEMA = `
     id int PRIMARY KEY, ingestion "ImageIngestionStatus" NOT NULL, "needsReview" text,
     "tosViolation" boolean NOT NULL DEFAULT false, minor boolean NOT NULL DEFAULT false,
     "blockedFor" text, "nsfwLevel" int NOT NULL DEFAULT 1,
-    poi boolean NOT NULL DEFAULT false
+    poi boolean NOT NULL DEFAULT false, "acceptableMinor" boolean NOT NULL DEFAULT false
   );
   CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp(3), "deletedAt" timestamp(3));
   CREATE TABLE "Crucible" (
@@ -35,7 +35,10 @@ type Over = {
   cover?: false | string;
   /** SQL values for the cover's needsReview, tosViolation, e.g. `'Minor', false`. Default: not held. */
   review?: string;
-  /** SQL values for the cover's minor, blockedFor[, nsfwLevel[, poi]]. Default: neither, PG. */
+  /**
+   * SQL values for the cover's minor, blockedFor[, nsfwLevel[, poi[, acceptableMinor]]].
+   * Default: neither, PG.
+   */
   flags?: string;
   /** The owner's bannedAt, deletedAt. Default: an active owner. */
   owner?: string;
@@ -83,6 +86,7 @@ const spec: ParitySpec = {
     crucible(16, 'coverNotBlockedLevel', false, { flags: 'false, NULL, 32' }),
     crucible(17, 'coverNotPoi', false, { flags: 'false, NULL, 1, true' }),
     crucible(18, 'coverUnrated', false, { flags: 'false, NULL, 0' }),
+    crucible(19, 'coverNotAcceptableMinor', false, { flags: 'false, NULL, 1, false, true' }),
     // Upcoming and finished crucibles stay searchable; the caller filters status.
     crucible(8, 'pending', true, { status: 'Pending' }),
     crucible(9, 'completed', true, { status: 'Completed' }),
@@ -101,6 +105,7 @@ const spec: ParitySpec = {
     'coverNotBlockedLevel',
     'coverNotPoi',
     'coverUnrated',
+    'coverNotAcceptableMinor',
   ],
   site: async (prisma) =>
     (

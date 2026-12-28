@@ -96,6 +96,7 @@ const CALL_SITE_LEDGER: Record<string, string[]> = {
     'firstArticlePublished',
     'firstModelPublished',
   ],
+  'components/Events/TreeFarm/TreeFarmCivchanSlice.tsx': ['civchanExplainer'],
   'components/Referrals/ReferralDashboardFull.tsx': [
     'referralHowItWorks',
     'referralKickback',

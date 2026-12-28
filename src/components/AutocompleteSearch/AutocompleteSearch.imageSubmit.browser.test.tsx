@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { page, userEvent } from 'vitest/browser';
 
@@ -9,6 +9,12 @@ const state = vi.hoisted(() => ({
   semanticSearches: [] as unknown[],
   meiliQueries: [] as string[],
   pathname: '/images',
+  // Flags set here win; any other is on, except `feedSearch`.
+  features: {} as Record<string, boolean>,
+  user: null as { id: number; isModerator?: boolean } | null,
+  // The upload procedures the search bar's drop reaches, through the upload store.
+  prepares: [] as unknown[],
+  uploadStatus: 'ready',
 }));
 
 vi.mock('next/navigation', async (importOriginal) => {
@@ -46,7 +52,17 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     trpc: makeTrpcProxy({}),
     trpcVanilla: new Proxy(actual.trpcVanilla as object, {
       get: (target, key) =>
-        key === 'semanticImageSearch'
+        key === 'imageSearchUpload'
+          ? {
+              prepare: {
+                mutate: async (input: unknown) => {
+                  state.prepares.push(input);
+                  return { uploadId: 'up-1' };
+                },
+              },
+              status: { query: async () => ({ status: state.uploadStatus }) },
+            }
+          : key === 'semanticImageSearch'
           ? {
               search: {
                 query: async (input: unknown) => {
@@ -64,7 +80,16 @@ vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => {
   // With the feed search off: the header opens the image search page rather than filtering a feed.
   return {
     ...actual,
-    useFeatureFlags: () => new Proxy({}, { get: (_, key) => key !== 'feedSearch' }),
+    useFeatureFlags: () =>
+      new Proxy(
+        {},
+        {
+          get: (_, key) =>
+            typeof key === 'string' && key in state.features
+              ? state.features[key]
+              : key !== 'feedSearch',
+        }
+      ),
   };
 });
 vi.mock('~/providers/BrowsingSettingsAddonsProvider', async (importOriginal) => {
@@ -77,7 +102,7 @@ vi.mock('~/providers/BrowsingSettingsAddonsProvider', async (importOriginal) => 
 });
 vi.mock('~/hooks/useCurrentUser', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
-  return { ...actual, useCurrentUser: () => null };
+  return { ...actual, useCurrentUser: () => state.user };
 });
 vi.mock('~/components/TrackView/track.utils', () => ({
   useTrackEvent: () => ({ trackSearch: async () => null, trackAction: async () => null }),
@@ -95,6 +120,13 @@ const { AutocompleteSearch } = await import('~/components/AutocompleteSearch/Aut
 const { Configure, InstantSearch } = await import('react-instantsearch');
 const { CustomSearchBox } = await import('~/components/Search/CustomSearchComponents');
 const { withSemanticImageSearch } = await import('~/components/Search/semanticImageSearchClient');
+const { Notifications } = await import('@mantine/notifications');
+const { clearSearchUpload, SEARCH_UPLOAD_MAX_BYTES, useSearchUploadStore } = await import(
+  '~/components/Search/ImageSearchUpload/search-upload.store'
+);
+const { SEARCH_UPLOAD_DROP_NOTICES } = await import(
+  '~/components/Search/ImageSearchUpload/SearchUploadDropNotice'
+);
 
 const push = vi.mocked(Router.push);
 const SEARCH_PAGE_URL = /^\/search\/images\?query=rainy(\+|%20)neon(\+|%20)street$/;
@@ -104,6 +136,10 @@ beforeEach(() => {
   state.semanticSearches = [];
   state.meiliQueries = [];
   state.pathname = '/images';
+  state.features = {};
+  state.user = null;
+  state.prepares = [];
+  state.uploadStatus = 'ready';
   push.mockClear();
 });
 
@@ -234,5 +270,143 @@ describe('AutocompleteSearch in the phone header', () => {
     await userEvent.click(page.getByPlaceholder('Search Civitai'));
     await userEvent.click(document.body);
     await expect.poll(() => onClear.mock.calls.length).toBe(1);
+  });
+});
+
+// A file dropped on the bar, from any target, searches the images feed with it.
+describe('AutocompleteSearch with a file dropped on it', () => {
+  const PRESIGN_PATH = '/api/orchestrator/getConsumerBlobUploadUrl';
+  const BLOB_URL = 'https://orchestration.civitai.com/v2/consumer/blobs/blob-1?sig=s';
+  const MODERATOR = { id: 990000001, isModerator: true };
+
+  class BlobStoreXhr extends EventTarget {
+    status = 0;
+    responseText = '';
+    readonly upload = new EventTarget();
+    open = () => undefined;
+    setRequestHeader = () => undefined;
+    getResponseHeader() {
+      return null;
+    }
+    abort = () => undefined;
+    send() {
+      setTimeout(() => {
+        this.status = 200;
+        this.responseText = JSON.stringify({ id: 'blob-1', url: BLOB_URL });
+        this.upload.dispatchEvent(new Event('load'));
+        this.dispatchEvent(new Event('loadend'));
+      });
+    }
+  }
+
+  beforeEach(() => {
+    state.pathname = '/models';
+    state.features = { feedSearch: true };
+    state.user = MODERATOR;
+    const realFetch = window.fetch.bind(window);
+    vi.spyOn(window, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes(PRESIGN_PATH))
+        return Promise.resolve(Response.json({ uploadUrl: 'https://blobs.test/upload' }));
+      return realFetch(input, init);
+    });
+    vi.stubGlobal('XMLHttpRequest', BlobStoreXhr);
+  });
+  afterEach(() => {
+    clearSearchUpload();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  async function renderBar() {
+    renderWithProviders(
+      <ContainerProvider containerName="main">
+        <Notifications />
+        <div style={{ width: 640, padding: 16 }}>
+          <AutocompleteSearch />
+        </div>
+      </ContainerProvider>
+    );
+    await expect
+      .element(page.getByRole('textbox', { name: 'Search category' }))
+      .toHaveValue('Models');
+  }
+
+  const image = (name: string, type = 'image/png') =>
+    new File([new Uint8Array([137, 80, 78, 71])], name, { type });
+  function drop(...files: File[]) {
+    const data = new DataTransfer();
+    for (const file of files) data.items.add(file);
+    const input = page.getByPlaceholder('Search Civitai').element();
+    input.dispatchEvent(
+      new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true })
+    );
+  }
+
+  test("starts the upload as the uploader's own image and opens exactly /images", async () => {
+    await renderBar();
+    drop(image('fox.png'));
+
+    await expect.poll(() => push.mock.calls.length).toBe(1);
+    expect(push.mock.calls[0]).toEqual(['/images']);
+    await expect
+      .poll(() => state.prepares)
+      .toEqual([{ uploadUrl: BLOB_URL, source: { kind: 'none' } }]);
+    await expect.poll(() => useSearchUploadStore.getState().upload?.step).toBe('ready');
+    expect(useSearchUploadStore.getState().upload).toMatchObject({
+      fileName: 'fox.png',
+      userId: MODERATOR.id,
+    });
+    expect(state.semanticSearches).toEqual([]);
+  });
+
+  test('takes no file from someone who is not a moderator', async () => {
+    state.user = { id: 990000002, isModerator: false };
+    await renderBar();
+    drop(image('fox.png'));
+
+    await pause(300);
+    expect(push).not.toHaveBeenCalled();
+    expect(useSearchUploadStore.getState().upload).toBeNull();
+  });
+
+  test('takes no file without the upload flag', async () => {
+    state.features = { feedSearch: true, imageSearchUpload: false };
+    await renderBar();
+    drop(image('fox.png'));
+
+    await pause(300);
+    expect(push).not.toHaveBeenCalled();
+    expect(useSearchUploadStore.getState().upload).toBeNull();
+  });
+
+  test.each([
+    ['a file of the wrong type', [image('fox.gif', 'image/gif')], SEARCH_UPLOAD_DROP_NOTICES.type],
+    ['more than one file', [image('a.png'), image('b.png')], SEARCH_UPLOAD_DROP_NOTICES.count],
+    [
+      'a file too large',
+      [new File([new Uint8Array(SEARCH_UPLOAD_MAX_BYTES + 1)], 'big.png', { type: 'image/png' })],
+      SEARCH_UPLOAD_DROP_NOTICES.size,
+    ],
+  ])('says so for %s, and searches nothing', async (_, files, notice) => {
+    await renderBar();
+    drop(...files);
+
+    await expect.element(page.getByText(notice)).toBeVisible();
+    expect(push).not.toHaveBeenCalled();
+    expect(useSearchUploadStore.getState().upload).toBeNull();
+  });
+
+  test('refuses a second drop while the first is still being checked', async () => {
+    state.uploadStatus = 'pending';
+    await renderBar();
+    drop(image('first.png'));
+    await expect.poll(() => useSearchUploadStore.getState().upload?.step).toBe('checking');
+
+    drop(image('second.png'));
+    await expect.element(page.getByText(SEARCH_UPLOAD_DROP_NOTICES.busy)).toBeVisible();
+    expect(push).toHaveBeenCalledTimes(1);
+    expect(useSearchUploadStore.getState().upload?.fileName).toBe('first.png');
+    expect(state.prepares).toHaveLength(1);
   });
 });

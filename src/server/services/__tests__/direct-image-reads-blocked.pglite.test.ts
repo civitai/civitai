@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { crucibleScannedSql } from '~/server/services/crucible-visibility.sql';
 import { entityImageVisibilityConditions } from '~/server/services/image-visibility.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Entity (bounty) image visibility and the crucible cover rule, run against PGlite: an image rated
@@ -34,6 +35,7 @@ beforeAll(async () => {
       id int PRIMARY KEY, "imageId" int, ingestion "CrucibleIngestionStatus" NOT NULL DEFAULT 'Scanned'
     );
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
 });
 afterAll(() => db.close());
 

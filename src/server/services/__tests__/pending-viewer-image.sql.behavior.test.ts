@@ -97,15 +97,14 @@ describe('a pending image read by a signed-in non-moderator', () => {
   });
 
   it('shows the uploader all of their own images within the level, plus their unrated ones', async () => {
-    expect(await visibleTo(UPLOADER)).toEqual([
-      1, 2, 3, 4, 5, 6, 11, 20, 21, 22, 23, 25, 27, 28, 30,
-    ]);
+    expect(await visibleTo(UPLOADER)).toEqual([1, 2, 3, 4, 6, 11, 20, 21, 22, 23, 25, 27, 28, 30]);
   });
 
-  it('shows the uploader their own images held for csam or minor review; nobody else gets them', async () => {
+  it('shows the uploader their own image held for minor review, never one held for csam review; nobody else gets either', async () => {
     const own = await visibleTo(UPLOADER);
     expect(own).toContain(4);
-    expect(own).toContain(5);
+    // A csam hold stays hidden from its own uploader too.
+    expect(own).not.toContain(5);
     for (const viewer of [STRANGER, MANAGER, COLLECTION_OWNER, OTHER_MANAGER]) {
       expect(await visibleTo(viewer)).not.toContain(4);
       expect(await visibleTo(viewer)).not.toContain(5);
@@ -165,9 +164,9 @@ describe("the per-image conditions on another user's pending images", () => {
     ]);
   });
 
-  it("with the owner's view, exempt the viewer's own held images too", async () => {
+  it("with the owner's view, exempt the viewer's own held images too, but for one held for csam review", async () => {
     expect(await passOthersConditions(UPLOADER, { ownerSeesHeld: true })).toEqual([
-      1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30,
+      1, 2, 3, 4, 6, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30,
     ]);
     expect(await passOthersConditions(STRANGER, { ownerSeesHeld: true })).toEqual(
       await passOthersConditions(STRANGER)

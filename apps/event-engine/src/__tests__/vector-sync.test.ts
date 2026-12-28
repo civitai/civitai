@@ -30,6 +30,7 @@ import {
   MixedStampError,
   stepTimeout,
 } from '@/vector-sync/embedder';
+import { serviceTokenCredential, staticCredential } from '@/vector-sync/service-token';
 import { memoryRetryKv, retryKeys, retryStore } from '@/vector-sync/retries';
 import { logger } from '@/utils/logger';
 import {
@@ -40,7 +41,7 @@ import {
 } from '@/vector-sync/eligibility';
 import type { ModelStamp, VectorPoint } from '@/vector-sync/qdrant';
 import type { ImagePayload } from '@/vector-sync/source';
-import { reconcile } from '@/vector-sync/reconcile';
+import { EXTRA_READ_CAP, reconcile } from '@/vector-sync/reconcile';
 import { syncImageIds } from '@/vector-sync/sync';
 
 function imageRow(id: number, patch: Partial<ImageRow> = {}): ImageRow {
@@ -57,6 +58,7 @@ function imageRow(id: number, patch: Partial<ImageRow> = {}): ImageRow {
     blockedFor: null,
     needsReview: null,
     minor: false,
+    acceptableMinor: false,
     poi: false,
     sizeKB: 100,
     width: 1024,
@@ -233,6 +235,7 @@ describe('eligibility', () => {
     ['no post', { postId: null }],
     ['needs review', { needsReview: 'poi' }],
     ['minor', { minor: true }],
+    ['acceptable minor', { acceptableMinor: true }],
     ['poi', { poi: true }],
     ['rated Blocked', { nsfwLevel: 32 }],
     ['rated Blocked among other levels', { nsfwLevel: 36 }],
@@ -247,9 +250,19 @@ describe('eligibility', () => {
     expect(isEligible(imageRow(1, patch))).toBe(false);
   });
 
+  test('the row query selects every column a rule reads', () => {
+    // A rule column missing from IMAGE_ROW_COLUMNS reads undefined, and every row fails it.
+    const ruleColumns = [...eligibleSql('i').matchAll(/i\."(\w+)"/g)].map((m) => m[1]);
+    expect(ruleColumns).toContain('acceptableMinor');
+    const missing = ruleColumns.filter(
+      (c) => !IMAGE_ROW_COLUMNS.includes(`i."${c}"`) && !IMAGE_ROW_COLUMNS.includes(`i.${c},`)
+    );
+    expect(missing).toEqual([]);
+  });
+
   test('the SQL predicate names every rule the row check applies', () => {
     expect(eligibleSql('i')).toBe(
-      `i."ingestion" = 'Scanned' AND i."tosViolation" = false AND i."blockedFor" IS NULL AND i."postId" IS NOT NULL AND i."needsReview" IS NULL AND i."minor" = false AND i."poi" = false AND (i."nsfwLevel" & 32) = 0`
+      `i."ingestion" = 'Scanned' AND i."tosViolation" = false AND i."blockedFor" IS NULL AND i."postId" IS NOT NULL AND i."needsReview" IS NULL AND i."minor" = false AND i."acceptableMinor" = false AND i."poi" = false AND (i."nsfwLevel" & 32) = 0`
     );
   });
 });
@@ -432,7 +445,7 @@ describe('embedder', () => {
     let clock = 0;
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 256,
       maxRetries,
       priority: 'low',
@@ -445,6 +458,46 @@ describe('embedder', () => {
     });
     return { e, sleeps };
   }
+
+  test('sends the hub service token, and mints a new one after a 401', async () => {
+    let minted = 0;
+    let rejectNext = false;
+    const bearers: string[] = [];
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url) === 'http://hub/api/auth/oauth/token')
+        return Response.json({ access_token: `hub-${++minted}`, expires_in: 900 });
+      bearers.push(new Headers(init?.headers).get('authorization') ?? '');
+      if (rejectNext) {
+        rejectNext = false;
+        return new Response('expired', { status: 401 });
+      }
+      return ok(idsOf(init));
+    }) as unknown as typeof fetch;
+    const e = new Embedder({
+      endpoint: 'http://orch',
+      credential: serviceTokenCredential({
+        hubUrl: 'http://hub/',
+        clientId: 'c',
+        clientSecret: 's',
+        resource: 'https://orchestration.civitai.com',
+        fetch: fetchImpl,
+      }),
+      maxInFlight: 256,
+      maxRetries: 0,
+      priority: 'low',
+      fetch: fetchImpl,
+      sleep: async () => undefined,
+    });
+
+    await e.embed([{ id: '1', imageUrl: 'u' }]);
+    rejectNext = true;
+    await e.embed([{ id: '2', imageUrl: 'u' }]).catch(() => undefined);
+    await e.embed([{ id: '3', imageUrl: 'u' }]);
+
+    expect(minted).toBe(2);
+    expect(bearers[0]).toBe('Bearer hub-1');
+    expect(bearers.at(-1)).toBe('Bearer hub-2');
+  });
 
   test('backs off on 429, honouring Retry-After, then succeeds', async () => {
     let calls = 0;
@@ -586,7 +639,7 @@ describe('backfill', () => {
   test('runtime limits reach a running embedder within the re-read interval, never above env', async () => {
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 128,
       maxRetries: 0,
       batchSize: 32,
@@ -627,7 +680,7 @@ describe('backfill', () => {
   const realEmbedder = (fetchImpl: typeof fetch) =>
     new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 5,
       maxRetries: 0,
       batchSize: 5,
@@ -702,7 +755,7 @@ describe('backfill', () => {
     const embedderFor = (fetchImpl: typeof fetch) =>
       new Embedder({
         endpoint: 'http://orch',
-        token: 't',
+        credential: staticCredential('t'),
         maxInFlight: 5,
         maxRetries: 0,
         batchSize: 5,
@@ -896,7 +949,7 @@ describe('backfill', () => {
     let releaseStraggler: () => void = () => undefined;
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 20,
       maxRetries: 0,
       batchSize: 5,
@@ -986,7 +1039,7 @@ describe('backfill', () => {
     const outAtSubmit: number[] = [];
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 20,
       maxRetries: 0,
       batchSize: 5,
@@ -1083,7 +1136,7 @@ describe('backfill', () => {
     const submits: number[] = [];
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 400,
       maxRetries: 0,
       batchSize: 1,
@@ -1120,7 +1173,7 @@ describe('backfill', () => {
     const submits: number[] = [];
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 40,
       maxRetries: 0,
       batchSize: 20,
@@ -1216,7 +1269,7 @@ describe('backfill', () => {
     let fetches = 0;
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 10,
       maxRetries: 0,
       batchSize: 10,
@@ -1554,21 +1607,27 @@ describe('backfill lease', () => {
   });
 });
 
+/** FakePg that also answers reconcile's eligible-id query; `stale` ids are left out of it. */
+function reconcilePg(rows: ImageRow[], stale: number[] = []) {
+  const pg = new FakePg().put(...rows);
+  const base = pg.query;
+  pg.query = (async (sql: string, params: unknown[]) => {
+    if (sql.startsWith('SELECT i.id FROM "Image" i WHERE i.id >= $1')) {
+      const [lo, hi] = params as number[];
+      return {
+        rows: [...pg.images.values()]
+          .filter((r) => r.id >= lo && r.id < hi && isEligible(r) && !stale.includes(r.id))
+          .map((r) => ({ id: r.id })),
+      };
+    }
+    return base(sql, params);
+  }) as FakePg['query'];
+  return pg;
+}
+
 describe('reconcile', () => {
   test('embeds eligible ids missing from Qdrant and deletes points that are no longer eligible', async () => {
-    const pg = new FakePg().put(imageRow(1), imageRow(2), imageRow(3, { minor: true }));
-    const base = pg.query;
-    pg.query = (async (sql: string, params: unknown[]) => {
-      if (sql.startsWith('SELECT i.id FROM "Image" i WHERE i.id >= $1')) {
-        const [lo, hi] = params as number[];
-        return {
-          rows: [...pg.images.values()]
-            .filter((r) => r.id >= lo && r.id < hi && isEligible(r))
-            .map((r) => ({ id: r.id })),
-        };
-      }
-      return base(sql, params);
-    }) as FakePg['query'];
+    const pg = reconcilePg([imageRow(1), imageRow(2), imageRow(3, { minor: true })]);
     const store = new FakeStore();
     store.points.set(2, { vector: [2], payload: {} as ImagePayload });
     store.points.set(3, { vector: [3], payload: {} as ImagePayload });
@@ -1576,6 +1635,111 @@ describe('reconcile', () => {
     const result = await reconcile({ from: 0, to: 10, bucket: 5 }, deps(pg, store));
     expect([...store.points.keys()].sort()).toEqual([1, 2]);
     expect(result).toMatchObject({ buckets: 2, drifted: 1, missing: 1, extra: 1 });
+  });
+
+  // Extra points: 3-6 fail a rule, 7 has no row, 8 is eligible but missing from the stale id read.
+  const driftRows = () => [
+    imageRow(1),
+    imageRow(2),
+    imageRow(3, { minor: true }),
+    imageRow(4, { acceptableMinor: true }),
+    imageRow(5, { poi: true }),
+    imageRow(6, { minor: true }),
+    imageRow(8),
+  ];
+  const driftStore = () => {
+    const store = new FakeStore();
+    for (const id of [2, 3, 4, 5, 6, 7, 8])
+      store.points.set(id, { vector: [id], payload: {} as ImagePayload });
+    return store;
+  };
+
+  test('a dry run splits extra ids by the rule they fail, with sample ids, and writes nothing', async () => {
+    const pg = reconcilePg(driftRows(), [8]);
+    const store = driftStore();
+    const info = vi.spyOn(logger, 'info');
+    try {
+      const result = await reconcile(
+        { from: 0, to: 10, bucket: 10 },
+        { ...deps(pg, store), dryRun: true }
+      );
+      expect(result.extra).toBe(6);
+      expect(result.extraByRule).toEqual({
+        minor: 2,
+        acceptableMinor: 1,
+        poi: 1,
+        'no-row': 1,
+        'passes-rules': 1,
+      });
+      const bucket = info.mock.calls.find(
+        ([, msg]) => msg === 'vector-reconcile: bucket'
+      )?.[0] as unknown as Record<string, unknown>;
+      expect(bucket.extraSample).toEqual([
+        [3, 'minor'],
+        [4, 'acceptableMinor'],
+        [5, 'poi'],
+      ]);
+      expect(Object.keys(bucket).sort()).toEqual(
+        [
+          'extra',
+          'extraByRule',
+          'extraSample',
+          'hi',
+          'lo',
+          'missing',
+          'ms',
+          'postgres',
+          'qdrant',
+        ].sort()
+      );
+    } finally {
+      info.mockRestore();
+    }
+    expect(store.deletes).toEqual([]);
+    expect(store.points.size).toBe(7);
+  });
+
+  test('a dry run reads at most EXTRA_READ_CAP extra rows per bucket and counts the rest unread', async () => {
+    const pg = reconcilePg([]);
+    const store = new FakeStore();
+    for (let id = 1; id <= EXTRA_READ_CAP + 3; id++)
+      store.points.set(id, { vector: [id], payload: {} as ImagePayload });
+    const reads: number[] = [];
+    const base = pg.query;
+    pg.query = (async (sql: string, params: unknown[]) => {
+      if (sql.includes('i.id = ANY')) reads.push((params[0] as number[]).length);
+      return base(sql, params);
+    }) as FakePg['query'];
+
+    const result = await reconcile(
+      { from: 0, to: EXTRA_READ_CAP + 10, bucket: EXTRA_READ_CAP + 10 },
+      { ...deps(pg, store), dryRun: true }
+    );
+    expect(reads).toEqual([EXTRA_READ_CAP]);
+    expect(result.extraByRule).toEqual({ 'no-row': EXTRA_READ_CAP, unread: 3 });
+  });
+
+  // Decision (lead, 2026-12-08): the split is dry-run only. A write run must keep deleting exactly
+  // as before and log no split; do not move explainExtra out of the dry-run branch.
+  test('a write run is unchanged by the dry-run split: it deletes the same points and logs no split', async () => {
+    const pg = reconcilePg(driftRows(), [8]);
+    const store = driftStore();
+    const info = vi.spyOn(logger, 'info');
+    try {
+      const result = await reconcile({ from: 0, to: 10, bucket: 10 }, deps(pg, store));
+      expect(result.extraByRule).toEqual({});
+      const bucket = info.mock.calls.find(
+        ([, msg]) => msg === 'vector-reconcile: bucket'
+      )?.[0] as unknown as Record<string, unknown>;
+      expect(bucket).toBeDefined();
+      expect(bucket).not.toHaveProperty('extraByRule');
+      expect(bucket).not.toHaveProperty('extraSample');
+    } finally {
+      info.mockRestore();
+    }
+    // syncImageIds' own row reads, measured before the split existed; an explain read makes 3.
+    expect(pg.queries.filter((q) => q.includes('i.id = ANY'))).toHaveLength(2);
+    expect([...store.points.keys()].sort((a, b) => a - b)).toEqual([1, 2, 8]);
   });
 });
 
@@ -1659,7 +1823,7 @@ describe('review round: paid-path failure modes', () => {
   const makeEmbedder = (fetchImpl: typeof fetch) =>
     new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       // One 128-step workflow at a time.
       maxInFlight: 128,
       maxRetries: 0,
@@ -1905,7 +2069,7 @@ describe('review round 2', () => {
   const embedderWith = (fetchImpl: typeof fetch, maxInFlight: number) =>
     new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight,
       maxRetries: 0,
       priority: 'low',
@@ -2270,7 +2434,7 @@ describe('one input per step (orchestration #460)', () => {
   const embedderWith = (fetchImpl: typeof fetch, maxInFlight = 512) =>
     new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight,
       maxRetries: 0,
       priority: 'low',
@@ -2467,7 +2631,7 @@ describe('orchestrator rate limits (orchestration #460 guidance)', () => {
     let clock = 0;
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight,
       maxRetries: 2,
       priority: 'low',
@@ -2494,7 +2658,7 @@ describe('orchestrator rate limits (orchestration #460 guidance)', () => {
     let calls = 0;
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 500,
       maxRetries: 2,
       batchSize: 32,
@@ -2768,7 +2932,7 @@ describe('orchestrator rate limits (orchestration #460 guidance)', () => {
     let posts = 0;
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 500,
       maxRetries: 8,
       priority: 'low',
@@ -2895,7 +3059,7 @@ describe('orchestrator rate limits (orchestration #460 guidance)', () => {
     const waits: number[] = [];
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 500,
       maxRetries: 0,
       batchSize: 10,
@@ -2923,7 +3087,7 @@ describe('orchestrator rate limits (orchestration #460 guidance)', () => {
     const sizes: number[] = [];
     const e: Embedder = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 500,
       maxRetries: 0,
       batchSize: 10,
@@ -3092,7 +3256,7 @@ describe('flush embed wait', () => {
     // outage re-submit would show as a second post.
     const embedder = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 128,
       maxRetries: 3,
       batchSize: 1,

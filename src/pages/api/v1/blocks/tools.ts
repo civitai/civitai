@@ -1,3 +1,5 @@
+import { downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
+import { showsSfwFace } from '~/shared/utils/model-sfw-face';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { recordBlockClaimsRateLimitRefusal } from '~/server/services/blocks/rate-limit-refusal.service';
 import { withAxiom } from '@civitai/next-axiom';
@@ -372,6 +374,8 @@ const baseHandler = withAxiom(async function handler(req: NextApiRequest, res: N
           nsfwImagePassthrough: false,
           user: undefined,
           baseUrlOrigin,
+          // A token held to SFW gets the .com face in file names too, whatever the host and region.
+          fileShowSfwFace: showsSfwFace(browsingLevel) || downloadNameShowsSfwFace(req),
           // As on `blocks/models.ts`: Public-availability versions only. Without it a text query
           // (which hands getModelsRaw an id list, and so turns its own private-version filter
           // off) can surface a Private version as the model's latest.

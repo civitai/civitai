@@ -1,7 +1,9 @@
 import * as z from 'zod';
 import { constants } from '~/server/common/constants';
 import {
+  FEATURE_PAGES_LIVE_READ_LIMIT_MAX,
   FEATURE_PAGES_MINE_MAX_REQUESTS,
+  featurePageLiveCursorRegex,
   FEATURE_PAGES_TEXT_MAX_LENGTH,
   featurePageCommentUrnRegex,
   featurePageRequestUrnRegex,
@@ -10,6 +12,7 @@ import {
 import { ReportReason } from '~/shared/utils/prisma/enums';
 
 const requestUrn = z.string().regex(featurePageRequestUrnRegex);
+export const featurePageSubjectSchema = z.string().regex(featurePageSubjectUrnRegex);
 
 export const featurePageVoteSchema = z.object({
   request: requestUrn,
@@ -33,7 +36,7 @@ const commentText = z
 
 export const featurePageCommentSchema = z.object({
   requestId,
-  subject: z.string().regex(featurePageSubjectUrnRegex),
+  subject: featurePageSubjectSchema,
   parent: commentUrn.optional(),
   text: commentText,
 });
@@ -55,3 +58,11 @@ export const featurePageCommentReportSchema = z.object({
   details: z.record(z.string(), z.unknown()).optional(),
 });
 export type FeaturePageCommentReportInput = z.infer<typeof featurePageCommentReportSchema>;
+
+export const featurePageLiveCommentsSchema = z.object({
+  subject: featurePageSubjectSchema,
+  limit: z.number().int().min(1).max(FEATURE_PAGES_LIVE_READ_LIMIT_MAX).default(20),
+  after: z.string().regex(featurePageLiveCursorRegex).optional(),
+});
+export type FeaturePageLiveCommentsInput = z.input<typeof featurePageLiveCommentsSchema>;
+export const featurePageLiveCountSchema = z.object({ subject: featurePageSubjectSchema });

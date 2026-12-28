@@ -1,7 +1,7 @@
-import {
-  bustPublicModelResponseCache,
-  publicModelResponseKey,
-} from '~/server/services/public-model-response-cache';
+import { queueTensorSummaryReads } from '~/server/services/tensor-metadata.service';
+import { escape as escapeHtml } from 'he';
+import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
+import { splitRepublishedPosts } from '@civitai/db-queries/post-takedown';
 import { Prisma } from '@prisma/client';
 import { onStorySparkPostsHidden, onStorySparkPostsRestored } from '~/server/events/points/hooks';
 import { keepTrainingDataPrivateOnStudioVersion } from '~/server/services/training-data-restricted.service';
@@ -18,14 +18,16 @@ import {
 } from '~/server/utils/early-access-helpers';
 import { env } from '~/env/server';
 import type { Tracker } from '~/server/clickhouse/client';
-import type { LicensingSourceRejection } from '~/server/schema/model-version.schema';
+import {
+  MODEL_VERSION_DESCRIPTION_SANITIZE,
+  type LicensingSourceRejection,
+} from '~/server/schema/model-version.schema';
 import { clickhouse } from '~/server/clickhouse/client';
 import { diffEntityChanges, resolveActorRole } from '~/server/utils/entity-change-helpers';
 import {
   allowsDifferentLicenseOnMerges,
   CacheTTL,
   constants,
-  isNonCommercialBaseModel,
   notCommerciallyAvailableMessage,
 } from '~/server/common/constants';
 import type { ModelFileType } from '~/server/common/constants';
@@ -58,6 +60,7 @@ import {
 } from '~/server/services/hot-reads-8.reads';
 import { dbReadFallbackCounter } from '~/server/prom/client';
 import { logToAxiom } from '~/server/logging/client';
+import { modelMetrics } from '~/server/metrics/model.metrics';
 import {
   dataForModelsCache,
   modelVersionAccessCache,
@@ -98,7 +101,17 @@ import type {
   UpdateModelVersionPaidAccessInput,
   UpsertExplorationPromptInput,
 } from '~/server/schema/model-version.schema';
-import { TURBO_VARIANT_MODEL_TYPES } from '~/server/schema/model-version.schema';
+import {
+  modelVersionUpsertSchema2,
+  TURBO_VARIANT_MODEL_TYPES,
+} from '~/server/schema/model-version.schema';
+import { trackModActivity } from '~/server/services/moderator.service';
+import {
+  htmlEdited,
+  moderatorActor,
+  nameEdited,
+  wordsEdited,
+} from '~/server/utils/moderator-edit-activity';
 import type { ModelMeta, UnpublishModelSchema } from '~/server/schema/model.schema';
 import { imagesMetricsSearchIndex, modelsSearchIndex } from '~/server/search-index';
 import { deleteBidsForModelVersion } from '~/server/services/auction.service';
@@ -186,6 +199,8 @@ import {
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import { assertNoFailedScanFiles } from '~/server/utils/failed-scan';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
+import { WEIGHTS_LOCKED_REPLACE_REFUSAL } from '~/server/utils/model-version-gates';
 import {
   assertFileTypeChangeAllowed,
   assertFormatChangeAllowed,
@@ -219,18 +234,30 @@ import { deleteModelFileObjects } from '~/utils/s3-utils';
 import { deregisterFileLocations } from '~/utils/storage-resolver';
 import { purgeCache } from '~/server/cloudflare/client';
 import { getBaseUrl } from '~/server/utils/url-helpers';
-import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
 import {
-  getBaseModelConfig,
-  getBaseModelsByGroup,
-  getEcosystemTurboSettings,
+  getAddonOptions,
+  getSamplingModes,
+  getSurfaceBaseModels,
+  getSurfaceKeyFor,
   isMatureRestricted,
   matureRestrictedBaseModels,
-} from '~/shared/constants/basemodel.constants';
+  isNonCommercialBaseModel,
+} from '@civitai/shared/basemodel2';
+import {
+  samplingModeLoraLabel,
+  getLoraSamplingMode,
+  writeSamplingModeSettings,
+} from '~/shared/utils/lora-sampling-mode';
 import type { ImageMetadata } from '~/server/schema/media.schema';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { flagImagesOnRestrictedVersions } from '~/server/services/restricted-images.service';
-import { hasCompleteSfwFace, resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import {
+  hasCompleteSfwFace,
+  type ModelFaceSite,
+  showsSfwFace,
+  withServedModelNames,
+} from '~/shared/utils/model-sfw-face';
+import { getServedModelNames } from '~/server/services/model-sfw-face.service';
 
 export const getModelVersionRunStrategies = async ({
   modelVersionId,
@@ -257,14 +284,15 @@ export const getVersionById = async <TSelect extends Prisma.ModelVersionSelect>(
 export const getVersionsByIds = async ({
   ids,
   browsingLevel,
+  site,
   viewer,
 }: {
   ids: number[];
   browsingLevel?: number;
+  site: ModelFaceSite;
   viewer: Parameters<typeof filterViewableModelVersions>[1];
 }) => {
   if (ids.length === 0) return [];
-  const showSfwFace = showsSfwFace(browsingLevel);
 
   const results = await dbRead.modelVersion.findMany({
     where: { id: { in: ids } },
@@ -277,7 +305,6 @@ export const getVersionsByIds = async ({
           ...modelVersionVisibilitySelect.model.select,
           id: true,
           name: true,
-          sfwName: true,
           minor: true,
           sfwOnly: true,
         },
@@ -285,15 +312,21 @@ export const getVersionsByIds = async ({
     },
   });
 
-  return (await filterViewableModelVersions(results, viewer)).map((v) => ({
+  const versions = (await filterViewableModelVersions(results, viewer)).map((v) => ({
     id: v.id,
     name: v.name,
     baseModel: v.baseModel,
     modelId: v.model.id,
-    modelName: resolveModelFace(v.model, showSfwFace).name,
+    modelName: v.model.name,
     minor: v.model.minor,
     sfwOnly: v.model.sfwOnly,
   }));
+  const served = await getServedModelNames(
+    versions.map((v) => v.modelId),
+    site,
+    showsSfwFace(browsingLevel)
+  );
+  return withServedModelNames(versions, served);
 };
 
 export const getDefaultModelVersion = async ({
@@ -684,20 +717,56 @@ function assertOwnerBaseModelChange(
     );
 }
 
-/** Turbo is an ecosystem opt-in: a turbo block or default turbo LoRA is refused where the ecosystem has no turbo defaults. */
+/** Refuses a sampling mode on a non-LoRA or on a base model with no row for it, and a band without a mode. */
 export function assertRecommendedSettingsForType(
   settings: ModelVersionUpsertInput['settings'],
   { modelType, baseModel }: { modelType: ModelType; baseModel?: string | null }
 ) {
-  if (settings?.turbo && !TURBO_VARIANT_MODEL_TYPES.includes(modelType))
-    throw throwBadRequestError('Only LoRA versions can be turbo variants');
-  if (settings?.generation && modelType !== 'Checkpoint')
-    throw throwBadRequestError('Only checkpoint versions carry recommended generation settings');
-  const namesTurbo = !!settings?.turbo || !!settings?.generation?.turboLora;
-  if (namesTurbo && !getEcosystemTurboSettings(getBaseModelConfig(baseModel ?? '').ecosystemId))
+  const samplingMode = getLoraSamplingMode(settings);
+  if (samplingMode && !TURBO_VARIANT_MODEL_TYPES.includes(modelType))
+    throw throwBadRequestError('Only LoRA versions can switch the sampling mode');
+  if (settings?.sampling && !samplingMode)
+    throw throwBadRequestError('Only sampling mode LoRAs carry their own sampling');
+  if (samplingMode && !getSamplingModes(baseModel ?? '').some((m) => m.mode === samplingMode.mode))
     throw throwBadRequestError(
-      `Turbo LoRAs are not supported for ${baseModel ?? 'this base model'}`
+      `${samplingModeLoraLabel(samplingMode.mode)}s are not supported for ${
+        baseModel ?? 'this base model'
+      }`
     );
+}
+
+type TurboLoraCandidate = { baseModel: string; type: ModelType; settings: unknown };
+
+/** Whether a checkpoint of this base model may keep this LoRA as its stored Turbo LoRA. */
+export function fitsAsTurboLora(checkpointBaseModel: string, lora: TurboLoraCandidate) {
+  if (!getSamplingModes(checkpointBaseModel).some((m) => m.mode === 'turbo')) return false;
+  if (getLoraSamplingMode(lora.settings)?.mode !== 'turbo') return false;
+  return getAddonOptions(checkpointBaseModel).some(
+    (o) =>
+      o.type === lora.type &&
+      TURBO_VARIANT_MODEL_TYPES.includes(o.type) &&
+      [...o.full, ...o.partial].includes(lora.baseModel)
+  );
+}
+
+/**
+ * The previous release serves a checkpoint's stored Turbo LoRA to every viewer as its toggle's
+ * default, so an unfit one is dropped, not refused: the editor has no control to clear it.
+ */
+export async function withCheckedTurboLora<T extends ModelVersionUpsertInput['settings']>(
+  settings: T,
+  { modelType, baseModel }: { modelType: ModelType; baseModel?: string | null }
+): Promise<T> {
+  if (!settings?.generation) return settings;
+  if (modelType !== 'Checkpoint') return { ...settings, generation: undefined };
+  const id = settings.generation.turboLora?.id;
+  if (!id) return settings;
+  const lora = await getVersionById({
+    id,
+    select: { baseModel: true, settings: true, model: { select: { type: true } } },
+  });
+  if (lora && fitsAsTurboLora(baseModel ?? '', { ...lora, type: lora.model.type })) return settings;
+  return { ...settings, generation: { ...settings.generation, turboLora: null } };
 }
 
 /**
@@ -712,31 +781,10 @@ export function withPairedStrength<T extends GenerationResource>(
   return asResourceValue(resource, strength);
 }
 
-/**
- * Only a deleted version is dropped (an unpublished one is kept); the id becomes every viewer's
- * default, so the server re-checks it is a turbo LoRA of this ecosystem.
- */
-async function withExistingTurboLora<T extends ModelVersionUpsertInput['settings']>(
-  settings: T,
-  baseModel: string | undefined
-): Promise<T> {
-  const id = settings?.generation?.turboLora?.id;
-  if (!id) return settings;
-  const lora = await getVersionById({
-    id,
-    select: { id: true, baseModel: true, settings: true, model: { select: { type: true } } },
-  });
-  if (!lora) return { ...settings, generation: { ...settings?.generation, turboLora: null } };
-  const sameEcosystem =
-    getBaseModelConfig(lora.baseModel).ecosystemId ===
-    getBaseModelConfig(baseModel ?? '').ecosystemId;
-  const isTurbo = !!(lora.settings as { turbo?: unknown } | null)?.turbo;
-  if (!TURBO_VARIANT_MODEL_TYPES.includes(lora.model.type) || !sameEcosystem || !isTurbo)
-    throw throwBadRequestError('The default turbo LoRA must be a turbo LoRA of this ecosystem');
-  return settings;
-}
-
-type VersionText = { name: string; trainedWords: string[] };
+// `trainedWords` is a nullable column (TEXT[], no default), and some versions hold NULL. Prisma's
+// model reads turn that NULL into [], but a `$queryRaw` returns it as null, so a row read raw must
+// be typed to say so.
+type VersionText = { name: string; trainedWords: string[] | null };
 
 /** The name and trained words a write would change: everything, for a version not yet stored. */
 function changedVersionText(
@@ -751,12 +799,27 @@ function changedVersionText(
   ];
 }
 
+/** NULL and [] are the same stored text: both mean the version has no trained words. */
 function sameVersionText(a: VersionText, b: VersionText) {
+  const aWords = a.trainedWords ?? [];
+  const bWords = b.trainedWords ?? [];
   return (
     a.name === b.name &&
-    a.trainedWords.length === b.trainedWords.length &&
-    a.trainedWords.every((word, i) => word === b.trainedWords[i])
+    aWords.length === bWords.length &&
+    aWords.every((word, i) => word === bWords[i])
   );
+}
+
+function versionTextEditActivities(
+  stored: { name: string; description: string | null; trainedWords: string[] | null },
+  data: { name?: string; description?: string | null; trainedWords?: string[] }
+) {
+  const activities: Array<'editName' | 'editDescription' | 'editTrainedWords'> = [];
+  if (nameEdited(stored.name, data.name)) activities.push('editName');
+  if (htmlEdited(modelVersionUpsertSchema2.shape.description, stored.description, data.description))
+    activities.push('editDescription');
+  if (wordsEdited(stored.trainedWords, data.trainedWords)) activities.push('editTrainedWords');
+  return activities;
 }
 
 export const upsertModelVersion = async ({
@@ -773,6 +836,7 @@ export const upsertModelVersion = async ({
   tracker,
   actorUserId,
   isModerator,
+  impersonatedBy,
   licensingSourceCoercedReason,
   ...data
 }: Omit<ModelVersionUpsertInput, 'trainingDetails'> & {
@@ -781,6 +845,7 @@ export const upsertModelVersion = async ({
   tracker?: Tracker;
   actorUserId?: number;
   isModerator?: boolean;
+  impersonatedBy?: number | null;
   /**
    * Why the controller cleared `licensingSourceVersionId` — `model-type-mismatch`,
    * `base-model-mismatch`, `not-a-root` or `model-not-found`. A rule acting, not the actor, and the
@@ -790,6 +855,10 @@ export const upsertModelVersion = async ({
   licensingSourceCoercedReason?: LicensingSourceRejection;
 }) => {
   const patternLogIds = { entityType: 'ModelVersion', entityId: id, userId: actorUserId };
+  const modActor =
+    actorUserId != null
+      ? moderatorActor({ id: actorUserId, isModerator, impersonatedBy })
+      : undefined;
   await throwOnBlockedUserContent(data.description, {
     isModerator,
     surface: 'modelVersion',
@@ -819,10 +888,7 @@ export const upsertModelVersion = async ({
   });
   // Version names and trigger words show on .com unchanged: the .com face re-check rates them
   // (queued after commit).
-  const trainedWordsChanged =
-    data.trainedWords !== undefined &&
-    [...new Set(data.trainedWords)].sort().join('\n') !==
-      [...new Set(storedText?.trainedWords ?? [])].sort().join('\n');
+  const trainedWordsChanged = wordsEdited(storedText?.trainedWords, data.trainedWords);
   const comTextChanged =
     trainedWordsChanged || (data.name !== undefined && data.name !== storedText?.name);
 
@@ -848,8 +914,15 @@ export const upsertModelVersion = async ({
     where: { id: data.modelId },
     select: { nsfw: true, meta: true, userId: true, poi: true, availability: true, type: true },
   });
+  settings = writeSamplingModeSettings(
+    settings,
+    getSamplingModes(data.baseModel ?? '').find((m) => m.mode === 'turbo')?.sampling ?? undefined
+  );
   assertRecommendedSettingsForType(settings, { modelType: model.type, baseModel: data.baseModel });
-  settings = await withExistingTurboLora(settings, data.baseModel);
+  settings = await withCheckedTurboLora(settings, {
+    modelType: model.type,
+    baseModel: data.baseModel,
+  });
 
   // Model-level monetization policy, enforced here because the editors are only the explanation. A POI
   // model earns nothing; a private model can't be sold. STRIPPED rather than rejected: every edit
@@ -1031,6 +1104,9 @@ export const upsertModelVersion = async ({
         const created = await tx.modelVersion.create({
           data: {
             ...data,
+            // The column is nullable with no default and the input field is optional, so a create
+            // without it stored NULL, which raw reads of the row then see as null.
+            trainedWords: data.trainedWords ?? [],
             meta:
               ((rightsAffirmation || baseModelAttestation
                 ? {
@@ -1082,6 +1158,13 @@ export const upsertModelVersion = async ({
         for (const [index, { id: existingId }] of existingVersions.entries())
           await tx.modelVersion.update({ where: { id: existingId }, data: { index: index + 1 } });
 
+        if (modActor && modActor !== model.userId)
+          await trackModActivity(
+            modActor,
+            { entityType: 'modelVersion', entityId: created.id, activity: 'createVersion' },
+            tx
+          );
+
         if (descriptionSupplied && expansion.evaluated)
           await reconcileBlurbReferences({
             entityType: 'ModelVersion',
@@ -1111,6 +1194,7 @@ export const upsertModelVersion = async ({
       where: { id },
       select: {
         id: true,
+        name: true,
         status: true,
         trainingStatus: true,
         description: true,
@@ -1235,13 +1319,14 @@ export const upsertModelVersion = async ({
         const [locked] = await tx.$queryRaw<
           ({
             name: string;
-            trainedWords: string[];
+            description: string | null;
+            trainedWords: string[] | null;
             trainingStatus: TrainingStatus | null;
             usageControl: ModelUsageControl;
             availability: Availability;
           } & PublishState & { baseModel: string })[]
         >`
-          SELECT name, "trainedWords", "trainingStatus", "baseModel", "usageControl", status,
+          SELECT name, description, "trainedWords", "trainingStatus", "baseModel", "usageControl", status,
             "publishedAt", "initialPublishedAt", availability
           FROM "ModelVersion" WHERE id = ${id} FOR UPDATE
         `;
@@ -1348,6 +1433,15 @@ export const upsertModelVersion = async ({
             uses: expansion.uses,
             tx,
           });
+
+        // In the transaction, so a moderator's edit cannot commit without its log row.
+        if (modActor && locked)
+          for (const activity of versionTextEditActivities(locked, data))
+            await trackModActivity(
+              modActor,
+              { entityType: 'modelVersion', entityId: updated.id, activity },
+              tx
+            );
 
         return updated;
       },
@@ -1649,7 +1743,6 @@ export async function purgePublicModelShowcaseEdgeCache(
   modelId: number,
   modelVersionIds: number[]
 ) {
-  await bustPublicModelResponseCache(modelId);
   await purgeModelVersionByHashCacheById(modelVersionIds);
   const origin = getBaseUrl();
   await purgeCache({
@@ -1686,9 +1779,14 @@ export const deleteVersionById = async ({
 
   const version = await dbWrite.$transaction(async (tx) => {
     // Locked, so a run can't enter a locked status between this check and the delete.
-    const [run] = await tx.$queryRaw<{ trainingStatus: TrainingStatus | null }[]>`
-      SELECT "trainingStatus" FROM "ModelVersion" WHERE id = ${id} FOR UPDATE
+    const [run] = await tx.$queryRaw<{ trainingStatus: TrainingStatus | null; flags: number }[]>`
+      SELECT "trainingStatus", flags FROM "ModelVersion" WHERE id = ${id} FOR UPDATE
     `;
+    // The lock stops the owner pulling the weights; it never blocks a moderator's removal.
+    if (run && !isModerator && isWeightsLocked(run.flags))
+      throw throwBadRequestError(
+        "This version's weights are locked, so it can't be deleted until a moderator unlocks them."
+      );
     if (
       !isModerator &&
       run?.trainingStatus &&
@@ -2157,6 +2255,7 @@ export const publishModelVersionById = async ({
   });
 
   let movedPostIds: number[] = [];
+  let keptDownPostIds: number[] = [];
   let leftPrivate = false;
   const version = await dbWrite.$transaction(
     async (tx) => {
@@ -2249,7 +2348,7 @@ export const publishModelVersionById = async ({
       // overwrite every attached post's publishedAt and let an owner repeatedly
       // bump old posts to the top of feeds. Mirrors the `WHERE "publishedAt" IS
       // NOT NULL` guard in the unpublish path below.
-      const movedPosts = await tx.$queryRaw<{ id: number }[]>`
+      const movedPosts = await tx.$queryRaw<{ id: number; publishedAt: Date | null }[]>`
         UPDATE "Post"
         SET
           "publishedAt" = CASE
@@ -2261,9 +2360,9 @@ export const publishModelVersionById = async ({
         WHERE "userId" = ${updatedVersion.model.userId}
         AND "modelVersionId" = ${updatedVersion.id}
         AND ("publishedAt" IS NULL OR "publishedAt" > NOW())
-        RETURNING id
+        RETURNING id, "publishedAt"
       `;
-      movedPostIds = movedPosts.map((post) => post.id);
+      ({ movedPostIds, keptDownPostIds } = splitRepublishedPosts(movedPosts));
 
       if (!currentVersion.model.publishedAt) {
         // Safeguard to ensure the model is marked as published if it wasn't
@@ -2299,7 +2398,11 @@ export const publishModelVersionById = async ({
   // publish flow), which would silently drop them from the search-index
   // update batch.
   const posts = await dbWrite.post.findMany({
-    where: { modelVersionId: version.id, userId: version.model.userId },
+    where: {
+      modelVersionId: version.id,
+      userId: version.model.userId,
+      id: { notIn: keptDownPostIds },
+    },
     select: { id: true },
   });
   const images = await dbWrite.image.findMany({
@@ -2604,7 +2707,7 @@ export const getModelVersionsByModelType = async ({
 }: GetModelVersionByModelTypeProps) => {
   const sqlAnd = [Prisma.sql`mv.status = 'Published' AND m.type = ${type}::"ModelType"`];
   if (baseModel) {
-    const baseModels = getBaseModelsByGroup(baseModel as BaseModelGroup);
+    const baseModels = getSurfaceBaseModels(getSurfaceKeyFor(baseModel) ?? '');
     if (baseModels.length)
       sqlAnd.push(Prisma.sql`mv."baseModel" IN (${Prisma.join(baseModels, ',')})`);
   }
@@ -3235,8 +3338,6 @@ export const modelVersionDonationGoal = async ({
   return (await getOwnerDonationGoals('ModelVersion', [id]))[id] ?? null;
 };
 
-export { bustPublicModelResponseCache, publicModelResponseKey };
-
 /**
  * The model-level caches that carry a version's data. Both callers below reach it: `bustMvCache`
  * after a status/takedown change, and `applyModelVersionContentChange` after a fan-out rewrite.
@@ -3250,9 +3351,6 @@ export async function bustModelLevelVersionCaches(modelIds: number | number[]) {
   // Stale entries here filter the model out of feeds (versions with status='Draft' get dropped by
   // the post-fetch transform), and `dataForModelsCache` carries `mv."description"`.
   await dataForModelsCache.refresh(mIds);
-  // Drop the origin-side public GET /api/v1/models/[id] response cache for these models so a
-  // takedown / unpublish / update stops serving a stale 200.
-  await bustPublicModelResponseCache(mIds);
   await modelsSearchIndex.queueUpdate(
     mIds.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Update }))
   );
@@ -3331,7 +3429,7 @@ export const createModelVersionPostFromTraining = async ({
   const now = new Date();
   // TODO(replica-toast): revert to dbRead once the data-packet logical subscriber replicates ModelFile.metadata TOAST correctly
   const files = await dbWrite.modelFile.findMany({
-    where: { modelVersionId },
+    where: { modelVersionId, deletedAt: null },
     select: { id: true, metadata: true },
   });
   const trainingFile = files.find((file) => {
@@ -3481,7 +3579,12 @@ export const setLinkedComponents = async ({ id, components }: SetLinkedComponent
 };
 
 export const addLinkedComponent = async (
-  input: AddLinkedComponentInput & { userId: number; isModerator?: boolean }
+  input: AddLinkedComponentInput & {
+    userId: number;
+    isModerator?: boolean;
+    /** A system job's storage dedupe, not a moderator's remedy: the weights lock refuses it. */
+    housekeeping?: boolean;
+  }
 ) => {
   const { userId, isModerator } = input;
 
@@ -3537,7 +3640,7 @@ export const addLinkedComponent = async (
   } else {
     // No explicit file requested — auto-pick the primary by modelFileOrder priority.
     const files = await dbRead.modelFile.findMany({
-      where: { modelVersionId: input.targetVersionId },
+      where: { modelVersionId: input.targetVersionId, deletedAt: null },
       select: { id: true, name: true, sizeKB: true, type: true, metadata: true },
     });
 
@@ -3558,9 +3661,10 @@ export const addLinkedComponent = async (
   // replaceFileId can't leave a dangling pointer: it must live on the version
   // being edited and must not be a primary model file (never delete weights).
   if (input.replaceFileId != null) {
-    const replaceFile = await dbRead.modelFile.findUnique({
+    // primary: a lock set since the caller looked must still refuse.
+    const replaceFile = await dbWrite.modelFile.findUnique({
       where: { id: input.replaceFileId },
-      select: { modelVersionId: true, type: true },
+      select: { modelVersionId: true, type: true, modelVersion: { select: { flags: true } } },
     });
     if (!replaceFile || replaceFile.modelVersionId !== input.id)
       throw new TRPCError({
@@ -3575,6 +3679,9 @@ export const addLinkedComponent = async (
         code: 'BAD_REQUEST',
         message: 'Cannot replace a primary model or training-data file',
       });
+    // A replaced file is later purged, so replacing is a removal.
+    if ((!isModerator || input.housekeeping) && isWeightsLocked(replaceFile.modelVersion.flags))
+      throw new TRPCError({ code: 'BAD_REQUEST', message: WEIGHTS_LOCKED_REPLACE_REFUSAL });
   }
 
   const settings = {
@@ -3699,6 +3806,29 @@ export async function updateModelVersionTrainingStatus({
   return updatedVersion;
 }
 
+/**
+ * The appended text brings its blurb spans, and the fan-out only rewrites entities it has rows for.
+ * Always pending: the text was read before the transaction, so a blurb edited since may be stale in it.
+ */
+const carryBlurbReferences = ({
+  sourceVersionIds,
+  targetVersionId,
+  tx,
+}: {
+  sourceVersionIds: number[];
+  targetVersionId: number;
+  tx: Prisma.TransactionClient;
+}) => tx.$executeRaw`
+  INSERT INTO "BlurbReference" ("blurbId", "entityType", "entityId", "materializedHash", "materializedAt", "pendingSince")
+  SELECT DISTINCT ON (r."blurbId")
+    r."blurbId", r."entityType", ${targetVersionId}::int, r."materializedHash", r."materializedAt", ${new Date()}::timestamp
+  FROM "BlurbReference" r
+  WHERE r."entityType" = 'ModelVersion' AND r."entityId" = ANY(${sourceVersionIds}::int[])
+  ORDER BY r."blurbId", r."materializedAt"
+  ON CONFLICT ("blurbId", "entityType", "entityId") DO UPDATE
+    SET "pendingSince" = COALESCE("BlurbReference"."pendingSince", EXCLUDED."pendingSince")
+`;
+
 export const mergeVersions = async ({
   modelId,
   targetVersionId,
@@ -3795,9 +3925,10 @@ export const mergeVersions = async ({
           name: string;
           trainingStatus: TrainingStatus | null;
           baseModel: string;
+          flags: number;
         } & PublishState)[]
       >`
-        SELECT id, name, status, "trainingStatus", "baseModel", "publishedAt", "initialPublishedAt"
+        SELECT id, name, status, "trainingStatus", "baseModel", "publishedAt", "initialPublishedAt", flags
         FROM "ModelVersion"
         WHERE id IN (${Prisma.join([targetVersionId, ...sourceVersionIds])})
         ORDER BY id
@@ -3806,6 +3937,11 @@ export const mergeVersions = async ({
       if (runs.length !== new Set([targetVersionId, ...sourceVersionIds]).size)
         throw throwNotFoundError('One or more versions to merge no longer exist.');
       baseModelByVersion = new Map(runs.map((r) => [r.id, r.baseModel]));
+      const weightsLocked = runs.find((r) => isWeightsLocked(r.flags));
+      if (weightsLocked)
+        throw throwBadRequestError(
+          `Version "${weightsLocked.name}" has its weights locked, so it can't be merged until a moderator unlocks them.`
+        );
       const sourceRuns = runs.filter((r) => sourceVersionIds.includes(r.id));
       const lockedSource = sourceRuns.find(
         (r) => r.trainingStatus && versionRemovalLockedTrainingStatuses.includes(r.trainingStatus)
@@ -3827,13 +3963,17 @@ export const mergeVersions = async ({
           'Files from a published version on a non-commercial base model can only be merged into a published version. Contact a moderator.'
         );
       // A trained dataset stays fixed: its run's results live in the file's metadata, so it can't
-      // move to a version that still takes a new dataset.
+      // move to a version that still takes a new dataset. Owner-deleted datasets count too: step 2
+      // moves them with the rest.
       const trainedSourceIds = sourceRuns
         .filter((r) => !isDatasetEditable(r.trainingStatus))
         .map((r) => r.id);
       if (target && versionAcceptsNewTrainingData(target) && trainedSourceIds.length) {
         const dataset = await tx.modelFile.findFirst({
-          where: { modelVersionId: { in: trainedSourceIds }, type: 'Training Data' },
+          where: {
+            modelVersionId: { in: trainedSourceIds },
+            type: 'Training Data',
+          },
           select: { modelVersionId: true },
         });
         const trainedSource = dataset && sourceRuns.find((r) => r.id === dataset.modelVersionId);
@@ -3849,6 +3989,7 @@ export const mergeVersions = async ({
         const mergedVersionIds = [targetVersionId, ...sourceVersionIds];
         const inMerge = {
           modelVersionId: { in: mergedVersionIds },
+          deletedAt: null,
           modelVersion: { modelId, model: { userId } },
         } satisfies Prisma.ModelFileWhereInput;
         const files = await tx.modelFile.findMany({
@@ -3868,7 +4009,7 @@ export const mergeVersions = async ({
         for (const mapping of fileTypeMappings) {
           const file = fileById.get(mapping.fileId);
           if (!file) throw throwBadRequestError('A file to update is not part of this merge.');
-          assertFileTypeChangeAllowed(file, mapping.type);
+          assertFileTypeChangeAllowed(file, mapping.type, false);
           const change = { type: mapping.type, format: mapping.metadata?.format };
           assertFormatChangeAllowed(file, change, false);
 
@@ -4101,18 +4242,35 @@ export const mergeVersions = async ({
         const sourceVersions = model.modelVersions.filter((v) => sourceVersionIds.includes(v.id));
         const descriptionParts = sourceVersions
           .filter((v) => v.description)
-          .map((v) => `<p><strong>${v.name}:</strong></p>${v.description}`);
+          .map((v) => `<p><strong>${escapeHtml(v.name)}:</strong></p>${v.description}`);
 
         if (descriptionParts.length > 0) {
-          const combined = [targetVersion?.description, ...descriptionParts]
-            .filter(Boolean)
-            .join('');
+          const combined = sanitizeHtml(
+            [targetVersion?.description, ...descriptionParts].filter(Boolean).join(''),
+            MODEL_VERSION_DESCRIPTION_SANITIZE
+          );
           await tx.modelVersion.update({
             where: { id: targetVersionId },
             data: { description: combined },
           });
+          await carryBlurbReferences({ sourceVersionIds, targetVersionId, tx });
         }
       }
+
+      // 11b. A source's ClickHouse history stays keyed by its deleted id; the metrics jobs fold it
+      // into the target through these rows. Re-point rows that target a source (A→B, B→C is A→C),
+      // or the targetVersionId FK cascade drops them when step 12 deletes it.
+      await tx.modelVersionMerge.updateMany({
+        where: { targetVersionId: { in: sourceVersionIds } },
+        data: { targetVersionId },
+      });
+      await tx.modelVersionMerge.createMany({
+        data: [...new Set(sourceVersionIds)].map((sourceVersionId) => ({
+          sourceVersionId,
+          targetVersionId,
+        })),
+        skipDuplicates: true,
+      });
 
       // 12. Delete source versions (cascade handles remaining child records).
       // PaidAccess is polymorphic (no FK) so the cascade misses it — a permanent-gated source
@@ -4132,6 +4290,7 @@ export const mergeVersions = async ({
     { timeout: 60000 }
   );
 
+  await modelMetrics.queueUpdate(modelId).catch(handleLogError);
   const restricted = await flagImagesOnRestrictedVersions({ modelVersionIds: [targetVersionId] });
   if (restricted.postIds.length) await bustCachesForPosts(restricted.postIds).catch(handleLogError);
 
@@ -4176,6 +4335,9 @@ export const mergeVersions = async ({
     })
   );
   scanModelAndRules(modelId);
+  // A relabel that keeps the scan can bring a file into the ones pricing reads precision from.
+  if (fileTypeMappings?.length)
+    await queueTensorSummaryReads({ fileIds: fileTypeMappings.map((m) => m.fileId) });
 
   // Post-commit S3 cleanup for any stragglers the move missed.
   if (sourceFileUrls.length > 0) {

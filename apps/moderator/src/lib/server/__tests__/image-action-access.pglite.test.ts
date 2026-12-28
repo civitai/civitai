@@ -7,9 +7,10 @@ import { pgliteDialect } from './abuse-detection-pglite.harness';
 import { applyGrants } from '../access';
 import { IMAGE_PAGES_SCHEMA } from './appeal-media-schema';
 import { TEXT_SCAN_HOLD_TABLE_SQL } from '../../../test/held-image-tables';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
- * Pins the media access rule (`restrictedImageIds` in retracted-media.ts, civitai/civitai#10170). Image actions refuse a batch with an image the media access rule withholds from this moderator,
+ * Pins the media access rule (`restrictedImageAccess` in retracted-media.ts, civitai/civitai#10170). Image actions refuse a batch with an image the media access rule withholds from this moderator,
  * as the appeal rulings do, and Bulk Image Manager's load sends that image without its media. The
  * reads and the rule run against pglite; the writes an action makes are faked, as a test only needs
  * to see them reached or not. So a case that acts proves only that the gate lets the call through.
@@ -164,6 +165,7 @@ beforeEach(async () => {
   declineRemoval.mockClear();
   db = await freshPglite();
   await db.exec(IMAGE_PAGES_SCHEMA);
+  await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(
     `CREATE TABLE "CollectionItem" (id SERIAL, "collectionId" INTEGER, "imageId" INTEGER)`
   );
@@ -330,8 +332,8 @@ describe("Bulk Image Manager's account-wide removal", () => {
     expect(writes.removeAllImagesForUser).toHaveBeenCalledOnce();
   });
 
-  // Past the cap the account is not read in full, so it is refused unless the grant skips the check.
-  describe('an account with more images than are checked', () => {
+  // The account is read in one statement, however many images it has.
+  describe('an account with more than a thousand images', () => {
     beforeEach(async () => {
       await db.exec(`
         INSERT INTO "User" (id, username) VALUES (10, 'large');
@@ -340,14 +342,18 @@ describe("Bulk Image Manager's account-wide removal", () => {
       `);
     });
 
-    it('checks an account of exactly the cap in full, and removes it when clean', async () => {
-      await db.exec(`DELETE FROM "Image" WHERE id = 990001001`);
+    it('is removed without the grant when none is withheld', async () => {
       await removeAll(WITHOUT_GRANT, 10, 'large');
       expect(writes.removeAllImagesForUser).toHaveBeenCalledOnce();
     });
 
-    it('is refused without the grant', async () => {
-      expect((await removeAll(WITHOUT_GRANT, 10, 'large')).status).toBe(403);
+    it('is refused without the grant when its last image is withheld', async () => {
+      await db.exec(
+        `UPDATE "Image" SET ingestion = 'Blocked', "blockedFor" = 'CSAM' WHERE id = 990001001`
+      );
+      const result = await removeAll(WITHOUT_GRANT, 10, 'large');
+      expect(result.status).toBe(403);
+      expect(result.data?.error).toContain('990001001');
       expect(writes.removeAllImagesForUser).not.toHaveBeenCalled();
     });
 
@@ -357,18 +363,17 @@ describe("Bulk Image Manager's account-wide removal", () => {
     });
   });
 
-  // Read in id order, so the highest id is on the last page.
-  it('refuses an account whose withheld image is past the first page read', async () => {
+  it('names at most 50 withheld ids, and says there are more', async () => {
     await db.exec(`
-      INSERT INTO "User" (id, username) VALUES (11, 'paged');
-      INSERT INTO "Image" (id, url, ingestion, "userId")
-        SELECT 990100000 + n, 'paged-' || n, 'Scanned', 11 FROM generate_series(1, 250) n;
-      INSERT INTO "Image" (id, url, ingestion, "blockedFor", "userId") VALUES
-        (990100999, 'paged-withheld', 'Blocked', 'CSAM', 11);
+      INSERT INTO "User" (id, username) VALUES (11, 'many');
+      INSERT INTO "Image" (id, url, ingestion, "blockedFor", "userId")
+        SELECT 990100000 + n, 'many-' || n, 'Blocked', 'CSAM', 11 FROM generate_series(1, 51) n;
     `);
-    const result = await removeAll(WITHOUT_GRANT, 11, 'paged');
+    const result = await removeAll(WITHOUT_GRANT, 11, 'many');
     expect(result.status).toBe(403);
-    expect(result.data?.error).toContain('990100999');
+    const named = String(result.data?.error).match(/9901000\d\d/g) ?? [];
+    expect(named).toHaveLength(50);
+    expect(result.data?.error).toMatch(/ and more\.$/);
     expect(writes.removeAllImagesForUser).not.toHaveBeenCalled();
   });
 
@@ -502,6 +507,20 @@ describe("the image queues' accept actions", () => {
   it('bulk accept it for a grant holder', async () => {
     await queuePage.actions.bulkAccept(event(WITH_GRANT, { imageIds: String(WITHHELD) }));
     expect(acceptImage).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['a queue', { slug: 'poi' }, 'poi'],
+    ['the reports page, which has no slug', {}, 'reports'],
+  ])('pass %s as where the accept came from', async (_name, params, releasedFrom) => {
+    const from = (fields: Record<string, string>) =>
+      ({ ...(event(WITH_GRANT, fields) as object), params } as never);
+    await queuePage.actions.accept(from({ imageId: String(CONTROL) }));
+    await queuePage.actions.bulkAccept(from({ imageIds: String(CONTROL) }));
+    expect(acceptImage.mock.calls.map(([input]) => input)).toEqual([
+      expect.objectContaining({ imageId: CONTROL, releasedFrom }),
+      expect.objectContaining({ imageId: CONTROL, releasedFrom }),
+    ]);
   });
 });
 
@@ -1097,7 +1116,7 @@ describe('the reported and review queues, without the grant', () => {
   const CLEAN = 990000082;
   beforeEach(() =>
     db.exec(`ALTER TABLE "User" ADD COLUMN IF NOT EXISTS image TEXT;
-      CREATE TABLE IF NOT EXISTS "ModerationRule" (id INTEGER PRIMARY KEY, action TEXT, definition JSONB);
+      CREATE TABLE IF NOT EXISTS "ModerationRule" (id INTEGER PRIMARY KEY, action TEXT, "enabled" BOOLEAN NOT NULL DEFAULT true, definition JSONB);
       CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" ("ruleId" INTEGER, action TEXT);
       CREATE TABLE IF NOT EXISTS "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
       CREATE TYPE "EntityType" AS ENUM ('Image', 'Post');
@@ -1260,7 +1279,7 @@ describe('the reported and review queues, without the grant', () => {
   });
 
   it('withholds every card, rather than failing to load, when the read fails', async () => {
-    await db.exec(`DROP TABLE "CsamReport"`);
+    await db.exec(`DROP TABLE "CsamReportListedImage", "CsamReport"`);
     const cards = await minor(WITHOUT_GRANT);
     expect([...cards.values()].map((c) => c.restricted)).toEqual([true, true]);
   });

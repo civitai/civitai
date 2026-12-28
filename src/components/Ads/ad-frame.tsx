@@ -1,10 +1,12 @@
 import clsx from 'clsx';
 import type { CSSProperties, ReactNode } from 'react';
-import { useEffect, useId, useState } from 'react';
+import { useCallback, useId, useMemo } from 'react';
 import { useAdsContext } from '~/components/Ads/AdsProvider';
 import { SupportUs } from '~/components/Ads/SupportUs';
-import { useContainerContext } from '~/components/ContainerProvider/ContainerProvider';
-import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
+import {
+  useContainerContext,
+  useContainerProviderStore,
+} from '~/components/ContainerProvider/ContainerProvider';
 
 export type AdSize = [width: number, height: number];
 type ContainerSize = [minWidth?: number, maxWidth?: number];
@@ -16,6 +18,8 @@ export type AdFrameProps = {
   maxHeight?: number;
   maxWidth?: number;
   preserveLayout?: boolean;
+  /** Sizes the box to its ad, capped at the widest its container width allows (`lutSizes` only), centered. */
+  fitWidth?: boolean;
   className?: string;
   style?: CSSProperties;
 };
@@ -30,6 +34,7 @@ export function AdFrame({
   maxHeight,
   maxWidth,
   preserveLayout = true,
+  fitWidth = false,
   className,
   adClassName,
   style,
@@ -74,6 +79,7 @@ export function AdFrame({
         className={frameClassName}
         style={style}
         preserveLayout={preserveLayout}
+        fitWidth={fitWidth}
       >
         {content}
       </AdunitLutStyles>
@@ -112,42 +118,41 @@ function useAdSizes({
   maxHeight?: number;
   maxWidth?: number;
 }) {
-  const ref = useScrollAreaRef();
-  const [adSizes, setAdSizes] = useState<AdSize[] | null | undefined>(undefined);
-
-  useEffect(() => {
-    function handleSetAdSizes(sizes: AdSize[] | null) {
-      if (!sizes || (!maxHeight && !maxWidth)) setAdSizes(sizes);
-      else
-        setAdSizes(
-          sizes.filter(([w, h]) => {
-            if (maxHeight && h > maxHeight) return false;
-            if (maxWidth && w > maxWidth) return false;
-            return true;
-          })
+  const { containerName } = useContainerContext();
+  // The container's tier rather than its width, so an ad re-renders only when its size step
+  // changes. Unmeasured (server render, hydration) until the container reports a width.
+  const tier = useContainerProviderStore(
+    useCallback(
+      (state) => {
+        const inlineSize = state[containerName]?.inlineSize;
+        if (!inlineSize) return UNMEASURED;
+        if (!lutSizes) return 0;
+        return lutSizes.findIndex(
+          ([[minWidth, maxWidth]]) =>
+            (!minWidth || inlineSize >= minWidth) && (!maxWidth || inlineSize <= maxWidth)
         );
-    }
+      },
+      [containerName, lutSizes]
+    )
+  );
 
-    if (sizes || sizes === null) handleSetAdSizes(sizes);
-    else if (lutSizes) {
-      const width = ref?.current?.clientWidth ?? window.innerWidth;
-      const adSizes = lutSizes
-        ?.filter(([[minWidth, maxWidth]]) => {
-          if (minWidth && width < minWidth) return false;
-          if (maxWidth && width > maxWidth) return false;
-          return true;
-        })
-        .flatMap(([_, sizes]) => sizes);
-      handleSetAdSizes(adSizes);
-    }
-  }, []);
-
-  return adSizes;
+  return useMemo(() => {
+    if (tier === UNMEASURED) return undefined;
+    const adSizes = sizes !== undefined ? sizes : lutSizes ? lutSizes[tier]?.[1] ?? [] : undefined;
+    if (!adSizes || (!maxHeight && !maxWidth)) return adSizes;
+    return adSizes.filter(([w, h]) => {
+      if (maxHeight && h > maxHeight) return false;
+      if (maxWidth && w > maxWidth) return false;
+      return true;
+    });
+  }, [tier, sizes, lutSizes, maxHeight, maxWidth]);
 }
 
+const UNMEASURED = -2;
+
 /**
- * Reserves the height for the container width with container queries rather than a measured width,
- * so the server-rendered box already has it and nothing shifts when the page hydrates.
+ * Container queries rather than a measured width, so the server-rendered box already has its height
+ * (and, with `fitWidth`, its width cap) and nothing shifts when the page hydrates.
  */
 function AdunitLutStyles({
   className,
@@ -157,6 +162,7 @@ function AdunitLutStyles({
   maxHeight,
   maxWidth,
   preserveLayout,
+  fitWidth,
 }: {
   lutSizes: AdSizeLUT[];
   maxHeight?: number;
@@ -165,25 +171,34 @@ function AdunitLutStyles({
   style?: CSSProperties;
   children: ReactNode;
   preserveLayout: boolean;
+  fitWidth: boolean;
 }) {
   const { containerName } = useContainerContext();
   const id = `ad-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
   // Reversed: in CSS the last matching rule wins, and the first entry should.
-  const rules = preserveLayout
-    ? [...lutSizes]
-        .reverse()
-        .map(([[minWidth, maxWidth_], sizes]) => {
-          const conditions = [
-            minWidth ? `(min-width: ${minWidth}px)` : null,
-            maxWidth_ ? `(max-width: ${maxWidth_}px)` : null,
-          ].filter(Boolean);
-          const rule = `.${id} { min-height: ${getMaxHeight(sizes, { maxHeight, maxWidth })}px; }`;
-          return conditions.length
-            ? `@container ${containerName} ${conditions.join(' and ')} { ${rule} }`
-            : rule;
-        })
-        .join('\n')
-    : '';
+  const rules =
+    preserveLayout || fitWidth
+      ? [...lutSizes]
+          .reverse()
+          .map(([[minWidth, maxWidth_], sizes]) => {
+            const conditions = [
+              minWidth ? `(min-width: ${minWidth}px)` : null,
+              maxWidth_ ? `(max-width: ${maxWidth_}px)` : null,
+            ].filter(Boolean);
+            const declarations = [
+              preserveLayout && `min-height: ${getMaxHeight(sizes, { maxHeight, maxWidth })}px;`,
+              fitWidth &&
+                `max-width: ${Math.max(
+                  ...sizes.map(([w]) => w)
+                )}px; width: fit-content; margin-inline: auto;`,
+            ].filter(Boolean);
+            const rule = `.${id} { ${declarations.join(' ')} }`;
+            return conditions.length
+              ? `@container ${containerName} ${conditions.join(' and ')} { ${rule} }`
+              : rule;
+          })
+          .join('\n')
+      : '';
 
   return (
     <>

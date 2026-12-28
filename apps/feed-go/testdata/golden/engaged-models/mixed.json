@@ -1,0 +1,66 @@
+{
+  "name": "mixed",
+  "userId": 7001,
+  "request": {
+    "input": "{\"json\":{\"modelIds\":[103,101,102,999,101],\"authed\":true}}"
+  },
+  "expect": {
+    "statements": [
+      {
+        "name": "engagements",
+        "sql": "select \"modelId\", \"type\" from \"ModelEngagement\" where \"userId\" = $1 and \"modelId\" in ($2, $3, $4, $5, $6)",
+        "args": [
+          7001,
+          103,
+          101,
+          102,
+          999,
+          101
+        ],
+        "rows": [
+          {
+            "modelId": 102,
+            "type": "Hide"
+          },
+          {
+            "modelId": 101,
+            "type": "Favorite"
+          },
+          {
+            "modelId": 103,
+            "type": "Hide"
+          }
+        ]
+      },
+      {
+        "name": "reviews",
+        "sql": "select \"ResourceReview\".\"modelId\", \"ResourceReview\".\"modelVersionId\" from \"ResourceReview\" where \"ResourceReview\".\"userId\" = $1 and \"ResourceReview\".\"recommended\" = $2 and \"ResourceReview\".\"modelId\" in ($3, $4, $5, $6, $7)",
+        "args": [
+          7001,
+          true,
+          103,
+          101,
+          102,
+          999,
+          101
+        ],
+        "rows": [
+          {
+            "modelId": 101,
+            "modelVersionId": 1011
+          },
+          {
+            "modelId": 103,
+            "modelVersionId": 1031
+          },
+          {
+            "modelId": 101,
+            "modelVersionId": 1012
+          }
+        ]
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"Hide\":[102,103],\"Favorite\":[101],\"Recommended\":[101,103,101]}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"Hide\\\":1,\\\"Favorite\\\":4,\\\"Recommended\\\":6},[2,3],102,103,[5],101,[5,3,5]]\"}}"
+  }
+}

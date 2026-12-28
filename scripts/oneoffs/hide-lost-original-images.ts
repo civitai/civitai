@@ -732,9 +732,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
   const { sleep } = await import('~/server/utils/concurrency-helpers');
   const { isEdgeUrlPassthrough } = await import('~/shared/utils/edge-url-passthrough');
   const { SearchIndexUpdateQueueAction } = await import('~/server/common/enums');
-  const { queueImageSearchIndexUpdate, invalidateManyImageExistence } = await import(
-    '~/server/services/image.service'
-  );
+  const { queueImageSearchIndexUpdate } = await import('~/server/services/image.service');
   const { bustCachesForPosts } = await import('~/server/services/post.service');
   const { userImageVideoCountCaches } = await import('~/server/redis/caches');
 
@@ -759,8 +757,6 @@ export async function main(argv: string[] = process.argv.slice(2)) {
             ? SearchIndexUpdateQueueAction.Delete
             : SearchIndexUpdateQueueAction.Update,
       });
-      // Hide only: this writes 'false' for 5 minutes, which would hide a restored row from the feed.
-      if (action === 'hide') await invalidateManyImageExistence(ids);
       const postIds = [
         ...new Set(touched.map((t) => t.postId).filter((p): p is number => p != null)),
       ];

@@ -52,6 +52,7 @@ import {
   useNowTick,
 } from '~/components/Apps/reviewRelativeTime';
 import { useReviewPreview } from '~/components/Apps/useReviewPreview';
+import type { ReviewBuildGate } from '~/shared/constants/app-review-build-gate';
 import { reviewProvenanceLines } from '~/components/Apps/reviewSourceProvenance';
 import { reviewOnBehalfLine } from '~/components/Apps/reviewOnBehalf';
 import { reviewSdkFloorLines } from '~/components/Apps/reviewSdkFloor';
@@ -99,6 +100,7 @@ import {
   SCOPE_DESCRIPTIONS,
   SLOT_DESCRIPTIONS,
 } from '~/server/services/blocks/scope-descriptions.constants';
+import { ReleaseNotesReviewCard } from '~/components/Apps/ReleaseNotesReviewCard';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -176,6 +178,11 @@ export type ReviewedRequestCommon = {
   previewBootCheck?: ReviewBootCheckSummary | null;
   /** Under a current `enforce` flag, a pending request with no enforced pass ("not run"). */
   previewBootCheckUnverified?: boolean;
+  /**
+   * The build gate (pending list + single read): Approve is offered only when `verified`, and the
+   * server refuses it otherwise. Absent on decided rows and in older payloads.
+   */
+  buildGate?: ReviewBuildGate | null;
 };
 
 export type PendingRequest = ReviewedRequestCommon;
@@ -696,12 +703,12 @@ export function StorageExtensionsNotice({ diff }: { diff: StorageExtensionsDiff 
 /**
  * The AGENTIC MOD CODE-REVIEW section, with its full gate.
  *
- * 🔴 THE GATE IS THE COMPONENT, so no caller can re-spell it. On-site PENDING only, and
+ * 🔴 THE GATE IS THE COMPONENT, so no caller can re-spell it. On-site pending or approved, and
  * DARK unless the mod-only `app-blocks-agentic-review` CLIENT flag resolves — fail-closed,
  * so an absent Flipt flag means this renders nothing. External/connect requests are hidden
- * here; the off-site modal mounts the connect lane behind `app-listings-agentic-review`. Two surfaces mount it now (the modal body and the page's Agent report
- * tab); a copied `mode === 'pending' && !!features?.… && isOnsiteReviewRequest(…)` at each
- * would be the same predicate twice, wrong at one of them eventually.
+ * here; the off-site modal mounts the connect lane behind `app-listings-agentic-review`. Two
+ * surfaces mount it (the modal body and the page's Agent report tab); a copy of the gate at
+ * each would be the same predicate twice, wrong at one of them eventually.
  */
 export function ReviewAgentSection({
   selection,
@@ -734,7 +741,7 @@ export function ReviewAgentSection({
 }) {
   const features = useFeatureFlags();
   const { request, mode } = selection;
-  if (mode !== 'pending') return <>{fallback}</>;
+  if (mode !== 'pending' && mode !== 'approved') return <>{fallback}</>;
   if (!features?.appBlocksAgenticReview) return <>{fallback}</>;
   if (!isOnsiteReviewRequest(request)) return <>{fallback}</>;
   if (variant === 'summary') {
@@ -897,6 +904,11 @@ export function OnsiteReviewModalBody({
       <ReviewPlatformUpdatesMeta fileSummary={request.fileSummary} />
 
       <ReviewDecisionAlert selection={selection} now={now} />
+
+      <ReleaseNotesReviewCard
+        publishRequestId={request.id}
+        editable={selection.mode === 'pending'}
+      />
 
       {/* MOD REVIEW SANDBOX (#2831) — run the PENDING version in a temporary,
             mod-gated preview before approving. The whole gate lives in
@@ -1166,9 +1178,30 @@ function ReviewPreviewPanel({
           This preview expired and was torn down. Rebuild it from the ⋯ menu.
         </Text>
       )}
+      {chip === 'retrying' && (
+        <Text size="xs" c="dimmed" data-testid="apps-review-preview-retrying">
+          {detail?.error ??
+            "The build failed for a reason that is not the app's; retrying automatically."}
+        </Text>
+      )}
       {isFailed && (
-        <Alert color="red" variant="light" icon={<IconX size={14} />}>
-          {detail?.error ?? 'Review preview failed.'}
+        <Alert
+          color="red"
+          variant="light"
+          icon={<IconX size={14} />}
+          data-testid="apps-review-preview-failed"
+        >
+          <Stack gap={6}>
+            <Text size="sm">{detail?.error ?? 'Review preview failed.'}</Text>
+            {/* Structured fields only: the build-log excerpt is the author's, never returned here. */}
+            {detail?.buildFailure && (
+              <Text size="xs" c="dimmed" data-testid="apps-review-preview-failure-cause">
+                Cause: {detail.buildFailure.cause}
+                {detail.buildFailure.failedStep ? ` · step: ${detail.buildFailure.failedStep}` : ''}
+                {` · attempt ${detail.buildFailure.attempt}`}
+              </Text>
+            )}
+          </Stack>
         </Alert>
       )}
       {isLive && stableIframeSrc && (

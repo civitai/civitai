@@ -149,11 +149,15 @@ const player = async (userId = 1) =>
 const purchases = async () =>
   (await pg.query<Record<string, unknown>>(`SELECT * FROM "KnightsShopPurchase" ORDER BY id`)).rows;
 
+// Rows take createdAt from the clock while NOW is fixed: pin the clock to NOW, or the rows drift out of the retry window once real time passes it.
 beforeAll(async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW);
   ({ pg, db } = await createQueueDb({ serialize: true }));
   await addCreatorShopStandIns(pg);
 });
 afterAll(async () => {
+  vi.useRealTimers();
   await pg.close();
 });
 beforeEach(async () => {

@@ -17,7 +17,7 @@
  * a couple of timestamps — no allocation below threshold) and, only when the total
  * audit OR any single sub-check exceeds `AUDIT_SLOW_LOG_MS`, emits ONE structured
  * `logToAxiom` line identifying the slowest sub-check and a fingerprint (and,
- * privacy-gated, the raw prompt) sufficient to reproduce the input.
+ * only when opted in, the raw prompt) sufficient to reproduce the input.
  *
  * Design guarantees:
  *  - NEVER throws, NEVER delays the hot path. All hashing + logging is best-effort
@@ -29,12 +29,10 @@
  *    `typeof window === 'undefined'` runtime guard and never pulled into a client
  *    import graph at module-eval time.
  *
- * PRIVACY: `AUDIT_SLOW_LOG_RAW` (default true) attaches the raw prompt, truncated
- * to `AUDIT_SLOW_LOG_RAW_MAX` bytes (first+last half), to make a backtrack
- * reproducible. Logs go to internal Axiom/Loki, never public. Because this is an
- * active DoS, capturing the raw triggering prompt is worth the tradeoff — but an
- * operator can set `AUDIT_SLOW_LOG_RAW=false` to drop it and rely on the shape
- * fingerprint alone.
+ * PRIVACY: the line carries the prompt's shape fingerprint, never its text, unless
+ * an operator opts in with `AUDIT_SLOW_LOG_RAW=true` (or `1`) while chasing a
+ * stall: the raw prompt is then attached, truncated to `AUDIT_SLOW_LOG_RAW_MAX`
+ * bytes (first+last half), to make a backtrack reproducible.
  *
  * Callers auditing private text (a batch job over users' generator prompts) pass
  * `privateInput: true`: the line then omits the raw text and both hashes, whatever
@@ -44,7 +42,7 @@
 // Env knobs — read lazily per-call from process.env so they're tunable without a
 // rebuild and so this file pulls in no `~/env/*` (client-leaky) imports.
 const DEFAULT_SLOW_MS = 500;
-const DEFAULT_RAW = true;
+const DEFAULT_RAW = false;
 const DEFAULT_RAW_MAX = 2048; // first 1KB + last 1KB
 
 function envNumber(name: string, fallback: number): number {
@@ -173,11 +171,12 @@ function emitSlowLog(input: SlowLogInput): void {
         promptLength: prompt.length,
         ...fingerprint,
       };
-      // An unsalted hash of a short prompt can be reversed by guessing, so private input gets none.
-      if (!input.privateInput) payload.promptHash = await stableHash(prompt);
+      // An unsalted hash of a short prompt can be reversed by guessing, so it is logged only
+      // when raw prompts are opted in (includeRaw already excludes private input).
+      if (includeRaw) payload.promptHash = await stableHash(prompt);
       if (negativePrompt) {
         payload.negativePromptLength = negativePrompt.length;
-        if (!input.privateInput) payload.negativePromptHash = await stableHash(negativePrompt);
+        if (includeRaw) payload.negativePromptHash = await stableHash(negativePrompt);
       }
       if (includeRaw) {
         payload.rawPrompt = truncateMiddle(prompt, rawMax);

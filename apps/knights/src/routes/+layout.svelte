@@ -1,6 +1,7 @@
 <script lang="ts">
   import '../global.css';
   import '../motion.css';
+  import { untrack } from 'svelte';
   import { afterNavigate, invalidate } from '$app/navigation';
   import { page } from '$app/state';
   import AppHeader from '$lib/AppHeader.svelte';
@@ -24,10 +25,20 @@
       data.headerStats?.status ??
       undefined
   );
-  // The page's own daily (play, home) is fresher than the layout's, as for the status.
+  // A page's own daily (play, home) wins, as for the status. The last one sent is kept until the layout reloads its own:
+  // leaving /play on the layout's older count would show a spent shield come back, then break again.
   type Shields = { shields: number; maxShields: number };
+  let carried = $state<Shields | null>(null);
+  $effect(() => {
+    const sent = page.data.daily as Shields | null | undefined;
+    if (sent) carried = sent;
+  });
+  $effect(() => {
+    void data.headerStats;
+    untrack(() => (carried = null));
+  });
   let daily = $derived(
-    (page.data.daily as Shields | null | undefined) ?? data.headerStats?.daily ?? null
+    (page.data.daily as Shields | null | undefined) ?? carried ?? data.headerStats?.daily ?? null
   );
   // /play reads the votes it has in flight from this context.
   provideVotesSent();

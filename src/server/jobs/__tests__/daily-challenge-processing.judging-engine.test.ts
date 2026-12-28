@@ -150,7 +150,8 @@ vi.mock('~/server/games/daily-challenge/challenge-rewards', () => ({
   promoteChallengeEntries: vi.fn().mockResolvedValue(0),
 }));
 
-vi.mock('~/server/games/daily-challenge/generative-content', () => ({
+vi.mock('~/server/games/daily-challenge/generative-content', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   REVIEW_FALLBACK_MODEL: 'fallback-model',
   estimateBuzzCost: vi.fn().mockReturnValue(0),
   generateArticle: vi.fn(),

@@ -1,5 +1,6 @@
 import { uniq } from 'lodash-es';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { userFolderCountCache } from '~/server/redis/caches';
 import type {
   FolderRowSchema,
   GetProfileFoldersInput,
@@ -9,6 +10,7 @@ import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import type { FolderCounts, FolderItemRef } from '~/server/services/profile-folder-reads.service';
 import {
+  emptyFolderCounts,
   getViewerFolderSummaries,
   seesAllFolders,
 } from '~/server/services/profile-folder-reads.service';
@@ -58,6 +60,8 @@ export async function setFolderRows({
   } else {
     await dbWrite.userProfile.update({ where: { userId }, data: { folderRows: rows } });
   }
+  // Hiding a folder takes it out of the Folders tab count.
+  await userFolderCountCache.refresh(userId);
   // Every save. The scan skips text it has already seen.
   queueScamScan({ entityType: 'UserProfile', entityId: userId });
   return rows;
@@ -78,7 +82,8 @@ export type ProfileFolderRow = { id: string | null; name: string; folders: Profi
 /**
  * A user's folders in their rows. Visitors get Public folders that are not hidden; Unlisted
  * folders open by link but are not listed. The owner and moderators get all of them. Folders in no
- * row come last, in an untitled row.
+ * row come last, in an untitled row. The Folders tab count (userFolderCountCache) repeats the
+ * visitor rule in SQL; change both together.
  */
 export async function getProfileFolders(
   {
@@ -120,7 +125,7 @@ export async function getProfileFolders(
         (folder): ProfileFolder => ({
           ...folder,
           hidden: hiddenIds.has(folder.id),
-          counts: summaries.get(folder.id)?.counts ?? { Model: 0, Image: 0, Article: 0, total: 0 },
+          counts: summaries.get(folder.id)?.counts ?? emptyFolderCounts(),
           preview: summaries.get(folder.id)?.preview ?? [],
         })
       )

@@ -58,8 +58,17 @@ describe('RESOLUTION_REASONS', () => {
       'lockReview/Rejected': ['lock-stands', 'sexual-purpose', 'other'],
       'heldDetection/Kept': ['detection-correct', 'other'],
       'heldDetection/Dismissed': ['not-a-minor', 'not-a-real-person', 'terms-misread', 'other'],
+      'generationDispute/Overturned': ['generation-misrated', 'generation-context-missed', 'other'],
+      'generationDispute/Upheld': [
+        'generation-correctly-rated',
+        'generation-above-buzz-limit',
+        'other',
+      ],
       'flagReview/Kept': ['detection-correct', 'other'],
       'flagReview/Lifted': ['not-a-minor', 'not-a-real-person', 'terms-misread', 'other'],
+      'takedown/near_copy': ['copies-specific-work', 'other'],
+      'takedown/style_only': ['style-only', 'same-character-not-copy', 'other'],
+      'takedown/unsure': ['needs-legal', 'other'],
     });
   });
 

@@ -59,6 +59,8 @@ const queryState = {
   usedHere: false,
   /** Whether a viewer is signed in at all — the other half of the query guard. */
   signedIn: true,
+  /** How many stickers the viewer owns — the hint is about placing one. */
+  ownedStickers: 1,
 };
 
 /** What the bar passed as `enabled`, verbatim — see the cost test. */
@@ -120,6 +122,7 @@ vi.mock('~/components/Sticker/placement.util', async (importOriginal) => ({
       isLoading: queryState.allowanceRemaining == null,
     };
   },
+  useOwnsSticker: () => queryState.ownedStickers > 0,
   useImagePlacementSpace: () => ({
     space: {
       mode: 'open',
@@ -310,6 +313,7 @@ describe('StickerPlacementBar — free slots', () => {
     allowanceRemaining: undefined as number | undefined,
     usedHere: false,
     signedIn: true,
+    ownedStickers: 1,
   };
 
   // By exact name, because the comparison below renders twice in one test and
@@ -485,6 +489,21 @@ describe('StickerPlacementBar — free slots', () => {
     expect(page.getByText(/free sticker/i).elements()).toHaveLength(0);
     // The button is still there and still opens the tray, which is where the
     // reason lives now.
+    expect(page.getByRole('button', { name: /^Place a sticker/ }).elements()).toHaveLength(1);
+  });
+
+  test('does not advertise a free sticker to a viewer who owns none', async () => {
+    localStorage.removeItem('sticker-free-hint-dismissed');
+    Object.assign(queryState, settled, {
+      freeSlots: 4,
+      freeSlotsRemaining: 2,
+      allowanceRemaining: 1,
+      ownedStickers: 0,
+    });
+    await renderBar();
+
+    // They would follow it into a shop that sells for Buzz.
+    expect(page.getByText(/free sticker/i).elements()).toHaveLength(0);
     expect(page.getByRole('button', { name: /^Place a sticker/ }).elements()).toHaveLength(1);
   });
 

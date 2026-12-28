@@ -7,25 +7,24 @@ import { ModelType } from '~/shared/utils/prisma/enums';
 /**
  * "Can this version generate" needs BOTH halves, and only one module may compose them.
  *
- * `GenerationCoverage.covered` and `isBaseModelGenerationSupported()` answer different questions.
- * Only the database knows licence, scan state, status and POI. Only `basemodel.constants.ts` knows
- * which MODEL TYPES an ecosystem supports — the view's type branch is one flat list applied to
- * every base model, so it reports LORA/LoCon/DoRA/VAE/TextualInversion versions as covered on
- * ecosystems that cannot generate with them. Measured against production 2026-09-08: **736 versions
- * across 33 (baseModel, type) pairs**, led by Wan Video + LORA (337) and Flux.1 D + DoRA (102).
+ * `GenerationCoverage.covered` and `isSupported(baseModel, 'generation', modelType)` answer
+ * different questions. Only the database knows licence, scan state, status and POI. Only the
+ * catalogue knows which MODEL TYPES a base model generates — the view's type branch is one flat
+ * list applied to every base model, so it reports LORA/LoCon/DoRA/VAE/TextualInversion versions as
+ * covered on base models that cannot generate with them (a version on Wan Video + LORA, for one).
  *
  * So the pair is correct and neither half can be dropped. The risk is that it is COMPOSED BY HAND
  * at each call site: it was, at three of them (the models search index twice, and model.service),
  * plus the batch resolver in generation.service. A fourth consumer that reads `covered` alone would
- * offer those 736 a paid model load — charging for a resource search already hides and the
- * orchestrator cannot generate with. That fourth consumer is the one being written now.
+ * offer those versions a paid model load — charging for a resource search already hides and the
+ * orchestrator cannot generate with.
  *
  * Same shape, and the same reason, as `no-divergent-paid-gate-derivation`.
  *
  * WHY A TEXT GUARD. The composition cannot be required by a type: `covered` is a plain boolean off
- * a Prisma select, and nothing stops a caller reading it. What CAN be checked is that the
- * ecosystem-support function has exactly one caller, which is a textual property — the kind a text
- * guard checks well.
+ * a Prisma select, and nothing stops a caller reading it. What CAN be checked is that the model-type
+ * support check has exactly one caller, which is a textual property — the kind a text guard checks
+ * well.
  */
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..');
@@ -33,14 +32,16 @@ const SRC = path.join(REPO_ROOT, 'src');
 const HELPER = '@civitai/shared/generation-eligibility';
 
 /**
- * The constants-side halves of the derivation. Both answer a question the view cannot:
- * which model TYPES an ecosystem generates, and whether it pins the checkpoint to its own
- * versions. Each is read only by `isGenerationEligible`.
+ * The catalogue half of the derivation, read only by `isGenerationEligible`. `isSupported` also
+ * answers questions about a base model alone (training, generating at all, generating a literal
+ * type such as Checkpoint), so this matches only the call that passes 'generation' and then a
+ * VERSION's model type: a variable, not a `ModelType.X` or string literal.
  */
-const GATE_HELPERS = ['isBaseModelGenerationSupported', 'isModelLockedBaseModel'];
+const TYPE_SUPPORT_CALL =
+  /\bisSupported\(\s*[^,;]+,\s*['"]generation['"]\s*,(?!\s*(?:ModelType\.|['"]))/;
 
 /**
- * Files under `src/` allowed to name a `GATE_HELPERS` entry. Empty on purpose: the only legitimate
+ * Files under `src/` allowed to make a `TYPE_SUPPORT_CALL`. Empty on purpose: the only legitimate
  * caller is `isGenerationEligible`, which lives in `packages/civitai-shared`. Adding a line here is
  * the change that must be visible in review.
  */
@@ -70,7 +71,7 @@ function scan() {
     // Tests may call it directly — they are asserting on it, not deriving a gate from it.
     if (rel.includes('__tests__') || /\.test\.tsx?$/.test(rel)) continue;
     const source = fs.readFileSync(file, 'utf8');
-    if (GATE_HELPERS.some((name) => source.includes(name))) directCallers.push(rel);
+    if (TYPE_SUPPORT_CALL.test(source)) directCallers.push(rel);
     if (source.includes(HELPER)) helperImporters.push(rel);
   }
 
@@ -78,11 +79,11 @@ function scan() {
 }
 
 describe('canGenerate is derived in one place', () => {
-  it('nothing under src/ calls the constants-side gate helpers directly', () => {
+  it('nothing under src/ checks model-type generation support directly', () => {
     const { directCallers } = scan();
     expect(
       directCallers.filter((f) => !ALLOWLIST.includes(f)),
-      'Coverage alone is not canGenerate — the ecosystem must also support this model TYPE. Compose ' +
+      'Coverage alone is not canGenerate — the base model must also generate this model TYPE. Compose ' +
         'both through `isGenerationEligible` from @civitai/shared/generation-eligibility instead of ' +
         'pairing them by hand. A consumer that reads `covered` alone over-reports by 736 versions, ' +
         'and for paid model loading that means charging for a load the orchestrator cannot use.'
@@ -95,12 +96,20 @@ describe('canGenerate is derived in one place', () => {
     expect(ALLOWLIST).toEqual([]);
   });
 
+  it('matches the call it guards — a pattern that matches nothing guards nothing', () => {
+    const helperSource = fs.readFileSync(
+      path.join(REPO_ROOT, 'packages/civitai-shared/src/generation-eligibility.ts'),
+      'utf8'
+    );
+    expect(TYPE_SUPPORT_CALL.test(helperSource)).toBe(true);
+  });
+
   it('the helper is actually used — a guard over zero call sites guards nothing', () => {
     const { helperImporters } = scan();
     expect(helperImporters.length).toBeGreaterThan(0);
   });
 
-  it('requires the ecosystem to support the model type, not just coverage', () => {
+  it('requires the base model to generate the model type, not just coverage', () => {
     // Flux.1 D covers DoRA in the view and does not support it for generation — 102 versions.
     expect(
       isGenerationEligible({
@@ -113,7 +122,7 @@ describe('canGenerate is derived in one place', () => {
     ).toBe(false);
   });
 
-  it('is true when coverage and ecosystem support agree', () => {
+  it('is true when coverage and base model support agree', () => {
     expect(
       isGenerationEligible({
         covered: true,
@@ -139,17 +148,17 @@ describe('canGenerate is derived in one place', () => {
 });
 
 /**
- * The second half of the same rule: an ecosystem that pins its checkpoint gets no staged expansion.
+ * The second half of the same rule: a base model that pins its checkpoint gets no staged expansion.
  *
  * `checkpointDef` rewrites a checkpoint id outside the workflow's own list back to the
  * default, on the SERVER parse as well as in the form, so a community checkpoint on one of those
- * ecosystems reaches no handler however it was selected — and the staged rule was offering it as a
+ * base models reaches no handler however it was selected — and the staged rule was offering it as a
  * paid load anyway. Held to the live rule instead, which admits a checkpoint only through
  * `EcosystemCheckpoints`, the auction, or file-less API coverage.
  *
  * A revert shows up as a Qwen community checkpoint reading eligible, not as a count moving.
  */
-describe('a model-locked ecosystem gets no staged expansion', () => {
+describe('a model-locked base model gets no staged expansion', () => {
   const qwenCheckpoint = { baseModel: 'Qwen', modelType: ModelType.Checkpoint, flags: 0 };
 
   it('refuses a checkpoint the staged rule covers and the live rule does not', () => {
@@ -158,13 +167,13 @@ describe('a model-locked ecosystem gets no staged expansion', () => {
     );
   });
 
-  it('keeps one the live rule covers — the ecosystem defaults ride on that column', () => {
+  it('keeps one the live rule covers — the base model defaults ride on that column', () => {
     expect(isGenerationEligible({ ...qwenCheckpoint, covered: true, coveredLive: true })).toBe(
       true
     );
   });
 
-  it('leaves non-checkpoints on the same ecosystem alone — their handlers do pass resource AIRs', () => {
+  it('leaves non-checkpoints on the same base model alone — their handlers do pass resource AIRs', () => {
     expect(
       isGenerationEligible({
         covered: true,
@@ -176,7 +185,7 @@ describe('a model-locked ecosystem gets no staged expansion', () => {
     ).toBe(true);
   });
 
-  it('leaves an unlocked ecosystem alone — this is what the expansion is for', () => {
+  it('leaves an unlocked base model alone — this is what the expansion is for', () => {
     expect(
       isGenerationEligible({
         covered: true,
@@ -198,7 +207,7 @@ describe('a model-locked ecosystem gets no staged expansion', () => {
 });
 
 // The orchestrator refuses a creator's MOSS checkpoint while `mini/[id]` answers canGenerate:false,
-// so re-locking the MOSS ecosystem turns this red.
+// so re-locking MOSS Image turns this red.
 describe('MOSS Image community checkpoints', () => {
   it('admits one under the staged rule', () => {
     expect(

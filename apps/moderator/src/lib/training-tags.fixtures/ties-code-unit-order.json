@@ -1,0 +1,34 @@
+{
+  "description": "ties sort by UTF-16 code unit: an astral character before U+FF41",
+  "input": {
+    "ss_tag_frequency": {
+      "d": {
+        "\uff41": 1,
+        "\ud83d\ude00": 1
+      }
+    }
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "d",
+        "imageCount": null,
+        "tagCount": 2
+      }
+    ],
+    "tags": [
+      {
+        "tag": "\ud83d\ude00",
+        "count": 1
+      },
+      {
+        "tag": "\uff41",
+        "count": 1
+      }
+    ],
+    "distinctTags": 2,
+    "truncated": false
+  }
+}

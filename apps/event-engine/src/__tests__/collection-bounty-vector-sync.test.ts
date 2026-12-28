@@ -1,3 +1,4 @@
+import { csamReportListingSql } from '../../../../packages/civitai-shared/src/csam-report-listing-harness';
 import { describe, expect, test } from 'vitest';
 import { bountyRefFromEvent } from '@/vector-sync/bounties/domain';
 import { getBountyDocs } from '@/vector-sync/bounties/source';
@@ -18,6 +19,7 @@ describe('collection payload, against the real query', () => {
         mode text, read text, availability text, "nsfwLevel" int, "userId" int, "imageId" int);
       CREATE TABLE "CollectionItem" (id int PRIMARY KEY, "collectionId" int, status text);
       CREATE TABLE "CsamReport" (id int PRIMARY KEY, "userId" int, details jsonb, images jsonb);
+${csamReportListingSql()}
       INSERT INTO "CsamReport" VALUES (1, 9, '{}', '[]');
       INSERT INTO "User" VALUES (7, 'someone', NULL, NULL), (8, 'banned', now(), NULL),
         (9, 'held', NULL, NULL);
@@ -80,6 +82,7 @@ describe('bounty payload, against the real query', () => {
       CREATE TABLE "Tag" (id int PRIMARY KEY, name citext);
       CREATE TABLE "TagsOnBounty" ("bountyId" int, "tagId" int);
       CREATE TABLE "CsamReport" (id int PRIMARY KEY, "userId" int, details jsonb, images jsonb);
+${csamReportListingSql()}
       INSERT INTO "CsamReport" VALUES (1, 9, '{}', '[]');
       INSERT INTO "User" VALUES (7, 'someone', NULL, NULL), (8, 'banned', now(), NULL),
         (9, 'held', NULL, NULL);

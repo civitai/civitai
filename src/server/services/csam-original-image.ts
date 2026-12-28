@@ -5,7 +5,7 @@ import { join } from 'path';
 import type { S3Client } from '@aws-sdk/client-s3';
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { getEdgeUrl } from '~/client-utils/edge-url';
-import { isAllowedImageScanUrl } from '~/server/utils/image-scan-url';
+import { isAllowedOriginalReadUrl } from '~/server/utils/image-scan-url';
 import { isEdgeUrlPassthrough } from '~/shared/utils/edge-url-passthrough';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 import { getImageUploadBackend } from '~/utils/s3-utils';
@@ -131,7 +131,7 @@ const declaredLength = (header: string | null) => {
 };
 
 function edgeRefusal(url: string, passthrough: boolean) {
-  if (!isAllowedImageScanUrl(url)) return missing('url not allowed');
+  if (!isAllowedOriginalReadUrl(url)) return missing('url not allowed');
   // A stored key is joined into the edge URL as is: it must stay a plain path. Minted keys hold no %.
   if (!passthrough && /\.\.|%|[?#]/.test(url)) return missing('url not allowed');
 }

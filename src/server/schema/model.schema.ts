@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { samplingModes } from '@civitai/shared/basemodel2/model';
 import { constants } from '~/server/common/constants';
 import { ModelSort } from '~/server/common/enums';
 import type { UnpublishReason } from '~/server/common/moderation-helpers';
@@ -16,6 +17,7 @@ import {
 import { modelVersionUpsertSchema } from '~/server/schema/model-version.schema';
 import { tagSchema } from '~/server/schema/tag.schema';
 import { publishedDateSchema } from '~/shared/utils/published-range';
+import { MAX_MODEL_FEED_TAGS } from '~/shared/utils/model-feed-tags';
 import { getSanitizedStringSchema } from '~/server/schema/utils.schema';
 import {
   AssociationType,
@@ -78,7 +80,8 @@ export const getAllModelsSchema = z.object({
   page: z.preprocess((val) => Number(val), z.number().min(1)).optional(),
   cursor: keysetCursorSchema.optional(),
   query: z.string().optional(),
-  tag: z.string().optional(),
+  /** One tag name, or several that a model must all carry. */
+  tag: z.union([z.string(), z.string().array().max(MAX_MODEL_FEED_TAGS)]).optional(),
   tagname: z.string().optional(),
   user: z.string().optional(),
   username: z
@@ -117,9 +120,9 @@ export const getAllModelsSchema = z.object({
   // The query-string booleans — `favorites` through `archived` below — are booleanString(),
   // never z.coerce.boolean(): /api/v1/models parses this schema against raw req.query, where
   // coerce runs JS Boolean() and makes `=false` true. This does NOT describe the whole object:
-  // `pending`, `disablePoi`, `disableMinor`, `isFeatured`, `poiOnly`, `minorOnly` and the
-  // spread-in `allow*` fields are plain z.boolean() on purpose — they reject a string outright,
-  // so the endpoint 400s rather than returning the wrong set.
+  // `pending`, `disablePoi`, `disableMinor`, `isFeatured`, `poiOnly`, `minorOnly`,
+  // `downloadDisabled` and the spread-in `allow*` fields are plain z.boolean() on purpose — they
+  // reject a string outright, so the endpoint 400s rather than returning the wrong set.
   favorites: booleanString().optional().default(false),
   hidden: booleanString().optional().default(false),
   needsReview: booleanString().optional(),
@@ -138,6 +141,8 @@ export const getAllModelsSchema = z.object({
   ids: commaDelimitedNumberArray().optional(),
   modelVersionIds: commaDelimitedNumberArray().optional(),
   supportsGeneration: booleanString().optional(),
+  /** Models with a published version whose creator allows downloads (usageControl Download). */
+  downloadable: booleanString().optional(),
   fromPlatform: booleanString().optional(),
   followed: booleanString().optional(),
   // Restrict to creators currently on the "new & upcoming" board. Server resolves
@@ -156,6 +161,8 @@ export const getAllModelsSchema = z.object({
   // Mod only:
   poiOnly: z.boolean().optional(),
   minorOnly: z.boolean().optional(),
+  /** Models with a published version whose usageControl is anything but Download. */
+  downloadDisabled: z.boolean().optional(),
 });
 
 /**
@@ -168,11 +175,22 @@ export const getAllModelsInputSchema = getAllModelsSchema.extend({ page: z.never
 export type GetAllModelsInput = z.input<typeof getAllModelsSchema>;
 export type GetAllModelsOutput = z.infer<typeof getAllModelsSchema>;
 
+// The /models landing shelves. `browsingLevel` is required: the shelves are keyed and filtered on it.
+export const modelsLandingShelfSchema = z.object({ browsingLevel: z.number().int().min(1) });
+export type ModelsLandingShelfInput = z.infer<typeof modelsLandingShelfSchema>;
+
+export const recentModelsShelfSchema = modelsLandingShelfSchema.extend({
+  ids: z.array(z.number().int().positive()).max(12),
+});
+export type RecentModelsShelfInput = z.infer<typeof recentModelsShelfSchema>;
+
 /** Query contract for /api/v1/models, which parses it off `req.query` where every value is a string. */
 export const modelsEndpointSchema = getAllModelsSchema
   // Not part of the documented public contract.
   .omit({ publishedFrom: true, publishedTo: true })
   .extend({
+    // The public contract takes one tag.
+    tag: z.string().optional(),
     limit: z.preprocess((val) => Number(val), z.number().min(0).max(100)).default(100),
     nsfw: booleanString().optional(),
     primaryFileOnly: booleanString().optional(),
@@ -230,6 +248,7 @@ export type ModelGallerySettingsSchema = {
   level?: number | undefined;
   hiddenImages?: Record<string, number[]> | undefined;
   pinnedPosts?: Record<string, number[]> | undefined;
+  hiddenPosts?: Record<string, number[]> | undefined;
 };
 
 export type ModelGallerySettingsInput = z.infer<typeof modelGallerySettingsInput>;
@@ -241,6 +260,14 @@ export const modelGallerySettingsInput = z.object({
   pinnedPosts: z
     .record(z.string(), z.number().array().max(constants.modelGallery.maxPinnedPosts))
     .optional(),
+});
+
+export type ToggleGalleryPostHiddenInput = z.infer<typeof toggleGalleryPostHiddenSchema>;
+export const toggleGalleryPostHiddenSchema = z.object({
+  id: z.number().int().positive(),
+  modelVersionId: z.number().int().positive(),
+  postId: z.number().int().positive(),
+  hidden: z.boolean(),
 });
 
 export type ModelUpsertInput = z.infer<typeof modelUpsertSchema>;
@@ -547,6 +574,10 @@ export type ModelMeta = Partial<{
     priorLockedProperties: string[] | null;
     revertedAt?: string;
   };
+  /** The one-off description image backfill linked this model's description images: its level
+   *  before (`priorNsfwLevel`), which a rollback restores while the level has not risen since.
+   *  Written once. Server-owned and hidden from clients. */
+  descriptionImagesBackfill: { at: string; priorNsfwLevel: number };
   /** The listing re-check took the model off civitai.com: its .com cover was cleared, kept here so a
    *  moderator can restore it. `reason` says whether the check flagged the listing or never got a
    *  verdict; `detail` is the check's own reason, for moderators only. A save that sets a .com
@@ -616,7 +647,7 @@ export const setModelsCategorySchema = z.object({
 export type FindResourcesToAssociateSchema = z.infer<typeof findResourcesToAssociateSchema>;
 export const findResourcesToAssociateSchema = z.object({
   query: z.string(),
-  limit: z.number().default(5),
+  limit: z.number().max(100).default(5),
 });
 
 export type GetAssociatedResourcesInput = z.infer<typeof getAssociatedResourcesSchema>;
@@ -729,7 +760,9 @@ export const getResourceSelectSchema = z.object({
   filterTypes: z.enum(ModelType).array().default([]),
   filterBaseModels: z.string().array().default([]),
   filterLoaded: z.boolean().default(false),
+  // Sent by clients from before filterSamplingMode; the same as filterSamplingMode: 'turbo'.
   filterTurbo: z.boolean().default(false),
+  filterSamplingMode: z.enum(samplingModes).optional(),
   tagName: z.string().optional(),
   canGenerate: z.boolean().optional(),
   hidePaid: z.boolean().optional(),

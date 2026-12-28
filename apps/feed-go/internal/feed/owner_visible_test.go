@@ -96,6 +96,8 @@ func TestServerOwnedMetadataKeysMatchNode(t *testing.T) {
 		"src/shared/utils/block-provenance-metadata.ts",
 		"packages/civitai-shared/src/feedback-capture.ts",
 		"packages/civitai-shared/src/account-deletion-grace.ts",
+		"packages/civitai-shared/src/song-csam-hold.ts",
+		"packages/civitai-shared/src/kept-hide-marker.ts",
 	}
 	consts := map[string]string{}
 	arrays := map[string]string{}
@@ -160,20 +162,19 @@ func TestServerOwnedMetadataKeysMatchNode(t *testing.T) {
 	if !strings.Contains(src, "return needsReview === 'appeal' ? needsReview : OWNER_VISIBLE_REVIEW;") {
 		t.Error("ownerVisibleNeedsReview no longer keeps only 'appeal'")
 	}
-	for _, pin := range []string{
-		"export const OWNER_MEDIA_EXEMPT_BLOCKS: readonly string[] = [BlockedReason.AiNotVerified];",
-		"return blockedFor != null && OWNER_MEDIA_EXEMPT_BLOCKS.includes(blockedFor);",
-		"return isOwnerExemptBlock(blockedFor) ? blockedFor : null;",
-	} {
-		if !strings.Contains(src, pin) {
-			t.Errorf("image-blocked.ts no longer reads %q", pin)
-		}
+	if pin := "return isOwnerExemptBlock(blockedFor) ? blockedFor : null;"; !strings.Contains(src, pin) {
+		t.Errorf("image-blocked.ts no longer reads %q", pin)
 	}
-	enums, err := os.ReadFile(root + "src/server/common/enums.ts")
+	shared, err := os.ReadFile(root + "packages/civitai-shared/src/owner-media.ts")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(enums), "AiNotVerified = 'AiNotVerified',") {
-		t.Error("BlockedReason.AiNotVerified is no longer 'AiNotVerified'")
+	for _, pin := range []string{
+		"export const OWNER_MEDIA_EXEMPT_BLOCKS: readonly string[] = ['AiNotVerified'];",
+		"return blockedFor != null && OWNER_MEDIA_EXEMPT_BLOCKS.includes(blockedFor);",
+	} {
+		if !strings.Contains(string(shared), pin) {
+			t.Errorf("owner-media.ts no longer reads %q", pin)
+		}
 	}
 }

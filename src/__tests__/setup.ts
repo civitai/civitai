@@ -119,6 +119,7 @@ function orchestratorClientMock() {
     invalidateResource: vi.fn(),
     handleError: vi.fn(),
     invokeImageUploadStepTemplate: vi.fn(),
+    invokeVideoMetadataStepTemplate: vi.fn(),
     // Misc
     Air: class Air {
       static parse = vi.fn(() => ({ id: '0', version: '0', type: 'model', source: 'civitai' }));

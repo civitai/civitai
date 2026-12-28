@@ -22,6 +22,7 @@ const {
   mockInstallOnModel,
   mockUpdateSettings,
   mockToggleEnabled,
+  mockUninstallFromModel,
   mockIsAppBlocksEnabled,
   mockGetUserBuzzAccounts,
 } = vi.hoisted(() => ({
@@ -32,6 +33,7 @@ const {
   mockInstallOnModel: vi.fn(),
   mockUpdateSettings: vi.fn(async () => undefined),
   mockToggleEnabled: vi.fn(async () => undefined),
+  mockUninstallFromModel: vi.fn(async () => undefined),
   mockIsAppBlocksEnabled: vi.fn(async () => true),
   mockGetUserBuzzAccounts: vi.fn(async () => ({ yellow: 0, blue: 0, green: 0 })),
 }));
@@ -42,7 +44,7 @@ vi.mock('~/server/services/block-registry.service', () => ({
     installOnModel: mockInstallOnModel,
     updateSettings: mockUpdateSettings,
     toggleEnabled: mockToggleEnabled,
-    uninstallFromModel: vi.fn(),
+    uninstallFromModel: mockUninstallFromModel,
     listUserSubscriptions: mockListUserSubscriptions,
     listAvailable: mockListAvailable,
     upsertSubscription: mockUpsertSubscription,
@@ -790,4 +792,102 @@ describe('install and subscription writes while impersonating', () => {
       expect(firstRead()).toHaveBeenCalled();
     }
   );
+});
+
+describe('install settings writes while impersonating', () => {
+  const as = (impersonatedBy?: number) =>
+    blocksRouter.createCaller({ ...authedCtx(100), impersonatedBy } as never);
+  const pinnedInstall = { appBlockId: 'ab_x', slotId: 'model.sidebar_top', targetModelIds: [7] };
+  const mockDbReadSubscriptionFindUnique = dbMock.dbRead.blockUserSubscription.findUnique;
+  const mockDbWriteSubscriptionUpdate = dbMock.dbWrite.blockUserSubscription.update;
+  const mockDbWriteQueryRaw = dbMock.dbWrite.$queryRaw;
+
+  beforeEach(() => {
+    mockDbWriteSubscriptionFindUnique.mockReset();
+    mockDbWriteSubscriptionFindUnique.mockResolvedValue(pinnedInstall as never);
+    mockDbReadSubscriptionFindUnique.mockReset();
+    mockDbReadSubscriptionFindUnique.mockResolvedValue({
+      id: 'sub_1',
+      appBlockId: 'ab_x',
+      userId: 100,
+    } as never);
+    mockDbWriteSubscriptionUpdate.mockReset();
+    mockUninstallFromModel.mockReset();
+    mockDbWriteQueryRaw.mockReset();
+    mockDbWriteQueryRaw.mockResolvedValue([] as never);
+  });
+
+  it.each([
+    {
+      name: 'updateSettings',
+      call: (c: ReturnType<typeof as>) =>
+        c.updateSettings({ blockInstanceId: 'bi_1', settings: { theme: 'dark' } }),
+      firstRead: () => mockDbWriteSubscriptionFindUnique,
+      write: () => mockUpdateSettings,
+    },
+    {
+      name: 'toggleEnabled',
+      call: (c: ReturnType<typeof as>) =>
+        c.toggleEnabled({ blockInstanceId: 'bi_1', enabled: true }),
+      firstRead: () => mockDbWriteSubscriptionFindUnique,
+      write: () => mockToggleEnabled,
+    },
+    {
+      name: 'setSubscriptionPinnedVersion',
+      call: (c: ReturnType<typeof as>) =>
+        c.setSubscriptionPinnedVersion({ subscriptionId: 'sub_1', version: null }),
+      firstRead: () => mockDbReadSubscriptionFindUnique,
+      write: () => mockDbWriteSubscriptionUpdate,
+    },
+    {
+      name: 'uninstallFromModel',
+      call: (c: ReturnType<typeof as>) => c.uninstallFromModel({ blockInstanceId: 'bi_1' }),
+      firstRead: () => mockDbWriteSubscriptionFindUnique,
+      write: () => mockUninstallFromModel,
+    },
+    {
+      name: 'deleteSubscription',
+      call: (c: ReturnType<typeof as>) => c.deleteSubscription({ subscriptionId: 'sub_1' }),
+      firstRead: () => mockDeleteSubscription,
+      write: () => mockDeleteSubscription,
+    },
+    {
+      name: 'revokeStorageImport',
+      call: (c: ReturnType<typeof as>) =>
+        c.revokeStorageImport({ appBlockId: 'ab_x', sourceAppBlockId: 'ab_src' }),
+      firstRead: () => mockDbWriteQueryRaw,
+      write: () => mockDbWriteQueryRaw,
+    },
+  ])(
+    '$name refuses before it reads anything; the own session writes',
+    async ({ call, firstRead, write }) => {
+      await expect(call(as(5))).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: "App settings can't be changed while impersonating",
+      });
+      expect(firstRead()).not.toHaveBeenCalled();
+      expect(write()).not.toHaveBeenCalled();
+
+      await call(as(undefined));
+      expect(write()).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  // The cases above use a moderator caller, who skips the owner check; this pins a plain owner.
+  it('a plain owner is refused while impersonated and updates their own install otherwise', async () => {
+    mockDbWriteModelFindUnique.mockReset();
+    mockDbWriteModelFindUnique.mockResolvedValue({ userId: 100 } as never);
+    const owner = (impersonatedBy?: number) =>
+      blocksRouter.createCaller({ ...authedCtx(100, false), impersonatedBy } as never);
+    const update = (c: ReturnType<typeof owner>) =>
+      c.updateSettings({ blockInstanceId: 'bi_1', settings: { theme: 'dark' } });
+
+    await expect(update(owner(5))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockDbWriteModelFindUnique).not.toHaveBeenCalled();
+    expect(mockUpdateSettings).not.toHaveBeenCalled();
+
+    await expect(update(owner())).resolves.toEqual({ ok: true });
+    expect(mockDbWriteModelFindUnique).toHaveBeenCalledTimes(1);
+    expect(mockUpdateSettings).toHaveBeenCalledTimes(1);
+  });
 });

@@ -1,4 +1,3 @@
-import type { z } from 'zod';
 import { branch, defineGraph } from 'form-graph';
 import {
   soniloDuration,
@@ -8,8 +7,9 @@ import {
   type SoniloOperation,
 } from '~/shared/constants/sonilo.constants';
 import { checkpointDef } from '../checkpoint';
-import { enumDef, sliderDef, textDef } from '../defs';
+import { enumDef, sliderDef } from '../defs';
 import { familyScope, type FamilyExt } from '../shared';
+import { audioPromptDef, coverImageDef, generateCoverDef } from './audio-fields';
 
 type SoniloExt = FamilyExt & { soniloOperation?: SoniloOperation };
 
@@ -27,23 +27,17 @@ const operations = branch('soniloOperation', [
 export const sonilo = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: [{ label: 'V1.1', value: soniloVersionIds['V1.1'] }] },
       defaultModelId: soniloVersionIds['V1.1'],
     })
   )
-  .field('prompt', {
-    ...textDef('prompt', SONILO_MAX_PROMPT_LENGTH),
-    refine: (output: z.ZodString) =>
-      output.refine((v) => v.trim().length > 0, { message: 'Prompt is required' }),
-    meta: {
-      required: true,
-      targetKey: 'prompt',
-      snippets: undefined,
-      triggerWords: [] as string[],
-    },
-  })
+  .field('prompt', audioPromptDef({ maxLength: SONILO_MAX_PROMPT_LENGTH }))
   .field('soniloOperation', enumDef({ options: soniloOperationOptions, default: 'music' }))
+  .field('generateCover', ({ soniloOperation }) =>
+    soniloOperation === 'music' ? generateCoverDef : null
+  )
+  .field('images', (bag) => (bag.soniloOperation === 'music' ? coverImageDef(bag) : null))
   .use(operations);

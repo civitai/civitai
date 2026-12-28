@@ -1,0 +1,96 @@
+{
+  "name": "leaderboard-red",
+  "description": "A Leaderboard block on the red host: domain red. The cached entry predates the sourceId column (no `sourceId` key), so the row's sourceId is appended last; its userId (a clone's) is replaced by the row's in place.",
+  "request": {
+    "host": "red.example.test",
+    "input": "{\"json\":{\"id\":102}}"
+  },
+  "db": {
+    "homeBlock": {
+      "id": 102,
+      "metadata": "{\"title\": \"Leaderboards\", \"withIcon\": true, \"leaderboards\": [{\"id\": \"overall\", \"index\": 0}, {\"id\": \"new-creators\", \"index\": 1, \"moreHref\": \"/models?sort=Newest\"}]}",
+      "type": "Leaderboard",
+      "userId": -1,
+      "sourceId": null
+    }
+  },
+  "redis": {
+    "key": "packed:home-blocks:Leaderboard:102:red",
+    "packed": "3gAFomlkZqR0eXBlq0xlYWRlcmJvYXJkqG1ldGFkYXRh3gAApnVzZXJJZM0H0qxsZWFkZXJib2FyZHOR3gAHomlkp292ZXJhbGyldGl0bGWnT3ZlcmFsbKtkZXNjcmlwdGlvbqxUb3AgY3JlYXRvcnOyc2NvcmluZ0Rlc2NyaXB0aW9u1AAApWluZGV4AKdyZXN1bHRzkt4ABahwb3NpdGlvbgGlc2NvcmXLQJNKAAAAAACnbWV0cmljc5HeAAKkdHlwZaVsaWtlc6V2YWx1ZQqpY3JlYXRlZEF01v9rDg4ApHVzZXLeAAeiaWTNA+modXNlcm5hbWWlYWxwaGGpZGVsZXRlZEF0wKVpbWFnZcCucHJvZmlsZVBpY3R1cmXUAACpY29zbWV0aWNzkKljcmVhdGVkQXTX/7wcvQBl4Hnw3gAFqHBvc2l0aW9uAqVzY29yZWOnbWV0cmljc5CpY3JlYXRlZEF01v9rDg4ApHVzZXLeAAaiaWTNA+uodXNlcm5hbWWlZ2FtbWGpZGVsZXRlZEF0wKVpbWFnZdkkMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzrnByb2ZpbGVQaWN0dXJl1AAAqWNvc21ldGljc5CobW9yZUhyZWbUAAA=",
+    "value": {
+      "id": 102,
+      "type": "Leaderboard",
+      "metadata": {},
+      "userId": 2002,
+      "leaderboards": [
+        {
+          "id": "overall",
+          "title": "Overall",
+          "description": "Top creators",
+          "scoringDescription": {
+            "$undefined": true
+          },
+          "index": 0,
+          "results": [
+            {
+              "position": 1,
+              "score": 1234.5,
+              "metrics": [
+                {
+                  "type": "likes",
+                  "value": 10
+                }
+              ],
+              "createdAt": {
+                "$date": "2026-12-01T00:00:00.000Z"
+              },
+              "user": {
+                "id": 1001,
+                "username": "alpha",
+                "deletedAt": null,
+                "image": null,
+                "profilePicture": {
+                  "$undefined": true
+                },
+                "cosmetics": [],
+                "createdAt": {
+                  "$date": "2024-02-29T12:34:56.789Z"
+                }
+              }
+            },
+            {
+              "position": 2,
+              "score": 99,
+              "metrics": [],
+              "createdAt": {
+                "$date": "2026-12-01T00:00:00.000Z"
+              },
+              "user": {
+                "id": 1003,
+                "username": "gamma",
+                "deletedAt": null,
+                "image": "00000000-0000-4000-8000-000000000003",
+                "profilePicture": {
+                  "$undefined": true
+                },
+                "cosmetics": []
+              }
+            }
+          ],
+          "moreHref": {
+            "$undefined": true
+          }
+        }
+      ]
+    }
+  },
+  "expect": {
+    "status": 200,
+    "headers": {
+      "cache-control": "public, max-age=60, s-maxage=60, stale-while-revalidate=30",
+      "content-type": "application/json",
+      "vary": "trpc-accept, accept"
+    },
+    "body": "{\"result\":{\"data\":{\"json\":{\"id\":102,\"type\":\"Leaderboard\",\"metadata\":{\"title\":\"Leaderboards\",\"withIcon\":true,\"leaderboards\":[{\"id\":\"overall\",\"index\":0},{\"id\":\"new-creators\",\"index\":1,\"moreHref\":\"/models?sort=Newest\"}]},\"userId\":-1,\"leaderboards\":[{\"id\":\"overall\",\"title\":\"Overall\",\"description\":\"Top creators\",\"scoringDescription\":null,\"index\":0,\"results\":[{\"position\":1,\"score\":1234.5,\"metrics\":[{\"type\":\"likes\",\"value\":10}],\"createdAt\":\"2026-12-01T00:00:00.000Z\",\"user\":{\"id\":1001,\"username\":\"alpha\",\"deletedAt\":null,\"image\":null,\"profilePicture\":null,\"cosmetics\":[],\"createdAt\":\"2024-02-29T12:34:56.789Z\"}},{\"position\":2,\"score\":99,\"metrics\":[],\"createdAt\":\"2026-12-01T00:00:00.000Z\",\"user\":{\"id\":1003,\"username\":\"gamma\",\"deletedAt\":null,\"image\":\"00000000-0000-4000-8000-000000000003\",\"profilePicture\":null,\"cosmetics\":[]}}],\"moreHref\":null}],\"sourceId\":null},\"meta\":{\"values\":{\"leaderboards.0.scoringDescription\":[\"undefined\"],\"leaderboards.0.results.0.createdAt\":[\"Date\"],\"leaderboards.0.results.0.user.profilePicture\":[\"undefined\"],\"leaderboards.0.results.0.user.createdAt\":[\"Date\"],\"leaderboards.0.results.1.createdAt\":[\"Date\"],\"leaderboards.0.results.1.user.profilePicture\":[\"undefined\"],\"leaderboards.0.moreHref\":[\"undefined\"]},\"v\":1}}}}"
+  }
+}

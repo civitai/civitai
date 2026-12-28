@@ -1,6 +1,8 @@
 import type { FC, Ref } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useComputedColorScheme } from '@mantine/core';
+import { Anchor, Text, useComputedColorScheme } from '@mantine/core';
+import { IconShieldOff } from '@tabler/icons-react';
+import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { useRouter } from 'next/router';
 import { env } from '~/env/client';
 import { trainingStudioUrl } from '~/utils/training-studio-url';
@@ -12,9 +14,11 @@ import { seedRawAirResource } from '~/components/form-graph/generation/raw-air-s
 import { checkStudioModelLive } from '~/components/Training/studio-model-live';
 import { getModelUrl } from '~/utils/string-helpers';
 import { studioPublishUrl } from '~/components/Training/studio-publish-url';
+import { studioMembershipOffer } from '~/components/Training/studio-membership-offer';
+import { usePaymentProvider } from '~/components/Payments/usePaymentProvider';
+import { useTrackEvent } from '~/components/TrackView/track.utils';
 import { checkStudioTriggerWord } from '~/components/Training/studio-trigger-word-check';
 import { SUPPORT_LINKS } from '~/components/Support/support.constants';
-import { SwitchToClassicTrainerAlert } from '~/components/Training/TrainingStudioSwitch';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import {
@@ -23,8 +27,8 @@ import {
   paidMemberHostFlag,
 } from '~/utils/training';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import { baseModels } from '~/shared/constants/basemodel.constants';
-import { getAirEcosystem, stringifyAIR } from '~/shared/utils/air';
+import { getBaseModelsByAir, getBaseModelsByTrainingAir } from '@civitai/shared/basemodel2';
+import { stringifyAIR } from '~/shared/utils/air';
 import { ModelType } from '~/shared/utils/prisma/enums';
 import { generationGraphPanel } from '~/store/generation-graph.store';
 import { trpc } from '~/utils/trpc';
@@ -88,6 +92,7 @@ function TrainingStudioEmbed({
   const orchestratorEndpoint = env.NEXT_PUBLIC_ORCHESTRATOR_ENDPOINT;
   const ref = useRef<HTMLElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const [scriptBlocked, setScriptBlocked] = useState(false);
   const [elReady, setElReady] = useState(false);
   const router = useRouter();
   const routerRef = useRef(router);
@@ -110,6 +115,21 @@ function TrainingStudioEmbed({
   const currentUser = useCurrentUser();
   const canGenerateUnpublished = canGenerateWithEpochs(currentUser);
   const isPaidMember = paidMemberHostFlag(currentUser);
+  const paymentProvider = usePaymentProvider();
+  const { trackAction } = useTrackEvent();
+  // Read at call time, so the host effect needn't re-run (and re-set el.host) when these change.
+  const membershipOfferRef = useRef<() => ReturnType<typeof studioMembershipOffer>>();
+  membershipOfferRef.current = () =>
+    studioMembershipOffer({
+      userId: currentUser?.id,
+      isPaidMember,
+      features,
+      // Same query keys as useExperiment and InlineMembershipUpsell, so these hit the cache after first load.
+      fetchAssignments: () =>
+        utilsRef.current.experiments.getAssignments.fetch(undefined, { staleTime: Infinity }),
+      fetchPlans: () => utilsRef.current.subscriptions.getPlans.fetch({ paymentProvider }),
+      trackAction,
+    });
   const enabledModelFlagsKey = enabledStudioModelFlags(features).join(',');
   const enabledModelFlags = useMemo(
     () => enabledModelFlagsKey.split(',').filter(Boolean),
@@ -147,7 +167,7 @@ function TrainingStudioEmbed({
       script.onerror = () => {
         // A failed tag would satisfy the reuse lookup forever; drop it so a later mount retries.
         script.remove();
-        setError('The Training Studio is unavailable right now.');
+        setScriptBlocked(true);
       };
       document.head.appendChild(script);
     }
@@ -209,6 +229,7 @@ function TrainingStudioEmbed({
             return null;
           }
         },
+        getMembershipOffer: () => membershipOfferRef.current?.() ?? Promise.resolve(null),
         // pricingUrl relative on purpose: the element treats it as an in-host same-tab navigation.
         config: {
           orchestratorEndpoint,
@@ -252,10 +273,15 @@ function TrainingStudioEmbed({
         // shape the studio's paste input takes). Resolves null on cancel.
         pickModel: (req: { ecosystem?: string }) =>
           new Promise<{ air: string; name?: string } | null>((resolve) => {
-            // Pre-filter to the run's ecosystem where the AIR-ecosystem mapping knows it; an
-            // ecosystem we can't map (empty result) shows all checkpoints instead.
+            // Pre-filter to the base models the run's ecosystem name trains under or is the AIR
+            // of; a name matching none shows all checkpoints instead.
             const ecosystemBaseModels = req.ecosystem
-              ? baseModels.filter((bm) => getAirEcosystem(bm) === req.ecosystem)
+              ? [
+                  ...new Set([
+                    ...getBaseModelsByTrainingAir(req.ecosystem),
+                    ...getBaseModelsByAir(req.ecosystem),
+                  ]),
+                ]
               : [];
             let settled = false;
             openResourceSelectModal({
@@ -329,16 +355,57 @@ function TrainingStudioEmbed({
     ref.current?.classList.toggle('light', colorScheme === 'light');
   }, [elReady, colorScheme]);
 
-  const pastRunsUrl = currentUser?.username
-    ? `/user/${currentUser.username}/models?section=training`
-    : undefined;
-  const classicTrainerUrl = isNew || !pastRunsUrl ? '/models/train' : pastRunsUrl;
+  return (
+    // The Studio's mobile sticky bar clears this inset: the footer bar while it shows, plus the
+    // footer's floating help/scroll-to-top cluster (a 36px button and its 8px margin), which
+    // stays at the viewport bottom even after the bar slides out on scroll. The cluster's
+    // `no-scroll` variant (`mb-3`) doesn't apply: this page uses the scrollable layout.
+    <div className="mx-auto max-w-[1100px] p-4 [--training-studio-bottom-inset:calc(var(--app-footer-offset,0px)+2.75rem)] sm:p-6">
+      {scriptBlocked ? (
+        <StudioScriptBlockedNotice studioUrl={studioUrl} />
+      ) : error ? (
+        <p>{error}</p>
+      ) : (
+        <StudioTag ref={ref} />
+      )}
+    </div>
+  );
+}
+
+// The script's onerror can't tell an outage from a blocked request, and testers read a bare
+// "unavailable" as an outage when an ad or content blocker had dropped the studio script.
+function StudioScriptBlockedNotice({ studioUrl }: { studioUrl: string }) {
+  const studio = new URL(studioUrl, window.location.href);
+  const siteHost = window.location.hostname;
+  // Previews serve the element same-origin (studioUrl is relative): no other host to name or open.
+  const crossOrigin = studio.origin !== window.location.origin;
 
   return (
-    <div className="mx-auto max-w-[1100px] p-4 sm:p-6">
-      <SwitchToClassicTrainerAlert destination={classicTrainerUrl} pastRunsUrl={pastRunsUrl} />
-      {error ? <p>{error}</p> : <StudioTag ref={ref} />}
-    </div>
+    <AlertWithIcon
+      icon={<IconShieldOff size={16} />}
+      iconColor="yellow"
+      color="yellow"
+      size="sm"
+      title="The Training Studio could not load"
+    >
+      {crossOrigin ? (
+        <Text size="sm">
+          An ad blocker or content blocker may be blocking it, since it loads from {studio.host}.
+          Allow {siteHost} in your blocker and reload the page, or{' '}
+          <Anchor href={studio.origin} size="sm">
+            open {studio.host} directly
+          </Anchor>
+          . If nothing is blocking it, the studio may be unavailable right now; please try again
+          later.
+        </Text>
+      ) : (
+        <Text size="sm">
+          An ad blocker or content blocker may be blocking it. Allow {siteHost} in your blocker and
+          reload the page. If nothing is blocking it, the studio may be unavailable right now;
+          please try again later.
+        </Text>
+      )}
+    </AlertWithIcon>
   );
 }
 

@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { ImageSort } from '~/server/common/enums';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 import { jumpToMonthParam } from '~/shared/utils/jump-to-month';
 import { MediaType, MetricTimeframe, ReviewReactions } from '~/shared/utils/prisma/enums';
 import { postgresSlugify } from '~/utils/string-helpers';
@@ -8,7 +8,8 @@ import { booleanString, numericString, numericStringArray } from '~/utils/zod-he
 
 // React-free so a server module can read a page's query exactly as the page does.
 
-const imageSections = ['images', 'reactions'] as const;
+// The owner's own media is named after its tab; anything but `reactions` shows it.
+const imageSections = ['images', 'videos', 'songs', 'reactions'] as const;
 export type ImageSections = (typeof imageSections)[number];
 
 // output is input to getInfiniteImagesSchema
@@ -16,7 +17,7 @@ export type ImagesQueryParamSchema = z.infer<typeof imagesQueryParamSchema>;
 export const imagesQueryParamSchema = z
   .object({
     baseModels: z
-      .union([z.enum(baseModels).array(), z.enum(baseModels)])
+      .union([z.enum(baseModelKeys).array(), z.enum(baseModelKeys)])
       .transform((val) => (Array.isArray(val) ? val : [val]))
       .optional(),
     collectionId: numericString(),

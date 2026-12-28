@@ -12,14 +12,14 @@ afterEach(() => {
 });
 
 describe('apprenticeDeps.settings', () => {
-  it('reads KNIGHTS_APPRENTICE_SMITES from the environment on every call when nothing is saved', async () => {
-    expect((await apprenticeDeps.settings?.())?.smites).toBe(true);
+  it('ignores KNIGHTS_APPRENTICE_SMITES', async () => {
     process.env.KNIGHTS_APPRENTICE_SMITES = 'off';
-    expect((await apprenticeDeps.settings?.())?.smites).toBe(false);
+    expect((await apprenticeDeps.settings?.())?.smites).toBe(true);
   });
 
-  it('follows the switch saved on the moderator page over the environment', async () => {
-    process.env.KNIGHTS_APPRENTICE_SMITES = 'off';
+  it('follows the switch saved on the moderator page on every call', async () => {
+    stored.current = { apprenticeSmites: false };
+    expect((await apprenticeDeps.settings?.())?.smites).toBe(false);
     stored.current = { apprenticeSmites: true };
     expect((await apprenticeDeps.settings?.())?.smites).toBe(true);
   });

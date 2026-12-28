@@ -1,18 +1,23 @@
 import {
+  Accordion,
   Alert,
   Anchor,
   Badge,
+  Box,
   Button,
   Card,
+  Combobox,
   Group,
   Loader,
-  Select,
+  ScrollArea,
+  SegmentedControl,
   SimpleGrid,
   Stack,
   Switch,
   Table,
   Text,
-  Title,
+  UnstyledButton,
+  useCombobox,
   VisuallyHidden,
 } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
@@ -27,8 +32,8 @@ import {
   PointElement,
   Tooltip as ChartTooltip,
 } from 'chart.js';
-import { IconInfoCircle } from '@tabler/icons-react';
-import { useMemo, useRef, useState } from 'react';
+import { IconCheck, IconInfoCircle } from '@tabler/icons-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Line } from 'react-chartjs-2';
 import { useComputedColorScheme, useMantineTheme } from '@mantine/core';
 import dayjs from '~/shared/utils/dayjs';
@@ -37,6 +42,9 @@ import {
   endpointBucketLabel,
   scopeBucketLabel,
 } from '~/components/AppBlocks/analytics-bucket-labels';
+import { BuzzAmount } from '~/components/AppBlocks/BuzzAmount';
+import { AppIdentity } from '~/components/Apps/AppRowCard';
+import type { AppLiveStatus } from '~/shared/utils/app-display';
 import { trpc } from '~/utils/trpc';
 import type { CustomEventPropertyBreakdown } from '~/server/services/blocks/app-custom-events.service';
 
@@ -99,6 +107,12 @@ type AnalyticsData = {
     uniqueViewers: number;
     anonCount: number;
     unavailable?: boolean;
+    /**
+     * Loads per bucket — present only because the panel asks for it (`withLoadsSeries`), and
+     * absent again when that read failed or an older API process ignored the input. Absent
+     * renders as "not measured", never as an empty (zero) chart.
+     */
+    series?: TimePoint[];
   };
 };
 
@@ -108,6 +122,10 @@ type MyApp = {
   id: string;
   appName: string | null;
   blockId: string;
+  /** `getMyApps` resolves it with `dashboardAppName` (shared with the revenue cards). */
+  displayName: string;
+  iconUrl?: string | null;
+  liveStatus?: AppLiveStatus;
 };
 
 function MetricCard({
@@ -115,29 +133,31 @@ function MetricCard({
   value,
   sub,
   tooltip,
+  testId,
 }: {
   label: string;
   value: string;
-  sub?: string;
+  sub?: ReactNode;
   tooltip?: string;
+  testId?: string;
 }) {
   return (
-    <Card padding="md" radius="md" withBorder>
-      <Group gap="xs">
+    <Card padding="md" radius="md" withBorder data-testid={testId}>
+      <Group gap="xs" wrap="nowrap">
         <Text size="xs" c="dimmed" fw={600} tt="uppercase">
           {label}
         </Text>
         {tooltip && (
           <Tooltip label={tooltip} position="top" multiline maw={280}>
-            <IconInfoCircle size={14} />
+            <IconInfoCircle size={14} style={{ opacity: 0.7 }} />
           </Tooltip>
         )}
       </Group>
-      <Title order={3} mt={4}>
+      <Text fz={26} fw={700} lh={1.2} mt={4}>
         {value}
-      </Title>
+      </Text>
       {sub && (
-        <Text size="xs" c="dimmed">
+        <Text size="xs" c="dimmed" component="div">
           {sub}
         </Text>
       )}
@@ -148,9 +168,11 @@ function MetricCard({
 function MiniLineChart({
   points,
   granularity,
+  className = 'h-16 w-full',
 }: {
   points: TimePoint[];
   granularity: 'day' | 'week';
+  className?: string;
 }) {
   const theme = useMantineTheme();
   const colorScheme = useComputedColorScheme('dark');
@@ -210,7 +232,7 @@ function MiniLineChart({
   }
 
   return (
-    <div className="h-16 w-full">
+    <div className={className}>
       <Line data={data} options={options} />
     </div>
   );
@@ -318,10 +340,12 @@ function CustomEventsCard({ appBlockId }: { appBlockId: string | null }) {
   };
 
   return (
-    <Card padding="md" radius="md" withBorder>
+    <Stack gap={0} data-testid="analytics-custom-events">
       <Group justify="space-between" align="flex-start" gap="xs">
         <Group gap="xs">
-          <Title order={5}>Custom events</Title>
+          <Text size="sm" c="dimmed">
+            Tracked with useBlockAnalytics()
+          </Text>
           <Tooltip
             label="Events your app sends with useBlockAnalytics().track(), for the event names and properties its approved manifest declares."
             position="top"
@@ -336,7 +360,7 @@ function CustomEventsCard({ appBlockId }: { appBlockId: string | null }) {
           <Switch
             size="sm"
             label="Include team activity"
-            description="Events sent while the app owner or an accepted collaborator was signed in."
+            description="Owner and collaborator events"
             checked={includeOwner}
             onChange={(e) => setIncludeOwner(e.currentTarget.checked)}
             maw={340}
@@ -346,7 +370,7 @@ function CustomEventsCard({ appBlockId }: { appBlockId: string | null }) {
 
       {!appSelected ? (
         <Text c="dimmed" size="sm" mt="sm">
-          Choose an app to see its custom events.
+          Pick an app to see its events.
         </Text>
       ) : isLoading ? (
         <Group justify="center" py="sm">
@@ -355,8 +379,7 @@ function CustomEventsCard({ appBlockId }: { appBlockId: string | null }) {
       ) : !measured ? (
         <Stack gap="xs" mt="sm" align="flex-start">
           <Text c="dimmed" size="sm">
-            Couldn&apos;t load custom events right now. This is not a report of zero events; the
-            other metrics on this page are unaffected.
+            Couldn&apos;t load custom events — this is not a report of zero events.
           </Text>
           {selectedEvent && (
             <Button variant="subtle" size="compact-sm" onClick={() => setSelectedEvent(null)}>
@@ -374,24 +397,19 @@ function CustomEventsCard({ appBlockId }: { appBlockId: string | null }) {
           {measured.undeclaredDrops > 0 && (
             <Alert variant="light" color="yellow" icon={<IconInfoCircle size={16} />}>
               <Text size="sm">
-                {measured.undeclaredDrops.toLocaleString()}{' '}
                 {measured.undeclaredDrops === 1
-                  ? 'event was sent in this range with a name'
-                  : 'events were sent in this range with names'}{' '}
-                your approved manifest doesn&apos;t declare, so{' '}
-                {measured.undeclaredDrops === 1 ? 'it was' : 'they were'} not recorded by name.
-                Declare an event in your manifest and resubmit to see it here.
+                  ? '1 event with an undeclared name was not recorded — declare it in your manifest.'
+                  : `${measured.undeclaredDrops.toLocaleString()} events with undeclared names were not recorded — declare them in your manifest.`}
               </Text>
             </Alert>
           )}
 
           {measured.declared.length === 0 ? (
             <Text size="sm">
-              This app doesn&apos;t declare any custom events.{' '}
+              No custom events declared.{' '}
               <Anchor href={MANIFEST_DOCS_URL} target="_blank" rel="noopener noreferrer">
                 Declare events in your manifest
-              </Anchor>{' '}
-              to see what people do inside your app.
+              </Anchor>
             </Text>
           ) : (
             <>
@@ -479,79 +497,354 @@ function CustomEventsCard({ appBlockId }: { appBlockId: string | null }) {
                     )
                   ) : (
                     <Text c="dimmed" size="sm">
-                      Select an event to see it over time and its property breakdown.
+                      Select an event for its trend and properties.
                     </Text>
                   )}
                 </div>
               </SimpleGrid>
 
-              <Text c="dimmed" size="xs">
-                Counts are lower bounds: apps stop sending events after a per-page limit, and those
-                events are never recorded. Signed-in viewers counts each signed-in person once;
-                signed-out activity is counted as events only.
-              </Text>
+              <Group gap={4}>
+                <Text c="dimmed" size="xs">
+                  Counts are lower bounds.
+                </Text>
+                <Tooltip
+                  label="Apps stop sending events after a per-page limit, and those events are never recorded. Signed-in viewers counts each signed-in person once; signed-out activity is counted as events only."
+                  position="top"
+                  multiline
+                  maw={280}
+                >
+                  <IconInfoCircle size={12} style={{ opacity: 0.7 }} />
+                </Tooltip>
+              </Group>
             </>
           )}
         </Stack>
       )}
-    </Card>
+    </Stack>
+  );
+}
+
+type ChartMetric = 'installs' | 'runs' | 'loads';
+
+const CHART_METRICS: Array<{ value: ChartMetric; label: string }> = [
+  { value: 'installs', label: 'Installs' },
+  { value: 'runs', label: 'Runs' },
+  { value: 'loads', label: 'Loads' },
+];
+
+const ALL_APPS_OPTION = '__all__';
+const ALL_APPS_LABEL = 'All apps';
+
+type PickerRow = {
+  /** `ALL_APPS_OPTION` for "All apps", else the app's block id. */
+  value: string;
+  name: string;
+  iconUrl?: string | null;
+  status?: AppLiveStatus;
+  testId: string;
+};
+
+/**
+ * The app picker: ONE compact trigger showing the selection (icon, name, badge — or "All
+ * apps"), opening a searchable list of the same rows. A grid of one card per app pushed the
+ * figures off-screen for an author with dozens of apps; this keeps the picker one row tall
+ * whatever the app count, so the tiles sit directly under it.
+ *
+ * "All apps" is the reset option, so it stays first in the list whatever the search; the
+ * search filters only the apps, by display name, case-insensitively.
+ */
+function AppPicker({
+  apps,
+  value,
+  onChange,
+}: {
+  apps: MyApp[];
+  value: string | null;
+  onChange: (appBlockId: string | null) => void;
+}) {
+  const [search, setSearch] = useState('');
+  const combobox = useCombobox({
+    onDropdownOpen: () => combobox.focusSearchInput(),
+    onDropdownClose: () => {
+      combobox.resetSelectedOption();
+      combobox.focusTarget();
+      setSearch('');
+    },
+  });
+
+  const rows = useMemo<PickerRow[]>(
+    () => [
+      { value: ALL_APPS_OPTION, name: ALL_APPS_LABEL, testId: 'analytics-pick-all' },
+      ...apps.map((a) => ({
+        value: a.id,
+        // Required since #12547, but the API deploys separately: a rollback below it must
+        // not crash the panel (the filter lower-cases the name).
+        name: a.displayName ?? a.appName ?? a.id,
+        iconUrl: a.iconUrl,
+        status: a.liveStatus,
+        testId: `analytics-pick-${a.id}`,
+      })),
+    ],
+    [apps]
+  );
+  const query = search.trim().toLowerCase();
+  const shown = query
+    ? [rows[0], ...rows.slice(1).filter((r) => r.name.toLowerCase().includes(query))]
+    : rows;
+  const current = rows.find((r) => r.value === (value ?? ALL_APPS_OPTION)) ?? rows[0];
+
+  // 🔴 Mantine OWNS `aria-selected` on the options: it marks the keyboard-highlighted row and
+  // strips it from the previous one, and only its own key handler updates the search's
+  // `aria-activedescendant`. So the current app is marked with `active` + a check, never with
+  // `aria-selected`, and typing does not highlight programmatically (the store's
+  // `selectOption` would mark a row with no active descendant). Instead, Enter with nothing
+  // highlighted picks the first matching app.
+  const firstMatch = query ? shown[1] : undefined;
+
+  return (
+    <Box data-testid="analytics-app-picker" w="100%" maw={480}>
+      <Combobox
+        store={combobox}
+        width="target"
+        position="bottom-start"
+        // The list is exactly as wide as the trigger. Mantine's default 5px shift padding would
+        // push it 5px past the right edge when the trigger spans a phone screen (measured at
+        // 360px: 5–365), so shift with no padding.
+        middlewares={{ flip: true, shift: { padding: 0 } }}
+        // Combobox keeps its list mounted (hidden) by default: one row and one icon request per
+        // app on every page view, for a list most visits never open.
+        keepMounted={false}
+        onOptionSubmit={(v) => {
+          onChange(v === ALL_APPS_OPTION ? null : v);
+          combobox.closeDropdown();
+        }}
+      >
+        <Combobox.Target targetType="button">
+          <UnstyledButton
+            onClick={() => combobox.toggleDropdown()}
+            aria-label={`App: ${current.name}`}
+            data-testid="analytics-picker-trigger"
+            w="100%"
+            p="xs"
+            className="hover:bg-gray-0 dark:hover:bg-dark-5"
+            style={{
+              border: '1px solid var(--mantine-color-default-border)',
+              borderRadius: 'var(--mantine-radius-md)',
+              backgroundColor: 'var(--mantine-color-body)',
+            }}
+          >
+            <Group gap="xs" wrap="nowrap" justify="space-between">
+              <AppIdentity
+                name={current.name}
+                iconUrl={current.iconUrl}
+                status={current.status}
+                testId="analytics-picker-current"
+                iconSize={32}
+              />
+              <Combobox.Chevron />
+            </Group>
+          </UnstyledButton>
+        </Combobox.Target>
+
+        <Combobox.Dropdown data-testid="analytics-picker-dropdown">
+          <Combobox.Search
+            value={search}
+            onChange={(e) => {
+              setSearch(e.currentTarget.value);
+              // The highlighted index points into the previous filter's list.
+              combobox.resetSelectedOption();
+            }}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' || combobox.getSelectedOptionIndex() !== -1) return;
+              if (!firstMatch) return;
+              e.preventDefault();
+              onChange(firstMatch.value);
+              combobox.closeDropdown();
+            }}
+            placeholder="Search apps"
+            aria-label="Search apps"
+          />
+          <Combobox.Options aria-label="Apps">
+            <ScrollArea.Autosize mah={360} type="scroll">
+              {shown.map((r) => (
+                <Combobox.Option
+                  key={r.value}
+                  value={r.value}
+                  active={r.value === current.value}
+                  data-testid={r.testId}
+                >
+                  <Group gap="xs" wrap="nowrap" justify="space-between">
+                    <AppIdentity
+                      name={r.name}
+                      iconUrl={r.iconUrl}
+                      status={r.status}
+                      testId={r.testId}
+                      iconSize={28}
+                    />
+                    {r.value === current.value && (
+                      <>
+                        <IconCheck
+                          size={16}
+                          aria-hidden
+                          style={{ flexShrink: 0 }}
+                          data-testid={`${r.testId}-current`}
+                        />
+                        <VisuallyHidden>(current)</VisuallyHidden>
+                      </>
+                    )}
+                  </Group>
+                </Combobox.Option>
+              ))}
+              {query && shown.length === 1 && <Combobox.Empty>No apps match</Combobox.Empty>}
+            </ScrollArea.Autosize>
+          </Combobox.Options>
+        </Combobox.Dropdown>
+      </Combobox>
+    </Box>
   );
 }
 
 /**
+ * The one chart, with a metric switch. Each metric keeps its own "not a zero" rule:
+ *   - installs on a page app is NOT APPLICABLE (no install row can exist);
+ *   - loads come from the impression store, which can be unreadable — or the series can be
+ *     absent from an older API process — and either way that is "not measured", never an
+ *     empty chart that reads as "nobody loaded it".
+ */
+function OverTimeChart({ analytics }: { analytics: AnalyticsData }) {
+  const [metric, setMetric] = useState<ChartMetric>('runs');
+  const granularity = analytics.range.granularity;
+  let body: ReactNode;
+  if (metric === 'installs' && analytics.installs.notApplicable) {
+    body = (
+      <Text c="dimmed" size="sm" py="lg" ta="center" data-testid="analytics-chart-not-applicable">
+        Not applicable — page apps are not installed.
+      </Text>
+    );
+  } else if (
+    metric === 'loads' &&
+    (!analytics.views || analytics.views.unavailable || !analytics.views.series)
+  ) {
+    body = (
+      <Text c="dimmed" size="sm" py="lg" ta="center" data-testid="analytics-chart-unmeasured">
+        Loads over time could not be measured right now.
+      </Text>
+    );
+  } else {
+    const points =
+      metric === 'installs'
+        ? analytics.installs.series
+        : metric === 'runs'
+        ? analytics.runs.series
+        : analytics.views?.series ?? [];
+    body = <MiniLineChart points={points} granularity={granularity} className="h-40 w-full" />;
+  }
+  return (
+    <Card padding="md" radius="md" withBorder data-testid="analytics-chart">
+      <Group justify="space-between" align="center" gap="xs" mb="xs">
+        <Text fw={600} size="sm">
+          Over time
+        </Text>
+        <SegmentedControl
+          size="xs"
+          value={metric}
+          onChange={(v) => setMetric(v as ChartMetric)}
+          data={CHART_METRICS}
+          aria-label="Chart metric"
+          data-testid="analytics-metric-switch"
+        />
+      </Group>
+      {body}
+    </Card>
+  );
+}
+
+function TopList({
+  rows,
+  label,
+  testId,
+}: {
+  rows: Array<{ key: string; label: string; count: number }>;
+  label: string;
+  testId: string;
+}) {
+  if (rows.length === 0) {
+    return (
+      <Text c="dimmed" size="sm" data-testid={`${testId}-empty`}>
+        No scoped API calls in this range.
+      </Text>
+    );
+  }
+  return (
+    <Table data-testid={testId} aria-label={label}>
+      <Table.Tbody>
+        {rows.map((r) => (
+          <Table.Tr key={r.key}>
+            <Table.Td>
+              <Text size="sm" lineClamp={1}>
+                {r.label}
+              </Text>
+            </Table.Td>
+            <Table.Td ta="right">{r.count.toLocaleString()}</Table.Td>
+          </Table.Tr>
+        ))}
+      </Table.Tbody>
+    </Table>
+  );
+}
+
+const ENGAGEMENT_COVERAGE_TOOLTIP =
+  'Counted from authenticated, scope-gated API calls only, so an app with no scoped API surface shows none here. The App loads figure is measured on every load, including signed-out visitors.';
+
+/**
  * @param scopedAppBlockId When supplied, the panel is locked to a single app
  *   (the per-app picker is hidden) — used when the panel is opened in a modal
- *   from a specific app's row on /apps/my-submissions. When omitted the panel
- *   shows the "All my apps" picker (the /apps/revenue dashboard usage).
+ *   from a specific app's row. When omitted the panel shows the app picker
+ *   (the /apps/revenue dashboard usage).
  */
 export function AppAnalyticsPanel({ scopedAppBlockId }: { scopedAppBlockId?: string } = {}) {
   const scoped = scopedAppBlockId != null;
-  const { data: appsRaw, isLoading: appsLoading } = trpc.blocks.getMyApps.useQuery(undefined, {
+  const { data: appsRaw } = trpc.blocks.getMyApps.useQuery(undefined, {
     // No need to load the picker list when we're locked to one app.
     enabled: !scoped,
   });
-  const apps = (appsRaw as MyApp[] | undefined) ?? [];
+  const apps = useMemo(() => (appsRaw as MyApp[] | undefined) ?? [], [appsRaw]);
   const [pickedAppBlockId, setPickedAppBlockId] = useState<string | null>(null);
+  const [openDetails, setOpenDetails] = useState<string[]>([]);
   const appBlockId = scoped ? scopedAppBlockId : pickedAppBlockId;
+  // A picked app that drops out of a refetch (removed, transferred away, seat revoked) resets
+  // the picker to "All apps", so the trigger's label and the query never disagree. Only once
+  // the list has loaded: an undefined list is "not known yet", not "gone".
+  useEffect(() => {
+    if (scoped || pickedAppBlockId == null || appsRaw === undefined) return;
+    if (!apps.some((a) => a.id === pickedAppBlockId)) setPickedAppBlockId(null);
+  }, [scoped, pickedAppBlockId, appsRaw, apps]);
   const {
     data: analyticsRaw,
     isLoading: analyticsLoading,
     error,
   } = trpc.blocks.getMyAppAnalytics.useQuery({
     appBlockId: appBlockId ?? undefined,
+    // The chart's Loads option. Only this panel asks; the per-row inline stat does not.
+    withLoadsSeries: true,
   });
   const analytics = analyticsRaw as AnalyticsData | undefined;
   const unavailable = analytics?.unavailable;
 
-  const appOptions = [
-    { value: '', label: 'All my apps' },
-    ...apps.map((a) => ({
-      value: a.id,
-      label: a.appName ?? a.blockId ?? a.id,
-    })),
-  ];
+  // Measured impressions, or undefined when unreadable OR absent (an older API process).
+  const views = analytics?.views && !analytics.views.unavailable ? analytics.views : undefined;
 
   return (
-    <Stack gap="lg">
-      <Group justify="space-between" align="flex-end">
-        {!scoped && (
-          <Select
-            label="App"
-            data={appOptions}
-            value={pickedAppBlockId ?? ''}
-            onChange={(v) => setPickedAppBlockId(v ? v : null)}
-            disabled={appsLoading}
-            w={260}
-            comboboxProps={{ withinPortal: true }}
-          />
-        )}
-        {analytics && !unavailable && (
-          <Text size="xs" c="dimmed">
-            {dayjs(analytics.range.from).format('MMM D, YYYY')} –{' '}
-            {dayjs(analytics.range.to).format('MMM D, YYYY')} ({analytics.range.granularity})
-          </Text>
-        )}
-      </Group>
+    <Stack gap="md">
+      {!scoped && apps.length > 0 && (
+        <AppPicker apps={apps} value={pickedAppBlockId} onChange={setPickedAppBlockId} />
+      )}
+      {analytics && !unavailable && (
+        <Text size="xs" c="dimmed" data-testid="analytics-range">
+          {dayjs(analytics.range.from).format('MMM D, YYYY')} –{' '}
+          {dayjs(analytics.range.to).format('MMM D, YYYY')}
+        </Text>
+      )}
 
       {analyticsLoading && (
         <Group justify="center" py="xl">
@@ -573,8 +866,8 @@ export function AppAnalyticsPanel({ scopedAppBlockId }: { scopedAppBlockId?: str
         >
           <Text size="sm">
             {unavailable === 'notEntitled'
-              ? 'Your account does not have access to app analytics yet. No metrics were measured for this app — this is not a report of zero activity.'
-              : 'You do not own this app, so its analytics are not available to you. No metrics were measured — this is not a report of zero activity.'}
+              ? 'App analytics isn’t available to your account yet — this is not a report of zero activity.'
+              : 'You do not own this app — this is not a report of zero activity.'}
           </Text>
         </Alert>
       )}
@@ -584,51 +877,33 @@ export function AppAnalyticsPanel({ scopedAppBlockId }: { scopedAppBlockId?: str
           {/*
             `type="container"` is load-bearing, not tidiness. This panel renders
             BOTH full-width (/apps/revenue) and inside AppAnalyticsInline's
-            `Modal size="xl"` (48.75rem ≈ 780px). Mantine's default `media`
-            breakpoints resolve against the VIEWPORT, so on any ≥1200px screen
-            the modal would take the 5-column branch inside 780px — ~135px per
-            card, ~103px usable after Card padding, for a heading number plus a
-            two-clause sub-line. Container queries resolve against the panel's
-            own width, so the embedded copy steps down instead of squeezing.
+            `Modal size="xl"` (≈780px). Mantine's default `media` breakpoints
+            resolve against the VIEWPORT, so the modal would take the wide branch
+            inside 780px. Container queries resolve against the panel's own width.
 
             🔴 The keys MUST be explicit lengths, not `sm`/`md`/`lg`. Mantine's
             container branch interpolates the key VERBATIM into the query
-            (`SimpleGridVariables.mjs`: `simple-grid (min-width: ${key})`),
-            unlike the media branch, which resolves `theme.breakpoints[key]`.
-            Named keys therefore emit `(min-width: sm)` — not a valid <length>,
-            so the query NEVER matches and every width silently falls back to
-            `base`, i.e. one column everywhere. Measured: with named keys the
-            full-width page rendered 1 column at 1400px; with lengths, 5. These
-            values are Mantine's own sm/md/lg (48em/62em/75em), which this app
-            does not override — so the rendered result matches what the named
-            keys produced before container mode was introduced.
-
-            Note this trap is specific to `SimpleGrid`. `Grid`/`ContainerGrid2`
-            resolve named keys against the theme in BOTH modes
-            (`GridVariables.mjs`), so the `breakpoints` prop there swaps the
-            SCALE — it is not a workaround for this bug, and `SimpleGrid` has
-            no such prop.
+            (`simple-grid (min-width: ${key})`), so a named key emits
+            `(min-width: sm)` — not a valid <length> — the query NEVER matches and
+            every width silently falls back to `base`. `48em` is Mantine's own `sm`.
           */}
           <SimpleGrid
             type="container"
-            cols={{ base: 1, '48em': 2, '62em': 3, '75em': 5 }}
-            spacing="md"
+            cols={{ base: 2, '48em': 4 }}
+            spacing="sm"
+            data-testid="analytics-tiles"
           >
             {/*
               A page app CANNOT be installed — it is stateless by design, so no
               `block_user_subscriptions` row ever exists for it. Rendering "0"
-              there is the same fabricated-zero defect as #3557/#3581, just with
-              a different cause: the author reads "nobody installed my app" from
-              a number that could never have been anything else.
-
-              🔴 The em dash is driven ONLY by the server's `notApplicable`
-              flag, never by `active === 0`. A model-slot app with no installs
-              yet is a TRUTHFUL zero and must keep rendering `0` — that is the
-              case that would regress silently if this branch ever grew a
-              "…|| active === 0" convenience.
+              there is the fabricated-zero defect (#3557/#3581) with a different
+              cause. 🔴 The em dash is driven ONLY by the server's `notApplicable`
+              flag, never by `active === 0`: a model-slot app with no installs yet
+              is a TRUTHFUL zero and must keep rendering `0`.
             */}
             <MetricCard
               label="Active installs"
+              testId="analytics-tile-installs"
               value={
                 analytics.installs.notApplicable ? '—' : analytics.installs.active.toLocaleString()
               }
@@ -644,174 +919,146 @@ export function AppAnalyticsPanel({ scopedAppBlockId }: { scopedAppBlockId?: str
               }
             />
             <MetricCard
-              label="Runs (range)"
+              label="Runs"
+              testId="analytics-tile-runs"
               value={analytics.runs.count.toLocaleString()}
-              sub={`${analytics.runs.buzzSpent.toLocaleString()} Buzz spent`}
+              sub={
+                <Group gap={4} wrap="nowrap">
+                  <BuzzAmount
+                    amount={analytics.runs.buzzSpent}
+                    size="xs"
+                    fw={500}
+                    testId="analytics-runs-buzz"
+                  />
+                  <span>spent</span>
+                </Group>
+              }
               tooltip="Generations run through your app by other people within the selected range, and the viewer Buzz burned doing so. Your own test runs on your own app are not counted."
             />
-            <MetricCard
-              label="Buzz purchased"
-              value={analytics.buzzPurchased.buzzAmount.toLocaleString()}
-              sub={`${analytics.buzzPurchased.count.toLocaleString()} purchase${
-                analytics.buzzPurchased.count === 1 ? '' : 's'
-              } · $${(analytics.buzzPurchased.grossCents / 100).toFixed(2)}`}
-              tooltip="Buzz bought via card from inside your app within the range (gross value shown)."
-            />
-            <MetricCard
-              label="Active users"
-              value={analytics.engagement.activeUsers.toLocaleString()}
-              sub={`${analytics.engagement.apiCalls.toLocaleString()} API calls`}
-              tooltip="Distinct signed-in users who made a scoped API call within the range. See the coverage note below."
-            />
             {/*
-              Impressions come from ClickHouse, which can be unconfigured, slow
-              or down while every other card here is fine. Rendering a plain "0"
-              in that case is the fabricated-zero defect (#3557/#3581): the
-              author cannot tell "nobody looked" from "we never asked". So an
-              unavailable read renders an em dash, never a number.
-
-              🔴 `analytics.views` is read through `?.` because tRPC output is
-              NOT zod-validated on the client: during a rolling deploy a new
-              bundle can hit an old pod whose payload has no `views` key at all,
-              and an unguarded read throws in render. An absent section is an
-              UNKNOWN, so it takes the same branch as an outage — never the
-              zero branch.
+              Impressions come from ClickHouse, which can be unconfigured, slow or
+              down while every other figure here is fine. An unavailable read — or
+              an ABSENT `views` key from an older API process (tRPC output is not
+              zod-validated on the client) — renders an em dash, never a number.
             */}
             <MetricCard
-              label="App loads (range)"
-              value={
-                !analytics.views || analytics.views.unavailable
-                  ? '—'
-                  : analytics.views.count.toLocaleString()
-              }
+              label="App loads"
+              testId="analytics-tile-loads"
+              value={!views ? '—' : views.count.toLocaleString()}
               sub={
-                !analytics.views || analytics.views.unavailable
+                !views
                   ? 'Not measured right now'
-                  : `${analytics.views.uniqueViewers.toLocaleString()} unique viewer${
-                      analytics.views.uniqueViewers === 1 ? '' : 's'
+                  : `${views.uniqueViewers.toLocaleString()} unique viewer${
+                      views.uniqueViewers === 1 ? '' : 's'
                     }${
-                      analytics.views.anonCount > 0
-                        ? ` · ${analytics.views.anonCount.toLocaleString()} signed-out load${
-                            analytics.views.anonCount === 1 ? '' : 's'
+                      views.anonCount > 0
+                        ? ` · ${views.anonCount.toLocaleString()} signed-out load${
+                            views.anonCount === 1 ? '' : 's'
                           }`
                         : ''
                     }`
               }
               tooltip={
-                !analytics.views || analytics.views.unavailable
+                !views
                   ? 'The impression store could not be read, so this is NOT a report of zero loads. The other metrics on this page are unaffected.'
                   : 'Times your app was loaded within the range, including by signed-out visitors. A load that FAILED still counts — this measures attempts to open your app, not successful sessions. Unique viewers counts signed-in people once each and approximates signed-out ones by network address, so it is a reach indicator rather than an identity count.'
               }
             />
+            <MetricCard
+              label="Active users"
+              testId="analytics-tile-users"
+              value={analytics.engagement.activeUsers.toLocaleString()}
+              sub={`${analytics.engagement.apiCalls.toLocaleString()} API calls`}
+              tooltip={`Distinct signed-in people who made a scoped API call within the range. ${ENGAGEMENT_COVERAGE_TOOLTIP}`}
+            />
           </SimpleGrid>
 
-          <Alert
-            variant="light"
-            color="gray"
-            icon={<IconInfoCircle size={16} />}
-            title="What engagement counts"
-          >
-            <Text size="sm">
-              The engagement figures below reflect only{' '}
-              <strong>authenticated, scope-gated API calls</strong> your app makes. A static block
-              (or one with no scoped API surface) will show revenue but flat engagement.{' '}
-              <strong>App loads</strong> is the exception — it is measured on every load, so it
-              counts signed-out visitors and static blocks that the engagement figures cannot see.
-              Runs and Buzz figures are unaffected. The installs figure is blanked out for apps that
-              cannot be installed at all (a page app has no install slot), which is different from a
-              real zero.
-            </Text>
-          </Alert>
+          <OverTimeChart analytics={analytics} />
 
-          <SimpleGrid type="container" cols={{ base: 1, '62em': 2 }} spacing="md">
-            <Card padding="md" radius="md" withBorder>
-              <Title order={5}>New installs over time</Title>
-              {/*
-                Same discriminator as the card above. An empty series would
-                otherwise render MiniLineChart's "No data in this range." —
-                which reads as a measurement ("nobody installed you this
-                month") for an app that has no install path at all.
-              */}
-              {analytics.installs.notApplicable ? (
-                <Text c="dimmed" size="xs" py="sm">
-                  Not applicable — page apps are not installed.
-                </Text>
-              ) : (
-                <MiniLineChart
-                  points={analytics.installs.series}
-                  granularity={analytics.range.granularity}
-                />
-              )}
-            </Card>
-            <Card padding="md" radius="md" withBorder>
-              <Title order={5}>Runs over time</Title>
-              <MiniLineChart
-                points={analytics.runs.series}
-                granularity={analytics.range.granularity}
-              />
-            </Card>
-          </SimpleGrid>
-
-          <SimpleGrid type="container" cols={{ base: 1, '62em': 2 }} spacing="md">
-            <Card padding="md" radius="md" withBorder>
-              <Group justify="space-between">
-                <Title order={5}>Top scopes</Title>
-                <Badge variant="light" color="gray" size="sm">
-                  {(analytics.engagement.errorRate * 100).toFixed(1)}% errors
-                </Badge>
-              </Group>
-              {analytics.engagement.topScopes.length === 0 ? (
-                <Text c="dimmed" size="sm" mt="sm">
-                  No scoped API calls in this range.
-                </Text>
-              ) : (
-                <Table mt="sm">
-                  <Table.Tbody>
+          <Stack gap={6}>
+            <Accordion
+              multiple
+              variant="separated"
+              value={openDetails}
+              onChange={setOpenDetails}
+              data-testid="analytics-details"
+            >
+              <Accordion.Item value="events">
+                <Accordion.Control>Custom events</Accordion.Control>
+                <Accordion.Panel>
+                  {/* Mounted only while open: it is its own ClickHouse read, so a creator who
+                      never opens it costs none. Keyed by app so a new app starts fresh: its
+                      own toggle, no selection, and no previous app's numbers kept as
+                      placeholder data. */}
+                  {openDetails.includes('events') && (
+                    <CustomEventsCard key={appBlockId ?? ''} appBlockId={appBlockId ?? null} />
+                  )}
+                </Accordion.Panel>
+              </Accordion.Item>
+              <Accordion.Item value="scopes">
+                <Accordion.Control>Top scopes</Accordion.Control>
+                <Accordion.Panel>
+                  <Stack gap="xs">
+                    <Group gap="xs">
+                      <Badge variant="light" color="gray" size="sm">
+                        {(analytics.engagement.errorRate * 100).toFixed(1)}% errors
+                      </Badge>
+                      <Tooltip label={ENGAGEMENT_COVERAGE_TOOLTIP} multiline maw={280}>
+                        <IconInfoCircle size={14} style={{ opacity: 0.7 }} />
+                      </Tooltip>
+                    </Group>
                     {/* key stays the RAW scope — labels can collide, keys cannot. */}
-                    {analytics.engagement.topScopes.map((s) => (
-                      <Table.Tr key={s.scope}>
-                        <Table.Td>
-                          <Text size="sm" lineClamp={1}>
-                            {scopeBucketLabel(s.scope)}
-                          </Text>
-                        </Table.Td>
-                        <Table.Td ta="right">{s.count.toLocaleString()}</Table.Td>
-                      </Table.Tr>
-                    ))}
-                  </Table.Tbody>
-                </Table>
-              )}
-            </Card>
-            <Card padding="md" radius="md" withBorder>
-              <Title order={5}>Top endpoints</Title>
-              {analytics.engagement.topEndpoints.length === 0 ? (
-                <Text c="dimmed" size="sm" mt="sm">
-                  No scoped API calls in this range.
-                </Text>
-              ) : (
-                <Table mt="sm">
-                  <Table.Tbody>
-                    {analytics.engagement.topEndpoints.map((e) => (
-                      <Table.Tr key={e.endpoint}>
-                        <Table.Td>
-                          <Text size="sm" lineClamp={1}>
-                            {endpointBucketLabel(e.endpoint)}
-                          </Text>
-                        </Table.Td>
-                        <Table.Td ta="right">{e.count.toLocaleString()}</Table.Td>
-                      </Table.Tr>
-                    ))}
-                  </Table.Tbody>
-                </Table>
-              )}
-            </Card>
-          </SimpleGrid>
-
-          <SimpleGrid type="container" cols={{ base: 1 }} spacing="md">
-            {/* Keyed by app so a new app starts fresh: its own toggle, no selection, and no
-                previous app's numbers kept as placeholder data. */}
-            <CustomEventsCard key={appBlockId ?? ''} appBlockId={appBlockId ?? null} />
-          </SimpleGrid>
+                    <TopList
+                      label="Top scopes"
+                      testId="analytics-top-scopes"
+                      rows={analytics.engagement.topScopes.map((s) => ({
+                        key: s.scope,
+                        label: scopeBucketLabel(s.scope),
+                        count: s.count,
+                      }))}
+                    />
+                  </Stack>
+                </Accordion.Panel>
+              </Accordion.Item>
+              <Accordion.Item value="endpoints">
+                <Accordion.Control>Top endpoints</Accordion.Control>
+                <Accordion.Panel>
+                  <TopList
+                    label="Top endpoints"
+                    testId="analytics-top-endpoints"
+                    rows={analytics.engagement.topEndpoints.map((e) => ({
+                      key: e.endpoint,
+                      label: endpointBucketLabel(e.endpoint),
+                      count: e.count,
+                    }))}
+                  />
+                </Accordion.Panel>
+              </Accordion.Item>
+              <Accordion.Item value="purchases">
+                <Accordion.Control>Buzz purchased</Accordion.Control>
+                <Accordion.Panel>
+                  <Group gap="xs" data-testid="analytics-buzz-purchased">
+                    <BuzzAmount
+                      amount={analytics.buzzPurchased.buzzAmount}
+                      testId="analytics-buzz-purchased-amount"
+                    />
+                    <Text size="sm" c="dimmed">
+                      {analytics.buzzPurchased.count.toLocaleString()} purchase
+                      {analytics.buzzPurchased.count === 1 ? '' : 's'} · $
+                      {(analytics.buzzPurchased.grossCents / 100).toFixed(2)} gross
+                    </Text>
+                    <Tooltip
+                      label="Buzz bought by card from inside your app within the range."
+                      multiline
+                      maw={280}
+                    >
+                      <IconInfoCircle size={14} style={{ opacity: 0.7 }} />
+                    </Tooltip>
+                  </Group>
+                </Accordion.Panel>
+              </Accordion.Item>
+            </Accordion>
+          </Stack>
         </>
       )}
     </Stack>

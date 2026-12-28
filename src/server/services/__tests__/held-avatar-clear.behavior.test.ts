@@ -274,6 +274,27 @@ describe('the one-off clean-up of User.image keys', () => {
     expect(row).toMatchObject({ id: 1, pictureId: 1, previousImage: KEY(9) });
   });
 
+  // Decision (civitai/civitai#11442): the move uses the owner form of the picture rule. A hold
+  // other than the owner-hidden ones may lift, and a key the move skips loses its avatar for good. To
+  // whoever widens this to every hold: that drops avatars a temporary hold should only hide.
+  it('🔴 still moves an own image under a hold that is not owner-hidden', async () => {
+    await pg.exec(`
+      INSERT INTO "Image" (id, url, "userId", "needsReview") VALUES (1, '${KEY(9)}', 1, 'poi');
+      INSERT INTO "User" VALUES (1, NULL, '${KEY(9)}', NULL);
+    `);
+    const [row] = await clearUserImageKeys(db, [1]);
+    expect(row).toMatchObject({ id: 1, pictureId: 1, previousImage: KEY(9) });
+  });
+
+  it('does not move one under an owner-hidden hold (control)', async () => {
+    await pg.exec(`
+      INSERT INTO "Image" (id, url, "userId", "needsReview") VALUES (1, '${KEY(9)}', 1, 'minor');
+      INSERT INTO "User" VALUES (1, NULL, '${KEY(9)}', NULL);
+    `);
+    const [row] = await clearUserImageKeys(db, [1]);
+    expect(row).toMatchObject({ id: 1, pictureId: null });
+  });
+
   it('touches only the users given (control)', async () => {
     await seed();
     expect((await clearUserImageKeys(db, [4])).map((row) => row.id)).toEqual([4]);

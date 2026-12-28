@@ -73,7 +73,8 @@ beforeAll(async () => {
       availability text NOT NULL DEFAULT 'Public'
     );
     CREATE TABLE "Post" (
-      id int PRIMARY KEY, "publishedAt" timestamp DEFAULT now() - interval '1 day',
+      id int PRIMARY KEY, "nsfwLevel" int NOT NULL DEFAULT 1,
+      "publishedAt" timestamp DEFAULT now() - interval '1 day',
       availability text NOT NULL DEFAULT 'Public'
     );
     CREATE TYPE "ImageIngestionStatus" AS ENUM
@@ -102,10 +103,22 @@ afterAll(async () => {
   await pg?.close();
 });
 
-const entityTable = { modelId: 'Model', imageId: 'Image', articleId: 'Article' } as const;
+const entityTable = {
+  modelId: 'Model',
+  imageId: 'Image',
+  articleId: 'Article',
+  postId: 'Post',
+} as const;
 
-/** A folder item and the visible, PG-rated model, image (on a published post) or article it holds. */
-const item = async (id: number, column: 'modelId' | 'imageId' | 'articleId', extra = '') => {
+/**
+ * A folder item and the visible, PG-rated model, image (on a published post), article or published
+ * post it holds. An image's post shares its id, so post items take ids no image item uses.
+ */
+const item = async (
+  id: number,
+  column: 'modelId' | 'imageId' | 'articleId' | 'postId',
+  extra = ''
+) => {
   if (column === 'imageId') {
     await pg.query(`INSERT INTO "Post" (id) VALUES ($1) ON CONFLICT DO NOTHING`, [id]);
     await pg.query(`INSERT INTO "Image" (id, "postId") VALUES ($1, $1) ON CONFLICT DO NOTHING`, [
@@ -149,7 +162,7 @@ describe('getFolderSummaries', () => {
     const summary = (await getFolderSummaries([FOLDER, PRIVATE_FOLDER], allBrowsingLevelsFlag)).get(
       FOLDER
     );
-    expect(summary?.counts).toEqual({ Model: 1, Image: 2, Article: 1, total: 4 });
+    expect(summary?.counts).toEqual({ Model: 1, Image: 2, Article: 1, Post: 0, total: 4 });
     expect(
       (await getFolderSummaries([PRIVATE_FOLDER], allBrowsingLevelsFlag)).get(PRIVATE_FOLDER)
         ?.counts.total
@@ -181,7 +194,7 @@ describe('getFolderSummaries', () => {
       UPDATE "Image" SET "tosViolation" = TRUE WHERE id = 23;
     `);
     const summary = await summaryAt();
-    expect(summary?.counts).toEqual({ Model: 3, Image: 2, Article: 1, total: 6 });
+    expect(summary?.counts).toEqual({ Model: 3, Image: 2, Article: 1, Post: 0, total: 6 });
     expect(summary?.preview.map((ref) => ref.id)).toEqual([22, 21, 11, 10, 7, 6]);
   });
 
@@ -193,14 +206,21 @@ describe('getFolderSummaries', () => {
       UPDATE "Image" SET "nsfwLevel" = ${NsfwLevel.X} WHERE id = 2;
       UPDATE "Model" SET "nsfwLevel" = ${NsfwLevel.R} WHERE id = 3;
     `);
-    expect((await summaryAt())?.counts).toEqual({ Model: 1, Image: 2, Article: 0, total: 3 });
+    expect((await summaryAt())?.counts).toEqual({
+      Model: 1,
+      Image: 2,
+      Article: 0,
+      Post: 0,
+      total: 3,
+    });
     const atPg = await summaryAt(publicBrowsingLevelsFlag);
-    expect(atPg?.counts).toEqual({ Model: 0, Image: 1, Article: 0, total: 1 });
+    expect(atPg?.counts).toEqual({ Model: 0, Image: 1, Article: 0, Post: 0, total: 1 });
     expect(atPg?.preview).toEqual([{ type: 'Image', id: 1 }]);
     expect((await summaryAt(NsfwLevel.X))?.counts).toEqual({
       Model: 0,
       Image: 1,
       Article: 0,
+      Post: 0,
       total: 1,
     });
   });
@@ -229,6 +249,31 @@ describe('getFolderSummaries', () => {
     expect(showcased).toEqual([
       { type: 'Image', id: 2 },
       { type: 'Image', id: 7 },
+    ]);
+  });
+
+  it('counts and shows published posts at their own rating', async () => {
+    await item(1, 'imageId');
+    for (let id = 101; id <= 106; id++) await item(id, 'postId');
+    await pg.exec(`
+      UPDATE "Post" SET "publishedAt" = NULL WHERE id = 102;
+      UPDATE "Post" SET "publishedAt" = now() + interval '1 day' WHERE id = 103;
+      UPDATE "Post" SET availability = 'Private' WHERE id = 104;
+      UPDATE "Post" SET "nsfwLevel" = ${NsfwLevel.X} WHERE id = 105;
+      UPDATE "Post" SET "nsfwLevel" = 0 WHERE id = 106;
+    `);
+    const all = await summaryAt();
+    expect(all?.counts).toEqual({ Model: 0, Image: 1, Article: 0, Post: 2, total: 3 });
+    expect(all?.preview).toEqual([
+      { type: 'Post', id: 105 },
+      { type: 'Post', id: 101 },
+      { type: 'Image', id: 1 },
+    ]);
+    const atPg = await summaryAt(publicBrowsingLevelsFlag);
+    expect(atPg?.counts).toEqual({ Model: 0, Image: 1, Article: 0, Post: 1, total: 2 });
+    expect(atPg?.preview).toEqual([
+      { type: 'Post', id: 101 },
+      { type: 'Image', id: 1 },
     ]);
   });
 });
@@ -311,7 +356,7 @@ describe('getProfileFolderHandler', () => {
       input: { userId: OWNER, folderId: FOLDER, browsingLevel: allBrowsingLevelsFlag },
       ctx,
     });
-    expect(folder.counts).toEqual({ Model: 0, Image: 1, Article: 0, total: 1 });
+    expect(folder.counts).toEqual({ Model: 0, Image: 1, Article: 0, Post: 0, total: 1 });
   });
 
   it("holds a signed-out viewer's requested level to the domain cap on the folder list", async () => {
@@ -335,7 +380,7 @@ describe('getProfileFolderHandler', () => {
       ctx,
     });
     const [card] = rows.flatMap((row) => row.folders);
-    expect(card.counts).toEqual({ Model: 0, Image: 1, Article: 0, total: 1 });
+    expect(card.counts).toEqual({ Model: 0, Image: 1, Article: 0, Post: 0, total: 1 });
     expect(card.preview).toEqual([{ type: 'Image', id: 1 }]);
   });
 });
@@ -356,6 +401,7 @@ describe('getViewerFolderSummaries', () => {
       Model: 1,
       Image: 1,
       Article: 0,
+      Post: 0,
       total: 2,
     });
     const visitorFolder = await getProfileFolder({
@@ -405,6 +451,14 @@ describe('getFolderItems', () => {
     const items = await getFolderItems({ folderId: FOLDER, userId: OWNER });
     expect(items.map((entry) => entry.collectionItemId)).toEqual([3, 1, 4, 2]);
   });
+
+  it('lists a post as a Post item, whether or not it is published', async () => {
+    await item(101, 'postId');
+    await pg.exec(`UPDATE "Post" SET "publishedAt" = NULL WHERE id = 101`);
+    expect(await getFolderItems({ folderId: FOLDER, userId: OWNER })).toEqual([
+      { type: 'Post', id: 101, collectionItemId: 101, showcased: false },
+    ]);
+  });
 });
 
 describe('getFoldersForItem', () => {
@@ -428,5 +482,15 @@ describe('getFoldersForItem', () => {
       expect.arrayContaining([expect.objectContaining({ id: FOLDER, contains: false })])
     );
     expect(await getFoldersForItem({ userId: STRANGER, type: 'Image', id: 7 })).toEqual([]);
+  });
+
+  it('marks the folders that hold a post by its post id', async () => {
+    await item(101, 'postId');
+    await item(7, 'imageId');
+    const folders = await getFoldersForItem({ userId: OWNER, type: 'Post', id: 101 });
+    expect(folders.find((folder) => folder.id === FOLDER)?.contains).toBe(true);
+    // Image 7's post shares its id with the image, not with this folder's post item.
+    const imagePost = await getFoldersForItem({ userId: OWNER, type: 'Post', id: 7 });
+    expect(imagePost.find((folder) => folder.id === FOLDER)?.contains).toBe(false);
   });
 });

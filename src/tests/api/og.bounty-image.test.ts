@@ -5,6 +5,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { peopleBrowsingTagIds } from '@civitai/shared';
 import { VERIFIED_BOT_HEADER } from '~/server/utils/bot-detection/header';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * A bounty's share card shows only an image a signed-out visitor is served on the bounty page.
@@ -87,6 +88,7 @@ beforeAll(async () => {
     CREATE TABLE "CsamReport" (id serial PRIMARY KEY, images jsonb NOT NULL DEFAULT '[]');
     INSERT INTO "CsamReport" (images) VALUES ('[{"id": 17}]');
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
   for (const r of rows) {
     await db.query(
       'INSERT INTO "Image" VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false, $14)',

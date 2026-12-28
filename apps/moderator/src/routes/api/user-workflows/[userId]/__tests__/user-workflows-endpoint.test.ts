@@ -11,6 +11,12 @@ vi.mock('$lib/server/user-workflows.service', async (importOriginal) => ({
 vi.mock('$lib/server/access', () => ({ canAccess: () => true }));
 // No row reaches the resource-name query here; the stub only keeps the module from connecting.
 vi.mock('$lib/server/db', () => ({ dbRead: {}, dbWrite: {} }));
+vi.mock(
+  '$lib/server/redis',
+  async () => (await import('../../../../../test/orchestrator-sign-in')).redisModule
+);
+const { hubAnswer, signIn, signInEnv } = await import('../../../../../test/orchestrator-sign-in');
+signInEnv();
 
 const { GET } = await import('../+server');
 
@@ -23,6 +29,9 @@ const call = (search = '', grants: Record<string, boolean> = { 'user.generations
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // Signed in, so the reads below reach the (mocked) service; the hub is the only real fetch.
+  signIn(1);
+  vi.stubGlobal('fetch', async (url: string) => hubAnswer(String(url), 1));
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
@@ -86,7 +95,8 @@ describe('/api/user-workflows ids', () => {
       expect(getUserGeneratedWorkflows).not.toHaveBeenCalled();
       expect(getUserWorkflowsByIds).toHaveBeenCalledWith(
         5,
-        new URL(`http://x${search}`).searchParams.get('ids')
+        new URL(`http://x${search}`).searchParams.get('ids'),
+        expect.any(Function)
       );
     }
   );

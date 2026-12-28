@@ -15,7 +15,13 @@ import type { GenerationResourceValue } from '~/shared/types/generation.types';
 import { useGenerationPanelStore } from '~/store/generation-panel.store';
 import { useMobileGeneratorStore } from '~/store/mobile-generator.store';
 import { remixStore } from '~/store/remix.store';
-import { trpcVanilla } from '~/utils/trpc';
+import { isAuthedBrowser, trpcVanilla } from '~/utils/trpc';
+import { openLoginHere } from '~/components/Login/requireLogin';
+import { isGenerationDataRequiresLogin } from '~/store/generation-data-login-flag';
+import {
+  generationDataSignInRequired,
+  isMediaGenerationDataType,
+} from '~/shared/utils/generation-data-access';
 
 // =============================================================================
 // Constants
@@ -159,7 +165,9 @@ function toEntryAction(runType: RunType): GeneratorEntryAction {
 /** Apply resource substitutions (use substitute if original can't generate) */
 function substituteResource(item: GenerationResourceValue): GenerationResourceValue {
   const { substitute, ...rest } = item;
-  if (!rest.canGenerate && substitute?.canGenerate) return { ...item, ...substitute };
+  // A file pick names one of the original version's files, so none carries over to the substitute.
+  if (!rest.canGenerate && substitute?.canGenerate)
+    return { ...item, ...substitute, fileId: undefined, fileChoices: undefined, file: undefined };
   return rest;
 }
 
@@ -172,7 +180,9 @@ function substituteResource(item: GenerationResourceValue): GenerationResourceVa
 function buildGenerationDataKey(input: GetGenerationDataInput): string {
   switch (input.type) {
     case 'modelVersion':
-      return `model_${input.id}${input.epoch ? `_e${input.epoch}` : ''}`;
+      return `model_${input.id}${input.epoch ? `_e${input.epoch}` : ''}${
+        input.fileId ? `_f${input.fileId}` : ''
+      }`;
     case 'modelVersions': {
       const ids = (Array.isArray(input.ids) ? input.ids : [input.ids])
         .slice()
@@ -250,6 +260,15 @@ export async function withExternalFetch<T>(
   }
 }
 
+/** True while `generationDataRequiresLogin` is on and this browser is signed out, for an image or video. */
+export function mediaGenerationDataNeedsSignIn(type: string) {
+  if (!isGenerationDataRequiresLogin() || !isMediaGenerationDataType(type)) return false;
+  return generationDataSignInRequired({
+    signedIn: isAuthedBrowser(),
+    features: { generationDataRequiresLogin: true },
+  });
+}
+
 export function fetchGenerationData(input: GetGenerationDataInput): Promise<GenerationData> {
   const key = buildGenerationDataKey(input);
 
@@ -282,6 +301,10 @@ export const useGenerationGraphStore = create<GenerationGraphState>()(
       openSequence: 0,
 
       open: async (input, options) => {
+        if (input && mediaGenerationDataNeedsSignIn(input.type)) {
+          openLoginHere('image-gen');
+          return;
+        }
         const preserveEntryAction = options?.preserveEntryAction === true;
         // Increment sequence synchronously so any subsequent open() — even
         // one that runs before this function's first await — supersedes us.

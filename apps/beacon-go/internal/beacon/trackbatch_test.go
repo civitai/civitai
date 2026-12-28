@@ -215,12 +215,15 @@ func TestTrackBatchFallsBackWhole(t *testing.T) {
 	const feed = `{"kind":"feed","data":{"event":"load","sessionKey":"k","feed":"images","page":"/images"}}`
 	const exp = `{"kind":"action","data":{"type":"Experiment_Exposure","details":{"exp":"x","variant":"a","assignment":"rule","surface":"feed-card"}}}`
 	const bad = `{"kind":"action","data":{"type":"Tip_Click","details":{"toUserId":"three"}}}`
+	const sidebar = `{"kind":"imageSidebar","data":{"imageId":1,"card":"tags","action":"click","targetId":2}}`
 	cases := []struct{ name, body, reason string }{
 		{"an impression", "[" + imp + "]", "track-impression"},
 		{"an impression among searches", "[" + ok + "," + imp + "," + ok + "]", "track-impression"},
 		{"a feed event", "[" + feed + "," + ok + "]", "track-feed"},
 		{"impression outranks feed", "[" + feed + "," + imp + "]", "track-impression"},
 		{"feed outranks unported", "[" + exp + "," + feed + "]", "track-feed"},
+		{"an image sidebar event", "[" + ok + "," + sidebar + "]", "track-image-sidebar"},
+		{"image sidebar outranks unported", "[" + exp + "," + sidebar + "]", "track-image-sidebar"},
 		{"an unported action type", "[" + ok + "," + exp + "]", "track-action-unported"},
 		{"unported outranks invalid", "[" + bad + "," + exp + "]", "track-action-unported"},
 		{"a malformed event Node would drop", "[" + ok + "," + bad + "]", "track-event-invalid"},

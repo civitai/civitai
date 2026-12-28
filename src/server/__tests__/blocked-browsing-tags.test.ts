@@ -322,6 +322,20 @@ describe('enforceBlockedBrowsingTagsForModels', () => {
     expect(result.emptyResult).toBe(true);
   });
 
+  it('short-circuits when any of several tags is blocked, not only the first', async () => {
+    const result = await enforceBlockedBrowsingTagsForModels(
+      { tag: ['cat', 'Celebrity'], browsingLevel: NsfwLevel.PG },
+      { id: 1 }
+    );
+    expect(result.emptyResult).toBe(true);
+
+    const control = await enforceBlockedBrowsingTagsForModels(
+      { tag: ['cat', 'dog'], browsingLevel: NsfwLevel.PG },
+      { id: 1 }
+    );
+    expect(control.emptyResult).toBe(false);
+  });
+
   it('passes non-blocked tag names through with exclusions applied', async () => {
     const input = { tag: 'cat', browsingLevel: NsfwLevel.PG } as {
       tag?: string;

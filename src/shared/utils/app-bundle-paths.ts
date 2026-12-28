@@ -9,3 +9,15 @@
 export function cliLeavesOut(rel: string): boolean {
   return rel.startsWith('scratch/') || rel.toLowerCase().endsWith('.zip');
 }
+
+/**
+ * Files the build pipeline OWNS and injects at build time. The pipeline ignores any
+ * tenant-supplied Dockerfile/nginx.conf and builds with its own recipe, so approve does not commit
+ * tenant copies to the app's build-source repo; they would be inert and misleading. Matched
+ * case-insensitively at the repo root only. (The in-review snapshot and the diff summary keep the
+ * full upload so moderators see what was sent.)
+ */
+export function isPlatformOwnedPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return lower === 'dockerfile' || lower === 'nginx.conf';
+}

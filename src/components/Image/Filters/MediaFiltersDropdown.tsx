@@ -10,6 +10,7 @@ import { PeriodFilter } from '~/components/Filters';
 import { FilterChip } from '~/components/Filters/FilterChip';
 import { JumpToMonthFilter } from '~/components/Filters/JumpToMonthFilter';
 import { isJumpToSort, jumpToPatch, periodPatch } from '~/shared/utils/jump-to-month';
+import { fitDropdownStyle, fitPopoverMiddlewares } from '~/components/Filters/fitPopover';
 import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import type { ImagesQueryParamSchema } from '~/components/Image/image.utils';
@@ -30,6 +31,9 @@ import { useFiltersContext } from '~/providers/FiltersProvider';
 import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { GetInfiniteImagesOutput } from '~/server/schema/image.schema';
 import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
+import { ImageSort } from '~/server/common/enums';
+import { isFeedWithoutHot, isSortAvailable } from '~/components/Filters/sort-availability';
+import { useRefusedHotStore } from '~/components/Filters/refused-hot.store';
 import { removeEmpty } from '~/utils/object-helpers';
 import { getDisplayName, titleCase } from '~/utils/string-helpers';
 import type { MediaFilterKey } from '~/components/Image/Filters/media-filter-keys';
@@ -78,11 +82,6 @@ const urlOverridableKeys = [
   'includePG13',
 ] as const satisfies readonly (keyof ImagesQueryParamSchema)[];
 
-const getAvailableMediaTypes = (music: boolean) =>
-  Object.values(MediaType).filter(
-    (value) => value === 'image' || value === 'video' || (music && value === 'audio')
-  );
-
 export function MediaFiltersDropdown({
   query,
   onChange,
@@ -101,7 +100,6 @@ export function MediaFiltersDropdown({
 }: Props) {
   const mobile = useIsMobile();
   const isClient = useIsClient();
-  const availableMediaTypes = getAvailableMediaTypes(!!useOptionalFeatureFlags()?.music);
   const currentUser = useCurrentUser();
   const isModerator = currentUser?.isModerator;
   const domainColor = useDomainColor();
@@ -114,6 +112,7 @@ export function MediaFiltersDropdown({
   const showJumpTo = jumpToSort !== undefined;
   const turfPlayer = useHatTurfFeedPlayer();
   const teamColor = useTeamColor();
+  const isMusic = filterType === 'music';
   // The legacy hide* booleans fold into `excluded` so there is one gate, not two.
   const excluded = useMemo<MediaFilterKey[]>(
     () => [
@@ -122,8 +121,10 @@ export function MediaFiltersDropdown({
       ...(hideMediaTypes ? (['types'] as const) : []),
       ...(hideBaseModels ? (['baseModels'] as const) : []),
       ...(hideTools ? (['tools'] as const) : []),
+      // A song is posted without tools or techniques.
+      ...(isMusic ? (['tools', 'techniques'] as const) : []),
     ],
-    [exclude, unavailable, hideMediaTypes, hideBaseModels, hideTools]
+    [exclude, unavailable, hideMediaTypes, hideBaseModels, hideTools, isMusic]
   );
   const shows = useCallback((key: MediaFilterKey) => !excluded.includes(key), [excluded]);
   // Hat Turf's filters, on the main image feed for players only (as the server serves them).
@@ -314,6 +315,25 @@ export function MediaFiltersDropdown({
   // Both are served by the database hydrate, which has no period or remix filter. Expired hats have
   // no rank, so a Hat Turf sort (and its team chips) does not apply to them.
   const turfHydrated = hatSorted || myHats;
+  // Hot is always all time. The stored period is left alone, for the sort the viewer goes back to.
+  // Read from the flag, not useSortAvailability, which needs a provider this dropdown runs without.
+  const hotSort = !!useOptionalFeatureFlags()?.imageHotSort;
+  const refusedHot = useRefusedHotStore((state) => state.refused);
+  const hotSorted =
+    !hatSorted &&
+    'sort' in mergedFilters &&
+    mergedFilters.sort === ImageSort.Hot &&
+    isSortAvailable(
+      { type: filterType, value: ImageSort.Hot },
+      {
+        isModerator: false,
+        canViewNsfw: false,
+        showNsfw: false,
+        hotSort,
+        withoutHot: isFeedWithoutHot(mergedFilters as Parameters<typeof isFeedWithoutHot>[0]),
+        refusedHot,
+      }
+    );
 
   // maybe have individual filter length with labels next to them
 
@@ -333,6 +353,7 @@ export function MediaFiltersDropdown({
     (shows('techniques') && !!mergedFilters.techniques?.length ? 1 : 0) +
     (shows('period') &&
     !turfHydrated &&
+    !hotSorted &&
     mergedFilters.period &&
     mergedFilters.period !== MetricTimeframe.AllTime
       ? 1
@@ -360,13 +381,15 @@ export function MediaFiltersDropdown({
     patchPending(value);
   };
 
+  // The server counts the store's defaults, the browser the viewer's saved filters, so the dot as
+  // well as the count waits for mount: one side may count 0 and drop the dot the other drew.
   const target = (
     <Indicator
       offset={4}
       label={isClient && filterLength ? filterLength : undefined}
       size={16}
       zIndex={10}
-      disabled={!filterLength}
+      disabled={!isClient || !filterLength}
       inline
     >
       <FilterButton {...buttonProps} icon={IconFilter} onClick={toggle} active={opened}>
@@ -383,7 +406,10 @@ export function MediaFiltersDropdown({
           <PeriodFilter
             type={filterType}
             variant="chips"
-            value={mergedFilters.period ?? MetricTimeframe.AllTime}
+            value={
+              hotSorted ? MetricTimeframe.AllTime : mergedFilters.period ?? MetricTimeframe.AllTime
+            }
+            disabled={hotSorted}
             onChange={(period) => handleChange(showJumpTo ? periodPatch(period) : { period })}
           />
           {showJumpTo && (
@@ -405,7 +431,7 @@ export function MediaFiltersDropdown({
               multiple
             >
               <Group gap={8}>
-                {availableMediaTypes.map((type, index) => (
+                {Object.values(MediaType).map((type, index) => (
                   <FilterChip key={index} value={type}>
                     <span>{titleCase(getDisplayName(type))}</span>
                   </FilterChip>
@@ -684,6 +710,7 @@ export function MediaFiltersDropdown({
             <Divider label="Base model" className="text-sm font-bold" mb={4} />
             <BaseModelFilterSelect
               includeHidden
+              mediaType={isMusic ? MediaType.audio : undefined}
               value={mergedFilters.baseModels ?? []}
               onChange={(baseModels) => handleChange({ baseModels })}
             />
@@ -788,12 +815,12 @@ export function MediaFiltersDropdown({
       onChange={(next) => {
         if (!next) close();
       }}
-      middlewares={{ flip: true, shift: true }}
+      middlewares={fitPopoverMiddlewares}
       withinPortal
     >
       <Popover.Target>{target}</Popover.Target>
-      <Popover.Dropdown maw={468} p={0} w="100%">
-        <ScrollArea.Autosize type="hover" mah={'calc(90vh - var(--header-height) - 156px)'}>
+      <Popover.Dropdown maw={468} p={0} w="100%" style={fitDropdownStyle}>
+        <ScrollArea.Autosize mih={0} type="hover" mah={'calc(90vh - var(--header-height) - 156px)'}>
           {dropdownBody}
         </ScrollArea.Autosize>
         {dropdownFooter}

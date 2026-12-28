@@ -48,9 +48,6 @@ var compareSelectionWant = map[string]struct {
 	EndpointV1ModelsID: {shadowPkg + "CompareJSON", serverPkg + "ClassifyV1ModelID", true, []string{
 		"cache-control", "vary", "cache-tag", "set-cookie", "x-update-required", "etag", "access-control-allow-origin",
 		"access-control-allow-headers", "access-control-allow-methods", "access-control-expose-headers", "x-frame-options", "x-expires"}},
-	EndpointSearch: {serverPkg + "CompareSearch", serverPkg + "ClassifySearch", true, []string{
-		"cache-control", "vary", "cache-tag", "set-cookie", "x-update-required", "access-control-allow-origin",
-		"access-control-allow-headers", "access-control-allow-methods", "access-control-expose-headers", "x-frame-options"}},
 }
 
 var trpcHeaders = []string{"cache-control", "vary", "cache-tag", "set-cookie", "x-update-required"}
@@ -139,7 +136,7 @@ func TestCompareSelectionLedger(t *testing.T) {
 	}
 	sort.Strings(found)
 	wantIdents := []string{"EndpointAsPosts", "EndpointAssociated", "EndpointInfinite", "EndpointModelGetAll",
-		"EndpointSearch", "EndpointV1Images", "EndpointV1Models", "EndpointV1ModelsID"}
+		"EndpointV1Images", "EndpointV1Models", "EndpointV1ModelsID"}
 	if !slices.Equal(found, wantIdents) {
 		t.Fatalf("shadowHandler endpoints %v, want %v", found, wantIdents)
 	}
@@ -198,5 +195,27 @@ func TestPickResponseHeadersOverNames(t *testing.T) {
 	// The serve-parity picker is the tRPC list's.
 	if !reflect.DeepEqual(pickResponseHeaders(h), want) {
 		t.Fatalf("pickResponseHeaders %v", pickResponseHeaders(h))
+	}
+}
+
+// Site search keeps its rule (CompareSearch, ClassifySearch, the REST header list), though nothing
+// compares it any more (its Node implementation is deleted: no shadow handler, no replay), and is not
+// a known endpoint of the harness.
+func TestCompareSelectionSiteSearch(t *testing.T) {
+	sel := CompareSelection(EndpointSearch)
+	if got := funcName(sel.Compare); got != serverPkg+"CompareSearch" {
+		t.Errorf("compare %s, want CompareSearch", got)
+	}
+	if got := funcName(sel.Classify); got != serverPkg+"ClassifySearch" {
+		t.Errorf("classify %s, want ClassifySearch", got)
+	}
+	if !sel.REST || !slices.Equal(sel.HeaderNames(ResponseHeaderSetREST), SearchComparedHeaders) {
+		t.Errorf("REST %v, headers %v, want the REST list SearchComparedHeaders", sel.REST, sel.HeaderNames(ResponseHeaderSetREST))
+	}
+	if HasCompareSelection(EndpointSearch) {
+		t.Error("HasCompareSelection(site-search) true, want false: nothing compares it")
+	}
+	if !HasCompareSelection(EndpointV1Models) { // control
+		t.Error("HasCompareSelection(v1-models) false")
 	}
 }

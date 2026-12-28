@@ -13,13 +13,12 @@ import type {
 } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import {
-  isOfficialKrea2Version,
   isKrea2TurboModel,
   krea2VersionIdToSize,
 } from '~/shared/form-graph/generation/image/krea2.graph';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type Krea2AspectRatio = NonNullable<Krea2FalImageGenInput['aspectRatio']>;
 type Krea2ComfyInput =
@@ -27,7 +26,7 @@ type Krea2ComfyInput =
   | ComfyKrea2TurboCreateImageGenInput
   | ComfyKrea2EditImageInput;
 
-export const createKrea2Input = defineHandler<EcosystemData<'Krea2'>, [ImageGenStepTemplate]>(
+export const createKrea2Input = defineHandler<SurfaceData<'Krea2'>, [ImageGenStepTemplate]>(
   (data, ctx) => {
     const quantity = data.quantity ?? 1;
     // Edit is comfy-only, so it wins over the FAL size tiers.
@@ -67,16 +66,9 @@ export const createKrea2Input = defineHandler<EcosystemData<'Krea2'>, [ImageGenS
     const images = 'images' in data ? data.images?.map((x) => x.url) : undefined;
     if (isEdit && !images?.length) throw new Error('At least one image is required to edit');
 
-    // `model` names a comfy build, not a checkpoint, so the weights ride along as
-    // a diffusionModel AIR: the base build for edit, and the checkpoint itself for a
-    // community version the FAL tiers don't cover.
-    let diffusionModel: string | undefined;
-    if (isEdit) {
-      if (!data.model) throw new Error('A Krea 2 base model is required to edit');
-      diffusionModel = ctx.airs.getOrThrow(data.model.id);
-    } else if (data.model && !isOfficialKrea2Version(data.model.id)) {
-      diffusionModel = ctx.airs.getOrThrow(data.model.id);
-    }
+    if (isEdit && !data.model) throw new Error('A Krea 2 base model is required to edit');
+    // `model` names a comfy build, not a checkpoint, so the checkpoint's weights ride as diffusionModel.
+    const diffusionModel = data.model ? ctx.airs.getOrThrow(data.model.id) : undefined;
 
     return [
       {

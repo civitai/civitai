@@ -26,6 +26,18 @@ describe('shouldShowProfileMessage', () => {
     ).toBe(false);
   });
 
+  // banned-profile policy: see hideForBannedOwner in src/shared/utils/banned-profile.ts (#11725).
+  it('hides the banner for a banned user, as it hides the rest of the profile', () => {
+    expect(
+      shouldShowProfileMessage({
+        message: 'follow me',
+        userMuted: false,
+        userBanned: true,
+        announcementCount: 0,
+      })
+    ).toBe(false);
+  });
+
   it('shows nothing when there is no message to show', () => {
     expect(shouldShowProfileMessage({ message: '', userMuted: false, announcementCount: 0 })).toBe(
       false

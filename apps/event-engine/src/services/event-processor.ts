@@ -15,6 +15,8 @@ import {
 } from '@/types/events';
 import { MetricEventBatcher } from '@/services/metric-event-batcher';
 import { createMetricWriteRouting, MetricWriteRouting } from '@/services/metric-write-routing';
+import type { MetricEventRow } from '@/services/secondary-metric-tee';
+import { createHandlerMetricTee } from '@/services/handler-metric-tee';
 import { RedisCache } from '@/services/redis-cache';
 import { QueryCacheManager } from '@/services/query-cache-manager';
 import { metricSignals } from '@/services/metric-signals';
@@ -46,6 +48,8 @@ export class EventProcessor {
   private queryCacheManager: QueryCacheManager | null = null;
   private metricBatcher: MetricEventBatcher;
   private writeRouting: MetricWriteRouting;
+  /** Set only when handler rows are teed (METRICS_TEE_HANDLER_INSERTS on and the tee enabled). */
+  private teeMetricRows: ((rows: MetricEventRow[]) => void) | undefined;
   private cacheDriftMonitor: CacheDriftMonitor | null = null;
   private excludedUsers: MetricExcludedUsers;
   private outboxService: OutboxService;
@@ -93,7 +97,14 @@ export class EventProcessor {
       undefined,
       undefined,
       this.writeRouting.secondary,
+      undefined,
       this.writeRouting.primaryInsert
+    );
+    // Rows handlers insert themselves reach the same tee only behind their own switch. The
+    // batcher owns the tee's shutdown; after it stops, enqueue is a no-op.
+    this.teeMetricRows = createHandlerMetricTee(
+      config.clickhouse.teeHandlerInserts,
+      this.writeRouting.secondary
     );
     this.outboxService = new OutboxService(this.pgPool);
 
@@ -361,6 +372,7 @@ export class EventProcessor {
       operation,
       eventTimestamp,
       actions: this.createActions(kafkaMeta, eventTimestamp),
+      ...(this.teeMetricRows ? { teeMetricRows: this.teeMetricRows } : {}),
     };
   }
 
@@ -445,7 +457,7 @@ export class EventProcessor {
         if (this.excludedUsers.has(enriched.userId)) {
           excludedUsersMetrics.skipped.inc({ operation: 'signal' });
         } else {
-          void metricSignals.sendDelta(enriched as CacheUpdate);
+          metricSignals.sendDeltaDetached(enriched as CacheUpdate);
         }
       },
       outboxRemove: async (id: number) => {

@@ -60,7 +60,8 @@ CREATE TABLE "ModActivity" (
   "activity" TEXT NOT NULL,
   "entityType" TEXT,
   "entityId" INTEGER,
-  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now()
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(),
+  "details" JSONB
 );
 `;
 
@@ -140,6 +141,20 @@ describe('getRemovedAppeals', () => {
     expect(items.find((i) => i.id === 12)!.history).toEqual([]);
   });
 
+  it("labels the owner's own minor flag as the owner's, never as a moderator's", async () => {
+    await db.exec(`INSERT INTO "ModActivity" ("userId", "activity", "entityType", "entityId", "createdAt", "details")
+      VALUES (1, 'minor:true', 'image', 101, '2026-09-02 10:00', '{"by":"owner"}')`);
+    try {
+      const { items } = await getRemovedAppeals({ limit: 10, withheld: none });
+      expect(items.find((i) => i.id === 11)!.history).toMatchObject([
+        { activity: 'review', moderatorId: 50, byOwner: false },
+        { activity: 'minor:true', moderatorId: null, byOwner: true },
+      ]);
+    } finally {
+      await db.exec(`DELETE FROM "ModActivity" WHERE "activity" = 'minor:true'`);
+    }
+  });
+
   it('says when there are more than the page shows', async () => {
     const { items, hasMore } = await getRemovedAppeals({ limit: 1, withheld: none });
 
@@ -204,7 +219,7 @@ describe('getRemovedAppeals', () => {
       INSERT INTO "Appeal" ("id", "userId", "entityType", "entityId", "entityRemovedAt") VALUES
         (31, 31, 'Image', 601, '2026-09-21'), (34, 33, 'Image', 603, '2026-09-21');
     `);
-    // What `withheldImageIds` answers for this moderator: 601 is CSAM-restricted.
+    // What `restrictedImageAccess` answers for this moderator: 601 is CSAM-restricted.
     const withheld = vi.fn(async (ids: number[]) => ids.filter((id) => id === 601));
 
     const { items } = await getRemovedAppeals({ limit: 20, withheld });

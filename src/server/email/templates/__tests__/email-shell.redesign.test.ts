@@ -26,7 +26,7 @@ describe('icon badge, eyebrow and accent', () => {
 
   it('renders the badge and the eyebrow above the heading, in the accent colours', () => {
     const badge = html.match(/<td class="em-badge"[^>]*>([^<]*)<\/td>/);
-    expect(badge?.[1]).toBe('🎉');
+    expect(badge?.[1]).toBe('&#x1F389;');
     expect(badge?.[0]).toContain(`bgcolor="${emailAccents.violet.tint}"`);
     const eyebrow = html.match(/<p class="em-eyebrow" style="([^"]*)">([^<]*)<\/p>/);
     expect(eyebrow?.[2]).toBe('Model training');

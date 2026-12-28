@@ -393,9 +393,10 @@ describe.skipIf(!databaseUrl)('image-delivery lookup against a real Postgres', (
         { id: 9109, url: PADDED_MIME, hideMeta: false, type: 'image', mimeType: 'image/gif' },
       ],
       [
-        'audio',
+        // The cacher cannot strip audio metadata, so a song with its prompt hidden reports it shown.
+        'audio with its prompt hidden: metadata reported shown',
         AUDIO,
-        { id: 9110, url: AUDIO, hideMeta: true, type: 'audio', mimeType: 'audio/mpeg' },
+        { id: 9110, url: AUDIO, hideMeta: false, type: 'audio', mimeType: 'audio/mpeg' },
       ],
       [
         'a non-ASCII url with a space',

@@ -26,7 +26,7 @@ const {
   cancelReport,
   getObject,
   fetchBlobAsFile,
-  getFileForModelVersion,
+  getReportPackTrainingDataFile,
 } = vi.hoisted(() => ({
   submitReport: vi.fn(),
   uploadFile: vi.fn(),
@@ -35,7 +35,7 @@ const {
   cancelReport: vi.fn(),
   getObject: vi.fn(),
   fetchBlobAsFile: vi.fn(),
-  getFileForModelVersion: vi.fn(),
+  getReportPackTrainingDataFile: vi.fn(),
 }));
 
 vi.mock('@civitai/cybertipline-tools', async (importOriginal) => ({
@@ -84,7 +84,7 @@ vi.mock('~/utils/file-utils', async (importOriginal) => ({
 
 vi.mock('~/server/services/file.service', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  getFileForModelVersion,
+  getReportPackTrainingDataFile,
 }));
 
 import type { CsamReportProps } from '~/server/services/csam.service-new';

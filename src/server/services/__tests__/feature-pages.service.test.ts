@@ -308,7 +308,7 @@ describe('getFeaturePageProps', () => {
       session: null,
     });
 
-    expect(result).toMatchObject({ props: { viewerAuthor: null } });
+    expect(result).toMatchObject({ props: { viewerAuthor: null, title: 'Dark Mode' } });
     expect(setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-store');
   });
 });

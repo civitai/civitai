@@ -67,7 +67,7 @@ export default ModEndpoint(
 
     res.status(200).json({ files: modelFiles.length });
   },
-  ['GET']
+  ['POST']
 );
 
 const hashTypeMap: Record<string, string> = {};

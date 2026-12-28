@@ -178,6 +178,19 @@ describe('CategoryTags', () => {
     expect(backgroundOf(container, 'All')).toBe('var(--mantine-color-gray-filled)');
   });
 
+  it('fills no chip, not even All, when ?tag= holds several tags', () => {
+    mocks.query = { tag: ['style', 'character'] };
+    const container = render();
+
+    expect(variantOf(container, 'All')).toBe('light');
+    expect(variantOf(container, 'style')).toBe('light');
+    expect(variantOf(container, 'character')).toBe('light');
+
+    // A chip then narrows the feed to its one tag.
+    clickButton(container, 'style');
+    expect(mocks.replace.mock.calls[0][0].query).toEqual({ tag: 'style' });
+  });
+
   it('fills the All chip when no category is active', () => {
     const container = render();
 

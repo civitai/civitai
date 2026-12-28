@@ -1,4 +1,5 @@
 import { type ModelVersionTerms, acceptsBlueBuzz, generationPrice } from '@civitai/buzz';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { generatorReadiness } from '~/shared/generation/generator-readiness';
 import { formatLicensingFee } from '~/utils/licensing-fee-display';
 import {
@@ -64,6 +65,7 @@ import { CivitaiLinkManageButton } from '~/components/CivitaiLink/CivitaiLinkMan
 import { useCivitaiLink } from '~/components/CivitaiLink/CivitaiLinkProvider';
 import { CollectionFollowAction } from '~/components/Collections/components/CollectionFollow';
 import { ContentClamp } from '~/components/ContentClamp/ContentClamp';
+import { useClampToElement } from '~/components/ContentClamp/useClampToElement';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { SmartCreatorCard } from '~/components/CreatorCard/CreatorCard';
 import { AnimatedCount, useLiveMetrics, useMetricSubscription } from '~/components/Metrics';
@@ -101,6 +103,7 @@ import { ModelURN, URNExplanation } from '~/components/Model/ModelURN/ModelURN';
 import { DownloadVariantDropdown } from '~/components/Model/ModelVersions/DownloadVariantDropdown';
 import { ModelModerationCard } from '~/components/Model/ModelVersions/ModelModerationCard';
 import { ModelTensorMetadata } from '~/components/Model/ModelVersions/ModelTensorMetadata';
+import { useQuantizable } from '~/components/QuantStudio/QuantizeEntryRow';
 import { LoadedCornerBadge } from '~/components/ResourceLoad/ResourceResidency';
 import { ModelVersionReview } from '~/components/Model/ModelVersions/ModelVersionReview';
 import { RequiredComponentsSection } from '~/components/Model/ModelVersions/RequiredComponentsSection';
@@ -111,6 +114,7 @@ import {
   useQueryModelVersionsEngagement,
 } from '~/components/Model/ModelVersions/model-version.utils';
 import {
+  getDownloadAvailability,
   getModelVersionActionLayout,
   showRequestReviewFor,
 } from '~/components/Model/ModelVersions/model-version-layout';
@@ -136,7 +140,10 @@ import { ThumbsDownIcon, ThumbsUpIcon } from '~/components/ThumbsIcon/ThumbsIcon
 import { TrackView } from '~/components/TrackView/TrackView';
 import { TrainedWords } from '~/components/TrainedWords/TrainedWords';
 import { ToggleVaultButton } from '~/components/Vault/ToggleVaultButton';
-import { BaseModelLicense } from '~/components/Model/ModelVersions/BaseModelLicense';
+import {
+  BaseModelLicense,
+  LicenseUsageTerms,
+} from '~/components/Model/ModelVersions/BaseModelLicense';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useEngagedModelMembership } from '~/hooks/useEngagedModelMembership';
 import { applyNotifyToggled } from '~/store/engaged-models.optimistic';
@@ -149,14 +156,17 @@ import {
   constants,
   getEffectiveCommercialUse,
   getDisplayedBaseModelLicense,
-  getEffectiveDifferentLicense,
   hasAdditionalLicensePermissions,
-  isNonCommercialBaseModel,
   NOT_COMMERCIALLY_AVAILABLE_LABEL,
   notCommerciallyAvailableMessage,
 } from '~/server/common/constants';
 import { createModelFileDownloadUrl } from '~/server/common/model-helpers';
-import { getBaseModelGroup, isMatureRestricted } from '~/shared/constants/basemodel.constants';
+import {
+  getBaseModelLicence,
+  getLegacyEcosystemKey,
+  isMatureRestricted,
+  isNonCommercialBaseModel,
+} from '@civitai/shared/basemodel2';
 import { SfwOnlyBadge } from '~/components/SfwOnlyBadge/SfwOnlyBadge';
 import { getEcosystemSeoPageForKey } from '~/shared/constants/ecosystem-seo.constants';
 import { ReportEntity } from '~/shared/utils/report-helpers';
@@ -210,6 +220,7 @@ function ModelVersionDetailsContent({
   onFavoriteClick,
   ds = false,
   initialMobile,
+  shell = false,
 }: Props) {
   useMetricSubscription('ModelVersion', version.id);
   const theme = useMantineTheme();
@@ -255,6 +266,14 @@ function ModelVersionDetailsContent({
     modelVersion: permissionData,
   });
   const mobile = useIsMobile({ unmeasured: initialMobile });
+  // `shell` renders no description, so the clamp is off there; the flip to the full page (same
+  // instance, no other dep changes on a desktop) then re-runs the measurement.
+  const { targetRef: descriptionRef, height: descriptionMaxHeight } =
+    useClampToElement<HTMLDivElement>({
+      referenceRef: adContainerRef,
+      enabled: !mobile && !shell,
+      minHeight: 460,
+    });
 
   // Live metrics for model version stats
   const liveMetrics = useLiveMetrics('ModelVersion', version.id, {
@@ -265,20 +284,26 @@ function ModelVersionDetailsContent({
     earnedAmount: version.rank?.earnedAmountAllTime ?? 0,
   });
 
-  // We'll use this flag mainly to let the owner know of the status, but the `isDownloadable` flag determines whether this user can download or not.
   const downloadsDisabled =
     !!version?.usageControl && version?.usageControl !== ModelUsageControl.Download;
-  const hideDownload = !isDownloadable || downloadsDisabled;
 
   const { collection, setShowcaseCollection, settingShowcase } = useModelShowcaseCollection({
     modelId: model.id,
     withModels: false,
+    enabled: !!model.meta?.showcaseCollectionId,
   });
 
   const canDownload = version.canDownload || hasDownloadPermissions;
 
   const isOwner = model.user?.id === user?.id;
   const isOwnerOrMod = isOwner || user?.isModerator;
+  const { hideDownload, notice: generationOnlyNotice } = getDownloadAvailability({
+    isDownloadable: !!isDownloadable,
+    downloadsDisabled,
+    isOwner,
+    isModerator: !!user?.isModerator,
+    weightsLocked: isWeightsLocked(version.flags ?? 0),
+  });
   // Non-commercial bases can't be bought or charged a fee, so no price, fee or sale is shown. The
   // lock stays for a viewer without access: the file endpoint still refuses them.
   const isNonCommercial = isNonCommercialBaseModel(version.baseModel);
@@ -316,10 +341,16 @@ function ModelVersionDetailsContent({
     ];
   }, [groupedFiles]);
   const tensorMetadataEnabled = detailAccordions.includes('tensor-metadata');
+  const quantizable = useQuantizable({
+    files: modelFilesVisible,
+    modelType: model.type,
+    canDownload,
+  });
 
   // Shared active-file selection: the download variant picker drives it, and the
   // Tensors panel and the details rows below follow it (instead of each having
-  // its own file selector).
+  // its own file selector). Generate sends only this explicit pick, never the download-preference
+  // fallback `activeFile` resolves to.
   const [selectedFileId, setSelectedFileId] = useState<number | null>(null);
   // modelFilesVisible is empty for component-only and ExternalGeneration
   // versions, which still need a file for the Hash/AIR rows below.
@@ -578,8 +609,10 @@ function ModelVersionDetailsContent({
   const deleted = !!model.deletedAt && model.status === ModelStatus.Deleted;
   const showEditButton = isOwnerOrMod && !deleted && !showRequestReview;
   const license = getDisplayedBaseModelLicense(version.baseModel);
+  const baseLicense = getBaseModelLicence(version.baseModel);
   // Link the base model to its ecosystem SEO landing page when one is live (SEO internal linking).
-  const ecosystemSeoPage = getEcosystemSeoPageForKey(getBaseModelGroup(version.baseModel));
+  const ecosystemKey = getLegacyEcosystemKey(version.baseModel);
+  const ecosystemSeoPage = ecosystemKey ? getEcosystemSeoPageForKey(ecosystemKey) : undefined;
   // Base model can restrict mature content (e.g. Ideogram) and/or commercial use.
   // Both are derived per displayed version rather than stored on the model.
   const baseModelRestrictsMature = isMatureRestricted(version.baseModel, 'images');
@@ -644,6 +677,7 @@ function ModelVersionDetailsContent({
           isLoadingAccess={isLoadingAccess}
           archived={archived}
           notCommerciallyLocked={notCommerciallyLocked}
+          canQuantize={quantizable}
           onPurchase={() => onPurchase('download')}
         />
       </Card.Section>
@@ -666,6 +700,41 @@ function ModelVersionDetailsContent({
     </Card>
   ) : null;
 
+  const carousel =
+    model.mode !== ModelModifier.TakenDown ? (
+      <ModelCarousel
+        modelId={model.id}
+        modelVersionId={version.id}
+        modelUserId={model.user.id}
+        limit={CAROUSEL_LIMIT}
+        minor={model.minor}
+        initialMobile={initialMobile}
+      />
+    ) : null;
+
+  // Keep element types and positions identical to the full render below, or the carousel (and its
+  // first <img>) remounts when the rest renders.
+  if (shell)
+    return (
+      <VersionDetailsGrid ds={ds}>
+        <TrackView entityId={version.id} entityType="ModelVersion" type="ModelVersionView" />
+        <VersionDetailsCol
+          ds={ds}
+          side="sidebar"
+          className={classes.sidebarSection}
+          ref={adContainerRef}
+        >
+          <Stack>
+            {isOwner && <PublisherSubscriptionBanner modelId={model.id} modelType={model.type} />}
+            {mobile && carousel}
+          </Stack>
+        </VersionDetailsCol>
+        <VersionDetailsCol ds={ds} side="main" className={classes.mainSection}>
+          <Stack>{!mobile && carousel}</Stack>
+        </VersionDetailsCol>
+      </VersionDetailsGrid>
+    );
+
   return (
     <VersionDetailsGrid ds={ds}>
       <TrackView entityId={version.id} entityType="ModelVersion" type="ModelVersionView" />
@@ -680,16 +749,7 @@ function ModelVersionDetailsContent({
               that would render here so the model owner can opt out of any
               specific subscription for this model. Hidden for non-owners. */}
           {isOwner && <PublisherSubscriptionBanner modelId={model.id} modelType={model.type} />}
-          {model.mode !== ModelModifier.TakenDown && mobile && (
-            <ModelCarousel
-              modelId={model.id}
-              modelVersionId={version.id}
-              modelUserId={model.user.id}
-              limit={CAROUSEL_LIMIT}
-              minor={model.minor}
-              initialMobile={initialMobile}
-            />
-          )}
+          {mobile && carousel}
           {/* App Blocks: model.sidebar_top slot. Renders publisher-installed and
               platform-default blocks, capped at 3. Client-only — the server
               emits a placeholder div.
@@ -731,6 +791,7 @@ function ModelVersionDetailsContent({
                   versionId={version.id}
                   modelId={model.id}
                   wildcardSetId={version.wildcardSetId}
+                  fileId={selectedFileId ?? undefined}
                   data-tour="model:create"
                   data-activity="create:model"
                   py={8}
@@ -1051,6 +1112,7 @@ function ModelVersionDetailsContent({
                         versionId={version.id}
                         modelId={model.id}
                         wildcardSetId={version.wildcardSetId}
+                        fileId={selectedFileId ?? undefined}
                         data-tour="model:create"
                         data-activity="create:model"
                         disabled={
@@ -1122,9 +1184,20 @@ function ModelVersionDetailsContent({
             <ModelModerationCard modelId={model.id} versionFlags={version.flags} />
           )}
           {/* Download-related alert */}
-          {hideDownload && (
+          {generationOnlyNotice && (
             <AlertWithIcon color="blue" iconColor="blue" icon={<IconBrush size={16} />} size="sm">
-              {isDownloadable && !isLoadingAccess ? (
+              {generationOnlyNotice === 'locked' ? (
+                <Text>
+                  Weights locked: only Civitai&apos;s generation service can fetch this
+                  version&apos;s files. Nobody can download them, moderators and the owner included.
+                  It still generates.
+                </Text>
+              ) : generationOnlyNotice === 'moderator' ? (
+                <Text>
+                  The creator set this model to Generation-Only. Other users can&apos;t download it;
+                  as a moderator you can.
+                </Text>
+              ) : generationOnlyNotice === 'owner' && !isLoadingAccess ? (
                 <Text>
                   You&apos;ve set this model to Generation-Only. Other users will not be able to
                   download this model. Click{' '}
@@ -1985,17 +2058,12 @@ function ModelVersionDetailsContent({
                   ...model,
                   // Permissions are derived per displayed version from its base model:
                   // non-commercial base models (e.g. Ideogram) force commercial use off,
-                  // mature-restricted base models force SFW-only generation, and
-                  // same-license base models (e.g. LTXV 2.5) force merges to match.
+                  // and mature-restricted base models force SFW-only generation.
                   allowCommercialUse: getEffectiveCommercialUse(
                     model.allowCommercialUse,
                     version.baseModel
                   ),
                   sfwOnly: model.sfwOnly || baseModelRestrictsMature,
-                  allowDifferentLicense: getEffectiveDifferentLicense(
-                    model.allowDifferentLicense,
-                    version.baseModel
-                  ),
                 }}
                 ml="auto"
               />
@@ -2006,6 +2074,12 @@ function ModelVersionDetailsContent({
               {license.notice}
             </Text>
           )}
+          {baseLicense?.requiresSameLicense && (
+            <Text size="xs" c="dimmed">
+              {`The base model's license (${baseLicense.name}) still applies to merges.`}
+            </Text>
+          )}
+          {license?.usageTerms && <LicenseUsageTerms parts={license.usageTerms} />}
           {license?.poweredBy && (
             <Text size="xs" fw={500}>
               {license.poweredBy}
@@ -2024,20 +2098,13 @@ function ModelVersionDetailsContent({
 
       <VersionDetailsCol ds={ds} side="main" className={classes.mainSection}>
         <Stack>
-          {model.mode !== ModelModifier.TakenDown && !mobile && (
-            <ModelCarousel
-              modelId={model.id}
-              modelVersionId={version.id}
-              modelUserId={model.user.id}
-              limit={CAROUSEL_LIMIT}
-              minor={model.minor}
-              initialMobile={initialMobile}
-            />
-          )}
+          {!mobile && carousel}
           {model.description ? (
-            <ContentClamp maxHeight={460}>
-              <RenderHtml html={model.description} withMentions allowTables />
-            </ContentClamp>
+            <div ref={descriptionRef}>
+              <ContentClamp maxHeight={descriptionMaxHeight}>
+                <RenderHtml html={model.description} withMentions allowTables />
+              </ContentClamp>
+            </div>
           ) : null}
         </Stack>
       </VersionDetailsCol>
@@ -2054,6 +2121,11 @@ type Props = {
   ds?: boolean;
   /** Phone layout until the container is measured, from the request's user agent. */
   initialMobile?: boolean;
+  /**
+   * The model page's `ssrModelShellHero` shell (server and hydrating render only): the grid with
+   * the carousel alone, at the place and in the box the full render gives it.
+   */
+  shell?: boolean;
 };
 
 function VersionDescriptionModal({ description }: { description: string }) {

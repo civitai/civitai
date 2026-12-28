@@ -87,6 +87,8 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcMod>()),
   trpc: {
     appListings: {
+      // The "What's new" section (nothing to show here).
+      getReleaseNotes: { useQuery: () => ({ data: null }) },
       // The discovery rail sits BELOW the two-column grid, so what it returns cannot
       // move a tile. Empty anyway, to keep the suite network-free.
       listAvailable: { useQuery: () => ({ data: { items: [] }, isLoading: false }) },

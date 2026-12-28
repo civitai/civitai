@@ -23,7 +23,7 @@ const { getPostDetail } = await import('~/server/services/post.service');
 const { kyselyRead } = await import('~/server/db/kyselyDb');
 
 const findFirst = dbMock.dbRead.post.findFirst;
-const publishedPost = { id: 1, publishedAt: new Date(0), detail: null, tags: [] };
+const publishedPost = { id: 1, publishedAt: new Date(0), detail: null, tags: [], user: { id: 5 } };
 
 describe('getPostDetail visibility', () => {
   beforeEach(() => {

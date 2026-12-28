@@ -4,19 +4,13 @@ import { env } from '~/env/server';
 import { dbWrite } from '~/server/db/client';
 import { merchBuzzCreditedEmail, merchClaimInviteEmail } from '~/server/email/templates';
 import { logToAxiom } from '~/server/logging/client';
-// From the package rather than the `~/server/redis/client` shim on purpose: it is a pure helper
-// with no client state, and importing it through the shim would force every suite that mocks the
-// shim to add it to its mock factory.
-import { prefixCacheKey } from '@civitai/redis';
-import { redis } from '~/server/redis/client';
 import { setCustomerCivitaiUserId } from '~/server/http/shopify/shopify.caller';
 import { createBuzzTransaction } from '~/server/services/buzz.service';
 import { getBaseUrl } from '~/server/utils/url-helpers';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import { computeMerchBuzz } from '~/server/utils/merch-buzz';
 
-const log = (data: MixedObject) =>
-  logToAxiom({ name: 'shopify-merch', type: 'error', ...data });
+const log = (data: MixedObject) => logToAxiom({ name: 'shopify-merch', type: 'error', ...data });
 
 // Subset of the Shopify `orders/paid` payload we depend on. Shopify sends prices
 // as decimal strings and customer/discounts may be absent on some orders.
@@ -72,22 +66,6 @@ function verifyOrderKey(key: string): string | null {
     return String(data.o);
   } catch {
     return null;
-  }
-}
-
-// Per-user attempt cap on key claims (a valid key is unforgeable, but bound the endpoint anyway).
-const CLAIM_RATE_WINDOW_SECONDS = 600; // 10 min
-const CLAIM_RATE_MAX = 20;
-async function withinClaimRateLimit(userId: number) {
-  // Minted from a literal rather than derived from REDIS_KEYS, so it does not inherit the
-  // environment namespace from the key table — apply it explicitly. No-op in production.
-  const key = prefixCacheKey(`merch:claim-rate:${userId}`);
-  try {
-    const count = await redis.incrBy(key as never, 1);
-    if (count === 1) await redis.expire(key as never, CLAIM_RATE_WINDOW_SECONDS);
-    return count <= CLAIM_RATE_MAX;
-  } catch {
-    return true; // fail open — never block legit claims on a Redis incident
   }
 }
 
@@ -281,9 +259,6 @@ export async function processShopifyOrderPaid(order: ShopifyOrderPaid) {
  * confirmation step needed.
  */
 export async function claimMerchOrderByKey({ userId, key }: { userId: number; key: string }) {
-  if (!(await withinClaimRateLimit(userId)))
-    throw new Error('Too many claim attempts. Please try again later.');
-
   const shopifyOrderId = verifyOrderKey(key);
   if (!shopifyOrderId) throw new Error('This claim link is invalid or has expired.');
 

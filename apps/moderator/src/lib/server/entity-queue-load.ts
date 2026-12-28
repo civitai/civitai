@@ -17,7 +17,7 @@ import {
 } from './bulk-image.service';
 import { holdsCsamReview } from './held-media';
 import { articleBody, type ArticleBody } from './article-body';
-import { restrictedImageIds } from './retracted-media';
+import { listWithheldIds } from './retracted-media';
 import { cappedText } from './html-to-text';
 import { loadItemReports } from './report-queue-load';
 import { parseQueryKeys } from './query';
@@ -261,9 +261,10 @@ export async function withholdArticleBody(
     .select(['id', 'url'])
     .where('url', 'in', urls)
     .execute();
-  const withheld = await restrictedImageIds(
+  const withheld = await listWithheldIds(
     rows.map((r) => r.id),
-    { csamReview }
+    { csamReview },
+    'entity-queue-body-media'
   );
   const shown = new Set(urls);
   for (const url of urls) {

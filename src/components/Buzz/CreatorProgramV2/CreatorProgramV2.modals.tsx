@@ -6,6 +6,7 @@ import { openAlert } from '~/components/Dialog/Common/AlertDialog';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import {
   BANKABLE_CUTOVER,
+  PLACEMENT_NETTING_START,
   CAP_DEFINITIONS,
   EXTRACTION_FEES,
   MIN_CAP,
@@ -256,10 +257,11 @@ const BankableBuzzInfo = ({
       <p>
         Each month you can bank the lower of your Cap and your bankable Buzz. Generation
         compensation is still paid to you but is not bankable. What you pay other users (tips, Early
-        Access, shop items, bounties and donations) is subtracted from what you earn, then from your
-        unbanked Buzz from {cutover}, whichever Buzz you paid with. Spending on generation or
-        training is not subtracted: it lowers your balance, and comes out of your Buzz that is not
-        bankable first.
+        Access, shop items, bounties and donations, and stickers, remixes and promotions you place
+        from {formatDate(PLACEMENT_NETTING_START, 'MMMM D, YYYY', true)}) is subtracted from what
+        you earn, then from your unbanked Buzz from {cutover}, whichever Buzz you paid with.
+        Spending on generation or training is not subtracted: it lowers your balance, and comes out
+        of your Buzz that is not bankable first.
       </p>
 
       <Table className="table-auto">
@@ -308,7 +310,10 @@ const BankableBuzzInfo = ({
             <li>Generation compensation</li>
             {!bankable.boughtBankable && <li>Buzz you bought</li>}
             <li>Rewards and credits from Civitai</li>
-            <li>Buzz matched by what you paid other users</li>
+            <li>
+              Payments to other users use up bankable Buzz first, so more of what you hold can count
+              here
+            </li>
           </ul>
         </div>
       </div>

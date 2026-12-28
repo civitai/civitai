@@ -245,6 +245,7 @@ type ModelVersionForFile = Prisma.ModelVersionGetPayload<{
     requireAuth: true;
     usageControl: true;
     baseModel: true;
+    flags: true;
   };
 }>;
 
@@ -276,6 +277,7 @@ export async function readModelVersionForFileViaKysely(
     requireAuth: row.requireAuth,
     usageControl: row.usageControl as ModelVersionForFile['usageControl'],
     baseModel: row.baseModel,
+    flags: row.flags,
   };
 }
 

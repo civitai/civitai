@@ -25,10 +25,10 @@ import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 //   * STATIC (flag off / post within the slice): renders all images inline and
 //     NEVER calls `getInfinite`.
 //
-// The pure decision/merge logic + the server slice/imageCount transform + the
-// exhaustive per-dimension `images`-filter drop cases are covered by node unit
-// tests (lazyPostImages.test.ts, images-as-posts-wire.test.ts,
-// useApplyHiddenPreferences.test.ts). Here we boundary-stub the slide's heavy
+// The pure decision/merge logic + the exhaustive per-dimension `images`-filter drop
+// cases are covered by node unit tests (lazyPostImages.test.ts,
+// useApplyHiddenPreferences.test.ts); the server slice/imageCount transform by the Go
+// feed service's own tests (apps/feed-go/internal/feed). Here we boundary-stub the slide's heavy
 // leaves and drive the REAL carousel (either engine) + REAL hidden-prefs filter.
 // =============================================================================
 

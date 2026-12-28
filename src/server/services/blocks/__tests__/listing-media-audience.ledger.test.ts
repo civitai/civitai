@@ -118,6 +118,7 @@ const EXPECTED_PROJECTORS: Record<
   | 'raw: author'
   | 'gated + raw: moderator'
   | 'ceiling only: labels'
+  | 'ceiling only: published outputs'
   | 'hydrates for the gate'
   | 'carries the gated social image'
   | 'raw: review model input'
@@ -139,11 +140,18 @@ const EXPECTED_PROJECTORS: Record<
   'server/registry-adapter/catalog-source.live.ts': 'hydrates for the gate',
   // The owner's own "My builds" row: shows exactly what is attached.
   'server/services/blocks/app-access.service.ts': 'raw: author',
+  // The author dashboards' app cards (revenue cards, analytics picker, per-app revenue header):
+  // the caller's OWN apps only — owned or an accepted seat, the `getMyAppRoles` set, the same
+  // audience as the My-builds row above — showing exactly what is attached. An app the caller
+  // has transferred away is never read (`{ transferred: true }`, no listing data).
+  'server/services/blocks/app-display-meta.service.ts': 'raw: author',
   // The author's own listing-edit prefill (icon, cover, screenshots and the civitai.red overrides):
   // shows exactly what is attached, through the same `listingMediaEdgeUrl` the store uses.
   'server/services/blocks/offsite-listing.service.ts': 'raw: author',
   // Author/moderator audience labels: reads the civitai.com ceiling, builds no url.
   'shared/utils/listing-media-split.ts': 'ceiling only: labels',
+  // An app's published outputs are bounded by its rating: reads the rating's ceiling, builds no url.
+  'server/services/blocks/app-published-rating-ceiling.ts': 'ceiling only: published outputs',
   // Reads the civitai.red icon / cover overrides WITH the gate's columns (its type), builds no
   // url; `app-listing.service.ts` gates them in `projectListingMedia`. Its render read is called
   // only for a red-capable request — pinned behaviourally in `listing-media-red-slots.seam.test.ts`.
@@ -162,7 +170,13 @@ const EXPECTED_PROJECTORS: Record<
 
 /** Modules that read a listing image url without the gate's columns — none of them public. */
 const EXPECTED_UNGATED_HYDRATIONS: Record<string, string> = {
+  // App Assistant's listing card and checklist: the caller's own listing only (its owner or an
+  // accepted editor, `resolveListingRole`), showing exactly what is attached, as the edit prefill.
+  'server/services/app-assistant/assistant-listing.service.ts':
+    "the owner's own App Assistant listing card",
   'server/services/blocks/app-access.service.ts': "the owner's own My-apps row",
+  'server/services/blocks/app-display-meta.service.ts':
+    "the author dashboards' app cards, for the caller's own owned or seated apps only",
   'server/services/blocks/app-ownership-transfer.service.ts':
     'the ownership-transfer offer, shown to the two parties of the transfer',
   'server/services/blocks/offsite-listing.service.ts':

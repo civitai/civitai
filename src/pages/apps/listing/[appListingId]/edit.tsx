@@ -32,6 +32,7 @@ import { AppsListingDetailsEditor } from '~/components/Apps/AppsSubmitEditView';
 import { goBackOrFallback } from '~/components/Apps/listingEditNav';
 import { AppSourcePublishPanel } from '~/components/Apps/AppSourcePublishPanel';
 import { ListingMediaEditor } from '~/components/Apps/ListingMediaEditor';
+import { ActionsRepositoryLinkPanel } from '~/components/Apps/ActionsRepositoryLinkPanel';
 import { ManifestEditForm } from '~/components/Apps/ManifestEditForm';
 import { Meta } from '~/components/Meta/Meta';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -128,12 +129,15 @@ function ManifestTabPanel({ appBlockId }: { appBlockId: string }) {
     );
   }
   return (
-    <ManifestEditForm
-      appBlockId={data.appBlockId}
-      slug={data.slug}
-      currentVersion={data.version}
-      manifest={data.manifest}
-    />
+    <Stack gap="lg">
+      <ManifestEditForm
+        appBlockId={data.appBlockId}
+        slug={data.slug}
+        currentVersion={data.version}
+        manifest={data.manifest}
+      />
+      <ActionsRepositoryLinkPanel appBlockId={data.appBlockId} />
+    </Stack>
   );
 }
 

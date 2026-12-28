@@ -1,3 +1,4 @@
+import { TRAINING_RUN_ID_PATTERN } from '@civitai/shared/training-options';
 import type { TrainingDetail, TrainingRow } from '$lib/data/trainingRows';
 import { mainAppWithheldRuns } from './model-status';
 
@@ -12,14 +13,12 @@ export const askerOf = ({ locals, request }: { locals: App.Locals; request: Requ
   userId: locals.user.id,
 });
 
-// The orchestrator's id charset; anything else (a comma would split the batch) is refused.
-const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;
-
 /** The runs among `workflowIds` whose epoch data is withheld. With no answer from the main app,
  *  every one of them is: the rest of the page still renders. */
 export async function withheldRuns(asker: Asker, workflowIds: string[]): Promise<Set<string>> {
   if (workflowIds.length === 0) return new Set();
-  if (!workflowIds.every((id) => RUN_ID.test(id))) return new Set(workflowIds);
+  // Outside the id charset (a comma would split the batch): refused, as withheld.
+  if (!workflowIds.every((id) => TRAINING_RUN_ID_PATTERN.test(id))) return new Set(workflowIds);
   try {
     return await mainAppWithheldRuns(asker, workflowIds);
   } catch (err) {

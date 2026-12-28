@@ -68,7 +68,7 @@ beforeAll(async () => {
   await holder.db.exec(IMAGE_WRITE_TABLES_SQL);
   await holder.db.exec(`INSERT INTO "User" (id) VALUES (${OWNER});
     CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text,
-      activity text, "entityId" int, details jsonb);`);
+      activity text, "entityId" int, details jsonb, "createdAt" timestamp NOT NULL DEFAULT now());`);
   const raw = pgliteRaw(holder.db);
   const text = (strings: unknown) =>
     Array.isArray(strings) ? strings.join('?') : (strings as { text: string }).text;
@@ -277,7 +277,8 @@ describe('toggleImageFlag, a moderator clearing minor', () => {
   beforeEach(() => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: true } as never);
   });
-  const clear = (csamReview: boolean) => toggleImageFlag({ id: IMAGE, flag: 'minor', csamReview });
+  const clear = (csamReview: boolean) =>
+    toggleImageFlag({ id: IMAGE, flag: 'minor', csamReview, moderatorId: 1 });
 
   it('leaves the flag when the image is withheld before the UPDATE', async () => {
     const before = await row();

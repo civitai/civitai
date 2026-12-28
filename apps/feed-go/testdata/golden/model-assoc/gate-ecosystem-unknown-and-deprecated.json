@@ -7,11 +7,13 @@
       "username": "viewer_three",
       "isModerator": false
     },
-    "cap": 0
+    "cap": 0,
+    "green": false
   },
   "config": {
     "coverageNext": true,
-    "promotions": "off"
+    "promotions": "off",
+    "wildcards": "unknown"
   },
   "world": {
     "source": {
@@ -53,6 +55,24 @@
         "{\"id\":\"e\",\"availableTo\":\"nobody\",\"presentation\":\"hidden\",\"ecosystems\":[\"SD3\",\"Other\"]}"
       ]
     },
+    "wildcardSets": [
+      {
+        "id": 91,
+        "kind": "System",
+        "modelVersionId": 6008,
+        "isInvalidated": false,
+        "usable": true,
+        "nsfw": false
+      },
+      {
+        "id": 92,
+        "kind": "System",
+        "modelVersionId": 6015,
+        "isInvalidated": false,
+        "usable": true,
+        "nsfw": true
+      }
+    ],
     "users": {
       "1001": {
         "username": "artist_one",
@@ -99,7 +119,8 @@
           "commentCount": 1,
           "collectedCount": 7,
           "tippedAmountCount": 0
-        }
+        },
+        "modelNsfwLevel": 1
       },
       {
         "id": 5013,
@@ -129,7 +150,8 @@
           "commentCount": 2,
           "collectedCount": 3,
           "tippedAmountCount": 4
-        }
+        },
+        "modelNsfwLevel": 1
       },
       {
         "id": 5014,
@@ -159,7 +181,8 @@
           "commentCount": 2,
           "collectedCount": 3,
           "tippedAmountCount": 4
-        }
+        },
+        "modelNsfwLevel": 1
       }
     ],
     "modelData": {
@@ -388,6 +411,23 @@
             "coveredNext": true
           }
         ]
+      },
+      "5015": {
+        "hashes": [],
+        "tagIds": [],
+        "versions": [
+          {
+            "id": 6015,
+            "name": "v6015",
+            "baseModel": "Other",
+            "status": "Published",
+            "availability": "Public",
+            "nsfwLevel": 1,
+            "flags": 0,
+            "covered": true,
+            "coveredNext": true
+          }
+        ]
       }
     },
     "imageRows": [
@@ -464,7 +504,9 @@
       6001,
       6013,
       6014
-    ]
+    ],
+    "wildcardVersionIds": null,
+    "wildcardSfwOnly": null
   },
   "expect": {
     "envelope": {

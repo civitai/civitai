@@ -6,6 +6,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadParitySchema } from '~/server/db/__tests__/parity-schema';
 import { readTaggedGolden } from '~/server/db/__tests__/tagged-golden';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import {
   compiledRelations,
   declaredViews,
@@ -262,6 +263,12 @@ describe.skipIf(!parityUrl)('hot reads 5: Kysely returns exactly what Prisma ret
         (${MV_ORPHAN}, 'orphan', 5898, '{z}', '2026-04-07 00:00:00.000', 'Published', false,
           'Download', 'SDXL 1.0')
     `);
+    // The weights-lock bit on one version, so the flags column is read with a non-zero value.
+    await prisma.$executeRawUnsafe(
+      `UPDATE ${t('ModelVersion')} SET flags = ${
+        ModelVersionFlag.WeightsLocked
+      } WHERE id = ${MV_TAKEN_DOWN}`
+    );
     await prisma.$executeRawUnsafe(`
       INSERT INTO ${t('ResourceReview')} (id, "modelId", "modelVersionId", "userId", recommended,
         details, "createdAt", exclude) VALUES
@@ -588,6 +595,7 @@ describe.skipIf(!parityUrl)('hot reads 5: Kysely returns exactly what Prisma ret
         requireAuth: true,
         usageControl: 'ExternalGeneration',
         baseModel: 'Flux.2 Klein 9B',
+        flags: ModelVersionFlag.WeightsLocked,
       });
       expect((await readModelVersionForFileViaKysely(kysely, MV_A1))?.trainedWords).toStrictEqual([
         'alpha',

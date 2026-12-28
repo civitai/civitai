@@ -96,6 +96,16 @@ export interface SessionRegistry {
   markForRefresh(tokenId: string): Promise<void>;
   /** The canonical revocation read — wire this into createAuthVerifier({ isRevoked }). */
   isRevoked(claims: SessionClaims): Promise<boolean>;
+  /**
+   * Whether a credential minted under an impersonation at `signedAtMs` has since been cut: by the moderator
+   * ending their impersonations, by a cut of the moderator or the user, or by the global cutoff. A marker at
+   * or after `signedAtMs` cuts it. Throws on a read error; callers fail closed.
+   */
+  isImpersonationCut(input: {
+    moderatorId: number;
+    userId: number;
+    signedAtMs: number;
+  }): Promise<boolean>;
 }
 
 const DEFAULT_TTL = 30 * 24 * 60 * 60;
@@ -318,6 +328,28 @@ export function createSessionRegistry(config: SessionRegistryConfig): SessionReg
     return false;
   }
 
+  async function isImpersonationCut(input: {
+    moderatorId: number;
+    userId: number;
+    signedAtMs: number;
+  }): Promise<boolean> {
+    const [allStr, moderatorCut, userCut, impersonationCut] = (
+      await Promise.all([
+        redis.get(keys.all),
+        redis.get(userCutKey(input.moderatorId)),
+        redis.get(userCutKey(input.userId)),
+        redis.get(impersonatorCut(input.moderatorId)),
+      ])
+    ).map(asString);
+    const at = input.signedAtMs;
+    if (!Number.isFinite(at)) return true;
+    if (allStr && new Date(allStr).getTime() >= at) return true;
+    for (const cut of [moderatorCut, userCut, impersonationCut]) {
+      if (cut && Number(cut) >= at) return true;
+    }
+    return false;
+  }
+
   return {
     trackToken,
     invalidateToken,
@@ -327,6 +359,7 @@ export function createSessionRegistry(config: SessionRegistryConfig): SessionReg
     invalidateAll,
     markForRefresh,
     isRevoked,
+    isImpersonationCut,
   };
 }
 

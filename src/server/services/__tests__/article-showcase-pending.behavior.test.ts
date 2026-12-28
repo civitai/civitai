@@ -5,6 +5,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { ArticleSort } from '~/server/common/enums';
 import { getArticles } from '~/server/services/article.service';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * `addToShowcaseSection` lets an owner add a Pending (not yet scanned) article to a showcase
@@ -63,6 +64,7 @@ beforeAll(async () => {
       'Public'),
       (${SCANNED}, 'old', now() - interval '1 day', 1, ${AUTHOR}, 'Published', 'Scanned', 'Public');
   `);
+  await applyCsamReportListing((sql) => pg.exec(sql));
 });
 afterAll(() => pg.close());
 

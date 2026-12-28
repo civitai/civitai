@@ -165,15 +165,26 @@ Still to convert:
 | Component | Used by (Elements path) | Today | Kit / Studio target |
 |---|---|---|---|
 | `routes/TrainingFlow.svelte` (unfinished-draft banner) | the flow shell, step 1 | `@civitai/ui` `Button` for Discard/Resume, unflagged (the Exit button beside it is already flagged) | `civitai-button` |
-| `lib/components/BlueFirstToggle.svelte` | `ReviewStepElements`, and `BlueFirstNote` on every flagged spend screen when the host locks the paid account | `@civitai/ui` `Checkbox` | `civitai-checkbox`, as `AppHeaderElements` does; its string `label` drops the blue-coloured "Blue" |
 | `routes/TagEditor.svelte` | `DataStepElements`, `LabelEditorModalElements` | `@civitai/ui` `Textarea` + `Button`, hand-written tag chips with a native remove button | `civitai-textarea`, `civitai-button`; chips onto `civitai-badge` or a Studio chip element. The keydown commit, Firefox auto-height (`bind:ref`) and blur-commit need re-checking against the shadow-root field. |
 | `lib/components/ReviewStatusPanel.svelte` | `RunDetailElements` | `@civitai/ui` `Button` (support link, new tab), hand-written panel | `civitai-card`; the link stays an `<a>` styled like a kit button (no `target` on `civitai-button`). |
 | `routes/RepeatsStepper.svelte` | `DataStepElements`, `LabelEditorModalElements` | hand-written −/number/+ stepper | `civitai-number-input` (integers only, so its keystroke write-back is harmless) |
-| `lib/components/RunStateBadge.svelte` | `MyTrainingsElements`, `RunDetailElements` | hand-written pill with per-state Tailwind (`RUN_STATE_BADGE`) | `civitai-badge` (`light`, `color` from `info`/`success`/`warning`/`error`); the badge has no dot, so the pulsing training dot stays in the default slot or goes |
-| `lib/components/RatingBadge.svelte` | `RunDetailElements`, `EditPairCardElements`, `LabelEditorModalElements` | hand-written pill | `civitai-badge` |
 | `lib/components/SampleViewer.svelte` | `RunDetailElements` | native close / zoom / copy-prompt buttons (the loader is already flagged) | `studio-icon-button` |
 | `lib/components/TrainingTrace.svelte`, `SampleImage.svelte` | `RunDetailElements` | hand-written panel and tile chrome | `civitai-card` / `civitai-media-card`, decided with the run page's remaining chrome |
-| `lib/components/BlueFirstNote.svelte` | Select, Review, run page, Create dialog | plain text | no kit equivalent needed; it is copy (its toggle is listed above) |
+| `lib/components/BlueFirstNote.svelte` | Select, Review, run page, Create dialog | plain text | no kit equivalent needed; it is copy (its toggle is converted, below) |
+
+Converted since (a flagged branch inside the shared file; flag-off keeps the old markup):
+
+- `RunStateBadge` renders `civitai-badge`, filled because the kit's light success text is unreadable on
+  the dark theme. My trainings' grid cards use it too, in place of their own translucent pill.
+- `RatingBadge` renders the kit's `civitai-rating-badge`, so ratings are coloured as on the site
+  (PG-13 warning, R and X error).
+- `BlueFirstToggle` renders `civitai-checkbox`, so its label loses the blue-coloured "Blue".
+
+Kit gaps these expose, to raise in `civitai/civitai-app-starters` alongside the `studio-*` elements:
+
+- `civitai-rating-badge` has no `xxx` rating; it shows an unknown value verbatim and unstyled. The Studio
+  passes the label `XXX` and colours it like `x` inline until the kit adds it.
+- `civitai-badge` has no neutral intent, so "Not reviewed in time" recolours the badge's primary to grey.
 
 `GradientTile` and `SampleGrid` have no kit equivalent and only draw placeholders. `HelpTip` is used by
 the old copies only. The `studio-*` elements (`studio-chip-group`, `studio-icon-button`,

@@ -606,21 +606,9 @@ export async function saveAssistantSourceFromSandbox(args: {
   // Off until the table exists: no sandbox call, no token minted.
   const read = await readSourceRepo(args.app);
   if (!read.available) return { kind: 'unavailable' };
-  const { env } = await import('~/env/server');
-  const baseUrl = env.APP_ASSISTANT_SANDBOX_URL;
-  if (!baseUrl) return { kind: 'unavailable' };
-  const { mintAppAssistantToken } = await import(
-    '~/server/services/app-assistant/app-assistant.service'
-  );
-  const { createSandboxClient } = await import('@civitai/app-assistant');
-  const client = createSandboxClient({
-    baseUrl,
-    getToken: async () => {
-      const minted = await mintAppAssistantToken(args.userId, 'sandbox', args.impersonatedBy);
-      if (!minted) throw new Error('no App Assistant consent');
-      return minted.token;
-    },
-  });
+  const { sandboxClientFor } = await import('~/server/services/app-assistant/sandbox-client-for');
+  const client = await sandboxClientFor(args);
+  if (!client) return { kind: 'unavailable' };
   // The export is read HOLDING the slug's lock, as the commit is: two saves whose exports were read
   // in one order and committed in the other would let the older files commit last and roll the
   // newer save back (every blob it names would still match).

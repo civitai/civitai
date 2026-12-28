@@ -34,8 +34,9 @@
  *   1. An app WITH an approved `AppListing` → 302 to that listing's store detail.
  *
  *   2. An app with NO approved listing → the SITE-STANDARD 404 (`notFound`), NOT
- *      a redirect to `/apps`. On-site listings are created at APPROVAL, so a
- *      pending / rejected / never-approved app has no listing and therefore no
+ *      a redirect to `/apps`. On-site listings go live only at APPROVAL, so a
+ *      pending / rejected / never-approved app has no approved listing (at most a
+ *      pre-approval draft, which the store never serves) and therefore no
  *      store-preview target. The person most likely to open this URL is the app's
  *      OWNER following a link to their own pending app; bouncing them to a store
  *      that by construction does not list unapproved apps is a silent dead end —

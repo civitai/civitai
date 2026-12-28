@@ -15,15 +15,13 @@ import {
   getResourceLoadState,
   submitResourceLoad,
 } from '~/server/services/resource-load.service';
-import {
-  getLiveResourceResidency,
-  getResourceResidency,
-} from '~/server/services/resource-residency.service';
+import { getResidency } from '~/server/services/resource-residency.service';
 import {
   guardedProcedure,
   isFlagProtected,
   protectedProcedure,
   publicProcedure,
+  refuseImpersonatedMoney,
   router,
 } from '~/server/trpc';
 import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
@@ -66,19 +64,20 @@ export const resourceLoadRouter = router({
       getResourceLoadState(input.modelVersionIds, await coverageAudience(ctx.user ?? undefined))
     ),
   getResidency: protectedProcedure
-    .use(
-      rateLimit([{ limit: 120, period: 60 }], undefined, { sharedKey: 'resource-load:residency' })
-    )
+    .use(rateLimit(usageLimits('generation.model-residency-reads')))
     .input(getResourceResidencySchema)
-    .query(({ input }) => getResourceResidency(input.modelVersionIds)),
+    .query(({ input }) =>
+      getResidency({ modelVersionIds: input.modelVersionIds, modelFileIds: input.fileIds })
+    ),
   getDownloadStatus: protectedProcedure
-    .use(
-      rateLimit([{ limit: 60, period: 60 }], undefined, {
-        sharedKey: 'resource-load:download-status',
-      })
-    )
+    .use(rateLimit(usageLimits('generation.model-download-status-reads')))
     .input(getDownloadStatusSchema)
-    .query(({ input }) => getLiveResourceResidency(input.modelVersionIds)),
+    .query(({ input }) =>
+      getResidency(
+        { modelVersionIds: input.modelVersionIds, modelFileIds: input.fileIds },
+        { live: true }
+      )
+    ),
   getQueue: publicProcedure
     .use(isFlagProtected('resourceLoad'))
     .input(getResourceLoadQueueSchema)
@@ -98,6 +97,7 @@ export const resourceLoadRouter = router({
       });
     }),
   submit: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .use(isFlagProtected('resourceLoad'))
     // `onlyCountSuccess` so a refused purchase — unsupported, already resident, not enough Buzz —
     // does not burn one of the day's loads.

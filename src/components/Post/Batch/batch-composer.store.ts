@@ -33,6 +33,8 @@ export type BatchComposerState = {
   media: MediaUploadOnCompleteProps[];
   imagesPerPost: number;
   shared: SharedSettings;
+  /** Hide Prompt on every image. Kept out of `shared`: presets don't carry it. */
+  hidePrompts: boolean;
   /** Names behind `shared.promotedVersionId`, from the version query or the picked resource. */
   promotedNames: { model: string; version: string } | null;
   /** The saved preset section 2 currently matches; cleared by any edit to it. */
@@ -52,6 +54,7 @@ export type BatchComposerState = {
   shuffleMedia: () => void;
   setImagesPerPost: (count: number) => void;
   updateShared: (patch: Partial<SharedSettings>) => void;
+  setHidePrompts: (hidePrompts: boolean) => void;
   /** Names may lag the id while the version query is in flight. */
   setPromoted: (version: ({ id: number } & Partial<PromotedVersion>) | null) => void;
   hydrate: (draft: ComposerDraft | null) => void;
@@ -90,6 +93,7 @@ export function createBatchComposerStore(input: {
       tags: [],
       titleTemplate: input.titleTemplate,
     },
+    hidePrompts: false,
     promotedNames: null,
     presetId: null,
     schedule: defaultScheduleSettings(input.now ?? new Date(), input.startAt),
@@ -131,6 +135,10 @@ export function createBatchComposerStore(input: {
             Object.assign(state.shared, patch);
             state.presetId = null;
           }),
+        setHidePrompts: (hidePrompts) =>
+          set((state) => {
+            state.hidePrompts = hidePrompts;
+          }),
         setPromoted: (version) =>
           set((state) => {
             if (
@@ -155,6 +163,7 @@ export function createBatchComposerStore(input: {
             state.media = [...draft.media, ...uploadedMeanwhile];
             state.imagesPerPost = draft.imagesPerPost;
             state.shared = draft.shared;
+            state.hidePrompts = draft.hidePrompts;
             state.promotedNames = draft.promotedNames;
             state.presetId = draft.presetId;
             state.schedule = draft.schedule;

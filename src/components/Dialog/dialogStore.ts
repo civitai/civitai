@@ -95,11 +95,13 @@ export const useDialogStore = create<DialogStore>()(
   }))
 );
 
+/** The id of the dialog in front; `undefined` when none is open. */
+export const selectTopDialogId = (store: DialogStore) =>
+  store.dialogs[store.dialogs.length - 1]?.id;
+
 /** True when the dialog with this id is the last entry in the store, the one in front. `undefined` (no dialog context) is never top-most. */
-export function useIsTopDialog(id: string | number | symbol | undefined) {
-  return useDialogStore(
-    (store) => id !== undefined && store.dialogs[store.dialogs.length - 1]?.id === id
-  );
+export function useIsTopDialog(id: Dialog['id'] | undefined) {
+  return useDialogStore((store) => id !== undefined && selectTopDialogId(store) === id);
 }
 
 const { dialogs, closing, ...dialogStore } = useDialogStore.getState();

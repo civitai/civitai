@@ -91,3 +91,18 @@ func TestHydrateErrors(t *testing.T) {
 		t.Fatalf("model3d error = %v, want %v", err, boom)
 	}
 }
+
+// model3dGate is a Hydrator for a gallery scoped to a 3D model: VisibleModel3DIDs serves the ids it
+// holds; Page answers an empty page.
+type model3dGate map[int]bool
+
+func (m model3dGate) Page(context.Context, hydrate.PageRequest) (*hydrate.Page, error) {
+	return &hydrate.Page{}, nil
+}
+
+func (m model3dGate) VisibleModel3DIDs(context.Context, []int, int, bool) (map[int]bool, error) {
+	return m, nil
+}
+
+// model3dServed5 serves 3D model 5, the scope the gallery tests use.
+var model3dServed5 = model3dGate{5: true}

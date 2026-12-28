@@ -29,8 +29,7 @@ export type ChatCompletionStepInput = Omit<ChatCompletionInput, 'model'> & {
  * Use this in any handler that wants to chain a chat completion before a
  * generation step — the step's `output.choices[0].message.content` can
  * then be referenced by the downstream step via
- * `{ $ref: '$N', path: 'output.choices[0].message.content' }` (or use
- * {@link createChainedChatCompletionStep} which builds the ref for you).
+ * `{ $ref: '$N', path: 'output.choices[0].message.content' }`.
  *
  * Pass `suppressOutput: true` to keep the chat output off user-visible
  * results (typical when the chat output feeds another step).
@@ -47,42 +46,5 @@ export function createChatCompletionStep(
       model: input.model ?? DEFAULT_CHAT_COMPLETION_MODEL,
     },
     metadata: options?.suppressOutput ? { suppressOutput: true } : undefined,
-  };
-}
-
-/**
- * Like {@link createChatCompletionStep}, but also returns a ready-to-wire
- * `$ref` for the assistant message content. Use this when chaining a chat
- * completion before another step so the downstream step can read the
- * generated text without the caller having to compute the `$N` index or
- * cast the ref to `string`.
- *
- * @example
- * const { step, content: contentRef } = createChainedChatCompletionStep(
- *   { messages: [...] },
- *   { stepIndex: steps.length, suppressOutput: true }
- * );
- * steps.push(step);
- * // pass contentRef into a downstream step's input field that accepts string
- */
-export function createChainedChatCompletionStep(
-  input: ChatCompletionStepInput,
-  options: { stepIndex: number; name?: string; suppressOutput?: boolean }
-): {
-  step: ChatCompletionStepTemplate;
-  /** $ref to `output.choices[0].message.content`, typed as string for direct use in step inputs. */
-  content: string;
-} {
-  const step = createChatCompletionStep(input, {
-    name: options.name,
-    suppressOutput: options.suppressOutput,
-  });
-  const ref = `$${options.stepIndex}`;
-  return {
-    step,
-    content: {
-      $ref: ref,
-      path: 'output.choices[0].message.content',
-    } as unknown as string,
   };
 }

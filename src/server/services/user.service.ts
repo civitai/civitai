@@ -31,6 +31,11 @@ import {
   recordCurrentModelOwnersSql,
   recordModelOwnershipSql,
 } from '~/server/services/model-ownership.sql';
+import { bannedUserUnpublishMeta } from '~/server/common/model-moderator-action';
+import {
+  deleteModel3DsOfUserQuery,
+  unpublishModel3DsOfBannedUser,
+} from '~/server/services/model3d.service';
 import { PURGE_ARCHIVE_REFUSAL } from '@civitai/shared/account-action-texts';
 import {
   bountyUnpaidAwardTableExists,
@@ -40,10 +45,7 @@ import {
 import { TRPCError } from '@trpc/server';
 import { isEqual, uniq } from 'lodash-es';
 import { trackModActivity } from '~/server/services/moderator.service';
-import {
-  assertCanUseMusicCollections,
-  imageCollectionType,
-} from '~/server/services/collection.service';
+import { imageCollectionType } from '~/server/services/collection.service';
 import { assertNotMemorialized, metaWithoutMemorialSql } from '~/server/services/memorial.service';
 import { notifyModAlert } from '~/server/common/mod-alert';
 import {
@@ -158,6 +160,7 @@ import {
   isCosmeticAvailable,
   refuseIfWithheldAfterEquip,
 } from '~/server/services/cosmetic.service';
+import { grantDefaultCosmetics } from '~/server/services/default-cosmetics.service';
 import {
   WITHHELD_COSMETIC_ERROR,
   getWithheldCosmeticIds,
@@ -179,6 +182,7 @@ import {
 } from '~/server/services/image.service';
 import {
   refreshHasReceivedReviews,
+  refreshHasReceivedReviewsForModels,
   refreshOwnedStickerCache,
   userContentOverviewCache,
   userModelCountCache,
@@ -186,6 +190,7 @@ import {
 import { createNotification } from '~/server/services/notification.service';
 import { createBuzzTransactionMany } from '~/server/services/buzz.service';
 import { TransactionType } from '~/shared/constants/buzz.constants';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import {
   EVENT_POINTS_EXCLUDED_FROM_META_KEY,
   UserFlag,
@@ -219,8 +224,14 @@ import {
 } from '~/server/utils/errorHandling';
 import { imageRemovalMode, PRIOR_INGESTION_KEY } from '~/server/utils/image-removal-mode';
 import { csamBlockedSql, withoutGraceMarkersSql } from '~/server/common/image-visibility';
+import { strangerCoverPicker } from '~/server/services/collection-cover-visibility';
 import { generateKey, generateSecretHash } from '~/server/utils/key-generator';
-import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
+import {
+  DEFAULT_PAGE_SIZE,
+  getPagination,
+  getPagingData,
+  takeIdCursorPage,
+} from '~/server/utils/pagination-helpers';
 import { invalidateSession, refreshSession } from '~/server/auth/session-invalidation';
 import { revokeUserTokens } from '~/server/services/user-token-revocation.service';
 import { forgetGenerationToken } from '~/server/services/api-key.service';
@@ -271,7 +282,6 @@ import {
 import { asJsonbObject, asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { postHoldsHeldTextSql } from '~/server/services/post-text-hold';
 import { folderRowsWithoutNames } from '~/server/schema/profile-folders.schema';
-import { imageForViewer } from '~/shared/utils/image-blocked';
 
 export const getUsersByIds = async (userIds: number[]) => {
   const users = await dbRead.user.findMany({
@@ -1049,6 +1059,59 @@ export const getUserEngagedModelByModelId = ({
   return dbRead.modelEngagement.findUnique({ where: { userId_modelId: { userId, modelId } } });
 };
 
+/**
+ * Creators with an id above `cursor`, in id order. Paging the model owners first keeps every page a
+ * short `Model_userId` range scan; ordering `User` by id instead walks every user who owns no model.
+ */
+export const getCreatorsByCursor = async ({
+  cursor,
+  limit,
+  query,
+}: {
+  cursor: number;
+  limit: number;
+  query?: string;
+}) => {
+  const owners = await dbRead.model.groupBy({
+    by: ['userId'],
+    where: {
+      userId: { gt: cursor },
+      user: { deletedAt: null, username: query ? { contains: query } : undefined },
+    },
+    orderBy: { userId: 'asc' },
+    take: limit + 1,
+  });
+  const { items: page, nextCursor } = takeIdCursorPage(
+    owners.map(({ userId }) => ({ id: userId })),
+    limit
+  );
+  const ids = page.map(({ id }) => id);
+
+  const [users, modelCounts] = await Promise.all([
+    dbRead.user.findMany({
+      where: { id: { in: ids } },
+      orderBy: { id: 'asc' },
+      select: {
+        id: true,
+        username: true,
+        profilePicture: { select: { url: true, nsfwLevel: true, type: true } },
+      },
+    }),
+    // Not a relation `_count`: Prisma groups every published model on the site to answer it.
+    dbRead.model.groupBy({
+      by: ['userId'],
+      where: { userId: { in: ids }, status: 'Published' },
+      _count: { _all: true },
+    }),
+  ]);
+  const modelCountById = new Map(modelCounts.map((x) => [x.userId, x._count._all]));
+
+  return {
+    items: users.map((user) => ({ ...user, _count: { models: modelCountById.get(user.id) ?? 0 } })),
+    nextCursor,
+  };
+};
+
 export const getCreators = async <TSelect extends Prisma.UserSelect>({
   query,
   take,
@@ -1243,7 +1306,8 @@ export const toggleFollowUser = async ({
     } else if (engagement.type === 'Hide') {
       const { count } = await dbWrite.userEngagement.updateMany({
         where: { userId, targetUserId, type: UserEngagementType.Hide },
-        data: { type: UserEngagementType.Follow },
+        // createdAt is read as the follow time (listRecentFollows); keeping the Hide's would age the follow.
+        data: { type: UserEngagementType.Follow, createdAt: new Date() },
       });
       // Matching nothing does NOT mean "not following". The Hide this call read is
       // gone, and one of the things that can hold the pair instead is a Follow — a
@@ -1405,11 +1469,9 @@ async function dropDeletedModelCaches(userId: number) {
 
 /** The caches and search entries of models already set to Deleted. */
 export async function dropDeletedModelIdCaches(modelIds: number[]) {
-  const { bustPublicModelResponseCache } = await import('~/server/services/model-version.service');
   for (const ids of chunkIds(modelIds, DELETED_MODEL_CACHE_CHUNK)) {
     await preventReplicationLagBatch('model', ids);
     await dataForModelsCache.refresh(ids);
-    await bustPublicModelResponseCache(ids);
     await modelsSearchIndex.queueUpdate(
       ids.map((id) => ({ id, action: SearchIndexUpdateQueueAction.Delete }))
     );
@@ -1518,6 +1580,7 @@ export const deleteUser = async ({
             ),
           ]),
       dbWrite.model.updateMany({ where: { userId: user.id }, data: modelData }),
+      ...(removeModels ? [deleteModel3DsOfUserQuery({ userId: user.id, actorId })] : []),
       dbWrite.account.deleteMany({ where: { userId: user.id } }),
       dbWrite.session.deleteMany({ where: { userId: user.id } }),
       // Two OR elements, not one carrying two fields — that is a single ANDed
@@ -1606,6 +1669,25 @@ export const deleteUser = async ({
 
   await runStep('invalidate-session', () => invalidateSession(id, 'moderation'));
   await runStep('revoke-user-tokens', () => revokeUserTokens(user.id));
+  if (removeModels && actorId === user.id) {
+    await runStep('log-self-deleted-weights-locked', async () => {
+      const locked = await dbWrite.$queryRaw<{ modelId: number; versionId: number }[]>`
+        SELECT mv."modelId", mv.id AS "versionId"
+        FROM "ModelVersion" mv
+        JOIN "Model" m ON m.id = mv."modelId"
+        WHERE m."userId" = ${user.id} AND (mv.flags & ${ModelVersionFlag.WeightsLocked}) <> 0
+      `;
+      if (!locked.length) return;
+      logToAxiom({
+        name: 'self-deleted-weights-locked',
+        type: 'info',
+        source: 'deleteUser',
+        count: locked.length,
+        modelIds: [...new Set(locked.map((r) => r.modelId))],
+        versionIds: locked.map((r) => r.versionId),
+      });
+    });
+  }
   // A restored account must not get its run authorizations back (restoreUser revokes them again).
   await runStep('revoke-runner-authorizations', () =>
     revokeRunnerAuthorizations(kyselyWrite, { userId: user.id, clientId: null, reason: 'deleted' })
@@ -2270,6 +2352,7 @@ export const removeAllContent = async ({
       Prisma.sql`"userId" = ${id} AND NOT ${postHoldsHeldTextSql(Prisma.raw('"Post".id'))}`
     ),
   });
+  // Locked models included: the weights lock never blocks a moderator's removal.
   await dbWrite.$executeRaw`DELETE FROM "Model" WHERE "userId" = ${id}`;
   await dbWrite.$executeRaw`DELETE FROM "ChatMessage" WHERE "userId" = ${id}`;
   await dbWrite.$executeRaw`DELETE FROM "ChatMember" WHERE "userId" = ${id}`;
@@ -2748,7 +2831,10 @@ const leaderboardRankInsert = ({
         PARTITION BY lr."userId"
         ORDER BY
           (lr."leaderboardId" IS NOT DISTINCT FROM u."leaderboardShowcase") DESC,
-          lr."position"
+          lr."position",
+          -- Without a full tiebreak, a tied member's stored board could change between runs.
+          (lr."leaderboardId" LIKE '%-red'),
+          lr."leaderboardId"
       ) row_num
     FROM "User" u
     JOIN "LeaderboardResult" lr ON lr."userId" = u.id
@@ -2758,15 +2844,27 @@ const leaderboardRankInsert = ({
       ${leaderboardFilter}
       ${userFilter}
   ),
+  -- "Cosmetic" has no index on leaderboardId; scan it once rather than per user.
+  board_cosmetic AS MATERIALIZED (
+    SELECT "leaderboardId", "leaderboardPosition", data ->> 'url' AS url
+    FROM "Cosmetic"
+    WHERE "leaderboardId" IS NOT NULL
+  ),
   lowest_position AS (
     SELECT
       up."userId",
       up.position,
       up."leaderboardId",
       up."title" "leaderboardTitle",
-      (SELECT data ->> 'url'
-       FROM "Cosmetic" c
-       WHERE c."leaderboardId" = up."leaderboardId"
+      -- A -red board with no cosmetics of its own shows its twin's tier for the stored position.
+      -- This is only the rank line's image: nothing is granted to the member's inventory.
+      (SELECT c.url
+       FROM board_cosmetic c
+       WHERE c."leaderboardId" = COALESCE(
+           (SELECT own."leaderboardId" FROM board_cosmetic own
+            WHERE own."leaderboardId" = up."leaderboardId" LIMIT 1),
+           regexp_replace(up."leaderboardId", '-red$', '')
+         )
          AND up.position <= c."leaderboardPosition"
        ORDER BY c."leaderboardPosition"
        LIMIT 1) as "leaderboardCosmetic"
@@ -2869,12 +2967,9 @@ async function bulkUnpublishModelsForBannedUser({
 }) {
   const now = new Date();
   const unpublishedAt = now.toISOString();
-  const unpublishedMeta = JSON.stringify({
-    unpublishedReason: 'other',
-    customMessage: 'User banned',
-    unpublishedAt,
-    unpublishedBy: odRefuserId,
-  });
+  const unpublishedMeta = JSON.stringify(
+    bannedUserUnpublishMeta({ actorId: odRefuserId, unpublishedAt })
+  );
 
   // Get all models and their versions that need to be unpublished
   const modelsToUnpublish = await dbRead.model.findMany({
@@ -3287,6 +3382,16 @@ export const toggleBan = async ({
             });
           })
         : Promise.resolve(),
+      shouldRemoveModels
+        ? unpublishModel3DsOfBannedUser({ userId: id, actorId: userId }).catch((error) => {
+            logToAxiom({
+              type: 'error',
+              name: 'ban-user-unpublish-model3d',
+              message: error.message,
+              error,
+            });
+          })
+        : Promise.resolve(),
 
       // Wipe public-profile UserLink rows so banned users' off-site links
       // disappear immediately (replaces a manual Retool DELETE step).
@@ -3639,14 +3744,12 @@ export const toggleBookmarkedSong = ({
   setTo,
   userId,
   isModerator,
-  canUseMusic,
   ownerView,
 }: {
   songId: number;
   setTo?: boolean;
   userId: number;
   isModerator?: boolean;
-  canUseMusic?: boolean;
   ownerView: boolean;
 }) =>
   toggleBookmarked({
@@ -3655,22 +3758,12 @@ export const toggleBookmarkedSong = ({
     userId,
     isModerator,
     setTo,
-    canUseMusic,
     ownerView,
   });
 
 const BOOKMARKED_SONGS_LIMIT = 2000;
 /** The newest saved song ids, for the save toggle's state. Never creates the collection. */
-export const getUserBookmarkedSongs = async ({
-  userId,
-  isModerator,
-  canUseMusic,
-}: {
-  userId: number;
-  isModerator?: boolean;
-  canUseMusic?: boolean;
-}) => {
-  assertCanUseMusicCollections(canUseMusic, isModerator);
+export const getUserBookmarkedSongs = async ({ userId }: { userId: number }) => {
   const collection = await dbRead.collection.findFirst({
     where: { userId, type: CollectionType.Music, mode: CollectionMode.Bookmark },
     select: { id: true },
@@ -3772,7 +3865,6 @@ export const toggleBookmarked = async ({
   isModerator,
   setTo,
   ownerView = false,
-  canUseMusic,
 }: {
   entityId: number;
   type: CollectionType;
@@ -3781,10 +3873,8 @@ export const toggleBookmarked = async ({
   setTo?: boolean;
   /** `credentialViews(ctx).asOwner`, for `assertCollectionItemsVisibleToViewer`. */
   ownerView?: boolean;
-  canUseMusic?: boolean;
 }) => {
   if (type === CollectionType.Music) {
-    assertCanUseMusicCollections(canUseMusic, isModerator);
     if ((await imageCollectionType(entityId)) !== CollectionType.Music)
       throw throwBadRequestError('Only songs can be saved to Liked Songs');
   }
@@ -3911,6 +4001,12 @@ export async function toggleReview({
         },
       });
       await bustRatingTotalsCache({ modelId, modelVersionId }).catch(() => undefined);
+      // Can be the owner's first review received.
+      try {
+        await refreshHasReceivedReviewsForModels([modelId]);
+      } catch {
+        // best-effort
+      }
     }
   }
 
@@ -4169,10 +4265,23 @@ export async function equipCosmetic({
   if (!Array.isArray(cosmeticId)) cosmeticId = [cosmeticId];
   if (!cosmeticId.length) return;
 
-  const userCosmetics = await (readOwnershipFromPrimary ? dbWrite : dbRead).userCosmetic.findMany({
-    where: { userId, cosmeticId: { in: cosmeticId } },
-    select: { obtainedAt: true, cosmetic: { select: { type: true, data: true } } },
-  });
+  const readOwnership = (db: typeof dbRead) =>
+    db.userCosmetic.findMany({
+      where: { userId, cosmeticId: { in: cosmeticId } },
+      select: {
+        cosmeticId: true,
+        obtainedAt: true,
+        cosmetic: { select: { type: true, data: true } },
+      },
+    });
+  let userCosmetics = await readOwnership(readOwnershipFromPrimary ? dbWrite : dbRead);
+  const ownedIds = new Set(userCosmetics.map((x) => x.cosmeticId));
+  const unownedIds = cosmeticId.filter((id) => !ownedIds.has(id));
+  if (unownedIds.length) {
+    // primary: the grant is written there and ownership re-read from it straight after.
+    const granted = await grantDefaultCosmetics({ db: dbWrite, userId, cosmeticIds: unownedIds });
+    if (granted.length) userCosmetics = await readOwnership(dbWrite);
+  }
   if (!userCosmetics.length) throw new CosmeticEquipRefusedError("You don't have that cosmetic");
   // An event decoration is placed on content, never worn by the user: equipped here it would show
   // on every user-level read, none of which applies the event's preview gate.
@@ -4220,13 +4329,7 @@ export async function unequipCosmeticByType({
   await queueWornCosmeticsUpdate([userId]);
 }
 
-export const getUserBookmarkCollections = async ({
-  userId,
-  canUseMusic = false,
-}: {
-  userId: number;
-  canUseMusic?: boolean;
-}) => {
+export const getUserBookmarkCollections = async ({ userId }: { userId: number }) => {
   const collections = await dbRead.collection.findMany({
     where: { userId, mode: CollectionMode.Bookmark },
   });
@@ -4235,7 +4338,7 @@ export const getUserBookmarkCollections = async ({
   for (const type of [CollectionType.Article, CollectionType.Model])
     if (missing(type)) collections.push(await ensureBookmarkCollection({ userId, type }));
 
-  if (canUseMusic && missing(CollectionType.Music)) {
+  if (missing(CollectionType.Music)) {
     try {
       collections.push(await ensureBookmarkCollection({ userId, type: CollectionType.Music }));
     } catch (e) {
@@ -4263,11 +4366,14 @@ export const getUserPurchasedRewards = async ({ userId }: { userId: number }) =>
       },
     },
   });
+  const strangerCover = await strangerCoverPicker(
+    purchases.map((purchase) => purchase.purchasableReward?.coverImage)
+  );
   return purchases.map(({ purchasableReward: reward, ...purchase }) => ({
     ...purchase,
     purchasableReward: reward && {
       ...reward,
-      coverImage: reward.coverImage && imageForViewer(reward.coverImage, false),
+      coverImage: strangerCover(reward.coverImage),
     },
   }));
 };
@@ -4333,6 +4439,11 @@ export async function updateContentSettings({
     // only loss is the retired red copy. The other order could commit a new level while
     // leaving that copy for the one-off fold to apply over it.
     if (Object.keys(data).length > 0 || browsingLevel !== undefined) {
+      // `removeEmpty` drops an empty list, so clearing the preference removes the key instead.
+      const remove = [
+        ...(browsingLevel !== undefined ? ['redBrowsingLevel'] : []),
+        ...(data.preferredBaseModels?.length === 0 ? ['preferredBaseModels'] : []),
+      ];
       // Only the keys this call is changing. Re-reading the blob and writing it back
       // would restore every other key to the value it held at read time, discarding a
       // concurrent write to any of them (notice dismissals, feature toggles, …).
@@ -4340,7 +4451,7 @@ export async function updateContentSettings({
         set: removeEmpty(data),
         // A level set now supersedes any retired red-domain copy, so the one-off fold of those
         // copies into the column never applies a stale value over it.
-        ...(browsingLevel !== undefined ? { remove: ['redBrowsingLevel'] } : {}),
+        ...(remove.length ? { remove } : {}),
         location: 'user.service:updateContentSettings',
       });
     }

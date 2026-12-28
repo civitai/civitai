@@ -1,3 +1,4 @@
+import clsx from 'clsx';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import type { ImageAlign, ImageWidth } from '~/shared/tiptap/image-width';
@@ -58,7 +59,7 @@ export function GuardedBodyMedia({
               children
             ) : (
               <div
-                className={classes.placeholder}
+                className={clsx(classes.placeholder, !width && classes.placeholderUnsized)}
                 style={{
                   width: width ? `${width}px` : '100%',
                   aspectRatio: width && height ? `${width} / ${height}` : '4 / 3',

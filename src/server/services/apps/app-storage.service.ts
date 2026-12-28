@@ -333,6 +333,7 @@ async function resolveStorageContext(
 }> {
   const resolved = await resolveBlockToken(blockToken, {
     admitRunner: false,
+    admitDelegate: true,
     // Per-instance revocation FIRST. A token's signature and expiry say nothing about the
     // install, so without this an uninstall or a mod toggling the instance off leaves every
     // already-minted token reading and writing until natural expiry. A publisher ban writes
@@ -382,6 +383,9 @@ async function resolveStorageContext(
       case 'not_approved':
         countStorageOutcome(op, 'unauthorized');
         break;
+      case 'delegate_refused':
+        countStorageOutcome(op, 'unauthorized');
+        break;
       case 'consent_unavailable':
         // Cannot happen (`consent: 'exempt-only'` reads no marker). A plain Error, so the
         // caller's fault counter records it rather than a refusal nobody counted.
@@ -406,6 +410,21 @@ async function resolveStorageContext(
   // manifest declared it AND it survived the run-for-real allowlist clamp.
   const requiredScope: string =
     op === 'set' || op === 'delete' ? 'apps:storage:write' : 'apps:storage:read';
+  // A staff act-as write re-checks the pair and the brake at use; unreadable refuses.
+  if (requiredScope === 'apps:storage:write' && claims.impersonatedBy !== undefined) {
+    const { isStaffActAsStillAllowed } = await import(
+      '~/server/services/blocks/staff-act-as.service'
+    );
+    const subjectId = parseSubjectUserId(claims.sub);
+    if (
+      claims.staffActAs !== true ||
+      subjectId === null ||
+      (await isStaffActAsStillAllowed(claims.impersonatedBy, subjectId)) !== true
+    ) {
+      countStorageOutcome(op, 'unauthorized');
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'impersonation_refused' });
+    }
+  }
 
   // ── MOD REVIEW SANDBOX "run for real" (#2831) ──────────────────────────────
   // ONLY when the verified token carries the signed `reviewRunForReal` claim: a

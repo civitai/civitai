@@ -48,6 +48,7 @@ import { assertPostVisibleToViewer } from '~/server/services/post-viewer-visibil
 import { credentialViews, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { assertCommentActionable } from '~/server/controllers/commentv3.controller';
 import { getJudgingCrucibleIdsForImage } from '~/server/services/crucible.service';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 /**
  * The exact payload `Tracker.reaction` accepts.
  *
@@ -250,8 +251,7 @@ export const toggleReactionHandler = async ({
       const viewer = {
         id: input.entityId,
         userId: ownerOrModeratorViewer(ctx)?.id,
-        isModerator: ctx.user.isModerator,
-        music: !!ctx.features?.music,
+        isModerator: actsAsModerator(ctx),
       };
       await assertImageVisibleToViewer(viewer).catch(async (error: unknown) => {
         const hidden = error instanceof TRPCError && error.code === 'NOT_FOUND';
@@ -264,7 +264,7 @@ export const toggleReactionHandler = async ({
         const judgingCrucibleIds = await getJudgingCrucibleIdsForImage({
           imageId: input.entityId,
           viewerId: ctx.user.id,
-          isModerator: ctx.user.isModerator,
+          isModerator: actsAsModerator(ctx),
           isGreen: !!ctx.features?.isGreen,
         });
         if (!judgingCrucibleIds.length) throw error;
@@ -320,7 +320,7 @@ export const toggleReactionHandler = async ({
       if (entityId) {
         const [access] = await hasEntityAccess({
           userId: ctx.user.id,
-          isModerator: ctx.user.isModerator,
+          isModerator: actsAsModerator(ctx),
           entityType: 'Post',
           entityIds: [entityId],
         });
@@ -334,7 +334,7 @@ export const toggleReactionHandler = async ({
     const result = await toggleReaction({
       ...input,
       userId: ctx.user.id,
-      isModerator: ctx.user.isModerator,
+      isModerator: actsAsModerator(ctx),
       onEventPoints,
     });
     // Positive checks: 'noop' and 'ignored' wrote nothing, so they emit nothing.

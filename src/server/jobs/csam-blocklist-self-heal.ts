@@ -310,5 +310,6 @@ export async function runCsamBlocklistSelfHeal() {
 export const csamBlocklistSelfHeal = createJob(
   'csam-blocklist-self-heal',
   '17 * * * *',
-  runCsamBlocklistSelfHeal
+  runCsamBlocklistSelfHeal,
+  { readsCsamReportListings: true }
 );

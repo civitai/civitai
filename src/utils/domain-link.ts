@@ -27,8 +27,9 @@ export const domainLinks = {
 const sortArray = (Object.keys(domainLinks) as (string | undefined)[]).concat(undefined);
 
 export function getDomainLinkType(url: string) {
-  let { hostname } = new URL(url);
-  hostname = hostname.split('.').slice(-2).join('.');
+  const host = getDomainLinkHost(url);
+  if (!host) return undefined;
+  const hostname = host.split('.').slice(-2).join('.');
   const key = Object.entries(domainLinks).find(([key, value]) => value.includes(hostname))?.[0] as  //eslint-disable-line
     | DomainLink
     | undefined;
@@ -61,15 +62,21 @@ const domainDisplayNames: Record<DomainLink, string> = {
   linkedin: 'LinkedIn',
 };
 
+/** A link's hostname without `www.`, e.g. "example.com"; null when the URL doesn't parse. */
+export function getDomainLinkHost(url: string): string | null {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return null;
+  }
+}
+
 /** Accessible label for an external creator link icon, e.g. "Discord profile" or "example.com profile". */
 export function getDomainLinkLabel(link: { url: string; domain?: DomainLink }): string {
   const domain = link.domain ?? getDomainLinkType(link.url);
   if (domain) return `${domainDisplayNames[domain]} profile`;
-  try {
-    return `${new URL(link.url).hostname.replace(/^www\./, '')} profile`;
-  } catch {
-    return 'External profile link';
-  }
+  const host = getDomainLinkHost(link.url);
+  return host ? `${host} profile` : 'External profile link';
 }
 
 export function sortDomainLinks<T extends { url: string }>(links: T[]) {

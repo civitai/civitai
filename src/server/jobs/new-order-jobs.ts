@@ -40,6 +40,11 @@ import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { handleLogError } from '~/server/utils/errorHandling';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import { NewOrderRankType } from '~/shared/utils/prisma/enums';
+import {
+  NEW_ORDER_ABUSE_DETECTION_DEFAULTS,
+  newOrderAbuseDetectionValid,
+  type NewOrderAbuseDetectionKey,
+} from '@civitai/shared/new-order-config';
 import { createLogger } from '~/utils/logging';
 
 const log = createLogger('new-order-jobs');
@@ -586,15 +591,19 @@ export async function runAbuseDetectionScan() {
   // the mod endpoint; this is defense-in-depth for direct Redis edits.
   const config = await getVotingRateLimitConfig();
   const det = config?.abuseDetection ?? {};
-  const asFinite = (v: unknown, fallback: number) => {
-    const n = Number(v);
-    return Number.isFinite(n) ? n : fallback;
+  // Each threshold must pass the bounds a save enforces; a value stored before them (or edited in
+  // Redis) falls back to the default rather than widening who is flagged or smitten.
+  const threshold = (key: NewOrderAbuseDetectionKey) => {
+    const value = Number((det as Record<string, unknown>)[key]);
+    return newOrderAbuseDetectionValid(key, value)
+      ? value
+      : NEW_ORDER_ABUSE_DETECTION_DEFAULTS[key];
   };
-  const minTotalRatings = asFinite(det.minTotalRatings, 10);
-  const havingDominantPct = asFinite(det.havingDominantPct, 10);
-  const havingAvgPerMinute = asFinite(det.havingAvgPerMinute, 10);
-  const smiteDominantPct = asFinite(det.smiteDominantPct, 100);
-  const smiteMaxUniqueRatings = asFinite(det.smiteMaxUniqueRatings, 1);
+  const minTotalRatings = threshold('minTotalRatings');
+  const havingDominantPct = threshold('havingDominantPct');
+  const havingAvgPerMinute = threshold('havingAvgPerMinute');
+  const smiteDominantPct = threshold('smiteDominantPct');
+  const smiteMaxUniqueRatings = threshold('smiteMaxUniqueRatings');
 
   // Two independent sources. v1 (ClickHouse) is the old game and stays through the payout tail;
   // v2 (Postgres votes) is report-only. A failing source is logged and skipped so the other's

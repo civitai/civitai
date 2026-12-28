@@ -1,3 +1,4 @@
+import { splitAceStepSamplePrompt } from '@civitai/shared/training-audio';
 import type { MantineColor } from '@mantine/core';
 import {
   Alert,
@@ -86,15 +87,30 @@ import {
   aiToolkitSaveEveryDefault,
   getDefaultEngine,
   isSamplePromptsRequired,
-  parseAudioCaption,
   type TrainingBaseModelType,
-  trainingLicenseEcosystem,
+  trainingLicenseBaseModel,
   trainingModelInfo,
 } from '~/utils/training';
-import { getBaseModelsByGroup } from '~/shared/constants/basemodel.constants';
+import { getSurfaceBaseModels, getSurfaceKeyFor } from '@civitai/shared/basemodel2';
 import { useTrainingImageStore } from '~/store/training.store';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
+
+// A custom checkpoint trains with its surface's architecture; any other trains as SD 1.5.
+const trainingTypeBySurface: Record<string, TrainingBaseModelType> = {
+  SDXL: 'sdxl',
+  SDXLDistilled: 'sdxl',
+  Pony: 'sdxl',
+  Illustrious: 'sdxl',
+  Flux1: 'flux',
+  Flux2: 'flux2',
+  SD3: 'sd35',
+  Qwen: 'qwen',
+  ZImage: 'zimage',
+  Flux2Klein: 'flux2klein',
+  Chroma: 'chroma',
+  Anima: 'anima',
+};
 
 export const ModelSelector = ({
   status,
@@ -192,7 +208,7 @@ export const ModelSelector = ({
               resources: [
                 {
                   type: ModelType.Checkpoint,
-                  // nb: when adding here, make sure logic is added in castBase below
+                  // nb: when adding here, add its surface to trainingTypeBySurface
                   baseModels: customBaseModels ?? [
                     'SD 1.4',
                     'SD 1.5',
@@ -216,44 +232,7 @@ export const ModelSelector = ({
               } else {
                 const { baseModel, model, id: mvId } = gVal;
 
-                const castBase = (
-                  [
-                    ...getBaseModelsByGroup('SDXL'),
-                    ...getBaseModelsByGroup('SDXLDistilled'),
-                    ...getBaseModelsByGroup('Pony'),
-                    ...getBaseModelsByGroup('Illustrious'),
-                  ] as string[]
-                ).includes(baseModel)
-                  ? 'sdxl'
-                  : ([...getBaseModelsByGroup('Flux1')] as string[]).includes(baseModel)
-                  ? 'flux'
-                  : ([...getBaseModelsByGroup('Flux2')] as string[]).includes(baseModel)
-                  ? 'flux2'
-                  : ([...getBaseModelsByGroup('SD3')] as string[]).includes(baseModel)
-                  ? 'sd35'
-                  : ([...getBaseModelsByGroup('Qwen')] as string[]).includes(baseModel)
-                  ? 'qwen'
-                  : (
-                      [
-                        ...getBaseModelsByGroup('ZImageTurbo'),
-                        ...getBaseModelsByGroup('ZImageBase'),
-                      ] as string[]
-                    ).includes(baseModel)
-                  ? 'zimage'
-                  : (
-                      [
-                        ...getBaseModelsByGroup('Flux2Klein_4B'),
-                        ...getBaseModelsByGroup('Flux2Klein_4B_base'),
-                        ...getBaseModelsByGroup('Flux2Klein_9B'),
-                        ...getBaseModelsByGroup('Flux2Klein_9B_base'),
-                      ] as string[]
-                    ).includes(baseModel)
-                  ? 'flux2klein'
-                  : ([...getBaseModelsByGroup('Chroma')] as string[]).includes(baseModel)
-                  ? 'chroma'
-                  : ([...getBaseModelsByGroup('Anima')] as string[]).includes(baseModel)
-                  ? 'anima'
-                  : 'sd15';
+                const castBase = trainingTypeBySurface[getSurfaceKeyFor(baseModel) ?? ''] ?? 'sd15';
 
                 const cLink = stringifyAIR({
                   baseModel,
@@ -390,13 +369,9 @@ export const ModelSelect = ({
           for (let i = 0; i < numPromptsNeeded; i++) {
             const raw = randomCaptions[i] ?? '';
             if (raw) {
-              const parsed = parseAudioCaption(raw);
-              finalPrompts.push(parsed.caption ?? raw);
-              finalOverrides.push({
-                ...(parsed.lyrics && { lyrics: parsed.lyrics }),
-                ...(parsed.duration && { duration: parsed.duration }),
-                ...(parsed.language && { language: parsed.language }),
-              });
+              const { prompt, override } = splitAceStepSamplePrompt(raw);
+              finalPrompts.push(prompt);
+              finalOverrides.push(override);
             } else {
               finalPrompts.push('');
               finalOverrides.push({});
@@ -447,7 +422,7 @@ export const ModelSelect = ({
   const formBaseModel = selectedRun.base;
   const selectedDown = modelUnavailability(status, formBaseModel);
   const isCustomModel = !!selectedRun.customModel;
-  const license = useGenerationLicenseFor(trainingLicenseEcosystem(formBaseModel));
+  const license = useGenerationLicenseFor(trainingLicenseBaseModel(formBaseModel));
 
   const baseModelInfo = !isCustomModel
     ? trainingModelInfo[formBaseModel as TrainingDetailsBaseModelList]
@@ -977,7 +952,7 @@ export const ModelSelect = ({
                       'SDXL 1.0',
                       'Pony',
                       'Illustrious',
-                      ...(features.animaTraining ? getBaseModelsByGroup('Anima') : []),
+                      ...(features.animaTraining ? getSurfaceBaseModels('Anima') : []),
                     ]}
                   />
                 </>

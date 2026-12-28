@@ -1,5 +1,5 @@
 import { env } from '$env/dynamic/private';
-import { maybeCreateSessionSigner } from '@civitai/auth';
+import { BUZZ_PAYMENT_AUTHORIZATION_TYPE, maybeCreateSessionSigner } from '@civitai/auth';
 import { tokenScopeLabels } from '@civitai/auth/token-scope';
 import { SUPPORTED_SCOPE_NAMES } from './scope';
 import { TOKEN_EXCHANGE_GRANT } from './constants';
@@ -38,6 +38,7 @@ export function authorizationServerMetadata(url: URL): Record<string, unknown> {
       TOKEN_EXCHANGE_GRANT,
     ],
     code_challenge_methods_supported: ['S256'],
+    authorization_details_types_supported: [BUZZ_PAYMENT_AUTHORIZATION_TYPE],
     // The library authenticates a Basic header at /token.
     token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post', 'none'],
     introspection_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post'],

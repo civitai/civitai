@@ -11,7 +11,13 @@ import {
   getUserSubscriptionHandler,
   getAllUserSubscriptionsHandler,
 } from './../controllers/subscriptions.controller';
-import { publicProcedure, protectedProcedure, moderatorProcedure, router } from '~/server/trpc';
+import {
+  publicProcedure,
+  protectedProcedure,
+  moderatorProcedure,
+  router,
+  refuseImpersonatedMoney,
+} from '~/server/trpc';
 import {
   claimPrepaidToken,
   claimAllPrepaidTokens,
@@ -46,12 +52,17 @@ export const subscriptionsRouter = router({
     .meta({ requiredScope: TokenScope.UserRead })
     .query(({ ctx }) => getUserMembershipHistory({ userId: ctx.user.id })),
   claimPrepaidToken: protectedProcedure
-    .meta({ requiredScope: TokenScope.UserWrite })
+    .use(refuseImpersonatedMoney)
+    .meta({ requiredScope: TokenScope.UserWrite, blockApiKeys: true })
     .input(claimPrepaidTokenSchema)
     .mutation(async ({ input, ctx }) => {
       return claimPrepaidToken({ tokenId: input.tokenId, userId: ctx.user.id });
     }),
+  // Spends the caller's Buzz on a membership. tRPC shallow-merges meta, so this keeps the
+  // requiredScope that buzzMembershipProcedure sets.
   purchaseWithBuzz: buzzMembershipProcedure
+    .use(refuseImpersonatedMoney)
+    .meta({ blockApiKeys: true })
     .input(purchaseMembershipWithBuzzSchema)
     .mutation(async ({ input, ctx }) => {
       // Domain decides the currency: green on .com, yellow on .red. Resolved here rather
@@ -65,7 +76,8 @@ export const subscriptionsRouter = router({
       });
     }),
   claimAllPrepaidTokens: protectedProcedure
-    .meta({ requiredScope: TokenScope.UserWrite })
+    .use(refuseImpersonatedMoney)
+    .meta({ requiredScope: TokenScope.UserWrite, blockApiKeys: true })
     .mutation(async ({ ctx }) => {
       return claimAllPrepaidTokens({ userId: ctx.user.id });
     }),

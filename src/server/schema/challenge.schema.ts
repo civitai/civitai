@@ -127,6 +127,35 @@ const challengeCompletionSummarySchema = z.object({
 });
 export type ChallengeCompletionSummary = z.infer<typeof challengeCompletionSummarySchema>;
 
+export const COVER_GEN_STATUSES = [
+  'pending',
+  'submitting',
+  'generating',
+  'staging',
+  'scanning',
+  'done',
+  'fallback',
+  'rolledBack',
+] as const;
+export type CoverGenStatus = (typeof COVER_GEN_STATUSES)[number];
+
+export const coverGenSchema = z.object({
+  status: z.enum(COVER_GEN_STATUSES),
+  // The cover the challenge was created with, restored on rollback.
+  fallbackImageId: z.number(),
+  // The cover a swap may replace: the swap refuses when the challenge's cover is anything else.
+  expectedCoverId: z.number(),
+  model: z.string().optional(),
+  prompt: z.string().optional(),
+  workflowId: z.string().optional(),
+  candidateIds: z.array(z.number()).optional(),
+  // ISO time of the last status move; the stuck, generating and scan timeouts count from it.
+  movedAt: z.string().optional(),
+  scanRequeued: z.boolean().optional(),
+  reason: z.string().optional(),
+});
+export type CoverGen = z.infer<typeof coverGenSchema>;
+
 // Zod schema for Challenge.metadata (Json? column)
 //
 // Every key the column can hold must be declared here. `parseChallengeMetadata` uses this schema's
@@ -189,6 +218,9 @@ export const challengeMetadataSchema = z.object({
     .object({ attempts: z.number(), lastAttemptAt: z.string() })
     .optional()
     .catch(undefined),
+  // A system daily's generated cover (challenge-cover-gen.ts). `.catch` so a malformed value drops
+  // this key instead of failing the whole parse.
+  coverGen: coverGenSchema.optional().catch(undefined),
   // Written once by the admin/temp challenge migration endpoint. No reader today, so losing it is
   // cosmetic — declared because the rule above is only worth anything if it is applied uniformly.
   migratedAt: z.string().optional(),
@@ -427,8 +459,10 @@ export type ToggleChallengeNotifyInput = z.infer<typeof toggleChallengeNotifySch
 
 // Moderator: Get all challenges (including drafts and hidden)
 export type GetModeratorChallengesInput = z.infer<typeof getModeratorChallengesSchema>;
-export const getModeratorChallengesSchema = infiniteQuerySchema.merge(
+export const getModeratorChallengesSchema = infiniteQuerySchema.omit({ cursor: true }).merge(
   z.object({
+    // Composite "startsAt:id" cursor: the list is ordered by startsAt, not by id
+    cursor: z.string().optional(),
     query: z.string().optional(),
     status: z.enum(ChallengeStatus).array().optional(),
     source: z.enum(ChallengeSource).array().optional(),
@@ -820,6 +854,13 @@ export const playgroundGenerateContentSchema = z.object({
   aiModel: z.string().min(1).optional(),
 });
 
+/** OpenRouter provider routing pin; `dataCollection: 'deny'` excludes hosts that may log or train on prompts. */
+export const openRouterProviderPinSchema = z.object({
+  order: z.array(z.string()).min(1),
+  allowFallbacks: z.boolean(),
+  dataCollection: z.enum(['deny', 'allow']),
+});
+
 // Playground: Review an image
 export type PlaygroundReviewImageInput = z.infer<typeof playgroundReviewImageSchema>;
 export const playgroundReviewImageSchema = z.object({
@@ -836,6 +877,7 @@ export const playgroundReviewImageSchema = z.object({
     .optional(),
   reviewTemplate: z.string().optional(),
   aiModel: z.string().min(1).optional(),
+  provider: openRouterProviderPinSchema.optional(),
   judgingCategories: challengeJudgingCategoriesInputSchema.optional(),
   nsfw: z.boolean().optional(),
 });

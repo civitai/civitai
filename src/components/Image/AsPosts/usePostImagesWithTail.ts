@@ -1,8 +1,10 @@
 import { useMemo } from 'react';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { mergePostImages } from '~/components/Image/AsPosts/lazyPostImages';
-import { POST_IMAGE_LIMIT } from '~/server/common/constants';
 import { trpc } from '~/utils/trpc';
+
+// Not POST_IMAGE_LIMIT: posts from before that upload cap hold more. 200 is `image.getInfinite`'s max.
+const POST_TAIL_LIMIT = 200;
 
 /**
  * Everything a consumer needs to fetch a gallery post's remaining images and
@@ -53,7 +55,7 @@ export function usePostImagesWithTail<T extends { id: number }>({
 } & Omit<PostTailDescriptor, 'postId' | 'imageCount'> & {
     postId?: number | null;
   }) {
-  // The tail = the WHOLE post (≤ POST_IMAGE_LIMIT), same version/browsing-level
+  // The tail = the WHOLE post, same version/browsing-level
   // filters the gallery used, so the returned set matches `imageCount`. postId
   // forces the DB path server-side (covered index, ~2ms).
   const { data, isError } = trpc.image.getInfinite.useQuery(
@@ -61,7 +63,7 @@ export function usePostImagesWithTail<T extends { id: number }>({
       ...filters,
       postId: postId ?? undefined,
       browsingLevel,
-      limit: POST_IMAGE_LIMIT,
+      limit: POST_TAIL_LIMIT,
       include: ['cosmetics', 'tagIds'],
     },
     {
@@ -73,7 +75,7 @@ export function usePostImagesWithTail<T extends { id: number }>({
     }
   );
 
-  const { items: filteredTail } = useApplyHiddenPreferences({
+  const { items: filteredTail, loadingPreferences } = useApplyHiddenPreferences({
     type: 'images',
     data: data?.items,
     hiddenImages: hiddenImageIds,
@@ -82,7 +84,10 @@ export function usePostImagesWithTail<T extends { id: number }>({
     browsingLevel,
   });
 
-  const fetched = !!data;
+  // The tail counts as in hand only once it has been filtered: while the viewer's hidden
+  // preferences load, `filteredTail` is empty, so a bare `!!data` would report the post as
+  // seed-sized and the lazy carousel would shrink to the seed (wrapping its arrows early).
+  const fetched = !!data && !loadingPreferences;
   const images = useMemo(
     () =>
       fetched
@@ -94,5 +99,5 @@ export function usePostImagesWithTail<T extends { id: number }>({
     [fetched, seed, filteredTail]
   );
 
-  return { images, fetched, isError };
+  return { images, fetched, isError, hasMore: !!data?.nextCursor, loadingPreferences };
 }

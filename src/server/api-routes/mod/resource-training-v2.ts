@@ -21,44 +21,47 @@ const logWebhook = (data: MixedObject) => {
   );
 };
 
-export default ModEndpoint(async (req, res) => {
-  const bodyResults = schema.safeParse(req.query);
-  if (!bodyResults.success) {
-    logWebhook({
-      message: 'Could not parse body',
-      data: { error: bodyResults.error, body: JSON.stringify(req.query) },
-    });
-    return res.status(400).json({ ok: false, error: bodyResults.error });
-  }
-
-  const { modelVersionId } = bodyResults.data;
-  const workflowId = await getWorkflowIdFromModelVersion({ id: modelVersionId });
-
-  try {
-    if (!workflowId) {
-      throw new Error('Workflow not found');
+export default ModEndpoint(
+  async (req, res) => {
+    const bodyResults = schema.safeParse(req.query);
+    if (!bodyResults.success) {
+      logWebhook({
+        message: 'Could not parse body',
+        data: { error: bodyResults.error, body: JSON.stringify(req.query) },
+      });
+      return res.status(400).json({ ok: false, error: bodyResults.error });
     }
 
-    const workflow = await getWorkflow({
-      client: internalOrchestratorClient,
-      path: { workflowId: workflowId as string },
-    });
+    const { modelVersionId } = bodyResults.data;
+    const workflowId = await getWorkflowIdFromModelVersion({ id: modelVersionId });
 
-    await updateTrainingWorkflowRecords(workflow, workflow.status ?? 'preparing');
-  } catch (e: unknown) {
-    const err = e as Error | undefined;
-    logWebhook({
-      message: 'Failed to update record',
-      data: {
-        error: err?.message,
-        cause: err?.cause,
-        stack: err?.stack,
-        modelVersionId,
-        workflowId,
-      },
-    });
-    return res.status(500).json({ ok: false, error: err?.message, workflowId, modelVersionId });
-  }
+    try {
+      if (!workflowId) {
+        throw new Error('Workflow not found');
+      }
 
-  return res.status(200).json({ ok: true });
-});
+      const workflow = await getWorkflow({
+        client: internalOrchestratorClient,
+        path: { workflowId: workflowId as string },
+      });
+
+      await updateTrainingWorkflowRecords(workflow, workflow.status ?? 'preparing');
+    } catch (e: unknown) {
+      const err = e as Error | undefined;
+      logWebhook({
+        message: 'Failed to update record',
+        data: {
+          error: err?.message,
+          cause: err?.cause,
+          stack: err?.stack,
+          modelVersionId,
+          workflowId,
+        },
+      });
+      return res.status(500).json({ ok: false, error: err?.message, workflowId, modelVersionId });
+    }
+
+    return res.status(200).json({ ok: true });
+  },
+  ['POST']
+);

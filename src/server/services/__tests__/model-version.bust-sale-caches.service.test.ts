@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // windows the model page prices from — and only the first was busted, so for the rest of the hour the
 // card and the page disagreed about the same sale. This pins both.
 //
-// The mock wall mirrors bust-public-model-response-cache.service.test.ts: model-version.service pulls
+// The mock wall mirrors the other model-version.service suites: model-version.service pulls
 // the search-index / meili / prom graph at load.
 
 const { envBox } = vi.hoisted(() => ({
@@ -14,6 +14,8 @@ const { envBox } = vi.hoisted(() => ({
     IS_DATAPACKET: true,
     LOGGING: '',
     MEILI_CALL_CONCURRENCY: 50,
+    MEILI_RESOURCE_SELECT_CONCURRENCY: 500,
+    ORCHESTRATOR_ENDPOINT: 'http://localhost:9999',
     SIGNALS_CALL_CONCURRENCY: 30,
     SIGNALS_TOKEN_CALL_CONCURRENCY: 30,
     S3_UPLOAD_ENDPOINT: 'http://localhost:9000',

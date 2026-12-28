@@ -37,9 +37,6 @@ vi.mock('~/server/services/moderator-grants', () => ({
 }));
 // Hand-listed: the real services pull search-index and cache graphs that build clients at load.
 vi.mock('~/server/services/model.service', () => ({ unpublishModelById: vi.fn() }));
-vi.mock('~/server/services/public-model-response-cache', () => ({
-  bustPublicModelResponseCache: vi.fn(),
-}));
 vi.mock('~/server/services/strike.service', () => ({ createStrike: vi.fn() }));
 vi.mock('~/server/redis/caches', () => ({ dataForModelsCache: { refresh: vi.fn() } }));
 vi.mock('~/server/services/text-scan/profiles/model.profile', () => ({

@@ -60,7 +60,7 @@ import { takeFeaturedCollectionCycle } from '~/server/services/featured-collecti
 import { isCollectionReadShared } from '~/server/services/collection-item-access';
 import { getCollectionBlockAudience } from '~/server/services/home-block-collection-access';
 import { fetchThroughCache } from '~/server/utils/cache-helpers';
-import { GET_ALL_IMAGES_PER_MODEL_SLIM } from '~/server/utils/model-getall-images';
+import { SHARED_CACHE_SLIM_IMAGES } from '~/server/utils/model-getall-images';
 import {
   isPrismaRecordNotFound,
   throwAuthorizationError,
@@ -86,6 +86,22 @@ import { normalizeCrucibleEventTag } from '~/shared/constants/crucible.constants
 import type { DomainColor } from '~/shared/utils/prisma/enums';
 import { isDefined } from '~/utils/type-guards';
 import { imageForViewer } from '~/shared/utils/image-blocked';
+import {
+  withoutCollectionItemMeta,
+  withoutImageMetaIf,
+} from '~/server/utils/generation-data-access';
+
+/**
+ * A collection block's covers and items carry no image `meta` (prompt, settings), for any viewer.
+ * A block's content is one shared cache entry and one edge-cached body for everyone, so it cannot
+ * hold what `generationDataRequiresLogin` withholds from a signed-out viewer, and no home block
+ * renders it.
+ */
+function homeBlockCoverWithoutMeta<
+  T extends Parameters<typeof imageForViewer>[0] & { meta?: unknown }
+>(image: T | null) {
+  return image && withoutImageMetaIf(true, imageForViewer(image, false));
+}
 
 /**
  * The list endpoint hands `metadata` straight to the block components (`src/pages/home/index.tsx`),
@@ -451,16 +467,6 @@ export function newCreatorsPoolFetchLimit(limit: number) {
   return Math.min(limit * NEW_CREATORS_POOL_OVERFETCH, NEW_CREATORS_POOL_FETCH_CEILING);
 }
 
-// Both model-carrying home blocks take this pair. The images come straight from the shared
-// cache, in `postId,index` order and never browsing-level filtered, so a plain cap can leave
-// a mixed-level model with no image a given viewer may see — and the client-side filter then
-// drops the whole model rather than the image. The bit-coverage slice is what makes the cap
-// safe, which is why the two travel together.
-const slimModelImages = {
-  imagesPerModel: GET_ALL_IMAGES_PER_MODEL_SLIM,
-  biasImageSlice: true,
-} as const;
-
 const modelFeedDefaults = {
   period: MetricTimeframe.Week,
   periodMode: 'published',
@@ -655,11 +661,11 @@ export const getHomeBlockData = async ({
         ...homeBlock,
         type: HomeBlockType.Collection,
         metadata,
-        // One shared cache entry for every viewer: the cover goes in stripped.
+        // One shared cache entry for every viewer: the cover and items go in stripped.
         collection: {
           ...collection,
-          image: collection.image && imageForViewer(collection.image, false),
-          items: result.items,
+          image: homeBlockCoverWithoutMeta(collection.image),
+          items: result.items.map(withoutCollectionItemMeta),
         },
       };
     }
@@ -759,7 +765,7 @@ export const getHomeBlockData = async ({
         ownerView: asOwner,
         coverage,
         domain: input.domain,
-        ...slimModelImages,
+        ...SHARED_CACHE_SLIM_IMAGES,
       });
 
       return {
@@ -857,8 +863,8 @@ export const getHomeBlockData = async ({
           // (e.g. a curator whose collection is all R/X would show a ghost section otherwise).
           if (!input.withCoreData && result.items.length === 0) return null;
           return {
-            collection: { ...col, image: col.image && imageForViewer(col.image, false) },
-            items: result.items,
+            collection: { ...col, image: homeBlockCoverWithoutMeta(col.image) },
+            items: result.items.map(withoutCollectionItemMeta),
             rows,
             limit,
             maxPerUser,
@@ -900,7 +906,9 @@ export const getHomeBlockData = async ({
                   browsingLevel: allBrowsingLevelsFlag,
                 },
                 faceBrowsingLevel: sfwBrowsingLevelsFlag,
-                ...slimModelImages,
+                // An auction winner whose latest version has no PG image shows one from an older version.
+                otherVersionImagesLevel: publicBrowsingLevelsFlag,
+                ...SHARED_CACHE_SLIM_IMAGES,
               })
             ).items
           : ([] as GetModelsWithImagesAndModelVersions[]);

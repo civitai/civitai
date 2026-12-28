@@ -1,5 +1,5 @@
 import { Button, useComputedColorScheme } from '@mantine/core';
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { MasonryRenderItemProps } from '~/components/MasonryColumns/masonry.types';
 import { useCreateAdFeed } from '~/components/Ads/ads.utils';
 import { useAdsContext } from '~/components/Ads/AdsProvider';
@@ -22,6 +22,11 @@ type Props<TData> = {
   itemId?: (data: TData) => string | number;
   empty?: React.ReactNode;
   withAds?: boolean;
+  /**
+   * Mark the first row `priority` (see `MasonryRenderItemProps`), as `MasonryGridVirtual` does.
+   * Opt-in: only a page whose first row is on screen at first paint should ask.
+   */
+  firstRowPriority?: boolean;
 };
 
 export function MasonryGrid<TData>({
@@ -30,6 +35,7 @@ export function MasonryGrid<TData>({
   itemId,
   empty = null,
   withAds,
+  firstRowPriority,
 }: Props<TData>) {
   const colorScheme = useComputedColorScheme('dark');
   const { columnCount, columnWidth, columnGap, rowGap, maxSingleColumnWidth } = useMasonryContext();
@@ -58,6 +64,7 @@ export function MasonryGrid<TData>({
       }),
     [columnCount, data, adsReallyAreEnabled]
   );
+  const generation = useReplacementGeneration(itemId ? data.map(itemId) : undefined);
 
   return items.length ? (
     <div
@@ -72,7 +79,10 @@ export function MasonryGrid<TData>({
       }}
     >
       {items.map((item, index) => {
-        const key = item.type === 'data' ? itemId?.(item.data) ?? index : `ad_${index}`;
+        // Ads keep their slot keys: `createAdFeed` keeps their positions for a column count, so a
+        // new result set does not move them, and remounting one would request a new ad.
+        const key =
+          item.type === 'data' ? `${generation}:${itemId?.(item.data) ?? index}` : `ad_${index}`;
 
         return item.type === 'data' ? (
           <RenderComponent
@@ -81,6 +91,8 @@ export function MasonryGrid<TData>({
             data={item.data}
             width={columnWidth}
             height={columnWidth}
+            // The first row is the grid's first `columnCount` cells, ads included.
+            priority={!!firstRowPriority && index < columnCount}
           />
         ) : (
           <AdUnitRenderable key={key}>
@@ -117,4 +129,22 @@ export function MasonryGrid<TData>({
   ) : (
     <div style={{ height: columnWidth }}>{empty}</div>
   );
+}
+
+/**
+ * Counts replacements (not appends) of the list, for the cards' keys. A card whose id is in both
+ * the old and new results would keep its node and move cell, which the browser scores as a layout
+ * shift; a new generation remounts every card instead. Appending a page keeps the generation. A
+ * removal counts as a replacement too: keeping the nodes would move the remaining cards the same way.
+ */
+function useReplacementGeneration(ids: (string | number)[] | undefined) {
+  const [state, setState] = useState({ ids, generation: 0 });
+  if (ids && state.ids && ids.join(',') !== state.ids.join(',')) {
+    const extended = state.ids.length <= ids.length && state.ids.every((id, i) => ids[i] === id);
+    // Updating state while rendering is React's pattern for deriving from the previous render:
+    // it re-renders before committing, so the stale keys never reach the DOM.
+    setState({ ids, generation: extended ? state.generation : state.generation + 1 });
+    return extended ? state.generation : state.generation + 1;
+  }
+  return state.generation;
 }

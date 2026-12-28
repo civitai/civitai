@@ -2,7 +2,6 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ModeratorService from '~/server/services/moderator.service';
-import type * as UsernamePermitted from '~/server/services/username-permitted';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { OnboardingComplete } from '~/server/common/enums';
 import { UserFlag } from '~/shared/constants/user-flags.constants';
@@ -10,19 +9,14 @@ import { UserFlag } from '~/shared/constants/user-flags.constants';
 // WEBHOOK_TOKEN comes from the worker-level env mock (src/__tests__/setup.ts).
 const TOKEN = 'test-webhook-token';
 
-const { trackModActivity, isUsernamePermitted } = vi.hoisted(() => ({
+const { trackModActivity } = vi.hoisted(() => ({
   trackModActivity: vi.fn(async () => undefined),
-  isUsernamePermitted: vi.fn(async () => true),
 }));
 
 vi.mock('~/server/prom/http-errors', () => ({ instrumentApiResponse: vi.fn() }));
 vi.mock('~/server/services/moderator.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ModeratorService>()),
   trackModActivity,
-}));
-vi.mock('~/server/services/username-permitted', async (importOriginal) => ({
-  ...(await importOriginal<typeof UsernamePermitted>()),
-  isUsernamePermitted,
 }));
 
 const handler = (await import('~/server/api-routes/admin/create-system-account')).default;
@@ -95,8 +89,6 @@ beforeEach(() => {
   users = [];
   installUserTable();
   trackModActivity.mockClear();
-  isUsernamePermitted.mockClear();
-  isUsernamePermitted.mockImplementation(async () => true);
 });
 
 describe('POST /api/admin/create-system-account', () => {
@@ -212,36 +204,14 @@ describe('POST /api/admin/create-system-account', () => {
     expect(users).toHaveLength(0);
   });
 
-  it('rejects a username the blocklist does not permit', async () => {
-    isUsernamePermitted.mockImplementation(async () => false);
-
-    const { status } = await call(valid);
-
-    expect(status).toBe(400);
-    expect(users).toHaveLength(0);
-  });
-
-  it.each(['CivitaiModeration', 'civitaimoderation'])(
-    'lets the reserved shared moderation account name %s past the blocklist',
+  // The username blocklist is not mocked: these are names it refuses to a person.
+  it.each(['CivitaiRadio', 'CivitaiTV', 'c1vitai_staff', 'Civ1taiModeration'])(
+    'creates %s, a name the username blocklist refuses everyone else',
     async (username) => {
-      isUsernamePermitted.mockImplementation(async () => false);
-
-      const { status, body } = await call({ email: 'moderation@civitai.com', username });
+      const { status, body } = await call({ email: 'radio@civitai.com', username });
 
       expect(status).toBe(201);
       expect(body).toMatchObject({ username, created: true });
-    }
-  );
-
-  it.each(['CivitaiModeration2', 'Civitai_Moderation', 'xCivitaiModeration', 'CivitaiModerator'])(
-    'still holds the near-miss %s to the blocklist',
-    async (username) => {
-      isUsernamePermitted.mockImplementation(async () => false);
-
-      const { status } = await call({ email: 'moderation@civitai.com', username });
-
-      expect(status).toBe(400);
-      expect(users).toHaveLength(0);
     }
   );
 });

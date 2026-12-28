@@ -872,7 +872,10 @@ describe('a moderator deleting a listing', () => {
       cosmetics.filter((row) =>
         Object.entries(where).every(([key, condition]) => {
           if (key === 'id') return (condition as { in: number[] }).in.includes(row.id);
-          if (key === 'createdById') return row.createdById !== null; // `{ not: null }`
+          if (key === 'createdById')
+            return condition === null ? row.createdById === null : row.createdById !== null; // `null` | `{ not: null }`
+          // These rows are profile decorations, so a type filter (the default-cosmetic grant's) matches none.
+          if (key === 'type') return condition === 'ProfileDecoration';
           throw new Error(`Cosmetic fake does not model where.${key}`);
         })
       );

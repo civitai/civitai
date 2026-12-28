@@ -41,6 +41,8 @@ import { getByIdSchema } from '~/server/schema/base.schema';
 import { z } from 'zod';
 import { applyRequestDomainColor } from '~/server/middleware.trpc';
 import { requestServableLevels } from '~/server/utils/browsing-level';
+import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 export const announcementRouter = router({
@@ -92,6 +94,8 @@ export const announcementRouter = router({
         ...input,
         viewerId: ctx.user?.id,
         servableLevels: requestServableLevels(ctx),
+        asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
       })
     ),
   getFollowedAnnouncements: protectedProcedure
@@ -112,6 +116,8 @@ export const announcementRouter = router({
         ...input,
         userId: ctx.user.id,
         servableLevels: requestServableLevels(ctx),
+        asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
       })
     ),
   getMutedCreators: protectedProcedure
@@ -132,6 +138,8 @@ export const announcementRouter = router({
         userId: ctx.user.id,
         isModerator: ctx.user.isModerator,
         isMember: mayAddAnnouncementActions(ctx.user),
+        asOwner: isSessionOrFullUserKey(ctx),
+        asModerator: actsAsModerator(ctx),
       })
     ),
   deleteCreatorAnnouncement: guardedProcedure.input(getByIdSchema).mutation(({ ctx, input }) =>

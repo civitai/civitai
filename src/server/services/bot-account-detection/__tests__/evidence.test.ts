@@ -416,17 +416,16 @@ describe('registrationIpSql', () => {
     // address — a confident finding produced by omission.
     const sql = registrationIpSql([1]);
     for (const range of NON_PUBLIC_IP_RANGES)
-      expect(sql).toContain(`NOT isIPAddressInRange(ip, '${range}')`);
+      expect(sql).toContain(
+        `NOT isIPAddressInRange(if((isIPv4String(ip) OR isIPv6String(ip)), ip, '0.0.0.0'), '${range}')`
+      );
     // A positive control on the list itself: an empty `NON_PUBLIC_IP_RANGES` would make the loop
     // above vacuous, and it is imported from another package.
     expect(NON_PUBLIC_IP_RANGES.length).toBeGreaterThanOrEqual(6);
     expect(NON_PUBLIC_IP_RANGES).toContain('10.0.0.0/8');
 
-    // 🔴 `isIPAddressInRange` RAISES on an empty string and `userActivities` holds a handful, so
-    // whether this query throws depends on whether a blank row lands in the scanned range — it
-    // passes in testing and breaks later, once. The guard has to come FIRST.
-    expect(sql).toContain(`ip != ''`);
-    expect(sql.indexOf(`ip != ''`)).toBeLessThan(sql.indexOf('isIPAddressInRange'));
+    // Rows whose value is not an address (blank, or 'unknown') are excluded, not range-checked.
+    expect(sql).toContain('(isIPv4String(ip) OR isIPv6String(ip)) AND ');
   });
 
   it('bounds the addresses PER ACCOUNT, not per result', () => {
@@ -460,6 +459,18 @@ describe('registrationIpSql', () => {
 });
 
 describe('publicIpOnlySql', () => {
+  it('never hands isIPAddressInRange a value that may not be an address', () => {
+    // ClickHouse raises on `isIPAddressInRange('unknown', …)` and does not evaluate an AND left to
+    // right, so a guard earlier in the conjunction does not protect the call: each call's argument
+    // must be the substituted value, and the validity check must still exclude those rows.
+    const sql = publicIpOnlySql();
+    const guarded =
+      "isIPAddressInRange(if((isIPv4String(ip) OR isIPv6String(ip)), ip, '0.0.0.0'), ";
+    expect(sql.split('isIPAddressInRange(').length - 1).toBe(NON_PUBLIC_IP_RANGES.length);
+    expect(sql.split(guarded).length - 1).toBe(NON_PUBLIC_IP_RANGES.length);
+    expect(sql.startsWith('(isIPv4String(ip) OR isIPv6String(ip)) AND ')).toBe(true);
+  });
+
   it('🔴 THROWS on a column that is not a bare identifier, rather than interpolating it', () => {
     // 🔴 THE PRECONDITION WAS A COMMENT ONLY, ON A NEW SHARED EXPORT. The value is concatenated into
     // a ClickHouse statement and the client does no escaping — the sibling `IP_PATTERN` in
@@ -475,9 +486,9 @@ describe('publicIpOnlySql', () => {
 
     // The negative control on the guard itself: a legitimate column must still get through, or the
     // regex could be `/^$/` and every case above would pass for the wrong reason.
-    expect(publicIpOnlySql()).toContain(`ip != ''`);
-    expect(publicIpOnlySql('clientIp')).toContain(`clientIp != ''`);
-    expect(publicIpOnlySql('_ip2')).toContain(`_ip2 != ''`);
+    expect(publicIpOnlySql()).toContain('isIPv4String(ip)');
+    expect(publicIpOnlySql('clientIp')).toContain('isIPv4String(clientIp)');
+    expect(publicIpOnlySql('_ip2')).toContain('isIPv4String(_ip2)');
   });
 });
 

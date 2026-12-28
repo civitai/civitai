@@ -1,4 +1,5 @@
 import type { ButtonProps, PopoverProps } from '@mantine/core';
+import { toPriceBound } from '~/shared/search/model-price-range-filter';
 import {
   Chip,
   Divider,
@@ -18,9 +19,12 @@ import { useCallback, useMemo } from 'react';
 import { FilterButton } from '~/components/Buttons/FilterButton';
 import { PeriodFilter } from '~/components/Filters';
 import { FilterChip } from '~/components/Filters/FilterChip';
+import { fitDropdownStyle, fitPopoverMiddlewares } from '~/components/Filters/fitPopover';
 import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import { IsClient } from '~/components/IsClient/IsClient';
+import { ModelTagFilter } from '~/components/Model/Infinite/ModelTagFilter';
+import { modelFeedTagNames } from '~/shared/utils/model-feed-tags';
 import { useModelQueryParams } from '~/components/Model/model.utils';
 import {
   COMMERCIAL_USE_FILTERS,
@@ -75,10 +79,11 @@ export function DumbModelFiltersDropdown({
   maxPopoverHeight,
   hideEarlyAccess = false,
   showPublishedRange = false,
+  showTagFilter = false,
   ...buttonProps
 }: Props & {
   filters: Partial<ModelFilterSchema>;
-  setFilters: (filters: Partial<ModelFilterSchema>) => void;
+  setFilters: (filters: ModelFilterState) => void;
 }) {
   const currentUser = useCurrentUser();
   const isModerator = currentUser?.isModerator;
@@ -92,13 +97,18 @@ export function DumbModelFiltersDropdown({
   } = useModelQueryParams();
 
   const localMode = filterMode === 'local';
-  const committedFilters = useMemo<Partial<ModelFilterSchema>>(
-    () => (localMode ? filters : { ...query, period, hidden }),
-    [localMode, filters, query, period, hidden]
+  const committedFilters = useMemo<ModelFilterState>(
+    () =>
+      localMode
+        ? showTagFilter
+          ? { ...filters, tag: query.tag }
+          : filters
+        : { ...query, period, hidden },
+    [localMode, showTagFilter, filters, query, period, hidden]
   );
 
   const handleApply = useCallback(
-    (next: Partial<ModelFilterSchema>) => {
+    (next: ModelFilterState) => {
       if (localMode) setFilters(next);
       else setQueryFilters(next);
     },
@@ -121,6 +131,8 @@ export function DumbModelFiltersDropdown({
       allowDerivatives: undefined,
       allowNoCredit: undefined,
       supportsGeneration: false,
+      downloadable: false,
+      downloadDisabled: undefined,
       hidden: undefined,
       fileFormats: undefined,
       fromPlatform: false,
@@ -129,6 +141,7 @@ export function DumbModelFiltersDropdown({
       publishedFrom: undefined,
       publishedTo: undefined,
       availability: undefined,
+      ...(showTagFilter && { tag: undefined }),
     };
 
     if (!localMode)
@@ -147,6 +160,7 @@ export function DumbModelFiltersDropdown({
         allowDerivatives: undefined,
         allowNoCredit: undefined,
         supportsGeneration: undefined,
+        downloadable: undefined,
         hidden: undefined,
         fileFormats: undefined,
         fromPlatform: undefined,
@@ -156,7 +170,7 @@ export function DumbModelFiltersDropdown({
         publishedTo: undefined,
       });
     setFilters(reset);
-  }, [localMode, setFilters, setQueryFilters]);
+  }, [localMode, showTagFilter, setFilters, setQueryFilters]);
 
   const {
     opened,
@@ -188,11 +202,9 @@ export function DumbModelFiltersDropdown({
 
   // A price range and Hide Paid select different sets, so setting one clears the other.
   const patchPrice = (next: { priceMin?: string | number; priceMax?: string | number }) => {
-    const toPrice = (value: string | number) =>
-      value === '' ? undefined : Math.max(0, Math.floor(Number(value)));
     patchPending({
-      ...('priceMin' in next && { priceMin: toPrice(next.priceMin ?? '') }),
-      ...('priceMax' in next && { priceMax: toPrice(next.priceMax ?? '') }),
+      ...('priceMin' in next && { priceMin: toPriceBound(next.priceMin ?? '') }),
+      ...('priceMax' in next && { priceMax: toPriceBound(next.priceMax ?? '') }),
       hidePaid: undefined,
     });
   };
@@ -203,6 +215,7 @@ export function DumbModelFiltersDropdown({
   const filterLength =
     (mergedFilters.types?.length ?? 0) +
     (mergedFilters.baseModels?.length ?? 0) +
+    (showTagFilter ? modelFeedTagNames({ tag: mergedFilters.tag }).length : 0) +
     (mergedFilters.status?.length ?? 0) +
     (showCheckpointType && mergedFilters.checkpointType ? 1 : 0) +
     (!hideEarlyAccess && mergedFilters.earlyAccess ? 1 : 0) +
@@ -214,6 +227,7 @@ export function DumbModelFiltersDropdown({
     (mergedFilters.allowDerivatives ? 1 : 0) +
     (mergedFilters.allowNoCredit ? 1 : 0) +
     (mergedFilters.supportsGeneration ? 1 : 0) +
+    (mergedFilters.downloadable ? 1 : 0) +
     (mergedFilters.fromPlatform ? 1 : 0) +
     (mergedFilters.isFeatured ? 1 : 0) +
     (mergedFilters.hidden ? 1 : 0) +
@@ -223,6 +237,7 @@ export function DumbModelFiltersDropdown({
     (showPublishedRange && (mergedFilters.publishedFrom || mergedFilters.publishedTo) ? 1 : 0) +
     (mergedFilters.poiOnly ? 1 : 0) +
     (mergedFilters.minorOnly ? 1 : 0) +
+    (localMode && isModerator && mergedFilters.downloadDisabled ? 1 : 0) +
     (isModerator && mergedFilters.disablePoi ? 1 : 0) +
     (isModerator && mergedFilters.disableMinor ? 1 : 0);
 
@@ -362,6 +377,15 @@ export function DumbModelFiltersDropdown({
               >
                 <span>Hide Paid</span>
               </FilterChip>
+              {/* A minimum price of 1 is the paid-only set; the chip is a shortcut to it. */}
+              <FilterChip
+                checked={mergedFilters.priceMin === 1}
+                onChange={(checked) =>
+                  patchPending({ priceMin: checked ? 1 : undefined, hidePaid: undefined })
+                }
+              >
+                <span>Hide Free</span>
+              </FilterChip>
             </>
           )}
           {flags.imageGeneration && (
@@ -372,6 +396,12 @@ export function DumbModelFiltersDropdown({
               <span>On-site Generation</span>
             </FilterChip>
           )}
+          <FilterChip
+            checked={mergedFilters.downloadable}
+            onChange={(checked) => patchPending({ downloadable: checked })}
+          >
+            <span>Download Available</span>
+          </FilterChip>
           <FilterChip
             checked={mergedFilters.fromPlatform}
             onChange={(checked) => patchPending({ fromPlatform: checked })}
@@ -506,6 +536,12 @@ export function DumbModelFiltersDropdown({
           </FilterChip>
         </Group>
       </Stack>
+      {showTagFilter && (
+        <Stack gap={0}>
+          <Divider label="Tags" className="text-sm font-bold" mb={4} />
+          <ModelTagFilter value={mergedFilters.tag} onChange={(tag) => patchPending({ tag })} />
+        </Stack>
+      )}
       <Stack gap={0}>
         <Divider label="Base model" className="text-sm font-bold" mb={4} />
         <BaseModelFilterSelect
@@ -554,6 +590,15 @@ export function DumbModelFiltersDropdown({
               >
                 <span>Disable Minor</span>
               </FilterChip>
+              {/* Not in the URL, which is all a query-mode page reads. */}
+              {localMode && (
+                <FilterChip
+                  checked={mergedFilters.downloadDisabled}
+                  onChange={(checked) => patchPending({ downloadDisabled: checked })}
+                >
+                  <span>Download Disabled</span>
+                </FilterChip>
+              )}
             </>
           )}
         </Group>
@@ -615,15 +660,16 @@ export function DumbModelFiltersDropdown({
         onChange={(next) => {
           if (!next) close();
         }}
-        middlewares={{ flip: true, shift: true }}
+        middlewares={fitPopoverMiddlewares}
         withinPortal
         withArrow
       >
         <Indicator {...indicatorProps}>
           <Popover.Target>{filterButton}</Popover.Target>
         </Indicator>
-        <Popover.Dropdown maw={576} p={0} w="100%">
+        <Popover.Dropdown maw={576} p={0} w="100%" style={fitDropdownStyle}>
           <ScrollArea.Autosize
+            mih={0}
             mah={maxPopoverHeight ?? 'calc(90vh - var(--header-height) - 156px)'}
             type="hover"
           >
@@ -645,4 +691,9 @@ type Props = Omit<ButtonProps, 'onClick' | 'children' | 'rightIcon'> & {
   hideEarlyAccess?: boolean;
   // Only the feeds that pass `publishedFrom`/`publishedTo` on to the query offer the range.
   showPublishedRange?: boolean;
+  // Only the /models feed offers its `?tag=` as a picker; the setter must write `tag` to the URL.
+  showTagFilter?: boolean;
 };
+
+/** The dropdown's filters, plus the URL's `tag` (one name or several) where the picker shows. */
+type ModelFilterState = Partial<ModelFilterSchema> & { tag?: string | string[] };

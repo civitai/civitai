@@ -1,10 +1,12 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import type * as SessionModule from '~/server/auth/get-server-auth-session';
 
-// ModEndpoint wraps the handler in mod-auth; the handler itself is what is under test.
-vi.mock('~/server/utils/endpoint-helpers', () => ({
-  ModEndpoint: (handler: (req: NextApiRequest, res: NextApiResponse) => unknown) => handler,
+// A moderator session, so requests go through the route's real method and auth gate.
+vi.mock('~/server/auth/get-server-auth-session', async (importOriginal) => ({
+  ...(await importOriginal<typeof SessionModule>()),
+  getServerAuthSession: async () => ({ user: { id: 7, isModerator: true } }),
 }));
 
 const TEAM_COSMETIC = { Red: 12, Blue: 14 } as Record<string, number>;
@@ -26,7 +28,12 @@ const { usersSearchIndex } = await import('~/server/search-index/users.search-in
 const WEARERS: Record<number, number[]> = { 12: [301, 302], 14: [303] };
 
 function fakeRes() {
-  const res = { status: vi.fn(() => res), json: vi.fn(() => res) };
+  const res = {
+    status: vi.fn(() => res),
+    json: vi.fn(() => res),
+    setHeader: vi.fn(),
+    on: vi.fn(),
+  };
   return res as unknown as NextApiResponse & typeof res;
 }
 
@@ -45,7 +52,14 @@ describe('/api/mod/unequip-event-cosmetics', () => {
     onTestFinished(() => queue.mockRestore());
     const res = fakeRes();
 
-    await handler({ query: { eventName: 'ended-event' } } as unknown as NextApiRequest, res);
+    await handler(
+      {
+        method: 'POST',
+        query: { eventName: 'ended-event' },
+        headers: {},
+      } as unknown as NextApiRequest,
+      res
+    );
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(queue.mock.calls.flatMap(([items]) => items.map((x) => x.id))).toEqual([301, 302, 303]);

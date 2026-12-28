@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { RATING_PAUSED_NOTE } from '$lib/dataset-rating';
   import '$lib/civitai-elements';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { buzzMode } from '$lib/buzz-mode.svelte';
   import JSZip from 'jszip';
   import {
@@ -27,6 +28,7 @@
   } from '@tabler/icons-svelte';
   import { Input } from '@civitai/ui/components/ui/input/index.js';
   import type { CivitaiCheckbox } from '@civitai/components/civitai-checkbox';
+  import type { CivitaiNumberInput } from '@civitai/components/civitai-number-input';
   import type { CivitaiSegmentedControl } from '@civitai/components/civitai-segmented-control';
   import type { CivitaiTextInput } from '@civitai/components/civitai-text-input';
   import type { CivitaiTextarea } from '@civitai/components/civitai-textarea';
@@ -67,16 +69,19 @@
     labelOptions,
     labelString,
     matchesTagFilter,
+    withLateUploads,
     mergeAutoLabel,
     newBatch,
     nextImgId,
     parseLabel,
+    parseTagLimit,
     plural,
     runCard,
     splitTags,
     startLabelPass,
     tagsHaveTrigger,
     withFilterTags,
+    withTags,
     asDatasetFilter,
     matchesRatingFilter,
     matchesVerdictFilter,
@@ -107,6 +112,7 @@
     selection,
     prices,
     ratingV2 = false,
+    ratingPaused = false,
     images = $bindable([]),
     trigger = $bindable(''),
     labelMode = $bindable('tag'),
@@ -114,6 +120,8 @@
     excludeTags = $bindable([]),
     excludeCharacter = $bindable(true),
     excludeSource = $bindable(true),
+    prependTags = $bindable([]),
+    maxTags = $bindable(null),
     filter = $bindable('all'),
     reuseItems = [],
     findReplace = false,
@@ -126,6 +134,8 @@
     prices: Record<string, number>;
     /** The server rates this dataset with the v2 rating: filter by its verdicts, not upload ratings. */
     ratingV2?: boolean;
+    /** Rating is paused for now: images not rated yet stay on their upload rating. */
+    ratingPaused?: boolean;
     images: Img[];
     trigger: string;
     /** The chosen dataset label format — owned by the flow. Fixed to the model's format for single-format
@@ -138,6 +148,9 @@
     /** Drop the tagger's character / source-material (Danbooru "copyright") tags. */
     excludeCharacter: boolean;
     excludeSource: boolean;
+    /** Tags every tag-mode auto-label result starts with, and the cap on the tagger's own tags (null: none). */
+    prependTags: string[];
+    maxTags: number | null;
     /** Owned by the flow so Review's "see which" can land on the Mature view. */
     filter: DatasetFilter;
     findReplace?: boolean;
@@ -809,7 +822,7 @@
     if (labelRun?.keys.has(r.key)) labelRun.done += 1; // count only this pass's own targets
     img.labelError = r.status === 'failed' ? r.error : undefined;
     if (r.status === 'failed') return;
-    Object.assign(img, mergeAutoLabel(img, r, labelMode, position, excludeTag));
+    Object.assign(img, mergeAutoLabel(img, r, labelMode, position, excludeTag, { maxTags, prepend: prependTags }));
   }
 
   // Shares labelController with the drain, so neither starts while the other runs; the drain resumes after.
@@ -934,8 +947,10 @@
   const editing = $derived(images.find((x) => x.id === editorId));
 
   // Prev/next walk the grid as it was when the editor opened, so labeling an image under "Unlabeled"
-  // doesn't pull it out of the sequence mid-pass.
+  // doesn't pull it out of the sequence mid-pass. Images that finish uploading while it's open join
+  // the end of the pass even if the filter hides them.
   let editorSequence = $state<number[]>([]);
+  let settledAtOpen = new Set<number>();
   const editorSteps = $derived(
     editorSequence.filter((id) => images.some((x) => x.id === id && x.status === 'uploaded'))
   );
@@ -943,9 +958,16 @@
 
   function openEditor(id: number) {
     editorSequence = shownImages.filter((i) => i.status === 'uploaded').map((i) => i.id);
+    settledAtOpen = new Set(images.filter((i) => i.status === 'uploaded').map((i) => i.id));
     editorId = id;
     editorOpen = true;
   }
+  $effect(() => {
+    if (!editorOpen) return;
+    const current = untrack(() => editorSequence);
+    const next = withLateUploads(current, images, settledAtOpen);
+    if (next !== current) editorSequence = next;
+  });
   function stepEditor(delta: -1 | 1) {
     const next = editorSteps[editorIndex + delta];
     if (next !== undefined) editorId = next;
@@ -954,6 +976,7 @@
   // This dataset's tags, casings folded and frequency-ranked — feeds the editor's autocomplete and the
   // Manage-tags panel.
   const tagGroups = $derived(groupTags(images));
+  const hasCaptions = $derived(images.some((i) => i.caption.trim().length > 0));
   const tagVocab = $derived(tagGroups.map((g) => g.tag));
 
   let manageOpen = $state(false);
@@ -990,6 +1013,12 @@
     );
     if (added.length) excludeTags = [...excludeTags, ...added];
     excludeDraft = '';
+  }
+
+  let prependDraft = $state('');
+  function addPrependTags() {
+    prependTags = withTags(prependTags, prependDraft);
+    prependDraft = '';
   }
 
   // Re-run auto-label for one image (the editor's Re-run) — clears its label first so an already-attempted
@@ -1058,6 +1087,8 @@
     Added to every image's {labelMode === 'tag' ? 'tags' : 'caption'} when missing, and
     <span class="text-buzz">highlighted</span> where it already appears. Leave blank to skip.
     To change an image's {labelMode === 'tag' ? 'tags' : 'caption'}, use its pencil button.
+    Several outfits or variants? Keep one trigger word, upload each separately (a zip counts as one
+    upload), and give each upload its own word with Manage {labelMode === 'tag' ? 'tags' : 'captions'}.
   </p>
 {/snippet}
 
@@ -1333,6 +1364,48 @@
             onchange={(e: Event) => (excludeSource = (e.currentTarget as CivitaiCheckbox).checked)}
           ></civitai-checkbox>
         </div>
+        <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+          <civitai-text-input
+            size="sm"
+            label="Prepend"
+            class="w-40"
+            value={prependDraft}
+            placeholder="tag, press Enter"
+            oninput={(e: Event) => (prependDraft = (e.currentTarget as CivitaiTextInput).value)}
+            onkeydown={(e: KeyboardEvent) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                addPrependTags();
+              }
+            }}
+            onfocusout={addPrependTags}
+          ></civitai-text-input>
+          {#each prependTags as t (t)}
+            <span
+              class="inline-flex items-center gap-1 rounded border border-dark-4 bg-dark-7 px-1.5 py-0.5 font-mono text-xs text-dark-2"
+            >
+              {t}
+              <button
+                type="button"
+                aria-label="Stop prepending {t}"
+                onclick={() => (prependTags = prependTags.filter((x) => x !== t))}
+                class="text-dark-2 transition-colors hover:text-white"
+              >
+                <IconX size={11} stroke={2} />
+              </button>
+            </span>
+          {/each}
+          <civitai-number-input
+            size="sm"
+            label="Tag limit"
+            class="ml-2 w-24"
+            min="1"
+            placeholder="No limit"
+            title="Keep at most this many auto-label tags per image, most confident first"
+            value={maxTags ? String(maxTags) : ''}
+            oninput={(e: Event) => (maxTags = parseTagLimit((e.currentTarget as CivitaiNumberInput).value))}
+          ></civitai-number-input>
+        </div>
         {/if}
         {#if tagGroups.length}
           <civitai-button
@@ -1344,6 +1417,10 @@
             <span slot="left"><IconTag size={13} stroke={2} /></span>Manage tags
           </civitai-button>
         {/if}
+      {:else if hasCaptions}
+        <civitai-button variant="outline" size="sm" class="ml-auto" onclick={() => (manageOpen = true)}>
+          <span slot="left"><IconFileText size={13} stroke={2} /></span>Manage captions
+        </civitai-button>
       {/if}
     </div>
     {#if canAutoLabel && uploadedCount > 0 && handOnly === uploadedCount}
@@ -1562,6 +1639,11 @@
               }}
             ></civitai-segmented-control>
           </div>
+          {#if ratingV2 && ratingPaused && notRatedTotal > 0}
+            <p class="mt-2 text-xs text-dark-2">
+              {RATING_PAUSED_NOTE}
+            </p>
+          {/if}
           {#if tagGroups.length > 0 || tagFilter}
             <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-dark-2">
               <IconFilter size={14} stroke={2} aria-hidden="true" />
@@ -1875,9 +1957,9 @@
   {/if}
 
   <!-- Below lg the actions float over a long image grid instead of waiting at its end. Embedded, they
-       clear the host's sticky footer (`--footer-height`); standalone the var is unset and adds 0. -->
+       clear the host's bottom chrome (`--training-studio-bottom-inset`); standalone it is unset and adds 0. -->
   <div
-    class="flex items-center justify-between gap-3 border-t border-dark-4 pt-5 max-lg:sticky max-lg:bottom-[calc(0.75rem+var(--footer-height,0px)+var(--safe-area-inset-bottom-unpaid,0px))] max-lg:z-20 max-lg:rounded-xl max-lg:border max-lg:bg-dark-6 max-lg:p-3 max-lg:shadow-lg"
+    class="flex items-center justify-between gap-3 border-t border-dark-4 pt-5 max-lg:sticky max-lg:bottom-[calc(0.75rem+var(--training-studio-bottom-inset,0px))] max-lg:z-20 max-lg:rounded-xl max-lg:border max-lg:bg-dark-6 max-lg:p-3 max-lg:shadow-lg"
   >
     <civitai-button variant="outline" onclick={onBack}>
       <span slot="left"><IconArrowLeft size={15} stroke={2} /></span>Back
@@ -1925,6 +2007,7 @@
 
 <ManageTagsModal
   bind:open={manageOpen}
+  {labelMode}
   {tagGroups}
   {images}
   {media}

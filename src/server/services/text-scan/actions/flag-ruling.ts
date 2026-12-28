@@ -1,9 +1,12 @@
+import { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import {
   confirmMinorHashAutoFlag,
+  moderatorSetMinorSinceTextScanFlag,
   revertMinorHashAutoFlag,
 } from '~/server/services/minor-hash.service';
+import { liveRevertClaimPredicate } from '~/server/services/minor-revert-claim';
 import { MINOR_FLAG_SNAPSHOT_KEY, setModelMinor } from '~/server/services/model.service';
 import { settleFlagAppealsAfterModeratorLift } from '~/server/services/text-scan/actions/appeal-text-hash';
 import {
@@ -89,6 +92,8 @@ async function rule({
       reason,
       note,
       expectTextHash: textHash,
+      // Confirm refuses during a revert, and the stamp must not outlive a refused confirm.
+      andWhere: label === 'minor' ? Prisma.sql`NOT ${liveRevertClaimPredicate}` : undefined,
     });
     if (!stamped) throw throwBadRequestError(FLAG_CHANGED);
     if (label === 'minor')
@@ -111,7 +116,8 @@ async function rule({
       keptMinor = report.keptMinor === 1;
       if (report.rolledBack !== 1 && !keptMinor)
         throw throwBadRequestError('The flag could not be lifted. Reload and try again.');
-    } else
+    } else if (await moderatorSetMinorSinceTextScanFlag(modelId)) keptMinor = true;
+    else
       await setModelMinor({
         id: modelId,
         minor: false,

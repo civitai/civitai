@@ -13,8 +13,10 @@ const { cosmeticEntityCaches, eventDecorationEntityCaches, publicContentCaches, 
 
 const sql = (call: unknown[]) => (call[0] as string[]).join('?').replace(/\s+/g, ' ').trim();
 
-// The ids the lookup was asked for: Prisma.join's values.
+// The ids the lookup was asked for: Prisma.join's values, or, for the entity caches (whose
+// statement is replayed from its flattened pieces, see runHotRead13), the bound values.
 const ids = (call: unknown[]) => (call[1] as { values: unknown[] }).values;
+const boundValues = (call: unknown[]) => call.slice(1);
 // What each id was cached as, and for how long.
 const writes = () =>
   redisMock.redis.packed.set.mock.calls.map(([key, value, options]) => [key, value, options]);
@@ -95,11 +97,10 @@ describe('eventDecorationEntityCaches', () => {
     expect(sql(call)).toBe(
       `SELECT uc."cosmeticId", uc."equippedToId", uc."userId" FROM "UserCosmetic" uc ` +
         `JOIN "Cosmetic" c ON c.id = uc."cosmeticId" WHERE uc."equippedToId" IN (?) ` +
-        `AND uc."equippedToType" = '?'::"CosmeticEntity" AND jsonb_typeof(c.data->'event') = 'string';`
+        `AND uc."equippedToType" = 'Image'::"CosmeticEntity" AND jsonb_typeof(c.data->'event') = 'string';`
     );
-    expect(ids(call)).toEqual([5]);
-    // The entity is inlined, not bound: pin which one.
-    expect((call[2] as { sql: string }).sql).toBe('Image');
+    // The entity is inlined, not bound: only the ids are values.
+    expect(boundValues(call)).toEqual([5]);
   });
 
   // Read on every image feed page while an event runs and almost nothing wears one: misses are
@@ -108,7 +109,8 @@ describe('eventDecorationEntityCaches', () => {
     dbMock.dbWrite.$queryRaw.mockResolvedValue([]);
     expect(await eventDecorationEntityCaches.Model.fetch([7])).toEqual({});
     const [call] = dbMock.dbWrite.$queryRaw.mock.calls;
-    expect((call[2] as { sql: string }).sql).toBe('Model');
+    expect(sql(call)).toContain(`uc."equippedToType" = 'Model'::"CosmeticEntity"`);
+    expect(boundValues(call)).toEqual([7]);
     expect(writes()).toEqual([
       ['packed:caches:cosmetics2:event:v2:Model:7', expect.anything(), { EX: 3600, NX: true }],
     ]);
@@ -148,7 +150,7 @@ describe('cosmeticEntityCaches', () => {
     expect(sql(call)).toBe(
       `SELECT uc."cosmeticId", uc."equippedToId", uc."data" as "userData", c."createdById" FROM "UserCosmetic" uc ` +
         `JOIN "Cosmetic" c ON c.id = uc."cosmeticId" WHERE uc."equippedToId" IN (?) ` +
-        `AND uc."equippedToType" = '?'::"CosmeticEntity" AND jsonb_typeof(c.data->'event') IS DISTINCT FROM 'string';`
+        `AND uc."equippedToType" = 'Image'::"CosmeticEntity" AND jsonb_typeof(c.data->'event') IS DISTINCT FROM 'string';`
     );
   });
 });

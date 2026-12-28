@@ -4,11 +4,6 @@ import { resamplePeaks } from '~/components/Audio/resample-peaks';
 import { WaveformBars } from '~/components/Audio/WaveformBars';
 import { useResizeObserver } from '~/hooks/useResizeObserver';
 
-/**
- * A song's peaks are decoded once at this resolution, wherever its waveform shows, so the decode is
- * shared (`useAudioPeaks` caches by url and count) and every waveform of a song draws the same.
- */
-export const SONG_WAVEFORM_PEAKS = 400;
 // One bar per WAVEFORM_BAR_PITCH px, so a wide timeline gets more bars rather than the same bars
 // spread thin.
 const WAVEFORM_BAR_PITCH = 6;

@@ -62,8 +62,9 @@
              │                            SCROLLPORT's bottom, which is the
              │                            viewport bottom only when nothing
              │                            follows it in the column.
-             └ AdhesiveAd                 the last in-flow child when it renders,
-                                          and it pays the inset itself.
+             └ AdhesiveAd                 the last in-flow child when it renders
+                                          (phones; desktop's ad is inside
+                                          AppFooter), and it pays the inset itself.
 
      So whenever the ad bar is in the DOM, `AppFooter` paying as well is a
      34px gap that did not exist before this change — over-payment is a defect
@@ -457,10 +458,9 @@ textarea {
   /* THE THIRD SITE OF THE SAME HANDOVER, and the one that bites the highest-
      traffic mobile surface in the app: tap any image in a gallery and
      `ImageDetailModal` renders a `fullScreen` `PageModal` whose LAST in-flow
-     child is its own `<AdhesiveAd>` (ImageDetail2.tsx). The ad bar pays the
-     bottom inset itself — `minHeight: calc(50px + inset)` plus
-     `paddingBottom: inset` — so with the rule above ALSO paying, the bar
-     detaches ~34px from the physical edge with bare modal background beneath
+     child is, on a mobile device, its own `<AdhesiveAd>` (ImageDetail2.tsx). The
+     ad bar pays the bottom inset itself (`paddingBottom: inset`), so with the
+     rule above ALSO paying, the bar detaches ~34px from the physical edge with bare modal background beneath
      it.
 
      🔴 SCOPED TO THE MODAL CONTENT, NOT TO `#__next`, AND THAT SCOPE IS THE
@@ -478,6 +478,11 @@ textarea {
      comes back and nothing lands under the home indicator. */
   .mantine-Modal-content[data-full-screen]:has([data-adhesive-ad]) {
     --safe-area-inset-bottom-modal: 0px;
+  }
+
+  /* Inside `#main` a full-screen modal starts below the top inset, which `#__next` has already paid. */
+  #__next #main .mantine-Modal-content[data-full-screen] {
+    padding-top: 0;
   }
 
   /* A full-screen modal inside `#main` (the image detail view) ends at `#main`'s bottom, so with the
@@ -1137,6 +1142,13 @@ div[data-youtube-video] > iframe {
   flex-direction: column;
 }
 
+/* Reserves the scrollbar's room so a page that first paints shorter than the window does not shift
+   its centered content (the masonry grid above all) when the feed loads. Page scroller only: other
+   ScrollAreas would carry a permanent empty gutter in non-overflowing modals, sidebars and panels. */
+.page-scroller {
+  scrollbar-gutter: stable;
+}
+
 ::selection {
   background: #1864ab;
   color: #fff;
@@ -1158,5 +1170,27 @@ div[data-youtube-video] > iframe {
     padding: 0 !important;
     min-height: 0 !important;
     overflow: visible !important;
+  }
+}
+
+/* ShowFieldButton (FormFooter.tsx) rings the field it jumps to. */
+[data-field-highlight] {
+  animation: field-highlight 1.6s ease-out;
+}
+
+@keyframes field-highlight {
+  0%,
+  40% {
+    box-shadow: 0 0 0 3px var(--mantine-color-blue-5);
+  }
+
+  100% {
+    box-shadow: 0 0 0 3px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-field-highlight] {
+    animation-timing-function: steps(1, end);
   }
 }

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
 
 /**
  * Raw orchestrator-blob AIR resources (training epochs without a ModelVersion
@@ -54,7 +55,7 @@ vi.mock('@civitai/db', () => ({
 vi.mock('~/server/services/generation/generation.service', () => ({
   resolveTestingAccess: vi.fn(async () => false),
   getGateRules: vi.fn(async () => []),
-  getSelfHostedDisabledEcosystems: vi.fn(() => [] as string[]),
+  getSelfHostedDisabledBaseModels: vi.fn(() => [] as string[]),
   getResourceData: vi.fn(async () => []),
 }));
 vi.mock('~/server/services/image.service', () => ({
@@ -135,15 +136,20 @@ function rawAirResource(overrides?: Record<string, unknown>) {
  * the negative assertions match specific refusal messages, not "no error"). */
 async function submit({
   resource = rawAirResource(),
-  ecosystem = 'SDXL',
+  baseModel = 'SDXL 1.0',
   noToken = false,
 }: {
   resource?: Record<string, unknown>;
-  ecosystem?: string;
+  baseModel?: string;
   noToken?: boolean;
 } = {}) {
   const error = await createWorkflowStepsFromGraph({
-    data: { prompt: 'test', ecosystem, resources: [resource] } as never,
+    data: {
+      prompt: 'test',
+      surface: getSurfaceKeyFor(baseModel),
+      baseModel,
+      resources: [resource],
+    } as never,
     user: { id: USER_ID, isModerator: false },
     orchestratorToken: noToken ? undefined : TOKEN,
   }).then(
@@ -265,13 +271,13 @@ describe('raw-AIR resource ownership validation', () => {
     expect(mockGetWorkflow).not.toHaveBeenCalled();
   });
 
-  it('rejects an AIR whose ecosystem family differs from the request ecosystem', async () => {
-    expect(await submit({ ecosystem: 'Flux1' })).toMatch(/not compatible with the selected/);
+  it('rejects an AIR whose ecosystem family differs from the request base model', async () => {
+    expect(await submit({ baseModel: 'Flux.1 D' })).toMatch(/not compatible with the selected/);
     expect(mockGetWorkflow).not.toHaveBeenCalled();
   });
 
-  it('accepts a CHILD ecosystem request in the same family as the AIR (Pony → sdxl)', async () => {
-    expect(await submit({ ecosystem: 'Pony' })).not.toMatch(/epoch resource/i);
+  it('accepts a base model of a CHILD ecosystem in the same family as the AIR (Pony → sdxl)', async () => {
+    expect(await submit({ baseModel: 'Pony' })).not.toMatch(/epoch resource/i);
   });
 
   it('rejects an AIR naming an unknown ecosystem', async () => {
@@ -280,6 +286,14 @@ describe('raw-AIR resource ownership validation', () => {
         resource: rawAirResource({ air: `urn:air:notaneco:lora:orchestrator:blob@${BLOB_KEY}` }),
       })
     ).toMatch(/unknown ecosystem/);
+  });
+
+  // A training name that is no base model's AIR, such as `flux2klein`.
+  it('accepts an AIR naming what some base model trains under', async () => {
+    const air = `urn:air:flux2klein:lora:orchestrator:blob@${BLOB_KEY}`;
+    expect(
+      await submit({ resource: rawAirResource({ air }), baseModel: 'Flux.2 Klein 9B' })
+    ).not.toMatch(/epoch resource/i);
   });
 
   it('rejects a non-blob orchestrator AIR (an epoch jobId AIR is not a raw blob)', async () => {
@@ -319,7 +333,8 @@ describe('raw-AIR resource ownership validation', () => {
       data: {
         workflow: 'txt2img',
         prompt: 'test',
-        ecosystem: 'SDXL',
+        baseModel: 'SDXL 1.0',
+        surface: 'SDXL',
         aspectRatio: '1:1',
         quantity: 1,
         model: { id: 100, model: { type: 'Checkpoint' } },
@@ -363,7 +378,8 @@ describe('raw-AIR resource ownership validation', () => {
       data: {
         workflow: 'txt2img',
         prompt: 'test',
-        ecosystem: 'SDXL',
+        baseModel: 'SDXL 1.0',
+        surface: 'SDXL',
         aspectRatio: '1:1',
         quantity: 1,
         model: { id: 100, model: { type: 'Checkpoint' } },
@@ -520,7 +536,7 @@ describe('orchestratorToken threading at the service boundary', () => {
     limits: { maxQuantity: 4, maxResources: 10, vidQuantity: 1 },
     user: { isMember: true, tier: 'bronze' },
     flags: {},
-    selfHostedDisabledEcosystems: [],
+    selfHostedDisabledBaseModels: [],
     selfHostedMode: 'enabled',
     gateRules: [],
   });

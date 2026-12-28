@@ -82,9 +82,22 @@ export const STICKER_REVEAL_PARAM = 'stickers';
  */
 export const STICKER_REVEAL_SEARCH = `?${STICKER_REVEAL_PARAM}=1`;
 
-/** An image, with its placed stickers shown on arrival. */
-export function imageWithStickersUrl(imageId: number) {
-  return `/images/${imageId}${STICKER_REVEAL_SEARCH}`;
+/** The placements an image's link asks to have ringed, as comma-separated ids. */
+export const STICKER_HIGHLIGHT_PARAM = 'placements';
+
+/** An image, with its placed stickers shown on arrival, and `highlight` among them ringed. */
+export function imageWithStickersUrl(imageId: number, highlight: number[] = []) {
+  const ringed = highlight.length ? `&${STICKER_HIGHLIGHT_PARAM}=${highlight.join(',')}` : '';
+  return `/images/${imageId}${STICKER_REVEAL_SEARCH}${ringed}`;
+}
+
+/** The ids a router query value asks to have ringed; anything that is not a positive id is dropped. */
+export function stickerHighlightRequested(value: string | string[] | undefined) {
+  const first = Array.isArray(value) ? value[0] : value;
+  return (first ?? '')
+    .split(',')
+    .map(Number)
+    .filter((id) => Number.isSafeInteger(id) && id > 0);
 }
 
 /**

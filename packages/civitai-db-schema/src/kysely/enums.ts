@@ -373,6 +373,7 @@ export const TextScanHoldStatus = {
   Pending: 'Pending',
   Dismissed: 'Dismissed',
   Confirmed: 'Confirmed',
+  Reversed: 'Reversed',
 } as const;
 export type TextScanHoldStatus = (typeof TextScanHoldStatus)[keyof typeof TextScanHoldStatus];
 export const ImageEngagementType = {
@@ -782,6 +783,7 @@ export const JobQueueType = {
   ImageCdnPersistRetry: 'ImageCdnPersistRetry',
   CsamArchive: 'CsamArchive',
   PendingDelete: 'PendingDelete',
+  UpdateArticleImages: 'UpdateArticleImages',
 } as const;
 export type JobQueueType = (typeof JobQueueType)[keyof typeof JobQueueType];
 export const VaultItemStatus = {
@@ -1222,3 +1224,9 @@ export const PrizeSourceType = {
   Challenge: 'Challenge',
 } as const;
 export type PrizeSourceType = (typeof PrizeSourceType)[keyof typeof PrizeSourceType];
+export const LandingSpotlightSurface = {
+  Models: 'Models',
+  Music: 'Music',
+} as const;
+export type LandingSpotlightSurface =
+  (typeof LandingSpotlightSurface)[keyof typeof LandingSpotlightSurface];

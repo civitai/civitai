@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 /**
@@ -148,5 +149,89 @@ describe('user-challenge entry flag gate', () => {
     expect(mockChallengeFindFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ source: 'User' }) })
     );
+  });
+});
+
+// --- Entry fees while impersonating -------------------------------------------------------------
+// A user-challenge entry fee spends the entrant's Buzz, so an impersonated session may not pay one.
+// The refusal sits here too, before any caller writes, and fires only when a fee would be charged.
+const MODERATOR_ID = 1;
+
+// Three distinct challenge lookups run here: the impersonation refusal (filters entryFee > 0),
+// the fee charge (source=User, status=Active), and the flag/timing gates (source only).
+function wireChallenges({ entryFee }: { entryFee: number | null }) {
+  mockChallengeFindFirst.mockImplementation(
+    async ({ where }: { where: Record<string, unknown> }) => {
+      if (entryFee == null) return null;
+      if ('entryFee' in where) return entryFee > 0 ? { id: 1 } : null;
+      if (where.source === 'User' && where.status === 'Active')
+        return { id: 1, entryFee, buzzType: 'yellow' };
+      if (where.source === 'User' && !('createdById' in where))
+        return { id: 1, status: 'Active', createdById: 999 };
+      return null;
+    }
+  );
+}
+
+const feeEntry = (overrides: Record<string, unknown>) =>
+  validateContestCollectionEntry({
+    collectionId: COLLECTION_ID,
+    userId: USER_ID,
+    imageIds: [IMAGE_ID],
+    metadata: {},
+    canAccessUserChallenges: true,
+    ...overrides,
+  } as Parameters<typeof validateContestCollectionEntry>[0]);
+
+// Every entry path passes the session's impersonator: contest-entry-impersonator.ledger.test.ts.
+describe('contest entry fee while impersonating', () => {
+  it('refuses a fee-charging entry before anything is charged', async () => {
+    wireChallenges({ entryFee: 50 });
+
+    await expect(feeEntry({ impersonatedBy: MODERATOR_ID })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
+    });
+    expect(mockChargeEntryFees).not.toHaveBeenCalled();
+    // The refusal must look for exactly the challenge the charge would bill: a wider filter refuses
+    // free entries, a narrower one lets a fee through.
+    expect(mockChallengeFindFirst).toHaveBeenCalledWith({
+      where: { collectionId: COLLECTION_ID, source: 'User', status: 'Active', entryFee: { gt: 0 } },
+      select: { id: true },
+    });
+  });
+
+  it('control: the same entry signed in directly is charged', async () => {
+    wireChallenges({ entryFee: 50 });
+
+    await expect(feeEntry({ impersonatedBy: null })).resolves.toBeUndefined();
+    expect(mockChargeEntryFees).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: USER_ID, imageIds: [IMAGE_ID], entryFee: 50 })
+    );
+    // The charge's filter is the refusal's minus `entryFee > 0`; see the refusal test above.
+    expect(mockChallengeFindFirst).toHaveBeenCalledWith({
+      where: { collectionId: COLLECTION_ID, source: 'User', status: 'Active' },
+      select: { id: true, entryFee: true, buzzType: true },
+    });
+  });
+
+  it('lets a free user-challenge entry through while impersonating', async () => {
+    wireChallenges({ entryFee: 0 });
+
+    await expect(feeEntry({ impersonatedBy: MODERATOR_ID })).resolves.toBeUndefined();
+  });
+
+  it('lets an ordinary contest entry through while impersonating', async () => {
+    wireChallenges({ entryFee: null });
+
+    await expect(feeEntry({ impersonatedBy: MODERATOR_ID })).resolves.toBeUndefined();
+  });
+
+  it('lets an entry with no images through, since fees are charged per image', async () => {
+    wireChallenges({ entryFee: 50 });
+
+    await expect(
+      feeEntry({ impersonatedBy: MODERATOR_ID, imageIds: [], articleIds: [7] })
+    ).resolves.toBeUndefined();
   });
 });

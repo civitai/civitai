@@ -56,83 +56,89 @@ export const schema = z.object({
     SONGS_SEARCH_INDEX,
   ] as const satisfies ReadonlyArray<keyof typeof searchIndexes>),
 });
-export default ModEndpoint(async function updateIndexSync(
-  req: NextApiRequest,
-  res: NextApiResponse
-) {
-  try {
-    const input = schema.parse(req.query);
+export default ModEndpoint(
+  async function updateIndexSync(req: NextApiRequest, res: NextApiResponse) {
+    try {
+      const input = schema.parse(req.query);
 
-    const data = [
-      ...(input.updateIds ?? []).map((id) => ({ id, action: SearchIndexUpdateQueueAction.Update })),
-      ...(input.deleteIds ?? []).map((id) => ({ id, action: SearchIndexUpdateQueueAction.Delete })),
-    ];
+      const data = [
+        ...(input.updateIds ?? []).map((id) => ({
+          id,
+          action: SearchIndexUpdateQueueAction.Update,
+        })),
+        ...(input.deleteIds ?? []).map((id) => ({
+          id,
+          action: SearchIndexUpdateQueueAction.Delete,
+        })),
+      ];
 
-    if (!data.length && !input.processQueues?.length) {
-      throw new Error('No ids provided');
-    }
-
-    let syncResult: SearchIndexUpdateSyncResult | undefined;
-
-    await inJobContext(res, async (jobContext) => {
-      const processQueuesOpts =
-        (input.processQueues?.length ?? 0) > 0
-          ? {
-              processUpdates: input.processQueues?.includes('update'),
-              processDeletes: input.processQueues?.includes('delete'),
-            }
-          : undefined;
-
-      // `input.index` is constrained to the keys of `searchIndexes` by the zod enum above, which
-      // is itself checked against those keys — so this lookup cannot miss.
-      const searchIndex = searchIndexes[input.index];
-
-      if (processQueuesOpts) {
-        await searchIndex.processQueues(processQueuesOpts, jobContext);
-      } else {
-        syncResult = await searchIndex.updateSync(data, jobContext);
+      if (!data.length && !input.processQueues?.length) {
+        throw new Error('No ids provided');
       }
-    });
 
-    // A batch that exhausted its retries indexed nothing. Returning 200 here is what made a
-    // failed backfill indistinguishable from a successful one for the caller.
-    // One spelling of the accounting triple for both bodies: they differ in what else they carry,
-    // and a fourth field on the result would otherwise land in one of them only.
-    const accounting = syncResult && {
-      idsWithoutDocument: syncResult.idsWithoutDocument,
-      idsWithoutDocumentSample: syncResult.idsWithoutDocumentSample,
-      handledWithoutDocument: syncResult.handledWithoutDocument,
-    };
+      let syncResult: SearchIndexUpdateSyncResult | undefined;
 
-    if (syncResult && syncResult.failedTasks > 0) {
-      res.status(500).send({
-        status: 'error',
-        index: syncResult.indexName,
-        failedTasks: syncResult.failedTasks,
-        totalTasks: syncResult.totalTasks,
-        failedIds: syncResult.failedIds,
-        ...accounting,
-        error: `${syncResult.failedIds} ids in ${syncResult.failedTasks} of ${syncResult.totalTasks} batches failed to index`,
+      await inJobContext(res, async (jobContext) => {
+        const processQueuesOpts =
+          (input.processQueues?.length ?? 0) > 0
+            ? {
+                processUpdates: input.processQueues?.includes('update'),
+                processDeletes: input.processQueues?.includes('delete'),
+              }
+            : undefined;
+
+        // `input.index` is constrained to the keys of `searchIndexes` by the zod enum above, which
+        // is itself checked against those keys — so this lookup cannot miss.
+        const searchIndex = searchIndexes[input.index];
+
+        if (processQueuesOpts) {
+          await searchIndex.processQueues(processQueuesOpts, jobContext);
+        } else {
+          syncResult = await searchIndex.updateSync(data, jobContext);
+        }
       });
-      return;
-    }
 
-    // Not a 500: an id with no document is a row the index legitimately does not want as often as it is a
-    // repair that did not land, and this endpoint cannot tell those apart. But a bare `ok` over a
-    // run that wrote nothing for the ids it was handed is the exact signal that let two documents
-    // survive a 280k-id repair, so the number goes in the success body where the operator reads
-    // it.
-    res.status(200).send(
-      syncResult
-        ? {
-            status: 'ok',
-            index: syncResult.indexName,
-            totalTasks: syncResult.totalTasks,
-            ...accounting,
-          }
-        : { status: 'ok' }
-    );
-  } catch (error: unknown) {
-    res.status(500).send(error);
-  }
-});
+      // A batch that exhausted its retries indexed nothing. Returning 200 here is what made a
+      // failed backfill indistinguishable from a successful one for the caller.
+      // One spelling of the accounting triple for both bodies: they differ in what else they carry,
+      // and a fourth field on the result would otherwise land in one of them only.
+      const accounting = syncResult && {
+        idsWithoutDocument: syncResult.idsWithoutDocument,
+        idsWithoutDocumentSample: syncResult.idsWithoutDocumentSample,
+        handledWithoutDocument: syncResult.handledWithoutDocument,
+      };
+
+      if (syncResult && syncResult.failedTasks > 0) {
+        res.status(500).send({
+          status: 'error',
+          index: syncResult.indexName,
+          failedTasks: syncResult.failedTasks,
+          totalTasks: syncResult.totalTasks,
+          failedIds: syncResult.failedIds,
+          ...accounting,
+          error: `${syncResult.failedIds} ids in ${syncResult.failedTasks} of ${syncResult.totalTasks} batches failed to index`,
+        });
+        return;
+      }
+
+      // Not a 500: an id with no document is a row the index legitimately does not want as often as it is a
+      // repair that did not land, and this endpoint cannot tell those apart. But a bare `ok` over a
+      // run that wrote nothing for the ids it was handed is the exact signal that let two documents
+      // survive a 280k-id repair, so the number goes in the success body where the operator reads
+      // it.
+      res.status(200).send(
+        syncResult
+          ? {
+              status: 'ok',
+              index: syncResult.indexName,
+              totalTasks: syncResult.totalTasks,
+              ...accounting,
+            }
+          : { status: 'ok' }
+      );
+    } catch (error: unknown) {
+      res.status(500).send(error);
+    }
+  },
+  ['POST']
+);

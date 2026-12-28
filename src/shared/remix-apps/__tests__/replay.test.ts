@@ -1,8 +1,21 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { defineRemixApp, type RemixCtx, type RemixImage } from '~/shared/remix-apps/define';
+import { RemixReplayRequest } from '../../../../apps/storage-hook-runner/src/contract';
+import {
+  defineRemixApp,
+  type RemixAnswer,
+  type RemixAppSource,
+  type RemixCtx,
+  type RemixImage,
+} from '~/shared/remix-apps/define';
 import {
   checkRemixReplay,
   REMIX_RUN_LIMITS,
+  remixImageAnswer,
+  remixImageHandle,
+  remixImageHandleOrdinal,
+  RemixMissingReference,
   RemixReplayError,
   replayRemixApp,
   type RemixLogEntry,
@@ -237,24 +250,125 @@ describe('an image answer', () => {
     ).rejects.toThrow('returned an image this run did not make');
   });
 
-  it('is refused from a user app, whose sandbox would have to be handed the image', () => {
-    const asking = (kind: 'image' | 'text') => ({
+  it('is checked from a user app as from a team app, against the handle it was sent', () => {
+    const handle = { url: 'remix-image:1', width: 600, height: 900 };
+    const claimed = {
       effects: [
+        { type: 'ask', spec: { kind: 'image', prompt: 'Jacket' } },
         {
-          type: 'ask',
-          spec:
-            kind === 'text'
-              ? { kind, prompt: 'Jacket', maxLength: 10 }
-              : { kind, prompt: 'Jacket' },
+          type: 'workflow',
+          request: {
+            kind: 'image',
+            prompt: 'Wear it',
+            images: [{ url: source.url }, handle],
+            aspectRatio: 'source',
+            quantity: 1,
+          },
         },
       ],
+    };
+    const log: RemixLogEntry[] = [{ type: 'ask', answer: 21 }];
+    const { outcome } = checkRemixReplay('probe', source, log, claimed, {
+      references: new Map([[21, handle]]),
     });
-    // POSITIVE CONTROL: a text ask stops the run there.
-    expect(checkRemixReplay('probe', source, [], asking('text')).outcome).toMatchObject({
-      status: 'effect',
-    });
-    expect(() => checkRemixReplay('probe', source, [], asking('image'))).toThrow(
-      'user apps cannot yet'
+    expect(outcome).toMatchObject({ status: 'effect', index: 1, effect: { type: 'workflow' } });
+    // Not loaded: the host loads it and replays again.
+    expect(() => checkRemixReplay('probe', source, log, claimed)).toThrow(RemixMissingReference);
+    // A handle the answer did not name is no input of this run.
+    expect(() =>
+      checkRemixReplay('probe', source, log, claimed, {
+        references: new Map([[21, { ...handle, url: 'remix-image:2' }]]),
+      })
+    ).toThrow('neither the source nor from this run');
+  });
+});
+
+describe('remixImageAnswer', () => {
+  // The runner's copy of the rule runs this table too (apps/storage-hook-runner remix.test.ts).
+  const table = JSON.parse(
+    readFileSync(join(__dirname, '__goldens__/image-answers.json'), 'utf8')
+  ) as {
+    source: RemixAppSource;
+    references: { imageId: number; url: string; width: number; height: number }[];
+    cases: { name: string; answer: RemixAnswer; expect: unknown }[];
+  };
+  const references = new Map(
+    table.references.map(({ imageId, ...image }) => [imageId, image] as const)
+  );
+
+  it.each(table.cases)('maps $name as the shared table says', ({ answer, expect: expected }) => {
+    expect(remixImageAnswer(answer, table.source, references)).toEqual(
+      expected === 'missing' ? { missing: answer } : expected
     );
+  });
+});
+
+describe('image limits', () => {
+  const imageAsks = (n: number) =>
+    appOf(async (ctx) => {
+      const picked = [];
+      for (let i = 0; i < n; i++) picked.push(await ctx.ask({ kind: 'image', prompt: 'One?' }));
+      const { images } = await ctx.workflow({
+        kind: 'image',
+        prompt: 'p',
+        images: [ctx.source],
+        aspectRatio: 'source',
+        quantity: 1,
+      });
+      return images;
+    });
+  const answered = (n: number): RemixLogEntry[] =>
+    Array.from({ length: n }, () => ({ type: 'ask', answer: 0 }));
+
+  it(`refuses an image ask past ${REMIX_RUN_LIMITS.imageAsks}, before its answer is loaded`, async () => {
+    const at = REMIX_RUN_LIMITS.imageAsks;
+    // POSITIVE CONTROL: at the limit it goes on to its workflow.
+    await expect(replayRemixApp(imageAsks(at), source, answered(at))).resolves.toMatchObject({
+      index: at,
+      effect: { type: 'workflow' },
+    });
+    // An answer that would need a load (42), refused by its position, never raised as missing.
+    const log = [...answered(at), { type: 'ask', answer: 42 } as const];
+    await expect(replayRemixApp(imageAsks(at + 1), source, log)).rejects.toThrow(
+      `more than ${at} images`
+    );
+  });
+
+  it(`refuses a workflow with more than ${REMIX_RUN_LIMITS.workflowImages} images`, async () => {
+    const withImages = (n: number) =>
+      appOf(async (ctx) => {
+        const { images } = await ctx.workflow({
+          kind: 'image',
+          prompt: 'p',
+          images: Array.from({ length: n }, () => ctx.source),
+          aspectRatio: 'source',
+          quantity: 1,
+        });
+        return images;
+      });
+    const at = REMIX_RUN_LIMITS.workflowImages;
+    await expect(replayRemixApp(withImages(at), source, [])).resolves.toMatchObject({
+      effect: { type: 'workflow' },
+    });
+    await expect(replayRemixApp(withImages(at + 1), source, [])).rejects.toThrow(
+      'a step the host does not run'
+    );
+  });
+
+  it("names a handle exactly as the runner's contract accepts one", () => {
+    const parses = (url: string) =>
+      RemixReplayRequest.shape.input.safeParse({
+        source,
+        base: [],
+        references: [{ imageId: 1, url, width: 1, height: 1 }],
+      }).success;
+    for (const n of [1, 4, 999]) {
+      expect(remixImageHandleOrdinal(remixImageHandle(n))).toBe(n);
+      expect(parses(remixImageHandle(n))).toBe(true);
+    }
+    for (const url of ['remix-image:0', 'remix-image:1000', 'remix-image:01', source.url]) {
+      expect(remixImageHandleOrdinal(url)).toBeUndefined();
+      expect(parses(url)).toBe(false);
+    }
   });
 });

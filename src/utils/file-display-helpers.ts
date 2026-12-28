@@ -5,7 +5,7 @@
 
 import type { ModelFileType } from '~/server/common/constants';
 import { constants } from '~/server/common/constants';
-import type { ModelType } from '~/shared/utils/prisma/enums';
+import { ModelType } from '~/shared/utils/prisma/enums';
 import {
   filenamize,
   getDisplayName,
@@ -51,7 +51,7 @@ const retiredFileTypes: readonly ModelFileType[] = ['Pruned Model'];
  */
 export function filterFileTypeByExtension(value: ModelFileType, fileName: string) {
   if (retiredFileTypes.includes(value)) return false;
-  const extension = getFileExtension(fileName);
+  const extension = getFileExtension(fileName).toLowerCase();
   switch (extension) {
     case 'ckpt':
     case 'safetensors':
@@ -343,4 +343,72 @@ export function resolveTrainedFileName({
   return (
     editedName ?? overrideName ?? getTrainedFileDefaultName({ modelName, versionName, fileName })
   );
+}
+
+/** Model types whose primary file is an archive/config rather than model weights */
+export const archivePrimaryModelTypes: ModelType[] = [
+  ModelType.Workflows,
+  ModelType.ComfyWorkflows,
+  ModelType.Poses,
+  ModelType.Wildcards,
+  ModelType.Other,
+];
+
+/** Infer a default file type from the file extension, using model type for context */
+export function inferFileType(
+  fileName: string,
+  modelType?: ModelType | null
+): ModelFileType | undefined {
+  const ext = getFileExtension(fileName).toLowerCase();
+  switch (ext) {
+    case 'safetensors':
+    case 'ckpt':
+    case 'pt':
+    case 'bin':
+    case 'gguf':
+    case 'sft':
+    case 'onnx':
+      // CLIP weights aren't a single "Model" file — they're a text or vision
+      // encoder. Default to Text Encoder (a CLIP primary type) so the dropped
+      // file lands in the primary section; the user switches to Vision Encoder
+      // when appropriate.
+      return modelType === ModelType.CLIP ? 'Text Encoder' : 'Model';
+    case 'zip':
+      return modelType && archivePrimaryModelTypes.includes(modelType) ? 'Archive' : undefined;
+    case 'yaml':
+    case 'yml':
+    case 'json':
+    case 'txt':
+      return 'Config';
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Pick a default type for a file dropped into the Additional Components section so
+ * its upload can start immediately. We can't reliably tell a VAE from a Text
+ * Encoder by the file alone, so weight/unknown files default to the generic
+ * "Other" — the user refines it after the upload finishes. The chosen type is
+ * always one the section actually allows.
+ */
+export function inferComponentFileType(
+  fileName: string,
+  allowedTypes: ModelFileType[]
+): ModelFileType | undefined {
+  const ext = getFileExtension(fileName).toLowerCase();
+  const pick = (...candidates: ModelFileType[]) =>
+    candidates.find((type) => allowedTypes.includes(type));
+  switch (ext) {
+    case 'yaml':
+    case 'yml':
+    case 'json':
+    case 'txt':
+      return pick('Config', 'Other');
+    case 'zip':
+      return pick('Training Data', 'Archive', 'Other');
+    default:
+      // weights (.safetensors/.ckpt/.pt/.sft/.bin/.gguf/.onnx) and anything else
+      return pick('Other') ?? allowedTypes[0];
+  }
 }

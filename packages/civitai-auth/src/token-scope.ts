@@ -117,6 +117,14 @@ export const TokenScope = {
   // A recipe-runner client's token; see `RUNNER_ONLY_SCOPES`.
   RunnerMint: 1n << 33n, // 8589934592
 
+  // Write one image's rating at one moderator endpoint, as the moderator. Only a session token
+  // exchange mints it; see `SESSION_EXCHANGE_ONLY_SCOPES`.
+  ModerationImageRating: 1n << 34n, // 17179869184
+
+  // An agent client's token that mints a block token for the one app its delegate binding names;
+  // see `DELEGATE_ONLY_SCOPES`.
+  BlockDelegate: 1n << 35n, // 34359738368
+
   // All scopes
   //
   // NOTE: `Full` is INTENTIONALLY frozen at (1n << 25n) - 1 = 33554431 — it is the
@@ -139,17 +147,35 @@ export type TokenScopeValue = (typeof TokenScope)[keyof typeof TokenScope];
 export const RUNNER_ONLY_SCOPES: bigint = TokenScope.RunnerMint;
 
 /**
+ * Scopes only a delegate agent client's token carries. Like `RUNNER_ONLY_SCOPES`: out of
+ * `ALL_SCOPES`, inside `NON_USER_SCOPES`, refused by every bearer path except the delegate mint.
+ */
+export const DELEGATE_ONLY_SCOPES: bigint = TokenScope.BlockDelegate;
+
+/** The exact scope a delegate agent client's access token carries: the auth hub issues it, the mint checks it. */
+export const DELEGATE_TOKEN_SCOPE: bigint = TokenScope.BlockDelegate | TokenScope.UserRead;
+
+/**
+ * Scopes only the session token exchange mints. Inside `ALL_SCOPES`, so a client's allowed scopes can
+ * name them, but every grant acting for a user refuses them (`isScopeGrantable`), and an opaque API
+ * key carrying one is refused on the site.
+ */
+export const SESSION_EXCHANGE_ONLY_SCOPES: bigint = TokenScope.ModerationImageRating;
+
+/**
  * Mask of every defined scope bit a scope value may carry, including opt-in scopes that are NOT
  * part of `Full` (currently `AppBlocksSubmit`, `AppBlocksDevTunnel`, `LinkConnect`,
  * `AppStoreCatalogWrite`, `WorkerRegister`, `DownloadLink`, `AppsRead` and `AppDataRead`), and
- * excluding `RUNNER_ONLY_SCOPES`. Use this as the upper bound when validating a requested/stored
+ * excluding `RUNNER_ONLY_SCOPES` and `DELEGATE_ONLY_SCOPES`. Use this as the upper bound when validating a requested/stored
  * scope value in the OAuth flow — bounding against `Full` would reject any value carrying an
  * opt-in bit. Computed from the enum so it can never drift behind a newly-added bit.
  */
 export const ALL_SCOPES: bigint =
   Object.entries(TokenScope)
     .filter(([key]) => key !== 'None' && key !== 'Full')
-    .reduce((acc, [, value]) => acc | value, 0n) & ~RUNNER_ONLY_SCOPES;
+    .reduce((acc, [, value]) => acc | value, 0n) &
+  ~RUNNER_ONLY_SCOPES &
+  ~DELEGATE_ONLY_SCOPES;
 
 /** Whether every bit of `flag` is set in `instance`. The bigint counterpart of `Flags.hasFlag`. */
 export function hasScope(instance: bigint, flag: bigint): boolean {
@@ -264,7 +290,7 @@ export const WORKER_ONLY_SCOPES: bigint = TokenScope.WorkerRegister;
 
 /** Scopes no grant acting for a user may mint. */
 export const NON_USER_SCOPES: bigint =
-  CLIENT_CREDENTIALS_ONLY_SCOPES | WORKER_ONLY_SCOPES | RUNNER_ONLY_SCOPES;
+  CLIENT_CREDENTIALS_ONLY_SCOPES | WORKER_ONLY_SCOPES | RUNNER_ONLY_SCOPES | DELEGATE_ONLY_SCOPES;
 
 /** The part of a client's `allowedScopes` a user can be asked to consent to. */
 export function consentableScopes(allowedScopes: bigint): bigint {

@@ -21,16 +21,23 @@
   import PromptHighlight from '$lib/components/PromptHighlight.svelte';
   import { page } from '$app/state';
   import { clearPaging } from '$lib/paging';
-  import { csamCaptureReportUrl, csamReportUrl, imageLookupUrl, userLookupUrl } from '$lib/entity-url';
+  import {
+    csamCaptureReportUrl,
+    csamReportUrl,
+    imageLookupUrl,
+    modelLookupUrl,
+    userLookupUrl,
+  } from '$lib/entity-url';
   import { coverOfSongLabel } from '$lib/music/song-tos';
   import type { FeedbackCaptureStamp } from '$lib/server/image-review.service';
-  import CsamQueueTabs from './CsamQueueTabs.svelte';
+  import QueueGroupTabs from './QueueGroupTabs.svelte';
   import { isFlagOnlyRemaining, removedTitle } from '$lib/image-review';
   import { ReportEntity, reportDetailEntries, reportedPlacementId } from '$lib/reports';
   import LastWorked from '$lib/components/report-queue/LastWorked.svelte';
   import StickerPlacementRemove from '$lib/components/report-queue/StickerPlacementRemove.svelte';
   import type { ImageQueueData } from '$lib/server/image-queue';
   import { denied } from '$lib/permissions';
+  import { offersClearMinor } from '$lib/minor-verdict';
 
   // Every image queue's page: the review queues under `/images/<view>` and the reported-image queue at
   // `/reports/image`. Which one is `data.kind`; the route only loads it and names it.
@@ -87,8 +94,12 @@
   const drafts = new SvelteMap<number, RulingDraft<ResolutionVerdict<'appeal'>>>();
   // Multiselect: selected card keys (image id, or report id on the reported queue).
   const selected = new SelectionSet<string | number>();
+  // Ratings set on this page, by image: a rating write does not reload the queue, and the minor queue's
+  // plain Accept is named for the level it will act on.
+  const ratedLevels = new SvelteMap<number, number>();
   $effect(() => {
     data.items;
+    ratedLevels.clear();
     acted.clear();
     messages.clear();
     drafts.clear();
@@ -114,6 +125,37 @@
       ),
     ].join(',')
   );
+  const verdictLevels = $derived(
+    data.view === 'minor'
+      ? [
+          ...new Map(
+            selectedItems
+              .filter((i) => !('ingestion' in i && 'needsReview' in i && isFlagOnlyRemaining(i)))
+              .map((i) => [i.id, ratedLevels.get(i.id) ?? i.nsfwLevel ?? 0])
+          ).values(),
+        ]
+      : []
+  );
+  // Judged by the loaded rating: `ownerSelfFlagged` is only true for an image already R+ at load, so
+  // an image re-rated up to R+ here still needs the explicit clear.
+  const verdictNeedsClear = $derived(
+    data.view === 'minor' &&
+      selectedItems.some((i) => offersClearMinor([i.nsfwLevel ?? 0], 'ownerSelfFlagged' in i && !!i.ownerSelfFlagged))
+  );
+  /** The selection bar rated every verdict image at once; `null` rolls back to what each had before. */
+  let batchRollback: Map<number, number | undefined> | undefined;
+  function rateBatch(level: number | null) {
+    const ids = verdictImageIds ? verdictImageIds.split(',').map(Number) : [];
+    if (level == null) {
+      for (const [id, prior] of batchRollback ?? [])
+        if (prior === undefined) ratedLevels.delete(id);
+        else ratedLevels.set(id, prior);
+      batchRollback = undefined;
+      return;
+    }
+    batchRollback = new Map(ids.map((id) => [id, ratedLevels.get(id)]));
+    for (const id of ids) ratedLevels.set(id, level);
+  }
   const verdictFlags = $derived(
     JSON.stringify(
       Object.fromEntries(
@@ -159,13 +201,15 @@
     const a = action.search;
     const verdict = a.includes('dismissFlag')
       ? 'Dismissed'
-      : a.includes('accept')
-        ? acceptedVerdict
-        : a.includes('block')
-          ? 'Removed'
-          : formData.get('status') === 'Approved'
-            ? 'Approved'
-            : 'Rejected';
+      : a.includes('dismissFromQueue')
+        ? 'Dismissed, flag kept'
+        : a.includes('accept')
+          ? acceptedVerdict
+          : a.includes('block')
+            ? 'Removed'
+            : formData.get('status') === 'Approved'
+              ? 'Approved'
+              : 'Rejected';
     acted.set(key, verdict);
     return () => acted.delete(key);
   });
@@ -249,12 +293,30 @@
 {#if data.view === 'csam'}
   {@const filteredUserId = data.kind === 'review' ? data.userId : null}
   <div class="mb-3 flex flex-wrap items-center gap-3 text-sm">
-    <CsamQueueTabs active="all" level={data.level} />
+    <QueueGroupTabs view="csam" active="all" level={data.level} />
     {#if filteredUserId}
       <span class="text-dark-2">
         One user's images (#{filteredUserId}).
         <a href={csamReportUrl(data.civitaiUrl, filteredUserId)} target="_blank" rel="noreferrer" class="link">Report page</a>
         · <a href={`/images/csam?by=user&level=${data.level}`} class="link">Back to users</a>
+      </span>
+    {/if}
+  </div>
+{/if}
+
+{#if data.view === 'poi'}
+  {@const filteredModel = data.kind === 'review' ? data.model : null}
+  <div class="mb-3 flex flex-wrap items-center gap-3 text-sm">
+    <QueueGroupTabs view="poi" active="all" level={data.level} />
+    {#if filteredModel}
+      <span class="text-dark-2">
+        {#if filteredModel.id === 'none'}
+          Images with no linked model.
+        {:else}
+          Images made with
+          <a href={modelLookupUrl(filteredModel.id)} class="link">{filteredModel.name ?? `model #${filteredModel.id}`}</a>.
+        {/if}
+        <a href={`/images/poi?by=model&level=${data.level}`} class="link">Back to models</a>
       </span>
     {/if}
   </div>
@@ -282,6 +344,7 @@
   userId: number;
   username: string | null;
   profilePicture?: boolean | null;
+  ownerAskedReview?: boolean;
   capture?: FeedbackCaptureStamp | null;
   modelRestricted: boolean;
   coverOf?: { songId: number; title: string | null } | null;
@@ -317,14 +380,18 @@
     {#if item.profilePicture}
       <Badge class="shrink-0 bg-indigo-500/15 text-indigo-400">Avatar</Badge>
     {/if}
+    {#if item.ownerAskedReview}
+      <Badge class="shrink-0 bg-amber-500/15 text-amber-400">Owner asked for review</Badge>
+    {/if}
   </div>
   {/if}
   <MatureRestrictedBadge restricted={item.modelRestricted} />
 {/snippet}
 
 <!-- Accept / Remove for the review queues, Unaction / Remove for the reported one. A `reportId`
-     couples the report status (accept → Unactioned, block → Actioned). `minor` adds the "Accept +
-     clear minor" button; plain Accept keeps the flag for SFW and auto-clears it for R+ (server-side). -->
+     couples the report status (accept → Unactioned, block → Actioned). `minor` adds the explicit
+     clear button; plain Accept keeps the flag for SFW and auto-clears it for R+ (server-side),
+     except on an R+ image its owner flagged, where only the explicit clear is offered. -->
 <!-- When the image is a Model3D's @unique thumbnail: link the parent + one-click unpublish it. -->
 {#snippet model3dAffordance(item: { model3d: { id: number; name: string; status: string } | null })}
   {#if item.model3d}
@@ -392,12 +459,8 @@
         <div class="flex flex-col gap-1.5">
           {#if !item.restricted}
             <div class="flex flex-wrap gap-1">
-              <Badge
-                class={item.minor
-                  ? 'bg-rose-500/15 text-rose-500'
-                  : 'bg-emerald-500/15 text-emerald-500'}
-              >
-                {item.minor ? 'Minor' : 'Not minor'}
+              <Badge variant="secondary">
+                Minor flag: <span class={item.minor ? 'text-rose-400' : 'text-emerald-400'}>{item.minor ? 'on' : 'off'}</span>
               </Badge>
               {#if item.acceptableMinor}
                 <Badge class="bg-pink-500/15 text-pink-400">Acceptable minor</Badge>
@@ -407,7 +470,16 @@
               <PromptHighlight result={item.promptHighlight} />
             {/if}
           {/if}
-          <ReviewActions {item} minorQueue verdict={verdictOf(item)} {selected} {submit} />
+          <ReviewActions
+            {item}
+            minorQueue
+            level={ratedLevels.get(item.id) ?? item.nsfwLevel}
+            onrated={(level) =>
+              level == null ? ratedLevels.delete(item.id) : ratedLevels.set(item.id, level)}
+            verdict={verdictOf(item)}
+            {selected}
+            {submit}
+          />
         </div>
       {:else}
         <div class="flex flex-col gap-1.5">
@@ -463,7 +535,7 @@
         </div>
         {#if !item.restricted}
           {#each reportDetailEntries(item.report.details) as [k, v] (k)}
-            <p class="mt-1 text-muted-foreground/90">
+            <p class="mt-1 wrap-anywhere text-muted-foreground/90">
               <span class="font-semibold">{formatEnum(k)}:</span>
               {v}
             </p>
@@ -510,7 +582,7 @@
         {#if !item.restricted}
           <div>
             <span class="font-semibold text-sky-400">Appeal:</span>
-            <span class="text-muted-foreground/90">{item.appeal.message}</span>
+            <span class="wrap-anywhere text-muted-foreground/90">{item.appeal.message}</span>
           </div>
         {/if}
         <div class="text-muted-foreground">
@@ -531,7 +603,7 @@
               <div class="flex flex-col gap-0.5">
                 <Badge class="w-fit bg-orange-500/15 text-orange-400">{report.reason}</Badge>
                 {#each reportDetailEntries(report.details) as [k, v] (k)}
-                  <p class="ml-1 text-muted-foreground/90">
+                  <p class="ml-1 wrap-anywhere text-muted-foreground/90">
                     <span class="font-semibold">{formatEnum(k)}:</span>
                     {v}
                   </p>
@@ -630,6 +702,7 @@
       <ReviewActions
         {item}
         dismissFlag={isFlagOnlyRemaining(item)}
+        dismissFromQueue={data.view === 'poi'}
         verdict={verdictOf(item)}
         {selected}
         {submit}
@@ -646,6 +719,9 @@
   imageIds={selectedImageIds}
   {verdictImageIds}
   {verdictFlags}
+  {verdictLevels}
+  {verdictNeedsClear}
+  onrated={rateBatch}
   reportIds={selectedReportIds}
   submit={bulkSubmit}
   appeal={data.kind === 'appeal'}

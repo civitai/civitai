@@ -109,7 +109,6 @@ vi.mock('~/server/services/image-models-reindex.service', () => ({
 vi.mock('~/server/services/model-file.service', () => ({ getFilesForModelVersionCache: {} }));
 vi.mock('~/server/services/model-version.service', () => ({
   bustMvCache: vi.fn(),
-  bustPublicModelResponseCache: vi.fn(),
   createModelVersionPostFromTraining: vi.fn(),
   publishModelVersionsWithEarlyAccess: vi.fn(),
   purgePublicModelShowcaseEdgeCache: vi.fn(),
@@ -142,7 +141,6 @@ import {
   setModelPoi,
   setModelSfwOnly,
 } from '~/server/services/model.service';
-import { bustPublicModelResponseCache } from '~/server/services/model-version.service';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { rowChangesBeforeLock, sqlOf as sqlText } from './model-row-lock.fake';
@@ -173,10 +171,13 @@ function mockBefore(overrides: Partial<typeof baseModelRow> & { meta?: unknown }
 }
 
 const sqlOf = (call: unknown[]) => (call[0] as TemplateStringsArray).join('?');
-/** The fan-out's raw reads, without the row lock the setter takes first or the collection reindex's cover-index probe. */
+/** The fan-out's raw reads, without the row lock and revert-claim check the setter takes first or the collection reindex's cover-index probe. */
 const fanOutQueries = () =>
   mockDbWrite.$queryRaw.mock.calls.filter(
-    (call) => !sqlOf(call).includes('FOR NO KEY UPDATE') && !sqlOf(call).includes('pg_index')
+    (call) =>
+      !sqlOf(call).includes('FOR NO KEY UPDATE') &&
+      !sqlOf(call).includes('AS reverting') &&
+      !sqlOf(call).includes('pg_index')
   );
 
 function mockTracker() {
@@ -660,7 +661,6 @@ describe('setModelMinor — a lift restores the nsfw ruling the flag replaced', 
     mockBefore({ ...flagged, meta: { ownerFlagOverride } });
     await setModelMinor({ id: MODEL_ID, minor: false, userId: MODERATOR_ID });
     expect(mockUpdateModelNsfwLevels).toHaveBeenCalledWith([MODEL_ID]);
-    expect(vi.mocked(bustPublicModelResponseCache)).toHaveBeenCalledWith(MODEL_ID);
 
     mockUpdateModelNsfwLevels.mockClear();
     mockBefore({ ...flagged, meta: {} });
@@ -749,7 +749,6 @@ describe('restoreOwnerFlagOverride — after a revert put back its own snapshot'
     expect(dropped).toHaveLength(1);
     expect(JSON.stringify(dropped[0])).not.toContain('flags');
     expect(mockUpdateModelNsfwLevels).toHaveBeenCalledWith([MODEL_ID]);
-    expect(vi.mocked(bustPublicModelResponseCache)).toHaveBeenCalledWith(MODEL_ID);
   });
 
   // The revert undoes the automated flag; the owner's own declaration of it stands.
@@ -1543,7 +1542,7 @@ describe('setModelMinor — lift restore on a real row', () => {
         nsfw bool NOT NULL DEFAULT false, minor bool NOT NULL DEFAULT false,
         "sfwOnly" bool NOT NULL DEFAULT false, poi bool NOT NULL DEFAULT false,
         "gallerySettings" jsonb, "nsfwLevel" int NOT NULL DEFAULT 1,
-        "sfwName" text, "sfwCoverImageId" int);
+        "sfwName" text, "sfwDescription" text, "sfwCoverImageId" int);
       CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int);
       CREATE TABLE "EntityModeration" ("entityType" text NOT NULL, "entityId" int NOT NULL,
         "triggeredLabels" text[] NOT NULL DEFAULT '{}', result jsonb, "contentHash" text,
@@ -1589,6 +1588,60 @@ describe('setModelMinor — lift restore on a real row', () => {
 
   const flag = () => setModelMinor({ id: MODEL_ID, minor: true, userId: MODERATOR_ID });
   const lift = () => setModelMinor({ id: MODEL_ID, minor: false, userId: MODERATOR_ID });
+
+  // A revert would undo the set, so it refuses while one holds the flag, the same as a confirm.
+  const keepRedetection = () =>
+    setModelMinor({
+      id: MODEL_ID,
+      minor: true,
+      userId: MODERATOR_ID,
+      activity: 'setMinorTextScan',
+      isModerator: true,
+      reapplySideEffects: true,
+    });
+  it.each([
+    ['🔴 refuses', 'manual set', flag, 'now()', true],
+    ['still sets once the claim is stale', 'manual set', flag, "now() - interval '1 hour'", false],
+    ['🔴 refuses', 're-detection keep', keepRedetection, 'now()', true],
+  ])("%s a moderator's %s during a revert claim", async (_, __, set, claimAt, refused) => {
+    await pg.query(
+      `UPDATE "Model" SET minor = true, "sfwOnly" = true, nsfw = false,
+         meta = jsonb_build_object('minorFlagSnapshot', jsonb_build_object(
+           'source', 'auto', 'at', now() - interval '1 day',
+           'revertClaim', jsonb_build_object('token', 't', 'at', ${claimAt})))
+       WHERE id = $1`,
+      [MODEL_ID]
+    );
+
+    if (refused) await expect(set()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    else await set();
+
+    const audits = await pg.query(`SELECT 1 FROM "ModActivity" WHERE activity LIKE 'setMinor%'`);
+    expect(audits.rows).toHaveLength(refused ? 0 : 1);
+  });
+
+  it('🔴 a revert refuses a manual set that committed before its setMinor audit landed', async () => {
+    await pg.query(
+      `UPDATE "Model" SET minor = true, "sfwOnly" = true, nsfw = false,
+         meta = jsonb_build_object('minorFlagSnapshot', jsonb_build_object(
+           'source', 'auto', 'at', now() - interval '1 day'))
+       WHERE id = $1`,
+      [MODEL_ID]
+    );
+    mockTrackModActivity.mockImplementation(async () => undefined);
+    await flag();
+    // The revert reads outside the set's transaction, between its commit and its audit.
+    const db = client(pg);
+    mockDbWrite.$queryRaw.mockImplementation(db.$queryRaw as never);
+    mockDbWrite.$executeRaw.mockImplementation(db.$executeRaw as never);
+    const { minorRevertRefusal, claimMinorRevert } = await import(
+      '~/server/services/minor-hash.service'
+    );
+
+    expect(await minorRevertRefusal(MODEL_ID)).toBeDefined();
+    expect(await claimMinorRevert(MODEL_ID)).toBeUndefined();
+  });
+
   const restored = {
     minor: false,
     nsfw: true,

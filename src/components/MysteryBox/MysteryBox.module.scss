@@ -26,11 +26,7 @@
     top: 24%;
     height: 20%;
     border-radius: 8%;
-    background: linear-gradient(
-      160deg,
-      color-mix(in srgb, var(--box) 55%, white),
-      var(--box)
-    );
+    background: linear-gradient(160deg, color-mix(in srgb, var(--box) 55%, white), var(--box));
     box-shadow: 0 4px 0 rgba(0, 0, 0, 0.18);
     transform-origin: 20% 100%;
   }
@@ -196,11 +192,87 @@
   }
 }
 
+.grid {
+  --cols: 3;
+  --gap: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--gap);
+  width: 100%;
+
+  @media (min-width: theme('screens.sm')) {
+    --cols: 5;
+    --gap: 12px;
+  }
+
+  > * {
+    width: calc((100% - (var(--cols) - 1) * var(--gap)) / var(--cols));
+  }
+}
+
+.gridTile {
+  position: relative;
+  display: grid;
+  // minmax(0, …): an auto track grows to the reward name's width and pushes the tile off-centre.
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  aspect-ratio: 3 / 4;
+  min-width: 0;
+  padding: 6px;
+  border: 2px solid var(--frame);
+  border-radius: 12px;
+  background: radial-gradient(
+    circle at 50% 40%,
+    color-mix(in srgb, var(--frame) 30%, transparent),
+    rgba(0, 0, 0, 0.35) 75%
+  );
+  box-shadow: 0 0 14px color-mix(in srgb, var(--frame) 45%, transparent);
+}
+
+.gridBox,
+.gridReward {
+  grid-area: 1 / 1;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.gridBox {
+  animation: boxPop 0.3s ease-in var(--delay) forwards;
+}
+
+.gridReward {
+  opacity: 0;
+  animation: pop 0.45s cubic-bezier(0.2, 1.4, 0.4, 1) calc(var(--delay) + 0.2s) forwards;
+}
+
+@keyframes boxPop {
+  60% {
+    transform: scale(1.25);
+    opacity: 1;
+  }
+  to {
+    transform: scale(0.2);
+    opacity: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .shake,
   .lidOff .lid,
   .reveal,
   .burst i {
     animation: none !important;
+  }
+  .gridBox {
+    display: none;
+  }
+  .gridReward {
+    animation: none !important;
+    opacity: 1;
   }
 }

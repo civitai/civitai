@@ -61,7 +61,6 @@ vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
 }));
 vi.mock('~/server/services/model-version.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ModelVersionService>()),
-  bustPublicModelResponseCache: vi.fn(async () => undefined),
   bustMvCache: vi.fn(async () => undefined),
 }));
 vi.mock('~/server/redis/caches', async (importOriginal) => {

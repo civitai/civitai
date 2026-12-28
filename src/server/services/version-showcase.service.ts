@@ -14,7 +14,6 @@ import type { ImagesForModelVersions } from '~/server/services/image.service';
 import { getImageTagRows } from '~/server/redis/image-tag-rows';
 import type { ModelGallerySettingsSchema } from '~/server/schema/model.schema';
 import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
-import { bustPublicModelResponseCache } from '~/server/services/public-model-response-cache';
 import { createCachedObject } from '~/server/utils/cache-helpers';
 import { imageOnSiteSql } from '~/server/utils/image-onsite';
 import {
@@ -117,10 +116,12 @@ const buildVersionShowcaseCache = () =>
       ];
       if (!withCommunity.length) return records;
 
-      const community = await db.$queryRaw<(VersionShowcaseCommunityImage & ModelGalleryRow)[]>`
+      const community = await db.$queryRaw<
+        (VersionShowcaseCommunityImage & ModelGalleryRow & { postId: number | null })[]
+      >`
       SELECT
-        i.id, i."userId", i.name, i.url, i."nsfwLevel", i.width, i.height, i.hash, i.type,
-        i.metadata, i.minor, i.poi,
+        i.id, i."postId", i."userId", i.name, i.url, i."nsfwLevel", i.width, i.height, i.hash,
+        i.type, i.metadata, i.minor, i.poi,
         s."modelVersionId", s.site,
         u.username AS "authorUsername",
         p."availability",
@@ -153,9 +154,9 @@ const buildVersionShowcaseCache = () =>
       for (const row of tagRows)
         tagsOf.set(row.imageId, [...(tagsOf.get(row.imageId) ?? []), row.tagId]);
 
-      for (const { gallerySettings, modelMinor, modelSfwOnly, ...image } of community) {
+      for (const { gallerySettings, modelMinor, modelSfwOnly, postId, ...image } of community) {
         const rules = galleryRulesOf({ gallerySettings, modelMinor, modelSfwOnly });
-        if (passesGalleryRules(rules, image))
+        if (passesGalleryRules(rules, { ...image, postId }))
           records[image.modelVersionId].community.push({
             ...image,
             tags: tagsOf.get(image.id) ?? [],
@@ -168,12 +169,16 @@ const buildVersionShowcaseCache = () =>
 export type GallerySettings = {
   hiddenUsers?: { id: number }[];
   hiddenImages?: Record<string | number, number[]>;
+  hiddenPosts?: Record<string | number, number[]>;
   sfwHeld?: boolean;
   level?: number;
 } | null;
 
 export type ModelGalleryRow = {
-  gallerySettings: Pick<ModelGallerySettingsSchema, 'users' | 'hiddenImages' | 'level'> | null;
+  gallerySettings: Pick<
+    ModelGallerySettingsSchema,
+    'users' | 'hiddenImages' | 'hiddenPosts' | 'level'
+  > | null;
   modelMinor: boolean;
   modelSfwOnly: boolean;
 };
@@ -193,6 +198,7 @@ export function galleryRulesOf({
   return {
     hiddenUsers: (stored.users ?? []).map((id) => ({ id })),
     hiddenImages: stored.hiddenImages ?? {},
+    hiddenPosts: stored.hiddenPosts ?? {},
     sfwHeld,
     level: sfwHeld
       ? heldGalleryLevel(stored.level, { minor: modelMinor, sfwOnly: modelSfwOnly })
@@ -200,14 +206,28 @@ export function galleryRulesOf({
   };
 }
 
-/** The model's own gallery rules: hidden users and images, and the held level of a minor or
- *  SFW-only model. */
+/**
+ * The model's own gallery rules: hidden users and images, and the held level of a minor or
+ * SFW-only model.
+ *
+ * Judged per image. The same hidden lists are also read by galleryPromotionRefusal (any hidden image
+ * refuses the post), notifyNewlyPinnedPosts (notifies if any image is visible) and feed-go's
+ * GallerySettings (gallery.go). A change to what counts as hidden likely belongs in each.
+ */
 export function passesGalleryRules(
   gallery: GallerySettings | undefined,
-  image: { id: number; userId: number; nsfwLevel: number; modelVersionId: number }
+  image: {
+    id: number;
+    postId: number | null;
+    userId: number;
+    nsfwLevel: number;
+    modelVersionId: number;
+  }
 ) {
   if (gallery?.hiddenUsers?.some((user) => user.id === image.userId)) return false;
   if (gallery?.hiddenImages?.[image.modelVersionId]?.includes(image.id)) return false;
+  if (image.postId && gallery?.hiddenPosts?.[image.modelVersionId]?.includes(image.postId))
+    return false;
   if (gallery?.sfwHeld && !Flags.intersects(gallery.level ?? 0, image.nsfwLevel)) return false;
   return true;
 }
@@ -553,15 +573,6 @@ export async function getShowcaseVersionsForPosts(postIds: number[]) {
 }
 
 /**
- * After showcase rows change. A cover that stops qualifying is skipped by every reader at once, and
- * its column is cleared by the curation module (after a write, and by its sweep job).
- */
-async function afterShowcaseChange(modelVersionIds: number[], modelIds: number[]) {
-  await refreshVersionShowcases(modelVersionIds);
-  await bustPublicModelResponseCache([...new Set(modelIds)]);
-}
-
-/**
  * After images are deleted: refreshes every showcase that featured them. Showcase rows have no
  * foreign key, so they are found by image id once the image row is gone.
  */
@@ -577,8 +588,6 @@ export async function bustVersionShowcasesForImages(imageIds: number[]) {
     `;
     if (!affected.length) return;
     await refreshVersionShowcases(affected.map((row) => row.modelVersionId));
-    const modelIds = [...new Set(affected.map((row) => row.modelId))];
-    await bustPublicModelResponseCache(modelIds);
   } catch (error) {
     // Best effort: the delete already committed.
     logShowcaseError('version-showcase-bust-failed', error);
@@ -590,10 +599,7 @@ export async function bustVersionShowcasesForPosts(postIds: number[]) {
   try {
     const affected = await getShowcaseVersionsForPosts(postIds);
     if (!affected.length) return;
-    await afterShowcaseChange(
-      affected.map((row) => row.modelVersionId),
-      affected.map((row) => row.modelId)
-    );
+    await refreshVersionShowcases(affected.map((row) => row.modelVersionId));
   } catch (error) {
     // Best effort: the triggering write already committed.
     logShowcaseError('version-showcase-bust-failed', error);
@@ -618,10 +624,7 @@ export async function bustVersionShowcasesForUser(userId: number, ownerId?: numb
         ${ownerId !== undefined ? Prisma.sql`AND m."userId" = ${ownerId}` : Prisma.empty}
     `;
     if (!affected.length) return;
-    await afterShowcaseChange(
-      affected.map((row) => row.modelVersionId),
-      affected.map((row) => row.modelId)
-    );
+    await refreshVersionShowcases(affected.map((row) => row.modelVersionId));
   } catch (error) {
     // Best effort: the triggering write already committed.
     logShowcaseError('version-showcase-bust-failed', error);
@@ -639,10 +642,7 @@ export async function bustVersionShowcasesForModels(modelIds: number[]) {
       WHERE mv."modelId" IN (${Prisma.join(modelIds)})
     `;
     if (!affected.length) return;
-    await afterShowcaseChange(
-      affected.map((row) => row.modelVersionId),
-      modelIds
-    );
+    await refreshVersionShowcases(affected.map((row) => row.modelVersionId));
   } catch (error) {
     // Best effort: the triggering write already committed.
     logShowcaseError('version-showcase-bust-failed', error);

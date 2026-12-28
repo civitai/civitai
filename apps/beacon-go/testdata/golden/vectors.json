@@ -1135,7 +1135,8 @@
       ],
       "experimentSurfaces": [
         "image-detail",
-        "feed-card"
+        "feed-card",
+        "training-checkout"
       ],
       "hatTurfClientActions": [
         "invite_view",
@@ -2664,7 +2665,8 @@
                   "exp": {
                     "type": "string",
                     "enum": [
-                      "hatTurfFeedCard"
+                      "hatTurfFeedCard",
+                      "trainingCheckoutMembershipOffer"
                     ]
                   },
                   "variant": {
@@ -2686,7 +2688,8 @@
                     "type": "string",
                     "enum": [
                       "image-detail",
-                      "feed-card"
+                      "feed-card",
+                      "training-checkout"
                     ]
                   }
                 },
@@ -2735,7 +2738,8 @@
                     "type": "string",
                     "enum": [
                       "image-detail",
-                      "feed-card"
+                      "feed-card",
+                      "training-checkout"
                     ]
                   }
                 },

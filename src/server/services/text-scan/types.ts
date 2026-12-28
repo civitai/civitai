@@ -52,6 +52,8 @@ export type TextScanDeclared = { nsfwLevel?: number; poi?: boolean; minor?: bool
 
 export type TextScanSubject = {
   fields: TextScanField[];
+  /** What the category call reads instead of `fields`; nothing else reads it. */
+  categoryFields?: TextScanField[];
   declared: TextScanDeclared;
   /** The account a verdict is about: the owner, or for ChatMessage the window's sender. */
   userId?: number;

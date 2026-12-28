@@ -58,8 +58,8 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
 // --- boundary stubs for heavy children --------------------------------------
 vi.mock('~/components/CardTemplates/AspectRatioImageCard', () => ({
   // Only the footer subtree carries ModelCardStats; render header+footer inline.
-  AspectRatioImageCard: ({ header, footer }: any) => (
-    <div>
+  AspectRatioImageCard: ({ header, footer, priority }: any) => (
+    <div data-testid="image-card" data-priority={String(!!priority)}>
       <div>{header}</div>
       <div>{footer}</div>
     </div>
@@ -683,5 +683,23 @@ describe('ModelCard New badge coexists with the money badge', () => {
     // Updated wears the same blue as New — one colour for one kind of fact.
     expect(recency.style.backgroundColor).toBe('rgb(34, 139, 230)');
     expect((await awaitBadge('access')).getAttribute('aria-label')).toBe('Paid');
+  });
+});
+
+// The models feed grid marks its first row `priority`; the card must hand it to the image card,
+// which mounts that media without waiting for the visibility observer (AspectRatioImageCard).
+describe('ModelCard priority', () => {
+  const imageCard = () => document.querySelector<HTMLElement>('[data-testid="image-card"]');
+
+  test('passes a first-row priority on to its image card', async () => {
+    renderWithProviders(<ModelCard data={makeData()} priority />);
+    await vi.waitFor(() => expect(imageCard()).not.toBeNull());
+    expect(imageCard()!.dataset.priority).toBe('true');
+  });
+
+  test('passes none for any other card', async () => {
+    renderWithProviders(<ModelCard data={makeData()} />);
+    await vi.waitFor(() => expect(imageCard()).not.toBeNull());
+    expect(imageCard()!.dataset.priority).toBe('false');
   });
 });

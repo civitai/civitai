@@ -1,31 +1,19 @@
-import type { ActionIconProps, PopoverProps } from '@mantine/core';
+import type { ActionIconProps } from '@mantine/core';
 import { Group } from '@mantine/core';
 import { Menu } from '~/components/MantineOverlays';
 import React from 'react';
 import { ActionIconDotsVertical } from '~/components/Cards/components/ActionIconDotsVertical';
 import type { ImageContextMenuProps } from '~/components/Image/ContextMenu/ImageMenuItems';
 import { NeedsReviewBadge } from '~/components/Image/ContextMenu/NeedsReviewBadge';
+import { fitPopoverMiddlewares } from '~/components/Filters/fitPopover';
 import { ImageProvider } from '~/components/Image/ImageProvider';
-
-// A menu taller than the room on either side (a moderator's, on a card low in the window) keeps to
-// the side it opens on and scrolls inside, instead of running off the top or bottom of the window.
-const fitInWindow: NonNullable<PopoverProps['middlewares']> = {
-  flip: true,
-  shift: true,
-  size: {
-    padding: 8,
-    apply: ({ availableHeight, elements }) => {
-      elements.floating.style.maxHeight = `${Math.max(0, availableHeight)}px`;
-    },
-  },
-};
 
 export function ContextMenu({
   children,
   ...actionIconProps
 }: { children: React.ReactNode } & ActionIconProps) {
   return (
-    <Menu withinPortal withArrow zIndex={1000} middlewares={fitInWindow}>
+    <Menu withinPortal withArrow zIndex={1000} middlewares={fitPopoverMiddlewares}>
       <Menu.Target>
         <ActionIconDotsVertical
           onClick={(e: React.MouseEvent<HTMLButtonElement>) => {

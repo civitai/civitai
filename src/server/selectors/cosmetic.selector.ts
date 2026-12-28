@@ -3,6 +3,7 @@ import type { TextProps } from '@mantine/core';
 import type { CosmeticEntity, MediaType } from '~/shared/utils/prisma/enums';
 import type { ImageProps } from '~/components/ImageViewer/ImageViewer';
 import type { EventDecorationData } from '~/shared/constants/event-decoration.constants';
+import type { StickerAnchor } from '~/shared/utils/sticker-anchor';
 
 export const simpleCosmeticSelect = Prisma.validator<Prisma.CosmeticSelect>()({
   id: true,
@@ -95,6 +96,8 @@ export type StickerCosmetic = Omit<SimpleCosmetic, 'data'> & {
     pricePerUse?: number;
     /** A Tree Farm ornament: hung on trees only, never offered by an ordinary picker. */
     ornament?: boolean;
+    /** The point the sticker hangs from; see `StickerAnchor`. Read through `parseStickerAnchor`. */
+    anchor?: StickerAnchor;
   };
 };
 

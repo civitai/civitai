@@ -1,0 +1,69 @@
+{
+  "$comment": "getRequestBoardDomainColor (src/server/utils/server-domain.ts) for each host, under env (SERVER_DOMAIN_*). Written by gen-home-block.mjs from the real function; null is undefined (the cache key's `unscoped` segment). internal/homeblock/domain_test.go holds feed-go's mapping to it, and hands back every host with a port.",
+  "env": {
+    "SERVER_DOMAIN_GREEN": "green.example.test",
+    "SERVER_DOMAIN_GREEN_ALIASES": "www.green.example.test, Alias.Green.Example.Test",
+    "SERVER_DOMAIN_BLUE": "red.example.test",
+    "SERVER_DOMAIN_BLUE_ALIASES": "blue-alias.example.test",
+    "SERVER_DOMAIN_RED": "red.example.test",
+    "SERVER_DOMAIN_RED_ALIASES": ""
+  },
+  "hosts": [
+    {
+      "host": "green.example.test",
+      "domain": "green"
+    },
+    {
+      "host": "GREEN.Example.TEST",
+      "domain": "green"
+    },
+    {
+      "host": "www.green.example.test",
+      "domain": "green"
+    },
+    {
+      "host": "alias.green.example.test",
+      "domain": "green"
+    },
+    {
+      "host": "red.example.test",
+      "domain": "red"
+    },
+    {
+      "host": "Red.Example.Test",
+      "domain": "red"
+    },
+    {
+      "host": "blue-alias.example.test",
+      "domain": "red"
+    },
+    {
+      "host": "unknown.example.test",
+      "domain": null
+    },
+    {
+      "host": "example.test",
+      "domain": null
+    },
+    {
+      "host": "",
+      "domain": null
+    },
+    {
+      "host": "green.example.test:443",
+      "domain": null
+    },
+    {
+      "host": "red.example.test:8080",
+      "domain": null
+    },
+    {
+      "host": "localhost:3000",
+      "domain": null
+    },
+    {
+      "host": "[::1]:3000",
+      "domain": null
+    }
+  ]
+}

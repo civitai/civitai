@@ -205,7 +205,7 @@ async function carryOut(kind: Kind, rows: Row[]) {
  * its child-safety case closes, a parent's cleanup once its image is free of moderation and its
  * owner is the subject of no CSAM report. One linked again or given away is done with. See docs/features/pending-deletes.md.
  */
-export const pendingDeletes = createJob('pending-deletes', '*/5 * * * *', async () => {
+async function runPendingDeletes() {
   const result: Record<string, unknown> = {};
   for (const kind of ['Image', 'Post'] as const) {
     const rows = await readDueDeletes(db(), kind, BATCH_SIZE);
@@ -286,4 +286,9 @@ export const pendingDeletes = createJob('pending-deletes', '*/5 * * * *', async 
     };
   }
   return result;
+}
+
+// Each delete checks report listings first and cannot be undone: never run against an out-of-step listing table.
+export const pendingDeletes = createJob('pending-deletes', '*/5 * * * *', runPendingDeletes, {
+  readsCsamReportListings: true,
 });

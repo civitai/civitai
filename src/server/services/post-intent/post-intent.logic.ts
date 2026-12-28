@@ -1,3 +1,4 @@
+import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
 import * as z from 'zod';
 import { isoDatetimeCompat } from '@civitai/shared/iso-datetime-compat';
 import { POST_TAG_LIMIT } from '~/server/common/constants';
@@ -31,7 +32,12 @@ export type PostIntentRefusalCode =
   | 'not-staged';
 
 export class PostIntentRefusal extends Error {
-  constructor(readonly code: PostIntentRefusalCode, message: string) {
+  /** A rate-limited refusal's retry meta; the router passes the refusal as the error's cause. */
+  constructor(
+    readonly code: PostIntentRefusalCode,
+    message: string,
+    readonly rateLimit?: RateLimitMeta
+  ) {
     super(message);
     this.name = 'PostIntentRefusal';
   }

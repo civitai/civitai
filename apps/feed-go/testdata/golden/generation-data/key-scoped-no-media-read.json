@@ -1,0 +1,36 @@
+{
+  "name": "key-scoped-no-media-read",
+  "now": "2026-12-05T12:00:00.000Z",
+  "viewer": {
+    "id": 7101,
+    "showNsfw": true,
+    "browsingLevel": 31
+  },
+  "credential": {
+    "apiKeyId": 8801,
+    "apiKeyType": "User",
+    "subject": {
+      "type": "apiKey",
+      "id": 8801
+    },
+    "tokenScope": "4"
+  },
+  "host": "blue.example",
+  "canViewNsfw": true,
+  "request": {
+    "input": "{\"json\":{\"id\":5310026,\"authed\":true}}"
+  },
+  "redis": {
+    "packed": {},
+    "hiddenPrefs": {
+      "key": "packed:user:7101:hidden-prefs",
+      "fields": {}
+    }
+  },
+  "blockedBy": null,
+  "statements": [],
+  "expect": {
+    "error": "FORBIDDEN",
+    "errorBody": "{\"error\":{\"json\":{\"message\":\"Your API key does not have the required scope for this action\",\"code\":-32003,\"data\":{\"code\":\"FORBIDDEN\",\"httpStatus\":403,\"path\":\"image.getGenerationData\"}}}}"
+  }
+}

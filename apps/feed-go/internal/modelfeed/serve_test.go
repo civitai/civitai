@@ -22,19 +22,21 @@ var testNow = time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 
 // modelColumns is the page query's select list, in scan order.
 var modelColumns = []string{"id", "name", "sfwName", "coverImageId", "sfwCoverImageId", "type", "minor", "sfwOnly", "poi",
-	"nsfw", "nsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked", "meta", "mode", "availability",
+	"nsfw", "nsfwLevel", "modelNsfwLevel", "status", "createdAt", "lastVersionAt", "publishedAt", "locked", "meta", "mode", "availability",
 	"rank", "userId", "cursorId"}
 
 // testRow is one page-query row; zero values are the plainest model.
 type testRow struct {
-	id, owner          int
-	name               string
-	sfwName            any
-	cover, sfwCover    any
-	typ                string
-	minor, sfwOnly     bool
-	nsfw               bool
-	nsfwLevel          int
+	id, owner       int
+	name            string
+	sfwName         any
+	cover, sfwCover any
+	typ             string
+	minor, sfwOnly  bool
+	nsfw            bool
+	nsfwLevel       int
+	// modelLevel is the model's own level when it differs from the metric copy (nsfwLevel).
+	modelLevel         int
 	meta               any
 	mode               any
 	rank, cursor       string
@@ -49,6 +51,10 @@ func (r testRow) values() []any {
 	level := r.nsfwLevel
 	if level == 0 {
 		level = 1
+	}
+	modelLevel := r.modelLevel
+	if modelLevel == 0 {
+		modelLevel = level
 	}
 	rank := r.rank
 	if rank == "" {
@@ -66,7 +72,7 @@ func (r testRow) values() []any {
 	if name == "" {
 		name = "Model " + string(rune('A'+r.id%26))
 	}
-	return []any{r.id, name, r.sfwName, r.cover, r.sfwCover, typ, r.minor, r.sfwOnly, false, r.nsfw, level, "Published",
+	return []any{r.id, name, r.sfwName, r.cover, r.sfwCover, typ, r.minor, r.sfwOnly, false, r.nsfw, level, modelLevel, "Published",
 		created, last, last, false, r.meta, r.mode, "Public", rank, r.owner, r.cursor}
 }
 
@@ -234,8 +240,11 @@ func newEnv(pages ...[]testRow) *env {
 			return testkit.NewRows([]string{"modelId", "imageId"}, e.community...), nil
 		}},
 		{Match: `SELECT id FROM "Tag" WHERE name = $1`, Rows: func(args []any) (*testkit.Rows, error) {
-			if args[0] == "anime" {
+			switch args[0] {
+			case "anime":
 				return testkit.NewRows([]string{"id"}, []any{77}), nil
+			case "style":
+				return testkit.NewRows([]string{"id"}, []any{78}), nil
 			}
 			return testkit.NewRows([]string{"id"}), nil
 		}},
@@ -541,18 +550,23 @@ func TestResolveLevel(t *testing.T) {
 	}
 }
 
-// A blocked tag name is an empty page with no query; a known tag adds its filter; an unknown name
-// none.
+// A blocked tag name is an empty page with no query, also among others; each known tag adds its own
+// filter (a model must carry them all); one unknown name none, an unknown among several an empty page.
 func TestServeTagFilter(t *testing.T) {
 	e := newEnv()
 	in := baseInput()
-	in.Tag = "BLOCKED tag"
+	in.Tags = []string{"BLOCKED tag"}
 	ans, err := serve(t, e, in, nil)
 	if err != nil || !ans.Trivial || len(items(t, ans)) != 0 || len(e.queries) != 0 {
 		t.Fatalf("blocked tag: %v trivial=%v queries=%d", err, ans != nil && ans.Trivial, len(e.queries))
 	}
+	e = newEnv()
+	in.Tags = []string{"anime", "Blocked Tag"}
+	if ans, err := serve(t, e, in, nil); err != nil || !ans.Trivial || len(e.queries) != 0 {
+		t.Fatalf("a blocked tag among others: %v queries=%d", err, len(e.queries))
+	}
 	e = newEnv([]testRow{})
-	in.Tag = "anime"
+	in.Tags = []string{"anime"}
 	if _, err := serve(t, e, in, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -560,7 +574,23 @@ func TestServeTagFilter(t *testing.T) {
 		t.Fatalf("known tag: %s %v", norm(e.queries[0]), e.args[0])
 	}
 	e = newEnv([]testRow{})
-	in.Tag = "unknown"
+	in.Tags = []string{"anime", "unknown"}
+	if ans, err := serve(t, e, in, nil); err != nil || len(items(t, ans)) != 0 || len(e.queries) != 0 {
+		t.Fatalf("an unknown name among several: %v queries=%d", err, len(e.queries))
+	}
+	e = newEnv([]testRow{})
+	in.Tags = []string{"anime", "style"}
+	if _, err := serve(t, e, in, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(norm(e.queries[0]), `AND tom."tagId" = $`); got != 2 {
+		t.Fatalf("two known tags: %d tag filters in %s", got, norm(e.queries[0]))
+	}
+	if !reflect.DeepEqual(e.args[0][len(e.args[0])-4:len(e.args[0])-2], []any{77, 78}) {
+		t.Fatalf("two known tags: args %v", e.args[0])
+	}
+	e = newEnv([]testRow{})
+	in.Tags = []string{"unknown"}
 	if _, err := serve(t, e, in, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -570,7 +600,7 @@ func TestServeTagFilter(t *testing.T) {
 	// The blocked list read falls back when the key is absent.
 	e = newEnv()
 	e.deps.Blocked = &feed.BlockedTags{Cache: testkit.NewRedis()}
-	in.Tag = "x"
+	in.Tags = []string{"x"}
 	if _, err := serve(t, e, in, nil); fallback.Reason(err) != "blocked-tags-miss" {
 		t.Fatalf("absent blocked list: %v", err)
 	}

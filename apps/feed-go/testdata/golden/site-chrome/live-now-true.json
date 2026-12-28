@@ -1,0 +1,14 @@
+{
+  "name": "live-now-true",
+  "procedure": "system.getLiveNow",
+  "now": "2026-12-23T15:00:00.000Z",
+  "redis": {
+    "live-now": {
+      "string": "true"
+    }
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":true}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[true]\"}}"
+  }
+}

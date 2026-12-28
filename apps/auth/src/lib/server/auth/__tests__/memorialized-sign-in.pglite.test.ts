@@ -39,16 +39,25 @@ vi.mock('@civitai/auth', async (importOriginal) => ({
   maybeCreateSessionSigner: () => ({ mintSessionToken: h.mintSessionToken, maxAge: 1234 }),
 }));
 vi.mock('$lib/server/auth/registry', () => ({
-  sessions: { trackToken: vi.fn(async () => undefined) },
+  sessions: {
+    trackToken: vi.fn(async () => undefined),
+    invalidateImpersonationsBy: vi.fn(async () => undefined),
+  },
 }));
+// The switch route audits an impersonation's end in ModActivity; these suites do not hold that table.
+vi.mock('$lib/server/auth/mod-activity', () => ({ trackImpersonation: async () => undefined }));
 vi.mock('$lib/server/auth/verifier', () => ({ verifier: { verifyToken: h.verifyToken } }));
 vi.mock('$lib/server/auth/cookie', () => ({ cookieDomain: () => undefined }));
 vi.mock('$lib/server/auth/device', () => ({
+  writeActivePointer: async () => undefined,
+  deleteActivePointer: async () => undefined,
   getOrCreateDeviceId: () => 'device-1',
   getDeviceId: () => 'device-1',
   linkAccount: vi.fn(async () => 'none'),
   rotateDeviceId: vi.fn(),
   canSwitch: h.canSwitch,
+  linkedAt: async () => Date.now(),
+  wasSignedOutSince: async () => false,
   touchAccount: vi.fn(async () => undefined),
   rollDeviceCookie: vi.fn(),
 }));
@@ -213,10 +222,12 @@ describe('signing in to a memorialized account', () => {
 
   it('a direct mint is refused, and lifts as soon as the flag is cleared', async () => {
     await seed(ACCOUNT, MEMORIALIZED);
-    await expect(mintUserSession(user(ACCOUNT))).rejects.toMatchObject(refusedWithMemorialCopy);
+    await expect(mintUserSession(user(ACCOUNT), ACCOUNT)).rejects.toMatchObject(
+      refusedWithMemorialCopy
+    );
 
     await setFlags(ACCOUNT, 0);
-    await expect(mintUserSession(user(ACCOUNT))).resolves.toBe('minted-token');
+    await expect(mintUserSession(user(ACCOUNT), ACCOUNT)).resolves.toBe('minted-token');
   });
 });
 
@@ -225,19 +236,22 @@ describe('impersonating a memorialized account', () => {
 
   it('an impersonation mint works', async () => {
     await expect(
-      mintUserSession(user(ACCOUNT), { parent: plain(MODERATOR), impersonatedBy: MODERATOR })
+      mintUserSession(user(ACCOUNT), ACCOUNT, {
+        parent: plain(MODERATOR),
+        impersonatedBy: MODERATOR,
+      })
     ).resolves.toBe('minted-token');
   });
 
   it("a spoke session minted from the impersonation's lineage works", async () => {
     await expect(
-      mintSession(user(ACCOUNT), { parent: { ...impersonation, sub: String(ACCOUNT) } })
+      mintSession(user(ACCOUNT), ACCOUNT, { parent: { ...impersonation, sub: String(ACCOUNT) } })
     ).resolves.toMatchObject({ token: 'minted-token' });
   });
 
   it('a mint that clears the impersonation is refused, as a switch from it does', async () => {
     await expect(
-      mintUserSession(user(ACCOUNT), { parent: impersonation, clearImpersonation: true })
+      mintUserSession(user(ACCOUNT), ACCOUNT, { parent: impersonation, clearImpersonation: true })
     ).rejects.toMatchObject(refusedWithMemorialCopy);
   });
 

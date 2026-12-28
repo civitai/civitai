@@ -1,54 +1,59 @@
 import type { SessionUser } from '~/types/session';
+import { resolveAuthGuard } from '~/server/auth/route-guard';
+import { isProd } from '~/env/other';
+import { resolveDatabaseEnvironment } from '~/env/database-target';
+import { isFliptOnForTesters } from '~/server/flipt/tester-segment';
 
-// Preview-site access check (preview deploys only) — extracted from the former `preview-auth` edge middleware,
-// now that auth runs in the Node layer (_app getInitialProps). A user gets in if they're a moderator OR enabled
-// in the Flipt `preview-site-access` segment. Plain fetch + a per-pod TTL cache; no Node-only deps.
-
-const FLIPT_URL = process.env.FLIPT_URL;
-const FLIPT_CACHE_TTL_MS = 60_000;
-const FLIPT_TIMEOUT_MS = 2_000;
-const fliptCache = new Map<string, { enabled: boolean | null; expiresAt: number }>();
-
-type FliptBooleanResponse = { enabled?: boolean };
-
-async function evaluateFliptFlag(
-  flagKey: string,
-  entityId: string,
-  context: Record<string, string>
-): Promise<boolean | null> {
-  if (!FLIPT_URL) return null;
-
-  const cacheKey = `${flagKey}:${entityId}`;
-  const now = Date.now();
-  const cached = fliptCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) return cached.enabled;
-
-  try {
-    const res = await fetch(`${FLIPT_URL}/evaluate/v1/boolean`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ namespaceKey: 'default', flagKey, entityId, context }),
-      signal: AbortSignal.timeout(FLIPT_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as FliptBooleanResponse;
-    const enabled = data.enabled ?? null;
-    fliptCache.set(cacheKey, { enabled, expiresAt: now + FLIPT_CACHE_TTL_MS });
-    return enabled;
-  } catch {
-    // Includes timeout (AbortError) and network errors — fall through to deny.
-    return null;
-  }
+/**
+ * True if the user may access a preview deploy: moderators always; otherwise the Flipt
+ * `preview-site-access` flag, whose rollout is the `testers` segment (userId / isModerator). Fails
+ * closed: an uninitialised Flipt client or an evaluation error reads as no access.
+ */
+export function checkPreviewAccess(user: SessionUser): Promise<boolean> {
+  return isFliptOnForTesters('preview-site-access', user);
 }
 
-/** True if the user may access a preview deploy: moderators always; otherwise the Flipt testers segment. */
-export async function checkPreviewAccess(user: SessionUser): Promise<boolean> {
-  if (user.isModerator) return true;
-  const hasAccess = await evaluateFliptFlag('preview-site-access', String(user.id), {
-    userId: String(user.id),
-    isModerator: String(!!user.isModerator),
-    tier: user.tier ?? 'free',
-    isLoggedIn: 'true',
-  });
-  return !!hasAccess;
+type PreviewGateSession = { user?: SessionUser | null } | null | undefined;
+type PreviewGateDeps = {
+  env?: NodeJS.ProcessEnv;
+  checkAccess?: (user: SessionUser) => Promise<boolean>;
+};
+
+/**
+ * Where the API gate applies: a preview deploy whose database is explicitly a non-production one
+ * (`DATABASE_ENVIRONMENT=non-production`, the same signal the preview sign-in cookie requires). A preview
+ * that serves the production database, or one that does not say, is not gated on the API. The page gate
+ * (`resolveAuthGuard`, on `IS_PREVIEW` alone) is unchanged. Read at call time.
+ */
+export function isDevDatabasePreview(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.IS_PREVIEW === 'true' && resolveDatabaseEnvironment(env) === 'non-production';
+}
+
+/**
+ * The page gate's decision (`resolveAuthGuard` + `checkPreviewAccess`) for an API request: signed-out
+ * is refused, a signed-in non-moderator needs the access check, `isPreviewGateExempt` paths pass.
+ * Always true outside a dev-database preview.
+ */
+export async function isPreviewApiAllowed(
+  path: string,
+  session: PreviewGateSession,
+  { env = process.env, checkAccess = checkPreviewAccess }: PreviewGateDeps = {}
+): Promise<boolean> {
+  if (!isDevDatabasePreview(env)) return true;
+  const guard = resolveAuthGuard(path, session, { isProd, isPreview: true });
+  if (!guard) return true;
+  if ('needsPreviewCheck' in guard && session?.user) return checkAccess(session.user);
+  return false;
+}
+
+/**
+ * The same decision for a bearer credential's user, which carries no request path: outside a
+ * dev-database preview always true, else the access check.
+ */
+export async function isPreviewBearerUserAllowed(
+  user: SessionUser,
+  { env = process.env, checkAccess = checkPreviewAccess }: PreviewGateDeps = {}
+): Promise<boolean> {
+  if (!isDevDatabasePreview(env)) return true;
+  return checkAccess(user);
 }

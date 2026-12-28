@@ -34,13 +34,13 @@ const catalog = JSON.parse(
 const schema = parsePrismaSchema(schemaSource);
 
 /**
- * The declared-SetNull relations with no foreign key in production, minus the ones on the
- * exclusion list (`Article.coverId`) and the one refused for a NOT NULL column
- * (`ChallengeEvent.createdById`, which has its own test below).
+ * The declared-SetNull relations with no foreign key in production, minus the one refused for a
+ * NOT NULL column (`ChallengeEvent.createdById`, which has its own test below).
  *
  * Every entry is a relation whose orphan rows carry real user data.
  */
 const SET_NULL_RELATIONS = [
+  'Article.coverId',
   'Challenge.eventId',
   'Club.avatarId',
   'Club.coverImageId',
@@ -196,7 +196,6 @@ describe('relations refused on the real catalog', () => {
 
   it.each([
     'TagsOnImageNew.imageId',
-    'Article.coverId',
     'ArticleRank.articleId',
     'BountyRank.bountyId',
     'TagRank.tagId',

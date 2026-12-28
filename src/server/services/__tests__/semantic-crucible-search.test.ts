@@ -88,6 +88,7 @@ const run = (
   {
     input = {},
     user,
+    asModerator = !!user?.isModerator,
     isGreen = false,
     cap,
     correctedQuery,
@@ -95,6 +96,7 @@ const run = (
   }: {
     input?: Record<string, unknown>;
     user?: SessionUser;
+    asModerator?: boolean;
     isGreen?: boolean;
     cap?: number;
     correctedQuery?: string;
@@ -109,6 +111,7 @@ const run = (
   const result = searchSemanticCrucibles({
     input: { query: 'neon arena', browsingLevel: 31, limit: 20, ...input } as never,
     user,
+    asModerator,
     isGreen,
     browsingLevelCap: cap,
     candidateSource,
@@ -176,6 +179,14 @@ describe('searchSemanticCrucibles', () => {
       key: 'textNsfw',
       match: { value: true },
     });
+  });
+
+  it('holds a moderator searching without the moderator view to what anyone sees', async () => {
+    const { result, filters } = run([1], { user: moderator, asModerator: false });
+    await result;
+    const qdrant = buildQdrantFilter('crucibles', filters[0]);
+    expect(qdrant.must).toContainEqual({ key: 'nsfwLevel', match: { any: [1, 2] } });
+    expect(qdrant.must_not).toContainEqual({ key: 'textNsfw', match: { value: true } });
   });
 
   it("holds a signed-out viewer to the site's cap", async () => {

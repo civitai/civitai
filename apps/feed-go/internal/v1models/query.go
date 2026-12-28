@@ -30,8 +30,11 @@ type ListInput struct {
 	EarlyAccess     bool
 	Archived        bool
 	IDs             []int // nil = absent
-	// Tag is the `tag` filter's name ("" = none: the empty string is falsy to `tagname ?? tag`).
+	// Tag is the tag filter's name, modelFeedTagNames' one name: `tagname` when the query has it, else
+	// `tag` ("" = none: modelFeedTagNames drops a falsy name).
 	Tag string
+	// tagnamed: the query has `tagname` (read under ListPorts.Tagname), so `tag` names nothing.
+	tagnamed bool
 	// Text is a truthy `query`: the text search (DESIGN.md §16.11); "" = the database path.
 	Text string
 	// TextOffset is the text search's offset, the `cursor` read as a number (0 = none).
@@ -49,6 +52,11 @@ type ListInput struct {
 	// Favorites, Hidden and Followed are the caller's own lists (booleanString each), read only with
 	// ListPorts.OwnList; otherwise `favorites` / `hidden` are the 401 and `followed` its fallback.
 	Favorites, Hidden, Followed bool
+	// followedSignedOut: `followed` was read under ListPorts.FollowedSignedOut (OwnList off). readOwnLists
+	// reads no list for it with no viewer, and hands it back (`v1-models-followed`) for a signed-in viewer.
+	followedSignedOut bool
+	// FromPlatform is `fromPlatform` (booleanString), read only with ListPorts.FromPlatform.
+	FromPlatform bool
 	// HidePaid, OnSale, CheckpointType ("" = none), FileFormats and ModelVersionIDs (nil = none) are
 	// getModelsRaw's filters of those names, read only with ListPorts.Filters (filters.go); `rating`
 	// is read there too and changes nothing (getModelsRaw reads no rating).
@@ -61,6 +69,17 @@ type ListInput struct {
 	// User is `user` (z.string(), not slugified; "" = none: the empty string is falsy to `username ||
 	// user`), read only with ListPorts.User.
 	User string
+	// PriceMin and PriceMax are the price range (`priceMin` / `priceMax`), read only with
+	// ListPorts.Price (filters.go, priceParam): PriceMin 0 is no lower bound (getModelsRaw's falsy
+	// `priceMin`), a nil PriceMax no upper bound (`priceMax != null`).
+	PriceMin int
+	PriceMax *int
+	// Downloadable is `downloadable` (booleanString), read only with ListPorts.Downloadable.
+	Downloadable bool
+	// idsRefused: an `ids` part is a number the database refuses as getModelsRaw binds it (a fraction,
+	// an integer outside int4), read under ListPorts.AnswerIDs (idsParam). IDs leaves it out; the
+	// statement is never run for it: ErrIDsRefused.
+	idsRefused bool
 }
 
 // ownList reports whether the query asks for one of the caller's own lists (a truthy `favorites`,
@@ -89,14 +108,43 @@ type ListPorts struct {
 	// (filters.go): `hidePaid`, `onSale`, `checkpointType`, `fileFormats`, `modelVersionIds` and
 	// `rating`; `availability`; `user`. Off, each key falls back with its `v1-models-<key>` reason.
 	Filters, Availability, User bool
+	// Tagname is Config.ServeTagname: `tagname` is read (z.string(), as given) and, present, replaces
+	// `tag` (modelFeedTagNames, src/shared/utils/model-feed-tags.ts: `tagname !== undefined ?
+	// [tagname] : tag`), an empty one leaving no tag filter at all. Off, it falls back
+	// (`v1-models-tagname`).
+	Tagname bool
 	// IDsNumber is Config.ServeIDsNumber: an `ids` part Number() reads as an integer within int4 in a
 	// spelling other than plain digits (`+5`, `5.0`, `1e3`, `0x10`, `-5`, an empty part's 0) is that id
 	// (idsParam) instead of the `v1-models-ids-number` fallback.
 	IDsNumber bool
 	// QueryEncoding is Config.ServeQueryEncoding: a query string with a `%` not followed by two hex
 	// digits is decoded as URLSearchParams decodes it, the `%` kept (feed.ParseSearchLenient), instead of
-	// the `v1-models-query-encoding` fallback. Bytes that decode to invalid UTF-8 still fall back.
+	// the `v1-models-query-encoding` fallback. Bytes that decode to invalid UTF-8 still fall back
+	// (`v1-models-query-utf8`), unless QueryUTF8.
 	QueryEncoding bool
+	// QueryUTF8 is Config.ServeQueryUTF8 (with QueryEncoding): escaped bytes that decode to invalid
+	// UTF-8 are read as URLSearchParams reads them, each maximal invalid subpart one U+FFFD
+	// (feed.ParseSearchReplacing), instead of the `v1-models-query-utf8` fallback.
+	QueryUTF8 bool
+	// Price is Config.ServePrice: `priceMin` and `priceMax` are read (priceParam) instead of their
+	// `v1-models-<key>` fallback. Downloadable is Config.ServeDownloadable: `downloadable` is read
+	// (booleanString) instead of `v1-models-downloadable`.
+	Price, Downloadable bool
+	// BaseModelsEmpty is Config.ServeBaseModelsEmpty: a lone empty `baseModels` value is read as
+	// modelsEndpointSchema's transform reads it (`if (!rel) return undefined`): no base model filter,
+	// on the statement and the text search alike. Off, it falls back: `v1-models-query` with a text
+	// query, `v1-models-base-models-empty` without one.
+	BaseModelsEmpty bool
+	// FollowedSignedOut is Config.ServeFollowedSignedOut: `followed` from a caller with no user (not an
+	// own-list caller, OwnList false) is read as the handler reads it: not an authedOnlyOption, so the
+	// signed-out search, where getModelsRaw adds no follow clause (`followed && sessionUser?.id`) but
+	// turns hidePrivateModels off. Off, it falls back (`v1-models-followed`). The parse cannot see the
+	// viewer, so readOwnLists hands a signed-in viewer's lifted `followed` back (`v1-models-followed`):
+	// only OwnList reads a viewer's follow list.
+	FollowedSignedOut bool
+	// FromPlatform is Config.ServeFromPlatform: `fromPlatform` (booleanString) is read, and true adds
+	// getModelsRaw's trainingStatus EXISTS. Off, it falls back (`v1-models-fromPlatform`).
+	FromPlatform bool
 	// OwnList: the request's caller was decided as one Node lets read its own lists
 	// (FEED_GO_V1_MODELS_SERVE_OWN_LIST, a public request only: the server's signedInViewer and scopedOwnList), so
 	// `favorites`, `hidden` and `followed` are read (ListInput.Favorites and the rest) instead of the
@@ -107,8 +155,12 @@ type ListPorts struct {
 // lifts reports whether the unported key key is read under p.
 func (p ListPorts) lifts(key string) bool {
 	switch key {
-	case "favorites", "hidden", "followed":
+	case "favorites", "hidden":
 		return p.OwnList
+	case "followed":
+		return p.OwnList || p.FollowedSignedOut
+	case "fromPlatform":
+		return p.FromPlatform
 	case "allowCommercialUse":
 		return p.AllowCommercialUse
 	case "paidAccess":
@@ -121,6 +173,12 @@ func (p ListPorts) lifts(key string) bool {
 		return p.Availability
 	case "user":
 		return p.User
+	case "tagname":
+		return p.Tagname
+	case "priceMin", "priceMax":
+		return p.Price
+	case "downloadable":
+		return p.Downloadable
 	}
 	return false
 }
@@ -147,7 +205,7 @@ var unported = map[string]bool{
 	"fileFormats": true, "pending": true, "collectionTagId": true, "availability": true,
 	"disablePoi": true, "disableMinor": true, "isFeatured": true, "poiOnly": true, "minorOnly": true,
 	"allowNoCredit": true, "allowCommercialUse": true, "allowDerivatives": true, "allowDifferentLicense": true,
-	"priceMin": true, "priceMax": true,
+	"priceMin": true, "priceMax": true, "downloadable": true, "downloadDisabled": true,
 	"browsingLevel": true, "excludedModelIds": true, "excludedUserIds": true, "excludedTagIds": true,
 	"excludedImageIds": true,
 }
@@ -285,7 +343,9 @@ func (d *Deps) ParseListOwn(raw string, serving, ownList bool) (*ListInput, erro
 			p = d.Config.answerPorts()
 		}
 		p.AllowCommercialUse, p.PaidAccess, p.SupportsGeneration = true, true, true
-		p.Filters, p.Availability, p.User = true, true, true
+		p.Filters, p.Availability, p.User, p.Tagname = true, true, true, true
+		p.Price, p.Downloadable = true, true
+		p.BaseModelsEmpty, p.FollowedSignedOut, p.FromPlatform = true, true, true
 		return ParseListWith(raw, p)
 	}
 	if d == nil {
@@ -299,14 +359,29 @@ func (d *Deps) ParseListOwn(raw string, serving, ownList bool) (*ListInput, erro
 // int4Min is the least Postgres int4.
 const int4Min = -2147483648
 
-// ParseSearch is the list query as Next's `req.query` holds it (feed.ParseSearch); lenient
+// QueryDecoding is how the list query is decoded (ParseSearch): Config.ServeQueryEncoding and
+// Config.ServeQueryUTF8.
+type QueryDecoding struct {
+	// Lenient keeps a `%` not followed by two hex digits (feed.ParseSearchLenient).
+	Lenient bool
+	// UTF8, with Lenient, reads escaped bytes that are not UTF-8 as URLSearchParams reads them
+	// (feed.ParseSearchReplacing). Inert without Lenient.
+	UTF8 bool
+}
+
+// ParseSearch is the list query as Next's `req.query` holds it (feed.ParseSearch); dec.Lenient
 // (Config.ServeQueryEncoding) keeps a `%` not followed by two hex digits, as URLSearchParams does
-// (feed.ParseSearchLenient). Every reader of the list query reads it through here, so they agree. A
-// query not read is `v1-models-query-encoding`, or with lenient (where only bytes that decode to
-// invalid UTF-8 remain) `v1-models-query-utf8`.
-func ParseSearch(raw string, lenient bool) ([]feed.QueryParam, error) {
-	if lenient {
-		params, err := feed.ParseSearchLenient(raw)
+// (feed.ParseSearchLenient), and dec.UTF8 with it (Config.ServeQueryUTF8) reads escaped bytes that
+// are not UTF-8 as URLSearchParams does (feed.ParseSearchReplacing). Every reader of the list query
+// reads it through here, so they agree. A query not read is `v1-models-query-encoding`, or with
+// Lenient (where only bytes that decode to invalid UTF-8 remain) `v1-models-query-utf8`.
+func ParseSearch(raw string, dec QueryDecoding) ([]feed.QueryParam, error) {
+	if dec.Lenient {
+		parse := feed.ParseSearchLenient
+		if dec.UTF8 {
+			parse = feed.ParseSearchReplacing
+		}
+		params, err := parse(raw)
 		if err != nil {
 			return nil, fallback.New("v1-models-query-utf8")
 		}
@@ -323,7 +398,7 @@ func ParseSearch(raw string, lenient bool) ([]feed.QueryParam, error) {
 // answers ports turns on (issues.go): a query the schema rejects only in ways an answer switch covers
 // is the route's 400 (nodeanswer.V1ModelsInputInvalid over the first issue's own fallback).
 func ParseListWith(raw string, ports ListPorts) (*ListInput, error) {
-	params, err := ParseSearch(raw, ports.QueryEncoding)
+	params, err := ParseSearch(raw, QueryDecoding{Lenient: ports.QueryEncoding, UTF8: ports.QueryUTF8})
 	if err != nil {
 		return nil, err
 	}
@@ -398,6 +473,11 @@ func parseListParams(params []feed.QueryParam, ports ListPorts) (*ListInput, err
 			// not ported.
 			return nil, fallback.New("v1-models-sort-recently-added-query")
 		}
+	} else if len(in.BaseModels) == 1 && in.BaseModels[0] == "" {
+		// A lone empty `baseModels` is no filter to the schema's transform, where the statement here would
+		// bind `IN ('')` and list nothing. Only left here without ListPorts.BaseModelsEmpty, whose read
+		// drops it. (With a text query parseTextSearch hands it back as `v1-models-query`.)
+		return nil, fallback.New("v1-models-base-models-empty")
 	}
 	return in, nil
 }
@@ -480,6 +560,11 @@ func (c *listIssues) read(in *ListInput, p feed.QueryParam) error {
 			return err
 		}
 	case "baseModels":
+		if ports.BaseModelsEmpty && len(v) == 1 && v[0] == "" {
+			// The transform's `!rel`: a lone empty value is undefined, no filter.
+			in.BaseModels = nil
+			return nil
+		}
 		in.BaseModels = append([]string{}, v...)
 	case "username":
 		s, err := scalar(v)
@@ -504,11 +589,11 @@ func (c *listIssues) read(in *ListInput, p feed.QueryParam) error {
 			return err
 		}
 	case "ids":
-		ids, err := c.idsParam(v)
+		ids, refused, err := c.idsParam(v)
 		if err != nil {
 			return err
 		}
-		in.IDs = ids
+		in.IDs, in.idsRefused = ids, refused
 	case "tag":
 		s, err := scalar(v)
 		if err != nil {
@@ -519,7 +604,21 @@ func (c *listIssues) read(in *ListInput, p feed.QueryParam) error {
 			// Go's tables do not follow exactly (TagUnicode decides them: feed.JSLower).
 			return fallback.New("v1-models-tag")
 		}
-		in.Tag = s
+		if !in.tagnamed {
+			in.Tag = s
+		}
+	case "tagname":
+		s, err := scalar(v)
+		if err != nil {
+			return err
+		}
+		if !feed.IsASCII(s) && !ports.TagUnicode {
+			// The blocked-name test lowercases it, as it does `tag`.
+			return fallback.New("v1-models-tagname")
+		}
+		// modelFeedTagNames: a present `tagname` is the one name, whatever `tag` says, in either
+		// order of the two keys; "" is dropped as falsy, so no tag filter at all.
+		in.Tag, in.tagnamed = s, true
 	case "allowCommercialUse":
 		// licensingSchema: `z.preprocess((val) => !val ? undefined : Array.isArray(val) ? val : [val],
 		// z.enum(CommercialUse).array())`. A lone empty value is falsy (no filter); a repeated key is an
@@ -559,6 +658,22 @@ func (c *listIssues) read(in *ListInput, p feed.QueryParam) error {
 		}
 	case "checkpointType", "fileFormats", "modelVersionIds", "rating", "availability", "user":
 		return readFilter(in, p.Key, v)
+	case "priceMin":
+		n, err := priceParam(p.Key, v)
+		if err != nil {
+			return err
+		}
+		in.PriceMin = n
+	case "priceMax":
+		n, err := priceParam(p.Key, v)
+		if err != nil {
+			return err
+		}
+		in.PriceMax = &n
+	case "downloadable":
+		if in.Downloadable, err = c.boolParam(p.Key, v); err != nil {
+			return err
+		}
 	case "favorites", "hidden", "followed":
 		b, err := ownListBool(v)
 		if err != nil {
@@ -571,6 +686,11 @@ func (c *listIssues) read(in *ListInput, p feed.QueryParam) error {
 			in.Hidden = b
 		default:
 			in.Followed = b
+			in.followedSignedOut = !ports.OwnList
+		}
+	case "fromPlatform":
+		if in.FromPlatform, err = c.boolParam(p.Key, v); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -631,17 +751,21 @@ func (c *listIssues) enumList(key string, v []string, enum map[string]bool) erro
 // trims and reads its own way; Infinity, the schema's own issue naming the value; a number ParseFloat
 // cannot read) is not ported: `v1-models-ids-number`
 // with AnswerIDs or IDsNumber, `v1-models-ids` otherwise.
-func (c *listIssues) idsParam(v []string) ([]int, error) {
+//
+// With AnswerIDs a part the database refuses is not that fallback: refused is true, the part is left
+// out of ids and the rest are read on (a later NaN part is still the schema's issue), and the
+// statement answers it (ErrIDsRefused) once everything getModelsRaw reads before it has run.
+func (c *listIssues) idsParam(v []string) (ids []int, refused bool, _ error) {
 	parts := v
 	if len(v) == 1 {
 		parts = strings.Split(v[0], ",")
 	}
-	ids := make([]int, 0, len(parts))
+	answering := c.ports.AnswerIDs
+	ids = make([]int, 0, len(parts))
 	for i, s := range parts {
-		answering := c.ports.AnswerIDs
 		ascii := feed.IsASCII(s)
 		if answering && !ascii {
-			return nil, fallback.New("v1-models-ids-number")
+			return nil, false, fallback.New("v1-models-ids-number")
 		}
 		if len(v) == 1 {
 			s = strings.TrimSpace(s)
@@ -651,7 +775,11 @@ func (c *listIssues) idsParam(v []string) ([]int, error) {
 			if n > int4Max {
 				// Bound into the statement as it is, the database refuses it: the app's 500
 				// (civitai.com 2026-12-01, `ids=2147483648`), never an empty list.
-				return nil, fallback.New("v1-models-ids-db-error")
+				if answering {
+					refused = true
+					continue
+				}
+				return nil, false, fallback.New("v1-models-ids-db-error")
 			}
 			ids = append(ids, n)
 			continue
@@ -660,7 +788,11 @@ func (c *listIssues) idsParam(v []string) ([]int, error) {
 			if n, ok := jsNumber(s); ok && !math.IsNaN(n) && !math.IsInf(n, 0) {
 				if n != math.Trunc(n) || n < int4Min || n > int4Max {
 					// Bound into the statement as it is, the database refuses it: the app's 500.
-					return nil, fallback.New("v1-models-ids-db-error")
+					if answering {
+						refused = true
+						continue
+					}
+					return nil, false, fallback.New("v1-models-ids-db-error")
 				}
 				ids = append(ids, int(n))
 				continue
@@ -671,14 +803,14 @@ func (c *listIssues) idsParam(v []string) ([]int, error) {
 			if c.item(issueIDs, "ids", i, fb) {
 				continue
 			}
-			return nil, fb
+			return nil, false, fb
 		}
 		if answering || c.ports.IDsNumber {
-			return nil, fallback.New("v1-models-ids-number")
+			return nil, false, fallback.New("v1-models-ids-number")
 		}
-		return nil, fb
+		return nil, false, fb
 	}
-	return ids, nil
+	return ids, refused, nil
 }
 
 // textDateCursor is a text search cursor keysetCursorSchema may turn into a Date (dayjs strict

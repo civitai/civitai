@@ -473,6 +473,12 @@ describe('nightly write order and pruning', () => {
     ).toHaveLength(3);
   });
 
+  it("does not count an owner's removed files toward their usage", async () => {
+    await fetchNightlyUsage(0, 100);
+
+    expect(lastQuery(dbMock.dbRead.$queryRaw).text).toContain('mf."deletedAt" IS NULL');
+  });
+
   it('drops snapshots and rollup state of deleted users, not only their usage', async () => {
     dbMock.dbWrite.$executeRaw.mockClear();
     await writeNightlyUsage(0, 100, []);

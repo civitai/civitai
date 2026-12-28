@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { getProfanityFilter, type ProfanityFilterOptions } from '~/libs/profanity-simple';
 import { useBenignPhrases } from '~/hooks/useBenignPhrases';
+import { wantsBenignPhrases } from '~/shared/utils/benign-phrases';
 
 export interface UseCheckProfanityOptions extends Partial<ProfanityFilterOptions> {
   /** Whether to enable profanity checking. When false, returns clean results */
@@ -48,7 +49,8 @@ export function useCheckProfanity(
 ): ProfanityAnalysis {
   const { enabled = true } = options;
 
-  const { profanityWords } = useBenignPhrases();
+  // Requested only when there is text to check: otherwise the analysis below never reads it.
+  const { profanityWords } = useBenignPhrases({ enabled: wantsBenignPhrases({ text, enabled }) });
 
   // Analyze the text
   const analysis = useMemo((): ProfanityAnalysis => {

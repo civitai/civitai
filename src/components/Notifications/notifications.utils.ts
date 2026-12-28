@@ -240,6 +240,41 @@ export const NON_CATEGORY_COUNT_KEYS: ReadonlySet<string> = new Set([
 
 type NotificationCounts = Record<string, number>;
 
+const pendingPlacementKey = {
+  sticker: 'pendingStickerPlacements',
+  remix: 'pendingRemixSubmissions',
+} as const;
+
+/**
+ * Takes answered placements off the cached `checkNotifications` counts. Written into the cache
+ * rather than refetched: the counts read the replica, so a refetch right after the write can return
+ * the number from before it.
+ */
+export function settlePendingPlacements<T extends NotificationCounts>(
+  old: T | undefined,
+  kind: keyof typeof pendingPlacementKey,
+  settled: number
+): T | undefined {
+  if (!old || settled <= 0) return old;
+  const key = pendingPlacementKey[kind];
+  const counts: NotificationCounts = { ...old };
+  const taken = Math.min(settled, counts[key] ?? 0);
+  counts[key] = (counts[key] ?? 0) - taken;
+  counts.pendingPlacements = Math.max(0, (counts.pendingPlacements ?? 0) - taken);
+  return counts as T;
+}
+
+export function useSettlePendingPlacements() {
+  const utils = trpc.useUtils();
+  return useCallback(
+    (kind: keyof typeof pendingPlacementKey, settled: number) =>
+      utils.user.checkNotifications.setData(undefined, (old) =>
+        settlePendingPlacements(old, kind, settled)
+      ),
+    [utils]
+  );
+}
+
 /**
  * The optimistic count update for `notification.markRead`, as a pure function so
  * it can be tested without a mutation, a provider, or a click.

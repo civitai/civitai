@@ -1,0 +1,39 @@
+{
+  "description": "equal counts sort by tag ascending",
+  "input": {
+    "ss_tag_frequency": {
+      "d": {
+        "zebra": 2,
+        "apple": 2,
+        "mango": 5
+      }
+    }
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "d",
+        "imageCount": null,
+        "tagCount": 3
+      }
+    ],
+    "tags": [
+      {
+        "tag": "mango",
+        "count": 5
+      },
+      {
+        "tag": "apple",
+        "count": 2
+      },
+      {
+        "tag": "zebra",
+        "count": 2
+      }
+    ],
+    "distinctTags": 3,
+    "truncated": false
+  }
+}

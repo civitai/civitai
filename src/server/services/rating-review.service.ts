@@ -1,3 +1,5 @@
+import { throwUsageLimited } from '~/server/utils/rate-limit-error';
+import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
 import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
 import { nsfwBrowsingLevelsFlag } from '@civitai/shared';
@@ -41,7 +43,6 @@ import {
 import type { EntityType } from '~/shared/utils/prisma/enums';
 import { JobQueueType, ReportStatus } from '~/shared/utils/prisma/enums';
 
-const RATING_REVIEW_LIMIT = 3;
 const RATING_REVIEW_WINDOW_SECONDS = CacheTTL.day;
 const AUTO_APPROVE_MOD_COMMENT = 'Auto-approved: rescan matched requested rating';
 
@@ -359,13 +360,21 @@ export async function createRatingReview({
   if (!isModerator) {
     const key = `${REDIS_KEYS.RATING_REVIEW.RATE_LIMIT}:${userId}` as const;
     // `incr` isn't surfaced on the typed client.
-    const count = await (redis as any).incr(key);
+    const [count, { limit }] = await Promise.all([
+      (redis as any).incr(key) as Promise<number>,
+      resolveUsageLimit('rating-disputes.daily', undefined),
+    ]);
     if (count === 1) await redis.expire(key, RATING_REVIEW_WINDOW_SECONDS);
-    if (count > RATING_REVIEW_LIMIT)
-      throw new TRPCError({
-        code: 'TOO_MANY_REQUESTS',
-        message: `You can only dispute ${RATING_REVIEW_LIMIT} ratings per day. Please try again later.`,
-      });
+    if (count > limit) {
+      // A fixed window from the first dispute: it clears when the key expires.
+      const ttl = await redis.ttl(key);
+      throwUsageLimited(
+        'rating-disputes.daily',
+        ttl > 0 ? ttl : RATING_REVIEW_WINDOW_SECONDS,
+        `You can only dispute ${limit} ratings per day. Please try again later.`,
+        { limit, used: count - 1, windowSeconds: RATING_REVIEW_WINDOW_SECONDS }
+      );
+    }
   }
 
   const comment = userComment?.trim() ? userComment.trim() : null;

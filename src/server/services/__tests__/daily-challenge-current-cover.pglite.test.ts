@@ -4,6 +4,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { NsfwLevel } from '~/server/common/enums';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import { getCurrentDailyChallenge } from '~/server/services/daily-challenge.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 // `dailyChallenge.getCurrent` returns the active challenge's cover url from the challenge row
 // query; here that query runs against Postgres, so the cover rule decides each case.
@@ -45,6 +46,7 @@ beforeAll(async () => {
     INSERT INTO "Post" (id, "publishedAt", availability) VALUES
       (1, '${PAST}', 'Public'), (2, NULL, 'Public'), (3, '${FUTURE}', 'Public'), (4, '${PAST}', 'Private');
   `);
+  await applyCsamReportListing((sql) => db.exec(sql));
   const { queryRaw } = pgliteRaw(db);
   vi.mocked(dbMock.dbRead.$queryRaw).mockImplementation(queryRaw as never);
 });

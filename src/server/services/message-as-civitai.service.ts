@@ -1,3 +1,4 @@
+import { rateLimitMetaUntil, throwRateLimited } from '~/server/utils/rate-limit-error';
 import {
   FEEDBACK_CAPTURE_OWNER_REFUSAL,
   isFeedbackCaptureOwner,
@@ -22,7 +23,6 @@ import {
   throwBadRequestError,
   throwConflictError,
   throwNotFoundError,
-  throwRateLimitError,
   throwServiceUnavailableError,
 } from '~/server/utils/errorHandling';
 import { NotificationCategory } from '~/server/common/enums';
@@ -105,9 +105,9 @@ export async function countUnansweredMessages({
   chatId: number;
   moderationId: number;
   userId: number;
-}): Promise<number> {
-  const [row] = await dbWrite.$queryRaw<{ count: number }[]>`
-    SELECT count(*)::int AS count
+}): Promise<{ count: number; oldestAt: Date | null }> {
+  const [row] = await dbWrite.$queryRaw<{ count: number; oldestAt: Date | null }[]>`
+    SELECT count(*)::int AS count, min(m."createdAt") AS "oldestAt"
     FROM "ChatMessage" m
     WHERE m."chatId" = ${chatId}
       AND m."userId" = ${moderationId}
@@ -119,7 +119,7 @@ export async function countUnansweredMessages({
         '-infinity'::timestamp
       )
   `;
-  return row?.count ?? 0;
+  return { count: row?.count ?? 0, oldestAt: row?.oldestAt ?? null };
 }
 
 export type SendAsCivitaiInput = {
@@ -180,10 +180,13 @@ async function sendLocked({
       throw throwBadRequestError('This user is no longer in the Civitai Moderation thread.');
     // Checked before claiming, so a refused send does not lock other moderators out of the thread.
     const unanswered = await countUnansweredMessages({ chatId, moderationId, userId });
-    if (unanswered >= env.MESSAGE_AS_CIVITAI_DAILY_CAP)
-      throw throwRateLimitError(
-        `This user already has ${unanswered} unanswered messages from Civitai Moderation in the last 24 hours.`
+    if (unanswered.count >= env.MESSAGE_AS_CIVITAI_DAILY_CAP) {
+      // A slot frees when the oldest unanswered message leaves the 24 hours (or the user replies).
+      throwRateLimited(
+        rateLimitMetaUntil((unanswered.oldestAt?.getTime() ?? Date.now()) + 24 * 60 * 60 * 1000),
+        `This user already has ${unanswered.count} unanswered messages from Civitai Moderation in the last 24 hours.`
       );
+    }
     await requireClaim(chatId, actorId);
   } else {
     const chat = await upsertChat({

@@ -4,6 +4,7 @@ import { useRouter } from 'next/router';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { AppsPageLayout } from '~/components/Apps/AppsPageLayout';
 import { APPS_PAGE_MEASURES } from '~/components/Apps/appsPageWidths';
+import { ActionsRepositoryLinkPanel } from '~/components/Apps/ActionsRepositoryLinkPanel';
 import { ListingMediaEditor } from '~/components/Apps/ListingMediaEditor';
 import { ManifestEditForm } from '~/components/Apps/ManifestEditForm';
 import { ALL_EDITOR_TABS } from '~/components/Apps/appListingEditorTabs';
@@ -157,12 +158,15 @@ export default function AppEditPage() {
                   <Loader />
                 </Center>
               ) : (
-                <ManifestEditForm
-                  appBlockId={data.appBlockId}
-                  slug={data.slug}
-                  currentVersion={data.version}
-                  manifest={data.manifest}
-                />
+                <Stack gap="lg">
+                  <ManifestEditForm
+                    appBlockId={data.appBlockId}
+                    slug={data.slug}
+                    currentVersion={data.version}
+                    manifest={data.manifest}
+                  />
+                  <ActionsRepositoryLinkPanel appBlockId={data.appBlockId} />
+                </Stack>
               )}
             </Tabs.Panel>
 

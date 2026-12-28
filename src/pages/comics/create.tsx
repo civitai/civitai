@@ -23,7 +23,6 @@ import {
   IconWand,
   IconX,
 } from '@tabler/icons-react';
-import dynamic from 'next/dynamic';
 import { useRouter } from 'next/router';
 import { useState } from 'react';
 
@@ -42,10 +41,6 @@ import { openGeneratorImagePicker } from '~/utils/comic-image-picker';
 import { ComicGenre } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
 import styles from './CreateComic.module.scss';
-
-const ImageSelectModal = dynamic(() => import('~/components/Training/Form/ImageSelectModal'), {
-  ssr: false,
-});
 
 export const getServerSideProps = createServerSideProps({
   useSession: true,
@@ -127,7 +122,6 @@ function CreateComicPage() {
       uploadFn: uploadCoverToCF,
       onSuccess: setCoverUrl,
       onLoadingChange: setPickingCover,
-      ImageSelectModal,
     });
 
   const handlePickHeroFromGenerator = () =>
@@ -137,7 +131,6 @@ function CreateComicPage() {
       uploadFn: uploadHeroToCF,
       onSuccess: setHeroUrl,
       onLoadingChange: setPickingHero,
-      ImageSelectModal,
     });
 
   const handleSubmit = () => {

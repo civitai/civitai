@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
+import type * as AppBlocksFlag from '~/server/services/app-blocks-flag';
+import type * as ServerDomain from '~/server/utils/server-domain';
+import type * as OffsiteModerationService from '~/server/services/blocks/offsite-moderation.service';
+import type * as FeatureFlagsService from '~/server/services/feature-flags.service';
 
 /**
  * W13 P3b — off-site REPORT router AUTHZ + error-mapping + rate-limit wiring.
@@ -17,30 +21,44 @@ import { TRPCError } from '@trpc/server';
 
 const {
   mockReport,
+  mockChromeReportFlag,
   mockListReports,
   mockIsAppBlocksEnabled,
   mockIsAppBlocksAuthorEnabled,
   rateLimitCalls,
+  rateLimitRuns,
 } = vi.hoisted(() => ({
   mockReport: vi.fn(async () => ({ reportId: 'alrp_1' })),
+  mockChromeReportFlag: vi.fn(async (..._a: unknown[]) => false),
   mockListReports: vi.fn(async () => ({ items: [], nextCursor: null })),
   mockIsAppBlocksEnabled: vi.fn(),
   mockIsAppBlocksAuthorEnabled: vi.fn(),
   rateLimitCalls: [] as Array<{ limit?: number; period?: number }>,
+  /** Each REQUEST that went through the rate-limit middleware: its path and its limits. */
+  rateLimitRuns: [] as Array<{ path: string; limits: unknown }>,
 }));
 
-vi.mock('~/server/services/blocks/offsite-moderation.service', () => ({
+// The real module, with its two procedures' services replaced: the frame path's own service runs
+// for real and needs this module's error class and message.
+vi.mock('~/server/services/blocks/offsite-moderation.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof OffsiteModerationService>()),
   reportListing: mockReport,
   listListingReports: mockListReports,
 }));
 // The router also statically references the P3a service names via dynamic import
 // paths only, but the flag helpers are imported at module load — mock them.
-vi.mock('~/server/services/app-blocks-flag', () => ({
+// The real module with these gates replaced: the frame path's service imports more of it than
+// the router does, so a factory naming only these left those imports unbound.
+vi.mock('~/server/services/app-blocks-flag', async (importOriginal) => ({
+  ...(await importOriginal<typeof AppBlocksFlag>()),
   isAppBlocksEnabled: mockIsAppBlocksEnabled,
   isAppBlocksAuthorEnabled: mockIsAppBlocksAuthorEnabled,
+  // The frame path's flag. Left OFF, so a frame report stops at the flag and these tests reach
+  // only the router's dispatch, its limit and its error mapping, never the database.
+  isAppBlocksChromeReportEnabled: mockChromeReportFlag,
 }));
 vi.mock('~/server/services/feature-flags.service', async () => {
-  const actual = await vi.importActual<typeof import('~/server/services/feature-flags.service')>(
+  const actual = await vi.importActual<typeof FeatureFlagsService>(
     '~/server/services/feature-flags.service'
   );
   return {
@@ -57,11 +75,16 @@ vi.mock('~/server/middleware.trpc', async () => {
   return {
     rateLimit: (opts: { limit?: number; period?: number }) => {
       rateLimitCalls.push(opts);
-      return middleware(async ({ next }) => next());
+      return middleware(async ({ next, path }) => {
+        rateLimitRuns.push({ path, limits: opts });
+        return next();
+      });
     },
   };
 });
-vi.mock('~/server/utils/server-domain', () => ({
+// The real module with these two replaced; the frame path's imports read others from it.
+vi.mock('~/server/utils/server-domain', async (importOriginal) => ({
+  ...(await importOriginal<typeof ServerDomain>()),
   isHostForColor: () => false,
   isRedCapableHost: () => false,
 }));
@@ -91,9 +114,15 @@ const mod = { id: 1, isModerator: true, tier: 'free', username: 'mod', onboardin
 const user = { id: 7, isModerator: false, tier: 'free', username: 'user', onboarding: 0x1f };
 
 const reportInput = { appListingId: 'apl_target', reason: 'spam' as const };
+const frameInput = {
+  target: { slug: 'pixel-forge' },
+  reason: 'broken' as const,
+  appRoute: '/gallery?token=sk_test_9',
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
+  rateLimitRuns.length = 0;
   mockIsAppBlocksEnabled.mockImplementation((opts?: { user?: { isModerator?: boolean } }) =>
     Promise.resolve(!!opts?.user?.isModerator)
   );
@@ -210,6 +239,33 @@ describe('reportListing — protectedProcedure', () => {
 describe('reportListing — rate-limit wiring', () => {
   it('is guarded by its registry limit (report-spam guard, 20/3600 by default)', () => {
     expect(rateLimitCalls).toContainEqual({ usageLimitIds: ['apps.listing-reports'] });
+  });
+
+  // Mutation: serve the frame report from a procedure of its own without the limit. The 21st
+  // report refused is pinned against the real limiter in `middleware.trpc.test.ts`.
+  it('a report from the app chrome is charged to the same limit', async () => {
+    const caller = appListingsRouter.createCaller(fakeCtx(user) as never);
+    await caller.reportListing(frameInput).catch(() => undefined);
+    expect(rateLimitRuns).toEqual([
+      { path: 'reportListing', limits: { usageLimitIds: ['apps.listing-reports'] } },
+    ]);
+  });
+});
+
+describe('reportListing — a report from the app chrome', () => {
+  it('takes the frame path (its flag, asked with the session user), never the by-id one', async () => {
+    const caller = appListingsRouter.createCaller(fakeCtx(user) as never);
+    const err = (await caller.reportListing(frameInput).catch((e: unknown) => e)) as TRPCError;
+    // The cause is compared too, so an unexpected error shows what it was.
+    expect({ code: err.code, message: err.message, cause: String(err.cause) }).toEqual({
+      code: 'BAD_REQUEST',
+      message: 'This app can no longer be reported.',
+      cause: 'OffsiteModerationError: This app can no longer be reported.',
+    });
+    expect(mockReport).not.toHaveBeenCalled();
+    expect(mockChromeReportFlag).toHaveBeenCalledTimes(1);
+    const [opts] = mockChromeReportFlag.mock.calls[0] as [{ user: { id: number } }];
+    expect(opts.user.id).toBe(user.id);
   });
 });
 

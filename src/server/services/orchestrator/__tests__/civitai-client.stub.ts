@@ -43,13 +43,15 @@ export function civitaiClientStub() {
     Flux1KontextMaxImageGenInput Flux1KontextProImageGenInput Flux2DevImageGenInput
     Flux2FlexImageGenInput Flux2KleinCreateImageInput Flux2KleinEditImageInput
     Flux2MaxImageGenInput Flux2ProImageGenInput FluxDevFastImageResourceTrainingInput
-    Gemini25FlashCreateImageGenInput Gemini25FlashEditImageGenInput GetWorkflowData
+    Gemini25FlashCreateImageGenInput GetWorkflowData
     GetWorkflowStepData GrokCreateImageGenInput GrokEditImageGenInput GrokEditVideoInput
     GrokImageToVideoInput GrokTextToVideoInput GrokV15ImageToVideoInput
     GrokV15ReferenceToVideoInput GrokV15TextToVideoInput HappyHorseV11ImageToVideoInput
     HappyHorseV11ReferenceToVideoInput HappyHorseV11TextToVideoInput
     HappyHorseV1ImageToVideoInput HappyHorseV1ReferenceToVideoInput
     HappyHorseV1TextToVideoInput HappyHorseV1VideoEditInput
+    HappyWanImageToVideoInputWritable HappyWanReferenceToVideoInputWritable
+    HappyWanTextToVideoInputWritable
     Hunyuan3dImageTo3dComfyPolyGenInput HunyuanVdeoGenInput ImageBlob ImageGenInput
     ImageGenStepTemplate ImageJobControlNet ImageJobNetworkParams
     ImageResourceTrainingOutput ImageResourceTrainingStep ImageResourceTrainingStepTemplate
@@ -59,7 +61,7 @@ export function civitaiClientStub() {
     MediaCaptioningStepTemplate MediaHashStep MediaHashStepTemplate MediaRatingOutput
     MeshyImageTo3dFalPolyGenInput MeshyTextTo3dFalPolyGenInput
     MeshyV7ImageTo3dFalPolyGenInput MeshyV7MultiImageTo3dFalPolyGenInput MiniMaxH3VideoGenInput
-    MochiVideoGenInput Model3dBlob MusubiImageResourceTrainingInput NanoBanana2ImageGenInput
+ Model3dBlob MusubiImageResourceTrainingInput NanoBanana2ImageGenInput
     NanoBanana2LiteImageGenInput NanoBananaProImageGenInput NsfwLevel
     OpenAiGpt15CreateImageInput OpenAiGpt15EditImageInput OpenAiGpt1CreateImageInput
     OpenAiGpt1EditImageInput OpenAiGpt1ImageGenInput OpenAiGpt2CreateImageInput
@@ -67,8 +69,8 @@ export function civitaiClientStub() {
     PreprocessImageInput PreprocessImageStepTemplate Priority PromptEnhancementInput
     PromptEnhancementOutput PromptEnhancementStep PromptEnhancementStepTemplate
     Qwen20bCreateImageGenInput Qwen20bEditImageGenInput Qwen2CreateFalImageGenInput
-    Qwen2EditFalImageGenInput ResizeTransform ResourceInfo ReveCreateFalImageGenInput
-    ReveEditFalImageGenInput Scheduler Sd1AiToolkitTrainingInput SdCppSampleMethod
+    Qwen2EditFalImageGenInput ResizeTransform ResourceInfo
+ Scheduler Sd1AiToolkitTrainingInput SdCppSampleMethod
     SdCppSchedule SdxlAiToolkitTrainingInput SeedanceVideoGenInput SeedreamImageGenInput
     SeedreamVersion Sora2ImageToVideoInput Sora2TextToVideoInput SubmitWorkflowData
     TextToImageStep TextToImageStepTemplate TrainingOutput TrainingStep TrainingStepTemplate

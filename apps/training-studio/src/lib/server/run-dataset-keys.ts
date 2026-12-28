@@ -16,24 +16,28 @@ async function readKeys(token: string, asker: Asker, workflowId: string): Promis
     if (error?.status === 404) return new Set();
     throw new Error(`dataset keys: workflow read failed (${error?.detail ?? 'no data returned'})`);
   }
+  const detail = workflowToDetail(data);
   const airs = [
-    ...(workflowToDetail(data)?.dataset ?? []).map((i) => i.air),
+    ...(detail?.dataset ?? []).map((i) => i.air),
+    ...(detail?.epochs ?? []).flatMap((e) => e.samples.filter((s): s is string => !!s)),
     ...editSourceAirs(data),
   ];
   return new Set(airs.map(blobIdFromAir));
 }
 
-/** The blob keys `workflowId` may serve as dataset images: a training run's dataset, or an image
- *  edit's starting images. Read with the caller's token, so another user's run gives none. Rejects
- *  with RunWithheldError for a withheld run. */
+/** The blob keys `workflowId` may serve as media: a training run's dataset and its epochs' samples,
+ *  or an image edit's starting images. Read with the caller's token, so another user's run gives none.
+ *  Rejects with RunWithheldError for a withheld run. `maxAgeMs` re-reads a cached answer older than
+ *  that: a training run gains sample keys as epochs land. */
 export function runDatasetKeys(
   token: string,
   asker: Asker,
-  workflowId: string
+  workflowId: string,
+  { maxAgeMs = TTL_MS } = {}
 ): Promise<Set<string>> {
   const key = `${asker.userId}\n${workflowId}`;
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < TTL_MS) return hit.keys;
+  if (hit && Date.now() - hit.at < Math.min(maxAgeMs, TTL_MS)) return hit.keys;
   if (cache.size >= MAX_ENTRIES) cache.delete(cache.keys().next().value!);
   const entry = { at: Date.now(), keys: readKeys(token, asker, workflowId) };
   cache.set(key, entry);

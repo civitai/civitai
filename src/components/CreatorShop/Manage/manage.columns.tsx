@@ -22,6 +22,7 @@ import type {
   useMutateCreatorShop,
 } from '~/components/CreatorShop/creator-shop.util';
 import { CosmeticThumb } from '~/components/CreatorShop/CosmeticThumb';
+import { confirmDeleteItem } from '~/components/CreatorShop/confirm-delete-item';
 import { ItemResellersPopover } from '~/components/CreatorShop/Manage/ItemResellersPopover';
 import { statusMeta } from '~/components/CreatorShop/Manage/manage.constants';
 import { dialogStore } from '~/components/Dialog/dialogStore';
@@ -114,27 +115,14 @@ function ItemActionsMenu({
     (isArchived && wasLastReviewARejection(((item.meta ?? {}) as CosmeticShopItemMeta).history));
 
   const confirmDelete = () =>
-    openConfirm({
-      title: 'Delete shop item',
-      message: (
-        <Stack gap="xs">
-          <Text size="sm">
-            Permanently delete <strong>{item.title}</strong>? This can&apos;t be undone — archive it
-            instead if you might want it back.
-          </Text>
-          {item.purchases > 0 && (
-            <Text size="sm" c="red">
-              This item has <strong>{numberWithCommas(item.purchases)}</strong> sale
-              {item.purchases === 1 ? '' : 's'}. Its purchase records and sales totals will be
-              permanently lost. Buyers keep the cosmetics they purchased.
-            </Text>
-          )}
-        </Stack>
-      ),
-      labels: { confirm: 'Delete', cancel: 'Cancel' },
-      confirmProps: { color: 'red' },
-      onConfirm: () => deleteItem.mutate({ id: item.id }),
-    });
+    confirmDeleteItem(
+      {
+        title: item.title,
+        purchases: item.purchases,
+        consequence: '— archive it instead if you might want it back.',
+      },
+      () => deleteItem.mutate({ id: item.id })
+    );
 
   // Withdrawing ends other creators' listings and sends the item back to review
   // before it can sell again. Both are worth knowing before the click, not after.

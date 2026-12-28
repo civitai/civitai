@@ -145,7 +145,7 @@ export function MysteryBoxOddsPage({
             {numberWithCommas(pack.price)} Buzz for {pack.size} boxes. The first box is guaranteed{' '}
             {packTierNames}: it draws only from those rarities, at the chances below. The other{' '}
             {pack.size - 1} boxes use the odds above. If you own every {packTierNames} {noun} by the
-            time you open the guaranteed box, it uses the odds above instead.
+            time you open the guaranteed box, it draws from the rarest you have left instead.
           </Text>
           <Table>
             <Table.Thead>

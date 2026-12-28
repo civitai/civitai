@@ -11,11 +11,12 @@ import {
   useComputedColorScheme,
 } from '@mantine/core';
 import { Menu, Tooltip } from '~/components/MantineOverlays';
-import { useDisclosure, useMediaQuery } from '@mantine/hooks';
+import { useDisclosure } from '@mantine/hooks';
 import {
   IconArchive,
   IconArrowsLeftRight,
   IconBabyCarriage,
+  IconUserScan,
   IconBan,
   IconBolt,
   IconBookmark,
@@ -40,6 +41,7 @@ import {
   IconTrash,
 } from '@tabler/icons-react';
 import type { InferGetServerSidePropsType } from 'next';
+import Head from 'next/head';
 import { useRouter } from 'next/router';
 import { useEffect, useMemo, useState } from 'react';
 import { getEdgeUrl } from '~/client-utils/cf-images-utils';
@@ -88,6 +90,7 @@ import { ReorderVersionsModal } from '~/components/Modals/ReorderVersionsModal';
 import { ToggleLockModel } from '~/components/Model/Actions/ToggleLockModel';
 import { ToggleLockModelComments } from '~/components/Model/Actions/ToggleLockModelComments';
 import { ToggleMinorModel } from '~/components/Model/Actions/ToggleMinorModel';
+import { ToggleModelPoi } from '~/components/Model/Actions/ToggleModelPoi';
 import { ToggleSfwOnlyModel } from '~/components/Model/Actions/ToggleSfwOnlyModel';
 import { HowToButton } from '~/components/Model/HowToUseModel/HowToUseModel';
 import { ModelUnpublishedAlert } from '~/components/Model/ModelUnpublishedAlert';
@@ -119,7 +122,6 @@ import {
   withComCard,
 } from '~/components/Model/ComCardPreview/com-card-preview';
 import {
-  modelVersionAccessInput,
   toModelVersionPermissionData,
   useModelVersionPermission,
 } from '~/components/Model/ModelVersions/model-version.utils';
@@ -145,22 +147,17 @@ import { useSsrDeferredShell } from '~/hooks/useSsrDeferredShell';
 import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsProvider';
 import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { TrackRecentModel } from '~/components/Model/Landing/TrackRecentModel';
 import { CAROUSEL_LIMIT } from '~/server/common/constants';
 import { ImageSort } from '~/server/common/enums';
 import type { ModelMeta } from '~/server/schema/model.schema';
 import { ReportEntity } from '~/shared/utils/report-helpers';
-import { hasEntityAccess } from '~/server/services/common.service';
-import { getDefaultModelVersion } from '~/server/services/model-version.service';
-import { getServerBrowsingLevel, getServerImageQueryFilters } from '~/server/utils/browsing-level';
 import { PAID_ACCESS_REFUND_WINDOW_DAYS } from '~/server/utils/early-access-helpers';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
-import { prefetchImageInfiniteForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
+import { resolveModelDetailPageData } from '~/server/page-data/model-detail';
+import { useShellPagePending } from '~/components/Shell/ShellBootstrapProvider';
 import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
-import {
-  forcedMinorModelBrowsingLevel,
-  getIsSafeBrowsingLevel,
-} from '~/shared/constants/browsingLevel.constants';
+import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { ModelModifier } from '~/shared/utils/prisma/enums';
 import {
   AppealCategory,
@@ -178,7 +175,6 @@ import {
   showWarningNotification,
 } from '~/utils/notifications';
 import { abbreviateNumber } from '~/utils/number-helpers';
-import { buildPassthroughQuery } from '~/utils/query-string-helpers';
 import {
   getDisplayName,
   getModelUrl,
@@ -187,289 +183,81 @@ import {
   splitUppercase,
 } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
-import { isNotFoundError, isPageId, nullIfNotFound } from '~/server/utils/ssr-not-found';
 
 import classes from './[[...slug]].module.scss';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { ModelDiscussion } from '~/components/Model/Discussion/ModelDiscussion';
 import { ModelVersionWrittenReviews } from '~/components/Model/ModelVersions/ModelVersionWrittenReviews';
 import { ModelGallery } from '~/components/Model/Gallery/ModelGallery';
-import { getBaseModelSeoName } from '~/shared/constants/basemodel.constants';
-import { AdBanner, AdSideTall } from '~/components/Ads/AdPlacements';
+import { getBaseModelSeoName } from '@civitai/shared/basemodel2';
+import { AdBanner } from '~/components/Ads/AdPlacements';
+import { AdRail } from '~/components/Ads/AdRail';
 import { Meta } from '~/components/Meta/Meta';
 import { ModeratorLookupMenuItem } from '~/components/Moderation/ModeratorLookupMenuItem';
 import { TrainingAuditMenuItem } from '~/components/Moderation/TrainingAuditMenuItem';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 
-// Keep in sync with $rail-activate in [[...slug]].module.scss.
-const RAIL_ACTIVATE_WIDTH = 1440;
-
-const NOT_FOUND = Symbol('model-not-found');
-/** This page's pattern (`ctx.pathname` in `_document`), the route label of its SSR metrics. */
-const MODEL_PAGE_ROUTE = '/models/[id]/[[...slug]]';
-
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
   useSession: true,
-  resolver: async ({ ssg, ctx, session, features }) => {
-    const params = (ctx.params ?? {}) as {
-      id: string;
-      slug: string[];
-    };
-    const query = ctx.query as {
-      modelVersionId: string;
-    };
-    const id = Number(params.id);
-    const modelVersionId = query.modelVersionId ? Number(query.modelVersionId) : undefined;
-    if (!isPageId(id)) return { notFound: true };
-    if (modelVersionId !== undefined && !isPageId(modelVersionId)) return { notFound: true };
-    const version = await getDefaultModelVersion({
-      modelId: id,
-      modelVersionId,
-      userId: session?.user?.id,
-      isModerator: session?.user?.isModerator,
-      // Only a missing model reads as "no version": a failed lookup must not become a 404.
-    }).catch(nullIfNotFound(ctx.res));
-    const modelVersionIdParsed = modelVersionId ?? version?.id;
-
-    if (!modelVersionIdParsed && !session?.user?.isModerator) {
-      return { notFound: true };
-    }
-
-    if (version?.model?.availability === Availability.Private) {
-      // We'll do a explicit check if we know it's a private model
-      if (!session?.user) {
-        return {
-          notFound: true,
-        };
-      }
-
-      const [access] = await hasEntityAccess({
-        entityIds: [version?.model.id],
-        entityType: 'Model',
-        userId: session.user.id,
-        isModerator: session.user.isModerator,
-      });
-
-      if (!access.hasAccess) {
-        return {
-          notFound: true,
-        };
-      }
-    }
-
-    if (version?.availability === Availability.Private) {
-      // We'll do a explicit check if we know it's a private model
-      if (!session?.user) {
-        return {
-          notFound: true,
-        };
-      }
-
-      const [access] = await hasEntityAccess({
-        entityIds: [version.id],
-        entityType: 'ModelVersion',
-        userId: session.user.id,
-        isModerator: session.user.isModerator,
-      });
-
-      if (!access.hasAccess) {
-        return {
-          notFound: true,
-        };
-      }
-    }
-
-    const isTraining = !!version?.trainingStatus;
-    const draft = version?.status === 'Draft';
-    const isOwner = version?.model.userId === session?.user?.id;
-    // TODO: Commenting cause @ally found it's ideal to be able to enter a models' page even if it's unpublished.
-    // if (isTraining && isOwner) {
-    //   // Start checking whether to redirect:
-    //   if (draft) {
-    //     return {
-    //       redirect: {
-    //         destination: `/models/${version.model.id}/model-versions/${version.id}/wizard?step=1`,
-    //         permanent: false,
-    //       },
-    //     };
-    //   }
-    // }
-
-    let gating: { contentNsfwLevel: number; nsfw?: boolean } | undefined;
-    let suppressAds = false;
-    // `deferredSsr` (the `ssrSignedInSkipPrefetch` trial): the content renders as a loading shell
-    // on the server and on the hydrating render, and fills in once the client has mounted.
-    const pageResult = (deferredSsr: boolean) => ({
-      props: { id, initialMobile: isMobileUserAgent(ctx.req.headers['user-agent']), deferredSsr },
-      gating,
-      suppressAds,
-    });
-
-    if (ssg) {
-      // Fetch the model first so we can short-circuit on slug mismatch before
-      // doing any other prefetch work. Stale links from search results /
-      // bookmarks land here often; bailing early saves ~5 DB roundtrips.
-      const fetched = await ssg.model.getById
-        .fetch({ id, excludeTrainingData: true })
-        .catch((error) => (isNotFoundError(error) ? NOT_FOUND : null));
-      // `getById` is viewer-scoped, so this is a 404 for exactly the viewers it refuses; any
-      // other failure still renders and lets the client retry.
-      if (fetched === NOT_FOUND) return { notFound: true };
-      const model = fetched;
-
-      if (model) {
-        gating = {
-          contentNsfwLevel: model.nsfwLevel,
-          // A complete .com face is what civitai.com shows; it is not the mature listing.
-          nsfw: model.nsfw && !model.hasSfwFace,
-        };
-        suppressAds = model.status !== ModelStatus.Published;
-      }
-
-      // Redirect to canonical slug URL if slug is missing or incorrect
-      if (model) {
-        const correctSlug = slugit(model.name);
-        const currentSlug = params.slug?.join('/');
-        if (correctSlug && currentSlug !== correctSlug) {
-          const queryString = buildPassthroughQuery(ctx.query);
-          // 308 only for bare-id → slug canonical mapping with no query string.
-          // Some browsers cache 308 by path alone and drop the query on
-          // subsequent hits, which strands deep-link params (highlight=,
-          // commentParentType=, etc.). 307 anywhere a query is involved or the
-          // slug differs — request-specific, should not be cached.
-          const permanent = !currentSlug && !queryString;
-          return {
-            redirect: {
-              destination: `/models/${id}/${correctSlug}${queryString}`,
-              permanent,
-            },
-          };
-        }
-      }
-
-      // Every 404, access and redirect decision above is made in both arms of the trial. `skip`
-      // keeps `model.getById` — those decisions, the ad gating and the page's `<head>` read it,
-      // and its dehydrated copy saves the client a refetch — and `hiddenPreferences.getHidden`,
-      // whose blocked-users list the page reads to render NotFound for a creator the viewer
-      // blocked, so that page is decided on the server in both arms rather than flashing the
-      // blocked creator's model after mount. Everything else renders as a loading shell that the
-      // client fills with its own queries after hydration.
-      if (
-        resolveSsrPrefetchCohort({ ctx, session, features, route: MODEL_PAGE_ROUTE }) === 'skip'
-      ) {
-        await ssg.hiddenPreferences.getHidden.prefetch();
-        return pageResult(true);
-      }
-
-      // No redirect — fire the remaining prefetches in parallel. They have no
-      // mutual dependencies, so SSR latency drops from sum(latencies) to
-      // max(latency).
-      await Promise.all(
-        [
-          ssg.hiddenPreferences.getHidden.prefetch(),
-          modelVersionIdParsed
-            ? ssg.common.getEntityAccess.prefetch(
-                modelVersionAccessInput(modelVersionIdParsed as number)
-              )
-            : null,
-          ssg.model.getCollectionShowcase.prefetch({ id }),
-          // Creator-card CLS fix: SSR-prefetch user.getCreator (the SmartCreatorCard
-          // query, keyed by `{ id }`) so it hydrates with the real creator — stats,
-          // rank, links, badges — instead of rendering the zeroed fallback and
-          // growing once the client fetch lands. Simple key, no middleware to
-          // mismatch; fail-soft on miss.
-          // Kept under `modelPageDeferBelowFold` too: there the card renders client-side only
-          // (see ModelVersionDetails), and this prefetch lets it mount from the dehydrated
-          // cache with the real creator, so the page shifts once (placeholder → card) rather
-          // than twice (placeholder → zeroed fallback → card).
-          model?.user?.id
-            ? ssg.user.getCreator.prefetch({ id: model.user.id }).catch(() => null)
-            : null,
-          session ? ssg.user.getEngagedModelVersions.prefetch({ id }) : null,
-          session ? ssg.resourceReview.getUserResourceReview.prefetch({ modelId: id }) : null,
-          // App Blocks CLS fix: SSR-prefetch the slot's listForModel query so
-          // the client `useBlockSlot` useQuery hydrates with isLoading already
-          // false on first render — the slot reserves the right height from
-          // real data instead of flashing 0px → full frame (layout shift).
-          // The input MUST match useBlockSlot's exactly (slotId, modelId,
-          // modelType, modelNsfwLevel) or the React Query cache keys won't
-          // line up and hydration won't apply. Cheap: the blocks router gates
-          // on the model-slot flags (`canMountModelSlot`) and returns [] when dark, and listForModel
-          // itself is the 60s-cached, indexed path. Fail-soft — a prefetch
-          // miss just falls back to the (now reserved-height) loading path.
-          model
-            ? ssg.blocks.listForModel
-                .prefetch({
-                  slotId: 'model.sidebar_top',
-                  modelId: id,
-                  modelType: model.type,
-                  modelNsfwLevel: model.nsfwLevel ?? undefined,
-                })
-                .catch(() => null)
-            : null,
-          // Carousel CLS fix: SSR-prefetch the images query the ModelCarousel runs
-          // client-side, so it hydrates with isLoading already false — the carousel
-          // reserves the right height from real image dimensions instead of a fixed
-          // 600px placeholder that rarely matches (layout shift). The input MUST
-          // match useQueryImages exactly — browsingLevel and the addon-derived
-          // excludedTagIds/disablePoi/disableMinor all key the query — or the React
-          // Query key won't line up and the client refetches. Fail-soft on any miss.
-          // A taken-down model's images are withheld; its owner's carousel fetches them client-side.
-          model && modelVersionIdParsed && !isModelWithheld(model)
-            ? (async () => {
-                // Mirror ModelCarousel: a minor model forces its carousel to SFW for
-                // non-moderators, so SSR must resolve at that same forced level. Using
-                // the viewer's own level here would key on a different disableMinor
-                // (and browsingLevel) than the client, orphaning the prefetch on
-                // exactly the models this matters for.
-                const forceMinorLevel = !!model.minor && !session?.user?.isModerator;
-                const browsingLevel = forceMinorLevel
-                  ? forcedMinorModelBrowsingLevel(!!session?.user)
-                  : getServerBrowsingLevel({
-                      canViewNsfw: features?.canViewNsfw ?? false,
-                      user: session?.user,
-                    });
-                const filters = await getServerImageQueryFilters(browsingLevel, {
-                  isModerator: session?.user?.isModerator,
-                });
-                if (!filters) return null;
-                // Node's resolver, or the same query answered by feed-go behind
-                // `feed-go-ssr-prefetch-infinite` (default off: exactly `prefetchInfinite`).
-                return prefetchImageInfiniteForSsr({
-                  ssg,
-                  req: ctx.req,
-                  session,
-                  input: {
-                    modelVersionId: modelVersionIdParsed as number,
-                    prioritizedUserIds: [model.user.id],
-                    period: 'AllTime',
-                    sort: ImageSort.MostReactions,
-                    limit: CAROUSEL_LIMIT,
-                    pending: true,
-                    include: [],
-                    withMeta: false,
-                    ...filters,
-                  },
-                }).catch(() => null);
-              })()
-            : null,
-        ].filter(Boolean)
-      );
-    }
-
-    return pageResult(false);
-  },
+  resolver: async ({ ssg, ctx, session, features }) =>
+    resolveModelDetailPageData({ ssg, ctx, session, features }),
+  // A request `_app` renders as the route's static shell; see `~/server/shell/shell-mode`.
+  shell: 'models',
 });
 
 const DELETE_MODEL_DIALOG_ID = 'delete-model';
 const REPUBLISH_MODEL_DIALOG_ID = 'republish-model';
 
-export default function ModelDetailsV2({
+type ModelDetailsPageProps = InferGetServerSidePropsType<typeof getServerSideProps>;
+
+/**
+ * The route's page. Anywhere but a static shell boot it is exactly `ModelDetailsV2` with the
+ * server's props (`model-page-defer-below-fold.test.ts` pins the HTML identical).
+ *
+ * A static shell (`~/server/shell/shell-mode`, `shellModels`, dark) is one HTML for every viewer
+ * and URL, rendered with no page props: it shows `ModelDetailShellSkeleton` — on the server and in
+ * the hydrating render — until the page data is adopted and the route query is restored from
+ * `location`, then renders the page from the URL's id. Bots and signed-out viewers never get it.
+ */
+export default function ModelDetailsRoutePage(props: ModelDetailsPageProps) {
+  const shellPending = useShellPagePending();
+  const router = useRouter();
+  if (shellPending) return <ModelDetailShellSkeleton />;
+  // Every server render and `/_next/data` answer carries the id; only a shell boot lacks it.
+  if (props.id !== undefined) return <ModelDetailsV2 {...props} />;
+  return (
+    <ModelDetailsV2
+      id={Number(router.query.id)}
+      initialMobile={typeof navigator !== 'undefined' && isMobileUserAgent(navigator.userAgent)}
+      deferredSsr={false}
+    />
+  );
+}
+
+/**
+ * The shell's page body: the loader the signed-in `skip` arm already renders in place of the
+ * content, under a `noindex` head (the real head renders once the page data is in).
+ */
+export function ModelDetailShellSkeleton() {
+  return (
+    <>
+      <Head>
+        <meta name="robots" content="noindex,nofollow" key="shell-robots" />
+      </Head>
+      <div data-testid="model-detail-shell-skeleton" aria-busy="true">
+        <PageLoader />
+      </div>
+    </>
+  );
+}
+
+export function ModelDetailsV2({
   id,
   initialMobile,
   deferredSsr,
-}: InferGetServerSidePropsType<typeof getServerSideProps>) {
+  shellHero,
+}: ModelDetailsPageProps & { shellHero?: boolean }) {
   const currentUser = useCurrentUser();
 
   const router = useRouter();
@@ -482,7 +270,6 @@ export default function ModelDetailsV2({
   const { activeTour, running, runTour } = useTourContext();
 
   const [opened, { toggle }] = useDisclosure();
-  const canShowRail = useMediaQuery(`(min-width: ${RAIL_ACTIVATE_WIDTH}px)`, false);
   const allowAds = useBrowsingSettings((x) => x.allowAds);
 
   const { blockedUsers } = useHiddenPreferencesData();
@@ -829,10 +616,20 @@ export default function ModelDetailsV2({
   const basicView = view === 'basic' && isModerator;
   const canLoadBelowTheFold = isClient && !loadingModel && !loadingImages && !basicView;
 
-  // Pin the resolved version into the url so shares/refreshes land on what's displayed.
+  // A URL with no slug segment (`/models/<id>`, which `modelBareUrlInPlace` renders in place
+  // rather than redirecting). Only when the model's name has a slug: otherwise the URL below is
+  // the bare path again, and replacing it would repeat on every route change.
+  const rawSlug = router.query.slug;
+  const missingSlug =
+    !(Array.isArray(rawSlug) ? rawSlug.length : rawSlug) && !!slugit(storedModel?.name ?? '');
+
+  // Pin the resolved version (and, from a bare-id URL, the slug) into the url so shares,
+  // refreshes and page views land on what's displayed, under one URL. Shallow: the route is the
+  // same, so getServerSideProps does not run again.
   // One-way (state never drives this back): the url already decides the selection.
   useEffect(() => {
-    if (loadingModel || !selectedVersion || selectedVersion.id === modelVersionId) return;
+    if (loadingModel || !selectedVersion) return;
+    if (selectedVersion.id === modelVersionId && !missingSlug) return;
     router.replace(
       getModelUrl({
         modelId: id,
@@ -842,7 +639,7 @@ export default function ModelDetailsV2({
       undefined,
       { shallow: true }
     );
-  }, [id, storedModel?.name, selectedVersion, modelVersionId, loadingModel, router]);
+  }, [id, storedModel?.name, selectedVersion, modelVersionId, loadingModel, missingSlug, router]);
 
   useEffect(() => {
     if (!canLoadBelowTheFold) return;
@@ -968,7 +765,6 @@ export default function ModelDetailsV2({
         versionName: selectedVersion?.name,
         ecosystemName: selectedEcosystemName,
         typeName: getDisplayName(model.type),
-        neutral: model.servedFace === 'neutral',
       }),
       description: buildModelMetaDescription({
         name: model.name,
@@ -986,7 +782,6 @@ export default function ModelDetailsV2({
               versionName: selectedVersion?.name,
               ecosystemName: selectedEcosystemName,
               typeName: getDisplayName(model.type),
-              neutral: model.linkPreview.face === 'neutral',
             }),
             description: buildModelMetaDescription({
               name: model.linkPreview.name,
@@ -1022,7 +817,9 @@ export default function ModelDetailsV2({
   // gate and `<head>` with a loader in place of the content. The hydrating render must
   // match it, so it waits for the client mount too; the content then renders as it does after a
   // client-side navigation, with the queries the server skipped loading in place.
-  if (deferredShell) {
+  // shellHero: the carousel's image list is prefetched, so the shell renders it instead of a
+  // loader.
+  if (deferredShell && !shellHero) {
     return (
       <Gated {...gatedProps}>
         <PageLoader />
@@ -1034,9 +831,8 @@ export default function ModelDetailsV2({
     <Gated {...gatedProps}>
       <ComCardPreviewScope previewing={previewingComCard}>
         <TrackView entityId={model.id} entityType="Model" type="ModelView" />
-        <div
-          className={showRail ? `${classes.mainRegion} ${classes.withRail}` : classes.mainRegion}
-        >
+        <TrackRecentModel modelId={model.id} />
+        <AdRail show={showRail} className={classes.mainRegion}>
           <Container size="xl" px={0} className={classes.contentCol} data-tour="model:start">
             <PageStack ds={ds} gap="xl">
               <PageStack ds={ds} gap="xs">
@@ -1446,9 +1242,20 @@ export default function ModelDetailsV2({
                                       </Menu.Item>
                                     )}
                                   </ToggleMinorModel>
-                                  {/* Minor already forces (and locks) sfwOnly, so the toggle would
-                                    only ever offer an "Unset" the server refuses. */}
-                                  {!model.minor && (
+                                  <ToggleModelPoi modelId={model.id} poi={model.poi}>
+                                    {({ onClick }) => (
+                                      <Menu.Item
+                                        leftSection={<IconUserScan size={14} stroke={1.5} />}
+                                        onClick={onClick}
+                                      >
+                                        {model.poi ? 'Unset as POI' : 'Set as POI'}
+                                      </Menu.Item>
+                                    )}
+                                  </ToggleModelPoi>
+                                  {/* Minor and POI force (and lock) sfwOnly. The server refuses the unset
+                                    only for minor; for POI it would succeed and drop the POI's
+                                    nsfw/sfwOnly locks. */}
+                                  {!model.minor && !model.poi && (
                                     <ToggleSfwOnlyModel modelId={model.id} sfwOnly={model.sfwOnly}>
                                       {({ onClick }) => (
                                         <Menu.Item
@@ -1709,6 +1516,7 @@ export default function ModelDetailsV2({
                   image={image}
                   onFavoriteClick={handleToggleFavorite}
                   initialMobile={initialMobile}
+                  shell={deferredShell}
                 />
               )}
             </PageStack>
@@ -1716,8 +1524,7 @@ export default function ModelDetailsV2({
               <ReorderVersionsModal modelId={model.id} opened={opened} onClose={toggle} />
             ) : null}
           </Container>
-          {showRail && <div className={classes.rail}>{canShowRail && <AdSideTall />}</div>}
-        </div>
+        </AdRail>
         {canLoadBelowTheFold && (
           <div className="flex flex-col gap-8">
             {/* A sponsored card can run on a page with no suggestions of its own. */}

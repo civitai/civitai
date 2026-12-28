@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as FliptClient from '~/server/flipt/client';
 
 /**
  * `blocks.persistGenerationSource` — the server half of `PERSIST_GENERATION_SOURCE`. These cases
@@ -99,7 +100,21 @@ vi.mock('~/server/middleware.trpc', async () => {
   };
 });
 
+const brake = vi.hoisted(() => vi.fn(async (): Promise<boolean | null> => true));
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const orig = await importOriginal<typeof FliptClient>();
+  return {
+    ...orig,
+    readFliptBoolean: ((flag, ...rest) =>
+      flag === orig.FLIPT_FEATURE_FLAGS.APP_BLOCKS_IMPERSONATION
+        ? brake()
+        : orig.readFliptBoolean(flag, ...rest)) as typeof orig.readFliptBoolean,
+  };
+});
+
 import promClient from 'prom-client';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { envMock } from '~/__tests__/mocks/env.mock';
 import { blocksRouter } from '../blocks.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
@@ -188,6 +203,50 @@ describe('blocks.persistGenerationSource', () => {
       workflowId: 'wf_1',
       imageIndex: 3,
     });
+  });
+
+  it('the delegate route hands the service the token’s delegate client; a page token none', async () => {
+    const { persistGenerationSourceForToken } = await import('~/server/routers/blocks.router');
+    await persistGenerationSourceForToken(
+      claims({ mintOrigin: 'delegate', delegateClientId: 'oc_agent' }) as never,
+      VIEWER_ID,
+      { workflowId: 'wf_1', imageIndex: 0 }
+    );
+    expect(mockPersistSource.mock.calls.at(-1)![0]).toMatchObject({
+      delegateClientId: 'oc_agent',
+      userId: VIEWER_ID,
+      appBlockId: 'apb_alpha',
+    });
+    // Control: a page token's claims carry a delegate client field only by mistake; none is passed.
+    await persistGenerationSourceForToken(
+      claims({ mintOrigin: 'page', delegateClientId: 'oc_agent' }) as never,
+      VIEWER_ID,
+      { workflowId: 'wf_1', imageIndex: 0 }
+    );
+    expect(mockPersistSource.mock.calls.at(-1)![0].delegateClientId).toBeUndefined();
+  });
+
+  it('the REST handler with its live deps reaches the service with the delegate client', async () => {
+    const { handlePersistGenerationSource } = await import(
+      '~/server/services/blocks/generation-source-persist.handler'
+    );
+    const json = vi.fn();
+    const res = { status: vi.fn(() => ({ json })), setHeader: vi.fn() };
+    await handlePersistGenerationSource(
+      {
+        method: 'POST',
+        body: { workflowId: 'wf_1', imageIndex: 0 },
+        blockClaims: claims({
+          mintOrigin: 'delegate',
+          delegateClientId: 'oc_agent',
+          sub: `user:${VIEWER_ID}`,
+        }),
+      } as never,
+      res as never
+    );
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(json).toHaveBeenCalledWith(RESULT);
+    expect(mockPersistSource.mock.calls.at(-1)![0]).toMatchObject({ delegateClientId: 'oc_agent' });
   });
 
   it('never takes the app or viewer from the request body', async () => {
@@ -326,5 +385,59 @@ describe('persistGenerationSource refusals are counted per app', () => {
     const before = await refusals('in-flight');
     await call();
     expect((await refusals('in-flight')) - before).toBe(0);
+  });
+});
+
+describe('a staff act-as token, re-checked at use', () => {
+  const MOD = 5;
+  const staff = (over: Record<string, unknown> = {}) =>
+    claims({
+      impersonatedBy: MOD,
+      staffActAs: true,
+      impExp: Date.now() + 600_000,
+      impId: 'imp-1',
+      ...over,
+    });
+  const REFUSED = { code: 'FORBIDDEN', message: expect.stringContaining('staff_act_as_cap') };
+
+  beforeEach(() => {
+    envMock.set({ STAFF_ACT_AS_MODERATORS: [MOD], STAFF_ACT_AS_ACCOUNTS: [VIEWER_ID] });
+    brake.mockResolvedValue(true);
+    dbMock.dbWrite.appBlock.findUnique.mockResolvedValue({ app: { userId: VIEWER_ID } } as never);
+    mockAuthorizeBlockBridgeToken.mockResolvedValue(staff());
+  });
+  afterEach(() => envMock.reset());
+
+  it('control: an allowlisted pair, the brake on and the account’s own app saves', async () => {
+    await expect(call()).resolves.toEqual(RESULT);
+  });
+
+  it.each([
+    ['the brake turned off', () => brake.mockResolvedValue(false)],
+    ['the pair taken off the list', () => envMock.set({ STAFF_ACT_AS_MODERATORS: [] })],
+    [
+      'the app no longer the account’s',
+      () => dbMock.dbWrite.appBlock.findUnique.mockResolvedValue({ app: { userId: 999 } } as never),
+    ],
+    [
+      'an impersonated token that is not staff act-as',
+      () => mockAuthorizeBlockBridgeToken.mockResolvedValue(staff({ staffActAs: undefined })),
+    ],
+  ])('%s: refused, nothing saved', async (_n, arrange) => {
+    arrange();
+    await expect(call()).rejects.toMatchObject(REFUSED);
+    expect(mockPersistSource).not.toHaveBeenCalled();
+  });
+
+  it('the delegate REST route shares the re-check', async () => {
+    brake.mockResolvedValue(false);
+    const { persistGenerationSourceForToken } = await import('~/server/routers/blocks.router');
+    await expect(
+      persistGenerationSourceForToken(staff() as never, VIEWER_ID, {
+        workflowId: 'wf_1',
+        imageIndex: 0,
+      })
+    ).rejects.toMatchObject(REFUSED);
+    expect(mockPersistSource).not.toHaveBeenCalled();
   });
 });

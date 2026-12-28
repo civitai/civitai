@@ -3,6 +3,7 @@ import { createNotificationProcessor } from '~/server/notifications/base.notific
 import { EntityType } from '~/shared/utils/prisma/enums';
 import type { OrphanedAppealOutcome } from '~/shared/utils/appeal';
 import { LOCK_REVIEW_KIND, lockReviewRulingMessage } from '@civitai/shared/lock-review';
+import { APPEAL_KEPT_FOR_REVIEW_NOTE } from '@civitai/shared/rule-hold-review';
 import {
   isSiteAppealCategory,
   siteAppealDecisionText,
@@ -119,7 +120,7 @@ export const reportNotifications = createNotificationProcessor({
           details.entityType
         } has been ${details.status.toLowerCase()}${
           details.resolvedMessage ? `: ${details.resolvedMessage}.` : '.'
-        }`,
+        }${details.keptForReview ? ` ${APPEAL_KEPT_FOR_REVIEW_NOTE}` : ''}`,
         url: details.url ?? `${entityUrlMap[details.entityType as EntityType]}/${details.entityId}`,
       };
     },

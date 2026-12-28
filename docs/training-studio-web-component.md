@@ -267,3 +267,11 @@ and the CORS verification land.
 The main-app Docker image builds the Studio element from the same commit and serves it at
 `/training-studio/element/`. When `IS_PREVIEW=true`, the embedded page loads these local assets.
 Production uses `NEXT_PUBLIC_TRAINING_STUDIO_URL`; local development uses the Studio dev server.
+
+Only the element comes from the PR. The calls the embed forwards (`STUDIO_FORWARD_ROUTES`: Start,
+continuations, edits, licences) still go to the Studio server at `NEXT_PUBLIC_TRAINING_STUDIO_URL`,
+which runs the deployed Studio's code, not the PR's. A preview therefore can't test a change to the
+Studio server (`apps/training-studio/src/routes/api/`, `src/lib/server/`, `train-core.ts`), such as
+a new trainable model: Start reaches a server that doesn't have the change. Test those with a local
+Studio instead. A failed forward is logged to Axiom as `training-studio-forward-failed`, with the
+Studio's status in `payload.upstreamStatus` when this app wrote the 502 itself.

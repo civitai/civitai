@@ -8,6 +8,11 @@ import type * as ModelVersionService from '~/server/services/model-version.servi
  * same React Query key as the client's `useModelVersionPermission` query. The key is built from the
  * RAW input, so `entityId: 5` and `entityId: [5]` are different cache entries even though the
  * procedure's schema accepts both.
+ *
+ * Both that prefetch and `model.getCollectionShowcase`'s run only when the page can read the
+ * answer: entity access for a version behind a live paid-access gate (the permission hook reads it
+ * nowhere else), the showcase for a model that names a showcase collection (the procedure answers
+ * null otherwise, and the accordion needs the id).
  */
 
 type Resolver = (ctx: unknown) => Promise<{ redirect?: unknown; notFound?: boolean }>;
@@ -39,12 +44,25 @@ const SLUG = 'lantern-glow';
 const entityAccessKey = (input: unknown) =>
   hashKey([['common', 'getEntityAccess'], { input, type: 'query' }]);
 
-const runSsr = async (query: Record<string, string> = {}) => {
+const LIVE_GATE = { endsAt: null, timeframeDays: null };
+const EXPIRED_GATE = { endsAt: new Date('2020-01-01T00:00:00.000Z'), timeframeDays: 7 };
+const OPEN_GATE = { endsAt: new Date('2999-01-01T00:00:00.000Z'), timeframeDays: 7 };
+
+type Gate = typeof LIVE_GATE | typeof EXPIRED_GATE | null;
+
+const runSsr = async (
+  query: Record<string, string> = {},
+  {
+    paidAccess = { [VERSION_ID]: LIVE_GATE } as Record<number, Gate>,
+    meta = { showcaseCollectionId: 5501 } as Record<string, unknown> | null,
+  } = {}
+) => {
   if (!captured.resolver) throw new Error('resolver was never captured');
   getDefaultModelVersionMock.mockResolvedValue({ id: VERSION_ID, model: { id: MODEL_ID } });
 
   const prefetch = () => vi.fn(async () => undefined);
   const entityAccessPrefetch = prefetch();
+  const showcasePrefetch = prefetch();
   const ssg = {
     model: {
       getById: {
@@ -56,9 +74,14 @@ const runSsr = async (query: Record<string, string> = {}) => {
           status: 'Published',
           type: 'LORA',
           user: { id: 31 },
+          meta,
+          modelVersions: Object.entries(paidAccess).map(([versionId, gate]) => ({
+            id: Number(versionId),
+            paidAccess: gate,
+          })),
         })),
       },
-      getCollectionShowcase: { prefetch: prefetch() },
+      getCollectionShowcase: { prefetch: showcasePrefetch },
     },
     hiddenPreferences: { getHidden: { prefetch: prefetch() } },
     common: { getEntityAccess: { prefetch: entityAccessPrefetch } },
@@ -77,7 +100,7 @@ const runSsr = async (query: Record<string, string> = {}) => {
     session: null,
     features: {},
   });
-  return { result, entityAccessPrefetch };
+  return { result, entityAccessPrefetch, showcasePrefetch };
 };
 
 describe('model page getEntityAccess prefetch', () => {
@@ -96,15 +119,52 @@ describe('model page getEntityAccess prefetch', () => {
 
   it('uses the requested version when the URL names one', async () => {
     const requested = 7713;
-    const { entityAccessPrefetch } = await runSsr({ modelVersionId: String(requested) });
+    const { entityAccessPrefetch } = await runSsr(
+      { modelVersionId: String(requested) },
+      { paidAccess: { [VERSION_ID]: null, [requested]: LIVE_GATE } }
+    );
 
     const [prefetchInput] = entityAccessPrefetch.mock.calls[0] as unknown as [unknown];
     expect(prefetchInput).toEqual({ entityId: [requested], entityType: 'ModelVersion' });
+  });
+
+  it('prefetches behind a timed gate whose window is still open', async () => {
+    const { entityAccessPrefetch } = await runSsr({}, { paidAccess: { [VERSION_ID]: OPEN_GATE } });
+
+    expect(entityAccessPrefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips it for a version with no gate, or a timed gate that has ended', async () => {
+    // No gate on the version the page opens; another version's live gate must not count.
+    const ungated = await runSsr({}, { paidAccess: { [VERSION_ID]: null, 7713: LIVE_GATE } });
+    expect(ungated.result.redirect).toBeUndefined();
+    expect(ungated.entityAccessPrefetch).not.toHaveBeenCalled();
+
+    const ended = await runSsr({}, { paidAccess: { [VERSION_ID]: EXPIRED_GATE } });
+    expect(ended.entityAccessPrefetch).not.toHaveBeenCalled();
   });
 
   it('control: a scalar entityId keys a different cache entry than the array form', () => {
     expect(entityAccessKey({ entityId: VERSION_ID, entityType: 'ModelVersion' })).not.toBe(
       entityAccessKey({ entityId: [VERSION_ID], entityType: 'ModelVersion' })
     );
+  });
+});
+
+describe('model page getCollectionShowcase prefetch', () => {
+  it('prefetches the showcase of a model that names one', async () => {
+    const { showcasePrefetch } = await runSsr();
+
+    expect(showcasePrefetch).toHaveBeenCalledTimes(1);
+    expect(showcasePrefetch.mock.calls[0]).toEqual([{ id: MODEL_ID }]);
+  });
+
+  it('skips it for a model without a showcase collection', async () => {
+    const empty = await runSsr({}, { meta: {} });
+    expect(empty.result.redirect).toBeUndefined();
+    expect(empty.showcasePrefetch).not.toHaveBeenCalled();
+
+    const none = await runSsr({}, { meta: null });
+    expect(none.showcasePrefetch).not.toHaveBeenCalled();
   });
 });

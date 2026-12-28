@@ -160,3 +160,40 @@ func TestForViewer(t *testing.T) {
 		t.Errorf("OnlySelectable(100) = %d, want 4", got)
 	}
 }
+
+func TestResolveStrictest(t *testing.T) {
+	// A rule that only some subset of the levels triggers still applies: at PG|X the "none of X/XXX"
+	// entry is off for the whole set but on for PG alone, and the "all of PG/R" entry is on only for
+	// subsets holding both bits, which PG|X never has.
+	addons := []Addon{
+		{Type: "none", NsfwLevels: []int{X, XXX}, DisableMinor: ptr(true), ExcludedTagIDs: []int{1}},
+		{Type: "some", NsfwLevels: []int{PG, X}, ExcludedTagIDs: []int{1, 2}},
+		{Type: "all", NsfwLevels: []int{PG, R}, DisablePoi: ptr(true), ExcludedTagIDs: []int{3}},
+	}
+	if whole := ResolveAddons(addons, PG|X, false, ""); whole.DisableMinor {
+		t.Fatalf("control: the whole set resolves %+v, want disableMinor off", whole)
+	}
+	r := ResolveStrictest(addons, PG|X)
+	if !r.DisableMinor || r.DisablePoi {
+		t.Fatalf("PG|X: poi=%v minor=%v, want false,true", r.DisablePoi, r.DisableMinor)
+	}
+	if !reflect.DeepEqual(r.ExcludedTagIDs, []int{1, 2}) { // each tag once, in first-seen order
+		t.Fatalf("PG|X excluded = %v, want [1 2]", r.ExcludedTagIDs)
+	}
+	if r := ResolveStrictest(addons, PG|R); !r.DisablePoi || !reflect.DeepEqual(r.ExcludedTagIDs, []int{1, 2, 3}) {
+		t.Fatalf("PG|R: got %+v", r)
+	}
+
+	// The default addons: no SFW level turns the minor exclusion on, every R/X/XXX level does.
+	if r := ResolveStrictest(DefaultAddons, PG|PG13); r.DisableMinor || !r.DisablePoi {
+		t.Fatalf("SFW defaults: poi=%v minor=%v, want true,false", r.DisablePoi, r.DisableMinor)
+	}
+	if r := ResolveStrictest(DefaultAddons, PG|R); !r.DisableMinor {
+		t.Fatal("PG|R defaults must disable minor")
+	}
+
+	// No levels: nothing to resolve.
+	if r := ResolveStrictest(DefaultAddons, 0); r.DisablePoi || r.DisableMinor || len(r.ExcludedTagIDs) != 0 {
+		t.Fatalf("levels 0 resolved %+v", r)
+	}
+}

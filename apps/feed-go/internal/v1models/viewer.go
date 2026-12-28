@@ -35,6 +35,10 @@ type ListViewer struct {
 	Username string
 	// FilePreferences is the merged file preferences (FilePreferences); nil for the defaults.
 	FilePreferences map[string]string
+	// NoOwnerView is set for a scoped key's own list (the route's `ownerView` false,
+	// isSessionOrFullUserKey): the user lists as the viewer, but not as the owner of their POI and
+	// taken-down models, nor of their minor-flagged ones (getModelsRaw's moderationOwnerId).
+	NoOwnerView bool
 }
 
 // FilePreferences is runModelSearch's `{ ...defaultFilePreferences.metadata, ...user?.filePreferences }`
