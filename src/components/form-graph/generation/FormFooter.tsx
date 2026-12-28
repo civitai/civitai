@@ -242,7 +242,7 @@ function PriorityAlertSpace({
   const {
     data: { accounts },
     isLoading: isBuzzLoading,
-  } = useQueryBuzz(availableTypes);
+  } = useQueryBuzz(availableTypes, { spend: true });
   const totalCost = whatIfData?.cost?.total ?? 0;
   const selectedIds = useSelectedResourceIds(store);
   const featureFlags = useFeatureFlags();
@@ -497,7 +497,7 @@ export function SubmitButton({
   const {
     data: { accounts },
     isLoading: isBuzzLoading,
-  } = useQueryBuzz([selectedType]);
+  } = useQueryBuzz([selectedType], { spend: true });
   const balance = accounts.find((a) => a.type === selectedType)?.balance ?? 0;
   const insufficientBuzz = !isBuzzLoading && totalCost > 0 && balance < totalCost;
   const canGenerate = useGenerationContext((state) => state.canGenerate);

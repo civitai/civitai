@@ -123,6 +123,10 @@ const featureFlags = createFeatureFlags({
   // Off: the minor-flag review button stays hidden past the free daily requests. `[]` = DARK, fails
   // CLOSED when absent or Flipt is down.
   paidMinorReviewRequests: { availability: [], fliptKey: 'paid-minor-review-requests' },
+  // A new page load or tab reuses the viewer's last Buzz balance (localStorage, keyed by user id) for
+  // up to 2 minutes instead of calling `buzz.getBuzzAccount`; signal reconnects and spends still
+  // refetch (`~/components/Buzz/buzz-balance-reuse`). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  buzzBalanceReuse: { availability: [], fliptKey: 'buzz-balance-reuse' },
   // Sends `homeBlock.getHomeBlock` (signed in) to `/api/trpc-go`, as `feedGoTransport` does for the
   // gallery feed; its own flag, so it can be turned on or killed alone. Enable only once the edge
   // routes `/api/trpc-go/homeBlock.getHomeBlock`. `[]` = DARK, fails CLOSED when absent or Flipt is down.
@@ -239,6 +243,20 @@ const featureFlags = createFeatureFlags({
   feedGoTransportAuctions: {
     availability: [],
     fliptKey: 'feed-go-transport-auctions',
+  },
+  // `announcement.getFollowedAnnouncements` (the bell's creator feed, signed in) and
+  // `image.getContestCollectionDetails` (an image's contest entries, signed in) to `/api/trpc-go`, each
+  // behind its own flag; the Go service answers only their empty case and hands the rest back. Enable
+  // one only once the edge routes its exact `/api/trpc-go/<procedure>` path to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS / FEED_GO_SERVE_CONTEST_DETAILS). `[]` =
+  // DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportFollowedAnnouncements: {
+    availability: [],
+    fliptKey: 'feed-go-transport-followed-announcements',
+  },
+  feedGoTransportContestDetails: {
+    availability: [],
+    fliptKey: 'feed-go-transport-contest-details',
   },
   // Sends `model.getAssociatedResourcesCardData` (a model page's Suggested Resources, signed in) to
   // `/api/trpc-go`, as the flags above do; its own flag. Enable only once (1) the edge routes

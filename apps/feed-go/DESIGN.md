@@ -10112,7 +10112,10 @@ The sticker art behind every sticker overlay and the sticker picker: the second 
 `packed:caches:cosmetics2:<id>`, ttl a day, an L1 while `COSMETICS_L1` is on), then the entries whose
 `type` is `Sticker`, in ascending id order (the result's integer keys), mapped to `{ id, name, slug, url,
 animated, anchor: parseStickerAnchor(data), contentScale: parseStickerContentScale(data) }` and kept when
-`slug` and `url` are truthy. No edgeCacheIt: createContext's policy (private for a session).
+`slug` and `url` are truthy. It carries `edgeCacheIt` (an hour) and is in
+`SHARED_EDGE_CACHE_PROCEDURES`, so a signed-in browser sends it unmarked and Node's signed-in answer is
+public; this port still answers a session with createContext's private policy (a known divergence that
+only narrows caching).
 
 Served (`internal/stickercosmetics`, `computeStickerCosmetics`): an unbatched GET or a batch call, from a
 signed-in session that is not banned or an API key's user (a moderator gets the same answer), when the
@@ -10347,6 +10350,8 @@ route is added here.
 
 ### 43.4 Not ported (the candidates read for this batch)
 
+(§44 ports the empty answer of the first and third below, and hands every other request back.)
+
 - `announcement.getFollowedAnnouncements`: narrowed through a per-process frozen memo of the live authors
   (behind a Flipt switch), so a Node pod's answer depends on its memo's age; plus the author identity
   hydration and the per-request cover levels.
@@ -10378,3 +10383,94 @@ fixture marked `handBack` takes the path feed-go hands back (a post with collabo
 stale or missing entry is refetched from the primary). `signedinreads_golden_test.go` holds the Go routes
 to the same fixtures. Known divergence: none in what is served; Node's lock-holder race (a stale entry
 served while another caller refreshes) is answered by the app, since every stale entry is handed back.
+
+## 44. Empty answers: `announcement.getFollowedAnnouncements` and `image.getContestCollectionDetails` (tRPC; served only behind `FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS` and `FEED_GO_SERVE_CONTEST_DETAILS`, each default off)
+
+Two high-rate signed-in reads whose answer is almost always empty: the bell asks for the creator feed on
+every signed-in page, and most viewers follow nobody with a live announcement; the image page asks for an
+image's contest entries, and most images are in no contest. §43.4 left both unported because of what
+their NON-empty answer reads (a per-pod memo, author identity, cover levels; per-viewer collection
+permissions and rejection fields). This port answers only the empty case, decided by one replica
+statement that no viewer state can widen, and hands back everything else. Neither writes anything;
+neither carries edgeCacheIt.
+
+### 44.1 What the Node path does
+
+- `announcement.getFollowedAnnouncements` (`announcement.router.ts`, `protectedProcedure`,
+  `isFlagProtected('creatorAnnouncements')`): input `{ limit = 20 (1..50), cursor?, domain? }` with
+  `.default({ limit: 20 })`, `domain` overwritten by applyRequestDomainColor. getFollowedAnnouncements
+  (`creator-announcement.service.ts`) first narrows through the live-author short-circuit (Flipt switch
+  `creator-feed-shortcircuit`, a per-pod 30 s memo of authors with a feedable announcement, then the
+  viewer's follow rows among them); an empty narrowing returns `{ items: [], nextCursor: undefined }`.
+  Otherwise the feed query (Prisma, `followedAnnouncementsWhere`) reads the live, non-profile-only rows in
+  the domain whose author the viewer follows, minus banned authors, muted authors and blocks/hides either
+  way; no row is the same `{ items: [], nextCursor: undefined }`.
+- `image.getContestCollectionDetails` (`image.router.ts`, `publicProcedure`, scope `MediaRead`, input
+  `getByIdSchema`): getImageContestCollectionDetailsHandler checks the viewer may open the image (else
+  `{ collectionItems: [], post: null }`), reads the image's contest entries through a per-pod LRU (or, with
+  `contest-collection-items-redis-cache`, a shared cache), both filled by queryContestCollectionItems
+  (`contest-collection-items.cache.ts`, contestCollectionItemsStatement), filters them per viewer, reads
+  rejection fields and the entry's post. An image with no entry is `{ collectionItems: [], post: null }`
+  on every branch.
+
+### 44.2 What is served, and what is handed back
+
+`announcement.getFollowedAnnouncements` (`internal/followedannouncements`, `computeFollowedAnnouncements`
+in `internal/server/emptyreads.go`): a GET from a signed-in session that is not banned, deleted, a
+moderator or an API key's user, whose `creator-announcements` flag reads on from Flipt (as
+`user.checkNotifications` reads its flags), on a Host without a port. One statement on the replica, every
+call: does any announcement exist that is not profile-only, is enabled, is live at the request's instant
+(both bounds inclusive, one instant), is in the request's domain (`domain::text[] && [all, color]`, no
+condition without a color), and whose author the viewer follows (a `Follow` row in UserEngagement)? Each
+is a condition of `followedAnnouncementsWhere`; its other conditions only remove rows. So `false` means
+Node's feed is empty, and the answer is `{ items: [], nextCursor: undefined }`. Handed back:
+`followed-announcements-off`, `followed-announcements-unconfigured`, `method`, `input-envelope`,
+`input-invalid` (a limit outside 1..50, a null or non-numeric cursor, a domain that is not a DomainColor),
+`input-unknown-key`, `verified-bot`, the viewer reasons (`-signed-out`, `-banned`, `-api-key`,
+`-deleted`, `-moderator`), `-flag-off`, `-flag-unknown`, `-host-port`, `followed-announcements-limit` (a
+fractional limit in range), `followed-announcements-cursor` (any cursor: the client is paging a feed that
+had rows), `followed-announcements-present` (the statement found a row) and `followed-announcements-read`.
+
+`image.getContestCollectionDetails` (`internal/contestdetails`, `computeContestDetails` in
+`internal/server/emptyreads.go`): a GET from a signed-in session that is not banned or an API key's user,
+a moderator included. Node's own statement (contestCollectionItemsStatement for the one id, Prisma's
+rendered text byte for byte) on the replica, every call; no row is `{ collectionItems: [], post: null }`.
+The visibility check is not made: with no entry, both of its outcomes give that answer. Handed back:
+`contest-details-off`, `contest-details-unconfigured`, `method`, `input-envelope`, `input-invalid` (no
+input too), `input-unknown-key`, `verified-bot`, the three viewer reasons (`-signed-out`, `-banned`,
+`-api-key`), `contest-details-id` (an id that is not an int4), `contest-details-present` (any row) and
+`contest-details-read`.
+
+Both answers carry the private Cache-Control (createContext's for a session); signed out is handed back,
+unbatched or in a batch, as in §43.
+
+### 44.3 Flags and settings
+
+`FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS`, `FEED_GO_SERVE_CONTEST_DETAILS` (each default off; off, the route
+proxies every request to the Node app before anything is read). The followed feed also needs FLIPT_URL
+(the `creator-announcements` read; without it every request is `-flag-unknown`). Client flags, dark
+(`[]`, fail closed): `feedGoTransportFollowedAnnouncements` (`feed-go-transport-followed-announcements`)
+and `feedGoTransportContestDetails` (`feed-go-transport-contest-details`), each moving only its own
+procedure to `/api/trpc-go/<procedure>` for a signed-in browser, with a literal `next.config.mjs` rewrite
+back to `/api/trpc`. Both batch in the cohort while their flag is off, and both are batchRoutes members.
+No edge route is added here.
+
+### 44.4 Parity evidence and known divergences
+
+`testdata/golden/followed-announcements/` and `testdata/golden/contest-details/` (`gen-empty-reads.mjs`).
+`src/server/services/__tests__/empty-reads.feed-go-golden.test.ts` runs the real routers: the followed
+feed for each fixture's host and input, with the short-circuit off and on, must answer the fixture's
+bytes, and the feed query's `where` is pinned literally (the statement in 44.2 was written against it: a
+change to the where fails that test and re-opens the superset argument); the contest details must send
+the fixture's statement (text and arguments) and answer the fixture's bytes to a viewer, a moderator, the
+owner and a viewer who may not open the image. A fixture marked `handBack` must take the path feed-go
+hands back. `emptyreads_golden_test.go` holds the Go routes to the same fixtures (statement, arguments,
+bytes); the integration tests run both statements on Postgres (each condition of the followed statement,
+the inclusive bounds, the color overlap; the contest statement's mode filter).
+
+Known divergences, both toward fresher answers: Node's contest entries are cached (the per-pod LRU for up
+to 30 minutes, nothing busts it; the shared cache until a bust or its TTL), so an image whose last entry
+was just removed can still show it from Node while feed-go answers empty; an image just entered is handed
+back and Node answers from its cache as before. Node's live-author memo may miss an author who went live
+within its TTL (the accepted delay in creator-announcement.service.ts); feed-go reads the replica and
+hands that viewer back, so Node answers it as before. Replica lag applies to both alike.

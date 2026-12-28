@@ -541,6 +541,23 @@ fixture). `internal/server/signedinreads_golden_test.go` holds feed-go's routes 
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-signed-in-reads.mjs   # from the repo root
 ```
 
+## followed-announcements and contest-details
+
+`followed-announcements/*.json` hold `announcement.getFollowedAnnouncements` and `contest-details/*.json`
+`image.getContestCollectionDetails` (DESIGN.md §44), written by `gen-empty-reads.mjs`: per fixture the
+viewer, the input (and for the feed the host, its color and the instant), the one statement feed-go sends
+(exact text and arguments) with the rows the replica answers, and Node's empty answer as superjson and
+devalue, or, for a fixture marked `handBack`, the reason feed-go hands it back with. The contest statement
+is Node's own; the feed statement is feed-go's (Node never sends it).
+`src/server/services/__tests__/empty-reads.feed-go-golden.test.ts` runs the real routers and requires the
+same bytes, the same contest statement, the feed query's `where` feed-go's statement was written against,
+and the hand-back path for a `handBack` fixture. `internal/server/emptyreads_golden_test.go` holds
+feed-go's routes to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-empty-reads.mjs   # from the repo root
+```
+
 ## sticker-cosmetics
 
 `sticker-cosmetics/*.json` hold `cosmetic.getSticker` (DESIGN.md §40), written by

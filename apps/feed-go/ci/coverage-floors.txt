@@ -31,6 +31,8 @@ internal/chwrite 96
 internal/clock 100
 internal/commentv3 91
 internal/config 78
+# contestdetails: 95.83% measured locally (go test -cover) on its first run.
+internal/contestdetails 95
 internal/dbpool 95
 internal/devalue 91
 internal/engagedmodels 95
@@ -43,6 +45,8 @@ internal/evalharness 90
 internal/feed 76
 internal/fallback 91
 internal/flipt 88
+# followedannouncements: 97.92% measured locally (go test -cover) on its first run.
+internal/followedannouncements 97
 # fliptuser: first set without a measured run (tests run in CI only); raise it to the measured value.
 internal/fliptuser 90
 internal/feedsvc 92

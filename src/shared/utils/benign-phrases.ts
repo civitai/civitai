@@ -95,3 +95,20 @@ export function stripBenignPhrasesWith(text: string | undefined, pattern: RegExp
     return gapHoldsContent ? match : ' ';
   });
 }
+
+/**
+ * Whether a caller should REQUEST the benign lists now. Only text needs them: a blank text is
+ * judged identically with or without the lists. The header search box mounts on every page, so it
+ * passes `engaged` once focused, to have the lists before the first debounced query.
+ */
+export function wantsBenignPhrases({
+  text,
+  enabled = true,
+  engaged = false,
+}: {
+  text?: string;
+  enabled?: boolean;
+  engaged?: boolean;
+}): boolean {
+  return enabled && (engaged || !!text?.trim());
+}

@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import dayjs from '~/shared/utils/dayjs';
 import { Tracker } from '~/server/clickhouse/client';
-import { constants } from '~/server/common/constants';
+import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { trackModActivity } from '~/server/services/moderator.service';
@@ -40,7 +40,6 @@ import {
 
 export { SCAM_AUTO_MUTE_MAX_ACCOUNT_AGE_DAYS };
 
-const SYSTEM_ACTOR_ID = constants.system.user.id;
 const MAX_REASON_CHARS = 300;
 const MAX_INTERNAL_NOTES_CHARS = 2000;
 

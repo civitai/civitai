@@ -121,6 +121,27 @@ describe('model page path — the version comes from the page, not modelVersion.
     expect(entityAccessCalls()).toEqual([{ input: ACCESS_KEY, enabled: true }]);
   });
 
+  // Its answer is read only behind a live gate; an ungated or ended version must not ask.
+  it.each([
+    ['no gate', null],
+    ['a timed gate that has ended', { ...pageVersion.paidAccess, endsAt: new Date('2020-01-01') }],
+  ])(
+    'never requests entity access for a version with %s, and grants download + generation',
+    (_label, paidAccess) => {
+      const result = useModelVersionPermission({
+        modelVersionId: VERSION_ID,
+        modelVersion: { ...pageVersion, usageControl: 'Download', paidAccess },
+      } as HookArgs);
+
+      expect(entityAccessCalls()).toEqual([{ input: ACCESS_KEY, enabled: false }]);
+      expect(result.isEarlyAccess).toBe(false);
+      expect(result.canDownload).toBe(true);
+      expect(result.canGenerate).toBe(true);
+      expect(result.generationRequiresPurchase).toBe(false);
+      expect(result.paidAccess).toBeUndefined();
+    }
+  );
+
   it('derives every permission from the page data for a non-owner who has not bought', () => {
     state.entityAccess = [];
 

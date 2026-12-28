@@ -67,12 +67,11 @@ type LineData = RouterOutput['treeFarm']['getLine'];
 
 function useLineQuery<T>(select: (line: LineData) => T, empty: T) {
   const browsingLevel = useBrowsingLevelDebounced();
-  const signedIn = !!useCurrentUser();
   const live = useTreeFarmLineIsLive();
   const onScreen = useTreeFarmOnScreen();
   const query = trpc.treeFarm.getLine.useQuery(
     { browsingLevel },
-    { refetchInterval: linePollMs({ onScreen, live, signedIn }), select }
+    { refetchInterval: linePollMs({ onScreen, live }), select }
   );
   useRefetchOnScreen(useCallback(() => query.refetch({ cancelRefetch: false }), [query]));
   return { data: query.data ?? empty, isLoading: query.isLoading };

@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { constants } from '~/server/common/constants';
+import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { lockUserRow } from '~/server/services/user-row-lock';
@@ -8,7 +8,6 @@ import { REVIEW_MUTE_POINTS } from '~/shared/constants/strike.constants';
 import { StrikeReason, StrikeStatus, UserRestrictionStatus } from '~/shared/utils/prisma/enums';
 
 const MODERATOR_UNMUTE_ACTIVITIES = ['unmute', 'revokeTimedMute'];
-const SYSTEM_ACTOR_ID = constants.system.user.id;
 const SCAM_CASE_CLOSED_VOID_REASON = 'The account was unmuted, which closed its scam review.';
 const SCAM_CASE_OVERTURNED_FIRST_REASON = 'The scam case was overturned before this strike landed.';
 

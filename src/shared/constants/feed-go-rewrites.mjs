@@ -33,6 +33,8 @@ export const FEED_GO_REWRITE_PROCEDURES = [
   'user.getSearchHydration',
   'entityCollaborator.get',
   'auction.getAll',
+  'announcement.getFollowedAnnouncements',
+  'image.getContestCollectionDetails',
   'model.getAssociatedResourcesCardData',
 ];
 

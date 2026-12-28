@@ -5,6 +5,7 @@ import { clampRewardMultiplier } from '~/server/rewards/multiplier';
 import type { CreateBuzzTransactionInput } from '~/server/schema/buzz.schema';
 import { getBuzzTransactionResponse } from '~/server/schema/buzz.schema';
 import { buzzService } from '~/server/services/buzz-client';
+import type { ActiveRewardsBonusEvent } from '~/server/services/rewards-bonus-event.service';
 import type { BuzzAccountType } from '~/shared/constants/buzz.constants';
 
 // Kept out of buzz.service: `~/server/rewards` imports this, and buzz.service reaches the rewards
@@ -17,23 +18,48 @@ export function getMultipliersForUserCache(userIds: number[]) {
 const MAX_GLOBAL_BONUS = 5;
 
 /**
- * Returns the global rewards bonus multiplier from the active RewardsBonusEvent.
- * The event's `multiplier` column stores value * 10 (e.g. 20 = 2x, 5 = 0.5x).
- * Returns 1 when no event is active or the value is invalid.
- * Capped at MAX_GLOBAL_BONUS to prevent config mistakes from breaking the economy.
+ * The site-wide rewards bonus for `event`, the active RewardsBonusEvent (or none).
+ * The event's `multiplier` column stores value * 10 (e.g. 20 = 2x, 5 = 0.5x). The bonus is 1 when
+ * no event is active or the value is invalid or below 1x, and is capped at MAX_GLOBAL_BONUS so a
+ * config mistake cannot break the economy. `rewardsBonusEvent` is the event only while it pays a
+ * bonus. The same for every viewer: it reads nothing but the event.
  */
+export function rewardsBonusOf(event: ActiveRewardsBonusEvent | null) {
+  const rawMultiplier = event ? event.multiplier / 10 : 1;
+  const globalRewardsBonus = Number.isFinite(rawMultiplier)
+    ? Math.min(Math.max(rawMultiplier, 1), MAX_GLOBAL_BONUS)
+    : 1;
+
+  return {
+    globalRewardsBonus,
+    rewardsBonusEvent:
+      event && globalRewardsBonus > 1
+        ? {
+            id: event.id,
+            name: event.name,
+            description: event.description,
+            articleId: event.articleId,
+            bannerLabel: event.bannerLabel,
+            multiplier: event.multiplier,
+            startsAt: event.startsAt,
+            endsAt: event.endsAt,
+          }
+        : null,
+  };
+}
+
+/** The active event's site-wide rewards bonus (`rewardsBonusOf`). */
+export async function getRewardsBonus() {
+  const { getActiveRewardsBonusEvent } = await import(
+    '~/server/services/rewards-bonus-event.service'
+  );
+  return rewardsBonusOf(await getActiveRewardsBonusEvent());
+}
+
+/** The global rewards bonus multiplier alone (`rewardsBonusOf`); 1 if the event cannot be read. */
 export async function getGlobalRewardsBonusMultiplier(): Promise<number> {
   try {
-    const { getActiveRewardsBonusEvent } = await import(
-      '~/server/services/rewards-bonus-event.service'
-    );
-    const event = await getActiveRewardsBonusEvent();
-    if (!event) return 1;
-
-    const parsed = event.multiplier / 10;
-    if (!Number.isFinite(parsed) || parsed < 1) return 1;
-
-    return Math.min(parsed, MAX_GLOBAL_BONUS);
+    return (await getRewardsBonus()).globalRewardsBonus;
   } catch {
     return 1;
   }
@@ -50,18 +76,10 @@ export async function getMultipliersForUser(userId: number, refresh = false) {
     userId,
   };
 
-  const { getActiveRewardsBonusEvent } = await import(
-    '~/server/services/rewards-bonus-event.service'
-  );
-  const event = await getActiveRewardsBonusEvent();
+  const { globalRewardsBonus, rewardsBonusEvent } = await getRewardsBonus();
 
-  const rawMultiplier = event ? event.multiplier / 10 : 1;
-  const globalRewardsBonus = Number.isFinite(rawMultiplier)
-    ? Math.min(Math.max(rawMultiplier, 1), MAX_GLOBAL_BONUS)
-    : 1;
-
-  // `globalRewardsBonus` is guarded above; `base.rewardsMultiplier` is read straight off
-  // operator-authored `Product.metadata` and feeds the award computation and the Redis Lua cap
+  // `globalRewardsBonus` is guarded in `rewardsBonusOf`; `base.rewardsMultiplier` is read straight
+  // off operator-authored `Product.metadata` and feeds the award computation and the Redis Lua cap
   // script, and `foldUserMultipliers` floors it only on a cache miss, so clamp here too.
   const baseRewardsMultiplier = clampRewardMultiplier(base.rewardsMultiplier);
 
@@ -70,19 +88,7 @@ export async function getMultipliersForUser(userId: number, refresh = false) {
     rewardsMultiplier: baseRewardsMultiplier * globalRewardsBonus,
     baseRewardsMultiplier,
     globalRewardsBonus,
-    rewardsBonusEvent:
-      event && globalRewardsBonus > 1
-        ? {
-            id: event.id,
-            name: event.name,
-            description: event.description,
-            articleId: event.articleId,
-            bannerLabel: event.bannerLabel,
-            multiplier: event.multiplier,
-            startsAt: event.startsAt,
-            endsAt: event.endsAt,
-          }
-        : null,
+    rewardsBonusEvent,
   };
 }
 

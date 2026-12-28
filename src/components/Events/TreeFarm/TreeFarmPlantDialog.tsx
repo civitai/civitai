@@ -206,7 +206,7 @@ function BuzzPicker({
   value: PayWith;
   onChange: (v: PayWith) => void;
 }) {
-  const { data } = useQueryBuzz(PRIVATE_TREE_ACCOUNT_TYPES);
+  const { data } = useQueryBuzz(PRIVATE_TREE_ACCOUNT_TYPES, { spend: true });
   return (
     <Radio.Group value={value} onChange={(v) => onChange(v as PayWith)} label="Pay with">
       <Stack gap="xs" mt={6}>

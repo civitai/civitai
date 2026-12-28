@@ -2,6 +2,7 @@ import type { AxiomAPIRequest } from '@civitai/next-axiom';
 import type { NextApiResponse } from 'next';
 import * as z from 'zod';
 import { logToAxiom } from '~/server/logging/client';
+import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
 import { trackModActivity } from '~/server/services/moderator.service';
 import {
   PROVIDER_NAME_RE,
@@ -20,8 +21,6 @@ import { distinctAdminToken } from '~/server/utils/admin-token';
  * download routes at once through the shared cache; if that cache write fails, once the cached entry
  * goes stale, normally within a minute (provider-token.store.ts).
  */
-
-const SYSTEM_ACTOR_ID = -1;
 
 const actorUserId = z.preprocess(
   (v) => (v === null || v === '' ? undefined : v),

@@ -96,6 +96,7 @@ import { PageSearchBar } from '~/components/AutocompleteSearch/PageSearchBar';
 import { useDomainColor } from '~/hooks/useDomainColor';
 import { useCheckProfanity } from '~/hooks/useCheckProfanity';
 import { useBenignPhrases } from '~/hooks/useBenignPhrases';
+import { wantsBenignPhrases } from '~/shared/utils/benign-phrases';
 import { useShowsSfwFace } from '~/hooks/useShowsSfwFace';
 import { searchHitName } from '~/shared/utils/model-sfw-face';
 import { imageIdFromDrop, mayCarryImage } from '~/components/AutocompleteSearch/image-drop';
@@ -341,7 +342,13 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
   });
 
   // Check for illegal search first
-  const benignPhrases = useBenignPhrases();
+  // This box is in the header of every page, and most visits never touch it: the lists are
+  // requested once it is focused (well before the 300ms debounce produces anything to judge) or
+  // already holds text.
+  const [engaged, setEngaged] = useState(false);
+  const benignPhrases = useBenignPhrases({
+    enabled: wantsBenignPhrases({ text: search, engaged }),
+  });
   // Detection reads the whitelisted copy; the query sent to Meili stays the raw text.
   const auditedSearch = useMemo(
     () => benignPhrases.strip(debouncedSearch),
@@ -839,6 +846,10 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
         clearable={query.length > 0}
         maxDropdownHeight={isMobile ? 'calc(90vh - var(--header-height))' : 500}
         {...autocompleteProps}
+        onFocus={(event) => {
+          setEngaged(true);
+          autocompleteProps.onFocus?.(event);
+        }}
       />
       <LegacyActionIcon
         className={classes.searchButton}
