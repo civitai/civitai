@@ -8,6 +8,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -162,10 +163,9 @@ function residencyKey(modelVersionId: number | undefined, fileId?: number): Resi
  * One request for every residency row beneath it — versions and picked files alike — instead of
  * one per row or per list. Rows register what they show, so a surface that composes several
  * inputs (the generator form: a model card, an additional-resources list, a VAE, file picks) needs
- * no list of its own. A `ResidencyBatchProvider` beneath it defers to it.
+ * no list of its own.
  */
 export function ResidencyCollectorProvider({ children }: { children: ReactNode }) {
-  const outer = useContext(ResidencyCollectorContext);
   const currentUser = useCurrentUser();
   const [counts] = useState(() => new Map<ResidencyKey, number>());
   const [keys, setKeys] = useState<ResidencyKey[]>([]);
@@ -191,13 +191,11 @@ export function ResidencyCollectorProvider({ children }: { children: ReactNode }
 
   const batches = useMemo(
     () =>
-      outer
-        ? []
-        : chunk(keys, RESIDENCY_MAX_IDS).map((batch) => ({
-            modelVersionIds: batch.filter((k) => k[0] === 'v').map((k) => Number(k.slice(1))),
-            fileIds: batch.filter((k) => k[0] === 'f').map((k) => Number(k.slice(1))),
-          })),
-    [keys, outer]
+      chunk(keys, RESIDENCY_MAX_IDS).map((batch) => ({
+        modelVersionIds: batch.filter((k) => k[0] === 'v').map((k) => Number(k.slice(1))),
+        fileIds: batch.filter((k) => k[0] === 'f').map((k) => Number(k.slice(1))),
+      })),
+    [keys]
   );
 
   const results = trpc.useQueries((t) =>
@@ -206,20 +204,34 @@ export function ResidencyCollectorProvider({ children }: { children: ReactNode }
     )
   );
 
+  // Any change to the set is a new query key with no data yet, so without this every row would
+  // blank until the new reply — not just the one that changed. A row still registered keeps its
+  // last answer meanwhile; a row no longer registered is dropped, so nothing stale outlives it.
+  const lastKnown = useRef<Pick<ResidencyCollector, 'versions' | 'files'>>({
+    versions: new Map(),
+    files: new Map(),
+  });
   const dataKey = results.map((x) => x.dataUpdatedAt).join(',');
   const value = useMemo<ResidencyCollector>(() => {
     const versions = new Map<number, ResourceLoadAvailability>();
     const files = new Map<number, ResourceLoadAvailability>();
+    for (const key of keys) {
+      const id = Number(key.slice(1));
+      const [from, to] =
+        key[0] === 'f' ? [lastKnown.current.files, files] : [lastKnown.current.versions, versions];
+      const previous = from.get(id);
+      if (previous) to.set(id, previous);
+    }
     for (const result of results)
       for (const item of result.data ?? []) {
         if (item.modelFileId != null) files.set(item.modelFileId, item.availability);
         else versions.set(item.modelVersionId, item.availability);
       }
+    lastKnown.current = { versions, files };
     return { register, versions, files };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [register, dataKey]);
+  }, [register, keys, dataKey]);
 
-  if (outer) return <>{children}</>;
   return (
     <ResidencyCollectorContext.Provider value={value}>
       {children}
@@ -229,8 +241,7 @@ export function ResidencyCollectorProvider({ children }: { children: ReactNode }
 
 /**
  * One request for the whole list instead of one per row: tRPC request batching is off for most
- * users, so a row each is an HTTP request each. Under a `ResidencyCollectorProvider` it adds
- * nothing: the rows register with the collector, which already batches them with the rest.
+ * users, so a row each is an HTTP request each.
  */
 export function ResidencyBatchProvider({
   modelVersionIds,
@@ -239,13 +250,12 @@ export function ResidencyBatchProvider({
   modelVersionIds: number[];
   children: ReactNode;
 }) {
-  const collector = useContext(ResidencyCollectorContext);
   const currentUser = useCurrentUser();
   const ids = useMemo(
     () => [...new Set(modelVersionIds.filter((id) => id > 0))].sort((a, b) => a - b),
     [modelVersionIds]
   );
-  const batches = useMemo(() => (collector ? [] : chunk(ids, RESIDENCY_MAX_IDS)), [ids, collector]);
+  const batches = useMemo(() => chunk(ids, RESIDENCY_MAX_IDS), [ids]);
 
   const results = trpc.useQueries((t) =>
     batches.map((modelVersionIds) =>
@@ -267,7 +277,6 @@ export function ResidencyBatchProvider({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [results.map((x) => x.dataUpdatedAt).join(',')]);
 
-  if (collector) return <>{children}</>;
   return <ResidencyBatchContext.Provider value={value}>{children}</ResidencyBatchContext.Provider>;
 }
 

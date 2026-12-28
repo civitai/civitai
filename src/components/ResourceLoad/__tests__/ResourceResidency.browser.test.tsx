@@ -33,11 +33,21 @@ const AVAILABILITY: Record<number, ResourceLoadAvailability> = {
 
 function network() {
   const sent: Input[] = [];
+  // While set, replies wait until `release()`, so a test can look at the form mid-request.
+  let held: Promise<void> | null = null;
+  let releaseHeld: () => void = () => undefined;
+  const hold = () => {
+    held = new Promise<void>((resolve) => (releaseHeld = () => resolve()));
+  };
+  const release = () => {
+    held = null;
+    releaseHeld();
+  };
   const answer = (path: string, input: unknown): unknown => {
     if (path !== 'resourceLoad.getResidency') return undefined;
     const { modelVersionIds = [], fileIds = [] } = input as Input;
     sent.push({ modelVersionIds, fileIds });
-    return [
+    const reply = [
       ...modelVersionIds.map((id) => ({ modelVersionId: id, availability: AVAILABILITY[id] })),
       ...fileIds.map((id) => ({
         modelVersionId: PICKED_LORA,
@@ -45,17 +55,17 @@ function network() {
         availability: { status: 'loading', progress: 0.25, workers: 1, lane: 'low' },
       })),
     ];
+    return held ? held.then(() => reply) : reply;
   };
-  return { sent, answer };
+  return { sent, answer, hold, release };
 }
 
 /**
- * The generator form's residency rows, laid out as the inputs lay them out: the model card's row
- * stands alone (`ResourceSelectInput` has no batch provider), the additional resources sit under
- * `ResourceSelectMultipleInput`'s `ResidencyBatchProvider`, and a picked file is asked about as
- * that file.
+ * The generator form's residency rows as `origin/main` laid them out: the model card's row stood
+ * alone, the additional resources sat under `ResourceSelectMultipleInput`'s
+ * `ResidencyBatchProvider`, and a picked file was asked about as that file.
  */
-function GeneratorRows() {
+function BaseLayoutRows() {
   return (
     <>
       <ResourceResidencyStatus modelVersionId={CHECKPOINT} />
@@ -65,6 +75,38 @@ function GeneratorRows() {
         ))}
         <ResourceResidencyStatus modelVersionId={PICKED_LORA} fileId={PICKED_FILE} />
       </ResidencyBatchProvider>
+    </>
+  );
+}
+
+/** The rows as the form now lays them out: every row straight under the collector. */
+function FormRows({ loras }: { loras: number[] }) {
+  return (
+    <>
+      <ResourceResidencyStatus modelVersionId={CHECKPOINT} />
+      {loras.map((id) => (
+        <ResourceResidencyStatus key={id} modelVersionId={id} />
+      ))}
+      <ResourceResidencyStatus modelVersionId={PICKED_LORA} fileId={PICKED_FILE} />
+    </>
+  );
+}
+
+/** A form whose resource list the test edits, as adding or removing a LoRA does. */
+function EditableForm({ initial }: { initial: number[] }) {
+  const [loras, setLoras] = useState(initial);
+  return (
+    <>
+      <FormRows loras={loras} />
+      <button type="button" onClick={() => setLoras((x) => [...x, 203])}>
+        Add LoRA
+      </button>
+      <button type="button" onClick={() => setLoras((x) => [...x, 202])}>
+        Add other LoRA
+      </button>
+      <button type="button" onClick={() => setLoras((x) => x.slice(0, -1))}>
+        Remove LoRA
+      </button>
     </>
   );
 }
@@ -80,7 +122,7 @@ describe('generator form residency', () => {
     renderWithProviders(
       <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
         <ResidencyCollectorProvider>
-          <GeneratorRows />
+          <FormRows loras={LORAS} />
         </ResidencyCollectorProvider>
       </ScriptedTrpcNetwork>,
       { user: { id: 1 } }
@@ -95,13 +137,12 @@ describe('generator form residency', () => {
     expect(sent).toEqual([{ modelVersionIds: [CHECKPOINT, ...LORAS], fileIds: [PICKED_FILE] }]);
   });
 
-  // Control: the same rows without the collector are what the form sent before it — the model
-  // card, the list and the file pick each ask on their own.
+  // Control: without the collector, the layout the form had before sends a request per input.
   test('without the collector the same rows send three requests', async () => {
     const { sent, answer } = network();
     renderWithProviders(
       <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
-        <GeneratorRows />
+        <BaseLayoutRows />
       </ScriptedTrpcNetwork>,
       { user: { id: 1 } }
     );
@@ -114,6 +155,73 @@ describe('generator form residency', () => {
         { modelVersionIds: [], fileIds: [PICKED_FILE] },
       ])
     );
+  });
+});
+
+describe('editing a mounted form', () => {
+  function renderEditable(initial: number[]) {
+    const net = network();
+    renderWithProviders(
+      <ScriptedTrpcNetwork answer={net.answer} staleTime={Infinity}>
+        <ResidencyCollectorProvider>
+          <EditableForm initial={initial} />
+        </ResidencyCollectorProvider>
+      </ScriptedTrpcNetwork>,
+      { user: { id: 1 } }
+    );
+    return net;
+  }
+
+  test('adding a resource keeps the other rows showing while its request is pending', async () => {
+    const { sent, hold, release } = renderEditable([201, 202]);
+    await expect.element(page.getByText('Not loaded', { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByText('Downloading 25%')).toBeInTheDocument();
+
+    hold();
+    await page.getByRole('button', { name: 'Add LoRA' }).click();
+    await expect.poll(() => sent.length).toBe(2);
+
+    // Mid-request: every row already answered still shows it; the new one has nothing yet.
+    expect(sent[1]).toEqual({
+      modelVersionIds: [CHECKPOINT, 201, 202, 203],
+      fileIds: [PICKED_FILE],
+    });
+    await expect.element(page.getByText('Loaded', { exact: true }).nth(1)).toBeInTheDocument();
+    await expect.element(page.getByText('Not loaded', { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByText('Downloading 25%')).toBeInTheDocument();
+    expect(page.getByText('Queued to download').elements()).toHaveLength(0);
+
+    release();
+    await expect.element(page.getByText('Queued to download')).toBeInTheDocument();
+  });
+
+  test('a resource added back after removal shows nothing until its own reply', async () => {
+    const { sent, hold, release } = renderEditable([201, 203]);
+    await expect.element(page.getByText('Queued to download')).toBeInTheDocument();
+    await page.getByRole('button', { name: 'Remove LoRA' }).click();
+    await page.getByRole('button', { name: 'Add other LoRA' }).click();
+    await expect.element(page.getByText('Not loaded', { exact: true })).toBeInTheDocument();
+
+    hold();
+    await page.getByRole('button', { name: 'Add LoRA' }).click();
+    await expect.poll(() => sent.length).toBe(4);
+
+    // Its last answer went when its row did, so it is not shown again from before the removal.
+    expect(page.getByText('Queued to download').elements()).toHaveLength(0);
+    await expect.element(page.getByText('Not loaded', { exact: true })).toBeInTheDocument();
+
+    release();
+    await expect.element(page.getByText('Queued to download')).toBeInTheDocument();
+  });
+
+  test('a removed resource is left out of the next request', async () => {
+    const { sent } = renderEditable([201, 202, 203]);
+    await expect.element(page.getByText('Queued to download')).toBeInTheDocument();
+
+    await page.getByRole('button', { name: 'Remove LoRA' }).click();
+
+    await expect.poll(() => sent.length).toBe(2);
+    expect(sent[1]).toEqual({ modelVersionIds: [CHECKPOINT, 201, 202], fileIds: [PICKED_FILE] });
   });
 });
 
@@ -180,6 +288,27 @@ describe('residency refresh', () => {
     await expect.poll(() => reads(sent, LOADING)).toBe(2);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect([reads(sent, EXTERNAL), reads(sent, LOADING)]).toEqual([1, 2]);
+  });
+
+  test('a reply mixing a settled and a moving answer still refetches on focus', async () => {
+    const { sent, answer } = network();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    renderWithProviders(
+      <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
+        <ResidencyCollectorProvider>
+          <ResourceResidencyStatus modelVersionId={EXTERNAL} />
+          <ResourceResidencyStatus modelVersionId={LOADING} />
+        </ResidencyCollectorProvider>
+      </ScriptedTrpcNetwork>,
+      { user: { id: 1 } }
+    );
+    await expect.element(page.getByText('Downloading 50%')).toBeInTheDocument();
+    expect(sent).toEqual([{ modelVersionIds: [EXTERNAL, LOADING], fileIds: [] }]);
+
+    await focusAfter(31_000);
+
+    await expect.poll(() => sent.length).toBe(2);
+    expect(sent[1]).toEqual({ modelVersionIds: [EXTERNAL, LOADING], fileIds: [] });
   });
 
   test('opening the panel still refreshes a settled answer', async () => {
