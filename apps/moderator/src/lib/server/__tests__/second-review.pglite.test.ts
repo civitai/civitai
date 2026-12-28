@@ -139,6 +139,19 @@ describe('the minor queue', () => {
   );
 });
 
+describe('an outage', () => {
+  it('ends by itself once the marks can be read again', async () => {
+    await pg.exec(`ALTER TABLE "KeyValue" RENAME TO "KeyValueGone"`);
+    const down = await load();
+    await pg.exec(`ALTER TABLE "KeyValueGone" RENAME TO "KeyValue"`);
+    expect(down.data.marksUnread).toBe(true);
+    expect(down.ids).toEqual([]);
+    const up = await load();
+    expect(up.data.marksUnread).toBe(false);
+    expect(up.ids).toEqual([5, 3, 1]);
+  });
+});
+
 describe('secondReviewMarks', () => {
   it('drops an image once it is decided', async () => {
     await pg.exec(`UPDATE "Image" SET "needsReview" = NULL WHERE id = 2`);
