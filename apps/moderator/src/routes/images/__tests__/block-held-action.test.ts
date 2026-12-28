@@ -22,6 +22,11 @@ vi.mock('$lib/server/db', () => ({ dbRead: {}, dbWrite: { selectFrom: () => chai
 // Pulls in `$app/server`, which only resolves inside a SvelteKit build.
 vi.mock('$lib/server/user-actions.service', () => ({ setImageFlag: vi.fn() }));
 vi.mock('$lib/server/reports.service', () => ({ setReportStatus }));
+// No image here is marked for a second reviewer.
+vi.mock('$lib/server/second-review', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  secondReviewBulkRefusal: async () => null,
+}));
 vi.mock('$lib/server/image-moderation.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageModeration>()),
   blockImage,
