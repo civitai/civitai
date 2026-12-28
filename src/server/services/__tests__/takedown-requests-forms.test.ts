@@ -55,7 +55,7 @@ describe('submitRequest', () => {
     ['queued', false],
     ['duplicate', false],
     ['error', true],
-    ['capped', true],
+    ['capped', false],
     ['no-address', true],
     ['no-notice', true],
     [undefined, false],

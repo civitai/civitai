@@ -255,6 +255,7 @@ describe('caseIntake', () => {
     await fillReceipts();
     const out = await caseIntake(input(), deps());
     expect(out.receipt).toBe('capped');
+    expect((await caseIntake(input(), deps())).receipt).toBe('duplicate');
     expect(send).not.toHaveBeenCalled();
     expect(await count('case_record')).toBe(RECEIPTS_PER_ADDRESS_PER_DAY + 1);
   });

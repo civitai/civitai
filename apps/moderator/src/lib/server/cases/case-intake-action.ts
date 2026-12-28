@@ -112,7 +112,10 @@ export async function caseIntake(
       .select('id')
       .where('case_id', '=', filed.caseId)
       .where('type', '=', 'receipt-unsent')
-      .executeTakeFirst();
+      // A resubmit must not reveal the per-address cap either.
+      .where(sql<string>`data->>'reason'`, '!=', 'capped')
+      .executeTakeFirst()
+      .catch(() => undefined);
     return done(unsent ? 'error' : 'duplicate');
   }
   // The case reference only: nothing the submitter wrote goes in an alert.

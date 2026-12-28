@@ -207,8 +207,11 @@ function refusal(e: unknown): Extract<SubmitResult, { ok: false }> {
   return { ok: false, message: 'unavailable', status: 503 };
 }
 
-/** Intake's answers for a receipt it knows did not go. `queued` can still fail after it has answered. */
-const RECEIPT_UNSENT = new Set(['no-address', 'no-notice', 'capped', 'error']);
+/**
+ * Intake's answers for a receipt it knows did not go. `queued` can still fail after it has answered.
+ * `capped` is left out: it would tell a submitter that others have filed with that address.
+ */
+const RECEIPT_UNSENT = new Set(['no-address', 'no-notice', 'error']);
 
 /** Answers past the wire limits, by field, without logging or echoing what they hold. */
 function oversized(values: unknown): Record<string, string> | null {
