@@ -14,7 +14,9 @@ vi.mock('$lib/server/image-moderation.service', async (importOriginal) => ({
 }));
 
 const { actions } = await import('../[slug]/+page.server');
-const { CsamRestoreRefusedError } = await import('$lib/server/image-moderation.service');
+const { CsamRestoreRefusedError, ImageNotFoundError } = await import(
+  '$lib/server/image-moderation.service'
+);
 const { applyGrants } = await import('$lib/server/access');
 
 const restore = (
@@ -65,12 +67,23 @@ describe('restoreFlagged', () => {
     expect(restoreFromCsamQueue).not.toHaveBeenCalled();
   });
 
-  it('says why an image was not restored', async () => {
-    restoreFromCsamQueue.mockRejectedValue(new CsamRestoreRefusedError(52, 'ownerReported'));
+  it.each([
+    ['changed', 'changed or left this queue'],
+    ['reported', 'This image is on a CSAM report'],
+    ['ownerReported', 'The owner of this image is on a CSAM report'],
+    ['keptBlocked', 'would stay removed'],
+  ] as const)('says why an image was not restored: %s', async (reason, message) => {
+    restoreFromCsamQueue.mockRejectedValue(new CsamRestoreRefusedError(52, reason));
 
     expect(await restore('csam')).toMatchObject({
       status: 409,
-      data: { imageId: 52, error: expect.stringContaining('owner') },
+      data: { imageId: 52, error: expect.stringContaining(message) },
     });
+  });
+
+  it('answers not found for an image that no longer exists', async () => {
+    restoreFromCsamQueue.mockRejectedValue(new ImageNotFoundError(52));
+
+    expect(await restore('csam')).toMatchObject({ status: 404, data: { imageId: 52 } });
   });
 });

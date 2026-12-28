@@ -723,13 +723,14 @@ describe('restoring it from the review queue', () => {
     try {
       await expect(
         restoreFromCsamQueue({ imageId: FLAGGED, userId: 3, version, csamReview: true })
-      ).rejects.toThrow();
+      ).rejects.toThrow('ImageDeferredBlockEffect');
       expect(await state(FLAGGED)).toEqual(REMOVED);
     } finally {
       await db.exec(`ALTER TABLE "IDBE_gone" RENAME TO "ImageDeferredBlockEffect"`);
     }
   });
 
+  // Decision, civitai/civitai#13035: Legal decides what is on a report, sent or not, never a restore.
   it.each([
     ['not sent yet', 'NULL'],
     ['sent', 'now()'],
