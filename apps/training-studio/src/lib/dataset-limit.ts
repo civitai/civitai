@@ -9,6 +9,9 @@ export interface DatasetLimit {
   blobIds: string[];
 }
 
+/** Stands for "not asked": never settles, so the server and the browser both render nothing for it. */
+export const DATASET_LIMIT_NOT_ASKED: Promise<DatasetLimit | null> = new Promise(() => {});
+
 /** POST /api/dataset-limit: null when the orchestrator would not limit this run, or could not say. */
 export interface DatasetLimitResult {
   limit: DatasetLimit | null;

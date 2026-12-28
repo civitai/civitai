@@ -17,7 +17,11 @@
   import BuzzAmount from '$lib/components/BuzzAmount.svelte';
   import { FILES_PROCESSING_MESSAGE, FilesProcessingError } from '$lib/files-processing';
   import { holdsStart, readinessMessage, type ReadinessView } from './uploadReadiness';
-  import { datasetLimitMessage, type DatasetLimit } from '$lib/dataset-limit';
+  import {
+    DATASET_LIMIT_NOT_ASKED,
+    datasetLimitMessage,
+    type DatasetLimit,
+  } from '$lib/dataset-limit';
   import {
     holdsSubmit,
     ratingNote as ratingNoteFor,
@@ -118,7 +122,7 @@
     readiness = { kind: 'off' },
     rating = { kind: 'off' },
     readinessRemoveCount,
-    limit = null,
+    limit = DATASET_LIMIT_NOT_ASKED,
     limitRemoveCount,
     onCheckReadinessAgain,
     onRemoveFiles,
@@ -160,8 +164,9 @@
     /** How many images or pairs Remove takes out when files can't be used or stay stuck processing. */
     readinessRemoveCount?: number;
     /** The rating the orchestrator will limit this run to, and the dataset files that cause it. */
-    limit?: DatasetLimit | null;
-    limitRemoveCount?: number;
+    limit?: Promise<DatasetLimit | null>;
+    /** How many images or pairs Remove takes out for these files. */
+    limitRemoveCount?: (blobIds: string[]) => number;
     onCheckReadinessAgain: () => void;
     onRemoveFiles: (blobIds: string[]) => void;
     onStart: (
@@ -634,12 +639,6 @@
       holdsStart(readiness)
   );
   const startBlocked = $derived(startBlockedOther || ratingHeld);
-  const limitNote = $derived(
-    datasetLimitMessage(limit, {
-      removeCount: limitRemoveCount,
-      noun: trainsPairs ? 'pair' : 'image',
-    })
-  );
   const readinessNote = $derived(
     readinessMessage(readiness, {
       removeCount: readinessRemoveCount,
@@ -1229,31 +1228,42 @@
         </span>
       </div>
     {/if}
-    {#if limit && limitNote}
-      {@const blobIds = limit.blobIds}
-      <div
-        role="alert"
-        class="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs leading-snug text-dark-1"
-      >
-        <IconAlertTriangle size={14} stroke={2} class="mt-px shrink-0 text-amber-400" />
-        <div class="flex min-w-0 flex-1 flex-col items-start gap-2">
-          <div>
-            <p class="text-sm font-semibold text-amber-400">Limited to {nsfwLevelLabel(limit.nsfwLevel)}</p>
-            <p>{limitNote}</p>
-          </div>
-          {#if blobIds.length > 0}
-            <div class="flex flex-wrap gap-2">
-              {#if onShowLimit && !trainsPairs}
-                <Button variant="outline" size="sm" onclick={() => onShowLimit(blobIds)}>See which</Button>
+    {#await limit then resolved}
+      {#if resolved}
+        {@const blobIds = resolved.blobIds}
+        {@const removeCount = limitRemoveCount?.(blobIds) ?? blobIds.length}
+        {@const note = datasetLimitMessage(resolved, {
+          removeCount,
+          noun: trainsPairs ? 'pair' : 'image',
+        })}
+        {#if note}
+          <div
+            role="alert"
+            class="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs leading-snug text-dark-1"
+          >
+            <IconAlertTriangle size={14} stroke={2} class="mt-px shrink-0 text-amber-400" />
+            <div class="flex min-w-0 flex-1 flex-col items-start gap-2">
+              <div>
+                <p class="text-sm font-semibold text-amber-400">Limited to {nsfwLevelLabel(resolved.nsfwLevel)}</p>
+                <p>{note}</p>
+              </div>
+              {#if blobIds.length > 0}
+                <div class="flex flex-wrap gap-2">
+                  {#if onShowLimit && !trainsPairs}
+                    <Button variant="outline" size="sm" onclick={() => onShowLimit(blobIds)}>See which</Button>
+                  {/if}
+                  <Button variant="outline" size="sm" onclick={() => onRemoveFiles(blobIds)}>
+                    Remove {removeCount === 1 ? 'it' : 'them'}
+                  </Button>
+                </div>
               {/if}
-              <Button variant="outline" size="sm" onclick={() => onRemoveFiles(blobIds)}>
-                Remove {(limitRemoveCount ?? blobIds.length) === 1 ? 'it' : 'them'}
-              </Button>
             </div>
-          {/if}
-        </div>
-      </div>
-    {/if}
+          </div>
+        {/if}
+      {/if}
+    {:catch}
+      <!-- the flow resolves a failed check to no limit -->
+    {/await}
     {#if mature}
       {#if buzzMode.locked}
         <BlueFirstToggle class="mt-3" />

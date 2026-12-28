@@ -58,7 +58,7 @@
   import { MatureRepriceError } from '$lib/mature-charge';
   import { newSubmitKey } from '$lib/submit-key';
   import { watchReadiness, type ReadinessView } from './uploadReadiness';
-  import type { DatasetLimit } from '$lib/dataset-limit';
+  import { DATASET_LIMIT_NOT_ASKED } from '$lib/dataset-limit';
   import { watchDatasetRating, type RatingView } from './ratingWatch';
   import {
     draftEntries,
@@ -400,31 +400,21 @@
     readinessView.kind === 'ready' || readinessView.kind === 'off'
   );
   // Asked once every file is ready: a file still being scanned is not yet known to limit the run.
-  let datasetLimit = $state<{ key: string; limit: DatasetLimit | null } | null>(null);
-  $effect(() => {
+  const datasetLimit = $derived.by(() => {
     const ask = backend().datasetLimit;
-    if (step !== 3 || !ask || !readinessSettled) return;
-    const key = datasetKey;
+    if (step !== 3 || !ask || !readinessSettled) return DATASET_LIMIT_NOT_ASKED;
+    // Keyed on the dataset, not the arrays: a re-derived array of the same files must not ask again.
+    void datasetKey;
     const run = untrack(readinessRun);
-    if (!run) return;
-    let stale = false;
-    ask(run, untrack(() => datasetBlobIds))
-      .then((limit) => {
-        if (!stale) datasetLimit = { key, limit };
-      })
-      .catch(() => undefined);
-    return () => {
-      stale = true;
-      datasetLimit = null;
-    };
+    if (!run) return DATASET_LIMIT_NOT_ASKED;
+    return ask(run, untrack(() => datasetBlobIds)).catch(() => null);
   });
-  const limitView = $derived(datasetLimit?.key === datasetKey ? datasetLimit.limit : null);
-  const limitRemoveCount = $derived.by(() => {
-    if (!limitView || !trainsPairs) return limitView?.blobIds.length;
-    const gone = new Set(limitView.blobIds);
+  const limitRemoveCount = (blobIds: string[]) => {
+    if (!trainsPairs) return blobIds.length;
+    const gone = new Set(blobIds);
     return pairs.filter((p) => gone.has(p.before.blobId ?? '') || gone.has(p.after?.blobId ?? ''))
       .length;
-  });
+  };
 
   // An edit pair goes as a whole, so Remove counts the pairs it takes out.
   const readinessRemoveCount = $derived.by(() => {
@@ -766,7 +756,7 @@
       rating={ratingView}
       readiness={readinessView}
       {readinessRemoveCount}
-      limit={limitView}
+      limit={datasetLimit}
       {limitRemoveCount}
       onCheckReadinessAgain={() => readinessRound++}
       onRemoveFiles={removeDatasetFiles}

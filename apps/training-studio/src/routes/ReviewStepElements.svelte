@@ -16,7 +16,11 @@
   import { nonBlueSpend } from '$lib/buzz-balance.svelte';
   import { FILES_PROCESSING_MESSAGE, FilesProcessingError } from '$lib/files-processing';
   import { holdsStart, readinessMessage, type ReadinessView } from './uploadReadiness';
-  import { datasetLimitMessage, type DatasetLimit } from '$lib/dataset-limit';
+  import {
+    DATASET_LIMIT_NOT_ASKED,
+    datasetLimitMessage,
+    type DatasetLimit,
+  } from '$lib/dataset-limit';
   import {
     holdsSubmit,
     ratingNote as ratingNoteFor,
@@ -116,7 +120,7 @@
     readiness = { kind: 'off' },
     rating = { kind: 'off' },
     readinessRemoveCount,
-    limit = null,
+    limit = DATASET_LIMIT_NOT_ASKED,
     limitRemoveCount,
     onCheckReadinessAgain,
     onRemoveFiles,
@@ -158,8 +162,9 @@
     /** How many images or pairs Remove takes out when files can't be used or stay stuck processing. */
     readinessRemoveCount?: number;
     /** The rating the orchestrator will limit this run to, and the dataset files that cause it. */
-    limit?: DatasetLimit | null;
-    limitRemoveCount?: number;
+    limit?: Promise<DatasetLimit | null>;
+    /** How many images or pairs Remove takes out for these files. */
+    limitRemoveCount?: (blobIds: string[]) => number;
     onCheckReadinessAgain: () => void;
     onRemoveFiles: (blobIds: string[]) => void;
     onStart: (
@@ -633,12 +638,6 @@
       holdsStart(readiness)
   );
   const startBlocked = $derived(startBlockedOther || ratingHeld);
-  const limitNote = $derived(
-    datasetLimitMessage(limit, {
-      removeCount: limitRemoveCount,
-      noun: trainsPairs ? 'pair' : 'image',
-    })
-  );
   const readinessNote = $derived(
     readinessMessage(readiness, {
       removeCount: readinessRemoveCount,
@@ -1207,27 +1206,38 @@
         </span>
       </civitai-alert>
     {/if}
-    {#if limit && limitNote}
-      {@const blobIds = limit.blobIds}
-      <civitai-alert
-        role="alert"
-        color="warning"
-        heading="Limited to {nsfwLevelLabel(limit.nsfwLevel)}"
-        class="mt-3 block"
-      >
-        <p class="text-xs leading-snug">{limitNote}</p>
-        {#if blobIds.length > 0}
-          <div class="mt-2 flex flex-wrap gap-2">
-            {#if onShowLimit && !trainsPairs}
-              <civitai-button variant="outline" size="sm" onclick={() => onShowLimit(blobIds)}>See which</civitai-button>
+    {#await limit then resolved}
+      {#if resolved}
+        {@const blobIds = resolved.blobIds}
+        {@const removeCount = limitRemoveCount?.(blobIds) ?? blobIds.length}
+        {@const note = datasetLimitMessage(resolved, {
+          removeCount,
+          noun: trainsPairs ? 'pair' : 'image',
+        })}
+        {#if note}
+          <civitai-alert
+            role="alert"
+            color="warning"
+            heading="Limited to {nsfwLevelLabel(resolved.nsfwLevel)}"
+            class="mt-3 block"
+          >
+            <p class="text-xs leading-snug">{note}</p>
+            {#if blobIds.length > 0}
+              <div class="mt-2 flex flex-wrap gap-2">
+                {#if onShowLimit && !trainsPairs}
+                  <civitai-button variant="outline" size="sm" onclick={() => onShowLimit(blobIds)}>See which</civitai-button>
+                {/if}
+                <civitai-button variant="outline" size="sm" onclick={() => onRemoveFiles(blobIds)}>
+                  Remove {removeCount === 1 ? 'it' : 'them'}
+                </civitai-button>
+              </div>
             {/if}
-            <civitai-button variant="outline" size="sm" onclick={() => onRemoveFiles(blobIds)}>
-              Remove {(limitRemoveCount ?? blobIds.length) === 1 ? 'it' : 'them'}
-            </civitai-button>
-          </div>
+          </civitai-alert>
         {/if}
-      </civitai-alert>
-    {/if}
+      {/if}
+    {:catch}
+      <!-- the flow resolves a failed check to no limit -->
+    {/await}
     {#if mature}
       {#if buzzMode.locked}
         <BlueFirstToggle class="mt-3" />
