@@ -28,8 +28,8 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', network);
   setEnv({
     SIGNALS_ENDPOINT: SIGNALS,
-    ORCHESTRATOR_CLIENT_ID: 'site',
-    ORCHESTRATOR_CLIENT_SECRET: 'secret',
+    SERVICE_CLIENT_ID: 'site',
+    SERVICE_CLIENT_SECRET: 'secret',
     SIGNALS_RESOURCE: 'https://signals.resource.test',
   });
   vi.resetModules();

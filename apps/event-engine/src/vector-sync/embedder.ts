@@ -315,21 +315,17 @@ function sentNothing(err: unknown) {
 /** Polls kept failing; the workflow may still be running. */
 class PollGaveUpError extends Error {}
 
-const ORCHESTRATION_RESOURCE = 'https://orchestration.civitai.com';
-
 /** The hub service client when it is configured, else the classical VECTOR_EMBED_TOKEN. */
 function embedCredential(): EmbedCredential | null {
-  const { embedClientId, embedClientSecret, hubUrl, embedToken } = config.vectorSync;
+  const { embedClientId, embedClientSecret, embedResource, hubUrl, embedToken } = config.vectorSync;
   if (embedClientId && embedClientSecret) {
     if (!hubUrl)
-      throw new Error(
-        'AUTH_HUB_INTERNAL_URL or AUTH_JWT_ISSUER is required with ORCHESTRATOR_CLIENT_ID'
-      );
+      throw new Error('AUTH_HUB_INTERNAL_URL or AUTH_JWT_ISSUER is required with a service client');
     return serviceTokenCredential({
       hubUrl,
       clientId: embedClientId,
       clientSecret: embedClientSecret,
-      resource: ORCHESTRATION_RESOURCE,
+      resource: embedResource,
     });
   }
   return embedToken ? staticCredential(embedToken) : null;
@@ -434,7 +430,7 @@ export class Embedder {
     const credential = embedCredential();
     if (!orchestratorEndpoint || !credential) {
       throw new Error(
-        'ORCHESTRATOR_ENDPOINT and ORCHESTRATOR_CLIENT_ID/SECRET (or VECTOR_EMBED_TOKEN) are required to embed'
+        'ORCHESTRATOR_ENDPOINT and a service client (or VECTOR_EMBED_TOKEN) are required to embed'
       );
     }
     // Without it every input is a relative URL and every step fails.

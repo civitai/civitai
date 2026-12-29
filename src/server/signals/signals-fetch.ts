@@ -1,16 +1,11 @@
+import { serviceClientFromEnv } from '@civitai/auth/service-token';
 import { env } from '~/env/server';
 import { hubServiceToken } from '~/server/auth/hub-service-token';
 import { withFetchTimeout } from '~/server/utils/fetch-timeout';
 
 const serviceToken = () => {
-  const {
-    ORCHESTRATOR_CLIENT_ID: clientId,
-    ORCHESTRATOR_CLIENT_SECRET: clientSecret,
-    SIGNALS_RESOURCE: resource,
-  } = env;
-  return clientId && clientSecret && resource
-    ? hubServiceToken(resource, { clientId, clientSecret })
-    : null;
+  const client = env.SIGNALS_RESOURCE ? serviceClientFromEnv(env, 'ORCHESTRATOR') : null;
+  return client && env.SIGNALS_RESOURCE ? hubServiceToken(env.SIGNALS_RESOURCE, client) : null;
 };
 
 export const isSignalsClientConfigured = () => !!serviceToken();
