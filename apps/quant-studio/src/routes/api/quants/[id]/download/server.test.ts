@@ -29,7 +29,7 @@ const version = {
   name: 'v2.0',
   modelId: 10,
   air: 'urn:air:sdxl:checkpoint:civitai:10@20',
-  baseModel: 'SDXL 1.0',
+  baseModel: 'ZImageTurbo',
   model: { name: 'Lanternfall XL', type: 'Checkpoint' },
   files: [
     { id: 2, sizeKB: 6_000_000, primary: true, metadata: { format: 'SafeTensor', fp: 'fp16' } },
@@ -111,9 +111,24 @@ const askedForBlob = (asked: string[]) => asked.some((p) => p.includes('blob'));
 describe('POST /api/quants/[id]/download', () => {
   it('returns a fresh url for a ready quant the user may still download', async () => {
     serve({ model: ready });
+    await expect(download()).resolves.toMatchObject({
+      status: 200,
+      body: {
+        url: 'https://files.test/q.safetensors',
+        notice: {
+          before: expect.stringContaining('converted from the original fp16 to fp8.'),
+          license: { name: 'Apache 2.0' },
+          filePath: '/licenses/z-image-LICENSE.txt',
+        },
+      },
+    });
+  });
+
+  it('still serves a paid quant of a base model that new quants are refused for', async () => {
+    serve({ model: ready, version: { baseModel: 'SDXL 1.0' } });
     await expect(download()).resolves.toEqual({
       status: 200,
-      body: { url: 'https://files.test/q.safetensors' },
+      body: { url: 'https://files.test/q.safetensors', notice: null },
     });
   });
 

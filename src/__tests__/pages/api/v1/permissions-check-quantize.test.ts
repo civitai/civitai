@@ -45,6 +45,7 @@ vi.mock('~/server/db/kyselyDb.lazy', async () => {
   return { loadKyselyDb: async () => ({ kyselyRead, kyselyWrite: kyselyRead }) };
 });
 
+import { constants } from '~/server/common/constants';
 import permissionsHandler from '~/pages/api/v1/permissions/check';
 import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
 
@@ -140,6 +141,12 @@ const claims = () =>
     (opts as { keys: string[] }).keys[0].endsWith(`:${QUANTS_SUBMIT_BUCKET}`)
   ).length;
 
+const OFFICIAL = constants.system.officialUserId;
+const baseModelIs = (baseModel: string | null, userId: number = OFFICIAL) =>
+  dbMock.dbRead.modelVersion.findUnique.mockResolvedValue(
+    (baseModel === null ? null : { baseModel, model: { userId } }) as never
+  );
+
 beforeEach(() => {
   vi.clearAllMocks();
   installFakeCacheRedis();
@@ -165,6 +172,7 @@ beforeEach(() => {
       publishedAt: new Date(),
       status: 'Published',
     }))) as never);
+  baseModelIs('ZImageTurbo');
   downloadVersions.clear();
   downloadVersions.set(PUBLIC, versionRow(PUBLIC, 'Download'));
   downloadVersions.set(GENERATION_ONLY, versionRow(GENERATION_ONLY, 'Generation'));
@@ -184,6 +192,34 @@ describe('GET /api/v1/permissions/check?permission=Quantize', () => {
 
   it('answers no for a user the Quant Studio flag is off for', async () => {
     expect(await ask({ userId: UNFLAGGED })).toEqual({ [PUBLIC]: false });
+  });
+
+  it.each([
+    ['a base model with a known license that is not on the list', 'SDXL 1.0'],
+    ['an unknown base model', 'Not A Base Model'],
+    ['an empty base model', ''],
+    ['a missing version', null],
+  ])('answers no for %s, and counts no submit', async (_, baseModel) => {
+    baseModelIs(baseModel);
+
+    expect(await ask({ submit: true })).toEqual({ [PUBLIC]: false });
+    expect(claims()).toBe(0);
+    expect(await ask({ permission: 'Download' })).toEqual({ [PUBLIC]: true });
+  });
+
+  it("answers no for a member's upload on an allowed base model", async () => {
+    baseModelIs('ZImageTurbo', 999);
+
+    expect(await ask({ submit: true })).toEqual({ [PUBLIC]: false });
+    expect(claims()).toBe(0);
+    expect(await ask({ permission: 'Download' })).toEqual({ [PUBLIC]: true });
+  });
+
+  it('answers no to a moderator for a base model that is not on the list', async () => {
+    getSessionUserById.mockImplementation(async (id: number) => ({ id, isModerator: true }));
+    baseModelIs('SDXL 1.0');
+
+    expect(await ask()).toEqual({ [PUBLIC]: false });
   });
 
   it('answers no to a caller not allowed to ask about the user', async () => {

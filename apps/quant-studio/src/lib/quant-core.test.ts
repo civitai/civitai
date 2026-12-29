@@ -72,6 +72,7 @@ describe('quantWorkflowBody', () => {
       modelVersionId: 20,
       modelId: 10,
       versionName: 'v2.0',
+      sourcePrecision: 'fp16',
       estimatedSizeKB: 3_060_000,
     });
   });

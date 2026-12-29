@@ -28,6 +28,7 @@ const card = (state: QuantState, running: Partial<Pick<QuantRow, 'queued' | 'pro
     modelName: 'Model',
     versionName: 'v1',
     estimatedSizeKB: null,
+    sourcePrecision: null,
     blobId: null,
     charged: null,
     refunded: null,

@@ -71,6 +71,9 @@ export interface QuantSource {
 const FULL_PRECISION = new Set(['fp32', 'fp16', 'bf16']);
 const QUANTIZABLE_TYPES = new Set(['Checkpoint']);
 
+export const primaryPrecision = (version: VersionResponse) =>
+  version.files.find((f) => f.primary)?.metadata?.fp ?? null;
+
 /** The version as a quant source, or why it can't be one. */
 export function toQuantSource(
   version: VersionResponse
@@ -111,6 +114,8 @@ export interface QuantMetadata {
   modelName: string;
   versionName: string;
   sourceSizeKB: number;
+  /** Absent from quants made before it was recorded. */
+  sourcePrecision?: string;
 }
 
 export function quantStep(source: QuantSource, format: ModelQuantizationFormat) {
@@ -124,6 +129,7 @@ export function quantWorkflowBody(source: QuantSource, format: ModelQuantization
     modelName: source.modelName,
     versionName: source.versionName,
     sourceSizeKB: source.sizeKB,
+    sourcePrecision: source.precision,
   };
   return {
     steps: [quantStep(source, format)],
@@ -148,6 +154,7 @@ export interface QuantRow {
   modelName: string;
   versionName: string;
   estimatedSizeKB: number | null;
+  sourcePrecision: string | null;
   blobId: string | null;
   /** Buzz the workflow was charged, from its own transactions; null before it is billed. */
   charged: number | null;
@@ -243,6 +250,7 @@ export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
       typeof meta.sourceSizeKB === 'number' && isFormat(format)
         ? estimatedSizeKB(meta.sourceSizeKB, format)
         : null,
+    sourcePrecision: typeof meta.sourcePrecision === 'string' ? meta.sourcePrecision : null,
     blobId: state === 'ready' ? blob?.id ?? null : null,
     charged: charged > 0 ? charged : null,
     refunded: refunded > 0 ? refunded : null,

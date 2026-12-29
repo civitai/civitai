@@ -1,6 +1,8 @@
+import type { QuantNotice } from '@civitai/shared/quant-license';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { create } from 'zustand';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { onWorkflowSignal } from '~/components/Orchestrator/workflowHooks';
 import { registerSignalGroup } from '~/components/Signals/signals-registry.store';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -179,9 +181,11 @@ export function useStartQuants(versionId: number) {
 }
 
 export async function downloadQuant(workflowId: string) {
-  const { url } = await studio<{ url: string }>(
+  // `notice` is absent from a Studio deployed before it.
+  const { url, notice } = await studio<{ url: string; notice?: QuantNotice | null }>(
     `quants/${encodeURIComponent(workflowId)}/download`,
     { method: 'POST', body: {} }
   );
   window.location.assign(url);
+  if (notice) openDialog(() => import('~/components/QuantStudio/QuantLicenseModal'), { notice });
 }
