@@ -316,7 +316,10 @@ describe('Bulk Image Manager', () => {
   });
 });
 
-describe('Bulk Image Manager and images for a second reviewer', () => {
+describe.each([
+  ['Bulk Image Manager', bulkPage.actions],
+  ['a report page', reportActions],
+] as const)('%s and images for a second reviewer', (_page, pageActions) => {
   const MARKED = 504;
   const ACTIONS = [
     ['setFlag', { flagValue: 'minor:true' }, writes.setImageFlag],
@@ -332,7 +335,7 @@ describe('Bulk Image Manager and images for a second reviewer', () => {
       `DELETE FROM "KeyValue"; INSERT INTO "KeyValue" VALUES ('${SECOND_REVIEW_KEY}', '${value}')`
     );
   const act = (action: 'setFlag' | 'remove', imageIds: string, extra: Record<string, string>) =>
-    bulkPage.actions[action](event(WITH_GRANT, { imageIds, ...extra })) as Promise<Result>;
+    pageActions[action](event(WITH_GRANT, { imageIds, ...extra })) as Promise<Result>;
 
   it.each(ACTIONS)('refuses %s on a batch with a marked image', async (action, extra, write) => {
     const result = await act(action, `${CONTROL},${MARKED}`, extra);
@@ -349,6 +352,12 @@ describe('Bulk Image Manager and images for a second reviewer', () => {
 
   it.each(ACTIONS)('runs %s on a batch with no marked image', async (action, extra, write) => {
     await act(action, String(CONTROL), extra);
+    expect(write).toHaveBeenCalledOnce();
+  });
+
+  it.each(ACTIONS)('runs %s on a marked image already decided', async (action, extra, write) => {
+    await db.exec(`UPDATE "Image" SET "needsReview" = NULL WHERE id = ${MARKED}`);
+    await act(action, String(MARKED), extra);
     expect(write).toHaveBeenCalledOnce();
   });
 });
