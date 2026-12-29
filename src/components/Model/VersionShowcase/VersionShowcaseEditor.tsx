@@ -102,7 +102,7 @@ function Editor({ data, added }: { data: EditorData; added?: RouterOutput['image
   const refusal = (item: Item) => {
     if (draft.items.some((row) => row.imageId === item.imageId && row.source === 'Owner'))
       return null;
-    if (data.removedByAuthors.some((row) => row.imageId === item.imageId))
+    if (data.removedImageIds.includes(item.imageId))
       return 'This was removed from your showcase, so it can’t be added again.';
     if (site === 'com' && item.nsfwLevel !== undefined && !isComSafeLevel(item.nsfwLevel))
       return 'civitai.com only shows items rated PG or PG-13.';
@@ -127,7 +127,7 @@ function Editor({ data, added }: { data: EditorData; added?: RouterOutput['image
     if (!next) return [];
     const saved = savedDraft(data, s);
     const cover = next.cover !== saved.cover;
-    // An inherited showcase has no rows on this site yet, and the cover needs its row.
+    // An inherited showcase has no rows on this site yet, and a community cover needs its row.
     const items = payload(next) !== payload(saved) || (cover && !!inheritedSite(data, s));
     return items || cover ? [{ site: s, draft: next, items, cover }] : [];
   });

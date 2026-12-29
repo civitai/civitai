@@ -267,10 +267,7 @@ export async function hasCuratedShowcase(modelVersionIds: number[]) {
  * The site whose curation a version serves on `site`: its own, or, when the creator curated only
  * the other site, that one (filtered to this site's levels by the caller). Null when uncurated.
  */
-export function curatedSiteFor(
-  entry: CachedVersionShowcase | undefined,
-  site: VersionShowcaseSite
-) {
+function curatedSiteFor(entry: CachedVersionShowcase | undefined, site: VersionShowcaseSite) {
   if (entry?.rows.some((row) => row.site === site)) return site;
   const other: VersionShowcaseSite = site === 'com' ? 'red' : 'com';
   return entry?.rows.some((row) => row.site === other) ? other : null;
@@ -405,7 +402,8 @@ export async function withCuratedShowcases<E extends { images: ImagesForModelVer
         showcases[id]
           ? communityFor(showcases[id], site).flatMap((image) => {
               const nsfwLevel = live.get(image.id);
-              if (nsfwLevel === undefined) return [];
+              // The owner's list these join holds no song either.
+              if (nsfwLevel === undefined || image.type === 'audio') return [];
               if (site === 'com' && !isComSafeLevel(nsfwLevel)) return [];
               // Served in the creator's image shape: the showcase's own fields stay internal.
               const { site: _site, authorUsername: _authorUsername, ...row } = image;

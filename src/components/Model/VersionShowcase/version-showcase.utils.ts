@@ -41,10 +41,6 @@ export function inheritedSite(
   return !curated(site) && curated(other) ? other : null;
 }
 
-/**
- * Whether "Make cover" is offered: an image or video showing on the latest published version and
- * rated for the site.
- */
 export function canBeCover(
   data: Pick<EditorData, 'isLatestPublished'>,
   site: VersionShowcaseSite,

@@ -56,7 +56,7 @@ export function useShowcaseCandidates({
   );
 
   const candidates = useMemo(() => {
-    const removed = new Set(data.removedByAuthors.map((row) => row.imageId));
+    const removed = new Set(data.removedImageIds);
     return (query.images as ImagesInfiniteModel[]).filter(
       (image) => image.user.id !== modelUserId && !removed.has(image.id) && !isHidden(image)
     );
@@ -70,7 +70,6 @@ export function useShowcaseCandidates({
 
   return {
     candidates,
-    /** The songs the page adds after the picks. */
     fill,
     isLoading: loadingGallery || query.isLoading,
     isError: query.isError,

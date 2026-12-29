@@ -648,7 +648,6 @@ describe('while showcases are paused (the serve kill switch is off)', () => {
   });
 });
 
-/** The creator's own post on the version, with these items in it. */
 const ownPost = async (items: { id: number; type: 'image' | 'audio' }[]) => {
   await db.query(
     `INSERT INTO "Post" (id, "userId", "modelVersionId", "publishedAt") VALUES (900, $1, $2, now())`,
@@ -678,36 +677,13 @@ describe("the creator's own songs", () => {
 
 describe('getShowcaseFillIds: what a showcase may list without a pick', () => {
   beforeEach(() => {
-    dbMock.dbRead.modelVersion.findUnique.mockResolvedValue({
-      model: { id: MODEL, userId: CREATOR },
-    } as never);
-    dbMock.dbRead.image.findMany.mockImplementation(
-      (async ({ where }: { where: { id: { in: number[] }; userId: number } }) =>
-        (
-          await db.query(
-            `SELECT id FROM "Image" WHERE id = ANY(string_to_array($1, ',')::int[]) AND "userId" = $2`,
-            [where.id.in.join(','), where.userId]
-          )
-        ).rows) as never
-    );
+    dbMock.dbRead.modelVersion.findUnique.mockResolvedValue({ modelId: MODEL } as never);
   });
   const fill = (imageIds: number[]) =>
     getShowcaseFillIds({ modelVersionId: VERSION, site: 'red', imageIds });
 
-  it("keeps the creator's own songs except the one they took out", async () => {
-    await ownPost([
-      { id: 901, type: 'audio' },
-      { id: 902, type: 'audio' },
-    ]);
-    await db.query(
-      `INSERT INTO "ModelVersionShowcaseItem" ("modelVersionId", site, "imageId", source, excluded)
-       VALUES ($1, 'red', 902, 'Owner', true)`,
-      [VERSION]
-    );
-    expect(await fill([901, 902])).toEqual([901]);
-  });
-
-  it('leaves out a removed song, an opted-out author and one the creator hid', async () => {
+  it("leaves out the creator's own, a removed song, an opted-out author and one the creator hid", async () => {
+    await ownPost([{ id: 901, type: 'audio' }]);
     const clean = await featured();
     const optedOut = await featured({ user: { settings: { hideFromVersionShowcases: true } } });
     const removed = await featured();
@@ -716,6 +692,6 @@ describe('getShowcaseFillIds: what a showcase may list without a pick', () => {
       removed,
     ]);
     await setGallery({ hiddenImages: { [VERSION]: [hidden] } });
-    expect(await fill([clean, optedOut, removed, hidden])).toEqual([clean]);
+    expect(await fill([901, clean, optedOut, removed, hidden])).toEqual([clean]);
   });
 });

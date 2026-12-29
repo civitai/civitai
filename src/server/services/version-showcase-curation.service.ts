@@ -7,7 +7,6 @@ import {
 } from '~/server/common/image-visibility';
 import {
   communityImageConditions,
-  curatedSiteFor,
   galleryRulesOf,
   getShowcaseCommunityCovers,
   getVersionShowcases,
@@ -277,8 +276,8 @@ async function getRemovedImageIds(db: typeof dbRead, modelId: number) {
 }
 
 /**
- * The ids among `imageIds` a version's showcase may list without the creator picking them: the
- * creator's own that they didn't take out, and other people's they could feature.
+ * The ids among `imageIds` a version's showcase may list without the creator picking them. Never the
+ * creator's own: those are listed as picks, or were taken out.
  */
 export async function getShowcaseFillIds({
   modelVersionId,
@@ -291,23 +290,16 @@ export async function getShowcaseFillIds({
 }) {
   const version = await dbRead.modelVersion.findUnique({
     where: { id: modelVersionId },
-    select: { model: { select: { id: true, userId: true } } },
+    select: { modelId: true },
   });
-  if (!version || !imageIds.length) return [];
-  const { id: modelId, userId } = version.model;
-  const [showcases, removed, own, community] = await Promise.all([
-    getVersionShowcases([modelVersionId]),
+  if (!version) return [];
+  const { modelId } = version;
+  const [removed, community] = await Promise.all([
     getRemovedImageIds(dbRead, modelId),
-    dbRead.image.findMany({ where: { id: { in: imageIds }, userId }, select: { id: true } }),
     getEligibleCommunityImages(dbRead, { modelId, modelVersionId, site, imageIds }),
   ]);
-  const entry = showcases[modelVersionId];
-  const curated = curatedSiteFor(entry, site);
-  const takenOut = new Set(
-    entry?.rows.filter((row) => row.site === curated && row.excluded).map((row) => row.imageId)
-  );
-  const allowed = new Set([...own, ...community].map((image) => image.id));
-  return imageIds.filter((id) => allowed.has(id) && !takenOut.has(id) && !removed.has(id));
+  const eligible = new Set(community.map((image) => image.id));
+  return imageIds.filter((id) => eligible.has(id) && !removed.has(id));
 }
 
 /**
@@ -585,7 +577,7 @@ export async function getVersionShowcaseEditor({
   await assertShowcasesServed();
   const version = await getVersionForWrite(modelVersionId);
   assertCanCurate(version.model, userId, isModerator);
-  const [{ imagesForModelVersionsCache, getOwnerSongsForVersion }, model, tombstones] =
+  const [{ imagesForModelVersionsCache, getOwnerSongsForVersion }, model, removed] =
     await Promise.all([
       import('~/server/services/image.service'),
       // primary: the editor reloads right after a save and must show it.
@@ -605,10 +597,7 @@ export async function getVersionShowcaseEditor({
         },
       }),
       // primary: the editor reloads right after a save and must show it.
-      dbWrite.modelVersionShowcaseItem.findMany({
-        where: { modelVersionId, removed: true },
-        select: { imageId: true, site: true },
-      }),
+      getRemovedImageIds(dbWrite, version.model.id),
     ]);
   await refreshVersionShowcases([modelVersionId]);
   const makesAudio = getBaseModelMediaType(version.baseModel) === 'audio';
@@ -639,7 +628,7 @@ export async function getVersionShowcaseEditor({
     ownerImages: shown([...(owner[modelVersionId]?.images ?? []), ...ownerSongs]),
     rows: showcase[modelVersionId]?.rows ?? [],
     community: shown(showcase[modelVersionId]?.community ?? []),
-    removedByAuthors: tombstones,
+    removedImageIds: [...removed],
     limit: VERSION_SHOWCASE_LIMIT,
   };
 }

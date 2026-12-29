@@ -114,14 +114,18 @@ beforeEach(async () => {
 describe('withCuratedShowcases: the public API list', () => {
   const owner = (id: number) => ({ id, nsfwLevel: 1 } as unknown as ImagesForModelVersions);
 
-  it('replaces a curated version’s list with its showcase, community images included', async () => {
+  it('replaces a curated version’s list with its showcase: community images, no songs', async () => {
     mocks.entry = {
       modelVersionId: VERSION,
       rows: [
         row(9, 'red', { source: 'Community', position: 0 }),
+        row(8, 'red', { source: 'Community', position: 1 }),
         row(2, 'red', { excluded: true }),
       ],
-      community: [{ id: 9, site: 'red', nsfwLevel: 1 }],
+      community: [
+        { id: 9, site: 'red', nsfwLevel: 1 },
+        { id: 8, site: 'red', nsfwLevel: 1, type: 'audio' },
+      ],
     };
     const result = await showcase.withCuratedShowcases(
       { [VERSION]: { images: [owner(1), owner(2)] } },

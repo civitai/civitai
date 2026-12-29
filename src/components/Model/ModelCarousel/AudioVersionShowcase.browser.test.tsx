@@ -172,7 +172,7 @@ describe('Edit showcase', () => {
         ownerImages: [ownImage],
         rows: [],
         community: [],
-        removedByAuthors: [],
+        removedImageIds: [],
         limit: 20,
         ...data,
       }),

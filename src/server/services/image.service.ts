@@ -5839,8 +5839,8 @@ export function imagesForModelVersionStatement({
     imageWhere.push(...reviewedGalleryImageConditions(browsingLevel || allBrowsingLevelsFlag));
   }
   imageWhere.push(minorMatureImageVisibleSql({ userId, isModerator }));
-  // A read without a viewer fills the shared cache that model cards and the model search index
-  // read: it holds no song.
+  // The shared cache that model cards and the model search index read is filled without a viewer
+  // and holds no song; `songs` is the separate read of them.
   if (songs) imageWhere.push(Prisma.sql`i."type" = 'audio'`);
   else if (!user) imageWhere.push(Prisma.sql`i."type" != 'audio'`);
 
