@@ -142,6 +142,14 @@ count is next refreshed.
   shows. Hiding Recently played also stops recording plays into it, on every page, while hidden.
 - Signed out, every section shows. Search results (`?query=`) are unchanged.
 
+## On an audio model's page
+
+A model version whose base model makes audio opens with its songs, when it has any, instead of an image carousel, and
+its gallery starts filtered to Audio. The viewer's filter there is saved under its own key
+(`audioModelImages`), so it never reaches other models' galleries. Voice and sound-effect models get
+the same page, so its copy says "audio", not "music". The song list, and how a creator edits it, are
+in `version-showcase.md`, Audio versions.
+
 ## Song detail view
 
 A song opens in the image detail view (`/images/[id]`, `ImageDetail2`); there is no separate route. The

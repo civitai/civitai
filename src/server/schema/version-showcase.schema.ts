@@ -5,6 +5,12 @@ const site = z.enum(versionShowcaseSites);
 
 export const getVersionShowcaseEditorSchema = z.object({ modelVersionId: z.number().int() });
 
+export const getShowcaseFillIdsSchema = z.object({
+  modelVersionId: z.number().int(),
+  site,
+  imageIds: z.array(z.number().int()).max(50),
+});
+
 export const setVersionShowcaseSchema = z.object({
   modelVersionId: z.number().int(),
   site,

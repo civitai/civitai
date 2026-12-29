@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  addPick,
   buildShowcaseItems,
   canBeCover,
+  draftRows,
   inheritedSite,
+  mixedShowcaseOrder,
+  movePick,
   parseImageId,
+  removePick,
+  savedDraft,
+  setCover,
 } from '../version-showcase.utils';
 
 describe('parseImageId', () => {
@@ -81,13 +88,8 @@ describe('canBeCover', () => {
     rows: [{ imageId: 9, site, source: 'Community', position: 0, excluded: false }],
   });
 
-  it("offers a featured image saved in this site's own showcase", () => {
+  it('offers a featured image', () => {
     expect(canBeCover(curated('red') as never, 'red', featured)).toBe(true);
-  });
-
-  it('refuses a featured image only inherited from the other site', () => {
-    expect(canBeCover(curated('red') as never, 'com', featured)).toBe(false);
-    expect(canBeCover(curated('red') as never, 'com', owner)).toBe(true);
   });
 
   it('refuses an image added by link and not saved yet', () => {
@@ -100,5 +102,94 @@ describe('canBeCover', () => {
     expect(canBeCover({ ...curated('red'), isLatestPublished: false } as never, 'red', owner)).toBe(
       false
     );
+  });
+});
+
+describe('songs in a showcase', () => {
+  const item = (imageId: number, type: string) => ({
+    imageId,
+    type,
+    source: 'Owner' as const,
+    excluded: false,
+    url: `u${imageId}`,
+    nsfwLevel: 1,
+  });
+
+  it('leads with an image and keeps the ten listed songs inside the served first twenty', () => {
+    const songs = Array.from({ length: 12 }, (_, i) => item(100 + i, 'audio'));
+    const visuals = Array.from({ length: 15 }, (_, i) => item(200 + i, i ? 'image' : 'video'));
+    const ids = mixedShowcaseOrder([...songs, ...visuals]).map((row) => row.imageId);
+
+    expect(ids[0]).toBe(200);
+    expect(ids.slice(0, 20).filter((id) => id < 200)).toEqual(
+      songs.slice(0, 10).map((row) => row.imageId)
+    );
+    expect(ids).toHaveLength(27);
+  });
+
+  it('gives an item taken out neither the lead nor a listed place', () => {
+    const out = (row: ReturnType<typeof item>) => ({ ...row, excluded: true });
+    const songs = Array.from({ length: 12 }, (_, i) => item(100 + i, 'audio'));
+    const ids = mixedShowcaseOrder([
+      out(item(200, 'image')),
+      item(201, 'image'),
+      ...songs.slice(0, 2).map(out),
+      ...songs.slice(2),
+    ]).map((row) => row.imageId);
+
+    expect(ids).toEqual([201, ...songs.slice(2).map((row) => row.imageId), 200, 100, 101]);
+  });
+
+  it('never offers a song as the cover', () => {
+    const data = { rows: [], isLatestPublished: true } as never;
+    expect(canBeCover(data, 'red', item(1, 'image'))).toBe(true);
+    expect(canBeCover(data, 'red', item(1, 'audio'))).toBe(false);
+  });
+});
+
+describe('editing a draft', () => {
+  const own = (imageId: number) => ({ imageId, source: 'Owner', excluded: false } as const);
+  const featured = { imageId: 9, source: 'Community', excluded: false } as const;
+  const draft = { items: [own(1), own(2), featured], cover: null };
+  const ids = (d: { items: { imageId: number }[] }) => d.items.map((item) => item.imageId);
+
+  it('saves an own item taken out as hidden, and drops a featured one', () => {
+    const next = removePick(removePick(draft, 1), 9);
+    expect(draftRows(next, false)).toEqual([
+      { imageId: 1, position: 0, excluded: true },
+      { imageId: 2, position: 1, excluded: false },
+    ]);
+  });
+
+  it('brings an own item back at the end, still as the creator’s own', () => {
+    const next = addPick(removePick(draft, 1), { ...featured, imageId: 1 });
+    expect(ids(next)).toEqual([2, 9, 1]);
+    expect(next.items[2]).toMatchObject({ source: 'Owner', excluded: false });
+  });
+
+  it('keeps the cover first when another item is dragged before it', () => {
+    const covered = setCover(draft, 9);
+    expect(ids(covered)).toEqual([9, 1, 2]);
+    expect(ids(movePick(covered, 2, 9))).toEqual([9, 2, 1]);
+  });
+
+  it('goes back to the default cover when the cover is taken out', () => {
+    expect(removePick(setCover(draft, 9), 9).cover).toBeNull();
+    expect(removePick(setCover(draft, 9), 1).cover).toBe(9);
+  });
+
+  it('opens with the cover first on the latest version only', () => {
+    const data = {
+      rows: [],
+      community: [],
+      covers: { com: null, red: 2 },
+      isLatestPublished: true,
+      ownerImages: [{ id: 1 }, { id: 2 }],
+    };
+    expect(ids(savedDraft(data as never, 'red'))).toEqual([2, 1]);
+    const older = savedDraft({ ...data, isLatestPublished: false } as never, 'red');
+    expect(ids(older)).toEqual([1, 2]);
+    // Taking the model's cover out of an older version's showcase must not reset it.
+    expect(removePick(older, 2).cover).toBe(older.cover);
   });
 });

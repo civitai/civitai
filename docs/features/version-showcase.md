@@ -7,6 +7,25 @@ Serving is behind `model-version-showcase-serve`, a kill switch that is on until
 off: off, every reader serves the creator's own images and cover, curating is refused, and the stored
 showcases and covers are kept for when it is back on. Removals work either way.
 
+## The editor
+
+"Edit showcase" (`VersionShowcaseEditor`) lists the picks beside other creators' items made with the
+version, most-reacted first; a pasted link adds one the list doesn't have. Each site has its own
+draft, and one Save writes every changed site: its items, then its cover, because the server takes a
+featured image as the cover only once it is saved in that site's showcase. Taking the cover out of
+the picks of the latest published version resets it to the default.
+
+## Audio versions
+
+A version whose base model makes audio shows its songs in place of the carousel (`TrackShowcase`),
+with a switch to its images and videos when it has both. The songs are the showcase's, then the
+most-reacted ones made with the version, up to `SHOWCASE_SONGS`. A song is not filled in when the
+creator hid it from the gallery, or when its author removed it or opted out; the creator's own songs
+on the version are always the showcase's to list. Another creator's song taken out of the picks can be filled in again.
+Songs and images share the one stored list per site, saved as one image, the listed songs, then the
+rest (`mixedShowcaseOrder`): the site serves only the first `CAROUSEL_LIMIT` items. A song is never
+the cover.
+
 ## How it is stored
 
 `ModelVersionShowcaseItem` holds only what the creator changed, one row per
@@ -77,6 +96,9 @@ public model response; every reader skips a cover that stopped qualifying at onc
 is cleared, for a lasting reason only, after a save or removal and by the
 `version-showcase-cover-sweep` job (every 15 minutes) after anything else. An image only waiting on a
 scan or a review keeps its cover column; readers skip it until it clears.
+
+Which songs may be filled in (`getShowcaseFillIds`) is cached for a minute per version, site and list
+of ids, and nothing refreshes it early; removals are read on every request.
 
 The writes live in `version-showcase-curation.service.ts`, apart from the reads and busts in
 `version-showcase.service.ts`: image.service's import cycle imports the second, and must not reach
