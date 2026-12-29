@@ -17,7 +17,7 @@
   import RankUpDialog from './RankUpDialog.svelte';
   import ResetNotice from './ResetNotice.svelte';
   import Countdown from '$lib/Countdown.svelte';
-  import { limitPhrase } from '$lib/vote-limit-copy';
+  import { pauseReason } from '$lib/vote-limit-copy';
   import Icon from '$lib/Icon.svelte';
   import QuestionTime from './QuestionTime.svelte';
   import { QUESTIONS_DONE_MS, runCue } from './question-run';
@@ -819,7 +819,7 @@
       return {
         kind: 'lockout' as const,
         seconds: shown.lockoutSeconds,
-        limit: limitPhrase(shown.lockoutWindowSeconds ?? null),
+        reason: pauseReason(shown.lockoutWindowSeconds ?? null),
       };
     if (view) return { kind: 'queue-stage' as const, view };
     return { kind: 'clear' as const, daily: shown.daily };
@@ -1051,11 +1051,7 @@
       {@render levelToast(false)}
       <section class="lockout" role="status" aria-label="Judging paused">
         <h2>A moment of rest</h2>
-        <p>
-          {#if screen.limit}You reached {screen.limit}.{:else}You reached the Order's pace limit: too
-            many judgments in too short a time.{/if} It says nothing about your accuracy. Rest a little;
-          the queue will wait.
-        </p>
+        <p>{screen.reason}</p>
         <Countdown seconds={pausedSeconds ?? 0} label="Time until judging resumes" />
         <p class="muted">
           {#if reopensAt}Voting reopens at {reopensAt}, by itself.{:else}Judging resumes by itself.{/if}

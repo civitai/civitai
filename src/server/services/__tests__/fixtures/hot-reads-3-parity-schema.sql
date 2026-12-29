@@ -54,6 +54,11 @@ CREATE TABLE "hot_reads_3_parity"."Post" (
   "publishedAt"    TIMESTAMP(3)
 );
 
+CREATE TABLE "hot_reads_3_parity"."Image" (
+  "id"     INTEGER NOT NULL PRIMARY KEY,
+  "postId" INTEGER
+);
+
 CREATE TABLE "hot_reads_3_parity"."Placement" (
   "id"         INTEGER      NOT NULL PRIMARY KEY,
   "surface"    TEXT         NOT NULL,

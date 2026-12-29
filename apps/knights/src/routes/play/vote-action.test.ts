@@ -21,7 +21,6 @@ const guard = vi.hoisted(() => vi.fn());
 vi.mock('$lib/server/vote-limits/runtime', () => ({
   voteGate: { guard },
   pauseFor: vi.fn(),
-  trippedPauseFor: vi.fn(),
 }));
 vi.mock('$lib/server/image-url', () => ({ imageUrl: (key: string) => key }));
 const liveLimits = vi.hoisted(() => Promise.resolve([{ windowSeconds: 60, max: 2 }]));
@@ -178,6 +177,25 @@ describe('vote action', () => {
       data: { message: expect.stringMatching(/too quickly/i), lockoutSeconds: 30 },
     });
   });
+
+  it.each([
+    [60, /take a moment with each image/i],
+    [3600, /the hourly vote limit/],
+    [86400, /the daily vote limit/],
+  ])(
+    'says why a vote the ledger refuses is paused (%is window)',
+    async (windowSeconds, message) => {
+      castVote.mockResolvedValue({
+        status: 'limited',
+        until: new Date('2026-12-15T12:00:30Z'),
+        windowSeconds,
+      });
+      expect(await submit({ item: queueItem(3), answer: '4' })).toMatchObject({
+        status: 429,
+        data: { message: expect.stringMatching(message) },
+      });
+    }
+  );
 
   it('passes the moderator flag so moderators are not paced', async () => {
     castVote.mockResolvedValue({ status: 'recorded' });

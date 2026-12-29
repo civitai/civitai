@@ -9,6 +9,22 @@ export type OffsetSnapshot = Map<string, string>
 
 type FlushSubscriber = (snapshot: OffsetSnapshot) => void | Promise<void>
 
+/**
+ * Where the primary insert goes when it is not the default store: a fully qualified table. No
+ * ClickHouse settings are sent with it: the store's server-side user profile owns insert_quorum,
+ * as it does for the secondary tee. Absent, the batcher inserts exactly as it always has.
+ */
+export type PrimaryInsertTarget = {
+  table: string
+}
+
+/**
+ * Default cap on the batcher's queue (add() throws BatcherBackpressureError at it). The cap is on
+ * the QUEUED events only: a flush in flight has already taken its batch, and a failed flush puts
+ * that batch back in front of whatever arrived meanwhile, so one recovery flush can carry more.
+ */
+export const METRIC_BATCHER_MAX_QUEUE_SIZE = 500_000
+
 const partitionKey = (topic: string, partition: number) => `${topic}:${partition}`
 
 const INT32_MIN = -2_147_483_648
@@ -115,12 +131,14 @@ export class MetricEventBatcher {
     // Hard cap on in-memory queue. Set high enough to absorb a transient
     // ClickHouse blip but low enough to fail before OOM. ~50× the normal
     // flush size.
-    private maxQueueSize: number = 500_000,
+    private maxQueueSize: number = METRIC_BATCHER_MAX_QUEUE_SIZE,
     // Optional copy of every inserted batch to a second destination: must never block or fail the flush.
     private secondary: MetricRowSink | null = null,
     // Rows ClickHouse refuses one at a time are dropped, at most this many per flush. Beyond it
     // nothing is dropped and the batch is re-queued: so many bad rows suggests the table changed.
     private maxRejectedRowsPerFlush: number = 10,
+    // Set only when the primary is swapped to another store (see metric-write-routing.ts).
+    private primaryInsert: PrimaryInsertTarget | undefined = undefined,
   ) {}
 
   isUnderPressure(): boolean {
@@ -328,7 +346,7 @@ export class MetricEventBatcher {
       const rows = chunk.map(i => i.row)
       try {
         await this.chClient.insert({
-          table: config.clickhouse.metricEventsTable,
+          table: this.primaryInsert?.table ?? config.clickhouse.metricEventsTable,
           values: rows,
           format: 'JSONEachRow',
         })

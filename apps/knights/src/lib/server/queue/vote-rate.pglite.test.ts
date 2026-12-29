@@ -5,7 +5,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { createQueueDb } from '../../../test/pglite-kysely';
 import { seedPlayer } from '../../../test/seed';
 import { castVote, enqueueItem, ensureVotePartitions, type QueueDeps } from './queue.service';
-import { voteLockUntil, type VoteLimit } from './vote-rate';
+import { overLimit, type VoteLimit } from './vote-rate';
 
 const Q = 'knights.image.nsfwLevel';
 const NOW = new Date('2026-12-15T12:00:00Z');
@@ -50,13 +50,14 @@ async function vote(now: Date, extra: { isModerator?: boolean } = {}, limits?: V
 }
 
 describe('vote pacing', () => {
-  it('counts votes up to the limit, then pauses for ten minutes from the vote that filled the minute', async () => {
+  it('takes votes up to the limit, then pauses for ten minutes from the vote that goes over it', async () => {
     for (let i = 0; i < 3; i++) expect((await vote(at(i))).status).toBe('recorded');
 
-    const limited = await vote(at(10));
-
-    expect(limited).toEqual({ status: 'limited', until: at(2 + 600) });
-    expect(await voteLockUntil(db, 1, at(10), LIMITS)).toEqual(at(602));
+    expect(await vote(at(10))).toEqual({
+      status: 'limited',
+      until: at(10 + 600),
+      windowSeconds: 60,
+    });
   });
 
   it('does not record the refused vote', async () => {
@@ -67,12 +68,10 @@ describe('vote pacing', () => {
     expect(rows).toHaveLength(3);
   });
 
-  it('keeps the pause after the minute itself has passed, and lets the player vote once it ends', async () => {
-    for (let i = 0; i < 3; i++) await vote(at(i));
+  it('does not pause a player who fills the minute exactly and votes again once it has passed', async () => {
+    for (const second of [0, 29, 58.5]) await vote(at(second));
 
-    expect(await vote(at(61))).toEqual({ status: 'limited', until: at(602) });
-    expect(await voteLockUntil(db, 1, at(601), LIMITS)).toEqual(at(602));
-    expect((await vote(at(602))).status).toBe('recorded');
+    expect((await vote(at(60))).status).toBe('recorded');
   });
 
   it('CONTROL: does not pause a player whose votes never fill the window', async () => {
@@ -87,7 +86,11 @@ describe('vote pacing', () => {
     await vote(at(0), {}, limits);
     await vote(at(30), {}, limits);
 
-    expect(await voteLockUntil(db, 1, at(31), limits)).toEqual(at(30 + 3600));
+    expect(await vote(at(31), {}, limits)).toEqual({
+      status: 'limited',
+      until: at(31 + 3600),
+      windowSeconds: 3600,
+    });
   });
 
   it('does not limit a moderator', async () => {
@@ -106,7 +109,7 @@ describe('vote pacing', () => {
     await seedPlayer(pg, 2);
     for (let i = 0; i < 3; i++) await vote(at(i));
 
-    expect(await voteLockUntil(db, 2, at(5), LIMITS)).toBeNull();
+    expect(await overLimit(db, 2, at(5), LIMITS)).toBeNull();
   });
 });
 
@@ -121,14 +124,14 @@ describe('vote pacing on the day limit', () => {
     expect(await vote(utcAt('15T04:00:10'), {}, DAY)).toEqual({
       status: 'limited',
       until: MIDNIGHT,
+      windowSeconds: 86400,
     });
-    expect(await voteLockUntil(db, 1, utcAt('15T23:59:59'), DAY)).toEqual(MIDNIGHT);
+    expect(await overLimit(db, 1, utcAt('15T23:59:59'), DAY)).toMatchObject({ until: MIDNIGHT });
   });
 
   it('lets them vote again from midnight, though their votes are not yet 24 hours old', async () => {
     for (let i = 0; i < 3; i++) await vote(utcAt(`15T04:00:0${i}`), {}, DAY);
 
-    expect(await voteLockUntil(db, 1, MIDNIGHT, DAY)).toBeNull();
     expect((await vote(utcAt('16T00:00:30'), {}, DAY)).status).toBe('recorded');
   });
 
@@ -140,21 +143,24 @@ describe('vote pacing on the day limit', () => {
     expect(await vote(utcAt('16T00:10:10'), {}, DAY)).toEqual({
       status: 'limited',
       until: new Date('2026-12-17T00:00:00Z'),
+      windowSeconds: 86400,
     });
   });
 
   it('counts a vote cast exactly at midnight toward the new day', async () => {
     for (let i = 0; i < 3; i++) await vote(MIDNIGHT, {}, DAY);
 
-    expect(await voteLockUntil(db, 1, utcAt('16T00:00:01'), DAY)).toEqual(
-      new Date('2026-12-17T00:00:00Z')
-    );
+    expect(await overLimit(db, 1, utcAt('16T00:00:01'), DAY)).toMatchObject({
+      until: new Date('2026-12-17T00:00:00Z'),
+    });
   });
 
-  it('CONTROL: an hour limit pauses a full hour from the vote that filled it, across midnight too', async () => {
+  it('CONTROL: an hour limit pauses a full hour from the vote that goes over it, across midnight too', async () => {
     const HOUR: VoteLimit[] = [{ windowSeconds: 3600, max: 3 }];
     for (let i = 0; i < 3; i++) await vote(utcAt(`15T23:30:0${i}`), {}, HOUR);
 
-    expect(await voteLockUntil(db, 1, utcAt('16T00:00:30'), HOUR)).toEqual(utcAt('16T00:30:02'));
+    expect(await overLimit(db, 1, utcAt('16T00:00:30'), HOUR)).toMatchObject({
+      until: utcAt('16T01:00:30'),
+    });
   });
 });

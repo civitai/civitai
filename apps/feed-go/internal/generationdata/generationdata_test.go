@@ -984,7 +984,7 @@ func TestServeOnSiteLaterReasons(t *testing.T) {
 				sw = OnSiteSwitchOff
 				want = ReasonOnSite
 			}
-			if r := fallback.Reason(err); r != want && !(on && want == OnSiteServed && err == nil) {
+			if r := fallback.Reason(err); r != want && (!on || want != OnSiteServed || err != nil) {
 				t.Errorf("%s, on %v: %q (%v), want %q", c.name, on, r, err, want)
 			}
 			if !reflect.DeepEqual(*got, []string{sw + ":" + c.outcome}) {
