@@ -103,7 +103,7 @@ const RACED = 'Someone else reworded this question at the same moment. Reload an
 
 /**
  * Questions no moderator may retire, reword or keep here: a tag review writes its answer back to the tag it names, and a
- * reported image's review is closed by the moderators' answer to its Report.
+ * reported image's review is closed by its report case.
  */
 const MACHINE_SOURCES = [MOD_TAG_REVIEW_SOURCE, REPORT_REVIEW_SOURCE];
 

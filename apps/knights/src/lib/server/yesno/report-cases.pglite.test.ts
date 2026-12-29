@@ -231,9 +231,7 @@ describe('handing over to the moderators', () => {
   it('files one main-app report for the case, naming why', async () => {
     await confirmed();
     await tick();
-    expect(filed).toEqual([
-      { imageId: IMAGE, reviewed: { itemId, reason: 'InappropriateMinors' } },
-    ]);
+    expect(filed).toEqual([{ imageId: IMAGE, reviewed: { id: 1, reason: 'InappropriateMinors' } }]);
     expect(await pulls()).toEqual([
       { itemId, reason: 'review-confirmed', reportId: 1, open: true },
     ]);
@@ -275,7 +273,21 @@ describe('handing over to the moderators', () => {
     expect(filed).toEqual([]);
     await report(RATER, 'RealisticMinors');
     await tick();
-    expect(filed).toHaveLength(1);
+    expect(filed).toMatchObject([{ reviewed: { reason: 'RealisticMinors' } }]);
+  });
+
+  it('files a later case on the same item as a new one', async () => {
+    await confirmed();
+    await rule('Unactioned');
+    await tick();
+    expect((await item(itemId)).status).toBe('Open');
+    await report(3, 'RealisticMinors');
+    await tick(hours(24));
+    expect(filed.map((f) => f.reviewed?.reason)).toEqual([
+      'InappropriateMinors',
+      'RealisticMinors',
+    ]);
+    expect(new Set(filed.map((f) => f.reviewed?.id)).size).toBe(2);
   });
 
   it('shares the image’s open report, but files a new one once that report is closed', async () => {
@@ -309,6 +321,19 @@ describe('handing over to the moderators', () => {
     expect(await pulls()).toMatchObject([{ open: false }, { reason: 'review-confirmed' }]);
   });
 
+  it('never takes an old ruling from a yes/no pull that was still waiting to be filed', async () => {
+    await pg.exec(`
+      INSERT INTO "Report" (id, status) VALUES (90, 'Unactioned');
+      INSERT INTO "KnightsImagePull" ("imageId","itemId",reason,"reportId",filing,"resolvedAt")
+        VALUES (${IMAGE}, 9998, 'players-reported', 90, 'filed', '2026-12-01');
+      INSERT INTO "KnightsImagePull" ("imageId","itemId",reason) VALUES (${IMAGE}, 9999, 'players-reported');
+    `);
+    await report(REPORTER);
+    for (let i = 0; i < 3; i++) await tick();
+    expect(filed).toMatchObject([{ reviewed: { reason: 'InappropriateMinors' } }]);
+    expect(await verdicts(itemId)).toEqual({ [REPORTER]: 'pending, unsettled' });
+  });
+
   it('sends a possible minor on a skill check only players rated straight to them, and no other check', async () => {
     const hidden = (playerId: number, reason: BlockReason) =>
       recordRatingReport(
@@ -324,7 +349,7 @@ describe('handing over to the moderators', () => {
     await hidden(3, 'RealisticMinors');
     await tick();
     expect(filed).toEqual([
-      { imageId: REFERENCE_IMAGE, reviewed: { itemId: -1, reason: 'RealisticMinors' } },
+      { imageId: REFERENCE_IMAGE, reviewed: { id: expect.any(Number), reason: 'RealisticMinors' } },
     ]);
     expect(await pulls()).toMatchObject([{ itemId: -1, open: false }]);
   });

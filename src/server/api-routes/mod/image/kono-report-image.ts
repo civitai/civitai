@@ -11,13 +11,13 @@ import { ReportEntity } from '~/shared/utils/report-helpers';
 
 const KNIGHTS_REPORT_VIOLATION = 'Knights players reported this image';
 
-// The Report's own reason and reporter are fixed here. `case` names the reviewed rating item and why its players reported it.
+// The Report's own reason and reporter are fixed here. `case` names the Knights case and why its players reported the image.
 const schema = z
   .object({
     imageId: z.number().int().positive(),
     case: z
       .object({
-        itemId: z.number().int(),
+        id: z.number().int().positive(),
         reason: z.enum(KNIGHTS_BLOCK_REASONS.map(({ value }) => value)),
       })
       .strict()
@@ -50,7 +50,7 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
           userId: constants.system.user.id,
           image: { imageId },
           details: reviewed
-            ? { path: ['knightsItemId'], equals: reviewed.itemId }
+            ? { path: ['knightsCaseId'], equals: reviewed.id }
             : { path: ['violation'], equals: KNIGHTS_REPORT_VIOLATION },
         },
         select: { id: true },
@@ -69,7 +69,7 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
         details: reviewed
           ? {
               violation: `${KNIGHTS_REPORT_VIOLATION}: ${reasonLabel}`,
-              knightsItemId: reviewed.itemId,
+              knightsCaseId: reviewed.id,
             }
           : { violation: KNIGHTS_REPORT_VIOLATION },
       });

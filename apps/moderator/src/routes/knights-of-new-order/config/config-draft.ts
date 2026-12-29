@@ -25,11 +25,11 @@ export type ToggleKey = Exclude<KnightsGameSettingKey, NumberKey>;
 export const NUMBER_ROWS: Record<NumberKey, { description: string }> = {
   reportDailyCap: {
     description:
-      'How many images one player can report in a UTC day. 0 turns Report off; reports already made are still reviewed.',
+      'How many images one player can report in a UTC day. 0 turns Report off; cases already open still finish.',
   },
   imageReportThreshold: {
     description:
-      'Players who must report an image before Templars and Paladins review it. One report of a possible minor is always enough.',
+      'Players who must report an image before Templars and Paladins review it. One counted report of a possible minor is enough.',
   },
   hiddenCheckRate: {
     description: 'Share of feed slots that hold a skill check. 0% pauses them.',
@@ -56,7 +56,8 @@ export const showNumber = (key: NumberKey, value: number) =>
   isCount(key) ? String(value) : `${rateToPercent(value)}%`;
 
 /** Knights' built-in default for a number setting, e.g. "5%". */
-export const numberDefault = (key: NumberKey) => showNumber(key, KNIGHTS_GAME_SETTINGS[key].default);
+export const numberDefault = (key: NumberKey) =>
+  showNumber(key, KNIGHTS_GAME_SETTINGS[key].default);
 
 /** The default as it would be typed in the box, whose addon already shows the unit. */
 export const numberPlaceholder = (key: NumberKey) =>

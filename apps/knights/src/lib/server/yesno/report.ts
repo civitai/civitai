@@ -26,8 +26,8 @@ export type FileImageReport = (
   reviewed?: ReviewedCase
 ) => Promise<number | typeof IMAGE_GONE>;
 
-/** The reported rating item, or the negative id of a reported skill check, and why players reported it. */
-export type ReviewedCase = { itemId: number; reason: string };
+/** The pull that opened the case (an item can have several cases over time), and why players reported the image. */
+export type ReviewedCase = { id: number; reason: string };
 export type ReportDeps = { threshold: number; fileReport: FileImageReport };
 export type ReportInput = {
   playerId: number;
@@ -148,7 +148,7 @@ type FileOutcome = 'filed' | 'failed' | 'not-needed' | 'none';
 
 /**
  * Files the main-app Report for the image's open pull, once per image: a pull already filed (or not needed), or an image an
- * earlier pull filed for, calls nothing. A reviewed rating report (`IMAGE_PULL_REVIEW`) always files its own, since the
+ * earlier yes/no report's pull filed for, calls nothing. A reviewed rating report (`IMAGE_PULL_REVIEW`) always files its own, since the
  * moderators' answer to it grades its reporters. Each call to the main app counts an attempt. A failed filing is logged and leaves
  * the pull open and pending (the image stays out of Knights) for the tick (`fileOpenImagePulls`) or the next pull.
  */
@@ -172,7 +172,7 @@ export async function fileImagePull(
       .where('id', '=', open.id)
       .where('filing', '=', IMAGE_PULL_FILING.pending);
 
-  const reviewed = open.reason === IMAGE_PULL_REVIEW ? await reviewedCaseOf(db, open.itemId) : null;
+  const reviewed = open.reason === IMAGE_PULL_REVIEW ? await reviewedCaseOf(db, open) : null;
   const earlier =
     pulls.find((pull) => pull.reportId !== null && pull.reason !== IMAGE_PULL_REVIEW)?.reportId ??
     null;
@@ -213,22 +213,29 @@ export async function fileImagePull(
   return 'filed';
 }
 
-async function reviewedCaseOf(db: Kysely<DB>, itemId: number): Promise<ReviewedCase> {
-  const item = await db
-    .selectFrom('KnightsQueueItem')
-    .select(sql<string | null>`"meta"->>'reportReason'`.as('reason'))
-    .where('id', '=', itemId)
-    .executeTakeFirst();
-  if (item?.reason) return { itemId, reason: item.reason };
-  const { reason } = await db
+/** A possible minor comes first, even when the case was opened for another reason. */
+async function reviewedCaseOf(
+  db: Kysely<DB>,
+  { id, itemId }: { id: number; itemId: number }
+): Promise<ReviewedCase> {
+  const minor = await db
     .selectFrom('KnightsQuestionReport')
     .select('reason')
     .where('itemId', '=', itemId)
+    .where('resolvedAt', 'is', null)
     .where('reason', 'in', [...KNIGHTS_MINOR_REASONS])
+    // A skill check's reports are never counted.
+    .$if(itemId > 0, (qb) => qb.where('counted', '=', true))
     .orderBy('id', 'asc')
     .limit(1)
+    .executeTakeFirst();
+  if (minor) return { id, reason: minor.reason };
+  const { reason } = await db
+    .selectFrom('KnightsQueueItem')
+    .select(sql<string>`"meta"->>'reportReason'`.as('reason'))
+    .where('id', '=', itemId)
     .executeTakeFirstOrThrow();
-  return { itemId, reason };
+  return { id, reason };
 }
 
 /** The skip action's report: stored, and an image pull filed, without ever failing the skip. Logged when it cannot be stored. */

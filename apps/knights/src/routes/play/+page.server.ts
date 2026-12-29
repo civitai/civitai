@@ -327,10 +327,7 @@ async function creditLate(
   }
 }
 
-async function recordVote(
-  { ref, answer, itemId, press }: ParsedVote,
-  { locals }: VoteEvent
-) {
+async function recordVote({ ref, answer, itemId, press }: ParsedVote, { locals }: VoteEvent) {
   try {
     const before =
       ref.kind === 'hidden' || !(await signalsEnabled().catch(() => false))
@@ -415,12 +412,13 @@ async function reportRating(
       { playerId, ref: { kind, id }, reason, note, now },
       await ratingReportSettings()
     );
-    if (outcome.status === 'limited') return fail(409, { message: REPORT_LIMIT_TEXT });
+    if (outcome.status === 'limited')
+      return fail(409, { message: REPORT_LIMIT_TEXT, reportRefused: true });
     void announceMoves(db, before);
     return null;
   } catch (error) {
     console.error('knights: could not record a report', { playerId, kind, id, error });
-    return fail(500, { message: REPORT_FAILED_TEXT });
+    return fail(500, { message: REPORT_FAILED_TEXT, reportRefused: true });
   }
 }
 

@@ -9468,7 +9468,7 @@ model KnightsVote {
   converted   Boolean  @default(false)
   consequence String? // what a graded hidden check cost the player (warning | smite)
   noticedAt   DateTime? // when the player dismissed the notice of that cost
-  blockReason String? // why a Knight blocked an image (a NewOrderDamnedReason name); only on Blocked rating votes
+  blockReason String? // why a player reported (or, before reports, blocked) an image; only on rows with the Blocked answer
 
   @@id([itemId, playerId, createdAt])
   @@index([playerId, createdAt])
@@ -9513,9 +9513,10 @@ model KnightsUnsure {
   @@index([yesNoReferenceId])
 }
 
-/// A player's report of a yes/no queue item (`itemId`): `reason` is 'image' or 'question'. Never a vote. `questionKey` and
+/// A player's report of a yes/no question (`reason` 'image' or 'question') or of a rating image (a block reason; `itemId` is
+/// negative for a skill check). `questionKey` and
 /// `imageId` are a snapshot. Only `counted` rows count toward pulling the item (a held or reset-pending player's does not).
-/// A moderator's keep or remove, or the import withdrawing the item, sets `resolvedAt`.
+/// A moderator's keep or remove, the import withdrawing the item, or the end of a report case sets `resolvedAt`.
 model KnightsQuestionReport {
   id          BigInt    @id @default(autoincrement())
   playerId    Int

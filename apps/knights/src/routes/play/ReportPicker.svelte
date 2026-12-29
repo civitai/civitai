@@ -4,8 +4,6 @@
 
   type Reason = { value: string; label: string };
 
-  // A picked reason is only selected (`selected`, which the number keys set too) and opens the note field; Send or Enter
-  // hands over both.
   let {
     onpick,
     oncancel,

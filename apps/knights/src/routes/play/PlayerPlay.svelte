@@ -47,6 +47,7 @@
     postVote,
     refillCount,
     refusalNote,
+    reportRefused,
     skillCheckCue,
     SHIELD_CUE,
     type PickedItem,
@@ -636,7 +637,9 @@
       local = null;
       tracker.settle(key);
       const { result } = options;
-      const settled = result.type === 'success' || (result.type === 'failure' && result.status === 409);
+      const settled =
+        result.type === 'success' ||
+        (result.type === 'failure' && result.status === 409 && !reportRefused(result));
       if (!settled) tracker.release(key);
     };
   };
@@ -1142,7 +1145,7 @@
               type="button"
               class="quiet flag"
               aria-label="Report"
-              title={reportable ? 'Report this image (R)' : "You've used all your reports for today"}
+              title={reportable ? 'Report this image (R)' : 'No reports available right now'}
               disabled={!reportable || submitting || imageFailed || settledOnScreen}
               onclick={openReport}
             >

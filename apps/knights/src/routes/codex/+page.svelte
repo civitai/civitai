@@ -173,7 +173,7 @@
           <li>
             From Knight up, report an image that breaks Civitai's rules instead of rating it (press R).
             Experienced judges look at it, and the Order has the last word. A report the Order upholds counts as a
-            correct judgment and one it rejects as a wrong one; if nobody else agrees it is set aside, at no cost.
+            correct judgment and one it rejects as a wrong one; a report that never reaches the Order is set aside, at no cost.
             You can make {count(data.reportsPerDay)} reports a day.
           </li>
           {/if}

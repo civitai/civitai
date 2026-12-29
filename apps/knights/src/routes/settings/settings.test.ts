@@ -92,6 +92,15 @@ describe('settings load', () => {
     expect((await run()).questions).toEqual({ available: true, on: true });
   });
 
+  it.each(['Templar', 'Paladin'])(
+    'keeps the switch for a %s while only content checks are served',
+    async (rank) => {
+      yesNo.share = 0;
+      getPlayerStatus.mockResolvedValue({ rank, level: 55 });
+      expect((await run()).questions).toEqual({ available: true, on: true });
+    }
+  );
+
   it('offers no switch to an Acolyte, whose practice questions are part of training', async () => {
     getPlayerStatus.mockResolvedValue({ rank: 'Acolyte', level: 3 });
     expect(await run()).toMatchObject({

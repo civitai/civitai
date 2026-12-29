@@ -310,10 +310,16 @@ describe('a report of a rating image, posted on the skip', () => {
       recordRatingReport.mockResolvedValueOnce({ status: 'limited' });
       expect(await send(kind, { report: 'Other' })).toMatchObject({
         status: 409,
-        data: { message: expect.stringMatching(/all your reports for today/i) },
+        data: {
+          message: expect.stringMatching(/all your reports for today/i),
+          reportRefused: true,
+        },
       });
       recordRatingReport.mockRejectedValueOnce(new Error('down'));
-      expect(await send(kind, { report: 'Other' })).toMatchObject({ status: 500 });
+      expect(await send(kind, { report: 'Other' })).toMatchObject({
+        status: 500,
+        data: { reportRefused: true },
+      });
       expect((await skipped())[kind]).toEqual([]);
     }
   );

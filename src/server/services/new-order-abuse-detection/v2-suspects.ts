@@ -32,6 +32,8 @@ export async function loadV2AbuseSuspects(t: V2SuspectThresholds): Promise<Abuse
       FROM "KnightsVote"
       WHERE "questionKey" = ${KNIGHTS_NSFW_LEVEL_QUESTION}
         AND "createdAt" >= now() - (${ABUSE_SCAN_WINDOW_HOURS}::int * interval '1 hour')
+        -- An image report is not a rating (isReportRow in @civitai/db/knights).
+        AND NOT ("answer" = '32' AND "blockReason" IS NOT NULL AND "weight" = 0)
     ),
     per_answer AS (
       SELECT "playerId", "answer", count(*) AS n FROM votes GROUP BY "playerId", "answer"

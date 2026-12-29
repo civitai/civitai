@@ -9,7 +9,7 @@ describe('levelName', () => {
       'Mature',
       'Explicit',
       'Hardcore',
-      'Not allowed: report it',
+      'Not allowed',
     ]);
   });
 

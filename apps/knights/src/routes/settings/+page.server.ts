@@ -12,6 +12,7 @@ import {
 import { isKnightsTagGroupKey, KNIGHTS_TAG_GROUPS } from '$lib/server/knights-tag-groups';
 import { yesNoConfig } from '$lib/server/yesno/runtime';
 import { tunesServing } from '$lib/server/ranks';
+import { judgesReports } from '$lib/server/yesno/rating-report';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals }) => {
@@ -36,9 +37,9 @@ export const load: PageServerLoad = async ({ locals }) => {
     playerPrefs(db, locals.user.id, playerDefault),
     hiddenTagGroups(db, locals.user.id),
   ]);
-  // With both question sources off on the Config page nothing is served, so the switch would do nothing: the section goes,
-  // and the player's stored choice stays for when questions come back.
-  const questionsServed = share > 0 || tagReview;
+  // With both question sources off on the Config page, only the ranks that judge content checks are still asked anything;
+  // for the rest the section goes, and the stored choice stays for when questions come back.
+  const questionsServed = share > 0 || tagReview || judgesReports(status.rank);
   return {
     questions: questionsServed ? { available: true as const, on: prefs.yesNo } : null,
     tagGroups: {

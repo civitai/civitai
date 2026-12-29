@@ -127,6 +127,20 @@ describe('recordRatingReport', () => {
     ]);
   });
 
+  it('asks about the next reason when the first one was already reviewed', async () => {
+    const reviewed = async (reason: BlockReason) =>
+      pg.query(
+        `INSERT INTO "KnightsQueueItem" ("questionKey","imageId",source,status,"minRank","votesNeeded","externalId") VALUES ('knights.yesno.content_check',$1,'report-review','Consensus','Templar',3,$2)`,
+        [IMAGE, reviewIdOf(itemId, reason)]
+      );
+    await reviewed('Other');
+    await reviewed('InappropriateMinors');
+    await report(1, 'InappropriateMinors');
+    expect(await report(2, 'Other')).toMatchObject({ paused: false });
+    expect(await report(3, 'RealisticMinors')).toMatchObject({ paused: true });
+    expect(await ratingStatus()).toBe('Reported');
+  });
+
   it('starts at Paladin for an item already past the Knights', async () => {
     await pg.query(`UPDATE "KnightsQueueItem" SET "minRank" = 'Templar' WHERE id = $1`, [itemId]);
     await report(1, 'InappropriateMinors');

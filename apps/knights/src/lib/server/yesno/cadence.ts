@@ -64,7 +64,7 @@ export async function servedHistory(
       .select(['itemId', 'createdAt'])
       .where('playerId', '=', userId)
       .where('itemId', 'is not', null)
-      // A report of a rating image stands in for its rating, which the ledger holds.
+      // A report made on a rating or a skill check is not a question served.
       .where('questionKey', '<>', KNIGHTS_NSFW_LEVEL_QUESTION)
       .orderBy('createdAt', 'desc')
       .limit(HISTORY)

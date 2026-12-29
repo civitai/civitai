@@ -16,7 +16,7 @@ import { reportNote } from '$lib/report-reasons';
 import { dayStart, utcDay } from '../daily/days';
 import { hiddenItemId } from '../hidden/hidden.service';
 import { yesNoServableImage } from '../image-gate';
-import { staffedRanks } from '../queue/queue.service';
+import { ensureMonthPartition, staffedRanks } from '../queue/queue.service';
 import { canVote, nextStaffedRank, stagesWorkedBy } from '../queue/ranks';
 import { votesNeededAt } from '../queue/stage-rules';
 import { insertReportRow, lockPlayerVoting } from '../queue/vote-record';
@@ -47,7 +47,6 @@ const REVIEW_PROMPTS: Record<BlockReason, string> = {
 /** Reference images whose answer a moderator gave. */
 const MOD_CONFIRMED: string[] = [REFERENCE_SOURCE.core, REFERENCE_SOURCE.inquisitor];
 
-/** Content checks start at Templar. */
 export const judgesReports = (rank: string) => stagesWorkedBy(rank).includes('Templar');
 
 /** The rating item a content check decides, or null for a reference image mixed in with them. */
@@ -104,6 +103,10 @@ export async function recordRatingReport(
 ): Promise<RatingReportOutcome> {
   const note = reportNote(input.note);
   if (note === false) return { status: 'ignored' };
+  await ensureMonthPartition(db, {
+    year: input.now.getUTCFullYear(),
+    month: input.now.getUTCMonth() + 1,
+  });
   return db.transaction().execute(async (trx): Promise<RatingReportOutcome> => {
     await lockPlayerVoting(trx, input.playerId);
     if ((await reportsToday(trx, input.playerId, input.now)) >= dailyCap)
@@ -170,7 +173,10 @@ export async function recordRatingReport(
       return { status: 'ignored' };
     await insertReportRow(trx, { ...item, ...input, itemId: item.id, stage: item.minRank });
     if (item.status !== 'Open') return { status: 'recorded', paused: false };
-    return { status: 'recorded', paused: await startReview(trx, item, threshold, input.now) };
+    return {
+      status: 'recorded',
+      paused: counted && (await startReview(trx, item, threshold, input.now)),
+    };
   });
 }
 
@@ -207,14 +213,14 @@ async function mayJudge(
   return !barred;
 }
 
-/** Pauses the item once its counted, unresolved reports are enough. False when they are not, or that reason was reviewed. */
+/** Pauses the item once its counted, unresolved reports are enough. A reason players were already asked about does not count again. */
 async function startReview(
   trx: Transaction<DB>,
   item: { id: number; imageId: number; minRank: string },
   threshold: number,
   now: Date
 ): Promise<boolean> {
-  const reports = await trx
+  const reported = await trx
     .selectFrom('KnightsQuestionReport')
     .select('reason')
     .where('itemId', '=', item.id)
@@ -223,8 +229,19 @@ async function startReview(
     .orderBy('createdAt', 'asc')
     .orderBy('id', 'asc')
     .execute();
+  const asked = await trx
+    .selectFrom('KnightsQueueItem')
+    .select('externalId')
+    .where(
+      'externalId',
+      'in',
+      reported.map(({ reason }) => reviewIdOf(item.id, reason))
+    )
+    .execute();
+  const askedIds = new Set(asked.map((review) => review.externalId));
+  const reports = reported.filter(({ reason }) => !askedIds.has(reviewIdOf(item.id, reason)));
   const minor = reports.find((report) => isMinorReason(report.reason));
-  if (!minor && reports.length < threshold) return false;
+  if (reports.length === 0 || (!minor && reports.length < threshold)) return false;
   const reason = (minor ?? reports[0]).reason as BlockReason;
 
   const staffed = await staffedRanks(trx, now);

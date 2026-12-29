@@ -363,8 +363,8 @@ export async function countOpenServableKnightItems(db: Kysely<DB>, limit: number
 }
 
 /**
- * A "KnightsVote" row that is a player's report of a rating image, not a vote: Blocked with a reason, at weight 0. Only the
- * moderators' ruling on the report makes it correct or wrong. Never NULL. `votes` is the ledger's alias, for a joined read.
+ * A "KnightsVote" row that is a player's report of a rating image, not a vote: Blocked with a reason, at weight 0 (so is an old
+ * Blocked vote of a held player). Only the moderators' ruling on the report makes it correct or wrong. Never NULL. `votes` is the ledger's alias, for a joined read.
  */
 export const isReportRow = (votes?: string) => {
   const column = (name: string) => sql.ref(votes ? `${votes}.${name}` : name);

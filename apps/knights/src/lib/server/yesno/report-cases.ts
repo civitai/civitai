@@ -23,6 +23,7 @@ import { lockItemVoters } from '../queue/queue.service';
 import { isRank } from '../ranks';
 import { closeYesNoItem } from './close';
 import { playableItems } from './items';
+import { axisKey, CONTENT_CHECK_AXIS } from './keys';
 import { isMinorReason, reviewIdOf } from './rating-report';
 
 /** How long each rank has to answer a content check before the moderators take the case. */
@@ -70,7 +71,8 @@ type Review = { id: number; status: string; audience: string | null; appliedAt: 
 
 /**
  * Moves every paused rating item on: to the moderators when its content check was confirmed, ran out of answers or time,
- * or cannot be served; back to rating when players answered "no"; and to its end once the moderators closed the Report.
+ * or cannot be served; back to rating when players answered "no" or the moderators dismissed the Report; and to its end once
+ * they upheld it or the image is gone.
  * Also closes reference images left unanswered. Each case runs in its own transaction, and a failed one is retried.
  */
 export async function advanceReportCases(
@@ -111,6 +113,7 @@ export async function advanceReportCases(
     .select('i.id')
     .where('i.status', '=', 'Open')
     .where('i.audience', '=', 'players')
+    .where('i.questionKey', '=', axisKey(CONTENT_CHECK_AXIS))
     .where('i.source', '=', REPORT_REVIEW_SOURCE)
     .where(sql`"i"."meta"->>'reportOf'`, 'is', null)
     .where('i.createdAt', '<=', utc(lapsedBefore))
@@ -193,7 +196,6 @@ async function advanceCase(
   if (review && !isFinalItem(review)) {
     if (step === 'uphold' || step === 'dismiss')
       await gradeKnightsVotes(trx, review.id, step === 'uphold' ? 'yes' : 'no');
-    // Grades nothing that the line above graded: it sets aside only votes still pending.
     await closeYesNoItemRow(trx, review.id, CLOSE_REASON[step], now);
     xp.push(...(await settleItemVotes(trx, review.id, now)).xp);
   }
@@ -274,7 +276,7 @@ async function moderatorsOn(
     .executeTakeFirst();
   if (!pull) return null;
   return {
-    // A Report that was filed and is gone was deleted with its image.
+    // Nobody can rule on a filed Report that no longer exists.
     imageGone:
       pull.filing === IMAGE_PULL_FILING.notNeeded ||
       (pull.reportId !== null && pull.status === null),
@@ -303,10 +305,12 @@ async function handOver(
   const open = await trx
     .selectFrom('KnightsImagePull as pull')
     .leftJoin('Report as r', 'r.id', 'pull.reportId')
-    .select(['pull.id', 'pull.reportId', 'r.status'])
+    .select(['pull.id', 'pull.reportId', 'pull.reason', 'pull.filing', 'r.status'])
     .where('pull.imageId', '=', item.imageId)
     .where('pull.resolvedAt', 'is', null)
     .executeTakeFirst();
+  // Filing a yes/no pull can hand it an old, closed Report, so it is filed before the case may share it.
+  if (open?.filing === IMAGE_PULL_FILING.pending && open.reason !== IMAGE_PULL_REVIEW) return null;
   let pullId = open?.id;
   if (!open || (open.reportId !== null && !(open.status && OPEN_REPORT.includes(open.status)))) {
     if (open)
