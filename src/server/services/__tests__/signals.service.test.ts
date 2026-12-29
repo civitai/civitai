@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setEnv } from '~/__tests__/mocks/env.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
 // Hoisted mocks shared between vi.mock factories and the test bodies.
@@ -12,12 +13,6 @@ const { mockWithSignals } = vi.hoisted(() => ({
 // so the service now runs the REAL `safeError` rather than a re-implementation
 // of it that could drift.
 const mockLogToAxiom = loggingMock.logToAxiom;
-
-vi.mock('~/env/server', () => ({
-  env: {
-    SIGNALS_ENDPOINT: 'http://signals.test',
-  },
-}));
 
 // SignalsCallTimeoutError must be the REAL class so `instanceof` in the service
 // matches; withSignals is mocked so the test drives the fetch outcome directly
@@ -49,6 +44,7 @@ describe('signals.service getAccessToken', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    setEnv({ SIGNALS_ENDPOINT: 'http://signals.test' });
     vi.stubGlobal('fetch', fetchMock);
     // Default: withSignals just runs the wrapped fn (i.e. the fetch).
     mockWithSignals.mockImplementation((fn: () => Promise<unknown>) => fn());

@@ -26,7 +26,6 @@ vi.mock('~/server/http/orchestrator/orchestrator.caller', () => ({
   getOrchestratorCaller: vi.fn(),
 }));
 // The legacy v1 webhook's imports.
-vi.mock('~/env/server', () => ({ env: {} }));
 vi.mock('~/server/email/templates', () => ({
   trainingCompleteEmail: { send: vi.fn() },
   trainingFailEmail: { send: vi.fn() },

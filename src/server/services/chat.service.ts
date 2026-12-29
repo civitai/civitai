@@ -22,6 +22,7 @@ import { getChatRedesignRecipients } from '~/server/services/chat-redesign-recip
 import { BlockedByUsers, BlockedUsers } from '~/server/services/user-preferences.service';
 import { getUserSettings } from '~/server/services/user.service';
 import { withSignals } from '~/server/signals/wrapper';
+import { signalsFetch } from '~/server/signals/signals-fetch';
 import { decideDmRouting, inReadWindow, memberPreviewWindow } from '~/server/utils/chat';
 import { normalizeChatName, resolveChatIdentity } from '~/server/utils/chat-group';
 import { REDIS_KEYS } from '~/server/redis/client';
@@ -41,7 +42,6 @@ import { resolveStickerTokens, stripStickerTokens } from '~/shared/utils/sticker
 import { MAX_CHAT_MEMBERS } from '~/shared/utils/chat';
 import { ChatMemberStatus, ChatMessageType, UserEngagementType } from '~/shared/utils/prisma/enums';
 import type { ChatAllMessages, ChatCreateChat } from '~/types/router';
-import { outboundFetch } from '~/server/utils/fetch-timeout';
 import { memorializedAmong } from '~/server/services/memorial.service';
 
 export const maxChats = 1000;
@@ -207,7 +207,7 @@ export const signalChatMembersUpdated = async ({
   await Promise.all(
     urls.map((url) =>
       withSignals(() =>
-        outboundFetch(url, {
+        signalsFetch(url, {
           timeoutMs: 10_000,
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -378,7 +378,7 @@ export const upsertChat = async ({
   if (isModerator) {
     for (const cmId of userIds) {
       withSignals(() =>
-        outboundFetch(`${env.SIGNALS_ENDPOINT}/users/${cmId}/groups`, {
+        signalsFetch(`${env.SIGNALS_ENDPOINT}/users/${cmId}/groups`, {
           timeoutMs: 10_000,
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -389,7 +389,7 @@ export const upsertChat = async ({
   } else {
     // - add self to group
     withSignals(() =>
-      outboundFetch(`${env.SIGNALS_ENDPOINT}/users/${userId}/groups`, {
+      signalsFetch(`${env.SIGNALS_ENDPOINT}/users/${userId}/groups`, {
         timeoutMs: 10_000,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -414,7 +414,7 @@ export const upsertChat = async ({
 
   if (isModerator) {
     withSignals(() =>
-      fetch(
+      signalsFetch(
         `${env.SIGNALS_ENDPOINT}/groups/chat:${insertedChat.id}/signals/${SignalMessages.ChatNewRoom}`,
         {
           method: 'POST',
@@ -427,11 +427,14 @@ export const upsertChat = async ({
     // - sending new chat room signal without being part of the group
     for (const cmId of userIds) {
       withSignals(() =>
-        fetch(`${env.SIGNALS_ENDPOINT}/users/${cmId}/signals/${SignalMessages.ChatNewRoom}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(insertedChat as ChatCreateChat),
-        })
+        signalsFetch(
+          `${env.SIGNALS_ENDPOINT}/users/${cmId}/signals/${SignalMessages.ChatNewRoom}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(insertedChat as ChatCreateChat),
+          }
+        )
       ).catch(() => undefined);
     }
   }
@@ -494,7 +497,7 @@ export const upsertDealChat = async ({
 
   for (const userId of userIds)
     withSignals(() =>
-      outboundFetch(`${env.SIGNALS_ENDPOINT}/users/${userId}/groups`, {
+      signalsFetch(`${env.SIGNALS_ENDPOINT}/users/${userId}/groups`, {
         timeoutMs: 10_000,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -522,7 +525,7 @@ const signalNewMessage = async (
       ? message
       : (await withMaskedChatContent([message]).catch(() => [message]))[0];
   return withSignals(() =>
-    fetch(
+    signalsFetch(
       `${env.SIGNALS_ENDPOINT}/groups/chat:${chatId}/signals/${SignalMessages.ChatNewMessage}`,
       {
         method: 'POST',
@@ -574,7 +577,7 @@ export async function signalJoined({
   notice: SignalledMessage;
 }) {
   await withSignals(() =>
-    outboundFetch(`${env.SIGNALS_ENDPOINT}/users/${userId}/groups`, {
+    signalsFetch(`${env.SIGNALS_ENDPOINT}/users/${userId}/groups`, {
       timeoutMs: 10_000,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1001,7 +1004,7 @@ export const deleteChatMessage = async ({
   // Both sides need to drop it; without this the other participant keeps
   // rendering a message that no longer exists for anyone.
   withSignals(() =>
-    fetch(
+    signalsFetch(
       `${env.SIGNALS_ENDPOINT}/groups/chat:${existing.chatId}/signals/${SignalMessages.ChatMessageDeleted}`,
       {
         method: 'POST',

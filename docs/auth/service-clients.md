@@ -39,6 +39,11 @@ The site's own orchestrator credential is one such caller: `getSystemOrchestrato
 otherwise. Make those calls with `internalOrchestratorClient` (the wrappers take it as `client`), or
 `systemOrchestratorFetch` for a raw request; both invalidate the token on a 401.
 
+The signals API is another: `signalsFetch` (`src/server/signals/signals-fetch.ts`) sends a hub token for
+`SIGNALS_RESOURCE` when it, `SIGNALS_CLIENT_ID` and `SIGNALS_CLIENT_SECRET` are set, and no token otherwise.
+Make every request to `SIGNALS_ENDPOINT` with it. A url handed to another service to call back on, such as a
+workflow callback, is one signals signed for that user and signal type (`orchestrator.utils.ts`).
+
 The token is cached in redis and shared by every pod: refreshed once it is 5 minutes old and never handed
 out past 10, a budget that assumes the hub's 15-minute lifetime. Only a minted token is cached; a failed
 mint caches nothing. When the resource answers 401, call `invalidate()` and the next `token()` mints a
