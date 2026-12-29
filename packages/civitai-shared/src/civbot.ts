@@ -178,6 +178,9 @@ export const CIVBOT_NEVER_RUN_STEP_TYPES: ReadonlySet<string> = new Set([
   'audioCaptioning',
 ]);
 
+/** Built-in chat tools CivBot never uses: `caption_media` charges the user per call, as App Assistant's config notes. */
+export const CIVBOT_NEVER_TOOLS: ReadonlySet<string> = new Set(['caption_media']);
+
 /** The orchestrator's job tools; their input names the steps they run. */
 export const CIVBOT_JOB_TOOLS: ReadonlySet<string> = new Set(['run_step', 'run_workflow']);
 
@@ -216,6 +219,8 @@ export function civBotToolDecision(
       ? { refuse: offMessage(capability) }
       : { allow: true };
   }
+  if (CIVBOT_NEVER_TOOLS.has(name))
+    return { refuse: `CivBot does not use ${name}: it charges the user for each call.` };
   if (!CIVBOT_JOB_TOOLS.has(name)) return { allow: true };
   for (const type of jobStepTypes(input)) {
     if (type && CIVBOT_NEVER_RUN_STEP_TYPES.has(type))

@@ -21,7 +21,13 @@ const caps = (on: CivBotCapability[]) =>
 describe('civBotToolDecision', () => {
   it('never runs a raw training or labelling job, even with every switch on', () => {
     const everything = caps(['generation', 'training', 'posting', 'modelCreation']);
-    for (const stepType of ['training', 'imageResourceTraining', 'wdTagging', 'mediaCaptioning'])
+    for (const stepType of [
+      'training',
+      'imageResourceTraining',
+      'wdTagging',
+      'mediaCaptioning',
+      'audioCaptioning',
+    ])
       expect(civBotToolDecision('run_step', { stepType }, everything)).toHaveProperty('refuse');
     expect(
       civBotToolDecision(
@@ -30,6 +36,7 @@ describe('civBotToolDecision', () => {
         everything
       )
     ).toHaveProperty('refuse');
+    expect(civBotToolDecision('caption_media', {}, everything)).toHaveProperty('refuse');
     expect(civBotToolDecision('run_step', { stepType: 'imageGen' }, everything)).toEqual({
       allow: true,
     });
