@@ -19,21 +19,27 @@ const caps = (on: CivBotCapability[]) =>
   } as Record<CivBotCapability, boolean>);
 
 describe('civBotToolDecision', () => {
-  it('gates training apart from generation in orchestrator jobs', () => {
-    const generationOnly = caps(['generation']);
-    expect(civBotToolDecision('run_step', { stepType: 'imageGen' }, generationOnly)).toEqual({
+  it('never runs a raw training or labelling job, even with every switch on', () => {
+    const everything = caps(['generation', 'training', 'posting', 'modelCreation']);
+    for (const stepType of ['training', 'imageResourceTraining', 'wdTagging', 'mediaCaptioning'])
+      expect(civBotToolDecision('run_step', { stepType }, everything)).toHaveProperty('refuse');
+    expect(
+      civBotToolDecision(
+        'run_workflow',
+        { steps: [{ $type: 'imageGen' }, { $type: 'training' }] },
+        everything
+      )
+    ).toHaveProperty('refuse');
+    expect(civBotToolDecision('run_step', { stepType: 'imageGen' }, everything)).toEqual({
       allow: true,
     });
-    expect(civBotToolDecision('run_step', { stepType: 'training' }, generationOnly)).toHaveProperty(
-      'refuse'
-    );
     expect(
       civBotToolDecision('run_step', { stepType: 'videoGen' }, caps(['training']))
     ).toHaveProperty('refuse');
   });
 
   it('checks every step of a workflow, not just the last', () => {
-    const input = { steps: [{ $type: 'training' }, { $type: 'imageGen' }] };
+    const input = { steps: [{ $type: 'imageGen' }, { $type: 'someNewStep' }] };
     expect(civBotToolDecision('run_workflow', input, caps(['generation']))).toHaveProperty(
       'refuse'
     );

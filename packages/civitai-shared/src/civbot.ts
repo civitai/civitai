@@ -165,6 +165,19 @@ export const CIVBOT_GENERATION_STEP_TYPES: ReadonlySet<string> = new Set([
   'videoUpscaler',
 ]);
 
+/**
+ * Step types CivBot never runs as a raw orchestrator job, whatever the switches say. A training run goes
+ * through the Training Studio's submit (its licence, trigger-word, mature-charge and duplicate checks,
+ * and My trainings), and dataset labels through the Studio's free auto-labeller; these steps would charge
+ * the user and skip all of that.
+ */
+export const CIVBOT_NEVER_RUN_STEP_TYPES: ReadonlySet<string> = new Set([
+  ...CIVBOT_TRAINING_STEP_TYPES,
+  'wdTagging',
+  'mediaCaptioning',
+  'audioCaptioning',
+]);
+
 /** The orchestrator's job tools; their input names the steps they run. */
 export const CIVBOT_JOB_TOOLS: ReadonlySet<string> = new Set(['run_step', 'run_workflow']);
 
@@ -205,6 +218,10 @@ export function civBotToolDecision(
   }
   if (!CIVBOT_JOB_TOOLS.has(name)) return { allow: true };
   for (const type of jobStepTypes(input)) {
+    if (type && CIVBOT_NEVER_RUN_STEP_TYPES.has(type))
+      return {
+        refuse: `CivBot does not run ${type} jobs directly. Training starts from start_training, and dataset labels come from caption_training_images.`,
+      };
     const needs: CivBotCapability[] =
       type && CIVBOT_TRAINING_STEP_TYPES.has(type)
         ? ['training']
