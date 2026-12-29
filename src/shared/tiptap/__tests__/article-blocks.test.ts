@@ -119,6 +119,7 @@ describe('article blocks, from the editor to the reader', () => {
     expect(saved).not.toMatch(
       /script|onclick|onmouseover|onfocus|position|z-index|url\(|999px|class=|<(input|label|form|button)/i
     );
+    expect(saved.replace(/<[^>]*>/g, '')).toMatch(/^a/);
   });
 
   it('leaves a plain list a plain list', () => {

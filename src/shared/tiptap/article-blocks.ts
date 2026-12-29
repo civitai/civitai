@@ -200,11 +200,7 @@ const ChecklistItem = TaskItem.extend({
   },
 }).configure({ nested: true });
 
-/**
- * The article body's block styles, boxes, checklists and columns. In the article editor,
- * `tiptapExtensions` and RenderRichText alike; the article sanitizer keeps their markup through
- * `allowArticleBlocks`.
- */
+/** Article-only blocks. The sanitizer strips their markup unless `allowArticleBlocks` is set. */
 export const articleBlockExtensions = [
   BlockStyle,
   Superscript,
