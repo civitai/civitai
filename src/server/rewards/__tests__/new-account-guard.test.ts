@@ -146,6 +146,9 @@ beforeEach(() => {
   dbMock.dbWrite.$executeRaw.mockClear();
   vi.mocked(clickhouse!.insert).mockReset();
   vi.mocked(clickhouse!.insert).mockResolvedValue(undefined as never);
+  // No live exclusion unless a test says otherwise (also drops any unconsumed once-values).
+  vi.mocked(clickhouse!.$query).mockReset();
+  vi.mocked(clickhouse!.$query).mockResolvedValue([] as never);
 
   // The on-demand reward script: the first grant per (user, reward, key) pays the effective award
   // it is handed, a repeat is "already awarded" (-1). The cap is not modelled.
@@ -217,6 +220,19 @@ describe('signup reaction burst', () => {
     givenAccount({ ageMs: 2 * MINUTE, eligibility: 'Ineligible' });
     await react(2001);
     expect(metricExclusions()).toHaveLength(1);
+  });
+
+  it('flags but leaves an account another exclusion already covers, keeping that reason', async () => {
+    givenAccount({ ageMs: 1 * MINUTE });
+    vi.mocked(clickhouse!.$query).mockResolvedValue([
+      { active: 1, reason: 'manual: reaction ring' },
+    ] as never);
+
+    await reactTimes(N);
+
+    expect(flaggedIneligible()).toHaveLength(1);
+    // Writing the burst reason over it would let a later moderator re-enable lift that exclusion too.
+    expect(metricExclusions()).toEqual([]);
   });
 
   it('still withholds the reward and keeps the flag when the metric exclusion fails', async () => {

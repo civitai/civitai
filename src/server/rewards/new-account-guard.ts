@@ -5,10 +5,7 @@ import { sAddWithExpireGe } from '~/server/redis/atomic';
 import { rewardAccountCache } from '~/server/redis/caches';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
-import {
-  excludeUsersFromMetrics,
-  SIGNUP_BURST_EXCLUSION_REASON,
-} from '~/server/services/metric-exclusion.service';
+import { excludeForSignupBurst } from '~/server/services/metric-exclusion.service';
 import { setRewardsEligibility } from '~/server/services/rewards-eligibility.service';
 import { createTtlMemo } from '~/server/utils/ttl-memoize';
 
@@ -128,16 +125,12 @@ export async function recordSignupImageReaction(userId: number, imageId: number)
 
 /**
  * The burst's reactions would otherwise still count toward rankings: Ineligible only stops the
- * rewards. Runs once per account, from the one call whose write flagged it. The rewards flag has
- * already landed, so a failure here is logged and the reaction path carries on as before.
+ * rewards. Runs from the one call whose write flagged the account (once per flag). The rewards flag
+ * has already landed, so a failure here is logged, not retried, and the reaction path carries on.
  */
 async function excludeFromMetrics(userId: number) {
   try {
-    await excludeUsersFromMetrics({
-      userIds: [userId],
-      reason: SIGNUP_BURST_EXCLUSION_REASON,
-      writer: 'signup-burst',
-    });
+    await excludeForSignupBurst(userId);
   } catch (error) {
     logToAxiom({
       ...safeError(error),

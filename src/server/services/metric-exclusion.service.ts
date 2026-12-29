@@ -140,6 +140,31 @@ export async function excludeUsersFromMetrics({
 /** The `reason` the signup burst rule writes; `liftSignupBurstExclusion` lifts only rows with it. */
 export const SIGNUP_BURST_EXCLUSION_REASON = 'auto: signup burst';
 
+/** `userId`'s live `metricExcludedUsers` row (latest wins), or null when it has none. */
+async function liveExclusion(userId: number) {
+  if (!clickhouse) throw new Error('clickhouse client unavailable');
+  const [row] = await clickhouse.$query<{ active: number | string; reason: string }>`
+    SELECT active, reason FROM metricExcludedUsers FINAL WHERE userId = ${userId}
+  `;
+  return row ? { active: Number(row.active) === 1, reason: row.reason } : null;
+}
+
+/**
+ * The signup burst rule's exclusion. Skips the write when the account is already excluded for
+ * another reason: rows are versioned per user, so writing the burst reason over a live
+ * reaction-abuse exclusion would let `liftSignupBurstExclusion` later lift that one too.
+ * Returns whether it wrote. Throws if ClickHouse does.
+ */
+export async function excludeForSignupBurst(userId: number): Promise<boolean> {
+  if ((await liveExclusion(userId))?.active) return false;
+  await excludeUsersFromMetrics({
+    userIds: [userId],
+    reason: SIGNUP_BURST_EXCLUSION_REASON,
+    writer: 'signup-burst',
+  });
+  return true;
+}
+
 /**
  * Lifts `userId`'s metric exclusion only while its live row is the signup burst rule's own: a
  * moderator re-enabling a burst-flagged account reverses both of the rule's writes. Any other live
@@ -153,11 +178,8 @@ export async function liftSignupBurstExclusion({
   userId: number;
   actorUserId: number;
 }): Promise<boolean> {
-  if (!clickhouse) throw new Error('clickhouse client unavailable');
-  const [row] = await clickhouse.$query<{ active: number | string; reason: string }>`
-    SELECT active, reason FROM metricExcludedUsers FINAL WHERE userId = ${userId}
-  `;
-  if (!row || Number(row.active) !== 1 || row.reason !== SIGNUP_BURST_EXCLUSION_REASON) return false;
+  const row = await liveExclusion(userId);
+  if (!row?.active || row.reason !== SIGNUP_BURST_EXCLUSION_REASON) return false;
   await unexcludeUsersFromMetrics({ userIds: [userId], actorUserId });
   return true;
 }
