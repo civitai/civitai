@@ -18,7 +18,6 @@ import {
 type Props = {
   kind: ShowcaseKind;
   feed: ReturnType<typeof useShowcaseCandidates>;
-  /** The creator's own items taken out of the showcase, offered first. */
   takenOut: Item[];
   isPicked: (imageId: number) => boolean;
   /** Why an item can't be added, if it can't. */
@@ -34,11 +33,7 @@ export function ShowcaseBrowse({ kind, feed, takenOut, isPicked, refusal, onTogg
   const linked = trpc.image.get.useQuery({ id: linkedId ?? 0 }, { enabled: !!linkedId, retry: 0 });
 
   const items = useMemo(() => {
-    const out = new Set(takenOut.map((item) => item.imageId));
-    const all = [
-      ...takenOut,
-      ...feed.candidates.filter((image) => !out.has(image.id)).map(feedItem),
-    ];
+    const all = [...takenOut, ...feed.candidates.map(feedItem)];
     const text = search.trim().toLowerCase();
     return text
       ? all.filter((item) => `${itemName(item)} ${item.author ?? ''}`.toLowerCase().includes(text))
@@ -86,25 +81,7 @@ export function ShowcaseBrowse({ kind, feed, takenOut, isPicked, refusal, onTogg
                 : 'No match.'
               : `No ${noun}s made with this version yet.`}
           </Text>
-        ) : linkedItem ? (
-          isSong(linkedItem) ? (
-            <SongRow
-              item={linkedItem}
-              picked={isPicked(linkedItem.imageId)}
-              disabled={!!linkRefusal}
-              onToggle={onToggle}
-            />
-          ) : (
-            <div className="grid grid-cols-3 gap-2">
-              <Tile
-                item={linkedItem}
-                picked={isPicked(linkedItem.imageId)}
-                disabled={!!linkRefusal}
-                onToggle={onToggle}
-              />
-            </div>
-          )
-        ) : audio ? (
+        ) : shown.every(isSong) ? (
           <FeedSongListProvider name="Showcase" images={feed.candidates}>
             {shown.map((item) => (
               <SongRow

@@ -267,7 +267,10 @@ export async function hasCuratedShowcase(modelVersionIds: number[]) {
  * The site whose curation a version serves on `site`: its own, or, when the creator curated only
  * the other site, that one (filtered to this site's levels by the caller). Null when uncurated.
  */
-function curatedSiteFor(entry: CachedVersionShowcase | undefined, site: VersionShowcaseSite) {
+export function curatedSiteFor(
+  entry: CachedVersionShowcase | undefined,
+  site: VersionShowcaseSite
+) {
   if (entry?.rows.some((row) => row.site === site)) return site;
   const other: VersionShowcaseSite = site === 'com' ? 'red' : 'com';
   return entry?.rows.some((row) => row.site === other) ? other : null;

@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useGalleryHiddenFilter } from '~/components/Image/AsPosts/useGalleryHiddenFilter';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { useQueryImages } from '~/components/Image/image.utils';
+import { useShowcaseFill } from '~/components/Model/TrackShowcase/useShowcaseFill';
 import { ImageSort } from '~/server/common/enums';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
@@ -18,7 +19,7 @@ const TYPES: Record<ShowcaseKind, MediaType[]> = {
   visuals: SHOWCASE_VISUAL_TYPES,
 };
 
-/** Other creators' items of one kind a site's showcase can take, most-reacted first. */
+/** Other creators' items of one kind made with the version, most-reacted first. A save can still refuse one. */
 export function useShowcaseCandidates({
   data,
   site,
@@ -33,6 +34,7 @@ export function useShowcaseCandidates({
   const {
     isHidden,
     galleryLevel,
+    isReady,
     isLoading: loadingGallery,
   } = useGalleryHiddenFilter({ modelId, modelVersionId });
   const siteLevel =
@@ -50,7 +52,7 @@ export function useShowcaseCandidates({
       withMeta: false,
       browsingLevel,
     },
-    { enabled: !loadingGallery && browsingLevel > 0 }
+    { enabled: isReady && browsingLevel > 0 }
   );
 
   const candidates = useMemo(() => {
@@ -60,9 +62,17 @@ export function useShowcaseCandidates({
     );
   }, [query.images, data, modelUserId, isHidden]);
 
+  const { songs: fill } = useShowcaseFill({
+    modelVersionId,
+    site,
+    songs: kind === 'audio' ? candidates : [],
+  });
+
   return {
     candidates,
-    isLoading: loadingGallery || (browsingLevel > 0 && query.isLoading),
+    /** The songs the page adds after the picks. */
+    fill,
+    isLoading: loadingGallery || query.isLoading,
     isError: query.isError,
     refetch: query.refetch,
     hasNextPage: query.hasNextPage,

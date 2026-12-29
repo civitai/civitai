@@ -127,6 +127,19 @@ describe('songs in a showcase', () => {
     expect(ids).toHaveLength(27);
   });
 
+  it('gives an item taken out neither the lead nor a listed place', () => {
+    const out = (row: ReturnType<typeof item>) => ({ ...row, excluded: true });
+    const songs = Array.from({ length: 12 }, (_, i) => item(100 + i, 'audio'));
+    const ids = mixedShowcaseOrder([
+      out(item(200, 'image')),
+      item(201, 'image'),
+      ...songs.slice(0, 2).map(out),
+      ...songs.slice(2),
+    ]).map((row) => row.imageId);
+
+    expect(ids).toEqual([201, ...songs.slice(2).map((row) => row.imageId), 200, 100, 101]);
+  });
+
   it('never offers a song as the cover', () => {
     const data = { rows: [], isLatestPublished: true } as never;
     expect(canBeCover(data, 'red', item(1, 'image'))).toBe(true);
@@ -174,6 +187,9 @@ describe('editing a draft', () => {
       ownerImages: [{ id: 1 }, { id: 2 }],
     };
     expect(ids(savedDraft(data as never, 'red'))).toEqual([2, 1]);
-    expect(ids(savedDraft({ ...data, isLatestPublished: false } as never, 'red'))).toEqual([1, 2]);
+    const older = savedDraft({ ...data, isLatestPublished: false } as never, 'red');
+    expect(ids(older)).toEqual([1, 2]);
+    // Taking the model's cover out of an older version's showcase must not reset it.
+    expect(removePick(older, 2).cover).toBe(older.cover);
   });
 });

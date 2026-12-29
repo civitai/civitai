@@ -88,7 +88,7 @@ function Editor({ data, added }: { data: EditorData; added?: RouterOutput['image
     makesAudio && (!added || isSong(feedItem(added))) ? 'audio' : 'visuals'
   );
   const [browsing, setBrowsing] = useState(false);
-  const onPhoneBrowse = isMobile && browsing;
+  const onPhoneBrowse = !!isMobile && browsing;
   useHistoryLayer(onPhoneBrowse, () => setBrowsing(false));
 
   const draftOf = (s: VersionShowcaseSite) => drafts[s] ?? savedDraft(data, s);
@@ -126,8 +126,9 @@ function Editor({ data, added }: { data: EditorData; added?: RouterOutput['image
     const next = drafts[s];
     if (!next) return [];
     const saved = savedDraft(data, s);
-    const items = payload(next) !== payload(saved);
     const cover = next.cover !== saved.cover;
+    // An inherited showcase has no rows on this site yet, and the cover needs its row.
+    const items = payload(next) !== payload(saved) || (cover && !!inheritedSite(data, s));
     return items || cover ? [{ site: s, draft: next, items, cover }] : [];
   });
   const dirty = changes.length > 0;
@@ -174,7 +175,7 @@ function Editor({ data, added }: { data: EditorData; added?: RouterOutput['image
   const audio = kind === 'audio';
   const listed = new Set(mine.map((item) => item.imageId));
   const filledIn = audio
-    ? feed.candidates
+    ? feed.fill
         .filter((song) => !listed.has(song.id))
         .slice(0, Math.max(0, SHOWCASE_SONGS - picks.length))
     : [];

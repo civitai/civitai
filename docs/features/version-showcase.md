@@ -13,14 +13,15 @@ showcases and covers are kept for when it is back on. Removals work either way.
 version, most-reacted first; a pasted link adds one the list doesn't have. Each site has its own
 draft, and one Save writes every changed site: its items, then its cover, because the server takes a
 featured image as the cover only once it is saved in that site's showcase. Taking the cover out of
-the picks resets it to the default.
+the picks of the latest published version resets it to the default.
 
 ## Audio versions
 
 A version whose base model makes audio shows its songs in place of the carousel (`TrackShowcase`),
 with a switch to its images and videos when it has both. The songs are the showcase's, then the
-most-reacted ones made with the version, up to `SHOWCASE_SONGS`; a song the creator took out of the
-showcase or hid from the gallery is not filled in. Songs and images share the one stored list per
+most-reacted ones made with the version, up to `SHOWCASE_SONGS`. A song is not filled in when the
+creator took it out of the showcase or hid it from the gallery, or when its author removed it or
+opted out (`getShowcaseFillIds`). Songs and images share the one stored list per
 site, saved as one image, the listed songs, then the rest (`mixedShowcaseOrder`): the site serves
 only the first `CAROUSEL_LIMIT` items. A song is never the cover.
 

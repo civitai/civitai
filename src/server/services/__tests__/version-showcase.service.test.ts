@@ -597,9 +597,10 @@ const tombstoneWrites = () =>
   dbMock.dbWrite.$executeRaw.mock.calls.filter(([query]) =>
     (Array.isArray(query) ? (query as string[]) : []).join('').includes('removed = TRUE')
   );
-const publishedVersion = () =>
+const publishedVersion = (version: object = {}) =>
   dbMock.dbWrite.modelVersion.findUnique.mockResolvedValue({
     id: VERSION,
+    ...version,
     status: 'Published',
     model: {
       id: 1,
@@ -746,6 +747,20 @@ describe('getVersionShowcaseEditor: what the editor is sent', () => {
       expect((await editor(false)).listedOnComByOwnCover).toBe(warns);
     }
   );
+
+  it("adds the creator's own songs on a version whose base model makes audio", async () => {
+    dbMock.dbRead.$queryRaw.mockImplementation((async (query: unknown) =>
+      JSON.stringify(query).includes("= 'audio'")
+        ? [{ ...pg, id: 9 }]
+        : answerShowcase(query)) as never);
+    const ownIds = async () => {
+      const data = await editor(false);
+      return { makesAudio: data.makesAudio, own: data.ownerImages.map((image) => image.id) };
+    };
+    expect(await ownIds()).toEqual({ makesAudio: false, own: [1, 2] });
+    publishedVersion({ baseModel: 'ACE Audio' });
+    expect(await ownIds()).toEqual({ makesAudio: true, own: [1, 2, 9] });
+  });
 
   it('sends every image to a viewer who can', async () => {
     const data = await editor(false);

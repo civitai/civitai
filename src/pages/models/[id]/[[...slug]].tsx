@@ -190,6 +190,7 @@ import { ModelDiscussion } from '~/components/Model/Discussion/ModelDiscussion';
 import { ModelVersionWrittenReviews } from '~/components/Model/ModelVersions/ModelVersionWrittenReviews';
 import { ModelGallery } from '~/components/Model/Gallery/ModelGallery';
 import { getBaseModelMediaType, getBaseModelSeoName } from '@civitai/shared/basemodel2';
+import { SHOWCASE_VISUAL_TYPES } from '~/shared/constants/version-showcase.constants';
 import { AdBanner } from '~/components/Ads/AdPlacements';
 import { AdRail } from '~/components/Ads/AdRail';
 import { Meta } from '~/components/Meta/Meta';
@@ -352,6 +353,10 @@ export function ModelDetailsV2({
       include: [],
       withMeta: false,
       browsingLevel: comCardBrowsingLevel,
+      ...(selectedVersion &&
+        getBaseModelMediaType(selectedVersion.baseModel) === 'audio' && {
+          types: SHOWCASE_VISUAL_TYPES,
+        }),
     },
     { enabled: !!selectedVersion }
   );

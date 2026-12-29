@@ -18,7 +18,7 @@ export type ModelGalleryProps = {
   showPOIWarning?: boolean;
   canReview?: boolean;
   username?: string;
-  /** The selected version makes audio: the gallery opens on its songs. */
+  /** Set for a version that makes audio: the gallery has its own saved filters, Audio by default. */
   audio?: boolean;
 };
 

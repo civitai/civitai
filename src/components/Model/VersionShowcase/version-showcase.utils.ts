@@ -1,6 +1,7 @@
 import { arrayMove } from '@dnd-kit/sortable';
 import type { RouterOutput } from '~/types/router';
 import { UNTITLED_SONG } from '~/components/Music/song-card.constants';
+import { songTitle } from '~/server/services/audio-scan/song-title';
 import {
   SHOWCASE_SONGS,
   type VersionShowcaseSite,
@@ -62,13 +63,13 @@ export const isSong = (item: Item) => item.type === MediaType.audio;
 
 export const itemName = (item: Item) =>
   isSong(item)
-    ? (item.metadata as { title?: string } | null)?.title || UNTITLED_SONG
+    ? songTitle(item.metadata) ?? UNTITLED_SONG
     : `${item.type ?? 'image'} ${item.imageId}`;
 
 /** An image from a feed or a pasted link. The save decides whose it is from the database. */
 export const feedItem = (image: {
   id: number;
-  url: string;
+  url: string | null;
   type: string;
   metadata: unknown;
   hash: string | null;
@@ -78,7 +79,7 @@ export const feedItem = (image: {
   imageId: image.id,
   source: 'Community',
   excluded: false,
-  url: image.url,
+  url: image.url ?? undefined,
   type: image.type,
   metadata: image.metadata,
   hash: image.hash,
@@ -89,16 +90,18 @@ export const feedItem = (image: {
 /**
  * The order an audio version's showcase saves in. The site serves only the first `CAROUSEL_LIMIT`
  * of one mixed list, and some readers take its first item as the picture: so an image leads, and
- * the songs the page lists come before the other images.
+ * the songs the page lists come before the other images. Items taken out are served nowhere: last.
  */
 export function mixedShowcaseOrder(items: Item[]): Item[] {
-  const songs = items.filter(isSong);
-  const visuals = items.filter((item) => !isSong(item));
+  const shown = items.filter((item) => !item.excluded);
+  const songs = shown.filter(isSong);
+  const visuals = shown.filter((item) => !isSong(item));
   return [
     ...visuals.slice(0, 1),
     ...songs.slice(0, SHOWCASE_SONGS),
     ...visuals.slice(1),
     ...songs.slice(SHOWCASE_SONGS),
+    ...items.filter((item) => item.excluded),
   ];
 }
 
@@ -149,11 +152,12 @@ const coverFirst = ({ items, cover }: Draft): Draft => ({
   cover,
 });
 
-/** What a site's showcase is before any edit. */
-export const savedDraft = (data: EditorData, site: VersionShowcaseSite): Draft => {
-  const draft = { items: buildShowcaseItems(data, site), cover: data.covers[site] };
-  return data.isLatestPublished ? coverFirst(draft) : draft;
-};
+/** A site's showcase before any edit. Only the latest version's showcase holds the model's cover. */
+export const savedDraft = (data: EditorData, site: VersionShowcaseSite): Draft =>
+  coverFirst({
+    items: buildShowcaseItems(data, site),
+    cover: data.isLatestPublished ? data.covers[site] : null,
+  });
 
 export const isPicked = (draft: Draft, imageId: number) =>
   draft.items.some((item) => item.imageId === imageId && !item.excluded);
@@ -189,7 +193,6 @@ export const movePick = (draft: Draft, activeId: number, overId: number): Draft 
 export const setCover = (draft: Draft, cover: number | null): Draft =>
   coverFirst({ ...draft, cover });
 
-/** The rows a save sends for a draft. */
 export const draftRows = (draft: Draft, makesAudio: boolean) =>
   (makesAudio ? mixedShowcaseOrder(draft.items) : draft.items).map((item, position) => ({
     imageId: item.imageId,

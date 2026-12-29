@@ -19,7 +19,7 @@ export function useGalleryHiddenFilter({
   modelVersionId: number;
 }) {
   const viewerId = useCurrentUser()?.id;
-  const { gallerySettings, isLoading } = useGallerySettings({ modelId });
+  const { gallerySettings, loading } = useGallerySettings({ modelId });
 
   const hidden = useMemo(
     () => ({
@@ -46,5 +46,10 @@ export function useGalleryHiddenFilter({
     [hidden]
   );
 
-  return { isHidden, galleryLevel: gallerySettings?.level, isLoading };
+  return {
+    isHidden,
+    galleryLevel: gallerySettings?.level,
+    isReady: !!gallerySettings,
+    isLoading: loading,
+  };
 }

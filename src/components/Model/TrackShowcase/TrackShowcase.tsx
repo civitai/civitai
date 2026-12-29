@@ -107,7 +107,6 @@ export function TrackShowcase({
   );
 }
 
-/** The playing song's cover, or the first one's until a song of the list plays. */
 function CurrentTrackCover({ song, className }: { song: ImagesInfiniteModel; className: string }) {
   const title = songTrack(song).title || UNTITLED_SONG;
   return (
@@ -168,7 +167,9 @@ function TrackRow({
   const plays = useFeedSongPlays(song.id);
   const isCurrent = useMusicPlayerStore((s) => s.current?.id === song.id);
   const playing = useMusicPlayerStore((s) => s.current?.id === song.id && s.playing);
-  const impressionRef = useTrackImpression([{ entityType: 'Image', entityId: song.id }]);
+  const impressionRef = useTrackImpression<HTMLLIElement>([
+    { entityType: 'Image', entityId: song.id },
+  ]);
 
   return (
     <li ref={impressionRef} className={clsx('shrink-0', className)}>

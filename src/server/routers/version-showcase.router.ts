@@ -1,4 +1,5 @@
 import {
+  getShowcaseFillIdsSchema,
   getVersionShowcaseEditorSchema,
   myImageShowcaseFeaturesSchema,
   setVersionShowcaseCoverSchema,
@@ -7,6 +8,7 @@ import {
 } from '~/server/schema/version-showcase.schema';
 import { getMyImageShowcaseFeatures } from '~/server/services/version-showcase.service';
 import {
+  getShowcaseFillIds,
   getVersionShowcaseEditor,
   moderatorRemoveFromVersionShowcase,
   removeMyImageFromVersionShowcase,
@@ -18,6 +20,7 @@ import {
   isFlagProtected,
   moderatorProcedure,
   protectedProcedure,
+  publicProcedure,
   router,
 } from '~/server/trpc';
 
@@ -35,6 +38,9 @@ export const versionShowcaseRouter = router({
         safeOnly: !ctx.features.canViewNsfw,
       })
     ),
+  getFillIds: publicProcedure
+    .input(getShowcaseFillIdsSchema)
+    .query(({ input }) => getShowcaseFillIds(input)),
   set: guardedProcedure
     .input(setVersionShowcaseSchema)
     .use(isFlagProtected('modelVersionShowcase'))
