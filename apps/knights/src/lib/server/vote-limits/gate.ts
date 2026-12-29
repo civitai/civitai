@@ -1,5 +1,5 @@
 import { REDIS_TIMEOUT_MS, within } from '../redis-timeout';
-import { pauseMsOf, windowSpan, type VoteLimit } from '../queue/vote-rate';
+import { windowSpan, type Pause, type VoteLimit } from '../queue/vote-rate';
 
 /** The Redis commands the gate uses; the shared cache client and the test double both fit. */
 export type GateClient = {
@@ -9,19 +9,14 @@ export type GateClient = {
 
 /**
  * `busy` marks a refusal for too many votes at once, as opposed to a limit being reached: the vote can simply be sent again.
- * `tripped` marks the refusal that started a cooldown, as opposed to one refused while a cooldown runs.
  */
 export type Limited = {
   status: 'limited';
   until: Date;
   busy?: true;
-  tripped?: true;
   /** The window that set the running cooldown, when known. */
   windowSeconds?: number;
 };
-
-/** A running pause and the window that set it (null when the cooldown predates the label, or the ledger cannot tell). */
-export type Pause = { until: Date; windowSeconds: number | null };
 
 const windowOf = (ms: unknown) => {
   const seconds = Math.round(Number(ms) / 1000);
@@ -47,16 +42,11 @@ const MINUTE_MS = 60_000;
  * day under that day's key, and a trip of it lasts until the next UTC midnight, when the gold cap resets.
  */
 function windowArgs(windowSeconds: number, now: Date) {
-  const { day, endOf } = windowSpan(windowSeconds, now);
-  if (day) {
-    const left = endOf(now).getTime() - now.getTime();
-    return { part: `w${windowSeconds}:${day}`, lengthMs: left + MINUTE_MS, cooldownMs: left };
-  }
-  return {
-    part: `w${windowSeconds}`,
-    lengthMs: windowSeconds * 1000,
-    cooldownMs: pauseMsOf(windowSeconds),
-  };
+  const { day, until } = windowSpan(windowSeconds, now);
+  const cooldownMs = until.getTime() - now.getTime();
+  return day
+    ? { part: `w${windowSeconds}:${day}`, lengthMs: cooldownMs + MINUTE_MS, cooldownMs }
+    : { part: `w${windowSeconds}`, lengthMs: windowSeconds * 1000, cooldownMs };
 }
 
 // `{id}` is a hash tag: one player's keys share a slot, so the script also runs on a cluster.
@@ -114,19 +104,6 @@ export const FREEZE_SCRIPT = `
 local running = redis.call('PTTL', KEYS[1])
 local wanted = tonumber(ARGV[1])
 if running < wanted then
-  redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[1])
-  return {wanted, tonumber(ARGV[2]) or 0}
-end
-return {running, tonumber(redis.call('GET', KEYS[1])) or 0}`;
-
-/**
- * Shortens the cooldown (KEYS[1]) to ARGV[1] ms, labelled ARGV[2], when it runs longer; never extends or starts one. Returns
- * {ms it runs, window label in force}.
- */
-export const TRIM_SCRIPT = `
-local running = redis.call('PTTL', KEYS[1])
-local wanted = tonumber(ARGV[1])
-if running > wanted then
   redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[1])
   return {wanted, tonumber(ARGV[2]) or 0}
 end
@@ -190,18 +167,10 @@ export function createVoteGate({ client, limits, timeoutMs = REDIS_TIMEOUT_MS }:
       const seconds = windowOf(window);
       return seconds ? { windowSeconds: seconds } : {};
     };
-    if (code === 1) {
+    if (code === 1 || code === 3) {
       return {
         status: 'limited',
         until: new Date(now.getTime() + Number(ms)),
-        ...labelled(window),
-      };
-    }
-    if (code === 3) {
-      return {
-        status: 'limited',
-        until: new Date(now.getTime() + Number(ms)),
-        tripped: true,
         ...labelled(window),
       };
     }
@@ -307,29 +276,6 @@ export function createVoteGate({ client, limits, timeoutMs = REDIS_TIMEOUT_MS }:
       } catch (error) {
         downUntil = now.getTime() + DOWN_FOR_MS;
         console.error('knights: could not freeze the vote pause', { userId, error });
-        return pause;
-      }
-    },
-
-    /**
-     * Brings a cooldown a trip just set in to `pause`, when that ends sooner: the gate dates a trip from the refused vote, the
-     * ledger from the vote that filled the window. Returns the end in force; `pause` itself when Redis is down.
-     */
-    async trim(userId: number, now: Date, pause: Pause): Promise<Pause> {
-      const ms = pause.until.getTime() - now.getTime();
-      if (ms <= 0 || now.getTime() < downUntil) return pause;
-      try {
-        const [left, window] = (await within(
-          client().eval(TRIM_SCRIPT, {
-            keys: [keyOf(userId, 'cooldown')],
-            arguments: [String(ms), String((pause.windowSeconds ?? 0) * 1000)],
-          }),
-          timeoutMs
-        )) as [number, number];
-        return { until: new Date(now.getTime() + Number(left)), windowSeconds: windowOf(window) };
-      } catch (error) {
-        downUntil = now.getTime() + DOWN_FOR_MS;
-        console.error('knights: could not trim the vote pause', { userId, error });
         return pause;
       }
     },

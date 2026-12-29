@@ -39,7 +39,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
   if (!(await consented(userId))) return NOTHING();
 
   const now = queueDeps.now();
-  if (!locals.user.isModerator && (await pauseFor(db, userId, now))) return NOTHING();
+  if (!locals.user.isModerator && (await pauseFor(userId, now))) return NOTHING();
 
   const secret = feedSecret();
   const named = url.searchParams

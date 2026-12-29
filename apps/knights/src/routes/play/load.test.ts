@@ -404,7 +404,7 @@ describe('play load vote pacing', () => {
     expect(getFeed).not.toHaveBeenCalled();
     expect(pickHiddenCheck).not.toHaveBeenCalled();
     expect(pickYesNo).not.toHaveBeenCalled();
-    expect(pauseFor).toHaveBeenCalledWith(expect.anything(), 7, NOW);
+    expect(pauseFor).toHaveBeenCalledWith(7, NOW);
   });
 
   it('passes on the window behind the pause, so the panel can name the limit', async () => {
@@ -532,7 +532,7 @@ describe('play load feed', () => {
     );
   });
 
-  it('reads the feed from the replica, and the player, their pace and their served history from the primary', async () => {
+  it('reads the feed from the replica, and the player and their served history from the primary', async () => {
     getPlayerStatus.mockResolvedValue({ rank: 'Knight', level: 2, smites: 0, maxSmites: 3 });
     pauseFor.mockResolvedValue(null);
 
@@ -541,7 +541,6 @@ describe('play load feed', () => {
     expect(getFeed).toHaveBeenCalledTimes(1);
     expect(getFeed.mock.calls[0][0]).toBe(REPLICA);
     expect(getPlayerStatus.mock.calls[0][0]).toBe(PRIMARY);
-    expect(pauseFor.mock.calls[0][0]).toBe(PRIMARY);
     expect(servedHistory.mock.calls[0][0]).toBe(PRIMARY);
   });
 

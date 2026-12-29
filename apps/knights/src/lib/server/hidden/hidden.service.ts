@@ -359,8 +359,8 @@ export async function answerHiddenCheck(
   let ungraded = false;
   const limits = await paceLimits(input, deps);
   const result = await db.transaction().execute(async (trx): Promise<HiddenCheckResult> => {
-    const until = await pacingGate(trx, input.userId, now, limits);
-    if (until) return { status: 'limited', until };
+    const pause = await pacingGate(trx, input.userId, now, limits);
+    if (pause) return { status: 'limited', ...pause };
 
     const ref = await readWithoutJit(trx, async (trx) => {
       const findRef = (pools: Pool[]) =>

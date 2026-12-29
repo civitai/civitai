@@ -16,6 +16,7 @@ import {
   type RejectReason,
 } from '../queue/queue.service';
 import { nextStaffedRank } from '../queue/ranks';
+import type { Pause } from '../queue/vote-rate';
 import { creditVote, insertVote } from '../queue/vote-record';
 import { decideYesNo } from './decide';
 import { tagIdOf } from './tag-review';
@@ -25,7 +26,7 @@ import { closeYesNoItem } from './close';
 
 export type YesNoVoteResult =
   | { status: 'rejected'; reason: RejectReason }
-  | { status: 'limited'; until: Date }
+  | ({ status: 'limited' } & Pause)
   | { status: 'recorded' };
 
 /**
@@ -52,8 +53,8 @@ export async function castYesNoVote(
 
       // Serialises one player's answers even when pacing is skipped, so the same-words check below cannot be raced.
       await lockPlayerVoting(trx, input.userId);
-      const until = await pacingGate(trx, input.userId, now, limits);
-      if (until) return { result: { status: 'limited', until }, xp: [] };
+      const pause = await pacingGate(trx, input.userId, now, limits);
+      if (pause) return { result: { status: 'limited', ...pause }, xp: [] };
 
       const locked = await trx
         .selectFrom('KnightsQueueItem')

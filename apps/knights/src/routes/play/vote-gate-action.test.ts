@@ -44,7 +44,6 @@ vi.mock('$lib/server/vote-limits/runtime', async () => {
   const { limitsFromConfig } = await import('$lib/server/vote-limits/config');
   return {
     pauseFor: vi.fn(),
-    trippedPauseFor: async (_db: unknown, _userId: number, _now: Date, tripped: unknown) => tripped,
     voteGate: createVoteGate({
       client: () => redis.current as never,
       limits: async () => limitsFromConfig(live.config),
