@@ -270,11 +270,12 @@ async function settleExpiredBounty({
     if (fileStates?.unchecked) return { kind: 'postponed' as const };
     const blockedEntryIds = fileStates?.blockedEntryIds ?? [];
 
+    // An entry nobody has reacted to has no stat row, and NULL would sort above every count.
     const [winnerEntry] = await tx.$queryRaw<{ id: number; userId: number }[]>`SELECT
             be.id,
             be."userId",
             COALESCE(SUM(bb."unitAmount"), 0) AS "awardedUnitAmount",
-            bes."reactionCountAllTime" AS "reactionCountAllTime"
+            COALESCE(bes."reactionCountAllTime", 0) AS "reactionCount"
         FROM "BountyEntry" be
         LEFT JOIN "BountyEntryStat" bes on bes."bountyEntryId" = be.id
         LEFT JOIN "BountyBenefactor" bb ON bb."awardedToId" = be.id AND bb.currency = ${currency}::"Currency"
@@ -297,7 +298,7 @@ async function settleExpiredBounty({
               )
           )
         GROUP BY be.id, be."userId", bes."reactionCountAllTime"
-        ORDER BY "awardedUnitAmount" DESC, "reactionCountAllTime" DESC, be.id ASC LIMIT 1
+        ORDER BY "awardedUnitAmount" DESC, "reactionCount" DESC, be.id ASC LIMIT 1
       `;
 
     if (!winnerEntry) {
