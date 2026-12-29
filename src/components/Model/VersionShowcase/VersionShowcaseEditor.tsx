@@ -1,329 +1,407 @@
-import {
-  ActionIcon,
-  Alert,
-  Badge,
-  Button,
-  Group,
-  Loader,
-  Modal,
-  SegmentedControl,
-  Stack,
-  Text,
-  TextInput,
-} from '@mantine/core';
-import { Tooltip } from '~/components/MantineOverlays';
-import { DndContext, PointerSensor, closestCenter, useSensor, useSensors } from '@dnd-kit/core';
-import type { DragEndEvent } from '@dnd-kit/core';
-import { SortableContext, arrayMove, rectSortingStrategy } from '@dnd-kit/sortable';
-import { IconEye, IconEyeOff, IconGripVertical, IconPhotoStar, IconX } from '@tabler/icons-react';
-import clsx from 'clsx';
-import { useEffect, useMemo, useState } from 'react';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { ActionIcon, Alert, Button, Loader, Modal, Tabs, Text } from '@mantine/core';
+import { IconArrowLeft, IconChevronDown, IconPlus } from '@tabler/icons-react';
+import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
-import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
-import { SortableItem, SortableItemHandle } from '~/components/ImageUpload/SortableItem';
+import { Menu } from '~/components/MantineOverlays';
+import { useHistoryLayer } from '~/hooks/useHistoryLayer';
+import { useIsMobile } from '~/hooks/useIsMobile';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import {
+  SHOWCASE_SONGS,
   VERSION_SHOWCASE_LIMIT,
+  versionShowcaseSites,
   type VersionShowcaseSite,
 } from '~/shared/constants/version-showcase.constants';
+import { isComSafeLevel } from '~/shared/utils/model-sfw-face';
+import type { RouterOutput } from '~/types/router';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
+import { ShowcaseBrowse } from './ShowcaseBrowse';
+import { ShowcaseFilledIn, ShowcasePicks } from './ShowcasePicks';
+import { useShowcaseCandidates } from './useShowcaseCandidates';
 import {
-  buildShowcaseItems,
+  addPick,
   canBeCover,
+  draftRows,
+  feedItem,
   inheritedSite,
-  parseImageId,
+  isPicked,
+  isSong,
+  movePick,
+  removePick,
+  savedDraft,
+  setCover,
   siteLabel,
+  type Draft,
+  type EditorData,
   type Item,
+  type ShowcaseKind,
 } from './version-showcase.utils';
 
-export default function VersionShowcaseEditor({
-  modelVersionId,
-  addImageId,
-}: {
+type Props = {
   modelVersionId: number;
-  /** Opened from "Feature in showcase": this image is added to the list. */
+  /** Opened from "Feature in showcase": this image is added to the picks. */
   addImageId?: number;
-}) {
+};
+
+const modalClassNames = {
+  content: 'flex flex-col overflow-hidden',
+  header: 'shrink-0',
+  title: 'min-w-0 flex-1',
+  body: 'flex min-h-0 flex-1 flex-col p-0',
+};
+
+export default function VersionShowcaseEditor({ modelVersionId, addImageId }: Props) {
+  const dialog = useDialogContext();
+  const { data, error } = trpc.versionShowcase.getEditor.useQuery({ modelVersionId });
+  const added = trpc.image.get.useQuery({ id: addImageId ?? 0 }, { enabled: !!addImageId });
+  const failure = error ?? added.error;
+
+  if (data && (!addImageId || added.data)) return <Editor data={data} added={added.data} />;
+  return (
+    <Modal {...dialog} title="Edit showcase" size={920}>
+      {failure ? (
+        <Alert color="yellow">
+          <Text size="sm">{failure.message}</Text>
+        </Alert>
+      ) : (
+        <div className="flex justify-center p-8">
+          <Loader />
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+function Editor({ data, added }: { data: EditorData; added?: RouterOutput['image']['get'] }) {
   const dialog = useDialogContext();
   const utils = trpc.useUtils();
-  const { data, isLoading, error } = trpc.versionShowcase.getEditor.useQuery({ modelVersionId });
+  const isMobile = useIsMobile({ type: 'media' });
+  const { modelVersionId, makesAudio } = data;
+
   // On civitai.com only the civitai.com showcase is edited, and no mature image is shown.
   const { canViewNsfw } = useFeatureFlags();
   const [site, setSite] = useState<VersionShowcaseSite>(canViewNsfw ? 'red' : 'com');
-  const [items, setItems] = useState<Item[]>([]);
-  const [link, setLink] = useState('');
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }));
+  const [drafts, setDrafts] = useState<Partial<Record<VersionShowcaseSite, Draft>>>({});
+  const [kind, setKind] = useState<ShowcaseKind>(
+    makesAudio && (!added || isSong(feedItem(added))) ? 'audio' : 'visuals'
+  );
+  const [browsing, setBrowsing] = useState(false);
+  const onPhoneBrowse = isMobile && browsing;
+  useHistoryLayer(onPhoneBrowse, () => setBrowsing(false));
+
+  const draftOf = (s: VersionShowcaseSite) => drafts[s] ?? savedDraft(data, s);
+  const draft = draftOf(site);
+  const edit = (change: (draft: Draft) => Draft) =>
+    setDrafts((current) => ({
+      ...current,
+      [site]: change(current[site] ?? savedDraft(data, site)),
+    }));
+
+  const refusal = (item: Item) => {
+    if (draft.items.some((row) => row.imageId === item.imageId && row.source === 'Owner'))
+      return null;
+    if (data.removedByAuthors.some((row) => row.imageId === item.imageId))
+      return 'This was removed from your showcase, so it can’t be added again.';
+    if (site === 'com' && item.nsfwLevel !== undefined && !isComSafeLevel(item.nsfwLevel))
+      return 'civitai.com only shows items rated PG or PG-13.';
+    if (!makesAudio && isSong(item)) return 'This version’s showcase takes images and videos.';
+    if (draft.items.filter((row) => row.source === 'Community').length >= VERSION_SHOWCASE_LIMIT)
+      return `You can feature up to ${VERSION_SHOWCASE_LIMIT} items by other creators.`;
+    return null;
+  };
 
   useEffect(() => {
-    if (!data) return;
-    const next = buildShowcaseItems(data, site);
-    if (addImageId && !next.some((item) => item.imageId === addImageId))
-      next.push({ imageId: addImageId, source: 'Community', excluded: false });
-    setItems(next);
-  }, [data, site, addImageId]);
+    if (!added) return;
+    const item = feedItem(added);
+    const reason = refusal(item);
+    if (reason) showErrorNotification({ title: 'Could not add it', error: new Error(reason) });
+    else edit((current) => addPick(current, item));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const save = trpc.versionShowcase.set.useMutation({
-    onSuccess: async () => {
-      showSuccessNotification({ message: `${siteLabel[site]} showcase saved` });
+  const payload = (d: Draft) => JSON.stringify(draftRows(d, makesAudio));
+  const changes = versionShowcaseSites.flatMap((s) => {
+    const next = drafts[s];
+    if (!next) return [];
+    const saved = savedDraft(data, s);
+    const items = payload(next) !== payload(saved);
+    const cover = next.cover !== saved.cover;
+    return items || cover ? [{ site: s, draft: next, items, cover }] : [];
+  });
+  const dirty = changes.length > 0;
+
+  const setItems = trpc.versionShowcase.set.useMutation();
+  const setSiteCover = trpc.versionShowcase.setCover.useMutation();
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    try {
+      for (const change of changes) {
+        // The server takes a featured image as the cover only once it is saved in the showcase.
+        if (change.items)
+          await setItems.mutateAsync({
+            modelVersionId,
+            site: change.site,
+            items: draftRows(change.draft, makesAudio),
+          });
+        if (change.cover)
+          await setSiteCover.mutateAsync({
+            modelId: data.modelId,
+            site: change.site,
+            imageId: change.draft.cover,
+          });
+      }
+      showSuccessNotification({ message: 'Showcase saved' });
+      dialog.onClose();
+    } catch (error) {
+      showErrorNotification({ title: 'Could not save', error: error as Error });
+    } finally {
+      setSaving(false);
       await Promise.all([
         utils.versionShowcase.getEditor.invalidate({ modelVersionId }),
         utils.image.getInfinite.invalidate(),
       ]);
-    },
-    onError: (error) => showErrorNotification({ title: 'Could not save', error }),
-  });
-  const setCover = trpc.versionShowcase.setCover.useMutation({
-    onSuccess: async () => {
-      showSuccessNotification({ message: `${siteLabel[site]} cover updated` });
-      await utils.versionShowcase.getEditor.invalidate({ modelVersionId });
-    },
-    onError: (error) => showErrorNotification({ title: 'Could not set the cover', error }),
-  });
+    }
+  };
 
-  const cover = data?.covers[site] ?? null;
-  const communityCount = items.filter((item) => item.source === 'Community').length;
-  const removedByAuthors = useMemo(
-    () => new Set(data?.removedByAuthors.filter((row) => row.site === site).map((r) => r.imageId)),
-    [data, site]
+  const feed = useShowcaseCandidates({ data, site, kind });
+  const ofKind = (item: Item) => !makesAudio || isSong(item) === (kind === 'audio');
+  const mine = draft.items.filter(ofKind);
+  const picks = mine.filter((item) => !item.excluded);
+  const takenOut = mine.filter((item) => item.excluded);
+  const audio = kind === 'audio';
+  const listed = new Set(mine.map((item) => item.imageId));
+  const filledIn = audio
+    ? feed.candidates
+        .filter((song) => !listed.has(song.id))
+        .slice(0, Math.max(0, SHOWCASE_SONGS - picks.length))
+    : [];
+
+  const inherited = drafts[site] ? null : inheritedSite(data, site);
+  const cover = draft.items.find((item) => item.imageId === draft.cover);
+  const losesListing =
+    site === 'com' && data.listedOnComByOwnCover && !audio && cover?.source === 'Community';
+
+  const addTitle = audio ? 'Add songs made with this version' : 'Add images made with this version';
+  const browse = (
+    <ShowcaseBrowse
+      key={`${site}-${kind}`}
+      kind={kind}
+      feed={feed}
+      takenOut={takenOut}
+      isPicked={(imageId) => isPicked(draft, imageId)}
+      refusal={refusal}
+      onToggle={(item) =>
+        edit((current) =>
+          isPicked(current, item.imageId)
+            ? removePick(current, item.imageId)
+            : addPick(current, item)
+        )
+      }
+    />
   );
 
-  const onDragEnd = ({ active, over }: DragEndEvent) => {
-    if (!over || active.id === over.id) return;
-    setItems((current) => {
-      const from = current.findIndex((item) => item.imageId === active.id);
-      const to = current.findIndex((item) => item.imageId === over.id);
-      return arrayMove(current, from, to);
-    });
-  };
-
-  const addFromLink = () => {
-    const imageId = parseImageId(link);
-    if (!imageId) return showErrorNotification({ error: new Error('Paste an image link or id') });
-    if (items.some((item) => item.imageId === imageId)) return setLink('');
-    setItems((current) => [...current, { imageId, source: 'Community', excluded: false }]);
-    setLink('');
-  };
+  const picksPane = (
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4 scrollbar-thin">
+      {inherited && (
+        <Text size="xs" c="dimmed" mb="xs">
+          Same as {siteLabel[inherited]} until you change it.
+        </Text>
+      )}
+      {losesListing && (
+        <Alert color="yellow" p="xs" mb="xs">
+          <Text size="xs">
+            This mature model is listed on civitai.com through your own cover. With another
+            creator&apos;s image as the cover, it leaves the civitai.com listings.
+          </Text>
+        </Alert>
+      )}
+      <ShowcasePicks
+        kind={kind}
+        picks={picks}
+        cover={data.isLatestPublished ? draft.cover : null}
+        canCover={(item) => canBeCover(data, site, item)}
+        onMove={(activeId, overId) => edit((current) => movePick(current, activeId, overId))}
+        onRemove={(imageId) => edit((current) => removePick(current, imageId))}
+        onCover={(imageId) => edit((current) => setCover(current, imageId))}
+      />
+      {!audio && data.isLatestPublished && draft.cover !== null && (
+        <Button
+          variant="subtle"
+          size="compact-xs"
+          mt="xs"
+          onClick={() => edit((current) => setCover(current, null))}
+        >
+          Use the default cover
+        </Button>
+      )}
+      {filledIn.length > 0 && (
+        <>
+          <PaneTitle count={filledIn.length} className="pt-4">
+            Filled in for you
+          </PaneTitle>
+          <Text size="xs" c="dimmed" mb={4}>
+            Most-reacted songs. Keep one to fix its place.
+          </Text>
+          <ShowcaseFilledIn
+            songs={filledIn}
+            onKeep={(item) => {
+              const reason = refusal(item);
+              if (reason)
+                return showErrorNotification({
+                  title: 'Could not keep it',
+                  error: new Error(reason),
+                });
+              edit((current) => addPick(current, item));
+            }}
+          />
+        </>
+      )}
+    </div>
+  );
 
   return (
-    <Modal {...dialog} title="Edit showcase" size="xl">
-      {error ? (
-        <Alert color="yellow">
-          <Text size="sm">{error.message}</Text>
-        </Alert>
-      ) : isLoading || !data ? (
-        <div className="flex justify-center p-8">
-          <Loader />
-        </div>
-      ) : (
-        <Stack>
-          {canViewNsfw && (
-            <SegmentedControl
-              value={site}
-              onChange={(value) => setSite(value as VersionShowcaseSite)}
-              data={[
-                { value: 'red', label: siteLabel.red },
-                { value: 'com', label: siteLabel.com },
-              ]}
-            />
-          )}
-          <Text size="sm" c="dimmed">
-            Drag to reorder what {siteLabel[site]} shows for this version. The first image on the
-            latest version is the model&apos;s {siteLabel[site]} cover. You can feature up to{' '}
-            {VERSION_SHOWCASE_LIMIT} images by other creators; their authors are credited and can
-            remove them.
-            {site === 'com' && ' civitai.com only shows images rated PG or PG-13.'}
-          </Text>
-          {site === 'com' && data.listedOnComByOwnCover && (
-            <Alert color="yellow" p="xs">
-              <Text size="xs">
-                This mature model is listed on civitai.com through your own civitai.com cover.
-                Making an image by another creator the cover takes the model off civitai.com
-                listings.
-              </Text>
-            </Alert>
-          )}
-          {inheritedSite(data, site) && (
-            <Alert color="gray" p="xs">
-              <Text size="xs">
-                {siteLabel[site]} isn&apos;t curated yet, so it shows your{' '}
-                {siteLabel[inheritedSite(data, site)!]} showcase
-                {site === 'com' && ', without community images above PG-13'}. Saving here gives{' '}
-                {siteLabel[site]} its own.
-              </Text>
-            </Alert>
-          )}
-          {!data.isLatestPublished && (
-            <Alert color="blue" p="xs">
-              <Text size="xs">
-                Covers come from the latest published version&apos;s showcase. Reordering this one
-                only changes its carousel.
-              </Text>
-            </Alert>
-          )}
-
-          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
-            <SortableContext
-              items={items.map((item) => item.imageId)}
-              strategy={rectSortingStrategy}
-            >
-              <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
-                {items.map((item) => (
-                  <SortableItem key={item.imageId} id={item.imageId} withHandle>
-                    <div
-                      className={clsx(
-                        'relative overflow-hidden rounded-md border-2 border-solid',
-                        item.imageId === cover ? 'border-blue-5' : 'border-transparent',
-                        item.excluded && 'opacity-40'
-                      )}
-                    >
-                      {item.url ? (
-                        <EdgeMedia2
-                          src={item.url}
-                          type={(item.type ?? 'image') as never}
-                          metadata={item.metadata as never}
-                          width={160}
-                          anim={false}
-                          className="aspect-square w-full object-cover"
-                        />
-                      ) : (
-                        <div className="flex aspect-square w-full items-center justify-center bg-gray-2 dark:bg-dark-5">
-                          <Text size="xs">#{item.imageId}</Text>
-                        </div>
-                      )}
-                      <Group gap={4} className="absolute left-1 top-1">
-                        {item.imageId === cover && <Badge size="xs">Cover</Badge>}
-                        {item.source === 'Community' && (
-                          <Badge size="xs" color="gray">
-                            {item.author ? `by ${item.author}` : 'Community'}
-                          </Badge>
-                        )}
-                      </Group>
-                      <SortableItemHandle
-                        label={`Reorder image ${item.imageId}`}
-                        className="absolute right-1 top-1 rounded-full bg-black/60 p-1 text-white"
-                      >
-                        <IconGripVertical size={14} />
-                      </SortableItemHandle>
-                      <Group gap={4} className="absolute bottom-1 right-1">
-                        {canBeCover(data, site, item) && item.imageId !== cover && (
-                          <Tooltip label="Make this the cover">
-                            <ActionIcon
-                              size="sm"
-                              variant="filled"
-                              aria-label={`Make image ${item.imageId} the ${siteLabel[site]} cover`}
-                              loading={setCover.isPending}
-                              onClick={() =>
-                                setCover.mutate({
-                                  modelId: data.modelId,
-                                  site,
-                                  imageId: item.imageId,
-                                })
-                              }
-                            >
-                              <IconPhotoStar size={14} />
-                            </ActionIcon>
-                          </Tooltip>
-                        )}
-                        {item.source === 'Owner' ? (
-                          <Tooltip label={item.excluded ? 'Show' : 'Hide'}>
-                            <ActionIcon
-                              size="sm"
-                              variant="filled"
-                              aria-label={`${item.excluded ? 'Show' : 'Hide'} image ${
-                                item.imageId
-                              }`}
-                              onClick={() =>
-                                setItems((current) =>
-                                  current.map((row) =>
-                                    row.imageId === item.imageId
-                                      ? { ...row, excluded: !row.excluded }
-                                      : row
-                                  )
-                                )
-                              }
-                            >
-                              {item.excluded ? <IconEye size={14} /> : <IconEyeOff size={14} />}
-                            </ActionIcon>
-                          </Tooltip>
-                        ) : (
-                          <Tooltip label="Remove">
-                            <ActionIcon
-                              size="sm"
-                              variant="filled"
-                              color="red"
-                              aria-label={`Remove image ${item.imageId}`}
-                              onClick={() =>
-                                setItems((current) =>
-                                  current.filter((row) => row.imageId !== item.imageId)
-                                )
-                              }
-                            >
-                              <IconX size={14} />
-                            </ActionIcon>
-                          </Tooltip>
-                        )}
-                      </Group>
-                    </div>
-                  </SortableItem>
-                ))}
-              </div>
-            </SortableContext>
-          </DndContext>
-
-          <Group align="flex-end">
-            <TextInput
-              className="flex-1"
-              label="Feature an image by another creator"
-              description="Paste an image link. It must be made with this version or posted to its gallery."
-              value={link}
-              onChange={(event) => setLink(event.currentTarget.value)}
-              disabled={communityCount >= VERSION_SHOWCASE_LIMIT}
-            />
-            <Button variant="default" onClick={addFromLink} disabled={!link.trim()}>
-              Add
-            </Button>
-          </Group>
-          {items.some((item) => removedByAuthors.has(item.imageId)) && (
-            <Text size="xs" c="red">
-              An image&apos;s author removed it from your showcase, so it can&apos;t be added again.
-            </Text>
-          )}
-          {cover !== null && (
-            <Button
+    <Modal
+      {...dialog}
+      onClose={onPhoneBrowse ? () => setBrowsing(false) : dialog.onClose}
+      size={920}
+      fullScreen={isMobile}
+      padding="md"
+      withCloseButton={!onPhoneBrowse}
+      closeOnClickOutside={!dirty}
+      closeOnEscape={dialog.closeOnEscape && !dirty}
+      classNames={modalClassNames}
+      styles={isMobile ? undefined : { content: { height: 'min(720px, 85dvh)' } }}
+      title={
+        onPhoneBrowse ? (
+          <div className="flex items-center gap-2">
+            <ActionIcon
               variant="subtle"
-              size="compact-xs"
-              className="self-start"
-              loading={setCover.isPending}
-              onClick={() => setCover.mutate({ modelId: data.modelId, site, imageId: null })}
+              color="gray"
+              size="lg"
+              aria-label="Back to your picks"
+              onClick={() => setBrowsing(false)}
             >
-              Reset the {siteLabel[site]} cover to the default
-            </Button>
-          )}
-
-          <Group justify="flex-end">
-            <Button variant="default" onClick={dialog.onClose}>
-              Close
-            </Button>
-            <Button
-              loading={save.isPending}
-              onClick={() =>
-                save.mutate({
-                  modelVersionId,
-                  site,
-                  items: items.map((item, index) => ({
-                    imageId: item.imageId,
-                    position: index,
-                    excluded: item.excluded,
-                  })),
-                })
-              }
-            >
-              Save {siteLabel[site]} showcase
-            </Button>
-          </Group>
-        </Stack>
+              <IconArrowLeft size={20} />
+            </ActionIcon>
+            <Text fw={600}>{audio ? 'Add songs' : 'Add images'}</Text>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-x-4 pr-2">
+            <div className="min-w-0">
+              <Text fw={600}>Edit showcase</Text>
+              <Text size="xs" c="dimmed" truncate>
+                {data.versionName}
+              </Text>
+            </div>
+            {canViewNsfw && (
+              <Menu withinPortal position="bottom-end">
+                <Menu.Target>
+                  <Button
+                    size="compact-sm"
+                    variant="subtle"
+                    color="gray"
+                    className="text-black dark:text-white"
+                    rightSection={<IconChevronDown size={14} />}
+                  >
+                    Showing on {siteLabel[site]}
+                  </Button>
+                </Menu.Target>
+                <Menu.Dropdown>
+                  {(['red', 'com'] as const).map((s) => (
+                    <Menu.Item key={s} onClick={() => setSite(s)} fw={s === site ? 600 : undefined}>
+                      {siteLabel[s]}
+                    </Menu.Item>
+                  ))}
+                </Menu.Dropdown>
+              </Menu>
+            )}
+          </div>
+        )
+      }
+    >
+      {makesAudio && !onPhoneBrowse && (
+        <Tabs
+          value={kind}
+          onChange={(value) => setKind(value as ShowcaseKind)}
+          className="shrink-0 px-4"
+        >
+          <Tabs.List>
+            <Tabs.Tab value="audio">Audio</Tabs.Tab>
+            <Tabs.Tab value="visuals">Images & videos</Tabs.Tab>
+          </Tabs.List>
+        </Tabs>
       )}
+      <div className="flex min-h-0 flex-1">
+        {!onPhoneBrowse && (
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Your picks">
+            <div className="flex items-center justify-between px-4">
+              <PaneTitle count={picks.length} className="py-3">
+                Your picks
+              </PaneTitle>
+              {isMobile && (
+                <Button
+                  size="xs"
+                  leftSection={<IconPlus size={14} />}
+                  onClick={() => setBrowsing(true)}
+                >
+                  {audio ? 'Add songs' : 'Add images'}
+                </Button>
+              )}
+            </div>
+            {picksPane}
+          </section>
+        )}
+        {(!isMobile || browsing) && (
+          <section
+            className="flex min-h-0 min-w-0 flex-1 flex-col border-0 border-solid border-gray-3 sm:border-l dark:border-dark-4"
+            aria-label={addTitle}
+          >
+            {!isMobile && (
+              <div className="px-4">
+                <PaneTitle className="py-3">{addTitle}</PaneTitle>
+              </div>
+            )}
+            {browse}
+          </section>
+        )}
+      </div>
+      <footer className="flex shrink-0 items-center gap-2 border-0 border-t border-solid border-gray-3 px-4 py-3 dark:border-dark-4">
+        <Text size="sm" c="dimmed" className="mr-auto" aria-live="polite">
+          {onPhoneBrowse ? `${picks.length} picked` : dirty ? 'Unsaved changes' : ''}
+        </Text>
+        {onPhoneBrowse ? (
+          <Button onClick={() => setBrowsing(false)}>Done</Button>
+        ) : (
+          <>
+            <Button variant="default" onClick={dialog.onClose}>
+              Cancel
+            </Button>
+            <Button disabled={!dirty} loading={saving} onClick={save}>
+              Save
+            </Button>
+          </>
+        )}
+      </footer>
     </Modal>
+  );
+}
+
+function PaneTitle({
+  count,
+  className,
+  children,
+}: {
+  count?: number;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <h3 className={`m-0 text-sm font-semibold ${className ?? ''}`}>
+      {children}
+      {count !== undefined && <span className="text-dimmed ml-2 font-normal">{count}</span>}
+    </h3>
   );
 }

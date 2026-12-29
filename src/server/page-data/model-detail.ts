@@ -1,5 +1,6 @@
 import type { GetServerSidePropsContext } from 'next';
 import { isPaidAccessActive } from '@civitai/buzz';
+import { getBaseModelMediaType } from '@civitai/shared/basemodel2';
 import { modelVersionAccessInput } from '~/components/Model/ModelVersions/model-version.utils';
 import { CAROUSEL_LIMIT } from '~/server/common/constants';
 import { ImageSort } from '~/server/common/enums';
@@ -20,6 +21,7 @@ import { withSsrServiceSpan } from '~/server/utils/ssr-prefetch-spans';
 import { isNotFoundError, isPageId, nullIfNotFound } from '~/server/utils/ssr-not-found';
 import { BOT_CACHE_REQ_KEY } from '~/shared/constants/bot-cache.constants';
 import { forcedMinorModelBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
+import { SHOWCASE_VISUAL_TYPES } from '~/shared/constants/version-showcase.constants';
 import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
 import { Availability, ModelStatus } from '~/shared/utils/prisma/enums';
@@ -234,6 +236,9 @@ export async function resolveModelDetailPageData({
               })
             );
             if (!filters) return null;
+            const baseModel = model.modelVersions.find(
+              (v) => v.id === modelVersionIdParsed
+            )?.baseModel;
             // Node's resolver, or the same query answered by feed-go behind
             // `feed-go-ssr-prefetch-infinite` (default off: exactly `prefetchInfinite`).
             return prefetchImageInfiniteForSsr({
@@ -249,6 +254,10 @@ export async function resolveModelDetailPageData({
                 pending: true,
                 include: [],
                 withMeta: false,
+                ...(baseModel &&
+                  getBaseModelMediaType(baseModel) === 'audio' && {
+                    types: SHOWCASE_VISUAL_TYPES,
+                  }),
                 ...filters,
               },
             });

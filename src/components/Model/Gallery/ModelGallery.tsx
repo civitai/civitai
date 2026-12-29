@@ -18,6 +18,8 @@ export type ModelGalleryProps = {
   showPOIWarning?: boolean;
   canReview?: boolean;
   username?: string;
+  /** The selected version makes audio: the gallery opens on its songs. */
+  audio?: boolean;
 };
 
 export function ModelGallery(props: ModelGalleryProps) {

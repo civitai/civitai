@@ -296,6 +296,18 @@ describe('model page getServerSideProps — ssrModelShellHero', () => {
     expect(images(shell)[0].input).toEqual(F.CAROUSEL_SERVER_INPUT);
   });
 
+  it('prefetches the image carousel an audio version asks for, without its songs', async () => {
+    const model = {
+      ...F.MODEL,
+      modelVersions: F.MODEL.modelVersions.map((v) => ({ ...v, baseModel: 'ACE Audio' })),
+    };
+    const { calls } = await run({ flag: false, model });
+    expect(calls.find((c) => c.proc === 'image.getInfinite')?.input).toEqual({
+      ...F.CAROUSEL_SERVER_INPUT,
+      types: ['image', 'video'],
+    });
+  });
+
   // An error anywhere in the carousel prefetch (here the addons/filters step, before
   // `prefetchImageInfiniteForSsr`) must not fail getServerSideProps: the page renders, and the
   // client fetches the carousel itself.

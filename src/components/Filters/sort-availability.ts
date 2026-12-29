@@ -61,7 +61,13 @@ export function isSortAvailable(
 // The feeds whose sort is resolved on read. The rule below withholds Newest and
 // Oldest from every feed type, but it exists because a freshly posted IMAGE may
 // not be rated yet — so a feed of anything else keeps whatever it holds.
-const resolvedSortTypes: FilterSubTypes[] = ['images', 'videos', 'music', 'modelImages'];
+const resolvedSortTypes: FilterSubTypes[] = [
+  'images',
+  'videos',
+  'music',
+  'modelImages',
+  'audioModelImages',
+];
 // The feeds that withhold Newest from a viewer with mature content off.
 const newestNeedsNsfwTypes: FilterSubTypes[] = ['images', 'videos'];
 // Audio has its own Rising. The model gallery is served by the Go feed service, which has no Hot.

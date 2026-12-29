@@ -25,6 +25,7 @@ import {
   throwBadRequestError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
+import { getBaseModelMediaType } from '@civitai/shared/basemodel2';
 import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import {
   coverColumnForSite,
@@ -185,8 +186,19 @@ async function getVersionForWrite(modelVersionId: number) {
     where: { id: modelVersionId },
     select: {
       id: true,
+      name: true,
       status: true,
-      model: { select: { id: true, name: true, userId: true, nsfw: true, status: true } },
+      baseModel: true,
+      model: {
+        select: {
+          id: true,
+          name: true,
+          userId: true,
+          nsfw: true,
+          status: true,
+          user: { select: { username: true } },
+        },
+      },
     },
   });
   if (!version) throw throwNotFoundError('Model version not found');
@@ -571,7 +583,11 @@ export async function getVersionShowcaseEditor({
     safeOnly ? images.filter((image) => isComSafeLevel(image.nsfwLevel)) : images;
   return {
     modelId: version.model.id,
+    modelUserId: version.model.userId,
+    modelUsername: version.model.user.username,
     modelVersionId,
+    versionName: version.name,
+    makesAudio: getBaseModelMediaType(version.baseModel) === 'audio',
     isLatestPublished: model?.modelVersions[0]?.id === modelVersionId,
     // A mature model is listed on civitai.com through its civitai.com title and its own cover there.
     listedOnComByOwnCover: !!model?.nsfw && model.sfwName != null && comCoverIsOwn,

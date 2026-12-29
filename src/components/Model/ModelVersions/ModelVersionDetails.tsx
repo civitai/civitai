@@ -167,6 +167,7 @@ import {
   getLegacyEcosystemKey,
   isMatureRestricted,
   isNonCommercialBaseModel,
+  getBaseModelMediaType,
 } from '@civitai/shared/basemodel2';
 import { SfwOnlyBadge } from '~/components/SfwOnlyBadge/SfwOnlyBadge';
 import { getEcosystemSeoPageForKey } from '~/shared/constants/ecosystem-seo.constants';
@@ -714,6 +715,11 @@ function ModelVersionDetailsContent({
         limit={CAROUSEL_LIMIT}
         minor={model.minor}
         initialMobile={initialMobile}
+        audio={
+          getBaseModelMediaType(version.baseModel) === 'audio'
+            ? { modelName: model.name, versionName: version.name }
+            : undefined
+        }
       />
     ) : null;
 

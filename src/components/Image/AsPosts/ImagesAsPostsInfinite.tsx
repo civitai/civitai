@@ -20,6 +20,7 @@ import {
   IconSettings,
   IconStar,
 } from '@tabler/icons-react';
+import { isEqual } from 'lodash-es';
 import { useRouter } from 'next/router';
 import { useEffect, useMemo, useState } from 'react';
 import { useFeedBrowsingLevel } from '~/components/BrowsingLevel/useFeedBrowsingLevel';
@@ -55,6 +56,7 @@ import { FeedWidth } from '~/components/Music/song-masonry';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { useCurrentUserSettings } from '~/components/UserSettings/hooks';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useSetFilters } from '~/providers/FiltersProvider';
 import { Flags } from '~/shared/utils/flags';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { removeEmpty } from '~/utils/object-helpers';
@@ -85,6 +87,8 @@ export type ImagesAsPostsInfiniteProps = {
   showModerationOptions?: boolean;
   showPOIWarning?: boolean;
   canReview?: boolean;
+  /** The selected version makes audio: the gallery opens on its songs. */
+  audio?: boolean;
 };
 
 const LIMIT = 50;
@@ -96,6 +100,7 @@ export function ImagesAsPostsInfinite({
   showModerationOptions,
   showPOIWarning,
   canReview,
+  audio,
 }: ImagesAsPostsInfiniteProps) {
   const currentUser = useCurrentUser();
   const router = useRouter();
@@ -105,7 +110,9 @@ export function ImagesAsPostsInfinite({
   const [showHidden, setShowHidden] = useState(false);
   const { swipeGalleryCards } = useCurrentUserSettings();
 
-  const imageFilters = useImageFilters('modelImages');
+  const filterType = audio ? 'audioModelImages' : 'modelImages';
+  const imageFilters = useImageFilters(filterType);
+  const setFilters = useSetFilters(filterType);
   const filters = useMemo(() => {
     const entityFilter =
       source.kind === 'model'
@@ -231,6 +238,7 @@ export function ImagesAsPostsInfinite({
 
   const galleryImages = useMemo(() => items.flatMap((post) => post.images), [items]);
   const hasSongs = galleryImages.some((image) => image.type === MediaType.audio);
+  const audioOnly = !!audio && isEqual(imageFilters.types, [MediaType.audio]);
   const songListName = source.kind === 'model' ? source.model.name : 'this gallery';
 
   const handleAddPostClick = (opts?: { reviewing?: boolean }) => {
@@ -327,8 +335,8 @@ export function ImagesAsPostsInfinite({
                 </Group>
               )}
               <Group ml="auto" gap={8}>
-                <SortFilter type="modelImages" />
-                <MediaFiltersDropdown filterType="modelImages" size="compact-sm" hideBaseModels />
+                <SortFilter type={filterType} />
+                <MediaFiltersDropdown filterType={filterType} size="compact-sm" hideBaseModels />
                 {showModerationOptions &&
                   (source.kind === 'model' || source.kind === 'model3d') && (
                     <>
@@ -440,11 +448,17 @@ export function ImagesAsPostsInfinite({
                   <IconCloudOff size={80} />
                 </ThemeIcon>
                 <Text fz={32} align="center">
-                  No results found
+                  {audioOnly ? 'No audio here yet' : 'No results found'}
                 </Text>
-                <Text align="center">
-                  {"Try adjusting your search or filters to find what you're looking for"}
-                </Text>
+                {audioOnly ? (
+                  <Button variant="light" onClick={() => setFilters({ types: [] })}>
+                    Show all media
+                  </Button>
+                ) : (
+                  <Text align="center">
+                    {"Try adjusting your search or filters to find what you're looking for"}
+                  </Text>
+                )}
               </Stack>
             )}
           </Stack>

@@ -410,7 +410,14 @@ describe('setVersionShowcase: what the write path refuses', () => {
   const version = {
     id: VERSION,
     status: 'Published',
-    model: { id: 1, name: 'Model', userId: 5, nsfw: false, status: 'Published' },
+    model: {
+      id: 1,
+      name: 'Model',
+      userId: 5,
+      nsfw: false,
+      status: 'Published',
+      user: { username: 'creator' },
+    },
   };
   beforeEach(() => {
     dbMock.dbWrite.modelVersion.findUnique.mockResolvedValue(version as never);
@@ -462,7 +469,14 @@ describe('setVersionShowcase: a valid save', () => {
   const version = {
     id: VERSION,
     status: 'Published',
-    model: { id: 1, name: 'Model', userId: 5, nsfw: false, status: 'Published' },
+    model: {
+      id: 1,
+      name: 'Model',
+      userId: 5,
+      nsfw: false,
+      status: 'Published',
+      user: { username: 'creator' },
+    },
   };
   beforeEach(() => {
     dbMock.dbWrite.modelVersion.findUnique.mockResolvedValue(version as never);
@@ -587,7 +601,14 @@ const publishedVersion = () =>
   dbMock.dbWrite.modelVersion.findUnique.mockResolvedValue({
     id: VERSION,
     status: 'Published',
-    model: { id: 1, name: 'Model', userId: 5, nsfw: false, status: 'Published' },
+    model: {
+      id: 1,
+      name: 'Model',
+      userId: 5,
+      nsfw: false,
+      status: 'Published',
+      user: { username: 'creator' },
+    },
   } as never);
 
 describe('moderatorRemoveFromVersionShowcase', () => {

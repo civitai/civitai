@@ -53,6 +53,9 @@ const sortOptions = {
   posts: Object.values(PostSort).filter((x) => !Object.values(PostSortHidden).includes(x)),
   images: Object.values(ImageSort).filter((x) => !Object.values(ImageSortHidden).includes(x)),
   modelImages: Object.values(ImageSort).filter((x) => !Object.values(ImageSortHidden).includes(x)),
+  audioModelImages: Object.values(ImageSort).filter(
+    (x) => !Object.values(ImageSortHidden).includes(x)
+  ),
   articles: Object.values(ArticleSort).filter((x) => !Object.values(ArticleSortHidden).includes(x)),
   collections: Object.values(CollectionSort),
   bounties: Object.values(BountySort),
