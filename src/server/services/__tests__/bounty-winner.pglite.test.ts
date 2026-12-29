@@ -63,8 +63,11 @@ describe('pickExpiredBountyWinner', () => {
     expect(await winnerId()).toBe(EARLY_ENTRY);
   });
 
-  it('ranks a missing stat row the same as 0 reactions', async () => {
-    await setReactions(LATE_ENTRY, 0);
+  it.each([
+    ['earlier', EARLY_ENTRY],
+    ['later', LATE_ENTRY],
+  ])('ties a missing stat row with 0 reactions on the %s entry', async (_, entryWithRow) => {
+    await setReactions(entryWithRow, 0);
     expect(await winnerId()).toBe(EARLY_ENTRY);
   });
 
