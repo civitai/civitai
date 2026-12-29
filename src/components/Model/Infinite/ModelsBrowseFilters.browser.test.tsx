@@ -134,6 +134,8 @@ const searchableTags = [
 ];
 const answerTags = (path: string, input: unknown) => {
   if (path === 'hiddenPreferences.getHidden') return {};
+  // The chips read the viewer-independent `tag.getCategories`; the menu's search reads `tag.getAll`.
+  if (path === 'tag.getCategories') return { items: categoryTags };
   if (path !== 'tag.getAll') return undefined;
   const { categories, query = '' } = input as { categories?: boolean; query?: string };
   const items = categories
