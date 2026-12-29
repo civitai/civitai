@@ -6,6 +6,7 @@ import { userUpdateCounter } from '~/server/prom/client';
 import { rewardAccountCache, userMultipliersCache } from '~/server/redis/caches';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
+import { liftSignupBurstExclusion } from '~/server/services/metric-exclusion.service';
 import { trackModActivity } from '~/server/services/moderator.service';
 import type { RewardsEligibility } from '~/shared/utils/prisma/enums';
 
@@ -47,6 +48,10 @@ export async function setRewardsEligibility({
   // A moderator's decision starts the signup burst count over, so an account they re-enable is not
   // flagged again by the images it reacted to before.
   if (actorId !== SYSTEM_ACTOR_ID) await clearSignupBurst(userId);
+  // The burst rule also excluded the account from reaction metrics; a moderator re-enabling it
+  // reverses that too (only the rule's own exclusion, never another one).
+  if (actorId !== SYSTEM_ACTOR_ID && eligibility !== 'Ineligible')
+    await liftBurstExclusion(userId, actorId);
   // No notice for the system actor: it would tell an automated account it was caught.
   if (actorId !== SYSTEM_ACTOR_ID) await notifyEligibilityChange(userId, eligibility);
 
@@ -68,6 +73,20 @@ async function clearSignupBurst(userId: number) {
       name: 'buzz-rewards',
       type: 'warning',
       message: 'Signup burst count not cleared',
+      userId,
+    });
+  }
+}
+
+async function liftBurstExclusion(userId: number, actorId: number) {
+  try {
+    await liftSignupBurstExclusion({ userId, actorUserId: actorId });
+  } catch (error) {
+    logToAxiom({
+      ...safeError(error),
+      name: 'buzz-rewards',
+      type: 'warning',
+      message: 'Signup burst metric exclusion not lifted',
       userId,
     });
   }

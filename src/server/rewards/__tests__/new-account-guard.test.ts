@@ -405,6 +405,69 @@ describe('signup reaction burst', () => {
     expect(paid()).toEqual(Array(N).fill(2));
   });
 
+  const liveExclusion = (row: { active: number; reason: string } | null) =>
+    vi.mocked(clickhouse!.$query).mockResolvedValueOnce((row ? [row] : []) as never);
+  const moderatorSets = (eligibility: 'Eligible' | 'Protected' | 'Ineligible') =>
+    setRewardsEligibility({
+      userId: USER,
+      eligibility,
+      actorId: MODERATOR,
+      location: 'api:mod/set-rewards-eligibility',
+    });
+
+  it.each(['Eligible', 'Protected'] as const)(
+    'lifts the burst rule’s metric exclusion when a moderator sets the account %s',
+    async (eligibility) => {
+      liveExclusion({ active: 1, reason: 'auto: signup burst' });
+
+      await moderatorSets(eligibility);
+
+      expect(metricExclusions()).toEqual([[{ userId: USER, reason: 'unexclude', active: 0 }]]);
+      expect(modActivities()).toEqual([
+        [MODERATOR, 'reactionAbuseUnexclude'],
+        [MODERATOR, 'setRewardsEligibility'],
+      ]);
+    }
+  );
+
+  it.each([
+    ['another exclusion is live', { active: 1, reason: 'manual: reaction ring' }],
+    ['the burst exclusion was already lifted', { active: 0, reason: 'unexclude' }],
+    ['there is no exclusion row', null],
+  ])('lifts nothing on a moderator re-enable when %s', async (_label, row) => {
+    liveExclusion(row);
+
+    await moderatorSets('Eligible');
+
+    expect(metricExclusions()).toEqual([]);
+  });
+
+  it('does not look for an exclusion when a moderator sets the account Ineligible, or the system does', async () => {
+    await moderatorSets('Ineligible');
+    await setRewardsEligibility({
+      userId: USER,
+      eligibility: 'Eligible',
+      actorId: -1,
+      location: 'test',
+    });
+
+    expect(clickhouse!.$query).not.toHaveBeenCalled();
+    expect(metricExclusions()).toEqual([]);
+  });
+
+  it('still re-enables the account, and says so, when the exclusion cannot be read', async () => {
+    vi.mocked(clickhouse!.$query).mockRejectedValueOnce(new Error('clickhouse down'));
+
+    await expect(moderatorSets('Eligible')).resolves.toBe(true);
+
+    expect(metricExclusions()).toEqual([]);
+    expect(
+      loggingMock.logToAxiom.mock.calls.filter(
+        ([row]: any[]) => row?.message === 'Signup burst metric exclusion not lifted'
+      )
+    ).toEqual([[expect.objectContaining({ type: 'warning', userId: USER })]]);
+  });
+
   const burstOffLogs = () =>
     loggingMock.logToAxiom.mock.calls.filter(
       ([row]: any[]) => row?.message === 'Signup burst rule is off'

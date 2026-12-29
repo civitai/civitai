@@ -137,6 +137,31 @@ export async function excludeUsersFromMetrics({
   return { count: values.length, auditRecorded };
 }
 
+/** The `reason` the signup burst rule writes; `liftSignupBurstExclusion` lifts only rows with it. */
+export const SIGNUP_BURST_EXCLUSION_REASON = 'auto: signup burst';
+
+/**
+ * Lifts `userId`'s metric exclusion only while its live row is the signup burst rule's own: a
+ * moderator re-enabling a burst-flagged account reverses both of the rule's writes. Any other live
+ * exclusion (a reaction-abuse verdict, a manual one) is left alone. Returns whether it lifted.
+ * Throws if ClickHouse does.
+ */
+export async function liftSignupBurstExclusion({
+  userId,
+  actorUserId,
+}: {
+  userId: number;
+  actorUserId: number;
+}): Promise<boolean> {
+  if (!clickhouse) throw new Error('clickhouse client unavailable');
+  const [row] = await clickhouse.$query<{ active: number | string; reason: string }>`
+    SELECT active, reason FROM metricExcludedUsers FINAL WHERE userId = ${userId}
+  `;
+  if (!row || Number(row.active) !== 1 || row.reason !== SIGNUP_BURST_EXCLUSION_REASON) return false;
+  await unexcludeUsersFromMetrics({ userIds: [userId], actorUserId });
+  return true;
+}
+
 /** Reverses `excludeUsersFromMetrics` (inserts active=0; latest row wins). Audited the same way. */
 export async function unexcludeUsersFromMetrics({
   userIds,

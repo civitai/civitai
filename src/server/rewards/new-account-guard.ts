@@ -5,7 +5,10 @@ import { sAddWithExpireGe } from '~/server/redis/atomic';
 import { rewardAccountCache } from '~/server/redis/caches';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
-import { excludeUsersFromMetrics } from '~/server/services/metric-exclusion.service';
+import {
+  excludeUsersFromMetrics,
+  SIGNUP_BURST_EXCLUSION_REASON,
+} from '~/server/services/metric-exclusion.service';
 import { setRewardsEligibility } from '~/server/services/rewards-eligibility.service';
 import { createTtlMemo } from '~/server/utils/ttl-memoize';
 
@@ -18,8 +21,6 @@ const signupBurstSchema = z
   .object({ images: z.number().int().min(2), windowMs: z.number().int().positive() })
   .strict();
 export type SignupBurstConfig = z.infer<typeof signupBurstSchema>;
-/** The `metricExcludedUsers.reason` on an account the burst rule excluded from reaction metrics. */
-const SIGNUP_BURST_EXCLUSION_REASON = 'auto: signup burst';
 
 type Loaded = { config: SignupBurstConfig } | { config: null; reason: string };
 async function loadSignupBurstConfig(): Promise<Loaded> {
