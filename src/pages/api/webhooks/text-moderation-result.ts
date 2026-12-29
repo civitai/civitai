@@ -27,6 +27,7 @@
  */
 import type { WorkflowEvent, XGuardModerationStep } from '@civitai/orchestration-client';
 import { getWorkflow } from '@civitai/orchestration-client';
+import { env } from '~/env/server';
 import { logToAxiom } from '~/server/logging/client';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import {
@@ -39,9 +40,26 @@ import {
   readShadowSexualPromptMetadata,
   recordShadowSexualPrompt,
 } from '~/server/services/shadow-sexual-prompt.service';
+import {
+  applyThresholdOverrides,
+  parseThresholdOverrides,
+} from '~/server/services/text-moderation-threshold-overrides';
 import { logScanVerdict, xguardVerdict } from '~/server/services/text-scan/verdict-log';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { EntityModerationStatus } from '~/shared/utils/prisma/enums';
+
+function thresholdOverrides() {
+  const raw = env.TEXT_MODERATION_THRESHOLD_OVERRIDES;
+  if (!raw) return {};
+  const overrides = parseThresholdOverrides(raw);
+  if (!overrides)
+    logToAxiom({
+      name: 'text-moderation-result',
+      type: 'error',
+      message: 'TEXT_MODERATION_THRESHOLD_OVERRIDES is malformed; no override applied',
+    });
+  return overrides ?? {};
+}
 
 async function handleCallback(event: WorkflowEvent): Promise<void> {
   const { data } = await getWorkflow({
@@ -75,8 +93,6 @@ async function handleCallback(event: WorkflowEvent): Promise<void> {
       if (!moderationStep?.output)
         throw new Error(`missing xGuardModeration output - ${event.workflowId}`);
 
-      const { blocked, triggeredLabels } = moderationStep.output;
-
       // Audit log write happens before `recordEntityModerationSuccess` so
       // we capture the full results array (with non-triggered scores etc.)
       // before the slimmer trims it for operational storage. Opt-in via
@@ -86,11 +102,19 @@ async function handleCallback(event: WorkflowEvent): Promise<void> {
 
       if (!hasEntity) return;
 
+      const { output, scannerVerdict } = applyThresholdOverrides({
+        entityType,
+        output: moderationStep.output,
+        overrides: thresholdOverrides(),
+      });
+      const { blocked, triggeredLabels } = output;
+
       const recorded = await recordEntityModerationSuccess({
         entityType,
         entityId,
         workflowId: event.workflowId,
-        output: moderationStep.output,
+        output,
+        scannerVerdict,
       });
       if (!recorded) {
         logToAxiom({
@@ -121,7 +145,7 @@ async function handleCallback(event: WorkflowEvent): Promise<void> {
           workflowId: event.workflowId,
           blocked,
           triggeredLabels,
-          output: moderationStep.output,
+          output,
         });
       }
       return;
