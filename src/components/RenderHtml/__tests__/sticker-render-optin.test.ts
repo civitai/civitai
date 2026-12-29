@@ -14,13 +14,14 @@ const OPTED_IN = [
   'components/Model/ModelDiscussion/CommentDiscussionItem.tsx',
 ];
 
-// Tiptap keeps a parallel renderer to RenderHtml, and registering the sticker
-// node there let a crafted article `contentJson` draw one with no opt-in at all.
-// Only the editor may register it — where the node exists so a sticker survives
-// an edit round-trip, not so it gets drawn.
+// Tiptap keeps a parallel renderer to RenderHtml. Its one stored source is an article body, whose
+// stickers are checked for ownership on save (`assertOwnsNewStickers`), and whose `contentJson` the
+// server builds from that body. Anything else registering the node would draw a paid sticker unchecked.
 const MAY_REGISTER_STICKER_NODE = [
+  'components/RichTextEditor/RenderRichText.tsx',
   'components/RichTextEditor/RichTextEditorComponent.tsx',
   'components/TipTap/StickerNode.tsx',
+  'shared/tiptap/extensions.ts',
   'shared/tiptap/sticker.node.ts',
 ];
 

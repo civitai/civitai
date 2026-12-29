@@ -39,6 +39,11 @@
   img {
     @include layout.image-layout;
   }
+
+  // A sticker sits in the text, without an image's margin.
+  [data-type='sticker'] img {
+    margin-bottom: 0;
+  }
 }
 
 .htmlRenderer,
@@ -223,7 +228,7 @@
       @include blocks.table-header;
     }
 
-    :is(img, video):where(:not([data-type='civitaiEmbed'] *)) {
+    :is(img, video):where(:not([data-type='civitaiEmbed'] *, [data-type='sticker'] *)) {
       border-radius: var(--mantine-radius-md);
     }
 

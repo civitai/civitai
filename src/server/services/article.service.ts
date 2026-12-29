@@ -101,6 +101,7 @@ import {
   getCosmeticsForEntity,
   getEventDecorationsForEntity,
 } from '~/server/services/cosmetic.service';
+import { assertOwnsNewStickers } from '~/server/services/sticker-ownership';
 import { resolveCoverImageId } from '~/server/services/cover-image.service';
 import { shopArtworkUrls } from '~/server/services/image-url-ownership';
 import { enqueueImageIngestion, resolveIngestionError } from '~/server/services/image.service';
@@ -1333,6 +1334,11 @@ export const upsertArticle = async ({
       userId: article?.userId ?? userId,
     });
     await assertNoShopArtworkInContent(data.content, article?.content);
+    await assertOwnsNewStickers({
+      userId: article?.userId ?? userId,
+      content: data.content,
+      previousContent: article?.content,
+    });
 
     // TODO make coverImage required here and in db
     // create image entity to be attached to article

@@ -463,7 +463,9 @@ export function ArticleUpsertForm({ article }: Props) {
                 'spoiler',
                 'markdown',
                 'articleBlocks',
+                'sticker',
               ]}
+              stickerSurface="article"
               headingLevels={[1, 2, 3, 4]}
               articleTools={facelift}
               withAsterisk={!facelift}

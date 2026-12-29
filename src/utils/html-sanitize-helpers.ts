@@ -2,6 +2,7 @@ import { decode } from 'he';
 import { WITHHELD_HREF_ATTRIBUTE } from '~/shared/constants/withheld-media.constants';
 import type { Transformer } from 'sanitize-html';
 import sanitize from 'sanitize-html';
+import { surfaceMayContainStickers } from '~/shared/utils/sticker-token';
 import { removeTags } from '~/utils/string-helpers';
 import { isValidURL } from '~/utils/type-guards';
 import {
@@ -306,7 +307,7 @@ const isArticleBlockAttribs = (attribs: Record<string, string>) =>
 export type santizeHtmlOptions = sanitize.IOptions & {
   stripEmpty?: boolean;
   allowTables?: boolean;
-  /** Opt-in for surfaces that gate sticker ownership (chat, comments). */
+  /** Opt-in for surfaces that gate sticker ownership (chat, comments, articles). */
   allowStickers?: boolean;
   /** Opt-in for surfaces registered with the blurb fan-out. */
   allowBlurbs?: boolean;
@@ -319,6 +320,7 @@ export const ARTICLE_BODY_SANITIZE_OPTIONS = {
   allowBlurbs: true,
   allowTables: true,
   allowArticleBlocks: true,
+  allowStickers: surfaceMayContainStickers('article'),
 } satisfies santizeHtmlOptions;
 
 // The hostname allowlist admits any path on a player host. A new-provider iframe must also

@@ -1,9 +1,12 @@
+import { generateJSON } from '@tiptap/html/server';
 import { describe, expect, it } from 'vitest';
 import { articleContentSchema } from '~/server/schema/article.schema';
 import { articleContentJson } from '~/server/utils/article-content-json';
 import { articleModerationText } from '~/server/services/article-ingestion.helpers';
 import { getContentMedia } from '~/server/services/article-content-cleanup.service';
-import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
+import { tiptapExtensions } from '~/shared/tiptap/extensions';
+import { countStickerPlacements } from '~/shared/utils/sticker-token';
+import { ARTICLE_BODY_SANITIZE_OPTIONS, sanitizeHtml } from '~/utils/html-sanitize-helpers';
 
 type Json = { type?: string; attrs?: Record<string, unknown>; content?: Json[]; marks?: Json[] };
 
@@ -147,4 +150,28 @@ describe('article blocks, from the editor to the reader', () => {
     expect(text).toContain('side words');
     expect(find(articleContentJson(saved), 'media')?.attrs).toMatchObject({ url: IMAGE });
   });
+});
+
+describe('stickers', () => {
+  const stored = (id: string) =>
+    sanitizeHtml(`<p>a <span data-type="sticker" data-id="${id}" data-label="wave"></span></p>`, {
+      ...ARTICLE_BODY_SANITIZE_OPTIONS,
+    });
+  const idIn = (html: string) =>
+    generateJSON(html, tiptapExtensions).content[0].content.find(
+      (node: { type: string }) => node.type === 'sticker'
+    ).attrs.id;
+
+  it('keeps a sticker through the save and the read', () => {
+    expect(idIn(stored('12'))).toBe('12');
+  });
+
+  // Number(' 12') is 12: read leniently, the renderer would draw a sticker the save never checked.
+  it.each([' 12', '12 ', '1.2e1', '0xc', '1234567890'])(
+    'draws no sticker for %j, which the ownership check does not count',
+    (id) => {
+      expect(countStickerPlacements(stored(id), 'span').size).toBe(0);
+      expect(idIn(stored(id))).toBeNull();
+    }
+  );
 });

@@ -25,9 +25,10 @@ const controls = [
   'spoiler',
   'markdown',
   'articleBlocks',
+  'sticker',
 ] as const;
 
-function renderEditor(value: string, articleTools = true) {
+function renderEditor(value: string, articleTools = true, flags = {}) {
   const onChange = vi.fn<(html: string) => void>();
   renderWithTrpcWire(
     <RichTextEditor
@@ -36,8 +37,9 @@ function renderEditor(value: string, articleTools = true) {
       includeControls={[...controls]}
       headingLevels={[1, 2, 3, 4]}
       articleTools={articleTools}
+      stickerSurface="article"
     />,
-    { viewer, flags: {} }
+    { viewer, flags }
   );
   return () => onChange.mock.lastCall?.[0] ?? '';
 }
@@ -66,6 +68,40 @@ describe('article toolbar', () => {
     await userEvent.click(tool('All tools'));
     for (const name of ['Checklist', 'Text color'])
       await expect.element(tool(name)).toBeInTheDocument();
+  });
+
+  test('an owned sticker goes in, with no balance asked for', async () => {
+    wire.restore();
+    wire = installTrpcWire({
+      'user.getCosmetics': () => ({
+        sticker: [
+          {
+            id: 5,
+            name: 'Wave',
+            data: { url: '4f1c1f0e-1111-4222-8333-444455556666', slug: 'wave' },
+          },
+        ],
+      }),
+      'cosmetic.getSticker': () => [],
+    });
+    const html = renderEditor('<p>hello</p>', true, { stickers: true });
+    await userEvent.click(page.getByText('hello'));
+    await userEvent.click(tool('Insert sticker'));
+    await userEvent.click(page.getByRole('button', { name: /wave/i }).first());
+    await expect.poll(html).toContain('data-id="5"');
+    expect(wire.callsTo('cosmetic.getStickerBalances')).toHaveLength(0);
+  });
+
+  test('without articleTools a sticker is kept, and none is offered', async () => {
+    const html = renderEditor(
+      '<p>edit <span data-type="sticker" data-id="5" data-label="wave"></span></p>',
+      false,
+      { stickers: true }
+    );
+    await userEvent.click(page.getByText('edit'));
+    await userEvent.keyboard('!');
+    await expect.poll(html).toContain('data-id="5"');
+    await expect.element(tool('Insert sticker')).not.toBeInTheDocument();
   });
 
   test('without articleTools the editor keeps its toolbar and the blocks in it', async () => {

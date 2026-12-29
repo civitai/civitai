@@ -62,6 +62,8 @@ function inline(nodes: DocNode[] = []): PhrasingContent[] {
         return [{ type: 'break' }];
       case 'mention':
         return [text(`@${node.attrs?.label ?? node.attrs?.id}`)];
+      case 'sticker':
+        return [text(`:${node.attrs?.slug ?? 'sticker'}:`)];
       case 'timestamp': {
         const date = new Date(node.attrs?.value);
         return Number.isNaN(date.getTime()) ? [] : [text(date.toISOString())];

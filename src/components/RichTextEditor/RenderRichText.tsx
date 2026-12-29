@@ -33,6 +33,10 @@ import { BlurbNode } from '~/shared/tiptap/blurb.node';
 import { EmbedNode, embedIframeAttrs } from '~/shared/tiptap/embed.node';
 import { isAllowedPlayerUrl } from '~/shared/utils/embed-providers';
 import { useMaybeAppContext } from '~/providers/AppProvider';
+import { isJumboBlock, StickerNode } from '~/shared/tiptap/sticker.node';
+import { STICKER_SIZE } from '~/shared/utils/sticker-token';
+import { Sticker } from '~/components/Sticker/Sticker';
+import { StickerProvider } from '~/components/Sticker/StickerProvider';
 import { TextAlignExtension } from '~/shared/tiptap/text-align';
 import { articleBlockExtensions } from '~/shared/tiptap/article-blocks';
 import { markdownTableExtensions } from '~/shared/tiptap/markdown-table';
@@ -74,6 +78,7 @@ export const renderExtensions = [
   SpoilerMark,
   SpoilerBlockNode,
   SpoilerRunNode,
+  StickerNode,
   ...articleBlockExtensions,
   ...markdownTableExtensions,
   AdSlotNode,
@@ -84,6 +89,11 @@ type JsonNode = {
   content?: JsonNode[];
   [key: string]: unknown;
 };
+
+function collectStickerIds(node: JsonNode): number[] {
+  const id = node.type === 'sticker' && Number((node.attrs as { id?: unknown } | undefined)?.id);
+  return [...(id ? [id] : []), ...(node.content ?? []).flatMap(collectStickerIds)];
+}
 
 function rewriteLinkMarks(node: JsonNode, rewrite: (href: string) => string): JsonNode {
   if (!node || typeof node !== 'object') return node;
@@ -121,6 +131,7 @@ export function RenderRichText({
   const contentRef = useRef<HTMLDivElement>(null);
   const toCurrentDomain = useCurrentDomainHref();
   const embedIds = useMemo(() => collectCivitaiEmbedIds(content), [content]);
+  const stickerIds = useMemo(() => collectStickerIds(content), [content]);
   const host = useMaybeAppContext()?.host;
   const imagesByUrl = useMemo(
     () => new Map(imageGuard?.images.map((image) => [image.url, image])),
@@ -194,6 +205,19 @@ export function RenderRichText({
             timestamp: ({ node }) => (
               <LocalTimestamp value={node.attrs.value} style={node.attrs.style} />
             ),
+            sticker: ({ node, parent }) => {
+              const id = Number(node.attrs.id);
+              if (!id) return null;
+              const jumbo = !!parent && isJumboBlock(parent);
+              return (
+                <span data-type="sticker" data-id={id} data-label={node.attrs.slug}>
+                  <Sticker
+                    cosmeticId={id}
+                    size={jumbo ? STICKER_SIZE.jumbo : STICKER_SIZE.inline}
+                  />
+                </span>
+              );
+            },
             // The static renderer's default output puts `node.attrs.text` in as an escaped text
             // child, but it's markup (bold/italic/link/code) meant to render as such. The string
             // comes out of the stored article body, which the fan-out writes via raw SQL rather
@@ -264,7 +288,13 @@ export function RenderRichText({
 
   const body = (
     <TypographyStylesWrapper className={clsx(classes.htmlRenderer, className)}>
-      <div ref={contentRef}>{memoized.el}</div>
+      <div ref={contentRef}>
+        {stickerIds.length ? (
+          <StickerProvider ids={stickerIds}>{memoized.el}</StickerProvider>
+        ) : (
+          memoized.el
+        )}
+      </div>
       <MentionHoverCard containerRef={contentRef} />
     </TypographyStylesWrapper>
   );

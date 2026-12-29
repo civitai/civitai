@@ -40,6 +40,8 @@ import { withWithheldHref } from '~/shared/tiptap/withheld-link';
 import { StickerEditNode } from '~/components/TipTap/StickerNode';
 import { useOwnedSticker } from '~/components/Sticker/sticker.util';
 import { InsertStickerControl } from '~/components/RichTextEditor/InsertStickerControl';
+import { STICKER_SURFACES } from '~/shared/utils/sticker-token';
+import type { StickerSurface } from '~/shared/utils/sticker-token';
 import { InsertTimestampControl } from '~/components/RichTextEditor/InsertTimestampControl';
 import { TextColorControl } from './TextColorControl';
 import { TextAlignControl } from '~/components/RichTextEditor/TextAlignControl';
@@ -167,6 +169,7 @@ export function RichTextEditor({
   compactToolbar = false,
   headingLevels = [1, 2, 3],
   articleTools = false,
+  stickerSurface = 'comment',
   ...props
 }: Props) {
   const articleToolLabels = useArticleToolLabels();
@@ -195,25 +198,30 @@ export function RichTextEditor({
   // Autocomplete and the input rule are insertion paths just like the picker, so
   // they answer to the same flag. StickerPicker gates itself at its own mount
   // point; this is the equivalent for the two that don't go through it.
-  const stickersEnabled = !!useFeatureFlags().stickers && addStickers;
+  // An article offers them in its new toolbar only; the node below is registered either way, so a
+  // save without that toolbar keeps the stickers.
+  const stickersEnabled =
+    !!useFeatureFlags().stickers && addStickers && (stickerSurface !== 'article' || articleTools);
+  const stickersConsume = STICKER_SURFACES[stickerSurface].consumes;
   // Latched on first focus: autocomplete and the `:slug:` input rule need the author in the
   // editor, and every comment section mounts one.
   const [stickerDataWanted, setStickerDataWanted] = useState(false);
   const loadStickerData = stickersEnabled && stickerDataWanted;
   const { sticker: ownedStickers } = useOwnedSticker({ enabled: loadStickerData });
   const { data: stickerBalances } = trpc.cosmetic.getStickerBalances.useQuery(undefined, {
-    enabled: loadStickerData,
+    enabled: loadStickerData && stickersConsume,
   });
   // Exhausted stickers stay out of autocomplete and the input rule — offering
   // one from a menu that never mentions the balance just fails at submit.
   const availableStickers = useMemo(() => {
     if (!stickersEnabled) return [];
+    if (!stickersConsume) return ownedStickers.map((x) => ({ ...x, remaining: undefined }));
     const loaded = !!stickerBalances;
     const balances = new Map((stickerBalances ?? []).map((b) => [b.cosmeticId, b.remaining]));
     return ownedStickers
       .filter((x) => balances.get(x.id) !== 0)
       .map((x) => ({ ...x, remaining: loaded ? balances.get(x.id) ?? null : undefined }));
-  }, [stickersEnabled, ownedStickers, stickerBalances]);
+  }, [stickersEnabled, stickersConsume, ownedStickers, stickerBalances]);
 
   const currentUser = useCurrentUser();
   const blurbsEnabled = !!useFeatureFlags().textBlurbs && addBlurbs;
@@ -310,12 +318,8 @@ export function RichTextEditor({
     // Always register the timestamp node so pasting/typing `<t:...>` converts
     // anywhere; the toolbar insert button is gated by the `timestamp` control.
     arr.push(TimestampEditNode, WithheldMediaEditNode);
-    // Comment editors only. Verified rather than assumed: the four surfaces
-    // passing `includeControls: ['sticker']` are exactly the four comment
-    // editors, and nothing else loads comment content — so no editor that could
-    // legitimately hold a sticker span loses the node. Off these surfaces the
-    // remaining exposure was paste, and dropping the span on parse beats
-    // rendering it and having it vanish on save.
+    // Only editors whose save keeps stickers (comments and articles) pass the `sticker` control.
+    // Elsewhere, dropping a pasted sticker on parse beats rendering it and having it vanish on save.
     if (addStickers) arr.push(StickerEditNode);
     if (addBlurbs) arr.push(BlurbEditNode);
     if (addAlign) arr.push(TextAlignExtension);
@@ -529,6 +533,7 @@ export function RichTextEditor({
             <ArticleToolbar
               accepts={accepts}
               snippets={blurbsEnabled && <InsertBlurbControl />}
+              stickers={stickersEnabled && <InsertStickerControl surface={stickerSurface} />}
               stickyToolbar={stickyToolbar}
               toolbarOffset={toolbarOffset}
             />
@@ -611,9 +616,9 @@ export function RichTextEditor({
                   <InsertTimestampControl />
                 </RTE.ControlsGroup>
               )}
-              {addStickers && (
+              {stickersEnabled && (
                 <RTE.ControlsGroup>
-                  <InsertStickerControl />
+                  <InsertStickerControl surface={stickerSurface} />
                 </RTE.ControlsGroup>
               )}
               {blurbsEnabled && (
@@ -735,4 +740,6 @@ export type Props = Omit<RichTextEditorProps, 'editor' | 'children' | 'onChange'
     headingLevels?: Array<1 | 2 | 3 | 4>;
     /** The article editor's own toolbar, with paste cleanup. Expects every article control. */
     articleTools?: boolean;
+    /** Where the `sticker` control's stickers go: whether placing one spends a use. */
+    stickerSurface?: StickerSurface;
   };

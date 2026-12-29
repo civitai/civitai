@@ -134,12 +134,15 @@ type Tool = {
 export function ArticleToolbar({
   accepts,
   snippets,
+  stickers,
   stickyToolbar,
   toolbarOffset,
 }: {
   accepts: MediaType[];
   /** The snippets button, when they are on. Passed in: it opens an editor, so importing it here would be a cycle. */
   snippets?: ReactNode;
+  /** The sticker picker, when it is on. */
+  stickers?: ReactNode;
   stickyToolbar?: boolean;
   toolbarOffset?: number;
 }) {
@@ -480,6 +483,7 @@ export function ArticleToolbar({
           // The default icon is the same as the code block's, which sits in this toolbar too.
           control: <InsertEmbedControl icon={<IconBrandYoutube size={16} stroke={1.5} />} />,
         },
+        ...(stickers ? [{ label: 'Insert sticker', control: stickers }] : []),
       ],
     },
     {

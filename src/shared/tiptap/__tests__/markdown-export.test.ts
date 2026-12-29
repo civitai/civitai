@@ -64,4 +64,10 @@ describe('docToMarkdown', () => {
     expect(markdown).toMatch(new RegExp(`!\\[[^\\]]*\\]\\([^)]*${image}`));
     expect(markdown).toContain(video);
   });
+
+  it('writes a sticker as its slug', () => {
+    expect(
+      toMarkdown('<p>hi <span data-type="sticker" data-id="12" data-label="wave"></span></p>')
+    ).toBe('hi :wave:');
+  });
 });
