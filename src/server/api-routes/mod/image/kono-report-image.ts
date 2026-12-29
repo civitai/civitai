@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
+import { KNIGHTS_BLOCK_REASONS } from '@civitai/shared/new-order';
 import { constants } from '~/server/common/constants';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { createReport } from '~/server/services/report.service';
@@ -10,18 +11,30 @@ import { ReportEntity } from '~/shared/utils/report-helpers';
 
 const KNIGHTS_REPORT_VIOLATION = 'Knights players reported this image';
 
-// The caller names the image only: reason, details and reporter are fixed here.
-const schema = z.object({ imageId: z.number().int().positive() }).strict();
+// The Report's own reason and reporter are fixed here. `case` names the reviewed rating item and why its players reported it.
+const schema = z
+  .object({
+    imageId: z.number().int().positive(),
+    case: z
+      .object({
+        itemId: z.number().int(),
+        reason: z.enum(KNIGHTS_BLOCK_REASONS.map(({ value }) => value)),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
 
 // Knights files this when its players pull an image, token-authenticated, server to server.
-// Idempotent per image: once this route has filed on an image, a repeat call returns that report
-// unchanged, whatever a moderator has since done with it.
+// Idempotent per image, or per `case` when one is named: once this route has filed, a repeat call returns
+// that report unchanged, whatever a moderator has since done with it. A new case on an image files anew.
 export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse) => {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid request' });
-  const { imageId } = parsed.data;
+  const { imageId, case: reviewed } = parsed.data;
+  const reasonLabel = KNIGHTS_BLOCK_REASONS.find(({ value }) => value === reviewed?.reason)?.label;
 
   const image = await dbRead.image.findUnique({ where: { id: imageId }, select: { id: true } });
   if (!image) return res.status(404).json({ error: 'Image not found' });
@@ -36,7 +49,9 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
           reason: ReportReason.TOSViolation,
           userId: constants.system.user.id,
           image: { imageId },
-          details: { path: ['violation'], equals: KNIGHTS_REPORT_VIOLATION },
+          details: reviewed
+            ? { path: ['knightsItemId'], equals: reviewed.itemId }
+            : { path: ['violation'], equals: KNIGHTS_REPORT_VIOLATION },
         },
         select: { id: true },
         orderBy: { id: 'desc' },
@@ -51,7 +66,12 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
         isModerator: true,
         reason: ReportReason.TOSViolation,
         foldIntoPendingOnly: true,
-        details: { violation: KNIGHTS_REPORT_VIOLATION },
+        details: reviewed
+          ? {
+              violation: `${KNIGHTS_REPORT_VIOLATION}: ${reasonLabel}`,
+              knightsItemId: reviewed.itemId,
+            }
+          : { violation: KNIGHTS_REPORT_VIOLATION },
       });
       // A fold returns someone else's report, or adds the system user to one it filed elsewhere.
       const created =
