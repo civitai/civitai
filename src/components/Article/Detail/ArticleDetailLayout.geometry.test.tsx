@@ -90,7 +90,8 @@ afterEach(() => cleanup());
 
 describe('creator card in the banner layout sidebar', () => {
   test.each([1280, 1440])('keeps the name and actions on one row at %ipx', async (width) => {
-    const { name, actions } = await renderSidebarCard(width);
+    const { card, name, actions } = await renderSidebarCard(width);
+    expect(card.width).toBeCloseTo(26 * 16, 0);
     expect(name.width).toBeGreaterThanOrEqual(MIN_NAME_WIDTH);
     expect(actions.top).toBeLessThan(name.bottom);
   });

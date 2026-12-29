@@ -11,6 +11,7 @@ import type { TrainingResultsV1 } from '~/server/schema/model-file.schema';
 import type { TrainingUpdateSignalSchema } from '~/server/schema/signals.schema';
 import { refundTransaction } from '~/server/services/buzz.service';
 import { withSignals } from '~/server/signals/wrapper';
+import { signalsFetch } from '~/server/signals/signals-fetch';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { withRetries } from '~/server/utils/errorHandling';
 import { queueNewTrainingModerationWebhook } from '~/server/webhooks/training-moderation.webhooks';
@@ -292,7 +293,7 @@ export async function updateRecords(
       fileMetadata: metadata,
     };
     await withSignals(() =>
-      fetch(
+      signalsFetch(
         `${env.SIGNALS_ENDPOINT}/users/${model.user.id}/signals/${SignalMessages.TrainingUpdate}`,
         {
           method: 'POST',

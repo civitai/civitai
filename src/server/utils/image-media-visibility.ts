@@ -12,7 +12,6 @@ import { storedSourceImageIds } from '~/server/utils/source-image-ids';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import {
   assertImageVisibleToViewer,
-  canSeeSongs,
   imageVisibilityConditions,
 } from '~/server/services/image-visibility.service';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
@@ -202,7 +201,6 @@ export async function assertImageMediaVisible(
     id: imageId,
     userId: ownerOrModeratorViewer(ctx)?.id,
     isModerator: actsAsModerator(ctx),
-    music: canSeeSongs(ctx.user ?? undefined),
   });
   if (!(await canSeeMedia(ctx, visible))) throw throwNotFoundError();
 }
@@ -217,7 +215,6 @@ export const imageMediaVisibleColumn = (ctx: MediaViewer) =>
     imageVisibilityConditions({
       userId: ownerOrModeratorViewer(ctx)?.id,
       isModerator: actsAsModerator(ctx),
-      music: canSeeSongs(ctx.user ?? undefined),
       ownerKeepsBlockedRow: true,
     }),
     ' AND '

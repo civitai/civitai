@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { baseModelKeys, getSurfaceKeyFor, isSupported } from '@civitai/shared/basemodel2';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { getWorkflowCapability } from '../workflow-capability';
-import { ecosystems } from '~/shared/constants/basemodel.constants';
-import { getWorkflowsForEcosystem } from '../config/workflows';
+import { getWorkflowsFor } from '../config/workflow-availability';
 import { substitutionsFromNotes } from '../model-substitution';
 import type { GenerationCtx } from '../context';
 
@@ -33,12 +32,12 @@ function ctx(): GenerationCtx {
  * against `state.model.id` — asserting a count would pin the intermediate states instead.
  */
 describe('substitutionsFromNotes matches the substitution that actually took effect', () => {
-  const pairs: Array<{ ecosystem: string; workflow: string }> = [];
-  for (const eco of ecosystems) {
-    for (const option of getWorkflowsForEcosystem(eco.id)) {
-      const cap = getWorkflowCapability(eco.key, option.graphKey);
+  const pairs: Array<{ baseModel: string; workflow: string }> = [];
+  for (const key of baseModelKeys.filter((k) => isSupported(k, 'generation'))) {
+    for (const option of getWorkflowsFor(key)) {
+      const cap = getWorkflowCapability(key, option.graphKey);
       if (!cap?.modelLocked || !cap.defaultModelId) continue;
-      pairs.push({ ecosystem: eco.key, workflow: option.graphKey });
+      pairs.push({ baseModel: key, workflow: option.graphKey });
     }
   }
 
@@ -52,7 +51,7 @@ describe('substitutionsFromNotes matches the substitution that actually took eff
     for (const pair of pairs) {
       const input = {
         workflow: pair.workflow,
-        ecosystem: pair.ecosystem,
+        baseModel: pair.baseModel,
         prompt: 'a cat',
         model: { id: UNRECOGNIZED_ID, model: { type: 'Checkpoint' } },
       };
@@ -63,7 +62,7 @@ describe('substitutionsFromNotes matches the substitution that actually took eff
         model?: { id?: number };
       };
       const events = substitutionsFromNotes(result.notes, {
-        surface: state.surface ?? getSurfaceKeyFor(pair.ecosystem),
+        surface: state.surface ?? getSurfaceKeyFor(pair.baseModel),
         workflow: state.workflow ?? pair.workflow,
       });
       const appliedId = state.model?.id;
@@ -71,10 +70,10 @@ describe('substitutionsFromNotes matches the substitution that actually took eff
       recorded++;
       const ev = events[events.length - 1];
       if (ev.requested !== UNRECOGNIZED_ID)
-        wrong.push(`${pair.ecosystem}/${pair.workflow}: requested ${ev.requested}`);
+        wrong.push(`${pair.baseModel}/${pair.workflow}: requested ${ev.requested}`);
       if (appliedId !== undefined && ev.applied !== appliedId)
         wrong.push(
-          `${pair.ecosystem}/${pair.workflow}: recorded applied=${ev.applied} but the parse resolved model ${appliedId}`
+          `${pair.baseModel}/${pair.workflow}: recorded applied=${ev.applied} but the parse resolved model ${appliedId}`
         );
     }
     expect(wrong).toEqual([]);
@@ -89,7 +88,7 @@ describe('substitutionsFromNotes matches the substitution that actually took eff
       const result = generationHub.parse(
         normalizeSelection({
           workflow: pair.workflow,
-          ecosystem: pair.ecosystem,
+          baseModel: pair.baseModel,
           prompt: 'a cat',
           model: { id: UNRECOGNIZED_ID, model: { type: 'Checkpoint' } },
         } as never),
@@ -101,11 +100,11 @@ describe('substitutionsFromNotes matches the substitution that actually took eff
       };
       if (
         !substitutionsFromNotes(result.notes, {
-          surface: state.surface ?? getSurfaceKeyFor(pair.ecosystem),
+          surface: state.surface ?? getSurfaceKeyFor(pair.baseModel),
           workflow: state.workflow ?? pair.workflow,
         }).length
       )
-        silent.push(`${pair.ecosystem}/${pair.workflow}`);
+        silent.push(`${pair.baseModel}/${pair.workflow}`);
     }
     expect(silent).toEqual([]);
     expect(pairs.length).toBeGreaterThanOrEqual(116);

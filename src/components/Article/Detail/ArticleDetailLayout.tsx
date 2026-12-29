@@ -1,6 +1,9 @@
-import { Container, Stack } from '@mantine/core';
+import { Stack } from '@mantine/core';
 import type { ReactNode } from 'react';
+import clsx from 'clsx';
+import { AdRailSlot } from '~/components/Ads/AdRail';
 import { ContainerGrid2 } from '~/components/ContainerGrid/ContainerGrid';
+import classes from './ArticleDetailLayout.module.scss';
 
 type Props = {
   /** Set only when the article has a banner a reader may see; it switches to the banner layout. */
@@ -12,6 +15,8 @@ type Props = {
   body: ReactNode;
   sidebar: ReactNode;
   comments: ReactNode;
+  /** Reserve a tall ad column at the right when the page area is wide. */
+  adRail?: boolean;
 };
 
 /**
@@ -27,44 +32,49 @@ export function ArticleDetailLayout({
   body,
   sidebar,
   comments,
+  adRail = false,
 }: Props) {
+  const rail = adRail && <AdRailSlot className={classes.railSlot} />;
+  const withRail = adRail && classes.withRail;
+
   if (!banner)
     return (
-      <Container size="xl" pos="relative">
+      <div className={clsx(classes.page, withRail)}>
         {overlay}
         {header}
-        <ContainerGrid2 gutter="xl">
-          <ContainerGrid2.Col span={{ base: 12, sm: 8 }}>
-            <Stack gap="xs">
-              {cover}
-              {body}
-            </Stack>
-          </ContainerGrid2.Col>
-          <ContainerGrid2.Col span={{ base: 12, sm: 4 }}>{sidebar}</ContainerGrid2.Col>
-        </ContainerGrid2>
+        <div className={clsx(adRail && classes.railRow)}>
+          <ContainerGrid2 gutter="xl">
+            <ContainerGrid2.Col span={{ base: 12, sm: 8 }}>
+              <Stack gap="xs">
+                {cover}
+                {body}
+              </Stack>
+            </ContainerGrid2.Col>
+            <ContainerGrid2.Col span={{ base: 12, sm: 4 }}>{sidebar}</ContainerGrid2.Col>
+          </ContainerGrid2>
+          {rail}
+        </div>
         {comments}
-      </Container>
+      </div>
     );
 
   return (
     <>
       {banner}
-      <Container size="xl" pos="relative">
+      <div className={clsx(classes.page, withRail)}>
         {overlay}
-        {/* 46rem reading column + 2rem gap + 26rem sidebar, centred so the title lines up with the body. */}
-        <div className="mx-auto w-full @md:max-w-[74rem]">
+        <div className={clsx(classes.column, withRail)}>
           {header}
-          <div className="flex flex-col gap-8 @md:flex-row @md:items-start">
-            <Stack gap="xs" className="w-full min-w-0 @md:max-w-[46rem] @md:flex-1">
+          <div className={clsx(classes.row, withRail)}>
+            <Stack gap="xs" className={classes.body}>
               {body}
             </Stack>
-            <aside className="w-full @md:sticky @md:top-4 @md:w-[26rem] @md:shrink-0">
-              {sidebar}
-            </aside>
+            <aside className={classes.aside}>{sidebar}</aside>
+            {rail}
           </div>
           {comments}
         </div>
-      </Container>
+      </div>
     </>
   );
 }

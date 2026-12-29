@@ -67,20 +67,12 @@ beforeEach(() => {
 });
 
 describe('the profile music tab', () => {
-  test("shows with the music flag on, linking to the tab with the creator's song count", async () => {
-    state.features = { music: true };
+  test("shows, linking to the tab with the creator's song count", async () => {
+    state.features = {};
     renderWithProviders(<ProfileNavigation username="alice" />);
 
     await expect.element(musicTab()).toHaveAttribute('href', '/user/alice/music');
     await expect.element(musicTab()).toHaveTextContent('34');
-  });
-
-  test('is absent with the music flag off', async () => {
-    state.features = {};
-    renderWithProviders(<ProfileNavigation username="alice" />);
-
-    await expect.element(page.getByRole('link', { name: /videos/i })).toBeInTheDocument();
-    expect(musicTab().query()).toBeNull();
   });
 });
 

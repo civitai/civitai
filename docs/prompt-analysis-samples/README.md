@@ -101,8 +101,7 @@ worse; the change only removes an assumption, it does not add a behaviour.
 
 ## `sdxl` — pending sign-off, serves four checkpoint families
 
-`Illustrious`, `NoobAI`, and `Pony` all carry `parentEcosystemId: ECO.SDXL`, and
-`getRootEcosystem` resolves to the parent before `getAirEcosystem` lowercases it. **They reach
+`Illustrious`, `NoobAI`, and `Pony` all have `air: 'sdxl'` in the catalogue (`data.ts`), and `getAirSegment` (`src/shared/utils/air.ts`) returns that value. **They reach
 prompt analysis as `sdxl`; a guide filed under `illustrious` would be dead.** So this one guide
 serves four incompatible quality vocabularies, and the live version describes only base SDXL —
 telling the analyzer to prepend `masterpiece, best quality` even for Pony, which uses `score_`

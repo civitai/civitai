@@ -88,6 +88,7 @@ export const routes: ApiRoutes = {
   'temp/clamp-publishedat-bumps': () =>
     import('~/server/api-routes/admin/temp/clamp-publishedat-bumps'),
   'temp/convert-model-rules': () => import('~/server/api-routes/admin/temp/convert-model-rules'),
+  'temp/image-review-hold': () => import('~/server/api-routes/admin/temp/image-review-hold'),
   'temp/import-radio-songs': () => import('~/server/api-routes/admin/temp/import-radio-songs'),
   'temp/knights-v1-final-settle': () =>
     import('~/server/api-routes/admin/temp/knights-v1-final-settle'),

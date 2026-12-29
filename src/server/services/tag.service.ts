@@ -382,12 +382,14 @@ export const getTags = async ({
   include,
   moderation,
   includeModerationAliases,
+  cursor,
 }: Omit<GetTagsInput, 'limit' | 'page'> & {
   take?: number;
   skip?: number;
   includeAdminTags?: boolean;
 }) => {
   const AND = [Prisma.sql`t."unlisted" = ${unlisted}`];
+  if (cursor !== undefined) AND.push(Prisma.sql`t."id" > ${cursor}`);
 
   // Exclude replaced tags
   // Yeah, it's a little weird that the toTagId is what we exclude, but it's for a consistent hierarchy elsewhere...
@@ -457,7 +459,7 @@ export const getTags = async ({
   else if (sort === TagSort.MostPosts) tagsOrderBy.push(`m."postCount" DESC NULLS LAST`);
   else if (sort === TagSort.MostArticles) tagsOrderBy.push(`m."articleCount" DESC NULLS LAST`);
   else if (sort === TagSort.MostHidden) tagsOrderBy.push(`m."hiddenCount" DESC NULLS LAST`);
-  const orderBy = tagsOrderBy.length ? tagsOrderBy.join(', ') : `t."name" ASC`;
+  const orderBy = cursor !== undefined ? `t."id" ASC` : tagsOrderBy.join(', ') || `t."name" ASC`;
 
   const isCategory =
     !categories && !!categoryTags?.length
@@ -504,11 +506,13 @@ export const getTags = async ({
   //   - `modelId`:        per-model `TagsOnModels EXISTS` filter (huge id space, and
   //                       would pull `TagsOnModels` into the invalidation surface).
   //   - `excludedTagIds`: caller-supplied id arrays (rare admin/form paths).
+  //   - `cursor`:         one key per tag id.
   // The cacheable path is user-INDEPENDENT: every input (incl. `includeAdminTags`,
   // which toggles the `adminOnly = false` clause) is baked into `tagsRawQuery`, so
   // the query hash IS the full param key — no per-user data, no admin-tag leak to
   // non-admins. It depends only on `Tag` + `TagsOnTags` + `TagMetric`.
-  const cacheableListing = !query && !modelId && !(excludedTagIds && excludedTagIds.length);
+  const cacheableListing =
+    cursor === undefined && !query && !modelId && !(excludedTagIds && excludedTagIds.length);
 
   const tagsRaw = cacheableListing
     ? await getTagsListingCache<TagsRawRow[]>(tagsRawQuery, {
@@ -548,6 +552,45 @@ export const getTags = async ({
   return { items };
 };
 
+/**
+ * The category chips for one entity type, identical for every viewer, so `tag.getCategories` can
+ * share one edge-cache entry between all callers. The listing is the `getTags` call `tag.getAll`
+ * makes for `useCategoryTags`, minus the two things that made that answer per-viewer:
+ *  - the viewer's hidden tags (`applyUserPreferences` → `excludedTagIds`): the client drops them
+ *    (`useApplyHiddenPreferences`). `getTags` also dropped a tag whose `Parent` is hidden; the
+ *    client can only do that knowing the parents, so each tag carries its `parentIds`;
+ *  - `adminOnly` tags (`includeAdminTags` follows the `adminTags` flag): never included here.
+ * Without a `query`, `getTags` pins `nsfwLevel` to PG for every caller, so there is no
+ * browsing-level dimension to vary on.
+ */
+export async function getCategoryTagsForTarget({ entityType }: { entityType: TagTarget }) {
+  const { items } = await getTags({
+    entityType: [entityType],
+    unlisted: false,
+    categories: true,
+    include: ['nsfwLevel'],
+    take: 100,
+  });
+  if (!items.length) return { items };
+
+  const edges = await getTagsListingCache<{ fromTagId: number; toTagId: number }[]>(
+    Prisma.sql`
+      SELECT tot."fromTagId", tot."toTagId"
+      FROM "TagsOnTags" tot
+      WHERE tot.type = 'Parent'
+      AND tot."toTagId" IN (${Prisma.join(items.map((t) => t.id))})
+    `,
+    { ttl: CacheTTL.hour, tag: GET_TAGS_CACHE_TAG }
+  );
+  const parentIds = new Map<number, number[]>();
+  for (const { fromTagId, toTagId } of edges)
+    parentIds.set(toTagId, [...(parentIds.get(toTagId) ?? []), fromTagId]);
+
+  return {
+    items: items.map((t) => (parentIds.has(t.id) ? { ...t, parentIds: parentIds.get(t.id) } : t)),
+  };
+}
+
 // #region [tag voting]
 // The ImageTag view already drops unlisted tags (`AND NOT t_1.unlisted` in its Tag
 // lateral); ModelTag does not, so only the model path needs this. Mods keep them so
@@ -568,12 +611,10 @@ export const getVotableTags = async ({
   take = 100,
   isModerator = false,
   ownerSeesHeld = false,
-  music = false,
 }: GetVotableTagsSchema & {
   userId?: number;
   isModerator?: boolean;
   ownerSeesHeld?: boolean;
-  music?: boolean;
 }) => {
   let results: VotableTagModel[] = [];
   if (type === 'model') {
@@ -605,7 +646,7 @@ export const getVotableTags = async ({
     results = await stripUnlistedTags(results, isModerator);
   } else if (type === 'image') {
     // imageTagsCache is keyed by image id alone, so the viewer check runs first.
-    await assertImageVisibleToViewer({ id, userId, isModerator, ownerSeesHeld, music });
+    await assertImageVisibleToViewer({ id, userId, isModerator, ownerSeesHeld });
     const voteCutoff = new Date(Date.now() + constants.tagVoting.voteDuration);
 
     // Fetch from cache

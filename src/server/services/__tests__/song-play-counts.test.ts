@@ -45,7 +45,7 @@ import '~/__tests__/mocks/logging.mock';
 import { getSongPlayCounts } from '../image.service';
 
 const VIEWER = { id: 4, isModerator: false };
-const MUSIC_ON = { features: { music: true }, user: VIEWER, ownerView: true };
+const ASKER = { user: VIEWER, ownerView: true };
 
 describe('getSongPlayCounts', () => {
   beforeEach(() => {
@@ -57,7 +57,7 @@ describe('getSongPlayCounts', () => {
   it("reads a song's Play from the metric reader, and 0 when it has none", async () => {
     fetchMock.mockResolvedValue({ 1: { Play: 7, Like: 2 }, 2: { Play: 0, Like: 3 } });
 
-    const plays = await getSongPlayCounts({ ids: [1, 2, 3], ...MUSIC_ON });
+    const plays = await getSongPlayCounts({ ids: [1, 2, 3], ...ASKER });
 
     expect(fetchMock).toHaveBeenCalledWith('Image', [1, 2, 3]);
     expect(plays).toEqual({ 1: 7, 2: 0, 3: 0 });
@@ -67,7 +67,7 @@ describe('getSongPlayCounts', () => {
     visibleMock.mockResolvedValue(new Set([1]));
     fetchMock.mockResolvedValue({ 1: { Play: 7 } });
 
-    const plays = await getSongPlayCounts({ ids: [1, 2], ...MUSIC_ON });
+    const plays = await getSongPlayCounts({ ids: [1, 2], ...ASKER });
 
     expect(visibleMock).toHaveBeenCalledWith({ ids: [1, 2], userId: 4, isModerator: false });
     expect(fetchMock).toHaveBeenCalledWith('Image', [1]);
@@ -77,7 +77,7 @@ describe('getSongPlayCounts', () => {
   it('gives no count for a song the metric reader returns without Play', async () => {
     fetchMock.mockResolvedValue({ 1: { Like: 3 }, 2: { Play: 5 } });
 
-    expect(await getSongPlayCounts({ ids: [1, 2], ...MUSIC_ON })).toEqual({ 2: 5 });
+    expect(await getSongPlayCounts({ ids: [1, 2], ...ASKER })).toEqual({ 2: 5 });
   });
 
   it('reads 0 plays from a cached hash that has other metrics but no Play field', async () => {
@@ -87,7 +87,7 @@ describe('getSongPlayCounts', () => {
     redisMock.redis.hGetAll.mockImplementation(async (key: string) =>
       key.endsWith(':1') ? { Like: '1' } : { Play: '4', Like: '1' }
     );
-    expect(await getSongPlayCounts({ ids: [1, 2], ...MUSIC_ON })).toEqual({ 1: 0, 2: 4 });
+    expect(await getSongPlayCounts({ ids: [1, 2], ...ASKER })).toEqual({ 1: 0, 2: 4 });
   });
 
   it('reads Play from the cached hash when ClickHouse cannot answer', async () => {
@@ -96,21 +96,9 @@ describe('getSongPlayCounts', () => {
       key.endsWith(':1') ? { Play: '12', Like: '1' } : {}
     );
 
-    const plays = await getSongPlayCounts({ ids: [1, 2], ...MUSIC_ON });
+    const plays = await getSongPlayCounts({ ids: [1, 2], ...ASKER });
 
     // An id the cache cannot answer is unknown: left out, so the card shows no count.
     expect(plays).toEqual({ 1: 12 });
-  });
-
-  it('reads nothing with the music flag off', async () => {
-    const plays = await getSongPlayCounts({
-      ids: [1],
-      features: { music: false },
-      user: VIEWER,
-      ownerView: true,
-    });
-
-    expect(plays).toEqual({});
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

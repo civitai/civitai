@@ -125,7 +125,7 @@ describe('GET /play/next', () => {
       question: { key: 'q' },
       item: { src: 'cdn/k42', width: 10, height: 20 },
     });
-    expect(openItem('secret', 7, body.next.item.id)).toEqual({ kind: 'queue', id: 42 });
+    expect(openItem('secret', 7, body.next.item.id)).toMatchObject({ kind: 'queue', id: 42 });
   });
 
   it('leaves out every named item, by kind, and rolls from them instead of from the last vote', async () => {
@@ -164,7 +164,11 @@ describe('GET /play/next', () => {
       token('queue', 8),
       token('yesno', 3),
     ]);
-    expect(servedHistory.mock.calls.map((call) => call[2])).toEqual([
+    expect(
+      servedHistory.mock.calls.map((call) =>
+        call[2].map(({ kind, id }: { kind: string; id: number }) => ({ kind, id }))
+      )
+    ).toEqual([
       [
         { kind: 'queue', id: 9 },
         { kind: 'yesno', id: 3 },
@@ -205,7 +209,7 @@ describe('GET /play/next', () => {
       question: { key: 'q', kind: 'rating', prompt: 'Rate it', options: [] },
     });
     const { body } = await ask([token('queue', 9)]);
-    expect(openItem('secret', 7, body.next.item.id)).toEqual({ kind: 'hidden', id: 5 });
+    expect(openItem('secret', 7, body.next.item.id)).toMatchObject({ kind: 'hidden', id: 5 });
   });
 
   describe('the yes/no questions switch in Knights settings', () => {
@@ -244,7 +248,7 @@ describe('GET /play/next', () => {
       const { body } = await ask([token('queue', 9)]);
 
       expect(playerPrefs).toHaveBeenCalledWith(PRIMARY, 7, true);
-      expect(openItem('secret', 7, body.next.item.id)).toEqual({ kind: 'yesno', id: 77 });
+      expect(openItem('secret', 7, body.next.item.id)).toMatchObject({ kind: 'yesno', id: 77 });
     });
   });
 

@@ -61,7 +61,7 @@ export function useSelectedBuzzType() {
 
   const {
     data: { accounts: yellowAccounts },
-  } = useQueryBuzz(['yellow']);
+  } = useQueryBuzz(['yellow'], { spend: true });
   const yellowBalance = yellowAccounts.find((a) => a.type === 'yellow')?.balance ?? 0;
   const showYellowOnGreen = features.isGreen && yellowBalance > 0;
 

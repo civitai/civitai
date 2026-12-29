@@ -168,7 +168,7 @@ export function NotificationList({
             className={classes.listItem}
           >
             <Group gap="xl" justify="space-between" align="start" wrap="nowrap">
-              <Group gap="md" align="start" wrap="nowrap">
+              <Group gap="md" align="start" wrap="nowrap" className="min-w-0">
                 {announcementNotification ? (
                   <ThemeIcon variant="light" size="xl" radius="xl" color="blue">
                     <IconSpeakerphone stroke={1.5} />
@@ -184,8 +184,13 @@ export function NotificationList({
                     <IconBell stroke={1.5} />
                   </ThemeIcon>
                 )}
-                <Stack gap={0}>
-                  <Text size={textSize} fw="bold" lineClamp={truncate ? 3 : undefined}>
+                <Stack gap={0} className="min-w-0">
+                  <Text
+                    size={textSize}
+                    fw="bold"
+                    lineClamp={truncate ? 3 : undefined}
+                    className="[overflow-wrap:anywhere]"
+                  >
                     {details.message}
                   </Text>
                   {'byline' in details && details.byline ? (
@@ -196,13 +201,18 @@ export function NotificationList({
                   <Group gap={2} wrap="nowrap">
                     {notificationDetails?.content && (
                       <>
-                        <Text size="xs" c="dimmed" lineClamp={1}>
+                        <Text
+                          size="xs"
+                          c="dimmed"
+                          lineClamp={1}
+                          className="min-w-0 [overflow-wrap:anywhere]"
+                        >
                           {notificationDetails.content}
                         </Text>
                         ・
                       </>
                     )}
-                    <Text size="xs" c="dimmed" style={{ whiteSpace: 'nowrap' }} span>
+                    <Text size="xs" c="dimmed" className="shrink-0 whitespace-nowrap" span>
                       <DaysFromNow date={notification.createdAt} />
                     </Text>
                   </Group>

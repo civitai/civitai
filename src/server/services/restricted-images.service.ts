@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
-import { matureRestrictedBaseModels } from '~/shared/constants/basemodel.constants';
+import { matureRestrictedBaseModels } from '@civitai/shared/basemodel2';
 import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { queueDocumentsForImageMinorChanges } from '~/server/services/image-models-reindex.service';
 import { chunkIds } from '~/utils/array-helpers';

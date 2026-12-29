@@ -37,8 +37,8 @@ vi.mock('~/server/services/training.service', () => ({}));
 vi.mock('~/server/redis/caches', () => ({ dataForModelsCache: { refresh: vi.fn() } }));
 
 import { upsertModelVersionHandler } from '~/server/controllers/model-version.controller';
-import { baseModelLicenses } from '~/server/common/constants';
-import { isHiddenBaseModel } from '~/shared/constants/basemodel.constants';
+import { nonCommercialBaseModels } from '~/server/common/constants';
+import { isHiddenBaseModel } from '@civitai/shared/basemodel2';
 
 const OWNER_ID = 5479411;
 /** The model named in the payload. */
@@ -514,10 +514,7 @@ describe('upsertModelVersionHandler — a staff-locked licence fee', () => {
     });
   });
 
-  const nonCommercial = Object.keys(baseModelLicenses).find(
-    (k) =>
-      baseModelLicenses[k as keyof typeof baseModelLicenses]?.nonCommercial && !isHiddenBaseModel(k)
-  ) as string;
+  const nonCommercial = nonCommercialBaseModels.find((k) => !isHiddenBaseModel(k)) as string;
 
   // The exemption is keyed on the STORED base model: choosing a non-commercial one is the owner's own
   // input, and would otherwise be a way to clear a fee only a moderator may clear.

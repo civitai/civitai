@@ -50,6 +50,23 @@ describe('the generation form', () => {
     expect(lane).toContain('useGenerationTour()');
   });
 
+  // Without it every input asks on its own: the model card, the resource list and each file pick
+  // send a residency request apiece (`ResourceResidency.browser.test.tsx` counts them). It must
+  // wrap the per-output forms, where every residency row lives.
+  it('batches the residency rows of every output form into one request', () => {
+    const wrapped = lane.match(
+      /<ResidencyCollectorProvider>([\s\S]*?)<\/ResidencyCollectorProvider>/
+    )?.[1];
+    expect(wrapped).toBeDefined();
+    for (const form of [
+      '<ImageGenerationForm',
+      '<VideoGenerationForm',
+      '<AudioGenerationForm',
+      '<Model3dGenerationForm',
+    ])
+      expect(wrapped).toContain(form);
+  });
+
   it.each(['<GrokSurfaceAlert', '<SeedanceImg2VidAlert'])('mounts %s', (mount) => {
     expect(lane).toContain(mount);
   });

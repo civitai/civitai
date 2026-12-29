@@ -1,4 +1,5 @@
 import { env } from '$env/dynamic/private';
+import { attachmentsOf, type TicketAttachment } from './freshdesk-attachments';
 import { convertHtml } from './html-to-text';
 
 // Freshdesk reads, GET-only: the User Lookup support context (Retool's GetFreshdesk, ticket §1.2) and the
@@ -123,6 +124,7 @@ type RawConversation = {
   body?: string | null;
   body_text?: string | null;
   created_at?: string | null;
+  attachments?: unknown;
 };
 
 type ConversationsRead = { status: 'ok'; all: RawConversation[]; truncated: boolean } | Unavailable;
@@ -290,6 +292,7 @@ type RawTicket = {
   custom_fields?: { cf_feature?: string | null } | null;
   tags?: unknown;
   description?: string | null;
+  attachments?: unknown;
   requester?: { name?: string | null; email?: string | null } | null;
   deleted?: boolean;
   spam?: boolean;
@@ -389,6 +392,7 @@ export async function listTicketsUpdatedSince(
 
 export type TicketDetail = TicketSummary & {
   description: TicketDescriptionResult;
+  attachments: TicketAttachment[];
   requesterName: string | null;
   requesterEmail: string | null;
 };
@@ -418,6 +422,11 @@ export async function getTicketDetail(ticketId: string): Promise<TicketDetailRes
     ticket: {
       ...summary,
       description: describeHtml(raw.description),
+      attachments: attachmentsOf(
+        { attachments: raw.attachments, html: raw.description },
+        'ticket',
+        raw.created_at ?? null
+      ),
       requesterName: raw.requester?.name ?? null,
       requesterEmail: raw.requester?.email ?? null,
     },
@@ -433,8 +442,14 @@ export type TicketMessage = {
 };
 
 export type TicketConversationResult =
-  /** `truncated`: the page cap was reached, so later messages may be missing. */
-  { status: 'found'; messages: TicketMessage[]; truncated: boolean } | Unavailable;
+  /** `truncated`: the page cap was reached, so later messages may be missing. `attachments`: the customer's files on their public replies, oldest first. */
+  | {
+      status: 'found';
+      messages: TicketMessage[];
+      attachments: TicketAttachment[];
+      truncated: boolean;
+    }
+  | Unavailable;
 
 /**
  * The customer's messages and the agents' PUBLIC replies, oldest first. Private notes are dropped,
@@ -458,5 +473,16 @@ export async function getTicketConversation(ticketId: string): Promise<TicketCon
     }))
     .filter((m) => isFreshdeskId(m.conversationId) && m.text !== '')
     .sort((x, y) => (x.createdAt ?? '').localeCompare(y.createdAt ?? ''));
-  return { status: 'found', messages, truncated: read.truncated };
+  // Read from every public customer reply, including one with no text that `messages` drops.
+  const attachments = read.all
+    .filter((c) => c.private === false && c.incoming === true)
+    .sort((x, y) => (x.created_at ?? '').localeCompare(y.created_at ?? ''))
+    .flatMap((c) =>
+      attachmentsOf(
+        { attachments: c.attachments, html: c.body },
+        'customer reply',
+        c.created_at ?? null
+      )
+    );
+  return { status: 'found', messages, attachments, truncated: read.truncated };
 }

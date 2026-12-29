@@ -9,10 +9,10 @@ import { viewerWrapper } from '../../../../test/component-setup';
 import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 
 /**
- * The server builds the filter store from schema defaults (`period: Week`); the browser builds it
+ * The server builds the filter store from schema defaults (`period: AllTime`); the browser builds it
  * from localStorage on its first render. On /music the period is the only counted filter, so a
- * viewer who saved "All time" counted 1 on the server and 0 while hydrating, and the indicator dot
- * the server drew was missing on the client: "Expected server HTML to contain a matching <button>".
+ * viewer who saved "Day" counts 0 on the server and 1 on the client, and an indicator dot drawn
+ * while hydrating would not be in the server's HTML.
  */
 
 const HYDRATION_RE =
@@ -56,15 +56,16 @@ afterEach(() => {
 });
 
 describe('the music feed filters button on a hard refresh', () => {
-  test('with nothing saved, the defaults count a filter and show the indicator once mounted', async () => {
+  test('with nothing saved, the defaults count no filter and show no indicator once mounted', async () => {
     const container = document.createElement('div');
     container.innerHTML = renderToString(<Tree />);
     document.body.appendChild(container);
     containers.push(container);
     roots.push(hydrateRoot(container, <Tree />));
-    await vi.waitFor(() =>
-      expect(container.querySelector('.mantine-Indicator-indicator')).not.toBeNull()
-    );
+    for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(container.querySelector('button')).not.toBeNull();
+    expect(container.querySelector('.mantine-Indicator-indicator')).toBeNull();
   });
 
   test('hydrates without a mismatch when the saved filters count differently from the defaults', async () => {
@@ -72,7 +73,7 @@ describe('the music feed filters button on a hard refresh', () => {
     const html = renderToString(<Tree />);
     errors = [];
 
-    localStorage.setItem('music-filters', JSON.stringify({ period: 'AllTime', types: ['audio'] }));
+    localStorage.setItem('music-filters', JSON.stringify({ period: 'Day', types: ['audio'] }));
     const container = document.createElement('div');
     container.innerHTML = html;
     document.body.appendChild(container);
@@ -88,7 +89,9 @@ describe('the music feed filters button on a hard refresh', () => {
 
     expect(recoverable).toEqual([]);
     expect(errors.filter((e) => HYDRATION_RE.test(e))).toEqual([]);
-    // After mount the button reflects the saved filters: nothing counted, so no indicator.
-    expect(container.querySelector('.mantine-Indicator-indicator')).toBeNull();
+    // After mount the button reflects the saved filters: one counted, so the indicator shows.
+    await vi.waitFor(() =>
+      expect(container.querySelector('.mantine-Indicator-indicator')).not.toBeNull()
+    );
   });
 });

@@ -161,4 +161,120 @@ describe('buzz transaction views omit the user who triggered a reward', () => {
     expect(purchase[extIdColumn]).toBe(PURCHASE_EXT_ID);
     expect(lines.join('\n')).not.toContain(String(TRIGGERING_USER_ID));
   });
+
+  it('hides who placed a paid-out placement and keeps the image it links to', async () => {
+    const { redactTransactionCounterparty } = await import(
+      '~/server/services/buzz-transaction-redaction'
+    );
+    const row = {
+      type: TransactionType.Fee,
+      details: { entityType: 'Image', entityId: 99, placerId: 20, heldAt: 1 },
+    };
+    expect(redactTransactionCounterparty(row).details).toEqual({
+      entityType: 'Image',
+      entityId: 99,
+      heldAt: 1,
+    });
+  });
+});
+
+describe('buzz transaction views name only members', () => {
+  // The bank's account id is its month, and a member has the same number as their user id.
+  const BANK_ID = 202612;
+  const row = (id: number, from: [number, string], to: [number, string]) => ({
+    transactionId: `00000000-0000-0000-0000-00000000000${id}`,
+    date: `2026-09-26 16:51:0${id}`,
+    type: 'bank',
+    amount: 100,
+    fromAccountId: from[0],
+    fromAccountType: from[1],
+    toAccountId: to[0],
+    toAccountType: to[1],
+    description: '',
+    details: '',
+    externalTransactionId: '',
+  });
+
+  beforeEach(() => {
+    mockGetUsers.mockImplementation(async ({ ids }: { ids: number[] }) =>
+      ids.map((id) => ({ id, username: `user-${id}` }))
+    );
+    mockQuery.mockResolvedValueOnce([
+      row(3, [ACCOUNT_ID, 'yellow'], [BANK_ID, 'creatorProgramBank']),
+      row(2, [BANK_ID, 'creatorProgramBank'], [ACCOUNT_ID, 'yellow']),
+      row(1, [BANK_ID, 'yellow'], [ACCOUNT_ID, 'yellow']),
+    ]);
+  });
+
+  it('getUserBuzzTransactionsMulti leaves a bank unnamed on either side', async () => {
+    const { transactions } = await getUserBuzzTransactionsMulti({
+      accountId: ACCOUNT_ID,
+      ...WINDOW,
+      accountTypes: [...WINDOW.accountTypes],
+    });
+
+    const me = `user-${ACCOUNT_ID}`;
+    expect(transactions.map((t) => [t.fromUser?.username, t.toUser?.username])).toEqual([
+      [me, undefined],
+      [undefined, me],
+      [`user-${BANK_ID}`, me],
+    ]);
+  });
+
+  it('getUserBuzzTransactions leaves a bank unnamed on either side', async () => {
+    const entry = (from: [number, string], to: [number, string]) => ({
+      date: '2026-09-26T16:51:00Z',
+      type: 'Bank',
+      amount: 100,
+      fromAccountId: from[0],
+      fromAccountType: from[1],
+      toAccountId: to[0],
+      toAccountType: to[1],
+    });
+    // The member with the bank's number is on both sides too, so their name is looked up.
+    vi.spyOn(buzzService, 'getAccountTransactions').mockResolvedValue({
+      cursor: null,
+      transactions: [
+        entry([ACCOUNT_ID, 'yellow'], [BANK_ID, 'creatorProgramBank']),
+        entry([BANK_ID, 'creatorProgramBank'], [ACCOUNT_ID, 'yellow']),
+        entry([BANK_ID, 'yellow'], [ACCOUNT_ID, 'yellow']),
+        entry([ACCOUNT_ID, 'yellow'], [BANK_ID, 'yellow']),
+      ],
+    } as never);
+
+    const { transactions } = await getUserBuzzTransactions({ accountId: ACCOUNT_ID } as Parameters<
+      typeof getUserBuzzTransactions
+    >[0]);
+
+    const me = `user-${ACCOUNT_ID}`;
+    expect(transactions.map((t) => [t.fromUser?.username, t.toUser?.username])).toEqual([
+      [me, undefined],
+      [undefined, me],
+      [`user-${BANK_ID}`, me],
+      [me, `user-${BANK_ID}`],
+    ]);
+  });
+
+  it('streamUserBuzzTransactionsCsv leaves a bank unnamed on either side', async () => {
+    const chunks: string[] = [];
+    for await (const chunk of streamUserBuzzTransactionsCsv({
+      accountId: ACCOUNT_ID,
+      ...WINDOW,
+      accountTypes: [...WINDOW.accountTypes],
+    }))
+      chunks.push(chunk);
+    const [header, ...lines] = chunks
+      .join('')
+      .trim()
+      .split('\r\n')
+      .map((line) => line.split(','));
+
+    const [from, to] = [header.indexOf('fromUser'), header.indexOf('toUser')];
+    const me = `user-${ACCOUNT_ID}`;
+    expect(lines.map((line) => [line[from], line[to]])).toEqual([
+      [me, ''],
+      ['', me],
+      [`user-${BANK_ID}`, me],
+    ]);
+  });
 });

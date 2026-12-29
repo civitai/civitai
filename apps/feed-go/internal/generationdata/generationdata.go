@@ -16,9 +16,11 @@
 // outside the domain cap), a resources-cache miss it does not look up, and every meta value zod reads
 // with a coercion, a default or a failure. With Deps.MediaCapped on, an image rated outside the cap is
 // answered as Node answers it: the post's collection managers keep the media, everyone else gets the
-// meta without its media references (withoutMediaReferences). The on-site generations stay handed
-// back for good: their displayKeys come from the generation form graph (src/shared/form-graph and
-// its engine), not a port.
+// meta without its media references (withoutMediaReferences). The on-site generations' displayKeys
+// come from the generation form graph (src/shared/form-graph and its engine), which is not ported:
+// with Deps.OnSite off they are handed back; with it on they are answered with displayKeys left out
+// (undefined), which the image page computes itself in the browser. Off, Deps.ObserveOnSite is told
+// what each handed-back on-site meta would have come to with it on (onSiteShadow, no read).
 package generationdata
 
 import (
@@ -105,8 +107,10 @@ const (
 	// (viewerCanSeeSourceMedia). Where the image's own media is withheld Node never asks (its `&&`
 	// stops first), and neither does this port.
 	ReasonSourceImages = "generation-data-source-images"
-	// ReasonOnSite: an on-site generation (isImageMetaOnSite). Its displayKeys come from the
-	// generation graph (getGenerationDisplayKeys), which is not ported.
+	// ReasonOnSite: an on-site generation (isImageMetaOnSite), with Deps.OnSite off
+	// (FEED_GO_GENERATION_DATA_ON_SITE). Its displayKeys come from the generation graph
+	// (getGenerationDisplayKeys), which is not ported. With it on, the call goes on to the checks after
+	// it and is answered with displayKeys undefined.
 	ReasonOnSite = "generation-data-on-site"
 	// ReasonMetaValue: a meta value imageMetaOutput reads with a coercion, a failure or a shape this
 	// port does not model (a number where a string is read, a string where a number is, a null, a key
@@ -154,6 +158,17 @@ type Deps struct {
 	// replica read, ManagesPostCollectionSQL), everyone else is served the meta without its media
 	// references. Off, it is the ReasonMediaCapped hand-back.
 	MediaCapped bool
+	// OnSite answers an on-site generation (FEED_GO_GENERATION_DATA_ON_SITE) instead of handing it back
+	// (ReasonOnSite): the call goes on through the checks after the meta (the resources lookup, the
+	// faces, the process, the answer's values), each of which still hands back where it applies, and is
+	// answered with `onSite: true` and displayKeys undefined. The web client computes the keys in the
+	// browser when the field is absent; Node, which runs the graph, writes them (or null) itself.
+	OnSite bool
+	// ObserveOnSite, when set, is told each on-site meta that reached the on-site check, by the switch
+	// (OnSiteSwitchOff, OnSiteSwitchOn) and what it came to (OnSiteOutcome): with OnSite on, how the call
+	// ended; off, what it would have come to with it on (onSiteShadow: no read made for it)
+	// (feed_go_generation_data_on_site_total).
+	ObserveOnSite func(switchState, outcome string)
 	// Observe, when set, is told how the image-resources cache answered each call that reached it:
 	// CacheHit, CacheNotFound, CacheLookup or CacheMiss (feed_go_generation_data_resources_cache_total).
 	// A miss handed back for another reason before its lookup (the generation fields, a song, the meta)
@@ -174,6 +189,47 @@ const (
 
 // CacheOutcomes are the outcomes, in that order (the metric is seeded on each).
 var CacheOutcomes = []string{CacheHit, CacheNotFound, CacheLookup, CacheMiss}
+
+// The switch states Deps.ObserveOnSite is told: Deps.OnSite off (the meta was handed back as
+// ReasonOnSite; the outcome is the shadow's) or on (the outcome is the call's own).
+const (
+	OnSiteSwitchOff = "off"
+	OnSiteSwitchOn  = "on"
+)
+
+// The outcomes Deps.ObserveOnSite is told besides a hand-back reason (OnSiteOutcome):
+//   - OnSiteServed: answered (on), or every check after the on-site one passes (off);
+//   - OnSiteLookupUnread: off only, the image-resources entry is a miss Deps.Resources would look up on
+//     the replica. The shadow does not make that read, so it does not know what the lookup and the
+//     checks after it would come to;
+//   - OnSiteError: an error that is not a hand-back (a failed statement; Node's 500).
+//
+// Any other outcome is the hand-back reason the call reached (on) or would reach (off) next.
+const (
+	OnSiteServed       = "served"
+	OnSiteLookupUnread = "lookup-unread"
+	OnSiteError        = "error"
+)
+
+// OnSiteOutcomes are the outcomes an on-site meta can come to past the on-site check, as this package
+// decides them (the metric is seeded on each, and on the route's own reason for Request.ShowSfwFace):
+// served, the unread lookup, an error, the resources lookup's hand-backs (on only), a record it cannot
+// read, and the process's and the answer's value checks.
+var OnSiteOutcomes = []string{OnSiteServed, OnSiteLookupUnread, OnSiteError, ReasonResourcesMiss,
+	ReasonResourcesLookupFailed, ReasonCacheValue, ReasonMetaValue, ReasonValue}
+
+// OnSiteOutcome is what Deps.ObserveOnSite is told for a call that ended in err: OnSiteServed for none,
+// the hand-back's reason, else OnSiteError. Every reason past the on-site check is a constant (this
+// package's, or the route's for Request.ShowSfwFace), so the label stays bounded.
+func OnSiteOutcome(err error) string {
+	if err == nil {
+		return OnSiteServed
+	}
+	if r := fallback.Reason(err); r != "" {
+		return r
+	}
+	return OnSiteError
+}
 
 var errInvalid = fallback.New("input-invalid")
 
@@ -228,13 +284,11 @@ type Request struct {
 	// whose user createContext still sets as ctx.user (assertGenerationDataAccess passes it) with any
 	// moderator rights withheld. getImageGenerationData then reads ownerOrModeratorViewer(ctx) as
 	// undefined: the visibility statement with no viewer and ownerSeesHeld false
-	// (commentv3.ImageVisibleSignedOut, under the user's own music flag), no owner block check
+	// (commentv3.ImageVisibleSignedOut), no owner block check
 	// (amIBlockedByUser runs only with a userId, so the blocked-by list is not read), and
 	// viewerCanSeeImageMedia without the owner's exemption (canViewImageMedia and the collection-manager
 	// read both need isSessionOrFullUserKey): the domain cap alone, for the owner too.
 	KeyUser bool
-	// Music is the viewer's `music` flag (canSeeSongs(ctx.user) for a viewer who is not a moderator).
-	Music bool
 	// Cap is the request's domain cap (domainBrowsingLevelCap: browsing.DomainCap for a signed-in
 	// viewer); 0 is no cap.
 	Cap int
@@ -262,10 +316,10 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	)
 	g.Go(safe.Go(func() (err error) {
 		if req.KeyUser {
-			row, err = commentv3.ImageVisibleSignedOut(gctx, d.Replica, req.ImageID, req.Music)
+			row, err = commentv3.ImageVisibleSignedOut(gctx, d.Replica, req.ImageID)
 			return err
 		}
-		row, err = commentv3.ImageVisible(gctx, d.Replica, req.ImageID, req.ViewerID, req.Music)
+		row, err = commentv3.ImageVisible(gctx, d.Replica, req.ImageID, req.ViewerID)
 		return err
 	}))
 	if !req.KeyUser {
@@ -327,10 +381,34 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	if err != nil {
 		return nil, err
 	}
-	if !cached && d.Resources != nil {
+	// A miss is looked up once nothing before it hands the call back (serveRest).
+	lookup := !cached && d.Resources != nil
+	writable := lookup && entry.Writable()[req.ImageID]
+	if !m.onSite {
+		return serveRest(ctx, d, req, f, m, resources, lookup, writable)
+	}
+	if !d.OnSite {
+		if d.ObserveOnSite != nil {
+			d.ObserveOnSite(OnSiteSwitchOff, onSiteShadow(req, f, m, resources, lookup))
+		}
+		return nil, fallback.New(ReasonOnSite)
+	}
+	v, err := serveRest(ctx, d, req, f, m, resources, lookup, writable)
+	if d.ObserveOnSite != nil {
+		d.ObserveOnSite(OnSiteSwitchOn, OnSiteOutcome(err))
+	}
+	return v, err
+}
+
+// serveRest is Serve past the meta: a miss looked up (lookup: not cached and Deps.Resources set;
+// writable: a miss Node would write back), the model faces, then the answer.
+func serveRest(ctx context.Context, d *Deps, req Request, f *fields, m meta, resources []resource,
+	lookup, writable bool) (superjson.Object, error) {
+	var err error
+	if lookup {
 		// Node fetches the cache after the generation fields; a miss is looked up here, once nothing
 		// else hands the call back, so a hand-back costs no replica read.
-		if resources, err = lookedUp(ctx, d, req.ImageID, entry.Writable()[req.ImageID]); err != nil {
+		if resources, err = lookedUp(ctx, d, req.ImageID, writable); err != nil {
 			return nil, err
 		}
 	}
@@ -338,6 +416,32 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 		return nil, err
 	}
 	return answer(req.ImageID, f, m, resources)
+}
+
+// onSiteShadow is what an on-site meta handed back with Deps.OnSite off would have come to with it on
+// (OnSiteOutcome), decided from what Serve has already read, with no read of its own and nothing
+// written: serveRest's steps in its order, each without its I/O.
+//
+//   - lookup (a miss Deps.Resources would look up on the replica): OnSiteLookupUnread. The lookup is a
+//     replica read made only for this, so it is not made, and what it and the checks after it would
+//     come to is not known;
+//   - the faces: Request.ShowSfwFace (the session's saved level, no read) is asked where serveRest
+//     asks it, so its hand-back is counted; the faces statement is not sent. It only renames a
+//     resource (its sfwName) or fails as a statement does, so the outcome it leaves out is an error
+//     or a value check on a .com name;
+//   - the answer: built over the cached resources and checked as serveRest's (the process's
+//     ReasonMetaValue, the values' ReasonValue), then dropped.
+func onSiteShadow(req Request, f *fields, m meta, resources []resource, lookup bool) string {
+	if lookup {
+		return OnSiteLookupUnread
+	}
+	if len(resources) > 0 {
+		if _, err := req.ShowSfwFace(); err != nil {
+			return OnSiteOutcome(err)
+		}
+	}
+	_, err := answer(req.ImageID, f, m, resources)
+	return OnSiteOutcome(err)
 }
 
 // mediaVisible is viewerCanSeeImageMedia for a viewer who is not a moderator, as far as this port
@@ -593,11 +697,13 @@ func jsOrder(v any) any {
 
 // meta is what the answer takes from the image's meta: the `meta` it serves (nil for undefined),
 // whether the parse kept `hideMeta` out, and isComfy (`!!data.comfy`, read before the media references
-// are withheld, which drops the graph: image.service.ts:8825).
+// are withheld, which drops the graph: image.service.ts:8825), and onSite (isImageMetaOnSite of the
+// served meta: Serve hands it back unless Deps.OnSite, and the answer's `onSite` is it).
 type meta struct {
-	value superjson.Object
-	set   bool
-	comfy bool
+	value  superjson.Object
+	set    bool
+	comfy  bool
+	onSite bool
 }
 
 // readMeta is the meta half of getImageGenerationData: imageMetaOutput.safeParse(image.meta), then
@@ -607,7 +713,8 @@ type meta struct {
 // parse: ReasonComfy (unless comfy: the comfy port is on), ReasonExternal, ReasonSourceImages (on the
 // raw meta, as Node reads it, and only when not withheld: viewerCanSeeSourceMedia runs only after
 // showMedia); then ReasonMetaValue for a value the parse reads otherwise (and ReasonComfy for a comfy
-// value parseComfy does not model); then ReasonOnSite on the served meta.
+// value parseComfy does not model). The served meta's on-site test is meta.onSite, which Serve decides
+// (ReasonOnSite with Deps.OnSite off).
 func readMeta(f *fields, comfy, withheld bool) (meta, error) {
 	if f.meta == nil {
 		return meta{}, nil
@@ -649,10 +756,7 @@ func readMeta(f *fields, comfy, withheld bool) (meta, error) {
 	}
 	// The spread and removeEmpty build new objects, whose array-index keys JS puts first, ascending.
 	out := jskeys.Order(removeEmpty(withClipSkip(data)), func(f superjson.Field) string { return f.Key })
-	if onSite(out) {
-		return meta{}, fallback.New(ReasonOnSite)
-	}
-	return meta{value: out, set: true, comfy: isComfy}, nil
+	return meta{value: out, set: true, comfy: isComfy, onSite: onSite(out)}, nil
 }
 
 // withClipSkip is `const { 'Clip skip': legacyClipSkip, clipSkip = legacyClipSkip, external, ...rest }
@@ -792,9 +896,12 @@ func answer(id int, f *fields, m meta, resources []resource) (superjson.Object, 
 	}
 	out := superjson.Object{
 		{Key: "type", Val: f.typ},
-		{Key: "onSite", Val: false},
+		// isImageMetaOnSite of the served meta (false without one).
+		{Key: "onSite", Val: m.set && m.onSite},
 		{Key: "process", Val: process},
 		{Key: "meta", Val: metaVal},
+		// Off-site: Node's undefined. On-site (Deps.OnSite): left out, where Node runs the generation
+		// graph (getGenerationDisplayKeys); the web client computes the keys from meta and resources.
 		{Key: "displayKeys", Val: superjson.Undefined{}},
 		{Key: "resources", Val: res},
 		{Key: "tools", Val: tools},

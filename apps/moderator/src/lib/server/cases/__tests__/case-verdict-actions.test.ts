@@ -50,6 +50,10 @@ vi.mock('$lib/server/cases/cases.service', async (importOriginal) => ({
 vi.mock('$lib/server/cases/case-detail', () => ({
   loadCaseDetail: async () => ({ targets: db.targets.map((t) => ({ ...t })) }),
 }));
+vi.mock('$lib/server/cases/case-steps', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  caseStepsView: async () => null,
+}));
 vi.mock('$lib/server/cases/case-verdict', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   recordVerdict,

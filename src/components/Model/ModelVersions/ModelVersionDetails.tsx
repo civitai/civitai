@@ -132,6 +132,7 @@ import {
   UserResourceReviewComposite,
 } from '~/components/ResourceReview/EditUserResourceReview';
 import { useQueryUserResourceReview } from '~/components/ResourceReview/resourceReview.utils';
+import { useModelViewerStateReady } from '~/components/Model/ModelVersions/useModelViewerState';
 import { ResourceReviewThumbActions } from '~/components/ResourceReview/ResourceReviewThumbActions';
 import { GenerateButton } from '~/components/RunStrategy/GenerateButton';
 import { ShareButton } from '~/components/ShareButton/ShareButton';
@@ -152,22 +153,21 @@ import { useIsMobile } from '~/hooks/useIsMobile';
 import useIsClient from '~/hooks/useIsClient';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import {
-  baseModelLicenses,
   CAROUSEL_LIMIT,
   constants,
   getEffectiveCommercialUse,
   getDisplayedBaseModelLicense,
   hasAdditionalLicensePermissions,
-  isNonCommercialBaseModel,
   NOT_COMMERCIALLY_AVAILABLE_LABEL,
   notCommerciallyAvailableMessage,
 } from '~/server/common/constants';
 import { createModelFileDownloadUrl } from '~/server/common/model-helpers';
 import {
-  type BaseModel,
-  getBaseModelGroup,
+  getBaseModelLicence,
+  getLegacyEcosystemKey,
   isMatureRestricted,
-} from '~/shared/constants/basemodel.constants';
+  isNonCommercialBaseModel,
+} from '@civitai/shared/basemodel2';
 import { SfwOnlyBadge } from '~/components/SfwOnlyBadge/SfwOnlyBadge';
 import { getEcosystemSeoPageForKey } from '~/shared/constants/ecosystem-seo.constants';
 import { ReportEntity } from '~/shared/utils/report-helpers';
@@ -291,6 +291,7 @@ function ModelVersionDetailsContent({
   const { collection, setShowcaseCollection, settingShowcase } = useModelShowcaseCollection({
     modelId: model.id,
     withModels: false,
+    enabled: !!model.meta?.showcaseCollectionId,
   });
 
   const canDownload = version.canDownload || hasDownloadPermissions;
@@ -349,7 +350,8 @@ function ModelVersionDetailsContent({
 
   // Shared active-file selection: the download variant picker drives it, and the
   // Tensors panel and the details rows below follow it (instead of each having
-  // its own file selector).
+  // its own file selector). Generate sends only this explicit pick, never the download-preference
+  // fallback `activeFile` resolves to.
   const [selectedFileId, setSelectedFileId] = useState<number | null>(null);
   // modelFilesVisible is empty for component-only and ExternalGeneration
   // versions, which still need a file for the Hash/AIR rows below.
@@ -462,16 +464,19 @@ function ModelVersionDetailsContent({
       props: { modelVersionId: version.id, reason, modelVersion: permissionData },
     });
   };
-  const { currentUserReview } = useQueryUserResourceReview({
-    modelId: model.id,
-    modelVersionId: version.id,
-  });
+  // Both viewer reads below come from one `model.getViewerState` request, which seeds their caches;
+  // each fetches on its own only when that request is not wanted or its half failed.
+  const viewerStateReady = useModelViewerStateReady(model.id);
+  const { currentUserReview } = useQueryUserResourceReview(
+    { modelId: model.id, modelVersionId: version.id },
+    { enabled: viewerStateReady.reviews }
+  );
   const isFavorite = currentUserReview?.recommended;
 
-  const { alreadyDownloaded } = useQueryModelVersionsEngagement({
-    modelId: model.id,
-    versionId: version.id,
-  });
+  const { alreadyDownloaded } = useQueryModelVersionsEngagement(
+    { modelId: model.id, versionId: version.id },
+    { enabled: viewerStateReady.engaged }
+  );
 
   // Notification toggle state
   // PR2: per-visible-set membership for this single model (Notify/Mute).
@@ -566,12 +571,13 @@ function ModelVersionDetailsContent({
 
   const cleanDescription = version.description ? removeTags(version.description) : '';
 
-  const hasPosts = !!version.posts?.length;
+  // A post stays after its last image is deleted, so a post alone is not enough to publish.
+  const hasPostWithImage = !!version.posts?.some((post) => post.hasImages);
   const showPublishButton =
     isOwnerOrMod &&
     (version.status !== ModelStatus.Published || model.status !== ModelStatus.Published) &&
     hasFiles &&
-    hasPosts &&
+    hasPostWithImage &&
     !isPrivateModel;
 
   // Show republish button for private models that are unpublished
@@ -588,7 +594,7 @@ function ModelVersionDetailsContent({
     isPrivateModel &&
     (isModelUnpublished || isVersionUnpublished) &&
     hasFiles &&
-    hasPosts &&
+    hasPostWithImage &&
     // Only moderators can republish UnpublishedViolation, owners can republish Unpublished
     (model.status === ModelStatus.UnpublishedViolation ||
     version.status === ModelStatus.UnpublishedViolation
@@ -608,9 +614,10 @@ function ModelVersionDetailsContent({
   const deleted = !!model.deletedAt && model.status === ModelStatus.Deleted;
   const showEditButton = isOwnerOrMod && !deleted && !showRequestReview;
   const license = getDisplayedBaseModelLicense(version.baseModel);
-  const baseLicense = baseModelLicenses[version.baseModel as BaseModel];
+  const baseLicense = getBaseModelLicence(version.baseModel);
   // Link the base model to its ecosystem SEO landing page when one is live (SEO internal linking).
-  const ecosystemSeoPage = getEcosystemSeoPageForKey(getBaseModelGroup(version.baseModel));
+  const ecosystemKey = getLegacyEcosystemKey(version.baseModel);
+  const ecosystemSeoPage = ecosystemKey ? getEcosystemSeoPageForKey(ecosystemKey) : undefined;
   // Base model can restrict mature content (e.g. Ideogram) and/or commercial use.
   // Both are derived per displayed version rather than stored on the model.
   const baseModelRestrictsMature = isMatureRestricted(version.baseModel, 'images');
@@ -789,6 +796,7 @@ function ModelVersionDetailsContent({
                   versionId={version.id}
                   modelId={model.id}
                   wildcardSetId={version.wildcardSetId}
+                  fileId={selectedFileId ?? undefined}
                   data-tour="model:create"
                   data-activity="create:model"
                   py={8}
@@ -1109,6 +1117,7 @@ function ModelVersionDetailsContent({
                         versionId={version.id}
                         modelId={model.id}
                         wildcardSetId={version.wildcardSetId}
+                        fileId={selectedFileId ?? undefined}
                         data-tour="model:create"
                         data-activity="create:model"
                         disabled={

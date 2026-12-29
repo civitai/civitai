@@ -124,13 +124,22 @@ beforeEach(async () => {
 describe('case act by key', () => {
   it('decides and reopens as the named moderator', async () => {
     await expect(
-      serveCaseAct({ action: 'decide', ref, userId: ACT_MOD, decision: 'removed' })
+      serveCaseAct({
+        action: 'decide',
+        ref,
+        userId: ACT_MOD,
+        decision: 'rejected',
+        reason: 'why',
+        seen: 0,
+      })
     ).resolves.toEqual({
       ok: true,
-      result: { ref, action: 'decide', decision: 'removed' },
+      result: { ref, action: 'decide', decision: 'rejected' },
     });
-    expect(await caseRow()).toEqual({ decision: 'removed', handled_by_id: ACT_MOD });
-    expect(await events('decided')).toEqual([{ actor_id: ACT_MOD, data: { decision: 'removed' } }]);
+    expect(await caseRow()).toEqual({ decision: 'rejected', handled_by_id: ACT_MOD });
+    expect(await events('decided')).toEqual([
+      { actor_id: ACT_MOD, data: { decision: 'rejected', reason: 'why', kept: [] } },
+    ]);
 
     const reopened = await serveCaseAct({
       action: 'reopen',
@@ -152,26 +161,54 @@ describe('case act by key', () => {
     ['an unknown account', 999],
   ])('refuses %s and writes nothing', async (_, userId) => {
     await expect(
-      serveCaseAct({ action: 'decide', ref, userId, decision: 'removed' })
+      serveCaseAct({ action: 'decide', ref, userId, decision: 'rejected', reason: 'why', seen: 0 })
     ).resolves.toMatchObject({ ok: false, status: 403 });
     expect((await caseRow()).decision).toBeNull();
     expect(await events('decided')).toEqual([]);
   });
 
   it('passes the engine refusals through with their status', async () => {
-    await serveCaseAct({ action: 'decide', ref, userId: ACT_MOD, decision: 'removed' });
+    await serveCaseAct({
+      action: 'decide',
+      ref,
+      userId: ACT_MOD,
+      decision: 'rejected',
+      reason: 'why',
+      seen: 0,
+    });
     await expect(
-      serveCaseAct({ action: 'decide', ref, userId: ACT_MOD, decision: 'rejected' })
+      serveCaseAct({
+        action: 'decide',
+        ref,
+        userId: ACT_MOD,
+        decision: 'rejected',
+        reason: 'why',
+        seen: 0,
+      })
     ).resolves.toMatchObject({ ok: false, status: 409 });
     await expect(
-      serveCaseAct({ action: 'decide', ref: 'TD-26-ZZZZZZ', userId: ACT_MOD, decision: 'removed' })
+      serveCaseAct({
+        action: 'decide',
+        ref: 'TD-26-ZZZZZZ',
+        userId: ACT_MOD,
+        decision: 'rejected',
+        reason: 'why',
+        seen: 0,
+      })
     ).resolves.toMatchObject({ ok: false, status: 404 });
   });
 
   it('answers 503 and writes nothing while the read-only role can read the case tables', async () => {
     await pg.exec('GRANT SELECT ON case_record TO internal_tools_ro');
     await expect(
-      serveCaseAct({ action: 'decide', ref, userId: ACT_MOD, decision: 'removed' })
+      serveCaseAct({
+        action: 'decide',
+        ref,
+        userId: ACT_MOD,
+        decision: 'rejected',
+        reason: 'why',
+        seen: 0,
+      })
     ).resolves.toMatchObject({ ok: false, status: 503 });
     expect((await caseRow()).decision).toBeNull();
   });

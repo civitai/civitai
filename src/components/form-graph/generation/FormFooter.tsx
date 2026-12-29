@@ -63,7 +63,7 @@ import { useResourceDataContext } from '~/components/generation_v2/inputs/Resour
 import { filterSnapshotForSubmit } from '~/components/generation_v2/utils';
 import { resolveRemixOfId, type RemixClaimFormState } from '~/utils/remix-claim';
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
-import { getBaseModelLicence } from '@civitai/shared/basemodel2';
+import { getBaseModelAttribution, getBaseModelLicence } from '@civitai/shared/basemodel2';
 import {
   VID_MAX_QUANTITY,
   VID_QUANTITY_BASE_MODELS,
@@ -242,7 +242,7 @@ function PriorityAlertSpace({
   const {
     data: { accounts },
     isLoading: isBuzzLoading,
-  } = useQueryBuzz(availableTypes);
+  } = useQueryBuzz(availableTypes, { spend: true });
   const totalCost = whatIfData?.cost?.total ?? 0;
   const selectedIds = useSelectedResourceIds(store);
   const featureFlags = useFeatureFlags();
@@ -497,7 +497,7 @@ export function SubmitButton({
   const {
     data: { accounts },
     isLoading: isBuzzLoading,
-  } = useQueryBuzz([selectedType]);
+  } = useQueryBuzz([selectedType], { spend: true });
   const balance = accounts.find((a) => a.type === selectedType)?.balance ?? 0;
   const insufficientBuzz = !isBuzzLoading && totalCost > 0 && balance < totalCost;
   const canGenerate = useGenerationContext((state) => state.canGenerate);
@@ -828,13 +828,14 @@ function BaseModelLicenceNotices() {
       name="baseModel"
       render={({ value: baseModel }) => {
         const license = baseModel ? getBaseModelLicence(baseModel) : undefined;
-        if (!license?.attribution && !license?.usageTerms) return null;
+        const attribution = baseModel ? getBaseModelAttribution(baseModel) : undefined;
+        if (!attribution && !license?.usageTerms) return null;
         return (
           <>
-            {license.attribution && (
+            {attribution && (
               <Text size="xs" ta="center">
-                {license.attribution}
-                {license.url && (
+                {attribution}
+                {license?.url && (
                   <>
                     {' · '}
                     <Text
@@ -851,7 +852,7 @@ function BaseModelLicenceNotices() {
                 )}
               </Text>
             )}
-            {license.usageTerms && <LicenseUsageTerms parts={license.usageTerms} ta="center" />}
+            {license?.usageTerms && <LicenseUsageTerms parts={license.usageTerms} ta="center" />}
           </>
         );
       }}

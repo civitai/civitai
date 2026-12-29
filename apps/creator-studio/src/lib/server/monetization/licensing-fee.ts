@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { baseModelRecords, getBaseModelLicense } from '@civitai/shared/basemodel.constants';
+import { isNonCommercialBaseModel } from '@civitai/shared/basemodel2';
 import { sql } from '@civitai/db/kysely';
 import { dbRead, dbWrite } from '$lib/server/db';
 import {
@@ -63,10 +63,7 @@ export const licensingFeeRatioSchema = z
     return perImage;
   });
 
-// Base models whose licence forbids commercial use can't carry a fee.
-const NON_COMMERCIAL_BASE_MODELS = new Set(
-  baseModelRecords.filter((m) => getBaseModelLicense(m.id)?.nonCommercial).map((m) => m.name)
-);
+// A base model whose licence forbids commercial use can't carry a fee.
 
 export type SetFeeResult = { ok: true } | { ok: false; status: 400 | 403; error: string };
 export type BulkFeeResult =
@@ -230,7 +227,7 @@ export async function setLicensingFee(
   const owned = await ownedVersions(userId, [versionId]);
   if (owned.length === 0)
     return { ok: false, status: 400, error: 'That version does not exist or is not yours.' };
-  if (normalized != null && NON_COMMERCIAL_BASE_MODELS.has(owned[0].baseModel))
+  if (normalized != null && isNonCommercialBaseModel(owned[0].baseModel))
     return {
       ok: false,
       status: 400,
@@ -378,7 +375,7 @@ export async function bulkSetLicensingFee(
       )}.`,
     };
   if (normalized != null) {
-    const nonCommercial = owned.filter((v) => NON_COMMERCIAL_BASE_MODELS.has(v.baseModel));
+    const nonCommercial = owned.filter((v) => isNonCommercialBaseModel(v.baseModel));
     if (nonCommercial.length > 0)
       return {
         ok: false,

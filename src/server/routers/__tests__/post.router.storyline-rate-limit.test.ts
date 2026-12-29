@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type * as MiddlewareTrpc from '~/server/middleware.trpc';
 import { codeRulesOf } from '~/__tests__/usage-limit-rules';
 import { isUsageLimitRef } from '~/shared/constants/usage-limits';
+import { SONG_ADDS_RATE_LIMIT_KEY } from '~/server/schema/post.schema';
 
 /**
  * Publishing a drafted continuation submits it, so `post.update` carries the submit procedure's
@@ -56,5 +57,43 @@ describe('post.update counts a continuation it submits against the submit quota'
     expect(condition?.({ id: 1, publishedAt: new Date(), expectedPrice: 0 }, ctx)).toBe(true);
     expect(condition?.({ id: 1, publishedAt: new Date() }, ctx)).toBe(false);
     expect(condition?.({ id: 1, title: 'edit' }, ctx)).toBe(false);
+  });
+});
+
+type Limiter = Parameters<typeof MiddlewareTrpc.rateLimit>;
+const onSongBucket = ([, , options]: Limiter) => options?.sharedKey === SONG_ADDS_RATE_LIMIT_KEY;
+
+// Every song add makes the server copy the song, so both routes count against one hourly limit
+// (docs/features/music.md, Posting a song).
+describe('song adds count against one limit, whichever procedure they come through', () => {
+  it('limits every post.addSong call', () => {
+    const limiters = limitersOf('addSong').filter(onSongBucket);
+    expect(limiters).toHaveLength(1);
+    expect(limiters[0][1]).toBeUndefined();
+  });
+
+  it('limits post.addImage only for a song, on the same rules', () => {
+    const limiters = limitersOf('addImage').filter(onSongBucket);
+    expect(limiters).toHaveLength(1);
+    const [[rules, condition]] = limiters;
+    expect(rules).toEqual(limitersOf('addSong').filter(onSongBucket)[0][0]);
+    const ctx = {} as Parameters<NonNullable<typeof condition>>[1];
+    expect(condition?.({ type: 'audio' }, ctx)).toBe(true);
+    expect(condition?.({ type: 'image' }, ctx)).toBe(false);
+    expect(condition?.({ type: 'video' }, ctx)).toBe(false);
+  });
+
+  // A middleware before .input() is handed no input, so its condition would throw on every add.
+  it('reads the parsed input: the add-image limit comes after the input parser', () => {
+    const middlewares = (
+      postRouter as unknown as { _def: { procedures: Record<string, ProcedureDef> } }
+    )._def.procedures.addImage._def.middlewares;
+    const inputAt = middlewares.findIndex((fn) => (fn as { _type?: string })._type === 'input');
+    const limitAt = middlewares.findIndex((fn) => {
+      const limiter = built.get(fn) as Limiter | undefined;
+      return !!limiter && onSongBucket(limiter);
+    });
+    expect(inputAt).toBeGreaterThan(-1);
+    expect(limitAt).toBeGreaterThan(inputAt);
   });
 });

@@ -2,9 +2,9 @@ import { Group, Text } from '@mantine/core';
 import { IconLicense } from '@tabler/icons-react';
 import type { ReactNode } from 'react';
 import type { DisplayedBaseModelLicense, LicenseLine } from '~/server/common/constants';
-import type { LicenseTextPart } from '~/shared/constants/basemodel.constants';
+import type { LicenceTextPart } from '@civitai/shared/basemodel2';
 
-export function LicenseUsageTerms({ parts, ta }: { parts: LicenseTextPart[]; ta?: 'center' }) {
+export function LicenseUsageTerms({ parts, ta }: { parts: LicenceTextPart[]; ta?: 'center' }) {
   return (
     <Text size="xs" c="dimmed" ta={ta}>
       {parts.map((part, i) =>

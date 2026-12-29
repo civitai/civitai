@@ -2,6 +2,7 @@ import * as z from 'zod';
 import { env } from '~/env/server';
 import type { SignalTopic } from '~/server/common/enums';
 import { withSignals } from '~/server/signals/wrapper';
+import { signalsFetch } from '~/server/signals/signals-fetch';
 
 class SignalClient {
   private _endpoint: string;
@@ -13,7 +14,7 @@ class SignalClient {
     // Traefik's 30s router timeout. SignalsCallTimeoutError surfaces here
     // as-is — callers already throw on any failure mode.
     const response = await withSignals(() =>
-      fetch(`${this._endpoint}/users/${userId}/accessToken`)
+      signalsFetch(`${this._endpoint}/users/${userId}/accessToken`)
     );
     if (!response.ok) throw new Error('failed to fetch user token');
     return await response.json();
@@ -33,7 +34,7 @@ class SignalClient {
     // gate; the AbortSignal aborts the underlying connection so a slow
     // upstream doesn't leak a socket past the timer race.
     const response = await withSignals(() =>
-      fetch(`${this._endpoint}/users/${userId}/signals/${target}`, {
+      signalsFetch(`${this._endpoint}/users/${userId}/signals/${target}`, {
         method: 'POST',
         body: JSON.stringify(data),
         headers: {
@@ -66,7 +67,7 @@ class SignalClient {
     data: Record<string, unknown>;
   }) => {
     const response = await withSignals(() =>
-      fetch(`${this._endpoint}/topics/${topic}/signals/${target}`, {
+      signalsFetch(`${this._endpoint}/topics/${topic}/signals/${target}`, {
         method: 'POST',
         body: JSON.stringify(data),
         headers: {

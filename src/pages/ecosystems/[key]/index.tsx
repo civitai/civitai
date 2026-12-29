@@ -7,7 +7,6 @@ import { NextLink } from '~/components/NextLink/NextLink';
 import { useDomainColor } from '~/hooks/useDomainColor';
 import { env } from '~/env/client';
 import {
-  getEcosystemOwnBaseModels,
   getEcosystemSeoData,
   type EcosystemSeoData,
 } from '~/server/services/ecosystem-seo.service';
@@ -15,7 +14,6 @@ import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { generationGraphPanel } from '~/store/generation-graph.store';
 import {
   ECOSYSTEM_SEO_PAGES,
-  getConfigEcosystemKeys,
   getEcosystemSeoConfigBySlug,
   getEcosystemSeoSlug,
   isEcosystemSeoPageLive,
@@ -41,11 +39,8 @@ export const getServerSideProps = createServerSideProps({
     const refresh = ctx.query.refresh === 'true' && !!session?.user?.isModerator;
     const data = await getEcosystemSeoData(config.key, { refresh });
     if (!data) return toIndex;
-    // Base models for the "Browse models" deep-link — seeds the /models `baseModels` filter.
-    // Scoped to the page's own declared ecosystems, matching the stat counts (no family bleed).
-    const browseBaseModels = [
-      ...new Set(getConfigEcosystemKeys(config).flatMap((key) => getEcosystemOwnBaseModels(key))),
-    ];
+    // Seeds the /models `baseModels` filter with the page's own base models, as the stats count them.
+    const browseBaseModels = config.baseModels;
     // Strip the moderator-only fact-check flags from the config sent to the client (the review
     // sidebar reads them itself, gated to moderators).
     const { factCheck: _factCheck, ...clientConfig } = config;

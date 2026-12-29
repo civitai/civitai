@@ -33,6 +33,7 @@ import {
   DEFAULT_PAGE_SIZE,
   getPagination,
   getPagingData,
+  takeIdCursorPage,
 } from '~/server/utils/pagination-helpers';
 
 export const getTagWithModelCountHandler = ({ input: { name } }: { input: GetTagByNameInput }) => {
@@ -47,9 +48,9 @@ type TagListItem = Awaited<ReturnType<typeof getTags>>['items'][number];
 
 export const getAllTagsHandler = async ({ input, ctx }: { input?: GetTagsInput; ctx: Context }) => {
   try {
-    const { limit = DEFAULT_PAGE_SIZE, page } = input || {};
+    const { limit = DEFAULT_PAGE_SIZE, page, cursor } = input || {};
     const { take, skip } = getPagination(limit, page);
-    assertPaginationDepth({ take, skip, page });
+    if (cursor === undefined) assertPaginationDepth({ take, skip, page });
 
     if (
       input?.modelId &&
@@ -59,12 +60,14 @@ export const getAllTagsHandler = async ({ input, ctx }: { input?: GetTagsInput; 
 
     const results = await getTags({
       ...input,
-      take,
-      skip,
+      take: cursor === undefined ? take : limit + 1,
+      skip: cursor === undefined ? skip : undefined,
       includeAdminTags: ctx.features.adminTags,
     });
 
-    return getPagingData(results, take, page);
+    return cursor === undefined
+      ? getPagingData(results, take, page)
+      : takeIdCursorPage(results.items, limit);
   } catch (error) {
     throw throwDbError(error);
   }
@@ -138,7 +141,6 @@ export const getVotableTagsHandler = async ({
       userId: ownerOrModeratorViewer(ctx)?.id,
       isModerator: actsAsModerator(ctx),
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
-      music: !!ctx.features?.music,
     });
 
     return results;

@@ -35,16 +35,13 @@ import type {
   LicensingSourceRejection,
 } from '~/server/schema/model-version.schema';
 import {
-  type BaseModel,
   canUseBaseModel,
-  DEPRECATED_BASE_MODELS,
-} from '~/shared/constants/basemodel.constants';
-import {
-  baseModelLicenses,
-  constants,
-  hasAdditionalLicensePermissions,
+  disabledBaseModelKeys,
+  getBaseModelLicence,
+  isBaseModelDisabled,
   isNonCommercialBaseModel,
-} from '~/server/common/constants';
+} from '@civitai/shared/basemodel2';
+import { constants, hasAdditionalLicensePermissions } from '~/server/common/constants';
 import type { Context, ProtectedContext } from '~/server/createContext';
 import { eventEngine } from '~/server/events';
 import { dataForModelsCache } from '~/server/redis/caches';
@@ -491,7 +488,7 @@ const loadModelVersion = async ({
       wildcardSetId,
       paidAccess: toModelVersionPaidAccessDto(paidAccess, sale),
       donationGoal: eaDonationGoal ? { goalAmount: eaDonationGoal.goalAmount } : null,
-      baseModel: version.baseModel as BaseModel,
+      baseModel: version.baseModel,
       baseModelType: version.baseModelType as BaseModelType,
       trainingDetails: version.trainingDetails as TrainingDetailsObj | undefined,
       // Training data keeps its own public view (the router's strip); other non-Public files are the
@@ -604,9 +601,9 @@ export const upsertModelVersionHandler = async ({
     const { id: userId } = ctx.user;
 
     // Check if using deprecated base model
-    if (input.baseModel && DEPRECATED_BASE_MODELS.includes(input.baseModel as any)) {
+    if (isBaseModelDisabled(input.baseModel)) {
       throw throwBadRequestError(
-        `Cannot create or update model versions using deprecated base models: ${DEPRECATED_BASE_MODELS.join(
+        `Cannot create or update model versions using deprecated base models: ${disabledBaseModelKeys.join(
           ', '
         )}`
       );
@@ -1093,9 +1090,9 @@ export const publishModelVersionHandler = async ({
     if (!version) throw throwNotFoundError(`No model version with id ${input.id}`);
 
     // Check if using deprecated base model
-    if (DEPRECATED_BASE_MODELS.includes(version.baseModel as any)) {
+    if (isBaseModelDisabled(version.baseModel)) {
       throw throwBadRequestError(
-        `Cannot publish model versions using deprecated base models: ${DEPRECATED_BASE_MODELS.join(
+        `Cannot publish model versions using deprecated base models: ${disabledBaseModelKeys.join(
           ', '
         )}`
       );
@@ -1354,7 +1351,7 @@ export const requestReviewHandler = async ({ input }: { input: GetByIdInput }) =
     const meta = (version.meta as ModelVersionMeta | null) || {};
     const updatedModel = await upsertModelVersion({
       ...version,
-      baseModel: version.baseModel as BaseModel,
+      baseModel: version.baseModel,
       meta: { ...meta, needsReview: true },
     });
 
@@ -1399,7 +1396,7 @@ export const declineReviewHandler = async ({
 
     const updatedModel = await upsertModelVersion({
       ...version,
-      baseModel: version.baseModel as BaseModel,
+      baseModel: version.baseModel,
       meta: {
         ...meta,
         declinedReason: input.reason,
@@ -1498,7 +1495,7 @@ export async function getVersionLicenseHandler({
 
     if (!hasAdditionalPermissions) throw throwBadRequestError('No additional permissions');
 
-    const licenseSlug = baseModelLicenses[version.baseModel as BaseModel]?.name ?? '';
+    const licenseSlug = getBaseModelLicence(version.baseModel)?.name ?? '';
     // `getStaticContent` returns its cached object by reference — assigning to `.content`
     // here would append Attachment B onto what the next request reads.
     const staticLicense = await getStaticContent({ slug: ['licenses', licenseSlug] });

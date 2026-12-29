@@ -22,10 +22,7 @@ import { getDbWithoutLag } from '~/server/db/db-lag-helpers';
 import { getUserFollows, imageTagsCache } from '~/server/redis/caches';
 import { reportAcceptedReward } from '~/server/rewards';
 import type { GetByIdInput } from '~/server/schema/base.schema';
-import {
-  assertImageVisibleToViewer,
-  canSeeSongs,
-} from '~/server/services/image-visibility.service';
+import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import {
   getUserCollectionPermissionsById,
   removeEntityFromAllCollections,
@@ -498,7 +495,7 @@ export const getImagesForModelVersionHandler = async ({
 }) => {
   if (await isGalleryWithheldFrom(ctx, { modelVersionId: input.id })) return {};
   const [byVersion, version] = await Promise.all([
-    getImagesForModelVersionCache([input.id], ctx.user ?? undefined),
+    getImagesForModelVersionCache([input.id]),
     dbRead.modelVersion
       .findUnique({
         where: { id: input.id },
@@ -902,7 +899,6 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
         isModerator: actsAsModerator(ctx),
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         shownReviewImageLevels: shownReviewImageLevelsFor(ctx),
-        music: !!ctx.features?.music,
         ownerReviewedBlocks: ownerBlockedMedia,
         seesReportListed: seesReportListed(ctx),
         metricsGuard: {
@@ -1035,7 +1031,6 @@ export const getImageStatsHandler = async ({
       viewer: credentialViewer(ctx) ?? undefined,
       ownerView: credentialViews(ctx).asOwner,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
-      features: ctx.features,
     });
     // The edge replays this body to every caller of the URL: keep out an image a signed-out
     // visitor cannot open, and an unknown answer, which would hide the counts for the whole TTL.
@@ -1107,7 +1102,6 @@ export const getEntitiesCoverImageHandler = async ({
       ...input,
       include: ['tags'],
       viewer: isSessionOrFullUserKey(ctx) ? ctx.user : undefined,
-      music: canSeeSongs(ctx.user ?? undefined),
       seesReportListed: seesReportListed(ctx),
       // Only signed-out responses are edge-cached (createContext), so a viewer's hats stay theirs.
       // The route must not gain edgeCacheIt/cacheIt: entities-cover-image-viewer.test.ts pins it.
@@ -1142,7 +1136,6 @@ export const getImageContestCollectionDetailsHandler = async ({
       id: input.id,
       userId,
       isModerator,
-      music: canSeeSongs(ctx.user ?? undefined),
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
     }).catch((error) => {
       if (error instanceof TRPCError && error.code === 'NOT_FOUND') return null;

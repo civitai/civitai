@@ -134,6 +134,8 @@ const searchableTags = [
 ];
 const answerTags = (path: string, input: unknown) => {
   if (path === 'hiddenPreferences.getHidden') return {};
+  // The chips read the viewer-independent `tag.getCategories`; the menu's search reads `tag.getAll`.
+  if (path === 'tag.getCategories') return { items: categoryTags };
   if (path !== 'tag.getAll') return undefined;
   const { categories, query = '' } = input as { categories?: boolean; query?: string };
   const items = categories
@@ -154,7 +156,9 @@ const tree = (visit = 0) => (
     </HiddenPreferencesProvider>
   </ScriptedTrpcNetwork>
 );
-const mount = async () => renderWithProviders(tree());
+const mount = async (viewer?: Parameters<typeof renderWithProviders>[1]) =>
+  renderWithProviders(tree(), viewer);
+const moderator = { user: { id: 4, isModerator: true } };
 
 /** The filters the feed most recently asked the server for. */
 const lastRequest = () => mocks.requested.at(-1) ?? {};
@@ -200,6 +204,34 @@ describe('/models filters and the address bar', () => {
 
     await expect.poll(() => lastRequest().downloadable).toBeFalsy();
     expect(router.query.downloadable).toBeUndefined();
+  });
+
+  test('Download Disabled reaches the feed of a moderator, counts as a filter and stays out of the URL', async () => {
+    await mount(moderator);
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.click(page.getByText('Download Disabled', { exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => lastRequest().downloadDisabled).toBe(true);
+    await expect.element(page.getByText('1', { exact: true })).toBeVisible();
+    expect(router.query.downloadDisabled).toBeUndefined();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters', exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Clear all filters' }));
+
+    await expect.poll(() => lastRequest().downloadDisabled).toBeFalsy();
+  });
+
+  test('Download Disabled is not offered to a viewer who is not a moderator (civitai#12969)', async () => {
+    await mount({ user: { id: 5 } });
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+
+    await expect.element(page.getByText('Download Available', { exact: true })).toBeVisible();
+    await expect
+      .element(page.getByText('Download Disabled', { exact: true }))
+      .not.toBeInTheDocument();
   });
 
   test('a URL carrying filters loads filtered, and the URL is left as it was', async () => {
@@ -557,13 +589,17 @@ describe('/models filters and the address bar', () => {
 // The same menu on the pages that keep their filters in the URL (user models) or lock Early Access on
 // (Creator Shop storefront), where the /models toolbar above is not what is mounted.
 describe('model filters menu outside the /models toolbar', () => {
-  const mountMenu = (props: { hideEarlyAccess?: boolean } = {}) =>
+  const mountMenu = (
+    props: { hideEarlyAccess?: boolean } = {},
+    viewer?: Parameters<typeof renderWithProviders>[1]
+  ) =>
     renderWithProviders(
       <IsClientProvider>
         <FiltersProvider>
           <ModelFiltersDropdown filterMode="query" {...props} />
         </FiltersProvider>
-      </IsClientProvider>
+      </IsClientProvider>,
+      viewer
     );
 
   test('Clear all filters on a URL-driven page takes On Sale out of the URL', async () => {
@@ -584,6 +620,18 @@ describe('model filters menu outside the /models toolbar', () => {
     await userEvent.click(page.getByRole('button', { name: 'Filters' }));
 
     await expect.element(page.getByText('On Sale', { exact: true })).toBeVisible();
+  });
+
+  // These pages read their filters from the URL, which does not carry it.
+  test('a URL-driven page does not offer a moderator Download Disabled (civitai#12969)', async () => {
+    await mountMenu({}, moderator);
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+
+    await expect.element(page.getByText('Minor', { exact: true })).toBeVisible();
+    await expect
+      .element(page.getByText('Download Disabled', { exact: true }))
+      .not.toBeInTheDocument();
   });
 
   test('the Creator Shop menu has no On Sale chip, like the other paid chips', async () => {

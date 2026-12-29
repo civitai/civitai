@@ -6,6 +6,8 @@ import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { FeedSongPlayButton, SongListProviders } from '~/components/Music/FeedSongList';
 import { SongCard } from '~/components/Music/SongCard';
+import { SongCoverGuard } from '~/components/Music/SongCoverGuard';
+import { SongLevelBadge } from '~/components/Music/SongLevelBadge';
 import { useSongList } from '~/components/Music/useSongList';
 import { useMasonryContext } from '~/components/MasonryColumns/MasonryProvider';
 import { ShelfRow } from '~/components/Model/Landing/LandingShelf';
@@ -16,7 +18,6 @@ import { songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { ImageSort } from '~/server/common/enums';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
@@ -29,15 +30,7 @@ const RISING_TILES = 7;
 const RISING_READ = 25;
 
 /** `ids` read through the image feed, which drops songs the viewer may not see; the rest keep the order of `ids`, at most `max`. */
-export function useSongsInOrder({
-  ids,
-  max,
-  enabled,
-}: {
-  ids: number[];
-  max: number;
-  enabled: boolean;
-}) {
+export function useSongsInOrder({ ids, max }: { ids: number[]; max: number }) {
   const browsingLevel = useBrowsingLevelDebounced();
   const {
     songs: images,
@@ -52,7 +45,7 @@ export function useSongsInOrder({
       withMeta: false,
       browsingLevel,
     },
-    { enabled: enabled && ids.length > 0 }
+    { enabled: ids.length > 0 }
   );
   const songs = useMemo(() => {
     const byId = new Map(images.map((image) => [image.id, image]));
@@ -85,13 +78,12 @@ function SongSection({
 
 /** The viewer's last songs started in this browser, newest first. */
 export function RecentlyPlayedSection() {
-  const features = useFeatureFlags();
   const live = useMusicPlayerStore((s) => s.recentlyPlayed);
   // The order as the section first had it: a song played from here moves to the front of the
   // live list, which would reorder the row under the pointer. New plays show on the next visit.
   const [ids, setIds] = useState(live);
   if (!ids.length && live.length) setIds(live);
-  const { songs } = useSongsInOrder({ ids, max: ids.length, enabled: !!features.music });
+  const { songs } = useSongsInOrder({ ids, max: ids.length });
   if (!songs.length) return null;
   return (
     <SongSection title="Recently played" songs={songs}>
@@ -160,12 +152,9 @@ export function risingTilePlacement(count: number): string[] {
 
 /** The songs with the most plays this week. */
 export function RisingSection() {
-  const features = useFeatureFlags();
-  const { data: rising = [] } = trpc.image.getRisingSongs.useQuery(undefined, {
-    enabled: !!features.music,
-  });
+  const { data: rising = [] } = trpc.image.getRisingSongs.useQuery();
   const ids = useMemo(() => rising.slice(0, RISING_READ), [rising]);
-  const { songs } = useSongsInOrder({ ids, max: RISING_TILES, enabled: !!features.music });
+  const { songs } = useSongsInOrder({ ids, max: RISING_TILES });
   const placement = risingTilePlacement(songs.length);
   if (!songs.length) return null;
   const lone = songs.length === 1;
@@ -216,76 +205,89 @@ function RisingTile({
   return (
     <div
       className={clsx(
-        'group relative min-w-0 overflow-hidden',
+        'group relative min-w-0 overflow-hidden @container',
         large ? 'rounded-[20px]' : 'rounded-2xl',
         className
       )}
     >
-      <RoutedDialogLink
-        underline="never"
-        name="imageDetail"
-        state={{ imageId: song.id }}
-        className="absolute inset-0"
-        aria-label={`Open ${title}`}
-      >
-        <SongCardArt
-          songId={song.id}
-          showCover
-          width={large ? 440 : 380}
-          iconSize={large ? 64 : 32}
-          className="size-full"
-          gradient
-        />
-      </RoutedDialogLink>
-      <div
-        className={clsx(
-          'pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-b from-transparent to-black/75',
-          large ? 'h-1/2' : 'h-3/4'
-        )}
-      />
-      {/* The play button over the title, as on a Song Card's cover. */}
-      <div
-        className={clsx(
-          'pointer-events-none absolute inset-x-2 bottom-2 flex min-w-0 flex-col items-start',
-          large ? 'bottom-4 gap-3' : 'gap-2'
-        )}
-      >
-        <FeedSongPlayButton
-          song={song}
-          title={title}
-          size={large ? 56 : 40}
-          iconSize={large ? 22 : 18}
-          variant="disc"
-          className={clsx(
-            'pointer-events-auto focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100',
-            playing ? 'opacity-100' : 'opacity-0'
-          )}
-        />
-        <div className={clsx('flex w-full min-w-0 flex-col', large ? 'gap-2' : 'gap-1')}>
-          <span
-            className={clsx(
-              'truncate font-bold text-white',
-              large ? 'text-4xl leading-[43px]' : 'text-[17px] leading-5'
-            )}
-          >
-            {title}
-          </span>
-          {song.user.username && (
-            <NextLink
-              href={songCreatorHref(song.user.username)}
-              className={clsx(songBylineFit, 'pointer-events-auto w-fit text-white')}
+      <SongCoverGuard songId={song.id}>
+        {({ shown, blurredArt, toggle }) => (
+          <>
+            <RoutedDialogLink
+              underline="never"
+              name="imageDetail"
+              state={{ imageId: song.id }}
+              className="absolute inset-0"
+              aria-label={`Open ${title}`}
             >
-              <UserAvatar
-                user={song.user}
-                size={large ? 'sm' : 'xs'}
-                avatarSize={large ? 28 : 20}
-                withUsername
-                badgeSize={large ? 18 : 14}
+              <SongCardArt
+                songId={song.id}
+                showCover={shown}
+                width={large ? 440 : 380}
+                iconSize={large ? 64 : 32}
+                className="size-full"
+                gradient
               />
-            </NextLink>
-          )}
-        </div>
-      </div>
+              {blurredArt}
+            </RoutedDialogLink>
+            <div
+              className={clsx(
+                'pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-b from-transparent to-black/75',
+                large ? 'h-1/2' : 'h-3/4'
+              )}
+            />
+            {/* The play button over the title, as on a Song Card's cover. */}
+            <div
+              className={clsx(
+                'pointer-events-none absolute inset-x-2 bottom-2 flex min-w-0 flex-col items-start',
+                large ? 'bottom-4 gap-3' : 'gap-2'
+              )}
+            >
+              <FeedSongPlayButton
+                song={song}
+                title={title}
+                size={large ? 56 : 40}
+                iconSize={large ? 22 : 18}
+                variant="disc"
+                className={clsx(
+                  'pointer-events-auto focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100',
+                  playing ? 'opacity-100' : 'opacity-0',
+                  // Under 180px the play button doesn't fit beside the blurred cover's Show button.
+                  !shown && '@max-[180px]:hidden'
+                )}
+              />
+              <div className={clsx('flex w-full min-w-0 flex-col', large ? 'gap-2' : 'gap-1')}>
+                <span
+                  className={clsx(
+                    'truncate font-bold text-white',
+                    large ? 'text-4xl leading-[43px]' : 'text-[17px] leading-5'
+                  )}
+                >
+                  {title}
+                </span>
+                {song.user.username && (
+                  <NextLink
+                    href={songCreatorHref(song.user.username)}
+                    className={clsx(songBylineFit, 'pointer-events-auto w-fit text-white')}
+                  >
+                    <UserAvatar
+                      user={song.user}
+                      size={large ? 'sm' : 'xs'}
+                      avatarSize={large ? 28 : 20}
+                      withUsername
+                      badgeSize={large ? 18 : 14}
+                    />
+                  </NextLink>
+                )}
+              </div>
+            </div>
+            <div className="absolute left-2 top-2 flex items-center gap-1">
+              <SongLevelBadge song={song} />
+              {toggle}
+            </div>
+          </>
+        )}
+      </SongCoverGuard>
     </div>
   );
 }

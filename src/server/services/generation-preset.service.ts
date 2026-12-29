@@ -14,12 +14,13 @@ import {
 } from '~/server/utils/errorHandling';
 import {
   areResourcesCompatible,
+  getBaseModelAir,
+  getLegacyEcosystemKey,
   getSurfaceKeyFor,
   resolveBaseModel,
 } from '@civitai/shared/basemodel2';
-import { getRootEcosystem } from '~/shared/constants/basemodel.constants';
 import { normalizeSelection, presetSurfaceOf } from '~/shared/form-graph/generation/base-model';
-import { legacyEcosystemsOf } from '~/shared/generation/gates';
+import { getAirSegment } from '~/shared/utils/air';
 import { RESOURCE_NODE_KEYS } from '~/shared/utils/resource.utils';
 
 const SYSTEM_USER_ID = constants.system.user.id;
@@ -38,23 +39,8 @@ function presetColumns(values: PresetValues) {
     str(values.surface) ??
     str(values.ecosystem) ??
     '';
-  const ecosystem =
-    str(values.ecosystem) ?? (baseModel && legacyEcosystemsOf([baseModel])[0]) ?? surface;
+  const ecosystem = str(values.ecosystem) ?? getLegacyEcosystemKey(baseModel) ?? surface;
   return { surface, ecosystem, baseModel: baseModel ?? null };
-}
-
-/**
- * The root ecosystem of a key, for settings-only presets: an ecosystem key's own, else that of the
- * base model it resolves to (a split family's surface key is no ecosystem). Undefined if neither.
- */
-function rootOf(key: string): number | undefined {
-  for (const k of [key, resolveBaseModel(key)]) {
-    if (!k) continue;
-    try {
-      return getRootEcosystem(k).id;
-    } catch {}
-  }
-  return undefined;
 }
 
 /**
@@ -95,7 +81,7 @@ async function fetchResourceMeta(ids: number[]) {
 /**
  * The user's own and curated system presets (userId = -1) for a surface, plus other surfaces'
  * presets that apply to it: those whose resources all fit its base model, and settings-only ones
- * whose ecosystem shares its root. `ecosystem` names the surface, or an older ecosystem key.
+ * whose ecosystem shares its AIR segment. `ecosystem` names the surface, or an older ecosystem key.
  */
 export async function getPresetsForEcosystem({
   userId,
@@ -121,10 +107,10 @@ export async function getPresetsForEcosystem({
   }
   const resourceMeta = await fetchResourceMeta([...resourceIds]);
 
-  const root = rootOf(ecosystem);
+  const air = getBaseModelAir(baseModel);
   const crossCompatible = other.filter((preset) => {
     if (!hasResourceRefs(preset.values as PresetValues))
-      return root !== undefined && rootOf(preset.ecosystem) === root;
+      return air !== undefined && getAirSegment(preset.ecosystem) === air;
     const refs = extractResourceIds(preset.values as PresetValues)
       .map((id) => resourceMeta.get(id))
       .filter((m): m is { baseModel: string; modelType: string } => !!m)

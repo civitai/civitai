@@ -54,14 +54,14 @@ beforeEach(() => {
 });
 
 describe('the music player slot in the site chrome', () => {
-  test('renders nothing, not even the audio element, with the music flag off', async () => {
+  test('renders nothing, not even the audio element, while disabled', async () => {
     player().playTrack(song);
     await renderWithProviders(<MusicPlayerSlot enabled={false} />);
     expect(audios()).toHaveLength(0);
     expect(bar()).toBeNull();
   });
 
-  test('with the flag on, holds the one audio element and shows the bar only for an active song', async () => {
+  test('enabled, holds the one audio element and shows the bar only for an active song', async () => {
     await renderWithProviders(<MusicPlayerSlot enabled />);
     await mounted();
     expect(bar()).toBeNull();
@@ -72,7 +72,7 @@ describe('the music player slot in the site chrome', () => {
     expect(audios()).toHaveLength(1);
   });
 
-  test('closes an active player when the flag turns off', async () => {
+  test('closes an active player when disabled', async () => {
     const { rerender } = await renderWithProviders(<MusicPlayerSlot enabled />);
     await mounted();
     player().playTrack(song);
@@ -106,7 +106,7 @@ describe('the music player slot in the site chrome', () => {
     expect(localStorage.getItem(MUSIC_PLAYER_RESUME_KEY)).toBeNull();
   });
 
-  test('with the flag off, the saved song is neither read nor restored', async () => {
+  test('disabled, the saved song is neither read nor restored', async () => {
     localStorage.setItem(MUSIC_PLAYER_RESUME_KEY, JSON.stringify({ track: song, positionSec: 30 }));
     await renderWithProviders(<MusicPlayerSlot enabled={false} />);
     expect(mocks.getImage).not.toHaveBeenCalled();

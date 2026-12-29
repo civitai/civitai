@@ -44,7 +44,7 @@ import { publishedDateParam, publishedRangeError } from '~/shared/utils/publishe
 import { postgresSlugify } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 import { booleanString } from '~/utils/zod-helpers';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 import { usernameSchema } from '~/shared/zod/username.schema';
 import { pageRefusal } from '~/components/Search/search-refusal';
 import { hashMatchOf } from '~/components/Model/hash-match';
@@ -74,7 +74,7 @@ export const modelQueryParamSchema = z
     excludedImageTagIds: z.array(z.coerce.number()),
     baseModels: z.preprocess(
       (val) => (Array.isArray(val) ? val : [val]),
-      z.array(z.enum(baseModels))
+      z.array(z.enum(baseModelKeys))
     ),
     collectionTagId: z.coerce.number().optional(),
     earlyAccess: booleanString().optional(),
@@ -477,15 +477,21 @@ const SHOWCASE_PAGE_SIZE = 50;
 export const useModelShowcaseCollection = ({
   modelId,
   withModels = true,
+  enabled = true,
 }: {
   modelId: number;
   /** False reads only the collection: its models are a feed load, so fetch them where shown. */
   withModels?: boolean;
+  /**
+   * False skips the request. The model page passes whether the model names a showcase collection
+   * (`meta.showcaseCollectionId`): without one the procedure answers null and nothing renders.
+   */
+  enabled?: boolean;
 }) => {
   const queryUtils = trpc.useUtils();
 
   const { data: showcase, isLoading: loadingCollection } =
-    trpc.model.getCollectionShowcase.useQuery({ id: modelId });
+    trpc.model.getCollectionShowcase.useQuery({ id: modelId }, { enabled });
 
   const {
     data,

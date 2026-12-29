@@ -1,7 +1,6 @@
 package server
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -69,8 +68,7 @@ func TestGenerationDataOffAndUnconfigured(t *testing.T) {
 }
 
 // The viewers not answered here are handed back before anything is read: signed out, a verified
-// crawler, a banned session, an API key's user, a moderator, and any viewer whose music flag cannot be
-// read (no reader, or a failed read).
+// crawler, a banned session, an API key's user, and a moderator.
 func TestGenerationDataViewerHandBacks(t *testing.T) {
 	fx := generationDataCase(t, "offsite-a1111-cached")
 	for _, k := range []struct {
@@ -85,8 +83,6 @@ func TestGenerationDataViewerHandBacks(t *testing.T) {
 		{"banned", &auth.SessionUser{ID: 7101, Banned: true}, nil, nil, "generation-data-banned"},
 		{"API key", &auth.SessionUser{ID: 7101, APIKey: true}, nil, nil, ReasonGenerationDataAPIKey},
 		{"moderator", &auth.SessionUser{ID: 7101, IsModerator: true}, nil, nil, ReasonGenerationDataModerator},
-		{"no music reader", &auth.SessionUser{ID: 7101}, nil, func(s *Server) { s.Music = nil }, ReasonGenerationDataMusicUnknown},
-		{"music read fails", &auth.SessionUser{ID: 7101}, nil, func(s *Server) { s.Music = &stubUserFlag{err: errors.New("flipt down")} }, ReasonGenerationDataMusicUnknown},
 	} {
 		s, rdb, _, db := generationDataServer(t, prometheus.NewRegistry(), fx)
 		if k.mutate != nil {
@@ -353,5 +349,112 @@ func TestGenerationDataResourcesCacheHandBacks(t *testing.T) {
 	}
 	if c := generationDataCacheCounts(t, reg); c[generationdata.CacheMiss] != 1 || c[generationdata.CacheLookup] != 0 {
 		t.Errorf("lookup on, a debounce marker: cache outcomes %v, want one miss", c)
+	}
+}
+
+// generationDataOnSiteCount is feed_go_generation_data_on_site_total{switch, outcome}, which must be
+// exported (seeded).
+func generationDataOnSiteCount(t *testing.T, reg *prometheus.Registry, sw, outcome string) float64 {
+	t.Helper()
+	v, found := metricValue(t, reg, "feed_go_generation_data_on_site_total",
+		map[string]string{"feed_endpoint": EndpointGenerationData, "switch": sw, "outcome": outcome})
+	if !found {
+		t.Fatalf("feed_go_generation_data_on_site_total{switch=%q,outcome=%q} is not exported", sw, outcome)
+	}
+	return v
+}
+
+// FEED_GO_GENERATION_DATA_ON_SITE on the public route and the SSR serve endpoint. Off (the default), an
+// on-site image is handed back generation-data-on-site and proxied, as before, and counted under
+// switch="off" as what it would have come to (served: the fixture's resources are cached). On, it is
+// served here (200, served by go, nothing proxied) with `onSite: true` and displayKeys undefined, which
+// superjson writes as a JSON null annotated `["undefined"]` in meta.values (the client reads undefined
+// and computes the keys; Node's explicit null for a meta the graph cannot resolve carries no
+// annotation), and counted under switch="on" as served.
+func TestGenerationDataOnSiteSwitch(t *testing.T) {
+	fx := generationDataOnSite(t, generationDataCase(t, "offsite-a1111-cached"))
+	for _, on := range []bool{false, true} {
+		sw := generationdata.OnSiteSwitchOff
+		if on {
+			sw = generationdata.OnSiteSwitchOn
+		}
+		// The public route.
+		reg := prometheus.NewRegistry()
+		s, _, up, db := generationDataServer(t, reg, fx)
+		s.GenerationDataRoute.OnSite = on
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, generationDataRequest(fx.Host, fx.Request.Input, generationDataViewer(fx), nil))
+		handedBack, _ := metricValue(t, reg, "feed_go_fallback_total", map[string]string{"feed_endpoint": EndpointGenerationData,
+			"mode": "serve", "reason": generationdata.ReasonOnSite})
+		if on {
+			body := w.Body.String()
+			if w.Code != http.StatusOK || w.Header().Get(ServedByHeader) != ServedByGo || up.calls != 0 || handedBack != 0 {
+				t.Errorf("on: status %d served by %q, proxied %d, on-site hand-backs %v; want 200 go 0 0 (reasons %v)",
+					w.Code, w.Header().Get(ServedByHeader), up.calls, handedBack, endpointFallbackReasons(t, reg, EndpointGenerationData))
+			}
+			if !strings.Contains(body, `"onSite":true`) || !strings.Contains(body, `"prompt":"on site"`) || !undefinedDisplayKeys(body) {
+				t.Errorf("on: body %s; want onSite true, the on-site meta and displayKeys undefined", body)
+			}
+		} else if up.calls != 1 || handedBack != 1 || db.used["fields"] != 1 {
+			t.Errorf("off: proxied %d, on-site hand-backs %v, statements %v; want 1, 1 and the fields read once", up.calls, handedBack, db.used)
+		}
+		if v := generationDataOnSiteCount(t, reg, sw, generationdata.OnSiteServed); v != 1 {
+			t.Errorf("%s: on_site{%s,served} = %v, want 1", sw, sw, v)
+		}
+		other := generationdata.OnSiteSwitchOn
+		if on {
+			other = generationdata.OnSiteSwitchOff
+		}
+		if v := generationDataOnSiteCount(t, reg, other, generationdata.OnSiteServed); v != 0 {
+			t.Errorf("%s: on_site{%s,served} = %v, want 0", sw, other, v)
+		}
+
+		// The SSR serve endpoint, from the same deps.
+		reg = prometheus.NewRegistry()
+		s, _, _, _ = generationDataServer(t, reg, fx)
+		s.GenerationDataRoute.OnSite = on
+		s.GenerationDataServeSSR = true
+		w = postGenerationDataSSR(t, s, fx, goldenSSRViewer(fx), generationDataPageHeaders(fx))
+		if on {
+			if body := w.Body.String(); w.Code != http.StatusOK || !strings.Contains(body, `"onSite":true`) || !undefinedDisplayKeys(body) {
+				t.Errorf("ssr on: %d %s; want 200 with onSite true and displayKeys undefined", w.Code, body)
+			}
+		} else if w.Code != http.StatusNoContent || w.Header().Get(HandbackReasonHeader) != generationdata.ReasonOnSite {
+			t.Errorf("ssr off: %d reason %q; want 204 %s", w.Code, w.Header().Get(HandbackReasonHeader), generationdata.ReasonOnSite)
+		}
+		if v := generationDataOnSiteCount(t, reg, sw, generationdata.OnSiteServed); v != 1 {
+			t.Errorf("ssr %s: on_site{%s,served} = %v, want 1", sw, sw, v)
+		}
+	}
+}
+
+// undefinedDisplayKeys reports whether a superjson body carries displayKeys as undefined: a JSON null
+// with the `undefined` annotation, once each.
+func undefinedDisplayKeys(body string) bool {
+	return strings.Count(body, `"displayKeys":null`) == 1 && strings.Count(body, `"displayKeys":["undefined"]`) == 1
+}
+
+// Every outcome is seeded at 0 on both switch states, the route's level reason with them; nothing else.
+func TestGenerationDataOnSiteSeeded(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	NewMetrics(reg)
+	want := []string{"served", "lookup-unread", "error", "generation-data-resources-miss",
+		"generation-data-resources-lookup-failed", "generation-data-cache-value", "generation-data-meta-value",
+		"generation-data-value", "generation-data-level-prefs-unread"}
+	for _, sw := range []string{"off", "on"} {
+		for _, o := range want {
+			if v := generationDataOnSiteCount(t, reg, sw, o); v != 0 {
+				t.Errorf("on_site{%s,%s} = %v, want a 0 series", sw, o, v)
+			}
+		}
+	}
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() == "feed_go_generation_data_on_site_total" && len(mf.GetMetric()) != 2*len(want) {
+			t.Errorf("%d series, want %d", len(mf.GetMetric()), 2*len(want))
+		}
 	}
 }

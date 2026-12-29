@@ -100,9 +100,14 @@ export const cosmeticRouter = router({
   getShopItemStatuses: moderatorProcedure
     .input(getByIdSchema)
     .query(({ input }) => getCosmeticShopItemStatuses(input)),
+  // The same answer for every viewer: artwork read from the shared cosmetic cache by id,
+  // nothing about the caller. Edge-cached, and shared with signed-in viewers through
+  // SHARED_EDGE_CACHE_PROCEDURES; the client sorts the ids so one set is one URL. An hour
+  // bounds how long an admin edit to a sticker's artwork can be served stale.
   getSticker: publicProcedure
     .meta({ requiredScope: TokenScope.CollectionsRead })
     .input(getStickerCosmeticsSchema)
+    .use(edgeCacheIt({ ttl: CacheTTL.hour }))
     .query(({ input }) => {
       return getStickerCosmetics(input);
     }),

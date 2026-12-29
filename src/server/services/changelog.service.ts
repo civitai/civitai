@@ -4,9 +4,9 @@ import { dbRead, dbWrite } from '~/server/db/client';
 import type {
   CreateChangelogInput,
   DeleteChangelogInput,
-  GetChangelogsInput,
   UpdateChangelogInput,
 } from '~/server/schema/changelog.schema';
+import type { GetChangelogsInput } from '~/server/schema/changelog-query.schema';
 import { throwDbError } from '~/server/utils/errorHandling';
 import { createKeyedTtlMemo } from '~/server/utils/ttl-memoize';
 import { DomainColor } from '~/shared/utils/prisma/enums';

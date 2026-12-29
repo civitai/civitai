@@ -1,18 +1,11 @@
 import Router from 'next/router';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import { MediaFiltersDropdown } from '~/components/Image/Filters/MediaFiltersDropdown';
 import { FiltersProvider } from '~/providers/FiltersProvider';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
 
-const features = vi.hoisted(() => ({ music: false as boolean | undefined }));
-
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useOptionalFeatureFlags: () => ({ music: features.music }),
-}));
 vi.mock('~/components/HatTurf/useHatTurfFeedPlayer', () => ({ useHatTurfFeedPlayer: () => null }));
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ id: 1 }) }));
 vi.mock('~/hooks/useIsClient', () => ({ default: () => true }));
@@ -47,8 +40,7 @@ afterEach(() => {
 });
 
 describe('the Audio media type chip', () => {
-  test('with the music flag on, Audio adds audio to the types', async () => {
-    features.music = true;
+  test('Audio adds audio to the types', async () => {
     render();
     await openFilters();
     await chip('Audio').click();
@@ -57,15 +49,6 @@ describe('the Audio media type chip', () => {
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({ types: expect.arrayContaining(['image', 'audio']) })
     );
-  });
-
-  test('with the music flag off, only Image and Video are offered', async () => {
-    features.music = undefined;
-    render();
-    await openFilters();
-    await expect.element(chip('Image')).toBeInTheDocument();
-    await expect.element(chip('Video')).toBeInTheDocument();
-    expect(chip('Audio').query()).toBeNull();
   });
 });
 
@@ -87,10 +70,6 @@ const baseModelOptions = async () => {
 };
 
 describe('the filters on a music feed', () => {
-  beforeEach(() => {
-    features.music = true;
-  });
-
   test('offer no tools or techniques, which a song cannot have', async () => {
     renderFeed('music');
     await openFilters();

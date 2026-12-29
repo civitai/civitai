@@ -28,7 +28,6 @@ import {
   allowsDifferentLicenseOnMerges,
   CacheTTL,
   constants,
-  isNonCommercialBaseModel,
   notCommerciallyAvailableMessage,
 } from '~/server/common/constants';
 import type { ModelFileType } from '~/server/common/constants';
@@ -61,6 +60,7 @@ import {
 } from '~/server/services/hot-reads-8.reads';
 import { dbReadFallbackCounter } from '~/server/prom/client';
 import { logToAxiom } from '~/server/logging/client';
+import { modelMetrics } from '~/server/metrics/model.metrics';
 import {
   dataForModelsCache,
   modelVersionAccessCache,
@@ -234,13 +234,15 @@ import { deleteModelFileObjects } from '~/utils/s3-utils';
 import { deregisterFileLocations } from '~/utils/storage-resolver';
 import { purgeCache } from '~/server/cloudflare/client';
 import { getBaseUrl } from '~/server/utils/url-helpers';
-import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
 import {
-  getBaseModelsByGroup,
+  getAddonOptions,
+  getSamplingModes,
+  getSurfaceBaseModels,
+  getSurfaceKeyFor,
   isMatureRestricted,
   matureRestrictedBaseModels,
-} from '~/shared/constants/basemodel.constants';
-import { getAddonOptions, getSamplingModes } from '@civitai/shared/basemodel2';
+  isNonCommercialBaseModel,
+} from '@civitai/shared/basemodel2';
 import {
   samplingModeLoraLabel,
   getLoraSamplingMode,
@@ -779,7 +781,10 @@ export function withPairedStrength<T extends GenerationResource>(
   return asResourceValue(resource, strength);
 }
 
-type VersionText = { name: string; trainedWords: string[] };
+// `trainedWords` is a nullable column (TEXT[], no default), and some versions hold NULL. Prisma's
+// model reads turn that NULL into [], but a `$queryRaw` returns it as null, so a row read raw must
+// be typed to say so.
+type VersionText = { name: string; trainedWords: string[] | null };
 
 /** The name and trained words a write would change: everything, for a version not yet stored. */
 function changedVersionText(
@@ -794,16 +799,19 @@ function changedVersionText(
   ];
 }
 
+/** NULL and [] are the same stored text: both mean the version has no trained words. */
 function sameVersionText(a: VersionText, b: VersionText) {
+  const aWords = a.trainedWords ?? [];
+  const bWords = b.trainedWords ?? [];
   return (
     a.name === b.name &&
-    a.trainedWords.length === b.trainedWords.length &&
-    a.trainedWords.every((word, i) => word === b.trainedWords[i])
+    aWords.length === bWords.length &&
+    aWords.every((word, i) => word === bWords[i])
   );
 }
 
 function versionTextEditActivities(
-  stored: { name: string; description: string | null; trainedWords: string[] },
+  stored: { name: string; description: string | null; trainedWords: string[] | null },
   data: { name?: string; description?: string | null; trainedWords?: string[] }
 ) {
   const activities: Array<'editName' | 'editDescription' | 'editTrainedWords'> = [];
@@ -1096,6 +1104,9 @@ export const upsertModelVersion = async ({
         const created = await tx.modelVersion.create({
           data: {
             ...data,
+            // The column is nullable with no default and the input field is optional, so a create
+            // without it stored NULL, which raw reads of the row then see as null.
+            trainedWords: data.trainedWords ?? [],
             meta:
               ((rightsAffirmation || baseModelAttestation
                 ? {
@@ -1309,7 +1320,7 @@ export const upsertModelVersion = async ({
           ({
             name: string;
             description: string | null;
-            trainedWords: string[];
+            trainedWords: string[] | null;
             trainingStatus: TrainingStatus | null;
             usageControl: ModelUsageControl;
             availability: Availability;
@@ -2696,7 +2707,7 @@ export const getModelVersionsByModelType = async ({
 }: GetModelVersionByModelTypeProps) => {
   const sqlAnd = [Prisma.sql`mv.status = 'Published' AND m.type = ${type}::"ModelType"`];
   if (baseModel) {
-    const baseModels = getBaseModelsByGroup(baseModel as BaseModelGroup);
+    const baseModels = getSurfaceBaseModels(getSurfaceKeyFor(baseModel) ?? '');
     if (baseModels.length)
       sqlAnd.push(Prisma.sql`mv."baseModel" IN (${Prisma.join(baseModels, ',')})`);
   }
@@ -3795,6 +3806,29 @@ export async function updateModelVersionTrainingStatus({
   return updatedVersion;
 }
 
+/**
+ * The appended text brings its blurb spans, and the fan-out only rewrites entities it has rows for.
+ * Always pending: the text was read before the transaction, so a blurb edited since may be stale in it.
+ */
+const carryBlurbReferences = ({
+  sourceVersionIds,
+  targetVersionId,
+  tx,
+}: {
+  sourceVersionIds: number[];
+  targetVersionId: number;
+  tx: Prisma.TransactionClient;
+}) => tx.$executeRaw`
+  INSERT INTO "BlurbReference" ("blurbId", "entityType", "entityId", "materializedHash", "materializedAt", "pendingSince")
+  SELECT DISTINCT ON (r."blurbId")
+    r."blurbId", r."entityType", ${targetVersionId}::int, r."materializedHash", r."materializedAt", ${new Date()}::timestamp
+  FROM "BlurbReference" r
+  WHERE r."entityType" = 'ModelVersion' AND r."entityId" = ANY(${sourceVersionIds}::int[])
+  ORDER BY r."blurbId", r."materializedAt"
+  ON CONFLICT ("blurbId", "entityType", "entityId") DO UPDATE
+    SET "pendingSince" = COALESCE("BlurbReference"."pendingSince", EXCLUDED."pendingSince")
+`;
+
 export const mergeVersions = async ({
   modelId,
   targetVersionId,
@@ -4219,8 +4253,24 @@ export const mergeVersions = async ({
             where: { id: targetVersionId },
             data: { description: combined },
           });
+          await carryBlurbReferences({ sourceVersionIds, targetVersionId, tx });
         }
       }
+
+      // 11b. A source's ClickHouse history stays keyed by its deleted id; the metrics jobs fold it
+      // into the target through these rows. Re-point rows that target a source (A→B, B→C is A→C),
+      // or the targetVersionId FK cascade drops them when step 12 deletes it.
+      await tx.modelVersionMerge.updateMany({
+        where: { targetVersionId: { in: sourceVersionIds } },
+        data: { targetVersionId },
+      });
+      await tx.modelVersionMerge.createMany({
+        data: [...new Set(sourceVersionIds)].map((sourceVersionId) => ({
+          sourceVersionId,
+          targetVersionId,
+        })),
+        skipDuplicates: true,
+      });
 
       // 12. Delete source versions (cascade handles remaining child records).
       // PaidAccess is polymorphic (no FK) so the cascade misses it — a permanent-gated source
@@ -4240,6 +4290,7 @@ export const mergeVersions = async ({
     { timeout: 60000 }
   );
 
+  await modelMetrics.queueUpdate(modelId).catch(handleLogError);
   const restricted = await flagImagesOnRestrictedVersions({ modelVersionIds: [targetVersionId] });
   if (restricted.postIds.length) await bustCachesForPosts(restricted.postIds).catch(handleLogError);
 

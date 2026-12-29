@@ -23,7 +23,9 @@ import {
   MUSIC_SHEET_Z_INDEX,
   MUSIC_UP_NEXT_SHEET_Z_INDEX,
 } from '~/components/MusicPlayer/MusicPlayerLayers';
-import { PlayerCreator, SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
+import { PlayerCreator, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
+import { GuardedSongArt } from '~/components/Music/GuardedSongArt';
+import type { PlayerSongCover } from '~/server/services/post.service';
 import { Timeline, Transport } from '~/components/MusicPlayer/MusicPlayerTransport';
 import { MusicUpNextSheet } from '~/components/MusicPlayer/MusicUpNextSheet';
 import {
@@ -54,13 +56,13 @@ const pill =
 export function MusicNowPlayingSheet({
   track,
   accent,
-  coverUrl,
+  cover,
   opened,
   onClose,
 }: {
   track: MusicTrack;
   accent: MusicAccent | null;
-  coverUrl?: string;
+  cover?: PlayerSongCover;
   opened: boolean;
   onClose: () => void;
 }) {
@@ -151,9 +153,10 @@ export function MusicNowPlayingSheet({
               </div>
               {/* The spare height goes to the cover, up to the content's width, and what is left is
                   split above and below it rather than pooled under it. */}
-              <div className="flex min-h-[120px] flex-1 items-center justify-center">
-                <SongArt
-                  url={coverUrl}
+              <div className="relative flex min-h-[120px] flex-1 items-center justify-center">
+                <GuardedSongArt
+                  cover={cover}
+                  explain
                   width={342}
                   iconSize={72}
                   className="aspect-square h-full max-h-[342px] rounded-[22px] shadow-[0_20px_60px_#00000066]"

@@ -136,9 +136,11 @@ export function SongGenreSelect({ image }: { image: PostEditImageDetail }) {
 export function SongTags({
   image,
   isBlocked,
+  isOwner,
 }: {
   image: PostEditImageDetail;
   isBlocked?: boolean;
+  isOwner?: boolean;
 }) {
   const { id, nsfwLevel } = image;
   const genre = image.genre ?? undefined;
@@ -165,7 +167,8 @@ export function SongTags({
           browsingLevel={nsfwLevel}
           onClick={
             !isBlocked
-              ? () => openSetBrowsingLevelModal({ imageId: id, nsfwLevel, isSong: true })
+              ? () =>
+                  openSetBrowsingLevelModal({ imageId: id, nsfwLevel, subject: 'song', isOwner })
               : undefined
           }
           className={!isBlocked ? 'cursor-pointer' : ''}

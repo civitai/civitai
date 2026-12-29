@@ -190,6 +190,9 @@ type goldenFixture struct {
 		// ServeClientKeys is FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS (infinite/ fixtures; absent: off,
 		// the fixture's `accept_types` / `deletedUser` falls back).
 		ServeClientKeys bool `json:"serveClientKeys"`
+		// ServeOwnMediaTab is FEED_GO_INFINITE_SERVE_OWN_MEDIA_TAB (infinite/ fixtures; absent: off, the
+		// owner's own media tab falls back).
+		ServeOwnMediaTab bool `json:"serveOwnMediaTab"`
 		// ServeV1ImageID / ServeV1ModelOnly are FEED_GO_V1_IMAGES_SERVE_IMAGE_ID / _MODEL_ONLY
 		// (v1-images/ fixtures; absent: off, the fixture's `imageId` / model without a version falls back).
 		ServeV1ImageID   bool `json:"serveV1ImageId"`
@@ -942,7 +945,58 @@ var (
 	// The REST legacy path's `requiringMeta`: only images blocked for the bound reason.
 	goldenReBlockedReason = regexp.MustCompile(`i\."blockedFor" = \$(\d+)`)
 	goldenReOwnerMedia    = regexp.MustCompile(`\("i"\."userId" <> \$(\d+) OR ` + regexp.QuoteMeta(goldenOwnerMediaAllowed) + `\)`)
+	// The owner media tab (feed.ImagesQuery.OwnTab): ownerTabImageSql's owner arm (its owner bound),
+	// its scan states, its sortAt order, its row cursor and its text cursor column.
+	goldenReOwnerTab       = regexp.MustCompile(`OR \(\(i\."userId" = \$(\d+) AND i\."needsReview" IS DISTINCT FROM 'csam'\)`)
+	goldenReOwnerTabStates = regexp.MustCompile(`OR i\."ingestion" IN \(((?:\$\d+::"ImageIngestionStatus"(?:, )?)+)\)\)\)\)`)
+	goldenReOwnerTabOrder  = regexp.MustCompile(`ORDER BY i\."sortAt" (ASC|DESC), i\."id" (ASC|DESC)`)
+	goldenReOwnerTabCursor = regexp.MustCompile(`\(i\."sortAt", i\."id"\) (<=|>=) \(\$(\d+), \$(\d+)\)`)
 )
+
+// goldenOwnerTabCursorCol is the owner media tab's cursor column (getRowCursor's prop).
+const goldenOwnerTabCursorCol = `CONCAT(i."sortAt", '|', i."id") "cursorId"`
+
+// goldenPgTimestamp is Postgres' text of a timestamp(3) under the ISO DateStyle, as CONCAT writes it:
+// the fraction's trailing zeros dropped, none when it is zero.
+func goldenPgTimestamp(t time.Time) string {
+	s := strings.TrimRight(t.UTC().Format("2006-01-02 15:04:05.000"), "0")
+	return strings.TrimSuffix(s, ".")
+}
+
+// goldenOwnerTab reads the owner media tab's visibility clause (ownerTabImageSql) from sql: its owner
+// and its scan states. ok false: no such clause. A clause without its scan states is an error.
+func goldenOwnerTab(args []any, sql string) (owner int, states map[string]bool, ok bool, err error) {
+	o, has := goldenArg(args, goldenReOwnerTab, sql)
+	if !has {
+		return 0, nil, false, nil
+	}
+	m := goldenReOwnerTabStates.FindStringSubmatch(sql)
+	if m == nil {
+		return 0, nil, false, errors.New("golden: an owner tab clause without its scan states")
+	}
+	states = map[string]bool{}
+	for _, b := range regexp.MustCompile(`\$(\d+)`).FindAllStringSubmatch(m[1], -1) {
+		n, _ := strconv.Atoi(b[1])
+		st, isStr := args[n-1].(string)
+		if !isStr {
+			return 0, nil, false, errors.New("golden: an owner tab scan state that is not a string")
+		}
+		states[st] = true
+	}
+	return goldenInt(o), states, true, nil
+}
+
+// goldenOwnerTabVisible is ownerTabImageSql over a fixture row: today's gates (not held, not
+// acceptableMinor, rated within level, reviewed), or the owner's own image under any hold but csam,
+// rated within level or unrated, and reviewed or in one of the scan states. Reviewed is a Scanned
+// ingestion: no fixture row carries a locked level.
+func goldenOwnerTabVisible(img goldenImage, level, owner int, states map[string]bool) bool {
+	reviewed := img.Ingestion == "Scanned"
+	plain := img.NeedsReview == nil && !img.AcceptableMinor && img.NsfwLevel&level != 0 && img.NsfwLevel != 0 && reviewed
+	own := img.UserID == owner && (img.NeedsReview == nil || *img.NeedsReview != "csam") &&
+		(img.NsfwLevel&level != 0 || img.NsfwLevel == 0) && (reviewed || states[img.Ingestion])
+	return plain || own
+}
 
 // goldenOwnerMediaAllowed is ownerMediaAllowedSql('i') as the image query spells it, with
 // OWNER_MEDIA_EXEMPT_BLOCKS (src/server/common/image-block-marker.ts) inlined: goldenBlockedFor
@@ -1150,6 +1204,10 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 	if err != nil {
 		return nil, err
 	}
+	ownerTabOwner, ownerTabStates, ownerTab, err := goldenOwnerTab(args, sql)
+	if err != nil {
+		return nil, err
+	}
 	if hasCollection != strings.Contains(sql, `JOIN ct ON ct."imageId" = i.id`) ||
 		(hasCollection && !strings.Contains(sql, `AND ci."imageId" IS NOT NULL`)) {
 		return nil, errors.New("golden: a collection CTE without its join, or the join without the CTE")
@@ -1205,7 +1263,12 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 				continue
 			}
 		}
-		if lv := goldenInt(level); hasLevel && (img.NsfwLevel&lv == 0 || img.NsfwLevel == 0) {
+		if ownerTab {
+			// ownerTabImageSql in place of the plain gates (its first level bind is the level).
+			if !goldenOwnerTabVisible(img, goldenInt(level), ownerTabOwner, ownerTabStates) {
+				continue
+			}
+		} else if lv := goldenInt(level); hasLevel && (img.NsfwLevel&lv == 0 || img.NsfwLevel == 0) {
 			continue
 		}
 		if hasTarget && img.UserID != goldenInt(target) {
@@ -1336,6 +1399,17 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 		order = iifPrefix
 	}
 	asc := strings.Contains(sql, order+`i."id" ASC`)
+	// The owner media tab: i."sortAt" then i."id", both one way.
+	ownTabOrder := goldenReOwnerTabOrder.FindStringSubmatch(sql)
+	if ownTabOrder != nil && ownTabOrder[1] != ownTabOrder[2] {
+		return nil, errors.New("golden: an owner tab order in two directions")
+	}
+	sortAtOf := func(img goldenImage) time.Time {
+		if img.SortAt.T == nil {
+			return time.Time{}
+		}
+		return *img.SortAt.T
+	}
 	// A post's own media: ORDER BY i."index", i."id", and the index is the cursor column.
 	byIndex := strings.Contains(sql, order+`i."index", i."id"`)
 	indexOf := func(img goldenImage) int {
@@ -1355,6 +1429,15 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 	}
 	sort.SliceStable(kept, func(a, b int) bool {
 		switch {
+		case ownTabOrder != nil:
+			a, b := kept[a], kept[b]
+			if ownTabOrder[1] == "ASC" {
+				a, b = b, a
+			}
+			if !sortAtOf(a).Equal(sortAtOf(b)) {
+				return sortAtOf(a).After(sortAtOf(b))
+			}
+			return a.ID > b.ID
 		case oldestPost:
 			ka, kb := kept[a].PostID*100+indexOf(kept[a]), kept[b].PostID*100+indexOf(kept[b])
 			if ka != kb {
@@ -1385,6 +1468,27 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 		}
 		kept = paged
 	}
+	if m := goldenReOwnerTabCursor.FindStringSubmatch(sql); m != nil {
+		// getRowCursor: `(i."sortAt", i."id") <= (<at>, <id>)` (Newest), `>=` (Oldest).
+		an, _ := strconv.Atoi(m[2])
+		in, _ := strconv.Atoi(m[3])
+		at, isTime := args[an-1].(time.Time)
+		if !isTime || ownTabOrder == nil {
+			return nil, errors.New("golden: an owner tab cursor without its instant or its order")
+		}
+		id := goldenInt(args[in-1])
+		var paged []goldenImage
+		for _, img := range kept {
+			c := sortAtOf(img).Compare(at)
+			if c == 0 && img.ID != id {
+				c = map[bool]int{true: -1, false: 1}[img.ID < id]
+			}
+			if (m[1] == "<=" && c <= 0) || (m[1] == ">=" && c >= 0) {
+				paged = append(paged, img)
+			}
+		}
+		kept = paged
+	}
 	if m := goldenReOffset.FindStringSubmatch(sql); m != nil {
 		n, _ := strconv.Atoi(m[1])
 		kept = kept[min(n, len(kept)):]
@@ -1396,6 +1500,9 @@ func goldenImageRows(fx *goldenFixture, sql string, args []any) (*testkit.Rows, 
 		var cursor any = img.ID
 		if strings.Contains(sql, `i."index" "cursorId"`) {
 			cursor = goldenPtr(img.Index)
+		}
+		if strings.Contains(sql, goldenOwnerTabCursorCol) {
+			cursor = goldenPgTimestamp(sortAtOf(img)) + "|" + strconv.Itoa(img.ID)
 		}
 		out = append(out, img.row(cursor))
 	}
@@ -2172,7 +2279,7 @@ func goldenSetupMode(t testing.TB, fx *goldenFixture, writeBack bool) *goldenEnv
 			NotPublished: fx.Config.ServeNotPublished, Scheduled: fx.Config.ServeScheduled, JumpTo: fx.Config.ServeJumpTo,
 			IncludeBaseModel: fx.Config.ServeIncludeBaseModel, Hidden: fx.Config.ServeHidden, ImageID: fx.Config.ServeImageID,
 			UnknownKey: fx.Config.ServeUnknownKey, NextCursor: fx.Config.ServeNextCursor, WithTags: fx.Config.ServeWithTags,
-			ClientKeys: fx.Config.ServeClientKeys},
+			ClientKeys: fx.Config.ServeClientKeys, OwnMediaTab: fx.Config.ServeOwnMediaTab},
 		RandomSeed:   &feed.RandomSeed{Sys: sys},
 		GalleryHolds: sources}
 	s := &Server{Resolver: resolver, Deps: deps, Hosts: goldenHosts, HostPrimaries: goldenPrimaries, V1: v1, Infinite: infinite}

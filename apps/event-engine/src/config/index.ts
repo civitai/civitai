@@ -93,10 +93,25 @@ export function secondaryClickhouseConfig(
   };
 }
 
+export type PrimarySwapConfig = {
+  /** True only when METRICS_PRIMARY_SWAP_ENABLED is exactly 'true'. */
+  enabled: boolean;
+};
+
+/**
+ * Whether the metric batcher writes to the secondary destination (CLICKHOUSE_SECONDARY_*) as its
+ * primary, with the default ClickHouse demoted to a best-effort copy. Off unless exactly 'true'.
+ */
+export function primarySwapConfig(env: NodeJS.ProcessEnv = process.env): PrimarySwapConfig {
+  return { enabled: env.METRICS_PRIMARY_SWAP_ENABLED === 'true' };
+}
+
 /**
  * Whether rows that handlers write to the metric events table themselves (rather than through
- * the metric batcher) are also handed to the secondary tee. Off unless exactly 'true', and has
- * no effect while the tee itself is off.
+ * the metric batcher) are also handed to the secondary tee. Off unless exactly 'true'. Without
+ * the primary swap it has no effect while the tee itself is off. Under the primary swap
+ * (METRICS_PRIMARY_SWAP_ENABLED) it is ignored: handler rows always go to the secondary store,
+ * which is then the batcher's primary.
  */
 export function teeHandlerInsertsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.METRICS_TEE_HANDLER_INSERTS === 'true';
@@ -117,6 +132,7 @@ export const config = {
     url: process.env.CLICKHOUSE_URL!,
     metricEventsTable: process.env.CLICKHOUSE_METRIC_EVENTS_TABLE ?? 'entityMetricEvents_month',
     secondary: secondaryClickhouseConfig(),
+    primarySwap: primarySwapConfig(),
     teeHandlerInserts: teeHandlerInsertsEnabled(),
   },
   redis: {

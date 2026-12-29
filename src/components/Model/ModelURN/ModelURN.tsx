@@ -3,7 +3,6 @@ import { Popover, Tooltip } from '~/components/MantineOverlays';
 import { useClipboard } from '@mantine/hooks';
 import { IconCheck, IconCopy, IconInfoSquareRounded } from '@tabler/icons-react';
 import { useMemo } from 'react';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 import { stringifyAIR } from '~/shared/utils/air';
 import classes from './ModelURN.module.scss';
@@ -196,7 +195,7 @@ export function URNExplanation({ size }: { size?: number }) {
 }
 
 type Props = {
-  baseModel: BaseModel;
+  baseModel: string;
   type: ModelType;
   modelId: number;
   modelVersionId: number;

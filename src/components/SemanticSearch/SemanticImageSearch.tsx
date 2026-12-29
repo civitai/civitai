@@ -16,7 +16,7 @@ import { SemanticSearchFeedback } from '~/components/SemanticSearch/SemanticSear
 import type { PickedTag } from '~/components/SemanticSearch/TagMultiPicker';
 import { TagMultiPicker } from '~/components/SemanticSearch/TagMultiPicker';
 import { SEMANTIC_QUERY_MAX_LENGTH } from '~/server/schema/semantic-image-search.schema';
-import { imageBaseModelSelectData } from '~/shared/constants/basemodel.constants';
+import { getBaseModelSelectData } from '@civitai/shared/basemodel2';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { showErrorNotification } from '~/utils/notifications';
 import { useScrollToTopOnChange } from '~/hooks/useScrollToTopOnChange';
@@ -25,6 +25,8 @@ import { trpc } from '~/utils/trpc';
 import { pageRefusal } from '~/components/Search/search-refusal';
 import { semanticSearchStatus } from '~/components/SemanticSearch/SemanticSearchError';
 import { useSearchRefusal } from '~/components/Search/useSearchRefusal';
+
+const imageBaseModelSelectData = getBaseModelSelectData(undefined, { includeHidden: true });
 
 export function SemanticImageSearch() {
   const router = useRouter();

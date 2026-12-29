@@ -45,12 +45,12 @@ describe('assertImageMediaVisible', () => {
     expect(d.canSeeMedia).toHaveBeenCalledWith(ctx, ROW);
   });
 
-  it('asks as a moderator, songs included, for a moderator', async () => {
+  it('asks as a moderator for a moderator', async () => {
     const d = deps();
     const mod = { ...(ctx as object), user: { id: PLACER, isModerator: true } } as never;
     await assertImageMediaVisible(mod, IMAGE_ID, d as never);
     expect(d.assertVisible).toHaveBeenCalledWith(
-      expect.objectContaining({ id: IMAGE_ID, isModerator: true, music: true })
+      expect.objectContaining({ id: IMAGE_ID, isModerator: true })
     );
   });
 

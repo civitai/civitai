@@ -928,6 +928,8 @@ export const serverSchema = z
     NEWSLETTER_KEY: z.string().optional(),
     BUZZ_ENDPOINT: isProd ? z.url() : z.url().optional(),
     SIGNALS_ENDPOINT: isProd ? z.url() : z.url().optional(),
+    // The signals API's resource at the hub; without it signals calls carry no token.
+    SIGNALS_RESOURCE: z.url().optional(),
     // The in-repo notifications app (apps/notifications) — the monolith creates/reads/marks notifications
     // through it via @civitai/notifications rather than touching the notification DB directly.
     NOTIFICATIONS_ENDPOINT: isProd

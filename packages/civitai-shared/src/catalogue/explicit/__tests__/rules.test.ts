@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { baseModelProblems, supportProblems, tableProblems } from '../model';
+import { familyDrift } from '../authoring';
 import { data } from '../data';
+import { catalogue } from '../../../basemodel2';
 
-// The data rules data.ts is held to by hand once the constants it is rendered from are gone.
-// Nothing here reads the constants.
+// The rules data.ts, edited by hand, is held to.
 const byName = (name: string) => data.baseModel.find((b) => b.key === name)!;
 
 describe('data rules', () => {
@@ -72,27 +73,6 @@ describe('data rules', () => {
     );
   });
 
-  it('every fit row can be read', () => {
-    const sdxlTurbo = byName('SDXL Turbo');
-    expect(sdxlTurbo.disabled).toBe(true);
-    const broken = {
-      ...data,
-      fit: [
-        ...data.fit,
-        {
-          fromBaseModelId: byName('Illustrious').id,
-          toBaseModelId: sdxlTurbo.id,
-          modelType: 'LORA' as const,
-          level: 'partial' as const,
-          note: null,
-        },
-      ],
-    };
-    expect(tableProblems(broken)).toEqual([
-      'the fit row Illustrious > SDXL Turbo for LORA is never read: a base model is disabled',
-    ]);
-  });
-
   it("a sampling mode's build has a band, and a fit row offers the base model's add-ons there", () => {
     const anima = byName('Anima').id;
     const turbo = byName('Anima Turbo').id;
@@ -107,5 +87,22 @@ describe('data rules', () => {
       'turbo on Anima samples as Anima Turbo, which has no sampling',
       'turbo on Anima samples as Anima Turbo, but no fit row offers its add-ons there',
     ]);
+  });
+
+  it('no family member has drifted from its siblings', () => {
+    expect(familyDrift(data)).toEqual([]);
+  });
+
+  it("a few-step build takes its source's LoRAs partially, and offers nothing back", () => {
+    for (const [source, build] of [
+      ['Anima', 'Anima Turbo'],
+      ['MOSS Image', 'MOSS Image Turbo'],
+      ['Ernie', 'Ernie Turbo'],
+      ['Boogu', 'Boogu Turbo'],
+      ['Lens', 'Lens Turbo'],
+    ]) {
+      expect(catalogue.addonLevel(byName(source).id, byName(build).id, 'LORA')).toBe('partial');
+      expect(catalogue.addonLevel(byName(build).id, byName(source).id, 'LORA')).toBeNull();
+    }
   });
 });

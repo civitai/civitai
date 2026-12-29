@@ -48,7 +48,6 @@ import type { PostAppChip } from '~/server/services/blocks/post-app-chip.logic';
 import { readAppIdMarker } from '~/server/services/blocks/post-app-chip.logic';
 import { readAppChip } from '~/server/services/blocks/post-app-chip.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
-import { canSeeSongs } from '~/server/services/song-visibility-sql';
 import {
   actsAsModerator,
   viewerCanSeeImageMedia,
@@ -85,7 +84,6 @@ export async function readImageAppChip({
           id: imageId,
           userId: ownerOrModeratorViewer(ctx)?.id,
           isModerator: actsAsModerator(ctx),
-          music: canSeeSongs(ctx.user ?? undefined),
           ownerSeesHeld: isSessionOrFullUserKey(ctx),
         });
       } catch (err) {

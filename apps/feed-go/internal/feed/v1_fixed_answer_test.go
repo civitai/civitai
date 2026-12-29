@@ -68,6 +68,7 @@ func TestFeedRefusedAnswerTexts(t *testing.T) {
 		{"offset>20000", true, `{"message":"This cursor cannot be continued with these filters"}`},
 		{"sort:Most Comments", false, `{"message":"Sort \"Most Comments\" is not supported"}`},
 		{"sort:none", false, `{"message":"Sort \"none\" is not supported"}`},
+		{"sort:plays:types", false, `{"message":"Sort \"Most Played\" is only for songs"}`},
 		{"offset>20000", false, `{"message":"This feed cannot be paged this far; narrow the filters"}`},
 		{"cursor:unparsed", false, `{"message":"Malformed cursor; pass the nextCursor from the previous page"}`},
 		{"offset>19999", false, ""},

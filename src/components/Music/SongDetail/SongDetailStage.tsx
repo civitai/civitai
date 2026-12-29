@@ -3,9 +3,14 @@ import { IconPlayerPauseFilled, IconPlayerPlayFilled } from '@tabler/icons-react
 import clsx from 'clsx';
 import type { CSSProperties } from 'react';
 import { useState } from 'react';
-import { ViewerBrowsingLevelScope } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import {
+  useBrowsingLevelContext,
+  ViewerBrowsingLevelScope,
+} from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { isBlurredLevel } from '~/components/ImageGuard/image-guard-level';
 import { Tooltip } from '~/components/MantineOverlays';
 import { NextLink } from '~/components/NextLink/NextLink';
+import { GuardedSongArt } from '~/components/Music/GuardedSongArt';
 import { SongCoverLevelBadge } from '~/components/Music/SongDetail/SongCoverLevelBadge';
 import { SongLyrics } from '~/components/Music/SongDetail/SongLyrics';
 import { hasSungLines } from '~/components/Music/SongDetail/song-lyrics';
@@ -21,6 +26,7 @@ import type { SongImage } from '~/components/MusicPlayer/PostSong';
 import { playSongWithCreatorList, songTrack } from '~/components/MusicPlayer/PostSong';
 import { useMusicPlayerCover } from '~/components/MusicPlayer/useMusicPlayerCover';
 import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
+import { useImageStore } from '~/store/image.store';
 import { formatPlaybackTime } from '~/utils/audio-player';
 import { trpc } from '~/utils/trpc';
 import { UNTITLED_SONG } from '~/components/Music/song-card.constants';
@@ -35,19 +41,14 @@ const FACES = [
 // Pencil `VKZHS` scaled up for the instrumental stage (variant c).
 const BIG_EQ_HEIGHTS = [48, 80, 36, 64, 96, 52, 72, 40];
 
-/** True when the detail view shows `image` as a song: an audio image, with the `music` flag on. */
-export function isSongDetail(image: { type: string }, features: { music?: boolean }) {
-  return !!features.music && image.type === 'audio';
-}
-
 /**
  * A song in the image detail view (Pencil `03 Song detail` `bgZ7u`, phone `dVjl0`): the cover with a
  * play button, title and creator, and the lyrics beside it, or an instrumental card when it has none.
  * It plays through the global player with the creator's other songs as Up next, and opening it never
  * starts playback. On a stage narrower than 728px (a phone, or beside the open sidebar on a small
  * window) a song with lyrics shows the cover or the lyrics in the same spot, with a toggle between
- * them, so the lyrics are not a scroll away. `revealed` is the image guard's verdict: until then neither cover nor lyrics show,
- * and it cannot be played from here.
+ * them, so the lyrics are not a scroll away. `revealed` is the image guard's verdict: until then the lyrics don't show and it
+ * cannot be played from here. The cover blurs by its own level, as on the song's cards.
  */
 export function SongDetailStage(props: { image: SongImage; revealed: boolean }) {
   // The viewer's level, not the detail page's: the page scopes its tree to the song's own rating.
@@ -62,6 +63,20 @@ function SongDetailStageContent({ image, revealed }: { image: SongImage; reveale
   const track = songTrack(image);
   const title = track.title || UNTITLED_SONG;
   const { cover, accent } = useMusicPlayerCover(image.id);
+  const { blurLevels } = useBrowsingLevelContext();
+  const { nsfwLevel } = useImageStore({ id: image.id, nsfwLevel: image.nsfwLevel });
+  // The viewer chose to show this blurred song, so a cover rated no higher doesn't ask again. A
+  // locked song can sit below its cover.
+  const songShown =
+    revealed &&
+    !!nsfwLevel &&
+    isBlurredLevel(nsfwLevel, blurLevels) &&
+    (cover?.nsfwLevel ?? 0) <= nsfwLevel;
+  const art = {
+    width: 400,
+    iconSize: 72,
+    className: 'size-full rounded-2xl @[728px]/song-stage:rounded-3xl',
+  };
   const moreFrom = useMoreFromCreator(image, { enabled: revealed });
   const {
     data: lyrics,
@@ -108,12 +123,12 @@ function SongDetailStageContent({ image, revealed }: { image: SongImage; reveale
             )}
             style={{ boxShadow: `0 20px 60px ${accentAt(40)}` }}
           >
-            <SongArt
-              url={revealed ? cover?.url : undefined}
-              width={400}
-              iconSize={72}
-              className="size-full rounded-2xl @[728px]/song-stage:rounded-3xl"
-            />
+            {songShown ? (
+              <SongArt url={cover?.url} {...art} />
+            ) : (
+              // Unrevealed, the song's own Show also shows its cover.
+              <GuardedSongArt cover={cover ?? undefined} explain={revealed} {...art} />
+            )}
             {revealed && cover && <SongCoverLevelBadge cover={cover} />}
             {isCurrent && (
               <span className="absolute bottom-3.5 left-3.5 flex items-center gap-2 rounded-[18px] bg-[#141517CC] px-3 py-[7px] text-xs font-semibold">

@@ -32,6 +32,8 @@ vi.mock('~/server/services/user.service', async (importOriginal) => ({
 vi.mock('@civitai/db-queries/image', () => ({ getImageGenerationFields: vi.fn() }));
 
 import { getImageGenerationData } from '../image.service';
+import superjson from 'superjson';
+import { unionDeserialize, writeSerialize } from '~/shared/utils/trpc-union-transformer';
 import { imageResourcesCache } from '~/server/redis/caches';
 import {
   assertImageVisibleToViewer,
@@ -349,6 +351,78 @@ describe('getImageGenerationData visibility', () => {
     expect(data.canRemix).toBe(false);
   });
 
+  describe('displayKeys', () => {
+    const onSiteMeta = (extra: Record<string, unknown>) => ({
+      prompt: 'a cat',
+      cfgScale: 7,
+      steps: 30,
+      sampler: 'Euler a',
+      seed: 9,
+      width: 1024,
+      height: 1024,
+      baseModel: 'SDXL',
+      civitaiResources: [{ type: 'checkpoint', modelVersionId: 128078 }],
+      ...extra,
+    });
+    const served = async (meta: Record<string, unknown>) => {
+      await seed({});
+      imageRow.mockResolvedValue({
+        hideMeta: false,
+        generationProcess: null,
+        meta,
+        type: 'image',
+        tools: [],
+        techniques: [],
+      } as never);
+      return getImageGenerationData({ id: 1, viewer: ctxFor(ANON) });
+    };
+    /** The response as the web client reads it, through each wire format the server writes. */
+    const overTheWire = (data: unknown) => ({
+      superjson: unionDeserialize(JSON.parse(superjson.stringify(data))),
+      devalue: unionDeserialize(writeSerialize(data)),
+    });
+
+    it('lists the input keys of on-site meta the generation graph resolves', async () => {
+      const data = await served(onSiteMeta({ workflow: 'txt2img' }));
+      expect(data.onSite).toBe(true);
+      expect(data.displayKeys).toEqual([
+        'workflow',
+        'baseModel',
+        'sampler',
+        'cfgScale',
+        'steps',
+        'seed',
+      ]);
+    });
+
+    // null, not undefined: undefined on an on-site generation tells the client to compute the keys.
+    it('is null for on-site meta the graph cannot resolve, on both wire formats', async () => {
+      const data = await served(
+        onSiteMeta({
+          workflow: 'img2img',
+          denoise: 0.6,
+          sourceImage: { url: 'https://evil.example/a.png', width: 1024, height: 1024 },
+        })
+      );
+      expect(data.onSite).toBe(true);
+      expect(data.displayKeys).toBeNull();
+      const wire = overTheWire(data);
+      expect(wire.superjson.displayKeys).toBeNull();
+      expect(wire.devalue.displayKeys).toBeNull();
+    });
+
+    it('is undefined for off-site meta, on both wire formats', async () => {
+      const data = await served({ prompt: 'a cat', steps: 30 });
+      expect(data.onSite).toBe(false);
+      expect(data.displayKeys).toBeUndefined();
+      const wire = overTheWire(data);
+      for (const read of [wire.superjson, wire.devalue]) {
+        expect(Object.prototype.hasOwnProperty.call(read, 'displayKeys')).toBe(true);
+        expect(read.displayKeys).toBeUndefined();
+      }
+    });
+  });
+
   it('passes an out-of-range value in an untyped meta key through as Infinity', async () => {
     await seed({});
     imageRow.mockResolvedValue({
@@ -565,8 +639,7 @@ describe('mediaVisibleImageIds', () => {
       {},
       { OTHER: false, SELF: true, MOD: true },
     ],
-    // Signed-in viewers here hold no `music` flag.
-    ['that is a song', { image: { type: `'audio'` } }, {}, { OTHER: false, SELF: true, MOD: true }],
+    ['that is a song', { image: { type: `'audio'` } }, {}, { OTHER: true, SELF: true, MOD: true }],
     [
       'rated above the domain',
       { image: { '"nsfwLevel"': '4' } },

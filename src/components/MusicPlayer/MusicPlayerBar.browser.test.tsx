@@ -51,6 +51,7 @@ import {
   timedComments,
 } from '~/components/MusicPlayer/__tests__/song-covers-trpc-stub';
 import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
+import { BrowsingModeOverrideCtx } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { DialogProvider, useDialogContext } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import {
@@ -60,7 +61,12 @@ import {
   PRIMARY_TEXT,
 } from '~/components/MusicPlayer/music-accent';
 import { MusicPlayerBar } from '~/components/MusicPlayer/MusicPlayerBar';
+import { MusicPlayerMinimized } from '~/components/MusicPlayer/MusicPlayerMinimized';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
+import {
+  allBrowsingLevelsFlag,
+  nsfwBrowsingLevelsFlag,
+} from '~/shared/constants/browsingLevel.constants';
 import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
 
 // A cover's <img> that rendered, recorded when its load fails (see the helper).
@@ -511,14 +517,14 @@ describe('the global player bar', () => {
   });
 
   test('shows the placeholder and no accent for a cover above the browsing level', async () => {
-    songCovers.served = [coverRated(4)];
+    songCovers.served = [coverRated(2)];
     mocks.browsingLevel = 1;
     const { rerender } = await renderWithProviders(<MusicPlayerBar />);
     await expect.element(page.getByTestId('music-cover-placeholder')).toBeInTheDocument();
     expect(bar().querySelector('img')).toBeNull();
     expect(bar().style.getPropertyValue('--music-accent')).toBe('');
 
-    mocks.browsingLevel = 1 | 4;
+    mocks.browsingLevel = 1 | 2;
     failedCovers.length = 0;
     await rerender(<MusicPlayerBar />);
     await expect
@@ -915,8 +921,7 @@ describe('on a phone', () => {
 });
 
 describe('the Liked Songs heart', () => {
-  // No flags are provided here, so only the moderator half of the music gate can open it.
-  const moderator = { user: { id: 5, username: 'listener', isModerator: true } };
+  const listener = { user: { id: 5, username: 'listener' } };
   const heart = (name: string) =>
     page.getByRole('region', { name: 'Music player' }).getByRole('button', { name, exact: true });
   const precedes = (a: Element, b: Element) =>
@@ -924,7 +929,7 @@ describe('the Liked Songs heart', () => {
 
   test('on the bar, after the song and before the transport, it shows and flips the saved state', async () => {
     savedSongs.set([SONG_ID]);
-    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await renderWithProviders(<MusicPlayerBar />, listener);
 
     const saved = heart('Remove from Liked Songs');
     await expect.element(saved).toHaveAttribute('aria-pressed', 'true');
@@ -937,7 +942,7 @@ describe('the Liked Songs heart', () => {
   });
 
   test('ignores a click before the saved list arrives, so a saved song is not removed', async () => {
-    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await renderWithProviders(<MusicPlayerBar />, listener);
     await heart('Add to Liked Songs').click();
     expect(savedSongs.toggles).toEqual([]);
 
@@ -945,9 +950,9 @@ describe('the Liked Songs heart', () => {
     await expect.element(heart('Remove from Liked Songs')).toHaveAttribute('aria-pressed', 'true');
   });
 
-  test('is not offered without music', async () => {
+  test('is not offered signed out', async () => {
     savedSongs.set([]);
-    await renderWithProviders(<MusicPlayerBar />, { user: { id: 5, username: 'listener' } });
+    await renderWithProviders(<MusicPlayerBar />);
     await expect.element(button('Save')).toBeInTheDocument();
     await expect.element(heart('Add to Liked Songs')).not.toBeInTheDocument();
   });
@@ -955,7 +960,7 @@ describe('the Liked Songs heart', () => {
   test('on the phone bar it sits between the comments and play', async () => {
     await page.viewport(390, 800);
     savedSongs.set([]);
-    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await renderWithProviders(<MusicPlayerBar />, listener);
     await expect.element(heart('Add to Liked Songs')).toBeInTheDocument();
     const controls = [
       ...bar().querySelectorAll<HTMLElement>('button[aria-label], a[aria-label]'),
@@ -970,7 +975,7 @@ describe('the Liked Songs heart', () => {
   test('the now-playing sheet has the heart in place of a reaction', async () => {
     await page.viewport(390, 800);
     savedSongs.set([SONG_ID]);
-    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await renderWithProviders(<MusicPlayerBar />, listener);
     await button('Open now playing').click();
     const sheet = page.getByRole('dialog', { name: 'Now playing' });
     await expect
@@ -979,5 +984,92 @@ describe('the Liked Songs heart', () => {
     await expect
       .element(sheet.getByRole('button', { name: 'Like', exact: true }))
       .not.toBeInTheDocument();
+  });
+});
+
+describe('a cover the viewer blurs', () => {
+  const R = 4;
+  // Ids per test: the guard's reveal store outlives a test.
+  let coverId = 9500;
+  const renderPlayer = async (blurLevels = nsfwBrowsingLevelsFlag) => {
+    mocks.browsingLevel = allBrowsingLevelsFlag;
+    songCovers.served = [{ ...coverRated(R), id: coverId++ }];
+    await renderWithProviders(
+      <BrowsingModeOverrideCtx.Provider
+        value={{ userBrowsingLevel: allBrowsingLevelsFlag, blurLevels }}
+      >
+        <MusicPlayerBar />
+        <MusicPlayerMinimized />
+      </BrowsingModeOverrideCtx.Provider>
+    );
+  };
+  const blurred = () => page.getByTestId('song-cover-blurred').elements().length;
+
+  test('minimized, it is blurred with no toggle', async () => {
+    await renderPlayer();
+    await expect.poll(blurred).toBe(1);
+    await button('Minimize player').click();
+    await expect.element(button('Minimize player')).not.toBeInTheDocument();
+    await expect.poll(blurred).toBe(1);
+    await expect.element(button('Show cover')).not.toBeInTheDocument();
+    await expect.element(button('Show')).not.toBeInTheDocument();
+    expect(failedCovers).toEqual([]);
+  });
+
+  test("the bar's eye shows it without opening the song, then goes", async () => {
+    await renderPlayer();
+    const pushState = vi.spyOn(window.history, 'pushState');
+    await button('Show cover').click();
+    await expect.poll(blurred).toBe(0);
+    await expect.poll(() => failedCovers.length).toBeGreaterThan(0);
+    await expect.element(page.getByRole('button', { name: /cover$/ })).not.toBeInTheDocument();
+    expect(pushState).not.toHaveBeenCalled();
+    pushState.mockRestore();
+  });
+
+  test("a queued song's eye shows its cover without playing it or closing Up next", async () => {
+    await renderPlayer();
+    songCovers.served = [...songCovers.served, { ...coverRated(R), songId: 2, id: coverId++ }];
+    player().addToUpNext({ ...song, id: 2, title: 'Palm Static' });
+    await button('Up next').click();
+    // The playing song on the bar and in the panel, and the queued one.
+    await expect.poll(blurred).toBe(3);
+    const upNext = page.getByRole('region', { name: 'Up next' });
+    await upNext.getByRole('button', { name: 'Show cover' }).nth(1).click();
+    await expect.poll(blurred).toBe(2);
+    expect(player().current?.id).toBe(SONG_ID);
+    await expect.element(upNext).toBeInTheDocument();
+    // The playing song's eye is the same cover as the bar's.
+    await upNext.getByRole('button', { name: 'Show cover' }).click();
+    await expect.poll(blurred).toBe(0);
+  });
+
+  test("on a phone, the bar's eye shows it without opening the player", async () => {
+    await page.viewport(390, 800);
+    await renderPlayer();
+    await button('Show cover').click();
+    await expect.poll(blurred).toBe(0);
+    await expect.element(button('Open now playing')).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  test('on a phone, Show in the open player shows it on the bar too', async () => {
+    await page.viewport(390, 800);
+    await renderPlayer();
+    await expect.poll(blurred).toBe(1);
+    await button('Open now playing').click();
+    const sheet = page.getByRole('dialog', { name: 'Now playing' });
+    await expect.element(sheet.getByText(/Cover.rated/)).toBeVisible();
+    await expect.poll(blurred).toBe(2);
+    expect(failedCovers).toEqual([]);
+
+    await sheet.getByRole('button', { name: 'Show', exact: true }).click();
+    await expect.poll(blurred).toBe(0);
+    await expect.poll(() => failedCovers.length).toBeGreaterThan(0);
+  });
+
+  test('shows when the viewer turned blurring off', async () => {
+    await renderPlayer(0);
+    await expect.poll(() => failedCovers.length).toBeGreaterThan(0);
+    expect(blurred()).toBe(0);
   });
 });

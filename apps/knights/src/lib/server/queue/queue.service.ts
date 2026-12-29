@@ -16,7 +16,7 @@ import { mirrorXp, type XpDelta, type XpMirror } from '../progression/legacy-exp
 import { settleAndMirror, settleItemVotes } from '../progression/progression';
 import { ESCALATED_FROM_LEVEL_META_KEY, postShownToKnights } from '@civitai/db/knights';
 import { servableImage, servableImageContent } from '../image-gate';
-import { paceLimits, voteLockUntil, type VoteLimit, type VoteLimits } from './vote-rate';
+import { paceLimits, overLimit, type Pause, type VoteLimit, type VoteLimits } from './vote-rate';
 import { votePartitionName } from './vote-partition';
 import { RANKS, rankIndex, type Rank } from '../ranks';
 import { heldSql } from '../conversion/held';
@@ -124,7 +124,7 @@ export type RejectReason =
 
 export type CastVoteResult =
   | { status: 'rejected'; reason: RejectReason }
-  | { status: 'limited'; until: Date }
+  | ({ status: 'limited' } & Pause)
   | { status: 'recorded' | 'resolved' | 'escalated' | 'inquisitor' };
 
 const addHours = (date: Date, hours: number) => new Date(date.getTime() + hours * 3_600_000);
@@ -680,10 +680,10 @@ export async function pacingGate(
   userId: number,
   now: Date,
   limits: readonly VoteLimit[] | undefined
-): Promise<Date | null> {
+): Promise<Pause | null> {
   if (!limits) return null;
   await lockPlayerVoting(trx, userId);
-  return voteLockUntil(trx, userId, now, limits);
+  return overLimit(trx, userId, now, limits);
 }
 
 export async function castVote(
@@ -712,8 +712,8 @@ export async function castVote(
 
         // Ahead of every row lock, so a player's votes always queue in one order (see `insertVote`).
         await lockPlayerVoting(trx, input.userId);
-        const until = await pacingGate(trx, input.userId, now, limits);
-        if (until) return { result: { status: 'limited', until } as const };
+        const pause = await pacingGate(trx, input.userId, now, limits);
+        if (pause) return { result: { status: 'limited', ...pause } as const };
 
         // The item row lock serialises every vote on one item: it is what keeps one vote per player
         // (the partitioned ledger cannot carry that unique key) and lets only one vote resolve the item.

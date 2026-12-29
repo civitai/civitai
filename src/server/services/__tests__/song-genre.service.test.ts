@@ -38,7 +38,7 @@ describe('getSongGenreTagIds', () => {
       { id: 31, name: 'r&b', type: 'UserGenerated', nsfwLevel: 1 },
     ]);
 
-    const ids = await getSongGenreTagIds({ features: { music: true } });
+    const ids = await getSongGenreTagIds();
 
     expect(ids).toEqual({ Pop: 11, Synthwave: 29, 'R&B': 31 });
     // Only the names the cache did not hold go to the db.
@@ -48,17 +48,7 @@ describe('getSongGenreTagIds', () => {
   });
 
   it('leaves out a genre whose tag does not exist yet', async () => {
-    const ids = await getSongGenreTagIds({ features: { music: true } });
+    const ids = await getSongGenreTagIds();
     expect(ids).toEqual({});
-  });
-
-  it('returns nothing and reads nothing with the music flag off', async () => {
-    cached.tags.set('pop', { id: 11, name: 'pop' });
-
-    const ids = await getSongGenreTagIds({ features: { music: false } });
-
-    expect(ids).toEqual({});
-    expect(tagCacheByName.fetch).not.toHaveBeenCalled();
-    expect(findMany).not.toHaveBeenCalled();
   });
 });

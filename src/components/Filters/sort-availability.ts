@@ -50,6 +50,8 @@ export function isSortAvailable(
   // Before the moderator pass below: the flag and the feed decide this for everyone.
   if (value === ImageSort.Hot && resolvedSortTypes.includes(type))
     return !!hotSort && !withoutHot && !refusedHot && hotSortTypes.includes(type);
+  // The feed ranks plays for songs alone.
+  if (value === ImageSort.MostPlayed && resolvedSortTypes.includes(type)) return type === 'music';
   if (ignoreNsfwLevel || isModerator) return true;
   if (!canViewNsfw && (value === 'Newest' || value === 'Oldest')) return false;
   if (newestNeedsNsfwTypes.includes(type) && !showNsfw && value === 'Newest') return false;
@@ -99,6 +101,7 @@ export function withheldSortReason(
     return availability.hotSort
       ? `${value} isn't available on this feed yet.`
       : `${value} isn't available here.`;
+  if (value === ImageSort.MostPlayed) return `${value} is only for songs.`;
   if (availability.canViewNsfw) return `${value} needs mature content turned on.`;
   // Not "on this site": a restricted region also lacks canViewNsfw on every domain.
   return `${value} isn't available here.`;

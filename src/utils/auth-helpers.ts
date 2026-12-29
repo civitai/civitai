@@ -5,6 +5,7 @@
 
 import { deleteFlowDrafts } from '@civitai/shared/training-flow-draft';
 import { safeInternalPath } from '~/utils/url-helpers';
+import { clearBuzzBalance } from '~/components/Buzz/buzz-balance-reuse';
 
 /** Same-origin POPUP login entry — the main server redirects to the hub, landing on /login/popup-done. */
 function loginPopupUrl(callbackUrl: string, reason?: string): string {
@@ -109,5 +110,7 @@ export async function handleSignOut(options: { callbackUrl?: string } = {}) {
   url.searchParams.set('callbackUrl', callbackUrl);
   // The embedded Training Studio autosaves an in-progress dataset per user on this origin.
   await deleteFlowDrafts();
+  // The last Buzz balance is stored per user for reuse across loads (`buzzBalanceReuse`).
+  clearBuzzBalance();
   window.location.href = url.toString();
 }

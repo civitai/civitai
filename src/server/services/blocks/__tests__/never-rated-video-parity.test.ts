@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ecosystems } from '~/shared/constants/basemodel.constants';
+import { legacyEcosystemKeys } from '@civitai/shared/basemodel2';
 import { isNeverRatedVideoStep } from '~/shared/orchestrator/workflow-data';
 import { isBlockNeverRatedVideoStep } from '~/server/services/blocks/workflow.service';
 
@@ -17,8 +17,9 @@ import { isBlockNeverRatedVideoStep } from '~/server/services/blocks/workflow.se
  * This map is the hand-written link between the two. Both lists stay private, so the
  * test reads them only through the exported predicates.
  *
- * GAP: the site's set is not exported, so it is probed over every key in `ecosystems`.
- * A never-rated name added to the site that is NOT an `ecosystems` key is not caught.
+ * GAP: the site's set is not exported, so it is probed over every old ecosystem key
+ * (`legacyEcosystemKeys`). A never-rated name added to the site
+ * that is none of those is not caught.
  */
 const NEVER_RATED_ECOSYSTEM_TO_ENGINE: Readonly<Record<string, string>> = {
   GeminiOmni: 'gemini-omni',
@@ -36,10 +37,7 @@ function siteSaysNeverRated(ecosystem: string): boolean {
 
 describe('never-rated video engines: the site ecosystems and the App Blocks engines agree', () => {
   it('the map names exactly the ecosystems the site treats as never-rated', () => {
-    const siteNeverRated = ecosystems
-      .map((e) => e.key)
-      .filter(siteSaysNeverRated)
-      .sort();
+    const siteNeverRated = legacyEcosystemKeys.filter(siteSaysNeverRated).sort();
     expect(siteNeverRated).toEqual(Object.keys(NEVER_RATED_ECOSYSTEM_TO_ENGINE).sort());
   });
 

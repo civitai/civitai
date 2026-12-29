@@ -271,8 +271,16 @@ jobs:
             # apps.yml failing to dispatch fails the step, as it always did. A branch cut before
             # one of the others existed has no such workflow, and the dispatch answers 422: that
             # must not fail the job after the rest were dispatched.
+            # It takes `pr` to post `full-ci / apps`; dropped only for a branch whose apps.yml
+            # predates the input (as for Lint above), and that run posts no status.
             if [ "$wf" = apps.yml ]; then
-              gh workflow run "$wf" -R "$REPO" --ref "$HEAD_REF"
+              if ! err=$(gh workflow run "$wf" -R "$REPO" --ref "$HEAD_REF" -f pr="$PR" 2>&1 >/dev/null); then
+                if ! grep -q 'Unexpected inputs provided' <<< "$err"; then
+                  echo "$err" >&2
+                  exit 1
+                fi
+                gh workflow run "$wf" -R "$REPO" --ref "$HEAD_REF"
+              fi
             else
               gh workflow run "$wf" -R "$REPO" --ref "$HEAD_REF" \
                 || echo "$wf not on this branch; rebase to get it"

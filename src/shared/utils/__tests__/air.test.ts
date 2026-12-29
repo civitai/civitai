@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   getAirModelLink,
+  getAirSegment,
   getCivitaiAirModelLink,
   rawAirResourceId,
   versionIdFromAir,
@@ -94,5 +95,26 @@ describe('versionIdFromAir', () => {
 
   it('rejects something that is not an AIR', () => {
     expect(versionIdFromAir('not-an-air')).toBeUndefined();
+  });
+});
+
+describe('getAirSegment', () => {
+  // The segment is public (API, generation metadata, prompt-analysis guides).
+  it("is the base model's AIR, which a family can share", () => {
+    expect(getAirSegment('Pony')).toBe('sdxl');
+    expect(getAirSegment('Upscaler')).toBe('other');
+  });
+
+  it('reads an older ecosystem key through the base model it names', () => {
+    expect(getAirSegment('Flux2Klein_9B')).toBe(getAirSegment('Flux.2 Klein 9B'));
+  });
+
+  // `LTXV` is also the surface key, which resolves to a later build.
+  it('reads a base model key as itself before as a surface key', () => {
+    expect(getAirSegment('LTXV')).toBe('ltxv');
+  });
+
+  it('answers nothing for a value naming no base model', () => {
+    expect(getAirSegment('nosuchmodel')).toBeUndefined();
   });
 });

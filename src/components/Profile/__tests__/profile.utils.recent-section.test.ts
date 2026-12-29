@@ -99,7 +99,6 @@ describe('shouldDisplayUserNullState with the Music section', () => {
       shouldDisplayUserNullState({
         overview: overview({ audioCount: 2 }),
         userWithProfile: onlyMusic,
-        withMusicSection: true,
       })
     ).toBe(false);
   });
@@ -108,16 +107,6 @@ describe('shouldDisplayUserNullState with the Music section', () => {
     expect(
       shouldDisplayUserNullState({
         overview: overview({}),
-        userWithProfile: onlyMusic,
-        withMusicSection: true,
-      })
-    ).toBe(true);
-  });
-
-  it('ignores the Music section for a viewer without the music flag, who cannot see it', () => {
-    expect(
-      shouldDisplayUserNullState({
-        overview: overview({ audioCount: 2 }),
         userWithProfile: onlyMusic,
       })
     ).toBe(true);

@@ -788,7 +788,10 @@ export function filterPreferences<
         .map((x) => x.id);
       const tags = value.filter((tag) => {
         if (!canViewNsfw && hasNsfwWords(tag.name)) return false;
-        if (hiddenTags.get(tag.id)) {
+        // A tag whose `Parent` the viewer hid goes with it — the rule `getTags` applies to
+        // `excludedTagIds` on the server, which viewer-independent listings
+        // (`tag.getCategories`) leave to the client by sending `parentIds`.
+        if (hiddenTags.get(tag.id) || tag.parentIds?.some((id) => hiddenTags.get(id))) {
           hidden.tags++;
           return false;
         }
@@ -1032,6 +1035,8 @@ type BaseTag = {
   id: number;
   nsfwLevel?: number;
   name?: string | null;
+  /** `Parent` tags (TagsOnTags); hiding one hides this tag too. */
+  parentIds?: number[];
 };
 
 type BaseTool = {

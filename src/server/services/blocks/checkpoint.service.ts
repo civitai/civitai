@@ -2,8 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { dbRead } from '~/server/db/client';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { BlockRegistry } from '~/server/services/block-registry.service';
-import { getBaseModelsByGroup } from '~/shared/constants/basemodel.constants';
-import { getBaseModelSetType } from '~/shared/constants/generation.constants';
+import { getSurfaceBaseModels, getSurfaceKeyFor } from '@civitai/shared/basemodel2';
 
 /**
  * The shape we want both the publisher install path and the viewer override
@@ -37,9 +36,9 @@ export interface ValidatedCheckpoint {
  *      checkpoint being unpublished between selection and use)
  *
  * `forBaseModel` is the bound model's baseModel string (e.g. 'Flux.1 D' for
- * a Flux LoRA). The ecosystem match collapses both sides through
- * `getBaseModelSetType` so 'Flux.1 D' and 'Flux.1 S' are treated as same
- * family — matching the platform-wide grouping.
+ * a Flux LoRA). Both sides must sit on the same surface, so 'Flux.1 D' and
+ * 'Flux.1 S' are interchangeable; an unknown base model on either side is
+ * refused.
  */
 export async function validateBlockCheckpoint(opts: {
   checkpointVersionId: number;
@@ -81,12 +80,8 @@ export async function validateBlockCheckpoint(opts: {
       cause: { reason: 'not-a-checkpoint' satisfies CheckpointValidationReason },
     });
   }
-  // Group-level comparison rather than exact baseModel string match — within
-  // a family (e.g. Flux1) different baseModel strings like 'Flux.1 D' and
-  // 'Flux.1 S' need to be interoperable.
-  const targetFamily = getBaseModelSetType(forBaseModel);
-  const checkpointFamily = getBaseModelSetType(version.baseModel);
-  if (targetFamily !== checkpointFamily) {
+  const targetSurface = getSurfaceKeyFor(forBaseModel);
+  if (!targetSurface || targetSurface !== getSurfaceKeyFor(version.baseModel)) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message:
@@ -130,14 +125,14 @@ export async function getRepresentativeBaseModel(modelId: number): Promise<strin
 const POPULAR_CHECKPOINT_TTL_SECONDS = 60 * 60; // 1h
 
 /**
- * Resolve the most-popular Checkpoint Model in the given ecosystem family.
+ * Resolve the most-popular Checkpoint Model on the base model's surface.
  * Used as the platform-wide fallback when neither the viewer nor publisher
  * has configured a checkpoint for a LoRA install — so a fresh demo install
  * Just Works without manual configuration.
  *
  * "Most popular" = highest `ModelMetric.thumbsUpCount` among published
- * Checkpoint models that have at least one Published version in the
- * ecosystem. Picks the latest Published version of that Model as the
+ * Checkpoint models that have at least one Published version in that
+ * surface's base models. Picks the latest Published version of that Model as the
  * actual anchor.
  *
  * Cached in Redis for 1h. The result is small (one JSON object), and
@@ -145,17 +140,17 @@ const POPULAR_CHECKPOINT_TTL_SECONDS = 60 * 60; // 1h
  * query on every block submit isn't worth it. Cache invalidation is
  * passive: a hot top-Checkpoint will refresh in ≤1h.
  *
- * Returns `null` only when the ecosystem has no Published Checkpoints —
- * the caller surfaces that as BAD_REQUEST.
+ * Returns `null` when the base model is unknown or its surface has no
+ * Published Checkpoints — the caller surfaces that as BAD_REQUEST.
  */
 export async function getPopularCheckpointForEcosystem(
   baseModel: string
 ): Promise<ValidatedCheckpoint | null> {
-  const ecosystemKey = getBaseModelSetType(baseModel);
-  const baseModelsInFamily = getBaseModelsByGroup(ecosystemKey);
+  const surfaceKey = getSurfaceKeyFor(baseModel);
+  const baseModelsInFamily = surfaceKey ? getSurfaceBaseModels(surfaceKey) : [];
   if (baseModelsInFamily.length === 0) return null;
 
-  const cacheKey: `${typeof REDIS_KEYS.BLOCKS.POPULAR_CHECKPOINT}:${string}` = `${REDIS_KEYS.BLOCKS.POPULAR_CHECKPOINT}:${ecosystemKey}`;
+  const cacheKey: `${typeof REDIS_KEYS.BLOCKS.POPULAR_CHECKPOINT}:${string}` = `${REDIS_KEYS.BLOCKS.POPULAR_CHECKPOINT}:${surfaceKey}`;
   try {
     const cached = await redis.get(cacheKey);
     if (cached) {

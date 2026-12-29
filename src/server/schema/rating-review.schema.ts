@@ -23,8 +23,7 @@ export const getMyRatingReviewSchema = z.object({
 export const ratingDisputeFeature = (entityType: RatingReviewEntityType) =>
   entityType === 'Article' ? ('articleRatingDispute' as const) : ('ratingDispute' as const);
 
-// A song is also behind the music flag.
 export const ratingDisputeEnabled = (
-  features: Partial<Record<ReturnType<typeof ratingDisputeFeature> | 'music', boolean>>,
+  features: Partial<Record<ReturnType<typeof ratingDisputeFeature>, boolean>>,
   entityType: RatingReviewEntityType
-) => !!features[ratingDisputeFeature(entityType)] && (entityType !== 'Song' || !!features.music);
+) => !!features[ratingDisputeFeature(entityType)];

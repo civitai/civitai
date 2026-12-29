@@ -48,21 +48,28 @@ type assocServeKey struct{}
 // serve slot is taken, the request is proxied to the Node app as it came. On, it runs the gates every
 // public tRPC route runs and then computeAssociated, the compute the shadow compares, with the
 // signed-in gate: a request with a session is the `model-associated-signed-in` hand-back unless
-// ServeAssociatedSignedIn (FEED_GO_SERVE_ASSOCIATED_SIGNED_IN) is on too.
+// ServeAssociatedSignedIn (FEED_GO_SERVE_ASSOCIATED_SIGNED_IN) is on too. A call of a tRPC batch
+// (trpc_batch.go) runs the same route (associatedServeRoute), so the same switches and gate.
 func (s *Server) ServeAssociatedHTTP(w http.ResponseWriter, r *http.Request) {
-	var off error
-	if !s.ServeAssociated {
-		off = errAssociatedOff
-	}
+	s.serveProcedure(w, r, ProcedureAssociated)
+}
+
+// associatedServeRoute is the public route's procedureRoute (batchRoutes): the switch's fallback when
+// off, and the compute (computeAssociated, or a test's override) marked as the public route's
+// (assocServeKey), so the signed-in gate applies to it, unbatched or in a batch alike.
+func (s *Server) associatedServeRoute() procedureRoute {
 	compute := s.computeAssociated
 	if s.computeAssociatedFn != nil {
 		compute = s.computeAssociatedFn
 	}
-	fn := func(ctx context.Context, r *http.Request) (*computed, error) {
+	rt := procedureRoute{endpoint: EndpointAssociated, fn: func(ctx context.Context, r *http.Request) (*computed, error) {
 		ctx = context.WithValue(ctx, assocServeKey{}, true)
 		return compute(ctx, r.WithContext(ctx))
+	}}
+	if !s.ServeAssociated {
+		rt.off = errAssociatedOff
 	}
-	s.serve(w, r, EndpointAssociated, ProcedureAssociated, off, fn)
+	return rt
 }
 
 // ShadowAssociatedHandler is the internal compare endpoint for the tRPC procedure
@@ -163,8 +170,7 @@ func (s *Server) prepareAssociated(ctx context.Context, r *http.Request) (modelf
 		Wildcards:  s.wildcardsFlag(r.Host, user),
 	}
 	if authorized {
-		req.Viewer = &modelfeed.Viewer{ID: user.ID, Username: user.Username, IsModerator: isModerator,
-			CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
+		req.Viewer = &modelfeed.Viewer{ID: user.ID, Username: user.Username, IsModerator: isModerator}
 	}
 	return req, user == nil, nil
 }

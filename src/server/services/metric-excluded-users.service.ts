@@ -6,7 +6,8 @@ import { logToAxiom } from '~/server/logging/client';
 
 /**
  * Users suppressed from metrics by the reaction-abuse detector
- * (`/api/admin/reaction-abuse`). Every ClickHouse path that produces a metric total
+ * (`/api/admin/reaction-abuse`) or the signup burst rule; both write through
+ * `metric-exclusion.service.ts`. Every ClickHouse path that produces a metric total
  * filters them, as of #4584 so does the event-engine's Redis cache, and the reaction
  * sums in `src/server/metrics/*.metrics.ts` read this list through
  * `getMetricExcludedUserIdsOrThrow`.

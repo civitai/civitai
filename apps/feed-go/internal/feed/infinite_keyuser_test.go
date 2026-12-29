@@ -13,8 +13,8 @@ import (
 // can equal, so every bind of it is one the request made for that user.
 const keyUserID = 4242
 
-// keyUser is InfiniteRequest.KeyUser for keyUserID with the `music` flag on.
-func keyUser() *Viewer { return &Viewer{ID: keyUserID, CanSeeSongs: true} }
+// keyUser is InfiniteRequest.KeyUser for keyUserID.
+func keyUser() *Viewer { return &Viewer{ID: keyUserID} }
 
 // countArg is how many of args are the int v.
 func countArg(args []any, v int) int {
@@ -34,7 +34,6 @@ func countArg(args []any, v int) int {
 //   - the reaction clause binds the user (`userId && reactions?.length`, `ir."userId" = ${userId}`), and
 //     nothing else does: the owner carve-outs (blockedMediaListConditions, the minor, POI, availability
 //     and restricted terms) bind no owner, so the user's id is bound exactly once;
-//   - songsHiddenSql reads canSeeSongs(user, isModerator): the user's flag is on, so no audio clause;
 //   - the hydrate reads the user's reactions and tag votes (`userId`), and Model3D visibility as no owner.
 //
 // The control is the same request as a session of the same user, whose owner terms bind the id too.
@@ -57,9 +56,6 @@ func TestServeInfiniteKeyUserReactions(t *testing.T) {
 	}
 	if got := countArg(f.sqlArgs[0], keyUserID); got != 1 {
 		t.Fatalf("key user: the user is bound %d times, want 1 (the reaction clause only): %v", got, f.sqlArgs[0])
-	}
-	if strings.Contains(f.sql[0], `i."type" != 'audio'`) {
-		t.Fatalf("key user with the music flag: an audio clause: %s", f.sql[0])
 	}
 	if f.hydrator.req.ViewerID != keyUserID {
 		t.Fatalf("key user: hydrate viewer %d, want %d (reactions and tag votes are the user's)", f.hydrator.req.ViewerID, keyUserID)

@@ -9,11 +9,15 @@ import {
 import type { DB } from '@civitai/db-schema/kysely';
 import { resolveAccessToken } from '@civitai/db-queries/access-token';
 import { decisionAtSql } from './case-decide';
+import { lockCase, moveCase } from './case-state';
 import { casesDb, type CasesDb } from './cases.db';
 import { publicDefinition } from './definitions';
 import { IntakeRefusedError, submitterRole } from './intake';
 import { checkIntakeValues, submittedUrls, targetsFromUrls } from './intake-values';
 import { createIntakeRateLimit } from './intake-rate-limit';
+
+/** Every step reads and lists the items, so one case can't grow without end. */
+const MAX_CASE_ITEMS = 500;
 
 export type CasePartyDeps = {
   db: CasesDb;
@@ -140,12 +144,7 @@ export async function casePartyAction(input: CasePartyActionInput, deps: CasePar
   return deps.db.transaction().execute(async (tx) => {
     // Locked, so a moderator's move and this action can't interleave: the state checked is the state
     // the action is recorded against.
-    const current = await tx
-      .selectFrom('case_record')
-      .select(['state', 'decision'])
-      .where('id', '=', party.caseId)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
+    const current = await lockCase(tx, party.public_ref);
     const seen = await tx
       .selectFrom('case_event')
       .select('type')
@@ -166,6 +165,13 @@ export async function casePartyAction(input: CasePartyActionInput, deps: CasePar
       ).map((t) => t.url)
     );
     const fresh = added.filter((t) => !existing.has(t.url));
+    if (fresh.length && existing.size + fresh.length > MAX_CASE_ITEMS)
+      throw Object.assign(
+        new Error(
+          `You can't add items that take a case past ${MAX_CASE_ITEMS}. To send more, email ${def.mailbox} with your case number.`
+        ),
+        { status: 409, public: true }
+      );
     for (const t of fresh)
       await tx
         .insertInto('case_target')
@@ -197,24 +203,7 @@ export async function casePartyAction(input: CasePartyActionInput, deps: CasePar
         }),
       })
       .execute();
-    if (action.moveTo) {
-      // case-tick stops the clocks of a case once decided_at is set. While a moderator's decision is
-      // set it owns decided_at, and a party action leaves it alone.
-      const terminal = isTerminalState(def, action.moveTo);
-      const reopened = !terminal && isTerminalState(def, current.state);
-      const decidedAt = current.decision
-        ? {}
-        : terminal
-        ? { decided_at: at.toISOString() }
-        : reopened
-        ? { decided_at: null }
-        : {};
-      await tx
-        .updateTable('case_record')
-        .set({ state: action.moveTo, updated_at: sql`now()`, ...decidedAt })
-        .where('id', '=', party.caseId)
-        .execute();
-    }
+    if (action.moveTo) await moveCase(tx, current, { state: action.moveTo }, { actorId: null, at });
     return { recorded: action.records, state: action.moveTo ?? current.state };
   });
 }

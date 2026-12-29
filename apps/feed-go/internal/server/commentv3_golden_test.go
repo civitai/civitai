@@ -53,7 +53,6 @@ type commentRouteCase struct {
 	Viewer struct {
 		ID int `json:"id"`
 	} `json:"viewer"`
-	Music bool `json:"music"`
 	// EntityOwner is a post case's Post.userId in the post database (null: no such post).
 	EntityOwner *int                 `json:"entityOwner"`
 	Error       string               `json:"error"`
@@ -264,8 +263,8 @@ func (d *commentRouteDB) route() testkit.Route {
 	}}
 }
 
-// commentRouteServer is a server with the route on over the case's replica rows and cache entries, the
-// viewer's music flag as the case reads it, and the masking filter off or on (empty rows: the shipped
+// commentRouteServer is a server with the route on over the case's replica rows and cache entries, and the
+// masking filter off or on (empty rows: the shipped
 // lists, which leave the seed's text clean).
 func commentRouteServer(t *testing.T, reg *prometheus.Registry, g commentRouteGolden, c commentRouteCase) (*Server, *testkit.Redis, *proxyRecorder, *commentRouteDB) {
 	t.Helper()
@@ -309,7 +308,6 @@ func commentRouteServer(t *testing.T, reg *prometheus.Registry, g commentRouteGo
 			ServePost:      true,
 			ServeArticle:   true,
 		},
-		Music: &stubUserFlag{on: c.Music},
 		CommentProfanity: &profanity.Checker{Data: data, Redis: searchRows{
 			profanity.KeyPrefix + profanity.TypeBenign:  `{"type":"ProfanityBenignWord","data":[]}`,
 			profanity.KeyPrefix + profanity.TypeBlocked: `{"type":"ProfanityWord","data":[]}`,

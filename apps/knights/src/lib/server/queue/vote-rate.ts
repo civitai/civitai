@@ -19,22 +19,26 @@ export async function paceLimits(
 /** The day window counts the UTC day, the one the gold cap resets on, so a trip ends at the next UTC midnight. */
 export const DAY_WINDOW_SECONDS = 86400;
 
+const MINUTE_MS = 60_000;
+/** The old game's fixed pauses: a vote over a window's limit is refused and stops voting for this long. */
+const PAUSE_MS: Record<number, number> = { 60: 10 * MINUTE_MS, 3600: 60 * MINUTE_MS };
+export const pauseMsOf = (windowSeconds: number) => PAUSE_MS[windowSeconds] ?? windowSeconds * 1000;
+
 /**
- * Where the count for a window starts at `now` (`inclusive` says whether a vote at `since` counts) and when a trip ends,
- * given the vote that filled the window. `day` is set for the calendar-aligned day window: the UTC day it counts. The
- * ledger and the vote gate both take the day rule from here.
+ * Where the count for a window starts at `now` (`inclusive` says whether a vote at `since` counts) and when a pause a vote
+ * trips at `now` ends. `day` is set for the calendar-aligned day window: the UTC day it counts. The ledger and the vote
+ * gate both take their rule from here.
  */
 export function windowSpan(windowSeconds: number, now: Date) {
   if (windowSeconds === DAY_WINDOW_SECONDS) {
     const day = utcDay(now);
-    const end = nextDayStart(day);
-    return { day, since: dayStart(day), inclusive: true, endOf: (_filling: Date) => end };
+    return { day, since: dayStart(day), inclusive: true, until: nextDayStart(day) };
   }
   return {
     day: null,
     since: new Date(now.getTime() - windowSeconds * 1000),
     inclusive: false,
-    endOf: (filling: Date) => new Date(filling.getTime() + windowSeconds * 1000),
+    until: new Date(now.getTime() + pauseMsOf(windowSeconds)),
   };
 }
 
@@ -45,27 +49,23 @@ export const VOTE_LIMITS: readonly VoteLimit[] = [
   { windowSeconds: 86400, max: NEW_ORDER_VOTE_LIMIT_DEFAULTS.perDay },
 ];
 
-/** When the player may vote again, or null if they may now. Derived from the vote ledger, so it needs no state and survives a restart. */
-export async function voteLockUntil(
-  db: Kysely<DB> | Transaction<DB>,
-  playerId: number,
-  now: Date,
-  limits: readonly VoteLimit[]
-): Promise<Date | null> {
-  return (await voteLock(db, playerId, now, limits))?.until ?? null;
-}
+/** When a pause ends and the window that set it (null when unknown). */
+export type Pause = { until: Date; windowSeconds: number | null };
 
-/** The ledger's pause: when it ends and the window whose end is the latest. */
-export async function voteLock(
+/**
+ * The pause a vote at `now` would trip, or null if it fits every window. A full window alone pauses nobody: only a vote
+ * over it does. When it goes over several, the first in `limits` (the shortest) sets the pause, as in the vote gate.
+ */
+export async function overLimit(
   db: Kysely<DB> | Transaction<DB>,
   playerId: number,
   now: Date,
   limits: readonly VoteLimit[]
-): Promise<{ until: Date; windowSeconds: number } | null> {
-  const ends = await Promise.all(
+): Promise<Pause | null> {
+  const pauses = await Promise.all(
     limits.map(async ({ windowSeconds, max }) => {
-      const { since, inclusive, endOf } = windowSpan(windowSeconds, now);
-      const filling = await db
+      const { since, inclusive, until } = windowSpan(windowSeconds, now);
+      const full = await db
         .selectFrom('KnightsVote')
         .select('createdAt')
         .where('playerId', '=', playerId)
@@ -74,11 +74,8 @@ export async function voteLock(
         .offset(max - 1)
         .limit(1)
         .executeTakeFirst();
-      return filling ? { until: endOf(filling.createdAt), windowSeconds } : null;
+      return full ? { until, windowSeconds } : null;
     })
   );
-  return ends.reduce<{ until: Date; windowSeconds: number } | null>(
-    (latest, end) => (end && (!latest || end.until > latest.until) ? end : latest),
-    null
-  );
+  return pauses.find((pause) => pause !== null) ?? null;
 }

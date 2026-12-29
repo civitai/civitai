@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import * as z from 'zod';
-import { baseModelRecords } from '~/shared/constants/basemodel.constants';
+import { isKnownBaseModel } from '@civitai/shared/basemodel2';
 import { nonCommercialBaseModels, sameLicenseBaseModels } from '~/server/common/constants';
 import { dbRead } from '~/server/db/client';
 import {
@@ -33,11 +33,10 @@ import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
  * The response is read back from the queue; what `landed` proves is in `queueModelsReindex`.
  */
 
-const knownBaseModels = new Set(baseModelRecords.map((r) => r.name));
 export const routeSchema = queueModelsReindexSchema.extend({
   baseModel: z
     .string()
-    .refine((name) => knownBaseModels.has(name), 'not a base model')
+    .refine((name) => isKnownBaseModel(name), 'not a base model')
     .optional(),
 });
 

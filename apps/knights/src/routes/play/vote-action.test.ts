@@ -18,7 +18,10 @@ vi.mock('$lib/server/skip-runtime', async () => ({
 }));
 vi.mock('$lib/server/db', () => ({ db: {}, dbRead: {} }));
 const guard = vi.hoisted(() => vi.fn());
-vi.mock('$lib/server/vote-limits/runtime', () => ({ voteGate: { guard }, pauseFor: vi.fn() }));
+vi.mock('$lib/server/vote-limits/runtime', () => ({
+  voteGate: { guard },
+  pauseFor: vi.fn(),
+}));
 vi.mock('$lib/server/image-url', () => ({ imageUrl: (key: string) => key }));
 const liveLimits = vi.hoisted(() => Promise.resolve([{ windowSeconds: 60, max: 2 }]));
 vi.mock('$lib/server/queue/runtime', () => ({
@@ -64,7 +67,8 @@ const refusedRows = () =>
   }));
 
 const queueItem = (id: number) => sealItem('secret', 7, { kind: 'queue', id });
-const hiddenItem = (id: number) => sealItem('secret', 7, { kind: 'hidden', id });
+const SERVED_AT = new Date('2026-12-15T12:00:00Z');
+const hiddenItem = (id: number) => sealItem('secret', 7, { kind: 'hidden', id }, SERVED_AT);
 
 const submit = (fields: Record<string, string>, user: Record<string, unknown> = {}) => {
   const body = new FormData();
@@ -174,6 +178,25 @@ describe('vote action', () => {
     });
   });
 
+  it.each([
+    [60, /take a moment with each image/i],
+    [3600, /the hourly vote limit/],
+    [86400, /the daily vote limit/],
+  ])(
+    'says why a vote the ledger refuses is paused (%is window)',
+    async (windowSeconds, message) => {
+      castVote.mockResolvedValue({
+        status: 'limited',
+        until: new Date('2026-12-15T12:00:30Z'),
+        windowSeconds,
+      });
+      expect(await submit({ item: queueItem(3), answer: '4' })).toMatchObject({
+        status: 429,
+        data: { message: expect.stringMatching(message) },
+      });
+    }
+  );
+
   it('passes the moderator flag so moderators are not paced', async () => {
     castVote.mockResolvedValue({ status: 'recorded' });
     await submit({ item: queueItem(3), answer: '4' }, { isModerator: true });
@@ -218,7 +241,7 @@ describe('vote action', () => {
     expect(asCheck).toEqual({ success: true });
     expect(answerHiddenCheck).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ userId: 7, referenceId: 5, answer: '8' }),
+      expect.objectContaining({ userId: 7, referenceId: 5, answer: '8', servedAt: SERVED_AT }),
       expect.anything()
     );
     expect(castVote).toHaveBeenCalledTimes(1);

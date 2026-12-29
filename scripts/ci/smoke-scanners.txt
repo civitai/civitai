@@ -108,6 +108,8 @@ src/components/AutocompleteSearch/__tests__/autocomplete-query.test.ts
 src/components/BrowsingLevel/__tests__/resolve-browsing-level.test.ts
 src/components/BrowsingMode/__tests__/browsingModeMenuGate.test.ts
 src/components/Buzz/CryptoDeposit/__tests__/reconcile-mutation-outlives-the-empty-state.test.ts
+src/components/Buzz/__tests__/buzz-balance-readers.test.ts
+src/components/Buzz/__tests__/payment-redirects.test.ts
 src/components/Cards/__tests__/access-chip-stays-hit-testable.test.ts
 src/components/CategoryTags/__tests__/CategoryTags.test.ts
 src/components/Chat/__tests__/chat-tokens.test.ts
@@ -394,4 +396,5 @@ src/utils/__tests__/application-error-fire-and-forget.test.ts
 src/utils/__tests__/buzz-transaction-label.test.ts
 src/utils/__tests__/is-viewer.test.ts
 src/utils/__tests__/resolve-caller-seam.test.ts
+src/utils/__tests__/shared-edge-cache.test.ts
 src/utils/__tests__/trpc-batching.test.ts

@@ -136,7 +136,7 @@ const create = async (fields: Record<string, unknown> = {}) =>
 const enable = (card: { id: number; updatedAt: Date }) =>
   enableSpotlightCard({ id: card.id, updatedAt: card.updatedAt }, { csamReview: false }, { db });
 const shown = async (surface: 'Models' | 'Music' = 'Models') =>
-  (await getSpotlightCards({ surface, music: true }, db)).map((card) => card.title);
+  (await getSpotlightCards({ surface }, db)).map((card) => card.title);
 
 beforeEach(async () => {
   installFakeCacheRedis();
@@ -164,7 +164,7 @@ describe('putting a card live', () => {
 
     expect(live).toMatchObject({ live: true, heroPosition: 1 });
     await vi.waitFor(async () => expect(await shown()).toEqual(['Launch week']));
-    const [item] = await getSpotlightCards({ surface: 'Models', music: true }, db);
+    const [item] = await getSpotlightCards({ surface: 'Models' }, db);
     expect(item).toMatchObject({
       href: null,
       buttons: [{ label: 'Open', href: '/models/1' }],
@@ -182,7 +182,7 @@ describe('putting a card live', () => {
     const card = await create({ buttons });
     await enable(card);
 
-    const [item] = await getSpotlightCards({ surface: 'Models', music: true }, db);
+    const [item] = await getSpotlightCards({ surface: 'Models' }, db);
     expect(item.buttons).toEqual(buttons);
     expect(() => input({ buttons: [{ label: 'x', href: '/', variant: 'subtle' }] })).toThrow();
     expect(() => input({ buttons: [{ label: 'x', href: '/', color: 'black' }] })).toThrow();
@@ -196,10 +196,7 @@ describe('putting a card live', () => {
     await vi.waitFor(async () => expect(await shown()).toHaveLength(2));
     const colours = async () =>
       Object.fromEntries(
-        (await getSpotlightCards({ surface: 'Models', music: true }, db)).map((c) => [
-          c.title,
-          c.color,
-        ])
+        (await getSpotlightCards({ surface: 'Models' }, db)).map((c) => [c.title, c.color])
       );
     expect(await colours()).toEqual({ Plain: 'indigo', Teal: 'teal' });
 
@@ -211,7 +208,7 @@ describe('putting a card live', () => {
     const live = await enable(await create());
     await sql(`UPDATE "LandingSpotlightCard" SET color = 'chartreuse' WHERE id = ${live.id}`);
 
-    const [item] = await getSpotlightCards({ surface: 'Models', music: true }, db);
+    const [item] = await getSpotlightCards({ surface: 'Models' }, db);
     expect(item).toMatchObject({ id: live.id, color: 'indigo' });
   });
 
@@ -279,7 +276,7 @@ describe('putting a card live', () => {
       live: false,
       skipReason: 'cover hidden or not rated PG',
     });
-    expect(await getSpotlightCards({ surface: 'Models', music: true }, db)).toEqual([]);
+    expect(await getSpotlightCards({ surface: 'Models' }, db)).toEqual([]);
   });
 
   it('withholds a report-listed cover from a moderator without the CSAM grant', async () => {
@@ -298,13 +295,7 @@ describe('putting a card live', () => {
     const live = await enable(await create());
     await sql(`UPDATE "LandingSpotlightCard" SET href = '//evil.example' WHERE id = ${live.id}`);
 
-    expect(await getSpotlightCards({ surface: 'Models', music: true }, db)).toEqual([]);
-  });
-
-  it('shows no Music cards to a viewer without the music flag', async () => {
-    await enable(await create({ surface: 'Music', title: 'Song' }));
-    await vi.waitFor(async () => expect(await shown('Music')).toEqual(['Song']));
-    expect(await getSpotlightCards({ surface: 'Music', music: false }, db)).toEqual([]);
+    expect(await getSpotlightCards({ surface: 'Models' }, db)).toEqual([]);
   });
 
   it('shows at most 7 live cards, in position order', async () => {
@@ -405,7 +396,7 @@ describe('the song of a Music card', () => {
     const song = await seedSong();
     const card = await enable(await create({ surface: 'Music', songId: song.id }));
     expect(card.songId).toBe(song.id);
-    expect(await getSpotlightCards({ surface: 'Music', music: true }, db)).toMatchObject([
+    expect(await getSpotlightCards({ surface: 'Music' }, db)).toMatchObject([
       { id: card.id, songId: song.id },
     ]);
 
@@ -413,7 +404,7 @@ describe('the song of a Music card', () => {
       await updateSpotlightCard({ id: card.id, songId: null }, AS_MOD, { db })
     );
     expect(cleared.songId).toBeNull();
-    expect(await getSpotlightCards({ surface: 'Music', music: true }, db)).toMatchObject([
+    expect(await getSpotlightCards({ surface: 'Music' }, db)).toMatchObject([
       { id: card.id, songId: null },
     ]);
   });
@@ -498,7 +489,7 @@ describe('a failed read', () => {
       .mockRejectedValue(new Error('db down'));
     try {
       installFakeCacheRedis();
-      expect(await getSpotlightCards({ surface: 'Models', music: true }, db)).toEqual([]);
+      expect(await getSpotlightCards({ surface: 'Models' }, db)).toEqual([]);
     } finally {
       findMany.mockRestore();
     }

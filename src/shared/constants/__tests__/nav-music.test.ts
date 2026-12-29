@@ -21,18 +21,13 @@ const savedWithMusic: NavConfig = { bar: ['home', 'music', 'videos'], more: [], 
 describe('the music nav item', () => {
   it('a layout saved without it still parses and keeps its order, with music beside videos', () => {
     expect(userSettingsSchema.parse({ navigation: savedBefore }).navigation).toEqual(savedBefore);
-    const bar = barKeys({ music: true }, savedBefore);
+    const bar = barKeys({}, savedBefore);
     // The saved items keep their saved order; music lands right after videos.
     expect(bar.filter((key) => savedBefore.bar.includes(key))).toEqual(savedBefore.bar);
     expect(bar[bar.indexOf('videos') + 1]).toBe('music');
   });
 
-  it('shows only with the music flag on', () => {
-    expect(barKeys({ music: true })).toContain('music');
-    expect(barKeys({})).not.toContain('music');
-  });
-
-  it('a layout saved with it still parses, and drops it with the flag off', () => {
+  it('a layout saved with it still parses and keeps it', () => {
     expect(setUserSettingsInput.parse({ navigation: savedWithMusic }).navigation).toEqual(
       savedWithMusic
     );
@@ -40,7 +35,6 @@ describe('the music nav item', () => {
       savedWithMusic
     );
     const bar = barKeys({}, savedWithMusic);
-    expect(bar).not.toContain('music');
-    expect(bar.filter((key) => savedWithMusic.bar.includes(key))).toEqual(['home', 'videos']);
+    expect(bar.filter((key) => savedWithMusic.bar.includes(key))).toEqual(savedWithMusic.bar);
   });
 });

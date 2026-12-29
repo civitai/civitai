@@ -82,8 +82,8 @@ export function BaseLayout({ children }: { children: React.ReactNode }) {
         </ContainerProvider>
       </div>
       {/* The bar is the last row of the column: it pushes the page up instead of covering it. */}
-      <MusicPlayerSlot enabled={showSidebar && !!features?.music} />
-      {features?.music && <RecentlyPlayedTracking />}
+      <MusicPlayerSlot enabled={showSidebar} />
+      <RecentlyPlayedTracking />
     </>
   );
 }

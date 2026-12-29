@@ -112,10 +112,10 @@ const ROWS: Row[] = [
   { id: 104, createdAt: null },
   { id: 109, createdAt: T2 },
   { id: 105, createdAt: T1 },
-  // Filtered out of an anonymous public listing: private, a profile folder, a playlist.
+  // Filtered out of an anonymous public listing: private, a profile folder, unlisted.
   { id: 108, createdAt: T1, read: 'Private' },
   { id: 113, createdAt: T2, mode: 'Folder' },
-  { id: 114, createdAt: T3, type: 'Music' },
+  { id: 114, createdAt: T3, read: 'Unlisted' },
 ];
 
 /**
@@ -222,7 +222,7 @@ describe.skipIf(!databaseUrl)('getAllCollections cursor pages', () => {
   it('resumes from the position of a cursor row the listing filters exclude', async () => {
     // 113 is a T2 profile folder: its position is after 112 within the T2 tie.
     expect((await page(3, 113)).map((r) => r.id)).toEqual([112, 109, 106]);
-    // 114 is a T3 playlist: everything from T3 down with a lower id.
+    // 114 is a T3 unlisted collection: everything from T3 down with a lower id.
     expect((await page(2, 114)).map((r) => r.id)).toEqual([110, 112]);
   });
 

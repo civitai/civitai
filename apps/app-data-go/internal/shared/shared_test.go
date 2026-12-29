@@ -244,6 +244,19 @@ func TestTheLevelsModeFollowsTheAdaptersEnds(t *testing.T) {
 	}
 }
 
+// The board names each `keyedBy` this service serves, and none for one it does not know.
+func TestTheBoardNamesTheKeyedByTheServiceServes(t *testing.T) {
+	for named, want := range map[string]string{"viewer": "viewer", "parent+viewer": "parent+viewer", "author": "author", "someday": ""} {
+		g := newRig()
+		g.viewers.set(hubTok, vschema, snap(600, `{"head":{"seq":600},"mask":1,"keyedBy":"`+named+`"}`, doc("k-own", 601, "OWN")))
+		g.levels.set(lvl("1"), schema, snap(602, `{"head":{"seq":602},"levels":"on","block":"apb_1"}`))
+		b, err := g.read(t, Viewer{Token: hubTok}, 0)
+		if err != nil || shown(b) != "k-own=OWN*" || b.KeyedBy != want {
+			t.Errorf("%s: keyedBy %q, board %s, err %v; want %q", named, b.KeyedBy, shown(b), err, want)
+		}
+	}
+}
+
 // SIGNED-OUT: the level streams of the token's own mask alone, no per-viewer stream, nobody's
 // document is "mine"; and only while every level stream read names the token's app block.
 func TestASignedOutReadIsTheLevelStreamsOfItsMaskForItsBlock(t *testing.T) {

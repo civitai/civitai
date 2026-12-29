@@ -42,7 +42,7 @@ describe('vote gate in-flight cap', () => {
     const held = [await gate.enter(7, at()), await gate.enter(7, at()), await gate.enter(7, at())];
     expect((await gate.enter(8, at())).status).toBe('open');
 
-    if (held[0].status === 'open') await held[0].release();
+    if (held[0].status === 'open') await held[0].release(true);
     expect((await gate.enter(7, at())).status).toBe('open');
   });
 
@@ -87,7 +87,7 @@ describe('vote gate on the cache cluster', () => {
       timeoutMs: 2000,
     });
     const entry = await spied.enter(7, at());
-    if (entry.status === 'open') await entry.release();
+    if (entry.status === 'open') await entry.release(true);
     expect(calls).toHaveLength(2);
     for (const keys of calls) expect(keyHashSlots(keys), keys.join(' ')).toHaveLength(1);
   });
@@ -104,7 +104,6 @@ describe('vote gate windows', () => {
     expect(tripped).toEqual({
       status: 'limited',
       until: new Date(10 * MINUTE),
-      tripped: true,
       windowSeconds: 60,
     });
 
@@ -147,7 +146,6 @@ describe('vote gate windows', () => {
     const hour = setup(limitsOf(1000, 2, 3000));
     for (let i = 0; i < 2; i++) await hour.gate.guard(7, hour.at(), async () => 'ok');
     expect(await hour.gate.guard(7, hour.at(), async () => 'ok')).toMatchObject({
-      tripped: true,
       windowSeconds: 3600,
     });
     hour.clock.now += 30 * MINUTE;
@@ -185,6 +183,50 @@ describe('vote gate windows', () => {
   });
 });
 
+describe('vote gate counts recorded votes only', () => {
+  it('does not count a vote the guarded work did not record', async () => {
+    const { gate, at } = setup(limitsOf(3));
+    for (let i = 0; i < 10; i++) {
+      expect(await gate.guard(7, at(), async () => 'refused', { recorded: () => false })).toBe(
+        'refused'
+      );
+    }
+    for (let i = 0; i < 3; i++) expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
+    expect(await gate.guard(7, at(), async () => 'ok')).toMatchObject({ status: 'limited' });
+  });
+
+  it('leaves a window counter that expired before an unrecorded vote released alone', async () => {
+    const { gate, at, clock, get } = setup(limitsOf(3));
+    const entry = await gate.enter(7, at());
+    clock.now += 61_000;
+    if (entry.status === 'open') await entry.release(false);
+    expect(get('knights:vote-limit:{7}:w60')).toBeUndefined();
+    for (let i = 0; i < 3; i++) expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
+  });
+
+  it('does not count a vote whose work threw', async () => {
+    const { gate, at } = setup(limitsOf(3));
+    for (let i = 0; i < 5; i++) {
+      await expect(
+        gate.guard(7, at(), async () => {
+          throw new Error('boom');
+        })
+      ).rejects.toThrow('boom');
+    }
+    for (let i = 0; i < 3; i++) expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
+  });
+
+  it('does not count the refused vote that trips a cooldown toward the longer windows', async () => {
+    const { gate, at, clock } = setup(limitsOf(3, 4));
+    for (let i = 0; i < 3; i++) await gate.guard(7, at(), async () => 'ok');
+    expect(await gate.guard(7, at(), async () => 'ok')).toMatchObject({ windowSeconds: 60 });
+
+    clock.now += 10 * MINUTE;
+    expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
+    expect(await gate.guard(7, at(), async () => 'ok')).toMatchObject({ windowSeconds: 3600 });
+  });
+});
+
 describe('vote gate day window follows the UTC day', () => {
   const HOUR = 60 * MINUTE;
   const nextMidnight = new Date(24 * HOUR);
@@ -197,7 +239,6 @@ describe('vote gate day window follows the UTC day', () => {
     expect(await gate.guard(7, at(), async () => 'ok')).toEqual({
       status: 'limited',
       until: nextMidnight,
-      tripped: true,
       windowSeconds: 86400,
     });
     clock.now = 24 * HOUR - 1;
@@ -213,7 +254,7 @@ describe('vote gate day window follows the UTC day', () => {
 
     clock.now = 24 * HOUR + 30_000;
     for (let i = 0; i < 2; i++) expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
-    expect(await gate.guard(7, at(), async () => 'ok')).toMatchObject({ tripped: true });
+    expect(await gate.guard(7, at(), async () => 'ok')).toMatchObject({ status: 'limited' });
   });
 
   it("does not refuse a vote at 00:00:30 on yesterday's trip or a day counter left from before", async () => {
@@ -370,8 +411,8 @@ describe('vote gate failure handling', () => {
     const { gate, at, get } = setup(limitsOf(1000));
     const entry = await gate.enter(7, at());
     if (entry.status !== 'open') throw new Error('expected an open gate');
-    await entry.release();
-    await entry.release();
+    await entry.release(true);
+    await entry.release(true);
     expect(get(SLOT)).toBe('0');
   });
 

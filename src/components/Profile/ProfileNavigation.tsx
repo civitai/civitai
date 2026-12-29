@@ -127,7 +127,7 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
       url: `${baseUrl}/music`,
       icon: (props) => <IconMusic {...props} />,
       count: userOverview?.audioCount ?? 0,
-      disabled: !features.music || !!user?.bannedAt,
+      disabled: !!user?.bannedAt,
     },
     '3d-models': {
       url: `${baseUrl}/3d-models`,

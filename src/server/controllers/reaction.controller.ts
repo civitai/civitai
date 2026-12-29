@@ -252,7 +252,6 @@ export const toggleReactionHandler = async ({
         id: input.entityId,
         userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: actsAsModerator(ctx),
-        music: !!ctx.features?.music,
       };
       await assertImageVisibleToViewer(viewer).catch(async (error: unknown) => {
         const hidden = error instanceof TRPCError && error.code === 'NOT_FOUND';

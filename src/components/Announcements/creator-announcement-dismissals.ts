@@ -14,17 +14,24 @@ import { createDismissalStore, localStorageDismissalStorage } from '~/store/dism
 export const CREATOR_ANNOUNCEMENTS_DISMISSED_KEY = 'creator-announcements-dismissed';
 
 const BUCKET = 'creators';
+/** Marked as read: out of the badge, still in the panel. Kept on this device only. */
+const READ_BUCKET = 'read';
 
-const store = createDismissalStore<number, typeof BUCKET>({
+const store = createDismissalStore<number, typeof BUCKET | typeof READ_BUCKET>({
   storage: localStorageDismissalStorage({
     key: CREATOR_ANNOUNCEMENTS_DISMISSED_KEY,
-    buckets: [BUCKET],
+    buckets: [BUCKET, READ_BUCKET],
     isId: (value): value is number => typeof value === 'number',
   }),
   defaultBucket: BUCKET,
 });
 
 export const useDismissedCreatorAnnouncements = () => store.useDismissed();
+export const useReadCreatorAnnouncements = () => store.useDismissed(READ_BUCKET);
+
+export function markCreatorAnnouncementsRead(ids: number[]) {
+  store.dismiss(ids, READ_BUCKET);
+}
 
 export function dismissCreatorAnnouncements(ids: number | number[]) {
   store.dismiss(ids);
@@ -40,9 +47,8 @@ export function mergeDismissedCreatorAnnouncements(ids: number[]) {
 }
 
 /**
- * The badge counts these and the panel renders them, from the same query and the same
- * dismissal set — so the predicate has one owner. Two copies that drift are the reported
- * bug in mirror image: a number that no longer matches the list under it.
+ * The panel renders these and the badge counts the unread ones among them, so the predicate has
+ * one owner: a dismissed card must never be counted.
  */
 export function selectUndismissedAnnouncements<T extends { id: number }>(
   announcements: T[],
@@ -52,15 +58,17 @@ export function selectUndismissedAnnouncements<T extends { id: number }>(
 }
 
 export function pruneDismissedCreatorAnnouncements(live: Iterable<number>) {
-  store.prune(live);
+  const ids = [...live];
+  store.prune(ids);
+  store.prune(ids, READ_BUCKET);
 }
 
 /**
- * Drop every dismissal. Exists for tests: resetting by pruning against an empty live set
+ * Drop every dismissal and read mark. Exists for tests: resetting by pruning against an empty live set
  * would depend on the very behaviour `AnnouncementsPanel` guards against, so the day anyone
  * hardens `pruneDismissals` to refuse an empty set, the reset would silently no-op and the
  * leak would surface as a timeout on an unrelated control.
  */
 export function clearDismissedCreatorAnnouncements() {
-  store.useStore.setState({ dismissed: { [BUCKET]: [] } });
+  store.useStore.setState({ dismissed: { [BUCKET]: [], [READ_BUCKET]: [] } });
 }

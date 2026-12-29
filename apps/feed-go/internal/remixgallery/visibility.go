@@ -41,8 +41,8 @@ var (
 	// errHostNotVisible is a host this port cannot show the viewer may open under the router's host check
 	// (assertImageMediaVisible): the visibility statement returns no row, the host's owner blocked the
 	// viewer, the host carries a block marker, or its rating is outside the request's domain cap. Node
-	// answers each with its NOT_FOUND (or, for a song the viewer's music flag shows, or a capped host in a
-	// post-collection the viewer manages, with the gallery).
+	// answers each with its NOT_FOUND (or, for a capped host in a post-collection the viewer manages,
+	// with the gallery).
 	errHostNotVisible = fallback.New("remix-visibility-host-not-visible")
 	// errPrefsMiss is a signed-in viewer whose blocked-by list is not cached (or no reader is wired): Node
 	// reads the database for amIBlockedByUser and fills it, as this port does with Deps.BlockedByFill.

@@ -26,6 +26,7 @@ import {
   MINOR_DECISION_SOURCE,
   MINOR_EXPLICIT_ORIGIN,
   MINOR_EXPLICIT_SET,
+  REALISTIC_FLAG_ROUTE,
   type MinorAuditDecision,
 } from '~/server/utils/tag-rules';
 import { logToAxiom } from '~/server/logging/client';
@@ -547,27 +548,36 @@ const IMAGE_SCANNING_AUDIT_VERSION = '2';
 
 type ImageScanningBaseRow = Omit<LabelRowSeed, 'label' | 'labelValue' | 'score' | 'triggered'>;
 
-/** The minor decision's row, written in both modes. It runs before the verdict's side effects, so
- *  it never throws: a row it cannot build is skipped. */
+/** The minor decision's rows, written whether its flags are on or off. It runs before the verdict's
+ *  side effects, so it never throws: a row it cannot build is skipped. */
 export function minorDecisionAuditRows(
   baseRow: ImageScanningBaseRow,
   decision: MinorAuditDecision | undefined,
   imageId: number
 ): LabelRowSeed[] {
   try {
-    if (!decision || !(decision.record.minor || decision.tagRuleMinor || decision.explicit))
-      return [];
-    const { record, explicit } = decision;
-    const triggered = decision.tagRuleMinor ? 1 : 0;
-    const rows: LabelRowSeed[] = [
-      {
+    if (!decision) return [];
+    const rows: LabelRowSeed[] = [];
+    const { record, explicit, realisticFlags } = decision;
+    if (realisticFlags)
+      rows.push({
         ...baseRow,
-        label: record.route,
-        labelValue: record.source,
-        score: record.flaggedFrames,
-        triggered,
-      },
-    ];
+        label: realisticFlags.flags.length
+          ? REALISTIC_FLAG_ROUTE.matched
+          : REALISTIC_FLAG_ROUTE.unread,
+        labelValue: realisticFlags.flags.join(','),
+        score: 1,
+        triggered: realisticFlags.applied ? 1 : 0,
+      });
+    if (!(record.minor || decision.tagRuleMinor || explicit)) return rows;
+    const triggered = decision.tagRuleMinor ? 1 : 0;
+    rows.push({
+      ...baseRow,
+      label: record.route,
+      labelValue: record.source,
+      score: record.flaggedFrames,
+      triggered,
+    });
     if (explicit)
       rows.push({
         ...baseRow,
@@ -637,7 +647,6 @@ export async function recordImageScanningResult({
     },
   ];
 
-  // Nothing acts on this label yet.
   if (scan.csam !== null) {
     labels.push({
       ...baseRow,

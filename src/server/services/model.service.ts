@@ -60,11 +60,11 @@ import {
   normalizeMergePermissions,
 } from '~/server/common/constants';
 import {
-  type BaseModel,
-  DEPRECATED_BASE_MODELS,
+  disabledBaseModelKeys,
+  isBaseModelDisabled,
   isMatureRestricted,
   matureRestrictedBaseModels,
-} from '~/shared/constants/basemodel.constants';
+} from '@civitai/shared/basemodel2';
 import {
   ImageConnectionType,
   ModelSort,
@@ -562,7 +562,7 @@ type ModelRaw = {
     id: number;
     name: string;
     earlyAccessTimeFrame: number;
-    baseModel: BaseModel;
+    baseModel: string;
     baseModelType: BaseModelType;
     createdAt: Date;
     trainingStatus: string;
@@ -795,6 +795,7 @@ export const getModelsRaw = async ({
     isFeatured,
     poiOnly,
     minorOnly,
+    downloadDisabled,
   } = input;
 
   // A creator's own list or a collection matches the name in SQL (below), not in the index: the index
@@ -1330,6 +1331,22 @@ export const getModelsRaw = async ({
           ${
             hidePrivateModels || publicVersionsOnly
               ? Prisma.sql`AND dmv.availability = 'Public'::"Availability"`
+              : Prisma.empty
+          }
+      )`
+    );
+  }
+
+  if (downloadDisabled && isModerator) {
+    AND.push(
+      Prisma.sql`(
+        SELECT bool_and(ddmv."usageControl" != 'Download'::"ModelUsageControl")
+        FROM "ModelVersion" ddmv
+        WHERE ddmv."modelId" = m.id
+          AND ddmv.status = 'Published'::"ModelStatus"
+          ${
+            hidePrivateModels || publicVersionsOnly
+              ? Prisma.sql`AND ddmv.availability = 'Public'::"Availability"`
               : Prisma.empty
           }
       )`
@@ -2194,7 +2211,6 @@ async function getOtherVersionImagesWithin(
   models: Parameters<typeof holdForViewer>[1],
   byVersion: Record<number, { images: ImagesForModelVersions[] }>,
   level: number,
-  viewer?: SessionUser,
   holdExempt?: SessionUser
 ) {
   const within = (image: { nsfwLevel: number }) =>
@@ -2220,7 +2236,7 @@ async function getOtherVersionImagesWithin(
   const versionIds = others.flatMap((model) => model.modelVersions.map((version) => version.id));
   if (!versionIds.length) return result;
 
-  let images = await getImagesForModelVersionCache(versionIds, viewer);
+  let images = await getImagesForModelVersionCache(versionIds);
   if (!holdExempt?.isModerator) images = await holdForViewer(images, others, holdExempt);
   for (const model of others) {
     const found = model.modelVersions.flatMap(
@@ -2361,7 +2377,7 @@ export const getModelsWithImagesAndModelVersions = async ({
         modelVersionImages[image.modelVersionId].images.push(image);
       }
     } else {
-      modelVersionImages = await getImagesForModelVersionCache(modelVersionIds, user);
+      modelVersionImages = await getImagesForModelVersionCache(modelVersionIds);
     }
     if (!holdExempt?.isModerator)
       modelVersionImages = await holdForViewer(modelVersionImages, items, holdExempt);
@@ -2370,7 +2386,6 @@ export const getModelsWithImagesAndModelVersions = async ({
         items.filter((model) => !isModelWithheld(model)),
         modelVersionImages,
         otherVersionImagesLevel,
-        user,
         holdExempt
       );
       for (const [modelId, images] of fallback) {
@@ -5839,11 +5854,11 @@ export const publishModelById = async ({
           versionIds.includes(version.id)
         );
         const hasDeprecatedBaseModel = versionsToPublish.some((version) =>
-          DEPRECATED_BASE_MODELS.includes(version.baseModel as any)
+          isBaseModelDisabled(version.baseModel)
         );
         if (hasDeprecatedBaseModel) {
           throw throwBadRequestError(
-            `Cannot publish models with versions using deprecated base models: ${DEPRECATED_BASE_MODELS.join(
+            `Cannot publish models with versions using deprecated base models: ${disabledBaseModelKeys.join(
               ', '
             )}`
           );
@@ -7930,8 +7945,7 @@ export async function getModelsWithVersions({
   curate ??= (await import('~/server/services/version-showcase.service')).withCuratedShowcases;
   const images = await holdShowcaseImages(
     await curate(
-      // The flag reads only the fields this session-shaped viewer carries.
-      await getImagesForModelVersionCache(modelVersionIds, user as SessionUser | undefined),
+      await getImagesForModelVersionCache(modelVersionIds),
       showcaseSiteForBrowsingLevel(input.browsingLevel ?? sfwBrowsingLevelsFlag)
     ),
     new Map(
@@ -8594,7 +8608,7 @@ async function loadFeaturedModels() {
         modelId: row.modelVersion.modelId,
         modelVersionId: row.modelVersion.id,
         position: row.position,
-        baseModel: row.modelVersion.baseModel as BaseModel,
+        baseModel: row.modelVersion.baseModel,
         type: row.modelVersion.model.type,
       }));
     }
@@ -8622,7 +8636,7 @@ async function loadFeaturedModels() {
     modelId: row.modelId,
     modelVersionId: row.modelVersionId,
     position: 0,
-    baseModel: row.baseModel as BaseModel,
+    baseModel: row.baseModel,
     type: row.type as ModelType,
   }));
 }

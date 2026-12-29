@@ -13,7 +13,7 @@ import {
   submitVoteSchema,
 } from '~/server/schema/crucible.schema';
 import { constants } from '~/server/common/constants';
-import { baseModelRecords } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 import { CrucibleSort } from '~/server/common/enums';
 import { CrucibleStatus, MediaType } from '~/shared/utils/prisma/enums';
 import { dbMock, loggingMock, redisMock } from '~/__tests__/mocks';
@@ -2092,9 +2092,7 @@ describe('createCrucibleInputSchema — base models', () => {
   });
 
   it('caps how many base models a crucible can require', () => {
-    const names = baseModelRecords
-      .slice(0, CRUCIBLE_MAX_ALLOWED_BASE_MODELS + 1)
-      .map((m) => m.name);
+    const names = baseModelKeys.slice(0, CRUCIBLE_MAX_ALLOWED_BASE_MODELS + 1);
     expect(parse(names.slice(0, CRUCIBLE_MAX_ALLOWED_BASE_MODELS)).success).toBe(true);
     expect(parse(names).success).toBe(false);
   });

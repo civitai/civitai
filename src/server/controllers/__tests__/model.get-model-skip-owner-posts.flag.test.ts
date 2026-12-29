@@ -102,6 +102,7 @@ const OTHER = 7303;
 const MOD = 7404;
 const VERSION = 7505;
 const POST = 7606;
+const EMPTY_POST = 7657;
 const ELSEWHERE_POST = 7707;
 const ELSEWHERE_VERSION = 7808;
 
@@ -115,11 +116,16 @@ const VIEWERS = {
 } as const;
 type Viewer = keyof typeof VIEWERS;
 
-// One owner post on the version and one on a version the model does not carry, so the mapped field
+// Two owner posts on the version (one without images) and one on a version the model does not carry, so the mapped field
 // is a non-empty literal that a skipped read cannot produce.
 const POST_ROWS = [
-  { id: POST, modelVersionId: VERSION },
-  { id: ELSEWHERE_POST, modelVersionId: ELSEWHERE_VERSION },
+  { id: POST, modelVersionId: VERSION, hasImages: true },
+  { id: EMPTY_POST, modelVersionId: VERSION, hasImages: false },
+  { id: ELSEWHERE_POST, modelVersionId: ELSEWHERE_VERSION, hasImages: true },
+];
+const VERSION_POSTS = [
+  { id: POST, hasImages: true },
+  { id: EMPTY_POST, hasImages: false },
 ];
 const POSTS_CALL = [kyselyRead, { modelVersionIds: [VERSION], userId: OWNER }];
 // A viewer who is neither the owner nor a moderator reads only the owner's published posts.
@@ -182,12 +188,12 @@ const NEITHER: Viewer[] = ['anonymous', 'other'];
 const OWNER_OR_MOD: Viewer[] = ['owner', 'moderator'];
 
 describe('getModelHandler owner posts behind model-getbyid-skip-owner-posts', () => {
-  it.each(ALL)('OFF, %s: the read runs and the version carries its post', async (viewer) => {
+  it.each(ALL)('OFF, %s: the read runs and the version carries its posts', async (viewer) => {
     const model = await modelPage(viewer);
     expect(q.listModelPagePosts).toHaveBeenCalledTimes(1);
     // By identity: `toEqual` compares the two Kysely clients structurally.
     expect(q.listModelPagePosts.mock.calls[0][0]).toBe(kyselyRead);
-    expect(model.modelVersions.map((v) => v.posts)).toStrictEqual([[{ id: POST }]]);
+    expect(model.modelVersions.map((v) => v.posts)).toStrictEqual([VERSION_POSTS]);
   });
 
   it.each(OWNER_OR_MOD)('OFF, %s: reads every one of the owner`s posts', async (viewer) => {
@@ -213,7 +219,7 @@ describe('getModelHandler owner posts behind model-getbyid-skip-owner-posts', ()
     flagsOn(SKIP);
     const model = await modelPage(viewer);
     expect(q.listModelPagePosts.mock.calls).toStrictEqual([POSTS_CALL]);
-    expect(model.modelVersions.map((v) => v.posts)).toStrictEqual([[{ id: POST }]]);
+    expect(model.modelVersions.map((v) => v.posts)).toStrictEqual([VERSION_POSTS]);
   });
 
   it('the skipped value is exactly what an owner with no posts gets', async () => {

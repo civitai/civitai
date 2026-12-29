@@ -57,6 +57,7 @@
   import { MatureRepriceError } from '$lib/mature-charge';
   import { newSubmitKey } from '$lib/submit-key';
   import { watchReadiness, type ReadinessView } from './uploadReadiness';
+  import { DATASET_LIMIT_NOT_ASKED } from '$lib/dataset-limit';
   import { watchDatasetRating, type RatingView } from './ratingWatch';
   import {
     draftEntries,
@@ -87,6 +88,8 @@
 
   let step = $state(1);
   let dataFilter = $state<DatasetFilter>('all');
+  // The files Review's limit named, kept for the Data step's "Real photos" filter after Review is left.
+  let realPhotoBlobIds = $state<string[]>([]);
   let selection = $state<Selection | null>(null);
   // Dataset + trigger + label mode are owned here so they survive Back/Continue between steps. `labelMode`
   // defaults to the chosen model's default label and is only user-changeable for a `bothLabels` model.
@@ -395,6 +398,23 @@
   const readinessSettled = $derived(
     readinessView.kind === 'ready' || readinessView.kind === 'off'
   );
+  // Asked once every file is ready: a file still being scanned is not yet known to limit the run.
+  const datasetLimit = $derived.by(() => {
+    const ask = backend().datasetLimit;
+    if (step !== 3 || !ask || !readinessSettled) return DATASET_LIMIT_NOT_ASKED;
+    // Keyed on the dataset, not the arrays: a re-derived array of the same files must not ask again.
+    void datasetKey;
+    const run = untrack(readinessRun);
+    if (!run) return DATASET_LIMIT_NOT_ASKED;
+    return ask(run, untrack(() => datasetBlobIds)).catch(() => null);
+  });
+  const limitRemoveCount = (blobIds: string[]) => {
+    if (!trainsPairs) return blobIds.length;
+    const gone = new Set(blobIds);
+    return pairs.filter((p) => gone.has(p.before.blobId ?? '') || gone.has(p.after?.blobId ?? ''))
+      .length;
+  };
+
   // An edit pair goes as a whole, so Remove counts the pairs it takes out.
   const readinessRemoveCount = $derived.by(() => {
     if (readinessView.kind !== 'unusable' && readinessView.kind !== 'slow') return undefined;
@@ -700,6 +720,7 @@
       bind:labelMode
       bind:autoLabel
       bind:filter={dataFilter}
+      {realPhotoBlobIds}
       bind:excludeTags
       bind:excludeCharacter
       bind:excludeSource
@@ -731,12 +752,19 @@
       rating={ratingView}
       readiness={readinessView}
       {readinessRemoveCount}
+      limit={datasetLimit}
+      {limitRemoveCount}
       onCheckReadinessAgain={() => readinessRound++}
       onRemoveFiles={removeDatasetFiles}
       onStart={start}
       onBack={() => (step = 2)}
       onShowMature={() => {
         dataFilter = 'mature';
+        step = 2;
+      }}
+      onShowLimit={(blobIds) => {
+        realPhotoBlobIds = blobIds;
+        dataFilter = 'real-photo';
         step = 2;
       }}
     />

@@ -1,8 +1,6 @@
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
-
 /**
  * Provider-imposed behaviour a user runs into at inference time, as opposed to the
- * licence terms in `baseLicenses` — the two are independent and a base model can carry
+ * base model's licence terms — the two are independent and a base model can carry
  * either, both or neither.
  */
 export type BaseModelWarning = {
@@ -12,7 +10,7 @@ export type BaseModelWarning = {
   acknowledgement: string;
 };
 
-export const baseModelWarnings: Partial<Record<BaseModel, BaseModelWarning>> = {
+export const baseModelWarnings: Partial<Record<string, BaseModelWarning>> = {
   'Ideogram 4.0': {
     title: 'Ideogram 4 is SFW only — blocked jobs are not refunded',
     points: [
@@ -57,4 +55,4 @@ export const surfaceWarnings: Record<string, Omit<BaseModelWarning, 'acknowledge
 };
 
 export const getBaseModelWarning = (baseModel: string | null | undefined) =>
-  baseModel ? baseModelWarnings[baseModel as BaseModel] : undefined;
+  baseModel ? baseModelWarnings[baseModel] : undefined;

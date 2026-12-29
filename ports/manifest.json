@@ -95,7 +95,7 @@
       "goRoots": ["apps/feed-go/internal/modelfeed"],
       "flags": {
         "shadow": "feed-go-shadow-model-associated",
-        "transport": null,
+        "transport": "feed-go-transport-model-associated",
         "probe": null
       },
       "holdout": null,
