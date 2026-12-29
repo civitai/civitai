@@ -106,7 +106,9 @@
     selected.clear();
   });
 
-  const selectable = $derived(data.items.filter((i) => !('restricted' in i && i.restricted)));
+  const selectable = $derived(
+    data.items.filter((i) => !('restricted' in i && i.restricted) && !('secondReview' in i && i.secondReview))
+  );
   const itemKeys = $derived(selectable.map((i) => ('report' in i ? i.report.id : i.id)));
 
   const selectedItems = $derived(
@@ -290,6 +292,19 @@
   {/snippet}
 </QueueHeader>
 
+{#if data.marksUnread}
+  <div
+    class="mb-3 rounded-md border border-red-500/40 bg-red-500/10 px-4 py-2 text-sm text-red-200"
+    role="alert"
+  >
+    Could not read which images are for a second reviewer only.
+    {data.view === 'minor'
+      ? 'This queue may not be empty: it lists nothing until this works again.'
+      : 'Any image here may be one.'}
+    Please tell the dev team.
+  </div>
+{/if}
+
 {#if data.view === 'csam'}
   {@const filteredUserId = data.kind === 'review' ? data.userId : null}
   <div class="mb-3 flex flex-wrap items-center gap-3 text-sm">
@@ -330,6 +345,13 @@
     else url.searchParams.set('captures', '1');
     return `${url.pathname}${url.search}`;
   })()}
+  {@const secondHref = (() => {
+    const url = new URL(page.url);
+    clearPaging(url.searchParams);
+    if (data.secondOnly) url.searchParams.delete('second');
+    else url.searchParams.set('second', '1');
+    return `${url.pathname}${url.search}`;
+  })()}
   <div class="mb-3 flex flex-wrap items-center gap-2 text-sm">
     <a
       href={capturesHref}
@@ -337,6 +359,17 @@
         ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
         : 'border-border text-dark-2 hover:text-foreground'}">Feedback captures</a
     >
+    {#if data.view === 'minor'}
+      <a
+        href={secondHref}
+        class="rounded-full border px-3 py-0.5 text-xs {data.secondOnly
+          ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+          : 'border-border text-dark-2 hover:text-foreground'}">Second reviewer only</a
+      >
+      {#if !data.secondOnly}
+        <span class="text-xs text-dark-2">Images for a second reviewer are left out of this view.</span>
+      {/if}
+    {/if}
   </div>
 {/if}
 
@@ -346,9 +379,13 @@
   profilePicture?: boolean | null;
   ownerAskedReview?: boolean;
   capture?: FeedbackCaptureStamp | null;
+  secondReview?: boolean;
   modelRestricted: boolean;
   coverOf?: { songId: number; title: string | null } | null;
 })}
+  {#if item.secondReview}
+    <Badge class="w-fit bg-violet-500/15 text-violet-300">Second reviewer only</Badge>
+  {/if}
   {#if item.coverOf}
     <!-- A song's cover reviewed on its own: the song it belongs to is one click away. -->
     <a href={imageLookupUrl(item.coverOf.songId)} class="link w-fit text-xs">{coverOfSongLabel(item.coverOf)}</a>
