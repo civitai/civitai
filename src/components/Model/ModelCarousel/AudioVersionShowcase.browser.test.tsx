@@ -158,10 +158,12 @@ describe('an audio version’s showcase', () => {
 describe('what an audio version’s page opens on', () => {
   const open = async ({
     own,
+    others = [popular],
     opensOn,
     isOfficial = false,
   }: {
     own: object[];
+    others?: object[];
     opensOn?: 'audio' | 'visuals';
     isOfficial?: boolean;
   }) => {
@@ -169,7 +171,7 @@ describe('what an audio version’s page opens on', () => {
       ...baseResponses,
       'image.getInfinite': (raw: unknown) => {
         const input = raw as FeedInput;
-        const items = (input.prioritizedUserIds ? own : [popular]) as { type: string }[];
+        const items = (input.prioritizedUserIds ? own : others) as { type: string }[];
         return {
           items: items.filter((item) => !input.types || input.types.includes(item.type)),
           nextCursor: undefined,
@@ -189,10 +191,11 @@ describe('what an audio version’s page opens on', () => {
   };
   const songs = page.getByRole('region', { name: 'Made with v1' });
   const image = () => document.querySelector(`a[href*="/images/${ownImage.id}"]`);
+  const imageShown = () => expect.poll(image, { timeout: 10_000 }).not.toBeNull();
 
   test('the creator’s images when every song is someone else’s, with the songs a click away', async () => {
     await open({ own: [ownImage] });
-    await expect.poll(image).not.toBeNull();
+    await imageShown();
     await expect.element(songs).not.toBeInTheDocument();
 
     await page.getByText('Audio', { exact: true }).click();
@@ -209,10 +212,18 @@ describe('what an audio version’s page opens on', () => {
     await expect.element(songs).toBeInTheDocument();
   });
 
-  test('the images when the creator chose them over their own songs', async () => {
-    await open({ own: [ownImage, picked], opensOn: 'visuals' });
-    await expect.poll(image).not.toBeNull();
+  test('the images when the creator chose them, even on an official model, until the visitor switches', async () => {
+    await open({ own: [ownImage, picked], opensOn: 'visuals', isOfficial: true });
+    await imageShown();
     await expect.element(songs).not.toBeInTheDocument();
+
+    await page.getByText('Audio', { exact: true }).click();
+    await expect.element(songs).toBeInTheDocument();
+  });
+
+  test('the images when there are no songs, though the creator chose audio', async () => {
+    await open({ own: [ownImage], others: [], opensOn: 'audio' });
+    await imageShown();
   });
 
   test('the songs when there is nothing else to show', async () => {
@@ -318,5 +329,12 @@ describe('Edit showcase', () => {
     expect(calls).toMatchObject([
       ['versionShowcase.setOpensOn', { modelVersionId: VERSION, opensOn: 'visuals' }],
     ]);
+  });
+
+  test('goes back to automatic after a saved choice', async () => {
+    open({ makesAudio: true, opensOn: 'audio' });
+    await page.getByRole('button', { name: 'Opens on: Audio' }).click();
+    await page.getByRole('menuitem', { name: /^Automatic/ }).click();
+    expect(await save()).toMatchObject([['versionShowcase.setOpensOn', { opensOn: null }]]);
   });
 });

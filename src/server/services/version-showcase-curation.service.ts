@@ -3,6 +3,7 @@ import { sql } from 'kysely';
 import { CacheTTL } from '~/server/common/constants';
 import { NotificationCategory } from '~/server/common/enums';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { preventModelVersionLag } from '~/server/db/db-lag-helpers';
 import { kyselyWrite } from '~/server/db/kyselyDb';
 import { REDIS_KEYS } from '~/server/redis/client';
 import type { ModelVersionMeta } from '~/server/schema/model-version.schema';
@@ -442,6 +443,7 @@ export async function setVersionShowcaseOpensOn({
     .set({ meta: sql`${sql.raw(asJsonbObject('meta'))} || ${change}::jsonb` })
     .where('id', '=', modelVersionId)
     .execute();
+  await preventModelVersionLag(version.model.id, modelVersionId);
 }
 
 /**

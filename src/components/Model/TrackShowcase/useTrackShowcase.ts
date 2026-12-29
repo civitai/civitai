@@ -53,7 +53,7 @@ export function useTrackShowcase({
 
   return {
     songs: [...showcase.songs, ...fill.songs].slice(0, SHOWCASE_SONGS),
-    /** The creator added or picked songs, rather than all being filled in. */
+    /** This viewer is shown songs the creator added or picked, not only filled-in ones. */
     hasCreatorSongs: showcase.songs.length > 0,
     isLoading: loadingSettings || showcase.isLoading || top.isLoading || fill.isLoading,
   };
