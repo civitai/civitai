@@ -1,4 +1,5 @@
 import { getEdgeUrl } from '~/client-utils/edge-url';
+import { constants } from '~/server/common/constants';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { useComputedColorScheme } from '@mantine/core';
 import {
@@ -153,7 +154,7 @@ export function ProfilePageBackground({ url }: { url: string }) {
         className="pointer-events-none sticky top-0 z-[-1] -mx-6 -mb-[100dvh] h-[100dvh]"
         style={{
           backgroundImage: `linear-gradient(rgba(14,15,18,.3),rgba(14,15,18,.3)),url(${JSON.stringify(
-            getEdgeUrl(url, { width: 1920 })
+            getEdgeUrl(url, { width: constants.profile.pageBackgroundWidth })
           )})`,
           backgroundSize: 'cover',
           // The vertical position is alignBackground's, so React never resets it on re-render.

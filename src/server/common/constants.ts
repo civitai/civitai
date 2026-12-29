@@ -411,6 +411,9 @@ export const constants = {
     coverImageAspectRatio: 1 / 4,
     coverImageHeight: 400,
     coverImageWidth: 1600,
+    // The members' page background: requested this wide, and the size suggested to uploaders.
+    pageBackgroundWidth: 1920,
+    pageBackgroundHeight: 1080,
     // The desktop profile sidebar (ProfileLayout2's w-[320px]).
     sidebarWidth: 320,
     // Its background art's height, and the redesign's avatar size and top offset (without a hat).
