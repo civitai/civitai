@@ -599,7 +599,9 @@ export const getModelHandler = async ({
           thumbsDownCountAllTime: versionMetrics?.thumbsDownCount ?? 0,
           earnedAmountAllTime: hideIf(versionHidden.buzz, versionMetrics?.earnedAmount ?? 0),
         },
-        posts: posts.filter((x) => x.modelVersionId === version.id).map((x) => ({ id: x.id })),
+        posts: posts
+          .filter((x) => x.modelVersionId === version.id)
+          .map((x) => ({ id: x.id, hasImages: x.hasImages })),
         hashes,
         earlyAccessDeadline,
         paidAccess: toModelVersionPaidAccessDto(paidAccess, sale),

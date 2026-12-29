@@ -571,12 +571,13 @@ function ModelVersionDetailsContent({
 
   const cleanDescription = version.description ? removeTags(version.description) : '';
 
-  const hasPosts = !!version.posts?.length;
+  // A post stays after its last image is deleted, so a post alone is not enough to publish.
+  const hasPostWithImage = !!version.posts?.some((post) => post.hasImages);
   const showPublishButton =
     isOwnerOrMod &&
     (version.status !== ModelStatus.Published || model.status !== ModelStatus.Published) &&
     hasFiles &&
-    hasPosts &&
+    hasPostWithImage &&
     !isPrivateModel;
 
   // Show republish button for private models that are unpublished
@@ -593,7 +594,7 @@ function ModelVersionDetailsContent({
     isPrivateModel &&
     (isModelUnpublished || isVersionUnpublished) &&
     hasFiles &&
-    hasPosts &&
+    hasPostWithImage &&
     // Only moderators can republish UnpublishedViolation, owners can republish Unpublished
     (model.status === ModelStatus.UnpublishedViolation ||
     version.status === ModelStatus.UnpublishedViolation

@@ -128,6 +128,8 @@ function Tree({ children }: { children: React.ReactNode }) {
   );
 }
 
+type Version = React.ComponentProps<typeof ModelVersionDetails>['version'];
+
 const roots: Array<{ unmount: () => void; container: HTMLElement }> = [];
 
 afterEach(() => {
@@ -137,9 +139,12 @@ afterEach(() => {
   }
 });
 
-async function mountPanel(canGenerate: boolean) {
+function renderPanel(
+  canGenerate: boolean,
+  { user = null, version = {} }: { user?: typeof mocks.user; version?: Partial<Version> } = {}
+) {
   mocks.flags = { imageGeneration: true };
-  mocks.user = null;
+  mocks.user = user;
   const container = document.createElement('div');
   container.style.width = '1200px';
   document.body.appendChild(container);
@@ -149,12 +154,17 @@ async function mountPanel(canGenerate: boolean) {
     <Tree>
       <ModelVersionDetails
         model={F.MODEL}
-        version={{ ...F.MODEL.modelVersions[0], canGenerate }}
+        version={{ ...F.MODEL.modelVersions[0], canGenerate, ...version }}
         image={undefined}
         onFavoriteClick={() => undefined}
       />
     </Tree>
   );
+  return container;
+}
+
+async function mountPanel(canGenerate: boolean) {
+  const container = renderPanel(canGenerate);
   await expect.poll(() => container.querySelector('[data-tour="model:like"]')).not.toBeNull();
   const like = container.querySelector('[data-tour="model:like"]') as HTMLElement;
   const row = like.parentElement as HTMLElement;
@@ -189,5 +199,32 @@ describe('ModelVersionDetails — action row anchored above Create', () => {
     const { labels } = await mountPanel(true);
     expect(labels.slice(0, 2)).toEqual(['Like', 'Get notifications for this model']);
     expect(labels).toContain('Share');
+  });
+});
+
+describe('ModelVersionDetails: the publish button of an unpublished version', () => {
+  const renderDraft = (posts: Version['posts']) =>
+    renderPanel(false, {
+      user: { id: F.MODEL.user.id, isModerator: false },
+      version: { status: 'Draft', posts },
+    });
+  const publishButton = (container: HTMLElement) =>
+    [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Publish this version'
+    );
+
+  test('shows when one of the posts has an image', async () => {
+    const container = renderDraft([
+      { id: 1, hasImages: false },
+      { id: 2, hasImages: true },
+    ]);
+    await expect.poll(() => publishButton(container)).toBeDefined();
+  });
+
+  test('is hidden when the only post has no image left', async () => {
+    const container = renderDraft([{ id: 1, hasImages: false }]);
+    // The Like button renders only in the row that takes the publish button's place.
+    await expect.poll(() => container.querySelector('[data-tour="model:like"]')).not.toBeNull();
+    expect(publishButton(container)).toBeUndefined();
   });
 });
