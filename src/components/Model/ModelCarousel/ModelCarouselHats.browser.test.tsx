@@ -29,34 +29,40 @@ const mocks = vi.hoisted(() => {
       ? { id: 1, data: { type: 'hat', event: 'birthday2026', url: 'HAT' } }
       : null,
   });
-  return { images: [image(1, true), image(2, false), image(3, true)] };
+  // An export only the audio showcase's modules import. These tests render the image carousel,
+  // never that branch, so a call means the rendered path changed: fail loudly, don't invent a value.
+  const audioOnly = (name: string) => () => {
+    throw new Error(`${name} is only for the audio showcase, which these tests do not render`);
+  };
+  return { images: [image(1, true), image(2, false), image(3, true)], audioOnly };
 });
 
+// The stubs marked audio-only below exist because ModelCarousel's audio showcase (#13058) imports
+// modules that need them: an ES module import fails when a mocked module lacks a named export.
 vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', () => ({
   BrowsingLevelProvider: ({ children }: any) => <>{children}</>,
-  // Read only by the audio showcase, which these tests do not render; PG is the real hook's
-  // fallback and the level the fixtures are rated at.
+  // Audio-only. PG (1) is the real hooks' fallback and the level the fixtures are rated at.
   useBrowsingLevelDebounced: () => 1,
-}));
-// The audio showcase is a branch these image-carousel tests never take, and its module graph
-// (the song list, the tRPC client, a dozen more provider hooks) would otherwise load here.
-vi.mock('~/components/Model/TrackShowcase/TrackShowcase', () => ({
-  TrackShowcase: () => null,
-  TrackShowcaseSkeleton: () => null,
-}));
-vi.mock('~/components/Model/TrackShowcase/useTrackShowcase', () => ({
-  useTrackShowcase: () => ({ songs: [], isLoading: false }),
+  useViewerBrowsingLevelDebounced: () => 1,
+  useBrowsingLevelContext: mocks.audioOnly('useBrowsingLevelContext'),
 }));
 vi.mock('~/providers/BrowsingSettingsAddonsProvider', () => ({
   BrowsingSettingsAddonsProvider: ({ children }: any) => <>{children}</>,
+  useBrowsingSettingsAddons: mocks.audioOnly('useBrowsingSettingsAddons'),
 }));
 vi.mock('~/components/HiddenPreferences/HiddenPreferencesProvider', () => ({
   HiddenPreferencesProvider: ({ children }: any) => <>{children}</>,
+  useHiddenPreferencesContext: mocks.audioOnly('useHiddenPreferencesContext'),
 }));
-// The real module pulls the tRPC client and its environment into the browser; only this hook is used.
+// The real module's own imports reach the tRPC client's environment; the carousel uses one hook.
 // eslint-disable-next-line local-rules/no-wholesale-module-mock -- ModelCarousel imports one hook
 vi.mock('~/components/Image/image.utils', () => ({
   useQueryImages: () => ({ images: mocks.images, flatData: mocks.images, isLoading: false }),
+  useFeedAddonFilters: mocks.audioOnly('useFeedAddonFilters'),
+  useFeedImageItems: mocks.audioOnly('useFeedImageItems'),
+  useReportCsamImages: mocks.audioOnly('useReportCsamImages'),
+  hasImageDetailQueryFilters: mocks.audioOnly('hasImageDetailQueryFilters'),
+  parseImageQueryParams: mocks.audioOnly('parseImageQueryParams'),
 }));
 vi.mock('~/components/Image/ExplainHiddenImages/ExplainHiddenImages', () => ({
   useExplainHiddenImages: () => ({ hasHidden: false }),
@@ -68,7 +74,10 @@ vi.mock('~/components/ContainerProvider/useContainerSmallerThan', () => ({
 vi.mock('~/components/Tours/ToursProvider', () => ({
   useTourContext: () => ({ running: false, helpers: undefined }),
 }));
-vi.mock('~/providers/FeatureFlagsProvider', () => ({ useFeatureFlags: () => ({}) }));
+vi.mock('~/providers/FeatureFlagsProvider', () => ({
+  useFeatureFlags: () => ({}),
+  useOptionalFeatureFlags: mocks.audioOnly('useOptionalFeatureFlags'),
+}));
 vi.mock('~/components/ImageGuard/ImageGuard2', () => {
   const ImageGuard2 = ({ children }: any) => <>{children(true)}</>;
   ImageGuard2.BlurToggle = function BlurToggle() {
