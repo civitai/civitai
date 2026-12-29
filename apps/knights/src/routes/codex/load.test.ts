@@ -14,6 +14,11 @@ vi.mock('$lib/server/rank-badges', () => ({
   rankBadgeUrls: async () => ({ small: {}, large: { Knight: 'k450' } }),
 }));
 
+const dailyCap = vi.hoisted(() => ({ value: 20 }));
+vi.mock('$lib/server/yesno/runtime', () => ({
+  ratingReportSettings: async () => ({ dailyCap: dailyCap.value, threshold: 2 }),
+}));
+
 const { load } = await import('./+page.server');
 const run = () => load({ locals: { user: { id: 7 } } } as never) as Promise<Record<string, any>>;
 
@@ -24,6 +29,11 @@ beforeEach(() => {
 });
 
 describe('codex load', () => {
+  it('quotes the daily report cap the game applies', async () => {
+    dailyCap.value = 7;
+    expect((await run()).reportsPerDay).toBe(7);
+  });
+
   it("gives the ladder from config with each rank's gold multiplier and daily cap, and no vote weight", async () => {
     const page = await run();
     expect(page.ranks.map((r: { rank: string }) => r.rank)).toEqual([

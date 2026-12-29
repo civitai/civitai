@@ -118,6 +118,28 @@ beforeAll(async () => {
 afterAll(() => pg.close());
 
 describe('readGaugeSnapshot', () => {
+  it('ages the oldest reported image from when it was paused, whatever touched it since', async () => {
+    for (const [imageId, minutes] of [
+      [901, 40],
+      [902, 90],
+    ])
+      await pg.query(
+        `INSERT INTO "KnightsQueueItem" ("questionKey","imageId","source","minRank","votesNeeded","priority","status","meta")
+         VALUES ('knights.image.nsfwLevel',$1,'scan-sample','Knight',4,2,'Reported',$2)`,
+        [
+          imageId,
+          JSON.stringify({
+            reportPausedAt: new Date(NOW.getTime() - minutes * 60_000).toISOString(),
+          }),
+        ]
+      );
+    try {
+      expect((await readGaugeSnapshot(db, NOW)).reportOldestAgeSeconds).toBe(5400);
+    } finally {
+      await pg.exec(`DELETE FROM "KnightsQueueItem" WHERE status = 'Reported'`);
+    }
+  });
+
   it('reads every gauge from the tables', async () => {
     const snapshot = await readGaugeSnapshot(db, NOW);
 
@@ -134,6 +156,7 @@ describe('readGaugeSnapshot', () => {
     });
     expect(snapshot.overdue).toBe(1);
     expect(snapshot.inquisitor).toBe(1);
+    expect(snapshot.reportOldestAgeSeconds).toBe(0);
     expect(snapshot.writebackPending).toBe(1);
     expect(snapshot.buzzGrantsStuck).toEqual({ failed: 1, pending: 1 });
     expect(snapshot.shopPurchasesStuck).toBe(1);

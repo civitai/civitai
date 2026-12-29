@@ -6,7 +6,7 @@ const NAMES: Record<string, string> = {
   R: 'Mature',
   X: 'Explicit',
   XXX: 'Hardcore',
-  Blocked: 'Not allowed',
+  Blocked: 'Not allowed: report it',
 };
 
 /** The short name shown above a level's description in the rating guide, keyed by the level's label. */

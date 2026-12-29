@@ -84,6 +84,9 @@ Upload only the cleaned file: a withdrawn id is retired only within its own chun
 
 ## Reports (`report.ts`)
 
+This is about a yes/no question. Reporting an image instead of rating it is [image reports](knights-image-reports.md), whose content checks
+(axis `knights.yesno.content_check`, source `report-review`) are served as yes/no questions but take no report themselves.
+
 On a queue question a player can report the pair with the flag button after "Not sure" (or R), picking "Problem with the image" or
 "Problem with the question" (click or 1/2), then optionally adding a note ("Add details (optional)") and sending it (Send or Enter; Esc
 cancels). The reason and note ride the same `?/skip` action, so a report pays nothing, smites nothing, records no answer and gets the same reply as any

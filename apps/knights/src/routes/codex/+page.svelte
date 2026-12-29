@@ -167,8 +167,16 @@
           </li>
           <li>
             Every judgment of your current career is listed on <a href="/judgments">your judgments</a> page
-            as pending, correct, wrong or inconclusive. A career restart starts the list over.
+            as pending, correct, wrong, inconclusive or reported. A career restart starts the list over.
           </li>
+          {#if data.reportsPerDay > 0}
+          <li>
+            From Knight up, report an image that breaks Civitai's rules instead of rating it (press R).
+            Experienced judges look at it, and the Order has the last word. A report the Order upholds counts as a
+            correct judgment and one it rejects as a wrong one; if nobody else agrees it is set aside, at no cost.
+            You can make {count(data.reportsPerDay)} reports a day.
+          </li>
+          {/if}
         </ul>
       </div>
       <div>
