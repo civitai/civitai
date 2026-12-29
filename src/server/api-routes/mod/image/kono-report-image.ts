@@ -58,6 +58,12 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
       });
       if (existing) return { reportId: existing.id, created: false };
 
+      const details = reviewed
+        ? {
+            violation: `${KNIGHTS_REPORT_VIOLATION}: ${reasonLabel}`,
+            knightsCaseId: reviewed.id,
+          }
+        : { violation: KNIGHTS_REPORT_VIOLATION };
       // Joins a report still waiting for a moderator, as the system's other filings do.
       const report = await createReport({
         type: ReportEntity.Image,
@@ -66,12 +72,7 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
         isModerator: true,
         reason: ReportReason.TOSViolation,
         foldIntoPendingOnly: true,
-        details: reviewed
-          ? {
-              violation: `${KNIGHTS_REPORT_VIOLATION}: ${reasonLabel}`,
-              knightsCaseId: reviewed.id,
-            }
-          : { violation: KNIGHTS_REPORT_VIOLATION },
+        details,
       });
       // A fold returns someone else's report, or adds the system user to one it filed elsewhere.
       const created =

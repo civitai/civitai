@@ -6,12 +6,11 @@ import { IMAGE_GONE, type ReviewedCase } from './report';
 const IMAGE_NOT_FOUND = 'Image not found';
 
 /**
- * Files one main-app Report on a pulled image through the main app's own report service, authenticated like the rating
- * write-back (`queue/main-app.ts`). The main app fixes the reason and text; only the image id is sent, and `reviewed`
- * for an image reported on a rating, which files once per case. A throw means
- * nothing is known to be filed, so the caller files again later; the main app returns the report it already filed for a
- * repeat. `IMAGE_GONE` is the route's own 404 for an image it does not have; any other 404 (a route not deployed yet) is
- * a throw.
+ * Files one main-app Report on a pulled image, authenticated like the rating write-back (`queue/main-app.ts`). `reviewed`
+ * names the case behind a reported rating image; the main app files once per case, or once per image without one, and
+ * answers a repeat with the report it already filed. A throw means nothing is known to be filed, so the caller files again
+ * later. `IMAGE_GONE` is the route's own 404 for an image it does not have; any other 404 (a route not deployed yet) is a
+ * throw.
  */
 export async function reportImageToMainApp(
   imageId: number,

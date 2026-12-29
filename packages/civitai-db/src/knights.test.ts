@@ -31,7 +31,7 @@ beforeAll(async () => {
   pg = await PGlite.create();
   await pg.exec(`CREATE TABLE "KnightsVote" (
     "id" SERIAL PRIMARY KEY, "itemId" INTEGER NOT NULL, "answer" TEXT NOT NULL,
-    "verdict" TEXT NOT NULL DEFAULT 'pending'
+    "verdict" TEXT NOT NULL DEFAULT 'pending', "blockReason" TEXT, "weight" REAL NOT NULL DEFAULT 1
   )`);
   await pg.exec(`CREATE TABLE "KnightsQueueItem" (
     "id" INTEGER PRIMARY KEY, "status" TEXT NOT NULL DEFAULT 'Open', "reason" TEXT,
@@ -349,6 +349,19 @@ describe('gradeKnightsVotes', () => {
       `SELECT "itemId","answer","verdict" FROM "KnightsVote" ORDER BY "id"`
     );
     expect(rows.map((r) => r.verdict)).toEqual(['correct', 'failed', 'inconclusive', 'pending']);
+  });
+});
+
+describe('gradeKnightsVotes and reports', () => {
+  it('sets a report aside whatever the answer, and still grades an old Blocked vote', async () => {
+    await pg.exec(`DELETE FROM "KnightsVote";
+      INSERT INTO "KnightsVote" ("itemId","answer","blockReason","weight") VALUES
+      (3,'32','Other',0), (3,'32','Other',1)`);
+    await gradeKnightsVotes(db, 3, '32');
+    const { rows } = await pg.query<{ verdict: string }>(
+      `SELECT "verdict" FROM "KnightsVote" ORDER BY "id"`
+    );
+    expect(rows.map((r) => r.verdict)).toEqual(['inconclusive', 'correct']);
   });
 });
 

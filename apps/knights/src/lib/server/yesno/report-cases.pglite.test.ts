@@ -379,6 +379,19 @@ describe('handing over to the moderators', () => {
     ]);
     expect(await pulls()).toMatchObject([{ itemId: -1, open: false }]);
   });
+
+  it('still files a possible minor on a skill check the player first reported for something else', async () => {
+    await pg.query(`UPDATE "KnightsReferenceImage" SET source = 'agreement'`);
+    for (const reason of ['Other', 'RealisticMinors'] as const)
+      await recordRatingReport(
+        db,
+        { playerId: REPORTER, ref: { kind: 'hidden', id: 1 }, reason, now: NOW },
+        { dailyCap: 20, threshold: 2 }
+      );
+    await tick();
+    expect(filed).toEqual([{ imageId: REFERENCE_IMAGE, reviewed: undefined }]);
+    expect(await pulls()).toMatchObject([{ itemId: -1, open: false }]);
+  });
 });
 
 describe('the moderators’ decision', () => {

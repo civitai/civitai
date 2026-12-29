@@ -172,11 +172,11 @@ export async function fileImagePull(
       .where('id', '=', open.id)
       .where('filing', '=', IMAGE_PULL_FILING.pending);
 
-  const reviewed = open.reason === IMAGE_PULL_REVIEW ? await reviewedCaseOf(db, open) : null;
+  const isReview = open.reason === IMAGE_PULL_REVIEW;
   const earlier =
     pulls.find((pull) => pull.reportId !== null && pull.reason !== IMAGE_PULL_REVIEW)?.reportId ??
     null;
-  if (!reviewed && earlier !== null) {
+  if (!isReview && earlier !== null) {
     await pending(db).set({ reportId: earlier, filing: IMAGE_PULL_FILING.filed }).execute();
     return 'filed';
   }
@@ -186,6 +186,7 @@ export async function fileImagePull(
   };
   let answer: Awaited<ReturnType<FileImageReport>>;
   try {
+    const reviewed = isReview ? await reviewedCaseOf(db, open) : null;
     answer = await (reviewed ? fileReport(imageId, reviewed) : fileReport(imageId));
   } catch (error) {
     console.error('knights: could not file the main-app report for a pulled image', {
@@ -213,22 +214,26 @@ export async function fileImagePull(
   return 'filed';
 }
 
-/** A possible minor comes first, even when the case was opened for another reason. */
+/**
+ * A possible minor comes first, even when the case was opened for another reason. Null for a skill check whose stored
+ * report names none: the player reported it twice, and only the first report is kept.
+ */
 async function reviewedCaseOf(
   db: Kysely<DB>,
   { id, itemId }: { id: number; itemId: number }
-): Promise<ReviewedCase> {
+): Promise<ReviewedCase | null> {
   const minor = await db
     .selectFrom('KnightsQuestionReport')
     .select('reason')
     .where('itemId', '=', itemId)
     .where('reason', 'in', [...KNIGHTS_MINOR_REASONS])
-    // A skill check's reports are never counted, and it has no queue item to fall back on.
+    // A skill check's reports are never counted.
     .$if(itemId > 0, (qb) => qb.where('counted', '=', true).where('resolvedAt', 'is', null))
     .orderBy('id', 'asc')
     .limit(1)
     .executeTakeFirst();
   if (minor) return { id, reason: minor.reason };
+  if (itemId < 0) return null;
   const { reason } = await db
     .selectFrom('KnightsQueueItem')
     .select(sql<string>`"meta"->>'reportReason'`.as('reason'))

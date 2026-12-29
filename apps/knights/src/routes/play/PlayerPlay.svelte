@@ -837,8 +837,8 @@
 <svelte:window
   {onkeydown}
   onbeforeunload={(event) => {
-    // Votes still queued would be dropped silently.
-    if (tracker.pending > 0) event.preventDefault();
+    // Votes and reports still queued, or held for the next image, would be dropped silently.
+    if (tracker.pending > 0 || submitting) event.preventDefault();
   }}
 />
 
