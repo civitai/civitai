@@ -167,7 +167,8 @@ beforeEach(async () => {
   await db.exec(IMAGE_PAGES_SCHEMA);
   await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(
-    `CREATE TABLE "CollectionItem" (id SERIAL, "collectionId" INTEGER, "imageId" INTEGER)`
+    `CREATE TABLE "CollectionItem" (id SERIAL, "collectionId" INTEGER, "imageId" INTEGER);
+     CREATE TABLE "KeyValue" (key TEXT PRIMARY KEY, value JSONB NOT NULL);`
   );
   await db.exec(`
     INSERT INTO "User" (id, username) VALUES (7, 'owner'), (8, 'other'), (9, 'clean');

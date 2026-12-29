@@ -13,6 +13,7 @@ import type * as Trpc from '~/utils/trpc';
 import type * as ReportTrigger from '~/components/Dialog/triggers/report';
 import {
   clearDismissedCreatorAnnouncements,
+  markCreatorAnnouncementsRead,
   CREATOR_ANNOUNCEMENTS_DISMISSED_KEY,
 } from '~/components/Announcements/creator-announcement-dismissals';
 
@@ -282,6 +283,12 @@ describe('AnnouncementsPanel', () => {
     await expect.element(page.getByText('Civitai says hello')).toBeInTheDocument();
   });
 
+  test('a creator announcement marked as read stays in the panel', async () => {
+    markCreatorAnnouncementsRead([creatorAnnouncement.id]);
+    await renderPanel(['civitai', 'creators']);
+    await expect.element(page.getByText('Creator says hello')).toBeInTheDocument();
+  });
+
   // The prune's whole contract is the early return on an empty live set: `pruneDismissals`
   // cannot tell "nothing is live" from "nothing has loaded", so pruning against an empty
   // load would drop every dismissal the user has made. Deleting THAT GUARD makes this test
@@ -321,6 +328,17 @@ describe('AnnouncementsPanel', () => {
     mocks.creators = [creatorAnnouncement];
     await renderPanel(['civitai', 'creators']);
     await expect.element(page.getByText('Creator says hello')).toBeInTheDocument();
+  });
+
+  test('a read mark is dropped once its announcement leaves the feed', async () => {
+    const stored = () => window.localStorage.getItem(CREATOR_ANNOUNCEMENTS_DISMISSED_KEY);
+    const goneId = 98765;
+    markCreatorAnnouncementsRead([goneId, creatorAnnouncement.id]);
+    expect(stored()).toContain(String(goneId));
+
+    await renderPanel(['civitai', 'creators']);
+    await expect.poll(stored).not.toContain(String(goneId));
+    expect(JSON.parse(stored() ?? '{}').read).toEqual([creatorAnnouncement.id]);
   });
 
   test("the kebab offers Report on someone else's announcement", async () => {

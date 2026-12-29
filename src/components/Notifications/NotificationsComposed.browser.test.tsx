@@ -13,7 +13,7 @@ vi.mock('~/components/Announcements/AnnouncementsPanel', () => ({
 }));
 vi.mock('~/components/Announcements/creator-announcements.utils', () => ({
   useCreatorAnnouncementsFeature: () => false,
-  useQueryFollowedAnnouncements: () => ({ announcements: [], isLoading: false }),
+  useQueryFollowedAnnouncements: () => ({ announcements: [{ id: 10 }], isLoading: false }),
 }));
 vi.mock('~/components/Notifications/notifications.utils', async (importOriginal) => ({
   ...(await importOriginal<typeof NotificationsUtils>()),
@@ -32,6 +32,7 @@ vi.mock('~/components/Notifications/useNotificationSettings', () => ({
   useNotificationSettings: () => ({ isLoading: false, hasCategory: {} }),
 }));
 
+import { CREATOR_ANNOUNCEMENTS_DISMISSED_KEY } from '~/components/Announcements/creator-announcement-dismissals';
 import { NotificationsComposed } from './NotificationsComposed';
 
 describe('NotificationsComposed announcements tab', () => {
@@ -46,5 +47,18 @@ describe('NotificationsComposed announcements tab', () => {
 
     await page.getByRole('button', { name: 'stub announcement button' }).click();
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  test('"Mark all as read" marks creator announcements read and dismisses none', async () => {
+    window.localStorage.removeItem(CREATOR_ANNOUNCEMENTS_DISMISSED_KEY);
+    renderWithProviders(<NotificationsComposed />, { user: { id: 1, onboarding: 0 } });
+
+    await expect.element(page.getByRole('tab', { name: /announcements/i })).toBeInTheDocument();
+    document.querySelector('.tabler-icon-list-check')!.closest('button')!.click();
+
+    expect(JSON.parse(window.localStorage.getItem(CREATOR_ANNOUNCEMENTS_DISMISSED_KEY)!)).toEqual({
+      creators: [],
+      read: [10],
+    });
   });
 });

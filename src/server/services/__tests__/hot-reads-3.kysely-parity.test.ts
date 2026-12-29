@@ -137,6 +137,11 @@ describe.skipIf(!parityUrl)('hot reads 3: Kysely returns exactly what Prisma ret
         (8302, ${OTHER_USER}, ${V_PUBLISHED}, '2026-04-03 00:00:00.003'),
         (8304, ${OWNER}, NULL, '2026-04-04 00:00:00.004')
     `);
+    // 8305 has two images (still one row) and 8301 one. 8303 and 8302 have none.
+    await prisma.$executeRawUnsafe(`
+      INSERT INTO ${t('Image')} (id, "postId") VALUES
+        (9301, 8305), (9302, 8305), (9303, 8301), (9304, NULL)
+    `);
     // createdAt out of id order. Excluded rows: approved, someone else's, another target, another
     // surface, another target type.
     await prisma.$executeRawUnsafe(`
@@ -258,18 +263,21 @@ describe.skipIf(!parityUrl)('hot reads 3: Kysely returns exactly what Prisma ret
       ['another user', { modelVersionIds: [V_PUBLISHED, V_TRAINING], userId: OTHER_USER }],
     ])('%s', async (_, input) => {
       const viaKysely = await readModelPagePostsViaKysely(kysely, input);
-      expect(viaKysely).toStrictEqual(golden.take(`posts:${_}`));
+      // `hasImages` is not in the captured Prisma values. The literal cases below check it.
+      expect(viaKysely.map(({ hasImages: _hasImages, ...post }) => post)).toStrictEqual(
+        golden.take(`posts:${_}`)
+      );
     });
 
-    it('control: the fixture posts come back in id order', async () => {
+    it('come back in id order, each with whether it has an image', async () => {
       const posts = await readModelPagePostsViaKysely(kysely, {
         modelVersionIds: [V_PUBLISHED, V_TRAINING],
         userId: OWNER,
       });
       expect(posts).toStrictEqual([
-        { id: 8301, modelVersionId: V_TRAINING },
-        { id: 8303, modelVersionId: V_PUBLISHED },
-        { id: 8305, modelVersionId: V_PUBLISHED },
+        { id: 8301, modelVersionId: V_TRAINING, hasImages: true },
+        { id: 8303, modelVersionId: V_PUBLISHED, hasImages: false },
+        { id: 8305, modelVersionId: V_PUBLISHED, hasImages: true },
       ]);
     });
 
@@ -281,7 +289,7 @@ describe.skipIf(!parityUrl)('hot reads 3: Kysely returns exactly what Prisma ret
         publishedOnly: true,
       });
       // Not 8301 (never published), not 8303 (scheduled for later).
-      expect(posts).toStrictEqual([{ id: 8305, modelVersionId: V_PUBLISHED }]);
+      expect(posts).toStrictEqual([{ id: 8305, modelVersionId: V_PUBLISHED, hasImages: true }]);
     });
 
     it('publishedOnly: another user, whose one post is published', async () => {
@@ -290,7 +298,7 @@ describe.skipIf(!parityUrl)('hot reads 3: Kysely returns exactly what Prisma ret
         userId: OTHER_USER,
         publishedOnly: true,
       });
-      expect(posts).toStrictEqual([{ id: 8302, modelVersionId: V_PUBLISHED }]);
+      expect(posts).toStrictEqual([{ id: 8302, modelVersionId: V_PUBLISHED, hasImages: false }]);
     });
 
     it('publishedOnly false: every post, as without it', async () => {
@@ -352,7 +360,15 @@ describe('hot reads 3: no statement reads a view', () => {
     const views = declaredViews();
     for (const known of ['UserStat', 'ModelReportStat', 'GenerationCoverage', 'ImageTag'])
       expect(views.has(known), known).toBe(true);
-    for (const table of ['Model', 'ModelVersion', 'ModelAssociations', 'User', 'Post', 'Placement'])
+    for (const table of [
+      'Model',
+      'ModelVersion',
+      'ModelAssociations',
+      'User',
+      'Post',
+      'Image',
+      'Placement',
+    ])
       expect(views.has(table), table).toBe(false);
     // Every marker line in the file is attributed to a model, so none is missed. (Counted by marker
     // line, not by view: a model may carry the marker twice.)
@@ -381,13 +397,13 @@ describe('hot reads 3: no statement reads a view', () => {
     [
       "the owner's posts",
       (db) => readModelPagePostsViaKysely(db, { modelVersionIds: [1], userId: 2 }),
-      [['Post']],
+      [['Image', 'Post']],
     ],
     [
       "the owner's published posts",
       (db) =>
         readModelPagePostsViaKysely(db, { modelVersionIds: [1], userId: 2, publishedOnly: true }),
-      [['Post']],
+      [['Image', 'Post']],
     ],
     [
       "the viewer's pending remix submissions",
