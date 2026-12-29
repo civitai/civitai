@@ -759,7 +759,7 @@ export function ArticleUpsertForm({ article }: Props) {
                     </Group>
                   }
                   dropzoneProps={{
-                    maxSize: 30 * 1024 ** 2, // 30MB
+                    maxSize: 30 * 1024 ** 2,
                     maxFiles: 10,
                     accept: ARTICLE_ATTACHMENT_ACCEPT,
                   }}

@@ -255,7 +255,6 @@ export function SimpleImageUpload({
       maxFiles={1}
       disabled={disabled}
       useFsAccessApi={!isAndroidDevice()}
-      // maxSize={maxSize}
     >
       <Dropzone.Accept>
         <Group justify="center" gap="xs">

@@ -40,6 +40,7 @@ import {
 
 type Image = NonNullable<ArticleGetById['coverImage']>;
 type Attachment = ArticleGetById['attachments'][number];
+type DraftImage = Pick<ImageSchema, 'id' | 'url' | 'name'>;
 
 /** The edit form's values, with the saved article when there is one. */
 export type ArticlePreviewDraft = {
@@ -47,8 +48,8 @@ export type ArticlePreviewDraft = {
   author?: { id: number; username?: string | null; image?: string | null } | null;
   title: string;
   content: string;
-  coverImage?: ImageSchema | null;
-  bannerImage?: ImageSchema | null;
+  coverImage?: DraftImage | null;
+  bannerImage?: DraftImage | null;
   category?: string;
   tags: string[];
   attachments: Partial<Attachment>[];
@@ -59,7 +60,7 @@ export type ArticlePreviewDraft = {
  * The image in the form as readers get it: the saved one while it is still selected, unless it is
  * restricted, which only its owner and moderators see. Else the new upload, not rated yet.
  */
-function shownImage(image: ImageSchema | null | undefined, saved: Image | null | undefined) {
+function shownImage(image: DraftImage | null | undefined, saved: Image | null | undefined) {
   if (!image?.url) return undefined;
   if (saved && image.url === saved.url) return isRestrictedImage(saved) ? undefined : saved;
   return {

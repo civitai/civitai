@@ -1,5 +1,5 @@
 import { Kbd, Text } from '@mantine/core';
-import { useMediaQuery, useOs } from '@mantine/hooks';
+import { useDebouncedValue, useMediaQuery, useOs } from '@mantine/hooks';
 import { RichTextEditor as RTE, useRichTextEditorContext } from '@mantine/tiptap';
 import {
   IconAlertTriangle,
@@ -603,7 +603,8 @@ const WORDS_PER_MINUTE = 220;
 
 export function ArticleStatusBar() {
   const { editor } = useRichTextEditorContext();
-  const doc = editor?.state.doc;
+  // Counting reads the whole article, so it waits for a pause in typing.
+  const [doc] = useDebouncedValue(editor?.state.doc, 300);
   const words = useMemo(
     () => doc?.textBetween(0, doc.content.size, ' ', ' ').match(/\S+/g)?.length ?? 0,
     [doc]

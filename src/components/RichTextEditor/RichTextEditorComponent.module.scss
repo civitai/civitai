@@ -127,7 +127,7 @@
     // unlike the published article — isn't wrapped in TypographyStylesWrapper.
     // Without this an H1 and a paragraph look identical while writing and only
     // diverge once published. Mirrors the same Mantine variables that wrapper
-    // uses so the two views agree. h4 is the article editor's only (see article-blocks).
+    // uses so the two views agree. Only the article editor offers h4.
     h1,
     h2,
     h3,
