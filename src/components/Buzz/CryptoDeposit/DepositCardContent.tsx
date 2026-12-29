@@ -45,7 +45,7 @@ import {
 import { getChainDisplayName, getNetworkDisplayName } from '~/server/common/chain-config';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { trpc } from '~/utils/trpc';
-import { BaseUsdcOptions } from './BaseUsdcOptions';
+import { UsdcFundingOptions } from './UsdcFundingOptions';
 import { DepositNetworkWarning } from '~/components/Buzz/CryptoDeposit/DepositNetworkWarning';
 import { BulkBonusNotice } from '~/components/Buzz/CryptoDeposit/BulkBonusNotice';
 
@@ -342,8 +342,10 @@ export function DepositCardContent({ depositAddress, error, loading, onRetry, ch
                 {/* Minimum deposit — below address */}
                 <MinDepositInfo state={currencyState} />
                 <MinDepositWarning />
-                {!isEmpty && !loading && !error && chain === 'evm' && (
-                  <BaseUsdcOptions
+                {!isEmpty && !loading && !error && (
+                  <UsdcFundingOptions
+                    chain={chain}
+                    currencies={currencyState.currencies}
                     ticker={currencyState.selectedTicker}
                     network={currencyState.selectedNetwork}
                   />
