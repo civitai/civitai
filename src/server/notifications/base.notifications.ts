@@ -60,6 +60,8 @@ export type NotificationProcessor = {
   displayName: string;
   priority?: number;
   toggleable?: boolean;
+  /** False for a type no notification is ever created with, so push has nothing to send. */
+  pushable?: false;
   prepareQuery?: (input: NotificationProcessorRunInput) => Promise<string | undefined> | string;
   prepareMessage: (notification: Omit<BareNotification, 'id'>) => NotificationMessage | undefined;
   getDetails?: (notifications: BareNotification[]) => BareNotification[];

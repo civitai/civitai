@@ -1,17 +1,31 @@
 import { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
+import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import {
-  isMissedDigestOn,
+  MISSED_DIGEST_DEFAULT_ON_FROM,
   MISSED_DIGEST_EMAIL_TYPE,
   MISSED_DIGEST_OPT_IN_TYPE,
   MISSED_DIGEST_STATE_COLUMNS,
   type MissedDigestState,
 } from '~/server/notifications/missed-digest.constants';
 
-// The weekly digest's per-user setting: its read and its write. A leaf module on purpose (the db
-// client and the digest constants only): the settings service and the unsubscribe both import it,
+// The weekly digest's per-user setting: its read and its write. A leaf module on purpose (the db and
+// flag clients and the digest constants only): the settings service and the unsubscribe both import it,
 // and importing it from notification-email.service instead pulls the settings service into the
 // email templates' import cycle.
+
+/** Whether the weekly digest is on for this user. An opt-out row wins over everything. */
+export async function isMissedDigestOn(
+  userId: number,
+  { createdAt, optedOut, optedIn, isModerator }: MissedDigestState
+) {
+  if (optedOut) return false;
+  if (optedIn || createdAt.getTime() >= MISSED_DIGEST_DEFAULT_ON_FROM.getTime()) return true;
+  return isFlipt(FLIPT_FEATURE_FLAGS.MISSED_NOTIFICATION_DIGEST_OLDER_ACCOUNTS, String(userId), {
+    userId: String(userId),
+    isModerator: String(isModerator),
+  });
+}
 
 /**
  * Turns the weekly digest on or off for one user, in one statement: on deletes the opt-out row and
@@ -42,5 +56,5 @@ export async function getMissedDigestEmailOn(userId: number) {
     SELECT ${Prisma.raw(MISSED_DIGEST_STATE_COLUMNS)}
     FROM "User" u
     WHERE u.id = ${userId}`;
-  return row ? isMissedDigestOn(row) : false;
+  return row ? isMissedDigestOn(userId, row) : false;
 }

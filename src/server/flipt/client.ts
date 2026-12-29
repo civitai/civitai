@@ -360,6 +360,9 @@ export enum FLIPT_FEATURE_FLAGS {
   RECIPE_RUNNER_LOOP = 'recipe-runner-loop',
   // The weekly missed-notification digest email (`missed-notification-digest` job), evaluated per user.
   MISSED_NOTIFICATION_DIGEST = 'missed-notification-digest',
+  // Percentage by user id: which accounts created before `MISSED_DIGEST_DEFAULT_ON_FROM` get the digest
+  // without opting in. Create it (disabled) before the deploy: a missing key logs an error per user.
+  MISSED_NOTIFICATION_DIGEST_OLDER_ACCOUNTS = 'missed-notification-digest-older-accounts',
   // The `tree-farm-post-event` job; off, missing or unreadable: it does nothing. Leave it on until
   // claims close: grants still write unlimited copies, and only a later run gives them their 100.
   TREE_FARM_2026_POST_EVENT = 'tree-farm-2026-post-event',
@@ -1217,6 +1220,7 @@ const FLIPT_EVAL_CACHE_BYPASS = new Set<string>([
   // Evaluated once per user in a pass over every user, each entity once a week: cached entries
   // would never be read again and would push out the ones that are.
   FLIPT_FEATURE_FLAGS.MISSED_NOTIFICATION_DIGEST,
+  FLIPT_FEATURE_FLAGS.MISSED_NOTIFICATION_DIGEST_OLDER_ACCOUNTS,
 ]);
 
 // 🔴 SHARED_STATE — this module is emitted TWICE in the production server build.

@@ -28,11 +28,12 @@ import {
   type DigestEvent,
 } from '~/server/notifications/digest-tracking';
 import {
-  isMissedDigestOn,
   MISSED_DIGEST_EMAIL_TYPE,
   MISSED_DIGEST_STATE_COLUMNS,
   type MissedDigestState,
 } from '~/server/notifications/missed-digest.constants';
+import { isMissedDigestOn } from '~/server/notifications/missed-digest-settings';
+import { SITE_ANNOUNCEMENT_TYPE } from '~/server/notifications/site-announcement.constants';
 import {
   silenceCheckTypeAges,
   silencedUsersAmong,
@@ -43,10 +44,16 @@ import {
   silenceCheckTypes,
 } from '~/server/notifications/utils.notifications';
 import {
+  getCurrentAnnouncements,
+  getDismissedAnnouncementIds,
+} from '~/server/services/announcement.service';
+import {
   getEmailUnsubscribeUrl,
   isNotificationEmailEnabled,
 } from '~/server/services/notification-email.service';
 import { sleep as realSleep } from '~/server/utils/concurrency-helpers';
+import { getRequestDomainColor } from '~/server/utils/server-domain';
+import { getBaseUrl } from '~/server/utils/url-helpers';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A digest lists what the user has not seen in this window (or since their last digest, if later). */
@@ -59,7 +66,8 @@ export const DIGEST_CYCLE_MS = 7 * DAY_MS;
 export const DIGEST_ITEM_LIMIT = 10;
 /**
  * Types the digest never lists or counts, on top of the types that send their own email: it covers
- * a user's own account activity only, so announcements, promotions and reminders stay out of it.
+ * a user's own account activity only, so promotions and reminders stay out of it. Homepage
+ * announcements are added separately (`newAnnouncements`) and never counted.
  */
 export const DIGEST_EXCLUDED_TYPES = [
   'civitai-features',
@@ -80,8 +88,8 @@ export type DigestCursor = { cycleStartedAt: string; lastUserId: number; done: b
 
 export const digestSkipReasons = [
   'no-verified-email',
-  // The digest is off for the user (`isMissedDigestOn`): an opt-out, or an older account that never
-  // opted in.
+  // The digest is off for the user (`isMissedDigestOn`): an opt-out, or an older account the
+  // older-accounts rollout has not reached that never opted in.
   'opted-out',
   'not-in-rollout',
   'all-notifications-off',
@@ -111,7 +119,6 @@ type Candidate = MissedDigestState & {
   id: number;
   email: string | null;
   hasEmail: boolean;
-  isModerator: boolean;
   lastSentAt: Date | null;
 };
 
@@ -133,6 +140,7 @@ export type DigestDeps = {
 
 const UNDEFINED_TABLE = '42P01';
 const isUndefinedTable = (e: unknown) => (e as { code?: string } | null)?.code === UNDEFINED_TABLE;
+const UNDEFINED_COLUMN = '42703';
 
 /** What `isMissedDigestOn` reads, for the user aliased `u` (shared with the settings read). */
 const digestStateColumns = sql.raw(MISSED_DIGEST_STATE_COLUMNS);
@@ -143,7 +151,6 @@ async function readCandidates(db: Kysely<DB>, afterId: number, limit: number) {
     SELECT u.id, u.email,
       (u.email IS NOT NULL AND u."emailVerified" IS NOT NULL) AS "hasEmail",
       ${digestStateColumns},
-      coalesce(u."isModerator", false) AS "isModerator",
       d."lastSentAt"
     FROM "User" u
     LEFT JOIN "UserNotificationDigest" d ON d."userId" = u.id
@@ -160,13 +167,17 @@ async function readCandidates(db: Kysely<DB>, afterId: number, limit: number) {
  */
 async function recipientOnPrimary(db: Kysely<DB>, userId: number) {
   const { rows } = await sql<
-    MissedDigestState & OffSiteRecipient & { email: string | null; reachable: boolean }
+    MissedDigestState &
+      OffSiteRecipient & { email: string | null; reachable: boolean; announcementsOff: boolean }
   >`
     SELECT u.email,
       (u.email IS NOT NULL AND u."emailVerified" IS NOT NULL
         AND u."deletedAt" IS NULL AND u."bannedAt" IS NULL) AS "reachable",
       ${digestStateColumns},
-      coalesce(u."isModerator", false) AS "isModerator",
+      EXISTS (
+        SELECT 1 FROM "UserNotificationSettings" s
+        WHERE s."userId" = u.id AND s."type" = ${SITE_ANNOUNCEMENT_TYPE}
+      ) AS "announcementsOff",
       u."browsingLevel",
       u."showNsfw"
     FROM "User" u
@@ -177,13 +188,19 @@ async function recipientOnPrimary(db: Kysely<DB>, userId: number) {
 /**
  * Claims this week's send for the user. The claim only lands when no digest was recorded within
  * the minimum gap, so two overlapping runs (a lock that failed open, a retry after a crash) cannot
- * both send: the second finds the first's row and gets nothing back.
+ * both send: the second finds the first's row and gets nothing back. The announcements the email
+ * lists are recorded in the same write.
  */
-async function claimSend(db: Kysely<DB>, userId: number, at: Date) {
+async function claimSend(db: Kysely<DB>, userId: number, at: Date, announcementIds: number[]) {
   const cutoff = new Date(at.getTime() - DIGEST_MIN_GAP_MS);
   const { rows } = await sql<{ userId: number }>`
     INSERT INTO "UserNotificationDigest" ("userId", "lastSentAt") VALUES (${userId}, ${utc(at)})
-    ON CONFLICT ("userId") DO UPDATE SET "lastSentAt" = excluded."lastSentAt"
+    ON CONFLICT ("userId") DO UPDATE SET "lastSentAt" = excluded."lastSentAt"${
+      announcementIds.length
+        ? sql`, "announcementIds" =
+            "UserNotificationDigest"."announcementIds" || ${announcementIds}::int[]`
+        : sql``
+    }
       WHERE "UserNotificationDigest"."lastSentAt" < ${utc(cutoff)}
     RETURNING "userId"`.execute(db);
   return rows.length > 0;
@@ -225,9 +242,20 @@ function digestFliptEvaluation(userId: number, isModerator: boolean) {
  * Puts back what the row held before a send that failed, so the next pass tries the user again.
  * Only this run's own claim is undone: a row another run has written since is left alone.
  */
-async function unclaimSend(db: Kysely<DB>, userId: number, at: Date, previous: Date | null) {
+async function unclaimSend(
+  db: Kysely<DB>,
+  userId: number,
+  at: Date,
+  previous: Date | null,
+  announcementIds: number[]
+) {
   if (previous)
-    await sql`UPDATE "UserNotificationDigest" SET "lastSentAt" = ${utc(previous)}
+    await sql`UPDATE "UserNotificationDigest" SET "lastSentAt" = ${utc(previous)}${
+      announcementIds.length
+        ? sql`, "announcementIds" = ARRAY(
+            SELECT x FROM unnest("announcementIds") x WHERE x <> ALL(${announcementIds}::int[]))`
+        : sql``
+    }
       WHERE "userId" = ${userId} AND "lastSentAt" = ${utc(at)}`.execute(db);
   else
     await sql`DELETE FROM "UserNotificationDigest"
@@ -235,6 +263,52 @@ async function unclaimSend(db: Kysely<DB>, userId: number, at: Date, previous: D
 }
 
 type RenderedItem = MissedNotificationsDigestItem & { type: string };
+
+/** Whether the migration adding `announcementIds` has been applied. */
+async function hasAnnouncementIds(db: Kysely<DB>) {
+  try {
+    await sql`SELECT "announcementIds" FROM "UserNotificationDigest" LIMIT 1`.execute(db);
+    return true;
+  } catch (e) {
+    if ((e as { code?: string } | null)?.code === UNDEFINED_COLUMN) return false;
+    throw e;
+  }
+}
+
+/**
+ * The homepage announcements this user would see on the site the email links to, that went live after
+ * `since` and by `at`, and that they have neither closed nor been emailed. The ids already emailed are
+ * checked too because a moderator can move an announcement's start date after it was sent.
+ */
+async function newAnnouncements(
+  db: Kysely<DB>,
+  { userId, since, at }: { userId: number; since: Date; at: Date }
+): Promise<(RenderedItem & { id: number })[]> {
+  const domain = getRequestDomainColor({ headers: { host: new URL(getBaseUrl()).host } });
+  const live = await getCurrentAnnouncements({ userId, domain });
+  const fresh = live.filter(({ metadata, createdAt, startsAt }) => {
+    if ((metadata.type ?? 'site') !== 'site') return false;
+    const liveFrom = Math.max(new Date(createdAt).getTime(), new Date(startsAt).getTime());
+    return liveFrom > since.getTime() && liveFrom <= at.getTime();
+  });
+  if (!fresh.length) return [];
+  const [closed, { rows }] = await Promise.all([
+    getDismissedAnnouncementIds({ userId, domain }),
+    sql<{ announcementIds: number[] }>`
+      SELECT "announcementIds" FROM "UserNotificationDigest" WHERE "userId" = ${userId}`.execute(
+      db
+    ),
+  ]);
+  const leaveOut = new Set([...closed, ...(rows[0]?.announcementIds ?? [])]);
+  return fresh
+    .filter(({ id }) => !leaveOut.has(id))
+    .map(({ id, title, metadata }) => ({
+      id,
+      message: title,
+      url: metadata.actions?.[0]?.link,
+      type: SITE_ANNOUNCEMENT_TYPE,
+    }));
+}
 
 /** The listed lines, rendered the way the bell renders them; a type with no message is left out. */
 async function renderItems(
@@ -261,7 +335,14 @@ async function renderItems(
  * send id and the item's position and type signed into it. A link off the site is left as it is,
  * untracked.
  */
-function trackedLinks(userId: number, cycleStartedAt: Date, items: RenderedItem[], sendId: string) {
+function trackedLinks(
+  userId: number,
+  cycleStartedAt: Date,
+  notificationItems: RenderedItem[],
+  announcements: RenderedItem[],
+  sendId: string
+) {
+  const items = [...notificationItems, ...announcements];
   const linked: MissedNotificationsDigestItem[] = items.map(({ message, url, type }, i) => {
     const to = digestTargetPath(url);
     return {
@@ -286,7 +367,11 @@ function trackedLinks(userId: number, cycleStartedAt: Date, items: RenderedItem[
     to: DIGEST_FALLBACK_PATH,
     sendId,
   });
-  return { items: linked, allUrl };
+  return {
+    items: linked.slice(0, notificationItems.length),
+    announcements: linked.slice(notificationItems.length),
+    allUrl,
+  };
 }
 
 /**
@@ -342,6 +427,7 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
     if (isUndefinedTable(e)) return { ...result, idle: 'table-missing' };
     throw e;
   }
+  const listAnnouncements = await hasAnnouncementIds(write);
 
   const cycleStartedAt = new Date(cursor.cycleStartedAt);
   // One `notificationDigestEvents` row per real send (never a start floor, a skip or a failed
@@ -383,7 +469,7 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
       const reachable: Candidate[] = [];
       for (const user of page) {
         if (!user.hasEmail || !user.email) result.skipped['no-verified-email']++;
-        else if (!isMissedDigestOn(user)) result.skipped['opted-out']++;
+        else if (!(await isMissedDigestOn(user.id, user))) result.skipped['opted-out']++;
         else if (!(await inRollout(user.id, user.isModerator))) result.skipped['not-in-rollout']++;
         else reachable.push(user);
       }
@@ -442,7 +528,7 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
           result.skipped['no-verified-email']++;
           continue;
         }
-        if (!isMissedDigestOn(recipient)) {
+        if (!(await isMissedDigestOn(user.id, recipient))) {
           result.skipped['opted-out']++;
           continue;
         }
@@ -452,6 +538,11 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
           result.skipped['unrenderable']++;
           continue;
         }
+        const announcements =
+          listAnnouncements && !recipient.announcementsOff && user.lastSentAt
+            ? await newAnnouncements(write, { userId: user.id, since: user.lastSentAt, at: runAt })
+            : [];
+        const announcementIds = announcements.map((x) => x.id);
         const to = recipient.email;
 
         await pace();
@@ -459,14 +550,14 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
         // digest starts its window here, so a notification created while this page was being
         // sent is listed next time rather than in neither.
         const sentAt = runAt;
-        if (!(await claimSend(write, user.id, sentAt))) {
+        if (!(await claimSend(write, user.id, sentAt, announcementIds))) {
           result.skipped['recently-sent']++;
           continue;
         }
         try {
           // Ours, not the transport's, so the digest's own click links can carry it.
           const sendId = randomUUID();
-          const links = trackedLinks(user.id, cycleStartedAt, items, sendId);
+          const links = trackedLinks(user.id, cycleStartedAt, items, announcements, sendId);
           // `c` names the pass, so an unsubscribe from this email counts against it.
           const unsubscribeUrl = `${getEmailUnsubscribeUrl(
             user.id,
@@ -477,6 +568,7 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
               {
                 to,
                 items: links.items,
+                announcements: links.announcements,
                 allUrl: links.allUrl,
                 total: Math.max(missed.total, items.length),
                 totalIsFloor: missed.floor,
@@ -503,7 +595,7 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
             message: 'digest email could not be sent',
             payload: { userId: user.id, error: (e as Error)?.name },
           });
-          await unclaimSend(write, user.id, sentAt, user.lastSentAt);
+          await unclaimSend(write, user.id, sentAt, user.lastSentAt, announcementIds);
         }
       }
 

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_PUSH_TYPES, getPushTitle } from '~/server/notifications/push.constants';
 import {
   isOptInNotification,
+  isPushableNotificationType,
   notificationProcessors,
+  notificationSettingGroups,
 } from '~/server/notifications/utils.notifications';
 
 /**
@@ -34,6 +36,18 @@ describe('DEFAULT_PUSH_TYPES', () => {
 
   it('has no duplicates', () => {
     expect(new Set(DEFAULT_PUSH_TYPES).size).toBe(DEFAULT_PUSH_TYPES.length);
+  });
+});
+
+describe('the "Site announcements" setting', () => {
+  it('has its own line under System and takes no push, since nothing is ever sent with it', () => {
+    expect(notificationSettingGroups.System).toContainEqual({
+      type: 'site-announcement',
+      displayName: 'Site announcements',
+      optIn: false,
+    });
+    expect(isPushableNotificationType('site-announcement')).toBe(false);
+    expect(isPushableNotificationType('event-reminder')).toBe(true);
   });
 });
 
