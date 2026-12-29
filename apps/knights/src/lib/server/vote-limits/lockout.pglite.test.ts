@@ -10,7 +10,7 @@ import {
   ensureVotePartitions,
   type QueueDeps,
 } from '../queue/queue.service';
-import type { Pause, VoteLimit } from '../queue/vote-rate';
+import type { VoteLimit } from '../queue/vote-rate';
 import { fakeRedis } from './fake-redis';
 import { createVoteGate, type GateClient } from './gate';
 import { votePause } from './lockout';
@@ -140,21 +140,56 @@ describe('the Redis gate and the ledger limit together', () => {
   });
 });
 
-describe('votePause', () => {
-  const gateWith = (running: Pause | null) => ({
-    cooldown: async () => running,
-    freeze: async (_userId: number, _now: Date, pause: Pause) => pause,
-  });
-  const minute = { until: at(600), windowSeconds: 60 };
+describe('a vote over two limits at once', () => {
+  const BOTH: VoteLimit[] = [
+    { windowSeconds: 60, max: 2 },
+    { windowSeconds: 3600, max: 4 },
+  ];
+  const TIMES = [0, 1, 70, 71];
 
-  it('does not move a running pause for a later refusal of the same window', async () => {
-    const later = { until: at(601), windowSeconds: 60 };
-    expect(await votePause(1, NOW, gateWith(minute), later)).toEqual(minute);
+  it('gets the shortest pause whichever layer refuses it, then the longer one if still over it', async () => {
+    const { cast, shown } = setup(BOTH);
+    for (const second of TIMES) await cast(at(second));
+    // The same votes straight to the ledger check, which must answer as Redis does.
+    expect(await vote(BOTH, undefined, at(75))).toMatchObject({
+      status: 'limited',
+      until: at(675),
+      windowSeconds: 60,
+    });
+
+    expect(await cast(at(75))).toEqual(at(675));
+    expect(await shown(at(80))).toEqual({ until: at(675), windowSeconds: 60 });
+    expect(await cast(at(675))).toEqual(at(675 + 3600));
+  });
+});
+
+describe('votes sent at the same moment', () => {
+  it('records no more than the limit and answers every refusal with one end', async () => {
+    const { cast, shown } = setup([{ windowSeconds: 60, max: 4 }]);
+    const answers: (Date | 'recorded')[] = [];
+    for (let burst = 0; burst < 4; burst++)
+      answers.push(...(await Promise.all([1, 2, 3].map(() => cast(at(burst))))));
+
+    expect(await ledgerRows()).toBe(4);
+    const ends = answers.filter((answer): answer is Date => answer !== 'recorded');
+    expect(ends).toHaveLength(8);
+    expect(new Set(ends.map(Number))).toEqual(new Set([(await shown(at(4)))!.until.getTime()]));
   });
 
-  it('answers whichever ends later when the windows differ', async () => {
+  it('keeps the first end when two ledger refusals land together', async () => {
+    const { gate, shown } = setup(LIMITS);
+    const pause = (seconds: number) => ({ until: at(seconds), windowSeconds: 60 });
+    await Promise.all([votePause(1, NOW, gate, pause(600)), votePause(1, NOW, gate, pause(600.9))]);
+    expect(await shown(NOW)).toEqual(pause(600));
+  });
+
+  it('lets a longer limit take over a shorter pause, never the reverse', async () => {
+    const { gate, shown } = setup(LIMITS);
     const hour = { until: at(3600), windowSeconds: 3600 };
-    expect(await votePause(1, NOW, gateWith(minute), hour)).toEqual(hour);
-    expect(await votePause(1, NOW, gateWith(hour), minute)).toEqual(hour);
+    const minute = { until: at(600), windowSeconds: 60 };
+    await votePause(1, NOW, gate, minute);
+    expect(await votePause(1, NOW, gate, hour)).toEqual(hour);
+    expect(await votePause(1, NOW, gate, minute)).toEqual(hour);
+    expect(await shown(NOW)).toEqual(hour);
   });
 });

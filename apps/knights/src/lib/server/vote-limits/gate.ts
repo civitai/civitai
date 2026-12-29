@@ -97,17 +97,17 @@ redis.call('DECR', KEYS[2])
 return {3, running, window}`;
 
 /**
- * Makes the cooldown (KEYS[1]) run at least ARGV[1] ms, never shortening it, labelled with the window (ms, ARGV[2]) that set
- * the end. Returns {ms it runs, window label in force}.
+ * Makes the cooldown (KEYS[1]) run at least ARGV[1] ms, labelled with the window (ms, ARGV[2]) that set the end. It never
+ * shortens a running one, nor extends one the same window set, so a late refusal cannot push the countdown back. Returns
+ * {ms it runs, window label in force}.
  */
 export const FREEZE_SCRIPT = `
 local running = redis.call('PTTL', KEYS[1])
 local wanted = tonumber(ARGV[1])
-if running < wanted then
-  redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[1])
-  return {wanted, tonumber(ARGV[2]) or 0}
-end
-return {running, tonumber(redis.call('GET', KEYS[1])) or 0}`;
+local label = tonumber(redis.call('GET', KEYS[1]) or '0') or 0
+if running > 0 and (running >= wanted or label == tonumber(ARGV[2])) then return {running, label} end
+redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[1])
+return {wanted, tonumber(ARGV[2]) or 0}`;
 
 /** The cooldown's ms left (PTTL) and its window label, or 0 when unlabelled. Read in Lua so the raw value is never unpacked. */
 export const COOLDOWN_SCRIPT = `

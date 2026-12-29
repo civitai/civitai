@@ -54,7 +54,7 @@ export type Pause = { until: Date; windowSeconds: number | null };
 
 /**
  * The pause a vote at `now` would trip, or null if it fits every window. A full window alone pauses nobody: only a vote
- * over it does. When it goes over several, the pause that ends last wins.
+ * over it does. When it goes over several, the first in `limits` (the shortest) sets the pause, as in the vote gate.
  */
 export async function overLimit(
   db: Kysely<DB> | Transaction<DB>,
@@ -77,8 +77,5 @@ export async function overLimit(
       return full ? { until, windowSeconds } : null;
     })
   );
-  return pauses.reduce<Pause | null>(
-    (latest, pause) => (pause && (!latest || pause.until > latest.until) ? pause : latest),
-    null
-  );
+  return pauses.find((pause) => pause !== null) ?? null;
 }

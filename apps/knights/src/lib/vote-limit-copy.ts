@@ -11,8 +11,17 @@ export function limitPhrase(windowSeconds: number | null): string | null {
   return `the ${NAMES[windowSeconds] ?? 'vote limit'}`;
 }
 
-/** The answer to a vote refused for pace: names the limit when it is known. */
+/** Why voting is paused. Only the minute limit means rushing; the longer ones can be reached at a careful pace. */
+export function pauseReason(windowSeconds: number | null): string {
+  if (windowSeconds === 60)
+    return "You're judging very quickly. Take a moment with each image; the queue will wait.";
+  const reached = limitPhrase(windowSeconds) ?? "the Order's pace limit";
+  return `You reached ${reached}. It says nothing about your accuracy. Rest a little; the queue will wait.`;
+}
+
+/** The answer to a vote refused for pace. */
 export function limitedMessage(windowSeconds: number | null): string {
+  if (windowSeconds === 60) return pauseReason(windowSeconds);
   const phrase = limitPhrase(windowSeconds);
   return phrase
     ? `You reached ${phrase}. Voting reopens when the countdown ends.`

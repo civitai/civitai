@@ -178,6 +178,25 @@ describe('vote action', () => {
     });
   });
 
+  it.each([
+    [60, /take a moment with each image/i],
+    [3600, /the hourly vote limit/],
+    [86400, /the daily vote limit/],
+  ])(
+    'says why a vote the ledger refuses is paused (%is window)',
+    async (windowSeconds, message) => {
+      castVote.mockResolvedValue({
+        status: 'limited',
+        until: new Date('2026-12-15T12:00:30Z'),
+        windowSeconds,
+      });
+      expect(await submit({ item: queueItem(3), answer: '4' })).toMatchObject({
+        status: 429,
+        data: { message: expect.stringMatching(message) },
+      });
+    }
+  );
+
   it('passes the moderator flag so moderators are not paced', async () => {
     castVote.mockResolvedValue({ status: 'recorded' });
     await submit({ item: queueItem(3), answer: '4' }, { isModerator: true });

@@ -4,7 +4,7 @@ Votes (rating, yes/no answers, hidden checks) are paced per player. Two layers a
 
 Both layers use the original game's rule: filling a window pauses nobody, and the vote that would go over it is refused and
 starts a fixed pause from that moment, 10 minutes for the minute limit and 1 hour for the hour limit (`pauseMsOf`,
-`queue/vote-rate.ts`). The day limit pauses until the next UTC midnight. Only recorded votes count, in both layers.
+`queue/vote-rate.ts`). The day limit pauses until the next UTC midnight. A vote over several limits gets the shortest one's pause. Only recorded votes count, in both layers.
 
 ## Redis check, before the vote transaction
 
@@ -28,10 +28,11 @@ check and form validation, so only real vote attempts count. Moderators are neve
   does not move later while refused votes arrive.
 - A frozen end is fixed both ways, like a Redis cooldown already was: a moderator raising the limits does not release a player already
   paused; new limits apply to pauses that have not started. With Redis down nothing is frozen: the ledger still
-  refuses a vote over a limit, but a reload clears the countdown and voting resumes once the window has room.
+  refuses a vote over a limit, but the page's next read shows no countdown and voting resumes once the window has room.
 - The pause names its limit. The cooldown key's value is the length (ms) of the window that set it, in either layer.
   `votePause` / `pauseFor` return it with the end. The `/play` panel and the 429
-  message then say "the per-minute / hourly / daily vote limit", and the panel shows the local time voting reopens. The caps themselves
+  message (`$lib/vote-limit-copy.ts`) tell a player over the minute limit to take their time with each image, and otherwise name the
+  hourly or daily vote limit; the panel shows the local time voting reopens. The caps themselves
   are never shown. A cooldown set before this (value `1`) or a pause nothing can label keeps the generic pace copy.
 - When a minute or hour pause ends no vote is left in that window, so the player starts a fresh one. The ledger counts the day
   window from UTC midnight (`windowSpan`, `queue/vote-rate.ts`), so a day pause ends at the next one.
