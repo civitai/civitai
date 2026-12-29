@@ -14,7 +14,7 @@ let setAudio: (filters: { types: MediaType[] }) => void;
 function Probe() {
   audioTypes = useFiltersContext((state) => state.audioModelImages.types);
   otherTypes = useFiltersContext((state) => state.modelImages.types);
-  setAudio = useSetFilters('audioModelImages');
+  setAudio = useSetFilters('audioModelImages') as typeof setAudio;
   return null;
 }
 
