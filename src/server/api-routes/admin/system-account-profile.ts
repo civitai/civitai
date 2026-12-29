@@ -11,6 +11,7 @@ import { logToAxiom } from '~/server/logging/client';
 import { chatDmPolicy } from '~/server/schema/chat.schema';
 import { foldConfusables } from '@civitai/shared/confusable-fold';
 import { displayName } from '~/server/schema/moderator/user';
+import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { forceUpdateUserIdentity, patchUserSettings } from '~/server/services/user.service';
 import { HeaderTokenSecuredEndpoint } from '~/server/utils/endpoint-helpers';
@@ -21,8 +22,6 @@ import { isUsernameBlocked } from '~/server/utils/username-blocklist';
  * Sets a system account's display name and chat DM policy (see create-system-account). Fields that
  * already hold the requested value are left alone; a call that changes nothing writes nothing.
  */
-
-const SYSTEM_ACTOR_ID = -1;
 
 const RESERVED_NAME = MODERATION_ACCOUNT_USERNAME.toLowerCase();
 

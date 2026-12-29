@@ -23,12 +23,20 @@ export function SongCoverLevelBadge({ cover }: { cover: PlayerSongCover }) {
         openSetBrowsingLevelModal({
           imageId: cover.id,
           nsfwLevel: cover.nsfwLevel,
+          subject: 'cover',
           // The player reads covers from its own query, not the image store the modal updates.
           onSubmit: ({ level }) => setSongCoverLevel(cover.id, level),
         })
       }
     >
-      <BrowsingLevelBadge browsingLevel={cover.nsfwLevel} radius="xl" h={24} />
+      <BrowsingLevelBadge
+        browsingLevel={cover.nsfwLevel}
+        radius="xl"
+        h={24}
+        tt="none"
+        leftSection="Cover ·"
+        styles={{ section: { marginInlineEnd: 4 } }}
+      />
     </button>
   );
 }

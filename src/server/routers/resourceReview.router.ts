@@ -15,6 +15,7 @@ import {
   deleteResourceReviewHandler,
   getResourceReviewImagesHandler,
   getUserRatingTotalHandler,
+  getUserResourceReviewHandler,
   toggleExcludeResourceReviewHandler,
   updateResourceReviewHandler,
   upsertResourceReviewHandler,
@@ -35,7 +36,6 @@ import {
   getRatingTotals,
   getResourceReview,
   getResourceReviewsInfinite,
-  getUserResourceReview,
 } from '~/server/services/resourceReview.service';
 import { moderatorProcedure } from '~/server/trpc';
 import { getByUsernameSchema } from '~/server/schema/user.schema';
@@ -81,10 +81,7 @@ export const resourceReviewRouter = router({
   getUserResourceReview: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getUserResourceReviewSchema)
-    .query(async ({ input, ctx }) => {
-      const reviews = await getUserResourceReview({ ...input, userId: ctx.user.id });
-      return reviews ? withMaskedDetails(reviews) : reviews;
-    }),
+    .query(getUserResourceReviewHandler),
   getInfinite: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getResourceReviewsInfiniteSchema)

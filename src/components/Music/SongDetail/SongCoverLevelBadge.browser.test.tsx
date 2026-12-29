@@ -41,7 +41,9 @@ describe('the song cover rating badge', () => {
     await renderWithTrpcWire(<CoverFromPlayerRead />, { viewer: moderator, flags: {} });
 
     await badge('PG').click();
-    await page.getByRole('dialog').getByText('R', { exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Cover ratings' });
+    await expect.element(dialog.getByText(/Rates only the cover art/)).toBeVisible();
+    await dialog.getByText('R', { exact: true }).click();
     await page.getByRole('button', { name: 'Not defined' }).click();
 
     await expect.element(badge('R')).toBeInTheDocument();

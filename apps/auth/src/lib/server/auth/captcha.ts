@@ -1,6 +1,6 @@
 import { dev } from '$app/environment';
 import { env } from '$env/dynamic/private';
-import { captchaVerificationsTotal } from '$lib/server/metrics';
+import { captchaVerificationsTotal, type CaptchaFlow } from '$lib/server/metrics';
 import { outboundTimeoutSignal } from './outbound-timeout';
 import { logToAxiom } from '$lib/server/axiom';
 
@@ -80,6 +80,17 @@ export function captchaManagedSiteKey(): string | undefined {
   return env.CF_MANAGED_TURNSTILE_SITEKEY || (devCaptcha() ? TEST_MANAGED_SITEKEY : undefined);
 }
 
+/** Whether a new email account must solve the managed widget before it is created. True only when
+ *  AUTH_SIGNUP_MANAGED_CAPTCHA is exactly 'true' AND captcha is enabled AND the managed widget is
+ *  configured (its sitekey and secret). Any other flag value (unset, empty, 'TRUE', '1') is false,
+ *  so the managed keys alone, which the login fallback already uses, never switch this step on.
+ *  When false, a new address is created at the magic link as it was before the confirm step. */
+export function isManagedCaptchaRequired(): boolean {
+  return (
+    env.AUTH_SIGNUP_MANAGED_CAPTCHA === 'true' && isCaptchaEnabled() && !!captchaManagedSiteKey()
+  );
+}
+
 /** The verify secret for a given widget mode, with the CF dummy-pass secret as the dev default. */
 function secretFor(mode: CaptchaMode): string | undefined {
   const real =
@@ -102,12 +113,13 @@ const SITEVERIFY_TIMEOUT_MS = 5_000;
 export async function verifyCaptchaToken(
   token: string | undefined,
   ip?: string,
-  opts: { mode?: CaptchaMode; failReason?: string } = {}
+  opts: { mode?: CaptchaMode; flow?: CaptchaFlow; failReason?: string } = {}
 ): Promise<boolean> {
   const mode = opts.mode ?? 'invisible';
+  const flow = opts.flow ?? 'login';
   // Pass-through when captcha is disabled — NOT counted (no verification actually happened).
   if (!isCaptchaEnabled()) return true;
-  // Single assembly site for the label pair, so `mode` cannot be left off one branch (see the
+  // Single assembly site for the labels, so `mode` or `flow` cannot be left off one branch (see the
   // counter's declaration for why an omission is silent). One verification is one increment: the outer
   // catch counts too, so anything throwing after a branch has already counted — an Axiom writer, a
   // console hitting EPIPE — would otherwise record the same verification twice under two results.
@@ -115,7 +127,7 @@ export async function verifyCaptchaToken(
   const count = (result: string) => {
     if (counted) return;
     counted = true;
-    captchaVerificationsTotal.inc({ result, mode });
+    captchaVerificationsTotal.inc({ result, mode, flow });
   };
   if (!token) {
     count('no_token');

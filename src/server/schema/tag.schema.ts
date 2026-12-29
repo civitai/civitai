@@ -46,6 +46,10 @@ export const getTagsInput = getAllQuerySchema.extend({
 });
 export type GetTagsInput = z.infer<typeof getTagsInput>;
 
+/** One entity type and nothing else: the URL key space for `tag.getCategories` is one per target. */
+export const getCategoryTagsSchema = z.object({ entityType: z.enum(TagTarget) });
+export type GetCategoryTagsInput = z.infer<typeof getCategoryTagsSchema>;
+
 export const getTrendingTagsSchema = z.object({
   limit: z.number().optional(),
   entityType: z.enum(TagTarget).array(),

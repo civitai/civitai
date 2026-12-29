@@ -86,6 +86,7 @@
           {#if c.minor}<Badge variant="destructive">minor</Badge>{/if}
           {#if c.isTest}<Badge variant="secondary">test</Badge>{/if}
           {#if c.imported}<Badge variant="secondary">imported</Badge>{/if}
+          {#if c.noAddress}<Badge variant="destructive">No email, contact by hand</Badge>{/if}
         </div>
         <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-dark-0">
           <dt class="text-dark-2">Received</dt><dd>{when(c.receivedAt)}</dd>

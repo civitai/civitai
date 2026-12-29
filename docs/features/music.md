@@ -62,7 +62,27 @@ Where people find songs:
 | Media filter               | The Filters panel's Media type section offers Audio beside Image and Video.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Profile music tab          | `/user/<name>/music` lists the creator's songs, with the song count on the profile's Music tab; the owner keeps the Published / Draft toggle.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Profile music section      | A "Music" section creators can place on their profile overview (Edit profile → page sections, on by default): the creator's newest published songs as Song Cards in one row, with "View all songs" to the Music tab. Not rendered for a creator with no songs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Top search bar             | "Songs" in the header search's category picker. As you type it matches title, creator username and genre (text only, no semantic matches) through `image.searchSongsAsYouType` (its own limit, `music.search-as-you-type`, 300 a minute), never from the browser's Meilisearch: no browser token or `/api/search` grants `songs_v1`. A row shows the cover (a mature one blurred; one outside the viewer's level, or none, shows the gradient tile), title, creator and length, and opens `/images/<id>`. Hidden users, images and tags, and POI or minor-flagged songs for a viewer who turned those off, drop out as they do on the image feed. A profane query on civitai.com is refused by the server. Enter or "View more results" goes to `/music?query=`, and on `/music` the bar follows the Songs target and searches the page in place. |
+| Top search bar             | "Songs" in the header search's category picker. As you type it matches title, creator username and genre (text only, no semantic matches) through `image.searchSongsAsYouType` (its own limit, `music.search-as-you-type`, 300 a minute), never from the browser's Meilisearch: no browser token or `/api/search` grants `songs_v1`. A row shows the cover (blurred as on the cards; one outside the viewer's level, or none, shows the gradient tile), title, creator and length, and opens `/images/<id>`. Hidden users, images and tags, and POI or minor-flagged songs for a viewer who turned those off, drop out as they do on the image feed. A profane query on civitai.com is refused by the server. Enter or "View more results" goes to `/music?query=`, and on `/music` the bar follows the Songs target and searches the page in place. |
+
+Song Cards, Song Rows and the Rising tiles show moderators and the song's owner the song's own level
+(`SongLevelBadge`); a click opens the song's rating dialog. Separately, a cover whose own level is one
+the viewer blurs (R or higher) is blurred for everyone (`CoverGuard`), whatever the song's level: the
+art shows "Cover rated" and a Show button, or on a row's thumbnail a centred eye in the play button's
+place, which gives way to play once the cover shows. A Rising tile under 180px also hides play until
+the cover shows. Title, creator, stats and menu stay as they are. Songs in a model gallery still blur
+whole, by the song's level.
+
+The player blurs the same covers (`GuardedSongArt`) on the bar, in Up next, minimized and in the
+phone's Now playing sheet. The bar and Up next show the same centred eye as a row (`SongArtEye`),
+gone once the cover shows; the sheet has a Show button; minimized has no toggle, since its play
+button sits on the cover. The song page, its "More from" card and the search bar's song rows blur
+them too.
+
+A cover shown in one place is shown everywhere until the page reloads or a card hides it again. The
+song page still hides an R song's lyrics and play button by the song's own level; showing the song
+there shows its cover everywhere unless the cover is rated higher (a locked song can sit below its
+cover), while showing only the cover leaves the lyrics hidden. A post page hides and shows its songs
+with the whole post, apart from this.
 
 Playing a song from a list starts it with `playFromList` and the list's songs loaded at that moment,
 in display order, so Up next shows the ones after it as "Next from <name>". A page loaded afterwards
@@ -509,7 +529,9 @@ owner can dispute it. The one exception is a moderator's own rating of the cover
 consensus): the song then follows the cover down as well as up, to the highest of its inputs, a
 collection judge's rating and the owner's own rating (their `ImageRatingRequest`, unless declined).
 That lowering write skips a song withheld from a moderator without the CSAM grant. Moderators set a
-cover's level from the badge at the cover's top left on the song page (`SongCoverLevelBadge`).
+cover's level from the badge at the cover's top left on the song page (`SongCoverLevelBadge`). The
+rating dialog's `subject` names what is rated (song, cover or image) and tells a moderator what the
+rating does.
 A collection judge's rating stays a floor, a blocked or undecided song is left
 to its scan, and a locked level (a moderator's ruling) is never changed. A re-rate whose write finds
 the level moved since its read reads again, up to three times.

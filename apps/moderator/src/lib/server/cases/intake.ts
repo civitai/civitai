@@ -1,11 +1,14 @@
 import { sql } from 'kysely';
 import type { ProcessDefinition } from '@civitai/moderation/process-definition';
 import type { CasePartyRole } from './cases-tables';
+import { logAxiomError } from '../axiom';
 import { caseClocks } from './case-clocks';
 import { casesDb, type CasesDb } from './cases.db';
 import type { FilingAlertKind } from './filing-alert';
+import { NO_ADDRESS } from './no-address';
 import {
   checkIntakeValues,
+  isEmail,
   submittedUrls,
   targetsFromUrls,
   type IntakeValues,
@@ -36,6 +39,21 @@ export const isMinorFlagged = (values: IntakeValues) => values[MINOR_FIELD] === 
 
 /** Contact details: held apart so erasure and the read-only lockdown can find them. */
 const CONTACT_IDS = new Set(['name', 'email', 'contact', 'address', 'phone']);
+
+/**
+ * Where the receipt goes: the form's email field or, on a form without one, a `contact` that is an
+ * email address.
+ * Null files the case without one, for a person to contact by hand.
+ */
+function submitterAddress(def: ProcessDefinition, values: IntakeValues) {
+  const field =
+    def.fields.find((f) => f.kind === 'email' && typeof values[f.id] === 'string') ??
+    (def.fields.some((f) => f.kind === 'email')
+      ? undefined
+      : def.fields.find((f) => f.id === 'contact'));
+  const value = field && values[field.id];
+  return isEmail(value) ? value.trim() : null;
+}
 
 /** The case an earlier call with this submission id filed. Its receipt was that call's to send. */
 async function existingSubmission(db: Pick<CasesDb, 'selectFrom'>, submissionId: string) {
@@ -94,8 +112,7 @@ export async function fileIntakeCase(
     else if (f.kind === 'email' || CONTACT_IDS.has(f.id)) submitter[f.id] = v;
     else details[f.id] = v;
   }
-  const email = def.fields.find((f) => f.kind === 'email' && typeof values[f.id] === 'string');
-  const address = email ? (values[email.id] as string).trim() : null;
+  const address = submitterAddress(def, values);
   const receivedAt = input.receivedAt ?? new Date();
   const { due, warn } = caseClocks(def, {
     receivedAt,
@@ -177,6 +194,24 @@ export async function fileIntakeCase(
         }),
       })
       .execute();
+    if (!address) {
+      // The savepoint keeps a refused mark from taking the case with it.
+      await sql`SAVEPOINT no_address_mark`.execute(tx);
+      try {
+        await tx
+          .insertInto('case_event')
+          .values({
+            case_id: record.id,
+            type: 'receipt-unsent',
+            data: JSON.stringify({ reason: NO_ADDRESS }),
+          })
+          .execute();
+        await sql`RELEASE SAVEPOINT no_address_mark`.execute(tx);
+      } catch (e) {
+        await sql`ROLLBACK TO SAVEPOINT no_address_mark`.execute(tx);
+        void logAxiomError(e, { name: 'case-no-address-mark', publicRef: record.public_ref });
+      }
+    }
     if (input.owedAlert)
       await tx
         .insertInto('case_event')

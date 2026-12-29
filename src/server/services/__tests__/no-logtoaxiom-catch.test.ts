@@ -39,7 +39,6 @@ const FROZEN_BASELINE: Record<string, Counts> = {
   'src/server/services/generation-input-urls.ts': { catch: 2, await: 0 },
   'src/server/services/orchestrator/assert-workflow-owner.ts': { catch: 1, await: 0 },
   'src/server/services/orchestrator/handlers/polyGen.handler.ts': { catch: 5, await: 0 },
-  'src/server/services/orchestrator/legacy-metadata-mapper.ts': { catch: 2, await: 0 },
   'src/server/services/orchestrator/models.ts': { catch: 5, await: 0 },
   'src/server/services/orchestrator/orchestration-new.service.ts': { catch: 2, await: 0 },
   'src/server/services/orchestrator/orchestrator.service.ts': { catch: 4, await: 0 },

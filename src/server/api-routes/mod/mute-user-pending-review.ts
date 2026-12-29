@@ -9,6 +9,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
 import { Tracker } from '~/server/clickhouse/client';
 import { logToAxiom } from '~/server/logging/client';
+import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
 import { trackModActivity } from '~/server/services/moderator.service';
 import {
   applyPendingReviewMute,
@@ -26,8 +27,6 @@ const schema = z.object({
 // Fixed, not derived from the caller-supplied `source`: it labels a Prometheus
 // counter, so a free-text value would let the caller blow up its cardinality.
 const UPDATE_SOURCE = 'webhook:mutePendingReview';
-
-const SYSTEM_ACTOR_ID = -1;
 
 export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse) => {
   if (req.method !== 'POST') {

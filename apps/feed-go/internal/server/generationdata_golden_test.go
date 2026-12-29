@@ -392,6 +392,9 @@ func generationDataServer(t *testing.T, reg *prometheus.Registry, fx generationD
 			// FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED on.
 			MediaCapped: true,
 			Observe:     m.ObserveGenerationDataResourcesCache,
+			// FEED_GO_GENERATION_DATA_ON_SITE stays off (the goldens hold no on-site meta: Node writes
+			// displayKeys for one); its shadow is counted.
+			ObserveOnSite: m.ObserveGenerationDataOnSite,
 		},
 	}
 	return s, rdb, up, db

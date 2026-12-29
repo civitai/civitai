@@ -912,6 +912,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // unreadable.
   SCAN_AGE_VERDICT = 'scan-age-verdict',
 
+  // Adds a rule to the image scan's minor review: see readRealisticFlagMatch. It only ever adds
+  // images to that review. DEFAULT-OFF: created disabled; turning it on is a product decision.
+  // Evaluated with the imageId; read as off when unreadable.
+  SCAN_REALISTIC_FLAG_REVIEW = 'scan-realistic-flag-review',
+
   // Submits a second, shadow-only scan of an ingested image on the v2 rater and stores its axes in
   // Image.nsfwAxes. DEFAULT-OFF: apply the nsfwAxes migration first. Never changes the verdict.
   // Evaluated with the imageId, so ramp by percentage.

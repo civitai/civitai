@@ -61,7 +61,12 @@ const queryState = {
   signedIn: true,
   /** How many stickers the viewer owns — the hint is about placing one. */
   ownedStickers: 1,
+  /** The signed-in viewer's id; the space owner (999) cannot place on their own image. */
+  viewerId: 7,
 };
+
+/** What the bar passed to `useOwnsSticker`, verbatim; no default, as for the standing. */
+const ownsEnabled: (boolean | undefined)[] = [];
 
 /** What the bar passed as `enabled`, verbatim — see the cost test. */
 const standingEnabled: (boolean | undefined)[] = [];
@@ -122,7 +127,10 @@ vi.mock('~/components/Sticker/placement.util', async (importOriginal) => ({
       isLoading: queryState.allowanceRemaining == null,
     };
   },
-  useOwnsSticker: () => queryState.ownedStickers > 0,
+  useOwnsSticker: (enabled?: boolean) => {
+    ownsEnabled.push(enabled);
+    return queryState.ownedStickers > 0;
+  },
   useImagePlacementSpace: () => ({
     space: {
       mode: 'open',
@@ -159,7 +167,7 @@ vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   useFeatureFlags: () => ({ stickerPlacement: true }),
 }));
 vi.mock('~/hooks/useCurrentUser', () => ({
-  useCurrentUser: () => (queryState.signedIn ? { id: 7 } : null),
+  useCurrentUser: () => (queryState.signedIn ? { id: queryState.viewerId } : null),
 }));
 
 const renderBar = async () => {
@@ -178,6 +186,7 @@ describe('StickerPlacementBar', () => {
   // so a failure there cannot flip every later test to signed-out.
   afterEach(() => {
     queryState.signedIn = true;
+    queryState.viewerId = 7;
   });
 
   test('claims the image is empty only once both queries have arrived', async () => {
@@ -314,6 +323,7 @@ describe('StickerPlacementBar — free slots', () => {
     usedHere: false,
     signedIn: true,
     ownedStickers: 1,
+    viewerId: 7,
   };
 
   // By exact name, because the comparison below renders twice in one test and
@@ -608,6 +618,30 @@ describe('StickerPlacementBar — free slots', () => {
     // also matches wrapper elements whose subtree text contains it, and `/free$/`
     // would let a regression to "1 free left" through.
     expect(page.getByText(/\d+ free/).elements()).toHaveLength(0);
+  });
+
+  /**
+   * The user-cosmetics query behind `useOwnsSticker` only feeds the free hint,
+   * which needs `canPlace`, so a bar that cannot place must not ask. Signed in here on purpose: signed-out
+   * viewers never had the query, so only a signed-in viewer who cannot place
+   * (the image's owner) can show the guard doing anything.
+   */
+  test("does not ask for the viewer's stickers where they cannot place", async () => {
+    ownsEnabled.length = 0;
+    Object.assign(queryState, settled, { counts: { [IMAGE_ID]: 3 }, viewerId: 999 });
+    await renderBar();
+
+    expect(ownsEnabled.length).toBeGreaterThan(0);
+    expect(ownsEnabled.every((e) => e === false)).toBe(true);
+  });
+
+  test("asks for the viewer's stickers where they can place", async () => {
+    ownsEnabled.length = 0;
+    Object.assign(queryState, settled, { counts: { [IMAGE_ID]: 3 } });
+    await renderBar();
+
+    expect(ownsEnabled.length).toBeGreaterThan(0);
+    expect(ownsEnabled.every((e) => e === true)).toBe(true);
   });
 });
 
