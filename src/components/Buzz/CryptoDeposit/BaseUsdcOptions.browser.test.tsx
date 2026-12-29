@@ -5,7 +5,7 @@ import { renderWithProviders } from '../../../../test/component-setup';
 import { BaseUsdcOptions } from './BaseUsdcOptions';
 
 describe('Base USDC deposit options', () => {
-  it('keeps preparation separate and opens only the three public markets', async () => {
+  it('keeps preparation separate and opens only the four public markets', async () => {
     const { rerender } = await renderWithProviders(
       <BaseUsdcOptions ticker="usdc" network={{ code: 'USDCBASE', network: 'Base' }} />
     );
@@ -14,11 +14,16 @@ describe('Base USDC deposit options', () => {
     await page.getByText('Need USDC on Base?').click();
     await expect.element(link).toBeVisible();
     await expect.element(page.getByText(/Never use your Buzz deposit address/)).toBeVisible();
+    await expect.element(page.getByText(/Bitpont may earn a fee/)).toBeVisible();
+    await expect
+      .element(page.getByText('Bridge Binance-Peg USDC from BNB Smart Chain to Base'))
+      .toBeVisible();
     const routes = [...document.querySelectorAll<HTMLAnchorElement>('details a')];
     expect(routes.map((a) => a.href)).toEqual([
-      'https://www.bitpont.com/swap/base/eth/usdc/',
-      'https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/',
-      'https://www.bitpont.com/bridge/solana/usdc/base/usdc/',
+      'https://www.bitpont.com/swap/base/eth/usdc/#swap-workspace',
+      'https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/#bridgeTicket',
+      'https://www.bitpont.com/bridge/solana/usdc/base/usdc/#bridgeTicket',
+      'https://www.bitpont.com/bridge/evm-56/usdc/base/usdc/#bridgeTicket',
     ]);
     for (const route of routes) {
       expect(route.target).toBe('_blank');

@@ -21,7 +21,8 @@ export function BaseUsdcOptions({ ticker, network }: Props) {
       <Stack gap={6} mt="xs">
         <Text size="xs">
           Check the currency selector first. You may be able to deposit directly. If you need to
-          convert, compare quotes on Bitpont. Check fees, gas and the minimum you’ll receive.
+          convert, compare quotes on Bitpont. Bitpont may earn a fee on eligible routes. Check gas,
+          fees and the minimum you’ll receive.
         </Text>
         <Text size="xs" fw={600}>
           Receive USDC in your own wallet. Never use your Buzz deposit address as the bridge
@@ -31,7 +32,7 @@ export function BaseUsdcOptions({ ticker, network }: Props) {
           <li>
             <Anchor
               size="sm"
-              href="https://www.bitpont.com/swap/base/eth/usdc/"
+              href="https://www.bitpont.com/swap/base/eth/usdc/#swap-workspace"
               target="_blank"
               rel="noopener noreferrer"
             >
@@ -41,7 +42,7 @@ export function BaseUsdcOptions({ ticker, network }: Props) {
           <li>
             <Anchor
               size="sm"
-              href="https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/"
+              href="https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/#bridgeTicket"
               target="_blank"
               rel="noopener noreferrer"
             >
@@ -51,11 +52,21 @@ export function BaseUsdcOptions({ ticker, network }: Props) {
           <li>
             <Anchor
               size="sm"
-              href="https://www.bitpont.com/bridge/solana/usdc/base/usdc/"
+              href="https://www.bitpont.com/bridge/solana/usdc/base/usdc/#bridgeTicket"
               target="_blank"
               rel="noopener noreferrer"
             >
               Bridge USDC from Solana to Base
+            </Anchor>
+          </li>
+          <li>
+            <Anchor
+              size="sm"
+              href="https://www.bitpont.com/bridge/evm-56/usdc/base/usdc/#bridgeTicket"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Bridge Binance-Peg USDC from BNB Smart Chain to Base
             </Anchor>
           </li>
         </ul>
