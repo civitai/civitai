@@ -34,6 +34,18 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', () => ({
   BrowsingLevelProvider: ({ children }: any) => <>{children}</>,
+  // Read only by the audio showcase, which these tests do not render; PG is the real hook's
+  // fallback and the level the fixtures are rated at.
+  useBrowsingLevelDebounced: () => 1,
+}));
+// The audio showcase is a branch these image-carousel tests never take, and its module graph
+// (the song list, the tRPC client, a dozen more provider hooks) would otherwise load here.
+vi.mock('~/components/Model/TrackShowcase/TrackShowcase', () => ({
+  TrackShowcase: () => null,
+  TrackShowcaseSkeleton: () => null,
+}));
+vi.mock('~/components/Model/TrackShowcase/useTrackShowcase', () => ({
+  useTrackShowcase: () => ({ songs: [], isLoading: false }),
 }));
 vi.mock('~/providers/BrowsingSettingsAddonsProvider', () => ({
   BrowsingSettingsAddonsProvider: ({ children }: any) => <>{children}</>,
