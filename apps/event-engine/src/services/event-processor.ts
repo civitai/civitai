@@ -14,8 +14,8 @@ import {
   KafkaOffsetMeta,
 } from '@/types/events';
 import { MetricEventBatcher } from '@/services/metric-event-batcher';
-import { createSecondaryMetricTee, MetricEventRow } from '@/services/secondary-metric-tee';
-import { createHandlerMetricTee } from '@/services/handler-metric-tee';
+import { createMetricWriteRouting, MetricWriteRouting } from '@/services/metric-write-routing';
+import type { MetricEventRow } from '@/services/secondary-metric-tee';
 import { RedisCache } from '@/services/redis-cache';
 import { QueryCacheManager } from '@/services/query-cache-manager';
 import { metricSignals } from '@/services/metric-signals';
@@ -46,7 +46,11 @@ export class EventProcessor {
   private redisCache: RedisCache;
   private queryCacheManager: QueryCacheManager | null = null;
   private metricBatcher: MetricEventBatcher;
-  /** Set only when handler rows are teed (METRICS_TEE_HANDLER_INSERTS on and the tee enabled). */
+  private writeRouting: MetricWriteRouting;
+  /**
+   * Set only when handler rows are teed: METRICS_TEE_HANDLER_INSERTS on and the tee enabled, or
+   * the primary swap on.
+   */
   private teeMetricRows: ((rows: MetricEventRow[]) => void) | undefined;
   private cacheDriftMonitor: CacheDriftMonitor | null = null;
   private excludedUsers: MetricExcludedUsers;
@@ -85,19 +89,22 @@ export class EventProcessor {
       config.redis.metricExclusionRefreshMs
     );
     this.redisCache = new RedisCache(config.redis.url, this.excludedUsers);
-    // Off by default: createSecondaryMetricTee returns null (and creates no client) unless the
-    // secondary destination is both configured and switched on.
-    const secondaryTee = createSecondaryMetricTee();
+    // Off by default: the batcher inserts through this.chClient, and its copy (the secondary
+    // tee) is null, creating no client, unless the secondary destination is configured and
+    // switched on. METRICS_PRIMARY_SWAP_ENABLED swaps the two: see metric-write-routing.ts.
+    this.writeRouting = createMetricWriteRouting(this.chClient);
     this.metricBatcher = new MetricEventBatcher(
-      this.chClient,
+      this.writeRouting.primary,
       undefined,
       undefined,
       undefined,
-      secondaryTee
+      this.writeRouting.secondary,
+      undefined,
+      this.writeRouting.primaryInsert
     );
-    // Rows handlers insert themselves reach the same tee only behind their own switch. The
-    // batcher owns the tee's shutdown; after it stops, enqueue is a no-op.
-    this.teeMetricRows = createHandlerMetricTee(config.clickhouse.teeHandlerInserts, secondaryTee);
+    // Rows handlers insert themselves reach the secondary store behind their own switch
+    // (METRICS_TEE_HANDLER_INSERTS), or always under the primary swap; the routing decides.
+    this.teeMetricRows = this.writeRouting.handlerRows;
     this.outboxService = new OutboxService(this.pgPool);
 
     this.buildHandlerMap();
@@ -198,8 +205,14 @@ export class EventProcessor {
     await this.drainLimiter();
 
     // Final flush. If this throws, propagate so the caller can avoid
-    // committing offsets for events that aren't durable.
-    await this.metricBatcher.stop();
+    // committing offsets for events that aren't durable. The routing is
+    // closed either way (it never throws), so a swapped handler-row tee is
+    // still drained and the swapped write client still closed.
+    try {
+      await this.metricBatcher.stop();
+    } finally {
+      await this.writeRouting.close();
+    }
 
     await this.pgPool.end();
     await this.chClient.close();
