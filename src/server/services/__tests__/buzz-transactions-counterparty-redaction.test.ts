@@ -221,6 +221,40 @@ describe('buzz transaction views name only members', () => {
     ]);
   });
 
+  it('getUserBuzzTransactions leaves a bank unnamed on either side', async () => {
+    const entry = (from: [number, string], to: [number, string]) => ({
+      date: '2026-09-26T16:51:00Z',
+      type: 'Bank',
+      amount: 100,
+      fromAccountId: from[0],
+      fromAccountType: from[1],
+      toAccountId: to[0],
+      toAccountType: to[1],
+    });
+    // The member with the bank's number is on both sides too, so their name is looked up.
+    vi.spyOn(buzzService, 'getAccountTransactions').mockResolvedValue({
+      cursor: null,
+      transactions: [
+        entry([ACCOUNT_ID, 'yellow'], [BANK_ID, 'creatorProgramBank']),
+        entry([BANK_ID, 'creatorProgramBank'], [ACCOUNT_ID, 'yellow']),
+        entry([BANK_ID, 'yellow'], [ACCOUNT_ID, 'yellow']),
+        entry([ACCOUNT_ID, 'yellow'], [BANK_ID, 'yellow']),
+      ],
+    } as never);
+
+    const { transactions } = await getUserBuzzTransactions({ accountId: ACCOUNT_ID } as Parameters<
+      typeof getUserBuzzTransactions
+    >[0]);
+
+    const me = `user-${ACCOUNT_ID}`;
+    expect(transactions.map((t) => [t.fromUser?.username, t.toUser?.username])).toEqual([
+      [me, undefined],
+      [undefined, me],
+      [`user-${BANK_ID}`, me],
+      [me, `user-${BANK_ID}`],
+    ]);
+  });
+
   it('streamUserBuzzTransactionsCsv leaves a bank unnamed on either side', async () => {
     const chunks: string[] = [];
     for await (const chunk of streamUserBuzzTransactionsCsv({
