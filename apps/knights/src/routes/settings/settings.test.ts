@@ -101,6 +101,15 @@ describe('settings load', () => {
     }
   );
 
+  it('shows the switch on for a Templar who never set it, since content checks reach them, but not for a Knight', async () => {
+    playerPrefs.mockResolvedValue({ yesNo: false, yesNoOff: false });
+    expect((await run()).questions).toMatchObject({ on: false });
+    getPlayerStatus.mockResolvedValue({ rank: 'Templar', level: 55 });
+    expect((await run()).questions).toMatchObject({ on: true });
+    playerPrefs.mockResolvedValue({ yesNo: false, yesNoOff: true });
+    expect((await run()).questions).toMatchObject({ on: false });
+  });
+
   it('offers no switch to an Acolyte, whose practice questions are part of training', async () => {
     getPlayerStatus.mockResolvedValue({ rank: 'Acolyte', level: 3 });
     expect(await run()).toMatchObject({

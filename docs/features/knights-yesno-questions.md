@@ -155,7 +155,7 @@ votes, never player rows.
   `20271128120000_knights_player_question_settings`, by hand). The switch is read in `pickItem` (`playerPrefs`, on every pick, no
   cache), the one place a queue yes/no becomes due, so it covers the generated questions, the Paladin tag review source and
   `GET /play/next` alike. A player who never touched it follows `yesNoPlayerDefault` on the Config page (off unless set), except that
-  content checks reach every Templar and Paladin who did not switch questions off; a
+  content checks reach every Templar and Paladin who did not switch questions off, so their switch shows on until they do; a
   failed read serves no question. Items handed out before a change can still be answered. Acolytes get no switch: their practice
   pairs (`KnightsYesNoReference`) are part of the apprenticeship. While the Config page serves no questions at all (share 0 and tag
   review off), the Questions section is hidden below Templar (content checks are still served above); the stored choice is kept for when they come back.

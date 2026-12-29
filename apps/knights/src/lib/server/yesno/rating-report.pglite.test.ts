@@ -141,6 +141,16 @@ describe('recordRatingReport', () => {
     expect(await ratingStatus()).toBe('Reported');
   });
 
+  it('stores the first ledger row of a month that has no partition yet', async () => {
+    // The owner's function creates a month near the real one only.
+    const real = new Date();
+    const at = new Date(Date.UTC(real.getUTCFullYear(), real.getUTCMonth() + 3, 5));
+    const month = `${at.getUTCFullYear()}_${String(at.getUTCMonth() + 1).padStart(2, '0')}`;
+    await pg.exec(`DROP TABLE IF EXISTS "KnightsVote_${month}"`);
+    expect(await report(1, 'Other', { now: at })).toMatchObject({ status: 'recorded' });
+    expect(await ledger(1)).toHaveLength(1);
+  });
+
   it('starts at Paladin for an item already past the Knights', async () => {
     await pg.query(`UPDATE "KnightsQueueItem" SET "minRank" = 'Templar' WHERE id = $1`, [itemId]);
     await report(1, 'InappropriateMinors');

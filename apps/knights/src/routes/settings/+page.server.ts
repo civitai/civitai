@@ -39,9 +39,11 @@ export const load: PageServerLoad = async ({ locals }) => {
   ]);
   // With both question sources off on the Config page, only the ranks that judge content checks are still asked anything;
   // for the rest the section goes, and the stored choice stays for when questions come back.
-  const questionsServed = share > 0 || tagReview || judgesReports(status.rank);
+  const contentChecks = judgesReports(status.rank);
+  const questionsServed = share > 0 || tagReview || contentChecks;
+  const on = prefs.yesNo || (contentChecks && !prefs.yesNoOff);
   return {
-    questions: questionsServed ? { available: true as const, on: prefs.yesNo } : null,
+    questions: questionsServed ? { available: true as const, on } : null,
     tagGroups: {
       available: true as const,
       groups: KNIGHTS_TAG_GROUPS.map((group) => ({

@@ -222,10 +222,9 @@ async function reviewedCaseOf(
     .selectFrom('KnightsQuestionReport')
     .select('reason')
     .where('itemId', '=', itemId)
-    .where('resolvedAt', 'is', null)
     .where('reason', 'in', [...KNIGHTS_MINOR_REASONS])
-    // A skill check's reports are never counted.
-    .$if(itemId > 0, (qb) => qb.where('counted', '=', true))
+    // A skill check's reports are never counted, and it has no queue item to fall back on.
+    .$if(itemId > 0, (qb) => qb.where('counted', '=', true).where('resolvedAt', 'is', null))
     .orderBy('id', 'asc')
     .limit(1)
     .executeTakeFirst();
