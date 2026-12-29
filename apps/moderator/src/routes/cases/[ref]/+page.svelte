@@ -123,16 +123,26 @@
             <dt class="text-amber-400">New information</dt>
             <dd class="space-y-1.5">
               <p>
-                A party sent something after the Decision.
-                {c.pii ? 'It is in the timeline below.' : 'Reading it needs the cases.pii grant.'} To act
-                on it, undo the step that made the Decision, or, if no step did, reopen the case from
-                <a class={LINK_CLASS} href="/cases">the case list</a>.
+                A party sent something {c.decision
+                  ? 'after the Decision'
+                  : 'that nobody has marked reviewed'}.
+                {c.pii ? 'It is in the timeline below.' : 'Reading it needs the cases.pii grant.'}
+                {#if c.decision}
+                  To act on it, undo the step that made the Decision, or, if no step did, reopen the
+                  case from <a class={LINK_CLASS} href="/cases">the case list</a>.
+                {:else}
+                  Marking it reviewed leaves the Due time above as it is.
+                {/if}
               </p>
               {#if data.grants['cases.act'] && c.pii}
                 <form method="POST" action="?/reviewLateInfo" use:enhance={submitFor('case')}>
                   <input type="hidden" name="seen" value={c.lateInfoEventId} />
                   <Button type="submit" size="xs" variant="outline" disabled={busy !== null}
-                    >{busy === 'case' ? 'Saving…' : 'Reviewed, the Decision stands'}</Button
+                    >{busy === 'case'
+                      ? 'Saving…'
+                      : c.decision
+                        ? 'Reviewed, the Decision stands'
+                        : 'Mark reviewed'}</Button
                   >
                 </form>
               {/if}
