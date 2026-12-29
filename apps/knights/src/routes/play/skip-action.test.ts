@@ -9,6 +9,7 @@ const getStanding = vi.hoisted(() => vi.fn());
 const voteRefused = vi.hoisted(() => vi.fn());
 const recordUnsure = vi.hoisted(() => vi.fn());
 const reportYesNo = vi.hoisted(() => vi.fn());
+const recordRatingReport = vi.hoisted(() => vi.fn());
 vi.mock('$lib/server/metrics', async (original) => {
   const real = await original<typeof import('$lib/server/metrics')>();
   return { ...real, metrics: { ...real.metrics, voteRefused } };
@@ -42,10 +43,15 @@ vi.mock('$lib/server/queue/queue.service', () => ({ castVote, getFeed: vi.fn() }
 vi.mock('$lib/server/yesno/vote', () => ({ castYesNoVote }));
 vi.mock('$lib/server/yesno/unsure', () => ({ recordUnsure }));
 vi.mock('$lib/server/yesno/report', () => ({ reportYesNo }));
+vi.mock('$lib/server/yesno/rating-report', () => ({
+  recordRatingReport,
+  reportsToday: vi.fn(),
+}));
 vi.mock('$lib/server/yesno/feed', () => ({ pickYesNo: vi.fn() }));
 vi.mock('$lib/server/yesno/runtime', () => ({
   yesNoConfig: () => ({ share: 0, stretch: 8 }),
   reportDeps: vi.fn(),
+  ratingReportSettings: async () => ({ dailyCap: 20, threshold: 2 }),
 }));
 
 const { sealItem } = await import('$lib/server/feed-token');
@@ -74,6 +80,8 @@ beforeEach(() => {
   recordUnsure.mockResolvedValue(true);
   reportYesNo.mockReset();
   reportYesNo.mockResolvedValue({ recorded: true, pulled: false, pulledImage: null });
+  recordRatingReport.mockReset();
+  recordRatingReport.mockResolvedValue({ status: 'recorded', paused: false });
 });
 
 describe('skip refusals', () => {
@@ -257,6 +265,72 @@ describe('a report, posted on the skip', () => {
       report: 'image',
       settled: '1',
     });
+    expect(reportYesNo).not.toHaveBeenCalled();
+  });
+});
+
+describe('a report of a rating image, posted on the skip', () => {
+  const skipped = async () => skippedFor(store.current as never, 7);
+  const send = (kind: 'queue' | 'hidden' | 'yesno', extra: Record<string, string>) =>
+    skip(sealItem('secret', 7, { kind, id: 12 }), 7, extra);
+
+  it('passes on what was reported, why and the note', async () => {
+    await send('queue', { report: 'Bestiality', note: ' A dog. ' });
+    expect(recordRatingReport).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      {
+        playerId: 7,
+        ref: { kind: 'queue', id: 12 },
+        reason: 'Bestiality',
+        note: 'A dog.',
+        now: new Date('2026-12-15T12:00:00Z'),
+      },
+      { dailyCap: 20, threshold: 2 }
+    );
+  });
+
+  it('answers a rating and a skill check alike, whatever became of the report', async () => {
+    const replies = [];
+    for (const outcome of [
+      { status: 'recorded', paused: true },
+      { status: 'recorded', paused: false },
+      { status: 'ignored' },
+    ])
+      for (const kind of ['queue', 'hidden'] as const) {
+        recordRatingReport.mockResolvedValueOnce(outcome);
+        replies.push(await send(kind, { report: 'Other' }));
+      }
+    expect(replies).toEqual(Array(6).fill({ success: true }));
+  });
+
+  it.each(['queue', 'hidden'] as const)(
+    'refuses a %s report at the daily cap or on an error, and leaves the item to be judged',
+    async (kind) => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      recordRatingReport.mockResolvedValueOnce({ status: 'limited' });
+      expect(await send(kind, { report: 'Other' })).toMatchObject({
+        status: 409,
+        data: { message: expect.stringMatching(/all your reports for today/i) },
+      });
+      recordRatingReport.mockRejectedValueOnce(new Error('down'));
+      expect(await send(kind, { report: 'Other' })).toMatchObject({ status: 500 });
+      expect((await skipped())[kind]).toEqual([]);
+    }
+  );
+
+  it('refuses a note over 500 characters without recording anything', async () => {
+    expect(await send('queue', { report: 'Other', note: 'x'.repeat(501) })).toMatchObject({
+      status: 400,
+    });
+    expect(recordRatingReport).not.toHaveBeenCalled();
+    expect((await skipped()).queue).toEqual([]);
+  });
+
+  it('keeps the two lists of reasons apart, and takes a dismissed item as no report', async () => {
+    await send('yesno', { report: 'Other' });
+    await send('queue', { report: 'image' });
+    await send('queue', { report: 'Other', settled: '1' });
+    expect(recordRatingReport).not.toHaveBeenCalled();
     expect(reportYesNo).not.toHaveBeenCalled();
   });
 });

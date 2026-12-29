@@ -1,5 +1,5 @@
 import { type ActionFailure, fail } from '@sveltejs/kit';
-import { isBlockReason } from '$lib/block-reasons';
+import { isBlockReason, type BlockReason } from '$lib/block-reasons';
 import { db } from '$lib/server/db';
 import { openItem } from '$lib/server/feed-token';
 import { imageUrl, THUMBNAIL_WIDTH } from '$lib/server/image-url';
@@ -49,7 +49,8 @@ import { dismissResetNotice, hasUnseenReset } from '$lib/server/smites/smites.se
 import { castYesNoVote } from '$lib/server/yesno/vote';
 import { recordUnsure } from '$lib/server/yesno/unsure';
 import { reportYesNo } from '$lib/server/yesno/report';
-import { reportDeps } from '$lib/server/yesno/runtime';
+import { recordRatingReport, reportsToday } from '$lib/server/yesno/rating-report';
+import { ratingReportSettings, reportDeps } from '$lib/server/yesno/runtime';
 import { isReportReason, REPORT_NOTE_MAX, reportNote } from '$lib/report-reasons';
 import { apprenticeDeps } from '$lib/server/apprenticeship/runtime';
 import { crossedMilestone } from '$lib/server/apprenticeship/standing';
@@ -67,13 +68,13 @@ import { apprenticePayload, progressPayload } from './apprentice';
 import { requestStanding, requireRequestMember } from '$lib/server/request-reads';
 import type { Actions, PageServerLoad } from './$types';
 
-const BLOCK_REASON_TEXT = 'Choose a reason from the list when you block an image.';
+const REPORT_LIMIT_TEXT = "You've used all your reports for today. More open at midnight UTC.";
+const REPORT_FAILED_TEXT = 'Your report could not be recorded. Try again in a moment.';
 
 const REJECTION_TEXT: Record<RejectReason, string> = {
   'no-player': 'You have not joined the Order yet.',
   'not-eligible': 'You cannot judge this one yet.',
   'bad-answer': 'That answer is not on offer.',
-  'bad-block-reason': BLOCK_REASON_TEXT,
   'already-voted': 'You have already judged this one.',
   'own-image': 'You cannot judge your own image.',
   'not-open': 'This one has already been settled.',
@@ -179,13 +180,14 @@ export const load: PageServerLoad = async ({ locals, depends, url }) => {
   const resetPending = status.smites >= status.maxSmites;
   // A muted Acolyte keeps the apprentice meter (read only: the apprenticeship serves them nothing to answer).
   const mutedApprentice = muted && status.rank === 'Acolyte';
-  const [picked, daily, rail, apprenticeMeter] = await Promise.all([
+  const [picked, daily, rail, apprenticeMeter, reportsLeft] = await Promise.all([
     lockedUntil || muted || resetPending ? null : pickItem(locals.user.id, status.rank, skipped),
     playDaily(db, locals.user.id, status, now),
     railFor(locals.user.id, now, status.fervor),
     mutedApprentice
       ? getApprenticeProgress(db, locals.user.id).then(progressPayload)
       : Promise.resolve(null),
+    lockedUntil || muted || resetPending ? 0 : reportsLeftFor(locals.user.id, now),
   ]);
   const lockoutSeconds = lockedUntil
     ? Math.max(1, Math.ceil((lockedUntil.getTime() - now.getTime()) / 1000))
@@ -202,6 +204,7 @@ export const load: PageServerLoad = async ({ locals, depends, url }) => {
     apprenticeMeter,
     lockoutSeconds,
     lockoutWindowSeconds: pause?.windowSeconds ?? null,
+    reportsLeft,
     question: picked?.question ?? null,
     item: picked?.item ?? null,
   };
@@ -244,7 +247,6 @@ type VoteEvent = { request: Request; locals: App.Locals };
 type ParsedVote = {
   ref: NonNullable<ReturnType<typeof openItem>>;
   answer: string;
-  blockReason: string | null;
   itemId: number;
   press: PressTiming;
 };
@@ -257,19 +259,11 @@ async function readVote(
   const form = await request.formData();
   const token = form.get('item');
   const answer = form.get('answer');
-  const reasonField = form.get('blockReason');
   if (typeof token !== 'string') {
     return { failure: fail(400, { message: 'Pick an answer.' }), reason: 'bad-token' };
   }
   if (typeof answer !== 'string') {
     return { failure: fail(400, { message: 'Pick an answer.' }), reason: 'bad-answer' };
-  }
-  if (reasonField !== null && typeof reasonField !== 'string') {
-    return { failure: fail(400, { message: BLOCK_REASON_TEXT }), reason: 'bad-block-reason' };
-  }
-  const blockReason = reasonField === '' ? null : reasonField;
-  if (blockReason !== null && !isBlockReason(blockReason)) {
-    return { failure: fail(400, { message: BLOCK_REASON_TEXT }), reason: 'bad-block-reason' };
   }
   let ref: ReturnType<typeof openItem>;
   try {
@@ -284,10 +278,7 @@ async function readVote(
   }
   if (!ref) return { failure: fail(400, { message: 'Pick an answer.' }), reason: 'bad-token' };
   const itemId = ref.id;
-  if (ref.kind === 'yesno' && blockReason !== null) {
-    return { failure: fail(400, { message: BLOCK_REASON_TEXT }), reason: 'bad-block-reason' };
-  }
-  return { ref, answer, blockReason, itemId, press: readPress(form, arrivedAt) };
+  return { ref, answer, itemId, press: readPress(form, arrivedAt) };
 }
 
 const kindOf = (ref: ParsedVote['ref']) =>
@@ -337,7 +328,7 @@ async function creditLate(
 }
 
 async function recordVote(
-  { ref, answer, blockReason, itemId, press }: ParsedVote,
+  { ref, answer, itemId, press }: ParsedVote,
   { locals }: VoteEvent
 ) {
   try {
@@ -353,7 +344,6 @@ async function recordVote(
               userId: locals.user.id,
               referenceId: itemId,
               answer,
-              blockReason,
               isModerator: locals.user.isModerator,
               servedAt: ref.sealedAt,
               serveJudged: (await skillChecks()).serveJudged,
@@ -374,7 +364,6 @@ async function recordVote(
               userId: locals.user.id,
               itemId,
               answer,
-              blockReason,
               isModerator: locals.user.isModerator,
             },
             queueDeps
@@ -393,7 +382,7 @@ async function recordVote(
         ref.kind === 'queue' &&
         STALE_REASONS.has(result.reason) &&
         (await creditLate(locals.user.id, itemId, answer, locals.user.isModerator));
-      return fail(result.reason === 'bad-block-reason' ? 400 : 409, {
+      return fail(409, {
         message: REJECTION_TEXT[result.reason],
         reason: result.reason,
         ...(watchCounted ? { watchCounted } : {}),
@@ -405,6 +394,44 @@ async function recordVote(
   } catch (error) {
     console.error('knights: vote failed', { itemId, error });
     return fail(500, { message: 'Your judgment could not be recorded. Try again in a moment.' });
+  }
+}
+
+/**
+ * Records a report of a rating image or a skill check. Refused at the daily cap or on an error, before the item is
+ * skipped, so it can still be judged; every other outcome reads as a skip.
+ */
+async function reportRating(
+  playerId: number,
+  { kind, id }: { kind: 'queue' | 'hidden'; id: number },
+  reason: BlockReason,
+  note: string | null,
+  now: Date
+) {
+  try {
+    const before = kind === 'queue' ? await itemStages(db, [id]).catch(() => []) : [];
+    const outcome = await recordRatingReport(
+      db,
+      { playerId, ref: { kind, id }, reason, note, now },
+      await ratingReportSettings()
+    );
+    if (outcome.status === 'limited') return fail(409, { message: REPORT_LIMIT_TEXT });
+    void announceMoves(db, before);
+    return null;
+  } catch (error) {
+    console.error('knights: could not record a report', { playerId, kind, id, error });
+    return fail(500, { message: REPORT_FAILED_TEXT });
+  }
+}
+
+/** How many more images the player may report today; none when it cannot be read. */
+async function reportsLeftFor(playerId: number, now: Date): Promise<number> {
+  try {
+    const { dailyCap } = await ratingReportSettings();
+    return Math.max(0, dailyCap - (dailyCap > 0 ? await reportsToday(db, playerId, now) : 0));
+  } catch (error) {
+    console.error('knights: could not count the reports made today', { playerId, error });
+    return 0;
   }
 }
 
@@ -465,9 +492,20 @@ export const actions: Actions = {
     // A note too long is refused before anything is recorded, whatever the item, so the reply still tells no kind apart.
     const reason = form.get('report');
     const note = reportNote(form.get('note'));
-    if (isReportReason(reason) && note === false)
+    const ratingReason = ref.kind !== 'yesno' && isBlockReason(reason) ? reason : null;
+    if ((ratingReason || isReportReason(reason)) && note === false)
       return fail(400, { message: `Keep the note to ${REPORT_NOTE_MAX} characters or fewer.` });
     const now = queueDeps.now();
+    if (ref.kind !== 'yesno' && ratingReason && form.get('settled') !== '1') {
+      const refusal = await reportRating(
+        locals.user.id,
+        { kind: ref.kind, id: ref.id },
+        ratingReason,
+        note || null,
+        now
+      );
+      if (refusal) return refusal;
+    }
     await recordSkip(skipStore, locals.user.id, ref, now);
     // On a question the skip is the "Not sure" answer, counted per question, or a report when it carries a reason; the
     // reply stays the same for every kind and outcome. Dismissing a question other players settled posts the same skip

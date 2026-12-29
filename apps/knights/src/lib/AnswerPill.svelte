@@ -1,6 +1,5 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte';
-  import type { HTMLButtonAttributes } from 'svelte/elements';
   import Icon from '$lib/Icon.svelte';
 
   /**
@@ -16,7 +15,6 @@
     yesNo = false,
     icon,
     keyHint,
-    onclick,
   }: {
     option: { value: string; label: string };
     index: number;
@@ -29,28 +27,22 @@
     icon?: ComponentProps<typeof Icon>['name'];
     /** The key shown after the label, when it is not the option's number. */
     keyHint?: string;
-    onclick?: HTMLButtonAttributes['onclick'];
   } = $props();
 
-  const blocked = $derived(option.label.toLowerCase() === 'blocked');
   const yesNoIcon = $derived(icon ?? (yesNo ? (option.value === 'yes' ? 'check' : 'x') : null));
 </script>
 
 <button
   type="submit"
   class="pill"
-  class:blocked
   class:picked
   class:yesno={yesNo}
   name="answer"
   value={option.value}
   title={hint}
-  aria-label={blocked ? 'Blocked' : undefined}
   {disabled}
-  {onclick}
 >
   {#if yesNoIcon}<Icon name={yesNoIcon} />{/if}
-  {#if blocked}<span class="ban"><Icon name="ban" size={20} /></span>{/if}
   <span class="level">{option.label}</span>
   <kbd class="key" aria-hidden="true">{keyHint ?? index + 1}</kbd>
 </button>
@@ -88,12 +80,6 @@
       0 0 14px rgb(201 162 74 / 0.4);
     transition-duration: var(--motion-fast);
   }
-  .pill.blocked.picked,
-  .pill.blocked:active:not(:disabled) {
-    box-shadow:
-      0 0 0 2px var(--io-crimson-text),
-      0 0 14px rgb(224 138 130 / 0.35);
-  }
   @media (prefers-reduced-motion: reduce) {
     .pill,
     .pill:active:not(:disabled),
@@ -116,17 +102,6 @@
     background: var(--io-surface);
     color: var(--io-gold);
     opacity: 1;
-  }
-  .pill.blocked {
-    border-color: var(--io-crimson);
-    color: var(--io-crimson-text);
-  }
-  .pill.blocked:hover:not(:disabled) {
-    border-color: var(--io-crimson-text);
-  }
-  .pill.blocked.picked {
-    border-color: var(--io-crimson-text);
-    color: var(--io-crimson-text);
   }
   .pill :global(svg) {
     flex: none;
@@ -156,9 +131,6 @@
     background: var(--io-bg);
     color: var(--io-parchment-muted);
   }
-  .ban {
-    display: none;
-  }
   /* Up to 80rem the rating pills share the row with other controls: the chips go so every label fits. */
   @media (max-width: 80rem) {
     .pill:not(.yesno) .key {
@@ -177,12 +149,6 @@
       height: 40px;
       padding: 0 2px;
       font-size: 12px;
-    }
-    .pill.blocked .level {
-      display: none;
-    }
-    .pill.blocked .ban {
-      display: inline-flex;
     }
     .pill.yesno {
       font-size: 14px;

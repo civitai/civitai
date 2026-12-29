@@ -76,7 +76,12 @@ vi.mock('$lib/server/yesno/cadence', () => ({
   servedHistory,
 }));
 vi.mock('$lib/server/yesno/vote', () => ({ castYesNoVote: vi.fn() }));
-vi.mock('$lib/server/yesno/runtime', () => ({ yesNoConfig: () => yesNoSettings }));
+const reportsToday = vi.hoisted(() => vi.fn(async () => 0));
+vi.mock('$lib/server/yesno/rating-report', () => ({ recordRatingReport: vi.fn(), reportsToday }));
+vi.mock('$lib/server/yesno/runtime', () => ({
+  yesNoConfig: () => yesNoSettings,
+  ratingReportSettings: async () => ({ dailyCap: 20, threshold: 2 }),
+}));
 vi.mock('$lib/server/player-prefs', () => ({ playerPrefs }));
 vi.mock('$lib/server/apprenticeship/runtime', () => ({
   apprenticeDeps: { now: () => new Date('2026-12-15T12:00:00Z') },

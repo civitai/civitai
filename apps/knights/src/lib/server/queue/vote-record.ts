@@ -2,12 +2,7 @@ import { sql, type ExpressionBuilder, type Kysely, type SqlBool, type Transactio
 import { utc } from '@civitai/db/kysely';
 import { YESNO_REPORTED } from '@civitai/db/knights';
 import type { DB } from '@civitai/db-schema/kysely';
-import {
-  asksBlockReason,
-  BLOCKED_ANSWER,
-  blockReasonProblem,
-  type BlockReason,
-} from '../../block-reasons';
+import { BLOCKED_ANSWER, offeredAnswers, type BlockReason } from '../../block-reasons';
 import { recordVoteDay } from '../daily/daily.service';
 import { heldSql } from '../conversion/held';
 import { metrics, type VoteKind } from '../metrics';
@@ -36,7 +31,6 @@ export type VoteRejection =
   | 'no-player'
   | 'not-eligible'
   | 'bad-answer'
-  | 'bad-block-reason'
   | 'already-voted'
   | 'own-image'
   | 'no-weight'
@@ -88,8 +82,6 @@ export async function insertVote(
   input: {
     userId: number;
     answer: string;
-    /** Why the voter blocked the image: required with Blocked on the rating question, refused with anything else. */
-    blockReason?: string | null;
     now: Date;
     lockPlayer?: boolean;
   },
@@ -108,13 +100,8 @@ export async function insertVote(
   if (!isRank(player.rankType) || !canVote(player.rankType, subject.stage)) {
     return rejected('not-eligible');
   }
-  if (!subject.options.some((o) => o.value === input.answer)) return rejected('bad-answer');
-  const reasonProblem = asksBlockReason(subject.questionKey)
-    ? blockReasonProblem(input.answer, input.blockReason)
-    : input.blockReason
-    ? 'unexpected'
-    : null;
-  if (reasonProblem) return rejected('bad-block-reason');
+  if (!offeredAnswers(subject.questionKey, subject.options).some((o) => o.value === input.answer))
+    return rejected('bad-answer');
 
   // Ratings, hidden checks and yes/no all reach the ledger here; `creditLateJudgment` carries its own check.
   const owned = await trx
@@ -174,7 +161,6 @@ export async function insertVote(
       imageId: subject.imageId,
       stage: subject.stage,
       answer: input.answer,
-      blockReason: input.blockReason || null,
       weight,
       xp: PROGRESSION.voteXp,
       gold,
@@ -191,7 +177,7 @@ export async function insertVote(
 }
 
 /**
- * Writes the ledger row of a player's report of a rating image (`recordImageReport`): it weighs nothing and pays nothing
+ * Writes the ledger row of a player's report of a rating image (`recordRatingReport`): it weighs nothing and pays nothing
  * until the moderators rule, and it is the player's one judgment of that image.
  */
 export async function insertReportRow(
@@ -382,7 +368,10 @@ export async function creditLateJudgment(
     // (`regradeVotes`), this row included.
     if (item.status === 'Resolved' && item.appliedAt === null) return false;
     if (now.getTime() - item.updatedAt.getTime() > LATE_JUDGMENT_WINDOW_MS) return false;
-    const options = (item.options as { value: string }[] | null) ?? [];
+    const options = offeredAnswers(
+      item.questionKey,
+      (item.options as { value: string }[] | null) ?? []
+    );
     if (!options.some((option) => option.value === answer)) return false;
 
     const judged = await trx

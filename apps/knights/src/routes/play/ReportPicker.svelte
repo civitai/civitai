@@ -1,36 +1,29 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { BLOCK_REASONS } from '$lib/block-reasons';
   import { modal } from '$lib/modal';
 
   type Reason = { value: string; label: string };
 
-  // The Blocked reasons unless told otherwise; the report picker passes its own title and reasons. With `noteMax`, a
-  // picked reason is only selected (`selected`, which the number keys set too) and a note field opens; Send or Enter
-  // hands over the reason and the note.
+  // A picked reason is only selected (`selected`, which the number keys set too) and opens the note field; Send or Enter
+  // hands over both.
   let {
     onpick,
     oncancel,
-    title = 'Why is it blocked?',
-    reasons = BLOCK_REASONS,
+    title,
+    reasons,
     noteMax,
     selected = $bindable(null),
   }: {
-    onpick: (reason: string, note?: string) => void;
+    onpick: (reason: string, note: string) => void;
     oncancel: () => void;
-    title?: string;
-    reasons?: readonly Reason[];
-    noteMax?: number;
+    title: string;
+    reasons: readonly Reason[];
+    noteMax: number;
     selected?: string | null;
   } = $props();
 
   let note = $state('');
   let noteField = $state<HTMLInputElement>();
-
-  function choose(reason: string) {
-    if (noteMax === undefined) onpick(reason);
-    else selected = reason;
-  }
 
   $effect(() => {
     if (selected === null || !noteField) return;
@@ -45,15 +38,15 @@
 
 <!-- On a wide screen this covers the answer row in place; at 640px and under it is a bottom sheet over a dimmed page. -->
 <div class="backdrop" role="presentation" onclick={(event) => event.target === event.currentTarget && oncancel()}>
-  <div class="panel" role="dialog" aria-modal="true" aria-labelledby="block-reason-title" tabindex="-1" use:modal={{ onescape: oncancel }}>
-    <p id="block-reason-title" class="title" class:hidden={selected !== null}>{title}</p>
+  <div class="panel" role="dialog" aria-modal="true" aria-labelledby="report-title" tabindex="-1" use:modal={{ onescape: oncancel }}>
+    <p id="report-title" class="title" class:hidden={selected !== null}>{title}</p>
     <div class="options" class:compact={selected !== null}>
       {#each reasons as reason, index (reason.value)}
         <button
           type="button"
           class="reason"
-          aria-pressed={noteMax === undefined ? undefined : selected === reason.value}
-          onclick={() => choose(reason.value)}
+          aria-pressed={selected === reason.value}
+          onclick={() => (selected = reason.value)}
           data-autofocus={index === 0 ? '' : undefined}
         >
           <kbd class="key" aria-hidden="true">{index + 1}</kbd>
@@ -61,7 +54,7 @@
         </button>
       {/each}
     </div>
-    {#if noteMax !== undefined && selected !== null}
+    {#if selected !== null}
       <form class="note" onsubmit={send}>
         <input
           bind:this={noteField}

@@ -17,6 +17,7 @@ import {
   NO_CONSENSUS_RERATE_REASON,
   type KnightsEscalationReason,
 } from '@civitai/shared/new-order';
+import { offeredAnswers } from '../../block-reasons';
 import { PROGRESSION } from '../progression/config';
 import { mirrorXp, type XpDelta, type XpMirror } from '../progression/legacy-exp';
 import { settleAndMirror, settleItemVotes } from '../progression/progression';
@@ -122,7 +123,6 @@ export type RejectReason =
   | 'unavailable'
   | 'not-eligible'
   | 'bad-answer'
-  | 'bad-block-reason'
   | 'already-voted'
   | 'own-image'
   | 'no-weight'
@@ -407,7 +407,7 @@ export async function getFeed(
         key: lead.questionKey,
         kind: lead.kind,
         prompt: lead.prompt,
-        options: lead.options as QuestionOption[],
+        options: offeredAnswers(lead.questionKey, lead.options as QuestionOption[]),
       };
     }
     const pool = rows
@@ -707,7 +707,6 @@ export async function castVote(
     userId: number;
     itemId: number;
     answer: string;
-    blockReason?: string | null;
     isModerator?: boolean;
   },
   deps: QueueDeps
