@@ -60,6 +60,8 @@ export const getUserContentOverviewHandler = async ({
     return await getUserContentOverview({
       username: input.username,
       variant,
+      viewerId: ctx.user?.id,
+      isModerator: ctx.user?.isModerator,
     });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
