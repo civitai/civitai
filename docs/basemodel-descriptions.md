@@ -99,6 +99,7 @@
 | Seedance                    | ByteDance's video generation model                                                                    |
 | Seedream                    | ByteDance's image generation model                                                                    |
 | Sonilo                      | Sonilo's music and sound-effect generation model                                                      |
+| Solstice 62M                | Small open-weight pixel-art diffusion model for native 32x32 sprites                                  |
 | Sora 2                      | Advanced video generation model                                                                       |
 | Stable Cascade              | Cascaded latent diffusion model for high-resolution output                                            |
 | SVD                         | Image-to-video diffusion model                                                                        |

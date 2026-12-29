@@ -148,6 +148,7 @@ export const BM = {
   BooguTurbo: 130,
   LensTurbo: 131,
   MageFlowTurbo: 132,
+  Solstice62M: 133,
 } as const;
 
 export const data: Tables = {
@@ -1213,6 +1214,18 @@ export const data: Tables = {
       mediaTypes: ['image'],
       licenceId: 27,
       surfaceId: 41,
+      settings: {},
+      hidden: false,
+      disabled: false,
+    },
+    // ---- Solstice ----
+    {
+      id: BM.Solstice62M,
+      key: 'Solstice 62M',
+      air: 'solstice',
+      mediaTypes: ['image'],
+      licenceId: 13,
+      surfaceId: 117,
       settings: {},
       hidden: false,
       disabled: false,
@@ -11021,6 +11034,15 @@ export const data: Tables = {
       sortOrder: 30,
       parentId: null,
       description: "xAI's image and video generation models",
+    },
+    {
+      id: 117,
+      key: 'Solstice',
+      name: 'Solstice',
+      defaultBaseModelId: BM.Solstice62M,
+      sortOrder: 274,
+      parentId: null,
+      description: null,
     },
   ],
 
