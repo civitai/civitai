@@ -166,7 +166,7 @@ const refuseWithheld = async (user: App.Locals['user'], imageIds: number[]) => {
   const error = await withheldRefusal(user, imageIds);
   return error ? fail(403, { error }) : null;
 };
-/** A batch with an image only a second reviewer may decide is refused whole, as in the image queues. */
+/** A list with an image marked for a second reviewer is refused whole, even a list of one. */
 const refuseSecondReview = async (imageIds: number[]) => {
   const error = await secondReviewBulkRefusal(dbWrite, imageIds);
   return error ? fail(409, { error }) : null;
