@@ -324,6 +324,7 @@ describe.each([
   const ACTIONS = [
     ['setFlag', { flagValue: 'minor:true' }, writes.setImageFlag],
     ['remove', {}, writes.removeImages],
+    ['restore', {}, writes.restoreImages],
   ] as const;
 
   beforeEach(async () => {
@@ -334,8 +335,11 @@ describe.each([
     db.exec(
       `DELETE FROM "KeyValue"; INSERT INTO "KeyValue" VALUES ('${SECOND_REVIEW_KEY}', '${value}')`
     );
-  const act = (action: 'setFlag' | 'remove', imageIds: string, extra: Record<string, string>) =>
-    pageActions[action](event(WITH_GRANT, { imageIds, ...extra })) as Promise<Result>;
+  const act = (
+    action: 'setFlag' | 'remove' | 'restore',
+    imageIds: string,
+    extra: Record<string, string>
+  ) => pageActions[action](event(WITH_GRANT, { imageIds, ...extra })) as Promise<Result>;
 
   it.each(ACTIONS)('refuses %s on a batch with a marked image', async (action, extra, write) => {
     const result = await act(action, `${CONTROL},${MARKED}`, extra);

@@ -290,6 +290,8 @@ export const actions: Actions = {
     if (typeof input === 'string') return actionFail(input);
     const withheldRestore = await refuseWithheld(locals.user, input.imageIds);
     if (withheldRestore) return withheldRestore;
+    const markedRestore = await refuseSecondReview(input.imageIds);
+    if (markedRestore) return markedRestore;
 
     const blocked = await countBlockedImages(input.imageIds);
 

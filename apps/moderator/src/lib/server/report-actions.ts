@@ -190,6 +190,8 @@ export function reportModerationActions(pagePath: string) {
       if (typeof input === 'string') return scopedFail('images', input);
       const withheldRestore = await refuseWithheld(locals.user, input.imageIds);
       if (withheldRestore) return withheldRestore;
+      const markedRestore = await refuseSecondReview(input.imageIds);
+      if (markedRestore) return markedRestore;
 
       const wasBlocked = await countBlockedImages(input.imageIds);
 
