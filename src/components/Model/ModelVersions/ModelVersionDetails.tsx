@@ -717,7 +717,12 @@ function ModelVersionDetailsContent({
         initialMobile={initialMobile}
         audio={
           getBaseModelMediaType(version.baseModel) === 'audio'
-            ? { modelName: model.name, versionName: version.name }
+            ? {
+                modelName: model.name,
+                versionName: version.name,
+                opensOn: version.meta?.showcaseOpensOn,
+                isOfficial: model.isOfficial,
+              }
             : undefined
         }
       />

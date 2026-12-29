@@ -728,6 +728,11 @@ describe('getVersionShowcaseEditor: what the editor is sent', () => {
       safeOnly,
     });
 
+  it('sends what the creator chose the page to open on', async () => {
+    publishedVersion({ meta: { showcaseOpensOn: 'visuals' } });
+    expect((await editor(false)).opensOn).toBe('visuals');
+  });
+
   it('sends a viewer who cannot view mature content no image above PG-13', async () => {
     const data = await editor(true);
     expect(data.ownerImages.map((image) => image.id)).toEqual([1]);

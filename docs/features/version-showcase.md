@@ -18,7 +18,10 @@ the picks of the latest published version resets it to the default.
 ## Audio versions
 
 A version whose base model makes audio shows its songs in place of the carousel (`TrackShowcase`),
-with a switch to its images and videos when it has both. The songs are the showcase's, then the
+with a switch to its images and videos when it has both. "Opens on" in the editor sets which of
+the two comes first, for the version on both sites (`ModelVersion.meta.showcaseOpensOn`). Unset, it
+is the songs when the model is official (`Model.isOfficial`) or the viewer can see any the creator added or picked,
+otherwise the images and videos. A side with nothing to show gives way to the other. The songs are the showcase's, then the
 most-reacted ones made with the version, up to `SHOWCASE_SONGS`. A song is not filled in when the
 creator hid it from the gallery, or when its author removed it or opted out; the creator's own songs
 on the version are always the showcase's to list. Another creator's song taken out of the picks can be filled in again.
