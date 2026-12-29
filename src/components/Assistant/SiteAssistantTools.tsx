@@ -1,12 +1,13 @@
 import { useMemo } from 'react';
 import { useRouter } from 'next/router';
 import type { SiteTool } from '~/components/Assistant/webmcp';
+import { renderGenerations } from '~/components/Assistant/generations-view';
 import { isSitePage } from '~/components/Assistant/site-pages';
 import { useSiteTool } from '~/components/Assistant/webmcp';
 import type { PostableGeneratedMedia } from '~/components/ImageGeneration/utils/postGeneratedMedia';
 import { postGeneratedMedia } from '~/components/ImageGeneration/utils/postGeneratedMedia';
 import { toPostableMedia } from '~/components/ImageGeneration/utils/toPostableMedia';
-import { useAppContext } from '~/providers/AppProvider';
+import { useMaybeAppContext } from '~/providers/AppProvider';
 import { WorkflowData } from '~/shared/orchestrator/workflow-data';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { isOrchestratorUrl } from '~/server/common/constants';
@@ -21,7 +22,9 @@ export function SiteAssistantTools() {
   const signedIn = !!useCurrentUser();
   const { mutateAsync: createPost } = trpc.post.create.useMutation();
   const queryUtils = trpc.useUtils();
-  const { domain } = useAppContext();
+  // Component tests mount no AppProvider; the tools that need the site refuse without it rather
+  // than guess which outputs it may show.
+  const domain = useMaybeAppContext()?.domain;
 
   useSiteTool(
     useMemo<SiteTool>(
@@ -132,7 +135,7 @@ export function SiteAssistantTools() {
         name: 'list_my_generations',
         naturalLanguageProperties: {
           description:
-            "Lists the user's latest generations, newest first: each workflow's id, when it was made, its prompt, and its finished pictures and videos with their ids and URLs. Show them as images the user can pick from; post the picked ones with start_post (workflowId and outputIds).",
+            "Lists the user's latest generations, newest first: each workflow's id, when it was made, its prompt, and its finished pictures and videos with their ids. The chat shows them to the user as pictures with Post buttons, so don't repeat them; ask which they want to post, and post the picked ones with start_post (workflowId and outputIds).",
           inputSchema: {
             type: 'object',
             properties: {
@@ -149,6 +152,7 @@ export function SiteAssistantTools() {
         },
         execute: async ({ limit }) => {
           if (!signedIn) throw new Error('The user has to sign in to see their generations.');
+          if (!domain) throw new Error('The page is still loading; try again in a moment.');
           const take = typeof limit === 'number' ? Math.min(Math.max(1, Math.round(limit)), 20) : 8;
           const page = await queryUtils.orchestrator.queryGeneratedImages.fetch({
             take,
@@ -177,6 +181,7 @@ export function SiteAssistantTools() {
           });
           return { generations };
         },
+        render: renderGenerations,
       }),
       [signedIn, queryUtils, domain]
     )
@@ -222,6 +227,7 @@ export function SiteAssistantTools() {
           if (!signedIn) throw new Error('The user has to sign in before they can post.');
           let media: PostableGeneratedMedia[];
           if (typeof workflowId === 'string' && workflowId.trim()) {
+            if (!domain) throw new Error('The page is still loading; try again in a moment.');
             const found = await queryUtils.orchestrator.getGeneratedWorkflow.fetch({
               workflowId: workflowId.trim(),
             });

@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
-import type { ChatTool } from '@civitai/components-chat/civitai-chat';
+import type { ChatTool, ChatToolCall } from '@civitai/components-chat/civitai-chat';
 import type { CivBotToolName } from '@civitai/shared/civbot';
 
 /** A tool the page offers to an agent: WebMCP's `ToolManagerTool` (https://webmachinelearning.github.io/webmcp/). */
@@ -24,6 +24,8 @@ export interface SiteTool {
    * message the user sends): a refusal stops the call. A browser's own agent is not asked.
    */
   beforeCall?(input: Record<string, unknown>, context: { reply: number }): SiteToolDecision;
+  /** How CivBot shows a call of it, in place of a plain row: a DOM node or a string. */
+  render?(call: ChatToolCall): unknown;
 }
 
 export type SiteToolDecision = { allow: true } | { refuse: string };
@@ -39,12 +41,13 @@ let snapshot = none;
 
 function changed() {
   snapshot = Object.fromEntries(
-    [...registered].map(([name, { naturalLanguageProperties, execute }]) => [
+    [...registered].map(([name, { naturalLanguageProperties, execute, render }]) => [
       name,
       {
         description: naturalLanguageProperties.description,
         inputSchema: naturalLanguageProperties.inputSchema,
         execute,
+        ...(render ? { render } : {}),
       },
     ])
   );

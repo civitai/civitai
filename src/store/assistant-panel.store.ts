@@ -12,3 +12,13 @@ export const useAssistantPanelStore = create<State>()(
     storage: createJSONStorage(() => sessionStorage),
   })
 );
+
+/** Whether the chat is docked as a full-height side panel instead of the popup: the user's choice. */
+type DockState = { docked: boolean };
+
+export const useAssistantDockStore = create<DockState>()(
+  persist((): DockState => ({ docked: false }), {
+    name: 'civbot-dock',
+    storage: createJSONStorage(() => localStorage),
+  })
+);

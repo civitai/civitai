@@ -1,4 +1,4 @@
-import { Button } from '@mantine/core';
+import { Button, Portal } from '@mantine/core';
 import { IconBug, IconCat, IconHelp, IconMessageChatbot, IconX } from '@tabler/icons-react';
 import { useState } from 'react';
 import { AssistantChat } from '~/components/Assistant/AssistantChat';
@@ -7,10 +7,14 @@ import { useAssistantAvailable } from '~/components/Assistant/useAssistantAvaila
 import { IsClient } from '~/components/IsClient/IsClient';
 import { Menu } from '~/components/MantineOverlays';
 import { useAssistantItem, useReportBugItem } from '~/components/Support/useSupportMenuItems';
-import { useAssistantPanelStore } from '~/store/assistant-panel.store';
+import { useAssistantDockStore, useAssistantPanelStore } from '~/store/assistant-panel.store';
 
-const WIDTH = 400;
-const HEIGHT = 600;
+// Both modes render through one portal, at one place in the tree, so switching between them moves
+// the chat without remounting it (a reply in progress keeps going). A portal because the footer
+// this menu sits in slides with a transform, which would pin `position: fixed` to the footer.
+const POPUP =
+  'fixed right-[calc(0.5rem+var(--safe-area-inset-right))] bottom-[calc(var(--app-footer-offset,0px)+3.5rem)] z-[200] h-[min(600px,calc(100dvh-var(--header-height)-6rem))] w-[min(400px,calc(100vw-1rem))]';
+const DOCKED = 'fixed bottom-0 right-0 top-[var(--header-height)] z-[200] w-full sm:w-[440px]';
 
 /**
  * The floating button in the footer's corner cluster, for everyone. It opens a menu with CivBot
@@ -23,6 +27,7 @@ const HEIGHT = 600;
  */
 export function FloatingHelpMenu() {
   const chatOpen = useAssistantPanelStore((state) => state.opened);
+  const docked = useAssistantDockStore((state) => state.docked);
   const assistant = useAssistantAvailable();
   const [menuOpened, setMenuOpened] = useState(false);
   const reportBug = useReportBugItem({ opened: menuOpened });
@@ -36,11 +41,14 @@ export function FloatingHelpMenu() {
     <IsClient>
       {assistant && <SiteAssistantTools />}
       {chatOpen && assistant && (
-        <div className="absolute bottom-full right-0 mb-1">
-          <AssistantChat width={WIDTH} height={HEIGHT} />
-        </div>
+        // Inside #__next, where --app-footer-offset (the footer's current rise) is defined.
+        <Portal target="#__next">
+          <div className={docked ? DOCKED : POPUP}>
+            <AssistantChat width="100%" height="100%" radius={docked ? 0 : 16} />
+          </div>
+        </Portal>
       )}
-      {chatOpen && assistant ? (
+      {chatOpen && assistant && !docked ? (
         <Button
           px="xs"
           color="gray"
