@@ -231,6 +231,12 @@ describe('signup reaction burst', () => {
     expect(metricExclusions()).toHaveLength(1);
     expect(flaggedIneligible()).toHaveLength(1);
     expect(paid()).toHaveLength(N - 1);
+    // The failure is not swallowed silently: it is the only trace that this account still counts.
+    expect(
+      loggingMock.logToAxiom.mock.calls.filter(
+        ([row]: any[]) => row?.message === 'Signup burst metric exclusion failed'
+      )
+    ).toEqual([[expect.objectContaining({ type: 'warning', userId: USER })]]);
   });
 
   it('expires the image set when the window ends, in seconds', async () => {

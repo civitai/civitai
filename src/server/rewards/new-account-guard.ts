@@ -132,7 +132,11 @@ export async function recordSignupImageReaction(userId: number, imageId: number)
  */
 async function excludeFromMetrics(userId: number) {
   try {
-    await excludeUsersFromMetrics({ userIds: [userId], reason: SIGNUP_BURST_EXCLUSION_REASON });
+    await excludeUsersFromMetrics({
+      userIds: [userId],
+      reason: SIGNUP_BURST_EXCLUSION_REASON,
+      writer: 'signup-burst',
+    });
   } catch (error) {
     logToAxiom({
       ...safeError(error),

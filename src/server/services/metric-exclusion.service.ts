@@ -50,7 +50,7 @@ export type MetricExclusionResult = { count: number; auditRecorded: boolean };
  */
 async function writeExcludedUsers(
   rows: ExcludedUserRow[],
-  source: 'exclude' | 'unexclude'
+  source: string
 ): Promise<Array<ExcludedUserRow & { updatedAt?: number }>> {
   if (!clickhouse) throw new Error('clickhouse client unavailable');
   const secondary = await getMetricsSecondaryWriter();
@@ -61,7 +61,7 @@ async function writeExcludedUsers(
     await insertMetricsSecondary(secondary, {
       table: 'metricExcludedUsers',
       values,
-      source: `reaction-abuse ${source}`,
+      source,
     });
   return values;
 }
@@ -116,19 +116,22 @@ async function recordModAction(
  * ModActivity per user, attributed to `actorUserId` or the system actor. Idempotent. `reason` is
  * kept on the ClickHouse row — ModActivity has no free-text column. Throws only if the ClickHouse
  * write does (or there is no ClickHouse client); an audit failure is reported in `auditRecorded`.
+ * `writer` names the caller in the secondary dual write's logs.
  */
 export async function excludeUsersFromMetrics({
   userIds,
   reason,
   actorUserId,
+  writer = 'reaction-abuse',
 }: {
   userIds: number[];
   reason: string;
   actorUserId?: number;
+  writer?: 'reaction-abuse' | 'signup-burst';
 }): Promise<MetricExclusionResult> {
   const values = await writeExcludedUsers(
     userIds.map((userId) => ({ userId, reason, active: 1 })),
-    'exclude'
+    `${writer} exclude`
   );
   const auditRecorded = await recordModAction('reactionAbuseExclude', userIds, actorUserId);
   return { count: values.length, auditRecorded };
@@ -144,7 +147,7 @@ export async function unexcludeUsersFromMetrics({
 }): Promise<MetricExclusionResult> {
   const values = await writeExcludedUsers(
     userIds.map((userId) => ({ userId, reason: 'unexclude', active: 0 })),
-    'unexclude'
+    'reaction-abuse unexclude'
   );
   const auditRecorded = await recordModAction('reactionAbuseUnexclude', userIds, actorUserId);
   return { count: values.length, auditRecorded };
