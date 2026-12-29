@@ -2,6 +2,11 @@
   gap: 8px;
   padding: 10px 12px;
 
+  // Over the editor's floating menus (.bubbleTooltip), which may sit over the closed toolbar.
+  &:has(.tools) {
+    z-index: 2;
+  }
+
   :global([data-rich-text-editor-control]) {
     min-width: 30px;
     height: 30px;

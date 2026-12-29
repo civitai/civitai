@@ -31,7 +31,7 @@ import dynamic from 'next/dynamic';
 import type { ReactNode } from 'react';
 import { setAlignment } from '~/components/RichTextEditor/TextAlignControl';
 import type { TextAlignment } from '~/shared/tiptap/text-align';
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { InsertEmbedControl } from '~/components/RichTextEditor/InsertEmbedControl';
 import { InsertImageControl } from '~/components/RichTextEditor/InsertImageControl';
 import {
@@ -147,6 +147,10 @@ export function ArticleToolbar({
   const isPhone = useMediaQuery('(max-width: 640px)');
   const isMac = ['macos', 'ios'].includes(useOs());
   const [showAll, setShowAll] = useState(false);
+  // The panel moves the text, and Tiptap's floating menus only follow a scroll, a resize or an edit.
+  useEffect(() => {
+    window.dispatchEvent(new Event('resize'));
+  }, [showAll]);
 
   const keys = (shortcut: string) => shortcutKeys(shortcut, isMac);
   const isActive = (name: string, attributes?: Record<string, unknown>) =>
