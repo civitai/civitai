@@ -193,7 +193,7 @@ export const getRequestForms = createTtlMemo(async (): Promise<RequestForm[]> =>
 }, 60_000);
 
 export type SubmitResult =
-  | { ok: true; publicRef: string }
+  | { ok: true; publicRef: string; receiptUnsent: boolean }
   | { ok: false; fieldErrors?: Record<string, string>; message: string; status?: number };
 
 /**
@@ -206,6 +206,12 @@ function refusal(e: unknown): Extract<SubmitResult, { ok: false }> {
     return { ok: false, message: e.message, fieldErrors: e.fieldErrors, status: e.status };
   return { ok: false, message: 'unavailable', status: 503 };
 }
+
+/**
+ * Intake's answers for a receipt it knows did not go. `queued` can still fail after it has answered.
+ * `capped` is left out: it would tell a submitter that others have filed with that address.
+ */
+const RECEIPT_UNSENT = new Set(['no-address', 'no-notice', 'error']);
 
 /** Answers past the wire limits, by field, without logging or echoing what they hold. */
 function oversized(values: unknown): Record<string, string> | null {
@@ -227,10 +233,14 @@ export async function submitRequest(
     return { ok: false, message: 'Some answers are too long.', fieldErrors: tooLong, status: 400 };
   try {
     const res = resultOf(
-      z.object({ publicRef: z.string() }),
+      z.object({ publicRef: z.string(), receipt: z.string().optional() }),
       await casesClient.caseIntake(input as CaseIntakeInput)
     );
-    return { ok: true, publicRef: res.publicRef };
+    return {
+      ok: true,
+      publicRef: res.publicRef,
+      receiptUnsent: RECEIPT_UNSENT.has(res.receipt ?? ''),
+    };
   } catch (e) {
     return refusal(e);
   }

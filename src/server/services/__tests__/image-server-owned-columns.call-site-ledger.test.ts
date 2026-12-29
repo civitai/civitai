@@ -74,10 +74,11 @@ const SCHEMA_REFERENCE_LEDGER: Record<string, Partial<Record<SchemaName, number>
     comfylessImageSchema: 1,
   },
   // post.addImage (`postAddImageInput`, whose `postId` addPostImage checks against the
-  // caller) and post.createWithImages.
+  // caller), post.addSong (`postAddSongInput`, borrowing `meta` and the position; addPostSong
+  // checks `postId` the same way) and post.createWithImages.
   'src/server/schema/post.schema.ts': {
-    imageInputSchema: 3,
-    imagePositionSchema: 3,
+    imageInputSchema: 4,
+    imagePositionSchema: 4,
     postAddImageInput: 1,
   },
   'src/server/routers/post.router.ts': { postAddImageInput: 2 },

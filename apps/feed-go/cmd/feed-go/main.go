@@ -24,6 +24,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/activesales"
+	"github.com/civitai/civitai/apps/feed-go/internal/auctions"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/authhub"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
@@ -53,6 +54,8 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/resourceselect"
 	"github.com/civitai/civitai/apps/feed-go/internal/server"
+	"github.com/civitai/civitai/apps/feed-go/internal/sitechrome"
+	"github.com/civitai/civitai/apps/feed-go/internal/stickercosmetics"
 	"github.com/civitai/civitai/apps/feed-go/internal/stickerplacements"
 	"github.com/civitai/civitai/apps/feed-go/internal/storylineposts"
 	"github.com/civitai/civitai/apps/feed-go/internal/sysredis"
@@ -1293,6 +1296,8 @@ func run(log *slog.Logger) error {
 			NextCursor:       cfg.InfiniteServeInputNextCursor,
 			WithTags:         cfg.InfiniteServeInputWithTags,
 			ClientKeys:       cfg.InfiniteServeInputClientKeys,
+			// FEED_GO_INFINITE_SERVE_OWN_MEDIA_TAB: the viewer's own media tab, on the Postgres path.
+			OwnMediaTab: cfg.InfiniteServeOwnMediaTab,
 		},
 		// A collection's Random seed: the system redis key, read-only.
 		RandomSeed: &feed.RandomSeed{Sys: sys},
@@ -1543,8 +1548,11 @@ func run(log *slog.Logger) error {
 				AnswerInputBool:         mc.AnswerInputBool,
 				AnswerIDs:               mc.AnswerIDs,
 				AnswerQuery:             mc.AnswerQuery,
-				ServeQueryCursor:        mc.ServeQueryCursor,
-				ServeUsernameMiss:       mc.ServeUsernameMiss,
+				// FEED_GO_V1_MODELS_ANSWER_SEARCH_BUSY / _SERVE_FAVORITES_MISSING (off: the old fallback).
+				AnswerSearchBusy:      mc.AnswerSearchBusy,
+				ServeFavoritesMissing: mc.ServeFavoritesMissing,
+				ServeQueryCursor:      mc.ServeQueryCursor,
+				ServeUsernameMiss:     mc.ServeUsernameMiss,
 				// FEED_GO_V1_MODELS_SERVE_TAG_UNICODE: the tag's blocked-name test with JS's lowercasing.
 				ServeTagUnicode: mc.ServeTagUnicode,
 				// The answers to a query or cursor the app certainly refuses (off: the old fallback).
@@ -1668,6 +1676,12 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	remixGalleryFlag, err := flagReader(cfg, server.RemixGalleryFlag)
+	if err != nil {
+		return err
+	}
+	// announcement.getFollowedAnnouncements: the `creator-announcements` flag per viewer (nil without
+	// FLIPT_URL: every request there is handed back).
+	creatorAnnouncementsFlag, err := flagReader(cfg, server.CreatorAnnouncementsFlag)
 	if err != nil {
 		return err
 	}
@@ -1816,6 +1830,10 @@ func run(log *slog.Logger) error {
 			Replica:   pool,
 			Resources: generationDataResources(cfg, sources, resourcesSwitch),
 			Comfy:     cfg.GenerationDataComfy,
+			// FEED_GO_GENERATION_DATA_ON_SITE: an on-site generation answered with displayKeys left out
+			// (the web client computes them), instead of the hand-back; off, its shadow is counted.
+			OnSite:        cfg.GenerationDataOnSite,
+			ObserveOnSite: metrics.ObserveGenerationDataOnSite,
 			// FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED: a capped image's collection-manager read and
 			// its meta without media references, instead of the hand-back.
 			MediaCapped: cfg.GenerationDataServeMediaCapped,
@@ -1848,6 +1866,45 @@ func run(log *slog.Logger) error {
 		ServeCheckNotifications: cfg.ServeCheckNotifications,
 		MysteryBoxReader:        mysteryBoxFlag,
 		UserMenuV2Reader:        userMenuV2Flag,
+		// system.getLiveNow and system.getSiteStatus: one GET of one cache key each; nothing written.
+		SiteChrome:      &sitechrome.Deps{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+		ServeLiveNow:    cfg.ServeLiveNow,
+		ServeSiteStatus: cfg.ServeSiteStatus,
+		// bug.getLatest: one replica statement per domain per minute (the memo); nothing written.
+		BugLatest:      &sitechrome.BugDeps{Replica: pool, ReadTimeout: cfg.RequestBudget},
+		ServeBugLatest: cfg.ServeBugLatest,
+		// chat.getUnreadCount and announcement.getDismissedAnnouncements: the viewer's statements on the
+		// replica, on every call (Node memoizes neither); nothing written.
+		ViewerChrome:                pool,
+		ServeChatUnreadCount:        cfg.ServeChatUnreadCount,
+		ServeDismissedAnnouncements: cfg.ServeDismissedAnnouncements,
+		// cosmetic.getSticker reads the cosmetic cache only; a miss is handed back. Nothing written.
+		StickerCosmetics:      &stickercosmetics.Deps{Cache: packed},
+		ServeStickerCosmetics: cfg.ServeStickerCosmetics,
+		// placement.getFreeStanding: the placer's free-tier counts on the replica, on every call (Node
+		// memoizes none); nothing written.
+		FreeStanding:      pool,
+		ServeFreeStanding: cfg.ServeFreeStanding,
+		// user.getSearchHydration: the profile-pictures cache only; a miss is handed back. Nothing written.
+		SearchHydration:      sources,
+		ServeSearchHydration: cfg.ServeSearchHydration,
+		// entityCollaborator.get: the post's collaborator rows on the replica, on every call (Node
+		// memoizes none); a post with any is handed back. Nothing written.
+		EntityCollaborators:      pool,
+		ServeEntityCollaborators: cfg.ServeEntityCollaborators,
+		// auction.getAll: the fetchThroughCache entry only; a missing or expired one is handed back (Node
+		// refills it). Nothing written.
+		Auctions:      &auctions.Deps{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+		ServeAuctions: cfg.ServeAuctions,
+		// announcement.getFollowedAnnouncements: one statement on the replica, on every call; any live
+		// followed announcement is handed back. Nothing written.
+		FollowedAnnouncements:      pool,
+		ServeFollowedAnnouncements: cfg.ServeFollowedAnnouncements,
+		CreatorAnnouncementsReader: creatorAnnouncementsFlag,
+		// image.getContestCollectionDetails: Node's contest-entries statement on the replica, on every
+		// call; an image with any entry is handed back. Nothing written.
+		ContestDetails:      pool,
+		ServeContestDetails: cfg.ServeContestDetails,
 		// FEED_GO_USER_CREATOR_SERVE_SSR: a page's user.getCreator prefetch, from the same entry.
 		UserCreatorServeSSR: cfg.UserCreatorServeSSR,
 		// FEED_GO_HIDDEN_PREFS_SERVE_SSR: a page's hiddenPreferences.getHidden prefetch, read from the
@@ -1979,7 +2036,9 @@ func run(log *slog.Logger) error {
 		V1ModelsServeOwnList: mc.ServeOwnList,
 		// FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION: an own list from a credential with no session.
 		V1ModelsAnswerKeyOwnListNoSession: mc.AnswerKeyOwnListNoSession,
-		RestScopeEnforce:                  mc.RestScopeEnforce,
+		// FEED_GO_V1_MODELS_ANSWER_MALFORMED_KEY: a header bearer still malformed once JS-trimmed read as an unknown key.
+		V1ModelsAnswerMalformedKey: mc.AnswerMalformedKey,
+		RestScopeEnforce:           mc.RestScopeEnforce,
 		// The images route's API keys: the shadow's and the public route's switches, apart.
 		V1ImagesBearerAuth:   mc.ImagesBearerAuth,
 		ServeV1ImagesBearer:  mc.ImagesServeBearer,
@@ -2249,6 +2308,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", cfg.ServeAssociatedSignedIn, "wildcards_flag_read", wildcards != nil)
 	log.Info("public image.getGenerationData", "FEED_GO_SERVE_GENERATION_DATA", cfg.ServeGenerationData,
 		"FEED_GO_GENERATION_DATA_COMFY", cfg.GenerationDataComfy,
+		"FEED_GO_GENERATION_DATA_ON_SITE", cfg.GenerationDataOnSite,
 		"FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED", cfg.GenerationDataServeMediaCapped,
 		"FEED_GO_GENERATION_DATA_SERVE_API_KEY", cfg.GenerationDataServeAPIKey,
 		"FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY", cfg.GenerationDataServeOAuthKey,
@@ -2257,6 +2317,7 @@ func run(log *slog.Logger) error {
 		"read-cache flag read", spaceReadCache != nil)
 	log.Info("public user.checkNotifications", "FEED_GO_SERVE_CHECK_NOTIFICATIONS", cfg.ServeCheckNotifications,
 		"notifications_configured", notificationsCount != nil, "flags_read", mysteryBoxFlag != nil && userMenuV2Flag != nil)
+	log.Info("public page chrome", "FEED_GO_SERVE_LIVE_NOW", cfg.ServeLiveNow, "FEED_GO_SERVE_SITE_STATUS", cfg.ServeSiteStatus, "FEED_GO_SERVE_BUG_LATEST", cfg.ServeBugLatest, "FEED_GO_SERVE_CHAT_UNREAD_COUNT", cfg.ServeChatUnreadCount, "FEED_GO_SERVE_DISMISSED_ANNOUNCEMENTS", cfg.ServeDismissedAnnouncements, "FEED_GO_SERVE_STICKER_COSMETICS", cfg.ServeStickerCosmetics, "FEED_GO_SERVE_FREE_STANDING", cfg.ServeFreeStanding, "FEED_GO_SERVE_SEARCH_HYDRATION", cfg.ServeSearchHydration, "FEED_GO_SERVE_ENTITY_COLLABORATORS", cfg.ServeEntityCollaborators, "FEED_GO_SERVE_AUCTIONS", cfg.ServeAuctions, "FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS", cfg.ServeFollowedAnnouncements, "creator_announcements_flag_read", creatorAnnouncementsFlag != nil, "FEED_GO_SERVE_CONTEST_DETAILS", cfg.ServeContestDetails)
 	log.Info("public model.getResourceSelect", "FEED_GO_RESOURCE_SELECT_SERVE", cfg.ResourceSelectServe,
 		"FEED_GO_RESOURCE_SELECT_SERVE_OFFICIAL_PIN", cfg.ResourceSelectServeOfficialPin,
 		"search configured", rawSearch != nil)
@@ -2308,6 +2369,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", cfg.InfiniteServeInputNextCursor,
 		"FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", cfg.InfiniteServeInputWithTags,
 		"FEED_GO_INFINITE_SERVE_INPUT_CLIENT_KEYS", cfg.InfiniteServeInputClientKeys,
+		"FEED_GO_INFINITE_SERVE_OWN_MEDIA_TAB", cfg.InfiniteServeOwnMediaTab,
 		"FEED_GO_INFINITE_NULL_PARITY", cfg.InfiniteNullParity,
 		"FEED_GO_INFINITE_SERVE_SORT_RANDOM", cfg.InfiniteServeSortRandom,
 		"FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", cfg.InfiniteServeGallerySettingsMiss,

@@ -1,0 +1,51 @@
+{
+  "name": "none-no-domain",
+  "procedure": "announcement.getFollowedAnnouncements",
+  "now": "2026-12-26T15:00:00.000Z",
+  "userId": 7001,
+  "serverDomains": {
+    "green": {
+      "primary": "green.example",
+      "aliases": [
+        "www.green.example"
+      ]
+    },
+    "blue": {
+      "primary": "civitai-red.example",
+      "aliases": [
+        "blue-alias.example"
+      ]
+    },
+    "red": {
+      "primary": "civitai-red.example",
+      "aliases": [
+        "red-alias.example"
+      ]
+    }
+  },
+  "host": "other.example",
+  "domain": "",
+  "input": {
+    "limit": 20,
+    "domain": "green"
+  },
+  "statements": [
+    {
+      "name": "followed-live",
+      "sql": "select exists (select 1 from \"Announcement\" inner join \"UserEngagement\" on \"UserEngagement\".\"targetUserId\" = \"Announcement\".\"userId\" where \"UserEngagement\".\"userId\" = $1 and \"UserEngagement\".\"type\" = 'Follow' and \"Announcement\".\"profileOnly\" = false and \"Announcement\".\"disabled\" = false and (\"Announcement\".\"startsAt\" <= $2 or \"Announcement\".\"startsAt\" is null) and (\"Announcement\".\"endsAt\" >= $2 or \"Announcement\".\"endsAt\" is null))",
+      "args": [
+        7001,
+        "2026-12-26T15:00:00.000Z"
+      ],
+      "rows": [
+        {
+          "exists": false
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"items\":[],\"nextCursor\":null},\"meta\":{\"values\":{\"nextCursor\":[\"undefined\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"items\\\":1,\\\"nextCursor\\\":-1},[]]\"}}"
+  }
+}

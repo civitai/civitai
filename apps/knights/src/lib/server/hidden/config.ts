@@ -1,4 +1,5 @@
 import { KNIGHTS_GAME_SETTINGS as GAME } from '@civitai/shared/new-order';
+import { DAY_MS } from '../daily/days';
 import type { StoredSettings } from '../settings/stored';
 
 export type HiddenCheckSettings = {
@@ -11,15 +12,18 @@ export type HiddenCheckSettings = {
   retireMinAnswers: number;
   /** A check failed by more than this share of its answers is retired: its known answer is likely wrong or unclear. */
   retireFailureRate: number;
-  /** A mod-confirmed check hard-failed by more than this share of its graded answers is retired: players split on it. */
+  /** A skill check hard-failed by more than this share of Knights' first graded answers is retired: players split on it. */
   skillCheckRetireFailureRate: number;
-  /** Answers, close ones included, a mod-confirmed check needs before its miss rate can retire it. */
+  /** First graded answers, close ones included, a skill check needs before its miss rate can retire it. */
   skillCheckRetireMissMinAnswers: number;
-  /** A mod-confirmed check missed (failed or one level off) by more than this share of its answers is retired: it is borderline. */
+  /** A skill check missed (failed or one level off) by more than this share of first graded answers is retired: it is borderline. */
   skillCheckRetireMissRate: number;
   /** Share (0 to 1) of served checks drawn from the probation pool; 0 serves none. */
   probationShare: number;
 };
+
+/** Least time between a player's answers to the same skill check. */
+export const REPEAT_FLOOR_MS = 2 * DAY_MS;
 
 /** `rate`, `probationShare` and the two skill-check retire rates apply while the moderator Config page stores none; the rest are fixed. */
 export const DEFAULT_HIDDEN_CHECKS: HiddenCheckSettings = {

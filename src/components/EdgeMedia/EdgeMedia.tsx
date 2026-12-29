@@ -37,6 +37,7 @@ export type EdgeMediaProps = EdgeUrlProps &
         keepPlaying?: boolean;
         standby?: boolean;
         tapToPlay?: boolean;
+        seamlessLoop?: { size: number; download?: React.ReactNode };
       };
     audioProps?: React.AudioHTMLAttributes<HTMLAudioElement>;
     imageProps?: React.HTMLAttributes<HTMLImageElement>;

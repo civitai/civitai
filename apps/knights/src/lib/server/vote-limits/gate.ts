@@ -1,5 +1,5 @@
 import { REDIS_TIMEOUT_MS, within } from '../redis-timeout';
-import { windowSpan, type VoteLimit } from '../queue/vote-rate';
+import { windowSpan, type Pause, type VoteLimit } from '../queue/vote-rate';
 
 /** The Redis commands the gate uses; the shared cache client and the test double both fit. */
 export type GateClient = {
@@ -9,26 +9,22 @@ export type GateClient = {
 
 /**
  * `busy` marks a refusal for too many votes at once, as opposed to a limit being reached: the vote can simply be sent again.
- * `tripped` marks the refusal that started a cooldown, as opposed to one refused while a cooldown runs.
  */
 export type Limited = {
   status: 'limited';
   until: Date;
   busy?: true;
-  tripped?: true;
   /** The window that set the running cooldown, when known. */
   windowSeconds?: number;
 };
-
-/** A running pause and the window that set it (null when the cooldown predates the label, or the ledger cannot tell). */
-export type Pause = { until: Date; windowSeconds: number | null };
 
 const windowOf = (ms: unknown) => {
   const seconds = Math.round(Number(ms) / 1000);
   return seconds > 0 ? seconds : null;
 };
 
-export type GateEntry = { status: 'open'; release: () => Promise<void> } | Limited;
+/** `release` frees the slot; a vote it says was not recorded is taken back out of the window counts. */
+export type GateEntry = { status: 'open'; release: (recorded: boolean) => Promise<void> } | Limited;
 
 /** A burst from one player is answered, not queued: this many votes at once, the rest are refused. */
 export const IN_FLIGHT_CAP = 3;
@@ -40,27 +36,17 @@ const BUSY_RETRY_MS = 1_000;
 const DOWN_FOR_MS = 5_000;
 
 const MINUTE_MS = 60_000;
-/** The old game's fixed cooldowns: tripping a window locks the player out for wall-clock time, not a sliding slice. */
-const COOLDOWN_MS: Record<number, number> = {
-  60: 10 * MINUTE_MS,
-  3600: 60 * MINUTE_MS,
-};
 
 /**
  * A window's counter key part, how long the counter lives and the cooldown a trip sets (ms). The day window counts one UTC
  * day under that day's key, and a trip of it lasts until the next UTC midnight, when the gold cap resets.
  */
 function windowArgs(windowSeconds: number, now: Date) {
-  const { day, endOf } = windowSpan(windowSeconds, now);
-  if (day) {
-    const left = endOf(now).getTime() - now.getTime();
-    return { part: `w${windowSeconds}:${day}`, lengthMs: left + MINUTE_MS, cooldownMs: left };
-  }
-  return {
-    part: `w${windowSeconds}`,
-    lengthMs: windowSeconds * 1000,
-    cooldownMs: COOLDOWN_MS[windowSeconds] ?? windowSeconds * 1000,
-  };
+  const { day, until } = windowSpan(windowSeconds, now);
+  const cooldownMs = until.getTime() - now.getTime();
+  return day
+    ? { part: `w${windowSeconds}:${day}`, lengthMs: cooldownMs + MINUTE_MS, cooldownMs }
+    : { part: `w${windowSeconds}`, lengthMs: windowSeconds * 1000, cooldownMs };
 }
 
 // `{id}` is a hash tag: one player's keys share a slot, so the script also runs on a cluster.
@@ -71,7 +57,8 @@ const keyOf = (userId: number, part: string) => `knights:vote-limit:{${userId}}:
  * without its expiry or shorten a cooldown. KEYS: cooldown, in-flight slot, then one counter per window. ARGV: slot cap,
  * slot ttl, then four values per window, in this order (times in ms): how long its counter lives, its max, the cooldown a trip
  * sets, and the window's own length, which a trip records as its label. Returns {0, 0} entered, {1, ms} limited for `ms` by
- * a running cooldown, {3, ms} limited for `ms` by a window this vote tripped, {2, 0} too many in flight.
+ * a running cooldown, {3, ms} limited for `ms` by a window this vote tripped, {2, 0} too many in flight. A refused vote is
+ * taken back out of the window counts, so it never brings a longer window closer to tripping.
  * A limited answer's third value is the cooldown key's value: the length (ms) of the window that set it, or 0 when unknown.
  * Keep both scripts Lua 5.1-compatible: Redis runs 5.1 but the wasmoon test engine is 5.4, so tests cannot catch a 5.4-only construct.
  */
@@ -105,28 +92,37 @@ if running < wanted then
 else
   window = tonumber(redis.call('GET', KEYS[1])) or 0
 end
+for i = 3, #KEYS do redis.call('DECR', KEYS[i]) end
 redis.call('DECR', KEYS[2])
 return {3, running, window}`;
 
 /**
- * Makes the cooldown (KEYS[1]) run at least ARGV[1] ms, never shortening it, labelled with the window (ms, ARGV[2]) that set
- * the end. Returns {ms it runs, window label in force}.
+ * Makes the cooldown (KEYS[1]) run at least ARGV[1] ms, labelled with the window (ms, ARGV[2]) that set the end. It never
+ * shortens a running one, nor extends one the same window set, so a late refusal cannot push the countdown back. Returns
+ * {ms it runs, window label in force}.
  */
 export const FREEZE_SCRIPT = `
 local running = redis.call('PTTL', KEYS[1])
 local wanted = tonumber(ARGV[1])
-if running < wanted then
-  redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[1])
-  return {wanted, tonumber(ARGV[2]) or 0}
-end
-return {running, tonumber(redis.call('GET', KEYS[1])) or 0}`;
+local label = tonumber(redis.call('GET', KEYS[1]) or '0') or 0
+if running > 0 and (running >= wanted or label == tonumber(ARGV[2])) then return {running, label} end
+redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[1])
+return {wanted, tonumber(ARGV[2]) or 0}`;
 
 /** The cooldown's ms left (PTTL) and its window label, or 0 when unlabelled. Read in Lua so the raw value is never unpacked. */
 export const COOLDOWN_SCRIPT = `
 return {redis.call('PTTL', KEYS[1]), tonumber(redis.call('GET', KEYS[1])) or 0}`;
 
-/** Gives a slot back, never going below zero. */
+/**
+ * Gives a slot back (KEYS[1]), never going below zero. With ARGV[1] = '1' the vote was not recorded, so it is also taken
+ * back out of each window counter (KEYS[2..]) that still holds it; a counter that expired meanwhile is left alone.
+ */
 export const RELEASE_SCRIPT = `
+if ARGV[1] == '1' then
+  for i = 2, #KEYS do
+    if (tonumber(redis.call('GET', KEYS[i]) or '0')) > 0 then redis.call('DECR', KEYS[i]) end
+  end
+end
 local held = tonumber(redis.call('GET', KEYS[1]) or '0')
 if held > 0 then return redis.call('DECR', KEYS[1]) end
 return 0`;
@@ -153,8 +149,9 @@ export function createVoteGate({ client, limits, timeoutMs = REDIS_TIMEOUT_MS }:
       ...limit,
       ...windowArgs(limit.windowSeconds, now),
     }));
+    const windowKeys = found.map(({ part }) => keyOf(userId, part));
     const [code, ms, window] = (await redis.eval(ENTER_SCRIPT, {
-      keys: [keyOf(userId, 'cooldown'), slotKey, ...found.map(({ part }) => keyOf(userId, part))],
+      keys: [keyOf(userId, 'cooldown'), slotKey, ...windowKeys],
       arguments: [
         String(IN_FLIGHT_CAP),
         String(IN_FLIGHT_TTL_MS),
@@ -170,27 +167,25 @@ export function createVoteGate({ client, limits, timeoutMs = REDIS_TIMEOUT_MS }:
       const seconds = windowOf(window);
       return seconds ? { windowSeconds: seconds } : {};
     };
-    if (code === 1) {
+    if (code === 1 || code === 3) {
       return {
         status: 'limited',
         until: new Date(now.getTime() + Number(ms)),
-        ...labelled(window),
-      };
-    }
-    if (code === 3) {
-      return {
-        status: 'limited',
-        until: new Date(now.getTime() + Number(ms)),
-        tripped: true,
         ...labelled(window),
       };
     }
     if (code === 2) {
       return { status: 'limited', until: new Date(now.getTime() + BUSY_RETRY_MS), busy: true };
     }
-    const release = async () => {
+    const release = async (recorded: boolean) => {
       try {
-        await within(redis.eval(RELEASE_SCRIPT, { keys: [slotKey], arguments: [] }), timeoutMs);
+        await within(
+          redis.eval(RELEASE_SCRIPT, {
+            keys: [slotKey, ...windowKeys],
+            arguments: [recorded ? '0' : '1'],
+          }),
+          timeoutMs
+        );
       } catch (error) {
         console.error('knights: could not release a vote slot', { userId, error });
       }
@@ -209,7 +204,7 @@ export function createVoteGate({ client, limits, timeoutMs = REDIS_TIMEOUT_MS }:
       console.error('knights: vote limits were not checked in Redis', { userId, error });
       // The abandoned check may still land and take a slot nobody will use.
       attempt.then(
-        (late) => (late.status === 'open' ? late.release() : undefined),
+        (late) => (late.status === 'open' ? late.release(true) : undefined),
         () => undefined
       );
       return open;
@@ -237,20 +232,27 @@ export function createVoteGate({ client, limits, timeoutMs = REDIS_TIMEOUT_MS }:
   return {
     enter,
 
-    /** Runs `work` once the gate lets the player through, and frees their slot however it ends. Moderators are never paced. */
+    /**
+     * Runs `work` once the gate lets the player through, and frees their slot however it ends. A vote that wrote no ledger
+     * row (`recorded` false, or `work` threw) is taken back out of the windows; without `recorded` every vote counts.
+     * Moderators are never paced.
+     */
     async guard<T>(
       userId: number,
       now: Date,
       work: () => Promise<T>,
-      options: { moderator?: boolean } = {}
+      options: { moderator?: boolean; recorded?: (result: T) => boolean } = {}
     ): Promise<T | Limited> {
       if (options.moderator) return work();
       const entry = await enter(userId, now);
       if (entry.status === 'limited') return entry;
+      let recorded = false;
       try {
-        return await work();
+        const result = await work();
+        recorded = options.recorded?.(result) ?? true;
+        return result;
       } finally {
-        await entry.release();
+        await entry.release(recorded);
       }
     },
 

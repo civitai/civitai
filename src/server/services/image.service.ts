@@ -5735,6 +5735,7 @@ export type ImagesForModelVersions = {
  */
 export function imagesForModelVersionStatement({
   modelVersionIds: askedModelVersionIds,
+  imageIds,
   excludedTagIds: askedExcludedTagIds,
   excludedIds: askedExcludedIds,
   excludedUserIds,
@@ -5750,6 +5751,7 @@ export function imagesForModelVersionStatement({
   kyselyOn,
 }: {
   modelVersionIds: number[];
+  imageIds?: number[];
   excludedTagIds?: number[];
   excludedIds?: number[];
   excludedUserIds?: number[];
@@ -5785,6 +5787,7 @@ export function imagesForModelVersionStatement({
     Prisma.sql`p."publishedAt" IS NOT NULL`,
     Prisma.sql`i."tosViolation" = FALSE`,
   ];
+  if (imageIds?.length) imageWhere.push(Prisma.sql`i.id IN (${Prisma.join(imageIds)})`);
 
   if (!!excludedTagIds?.length) {
     const excludedTagsOr: Prisma.Sql[] = [
@@ -5901,6 +5904,7 @@ export function imagesForModelVersionStatement({
 
 export const getImagesForModelVersion = async ({
   modelVersionIds,
+  imageIds,
   excludedTagIds,
   excludedIds,
   excludedUserIds,
@@ -5916,6 +5920,8 @@ export const getImagesForModelVersion = async ({
   db,
 }: {
   modelVersionIds: number | number[];
+  /** Only these images: whether they pass the read's rules now. */
+  imageIds?: number[];
   excludedTagIds?: number[];
   excludedIds?: number[];
   excludedUserIds?: number[];
@@ -5941,6 +5947,7 @@ export const getImagesForModelVersion = async ({
   const kyselyOn = hotReads13On();
   const query = imagesForModelVersionStatement({
     modelVersionIds,
+    imageIds,
     excludedTagIds,
     excludedIds,
     excludedUserIds,
@@ -8934,8 +8941,10 @@ export async function getImageGenerationData({ id, viewer }: { id: number; viewe
   // On-site generations: let the generation graph decide which meta keys are
   // real generator inputs (drops computed/derived nodes + unrelated legacy
   // junk). Off-site/foreign metadata has no graph mapping, so leave undefined
-  // and the client shows all keys.
-  let displayKeys: string[] | undefined;
+  // and the client shows all keys. On-site meta the graph cannot resolve is
+  // `null`, not undefined: the client also shows all keys, but `undefined` on an
+  // on-site generation means "not computed" and makes the client compute them.
+  let displayKeys: string[] | null | undefined;
   if (onSite && meta) {
     const graphResources = resources.map((r) => ({
       id: r.modelVersionId,
@@ -8943,8 +8952,7 @@ export async function getImageGenerationData({ id, viewer }: { id: number; viewe
       model: { type: r.modelType },
       strength: r.strength,
     }));
-    displayKeys =
-      getGenerationDisplayKeys(meta as Record<string, unknown>, graphResources) ?? undefined;
+    displayKeys = getGenerationDisplayKeys(meta as Record<string, unknown>, graphResources);
   }
 
   const songRefusesRemix =

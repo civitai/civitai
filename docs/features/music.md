@@ -4,6 +4,29 @@ A song is an `Image` row with `type: audio`. The shared showcase cache (`imagesF
 is read by every viewer and holds no song, so no song is a model cover or appears in the model-version
 carousel; a gallery read with a viewer includes songs.
 
+## Posting a song
+
+A song is posted from the on-site generator, or by the radio import. The post editor adds a
+generated song with `post.addSong`, naming its generation output (`generatedOutput: { workflowId,
+blobId }`) and the song's title, bpm, key and remix setting; the browser never downloads or uploads
+it. `addPostSong` reads the workflow with the poster's own orchestrator token, takes the named
+output only if a song step made it and it is available and unblocked, and copies it into the image
+store (`stageGenerationOutputImage`). The length comes from the copied file, or from the workflow's
+own figure when the file gives none. The row is then written through `addPostImage`, which saves the
+lyrics, links the cover and starts the genre tagger.
+
+- A pick that mixes songs with images and videos keeps its order: the editor reserves a position for
+  every item, uploads the images and videos, and adds the songs at their positions.
+- A song added again after its first add finished returns that song (matched on its
+  `GeneratedImageSource` row).
+- `addPostImage` hands a song that arrives without a server-minted url to `addPostSong` and ignores
+  any uploaded file, for an editor still on the old upload flow. `post.addSong` and a song sent to
+  `post.addImage` count against one hourly limit (`posts.song-adds`). The radio import calls
+  `addPostImage` itself, with files the server copied (`songSource: 'radio-import'`).
+- The batch composer takes no songs: a song needs its genre before its post is scheduled.
+
+## Playing, lyrics and visibility
+
 - **Global player:** `src/store/music-player.store.ts` holds the current song, Up next and playback; one
   `<audio>` element (`MusicPlayerAudio`) plays it. Every surface starts a song with `playFromList`.
   The bar's cover and title open the song's detail view, and the creator's name opens the music tab
@@ -13,7 +36,7 @@ carousel; a gallery read with a viewer includes songs.
   by the orchestrator's `lyricsAlignment` recipe (`alignTrackLyrics`, not awaited), which sets
   `source: aligned`. Labels stay untimed; a song it can't align (204), or whose lyrics changed
   while it ran, keeps them untimed. The text is unchanged, so its scan stands.
-  A song with no lyrics of its own (Sonilo, a post without a generation workflow, a failed save)
+  A song with no lyrics of its own (Sonilo, a radio-imported song, a failed save)
   takes the song scan's transcript once its audio is clean: one line per sentence, `source:
 transcribed`. Those lyrics go through the lyrics scan, so the song stays Pending until they have
   a verdict, and are then aligned the same way. A later rescan that reports no audio for that song
@@ -39,7 +62,27 @@ Where people find songs:
 | Media filter               | The Filters panel's Media type section offers Audio beside Image and Video.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Profile music tab          | `/user/<name>/music` lists the creator's songs, with the song count on the profile's Music tab; the owner keeps the Published / Draft toggle.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Profile music section      | A "Music" section creators can place on their profile overview (Edit profile → page sections, on by default): the creator's newest published songs as Song Cards in one row, with "View all songs" to the Music tab. Not rendered for a creator with no songs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Top search bar             | "Songs" in the header search's category picker. As you type it matches title, creator username and genre (text only, no semantic matches) through `image.searchSongsAsYouType` (its own limit, `music.search-as-you-type`, 300 a minute), never from the browser's Meilisearch: no browser token or `/api/search` grants `songs_v1`. A row shows the cover (a mature one blurred; one outside the viewer's level, or none, shows the gradient tile), title, creator and length, and opens `/images/<id>`. Hidden users, images and tags, and POI or minor-flagged songs for a viewer who turned those off, drop out as they do on the image feed. A profane query on civitai.com is refused by the server. Enter or "View more results" goes to `/music?query=`, and on `/music` the bar follows the Songs target and searches the page in place. |
+| Top search bar             | "Songs" in the header search's category picker. As you type it matches title, creator username and genre (text only, no semantic matches) through `image.searchSongsAsYouType` (its own limit, `music.search-as-you-type`, 300 a minute), never from the browser's Meilisearch: no browser token or `/api/search` grants `songs_v1`. A row shows the cover (blurred as on the cards; one outside the viewer's level, or none, shows the gradient tile), title, creator and length, and opens `/images/<id>`. Hidden users, images and tags, and POI or minor-flagged songs for a viewer who turned those off, drop out as they do on the image feed. A profane query on civitai.com is refused by the server. Enter or "View more results" goes to `/music?query=`, and on `/music` the bar follows the Songs target and searches the page in place. |
+
+Song Cards, Song Rows and the Rising tiles show moderators and the song's owner the song's own level
+(`SongLevelBadge`); a click opens the song's rating dialog. Separately, a cover whose own level is one
+the viewer blurs (R or higher) is blurred for everyone (`CoverGuard`), whatever the song's level: the
+art shows "Cover rated" and a Show button, or on a row's thumbnail a centred eye in the play button's
+place, which gives way to play once the cover shows. A Rising tile under 180px also hides play until
+the cover shows. Title, creator, stats and menu stay as they are. Songs in a model gallery still blur
+whole, by the song's level.
+
+The player blurs the same covers (`GuardedSongArt`) on the bar, in Up next, minimized and in the
+phone's Now playing sheet. The bar and Up next show the same centred eye as a row (`SongArtEye`),
+gone once the cover shows; the sheet has a Show button; minimized has no toggle, since its play
+button sits on the cover. The song page, its "More from" card and the search bar's song rows blur
+them too.
+
+A cover shown in one place is shown everywhere until the page reloads or a card hides it again. The
+song page still hides an R song's lyrics and play button by the song's own level; showing the song
+there shows its cover everywhere unless the cover is rated higher (a locked song can sit below its
+cover), while showing only the cover leaves the lyrics hidden. A post page hides and shows its songs
+with the whole post, apart from this.
 
 Playing a song from a list starts it with `playFromList` and the list's songs loaded at that moment,
 in display order, so Up next shows the ones after it as "Next from <name>". A page loaded afterwards
@@ -486,7 +529,9 @@ owner can dispute it. The one exception is a moderator's own rating of the cover
 consensus): the song then follows the cover down as well as up, to the highest of its inputs, a
 collection judge's rating and the owner's own rating (their `ImageRatingRequest`, unless declined).
 That lowering write skips a song withheld from a moderator without the CSAM grant. Moderators set a
-cover's level from the badge at the cover's top left on the song page (`SongCoverLevelBadge`).
+cover's level from the badge at the cover's top left on the song page (`SongCoverLevelBadge`). The
+rating dialog's `subject` names what is rated (song, cover or image) and tells a moderator what the
+rating does.
 A collection judge's rating stays a floor, a blocked or undecided song is left
 to its scan, and a locked level (a moderator's ruling) is never changed. A re-rate whose write finds
 the level moved since its read reads again, up to three times.

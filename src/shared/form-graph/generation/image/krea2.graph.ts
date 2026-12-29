@@ -67,7 +67,7 @@ const krea2VersionIdToVariant = new Map<number, Krea2Variant>([
   [krea2VersionIds.turbo, 'turbo'],
 ]);
 
-export const isOfficialKrea2Version = (id: number) => krea2VersionIdToVariant.has(id);
+const isOfficialKrea2Version = (id: number) => krea2VersionIdToVariant.has(id);
 
 /** Community checkpoints fine-tuned from Turbo carry this base model; nothing else marks them. */
 export const KREA2_TURBO_BASE_MODEL = 'Krea 2 Turbo';

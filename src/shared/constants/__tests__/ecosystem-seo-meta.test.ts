@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getBaseModel } from '@civitai/shared/basemodel2';
 
 import type { EcosystemSeoConfig } from '~/shared/constants/ecosystem-seo.constants';
 import {
@@ -38,6 +39,15 @@ describe('ecosystem SEO page list', () => {
     }
   );
 });
+
+// A misspelt key makes the page's stats, LoRA list and "Browse models" link come up empty.
+it.each(configs.map((c) => [c.key, c.baseModels] as const))(
+  '%s covers only known base model keys',
+  (_key, baseModels) => {
+    expect(baseModels.length).toBeGreaterThan(0);
+    for (const b of baseModels) expect(getBaseModel(b), b).toBeDefined();
+  }
+);
 
 describe('ecosystem SEO meta', () => {
   it('has at least one page using a custom title, so the checks below run', () => {

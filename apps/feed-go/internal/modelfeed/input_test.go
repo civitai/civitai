@@ -80,7 +80,9 @@ func TestParseFallbacks(t *testing.T) {
 		{`{"json":{"ids":[]}}`, "input-ids"},
 		{`{"json":{"ids":""}}`, "input-ids"},
 		{`{"json":{"ids":null}}`, "input-ids"},
-		{`{"json":{"status":["Draft"]}}`, "input-status"},
+		// `status` is read (no longer a fallback); a value outside ModelStatus is the schema's 400.
+		{`{"json":{"status":["Nope"]}}`, "input-invalid"},
+		{`{"json":{"modelVersionIds":[1.5]}}`, "model-version-ids"},
 		{`{"json":{"pending":true}}`, "input-pending"},
 		{`{"json":{"supportsGeneration":true}}`, "input-supportsGeneration"},
 		{`{"json":{"isFeatured":true}}`, "input-isFeatured"},

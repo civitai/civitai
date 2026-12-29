@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 import { HOSTED_MODEL_CAPABILITIES } from '~/shared/constants/hosted-model-catalog.constants';
 
 import type * as BlockScopeMiddleware from '~/server/middleware/block-scope.middleware';
@@ -353,7 +353,7 @@ describe("kind: 'checkpoint' behind resourceIntentCheckpoint", () => {
     }
     expect(mockGetResourceIntent).not.toHaveBeenCalled();
     for (const baseModel of ['SDXL 1.0', 'Illustrious', 'Pony']) {
-      expect(baseModels).toContain(baseModel);
+      expect(baseModelKeys).toContain(baseModel);
       const { res } = await call({ body: { prompt: 'p', kind: 'checkpoint', baseModel } });
       expect(res.statusCode).toBe(200);
     }
@@ -420,7 +420,7 @@ describe('needs → hostedModels', () => {
       body: { ...VALID_BODY, needs: ['legible_text', 'design_layout'] },
     });
     const hosted = (res.body as { hostedModels: { key: string }[] }).hostedModels;
-    expect(hosted.map((h) => h.key)).toEqual(['Ideogram', 'Ming', 'WanImage27']);
+    expect(hosted.map((h) => h.key)).toEqual(['Ideogram', 'Ming', 'WanImage']);
   });
 
   it('🔴 the browsing ceiling does not change hostedModels: same list for SFW, mature and region-clamped', async () => {
@@ -440,7 +440,7 @@ describe('needs → hostedModels', () => {
     expect(read(mature).hostedModels).toEqual(read(sfw).hostedModels);
     expect(read(clamped).hostedModels).toEqual(read(sfw).hostedModels);
     // Ideogram and Nano Banana included on a mature ceiling too.
-    expect(read(mature).hostedModels.map((h) => h.key)).toEqual(['Ideogram', 'Ming', 'WanImage27']);
+    expect(read(mature).hostedModels.map((h) => h.key)).toEqual(['Ideogram', 'Ming', 'WanImage']);
     const nano = await call({ body: { ...VALID_BODY, needs: ['character_consistency'] } });
     expect(read(nano).hostedModels.map((h) => h.key)).toEqual(['NanoBanana', 'HiDream-O1']);
   });

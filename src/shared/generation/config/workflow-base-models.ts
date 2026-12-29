@@ -1,8 +1,9 @@
 /**
- * The base models that offer each workflow, by workflow option id; a standalone workflow
- * (upscale, background removal, …) is absent and offered everywhere. Written by
- * scripts/catalogue/render-explicit-catalogue.ts from workflows.ts while that file is keyed by
- * ecosystem; read through workflow-availability.ts.
+ * The base models that offer each workflow, by workflow option id (an alias is
+ * `<workflow>#<index>`); a standalone workflow (upscale, background removal, …) is absent and
+ * offered everywhere. A list's first is the base model the workflow opens on. Read through
+ * workflow-availability.ts; catalogue-workflow-parity.test.ts checks every generating base model
+ * is listed.
  */
 import { BM } from '@civitai/shared/basemodel2';
 
@@ -281,10 +282,12 @@ export const workflowBaseModelIds: Record<string, readonly number[]> = {
   ],
   'img2vid:keyframes': [BM.Flux3Video],
   'vid2vid:edit': [BM.Grok, BM.WanVideo27, BM.HappyHorse, BM.HappyWan, BM.Kling, BM.MuseVideo],
+  // LTXV 2.3 stays off: its extendVideo produced poor results.
   'vid2vid:extend': [BM.HappyWan, BM.MuseVideo],
   txt2music: [BM.AceAudio, BM.MiniMaxMusic3, BM.YuE2, BM.Sonilo, BM.SeedAudio],
   txt2speech: [BM.SeedAudio],
   txt2sfx: [BM.SeedAudio],
+  // Pixal3D and Trellis.2 have no text-to-3D operation.
   txt2model3d: [BM.PolyGen, BM.Tripo],
   img2model3d: [BM.PolyGen, BM.Tripo, BM.Pixal3D, BM.Trellis2],
 };

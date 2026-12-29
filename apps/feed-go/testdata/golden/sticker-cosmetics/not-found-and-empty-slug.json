@@ -1,0 +1,56 @@
+{
+  "name": "not-found-and-empty-slug",
+  "request": {
+    "input": "{\"json\":{\"ids\":[51,52,53],\"authed\":true}}"
+  },
+  "redis": {
+    "packed:caches:cosmetics2:51": {
+      "value": {
+        "id": 51,
+        "notFound": true,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gADomlkM6hub3RGb3VuZMOoY2FjaGVkQXTW/2sr0+A="
+    },
+    "packed:caches:cosmetics2:52": {
+      "value": {
+        "id": 52,
+        "name": "cosmetic 52",
+        "type": "Sticker",
+        "data": {
+          "slug": "",
+          "url": "https://images.example/x.png"
+        },
+        "source": "Purchase",
+        "flags": 0,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAHomlkNKRuYW1lq2Nvc21ldGljIDUypHR5cGWnU3RpY2tlcqRkYXRh3gACpHNsdWego3VybLxodHRwczovL2ltYWdlcy5leGFtcGxlL3gucG5npnNvdXJjZahQdXJjaGFzZaVmbGFncwCoY2FjaGVkQXTW/2sr0+A="
+    },
+    "packed:caches:cosmetics2:53": {
+      "value": {
+        "id": 53,
+        "name": "cosmetic 53",
+        "type": "Sticker",
+        "data": {
+          "slug": "kept",
+          "url": "https://images.example/kept.png"
+        },
+        "source": "Purchase",
+        "flags": 0,
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAHomlkNaRuYW1lq2Nvc21ldGljIDUzpHR5cGWnU3RpY2tlcqRkYXRh3gACpHNsdWeka2VwdKN1cmy/aHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS9rZXB0LnBuZ6Zzb3VyY2WoUHVyY2hhc2WlZmxhZ3MAqGNhY2hlZEF01v9rK9Pg"
+    }
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[{\"id\":53,\"name\":\"cosmetic 53\",\"slug\":\"kept\",\"url\":\"https://images.example/kept.png\",\"animated\":null,\"anchor\":null,\"contentScale\":1}],\"meta\":{\"values\":{\"0.animated\":[\"undefined\"],\"0.anchor\":[\"undefined\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[1],{\\\"id\\\":2,\\\"name\\\":3,\\\"slug\\\":4,\\\"url\\\":5,\\\"animated\\\":-1,\\\"anchor\\\":-1,\\\"contentScale\\\":6},53,\\\"cosmetic 53\\\",\\\"kept\\\",\\\"https://images.example/kept.png\\\",1]\"}}"
+  }
+}

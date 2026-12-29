@@ -1,7 +1,7 @@
 import { error, json, type RequestHandler } from '@sveltejs/kit';
 import { sql } from '@civitai/db/kysely';
 import { sfwBrowsingLevelsFlag } from '@civitai/shared';
-import { baseModelGroups, baseModels } from '@civitai/shared/basemodel.constants';
+import { baseModelKeys, legacyEcosystemKeys } from '@civitai/shared/basemodel2';
 import { safeError } from '@civitai/axiom';
 import type { SessionUser } from '@civitai/auth';
 import { dbRead } from '$lib/server/db';
@@ -54,7 +54,8 @@ export async function readFreeCells(
   named: Set<string>,
   gatedFree: number[]
 ): Promise<FreeCellRow[]> {
-  const names = [...new Set([...baseModels, ...baseModelGroups])];
+  // A stored baseModel can be an old ecosystem key.
+  const names = [...new Set([...baseModelKeys, ...legacyEcosystemKeys])];
   const ecoMap = sql.join(names.map((n) => sql`(${n}::text, ${displayEcosystem(n, named)}::text)`));
   const namedTypes = sql.join(NAMED_TYPES.map((t) => sql.lit(t)));
   const floor = sql.lit(MIN_SELLERS_PER_CELL);

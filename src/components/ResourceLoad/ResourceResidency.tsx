@@ -2,7 +2,16 @@ import { Badge, Group, Text } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
 import clsx from 'clsx';
 import { chunk } from 'lodash-es';
-import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type { ResourceLoadAvailability } from '~/server/schema/resource-load.schema';
 import { isQueuedAvailability, RESIDENCY_MAX_IDS } from '~/server/schema/resource-load.schema';
@@ -12,10 +21,35 @@ import { trpc } from '~/utils/trpc';
 import type { GeneratorReadiness } from '~/shared/generation/generator-readiness';
 
 /**
+ * Answers that never change while the page is open: `external` is substituted from the version's
+ * `usageControl`, and `unsupported` is the cluster saying it can never host the resource. Every
+ * other state moves (a resident model can be evicted, a queued one starts loading).
+ */
+const SETTLED_STATUSES: ReadonlySet<ResourceLoadAvailability['status']> = new Set([
+  'external',
+  'unsupported',
+]);
+
+const RESIDENCY_STALE_MS = 30_000;
+
+/** True when the reply holds at least one answer and every answer in it is settled. */
+export function isSettledResidency(data: { availability: ResourceLoadAvailability }[] | undefined) {
+  return !!data?.length && data.every((x) => SETTLED_STATUSES.has(x.availability.status));
+}
+
+/**
  * Not shorter: every remount inside the generation panel would refetch. A panel open refreshes
  * through `useRefreshResidencyOnOpen` instead. Focus refetch overrides the app default.
+ *
+ * A reply whose every answer is settled never goes stale, so neither a focus nor a remount
+ * refetches it. An invalidation still does: `useRefreshResidencyOnOpen` and the boost panel keep
+ * refreshing it on their own events.
  */
-const RESIDENCY_QUERY_OPTIONS = { staleTime: 30_000, refetchOnWindowFocus: true } as const;
+const RESIDENCY_QUERY_OPTIONS = {
+  staleTime: (query: { state: { data?: { availability: ResourceLoadAvailability }[] } }) =>
+    isSettledResidency(query.state.data) ? Infinity : RESIDENCY_STALE_MS,
+  refetchOnWindowFocus: true,
+} as const;
 
 /**
  * One refresh per open, whatever the stale window. Invalidation also covers the queries that mount
@@ -28,16 +62,21 @@ export function useRefreshResidencyOnOpen(opened: boolean) {
   }, [opened, utils]);
 }
 
-export function useResourceResidency(modelVersionId: number | undefined) {
+/** A picked file (`fileId`) is asked about as that file: the version's answer describes its default. */
+export function useResourceResidency(modelVersionId: number | undefined, fileId?: number) {
   const currentUser = useCurrentUser();
   const { data } = trpc.resourceLoad.getResidency.useQuery(
-    { modelVersionIds: [modelVersionId ?? 0] },
+    fileId != null ? { fileIds: [fileId] } : { modelVersionIds: [modelVersionId ?? 0] },
     {
       enabled: !!currentUser && modelVersionId != null && modelVersionId > 0,
       ...RESIDENCY_QUERY_OPTIONS,
     }
   );
-  return data?.find((x) => x.modelVersionId === modelVersionId)?.availability;
+  return data?.find((x) =>
+    fileId != null
+      ? x.modelFileId === fileId
+      : x.modelVersionId === modelVersionId && x.modelFileId == null
+  )?.availability;
 }
 
 type Residency = { loaded: boolean; label: string; color: string; description: string };
@@ -104,6 +143,102 @@ export function describeResidency(availability: ResourceLoadAvailability): Resid
 
 const ResidencyBatchContext = createContext<Map<number, ResourceLoadAvailability> | null>(null);
 
+/** `v<id>` asks about a version at its default file, `f<id>` about a picked file. */
+type ResidencyKey = `v${number}` | `f${number}`;
+
+type ResidencyCollector = {
+  register: (key: ResidencyKey) => () => void;
+  versions: Map<number, ResourceLoadAvailability>;
+  files: Map<number, ResourceLoadAvailability>;
+};
+
+const ResidencyCollectorContext = createContext<ResidencyCollector | null>(null);
+
+function residencyKey(modelVersionId: number | undefined, fileId?: number): ResidencyKey | null {
+  if (modelVersionId == null || modelVersionId <= 0) return null;
+  return fileId != null ? `f${fileId}` : `v${modelVersionId}`;
+}
+
+/**
+ * One request for every residency row beneath it — versions and picked files alike — instead of
+ * one per row or per list. Rows register what they show, so a surface that composes several
+ * inputs (the generator form: a model card, an additional-resources list, a VAE, file picks) needs
+ * no list of its own.
+ */
+export function ResidencyCollectorProvider({ children }: { children: ReactNode }) {
+  const currentUser = useCurrentUser();
+  const [counts] = useState(() => new Map<ResidencyKey, number>());
+  const [keys, setKeys] = useState<ResidencyKey[]>([]);
+
+  const register = useCallback(
+    (key: ResidencyKey) => {
+      const sync = () =>
+        setKeys((prev) => {
+          const next = [...counts.keys()].sort();
+          return next.length === prev.length && next.every((k, i) => k === prev[i]) ? prev : next;
+        });
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      sync();
+      return () => {
+        const count = counts.get(key) ?? 0;
+        if (count <= 1) counts.delete(key);
+        else counts.set(key, count - 1);
+        sync();
+      };
+    },
+    [counts]
+  );
+
+  const batches = useMemo(
+    () =>
+      chunk(keys, RESIDENCY_MAX_IDS).map((batch) => ({
+        modelVersionIds: batch.filter((k) => k[0] === 'v').map((k) => Number(k.slice(1))),
+        fileIds: batch.filter((k) => k[0] === 'f').map((k) => Number(k.slice(1))),
+      })),
+    [keys]
+  );
+
+  const results = trpc.useQueries((t) =>
+    batches.map((input) =>
+      t.resourceLoad.getResidency(input, { enabled: !!currentUser, ...RESIDENCY_QUERY_OPTIONS })
+    )
+  );
+
+  // Any change to the set is a new query key with no data yet, so without this every row would
+  // blank until the new reply — not just the one that changed. A row still registered keeps its
+  // last answer meanwhile; a row no longer registered is dropped, so nothing stale outlives it.
+  const lastKnown = useRef<Pick<ResidencyCollector, 'versions' | 'files'>>({
+    versions: new Map(),
+    files: new Map(),
+  });
+  const dataKey = results.map((x) => x.dataUpdatedAt).join(',');
+  const value = useMemo<ResidencyCollector>(() => {
+    const versions = new Map<number, ResourceLoadAvailability>();
+    const files = new Map<number, ResourceLoadAvailability>();
+    for (const key of keys) {
+      const id = Number(key.slice(1));
+      const [from, to] =
+        key[0] === 'f' ? [lastKnown.current.files, files] : [lastKnown.current.versions, versions];
+      const previous = from.get(id);
+      if (previous) to.set(id, previous);
+    }
+    for (const result of results)
+      for (const item of result.data ?? []) {
+        if (item.modelFileId != null) files.set(item.modelFileId, item.availability);
+        else versions.set(item.modelVersionId, item.availability);
+      }
+    lastKnown.current = { versions, files };
+    return { register, versions, files };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [register, keys, dataKey]);
+
+  return (
+    <ResidencyCollectorContext.Provider value={value}>
+      {children}
+    </ResidencyCollectorContext.Provider>
+  );
+}
+
 /**
  * One request for the whole list instead of one per row: tRPC request batching is off for most
  * users, so a row each is an HTTP request each.
@@ -145,11 +280,26 @@ export function ResidencyBatchProvider({
   return <ResidencyBatchContext.Provider value={value}>{children}</ResidencyBatchContext.Provider>;
 }
 
-/** Under a `ResidencyBatchProvider` this reads the batch and never fetches, so an id the provider was not given returns null. */
-export function useResidency(modelVersionId: number | undefined) {
-  const batched = useContext(ResidencyBatchContext);
-  const fetched = useResourceResidency(batched ? undefined : modelVersionId);
-  const availability = batched
+/**
+ * Under a `ResidencyCollectorProvider` this registers with it and never fetches. Otherwise, under a
+ * `ResidencyBatchProvider` it reads the batch and never fetches, so an id the provider was not
+ * given returns null; that batch holds versions only, so there a picked file is always fetched.
+ */
+export function useResidency(modelVersionId: number | undefined, fileId?: number) {
+  const collector = useContext(ResidencyCollectorContext);
+  const batch = useContext(ResidencyBatchContext);
+  const batched = !collector && fileId == null ? batch : null;
+  const key = collector ? residencyKey(modelVersionId, fileId) : null;
+  const register = collector?.register;
+  useEffect(() => (register && key ? register(key) : undefined), [register, key]);
+  const fetched = useResourceResidency(collector || batched ? undefined : modelVersionId, fileId);
+  const availability = collector
+    ? key == null
+      ? undefined
+      : fileId != null
+      ? collector.files.get(fileId)
+      : collector.versions.get(modelVersionId as number)
+    : batched
     ? modelVersionId
       ? batched.get(modelVersionId)
       : undefined
@@ -246,11 +396,14 @@ export function LoadedCornerBadge({ readiness }: { readiness: GeneratorReadiness
 /** Names the cold state explicitly: a blank reads as missing data, not as "not loaded". */
 export function ResourceResidencyStatus({
   modelVersionId,
+  fileId,
   className,
   tooltipWidth = 260,
   readiness,
 }: {
   modelVersionId: number;
+  /** The file the user picked for the generator, when not the default. */
+  fileId?: number;
   className?: string;
   tooltipWidth?: number;
   /**
@@ -260,7 +413,7 @@ export function ResourceResidencyStatus({
    */
   readiness?: ResidencyReadiness;
 }) {
-  const live = useResidency(modelVersionId);
+  const live = useResidency(modelVersionId, fileId);
   const residency = live ?? (readiness === undefined ? null : RESIDENCY_BY_READINESS[readiness]);
   if (!residency) return null;
 

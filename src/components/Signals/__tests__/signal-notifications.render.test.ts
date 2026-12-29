@@ -25,7 +25,7 @@ const { flags, showBuzzNotification } = vi.hoisted(() => ({
 }));
 vi.mock('~/providers/FeatureFlagsProvider', () => ({ useFeatureFlags: () => flags }));
 vi.mock('~/components/Buzz/useBuzz', () => ({
-  useUserMultipliers: () => ({ multipliers: { globalRewardsBonus: 1 } }),
+  useRewardsBonus: () => ({ rewardsBonus: { globalRewardsBonus: 1 } }),
 }));
 vi.mock('~/utils/notifications', async (importOriginal) => ({
   ...(await importOriginal<typeof import('~/utils/notifications')>()),

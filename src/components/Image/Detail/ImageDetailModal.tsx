@@ -80,9 +80,7 @@ export default function ImageDetailModal({
     <PageModal
       {...dialog}
       withCloseButton={false}
-      withinPortal={false}
       withOverlay={false}
-      lockScroll={false}
       padding={0}
       fullScreen
     >

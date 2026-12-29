@@ -14,7 +14,7 @@ import { DATASET_TOO_LARGE_MESSAGE } from '$lib/submit-limits';
 import { textCheckCookie, throwTextCheckHttpError } from '$lib/server/text-check';
 import { datasetRatingFor } from '$lib/server/dataset-rating';
 import { parseSubmitRating } from '$lib/dataset-rating';
-import { isKohyaAllowed } from '$lib/server/flipt';
+import { isTrainingExperimental, isKohyaAllowed } from '$lib/server/flipt';
 import { FILES_PROCESSING_CODE, FilesProcessingError } from '$lib/files-processing';
 
 export const POST: RequestHandler = async (event) => {
@@ -72,7 +72,8 @@ async function submit({ locals, request }: Parameters<RequestHandler>[0]) {
       textCheckCookie(locals, request),
       await datasetRatingFor(locals.user),
       await isKohyaAllowed(locals),
-      parseSubmitRating(body?.rating)
+      parseSubmitRating(body?.rating),
+      await isTrainingExperimental(locals.user)
     );
   } catch (err) {
     if (err instanceof TrainingBatchValidationError) error(400, err.message);

@@ -11,7 +11,7 @@ export type SkillCheckSettings = {
   poolCap: number;
   /** Open inquisitor reviews kept; the tick expires the oldest unvoted ones past it. */
   maxOpen: number;
-  /** Whether a player may be served a mod-confirmed check on an image they already saw (judged in the queue, or answered as an Acolyte). */
+  /** Whether a Knight may be served an active skill check on an image they already judged, and the same check again (`REPEAT_FLOOR_MS`). */
   serveJudged: boolean;
 };
 

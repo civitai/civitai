@@ -5,10 +5,7 @@ import type {
   ComfyScheduler,
   ImageGenStepTemplate,
 } from '@civitai/orchestration-client';
-import {
-  mossImageModelOf,
-  mossImageVersionIds,
-} from '~/shared/form-graph/generation/image/moss-image.graph';
+import { mossImageModelOf } from '~/shared/form-graph/generation/image/moss-image.graph';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
@@ -19,11 +16,7 @@ type MossImageInput = ComfyMossImageSftCreateImageInput | ComfyMossImageBaseCrea
 export const createMossImageInput = defineHandler<SurfaceData<'MossImage'>, [ImageGenStepTemplate]>(
   (data, ctx) => {
     const model = mossImageModelOf(data.model);
-    // `model` already selects the official weights; any other checkpoint rides as diffusionModel.
-    const diffusionModel =
-      data.model && data.model.id !== mossImageVersionIds[model]
-        ? ctx.airs.getOrThrow(data.model.id)
-        : undefined;
+    const diffusionModel = data.model ? ctx.airs.getOrThrow(data.model.id) : undefined;
 
     return [
       {

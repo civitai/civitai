@@ -54,7 +54,7 @@ export function ImageTagsCard({
               showsRating && (
                 // Its click is the rating vote, not a fold.
                 <span className="inline-flex" onClick={(event) => event.stopPropagation()}>
-                  <ImageRatingBadge imageId={imageId} nsfwLevel={nsfwLevel} />
+                  <ImageRatingBadge imageId={imageId} nsfwLevel={nsfwLevel} mediaType={mediaType} />
                 </span>
               )
             }

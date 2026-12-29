@@ -26,6 +26,7 @@ import {
 import { sleep } from '~/server/utils/concurrency-helpers';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { FEEDBACK_FILTER_VALUE_MAX_LENGTH } from '~/shared/constants/feedback.constants';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 // Without `imageSearch` or `feedSearch` (the images feed answers its ?query= from here), a signed-in
 // user may still search their own images: the showcase picker. The request must name exactly their
@@ -111,6 +112,9 @@ const semanticVideoSearchProcedure = publicProcedure.use(timeSemanticSearch('vid
 
 export const semanticImageSearchRouter = router({
   search: semanticSearchProcedure
+    // A media-read token may search, as it may list images (`image.getInfinite`); the flags
+    // below still decide who may.
+    .meta({ requiredScope: TokenScope.MediaRead })
     // Signed-out visitors share an IP bucket, so theirs is lower.
     .use(rateLimit(usageLimits('search.semantic-signed-out', 'search.semantic')))
     .input(semanticImageSearchSchema)

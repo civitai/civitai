@@ -1,0 +1,23 @@
+{
+  "name": "post-missing",
+  "procedure": "entityCollaborator.get",
+  "userId": 7001,
+  "input": {
+    "entityId": 502,
+    "entityType": "Post"
+  },
+  "statements": [
+    {
+      "sql": "select \"Post\".\"userId\" as \"postUserId\", \"EntityCollaborator\".\"userId\" as \"collaboratorUserId\", \"EntityCollaborator\".\"entityId\", \"EntityCollaborator\".\"entityType\", \"EntityCollaborator\".\"status\" from \"Post\" left join \"EntityCollaborator\" on \"EntityCollaborator\".\"entityId\" = \"Post\".\"id\" and \"EntityCollaborator\".\"entityType\" = $1 where \"Post\".\"id\" = $2",
+      "args": [
+        "Post",
+        502
+      ],
+      "rows": []
+    }
+  ],
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":[]}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[[]]\"}}"
+  }
+}

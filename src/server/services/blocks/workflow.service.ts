@@ -41,9 +41,8 @@ import { stepFailureReason, workflowFailure } from './workflow-failure';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { dbRead } from '~/server/db/client';
 import { nsfwLevelFromContentRating } from '~/shared/constants/browsingLevel.constants';
-import { getBaseModelSetType } from '~/shared/constants/generation.constants';
-import { getEcosystem } from '~/shared/constants/basemodel.constants';
-import { isWorkflowAvailable } from '~/shared/generation/config/workflows';
+import { getBaseModel, getBaseModelAir } from '@civitai/shared/basemodel2';
+import { isWorkflowAvailableFor } from '~/shared/generation/config/workflow-availability';
 import { resolveVersionWorkflowScope } from '~/shared/generation/workflow-capability';
 import {
   readModelSubstitutionsFromMetadata,
@@ -1498,8 +1497,7 @@ export async function resolveBlockVersionContext(modelVersionId: number, expecte
 
 // Page-LoRA (Increment 1): the model types accepted as a page additional
 // resource. v1 is LoRA-only — the generator's LoRA family is LORA + LoCon +
-// DoRA (the same set the generation resource picker groups as "LoRA"; see
-// basemodel.constants supportMap). VAE / embeddings / etc. also flow through
+// DoRA (the same set the generation resource picker groups as "LoRA"). VAE / embeddings / etc. also flow through
 // the same `resources` array + belt but are deferred to a later increment.
 export const PAGE_LORA_MODEL_TYPES: ReadonlySet<string> = new Set([
   ModelType.LORA,
@@ -1575,14 +1573,10 @@ export async function resolvePageResourceContext(modelVersionId: number) {
  * SDXL/Flux-class models train at 1024², SD1/SD2 at 512².
  */
 function defaultDimensions(baseModel: string): { width: number; height: number } {
-  const group = getBaseModelSetType(baseModel);
-  switch (group) {
-    case 'SD1':
-    case 'SD2':
-      return { width: 512, height: 512 };
-    default:
-      return { width: 1024, height: 1024 };
-  }
+  const air = getBaseModelAir(baseModel);
+  return air === 'sd1' || air === 'sd2'
+    ? { width: 512, height: 512 }
+    : { width: 1024, height: 1024 };
 }
 
 // ── Bounded image-workflow allowlist (App Blocks IMAGE bridge, Phase-2a) ─────
@@ -1630,66 +1624,38 @@ export function normalizeBlockSourceImages(
 }
 
 /**
- * Resolve which image graph workflow a block body maps to when combined with the
- * checkpoint's ecosystem:
- *   - no source image + txt2img-capable eco    → `txt2img`
- *   - no source image + EDIT-ONLY ecosystem    → BAD_REQUEST
- *   - source image + SD-family ecosystem       → `img2img`      (Image Variations)
- *   - source image + edit-capable ecosystem    → `img2img:edit` (OpenAI / Qwen /
- *                                                Flux Kontext / … — EDIT_IMG_IDS)
- *   - source image + neither variant available → BAD_REQUEST
+ * The image workflow a block body maps to on the checkpoint's base model: txt2img with no source
+ * image, else img2img or img2img:edit; BAD_REQUEST when the base model offers neither, or is
+ * edit-only and the body has no source image, or a source-image body has no base model.
  *
- * The EDIT-ONLY rejection is the ecosystem-level half of the "silently produced
- * the wrong graph" guard (see `assertCheckpointVersionSupportsWorkflow` for the
- * VERSION-level half, which is what actually bites today). An ecosystem that
- * supports `img2img:edit` but NOT `txt2img` cannot honour a bare body at all;
- * without this it would build a txt2img graph the ecosystem has no route for.
- * No image ecosystem is edit-only in the CURRENT config (every member of
- * EDIT_IMG_IDS is also in TXT2IMG_IDS), so this is a fail-closed guard against
- * a future edit-only ecosystem, derived from `isWorkflowAvailable` rather than
- * from a hardcoded list so it can never go stale.
- *
- * Variant selection is DETERMINISTIC via `isWorkflowAvailable` (the same
- * availability check the generation graph uses) — it never leans on
- * `generationHub.parse` auto-correcting a mis-routed ecosystem (the #3127 bug
- * class: `correct` policies rewrite the value during the resolve pass, silently
- * unsupported ecosystem to a supported one and returning a mis-routed graph as
- * success). `ecosystemId` is the checkpoint's resolved ecosystem id; when it is
- * omitted (unrecognized base model) a source-image body is rejected fail-closed.
+ * The choice reads `isWorkflowAvailableFor`, never `generationHub.parse`: its `correct` policies
+ * rewrite an unsupported base model to a supported one and return the mis-routed graph as success.
  */
 export function resolveBlockImageWorkflowType(
   body: Extract<BlockWorkflowBody, { kind: 'textToImage' }>,
-  ecosystemId?: number
+  baseModel?: string
 ): BlockImageWorkflowType {
-  // 🔴 UNION OF TWO CHANGES — the CONDITION comes from the sourceImages[] work,
-  // the guard BODY from the edit-only work. Reading the NORMALIZED array (not the
-  // deprecated singular `body.sourceImage`) is load-bearing: an array-only body
-  // has `sourceImage` undefined, so the old literal check would route it to
-  // `txt2img`, silently DROP the images, and bill the caller for a text-to-image
-  // generation. That is the exact silent-wrong-answer class both changes exist to
-  // close, so it must not be reintroduced by a conflict resolution.
   if (normalizeBlockSourceImages(body).length === 0) {
     if (
-      ecosystemId != null &&
-      !isWorkflowAvailable('txt2img', ecosystemId) &&
-      isWorkflowAvailable('img2img:edit', ecosystemId)
+      baseModel != null &&
+      !isWorkflowAvailableFor('txt2img', baseModel) &&
+      isWorkflowAvailableFor('img2img:edit', baseModel)
     ) {
       throw new TRPCError({
         code: 'BAD_REQUEST',
         message:
-          "this checkpoint's ecosystem is edit-only — it supports img2img:edit but not " +
+          "this checkpoint's base model is edit-only — it supports img2img:edit but not " +
           'txt2img. Send a `sourceImage` to run an edit, or pick a text-to-image checkpoint.',
       });
     }
     return 'txt2img';
   }
-  if (ecosystemId != null && isWorkflowAvailable('img2img', ecosystemId)) return 'img2img';
-  if (ecosystemId != null && isWorkflowAvailable('img2img:edit', ecosystemId))
-    return 'img2img:edit';
+  if (baseModel != null && isWorkflowAvailableFor('img2img', baseModel)) return 'img2img';
+  if (baseModel != null && isWorkflowAvailableFor('img2img:edit', baseModel)) return 'img2img:edit';
   throw new TRPCError({
     code: 'BAD_REQUEST',
     message:
-      'img2img (source image) is not supported for this checkpoint — its ecosystem supports ' +
+      'img2img (source image) is not supported for this checkpoint — its base model supports ' +
       'neither img2img (SD-family) nor img2img:edit (edit-capable: OpenAI/Qwen/Flux Kontext/…)',
   });
 }
@@ -1744,22 +1710,21 @@ export function resolveBlockImageWorkflowType(
  * one-line change — held deliberately, not overlooked.
  */
 export function assertCheckpointVersionSupportsWorkflow(opts: {
-  ecosystem: string;
-  ecosystemId?: number;
+  baseModel: string;
   workflow: BlockImageWorkflowType;
   checkpointVersionId: number;
 }): void {
-  const { ecosystem, ecosystemId, workflow, checkpointVersionId } = opts;
+  const { baseModel, workflow, checkpointVersionId } = opts;
 
   // Only the image workflows the block bridge can produce are candidates, and
-  // only those the ecosystem actually supports — asking about a route the
-  // ecosystem has no config for would just yield noise.
-  const candidateWorkflows = BLOCK_IMAGE_WORKFLOW_TYPES.filter(
-    (w) => ecosystemId != null && isWorkflowAvailable(w, ecosystemId)
+  // only those the base model actually supports — asking about a route it has
+  // no config for would just yield noise.
+  const candidateWorkflows = BLOCK_IMAGE_WORKFLOW_TYPES.filter((w) =>
+    isWorkflowAvailableFor(w, baseModel)
   );
 
   const scope = resolveVersionWorkflowScope({
-    ecosystem,
+    ecosystem: baseModel,
     workflow,
     candidateWorkflows,
     versionId: checkpointVersionId,
@@ -1778,7 +1743,7 @@ export function assertCheckpointVersionSupportsWorkflow(opts: {
     code: 'BAD_REQUEST',
     message:
       `modelVersion ${checkpointVersionId} is not available for '${workflow}' on the ` +
-      `${ecosystem} ecosystem — it is offered for ${scope.offeredFor.join(' / ')} only. ` +
+      `${baseModel} base model — it is offered for ${scope.offeredFor.join(' / ')} only. ` +
       `Either ${remedy}${alternative}.`,
   });
 }
@@ -1814,23 +1779,23 @@ export function assertCheckpointVersionSupportsWorkflow(opts: {
  * wrong answer, so duplicating it here would only add a second place to drift.
  */
 export function assertSourceImageCount(opts: {
-  ecosystem: string;
+  baseModel: string;
   workflow: BlockImageWorkflowType;
   count: number;
 }): void {
-  const { ecosystem, workflow, count } = opts;
-  const limit = getImagesLimit(ecosystem, workflow);
+  const { baseModel, workflow, count } = opts;
+  const limit = getImagesLimit(baseModel, workflow);
   if (!limit) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
-      message: `workflow '${workflow}' does not accept source images on the ${ecosystem} ecosystem`,
+      message: `workflow '${workflow}' does not accept source images on the ${baseModel} base model`,
     });
   }
   if (count > limit.max) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message:
-        `too many source images: ${count} sent, but the ${ecosystem} ecosystem accepts at most ` +
+        `too many source images: ${count} sent, but the ${baseModel} base model accepts at most ` +
         `${limit.max} for '${workflow}'`,
     });
   }
@@ -1852,7 +1817,7 @@ export function assertSourceImageCount(opts: {
  *   - `model` is the CHECKPOINT (the graph's anchor); `resources` are the
  *     additional networks (LoRAs). This is the graph's split — distinct from
  *     the old shape, which put the checkpoint at `resources[0]`.
- *   - `ecosystem` is derived from the CHECKPOINT's baseModel (`checkpointBaseModel`),
+ *   - `baseModel` is the CHECKPOINT's (`checkpointBaseModel`),
  *     NOT the bound model's — for a non-Checkpoint install the resolver picks a
  *     default checkpoint that may belong to a different base-model family.
  *
@@ -1865,9 +1830,9 @@ export function assertSourceImageCount(opts: {
  * WORKFLOW TYPE: with no override, the variant is derived from the body + the
  * checkpoint's ecosystem (`resolveBlockImageWorkflowType`): no source image →
  * txt2img; source image + SD-family → img2img; source image + edit-capable
- * ecosystem (OpenAI/Qwen/Flux Kontext/… — EDIT_IMG_IDS) → img2img:edit; source
+ * ecosystem (OpenAI/Qwen/Flux Kontext/…) → img2img:edit; source
  * image + neither variant → BAD_REQUEST. Selection is DETERMINISTIC via
- * `isWorkflowAvailable`, never safeParse auto-correction (#3127). The resolved
+ * `isWorkflowAvailableFor`, never safeParse auto-correction (#3127). The resolved
  * type is VALIDATED against BLOCK_IMAGE_WORKFLOW_TYPES — a non-image type is
  * rejected fail-closed. The explicit `workflowTypeOverride` parameter is the
  * seam a later phase / an explicit-type body flows through; the router passes
@@ -1903,18 +1868,23 @@ export function buildImageWorkflowInput(
   },
   workflowTypeOverride?: string
 ): Record<string, unknown> {
-  // Ecosystem drives the graph's branch + resource enrichment AND the img2img
-  // variant selection. Fall back to SDXL (the graph's ultimate fallback) if the
-  // checkpoint's baseModel is unrecognized — the resource belt will still gate it.
-  const ecoRecord = getEcosystem(resolved.checkpointBaseModel);
-  const ecosystem = ecoRecord?.key ?? 'SDXL';
+  // The base model drives the graph's branch + resource enrichment AND the
+  // img2img variant selection. An unknown one is refused rather than run as
+  // some other family.
+  const baseModel = resolved.checkpointBaseModel;
+  if (!getBaseModel(baseModel)) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `unknown checkpoint base model '${baseModel}'`,
+    });
+  }
 
   // Resolve the workflow variant. The router passes no override → derive it from
-  // the body + ecosystem (txt2img / img2img / img2img:edit, DETERMINISTICALLY via
-  // isWorkflowAvailable — see resolveBlockImageWorkflowType). An explicit override
+  // the body + base model (txt2img / img2img / img2img:edit, DETERMINISTICALLY via
+  // isWorkflowAvailableFor — see resolveBlockImageWorkflowType). An explicit override
   // is the seam a later phase / an explicit-type body flows through; it is
-  // validated against the image allowlist + the ecosystem-variant guard below.
-  const workflowType = workflowTypeOverride ?? resolveBlockImageWorkflowType(body, ecoRecord?.id);
+  // validated against the image allowlist + the variant guard below.
+  const workflowType = workflowTypeOverride ?? resolveBlockImageWorkflowType(body, baseModel);
 
   if (!isBlockImageWorkflowType(workflowType)) {
     throw new TRPCError({
@@ -1925,21 +1895,18 @@ export function buildImageWorkflowInput(
     });
   }
 
-  // Deterministic ecosystem/variant guard (covers BOTH the derive- and
-  // override-paths). Plain `img2img` ("Image Variations") is SD-family-only and
-  // `img2img:edit` is EDIT_IMG_IDS-only (OpenAI/Qwen/Flux Kontext/…) in the
-  // generation graph. Reject a variant the checkpoint's ecosystem doesn't support
-  // HERE rather than lean on the graph: the hub's `correct` policies rewrite during
-  // the resolve pass, BEFORE validation, so an unsupported checkpoint
-  // would be silently REWRITTEN to a supported ecosystem (keeping the caller's
+  // Deterministic base model/variant guard (covers BOTH the derive- and
+  // override-paths). Plain `img2img` ("Image Variations") is SD-family-only,
+  // `img2img:edit` is edit-capable base models only (OpenAI/Qwen/Flux Kontext/…), and a base
+  // model that doesn't generate has no route at all. Reject a variant the
+  // checkpoint's base model doesn't support HERE rather than lean on the graph: the
+  // hub's `correct` policies rewrite during the resolve pass, BEFORE validation, so
+  // an unsupported checkpoint would be silently REWRITTEN to a supported one (keeping the caller's
   // checkpoint version id) and returned as a SUCCESSFUL but mis-routed graph —
   // the whatIf preflight would price that mis-route too. Deriving support from
-  // `isWorkflowAvailable(workflowType, …)` keeps this in lockstep with the graph
+  // `isWorkflowAvailableFor(workflowType, …)` keeps this in lockstep with the graph
   // config (single source of truth) — the #3127 bug class.
-  if (
-    (workflowType === 'img2img' || workflowType === 'img2img:edit') &&
-    (!ecoRecord || !isWorkflowAvailable(workflowType, ecoRecord.id))
-  ) {
+  if (!isWorkflowAvailableFor(workflowType, baseModel)) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: `workflow '${workflowType}' is not supported for base model '${resolved.checkpointBaseModel}'`,
@@ -1961,8 +1928,7 @@ export function buildImageWorkflowInput(
   // one-line follow-up — the helper is already direction-agnostic.
   if (workflowType === 'txt2img') {
     assertCheckpointVersionSupportsWorkflow({
-      ecosystem,
-      ecosystemId: ecoRecord?.id,
+      baseModel,
       workflow: workflowType,
       checkpointVersionId: resolved.checkpointVersionId,
     });
@@ -2061,11 +2027,11 @@ export function buildImageWorkflowInput(
   }
 
   const sampler =
-    body.params.sampler ?? resolveDefaultSampler(ecosystem, resolved.checkpointVersionId);
+    body.params.sampler ?? resolveDefaultSampler(baseModel, resolved.checkpointVersionId);
 
   const input: Record<string, unknown> = {
     workflow: workflowType,
-    ecosystem,
+    baseModel,
     model: { id: resolved.checkpointVersionId },
     resources,
     prompt: body.params.prompt,
@@ -2108,7 +2074,7 @@ export function buildImageWorkflowInput(
     // array (see assertSourceImageCount).
     const sourceImages = normalizeBlockSourceImages(body);
     if (sourceImages.length) {
-      assertSourceImageCount({ ecosystem, workflow: workflowType, count: sourceImages.length });
+      assertSourceImageCount({ baseModel, workflow: workflowType, count: sourceImages.length });
       input.images = sourceImages.map((img) => ({
         url: img.url,
         width: img.width,

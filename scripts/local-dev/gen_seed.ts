@@ -12,7 +12,7 @@ import { pgDbWrite } from '~/server/db/pgDb';
 import { notificationProcessors } from '~/server/notifications/utils.notifications';
 import { REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
 import { getChatHash, getUsersFromHash } from '~/server/utils/chat';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 import { IMAGE_MIME_TYPE, VIDEO_MIME_TYPE } from '~/shared/constants/mime-types';
 import {
   ArticleEngagementType,
@@ -702,7 +702,7 @@ const genMvs = (num: number, modelData: { id: number; uploadType: ModelUploadTyp
       null, // fromImportId // TODO
       faker.number.int({ min: 1, max: 8 }), // index // TODO needs other indices?
       fbool(0.01), // inaccurate
-      rand(baseModels), // baseModel
+      rand(baseModelKeys),
       rand(['{}', '{"imageNsfwLevel": 1}', '{"imageNsfwLevel": 8}']), // meta
       0, // earlyAccessTimeframe // TODO check model early access
       isPublished ? faker.date.between({ from: created, to: Date.now() }).toISOString() : null, // publishedAt
@@ -3241,7 +3241,7 @@ const genBounties = (num: number, userIds: number[]) => {
       expiresAt.format('YYYY-MM-DD'), // expiresAt
       created, // createdAt
       rand([created, faker.date.between({ from: created, to: Date.now() }).toISOString()]), // updatedAt
-      rand([null, `{"baseModel": "${rand(baseModels)}"}`]), // details
+      rand([null, `{"baseModel": "${rand(baseModelKeys)}"}`]),
       rand(Object.values(BountyMode)), // mode
       rand(Object.values(BountyEntryMode)), // entryMode
       rand(Object.values(BountyType)), // type

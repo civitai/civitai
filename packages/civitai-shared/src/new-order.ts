@@ -156,7 +156,7 @@ export const KNIGHTS_GAME_SETTINGS = {
   skillCheckServeJudged: {
     kind: 'toggle',
     default: false,
-    label: 'Checks on images already seen',
+    label: 'Repeat checks and images already seen',
   },
   inquisitorQueue: {
     kind: 'toggle',

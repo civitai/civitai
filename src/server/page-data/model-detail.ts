@@ -1,4 +1,5 @@
 import type { GetServerSidePropsContext } from 'next';
+import { isPaidAccessActive } from '@civitai/buzz';
 import { modelVersionAccessInput } from '~/components/Model/ModelVersions/model-version.utils';
 import { CAROUSEL_LIMIT } from '~/server/common/constants';
 import { ImageSort } from '~/server/common/enums';
@@ -314,18 +315,23 @@ export async function resolveModelDetailPageData({
       return pageResult(true);
     }
 
+    // Prefetched only when the client would ask (useModelVersionPermission, ModelVersionDetails).
+    const prefetchedVersion = model?.modelVersions?.find((v) => v.id === modelVersionIdParsed);
+
     // No redirect — fire the remaining prefetches in parallel. They have no
     // mutual dependencies, so SSR latency drops from sum(latencies) to
     // max(latency).
     await Promise.all(
       [
         prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
-        modelVersionIdParsed
+        modelVersionIdParsed &&
+        !!prefetchedVersion?.paidAccess &&
+        isPaidAccessActive(prefetchedVersion.paidAccess)
           ? ssg.common.getEntityAccess.prefetch(
               modelVersionAccessInput(modelVersionIdParsed as number)
             )
           : null,
-        ssg.model.getCollectionShowcase.prefetch({ id }),
+        model?.meta?.showcaseCollectionId ? ssg.model.getCollectionShowcase.prefetch({ id }) : null,
         // Creator-card CLS fix: SSR-prefetch user.getCreator (the SmartCreatorCard
         // query, keyed by `{ id }`) so it hydrates with the real creator — stats,
         // rank, links, badges — instead of rendering the zeroed fallback and

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { semanticImageSearchSchema } from '~/server/schema/semantic-image-search.schema';
-import { baseModels } from '~/shared/constants/basemodel.constants';
+import { baseModelKeys } from '@civitai/shared/basemodel2';
 
 // The images feed's filters carry into the search unchanged: whatever the feed can select must parse.
 describe('semanticImageSearchSchema', () => {
@@ -8,7 +8,7 @@ describe('semanticImageSearchSchema', () => {
     semanticImageSearchSchema.safeParse({ query: 'a red fox', ...over }).success;
 
   it('accepts every base model the feed offers', () => {
-    expect(parse({ baseModels: [...baseModels] })).toBe(true);
+    expect(parse({ baseModels: [...baseModelKeys] })).toBe(true);
   });
 
   it('accepts up to 100 tags, and no more', () => {

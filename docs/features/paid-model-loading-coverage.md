@@ -1,6 +1,6 @@
 # Paid Model Loading — coverage, and what has to change
 
-What decides whether a model can be generated with, what decides whether it can be *loaded*, and the
+What decides whether a model can be generated with, what decides whether it can be _loaded_, and the
 audit of the gap between them. Numbers are dated where they were taken — the original audit is
 production, 2026-09-08; later ones name their own date and source. The query is described either way,
 so it can be re-run rather than trusted.
@@ -39,7 +39,7 @@ models were covered by the live rule (1,724 LORA, 39 LoCon, 21 LORA under `Taken
 
 ⚠️ **`GenerationCoverageNext` still exists and nothing reads it.** It is left in place so pods on the
 previous build keep working, and drops after this deploys. It is frozen at its `20260922190000`
-definition, so it does *not* carry the moderated-model exclusion — never use it to check what the site
+definition, so it does _not_ carry the moderated-model exclusion — never use it to check what the site
 will answer. `20260909180000` and `20260922190000` are history only: they define that view, not this
 one.
 
@@ -47,7 +47,7 @@ one.
 
 ## The model, decided 2026-09-08
 
-Justin's framing, which the audit below tests and supports:
+The product framing, which the audit below tests and supports:
 
 - **`EcosystemCheckpoints`** is the list of models the orchestrator should support **by default** —
   the generator's default model for each ecosystem.
@@ -58,7 +58,7 @@ Justin's framing, which the audit below tests and supports:
   download.
 - **Every other checkpoint requires a correct model file to use the loader.**
 
-🔴 **"File-less" must mean "has no *loadable* file", not "has no file row."** 36 of the 125
+🔴 **"File-less" must mean "has no _loadable_ file", not "has no file row."** 36 of the 125
 `EcosystemCheckpoints` are external API models carrying a single `Training Data` archive. Keyed on
 "has any file", every one of them reads as loadable, and the site would sell a load for a model with
 no weights — a guaranteed failure, and a refund once pricing exists. See
@@ -70,7 +70,7 @@ no weights — a guaranteed failure, and a refund once pricing exists. See
 2. **In `EcosystemCheckpoints` with a loadable file** → covered; the orchestrator should carry it by
    default.
 3. **Checkpoint on a `GenerationBaseModel` base model**, licensed, scanned, `baseModelType =
-   'Standard'`, with a loadable file → covered, loadable on demand. This is the population
+'Standard'`, with a loadable file → covered, loadable on demand. This is the population
    `CoveredCheckpoint` used to gate. The view admits these whatever `modelLocked` says;
    `isGenerationEligible` is what withholds them on a locked ecosystem — see "Model-locked
    ecosystems" below.
@@ -86,13 +86,13 @@ branch 1.
 
 This is the thing an earlier reading of these docs got wrong, and it inverted a plan.
 
-| Table | Rows | What it is |
-| --- | --- | --- |
-| `CoveredCheckpoint` | 514 rows | Auction-won community checkpoints — a **residency proxy**. Written and pruned weekly by `handle-auctions.ts`. **This is what paid loading replaces.** (638 versions are covered *as checkpoints* — the rest come from `EcosystemCheckpoints`.) |
-| `EcosystemCheckpoints` | 125 | The generator's **default model per ecosystem**. **62 of the 63 checkpoint defaults are covered through it — and zero through `CoveredCheckpoint`.** Not a loophole; the registry that keeps the generator working. |
+| Table                  | Rows     | What it is                                                                                                                                                                                                                                     |
+| ---------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CoveredCheckpoint`    | 514 rows | Auction-won community checkpoints — a **residency proxy**. Written and pruned weekly by `handle-auctions.ts`. **This is what paid loading replaces.** (638 versions are covered _as checkpoints_ — the rest come from `EcosystemCheckpoints`.) |
+| `EcosystemCheckpoints` | 125      | The generator's **default model per ecosystem**. **62 of the 63 checkpoint defaults are covered through it — and zero through `CoveredCheckpoint`.** Not a loophole; the registry that keeps the generator working.                            |
 
 ⚠️ **`CoveredCheckpoint` gates the LIVE rule and nothing else.** It is a conjunct of `covered` only;
-`coveredNext` ignores it (Justin's call, 2026-09-22: a checkpoint meeting none of the other
+`coveredNext` ignores it (product decision, 2026-09-22: a checkpoint meeting none of the other
 qualifications is not covered whether or not the auction made it resident). Measured against the
 replica that day, dropping it from the staged rule cost 5 versions (940,125 → 940,120 rows). It stops
 gating anything the moment `generation-coverage-next` goes on.
@@ -120,10 +120,10 @@ So dropping it from coverage costs nothing, but deleting the table now also reti
 
 Both views counted in the same query, 2026-09-08, so these reconcile:
 
-| | `covered` (live rule) | `coveredNext` (staged rule) |
-| --- | --- | --- |
-| Covered **checkpoints** | 638 | **33,796** |
-| Covered rows, all types | 899,553 | 933,386 |
+|                         | `covered` (live rule) | `coveredNext` (staged rule) |
+| ----------------------- | --------------------- | --------------------------- |
+| Covered **checkpoints** | 638                   | **33,796**                  |
+| Covered rows, all types | 899,553               | 933,386                     |
 
 **+33,158 checkpoints, +33,833 rows.** The two deltas differ because dropping `Diffusers` from the
 excluded formats helps every type, not only checkpoints — about 675 of the added rows are LoRAs and
@@ -137,10 +137,10 @@ fail to add up.
 155 published, licensed, standard checkpoints on supported base models were blocked **only** by file
 format under `GenerationCoverage`: 132 Diffusers, 21 Core ML, 2 ONNX.
 
-⚠️ **Diffusers was ruled loadable (Justin, 2026-09-08) and then narrowed back out for CHECKPOINTS on
+⚠️ **Diffusers was ruled loadable (2026-09-08) and then narrowed back out for CHECKPOINTS on
 2026-09-09.** The loader serves SafeTensor only, so the checkpoint half of the **staged** rule
-(`coveredNext`) requires a SafeTensor weight file unconditionally, and `checkLoadable` in
-`resource-load.service.ts` refuses everything else with `unsupported-format`. Diffusers remains
+(`coveredNext`) requires a SafeTensor weight file unconditionally, and `checkLoadable` (`resource-load.service.ts`, rule in
+`utils/loadable-weight-file.ts`) refuses everything else with `unsupported-format`. Diffusers remains
 accepted for **every other model type** under the staged rule; the live rule (`covered`) still
 excludes Diffusers for every type, which is the 155-version gap above. The Core ML / ONNX deny-list
 governs LoRA/TI/VAE/LoCon/DoRA/Upscaler under both.
@@ -155,11 +155,11 @@ combined.
 
 ### The loader population, split by bucket
 
-| | `EcosystemCheckpoints` | Community checkpoints |
-| --- | --- | --- |
-| Total | 125 | 33,792 |
-| **A** — no loadable file → never loaded | 51 (15 with no file at all + 36 training-data-only) | 123 |
-| **B** — has a loadable file → goes through the loader | **74** | **33,669** |
+|                                                       | `EcosystemCheckpoints`                              | Community checkpoints |
+| ----------------------------------------------------- | --------------------------------------------------- | --------------------- |
+| Total                                                 | 125                                                 | 33,792                |
+| **A** — no loadable file → never loaded               | 51 (15 with no file at all + 36 training-data-only) | 123                   |
+| **B** — has a loadable file → goes through the loader | **74**                                              | **33,669**            |
 
 ≈ **33,743 loadable checkpoints**, against 514 covered by auction today.
 
@@ -182,8 +182,9 @@ use a bypass, and because it inherits the licence rule instead of keeping a seco
 
 ## The defaults audit
 
-`basemodel.constants.ts` declares generation support; `ecosystemSettings[].defaults.model.id` names
-the default model per ecosystem. Run against the real exports (via `tsx`), not by grepping:
+Run before the catalogue replaced `basemodel.constants.ts`, which then declared generation support
+(`ecosystemSettings[].defaults.model.id` named the default model per ecosystem). Run against the
+real exports (via `tsx`), not by grepping:
 
 - **105** base model records; **90** ecosystems; **60** base models with generation support
 - **64** ecosystem default model versions — **all 64 covered today**
@@ -199,9 +200,9 @@ Evaluated against the main path with `CoveredCheckpoint` dropped, Diffusers allo
 
 That is why branch 1 and branch 2 both have to exist.
 
-### `basemodel.constants.ts` ↔ `GenerationBaseModel` disagree
+### The constants ↔ `GenerationBaseModel` disagreed
 
-**17 base models declare generation support in the constants but have no `GenerationBaseModel` row:**
+**17 base models declared generation support in the constants but had no `GenerationBaseModel` row:**
 
 > ACE Audio, Flux.1 Kontext, Grok, HappyHorse, HiDream-O1, Lens, MAI, MageFlow, MiniMax Music 3,
 > Qwen 2, Reve, Upscaler, Wan Image 2.7, Wan Video 2.5 I2V, Wan Video 2.5 T2V, Wan Video 2.7,
@@ -222,15 +223,15 @@ This is a real inconsistency independent of paid loading. It has no owner —
 ## What stays out of scope
 
 **1,676 published checkpoints across 43 base models have no `GenerationBaseModel` row**, so they are
-not loadable under the rule above. Decided (Justin, 2026-09-08): loading supports only base models in
+not loadable under the rule above. Decided 2026-09-08: loading supports only base models in
 `GenerationBaseModel`. They fall into four groups that want different messages, not different rules:
 
-| Group | Versions | Why not |
-| --- | --- | --- |
-| `Other` — the catch-all | 785 | Architecture unknown |
-| Legacy SD 2.x (2.1 768, 2.1, 2.0, 2.0 768, Unclip) | 537 | Deliberately retired |
-| API-only (Veo 3, Sora 2, Kling, Seedance, Seedream, Imagen4, OpenAI, Vidu Q1, Grok, Ideogram 4.5, Reve, MAI, Wan 2.5/2.7/3.0, MiniMax Music 3) | ~35 | Nothing to load, ever |
-| Open architectures the generator does not support yet (PixArt E 95, Lumina 39, Flux.1 Kontext 26, Kolors 19, ACE Audio 10, HiDream-O1 8, AuraFlow 7, Hunyuan 1 7, Mochi 5, MageFlow 5, Qwen 2 4, …) | ~240 | The generator cannot run the architecture |
+| Group                                                                                                                                                                                               | Versions | Why not                                   |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ----------------------------------------- |
+| `Other` — the catch-all                                                                                                                                                                             | 785      | Architecture unknown                      |
+| Legacy SD 2.x (2.1 768, 2.1, 2.0, 2.0 768, Unclip)                                                                                                                                                  | 537      | Deliberately retired                      |
+| API-only (Veo 3, Sora 2, Kling, Seedance, Seedream, Imagen4, OpenAI, Vidu Q1, Grok, Ideogram 4.5, Reve, MAI, Wan 2.5/2.7/3.0, MiniMax Music 3)                                                      | ~35      | Nothing to load, ever                     |
+| Open architectures the generator does not support yet (PixArt E 95, Lumina 39, Flux.1 Kontext 26, Kolors 19, ACE Audio 10, HiDream-O1 8, AuraFlow 7, Hunyuan 1 7, Mochi 5, MageFlow 5, Qwen 2 4, …) | ~240     | The generator cannot run the architecture |
 
 Every one would fail at generation time even if loaded perfectly, so the gate is right. ⚠️ But all
 four currently produce the same silence in the UI. "We don't support this architecture yet" is a
@@ -251,7 +252,7 @@ Wan 2.2 / 2.5 / 2.7 — several carrying "(API)" in the model name. **17 are eco
 All 36 are `Published`, none is POI, none is private, and **all 36 are covered and in use in the
 generator today**.
 
-**Decided (Justin, 2026-09-08): set their `usageControl` to `ExternalGeneration`,** which is what
+**Decided 2026-09-08: set their `usageControl` to `ExternalGeneration`,** which is what
 they are. The codebase already treats that value as "intentionally file-less, routed via external
 engines" — `ModelVersionList` stops reporting them as missing files, the upload step is skipped in
 the wizard, and `reset-to-draft-without-requirements` excludes them. A fourth consumer joined them
@@ -268,8 +269,8 @@ above is relabelled.
 `EcosystemCheckpoints` rows: `FLUX / Pro (Legacy)`, `Veo 3 / Veo 3`, `Veo 3 / Veo 3 Fast`,
 `Veo 3 / Veo 3 Image to Video` and `Grok Imagine / v2.0`. None is covered — no row, no weights, so no
 branch reaches them — so nothing offers them and nothing mislabels them either. **They stay
-`Generation`** (Briant, 2026-09-23): those models are not supported in the generator, and relabelling
-would have *added* coverage rather than corrected a display bug.
+`Generation`** (decided 2026-09-23): those models are not supported in the generator, and relabelling
+would have _added_ coverage rather than corrected a display bug.
 
 The relabel is also **not self-maintaining**: a new version of an already-relabelled API model gets the
 default `Generation`, which is how `Grok Imagine / v2.0` came to sit outside the set.
@@ -290,7 +291,7 @@ Notes for whoever runs it:
 - After this, "no loadable file" and `ExternalGeneration` nearly coincide (51 file-less ecosystem
   checkpoints: 15 already flagged, 36 newly). **Keep the loader gated on "no loadable file" anyway** —
   it fails safe, so a future mislabelled model gets no CTA rather than an undeliverable load. The load
-  *indicators* key on `usageControl` instead (`generatorReadiness`), which fails safe in the other
+  _indicators_ key on `usageControl` instead (`generatorReadiness`), which fails safe in the other
   direction: a mislabelled model reads cold, promising a download rather than hiding one. Two keys for
   nearly the same population, deliberately.
 
@@ -298,9 +299,9 @@ Notes for whoever runs it:
 
 ## `covered` is not `canGenerate`
 
-The database view and `basemodel.constants.ts` answer different questions, and both are needed.
-Only the database knows licence, scan state, status and POI. Only the constants know which **model
-types** an ecosystem supports for generation — the view's type branch is one flat list
+The database view and the base model catalogue (`@civitai/shared/basemodel2`) answer different
+questions, and both are needed. Only the database knows licence, scan state, status and POI. Only
+the catalogue knows which **model types** a base model generates with — the view's type branch is one flat list
 (`LORA, TextualInversion, VAE, LoCon, DoRA`) applied to every base model.
 
 Measured 2026-09-08: **736 versions across 33 (baseModel, type) pairs** are covered by the view and
@@ -330,7 +331,7 @@ feature needs; worth filing.
 The orchestrator keeps its own copy of the answer, read from `/api/v1/model-versions/mini/<id>` with
 no user, and caches it **per AIR string**. So a Checkpoint whose weight file is a `Diffusion Model`
 or `UNet` is cached twice over — under `…:diffusionmodel:…` and `…:checkpoint:…` — and only the key
-the generator submits decides a generation. A stale entry does not degrade to *covered*: it answers
+the generator submits decides a generation. A stale entry does not degrade to _covered_: it answers
 `"<resource> is not enabled for generation"` until it expires on its own.
 
 The scheduled inputs bust in code. `handle-auctions` invalidates the versions that join
@@ -347,14 +348,14 @@ that will do it, and every column the view reads is reachable that way: `ModelFi
 Measured 2026-09-28. Relabelling ~580 `.safetensors` files `Other` → `SafeTensor` turned `coveredNext`
 true for the checkpoint versions behind them with no bust behind it; three days later two of those
 were still refused by the orchestrator while `/mini` had answered `canGenerate: true` throughout. A
-third version *did* get a bust, on re-entry to `CoveredCheckpoint` — aimed at its `checkpoint` AIR,
+third version _did_ get a bust, on re-entry to `CoveredCheckpoint` — aimed at its `checkpoint` AIR,
 which is not the entry the generator reads. 554 published checkpoint versions have only a
 `Diffusion Model`/`UNet` public file, so that mismatch applied to every one of them until
 `getGenerationFile` made the bust invalidate both AIR forms.
 
 ## Model-locked ecosystems — covered, and still unusable
 
-Supporting a model TYPE is not the same as accepting a *particular checkpoint*. An ecosystem whose
+Supporting a model TYPE is not the same as accepting a _particular checkpoint_. An ecosystem whose
 `ecosystemSettings` defaults carry `modelLocked: true` pins generation to its own versions:
 `createCheckpointGraph` rewrites any version id outside the current workflow's visible list back to
 that workflow's `defaultModelId`. That rewrite lives in the graph's input schema, so it runs on the
@@ -372,18 +373,18 @@ C2 in [paid-model-loading.md](paid-model-loading.md)).
 Measured on the replica **2026-09-29**, checkpoint versions with `coveredNext` on a locked base
 model, excluding `EcosystemCheckpoints` and `ExternalGeneration`:
 
-| Base model | Offered | Already loaded |
-| --- | --- | --- |
-| Qwen | 150 | 0 |
-| Flux.2 Klein 9B | 106 | 0 |
-| Wan Video 2.2 I2V-A14B | 88 | 0 |
-| MiniMax H3 | 47 | 4 |
-| Ernie | 39 | 1 |
-| LTXV 2.3 | 39 | 0 |
-| Hunyuan Video | 38 | 1 |
-| Wan Video 14B t2v | 30 | 0 |
-| 15 smaller base models | 201 | 2 |
-| **total** | **738** | **8** |
+| Base model             | Offered | Already loaded |
+| ---------------------- | ------- | -------------- |
+| Qwen                   | 150     | 0              |
+| Flux.2 Klein 9B        | 106     | 0              |
+| Wan Video 2.2 I2V-A14B | 88      | 0              |
+| MiniMax H3             | 47      | 4              |
+| Ernie                  | 39      | 1              |
+| LTXV 2.3               | 39      | 0              |
+| Hunyuan Video          | 38      | 1              |
+| Wan Video 14B t2v      | 30      | 0              |
+| 15 smaller base models | 201     | 2              |
+| **total**              | **738** | **8**          |
 
 MiniMax H3 was unlocked after this measurement (2026-11). Its 47 rows are no longer withheld by the
 locked-ecosystem rule, but their stored answers stay false until the post-deploy re-queue in
@@ -417,9 +418,9 @@ graph can run. LoRAs and embeddings are untouched — their handlers do pass per
 community LoRA on Wan or Qwen really does run.
 
 🔴 **Keyed on the live COLUMN, not on `EcosystemCheckpoints` directly, so the locked list lives only
-in `basemodel.constants.ts`.** The first attempt put a generated copy of the list in the view, which
+in the catalogue** (`modelLocked` on the generation rows in `data.ts`). The first attempt put a generated copy of the list in the view, which
 would have meant a `CREATE OR REPLACE VIEW` migration every time an ecosystem was added or
-`modelLocked` moved — Justin's objection, and the right one. It also leaves an auction slot somebody
+`modelLocked` moved — the objection raised in review, and the right one. It also leaves an auction slot somebody
 paid Buzz for alone. The cost is that this rests on `covered` continuing to exist; retiring the live
 rule has to revisit it. The population it withholds is identical to what the rejected view change
 would have removed.
@@ -433,31 +434,27 @@ alone, so the generator answered `true` for a checkpoint the model page, the sea
 `mini/[id]` all refused. `no-divergent-can-generate-derivation` keeps `isModelLockedBaseModel` out
 of `src/` alongside `isBaseModelGenerationSupported`, so the rule cannot be restated at a call site.
 
-The example that opened this: model 2803528 *Phr00t/Qwen-Image-Edit-Rapid-AIO*, version 3161121. It
+The example that opened this: model 2803528 _Phr00t/Qwen-Image-Edit-Rapid-AIO_, version 3161121. It
 was read as a taxonomy gap — no base model distinguishes a Qwen-Image-Edit build from a
 Qwen-Image one — but that is not what stops it. Plain community Qwen text-to-image finetunes are
 equally covered and equally unusable, so a new base model would have fixed none of them.
 
-🔴 **`modelLocked` is a proxy, and it is not exact in either direction.**
+🔴 **`modelLocked` is a proxy, and it is not exact.**
 
-* **Misses one case.** Boogu is *not* locked, yet `boogu.handler.ts` resolves `data.model.id`
-  through a fixed id→variant map and ignores anything else, so its community checkpoints stay
-  over-covered. Closing that needs a list of handlers that hardcode their model, which is not
-  derivable from the constants. Open.
-* **Over-shoots harmlessly.** `ltx.handler.ts` *does* pass the selected version's AIR, but its
+- **Over-shoots harmlessly.** `ltx.handler.ts` _does_ pass the selected version's AIR, but its
   ecosystem is locked, so the graph never gives it a custom one. If it is unlocked later, eligibility
   follows on the next request — the list is read from the constants. MiniMax H3 was unlocked this
   way (2026-11): `minimax.handler.ts` passes the selected AIR and `minimaxVariantOf` routes any
   non-official checkpoint to the comfy build, so its community checkpoints are judged by the same
   coverage rule as any unlocked ecosystem's, instead of being held to the live column.
-  `qwen21DiffusionModel` is the shape that needs no exclusion at all: it
-  forwards the selected version's AIR as `diffusionModel` whenever it is not the ecosystem default,
+  The Qwen 2.1 handler is the shape that needs no exclusion at all: it
+  forwards the selected version's AIR as `diffusionModel` for every version,
   so unlocking Qwen 2.1 would work.
 
 ## The `covered` readers audit
 
 Readers of `GenerationCoverage` / `generationCoverage.covered`, classified by what changes
-when `covered` stops implying *resident*. The generation gate was read closely; the rest are
+when `covered` stops implying _resident_. The generation gate was read closely; the rest are
 identified and grouped, not yet read line by line.
 
 ### A — the generation gate. The swap has shipped; this is why it was the risky one.

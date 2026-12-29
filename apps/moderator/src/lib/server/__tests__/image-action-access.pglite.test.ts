@@ -1,5 +1,6 @@
 import type { PGlite } from '@electric-sql/pglite';
 import { MOD_ACTION } from '@civitai/moderation';
+import { SECOND_REVIEW_KEY } from '@civitai/shared/minor-review-activity';
 import { Kysely } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { freshPglite } from '../../../test/pglite';
@@ -167,7 +168,8 @@ beforeEach(async () => {
   await db.exec(IMAGE_PAGES_SCHEMA);
   await applyCsamReportListing((sql) => db.exec(sql));
   await db.exec(
-    `CREATE TABLE "CollectionItem" (id SERIAL, "collectionId" INTEGER, "imageId" INTEGER)`
+    `CREATE TABLE "CollectionItem" (id SERIAL, "collectionId" INTEGER, "imageId" INTEGER);
+     CREATE TABLE "KeyValue" (key TEXT PRIMARY KEY, value JSONB NOT NULL);`
   );
   await db.exec(`
     INSERT INTO "User" (id, username) VALUES (7, 'owner'), (8, 'other'), (9, 'clean');
@@ -311,6 +313,56 @@ describe('Bulk Image Manager', () => {
     expect(result.status).toBe(403);
     expect(result.data?.error).toContain(String(WITHHELD));
     expect(write).not.toHaveBeenCalled();
+  });
+});
+
+describe.each([
+  ['Bulk Image Manager', bulkPage.actions],
+  ['a report page', reportActions],
+] as const)('%s and images for a second reviewer', (_page, pageActions) => {
+  const MARKED = 504;
+  const ACTIONS = [
+    ['setFlag', { flagValue: 'minor:true' }, writes.setImageFlag],
+    ['remove', {}, writes.removeImages],
+    ['restore', {}, writes.restoreImages],
+  ] as const;
+
+  beforeEach(async () => {
+    await db.exec(`UPDATE "Image" SET "needsReview" = 'minor' WHERE id = ${MARKED}`);
+    await setMarks(`{"${MARKED}": true}`);
+  });
+  const setMarks = (value: string) =>
+    db.exec(
+      `DELETE FROM "KeyValue"; INSERT INTO "KeyValue" VALUES ('${SECOND_REVIEW_KEY}', '${value}')`
+    );
+  const act = (
+    action: 'setFlag' | 'remove' | 'restore',
+    imageIds: string,
+    extra: Record<string, string>
+  ) => pageActions[action](event(WITH_GRANT, { imageIds, ...extra })) as Promise<Result>;
+
+  it.each(ACTIONS)('refuses %s on a batch with a marked image', async (action, extra, write) => {
+    const result = await act(action, `${CONTROL},${MARKED}`, extra);
+    expect(result.status).toBe(409);
+    expect(result.data?.error).toContain(String(MARKED));
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each(ACTIONS)('refuses %s while the marks cannot be read', async (action, extra, write) => {
+    await setMarks('[]');
+    expect((await act(action, String(CONTROL), extra)).status).toBe(409);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each(ACTIONS)('runs %s on a batch with no marked image', async (action, extra, write) => {
+    await act(action, String(CONTROL), extra);
+    expect(write).toHaveBeenCalledOnce();
+  });
+
+  it.each(ACTIONS)('runs %s on a marked image already decided', async (action, extra, write) => {
+    await db.exec(`UPDATE "Image" SET "needsReview" = NULL WHERE id = ${MARKED}`);
+    await act(action, String(MARKED), extra);
+    expect(write).toHaveBeenCalledOnce();
   });
 });
 

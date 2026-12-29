@@ -21,7 +21,8 @@ import {
 } from '@mantine/core';
 import { IconGift, IconInfoCircle } from '@tabler/icons-react';
 import clsx from 'clsx';
-import Router, { useRouter } from 'next/router';
+import { useRouter } from 'next/router';
+import { redirectToPayment } from '~/components/Buzz/payment-redirect';
 import { useState } from 'react';
 import * as z from 'zod';
 import { MembershipGiftsCard } from '~/components/Account/MembershipGiftsCard';
@@ -105,7 +106,7 @@ export default function GiftMembershipPage() {
 
   const createCheckout = trpc.membershipGift.createCheckout.useMutation({
     onSuccess: ({ url }) => {
-      if (url) Router.push(url);
+      if (url) redirectToPayment(url);
     },
     onError: (error) =>
       showErrorNotification({

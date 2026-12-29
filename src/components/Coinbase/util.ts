@@ -1,3 +1,4 @@
+import { redirectToPayment } from '~/components/Buzz/payment-redirect';
 import type { CreateCodeOrder } from '~/server/schema/coinbase.schema';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
@@ -50,7 +51,7 @@ export const useMutateCoinbaseCodeOrder = () => {
   const handleCreateCodeOrder = async (data: CreateCodeOrder) => {
     const result = await createCodeOrderMutation.mutateAsync(data);
     if (result?.hosted_url) {
-      window.location.replace(result.hosted_url);
+      redirectToPayment(result.hosted_url, 'replace');
     }
     return result;
   };

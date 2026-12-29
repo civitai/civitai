@@ -85,7 +85,9 @@ export function VotableTags({
   const showAddibles = !collapsible || showAll;
   return (
     <Group gap={4} {...props}>
-      {type === 'image' && <ImageRatingBadge imageId={id} nsfwLevel={nsfwLevel} />}
+      {type === 'image' && (
+        <ImageRatingBadge imageId={id} nsfwLevel={nsfwLevel} mediaType={mediaType} />
+      )}
       {canAdd && (
         <VotableTagAdd
           addTag={(tag) => {
@@ -162,7 +164,15 @@ export const showsImageRating = (nsfwLevel: number | undefined, isModerator?: bo
   !!nsfwLevel || !!isModerator;
 
 /** The image's rating; a signed-in viewer's click opens the rating vote. */
-export function ImageRatingBadge({ imageId, nsfwLevel }: { imageId: number; nsfwLevel?: number }) {
+export function ImageRatingBadge({
+  imageId,
+  nsfwLevel,
+  mediaType,
+}: {
+  imageId: number;
+  nsfwLevel?: number;
+  mediaType?: MediaType;
+}) {
   const currentUser = useCurrentUser();
   if (!showsImageRating(nsfwLevel, currentUser?.isModerator)) return null;
   return (
@@ -172,7 +182,11 @@ export function ImageRatingBadge({ imageId, nsfwLevel }: { imageId: number; nsfw
       className="cursor-pointer"
       onClick={() =>
         currentUser
-          ? openSetBrowsingLevelModal({ imageId, nsfwLevel: nsfwLevel ?? NsfwLevel.XXX })
+          ? openSetBrowsingLevelModal({
+              imageId,
+              nsfwLevel: nsfwLevel ?? NsfwLevel.XXX,
+              subject: mediaType === 'audio' ? 'song' : 'image',
+            })
           : undefined
       }
     />

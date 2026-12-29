@@ -176,6 +176,13 @@ var goldenInfinitePorts = map[string]goldenInfinitePort{
 		on:       func(fx *goldenFixture) *bool { return &fx.Config.ServeClientKeys },
 		fixtures: map[string]string{"client-keys-ignored": "input-unknown-key"},
 	},
+	"OwnMediaTab": {
+		on: func(fx *goldenFixture) *bool { return &fx.Config.ServeOwnMediaTab },
+		fixtures: map[string]string{
+			"own-media-tab-newest":        "infinite-own-media-tab",
+			"own-media-tab-oldest-cursor": "infinite-own-media-tab",
+		},
+	},
 }
 
 // goldenInfinitePortCase is one fixture of one port.

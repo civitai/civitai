@@ -120,9 +120,9 @@ export const getAllModelsSchema = z.object({
   // The query-string booleans — `favorites` through `archived` below — are booleanString(),
   // never z.coerce.boolean(): /api/v1/models parses this schema against raw req.query, where
   // coerce runs JS Boolean() and makes `=false` true. This does NOT describe the whole object:
-  // `pending`, `disablePoi`, `disableMinor`, `isFeatured`, `poiOnly`, `minorOnly` and the
-  // spread-in `allow*` fields are plain z.boolean() on purpose — they reject a string outright,
-  // so the endpoint 400s rather than returning the wrong set.
+  // `pending`, `disablePoi`, `disableMinor`, `isFeatured`, `poiOnly`, `minorOnly`,
+  // `downloadDisabled` and the spread-in `allow*` fields are plain z.boolean() on purpose — they
+  // reject a string outright, so the endpoint 400s rather than returning the wrong set.
   favorites: booleanString().optional().default(false),
   hidden: booleanString().optional().default(false),
   needsReview: booleanString().optional(),
@@ -161,6 +161,8 @@ export const getAllModelsSchema = z.object({
   // Mod only:
   poiOnly: z.boolean().optional(),
   minorOnly: z.boolean().optional(),
+  /** Models with a published version whose usageControl is anything but Download. */
+  downloadDisabled: z.boolean().optional(),
 });
 
 /**
@@ -828,3 +830,6 @@ export const transferModelOwnershipSchema = z.object({
   modelIds: z.array(z.number().int().positive()).min(1),
   targetUserId: z.number().int().positive(),
 });
+
+export const getModelViewerStateSchema = z.object({ modelId: z.number() });
+export type GetModelViewerStateInput = z.infer<typeof getModelViewerStateSchema>;

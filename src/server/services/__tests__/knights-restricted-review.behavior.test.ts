@@ -7,7 +7,7 @@ import { parseKnightsSourcesConfig } from '@civitai/shared/new-order';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
-import { matureRestrictedBaseModels } from '~/shared/constants/basemodel.constants';
+import { matureRestrictedBaseModels } from '@civitai/shared/basemodel2';
 import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**

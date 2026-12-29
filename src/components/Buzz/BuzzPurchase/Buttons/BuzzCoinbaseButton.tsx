@@ -1,3 +1,4 @@
+import { redirectToPayment } from '~/components/Buzz/payment-redirect';
 import { Button } from '@mantine/core';
 import { IconBrandCoinbase } from '@tabler/icons-react';
 import type { BuzzPurchaseImprovedProps } from '~/components/Buzz/BuzzPurchase/BuzzPurchaseImproved';
@@ -31,7 +32,7 @@ export const BuzzCoinbaseButton = ({
     });
 
     if (data?.hosted_url) {
-      window.location.replace(data.hosted_url);
+      redirectToPayment(data.hosted_url, 'replace');
     }
   };
 

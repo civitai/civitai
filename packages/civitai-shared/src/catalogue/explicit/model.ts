@@ -23,6 +23,9 @@ const samplingSchema = z
   .strict();
 export type Sampling = z.infer<typeof samplingSchema>;
 
+/** A sentence with links in it: plain text, or text that links to `href`. */
+export type LicenceTextPart = string | { text: string; href: string };
+
 /**
  * A base model's settings: what is read once the base model is in hand, never filtered or
  * joined on. A key left out takes its default: no sliders, no full/pruned choice, no clip skip,
@@ -38,6 +41,18 @@ export const baseModelSettingsSchema = z
     clipSkip: z.boolean().optional(),
     /** The name search pages use, where it is not the base model's own. */
     seoName: z.string().optional(),
+    /** The exact string its licence obliges the product to show, where it obliges one. */
+    attribution: z.string().optional(),
+    /** A credit or disclaimer the model page shows with its licence; not an attribution. */
+    poweredBy: z.string().optional(),
+    /**
+     * Civitai's own agreement with the rights holder, covering use on Civitai where the public
+     * licence would not. Display only: the licence row still decides commercial use.
+     */
+    agreement: z
+      .object({ partner: z.string(), notice: z.string().optional(), url: z.string().optional() })
+      .strict()
+      .optional(),
   })
   .strict();
 export type BaseModelSettings = z.infer<typeof baseModelSettingsSchema>;
@@ -46,9 +61,7 @@ export type BaseModelSettings = z.infer<typeof baseModelSettingsSchema>;
  * A generation support row's settings: the checkpoint the form starts on (none for base models
  * with no checkpoint to pick, such as the 3D models), whether only it may generate, whether it
  * runs only through an external provider's API, whether the generator warns it is
- * experimental, the output types the generator opens on it, and the generator's own name for
- * it where that is not the base model's (the members of a grouped picker entry: "LTX Video 2"
- * for LTXV2).
+ * experimental, and the output types the generator opens on it.
  */
 export const generationSupportSettingsSchema = z.object({
   defaultVersionId: z.number().int().positive().nullable(),
@@ -58,7 +71,6 @@ export const generationSupportSettingsSchema = z.object({
   apiOnly: z.boolean().default(false),
   experimental: z.boolean().default(false),
   defaultFor: z.array(z.enum(outputTypes)).min(1).optional(),
-  label: z.string().min(1).optional(),
 });
 /** A generation row's settings as data.ts stores them: the flags may be omitted. */
 export type GenerationSupportSettings = z.input<typeof generationSupportSettingsSchema>;
@@ -120,8 +132,8 @@ export type BaseModelRow = {
   /** The picker entry that lists it. */
   surfaceId: number | null;
   /**
-   * The constants' ecosystem key, set only where it is not its surface's key: the generator's
-   * arms branch on it. Goes when they branch on surfaces (step 9 of the integration plan).
+   * Its ecosystem key from before the catalogue, set only where that is not its surface's key.
+   * Stored gate rules, presets and params still carry it, so it stays while they do.
    */
   legacyEcosystemKey?: string;
   /** Display text, for the descriptions in docs/basemodel-descriptions.md. */
@@ -139,11 +151,8 @@ export type LicenceRow = {
   name: string;
   url: string | null;
   notice: string | null;
-  poweredBy: string | null;
-  /** The exact string a licence obliges the product to show, where it obliges one. */
-  attribution: string | null;
   /** Terms a user accepts by using the model, shown where they pick it. */
-  usageTerms: (string | { text: string; href: string })[] | null;
+  usageTerms: LicenceTextPart[] | null;
   nonCommercial: boolean;
   /** Derivatives must carry the same licence, so the creator's `allowDifferentLicense` cannot apply. */
   requiresSameLicense: boolean;
@@ -344,20 +353,29 @@ export class CatalogueReader {
   }
 
   /**
-   * The fit row for this direction and type, else full on itself, else nothing. The add-on
-   * must take the type; the checkpoint must generate at all.
+   * The fit row for this direction and type, else full on itself, else nothing, whether or not
+   * either base model generates on Civitai.
+   */
+  fitLevel(addonId: number, checkpointId: number, type: ModelType): 'full' | 'partial' | null {
+    const row = this.t.fit.find(
+      (f) =>
+        f.fromBaseModelId === addonId && f.toBaseModelId === checkpointId && f.modelType === type
+    );
+    const level: Level = row?.level ?? (addonId === checkpointId ? 'full' : 'none');
+    return level === 'none' ? null : level;
+  }
+
+  /**
+   * `fitLevel` where generation can act on it: neither base model disabled, the add-on generating
+   * the type and the checkpoint generating at all. Fit rows outside that are kept for questions
+   * about off-site use.
    */
   addonLevel(addonId: number, checkpointId: number, type: ModelType): 'full' | 'partial' | null {
     const a = this.baseModel(addonId);
     const c = this.baseModel(checkpointId);
     if (a.disabled || c.disabled) return null;
     if (!this.supports(a, 'generation', type) || !this.hasSupport(c, 'generation')) return null;
-    const row = this.t.fit.find(
-      (f) => f.fromBaseModelId === a.id && f.toBaseModelId === c.id && f.modelType === type
-    );
-    const level: Level =
-      row?.level ?? (a.id === c.id && this.supports(c, 'generation', type) ? 'full' : 'none');
-    return level === 'none' ? null : level;
+    return this.fitLevel(a.id, c.id, type);
   }
 
   /** Scans every base model, and the generation form asks on every pass, so it is cached. */
@@ -477,28 +495,10 @@ export function supportProblems(t: Tables): string[] {
 }
 
 /**
- * Why `addonLevel` can never return this fit row's level, or null where it can: either base
- * model disabled, the source not generating add-ons of the row's type, or the target not
- * generating at all.
- */
-export function fitUnreadable(t: Tables, f: FitRow): string | null {
-  const from = t.baseModel.find((b) => b.id === f.fromBaseModelId);
-  const to = t.baseModel.find((b) => b.id === f.toBaseModelId);
-  if (!from || !to) return null;
-  if (from.disabled || to.disabled) return 'a base model is disabled';
-  const generation = (id: number) =>
-    t.baseModelSupport.find((r) => r.baseModelId === id && r.support === 'generation' && r.enabled);
-  if (!generation(from.id)?.modelTypes.includes(f.modelType))
-    return `${from.key} does not generate ${f.modelType}`;
-  if (!generation(to.id)) return `${to.key} does not generate`;
-  return null;
-}
-
-/**
  * What the database's keys and foreign keys would hold across tables: every id a row names
  * exists, and fit, sampling mode and surface rows are unique where their key says. Checked here
  * while the rows live in code. Also what no key can hold: a sampling mode's build has a band and takes
- * the base model's add-ons by a fit row, and every fit row can be read.
+ * the base model's add-ons by a fit row.
  */
 export function tableProblems(t: Tables): string[] {
   const problems: string[] = [];
@@ -523,8 +523,6 @@ export function tableProblems(t: Tables): string[] {
     const key = `${name(f.fromBaseModelId)} > ${name(f.toBaseModelId)} for ${f.modelType}`;
     if (fits.has(key)) problems.push(`two fit rows for ${key}`);
     fits.add(key);
-    const unread = fitUnreadable(t, f);
-    if (unread) problems.push(`the fit row ${key} is never read: ${unread}`);
   }
   const modes = new Set<string>();
   for (const m of t.baseModelSamplingMode) {

@@ -3328,6 +3328,8 @@ const REDIS_KEYS_UNPREFIXED = {
     SWITCH_FOLLOW: 'session:switch-follow',
   },
   BUZZ_EVENTS: 'buzz-events',
+  // `<prefix>:<userId>` — images reacted to in the signup burst window (new-account-guard.ts).
+  SIGNUP_REACTED_IMAGES: 'buzz-events:signup-reacted-images',
   GENERATION: {
     RESOURCE_DATA: 'packed:generation:resource-data-5',
     /** @deprecated Bare-token orchestrator bearers. Superseded by TOKENS_OWNED; drains by TTL (~1h). */
@@ -3490,6 +3492,8 @@ const REDIS_KEYS_UNPREFIXED = {
     ECOSYSTEM_SEO: 'packed:caches:ecosystem-seo',
     TEXT_SCAN_PROMPTS: 'packed:caches:text-scan-prompts',
     RESOURCE_LOAD_RESIDENCY: 'packed:caches:resource-load-residency',
+    // Keyed by ModelFile id, whose range overlaps version ids, so never reuse the version key above.
+    RESOURCE_LOAD_FILE_RESIDENCY: 'packed:caches:resource-load-file-residency',
     // Full resource-intent responses (degraded ones under a short TTL). The v1
     // segment pins the response shape; see resource-intent.service.ts for the
     // rest of the key (…:<sha256> of prompt|baseModel|browsingLevel|cap|specVersion).
@@ -3541,6 +3545,7 @@ const REDIS_KEYS_UNPREFIXED = {
     IS_THIS_AI_CHECK_REF: 'packed:caches:is-this-ai-check-ref',
     FILES_FOR_MODEL_VERSION: 'packed:caches:files-for-model-version-2',
     MULTIPLIERS_FOR_USER: 'packed:caches:multipliers-for-user',
+    REWARD_ACCOUNT: 'packed:caches:reward-account',
     TAG_IDS_FOR_IMAGES: 'packed:caches:tag-ids-for-images',
     PAID_ACCESS: 'packed:caches:paid-access',
     PAID_ACCESS_CAP_TIER: 'packed:caches:paid-access-cap-tier',

@@ -19,9 +19,9 @@ import {
 } from '~/components/Model/ModelVersions/model-version.utils';
 import { GenerateButton } from '~/components/RunStrategy/GenerateButton';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { isNonCommercialBaseModel } from '@civitai/shared/basemodel2';
 import {
   NOT_COMMERCIALLY_AVAILABLE_LABEL,
-  isNonCommercialBaseModel,
   notCommerciallyAvailableMessage,
 } from '~/server/common/constants';
 import { showSuccessNotification } from '~/utils/notifications';

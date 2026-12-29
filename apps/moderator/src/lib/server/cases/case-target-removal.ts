@@ -1,5 +1,8 @@
 import { sql } from 'kysely';
+import { caseDecisionLabel } from '@civitai/moderation';
 import { logToAxiom } from '../axiom';
+import { lockCase, removalStep } from './case-state';
+import { NOTHING_REMOVED } from './decision-rules';
 import { casesDb, type CasesDb } from './cases.db';
 import { lockRemovalClaim } from './case-decide';
 import { readEnteredTime } from './case-time';
@@ -169,6 +172,16 @@ export async function clearTargetRemoval(
     if (t.state !== 'Removed')
       throw new CaseTargetRefusedError(
         `This target is ${t.state}; only Removed can be cleared.`,
+        409
+      );
+    const state = await lockCase(tx, publicRef);
+    const removal = removalStep(state);
+    if (removal) throw new CaseTargetRefusedError(`Undo the step "${removal.label}" first.`, 409);
+    if (state.def && state.decision && !NOTHING_REMOVED.has(state.decision))
+      throw new CaseTargetRefusedError(
+        `The Decision is ${caseDecisionLabel(
+          state.decision
+        )}. Reopen the case, or undo the step that made the Decision, first.`,
         409
       );
     const updated = await tx

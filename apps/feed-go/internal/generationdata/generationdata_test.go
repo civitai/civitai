@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -182,12 +183,19 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 		`{"external": {"source": {}}}`:                  ReasonExternal,
 		`{"extra": {"sourceImageIds": [1]}}`:            ReasonSourceImages,
 		`{"extra": {"sourceImageIds": "x"}}`:            ReasonSourceImages,
-		`{"civitaiResources": [{"modelVersionId": 1}]}`: ReasonOnSite,
-		`{"civitaiResources": [{"modelVersionId": 1}], "Model": "urn:air:sdxl:checkpoint:1"}`: ReasonOnSite,
 	} {
 		_, err := readMeta(&fields{meta: []byte(meta)}, false, false)
 		if got := fallback.Reason(err); got != reason {
 			t.Errorf("%s: %q (%v), want %q", meta, got, err, reason)
+		}
+	}
+	// On site: read, and marked so (Serve decides the hand-back, Deps.OnSite).
+	for _, meta := range []string{
+		`{"civitaiResources": [{"modelVersionId": 1}]}`,
+		`{"civitaiResources": [{"modelVersionId": 1}], "Model": "urn:air:sdxl:checkpoint:1"}`,
+	} {
+		if m, err := readMeta(&fields{meta: []byte(meta)}, false, false); err != nil || !m.set || !m.onSite {
+			t.Errorf("%s: %+v, %v; want an on-site meta", meta, m, err)
 		}
 	}
 	// Not on site: a Version key, or a Model that is not an AIR.
@@ -195,8 +203,8 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 		`{"civitaiResources": [{"modelVersionId": 1}], "Version": "v1"}`,
 		`{"civitaiResources": [{"modelVersionId": 1}], "Model": "sdxl"}`,
 	} {
-		if _, err := readMeta(&fields{meta: []byte(meta)}, false, false); err != nil {
-			t.Errorf("%s: %v, want served", meta, err)
+		if m, err := readMeta(&fields{meta: []byte(meta)}, false, false); err != nil || m.onSite {
+			t.Errorf("%s: %+v, %v; want served, not on site", meta, m, err)
 		}
 	}
 	for _, f := range []*fields{
@@ -225,9 +233,8 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 func TestReadMetaOnSiteSong(t *testing.T) {
 	for _, ecosystem := range []string{"Ace", "MiniMaxMusic3", "YuE2", "Sonilo", "SeedAudio"} {
 		meta := `{"seed": 1, "prompt": "a song", "workflow": "txt2music", "ecosystem": "` + ecosystem + `"}`
-		_, err := readMeta(&fields{meta: []byte(meta)}, false, false)
-		if got := fallback.Reason(err); got != ReasonOnSite {
-			t.Errorf("%s: %q (%v), want %q", meta, got, err, ReasonOnSite)
+		if m, err := readMeta(&fields{meta: []byte(meta)}, false, false); err != nil || !m.onSite {
+			t.Errorf("%s: %+v, %v; want on site", meta, m, err)
 		}
 	}
 	for _, meta := range []string{
@@ -238,8 +245,8 @@ func TestReadMetaOnSiteSong(t *testing.T) {
 		`{"prompt": "a song", "workflow": "txt2music", "ecosystem": "SeedAudio", "Version": "v1"}`,
 		`{"prompt": "a song", "workflow": "txt2music", "ecosystem": "SeedAudio", "Model": "sdxl"}`,
 	} {
-		if _, err := readMeta(&fields{meta: []byte(meta)}, false, false); err != nil {
-			t.Errorf("%s: %v, want served", meta, err)
+		if m, err := readMeta(&fields{meta: []byte(meta)}, false, false); err != nil || m.onSite {
+			t.Errorf("%s: %+v, %v; want served, not on site", meta, m, err)
 		}
 	}
 }
@@ -251,9 +258,8 @@ func TestReadMetaOnSiteSourceWorkflow(t *testing.T) {
 		"img2img:preprocess", "img2img:remove-background",
 	} {
 		meta := `{"seed": 1, "workflow": "` + workflow + `"}`
-		_, err := readMeta(&fields{meta: []byte(meta)}, false, false)
-		if got := fallback.Reason(err); got != ReasonOnSite {
-			t.Errorf("%s: %q (%v), want %q", meta, got, err, ReasonOnSite)
+		if m, err := readMeta(&fields{meta: []byte(meta)}, false, false); err != nil || !m.onSite {
+			t.Errorf("%s: %+v, %v; want on site", meta, m, err)
 		}
 	}
 	for _, meta := range []string{
@@ -261,8 +267,8 @@ func TestReadMetaOnSiteSourceWorkflow(t *testing.T) {
 		`{"seed": 1, "workflow": "vid2vid:upscale", "Model": "sdxl_base"}`,
 		`{"seed": 1, "workflow": "txt2vid"}`,
 	} {
-		if _, err := readMeta(&fields{meta: []byte(meta)}, false, false); err != nil {
-			t.Errorf("%s: %v, want served", meta, err)
+		if m, err := readMeta(&fields{meta: []byte(meta)}, false, false); err != nil || m.onSite {
+			t.Errorf("%s: %+v, %v; want served, not on site", meta, m, err)
 		}
 	}
 }
@@ -859,6 +865,195 @@ func TestServeComfySurrogates(t *testing.T) {
 		}
 		if c.want != "" && !strings.Contains(plain(t, v), c.want) {
 			t.Errorf("%s: %s, want it to hold %s", c.name, plain(t, v), c.want)
+		}
+	}
+}
+
+// ---- on-site generations (Deps.OnSite, FEED_GO_GENERATION_DATA_ON_SITE) -----------------------------
+
+// onSiteMeta is an on-site generation's meta (isImageMetaOnSite: civitaiResources, no Version, no Model).
+const onSiteMeta = `{"prompt": "on site", "steps": 20, "civitaiResources": [{"modelVersionId": 61001}]}`
+
+// onSiteObserved records Deps.ObserveOnSite as "switch:outcome".
+func onSiteObserved(d *Deps) *[]string {
+	var got []string
+	d.ObserveOnSite = func(s, o string) { got = append(got, s+":"+o) }
+	return &got
+}
+
+// Off (the default), an on-site meta is handed back as before, after the fields statement and with no
+// faces read, and counted under the switch off with what it would have come to on.
+func TestServeOnSiteOff(t *testing.T) {
+	e := newEnv()
+	e.fields[2] = onSiteMeta
+	d := e.deps()
+	got := onSiteObserved(d)
+	_, err := Serve(context.Background(), d, e.req)
+	if fallback.Reason(err) != ReasonOnSite {
+		t.Fatalf("%v, want %s", err, ReasonOnSite)
+	}
+	if e.sent(`"Image"."hideMeta"`) != 1 || e.sent(`from "Model"`) != 0 {
+		t.Errorf("fields statements %d, faces reads %d; want 1 and 0", e.sent(`"Image"."hideMeta"`), e.sent(`from "Model"`))
+	}
+	if !reflect.DeepEqual(*got, []string{"off:served"}) {
+		t.Errorf("observed %v, want [off:served]", *got)
+	}
+}
+
+// On, an on-site meta is answered as an off-site one is, with `onSite: true` and displayKeys left out
+// (undefined, not null), after the faces statement; counted under the switch on as served.
+func TestServeOnSiteOn(t *testing.T) {
+	e := newEnv()
+	e.fields[2] = onSiteMeta
+	e.faces = [][]any{{int32(51001), "Glow", "LORA", false, int32(1), "Glow .com", nil, nil}}
+	d := e.deps()
+	d.OnSite = true
+	got := onSiteObserved(d)
+	v, err := Serve(context.Background(), d, e.req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"type":"image","onSite":true,"process":"txt2img","meta":{"prompt":"on site","steps":20,"civitaiResources":[{"modelVersionId":61001}]},"resources":[{"imageId":5310001,"modelVersionId":61001,"strength":0.8,"modelId":51001,"modelName":"Glow .com","modelType":"LORA","versionId":61001,"versionName":"v1","baseModel":"SDXL 1.0"}],"tools":[],"techniques":[],"canRemix":true,"remixOfIds":[]}`
+	if p := plain(t, v); p != want {
+		t.Errorf("answer:\n got %s\nwant %s", p, want)
+	}
+	dk, ok := v.Get("displayKeys")
+	if _, undef := dk.(superjson.Undefined); !ok || !undef {
+		t.Errorf("displayKeys %#v (present %v), want undefined", dk, ok)
+	}
+	if e.sent(`from "Model"`) != 1 {
+		t.Errorf("faces reads %d, want 1", e.sent(`from "Model"`))
+	}
+	if !reflect.DeepEqual(*got, []string{"on:served"}) {
+		t.Errorf("observed %v, want [on:served]", *got)
+	}
+	// An off-site meta is never counted, whatever the switch; its onSite stays false.
+	for _, on := range []bool{false, true} {
+		e := newEnv()
+		d := e.deps()
+		d.OnSite = on
+		got := onSiteObserved(d)
+		v, err := Serve(context.Background(), d, e.req)
+		if err != nil || len(*got) != 0 || !strings.Contains(plain(t, v), `"onSite":false`) {
+			t.Errorf("off-site, switch %v: %v, observed %v, %v; want served, onSite false, nothing observed", on, err, *got, v)
+		}
+	}
+}
+
+// The checks after the on-site one still hand back with the switch on, and the shadow (off) names the
+// same outcome without a read of its own: a key the process rule reads that is not ASCII
+// (ReasonMetaValue), a value superjson writes otherwise (ReasonValue), the viewer's level unread where
+// a face is needed (the route's reason), a notFound marker (served, the level not asked). Off, nothing
+// past the fields statement is read: no faces, no lookup.
+func TestServeOnSiteLaterReasons(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		mutate  func(*env)
+		outcome string
+	}{
+		{"served", func(*env) {}, OnSiteServed},
+		{"a non-ASCII key", func(e *env) {
+			e.fields[2] = `{"prompt": "p", "civitaiResources": [{"modelVersionId": 1}], "clé": 1}`
+		}, ReasonMetaValue},
+		{"a replacement character", func(e *env) {
+			e.fields[2] = `{"prompt": "a \ufffd", "civitaiResources": [{"modelVersionId": 1}]}`
+		}, ReasonValue},
+		{"the level unread", func(e *env) {
+			e.req.ShowSfwFace = func() (bool, error) { return false, fallback.New("level") }
+		}, "level"},
+		{"a notFound marker, the level unread", func(e *env) {
+			e.entry = jspack.O("imageId", float64(image), "notFound", true, "cachedAt", 1.0)
+			e.req.ShowSfwFace = func() (bool, error) { return false, fallback.New("level") }
+		}, OnSiteServed},
+	} {
+		for _, on := range []bool{false, true} {
+			e := newEnv()
+			e.fields[2] = onSiteMeta
+			c.mutate(e)
+			d := e.deps()
+			d.OnSite = on
+			l := &lookup{ok: true}
+			d.Resources = l
+			got := onSiteObserved(d)
+			_, err := Serve(context.Background(), d, e.req)
+			sw, want := OnSiteSwitchOn, OnSiteOutcome(nil)
+			if c.outcome != OnSiteServed {
+				want = c.outcome
+			}
+			if !on {
+				sw = OnSiteSwitchOff
+				want = ReasonOnSite
+			}
+			if r := fallback.Reason(err); r != want && (!on || want != OnSiteServed || err != nil) {
+				t.Errorf("%s, on %v: %q (%v), want %q", c.name, on, r, err, want)
+			}
+			if !reflect.DeepEqual(*got, []string{sw + ":" + c.outcome}) {
+				t.Errorf("%s, on %v: observed %v, want [%s:%s]", c.name, on, *got, sw, c.outcome)
+			}
+			if len(l.calls) != 0 {
+				t.Errorf("%s, on %v: lookups %v, want none (the entry is cached)", c.name, on, l.calls)
+			}
+			if !on && e.sent(`from "Model"`) != 0 {
+				t.Errorf("%s, off: %d faces reads, want none", c.name, e.sent(`from "Model"`))
+			}
+		}
+	}
+}
+
+// A resources miss Deps.Resources would look up: off, the shadow makes no lookup and counts it
+// lookup-unread; on, the lookup is made and its outcome counted (refused: ReasonResourcesMiss; rows:
+// served).
+func TestServeOnSiteLookup(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		on      bool
+		l       *lookup
+		reason  string
+		calls   []bool
+		outcome string
+	}{
+		{"off", false, &lookup{ok: true}, ReasonOnSite, nil, "off:" + OnSiteLookupUnread},
+		{"on, refused", true, &lookup{}, ReasonResourcesMiss, []bool{true}, "on:" + ReasonResourcesMiss},
+		{"on, failed", true, &lookup{ok: true, err: errors.New("replica down")}, ReasonResourcesLookupFailed, []bool{true}, "on:" + ReasonResourcesLookupFailed},
+		{"on, no rows", true, &lookup{ok: true}, "", []bool{true}, "on:" + OnSiteServed},
+	} {
+		e := newEnv()
+		e.entry = nil
+		e.fields[2] = onSiteMeta
+		d := e.deps()
+		d.OnSite = c.on
+		d.Resources = c.l
+		got := onSiteObserved(d)
+		_, err := Serve(context.Background(), d, e.req)
+		if r := fallback.Reason(err); r != c.reason || (c.reason == "" && err != nil) {
+			t.Errorf("%s: %q (%v), want %q", c.name, r, err, c.reason)
+		}
+		if !reflect.DeepEqual(c.l.calls, c.calls) || !reflect.DeepEqual(*got, []string{c.outcome}) {
+			t.Errorf("%s: lookups %v, observed %v; want %v and [%s]", c.name, c.l.calls, *got, c.calls, c.outcome)
+		}
+	}
+	// On, a failed faces statement is an error (Node's 500), counted as such.
+	e := newEnv()
+	e.fields[2] = onSiteMeta
+	d := e.deps()
+	d.OnSite = true
+	d.Replica = &testkit.DB{Routes: append(slices.Clone(e.db.Routes[:2]), testkit.Route{Match: `from "Model"`,
+		Rows: func([]any) (*testkit.Rows, error) { return nil, errors.New("replica down") }})}
+	got := onSiteObserved(d)
+	if _, err := Serve(context.Background(), d, e.req); err == nil || fallback.Reason(err) != "" ||
+		!reflect.DeepEqual(*got, []string{"on:" + OnSiteError}) {
+		t.Errorf("a failed faces statement: %v, observed %v; want an error and [on:error]", err, *got)
+	}
+}
+
+func TestOnSiteOutcome(t *testing.T) {
+	for err, want := range map[error]string{
+		nil:                            OnSiteServed,
+		fallback.New(ReasonMetaValue):  ReasonMetaValue,
+		errors.New("statement failed"): OnSiteError,
+	} {
+		if got := OnSiteOutcome(err); got != want {
+			t.Errorf("OnSiteOutcome(%v) = %q, want %q", err, got, want)
 		}
 	}
 }

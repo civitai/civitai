@@ -11,9 +11,8 @@ import { useIsMobile } from '~/hooks/useIsMobile';
 import { useFiltersContext } from '~/providers/FiltersProvider';
 import { getDisplayName } from '~/utils/string-helpers';
 import classes from './AuctionFiltersDropdown.module.scss';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 
-export const AuctionFiltersDropdown = ({ baseModels }: { baseModels: BaseModel[] }) => {
+export const AuctionFiltersDropdown = ({ baseModels }: { baseModels: string[] }) => {
   const mobile = useIsMobile();
 
   const { filters: committedFilters, setFilters } = useFiltersContext((state) => ({
@@ -62,7 +61,7 @@ export const AuctionFiltersDropdown = ({ baseModels }: { baseModels: BaseModel[]
         <Divider label="Base model" classNames={{ label: 'font-bold text-sm' }} mb="sm" />
         <Chip.Group
           value={(mergedFilters.baseModels as string[]) ?? []}
-          onChange={(baseModels) => patchPending({ baseModels: baseModels as BaseModel[] })}
+          onChange={(baseModels) => patchPending({ baseModels })}
           multiple
         >
           <Group gap={8} my={4}>

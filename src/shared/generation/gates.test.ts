@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { getSurfaceGeneratingBaseModels, getSurfaces } from '@civitai/shared/basemodel2';
-import { ecosystemByKey } from '~/shared/constants/basemodel.constants';
 import type { GateRule } from './gates';
 import {
   applicableRulesFor,
@@ -11,10 +10,9 @@ import {
   legacyEcosystemsOf,
   mergeGateStates,
   rulesToStates,
+  targetBaseModels,
   unselectableVersionIds,
-  UNGATEABLE_BASE_MODELS,
 } from './gates';
-import { FEW_STEP_BUILDS } from '~/shared/form-graph/generation/few-step-builds';
 
 const rule = (overrides: Partial<GateRule>): GateRule => ({
   id: 'r1',
@@ -121,9 +119,10 @@ describe('base model targets', () => {
   it("carry each base model's ecosystem key for a release without base model targets", () => {
     expect(legacyEcosystemsOf(['SDXL Lightning', 'SDXL 1.0'])).toEqual(['SDXL']);
     expect(legacyEcosystemsOf(['Flux.2 Klein 9B'])).toEqual(['Flux2Klein_9B']);
+    // A rule holding only that key, as an older release saves it, reads back to the base model.
     const unmapped = getSurfaces()
       .flatMap((s) => getSurfaceGeneratingBaseModels(s.key))
-      .filter((b) => !legacyEcosystemsOf([b]).some((key) => ecosystemByKey.has(key)));
+      .filter((b) => !targetBaseModels({ ecosystems: legacyEcosystemsOf([b]) }).includes(b));
     expect(unmapped).toEqual([]);
   });
 
@@ -253,13 +252,5 @@ describe('disabledSelectionGates', () => {
     );
 
     expect(gates).toEqual([{ subject: 'baseModel', state: 'disabled', message: undefined }]);
-  });
-});
-
-describe('UNGATEABLE_BASE_MODELS', () => {
-  // A stale name would leave a build listed as a target that no submit selects.
-  it('names only few-step builds', () => {
-    const builds = new Set(FEW_STEP_BUILDS.map((b) => b.name));
-    expect([...UNGATEABLE_BASE_MODELS].filter((b) => !builds.has(b))).toEqual([]);
   });
 });

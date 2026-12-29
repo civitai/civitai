@@ -7,6 +7,7 @@ import { useBenignPhrases } from '~/hooks/useBenignPhrases';
 import { useCheckProfanity } from '~/hooks/useCheckProfanity';
 import { useDomainColor } from '~/hooks/useDomainColor';
 import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsProvider';
+import { wantsBenignPhrases } from '~/shared/utils/benign-phrases';
 
 /**
  * Why a search text that did not come through the search bar (a link, a bookmark, a redirect) must
@@ -20,7 +21,8 @@ export function useSearchRefusal(
   index: string | undefined,
   via: 'semantic' | 'siteSearch'
 ): { refusal?: SearchRefusal } {
-  const benignPhrases = useBenignPhrases();
+  // No text, nothing to judge: a feed without a search query does not need the lists.
+  const benignPhrases = useBenignPhrases({ enabled: wantsBenignPhrases({ text }) });
   const browsingSettingsAddons = useBrowsingSettingsAddons();
   const domainColor = useDomainColor();
   const { trackAction } = useTrackEvent();

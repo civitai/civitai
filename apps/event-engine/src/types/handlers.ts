@@ -41,8 +41,8 @@ export interface HandlerContext<T = any> extends DatabaseProxies {
   actions: HandlerActions
   /**
    * Hands rows a handler has ALREADY written to the primary metric events table to the secondary
-   * tee. Present only when METRICS_TEE_HANDLER_INSERTS is on and the tee is enabled; absent
-   * otherwise, so a handler that sees it undefined must keep its original write path. Never
+   * tee. Present when METRICS_TEE_HANDLER_INSERTS is on and the tee is enabled, or whenever the
+   * primary swap is on; absent otherwise, so a handler that sees it undefined must keep its original write path. Never
    * throws. Pass the exact row objects written to the primary, so both sides carry the same keys.
    */
   teeMetricRows?: (rows: MetricEventRow[]) => void
