@@ -4,6 +4,7 @@ import { logAxiomError } from '../axiom';
 import { getSysRedis } from '../redis';
 import { exportState, exportUnsent } from './backlog-import';
 import { decisionAtSql, lateInfoSql, partyNotifiedSql } from './case-decide';
+import { infoAlertUnsentSql } from './info-alert';
 import { pauseSends } from './brake';
 import { acquireRunLock, releaseRunLock, renewRunLock, runLockKey } from './run-lock';
 import { casesDb, noticesOfBatch, type CasesDb } from './cases.db';
@@ -76,9 +77,8 @@ export async function listFiledCases({
       'c.decision',
       decisionAtSql(sql.ref('c.id')).as('decidedAt'),
       partyNotifiedSql(sql.ref('c.id')).as('partyNotified'),
-      sql<boolean>`${lateInfoSql(sql.ref('c.id'), sql.ref('c.decision'))} IS NOT NULL`.as(
-        'lateInfo'
-      ),
+      sql<boolean>`${lateInfoSql(sql.ref('c.id'))} IS NOT NULL`.as('lateInfo'),
+      infoAlertUnsentSql(sql.ref('c.id')).as('infoAlertUnsent'),
       sql<
         string | null
       >`(SELECT n.status FROM case_notice n WHERE n.case_id = c.id ORDER BY n.id DESC LIMIT 1)`.as(

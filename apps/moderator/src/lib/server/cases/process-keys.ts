@@ -1,7 +1,7 @@
 export const DMCA_NOTICE = 'dmca-notice';
 export const INTIMATE_IMAGE_REMOVAL = 'intimate-image-removal';
 export const LIKENESS_CLAIM = 'likeness-claim';
-const DMCA_COUNTER_NOTICE = 'dmca-counter-notice';
+export const DMCA_COUNTER_NOTICE = 'dmca-counter-notice';
 /** Imported DMCA cases carry this key; filed ones carry the form's key. */
 const DMCA_IMPORTED = 'dmca';
 

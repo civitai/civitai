@@ -194,6 +194,8 @@ export async function casePartyAction(input: CasePartyActionInput, deps: CasePar
           action: action.id,
           submissionId: input.submissionId,
           values: input.values,
+          // The case tick owes an email about this entry, even if someone reads it first.
+          alertOwed: true,
         }),
       })
       .execute();

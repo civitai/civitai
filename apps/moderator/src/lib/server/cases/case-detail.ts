@@ -89,7 +89,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
       'c.handled_by_id',
       'c.decision',
       decisionAtSql(sql.ref('c.id')).as('decision_at'),
-      lateInfoSql(sql.ref('c.id'), sql.ref('c.decision')).as('late_info'),
+      lateInfoSql(sql.ref('c.id')).as('late_info'),
       sql<
         string | null
       >`(SELECT r.public_ref FROM case_record r WHERE r.id = c.related_case_id)`.as('related_ref'),
