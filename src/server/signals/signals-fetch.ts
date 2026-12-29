@@ -4,8 +4,8 @@ import { withFetchTimeout } from '~/server/utils/fetch-timeout';
 
 const serviceToken = () => {
   const {
-    SIGNALS_CLIENT_ID: clientId,
-    SIGNALS_CLIENT_SECRET: clientSecret,
+    ORCHESTRATOR_CLIENT_ID: clientId,
+    ORCHESTRATOR_CLIENT_SECRET: clientSecret,
     SIGNALS_RESOURCE: resource,
   } = env;
   return clientId && clientSecret && resource
@@ -16,8 +16,9 @@ const serviceToken = () => {
 export const isSignalsClientConfigured = () => !!serviceToken();
 
 /**
- * `fetch` for the signals HTTP API. Sends the site's hub service token when the signals client is
- * configured (see docs/auth/service-clients.md); without one the request goes out as it came.
+ * `fetch` for the signals HTTP API. Sends the site's hub service token when `SIGNALS_RESOURCE` and the
+ * site's service client are set (see docs/auth/service-clients.md); otherwise the request goes out
+ * as it came.
  */
 export function signalsFetch(
   input: string,

@@ -28,8 +28,8 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', network);
   setEnv({
     SIGNALS_ENDPOINT: SIGNALS,
-    SIGNALS_CLIENT_ID: 'site',
-    SIGNALS_CLIENT_SECRET: 'secret',
+    ORCHESTRATOR_CLIENT_ID: 'site',
+    ORCHESTRATOR_CLIENT_SECRET: 'secret',
     SIGNALS_RESOURCE: 'https://signals.resource.test',
   });
   vi.resetModules();
@@ -61,8 +61,8 @@ describe('workflow callbacks to signals', () => {
     expect(await getWorkflowCallbacks(7)).toEqual([{ url: PLAIN, type: ['step:*'] }]);
   });
 
-  it('uses the plain url and asks nobody when the site has no signals client', async () => {
-    setEnv({ SIGNALS_CLIENT_ID: undefined });
+  it('uses the plain url and asks nobody when no signals resource is set', async () => {
+    setEnv({ SIGNALS_RESOURCE: undefined });
 
     expect(await getWorkflowCallbacks(7)).toEqual([{ url: PLAIN, type: ['step:*'] }]);
     expect(network).not.toHaveBeenCalled();

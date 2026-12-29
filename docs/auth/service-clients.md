@@ -40,7 +40,7 @@ otherwise. Make those calls with `internalOrchestratorClient` (the wrappers take
 `systemOrchestratorFetch` for a raw request; both invalidate the token on a 401.
 
 The signals API is another: `signalsFetch` (`src/server/signals/signals-fetch.ts`) sends a hub token for
-`SIGNALS_RESOURCE` when it, `SIGNALS_CLIENT_ID` and `SIGNALS_CLIENT_SECRET` are set, and no token otherwise.
+`SIGNALS_RESOURCE` with that same client when the resource is set, and no token otherwise.
 Make every request to `SIGNALS_ENDPOINT` with it. A url handed to another service to call back on, such as a
 workflow callback, is one signals signed for that user and signal type (`orchestrator.utils.ts`).
 
