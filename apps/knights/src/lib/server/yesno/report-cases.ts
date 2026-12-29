@@ -24,7 +24,7 @@ import { isRank } from '../ranks';
 import { closeYesNoItem } from './close';
 import { playableItems } from './items';
 import { axisKey, CONTENT_CHECK_AXIS } from './keys';
-import { isMinorReason, reviewIdOf } from './rating-report';
+import { isMinorReason, referenceClosing, reviewIdOf } from './rating-report';
 
 /** How long each rank has to answer a content check before the moderators take the case. */
 export const REVIEW_STAGE_HOURS = 24;
@@ -144,13 +144,13 @@ export async function advanceReportCases(
 async function closeReference(trx: Transaction<DB>, itemId: number, now: Date) {
   const locked = await trx
     .selectFrom('KnightsQueueItem')
-    .select('status')
+    .select(['status', 'meta'])
     .where('id', '=', itemId)
     .forUpdate()
     .executeTakeFirst();
   if (locked?.status !== 'Open') return null;
   await lockItemVoters(trx, itemId);
-  return closeYesNoItem(trx, itemId, { kind: 'consensus', value: 'no', by: null }, now);
+  return closeYesNoItem(trx, itemId, referenceClosing(locked.meta, null), now);
 }
 
 async function advanceCase(

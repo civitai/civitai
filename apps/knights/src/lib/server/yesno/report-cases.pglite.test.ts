@@ -205,6 +205,32 @@ describe('what the answers do', () => {
     expect(Object.values(await verdicts(id))).toEqual(Array(3).fill('failed'));
   });
 
+  it.each(['RealisticMinors', 'DepictsRealPerson'] as const)(
+    'grades nobody on a reference image asked about %s, answered or run out of time',
+    async (reason) => {
+      const ask = async () => {
+        await report(REPORTER, reason);
+        await report(3, reason);
+        return referenceId();
+      };
+      const answered = await ask();
+      for (const user of TEMPLARS.slice(0, 3)) await answer(user, answered, 'yes');
+      expect((await item(answered)).status).not.toBe('Open');
+      expect(Object.values(await verdicts(answered))).toEqual(Array(3).fill('inconclusive'));
+
+      await pg.exec(
+        `TRUNCATE "KnightsVote","KnightsQuestionReport","KnightsQueueItem" RESTART IDENTITY CASCADE`
+      );
+      await seedGradedVotes(pg, TEMPLARS[0], { correct: 1, at: '2026-12-20 00:00:00' });
+      itemId = await enqueueItem(db, { questionKey: RATING, imageId: IMAGE, source: 'test' }, NOW);
+      const lapsed = await ask();
+      await answer(TEMPLARS[0], lapsed, 'no');
+      await tick(hours(24));
+      expect((await item(lapsed)).status).not.toBe('Open');
+      expect(await verdicts(lapsed)).toEqual({ [TEMPLARS[0]]: 'inconclusive' });
+    }
+  );
+
   it('puts the image back in rating on a "no": reporters set aside, ratings kept, time given back', async () => {
     await rate(RATER);
     const before = await item(itemId);

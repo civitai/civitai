@@ -22,6 +22,7 @@ import { votesNeededAt } from '../queue/stage-rules';
 import { insertReportRow, lockPlayerVoting } from '../queue/vote-record';
 import type { Rank } from '../ranks';
 import { axisKey, CONTENT_CHECK_AXIS, YESNO_AUDIENCE } from './keys';
+import type { Closing } from './close';
 import { votesNotCounted } from './report';
 
 export type RatingReportSettings = { dailyCap: number; threshold: number };
@@ -53,6 +54,17 @@ export const judgesReports = (rank: string) => stagesWorkedBy(rank).includes('Te
 export function reportedItemOf(meta: unknown): number | null {
   const itemId = (meta as { reportOf?: unknown } | null)?.reportOf;
   return typeof itemId === 'number' ? itemId : null;
+}
+
+/** Allowed images can truly show these, so a reference image has no known answer to them. */
+const NO_KNOWN_ANSWER: readonly BlockReason[] = ['RealisticMinors', 'DepictsRealPerson'];
+
+/** How a reference image closes, whatever the players answered: against "no", or with nobody graded. */
+export function referenceClosing(meta: unknown, by: number | null): Closing {
+  const reason = (meta as { reason?: BlockReason } | null)?.reason;
+  return reason && NO_KNOWN_ANSWER.includes(reason)
+    ? { kind: 'none', reason: 'no-consensus' }
+    : { kind: 'consensus', value: 'no', by };
 }
 
 /** Leaves out images the player reported themselves. Expects `KnightsQueueItem as i`. */

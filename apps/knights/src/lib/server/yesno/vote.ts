@@ -29,7 +29,7 @@ import { tagIdOf } from './tag-review';
 import { playableItems } from './items';
 import { YESNO_ANSWERS } from './keys';
 import { closeYesNoItem } from './close';
-import { notReporterOf, reportedItemOf } from './rating-report';
+import { notReporterOf, referenceClosing, reportedItemOf } from './rating-report';
 
 export type YesNoVoteResult =
   | { status: 'rejected'; reason: RejectReason }
@@ -179,9 +179,8 @@ export async function castYesNoVote(
       const settled = await closeYesNoItem(
         trx,
         item.id,
-        // The answer to a reference image is known: no, whatever the players agreed on.
         reference
-          ? { kind: 'consensus', value: 'no', by: input.userId }
+          ? referenceClosing(item.meta, input.userId)
           : decision.kind === 'consensus'
           ? { kind: 'consensus', value: decision.value, by: input.userId }
           : { kind: 'none', reason: 'no-consensus' },
