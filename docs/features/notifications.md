@@ -170,10 +170,13 @@ column or a `pushEnabled` column on `UserNotificationSettings`; the opt-out tabl
 
 ## Email
 
-Only types whose processor sets `defaultEmail` send email (today: the `service-deal-*` Creator
+Per-notification email is sent only for types whose processor sets `defaultEmail` (today: the `service-deal-*` Creator
 Services notifications, and the app-review outcomes `app-block-approved`, `app-block-rejected`,
 `app-listing-rejected`, `app-listing-reset-to-pending`, `app-access-request-approved` and
 `app-access-request-declined`), and for those email is ON unless the user opts out.
+`membership-tip` also has an Email checkbox, but its email is not per notification: the
+`membership-week1-nudge` job sends it (template `membershipWeek1`), and turning the type or its
+email off stops it.
 `UserEmailNotificationOptOut` holds the opt-outs: **a row means email OFF**. A toggleable type shows
 an Email checkbox beside its on-site control, unavailable while the type itself is Off. A type with
 `toggleable: false` has no on-site control, so it is listed under "App review emails" as an
@@ -188,7 +191,10 @@ email-only checkbox (`systemEmailNotificationTypes`); its on-site notice is alwa
   Redis is down) and sends with a one-click `List-Unsubscribe` link
   (`/api/notifications/email-unsubscribe`; GET only shows a confirm button).
 - **Off until switched on:** the `KeyValue` row `notification-email-enabled` must hold JSON `true`.
-  Delete it (or set `false`) to stop all notification email within a minute, no deploy needed.
+  Delete it (or set `false`) to stop all per-notification email within a minute, no deploy needed.
+  It does not stop the membership-tips email; turning the Flipt flag `exp-membership-week1-nudge` off
+  stops that at the next daily run. The job also refuses to run while `membership-tips` is off, because
+  that flag shows the setting members opt out with.
 
 ### Weekly missed-notification digest
 

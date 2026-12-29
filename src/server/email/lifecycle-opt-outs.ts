@@ -10,6 +10,7 @@ import { MISSED_DIGEST_EMAIL_TYPE } from '~/server/notifications/missed-digest.c
  */
 export const LIFECYCLE_EMAIL_OPT_OUTS: Readonly<Record<string, string>> = {
   [MISSED_DIGEST_EMAIL_TYPE]: DIGEST_EMAIL_TEMPLATE,
+  'membership-tip': 'membershipWeek1',
 };
 
 export const lifecycleTemplateForOptOut = (type: string): string | undefined =>

@@ -4528,6 +4528,35 @@ export type MembershipGift = {
   createdAt: Generated<Timestamp>;
   updatedAt: Timestamp;
 };
+export type MembershipWeek1Enrollment = {
+  userId: number;
+  /**
+   * 'new' (no earlier membership found) | 'idle' (renewed, returned or changed plan; spent Buzz the
+   * month before, inactive days 0-2)
+   */
+  segment: string;
+  variant: string;
+  /**
+   * `currentPeriodStart` of the membership period that enrolled them.
+   */
+  grantAt: Timestamp;
+  /**
+   * Bit n is set when the member was active on day n (0-6) after `grantAt`.
+   */
+  activeDays: Generated<number>;
+  /**
+   * Activity up to here is in `activeDays`; stops at `grantAt` + 7 days.
+   */
+  activityReadThrough: Timestamp;
+  day1NoticeAt: Timestamp | null;
+  day3NoticeAt: Timestamp | null;
+  day5NoticeAt: Timestamp | null;
+  /**
+   * Set before the send, so a crash loses the email instead of repeating it.
+   */
+  emailAt: Timestamp | null;
+  createdAt: Generated<Timestamp>;
+};
 export type ModActivity = {
   id: Generated<number>;
   userId: number | null;
@@ -7836,6 +7865,7 @@ export type DB = {
   LicensingRoot: LicensingRoot;
   Link: Link;
   MembershipGift: MembershipGift;
+  MembershipWeek1Enrollment: MembershipWeek1Enrollment;
   ModActivity: ModActivity;
   Model: Model;
   Model3D: Model3D;

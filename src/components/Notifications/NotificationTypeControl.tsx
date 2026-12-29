@@ -5,7 +5,7 @@ import {
   useToggleNotificationSetting,
   useTogglePushSetting,
 } from '~/components/Notifications/useNotificationSettings';
-import { isEmailNotificationType } from '~/server/notifications/utils.notifications';
+import { isEmailOptOutType } from '~/server/notifications/utils.notifications';
 
 type ControlValue = 'off' | 'on' | 'push';
 
@@ -32,7 +32,7 @@ export function NotificationTypeControl({
   pushAvailable: boolean;
   disabled?: boolean;
 }) {
-  const emailable = isEmailNotificationType(type);
+  const emailable = isEmailOptOutType(type);
   const channels = (
     <ChannelControl
       type={type}
