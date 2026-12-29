@@ -17,7 +17,7 @@ import React, { forwardRef, useMemo, useState } from 'react';
 import { dismissAnnouncements } from '~/components/Announcements/announcements.utils';
 import type { AnnouncementSource } from '~/components/Announcements/AnnouncementsPanel';
 import { AnnouncementsPanel } from '~/components/Announcements/AnnouncementsPanel';
-import { dismissCreatorAnnouncements } from '~/components/Announcements/creator-announcement-dismissals';
+import { markCreatorAnnouncementsRead } from '~/components/Announcements/creator-announcement-dismissals';
 import {
   useCreatorAnnouncementsFeature,
   useQueryFollowedAnnouncements,
@@ -99,7 +99,7 @@ export const NotificationsComposed = forwardRef<HTMLDivElement, { onClose?: () =
             platformIds: announcements.map((x) => x.id),
             creatorIds: followedAnnouncements.map((x) => x.id),
           },
-          { platform: dismissAnnouncements, creator: dismissCreatorAnnouncements }
+          { platform: dismissAnnouncements, creator: markCreatorAnnouncementsRead }
         );
       }
       if (marksNotificationsRead)
@@ -118,7 +118,7 @@ export const NotificationsComposed = forwardRef<HTMLDivElement, { onClose?: () =
             </Title>
             <Group gap={8} wrap="nowrap">
               <Tooltip label={`Mark ${categoryName} as read`} position="bottom">
-                {/* Disabled until the followed set has landed: an empty list dismisses
+                {/* Disabled until the followed set has landed: an empty list marks
                     nothing, so an early click would clear the platform half and leave a
                     badge the second click cannot clear either. */}
                 <LegacyActionIcon size="lg" onClick={handleMarkAsRead} disabled={loadingFollowed}>

@@ -89,7 +89,7 @@ const version = (id: number, index: number) => ({
   },
   hashes: [{ type: 'AutoV2', hash: 'A1B2C3D4E0' }],
   files: [file(id, 0), file(id, 1)],
-  posts: [{ id: id + 50_000 }],
+  posts: [{ id: id + 50_000, hasImages: true }],
   recommendedResources: [],
   linkedComponents: [],
   hiddenMetrics: null,
