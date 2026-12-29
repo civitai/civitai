@@ -3,7 +3,9 @@ import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
 import { denied } from '$lib/server/access';
 import { holdsCsamReview } from '$lib/server/held-media';
+import { dbWrite } from '$lib/server/db';
 import { withheldAccountRefusal, withheldRefusal } from '$lib/server/retracted-media';
+import { secondReviewBulkRefusal } from '$lib/server/second-review';
 import type { PermissionId } from '$lib/permissions';
 import { parseForm, parseIdList, parseQuery, checkboxField } from '$lib/server/query';
 import { BULK_SOURCES, REMOVED_FILTERS } from './sources';
@@ -164,6 +166,11 @@ const refuseWithheld = async (user: App.Locals['user'], imageIds: number[]) => {
   const error = await withheldRefusal(user, imageIds);
   return error ? fail(403, { error }) : null;
 };
+/** A list with an image marked for a second reviewer is refused whole, even a list of one. */
+const refuseSecondReview = async (imageIds: number[]) => {
+  const error = await secondReviewBulkRefusal(dbWrite, imageIds);
+  return error ? fail(409, { error }) : null;
+};
 // The action grants every page that makes these writes checks — User Reports, the report queues, Image
 // Lookup — so a selection here is no way round them.
 const refuse = (id: PermissionId) => fail(403, { error: denied(id) });
@@ -193,6 +200,8 @@ export const actions: Actions = {
     if (typeof input === 'string') return actionFail(input);
     const withheldRemove = await refuseWithheld(locals.user, input.imageIds);
     if (withheldRemove) return withheldRemove;
+    const markedRemove = await refuseSecondReview(input.imageIds);
+    if (markedRemove) return markedRemove;
     // Striking the owners rides on the removal, so it needs the strike grant as a strike does anywhere.
     if (input.strikeOwners && !locals.grants['user.strike']) return refuse('user.strike');
 
@@ -281,6 +290,8 @@ export const actions: Actions = {
     if (typeof input === 'string') return actionFail(input);
     const withheldRestore = await refuseWithheld(locals.user, input.imageIds);
     if (withheldRestore) return withheldRestore;
+    const markedRestore = await refuseSecondReview(input.imageIds);
+    if (markedRestore) return markedRestore;
 
     const blocked = await countBlockedImages(input.imageIds);
 
@@ -307,6 +318,8 @@ export const actions: Actions = {
     if (typeof input === 'string') return actionFail(input);
     const withheldFlag = await refuseWithheld(locals.user, input.imageIds);
     if (withheldFlag) return withheldFlag;
+    const markedFlag = await refuseSecondReview(input.imageIds);
+    if (markedFlag) return markedFlag;
 
     const result = await setImageFlag({
       ...splitImageFlagValue(input.flagValue),
