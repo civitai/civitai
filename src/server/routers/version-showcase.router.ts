@@ -4,6 +4,7 @@ import {
   getVersionShowcaseEditorSchema,
   myImageShowcaseFeaturesSchema,
   setVersionShowcaseCoverSchema,
+  setVersionShowcaseOpensOnSchema,
   setVersionShowcaseSchema,
   versionShowcaseImageSchema,
 } from '~/server/schema/version-showcase.schema';
@@ -15,6 +16,7 @@ import {
   removeMyImageFromVersionShowcase,
   setVersionShowcase,
   setVersionShowcaseCover,
+  setVersionShowcaseOpensOn,
 } from '~/server/services/version-showcase-curation.service';
 import {
   guardedProcedure,
@@ -55,6 +57,16 @@ export const versionShowcaseRouter = router({
     .use(isFlagProtected('modelVersionShowcase'))
     .mutation(({ input, ctx }) =>
       setVersionShowcaseCover({
+        ...input,
+        userId: ctx.user.id,
+        isModerator: !!ctx.user.isModerator,
+      })
+    ),
+  setOpensOn: guardedProcedure
+    .input(setVersionShowcaseOpensOnSchema)
+    .use(isFlagProtected('modelVersionShowcase'))
+    .mutation(({ input, ctx }) =>
+      setVersionShowcaseOpensOn({
         ...input,
         userId: ctx.user.id,
         isModerator: !!ctx.user.isModerator,

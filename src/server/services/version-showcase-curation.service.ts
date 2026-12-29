@@ -1,9 +1,13 @@
 import { Prisma } from '@prisma/client';
+import { sql } from 'kysely';
 import { CacheTTL } from '~/server/common/constants';
 import { NotificationCategory } from '~/server/common/enums';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { kyselyWrite } from '~/server/db/kyselyDb';
 import { REDIS_KEYS } from '~/server/redis/client';
+import type { ModelVersionMeta } from '~/server/schema/model-version.schema';
 import { fetchThroughCache } from '~/server/utils/cache-helpers';
+import { asJsonbObject } from '~/server/utils/jsonb-object';
 import {
   imageBlockedForConditions,
   minorMatureImageVisibleSql,
@@ -33,6 +37,7 @@ import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constan
 import {
   coverColumnForSite,
   VERSION_SHOWCASE_LIMIT,
+  type ShowcaseOpensOn,
   type VersionShowcaseSite,
 } from '~/shared/constants/version-showcase.constants';
 import { isComSafeLevel } from '~/shared/utils/model-sfw-face';
@@ -192,6 +197,7 @@ async function getVersionForWrite(modelVersionId: number) {
       name: true,
       status: true,
       baseModel: true,
+      meta: true,
       model: {
         select: {
           id: true,
@@ -414,6 +420,30 @@ export async function setVersionShowcase({
   return { modelVersionId, site };
 }
 
+/** Sets what an audio version's page opens on, on both sites. Null is automatic. */
+export async function setVersionShowcaseOpensOn({
+  modelVersionId,
+  opensOn,
+  userId,
+  isModerator,
+}: {
+  modelVersionId: number;
+  opensOn: ShowcaseOpensOn | null;
+  userId: number;
+  isModerator: boolean;
+}) {
+  await assertShowcasesServed();
+  const version = await getVersionForWrite(modelVersionId);
+  assertCanCurate(version.model, userId, isModerator);
+  const change = JSON.stringify({ showcaseOpensOn: opensOn });
+  // Merged in SQL: moderation and publishing write other keys of `meta`.
+  await kyselyWrite
+    .updateTable('ModelVersion')
+    .set({ meta: sql`${sql.raw(asJsonbObject('meta'))} || ${change}::jsonb` })
+    .where('id', '=', modelVersionId)
+    .execute();
+}
+
 /**
  * Sets a site's cover (slot 1 of the showcase): one of the creator's images on the model, or a
  * community image featured in the latest published version's showcase for that site. Null resets
@@ -603,6 +633,7 @@ export async function getVersionShowcaseEditor({
         where: { id: version.model.id },
         select: {
           nsfw: true,
+          isOfficial: true,
           sfwName: true,
           coverImageId: true,
           sfwCoverImageId: true,
@@ -639,6 +670,8 @@ export async function getVersionShowcaseEditor({
     modelVersionId,
     versionName: version.name,
     makesAudio,
+    opensOn: (version.meta as ModelVersionMeta | null)?.showcaseOpensOn ?? null,
+    isOfficial: !!model?.isOfficial,
     isLatestPublished: model?.modelVersions[0]?.id === modelVersionId,
     // A mature model is listed on civitai.com through its civitai.com title and its own cover there.
     listedOnComByOwnCover: !!model?.nsfw && model.sfwName != null && comCoverIsOwn,

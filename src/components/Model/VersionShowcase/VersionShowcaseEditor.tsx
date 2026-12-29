@@ -11,6 +11,7 @@ import {
   SHOWCASE_SONGS,
   VERSION_SHOWCASE_LIMIT,
   versionShowcaseSites,
+  type ShowcaseOpensOn,
   type VersionShowcaseSite,
 } from '~/shared/constants/version-showcase.constants';
 import { isComSafeLevel } from '~/shared/utils/model-sfw-face';
@@ -84,6 +85,8 @@ function Editor({ data, added }: { data: EditorData; added?: RouterOutput['image
   const { canViewNsfw } = useFeatureFlags();
   const [site, setSite] = useState<VersionShowcaseSite>(canViewNsfw ? 'red' : 'com');
   const [drafts, setDrafts] = useState<Partial<Record<VersionShowcaseSite, Draft>>>({});
+  const [opensOnDraft, setOpensOnDraft] = useState<ShowcaseOpensOn | null>();
+  const opensOn = opensOnDraft === undefined ? data.opensOn : opensOnDraft;
   const [kind, setKind] = useState<ShowcaseKind>(
     makesAudio && (!added || isSong(feedItem(added))) ? 'audio' : 'visuals'
   );
@@ -131,10 +134,12 @@ function Editor({ data, added }: { data: EditorData; added?: RouterOutput['image
     const items = payload(next) !== payload(saved) || (cover && !!inheritedSite(data, s));
     return items || cover ? [{ site: s, draft: next, items, cover }] : [];
   });
-  const dirty = changes.length > 0;
+  const opensOnChanged = opensOn !== data.opensOn;
+  const dirty = changes.length > 0 || opensOnChanged;
 
   const setItems = trpc.versionShowcase.set.useMutation();
   const setSiteCover = trpc.versionShowcase.setCover.useMutation();
+  const setOpensOn = trpc.versionShowcase.setOpensOn.useMutation();
   const [saving, setSaving] = useState(false);
   const save = async () => {
     setSaving(true);
@@ -154,6 +159,7 @@ function Editor({ data, added }: { data: EditorData; added?: RouterOutput['image
             imageId: change.draft.cover,
           });
       }
+      if (opensOnChanged) await setOpensOn.mutateAsync({ modelVersionId, opensOn });
       showSuccessNotification({ message: 'Showcase saved' });
       dialog.onClose();
     } catch (error) {
@@ -163,6 +169,7 @@ function Editor({ data, added }: { data: EditorData; added?: RouterOutput['image
       await Promise.all([
         utils.versionShowcase.getEditor.invalidate({ modelVersionId }),
         utils.image.getInfinite.invalidate(),
+        opensOnChanged && utils.model.getById.invalidate({ id: data.modelId }),
       ]);
     }
   };
@@ -290,35 +297,45 @@ function Editor({ data, added }: { data: EditorData; added?: RouterOutput['image
             <Text fw={600}>{audio ? 'Add songs' : 'Add images'}</Text>
           </div>
         ) : (
-          <div className="flex flex-wrap items-center justify-between gap-x-4 pr-2">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 pr-2">
             <div className="min-w-0">
               <Text fw={600}>Edit showcase</Text>
               <Text size="xs" c="dimmed" truncate>
                 {data.versionName}
               </Text>
             </div>
-            {canViewNsfw && (
-              <Menu withinPortal position="bottom-end">
-                <Menu.Target>
-                  <Button
-                    size="compact-sm"
-                    variant="subtle"
-                    color="gray"
-                    className="text-black dark:text-white"
-                    rightSection={<IconChevronDown size={14} />}
-                  >
-                    Showing on {siteLabel[site]}
-                  </Button>
-                </Menu.Target>
-                <Menu.Dropdown>
-                  {(['red', 'com'] as const).map((s) => (
-                    <Menu.Item key={s} onClick={() => setSite(s)} fw={s === site ? 600 : undefined}>
-                      {siteLabel[s]}
-                    </Menu.Item>
-                  ))}
-                </Menu.Dropdown>
-              </Menu>
-            )}
+            <div className="flex max-sm:-ml-2">
+              {makesAudio && (
+                <HeaderMenu
+                  label="Opens on"
+                  note={`What visitors see first${canViewNsfw ? ', on both sites' : ''}`}
+                  value={opensOn}
+                  options={[
+                    {
+                      value: null,
+                      label: 'Automatic',
+                      description: data.isOfficial
+                        ? 'Audio, as this is an official model'
+                        : 'Audio if you’ve added or picked any, otherwise images & videos',
+                    },
+                    { value: 'audio', label: 'Audio' },
+                    { value: 'visuals', label: 'Images & videos' },
+                  ]}
+                  onChange={setOpensOnDraft}
+                />
+              )}
+              {canViewNsfw && (
+                <HeaderMenu
+                  label="Site"
+                  value={site}
+                  options={(['red', 'com'] as const).map((s) => ({
+                    value: s,
+                    label: siteLabel[s],
+                  }))}
+                  onChange={setSite}
+                />
+              )}
+            </div>
           </div>
         )
       }
@@ -387,6 +404,55 @@ function Editor({ data, added }: { data: EditorData; added?: RouterOutput['image
         )}
       </footer>
     </Modal>
+  );
+}
+
+function HeaderMenu<T extends string | null>({
+  label,
+  note,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  note?: string;
+  value: T;
+  options: { value: T; label: string; description?: string }[];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <Menu withinPortal position="bottom-end">
+      <Menu.Target>
+        <Button
+          size="compact-sm"
+          variant="subtle"
+          color="gray"
+          className="text-black dark:text-white"
+          rightSection={<IconChevronDown size={14} />}
+        >
+          {label}: {options.find((option) => option.value === value)?.label}
+        </Button>
+      </Menu.Target>
+      <Menu.Dropdown maw={300}>
+        {note && <Menu.Label>{note}</Menu.Label>}
+        {options.map((option) => (
+          <Menu.Item
+            key={option.label}
+            onClick={() => onChange(option.value)}
+            fw={option.value === value ? 600 : undefined}
+          >
+            <div>
+              {option.label}
+              {option.description && (
+                <Text size="xs" c="dimmed">
+                  {option.description}
+                </Text>
+              )}
+            </div>
+          </Menu.Item>
+        ))}
+      </Menu.Dropdown>
+    </Menu>
   );
 }
 

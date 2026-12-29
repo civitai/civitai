@@ -133,7 +133,7 @@ describe('an audio version’s showcase', () => {
           modelId={1}
           modelVersionId={VERSION}
           modelUserId={CREATOR}
-          audio={{ modelName: 'Model', versionName: 'v1' }}
+          audio={{ modelName: 'Model', versionName: 'v1', isOfficial: false }}
         />
       </Page>
     );
@@ -155,6 +155,72 @@ describe('an audio version’s showcase', () => {
   });
 });
 
+describe('what an audio version’s page opens on', () => {
+  const open = async ({
+    own,
+    opensOn,
+    isOfficial = false,
+  }: {
+    own: object[];
+    opensOn?: 'audio' | 'visuals';
+    isOfficial?: boolean;
+  }) => {
+    wire = installTrpcWire({
+      ...baseResponses,
+      'image.getInfinite': (raw: unknown) => {
+        const input = raw as FeedInput;
+        const items = (input.prioritizedUserIds ? own : [popular]) as { type: string }[];
+        return {
+          items: items.filter((item) => !input.types || input.types.includes(item.type)),
+          nextCursor: undefined,
+        };
+      },
+    });
+    mount(
+      <Page>
+        <ModelCarousel
+          modelId={1}
+          modelVersionId={VERSION}
+          modelUserId={CREATOR}
+          audio={{ modelName: 'Model', versionName: 'v1', opensOn, isOfficial }}
+        />
+      </Page>
+    );
+  };
+  const songs = page.getByRole('region', { name: 'Made with v1' });
+  const image = () => document.querySelector(`a[href*="/images/${ownImage.id}"]`);
+
+  test('the creator’s images when every song is someone else’s, with the songs a click away', async () => {
+    await open({ own: [ownImage] });
+    await expect.poll(image).not.toBeNull();
+    await expect.element(songs).not.toBeInTheDocument();
+
+    await page.getByText('Audio', { exact: true }).click();
+    await expect.element(songs).toBeInTheDocument();
+  });
+
+  test('an official model’s songs, though none are its uploader’s', async () => {
+    await open({ own: [ownImage], isOfficial: true });
+    await expect.element(songs).toBeInTheDocument();
+  });
+
+  test('the songs when the creator chose audio', async () => {
+    await open({ own: [ownImage], opensOn: 'audio' });
+    await expect.element(songs).toBeInTheDocument();
+  });
+
+  test('the images when the creator chose them over their own songs', async () => {
+    await open({ own: [ownImage, picked], opensOn: 'visuals' });
+    await expect.poll(image).not.toBeNull();
+    await expect.element(songs).not.toBeInTheDocument();
+  });
+
+  test('the songs when there is nothing else to show', async () => {
+    await open({ own: [], opensOn: 'visuals' });
+    await expect.element(songs).toBeInTheDocument();
+  });
+});
+
 describe('Edit showcase', () => {
   const open = (data: object = {}) => {
     wire = installTrpcWire({
@@ -166,6 +232,8 @@ describe('Edit showcase', () => {
         modelVersionId: VERSION,
         versionName: 'v1',
         makesAudio: false,
+        opensOn: null,
+        isOfficial: false,
         isLatestPublished: true,
         listedOnComByOwnCover: false,
         covers: { com: null, red: null },
@@ -178,6 +246,7 @@ describe('Edit showcase', () => {
       }),
       'versionShowcase.set': () => ({ modelVersionId: VERSION, site: 'com' }),
       'versionShowcase.setCover': () => null,
+      'versionShowcase.setOpensOn': () => null,
     });
     mount(<div />);
     dialogStore.trigger({ component: Editor });
@@ -237,6 +306,17 @@ describe('Edit showcase', () => {
     await keep.click();
     expect(await save()).toMatchObject([
       ['versionShowcase.set', { items: [{ imageId: 21 }, { imageId: popular.id }] }],
+    ]);
+  });
+
+  test('saves only what the page opens on when that is all that changed', async () => {
+    open({ makesAudio: true });
+    await page.getByRole('button', { name: 'Opens on: Automatic' }).click();
+    await page.getByRole('menuitem', { name: 'Images & videos', exact: true }).click();
+    const calls = await save();
+    expect(calls).toHaveLength(1);
+    expect(calls).toMatchObject([
+      ['versionShowcase.setOpensOn', { modelVersionId: VERSION, opensOn: 'visuals' }],
     ]);
   });
 });
