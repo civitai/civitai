@@ -146,13 +146,11 @@ export async function recordRatingReport(
         .where('id', '=', input.ref.id)
         .executeTakeFirst();
       if (!check) return { status: 'ignored' };
-      await store({
-        itemId: hiddenItemId(input.ref.id),
-        imageId: check.imageId,
-        counted: false,
-      });
+      const itemId = hiddenItemId(input.ref.id);
+      const stored = await store({ itemId, imageId: check.imageId, counted: false });
       if (
         isMinorReason(input.reason) &&
+        (stored || !(await wasPulled(trx, itemId))) &&
         !MOD_CONFIRMED.includes(check.source) &&
         !(await votesNotCounted(trx, input.playerId))
       )
@@ -160,7 +158,7 @@ export async function recordRatingReport(
           .insertInto('KnightsImagePull')
           .values({
             imageId: check.imageId,
-            itemId: hiddenItemId(input.ref.id),
+            itemId,
             reason: IMAGE_PULL_REVIEW,
             createdAt: utc(input.now),
           })
@@ -190,6 +188,18 @@ export async function recordRatingReport(
       paused: counted && (await startReview(trx, item, threshold, input.now)),
     };
   });
+}
+
+/** A repeat report is not stored, so the daily cap misses it: it must not reopen a check the moderators already have or ruled on. */
+async function wasPulled(trx: Transaction<DB>, itemId: number): Promise<boolean> {
+  const pull = await trx
+    .selectFrom('KnightsImagePull')
+    .select('id')
+    .where('itemId', '=', itemId)
+    .where('reason', '=', IMAGE_PULL_REVIEW)
+    .limit(1)
+    .executeTakeFirst();
+  return !!pull;
 }
 
 /** Judges ratings at any stage (the item may have moved up since it was served), did not upload the image, and has not judged it. */
