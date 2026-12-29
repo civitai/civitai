@@ -54,7 +54,7 @@ export function BackButton({
     <NavigateBack url={url} as={as} options={options}>
       {({ onClick }) => (
         <Group gap="xs" onClick={onClick}>
-          <LegacyActionIcon color="gray" variant="subtle">
+          <LegacyActionIcon color="gray" variant="subtle" aria-label="Back">
             <IconArrowLeft />
           </LegacyActionIcon>
           {children}

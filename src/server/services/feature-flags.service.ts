@@ -1125,6 +1125,10 @@ const featureFlags = createFeatureFlags({
   // picker — and not the node: a blurb span already in a draft must keep parsing, or turning
   // this off would unwrap references the fan-out job still owns.
   textBlurbs: { availability: ['mod'], fliptKey: 'text-blurbs' },
+  // The article editor's extended toolbar, paste cleanup and Markdown export. The blocks it inserts stay
+  // registered and readable with the flag off, or an unflagged save would flatten them.
+  // Remove once the new editor is on for everyone.
+  articleEditorTools: { availability: ['mod'], fliptKey: 'article-editor-tools' },
   // Inserting cards only (paste and the Embed dialog). Stored cards and
   // content.getEmbedAvailability serve every reader, flag or not.
   articleCivitaiCards: ['public'],

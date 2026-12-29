@@ -1,11 +1,20 @@
+@use './article-blocks' as blocks;
+
 // div.articleBody <el> is (0,1,2), so it beats the shared .htmlRenderer <el> rules without
 // depending on stylesheet order.
 div.articleBody {
   font-size: 17px;
   line-height: 1.65;
+  // Nothing an author writes draws over the rest of the page.
+  overflow: clip;
+  overflow-clip-margin: 8px;
 
   @media (min-width: 768px) {
     font-size: 18px;
+  }
+
+  [data-phone-preview] & {
+    font-size: 17px;
   }
 
   // An embedded card keeps feed typography: the article's font size, line height, paragraph spacing
@@ -60,10 +69,8 @@ div.articleBody {
   }
 
   h4 {
-    font-size: 1.1em;
-    line-height: 1.4;
-    margin: 1.5em 0 0.3em;
-    font-weight: 650;
+    @include blocks.heading-4;
+    margin: 1.7em 0 0.4em;
   }
 
   :is(h1, h2, h3, h4):first-child {
@@ -93,17 +100,8 @@ div.articleBody {
   }
 
   blockquote {
-    font-size: 1em;
-    background: none;
-    border-radius: 0;
+    @include blocks.quote;
     margin: 1.6em 0;
-    padding: 0.1em 0 0.1em 1.1em;
-    border-left: 3px solid light-dark(var(--mantine-color-gray-4), var(--mantine-color-dark-3));
-    color: light-dark(var(--mantine-color-gray-7), var(--mantine-color-dark-1));
-
-    p:last-child {
-      margin-bottom: 0;
-    }
   }
 
   a:where(:not([data-type='civitaiEmbed'] *)) {
@@ -130,8 +128,8 @@ div.articleBody {
   }
 
   // Block only: margin-inline centres a sized image (RichTextEditorComponent.module.scss). Not inside
-  // a Civitai embed: its cards lay out their own media.
-  img:where(:not([data-type='civitaiEmbed'] *)),
+  // a Civitai embed: its cards lay out their own media. Nor a sticker, which sits in the text.
+  img:where(:not([data-type='civitaiEmbed'] *, [data-type='sticker'] *)),
   video:where(:not([data-type='civitaiEmbed'] *)) {
     margin-block: 1.6em;
     border-radius: var(--mantine-radius-md);
@@ -145,6 +143,19 @@ div.articleBody {
 
   table {
     margin: 1.6em 0;
-    font-size: 0.9em;
+    border-collapse: collapse;
+    font-size: 0.85em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  :is(th, td) {
+    min-width: 70px;
+    border: 1px solid var(--mantine-color-default-border);
+    padding: 8px 10px;
+    vertical-align: top;
+  }
+
+  th {
+    @include blocks.table-header;
   }
 }

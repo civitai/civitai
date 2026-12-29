@@ -2,6 +2,7 @@ import { ActionIcon, ColorPicker, ColorSwatch, Group, SimpleGrid, TextInput } fr
 import { useDisclosure } from '@mantine/hooks';
 import { RichTextEditor, useRichTextEditorContext } from '@mantine/tiptap';
 import { IconCheck, IconCircleOff, IconColorPicker, IconPalette } from '@tabler/icons-react';
+import type { ReactNode } from 'react';
 import { useRef, useState } from 'react';
 import { Popover } from '~/components/MantineOverlays';
 import { CSS_COLOR } from '~/utils/html-sanitize-helpers';
@@ -27,7 +28,17 @@ export function toHexColor(color: string | undefined) {
 }
 
 // Mantine's RTE.ColorPicker has no text field, so this mirrors it (swatches + drag picker) and adds one.
-export function TextColorControl({ colors }: { colors: readonly string[] }) {
+export function TextColorControl({
+  colors,
+  target = 'color',
+  icon,
+}: {
+  colors: readonly string[];
+  target?: 'color' | 'backgroundColor';
+  /** Shown over a bar of the current color, in place of the color swatch. */
+  icon?: ReactNode;
+}) {
+  const label = target === 'color' ? 'Text color' : 'Highlight';
   const { editor } = useRichTextEditorContext();
   const [opened, { open, close }] = useDisclosure(false);
   const [mode, setMode] = useState<'palette' | 'picker'>('palette');
@@ -36,10 +47,11 @@ export function TextColorControl({ colors }: { colors: readonly string[] }) {
   const [invalid, setInvalid] = useState(false);
   // Offered on the next open when the new selection has no colour, so a colour can be reused.
   const lastApplied = useRef<string | null>(null);
-  const current: string | undefined = editor?.getAttributes('textStyle').color;
+  const current: string | undefined = editor?.getAttributes('textStyle')[target];
 
   const apply = (color: string, keepOpen = false) => {
-    editor?.chain().focus().setColor(color).run();
+    const chain = editor?.chain().focus();
+    (target === 'color' ? chain?.setColor(color) : chain?.setBackgroundColor(color))?.run();
     lastApplied.current = toHexColor(color);
     if (!keepOpen) close();
   };
@@ -60,8 +72,8 @@ export function TextColorControl({ colors }: { colors: readonly string[] }) {
     >
       <Popover.Target>
         <RichTextEditor.Control
-          aria-label="Text color"
-          title="Text color"
+          aria-label={label}
+          title={label}
           onClick={() => {
             if (opened) return close();
             const start = toHexColor(current) ?? lastApplied.current;
@@ -71,7 +83,18 @@ export function TextColorControl({ colors }: { colors: readonly string[] }) {
             open();
           }}
         >
-          <ColorSwatch color={current ?? 'var(--mantine-color-text)'} size={14} />
+          {icon ? (
+            <span
+              className="flex border-b-2"
+              style={{
+                borderColor: current ?? (target === 'color' ? 'currentColor' : 'transparent'),
+              }}
+            >
+              {icon}
+            </span>
+          ) : (
+            <ColorSwatch color={current ?? 'var(--mantine-color-text)'} size={14} />
+          )}
         </RichTextEditor.Control>
       </Popover.Target>
       <Popover.Dropdown>
@@ -142,7 +165,8 @@ export function TextColorControl({ colors }: { colors: readonly string[] }) {
           <ActionIcon
             variant="default"
             onClick={() => {
-              editor?.chain().focus().unsetColor().run();
+              const chain = editor?.chain().focus();
+              (target === 'color' ? chain?.unsetColor() : chain?.unsetBackgroundColor())?.run();
               close();
             }}
             aria-label="Clear color"

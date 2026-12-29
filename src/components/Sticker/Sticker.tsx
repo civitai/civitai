@@ -22,7 +22,13 @@ export function Sticker({
   const sticker = lookup.get(cosmeticId);
 
   // A revoked or deleted sticker leaves the token in place with nothing to render.
-  if (!sticker) return isLoading ? null : <span className="opacity-50">:sticker:</span>;
+  // While loading, its height is held so the text below does not jump.
+  if (!sticker)
+    return isLoading ? (
+      <span className="inline-block" style={{ ...stickerInlineStyle(size), height: size }} />
+    ) : (
+      <span className="opacity-50">:sticker:</span>
+    );
 
   return (
     <EdgeImage

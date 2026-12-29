@@ -1,4 +1,5 @@
 import { describe, expect, test, vi, beforeEach } from 'vitest';
+import { page } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
 
@@ -137,6 +138,36 @@ describe('SimpleImageUpload value preservation', () => {
     // The loading overlay used to be driven by `progress < 100`, which a failed upload
     // never reaches — pinning the overlay on forever with no way to retry.
     expect(document.querySelector('input[type="file"]')).not.toBeNull();
+  });
+
+  test('a failed Replace from a custom preview keeps the image and says why', async () => {
+    mocks.behavior = 'fail';
+    const onChange = vi.fn();
+    renderWithProviders(
+      <SimpleImageUpload
+        label="Banner"
+        value={EXISTING_KEY}
+        withNsfwLevel={false}
+        onChange={onChange}
+        renderPreview={({ preview, replace, remove }) => (
+          <div>
+            {preview}
+            <button onClick={() => replace(new File(['x'], 'b.png', { type: 'image/png' }))}>
+              Replace
+            </button>
+            <button onClick={remove}>Remove</button>
+          </div>
+        )}
+      />
+    );
+
+    await page.getByRole('button', { name: 'Replace' }).click();
+    await expect.element(page.getByText(/Image upload failed/)).toBeVisible();
+    await expect.element(page.getByTestId('preview')).toHaveAttribute('src', EXISTING_KEY);
+    expect(onChange).not.toHaveBeenCalled();
+
+    await page.getByRole('button', { name: 'Remove' }).click();
+    expect(onChange).toHaveBeenCalledWith(null);
   });
 
   test('uploading and failing are reported as distinct states, in order', async () => {

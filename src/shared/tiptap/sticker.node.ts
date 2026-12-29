@@ -1,5 +1,6 @@
 import { mergeAttributes, Node } from '@tiptap/core';
-import { formatStickerToken } from '~/shared/utils/sticker-token';
+import type { Node as PMNode } from '@tiptap/pm/model';
+import { formatStickerToken, STICKER_JUMBO_LIMIT } from '~/shared/utils/sticker-token';
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -19,10 +20,8 @@ declare module '@tiptap/core' {
  * not an image: widening the comment allowlist to `img` would open a general
  * image-embed hole.
  *
- * Registered by the editor only. `RenderRichText` deliberately does NOT register
- * it: its one consumer is the article page, articles are not a sticker surface,
- * and registering it there let a crafted `contentJson` draw a paid sticker with
- * no ownership check.
+ * Also what an article body is read and drawn with: its `contentJson` is built on the server from
+ * the stored HTML, whose stickers were checked for ownership on save (`assertOwnsNewStickers`).
  */
 export const StickerNode = Node.create({
   name: 'sticker',
@@ -35,7 +34,9 @@ export const StickerNode = Node.create({
     return {
       id: {
         default: null,
-        parseHTML: (element) => element.getAttribute('data-id'),
+        // Only what `countStickerPlacements` reads as an id, so a sticker the ownership check cannot
+        // see (`data-id=" 12"`) is never drawn.
+        parseHTML: (element) => element.getAttribute('data-id')?.match(/^\d{1,9}$/)?.[0] ?? null,
         renderHTML: (attributes) => ({ 'data-id': attributes.id }),
       },
       // Carried for the text fallback and copy/paste; the id is authoritative.
@@ -72,3 +73,19 @@ export const StickerNode = Node.create({
     };
   },
 });
+
+/**
+ * Same rule the chat and comment renderers apply: a block holding nothing but
+ * stickers draws them large. Re-derived from the document rather than shared with
+ * `parseStickerLines`, which reads a token string — here the source of truth is
+ * the ProseMirror node.
+ */
+export function isJumboBlock(parent: PMNode) {
+  let stickers = 0;
+  let hasOtherContent = false;
+  parent.forEach((child) => {
+    if (child.type.name === 'sticker') stickers++;
+    else if (child.isText ? !!child.text?.trim() : true) hasOtherContent = true;
+  });
+  return !hasOtherContent && stickers > 0 && stickers <= STICKER_JUMBO_LIMIT;
+}
