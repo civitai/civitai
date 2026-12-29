@@ -48,6 +48,10 @@ export const YESNO_REPORTED = 'Reported';
 export const REPORT_REMOVED = 'report-removed';
 /** `reason` of a "KnightsImagePull": most reports on the pulled question named the image. */
 export const IMAGE_PULL_REPORTED = 'players-reported';
+/** `reason` of a "KnightsImagePull" that follows one reported rating image to the moderators' ruling. Knights resolves it. */
+export const IMAGE_PULL_REVIEW = 'review-confirmed';
+/** `source` of the yes/no question reviewers answer about a reported rating image, and of the reference images mixed in. */
+export const REPORT_REVIEW_SOURCE = 'report-review';
 /** `filing` of a "KnightsImagePull": its main-app report is still to file, filed, or not needed (the image is gone). */
 export const IMAGE_PULL_FILING = {
   pending: 'pending',

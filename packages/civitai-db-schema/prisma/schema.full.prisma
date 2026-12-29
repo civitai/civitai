@@ -9532,6 +9532,7 @@ model KnightsQuestionReport {
 
   @@unique([playerId, itemId])
   @@index([itemId])
+  @@index([playerId, createdAt])
 }
 
 /// An image Knights players reported, out of every yes/no question and Acolyte pair while `resolvedAt` is null (one open

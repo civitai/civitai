@@ -21,8 +21,16 @@ export type NumberKey = {
 }[KnightsGameSettingKey];
 export type ToggleKey = Exclude<KnightsGameSettingKey, NumberKey>;
 
-/** Every number row shows and takes a percentage; the stored value is the 0-1 rate. */
+/** A number row shows and takes a percentage of the stored 0-1 rate, except a `count` setting: a plain whole number. */
 export const NUMBER_ROWS: Record<NumberKey, { description: string }> = {
+  reportDailyCap: {
+    description:
+      'How many images one player can report in a UTC day. 0 turns Report off; reports already made are still reviewed.',
+  },
+  imageReportThreshold: {
+    description:
+      'Players who must report an image before Templars and Paladins review it. One report of a possible minor is always enough.',
+  },
   hiddenCheckRate: {
     description: 'Share of feed slots that hold a skill check. 0% pauses them.',
   },
@@ -42,13 +50,17 @@ export const NUMBER_ROWS: Record<NumberKey, { description: string }> = {
 
 export const defaultLabel = (value: string) => `Default (${value})`;
 
-export const showNumber = (value: number) => `${rateToPercent(value)}%`;
+export const isCount = (key: NumberKey) => 'unit' in KNIGHTS_GAME_SETTINGS[key];
+
+export const showNumber = (key: NumberKey, value: number) =>
+  isCount(key) ? String(value) : `${rateToPercent(value)}%`;
 
 /** Knights' built-in default for a number setting, e.g. "5%". */
-export const numberDefault = (key: NumberKey) => showNumber(KNIGHTS_GAME_SETTINGS[key].default);
+export const numberDefault = (key: NumberKey) => showNumber(key, KNIGHTS_GAME_SETTINGS[key].default);
 
 /** The default as it would be typed in the box, whose addon already shows the unit. */
-export const numberPlaceholder = (key: NumberKey) => numberText(KNIGHTS_GAME_SETTINGS[key].default);
+export const numberPlaceholder = (key: NumberKey) =>
+  numberText(key, KNIGHTS_GAME_SETTINGS[key].default);
 
 export const MAX_OPEN_LABEL = 'Knights queue: max open items';
 export const MAX_OPEN_DEFAULT = KNIGHTS_SOURCES_DEFAULT_MAX_OPEN.toLocaleString('en-US');
@@ -142,7 +154,8 @@ const TOGGLE_KEYS = KNIGHTS_GAME_SETTING_KEYS.filter(
   (key): key is ToggleKey => KNIGHTS_GAME_SETTINGS[key].kind === 'toggle'
 );
 
-const numberText = (value: number | undefined) => (value === undefined ? '' : rateToPercent(value));
+const numberText = (key: NumberKey, value: number | undefined) =>
+  value === undefined ? '' : isCount(key) ? String(value) : rateToPercent(value);
 
 /** The editable copy of what is stored. An absent key has no rates chosen, so its boxes start empty. */
 export function seedDraft(settings: SourcesSettings): Draft {
@@ -159,7 +172,7 @@ export function seedDraft(settings: SourcesSettings): Draft {
         config.restrictedReviewDrip === undefined ? '' : String(config.restrictedReviewDrip),
     },
     numbers: Object.fromEntries(
-      NUMBER_KEYS.map((key) => [key, { text: numberText(game[key]), reset: false }])
+      NUMBER_KEYS.map((key) => [key, { text: numberText(key, game[key]), reset: false }])
     ) as Draft['numbers'],
     toggles: Object.fromEntries(TOGGLE_KEYS.map((key) => [key, game[key]])) as Draft['toggles'],
   };
@@ -174,8 +187,9 @@ function numberChange(
   const saved = settings.config.game?.[key];
   const { text, reset } = draft.numbers[key];
   if (reset) return saved === undefined ? null : 'clear';
-  const trimmed = text.trim();
-  if (trimmed === '' || trimmed === numberText(saved)) return null;
+  const trimmed = isCount(key) ? cleanInt(text) : text.trim();
+  if (trimmed === '' || trimmed === numberText(key, saved)) return null;
+  if (isCount(key)) return trimmed;
   const rate = percentToRate(trimmed);
   return rate === null ? trimmed : String(rate);
 }
@@ -305,6 +319,16 @@ export const percentError = (text: string, required: boolean): string | null => 
   return percentToRate(trimmed) === null ? 'Enter 0 to 100.' : null;
 };
 
+/** The error under a number row's box; a blank box keeps the stored value. */
+export const numberError = (key: NumberKey, text: string): string | null => {
+  if (!isCount(key)) return percentError(text, false);
+  const { valid, range } = KNIGHTS_GAME_SETTINGS[key];
+  const trimmed = cleanInt(text);
+  return trimmed === '' || (/^\d+$/.test(trimmed) && valid(Number(trimmed)))
+    ? null
+    : `Enter ${range}.`;
+};
+
 export type KillSwitchChange = {
   label: string;
   /** Whether the feature runs after the save. */ on: boolean;
@@ -342,7 +366,7 @@ const showGame = (key: KnightsGameSettingKey, value: number | boolean | undefine
     return toggleLabel(key as ToggleKey, value as boolean | undefined);
   return value === undefined
     ? defaultLabel(numberDefault(key as NumberKey))
-    : showNumber(value as number);
+    : showNumber(key as NumberKey, value as number);
 };
 
 /** What a recorded change moved, in the page's own words. `before` is null for the first save. */
