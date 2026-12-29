@@ -907,6 +907,7 @@
         plannedEpochs={d.plannedEpochs ?? null}
         {currentEpoch}
         startedAt={d.startedAt ?? null}
+        progress={d.progress ?? null}
       />
     {/key}
   {/if}

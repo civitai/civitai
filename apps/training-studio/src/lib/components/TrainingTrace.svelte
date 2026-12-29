@@ -20,6 +20,7 @@
     plannedEpochs = null,
     currentEpoch = null,
     startedAt = null,
+    progress = null,
   }: {
     traceUrl: string;
     /** The run's requested epoch count — lets the step bar read per-epoch instead of duplicating the
@@ -30,6 +31,8 @@
     currentEpoch?: number | null;
     /** When the training step started — times how long the trainer has gone without a first line. */
     startedAt?: string | null;
+    /** The current epoch's 0–1 step progress per the workflow poll (the header bar's per-epoch rate). */
+    progress?: number | null;
   } = $props();
 
   const MAX_RAW = 400;
@@ -94,9 +97,24 @@
     const timer = setInterval(() => (now = Date.now()), 60_000);
     return () => clearInterval(timer);
   });
+  // No trace line yet, but the poll shows steps advancing (or a checkpoint already done): the trainer is
+  // past start-up and just isn't writing its log, so show the poll's step progress instead.
+  const pollOnly = $derived(
+    !started && ((progress ?? 0) > 0 || (currentEpoch !== null && currentEpoch > 1))
+  );
+  const pollPct = $derived(Math.round(Math.min(1, Math.max(0, progress ?? 0)) * 100));
+  // When the polled progress last moved. Seeded at mount: the poll can't say how long it has been frozen.
+  let pollMovedAt = Date.now();
+  $effect(() => {
+    void progress;
+    void currentEpoch;
+    pollMovedAt = Date.now();
+  });
   // Before the first line this times the start-up; after it, a run that stops mid-epoch (the step counter
-  // frozen with the workflow still running).
-  const overdue = $derived(traceSilent(started ? lastLineAt : startedAt, now));
+  // frozen with the workflow still running). With no trace at all, a polled progress that stops moving.
+  const overdue = $derived(
+    traceSilent(started ? lastLineAt : pollOnly ? pollMovedAt : startedAt, now)
+  );
   const supportUrl = $derived(hostConfig().supportUrl);
 
   const phaseLabel = $derived(phase ? PHASE_LABEL[phase] : null);
@@ -188,7 +206,21 @@
   </div>
 
   <div class="px-4 py-3">
-    {#if !started}
+    {#if pollOnly}
+      <div class="mb-1.5 flex items-baseline justify-between gap-2 text-sm">
+        <span class="text-dark-1">
+          {pollPct}% of this epoch's steps{#if epochLabel !== null}<span class="text-dark-2"
+              >{` · epoch ${epochLabel}`}</span
+            >{/if}
+        </span>
+      </div>
+      <div class="h-1.5 overflow-hidden rounded-full bg-dark-5">
+        <div class="h-full rounded-full bg-primary transition-[width]" style:width="{pollPct}%"></div>
+      </div>
+      <p class="mt-2 text-sm text-dark-2">
+        The trainer hasn't sent a detailed log for this run, so only its step progress is shown.
+      </p>
+    {:else if !started}
       <div class="flex items-center gap-2 text-sm text-dark-1">
         <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-dark-2"></span>
         Trainer is starting up — the live feed begins with the first training step.
@@ -224,7 +256,7 @@
 
     {#if overdue}
       <p class="mt-2 text-sm text-dark-2">
-        {started
+        {started || pollOnly
           ? `The trainer has sent no progress for over ${TRACE_SILENCE_MS / 60_000} minutes.`
           : 'This is taking longer than a normal start-up.'} If nothing changes, contact
         {#if supportUrl}<a href={supportUrl} target="_blank" rel="noreferrer" class="text-primary hover:underline"
