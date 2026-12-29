@@ -128,6 +128,7 @@ function Tree({ children }: { children: React.ReactNode }) {
   );
 }
 
+type Model = React.ComponentProps<typeof ModelVersionDetails>['model'];
 type Version = React.ComponentProps<typeof ModelVersionDetails>['version'];
 
 const roots: Array<{ unmount: () => void; container: HTMLElement }> = [];
@@ -141,7 +142,11 @@ afterEach(() => {
 
 function renderPanel(
   canGenerate: boolean,
-  { user = null, version = {} }: { user?: typeof mocks.user; version?: Partial<Version> } = {}
+  {
+    user = null,
+    model = {},
+    version = {},
+  }: { user?: typeof mocks.user; model?: Partial<Model>; version?: Partial<Version> } = {}
 ) {
   mocks.flags = { imageGeneration: true };
   mocks.user = user;
@@ -153,7 +158,7 @@ function renderPanel(
   root.render(
     <Tree>
       <ModelVersionDetails
-        model={F.MODEL}
+        model={{ ...F.MODEL, ...model }}
         version={{ ...F.MODEL.modelVersions[0], canGenerate, ...version }}
         image={undefined}
         onFavoriteClick={() => undefined}
@@ -208,10 +213,9 @@ describe('ModelVersionDetails: the publish button of an unpublished version', ()
       user: { id: F.MODEL.user.id, isModerator: false },
       version: { status: 'Draft', posts },
     });
-  const publishButton = (container: HTMLElement) =>
-    [...container.querySelectorAll('button')].find(
-      (button) => button.textContent === 'Publish this version'
-    );
+  const button = (container: HTMLElement, text: string) =>
+    [...container.querySelectorAll('button')].find((x) => x.textContent === text);
+  const publishButton = (container: HTMLElement) => button(container, 'Publish this version');
 
   test('shows when one of the posts has an image', async () => {
     const container = renderDraft([
@@ -226,5 +230,22 @@ describe('ModelVersionDetails: the publish button of an unpublished version', ()
     // The Like button renders only in the row that takes the publish button's place.
     await expect.poll(() => container.querySelector('[data-tour="model:like"]')).not.toBeNull();
     expect(publishButton(container)).toBeUndefined();
+  });
+
+  test('republishing a private model needs a post with an image too', async () => {
+    const renderPrivate = (hasImages: boolean) =>
+      renderPanel(false, {
+        user: { id: F.MODEL.user.id, isModerator: false },
+        model: { availability: 'Private', status: 'Unpublished' },
+        version: { status: 'Unpublished', posts: [{ id: 1, hasImages }] },
+      });
+    const republish = (container: HTMLElement) => button(container, 'Republish (keep private)');
+
+    const withImage = renderPrivate(true);
+    await expect.poll(() => republish(withImage)).toBeDefined();
+
+    const without = renderPrivate(false);
+    await expect.poll(() => without.querySelector('[data-tour="model:like"]')).not.toBeNull();
+    expect(republish(without)).toBeUndefined();
   });
 });
