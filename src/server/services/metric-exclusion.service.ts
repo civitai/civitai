@@ -22,12 +22,12 @@ import { trackModActivity } from '~/server/services/moderator.service';
 /**
  * How long the audit write may take before it is abandoned as failed.
  *
- * 🔴 Bounding a REJECTION is not bounding a HANG, and the hang is the case that reaches the outcome
- * the design below is built to avoid. The scheduled caller of the admin route wraps it in a 30s
- * timeout with retries; a wedged `dbWrite` with no bound here would burn that budget, turn a
- * SUCCESSFUL exclusion into a client-side timeout, and have each retry re-insert into ClickHouse and
- * write another audit row. Well under the caller's own timeout so this fails first, visibly, and the
- * response still lands.
+ * 🔴 Bounding a REJECTION is not bounding a HANG. The bound exists so a wedged `dbWrite` cannot
+ * stall any caller after its exclusion has already been committed. Example: the admin route's
+ * scheduled caller wraps it in a 30s timeout with retries, so an unbounded audit write would turn a
+ * SUCCESSFUL exclusion into a client-side timeout and have each retry re-insert into ClickHouse and
+ * write another audit row. The signup burst rule calls this from the reaction reward path, with no
+ * retry of its own. Kept well under the route caller's timeout so it fails first, visibly.
  *
  * Because the slow write is abandoned rather than cancelled, `auditRecorded: false` means "not
  * confirmed within the bound", NOT "no row" — a write landing at 6s produces both a row and a

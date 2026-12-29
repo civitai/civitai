@@ -110,7 +110,7 @@ const metricExclusions = () =>
     .filter((args) => args.table === 'metricExcludedUsers')
     .map((args) => args.values);
 
-/** Each ModActivity row's actor and activity, in order (`trackModActivity`'s first two SQL values). */
+/** Each ModActivity row's [actor, activity], in order (the first and third `trackModActivity` SQL values; the second is entityType). */
 const modActivities = () =>
   dbMock.dbWrite.$executeRaw.mock.calls.map((args: unknown[]) => [args[1], args[3]]);
 
@@ -201,6 +201,7 @@ describe('signup reaction burst', () => {
     ]);
   });
 
+  // Policy (#13061): a burst-flagged account is also dropped from reaction metrics, not only rewards.
   it('excludes the account from reaction metrics once, on the reaction that flags it', async () => {
     givenAccount({ ageMs: 1 * MINUTE });
 
