@@ -10,8 +10,7 @@ import { trackModActivity } from '~/server/services/moderator.service';
 /**
  * Writes to the `metricExcludedUsers` ClickHouse table: the one place that adds a user to, or
  * removes one from, the set of accounts whose reactions no metric counts. Readers are in
- * `metric-excluded-users.service.ts`. Callers: `/api/admin/reaction-abuse` (`exclude` /
- * `unexclude`) and the signup burst rule (`src/server/rewards/new-account-guard.ts`).
+ * `metric-excluded-users.service.ts`.
  *
  * Two things filter on the table: the ClickHouse metric aggregates, and apps/event-engine, which
  * mirrors the list into memory so the Redis metric cache and the live metric signals stop counting
@@ -150,9 +149,9 @@ async function liveExclusion(userId: number) {
 }
 
 /**
- * The signup burst rule's exclusion. Skips the write when the account is already excluded for
- * another reason: rows are versioned per user, so writing the burst reason over a live
- * reaction-abuse exclusion would let `liftSignupBurstExclusion` later lift that one too.
+ * The signup burst rule's exclusion. Skips the write when the account is already excluded (for any
+ * reason): rows are versioned per user, so writing the burst reason over a live reaction-abuse
+ * exclusion would let `liftSignupBurstExclusion` later lift that one too.
  * Returns whether it wrote. Throws if ClickHouse does.
  */
 export async function excludeForSignupBurst(userId: number): Promise<boolean> {

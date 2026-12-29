@@ -8,6 +8,7 @@ import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
 import { liftSignupBurstExclusion } from '~/server/services/metric-exclusion.service';
 import { trackModActivity } from '~/server/services/moderator.service';
+import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import type { RewardsEligibility } from '~/shared/utils/prisma/enums';
 
 const eligibilityMessage: Record<RewardsEligibility, string> = {
@@ -78,9 +79,23 @@ async function clearSignupBurst(userId: number) {
   }
 }
 
+/** A stalled ClickHouse must not hold up the moderator's re-enable; the lift is abandoned past this. */
+const LIFT_TIMEOUT_MS = 5_000;
+
 async function liftBurstExclusion(userId: number, actorId: number) {
   try {
-    await liftSignupBurstExclusion({ userId, actorUserId: actorId });
+    await withTimeoutFallback(
+      liftSignupBurstExclusion({ userId, actorUserId: actorId }),
+      LIFT_TIMEOUT_MS,
+      false,
+      () =>
+        logToAxiom({
+          name: 'buzz-rewards',
+          type: 'warning',
+          message: 'Signup burst metric exclusion lift timed out',
+          userId,
+        })
+    );
   } catch (error) {
     logToAxiom({
       ...safeError(error),

@@ -484,6 +484,22 @@ describe('signup reaction burst', () => {
     ).toEqual([[expect.objectContaining({ type: 'warning', userId: USER })]]);
   });
 
+  it('does not hold up the re-enable on a stalled exclusion read', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.mocked(clickhouse!.$query).mockReturnValueOnce(new Promise(() => undefined) as never);
+
+    const done = moderatorSets('Eligible');
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    await expect(done).resolves.toBe(true);
+    expect(metricExclusions()).toEqual([]);
+    expect(
+      loggingMock.logToAxiom.mock.calls.filter(
+        ([row]: any[]) => row?.message === 'Signup burst metric exclusion lift timed out'
+      )
+    ).toHaveLength(1);
+  });
+
   const burstOffLogs = () =>
     loggingMock.logToAxiom.mock.calls.filter(
       ([row]: any[]) => row?.message === 'Signup burst rule is off'
