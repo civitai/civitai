@@ -3551,6 +3551,7 @@ const REDIS_KEYS_UNPREFIXED = {
     PAID_ACCESS_CAP_TIER: 'packed:caches:paid-access-cap-tier',
     // `<prefix>:<clientId>:<resource>`
     HUB_SERVICE_TOKEN: 'packed:caches:hub-service-token',
+    SIGNALS_SIGNED_URL: 'packed:caches:signals-signed-url',
     FEATURE_PAGES_VIEWER_HANDLE: 'packed:caches:feature-pages-viewer-handle',
     // `<prefix>:count:<subject>` and `<prefix>:list:<subject>:<limit>:<after>` (verified connector
     // answers), and `<prefix>:topic:<subject>` (whether civitai holds a topic for the subject).
