@@ -49,8 +49,10 @@ import setRewardsEligibilityHandler from '~/server/api-routes/mod/set-rewards-el
 import { env } from '~/env/server';
 import {
   invalidateSignupBurstConfig,
+  recordSignupImageReaction,
   SIGNUP_BURST_CONFIG_KEY,
 } from '~/server/rewards/new-account-guard';
+import { clickhouse } from '~/server/clickhouse/client';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -100,6 +102,18 @@ const flaggedIneligible = () =>
     (args: any[]) => args[0]?.data?.rewardsEligibility === 'Ineligible'
   );
 
+/** The rows each `metricExcludedUsers` insert wrote: what takes an account out of reaction metrics. */
+const metricExclusions = () =>
+  vi
+    .mocked(clickhouse!.insert)
+    .mock.calls.map(([args]) => args as { table: string; values: unknown })
+    .filter((args) => args.table === 'metricExcludedUsers')
+    .map((args) => args.values);
+
+/** Each ModActivity row's actor and activity, in order (`trackModActivity`'s first two SQL values). */
+const modActivities = () =>
+  dbMock.dbWrite.$executeRaw.mock.calls.map((args: unknown[]) => [args[1], args[3]]);
+
 /** Backs the cache layer with a real store, so what one read or refresh writes, the next one sees. */
 const useCacheStore = () => {
   const store = new Map<string, unknown>();
@@ -130,6 +144,8 @@ beforeEach(() => {
   dbMock.dbWrite.user.updateMany.mockClear();
   dbMock.dbWrite.user.updateMany.mockResolvedValue({ count: 1 });
   dbMock.dbWrite.$executeRaw.mockClear();
+  vi.mocked(clickhouse!.insert).mockReset();
+  vi.mocked(clickhouse!.insert).mockResolvedValue(undefined as never);
 
   // The on-demand reward script: the first grant per (user, reward, key) pays the effective award
   // it is handed, a repeat is "already awarded" (-1). The cap is not modelled.
@@ -178,9 +194,43 @@ describe('signup reaction burst', () => {
     expect(flaggedIneligible()).toHaveLength(1);
     // Conditional on the account still being Eligible: a moderator's Protected is never overridden.
     expect(flaggedIneligible()[0][0].where).toEqual({ id: USER, rewardsEligibility: 'Eligible' });
-    // The ModActivity row, attributed to the system actor.
-    expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledTimes(1);
-    expect(dbMock.dbWrite.$executeRaw.mock.calls[0]).toContain(-1);
+    // The ModActivity rows, attributed to the system actor: the flag, then the metric exclusion.
+    expect(modActivities()).toEqual([
+      [-1, 'setRewardsEligibility'],
+      [-1, 'reactionAbuseExclude'],
+    ]);
+  });
+
+  it('excludes the account from reaction metrics once, on the reaction that flags it', async () => {
+    givenAccount({ ageMs: 1 * MINUTE });
+
+    await reactTimes(N - 1);
+    expect(metricExclusions()).toEqual([]);
+
+    await react(2000);
+    expect(metricExclusions()).toEqual([
+      [{ userId: USER, reason: 'auto: signup burst', active: 1 }],
+    ]);
+
+    // Its next image in the window, now that the account reads Ineligible.
+    givenAccount({ ageMs: 2 * MINUTE, eligibility: 'Ineligible' });
+    await react(2001);
+    expect(metricExclusions()).toHaveLength(1);
+  });
+
+  it('still withholds the reward and keeps the flag when the metric exclusion fails', async () => {
+    givenAccount({ ageMs: 1 * MINUTE });
+    vi.mocked(clickhouse!.insert).mockImplementation(async (args) => {
+      if (args.table === 'metricExcludedUsers') throw new Error('clickhouse down');
+      return undefined as never;
+    });
+    await reactTimes(N - 1);
+
+    await expect(recordSignupImageReaction(USER, 2000)).resolves.toBe(true);
+
+    expect(metricExclusions()).toHaveLength(1);
+    expect(flaggedIneligible()).toHaveLength(1);
+    expect(paid()).toHaveLength(N - 1);
   });
 
   it('expires the image set when the window ends, in seconds', async () => {
@@ -211,6 +261,7 @@ describe('signup reaction burst', () => {
 
     expect(flaggedIneligible()).toHaveLength(0);
     expect(paid()).toEqual(Array(images).fill(2));
+    expect(metricExclusions()).toEqual([]);
   });
 
   it.each(['post', 'article', 'comment'] as const)(
@@ -245,6 +296,16 @@ describe('signup reaction burst', () => {
 
     expect(flaggedIneligible()).toHaveLength(0);
     expect(paid()).toEqual(Array(N + 5).fill(2));
+    expect(metricExclusions()).toEqual([]);
+  });
+
+  it('does not exclude again an account that is already Ineligible', async () => {
+    givenAccount({ ageMs: 1 * MINUTE, eligibility: 'Ineligible' });
+
+    await reactTimes(N + 5);
+
+    expect(flaggedIneligible()).toHaveLength(0);
+    expect(metricExclusions()).toEqual([]);
   });
 
   it('pays, and runs nothing else, when the account turned Protected after it was cached', async () => {
@@ -257,6 +318,7 @@ describe('signup reaction burst', () => {
     expect(paid()).toEqual(Array(N + 1).fill(2));
     expect(h.createNotification).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    expect(metricExclusions()).toEqual([]);
   });
 
   it('pays nothing when a concurrent reaction already flagged the account', async () => {
@@ -268,6 +330,8 @@ describe('signup reaction burst', () => {
 
     expect(paid()).toEqual(Array(N - 1).fill(2));
     expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    // The reaction whose write flagged it already excluded it; this one wrote nothing.
+    expect(metricExclusions()).toEqual([]);
   });
 
   it('counts a brand-new account the replica has not caught up with yet', async () => {

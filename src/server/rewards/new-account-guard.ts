@@ -5,6 +5,7 @@ import { sAddWithExpireGe } from '~/server/redis/atomic';
 import { rewardAccountCache } from '~/server/redis/caches';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
+import { excludeUsersFromMetrics } from '~/server/services/metric-exclusion.service';
 import { setRewardsEligibility } from '~/server/services/rewards-eligibility.service';
 import { createTtlMemo } from '~/server/utils/ttl-memoize';
 
@@ -17,6 +18,8 @@ const signupBurstSchema = z
   .object({ images: z.number().int().min(2), windowMs: z.number().int().positive() })
   .strict();
 export type SignupBurstConfig = z.infer<typeof signupBurstSchema>;
+/** The `metricExcludedUsers.reason` on an account the burst rule excluded from reaction metrics. */
+const SIGNUP_BURST_EXCLUSION_REASON = 'auto: signup burst';
 
 type Loaded = { config: SignupBurstConfig } | { config: null; reason: string };
 async function loadSignupBurstConfig(): Promise<Loaded> {
@@ -67,9 +70,10 @@ export function invalidateSignupBurstConfig() {
 
 /**
  * Counts an image reaction toward the signup burst; flags the account Ineligible once it reaches the
- * configured distinct images inside the window. Returns whether to withhold this reaction's reward
- * (true when this call or a concurrent one flagged it). Fails open if the burst counter's Redis call
- * fails; other failures throw.
+ * configured distinct images inside the window, and the call that flags it also excludes the account
+ * from reaction metrics. Returns whether to withhold this reaction's reward (true when this call or a
+ * concurrent one flagged it). Fails open if the burst counter's Redis call fails; a failed metric
+ * exclusion is logged, never thrown; other failures throw.
  */
 export async function recordSignupImageReaction(userId: number, imageId: number) {
   const burst = await getSignupBurstConfig();
@@ -108,6 +112,7 @@ export async function recordSignupImageReaction(userId: number, imageId: number)
   });
   if (flagged) {
     logToAxiom({ name: 'buzz-rewards', type: 'info', message: 'Signup burst flagged', userId });
+    await excludeFromMetrics(userId);
     return true;
   }
   // Nothing written: the account left Eligible since it was cached. Withhold only if it is now
@@ -118,4 +123,23 @@ export async function recordSignupImageReaction(userId: number, imageId: number)
     select: { rewardsEligibility: true },
   });
   return current?.rewardsEligibility === 'Ineligible';
+}
+
+/**
+ * The burst's reactions would otherwise still count toward rankings: Ineligible only stops the
+ * rewards. Runs once per account, from the one call whose write flagged it. The rewards flag has
+ * already landed, so a failure here is logged and the reaction path carries on as before.
+ */
+async function excludeFromMetrics(userId: number) {
+  try {
+    await excludeUsersFromMetrics({ userIds: [userId], reason: SIGNUP_BURST_EXCLUSION_REASON });
+  } catch (error) {
+    logToAxiom({
+      ...safeError(error),
+      name: 'buzz-rewards',
+      type: 'warning',
+      message: 'Signup burst metric exclusion failed',
+      userId,
+    });
+  }
 }
