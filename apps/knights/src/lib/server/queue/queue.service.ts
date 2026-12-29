@@ -1,6 +1,12 @@
 import { sql, type ExpressionBuilder, type Kysely, type SqlBool, type Transaction } from 'kysely';
 import { utc } from '@civitai/db/kysely';
-import { closeItems, gradeKnightsVotes, readWithoutJit, setVotesAside } from '@civitai/db/knights';
+import {
+  closeItems,
+  gradeKnightsVotes,
+  isReportRowSql,
+  readWithoutJit,
+  setVotesAside,
+} from '@civitai/db/knights';
 import type { DB } from '@civitai/db-schema/kysely';
 import { NsfwLevel } from '@civitai/shared';
 import {
@@ -626,6 +632,15 @@ async function regradeVotes(
           : sql<string>`CASE WHEN "answer" = ${verdict.correctAnswer} THEN 'correct' ELSE 'failed' END`,
     })
     .where('itemId', '=', itemId)
+    .where(sql<SqlBool>`NOT ${isReportRowSql}`)
+    .execute();
+  // A settled report keeps the verdict the moderators gave it.
+  await trx
+    .updateTable('KnightsVote')
+    .set({ verdict: verdict === 'pending' ? 'pending' : 'inconclusive' })
+    .where('itemId', '=', itemId)
+    .where('settledAt', 'is', null)
+    .where(isReportRowSql)
     .execute();
 }
 

@@ -1,7 +1,13 @@
 import { sql, type ExpressionBuilder, type Kysely, type SqlBool, type Transaction } from 'kysely';
 import { utc } from '@civitai/db/kysely';
+import { YESNO_REPORTED } from '@civitai/db/knights';
 import type { DB } from '@civitai/db-schema/kysely';
-import { asksBlockReason, blockReasonProblem } from '../../block-reasons';
+import {
+  asksBlockReason,
+  BLOCKED_ANSWER,
+  blockReasonProblem,
+  type BlockReason,
+} from '../../block-reasons';
 import { recordVoteDay } from '../daily/daily.service';
 import { heldSql } from '../conversion/held';
 import { metrics, type VoteKind } from '../metrics';
@@ -185,6 +191,40 @@ export async function insertVote(
 }
 
 /**
+ * Writes the ledger row of a player's report of a rating image (`recordImageReport`): it weighs nothing and pays nothing
+ * until the moderators rule, and it is the player's one judgment of that image.
+ */
+export async function insertReportRow(
+  trx: Transaction<DB>,
+  report: {
+    playerId: number;
+    itemId: number;
+    questionKey: string;
+    imageId: number;
+    stage: string;
+    reason: BlockReason;
+    now: Date;
+  }
+): Promise<void> {
+  await trx
+    .insertInto('KnightsVote')
+    .values({
+      itemId: report.itemId,
+      playerId: report.playerId,
+      createdAt: utc(report.now),
+      questionKey: report.questionKey,
+      imageId: report.imageId,
+      stage: report.stage,
+      answer: BLOCKED_ANSWER,
+      blockReason: report.reason,
+      weight: 0,
+      gold: 0,
+      xp: 0,
+    })
+    .execute();
+}
+
+/**
  * Pays the immediate part of a vote: XP, then the day's tally and pending gold clamped to the level's daily cap.
  * Must run after the player row is locked (`recordVoteDay` relies on it).
  */
@@ -335,7 +375,9 @@ export async function creditLateJudgment(
       .where('i.questionKey', '=', KNIGHTS_NSFW_LEVEL_QUESTION)
       .where(servedTo(userId))
       .executeTakeFirst();
-    if (!item || item.status === 'Open' || item.ownerId === userId) return false;
+    // A reported item is only paused: a row written now would bar the player from judging it when it resumes.
+    if (!item || ['Open', YESNO_REPORTED].includes(item.status) || item.ownerId === userId)
+      return false;
     // A settled rating still waiting on its write-back can be rerouted, and a reroute regrades every vote on the item
     // (`regradeVotes`), this row included.
     if (item.status === 'Resolved' && item.appliedAt === null) return false;

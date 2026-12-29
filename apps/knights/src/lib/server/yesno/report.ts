@@ -3,6 +3,7 @@ import {
   IMAGE_PULL_FILING,
   IMAGE_PULL_REPORTED,
   MOD_TAG_REVIEW_SOURCE,
+  REPORT_REVIEW_SOURCE,
   YESNO_REPORTED,
 } from '@civitai/db/knights';
 import { utc } from '@civitai/db/kysely';
@@ -47,7 +48,7 @@ const NOTHING: ReportOutcome = { recorded: false, pulled: false, pulledImage: nu
  * pulled from every yes/no question and Acolyte pair too (`KnightsImagePull`, read by `yesNoServableImage`). A report from a
  * player whose vote would not count (held, so weighing 0, or due a career reset) is stored, so they are not dealt the
  * question again, but does not count. Runs under the item row lock, as a vote does, so exactly one report pulls it; it takes
- * no player lock, so the vote's order (player, then item) is never inverted. A tag review item takes no report.
+ * no player lock, so the vote's order (player, then item) is never inverted. Tag review and report review items take no report.
  */
 export async function recordReport(
   db: Kysely<DB>,
@@ -68,7 +69,8 @@ export async function recordReport(
       !item ||
       item.status !== 'Open' ||
       item.audience !== YESNO_AUDIENCE.players ||
-      item.source === MOD_TAG_REVIEW_SOURCE
+      item.source === MOD_TAG_REVIEW_SOURCE ||
+      item.source === REPORT_REVIEW_SOURCE
     )
       return NOTHING;
 
@@ -127,7 +129,7 @@ export async function recordReport(
 }
 
 /** Whether the player's votes would not count: held (weight 0) or due a career reset (refused). */
-async function votesNotCounted(db: Kysely<DB>, playerId: number): Promise<boolean> {
+export async function votesNotCounted(db: Kysely<DB>, playerId: number): Promise<boolean> {
   const { rows } = await sql<{ held: boolean }>`SELECT ${heldSql(
     'me.id'
   )} AS held FROM (SELECT ${playerId}::int AS id) me`.execute(db);

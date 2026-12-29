@@ -362,7 +362,15 @@ export async function countOpenServableKnightItems(db: Kysely<DB>, limit: number
   return Number(row.n);
 }
 
-/** Settles every still-pending vote on an item against the answer it was finally decided as. */
+/**
+ * A "KnightsVote" row that is a player's report of a rating image, not a vote: Blocked with a reason, at weight 0. Only the
+ * moderators' ruling on the report makes it correct or wrong. Unqualified columns; never NULL.
+ */
+export const isReportRowSql = sql<SqlBool>`("answer" = ${sql.lit(
+  String(NsfwLevel.Blocked)
+)} AND "blockReason" IS NOT NULL AND "weight" = 0)`;
+
+/** Settles every still-pending vote on an item against the answer it was finally decided as; a report is set aside. */
 export async function gradeKnightsVotes(
   db: Kysely<DB> | Transaction<DB>,
   itemId: number,
@@ -371,7 +379,7 @@ export async function gradeKnightsVotes(
   await db
     .updateTable('KnightsVote')
     .set({
-      verdict: sql<string>`CASE WHEN "answer" = ${correctAnswer} THEN 'correct' ELSE 'failed' END`,
+      verdict: sql<string>`CASE WHEN ${isReportRowSql} THEN 'inconclusive' WHEN "answer" = ${correctAnswer} THEN 'correct' ELSE 'failed' END`,
     })
     .where('itemId', '=', itemId)
     .where('verdict', '=', 'pending')

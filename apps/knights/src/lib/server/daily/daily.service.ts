@@ -1,4 +1,5 @@
-import { sql, type Kysely, type Transaction } from 'kysely';
+import { sql, type Kysely, type SqlBool, type Transaction } from 'kysely';
+import { isReportRowSql } from '@civitai/db/knights';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { DAILY, dailyGoldCapFor, goldWithinCap, shieldCapFor, streakBonusGold } from './config';
@@ -87,6 +88,7 @@ async function votesSinceMidDayReset(
     .where('playerId', '=', playerId)
     .where('createdAt', '>=', utc(startAt))
     .where('createdAt', '<', utc(nextDayStart(today)))
+    .where(sql<SqlBool>`NOT ${isReportRowSql}`)
     .executeTakeFirstOrThrow();
   return Number(counted.n);
 }
