@@ -4,12 +4,14 @@ import { utc } from '@civitai/db/kysely';
 import { KNIGHTS_IMAGE_REPORT_REASON } from '@civitai/shared/new-order';
 import {
   closeYesNoItemRow,
+  IMAGE_PULL_REVIEW,
   mergeMeta,
   MODERATION_META_KEY,
   moderationMeta,
   MOD_TAG_REVIEW_SOURCE,
   MODERATOR_RETIRED,
   REPORT_REMOVED,
+  REPORT_REVIEW_SOURCE,
   REWORD_OF_META_KEY,
   YESNO_REPORTED,
   YESNO_QUESTION_MAX,
@@ -99,6 +101,12 @@ const TOO_LONG = `Keep the question to ${YESNO_QUESTION_MAX} characters or fewer
 const NOTE_TOO_LONG = `Keep the note to ${NOTE_MAX} characters or fewer.`;
 const RACED = 'Someone else reworded this question at the same moment. Reload and try again.';
 
+/**
+ * Questions no moderator may retire, reword or keep here: a tag review writes its answer back to the tag it names, and a
+ * reported image's review is closed by the moderators' answer to its Report.
+ */
+const MACHINE_SOURCES = [MOD_TAG_REVIEW_SOURCE, REPORT_REVIEW_SOURCE];
+
 type Trx = Transaction<DB>;
 
 const UNIQUE_VIOLATION = '23505';
@@ -115,8 +123,7 @@ export async function getYesNoQuestionItems(
       .selectFrom('KnightsQueueItem as i')
       .innerJoin('Image as img', 'img.id', 'i.imageId')
       .where('i.audience', '=', 'players')
-      // A tag review item writes its answer back to the tag it names, so it cannot be retired or reworded here.
-      .where('i.source', '<>', MOD_TAG_REVIEW_SOURCE);
+      .where('i.source', 'not in', MACHINE_SOURCES);
     if (query.imageId !== undefined) q = q.where('i.imageId', '=', query.imageId);
     if (query.axis) q = q.where('i.questionKey', '=', query.axis);
     if (query.status === 'open') q = q.where('i.status', '=', 'Open');
@@ -261,6 +268,7 @@ export async function getOrphanImagePulls(): Promise<OrphanImagePull[]> {
     ])
     .where('ip.resolvedAt', 'is', null)
     .where('i.status', '<>', YESNO_REPORTED)
+    .where('ip.reason', '<>', IMAGE_PULL_REVIEW)
     .orderBy('ip.id', 'asc')
     .execute();
   if (pulls.length === 0) return [];
@@ -309,6 +317,7 @@ export async function returnImagePull(input: {
       .select(['ip.id', 'i.status'])
       .where('ip.id', '=', input.id)
       .where('ip.resolvedAt', 'is', null)
+      .where('ip.reason', '<>', IMAGE_PULL_REVIEW)
       .forUpdate()
       .executeTakeFirst();
     if (!pull) return { ok: false, error: 'This image is no longer pulled. Reload the page.' };
@@ -373,7 +382,7 @@ async function lockItem(trx: Trx, id: number) {
     .select(lockColumns)
     .where('id', '=', id)
     .where('audience', '=', 'players')
-    .where('source', '<>', MOD_TAG_REVIEW_SOURCE)
+    .where('source', 'not in', MACHINE_SOURCES)
     .forUpdate()
     .executeTakeFirst();
 }

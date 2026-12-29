@@ -364,11 +364,16 @@ export async function countOpenServableKnightItems(db: Kysely<DB>, limit: number
 
 /**
  * A "KnightsVote" row that is a player's report of a rating image, not a vote: Blocked with a reason, at weight 0. Only the
- * moderators' ruling on the report makes it correct or wrong. Unqualified columns; never NULL.
+ * moderators' ruling on the report makes it correct or wrong. Never NULL. `votes` is the ledger's alias, for a joined read.
  */
-export const isReportRowSql = sql<SqlBool>`("answer" = ${sql.lit(
-  String(NsfwLevel.Blocked)
-)} AND "blockReason" IS NOT NULL AND "weight" = 0)`;
+export const isReportRow = (votes?: string) => {
+  const column = (name: string) => sql.ref(votes ? `${votes}.${name}` : name);
+  return sql<SqlBool>`(${column('answer')} = ${sql.lit(String(NsfwLevel.Blocked))} AND ${column(
+    'blockReason'
+  )} IS NOT NULL AND ${column('weight')} = 0)`;
+};
+
+export const isReportRowSql = isReportRow();
 
 /** Settles every still-pending vote on an item against the answer it was finally decided as; a report is set aside. */
 export async function gradeKnightsVotes(
@@ -499,7 +504,12 @@ export function tallyByAnswer(
 }
 
 /** Closes items with no outcome: no label and nothing written back. Their pending votes are set aside (`setVotesAside`). */
-export async function closeItems(trx: Transaction<DB>, itemIds: number[], now: Date, reason?: string) {
+export async function closeItems(
+  trx: Transaction<DB>,
+  itemIds: number[],
+  now: Date,
+  reason?: string
+) {
   await trx
     .updateTable('KnightsQueueItem')
     .set({ status: 'Closed', updatedAt: utc(now), ...(reason ? { reason } : {}) })

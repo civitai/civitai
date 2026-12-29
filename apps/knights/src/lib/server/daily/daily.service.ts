@@ -426,6 +426,10 @@ export async function findRecap(
       .where('playerId', '=', playerId)
       .where('createdAt', '>=', utc(from))
       .where('createdAt', '<', utc(nextDayStart(last.day)))
+      // An undecided report is no judgment, and a reported skill check has no row: counting one would tell them apart.
+      .where(
+        sql<SqlBool>`(NOT ${isReportRowSql} OR ("settledAt" IS NOT NULL AND "verdict" IN ('correct', 'failed')))`
+      )
       .executeTakeFirstOrThrow();
 
     const cast = Number(totals.cast);
