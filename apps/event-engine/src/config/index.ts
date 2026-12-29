@@ -117,6 +117,16 @@ export function teeHandlerInsertsEnabled(env: NodeJS.ProcessEnv = process.env): 
   return env.METRICS_TEE_HANDLER_INSERTS === 'true';
 }
 
+function embedClient(env: NodeJS.ProcessEnv) {
+  const resource = env.ORCHESTRATOR_RESOURCE;
+  const shared = !!resource && !!env.SERVICE_CLIENT_ID && !!env.SERVICE_CLIENT_SECRET;
+  return {
+    embedClientId: (shared ? env.SERVICE_CLIENT_ID : env.ORCHESTRATOR_CLIENT_ID) ?? '',
+    embedClientSecret: (shared ? env.SERVICE_CLIENT_SECRET : env.ORCHESTRATOR_CLIENT_SECRET) ?? '',
+    embedResource: resource || 'https://orchestration.civitai.com',
+  };
+}
+
 export const config = {
   postgres: {
     connectionString: process.env.DATABASE_URL!,
@@ -335,9 +345,9 @@ export const config = {
     imageLocation: process.env.VECTOR_IMAGE_LOCATION ?? '',
     orchestratorEndpoint: process.env.ORCHESTRATOR_ENDPOINT ?? '',
     embedToken: process.env.VECTOR_EMBED_TOKEN ?? '',
-    // A hub service client for the orchestrator; without it, the classical VECTOR_EMBED_TOKEN.
-    embedClientId: process.env.ORCHESTRATOR_CLIENT_ID ?? '',
-    embedClientSecret: process.env.ORCHESTRATOR_CLIENT_SECRET ?? '',
+    // The app's hub service client, used for the orchestrator once ORCHESTRATOR_RESOURCE is set (or
+    // under its earlier ORCHESTRATOR_CLIENT_* names); without it, the classical VECTOR_EMBED_TOKEN.
+    ...embedClient(process.env),
     hubUrl: process.env.AUTH_HUB_INTERNAL_URL ?? process.env.AUTH_JWT_ISSUER ?? '',
     // Orchestrator jobs in flight per process: one per step, i.e. per image. An upper bound: the
     // orchestrator's per-account quota (its RateLimit headers) usually lowers it.

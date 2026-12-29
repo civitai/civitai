@@ -188,7 +188,7 @@ Measured 2026-09-21 against the abliterated Qwen3.6-35B model (since retired fro
 | Var                                                     | Used For                                           |
 | ------------------------------------------------------- | -------------------------------------------------- |
 | `ORCHESTRATOR_ENDPOINT`                                 | Base URL. Trailing slashes are stripped.           |
-| `ORCHESTRATOR_CLIENT_ID` + `ORCHESTRATOR_CLIENT_SECRET` | Auth-hub service client whose token is the bearer. |
+| `SERVICE_CLIENT_ID` + `SERVICE_CLIENT_SECRET` + `ORCHESTRATOR_RESOURCE` | Auth-hub service client whose token is the bearer. |
 | `ORCHESTRATOR_ACCESS_TOKEN`                             | Bearer token when no service client is set.        |
 
 If the endpoint is unset, or neither a service client nor `ORCHESTRATOR_ACCESS_TOKEN` is set, `civitaiLLM` exports as `undefined`. The dispatcher then throws `'Civitai LLM not connected'` if a `urn:air:*` or `civitai/*` model is requested, surfacing a clear setup error instead of an opaque network failure.

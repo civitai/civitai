@@ -17,6 +17,15 @@ between services, and don't borrow a user's token for work the server does on it
 3. Record the uid in [`apps/auth/docs/service-uids.md`](../../apps/auth/docs/service-uids.md) in the same
    change.
 
+## Configuring an app
+
+An app has one registration, so one id and secret: `SERVICE_CLIENT_ID` and `SERVICE_CLIENT_SECRET`
+(`serviceClientFromEnv` in `@civitai/auth/service-token`). Each service it calls is switched on by that
+service's resource at the hub: `ORCHESTRATOR_RESOURCE`, `BUZZ_RESOURCE`, `SIGNALS_RESOURCE`. Set a resource
+only once the client is listed on it at the hub. The id and secret were first named per service
+(`ORCHESTRATOR_CLIENT_ID`, `BUZZ_CLIENT_ID` and their secrets); those names still work, and the orchestrator
+pair needs no `ORCHESTRATOR_RESOURCE`.
+
 ## Getting a token
 
 The request is `client_credentials` with exactly one `resource`, authenticated with the client's id and
@@ -34,13 +43,12 @@ const res = await source.call((token) => fetch(url, { headers: { Authorization: 
 ```
 
 The site's own orchestrator credential is one such caller: `getSystemOrchestratorToken`
-(`src/server/services/orchestrator/system-token.ts`) sends a hub token for the orchestration resource when
-`ORCHESTRATOR_CLIENT_ID` and `ORCHESTRATOR_CLIENT_SECRET` are set, and the static `ORCHESTRATOR_ACCESS_TOKEN`
-otherwise. Make those calls with `internalOrchestratorClient` (the wrappers take it as `client`), or
+(`src/server/services/orchestrator/system-token.ts`) sends a hub token for `ORCHESTRATOR_RESOURCE` when it
+and the service client are set, and the static `ORCHESTRATOR_ACCESS_TOKEN` otherwise. Make those calls with `internalOrchestratorClient` (the wrappers take it as `client`), or
 `systemOrchestratorFetch` for a raw request; both invalidate the token on a 401.
 
 The signals API is another: `signalsFetch` (`src/server/signals/signals-fetch.ts`) sends a hub token for
-`SIGNALS_RESOURCE` with that same client when the resource is set, and no token otherwise.
+`SIGNALS_RESOURCE` when the resource and the service client are set, and no token otherwise.
 Make every request to `SIGNALS_ENDPOINT` with it. A url handed to another service to call back on, such as a
 workflow callback, is one signals signed for that user and signal type (`orchestrator.utils.ts`).
 

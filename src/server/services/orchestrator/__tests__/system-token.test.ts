@@ -43,7 +43,11 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime((clock += 60_000));
   installFakeCacheRedis();
-  setEnv({ ORCHESTRATOR_CLIENT_ID: 'site', ORCHESTRATOR_CLIENT_SECRET: 's3cret' });
+  setEnv({
+    SERVICE_CLIENT_ID: 'site',
+    SERVICE_CLIENT_SECRET: 's3cret',
+    ORCHESTRATOR_RESOURCE: 'https://orchestration.civitai.com',
+  });
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -51,8 +55,8 @@ afterEach(() => {
 });
 
 describe('the system orchestrator credential', () => {
-  it('is the classical key when no service client is configured', async () => {
-    setEnv({ ORCHESTRATOR_CLIENT_ID: undefined, ORCHESTRATOR_ACCESS_TOKEN: 'classic' });
+  it('is the classical key while the orchestrator resource is not set', async () => {
+    setEnv({ ORCHESTRATOR_RESOURCE: undefined, ORCHESTRATOR_ACCESS_TOKEN: 'classic' });
     expect(await getSystemOrchestratorToken()).toBe('classic');
   });
 

@@ -1,6 +1,7 @@
 // Package-owned env schema for @civitai/buzz. BUZZ_ENDPOINT is the base URL of the
 // buzz service; required in prod, optional in dev (mirrors the app's server-schema slice).
 // BUZZ_RESOURCE is the buzz service's resource identifier at the auth hub, not its URL.
+import { serviceClientFromEnv } from '@civitai/auth/service-token';
 import * as z from 'zod';
 
 const isProd = process.env.NODE_ENV === 'production';
@@ -8,16 +9,19 @@ const isProd = process.env.NODE_ENV === 'production';
 const schema = z
   .object({
     BUZZ_ENDPOINT: isProd ? z.url() : z.url().optional(),
+    BUZZ_RESOURCE: z.url().optional(),
+    SERVICE_CLIENT_ID: z.string().min(1).optional(),
+    SERVICE_CLIENT_SECRET: z.string().min(1).optional(),
     BUZZ_CLIENT_ID: z.string().min(1).optional(),
     BUZZ_CLIENT_SECRET: z.string().min(1).optional(),
-    BUZZ_RESOURCE: z.url().optional(),
   })
-  .refine(
-    (env) =>
-      new Set([env.BUZZ_CLIENT_ID, env.BUZZ_CLIENT_SECRET, env.BUZZ_RESOURCE].map((v) => !!v))
-        .size === 1,
-    { error: 'BUZZ_CLIENT_ID, BUZZ_CLIENT_SECRET and BUZZ_RESOURCE are set together or not at all' }
-  );
+  .refine((env) => !env.BUZZ_RESOURCE || !!serviceClientFromEnv(env, 'BUZZ'), {
+    error:
+      'BUZZ_RESOURCE needs the service client: SERVICE_CLIENT_ID and SERVICE_CLIENT_SECRET (or BUZZ_CLIENT_ID and BUZZ_CLIENT_SECRET)',
+  })
+  .refine((env) => !!env.BUZZ_RESOURCE || (!env.BUZZ_CLIENT_ID && !env.BUZZ_CLIENT_SECRET), {
+    error: 'BUZZ_CLIENT_ID and BUZZ_CLIENT_SECRET need BUZZ_RESOURCE',
+  });
 
 function buildEnv() {
   const parsed = schema.safeParse(process.env);
@@ -26,16 +30,12 @@ function buildEnv() {
       '[@civitai/buzz] Invalid environment variables:\n' + z.prettifyError(parsed.error)
     );
   }
-  const {
-    BUZZ_CLIENT_ID: clientId,
-    BUZZ_CLIENT_SECRET: clientSecret,
-    BUZZ_RESOURCE: resource,
-  } = parsed.data;
+  const resource = parsed.data.BUZZ_RESOURCE;
+  const client = resource ? serviceClientFromEnv(parsed.data, 'BUZZ') : null;
   return {
     endpoint: parsed.data.BUZZ_ENDPOINT,
     isProd,
-    serviceClient:
-      clientId && clientSecret && resource ? { clientId, clientSecret, resource } : null,
+    serviceClient: client && resource ? { ...client, resource } : null,
   };
 }
 
