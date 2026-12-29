@@ -1,5 +1,6 @@
 import type { PGlite } from '@electric-sql/pglite';
 import { MOD_ACTION } from '@civitai/moderation';
+import { SECOND_REVIEW_KEY } from '@civitai/shared/minor-review-activity';
 import { Kysely } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { freshPglite } from '../../../test/pglite';
@@ -312,6 +313,43 @@ describe('Bulk Image Manager', () => {
     expect(result.status).toBe(403);
     expect(result.data?.error).toContain(String(WITHHELD));
     expect(write).not.toHaveBeenCalled();
+  });
+});
+
+describe('Bulk Image Manager and images for a second reviewer', () => {
+  const MARKED = 504;
+  const ACTIONS = [
+    ['setFlag', { flagValue: 'minor:true' }, writes.setImageFlag],
+    ['remove', {}, writes.removeImages],
+  ] as const;
+
+  beforeEach(async () => {
+    await db.exec(`UPDATE "Image" SET "needsReview" = 'minor' WHERE id = ${MARKED}`);
+    await setMarks(`{"${MARKED}": true}`);
+  });
+  const setMarks = (value: string) =>
+    db.exec(
+      `DELETE FROM "KeyValue"; INSERT INTO "KeyValue" VALUES ('${SECOND_REVIEW_KEY}', '${value}')`
+    );
+  const act = (action: 'setFlag' | 'remove', imageIds: string, extra: Record<string, string>) =>
+    bulkPage.actions[action](event(WITH_GRANT, { imageIds, ...extra })) as Promise<Result>;
+
+  it.each(ACTIONS)('refuses %s on a batch with a marked image', async (action, extra, write) => {
+    const result = await act(action, `${CONTROL},${MARKED}`, extra);
+    expect(result.status).toBe(409);
+    expect(result.data?.error).toContain(String(MARKED));
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each(ACTIONS)('refuses %s while the marks cannot be read', async (action, extra, write) => {
+    await setMarks('[]');
+    expect((await act(action, String(CONTROL), extra)).status).toBe(409);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each(ACTIONS)('runs %s on a batch with no marked image', async (action, extra, write) => {
+    await act(action, String(CONTROL), extra);
+    expect(write).toHaveBeenCalledOnce();
   });
 });
 
