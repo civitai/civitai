@@ -38,8 +38,8 @@ import { STALE_REASONS } from './optimistic';
 import { railFor } from '$lib/server/rail-runtime';
 import { castVote, type RejectReason } from '$lib/server/queue/queue.service';
 import { queueDeps } from '$lib/server/queue/runtime';
-import { pauseFor, trippedPauseFor, voteGate } from '$lib/server/vote-limits/runtime';
-import type { Pause } from '$lib/server/vote-limits/gate';
+import { pauseFor, voteGate } from '$lib/server/vote-limits/runtime';
+import type { Pause } from '$lib/server/queue/vote-rate';
 import { limitedMessage } from '$lib/vote-limit-copy';
 import { hiddenSettings } from '$lib/server/hidden/runtime';
 import { skillChecks } from '$lib/server/skill-check/runtime';
@@ -173,7 +173,7 @@ export const load: PageServerLoad = async ({ locals, depends, url }) => {
   }
 
   // A muted player sees their record but is served nothing to judge: no item, no vote-pace lookup.
-  const pause = !muted && !locals.user.isModerator ? await pauseFor(db, locals.user.id, now) : null;
+  const pause = !muted && !locals.user.isModerator ? await pauseFor(locals.user.id, now) : null;
   const lockedUntil = pause?.until ?? null;
   const skipped = lockedUntil || muted ? null : await skippedFor(skipStore, locals.user.id);
   const resetPending = status.smites >= status.maxSmites;
@@ -232,29 +232,9 @@ const limitedFailure = ({ until, windowSeconds }: Pause) =>
     lockoutSeconds: Math.max(1, Math.ceil((until.getTime() - queueDeps.now().getTime()) / 1000)),
   });
 
-/** The pause a refusal answers: the one `/play` shows, so refused votes never give a different countdown. */
-async function pauseEnd(userId: number, refused: Pause): Promise<Pause> {
-  try {
-    return (await pauseFor(db, userId, queueDeps.now(), refused)) ?? refused;
-  } catch (error) {
-    console.error('knights: could not read the vote lockout', { userId, error });
-    return refused;
-  }
-}
-
 /** The vote left a ledger row: it was recorded, or a late judgment counted toward the Watch. */
 const wroteLedgerRow = (outcome: Awaited<ReturnType<typeof recordVote>>) =>
   'success' in outcome || ('watchCounted' in outcome.data && outcome.data.watchCounted === true);
-
-/** The pause a refusal that tripped a Redis window answers; its own end when the ledger cannot be read. */
-async function trippedEnd(userId: number, tripped: Pause): Promise<Pause> {
-  try {
-    return await trippedPauseFor(db, userId, queueDeps.now(), tripped);
-  } catch (error) {
-    console.error('knights: could not read the vote lockout', { userId, error });
-    return tripped;
-  }
-}
 
 const busyFailure = () =>
   fail(429, { message: 'The Order is catching up. Try that answer again.', busy: true });
@@ -402,9 +382,8 @@ async function recordVote(
     void announceMoves(db, before);
     if (result.status === 'limited') {
       refused('limited', { ref, itemId }, locals.user.id);
-      return limitedFailure(
-        await pauseEnd(locals.user.id, { until: result.until, windowSeconds: null })
-      );
+      const pause = { until: result.until, windowSeconds: result.windowSeconds };
+      return limitedFailure((await pauseFor(locals.user.id, queueDeps.now(), pause)) ?? pause);
     }
     if (result.status === 'rejected') {
       // Press timing only on not-open: it tells a vote that waited too long from an item that settled under the player.
@@ -455,9 +434,7 @@ export const actions: Actions = {
     if (!('until' in outcome)) return outcome;
     refused(outcome.busy ? 'busy' : 'limited', parsed, userId);
     if (outcome.busy) return busyFailure();
-    // A running cooldown already covers the shown end (pauses are frozen into it): only a fresh trip reads the ledger.
-    const refusedPause = { until: outcome.until, windowSeconds: outcome.windowSeconds ?? null };
-    return limitedFailure(outcome.tripped ? await trippedEnd(userId, refusedPause) : refusedPause);
+    return limitedFailure({ until: outcome.until, windowSeconds: outcome.windowSeconds ?? null });
   },
 
   // Moves a player past an item without judging it: no vote, pay, accuracy or Watch credit, and it is not served to them
