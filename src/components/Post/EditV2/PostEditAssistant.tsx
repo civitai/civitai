@@ -42,7 +42,7 @@ export function PostEditAssistant({
   const pendingPublish = useRef<PendingPublish | null>(null);
   const previewReply = useRef(0);
   const mediaIds = useMemo(
-    () => images.flatMap((image) => (image.type === 'added' ? [image.data.id] : [])),
+    () => (images ?? []).flatMap((image) => (image.type === 'added' ? [image.data.id] : [])),
     [images]
   );
   useSiteSuggestions(SUGGESTIONS);

@@ -41,8 +41,9 @@ export function FloatingHelpMenu() {
     <IsClient>
       {assistant && <SiteAssistantTools />}
       {chatOpen && assistant && (
-        // Inside #__next, where --app-footer-offset (the footer's current rise) is defined.
-        <Portal target="#__next">
+        // Inside #__next, where --app-footer-offset (the footer's current rise) is defined; the body
+        // where there is none.
+        <Portal target={document.getElementById('__next') ?? undefined}>
           <div className={docked ? DOCKED : POPUP}>
             <AssistantChat width="100%" height="100%" radius={docked ? 0 : 16} />
           </div>

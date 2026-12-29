@@ -194,6 +194,8 @@ describe('routes under /api/mod', () => {
  */
 const FULL_CREDENTIAL = 'full credential';
 const OUTSIDE_WRAPPERS: Record<string, string> = {
+  // CivBot's token: moderators skip the brake (they keep CivBot to test it while it is off for users).
+  'assistant/token': FULL_CREDENTIAL,
   'media/ingest/[mediaId]': FULL_CREDENTIAL,
   'testing/model3d-seed': FULL_CREDENTIAL,
   'blocks/submit-version':
@@ -554,6 +556,8 @@ const FULL_SCOPE_SESSION_ROUTES = [
   'apps/dev/entry-url',
   // The dev-tunnel host's errors from the caller's own live preview, for App Assistant.
   'apps/dev/preview-errors',
+  // CivBot's chat token, minted for the caller's own consent.
+  'assistant/token',
   'auth/freshdesk',
   // Raw key download, moderators only.
   'download/[...key]',
