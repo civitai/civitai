@@ -330,6 +330,17 @@ describe('AnnouncementsPanel', () => {
     await expect.element(page.getByText('Creator says hello')).toBeInTheDocument();
   });
 
+  test('a read mark is dropped once its announcement leaves the feed', async () => {
+    const stored = () => window.localStorage.getItem(CREATOR_ANNOUNCEMENTS_DISMISSED_KEY);
+    const goneId = 98765;
+    markCreatorAnnouncementsRead([goneId, creatorAnnouncement.id]);
+    expect(stored()).toContain(String(goneId));
+
+    await renderPanel(['civitai', 'creators']);
+    await expect.poll(stored).not.toContain(String(goneId));
+    expect(JSON.parse(stored() ?? '{}').read).toEqual([creatorAnnouncement.id]);
+  });
+
   test("the kebab offers Report on someone else's announcement", async () => {
     // `ReportMenuItem` wraps in `LoginRedirect`, which gates on `window.isAuthed` — set by
     // `CivitaiSessionProvider` post-hydration in production — rather than on `useCurrentUser()`,

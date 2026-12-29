@@ -84,9 +84,8 @@ export function useGetAnnouncementsAsNotifications({
 }
 
 /**
- * The Announcements tab holds two independently-fetched, independently-dismissed sets —
- * Civitai's own and the ones from creators you follow — and its badge is the count of what
- * unread across both. Dismissing a creator's card also takes it out of the count.
+ * The Announcements tab holds two sets, fetched and marked as read separately (Civitai's own
+ * and the ones from creators you follow), and its badge counts the unread ones in both. Dismissing a creator's card also takes it out of the count.
  *
  * It takes the followed announcements and both id sets rather than a number, so the
  * call site has nothing left to get wrong: the bug this fixes was the creator half never

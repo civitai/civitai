@@ -129,7 +129,7 @@ describe('clearAnnouncements', () => {
 
   it('clears both sets', () => {
     // Dropping either call is the "badge goes up and will not come down" bug, and both
-    // dismissers write to browser storage and return nothing — so the call is the only
+    // callbacks write to browser storage and return nothing — so the call is the only
     // observable there is.
     const dismiss = spies();
 
@@ -142,8 +142,8 @@ describe('clearAnnouncements', () => {
   });
 
   it('does not cross the two sets over', () => {
-    // Both dismissers take number[], so a swap typechecks and would dismiss each half
-    // against the other's store — silently, since ids that match nothing are a no-op.
+    // Both callbacks take number[], so a swap typechecks and would write each half's ids
+    // to the other's store — silently, since ids that match nothing are a no-op.
     const dismiss = spies();
 
     clearAnnouncements({ platformIds: [1], creatorIds: [10] }, dismiss);
