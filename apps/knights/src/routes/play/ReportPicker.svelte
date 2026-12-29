@@ -207,6 +207,17 @@
     color: var(--io-parchment);
   }
 
+  /* Beside five reasons the note has no room: the others shrink to their number keys, still named for a screen reader. */
+  @media (min-width: 40.01rem) and (hover: hover) {
+    .options.compact:has(> :nth-child(3)) .reason[aria-pressed='false'] span {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
   @media (max-width: 40rem) {
     .backdrop {
       position: fixed;
