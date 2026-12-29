@@ -2,13 +2,14 @@ import { sql, type Kysely } from 'kysely';
 import {
   IMAGE_PULL_FILING,
   IMAGE_PULL_REPORTED,
+  IMAGE_PULL_REVIEW,
   MOD_TAG_REVIEW_SOURCE,
   REPORT_REVIEW_SOURCE,
   YESNO_REPORTED,
 } from '@civitai/db/knights';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { KNIGHTS_IMAGE_REPORT_REASON } from '@civitai/shared/new-order';
+import { KNIGHTS_IMAGE_REPORT_REASON, KNIGHTS_MINOR_REASONS } from '@civitai/shared/new-order';
 import { reportNote, type ReportReason } from '$lib/report-reasons';
 import { heldSql } from '../conversion/held';
 import { backoffMinutes } from '../queue/queue.service';
@@ -20,7 +21,13 @@ import { YESNO_AUDIENCE } from './keys';
 export const IMAGE_GONE = 'image-gone';
 
 /** Files one main-app Report on the image and returns its id, or `IMAGE_GONE`; a throw leaves the pull to be filed again. */
-export type FileImageReport = (imageId: number) => Promise<number | typeof IMAGE_GONE>;
+export type FileImageReport = (
+  imageId: number,
+  reviewed?: ReviewedCase
+) => Promise<number | typeof IMAGE_GONE>;
+
+/** The reported rating item, or the negative id of a reported skill check, and why players reported it. */
+export type ReviewedCase = { itemId: number; reason: string };
 export type ReportDeps = { threshold: number; fileReport: FileImageReport };
 export type ReportInput = {
   playerId: number;
@@ -141,7 +148,8 @@ type FileOutcome = 'filed' | 'failed' | 'not-needed' | 'none';
 
 /**
  * Files the main-app Report for the image's open pull, once per image: a pull already filed (or not needed), or an image an
- * earlier pull filed for, calls nothing. Each call to the main app counts an attempt. A failed filing is logged and leaves
+ * earlier pull filed for, calls nothing. A reviewed rating report (`IMAGE_PULL_REVIEW`) always files its own, since the
+ * moderators' answer to it grades its reporters. Each call to the main app counts an attempt. A failed filing is logged and leaves
  * the pull open and pending (the image stays out of Knights) for the tick (`fileOpenImagePulls`) or the next pull.
  */
 export async function fileImagePull(
@@ -152,7 +160,7 @@ export async function fileImagePull(
 ): Promise<FileOutcome> {
   const pulls = await db
     .selectFrom('KnightsImagePull')
-    .select(['id', 'reportId', 'filing', 'resolvedAt'])
+    .select(['id', 'itemId', 'reason', 'reportId', 'filing', 'resolvedAt'])
     .where('imageId', '=', imageId)
     .orderBy('id', 'desc')
     .execute();
@@ -164,8 +172,11 @@ export async function fileImagePull(
       .where('id', '=', open.id)
       .where('filing', '=', IMAGE_PULL_FILING.pending);
 
-  const earlier = pulls.find((pull) => pull.reportId !== null)?.reportId ?? null;
-  if (earlier !== null) {
+  const reviewed = open.reason === IMAGE_PULL_REVIEW ? await reviewedCaseOf(db, open.itemId) : null;
+  const earlier =
+    pulls.find((pull) => pull.reportId !== null && pull.reason !== IMAGE_PULL_REVIEW)?.reportId ??
+    null;
+  if (!reviewed && earlier !== null) {
     await pending(db).set({ reportId: earlier, filing: IMAGE_PULL_FILING.filed }).execute();
     return 'filed';
   }
@@ -175,7 +186,7 @@ export async function fileImagePull(
   };
   let answer: Awaited<ReturnType<FileImageReport>>;
   try {
-    answer = await fileReport(imageId);
+    answer = await (reviewed ? fileReport(imageId, reviewed) : fileReport(imageId));
   } catch (error) {
     console.error('knights: could not file the main-app report for a pulled image', {
       imageId,
@@ -191,9 +202,33 @@ export async function fileImagePull(
     return 'not-needed';
   }
   await pending(db)
-    .set({ ...attempted, reportId: answer, filing: IMAGE_PULL_FILING.filed })
+    .set({
+      ...attempted,
+      reportId: answer,
+      filing: IMAGE_PULL_FILING.filed,
+      // Nothing waits on the answer to a skill check's report.
+      ...(open.itemId < 0 ? { resolvedAt: utc(now) } : {}),
+    })
     .execute();
   return 'filed';
+}
+
+async function reviewedCaseOf(db: Kysely<DB>, itemId: number): Promise<ReviewedCase> {
+  const item = await db
+    .selectFrom('KnightsQueueItem')
+    .select(sql<string | null>`"meta"->>'reportReason'`.as('reason'))
+    .where('id', '=', itemId)
+    .executeTakeFirst();
+  if (item?.reason) return { itemId, reason: item.reason };
+  const { reason } = await db
+    .selectFrom('KnightsQuestionReport')
+    .select('reason')
+    .where('itemId', '=', itemId)
+    .where('reason', 'in', [...KNIGHTS_MINOR_REASONS])
+    .orderBy('id', 'asc')
+    .limit(1)
+    .executeTakeFirstOrThrow();
+  return { itemId, reason };
 }
 
 /** The skip action's report: stored, and an image pull filed, without ever failing the skip. Logged when it cannot be stored. */

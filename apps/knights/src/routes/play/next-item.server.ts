@@ -9,9 +9,10 @@ import type { Skipped } from '$lib/server/skips';
 import { burstDue, burstRoller, servedHistory } from '$lib/server/yesno/cadence';
 import { pickYesNo } from '$lib/server/yesno/feed';
 import { YESNO_ANSWERS } from '$lib/server/yesno/keys';
+import { judgesReports } from '$lib/server/yesno/rating-report';
 import { yesNoConfig } from '$lib/server/yesno/runtime';
 import { db, dbRead } from '$lib/server/db';
-import { playerPrefs } from '$lib/server/player-prefs';
+import { playerPrefs, type PlayerPrefs } from '$lib/server/player-prefs';
 import { liveKey } from '$lib/server/live/live-key';
 import { itemKey, type PickedItem } from './optimistic';
 
@@ -30,26 +31,30 @@ export async function pickItem(
   ahead?: number[],
   /** Every item already handed out ahead of the player, oldest first: the cadence counts them as served. */
   served?: ItemRef[],
-  /** The player's questions switch, when the caller already read it (a refill picks several items). */
-  yesNoOn?: boolean
+  /** The player's switches, when the caller already read them (a refill picks several items). */
+  prefs?: PlayerPrefs
 ): Promise<PickedItem | null> {
   // The replica may lag: an item judged a moment ago can come back, and castVote refuses it ('already-voted').
   const feed = await getFeed(dbRead, userId, { limit: 1, exclude: skipped?.queue });
   const secret = feedSecret();
 
   const yesNo = await yesNoConfig();
-  // The tag review source is served on the same cadence when it is switched on, whatever the yes/no share.
+  const { yesNo: questionsOn, yesNoOff } =
+    prefs ?? (await playerPrefs(db, userId, yesNo.playerDefault));
+  // The tag review source is served on the same cadence when it is switched on, whatever the yes/no share, and content
+  // checks on reported images also reach the Templars and Paladins who never set the switch.
+  const reviews = !yesNoOff && judgesReports(rank);
   const due =
-    (yesNo.share > 0 || yesNo.tagReview) &&
-    (yesNoOn ?? (await playerPrefs(db, userId, yesNo.playerDefault)).yesNo) &&
+    (reviews || (questionsOn && (yesNo.share > 0 || yesNo.tagReview))) &&
     (!feed || burstDue(await servedHistory(db, userId, served), burstRoller(secret, userId)));
   const offer = due
     ? await pickYesNo(db, {
         userId,
         rank,
         secret,
-        share: yesNo.share,
-        tagReview: yesNo.tagReview,
+        share: questionsOn ? yesNo.share : 0,
+        tagReview: questionsOn && yesNo.tagReview,
+        reviews,
         stretch: yesNo.stretch,
         force: true,
         exclude: skipped?.yesno,

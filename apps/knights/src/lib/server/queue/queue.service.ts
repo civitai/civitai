@@ -668,12 +668,13 @@ async function toInquisitor(
   metrics.escalation(escalationReason);
 }
 
-export async function lockItemVoters(trx: Executor, itemId: number) {
+/** Several items' voters are locked at once, so the rows still go in one order. */
+export async function lockItemVoters(trx: Executor, itemId: number | number[]) {
   await trx
     .selectFrom('NewOrderPlayer')
     .select('userId')
     .where('userId', 'in', (eb) =>
-      eb.selectFrom('KnightsVote').select('playerId').where('itemId', '=', itemId)
+      eb.selectFrom('KnightsVote').select('playerId').where('itemId', 'in', [itemId].flat())
     )
     .orderBy('userId', 'asc')
     .forUpdate()

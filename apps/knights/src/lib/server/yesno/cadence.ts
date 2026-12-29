@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
+import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
 import type { ItemRef } from '../feed-token';
 import { unit } from '../hidden/hidden.service';
 
@@ -63,6 +64,8 @@ export async function servedHistory(
       .select(['itemId', 'createdAt'])
       .where('playerId', '=', userId)
       .where('itemId', 'is not', null)
+      // A report of a rating image stands in for its rating, which the ledger holds.
+      .where('questionKey', '<>', KNIGHTS_NSFW_LEVEL_QUESTION)
       .orderBy('createdAt', 'desc')
       .limit(HISTORY)
       .execute()

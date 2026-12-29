@@ -1,5 +1,6 @@
-import { sql, type Kysely, type Transaction } from 'kysely';
+import { sql, type ExpressionBuilder, type Kysely, type Transaction } from 'kysely';
 import {
+  IMAGE_PULL_REVIEW,
   mergeMeta,
   readWithoutJit,
   REFERENCE_SOURCE,
@@ -16,7 +17,7 @@ import { dayStart, utcDay } from '../daily/days';
 import { hiddenItemId } from '../hidden/hidden.service';
 import { yesNoServableImage } from '../image-gate';
 import { staffedRanks } from '../queue/queue.service';
-import { canVote, nextStaffedRank } from '../queue/ranks';
+import { canVote, nextStaffedRank, stagesWorkedBy } from '../queue/ranks';
 import { votesNeededAt } from '../queue/stage-rules';
 import { insertReportRow, lockPlayerVoting } from '../queue/vote-record';
 import type { Rank } from '../ranks';
@@ -43,6 +44,32 @@ const REVIEW_PROMPTS: Record<BlockReason, string> = {
   Other: 'Does this image show content that is not allowed on Civitai?',
 };
 
+/** Reference images whose answer a moderator gave. */
+const MOD_CONFIRMED: string[] = [REFERENCE_SOURCE.core, REFERENCE_SOURCE.inquisitor];
+
+/** Content checks start at Templar. */
+export const judgesReports = (rank: string) => stagesWorkedBy(rank).includes('Templar');
+
+/** The rating item a content check decides, or null for a reference image mixed in with them. */
+export function reportedItemOf(meta: unknown): number | null {
+  const itemId = (meta as { reportOf?: unknown } | null)?.reportOf;
+  return typeof itemId === 'number' ? itemId : null;
+}
+
+/** Leaves out images the player reported themselves. Expects `KnightsQueueItem as i`. */
+export const notReporterOf =
+  (userId: number) => (eb: ExpressionBuilder<DB & { i: DB['KnightsQueueItem'] }, 'i'>) =>
+    eb.not(
+      eb.exists(
+        eb
+          .selectFrom('KnightsQuestionReport as own')
+          .select(sql<number>`1`.as('one'))
+          .where('own.playerId', '=', userId)
+          .whereRef('own.imageId', '=', 'i.imageId')
+          .where('own.questionKey', '=', KNIGHTS_NSFW_LEVEL_QUESTION)
+      )
+    );
+
 /** One review per item and reason, for good: the unique `externalId` is what makes a second one impossible. */
 export const reviewIdOf = (itemId: number, reason: string) => `knights-report:${itemId}:${reason}`;
 
@@ -61,7 +88,8 @@ export async function reportsToday(db: Kysely<DB>, playerId: number, now: Date):
 /**
  * Stores a player's report of a rating image in place of their rating. One counted report of a possible minor, or
  * `threshold` of any reason, pauses the item and opens a review for Templars and Paladins. A skill check's report is
- * stored and answered alike but judges nothing. Locks as a vote does: the player, then the item.
+ * stored and answered alike but judges nothing, except that a possible minor on a check only players rated goes to the
+ * moderators. Locks as a vote does: the player, then the item.
  */
 export async function recordRatingReport(
   db: Kysely<DB>,
@@ -99,7 +127,7 @@ export async function recordRatingReport(
     if (input.ref.kind === 'hidden') {
       const check = await trx
         .selectFrom('KnightsReferenceImage')
-        .select('imageId')
+        .select(['imageId', 'source'])
         .where('id', '=', input.ref.id)
         .executeTakeFirst();
       if (!check) return { status: 'ignored' };
@@ -108,6 +136,21 @@ export async function recordRatingReport(
         imageId: check.imageId,
         counted: false,
       });
+      if (
+        isMinorReason(input.reason) &&
+        !MOD_CONFIRMED.includes(check.source) &&
+        !(await votesNotCounted(trx, input.playerId))
+      )
+        await trx
+          .insertInto('KnightsImagePull')
+          .values({
+            imageId: check.imageId,
+            itemId: hiddenItemId(input.ref.id),
+            reason: IMAGE_PULL_REVIEW,
+            createdAt: utc(input.now),
+          })
+          .onConflict((oc) => oc.column('imageId').where('resolvedAt', 'is', null).doNothing())
+          .execute();
       return { status: 'recorded', paused: false };
     }
 
@@ -232,7 +275,7 @@ async function startReview(
       .innerJoin('Post as p', 'p.id', 'img.postId')
       .select('r.imageId')
       .where('r.status', '=', REFERENCE_STATUS.active)
-      .where('r.source', 'in', [REFERENCE_SOURCE.core, REFERENCE_SOURCE.inquisitor])
+      .where('r.source', 'in', MOD_CONFIRMED)
       .where('r.questionKey', '=', KNIGHTS_NSFW_LEVEL_QUESTION)
       .where('r.answer', '<>', BLOCKED_ANSWER)
       .where('r.imageId', '<>', item.imageId)

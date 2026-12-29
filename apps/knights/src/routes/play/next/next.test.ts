@@ -97,7 +97,7 @@ beforeEach(() => {
   pickHiddenCheck.mockResolvedValue(null);
   pickYesNo.mockResolvedValue(null);
   skipList.list.mockResolvedValue([]);
-  playerPrefs.mockResolvedValue({ yesNo: true });
+  playerPrefs.mockResolvedValue({ yesNo: true, yesNoOff: false });
   Object.assign(yesNo, { share: 0.5, tagReview: false, playerDefault: false });
   burstDue.mockReset();
   burstDue.mockReturnValue(true);
@@ -230,7 +230,7 @@ describe('GET /play/next', () => {
       'serves no %s to a player who turned it off, even when a burst is due',
       async (_name, config) => {
         Object.assign(yesNo, config);
-        playerPrefs.mockResolvedValue({ yesNo: false });
+        playerPrefs.mockResolvedValue({ yesNo: false, yesNoOff: true });
         pickYesNo.mockResolvedValue(yesNoOffer);
 
         const { body } = await ask([token('queue', 9)], {}, 3);

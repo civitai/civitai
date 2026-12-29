@@ -58,7 +58,7 @@ beforeEach(() => {
   getStanding.mockReset();
   getStanding.mockResolvedValue({ banned: false, muted: false });
   playerPrefs.mockReset();
-  playerPrefs.mockResolvedValue({ yesNo: true });
+  playerPrefs.mockResolvedValue({ yesNo: true, yesNoOff: false });
   setYesNoQuestions.mockReset();
   setYesNoQuestions.mockResolvedValue(undefined);
   hiddenTagGroups.mockReset();
@@ -79,7 +79,7 @@ describe('settings load', () => {
 
   it("shows the player's switch, read with the Config page default", async () => {
     yesNo.playerDefault = true;
-    playerPrefs.mockResolvedValue({ yesNo: false });
+    playerPrefs.mockResolvedValue({ yesNo: false, yesNoOff: true });
 
     expect(await run()).toMatchObject({ questions: { available: true, on: false } });
     expect(playerPrefs).toHaveBeenCalledWith(PRIMARY, 7, true);
