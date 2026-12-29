@@ -1,3 +1,4 @@
+import { rateLimit } from '~/server/middleware.trpc';
 import {
   getShowcaseFillIdsSchema,
   getVersionShowcaseEditorSchema,
@@ -23,6 +24,7 @@ import {
   publicProcedure,
   router,
 } from '~/server/trpc';
+import { usageLimits } from '~/shared/constants/usage-limits';
 
 // Curating is behind the flag. Removals are not: turning the flag off must not take away the
 // author's or a moderator's way to take an image down.
@@ -40,6 +42,7 @@ export const versionShowcaseRouter = router({
     ),
   getFillIds: publicProcedure
     .input(getShowcaseFillIdsSchema)
+    .use(rateLimit(usageLimits('models.showcase-fill-reads')))
     .query(({ input }) => getShowcaseFillIds(input)),
   set: guardedProcedure
     .input(setVersionShowcaseSchema)

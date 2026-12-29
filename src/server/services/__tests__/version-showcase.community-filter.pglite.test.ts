@@ -694,4 +694,19 @@ describe('getShowcaseFillIds: what a showcase may list without a pick', () => {
     await setGallery({ hiddenImages: { [VERSION]: [hidden] } });
     expect(await fill([901, clean, optedOut, removed, hidden])).toEqual([clean]);
   });
+
+  it('reuses the eligible songs in any order asked, and still drops one removed since', async () => {
+    const kept = await featured();
+    const removed = await featured();
+    expect(await fill([kept, removed])).toEqual([kept, removed]);
+
+    // Seen only by a fresh eligibility read, so a reused one still lists the song.
+    await setGallery({ hiddenImages: { [VERSION]: [kept] } });
+    expect(await fill([removed, kept])).toEqual([removed, kept]);
+
+    await db.query(`UPDATE "ModelVersionShowcaseItem" SET "removed" = true WHERE "imageId" = $1`, [
+      removed,
+    ]);
+    expect(await fill([kept, removed])).toEqual([kept]);
+  });
 });

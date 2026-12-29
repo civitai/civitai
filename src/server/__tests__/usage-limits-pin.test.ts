@@ -331,6 +331,7 @@ const SITE_LIMITS_BEFORE: Record<string, string> = {
   'models.gallery-hidden-users': '3600:100',
   'models.sfw-face-checks': '3600:300',
   'models.sfw-face-drafts': '3600:20',
+  'models.showcase-fill-reads': '60:120',
   'moderation.comp-gifts': '86400:10',
   'moderation.creator-score-grants': '86400:20',
   'moderation.membership-codes': '86400:10',

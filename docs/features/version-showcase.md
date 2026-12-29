@@ -97,6 +97,9 @@ is cleared, for a lasting reason only, after a save or removal and by the
 `version-showcase-cover-sweep` job (every 15 minutes) after anything else. An image only waiting on a
 scan or a review keeps its cover column; readers skip it until it clears.
 
+Which songs may be filled in (`getShowcaseFillIds`) is cached for a minute per version, site and list
+of ids, and nothing refreshes it early; removals are read on every request.
+
 The writes live in `version-showcase-curation.service.ts`, apart from the reads and busts in
 `version-showcase.service.ts`: image.service's import cycle imports the second, and must not reach
 the services the writes need. A version merge moves its rows to the target version

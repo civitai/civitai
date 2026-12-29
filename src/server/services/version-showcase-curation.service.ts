@@ -1,6 +1,9 @@
 import { Prisma } from '@prisma/client';
+import { CacheTTL } from '~/server/common/constants';
 import { NotificationCategory } from '~/server/common/enums';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { REDIS_KEYS } from '~/server/redis/client';
+import { fetchThroughCache } from '~/server/utils/cache-helpers';
 import {
   imageBlockedForConditions,
   minorMatureImageVisibleSql,
@@ -241,9 +244,8 @@ async function getEligibleCommunityImages(
   }: { modelId: number; modelVersionId: number; site: VersionShowcaseSite; imageIds: number[] }
 ) {
   if (!imageIds.length) return [];
-  const images = await db.$queryRaw<
-    { id: number; postId: number | null; userId: number; nsfwLevel: number }[]
-  >`
+  const [images, [galleryRow]] = await Promise.all([
+    db.$queryRaw<{ id: number; postId: number | null; userId: number; nsfwLevel: number }[]>`
     SELECT i.id, i."postId", i."userId", i."nsfwLevel"
     FROM "Image" i
     JOIN "Post" p ON p.id = i."postId"
@@ -255,11 +257,12 @@ async function getEligibleCommunityImages(
       AND i."userId" <> m."userId"
       AND ${madeWithOrPostedTo()}
       AND ${Prisma.join([...showcaseImageConditions(), ...communityImageConditions()], ' AND ')}
-  `;
-  const [galleryRow] = await db.$queryRaw<ModelGalleryRow[]>`
+  `,
+    db.$queryRaw<ModelGalleryRow[]>`
     SELECT "gallerySettings", minor AS "modelMinor", "sfwOnly" AS "modelSfwOnly"
     FROM "Model" WHERE id = ${modelId}
-  `;
+  `,
+  ]);
   const gallery = galleryRow ? galleryRulesOf(galleryRow) : null;
   return images.filter((image) => passesGalleryRules(gallery, { ...image, modelVersionId }));
 }
@@ -277,7 +280,8 @@ async function getRemovedImageIds(db: typeof dbRead, modelId: number) {
 
 /**
  * The ids among `imageIds` a version's showcase may list without the creator picking them. Never the
- * creator's own: those are listed as picks, or were taken out.
+ * creator's own: those are listed as picks, or were taken out. Eligibility may be a minute old; a
+ * removal is read every time, so the cache never brings back a song its author took out.
  */
 export async function getShowcaseFillIds({
   modelVersionId,
@@ -288,17 +292,31 @@ export async function getShowcaseFillIds({
   site: VersionShowcaseSite;
   imageIds: number[];
 }) {
+  if (!imageIds.length) return [];
   const version = await dbRead.modelVersion.findUnique({
     where: { id: modelVersionId },
     select: { modelId: true },
   });
   if (!version) return [];
   const { modelId } = version;
-  const [removed, community] = await Promise.all([
+  const asked = [...new Set(imageIds)].sort((a, b) => a - b);
+  const [removed, eligibleIds] = await Promise.all([
     getRemovedImageIds(dbRead, modelId),
-    getEligibleCommunityImages(dbRead, { modelId, modelVersionId, site, imageIds }),
+    fetchThroughCache(
+      `${REDIS_KEYS.CACHES.VERSION_SHOWCASE_FILL}:${modelVersionId}:${site}:${asked.join(',')}`,
+      async () => {
+        const images = await getEligibleCommunityImages(dbRead, {
+          modelId,
+          modelVersionId,
+          site,
+          imageIds: asked,
+        });
+        return images.map((image) => image.id);
+      },
+      { ttl: CacheTTL.xs, lockTTL: 2 }
+    ),
   ]);
-  const eligible = new Set(community.map((image) => image.id));
+  const eligible = new Set(eligibleIds);
   return imageIds.filter((id) => eligible.has(id) && !removed.has(id));
 }
 
