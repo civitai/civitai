@@ -64,6 +64,9 @@ export const KNIGHTS_REPORT_REASONS = [
   { value: 'question', label: 'Problem with the question' },
 ] as const;
 
+/** The block reasons about a possible minor: one report with either starts a review. */
+export const KNIGHTS_MINOR_REASONS = ['InappropriateMinors', 'RealisticMinors'] as const;
+
 export type KnightsReportReason = (typeof KNIGHTS_REPORT_REASONS)[number]['value'];
 
 /** The reason whose majority also pulls the image. */
@@ -131,6 +134,22 @@ export const KNIGHTS_GAME_SETTINGS = {
     label: 'Retire on misses',
     range: 'from 0.05 to 1',
     valid: (n: number) => n >= 0.05 && n <= 1,
+  },
+  reportDailyCap: {
+    kind: 'number',
+    unit: 'count',
+    default: 20,
+    label: 'Image reports per player a day',
+    range: 'a whole number from 0 to 1000 (0 turns Report off)',
+    valid: (n: number) => Number.isInteger(n) && n >= 0 && n <= 1000,
+  },
+  imageReportThreshold: {
+    kind: 'number',
+    unit: 'count',
+    default: 2,
+    label: 'Reports that start a review',
+    range: 'a whole number from 1 to 10',
+    valid: (n: number) => Number.isInteger(n) && n >= 1 && n <= 10,
   },
   yesNoPlayerDefault: {
     kind: 'toggle',
