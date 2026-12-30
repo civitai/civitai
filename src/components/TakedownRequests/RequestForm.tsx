@@ -81,6 +81,7 @@ export function RequestForm({ form }: { form: Form }) {
           values={values}
           errors={refused?.fieldErrors}
           disabled={submit.isPending}
+          sending="request"
           onChange={(id, v) => setValues((s) => ({ ...s, [id]: v }))}
         />
         {isModerator && (
@@ -99,6 +100,11 @@ export function RequestForm({ form }: { form: Form }) {
                 <Anchor href={`mailto:${mailbox}`}>{mailbox}</Anchor>.
               </>
             )}
+          </Alert>
+        )}
+        {refused?.fieldErrors && (
+          <Alert color="red">
+            Your request was not sent. Please fix the answers marked above and submit again.
           </Alert>
         )}
         <TurnstileWidget

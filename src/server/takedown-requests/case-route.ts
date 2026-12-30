@@ -16,7 +16,10 @@ const COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
 
 // Strict, so an action body that also carries a token is an action, read with the cookie's token.
 const openBody = z.strictObject({ token: z.string().min(16).max(256) });
-const actBody = casePartyActionInput.pick({ actionId: true, values: true, submissionId: true });
+// Values stay loose here: the service names the answer that is past a limit.
+const actBody = casePartyActionInput
+  .pick({ actionId: true, submissionId: true })
+  .extend({ values: z.record(z.string(), z.unknown()) });
 
 const readCookie = (req: NextApiRequest) => {
   const v = req.cookies?.[COOKIE];

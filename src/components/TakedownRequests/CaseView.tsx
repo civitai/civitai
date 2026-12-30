@@ -97,7 +97,13 @@ export function CaseView({ publicRef }: { publicRef: string }) {
       )}
       {view.decided && view.actions.length > 0 && <Text fw={600}>Steps after the decision</Text>}
       {view.actions.map((a) => (
-        <CaseAction key={a.id} publicRef={publicRef} action={a} onDone={refresh} />
+        <CaseAction
+          key={a.id}
+          publicRef={publicRef}
+          action={a}
+          closed={!!view.decided || view.state.terminal}
+          onDone={refresh}
+        />
       ))}
     </Stack>
   );
@@ -106,10 +112,12 @@ export function CaseView({ publicRef }: { publicRef: string }) {
 function CaseAction({
   publicRef,
   action,
+  closed,
   onDone,
 }: {
   publicRef: string;
   action: View['actions'][number];
+  closed: boolean;
   onDone: () => Promise<void>;
 }) {
   const [values, setValues] = useState<FieldValues>({});
@@ -134,12 +142,17 @@ function CaseAction({
             setValues({});
             setSubmissionId(crypto.randomUUID());
             await onDone();
-          } else if (!res.body.fieldErrors)
+          } else {
+            const refusal = res.status < 500 ? res.body.message : null;
             setMessage({
               ok: false,
-              text:
-                res.status < 500 ? res.body.message : 'We couldn’t send this. Please try again.',
+              text: res.body.fieldErrors
+                ? `This update was not sent. ${
+                    closed ? '' : 'Your case is still open. '
+                  }Please fix the answers marked above and submit again.`
+                : refusal ?? 'We couldn’t send this. Please try again.',
             });
+          }
         }}
       >
         <Stack gap="md">
@@ -149,6 +162,7 @@ function CaseAction({
             values={values}
             errors={errors}
             disabled={pending}
+            sending="update"
             onChange={(id, v) => setValues((s) => ({ ...s, [id]: v }))}
           />
           {message && <Alert color={message.ok ? 'green' : 'red'}>{message.text}</Alert>}

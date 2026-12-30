@@ -92,3 +92,56 @@ describe('runCaseTick', () => {
     });
   });
 });
+
+describe('submitRequest', () => {
+  const link = (length: number) => 'https://civitai.com/'.padEnd(length, 'a');
+  const submit = (values: Record<string, unknown>) => {
+    fetchMock.mockClear();
+    fetchMock.mockImplementation(
+      async () => new Response(JSON.stringify(modActionResponse({ publicRef: 'TD-26-ABC123' })))
+    );
+    return submitRequest({
+      processKey: 'dmca-notice',
+      submissionId: crypto.randomUUID(),
+      turnstileToken: 'token',
+      ip: '203.0.113.9',
+      values,
+    });
+  };
+
+  it('files answers at every limit whole', async () => {
+    const values = { urls: Array(200).fill(link(2_000)), statement: 'a'.repeat(20_000) };
+    await expect(submit(values)).resolves.toMatchObject({ ok: true, publicRef: 'TD-26-ABC123' });
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).values).toEqual(values);
+  });
+
+  it.each([
+    ['text', 'a'.repeat(20_001), 'This answer is too long. The limit is 20,000 characters.'],
+    [
+      'number of links',
+      Array(201).fill(link(30)),
+      'Too many links. The limit is 200 per request. Please send the rest in another request.',
+    ],
+    [
+      'length of one link',
+      [...Array(11).fill(link(30)), link(2_001)],
+      'Link number 12 is too long. The limit is 2,000 characters per link.',
+    ],
+  ])('refuses an answer past the limit on %s, and files nothing', async (_, answer, message) => {
+    await expect(submit({ answer })).resolves.toMatchObject({
+      ok: false,
+      status: 400,
+      fieldErrors: { answer: message },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses an answer of a shape no form sends, and files nothing', async () => {
+    await expect(submit({ answer: { nested: 'x' } })).resolves.toEqual({
+      ok: false,
+      status: 400,
+      message: 'Some answers could not be read.',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
