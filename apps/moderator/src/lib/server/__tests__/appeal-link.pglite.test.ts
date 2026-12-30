@@ -209,7 +209,7 @@ describe('an appeal past page 1 opens from its link', () => {
   it('on the image queue, whatever the level filter', async () => {
     expect((await imagePage('')).items.map((i) => i.id)).not.toContain(PICTURE);
     await db.exec(`UPDATE "Image" SET "nsfwLevel" = 16 WHERE id = ${PICTURE}`);
-    const linked = await imagePage(`?appeal=${IMAGE}&level=1&cursor=99999`);
+    const linked = await imagePage(`?appeal=${IMAGE}&level=1&cursor=9999`);
     expect(linked.items.map((i) => i.id)).toEqual([PICTURE]);
   });
 
