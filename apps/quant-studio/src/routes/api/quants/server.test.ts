@@ -150,7 +150,8 @@ describe('POST /api/quants', () => {
 
   it.each([
     ['is already quantized', 'fp8', 403],
-    ['has an unreadable header', 422, 403],
+    ['has a format with no precision', 400, 403],
+    ['header read failed, perhaps for a moment', 422, 424],
     ['could not be read right now', 503, 424],
   ])('refuses, and spends nothing, when the file %s', async (_label, precision, status) => {
     const seen = serve({ precision, permission: { Quantize: true } });

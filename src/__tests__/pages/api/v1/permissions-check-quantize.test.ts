@@ -197,6 +197,7 @@ describe('GET /api/v1/permissions/check?permission=Quantize', () => {
     expect(await ask({ userId: UNFLAGGED })).toEqual({ [PUBLIC]: false });
   });
 
+  // Off by default, new quants only, downloads untouched: civitai/civitai#13085.
   describe('base-model exclusions', () => {
     const baseModel = (name: string) =>
       dbMock.dbRead.modelVersion.findUnique.mockResolvedValue({ baseModel: name } as never);

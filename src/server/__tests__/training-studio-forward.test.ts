@@ -33,6 +33,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import quantHandler from '~/pages/api/quant-studio/studio/[...path]';
 import handler, { config } from '~/pages/api/training-studio/studio/[route]';
@@ -447,5 +448,40 @@ describe('/api/quant-studio/studio/[...path]', () => {
     const res = await quant(['quants'], { method: 'GET' });
     expect(res.statusCode).toBe(403);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  describe('the quant list of a user with none', () => {
+    beforeEach(() => void installFakeCacheRedis());
+    const answer = (body: unknown) => fetchMock.mockResolvedValueOnce(Response.json(body));
+    const list = () => quant(['quants'], { method: 'GET' });
+
+    it('is asked of Quant Studio once, then answered here', async () => {
+      answer([]);
+      await list();
+      const res = await list();
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('is asked again as soon as they start a quant', async () => {
+      answer([]);
+      await list();
+      answer({ workflowId: 'wf-1' });
+      await quant(['quants'], { method: 'POST' });
+      answer([{ workflowId: 'wf-1' }]);
+      expect((await list()).body).toEqual([{ workflowId: 'wf-1' }]);
+    });
+
+    it('does not hide a quant started while an empty list was being read', async () => {
+      fetchMock.mockImplementationOnce(async () => {
+        answer({ workflowId: 'wf-1' });
+        await quant(['quants'], { method: 'POST' });
+        return Response.json([]);
+      });
+      await list();
+      answer([{ workflowId: 'wf-1' }]);
+      expect((await list()).body).toEqual([{ workflowId: 'wf-1' }]);
+    });
   });
 });

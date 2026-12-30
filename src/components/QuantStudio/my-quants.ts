@@ -79,7 +79,7 @@ export function useMyQuants() {
     queryKey: MY_QUANTS_KEY,
     queryFn: () => studio<MyQuant[]>('quants'),
     enabled,
-    staleTime: 30_000,
+    staleTime: 5 * 60_000,
     refetchInterval: (query) =>
       query.state.data?.some((q) => q.state === 'running') ? RUNNING_REFETCH_MS : false,
   });

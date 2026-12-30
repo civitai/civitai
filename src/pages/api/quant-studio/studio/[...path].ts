@@ -1,4 +1,6 @@
+import { CacheTTL } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
+import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { isQuantStudioOn } from '~/server/services/quant-studio.service';
 import {
   forwardToStudio,
@@ -61,6 +63,14 @@ export default AuthedEndpoint(
     }
     const search = params.size ? `?${params}` : '';
 
+    // The header asks for the list on every page load, and most users have never made a quant.
+    const isList = route === 'quants' && req.method === 'GET';
+    const quantsKey = `${REDIS_KEYS.CACHES.USER_QUANTS}:${user.id}` as const;
+    if (isList && (await redis.get(quantsKey).catch(() => null)) === 'none')
+      return res.status(200).json([]);
+    if (route === 'quants' && req.method === 'POST')
+      await redis.set(quantsKey, 'some', { EX: CacheTTL.hour }).catch(() => null);
+
     const { status, body, upstreamStatus } = await forwardToStudio({
       route,
       method: req.method!,
@@ -79,6 +89,9 @@ export default AuthedEndpoint(
         status,
         payload: upstreamStatus === undefined ? undefined : { upstreamStatus },
       });
+    // NX: a list read before a submit must not hide the quant that submit started.
+    if (isList && status === 200 && Array.isArray(body) && !body.length)
+      await redis.set(quantsKey, 'none', { EX: CacheTTL.md, NX: true }).catch(() => null);
     return res.status(status).json(body);
   },
   ['GET', 'POST']

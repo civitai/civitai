@@ -22,7 +22,7 @@ import {
   groupFilesByVariant,
   resolveActiveFile,
 } from '~/server/utils/model-helpers';
-import type { ModelType } from '~/shared/utils/prisma/enums';
+import { ModelType } from '~/shared/utils/prisma/enums';
 import type { ModelById } from '~/types/router';
 import { getFileDescription, getFileLabel } from '~/utils/file-display-helpers';
 import { formatKBytes } from '~/utils/number-helpers';
@@ -150,9 +150,10 @@ export function DownloadVariantDropdown({
     );
   }
 
-  const quantSection = (
-    <QuantizeEntryRow versionId={versionId} baseModel={baseModel} canQuantize={canQuantize} />
-  );
+  const quantSection =
+    modelType === ModelType.Checkpoint ? (
+      <QuantizeEntryRow versionId={versionId} baseModel={baseModel} canQuantize={canQuantize} />
+    ) : null;
 
   if (modelFiles.length === 1) {
     const file = modelFiles[0];

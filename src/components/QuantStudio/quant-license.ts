@@ -23,7 +23,7 @@ export function quantLicense(baseModel: string | null | undefined) {
   return { name: license.name, url: license.url, filePath: LICENSE_FILES[baseModel] };
 }
 
-/** Whether converting asks the user to accept the license's use limits: SD 1.x, SDXL and its families. */
+/** Whether converting asks the user to accept the license's use limits. */
 export function hasUseLimits(baseModel: string | null | undefined) {
   const ecosystem = baseModel ? getLegacyEcosystemKey(baseModel) : undefined;
   return !!ecosystem && USE_LIMIT_ECOSYSTEMS.has(ecosystem);
