@@ -11,6 +11,7 @@ export const notificationCategories = [
   'Buzz',
   'Creator',
   'Referral',
+  'Service',
   'System',
   'Moderation',
   'Other',

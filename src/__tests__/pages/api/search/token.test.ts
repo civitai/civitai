@@ -8,6 +8,7 @@ import type * as RegionBlocking from '~/server/utils/region-blocking';
 import { constants } from '~/server/common/constants';
 import { buildSearchRules } from '~/server/meilisearch/search-token';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { parseRateLimitMeta } from '~/shared/utils/rate-limit-meta';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 
 const { mockGetServerAuthSession, mockGetFeatureFlagsLazy, mockRateLimit, mockRegionBlocked } =
@@ -263,6 +264,10 @@ describe('GET /api/search/token, request policy', () => {
     const { status, body } = await requestToken();
     expect(status).toBe(429);
     expect(body?.token).toBeUndefined();
+    // The retry time a client reads is the one the route sends as Retry-After.
+    const meta = parseRateLimitMeta(body?.rateLimit);
+    expect(meta).toBeDefined();
+    expect(meta?.retryAfterSeconds).toBe(5);
   });
 
   it('a blocked region gets a 451 and no token', async () => {

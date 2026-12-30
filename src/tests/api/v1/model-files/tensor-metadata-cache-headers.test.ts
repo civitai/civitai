@@ -49,7 +49,7 @@ const analysis = {
   format: 'SafeTensor',
   tensorCount: 1,
   totalTensorBytes: 8,
-  dtypes: [],
+  dtypeCounts: [{ dtype: 'F16', tensors: 1, bytes: 8 }],
   largestTensor: null,
   vramEstimate: null,
   tensors: [{ name: 'weight', shape: [2, 2], dtype: 'F16', sizeBytes: 8 }],
@@ -116,6 +116,11 @@ describe('/api/v1/model-files/[id]/tensor-metadata cache headers', () => {
 
     expect(res.statusCode).toBe(200);
     expect(res._getHeader('Cache-Control')).toBe(PUBLIC);
+  });
+
+  it('names the precision of a summary cached without one', async () => {
+    const res = await invoke({ id: '3057178', summaryOnly: 'true' });
+    expect(res.body.precision).toBe('fp16');
   });
 
   it('caches a successful summary at the edge', async () => {

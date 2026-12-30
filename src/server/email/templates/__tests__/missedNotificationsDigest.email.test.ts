@@ -110,20 +110,42 @@ describe('missed notifications digest: footer', () => {
   const SETTINGS = 'https://civitai.com/user/account#notification-settings';
   const UNSUBSCRIBE = 'https://civitai.com/api/notifications/email-unsubscribe?u=1&s=x';
 
-  it('tells the reader they can turn the digest off in notification settings, with a link', () => {
-    expect(html([])).toContain(
-      'You can turn this weekly digest off anytime in your ' +
-        `<a href="${SETTINGS}" style="color: #1971C2;">notification settings</a> ` +
-        '("Weekly email of notifications you missed"). ' +
-        'Or <a href="https://civitai.com/api/notifications/email-unsubscribe?u=1&amp;s=x" style="color: #1971C2;">unsubscribe from this digest</a>.'
+  it('has a button to the notification settings, and says how to turn the email off', () => {
+    const out = html([]);
+    expect(out).toMatch(
+      /<a href="https:\/\/civitai\.com\/user\/account#notification-settings"[^>]*>Adjust your notifications<\/a>/
+    );
+    expect(out).toContain(
+      `<a href="${SETTINGS}" style="color: #1971C2;">notification settings</a>`
+    );
+    expect(out).toContain(
+      '<a href="https://civitai.com/api/notifications/email-unsubscribe?u=1&amp;s=x" style="color: #1971C2;">unsubscribe with one click</a>'
     );
   });
 
-  it('says the same in the plain-text part, with both URLs written out', () => {
-    expect(text([])).toContain(
-      'You can turn this weekly digest off anytime in your notification settings ' +
-        `("Weekly email of notifications you missed"): ${SETTINGS}\n\n` +
-        `Or unsubscribe from this digest: ${UNSUBSCRIBE}`
+  it('gives both links in the plain-text part', () => {
+    expect(text([])).toContain(`Adjust your notifications: ${SETTINGS}`);
+    expect(text([])).toContain(`Or unsubscribe with one click: ${UNSUBSCRIBE}`);
+  });
+});
+
+describe('missed notifications digest: announcements', () => {
+  const withAnnouncements = {
+    ...data([{ message: 'First item', url: '/models/1' }]),
+    announcements: [{ message: 'Contest <opens> Saturday', url: '/events' }],
+  };
+
+  it('puts them after the notifications under their own heading, outside the count', () => {
+    const out = missedNotificationsDigestEmail.getHtml(withAnnouncements);
+    expect(out).toMatch(/First item[^]*>Site announcement<[^]*Contest &lt;opens&gt; Saturday/);
+    expect(out).toContain('You have 1 notification on Civitai');
+    expect(out).not.toMatch(/and -?\d+ more/);
+    expect(missedNotificationsDigestEmail.getText(withAnnouncements)).toContain(
+      'Site announcement:\n\n- Contest <opens> Saturday\n  https://civitai.com/events'
     );
+  });
+
+  it('shows no heading without any', () => {
+    expect(html([{ message: 'First item' }])).not.toContain('Site announcement');
   });
 });

@@ -2,6 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { makeTrpcProxy } from '../../../../test/trpcProxyStub';
 import type * as TrpcModule from '~/utils/trpc';
 import type * as DismissalsModule from '~/components/Announcements/creator-announcement-dismissals';
 
@@ -24,6 +25,8 @@ const state = vi.hoisted(() => ({
   dismissedCreatorIds: [] as number[],
   readCreatorIds: [] as number[],
   followedEnabled: undefined as boolean | undefined,
+  settings: [] as { type: string }[] | undefined,
+  settingsLoading: false,
 }));
 
 vi.mock('~/hooks/useCurrentUser', () => ({
@@ -45,16 +48,20 @@ vi.mock('~/components/Announcements/creator-announcement-dismissals', async (imp
 }));
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcModule>()),
-  trpc: {
-    user: {
-      checkNotifications: {
-        useQuery: () => ({ data: state.counts, isLoading: state.countsLoading }),
-      },
+  trpc: makeTrpcProxy({
+    'user.checkNotifications': {
+      useQuery: () => ({ data: state.counts, isLoading: state.countsLoading }),
     },
-  },
+    'user.getNotificationSettings': {
+      useQuery: () => ({ data: state.settings, isLoading: state.settingsLoading }),
+    },
+  }),
 }));
 
-import { useQueryNotificationsCount } from '~/components/Notifications/notifications.utils';
+import {
+  useGetAnnouncementsAsNotifications,
+  useQueryNotificationsCount,
+} from '~/components/Notifications/notifications.utils';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 function renderHook<T>(useHook: () => T) {
@@ -73,6 +80,8 @@ function renderHook<T>(useHook: () => T) {
 const counts = () => renderHook(() => useQueryNotificationsCount()).current;
 
 beforeEach(() => {
+  state.settings = [];
+  state.settingsLoading = false;
   state.currentUser = { id: 1 };
   state.counts = { all: 4, comment: 4 };
   state.countsLoading = false;
@@ -148,5 +157,30 @@ describe('useQueryNotificationsCount', () => {
 
     expect(counts().all).toBe(0);
     expect(counts().announcements).toBe(0);
+  });
+});
+
+describe('"Site announcements" switched off', () => {
+  const listed = () => renderHook(() => useGetAnnouncementsAsNotifications({})).current;
+
+  beforeEach(() => {
+    state.counts = { all: 2 };
+    state.platform = [{ id: 11, dismissed: false }];
+    state.followed = [{ id: 21 }];
+  });
+
+  it('drops homepage announcements from the badge and the list, and keeps creator ones', () => {
+    expect(counts()).toMatchObject({ all: 4, announcements: 2 });
+    expect(listed().map((x) => x.id)).toEqual([11]);
+
+    state.settings = [{ type: 'site-announcement' }];
+    expect(counts()).toMatchObject({ all: 3, announcements: 1 });
+    expect(listed()).toEqual([]);
+  });
+
+  it('holds them back until the setting has loaded, without blanking the rest of the badge', () => {
+    state.settings = undefined;
+    state.settingsLoading = true;
+    expect(counts()).toMatchObject({ all: 3, announcements: 1 });
   });
 });

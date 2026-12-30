@@ -1,9 +1,15 @@
 import { error } from '@sveltejs/kit';
-import { isFormat, toQuantSource, type QuantSource } from '$lib/quant-core';
+import {
+  FULL_PRECISION,
+  isFormat,
+  toQuantSource,
+  type QuantSource,
+  type VersionResponse,
+} from '$lib/quant-core';
 import type { SourceAnswer } from '$lib/backend';
 import type { ModelQuantizationFormat } from '@civitai/orchestration-client';
 import { logToAxiom, safeError } from './axiom';
-import { mayDownload, mayQuantize, readVersion } from './main-app-api';
+import { mayDownload, mayQuantize, readPrecision, readVersion } from './main-app-api';
 
 export function parseVersionId(value: unknown): number {
   const id = Number(value);
@@ -33,6 +39,10 @@ export async function resolveSource(
     // The dev-login stub is not the user the pinned token belongs to, so it can't be asked about.
     if (!locals.devPreview && !(await mayQuantize(token, locals.user.id, modelVersionId)))
       return { ok: false, reason: 'not-allowed' };
+    // After the Quantize check: the main app refuses this read for a file the user can't download.
+    const precision = await readPrecision(token, parsed.source.fileId);
+    if (!precision || !FULL_PRECISION.has(precision))
+      return { ok: false, reason: 'not-quantizable' };
     return { ok: true, source: parsed.source };
   } catch (err) {
     void logToAxiom({
@@ -48,18 +58,20 @@ export async function resolveSource(
 }
 
 /**
- * Whether the user may still have this version's files: it is visible to them and the main app grants
- * `Download`. Not whether it is still quantizable, so a creator swapping the primary file does not
+ * The version if the user may still have its files, else null: it is visible to them and the main app
+ * grants `Download`. Not whether it is still quantizable, so a creator swapping the primary file does not
  * take paid quants away.
  */
-export async function mayStillHave(
+export async function versionStillHeld(
   token: string,
   locals: App.Locals,
   modelVersionId: number
-): Promise<boolean> {
+): Promise<VersionResponse | null> {
   try {
-    if (!(await readVersion(token, modelVersionId))) return false;
-    return locals.devPreview || (await mayDownload(token, locals.user.id, modelVersionId));
+    const version = await readVersion(token, modelVersionId);
+    if (!version) return null;
+    const allowed = locals.devPreview || (await mayDownload(token, locals.user.id, modelVersionId));
+    return allowed ? version : null;
   } catch (err) {
     void logToAxiom({
       name: 'quant-source',
@@ -87,5 +99,5 @@ export const REFUSAL_MESSAGE = {
   'not-found': "This model version doesn't exist or isn't available to you.",
   'not-quantizable':
     'Quant Studio takes full-precision (fp32, fp16 or bf16) safetensors checkpoints. LoRAs, GGUF files and files that are already quantized are not supported.',
-  'not-allowed': "You can't download this model, so you can't make a quant of it.",
+  'not-allowed': "This model can't be converted, or you don't have access to download it.",
 } as const;

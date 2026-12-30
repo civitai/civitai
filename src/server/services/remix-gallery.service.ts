@@ -2728,7 +2728,11 @@ export async function startReadyRemixSubmissionClocks({ limit = 200 }: { limit?:
     const claimed = await dbWrite.placement.updateMany({
       where: { id: row.id, status: 'pending', data: { path: ['awaitingReadiness'], equals: true } },
       data: {
-        data: strippedOfMarker as Prisma.InputJsonValue,
+        // The owner's pending alert goes out from this moment, not from submission.
+        data: {
+          ...strippedOfMarker,
+          readyAt: new Date().toISOString(),
+        } satisfies RemixGalleryPlacementData as Prisma.InputJsonValue,
         expiresAt: new Date(Date.now() + expiryHours * 3_600_000),
       },
     });
