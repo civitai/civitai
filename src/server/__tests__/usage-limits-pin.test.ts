@@ -290,6 +290,7 @@ const SITE_LIMITS_BEFORE: Record<string, string> = {
   'challenges.daily': '86400:5',
   'chat.messages-hourly': '3600:100',
   'chat.messages-hourly-new-account': '3600:20',
+  'chat.reactions-hourly': '3600:300',
   'comments.mutes-daily': '86400:300',
   'comments.mutes-hourly': '3600:60',
   'content.bandcamp-embeds': '3600:30',

@@ -31,6 +31,9 @@ beforeEach(async () => {
     CREATE TABLE "ChatMessage" ("id" INTEGER PRIMARY KEY, "chatId" INTEGER NOT NULL,
       "userId" INTEGER NOT NULL, "content" TEXT NOT NULL, "editedAt" TIMESTAMP, "deletedAt" TIMESTAMP,
       "createdAt" TIMESTAMP NOT NULL);
+    CREATE TABLE "ChatMessageReaction" ("messageId" INTEGER NOT NULL, "userId" INTEGER NOT NULL,
+      "reaction" TEXT NOT NULL, "createdAt" TIMESTAMP NOT NULL, "removedAt" TIMESTAMP,
+      PRIMARY KEY ("messageId", "userId", "reaction"));
     INSERT INTO "User" ("id","username") VALUES (-1,'system'), (10,'alice'), (11,'bob');
     INSERT INTO "ChatMessage" ("id","chatId","userId","content","createdAt") VALUES
       (1, 1, 10, 'm1', '2026-11-01 00:01'), (2, 1, 11, 'm2', '2026-11-01 00:02'),
@@ -97,5 +100,52 @@ describe('a transcript longer than one page', () => {
       expect(ids(t)).toEqual([5, 6, 7]);
       expect(t.hasNewer).toBe(false);
     }
+  });
+});
+
+describe('reactions in a transcript', () => {
+  it('lists who reacted, taken-back ones and ones on a deleted message included', async () => {
+    await db.exec(`
+      UPDATE "ChatMessage" SET "deletedAt" = '2026-11-01 01:00' WHERE id = 7;
+      INSERT INTO "ChatMessageReaction" VALUES
+        (6, 10, 'sticker:42', '2026-11-01 00:20', NULL),
+        (6, 11, '🔥', '2026-11-01 00:10', '2026-11-01 00:11'),
+        (7, 11, '👎', '2026-11-01 00:30', NULL),
+        (8, 11, '🎉', '2026-11-01 00:30', NULL);
+    `);
+    const t = await getTranscript(READER, 1, {}, 3);
+
+    expect(Object.keys(t.reactions)).toEqual(['6', '7']);
+    expect(t.reactions[6].map((r) => [r.userId, r.reaction, !!r.removedAt])).toEqual([
+      [11, '🔥', true],
+      [10, 'sticker:42', false],
+    ]);
+    expect(t.reactions[7].map((r) => r.reaction)).toEqual(['👎']);
+    expect(t.reactionsPartial).toBe(false);
+  });
+
+  it('over the cap, keeps what members still see and says some are missing', async () => {
+    await db.exec(`
+      INSERT INTO "ChatMessageReaction" VALUES (5, 11, '👎', '2026-10-01', NULL);
+      INSERT INTO "ChatMessageReaction"
+        SELECT 6, 10, 'r' || n, '2026-11-02', timestamp '2026-11-02' + n * interval '1 second'
+        FROM generate_series(1, 5000) n;
+    `);
+    const t = await getTranscript(READER, 1, {}, 3);
+
+    expect(t.reactions[5].map((r) => r.reaction)).toEqual(['👎']);
+    expect(t.reactions[6]).toHaveLength(4999);
+    expect(t.reactions[6].some((r) => r.reaction === 'r1')).toBe(false);
+    expect(t.reactionsPartial).toBe(true);
+  });
+
+  it('still opens, and says so, when the reactions cannot be read', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await db.exec(`DROP TABLE "ChatMessageReaction"`);
+    const t = await getTranscript(READER, 1, {}, 3);
+
+    expect(ids(t)).toEqual([5, 6, 7]);
+    expect([t.reactions, t.reactionsPartial]).toEqual([{}, true]);
+    logged.mockRestore();
   });
 });

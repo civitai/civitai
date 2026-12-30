@@ -473,8 +473,20 @@ export async function getTranscript(
   /** A history source could not be read, so a message may have more versions than `edits` holds — and
    *  one with none is unknown, not unrecorded. */
   editsPartial: boolean;
+  /** Every reaction per message, taken-back ones included, oldest first. */
+  reactions: Record<number, MessageReaction[]>;
+  /** Some reactions are missing: over the cap, or the table could not be read. */
+  reactionsPartial: boolean;
 }> {
-  const empty = { rows: [], hasOlder: false, hasNewer: false, edits: {}, editsPartial: false };
+  const empty = {
+    rows: [],
+    hasOlder: false,
+    hasNewer: false,
+    edits: {},
+    editsPartial: false,
+    reactions: {},
+    reactionsPartial: false,
+  };
   if (!isInt4Id(chatId)) return empty;
 
   // A cursor from another chat, or one since removed, reads as no cursor: the latest page.
@@ -526,12 +538,13 @@ export async function getTranscript(
   const edited = page.filter((r) => r.editedAt);
   if (page.length) await recordChatReads(reader, [{ chatId }]);
 
-  const [recorded, logged] = await Promise.all([
+  const [recorded, logged, reacted] = await Promise.all([
     getRecordedEdits(edited),
     getMessageEdits(
       chatId,
       edited.map((r) => r.id)
     ),
+    getMessageReactions(page.map((r) => r.id)),
   ]);
   return {
     rows: page,
@@ -539,6 +552,8 @@ export async function getTranscript(
     hasNewer,
     edits: mergeEdits(recorded ?? {}, logged ?? {}),
     editsPartial: recorded === null || logged === null,
+    reactions: reacted.byMessage,
+    reactionsPartial: reacted.partial,
   };
 }
 
@@ -620,6 +635,52 @@ async function getRecordedEdits(
     // The moderator app can deploy before the table's migration is applied.
     console.error('[chat-audit] recorded message edits unavailable', e);
     return null;
+  }
+}
+
+export type MessageReaction = {
+  userId: number;
+  /** An emoji, or `sticker:<cosmeticId>`. */
+  reaction: string;
+  at: string;
+  /** When its author took it back; members no longer see it. */
+  removedAt: string | null;
+};
+
+/** Per transcript page, across all its messages. */
+const REACTIONS_CAP = 5_000;
+
+/**
+ * Over the cap, the reactions members still see come first, then the latest taken back. Never none:
+ * reacting and taking back in bulk would then hide a chat's reactions from its moderators.
+ */
+async function getMessageReactions(
+  messageIds: number[]
+): Promise<{ byMessage: Record<number, MessageReaction[]>; partial: boolean }> {
+  if (!messageIds.length) return { byMessage: {}, partial: false };
+
+  try {
+    const rows = await dbRead
+      .selectFrom('ChatMessageReaction')
+      .select(['messageId', 'userId', 'reaction', 'createdAt', 'removedAt'])
+      .where('messageId', 'in', messageIds)
+      .orderBy('removedAt', (ob) => ob.desc().nullsFirst())
+      .limit(REACTIONS_CAP + 1)
+      .execute();
+
+    const byMessage: Record<number, MessageReaction[]> = {};
+    for (const r of rows.slice(0, REACTIONS_CAP))
+      (byMessage[r.messageId] ??= []).push({
+        userId: r.userId,
+        reaction: r.reaction,
+        at: new Date(r.createdAt).toISOString(),
+        removedAt: r.removedAt ? new Date(r.removedAt).toISOString() : null,
+      });
+    for (const list of Object.values(byMessage)) list.sort((a, b) => a.at.localeCompare(b.at));
+    return { byMessage, partial: rows.length > REACTIONS_CAP };
+  } catch (e) {
+    console.error('[chat-audit] message reactions unavailable', e);
+    return { byMessage: {}, partial: true };
   }
 }
 

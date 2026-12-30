@@ -2,7 +2,7 @@
   import { page } from '$app/state';
   import { TRANSCRIPT_AFTER, TRANSCRIPT_AROUND, TRANSCRIPT_BEFORE } from '$lib/chat-transcript-cursor';
   import { urlWith } from '$lib/url';
-  import { LINK_CLASS, num } from '$lib/format';
+  import { LINK_CLASS, dateTime, num } from '$lib/format';
   import { userLookupUrl } from '$lib/entity-url';
   import MessageMeta from './MessageMeta.svelte';
   import MessageEdits from './MessageEdits.svelte';
@@ -28,6 +28,7 @@
   } = $props();
   const reported = $derived(new Set(reportedIds));
   const reporters = $derived(new Set(reporterIds));
+  const usernames = $derived(new Map(members.map((m) => [m.userId, m.username])));
 
   const pageHref = (before: number | null, after: number | null) =>
     urlWith(page.url, {
@@ -114,6 +115,12 @@
         <p class="text-sm text-dark-2">No messages match these filters.</p>
       {/if}
 
+      {#if transcript.reactionsPartial}
+        <p class="mb-2 text-xs text-amber-300">
+          Some reactions could not be shown, so a message may have more than are listed here.
+        </p>
+      {/if}
+
       <ul class="space-y-2 text-sm">
         {#each shown as m (m.id)}
           <li
@@ -128,6 +135,19 @@
 
             {#if m.editedAt}
               <MessageEdits edits={transcript.edits[m.id]} partial={transcript.editsPartial} />
+            {/if}
+            {#if transcript.reactions[m.id]}
+              <ul class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-dark-2">
+                {#each transcript.reactions[m.id] as r (`${r.userId} ${r.reaction}`)}
+                  <li>
+                    <span class="text-dark-0">{r.reaction.replace(/^sticker:/, 'sticker ')}</span>
+                    <a href={userLookupUrl(r.userId)} class={LINK_CLASS}>
+                      {usernames.get(r.userId) ?? `#${r.userId}`}
+                    </a>
+                    {dateTime(r.at)}{r.removedAt ? `, taken back ${dateTime(r.removedAt)}` : ''}
+                  </li>
+                {/each}
+              </ul>
             {/if}
           </li>
         {/each}

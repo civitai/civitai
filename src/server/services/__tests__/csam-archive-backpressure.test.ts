@@ -1399,9 +1399,10 @@ describe('archiveCsamDataForReport (base evidence bundle)', () => {
     const authorReads = v3.served.filter((s) => s.table === 'ChatMessage' && 'userId' in s.eq);
     expect(authorReads).not.toHaveLength(0);
     expect(new Set(authorReads.map((s) => s.pool))).toEqual(new Set([pool]));
-    // Every other read stays on the read pool (edits follow the messages they belong to).
+    // Every other read stays on the read pool (edits and reactions follow the messages they belong to).
     const others = v3.served.filter(
-      (s) => !authorReads.includes(s) && s.table !== 'ChatMessageEdit'
+      (s) =>
+        !authorReads.includes(s) && !['ChatMessageEdit', 'ChatMessageReaction'].includes(s.table)
     );
     expect(others.filter((s) => s.pool !== 'read')).toEqual([]);
   });

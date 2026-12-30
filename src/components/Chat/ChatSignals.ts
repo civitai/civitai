@@ -5,6 +5,7 @@ import { useSignalConnection } from '~/components/Signals/SignalsProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { SignalMessages } from '~/server/common/enums';
+import type { ChatReactionSignal } from '~/server/services/chat-reaction.service';
 import { ChatMessageType, ChatNotifyLevel } from '~/shared/utils/prisma/enums';
 import {
   reviveChatMessageDates,
@@ -226,6 +227,41 @@ export const useChatMessageUpdatedSignal = () => {
   );
 
   useSignalConnection(SignalMessages.ChatMessageUpdated, onUpdate);
+};
+
+/** Adds or removes one reaction in the cached messages. Applying the same change twice does nothing. */
+export function patchChatReaction(
+  queryUtils: ReturnType<typeof trpc.useUtils>,
+  { chatId, messageId, userId, reaction, active }: ChatReactionSignal
+) {
+  queryUtils.chat.getInfiniteMessages.setInfiniteData(
+    { chatId },
+    produce((old) => {
+      const message = old?.pages.flatMap((page) => page.items).find((m) => m.id === messageId);
+      if (!message) return;
+      const others = (message.reactions ?? []).filter(
+        (r) => r.userId !== userId || r.reaction !== reaction
+      );
+      if (!active) message.reactions = others;
+      else if (others.length === (message.reactions?.length ?? 0))
+        message.reactions = [...others, { userId, reaction }];
+    })
+  );
+}
+
+export const useChatMessageReactionSignal = () => {
+  const queryUtils = trpc.useUtils();
+  const features = useFeatureFlags();
+
+  const onUpdate = useCallback(
+    (signal: ChatReactionSignal) => {
+      // The signal reaches everyone in the chat; only a viewer with the feature is shown reactions.
+      if (features.chatReactions) patchChatReaction(queryUtils, signal);
+    },
+    [queryUtils, features.chatReactions]
+  );
+
+  useSignalConnection(SignalMessages.ChatMessageReaction, onUpdate);
 };
 
 /**

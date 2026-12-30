@@ -287,9 +287,45 @@
   box-shadow: 0 4px 14px light-dark(rgb(0 0 0 / 10%), rgb(0 0 0 / 55%));
 
   .messageRow:hover &,
-  .messageRow:focus-within & {
+  .messageRow:focus-within &,
+  .messageRow.active & {
     display: flex;
   }
+}
+
+.reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.reaction {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 1px 8px;
+  border-radius: 100px;
+  border: 1px solid var(--chat-line);
+  background-color: var(--chat-panel);
+  color: var(--chat-text-dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  /* A hold lists names; it must not select the emoji or open the system menu. */
+  user-select: none;
+  -webkit-touch-callout: none;
+
+  &[aria-pressed='true'] {
+    border-color: var(--chat-accent);
+    background-color: var(--chat-accent-soft);
+    color: var(--chat-text);
+  }
+}
+
+.reactionEmoji {
+  font-size: 15px;
+  line-height: 1;
 }
 
 .systemNote {

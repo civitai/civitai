@@ -975,6 +975,15 @@ export const siteUsageLimitDefs = [
     reportsCounts: true,
   },
   {
+    // Adding and taking back both count.
+    id: 'chat.reactions-hourly',
+    area: 'chat',
+    kind: 'abuse',
+    label: 'Chat reactions per hour',
+    window: rolling(HOUR),
+    base: 300,
+  },
+  {
     // Off until the `usage-limits` row enables it. Signed-in callers only: the route never
     // resolves it for an anonymous download. Counted per user over the last 24 hours.
     id: 'downloads.daily',

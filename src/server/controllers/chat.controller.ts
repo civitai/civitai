@@ -86,6 +86,7 @@ import {
 import { ChatMemberStatus, ChatMessageType } from '~/shared/utils/prisma/enums';
 import type { ChatCreateChat } from '~/types/router';
 import { isDefined } from '~/utils/type-guards';
+import { getChatReactions, type ChatReaction } from '~/server/services/chat-reaction.service';
 import { queueScamScan } from '~/server/services/text-scan/scam-scan-queue';
 
 export type ChatAuditEventRow = {
@@ -987,9 +988,19 @@ export const getInfiniteMessagesHandler = async ({
       items.reverse();
     }
 
+    const [maskedItems, reactions] = await Promise.all([
+      withMaskedChatContent(items),
+      ctx.features.chatReactions
+        ? getChatReactions({ messageIds: items.map((x) => x.id), before: createdAt.lt })
+        : undefined,
+    ]);
+
     return {
       nextCursor,
-      items: await withMaskedChatContent(items),
+      items: maskedItems.map((item): typeof item & { reactions?: ChatReaction[] } => ({
+        ...item,
+        reactions: reactions?.get(item.id),
+      })),
     };
   } catch (error) {
     if (error instanceof TRPCError) throw error;

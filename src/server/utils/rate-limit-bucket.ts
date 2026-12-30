@@ -106,6 +106,7 @@ export const RATE_LIMIT_FALLBACK_SCOPES: readonly string[] = [
   'article',
   'blockImageUpload',
   'blocks',
+  'chat',
   'commentv3',
   'content',
   'cosmetic',

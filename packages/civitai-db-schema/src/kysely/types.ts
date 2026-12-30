@@ -2431,6 +2431,19 @@ export type ChatMessageEdit = {
   previousContent: string;
   createdAt: Generated<Timestamp>;
 };
+export type ChatMessageReaction = {
+  messageId: number;
+  /**
+   * No relation, as on `ChatMessageEdit.editorId`.
+   */
+  userId: number;
+  /**
+   * An emoji, or `sticker:<cosmeticId>` (`reaction-key.ts`).
+   */
+  reaction: string;
+  createdAt: Generated<Timestamp>;
+  removedAt: Timestamp | null;
+};
 export type ChatReport = {
   chatId: number;
   reportId: number;
@@ -7675,6 +7688,7 @@ export type DB = {
   ChatMember: ChatMember;
   ChatMessage: ChatMessage;
   ChatMessageEdit: ChatMessageEdit;
+  ChatMessageReaction: ChatMessageReaction;
   ChatReport: ChatReport;
   Club: Club;
   ClubAdmin: ClubAdmin;

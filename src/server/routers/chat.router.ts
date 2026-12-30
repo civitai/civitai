@@ -32,11 +32,15 @@ import {
   isTypingInput,
   markChatReadInput,
   modifyUserInput,
+  setChatReactionInput,
   userSettingsChat,
 } from '~/server/schema/chat.schema';
 import { getChatAuditInput, getModeratorChatInput } from '~/server/schema/chat-audit.schema';
+import { rateLimit } from '~/server/middleware.trpc';
+import { setChatReaction } from '~/server/services/chat-reaction.service';
 import { guardedProcedure, moderatorProcedure, protectedProcedure, router } from '~/server/trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { usageLimits } from '~/shared/constants/usage-limits';
 
 // nb: muted users can perform read actions but no communication actions (except responding to mod chat)
 
@@ -98,6 +102,14 @@ export const chatRouter = router({
     .meta({ requiredScope: TokenScope.SocialWrite })
     .input(updateMessageInput)
     .mutation(updateMessageHandler),
+  // Not `guardedProcedure`: a muted user may still take back their own reaction.
+  setReaction: protectedProcedure
+    .meta({ requiredScope: TokenScope.SocialWrite })
+    .input(setChatReactionInput)
+    .use(rateLimit(usageLimits('chat.reactions-hourly')))
+    .mutation(({ input, ctx }) =>
+      setChatReaction({ ...input, user: ctx.user, features: ctx.features })
+    ),
   isTyping: protectedProcedure
     .meta({ requiredScope: TokenScope.SocialWrite })
     .input(isTypingInput)

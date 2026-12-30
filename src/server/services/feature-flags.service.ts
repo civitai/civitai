@@ -892,6 +892,8 @@ const featureFlags = createFeatureFlags({
   // rail, chat settings, per-conversation controls, emoji. Mods only until it
   // ramps; everyone else keeps the current chat, which still ships alongside it.
   chatRedesign: { availability: ['mod'], fliptKey: 'chat-redesign' },
+  // Emoji and sticker reactions on messages, in the redesigned chat only. Dark until the Flipt flag is on.
+  chatReactions: { availability: [], fliptKey: 'chat-reactions' },
   creatorsProgram: ['mod', 'granted'],
   // Article reading typography; see ArticleBody.module.scss.
   articleTypography: { availability: ['mod', 'granted'], fliptKey: 'article-typography' },

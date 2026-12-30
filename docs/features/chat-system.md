@@ -41,6 +41,14 @@ The chat system consists of several key components:
 - `referenceMessageId`: Optional reference to another message
 - `createdAt`: When message was sent
 
+#### `ChatMessageReaction`
+One row per person, message and reaction; the three are its primary key.
+- `messageId`: Reference to message (cascades on a hard delete)
+- `userId`: Who reacted (no foreign key)
+- `reaction`: An emoji, or `sticker:<cosmeticId>` (`src/shared/utils/reaction-key.ts`)
+- `createdAt`: When it was added, restarted when it is added again
+- `removedAt`: When it was taken back; hidden from members, kept for moderators
+
 ## Core Services
 
 ### Chat Service (`src/server/services/chat.service.ts`)
@@ -63,6 +71,26 @@ Creates new messages in chats:
 - Supports special Civitai link handling (`civitai://` protocol)
 - Creates embed messages for links with metadata
 - Sends real-time signals to chat participants
+
+### Reactions
+
+`src/server/services/chat-reaction.service.ts`, behind the `chatReactions` flag and only in the
+redesigned chat (`chatRedesign`).
+
+- **Adding** needs a joined member who can read the message, is not muted, and has no block with its
+  author in either direction. An emoji must be exactly one standard emoji. A sticker must be owned and
+  not taken down. Up to 5 per person on one message, and an hourly limit (`chat.reactions-hourly`).
+- **Taking back** needs only that the reaction is your own: it works while muted, blocked, out of the
+  chat, or with the flag off.
+- **Reading:** `getInfiniteMessages` returns the active reactions with each message. Someone who left
+  does not see reactions added since. A creator-made sticker that is taken down disappears from old
+  reactions on the next load; an official one does not.
+- **Live updates:** `chat:message-reaction` to the `chat:<id>` group. Reactions never notify, mark a
+  chat unread, or earn rewards.
+- **Moderators** see every reaction, taken-back ones included, in the chat report transcript, whether or
+  not the flag is on.
+- The picker's full list is `src/shared/constants/all-emoji.json`, from `emojibase-data`. A test runs
+  every entry through the server's own check.
 
 ## Client-Side Implementation
 
@@ -165,6 +193,7 @@ export const chatRouter = router({
   getInfiniteMessages: protectedProcedure,    // Get chat messages (paginated)
   getMessageById: protectedProcedure,         // Get specific message
   createMessage: protectedProcedure,          // Send message
+  setReaction: protectedProcedure,            // Add or take back a reaction
   isTyping: protectedProcedure,               // Send typing indicator
   getUnreadCount: protectedProcedure,         // Get unread message counts
 });
