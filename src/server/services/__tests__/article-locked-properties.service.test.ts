@@ -40,6 +40,7 @@ vi.mock('~/server/redis/caches', async (importOriginal) => {
   };
 });
 
+import { unpublishArticleHandler } from '~/server/controllers/article.controller';
 import { upsertArticle } from '~/server/services/article.service';
 
 const ARTICLE_ID = 21;
@@ -185,6 +186,39 @@ describe('upsertArticle — moderator', () => {
     });
 
     expect(updateData().lockedProperties).toEqual(['userNsfwLevel']);
+  });
+});
+
+describe('what a write answers about the category lock', () => {
+  const LOCKS = ['userNsfwLevel', 'systemCategoryId'];
+  const cases = [
+    ['the author', { userId: OWNER_ID, isModerator: false }, ['userNsfwLevel']],
+    ['a moderator', { userId: MODERATOR_ID, isModerator: true }, LOCKS],
+  ] as const;
+
+  beforeEach(() => {
+    mockStored({ lockedProperties: LOCKS, status: 'Published' });
+    mockDbWrite.article.update.mockResolvedValue({
+      id: ARTICLE_ID,
+      userId: OWNER_ID,
+      tags: [],
+      lockedProperties: LOCKS,
+    });
+  });
+
+  it.each(cases)('a save by %s', async (_, saver, locks) => {
+    expect((await upsert(saver)).lockedProperties).toEqual(locks);
+  });
+
+  it.each(cases)('an unpublish by %s', async (_, { userId, isModerator }, locks) => {
+    mockDbWrite.$queryRaw.mockResolvedValueOnce([
+      { userId: OWNER_ID, publishedAt: new Date(), status: 'Published' },
+    ]);
+    const answer = await unpublishArticleHandler({
+      input: { id: ARTICLE_ID, reason: 'spam' },
+      ctx: { user: { id: userId, isModerator }, track: { article: vi.fn() } } as never,
+    });
+    expect(answer.lockedProperties).toEqual(locks);
   });
 });
 

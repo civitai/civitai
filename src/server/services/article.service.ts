@@ -1151,7 +1151,14 @@ const ARTICLE_VIOLATION_STATUS_LOCKED_MESSAGE =
  * A save answers with the body only as the caller sent it, and with none when it sent none: the
  * stored body can hold images the saver may not see.
  */
-function articleSaveAnswer<T extends { content: string | null; userId: number; metadata: unknown }>(
+function articleSaveAnswer<
+  T extends {
+    content: string | null;
+    userId: number;
+    metadata: unknown;
+    lockedProperties: string[];
+  }
+>(
   saved: T,
   sentContent: string | undefined,
   saver: { userId: number; isModerator?: boolean }
@@ -1159,6 +1166,9 @@ function articleSaveAnswer<T extends { content: string | null; userId: number; m
   const { content: _stored, metadata, ...rest } = saved;
   const answer = {
     ...rest,
+    lockedProperties: saver.isModerator
+      ? rest.lockedProperties
+      : withoutCategoryLock(rest.lockedProperties ?? []),
     metadata: articleMetadataForViewer((metadata as ArticleMetadata) ?? null, {
       isOwner: saved.userId === saver.userId,
       isModerator: saver.isModerator,
@@ -1721,7 +1731,7 @@ export const upsertArticle = async ({
       // A shared draft leaves Scanned in the same write that changes its text. Under the lock, so
       // neither a link being created nor a concurrent save can slip between the read and the write.
       await lockAccessTokens(tx, id as number);
-      // The whole array is written back: a lock the moderator app adds or lifts meanwhile must not be lost.
+      // The whole array is written back, so the category lock read below must still hold at the write.
       if (data.lockedProperties)
         await tx.$queryRaw`SELECT 1 FROM "Article" WHERE id = ${id} FOR UPDATE`;
       const stored = await tx.article.findUnique({

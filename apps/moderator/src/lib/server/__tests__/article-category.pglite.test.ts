@@ -66,7 +66,7 @@ beforeEach(async () => {
       (${ROOT}, ${STAFF_ONLY});
     INSERT INTO "Article" VALUES (${ARTICLE}, 7, 'Title', 'Body', ${EVENT}, '{userNsfwLevel}');
     INSERT INTO "TagsOnArticle" VALUES (${ARTICLE}, ${STORY}), (${ARTICLE}, ${NOT_A_CATEGORY});
-    INSERT INTO "Article" VALUES (${ARTICLE + 1}, 7, 'Other', 'Body', ${GUIDE}, '{}');
+    INSERT INTO "Article" VALUES (${ARTICLE + 1}, 7, 'Other', 'Body', ${STORY}, '{}');
   `);
   await applyLabelStore(db);
   dbHandle.current = new Kysely({ dialect: pgliteDialect(db) });
@@ -166,6 +166,8 @@ describe('returning an article to its scanned category', () => {
   it('restores the category from before the first change, and only lifts its own lock', async () => {
     await set(STORY);
     await set(GUIDE, OTHER_MODERATOR);
+    await db.exec(`INSERT INTO "ModActivity" ("userId", "entityType", "entityId", activity)
+      VALUES (${MODERATOR}, 'article', ${ARTICLE}, 'setNsfwLevel')`);
 
     expect(await undo()).toEqual({ ok: true });
 
