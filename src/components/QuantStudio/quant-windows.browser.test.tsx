@@ -15,7 +15,6 @@ import type { ServerDomains } from '~/shared/constants/domain.constants';
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-/** Answers the Studio's routes from `answer`. */
 function studioAnswers(answer: () => Response) {
   const realFetch = window.fetch;
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
