@@ -818,7 +818,8 @@ const feedTagBarClickSchema = z.object({
 //
 // `creatorId` is carried even though it is derivable from `announcementId` in Postgres:
 // the Creator Studio read is a ClickHouse query and would otherwise need a join it has no
-// table for. Both are ids, so neither can carry user text into the `details` column.
+// table for. `link` and `linkText` are free text from the browser: treat them as untrusted when
+// reading `details`.
 const announcementClickSchema = z.object({
   type: z.literal('Announcement_Click'),
   details: z.object({

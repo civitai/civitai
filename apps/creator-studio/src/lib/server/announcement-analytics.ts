@@ -3,7 +3,8 @@ import { getClickhouse } from '$lib/server/clickhouse';
 import { createCache } from '$lib/server/cache';
 import { IMPRESSION_ENTITY } from '$lib/server/view-entities';
 import { entityImpressionTotalsSql } from '$lib/server/analytics-sql';
-import { CLICK_LINK_MAX, LINK_TEXT_MAX, type AnnouncementLink } from '$lib/announcements';
+import type { AnnouncementRow } from '$lib/server/announcements';
+import { CLICK_LINK_MAX, LINK_TEXT_MAX } from '$lib/announcements';
 
 // Pruning floor for the `actions` reads below, and deliberately EARLIER than the date creators are
 // shown. `actions` is ORDER BY (time, type), so a type filter alone reads all 92.8M rows and only a
@@ -18,10 +19,12 @@ export type AnnouncementMetrics = {
   impressions: Record<number, number>;
   clicks: Record<number, number>;
   /**
-   * Clicks on each of an announcement's current links, in their order. Sums to less than `clicks` when
-   * some were on a link since edited or removed, or were recorded before the event named its link.
+   * Clicks on each of an announcement's current links, in their order. Two identical buttons each carry
+   * their shared count, so do not sum these; use `otherClicks` for the remainder.
    */
   linkClicks: Record<number, number[]>;
+  /** Clicks on a link since edited or removed, or recorded before the event named its link. */
+  otherClicks: Record<number, number>;
   /** How many people mute this creator's announcements right now. Postgres, so retroactive and exact. */
   mutedNow: number;
   /** Followers, i.e. who a non-profile-only announcement can reach before mutes are subtracted. */
@@ -32,7 +35,8 @@ export type AnnouncementMetrics = {
 // or a delete re-runs the load. `mutedNow` stays outside the cache — it is the one figure a
 // creator can change by asking someone, and it is a single indexed count.
 const announcementClickhouse = createCache({
-  // Versioned: a cached value without `clickRows` would outlive the deploy that added it.
+  // Bump the version when `readClickhouse`'s return shape changes, or cached values of the old shape are
+  // read after a deploy.
   name: 'announcement-metrics-v2',
   ttlSeconds: 600,
   fetch: ({ userId, ids }: { userId: number; ids: string }) => readClickhouse(userId, ids),
@@ -51,7 +55,7 @@ const announcementClickhouse = createCache({
  */
 export async function getAnnouncementMetrics(
   userId: number,
-  announcements: { id: number; links: AnnouncementLink[] }[]
+  announcements: Pick<AnnouncementRow, 'id' | 'links'>[]
 ): Promise<AnnouncementMetrics> {
   const [mutedNow, followers, { impressions, clickRows }] = await Promise.all([
     countMutes(userId),
@@ -98,8 +102,8 @@ export type ClickRow = {
 
 export function tallyClicks(
   rows: ClickRow[],
-  announcements: { id: number; links: AnnouncementLink[] }[]
-): Pick<AnnouncementMetrics, 'clicks' | 'linkClicks'> {
+  announcements: Pick<AnnouncementRow, 'id' | 'links'>[]
+): Pick<AnnouncementMetrics, 'clicks' | 'linkClicks' | 'otherClicks'> {
   const key = (id: number | string, link: string, linkText: string) =>
     JSON.stringify([Number(id), link, linkText]);
 
@@ -111,16 +115,23 @@ export function tallyClicks(
     byLink.set(key(id, row.link, row.linkText), Number(row.clicks));
   }
 
+  const buttons = announcements.map(({ id, links }) => ({
+    id,
+    keys: links.map(({ link, linkText }) =>
+      key(id, link.slice(0, CLICK_LINK_MAX), linkText.slice(0, LINK_TEXT_MAX))
+    ),
+  }));
   const linkClicks = Object.fromEntries(
-    announcements.map(({ id, links }) => [
+    buttons.map(({ id, keys }) => [id, keys.map((k) => byLink.get(k) ?? 0)])
+  );
+  // Distinct keys: two identical buttons share one count.
+  const otherClicks = Object.fromEntries(
+    buttons.map(({ id, keys }) => [
       id,
-      links.map(
-        ({ link, linkText }) =>
-          byLink.get(key(id, link.slice(0, CLICK_LINK_MAX), linkText.slice(0, LINK_TEXT_MAX))) ?? 0
-      ),
+      [...new Set(keys)].reduce((left, k) => left - (byLink.get(k) ?? 0), clicks[id] ?? 0),
     ])
   );
-  return { clicks, linkClicks };
+  return { clicks, linkClicks, otherClicks };
 }
 
 async function readClickhouse(

@@ -23,7 +23,11 @@ describe('tallyClicks', () => {
           { id: 8, links: [a, b] },
         ]
       )
-    ).toEqual({ clicks: { 7: 7, 8: 1 }, linkClicks: { 7: [2, 5], 8: [0, 1] } });
+    ).toEqual({
+      clicks: { 7: 7, 8: 1 },
+      linkClicks: { 7: [2, 5], 8: [0, 1] },
+      otherClicks: { 7: 0, 8: 0 },
+    });
   });
 
   it('follows a link that moved and never credits its clicks to the one that took its place', () => {
@@ -36,13 +40,26 @@ describe('tallyClicks', () => {
     expect(tallyClicks(rows, [{ id: 7, links: [replaced, b] }])).toEqual({
       clicks: { 7: 43 },
       linkClicks: { 7: [0, 3] },
+      otherClicks: { 7: 40 },
     });
   });
 
   it('counts a click that names no link in the total only', () => {
     expect(
       tallyClicks([{ id: 7, link: '', linkText: '', clicks: 40 }], [{ id: 7, links: [a, b] }])
-    ).toEqual({ clicks: { 7: 40 }, linkClicks: { 7: [0, 0] } });
+    ).toEqual({ clicks: { 7: 40 }, linkClicks: { 7: [0, 0] }, otherClicks: { 7: 40 } });
+  });
+
+  it('takes the shared count of two identical buttons off the remainder once', () => {
+    const rows = [
+      { id: 7, link: '', linkText: '', clicks: 4 },
+      { id: 7, ...a, clicks: 5 },
+    ];
+    expect(tallyClicks(rows, [{ id: 7, links: [a, a] }])).toEqual({
+      clicks: { 7: 9 },
+      linkClicks: { 7: [5, 5] },
+      otherClicks: { 7: 4 },
+    });
   });
 
   it('matches a link longer than the event carries', () => {

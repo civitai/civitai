@@ -149,7 +149,7 @@ describe('announcement analytics is creator-only', () => {
     expect(impressionRef.current).toBeInstanceOf(HTMLElement);
   });
 
-  test('a creator announcement records a click on its link, once, naming both ids', async () => {
+  test('a creator announcement records a click on its link, once, naming both ids and the button', async () => {
     resetSpies();
     await renderCreator();
 

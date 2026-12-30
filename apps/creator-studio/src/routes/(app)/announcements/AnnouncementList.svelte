@@ -37,9 +37,7 @@
   const clicked = (id: number) => metrics?.clicks[id] ?? 0;
 
   const linkClicked = (id: number, index: number) => metrics?.linkClicks[id]?.[index] ?? 0;
-  // Clicks on links since edited or removed, or from before a click recorded its link.
-  const unattributed = (id: number) =>
-    clicked(id) - (metrics?.linkClicks[id] ?? []).reduce((sum, n) => sum + n, 0);
+  const otherClicks = (id: number) => metrics?.otherClicks[id] ?? 0;
 
   const num = (value: number) => value.toLocaleString();
 
@@ -141,16 +139,17 @@
             {/if}
           </div>
           {#if metrics && announcement.links.length > 1}
-            {@const earlier = unattributed(announcement.id)}
+            {@const earlier = otherClicks(announcement.id)}
             <ul class="mt-2 flex flex-col gap-1 text-xs text-dark-2">
               {#each announcement.links as link, index (index)}
+                {@const count = linkClicked(announcement.id, index)}
                 <li class="flex min-w-0 items-center gap-2">
                   <span class="truncate" title={link.link}>{link.linkText}</span>
                   <span class="shrink-0">
                     <span class="font-medium text-white">
-                      {num(linkClicked(announcement.id, index))}
+                      {num(count)}
                     </span>
-                    {linkClicked(announcement.id, index) === 1 ? 'Click' : 'Clicks'}
+                    {count === 1 ? 'Click' : 'Clicks'}
                   </span>
                 </li>
               {/each}
