@@ -74,7 +74,10 @@ describe('quantize window prices', () => {
 
     await expect.element(page.getByText('For RTX 40 series and newer.')).toBeVisible();
     await expect.element(retry()).not.toBeInTheDocument();
-    expect(page.getByText('35').elements().length).toBeGreaterThanOrEqual(4);
+    // Waits: the button also goes away while the prices are loading.
+    await vi.waitFor(() =>
+      expect(page.getByText('35').elements().length).toBeGreaterThanOrEqual(4)
+    );
   });
 
   test('a refusal shows its reason and offers no retry', async () => {
@@ -99,5 +102,7 @@ test('downloading a quant shows the license of the model it was made from', asyn
 
   await expect.element(page.getByText('Your download has started')).toBeVisible();
   expect(window.location.hash).toBe('#quant-file');
-  await expect.element(page.getByRole('dialog').getByRole('link').first()).toBeVisible();
+  await expect
+    .element(page.getByRole('dialog').getByRole('link', { name: /CreativeML Open RAIL\+\+-M/ }))
+    .toBeVisible();
 });
