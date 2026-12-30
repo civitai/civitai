@@ -2,7 +2,9 @@ import { fail, type Actions, type RequestEvent } from '@sveltejs/kit';
 import { agentReportFilterOf, agentReportWhere } from '$lib/server/agent-reporters';
 import { FEEDBACK_CAPTURE_OWNER_REFUSAL } from '@civitai/shared/feedback-capture';
 import { z } from 'zod';
-import { int4Id, parseForm, parseIdList, parseQuery } from '$lib/server/query';
+import { openLinkedAppeal } from '$lib/server/appeal-link.service';
+import { appealLinkId, int4Id, parseForm, parseIdList, parseQuery } from '$lib/server/query';
+import { IMAGE_APPEALS_PATH } from '$lib/tickets/appeals';
 import { holdsCsamReview } from '$lib/server/held-media';
 import { mapLimit } from '$lib/server/bounded';
 import {
@@ -17,6 +19,7 @@ import {
   getImageReviewQueue,
   getReportedImageQueue,
   getAppealImageQueue,
+  reportLostItsImage,
   getModelName,
   getModerationRuleDefinitions,
   getReviewQueueByModel,
@@ -205,20 +208,37 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
       items: withMarks(await withheldCards(await withModel3d(items, user), user), marks),
       nextCursor: reportId ? undefined : nextCursor,
       singleReport: reportId ?? null,
+      reportImageDeleted:
+        reportId != null && !items.length ? await reportLostItsImage(reportId) : false,
       // `null` hides the control: no agent accounts configured, or a `?report=` view, which runs unfiltered.
       agentFilter: reportId ? null : agentFilter,
     };
   }
 
   if (view === 'appeals') {
-    const { items, withheldCount, nextCursor } = await getAppealImageQueue({
-      browsingLevel: level,
-      cursor,
-      limit,
-      csamReview: holdsCsamReview(user),
-      // Audio review's Appeals tab decides these.
-      songs: 'exclude',
-    });
+    const read = (imageId?: number) =>
+      getAppealImageQueue({
+        browsingLevel: level,
+        cursor: imageId ? undefined : cursor,
+        limit,
+        csamReview: holdsCsamReview(user),
+        // Audio review's Appeals tab decides these.
+        songs: 'exclude',
+        imageId,
+      });
+    // `?appeal=<id>`: the one appeal a link names.
+    const linked = appealLinkId(url);
+    const { row, notice: appealNotice } = linked
+      ? await openLinkedAppeal(linked, IMAGE_APPEALS_PATH, user, async ({ entityId }) => {
+          const one = await read(entityId);
+          return one.items.length ? one : null;
+        })
+      : { row: await read(), notice: null };
+    const { items, withheldCount, nextCursor } = row ?? {
+      items: [],
+      withheldCount: 0,
+      nextCursor: undefined,
+    };
     // model3d would draw a withheld image's media, and a song link would name it; drop both.
     const cards = (await withModel3d(items, user)).map((item) =>
       item.restricted
@@ -230,7 +250,16 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
           }
         : item
     );
-    return { ...base, view, kind: 'appeal' as const, items: cards, withheldCount, nextCursor };
+    return {
+      ...base,
+      view,
+      kind: 'appeal' as const,
+      items: cards,
+      withheldCount,
+      nextCursor: linked ? undefined : nextCursor,
+      singleAppeal: linked,
+      appealNotice,
+    };
   }
 
   if (view === 'minor' || view === 'remixSource') {

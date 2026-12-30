@@ -121,7 +121,10 @@ describe('/api/song-card', () => {
 
 describe('Removed-appeals', () => {
   const load = async (user: { id: number; roles: string[] }) =>
-    (await removedAppeals.load({ locals: { user } } as never)) as {
+    (await removedAppeals.load({
+      url: new URL('https://mod.example/images/removed-appeals'),
+      locals: { user },
+    } as never)) as {
       items: { id: number; song: { id: number; url: string } | null; songWithheld: boolean }[];
     };
 
