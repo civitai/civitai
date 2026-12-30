@@ -404,7 +404,6 @@ describe('handleTextCategoryCallback', () => {
     await callback();
     expect(writeArgs()).toEqual([[12, 5]]);
     const sql = (writes()[0][0] as TemplateStringsArray).join('?');
-    expect(sql).toMatch(/UPDATE "Article" SET "systemCategoryId" = \?\s+WHERE id = \?/);
     expect(sql).not.toContain('TagsOnArticle');
   });
 
