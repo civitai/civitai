@@ -9,7 +9,7 @@ import { getRegion, isRegionBlocked, isRegionRestricted } from '~/server/utils/r
 import { requestCarriesQueryToken } from '~/server/utils/request-query-token';
 import { isPreview, isProd } from '~/env/other';
 import { SHELL_BYPASS_PARAM, SHELL_BYPASS_VALUE } from '~/shared/constants/shell.constants';
-import { isSessionCookieName } from '~/shared/utils/session-cookie';
+import { hasSessionCookie } from '~/shared/utils/session-cookie';
 import { isNextDataRequest } from '~/server/prom/ssr-cpu.metrics';
 import {
   hasCanonicalShellPath,
@@ -118,7 +118,8 @@ export function carriesShellSessionCookie(
   cookies: Partial<Record<string, string>> | undefined,
   host: string | undefined
 ): boolean {
-  return Object.keys(siteCookieJar(cookies, host) ?? {}).some(isSessionCookieName);
+  // No fallback to the raw jar (unlike `_app`): a null site jar is no session here.
+  return hasSessionCookie(siteCookieJar(cookies, host));
 }
 
 /**
