@@ -11,7 +11,6 @@ import {
   createContentSettingsStore,
 } from '~/providers/BrowserSettingsProvider';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
-import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { BrowsingLevelProvider } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { NsfwLevel } from '~/server/common/enums';
 import type { EmbedImage } from '~/components/CivitaiEmbed/CivitaiEmbedProvider';
