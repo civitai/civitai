@@ -6,6 +6,7 @@
   import { Textarea } from '@civitai/ui/components/ui/textarea/index.js';
   import { cn } from '@civitai/ui/utils.js';
   import type { ResolutionVerdict } from '@civitai/shared/resolution-reasons';
+  import AppealLinkNotice from '$lib/components/AppealLinkNotice.svelte';
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import SongBadge from '$lib/components/SongBadge.svelte';
   import SongCard from '$lib/components/SongCard.svelte';
@@ -15,6 +16,7 @@
   import { LINK_CLASS, dateTime } from '$lib/format';
   import { userLookupUrl } from '$lib/entity-url';
   import { appealRulingChoices } from '$lib/ruling-choices';
+  import { REMOVED_APPEALS_PATH } from '$lib/tickets/appeals';
   import type { ActionData, PageData } from './$types';
 
   type Verdict = ResolutionVerdict<'appeal'>;
@@ -73,12 +75,19 @@
   />
 {/each}
 
+<AppealLinkNotice
+  notice={data.appealNotice}
+  shown={data.singleAppeal}
+  queueHref={data.singleAppeal ? REMOVED_APPEALS_PATH : undefined}
+  class="mb-4"
+/>
+
 {#if data.hasMore}
   <p class="mb-2 text-xs text-dark-2">Showing the {data.limit} that have waited longest.</p>
 {/if}
 
 {#if data.items.length === 0}
-  <p class="text-sm text-dark-2">No open appeals on removed content.</p>
+  {#if !data.singleAppeal}<p class="text-sm text-dark-2">No open appeals on removed content.</p>{/if}
 {:else}
   <ul class="space-y-2">
     {#each data.items as row (row.id)}

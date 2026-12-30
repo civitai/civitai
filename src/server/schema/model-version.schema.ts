@@ -1,6 +1,7 @@
 import { aiToolkitOptionSchema } from '@civitai/shared/training-options';
 import type { ModelVersionTerms, RightsAffirmation } from '@civitai/buzz';
 import type { BaseModelAttestation } from '~/shared/constants/base-model-attestation.constants';
+import type { ShowcaseOpensOn } from '~/shared/constants/version-showcase.constants';
 import { MAX_LICENSING_FEE, maxLicensingFeeCeiling } from '@civitai/buzz';
 import * as z from 'zod';
 // The catalogue-free path: the barrel builds the whole catalogue, and client bundles import this schema.
@@ -714,6 +715,8 @@ export type ModelVersionMeta = ModelMeta & {
   /** Recorded the first time this version was monetized. See resolveRightsAffirmation. */
   rightsAffirmation?: RightsAffirmation;
   baseModelAttestation?: BaseModelAttestation;
+  /** The creator's choice in Edit showcase; null or unset is automatic. */
+  showcaseOpensOn?: ShowcaseOpensOn | null;
 };
 
 export type PublishVersionInput = z.infer<typeof publishVersionSchema>;

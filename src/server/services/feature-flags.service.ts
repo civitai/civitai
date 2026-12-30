@@ -12,6 +12,7 @@ import { colorDomainNames, type ColorDomain } from '~/shared/constants/domain.co
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { KNIGHTS_APP_FLIPT_FLAG } from '~/shared/constants/knights.constants';
 import {
+  QUANT_STUDIO_EXCLUSIONS_FLIPT_FLAG,
   QUANT_STUDIO_FLIPT_FLAG,
   QUANT_STUDIO_SHARE_FLIPT_FLAG,
 } from '~/shared/constants/quant-studio.constants';
@@ -1125,6 +1126,10 @@ const featureFlags = createFeatureFlags({
   // picker — and not the node: a blurb span already in a draft must keep parsing, or turning
   // this off would unwrap references the fan-out job still owns.
   textBlurbs: { availability: ['mod'], fliptKey: 'text-blurbs' },
+  // The article editor's extended toolbar, paste cleanup and Markdown export. The blocks it inserts stay
+  // registered and readable with the flag off, or an unflagged save would flatten them.
+  // Remove once the new editor is on for everyone.
+  articleEditorTools: { availability: ['mod'], fliptKey: 'article-editor-tools' },
   // Inserting cards only (paste and the Embed dialog). Stored cards and
   // content.getEmbedAvailability serve every reader, flag or not.
   articleCivitaiCards: ['public'],
@@ -1157,6 +1162,8 @@ const featureFlags = createFeatureFlags({
   quantStudio: { availability: ['mod'], fliptKey: QUANT_STUDIO_FLIPT_FLAG },
   // Whether the Studio offers Share.
   quantStudioShare: { availability: ['mod'], fliptKey: QUANT_STUDIO_SHARE_FLIPT_FLAG },
+  // Excludes selected base models from new quants (QUANT_EXCLUDED_BASE_MODELS). Off without Flipt.
+  quantStudioExclusions: { availability: [], fliptKey: QUANT_STUDIO_EXCLUSIONS_FLIPT_FLAG },
   newOrderReset: ['granted'],
   changelogEdit: ['granted'],
   bugsPage: ['public'],

@@ -15,7 +15,7 @@ import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
 import { KNIGHTS_TAG_GROUPS } from '../knights-tag-groups';
 import { canVote } from './ranks';
 import { levelForExp, voteWeight } from './resolution';
-import { paceLimits, voteLockUntil, type VoteLimits } from './vote-rate';
+import { paceLimits, overLimit, type VoteLimits } from './vote-rate';
 
 /** First key of the per-player advisory lock that serialises a player's votes. */
 const VOTE_PACING_LOCK_NAMESPACE = 7_301;
@@ -315,7 +315,7 @@ export async function creditLateJudgment(
   const limits = await paceLimits({ isModerator }, { voteLimits });
   return db.transaction().execute(async (trx) => {
     await lockPlayerVoting(trx, userId);
-    if (limits && (await voteLockUntil(trx, userId, now, limits))) return false;
+    if (limits && (await overLimit(trx, userId, now, limits))) return false;
     const item = await trx
       .selectFrom('KnightsQueueItem as i')
       .innerJoin('KnightsQuestion as q', 'q.key', 'i.questionKey')

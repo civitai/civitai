@@ -40,9 +40,13 @@ const {
   bustVersionShowcasesForImages,
   getMyImageShowcaseFeatures,
 } = await import('../version-showcase.service');
-const { dropInvalidCommunityCovers, removeMyImageFromVersionShowcase, sweepCommunityCovers } =
-  await import('../version-showcase-curation.service');
-const { getImagesForModelVersion } = await import('../image.service');
+const {
+  dropInvalidCommunityCovers,
+  getShowcaseFillIds,
+  removeMyImageFromVersionShowcase,
+  sweepCommunityCovers,
+} = await import('../version-showcase-curation.service');
+const { getImagesForModelVersion, getOwnerSongsForVersion } = await import('../image.service');
 const { resetFeatureFlagsStateVersionCacheForTests } = await import('../feature-flags.service');
 
 const CREATOR = 1;
@@ -641,5 +645,68 @@ describe('while showcases are paused (the serve kill switch is off)', () => {
 
     expect(await redCover()).toBe(banned);
     expect((await getShowcaseCommunityCovers([{ modelId: MODEL, imageId: banned }])).size).toBe(0);
+  });
+});
+
+const ownPost = async (items: { id: number; type: 'image' | 'audio' }[]) => {
+  await db.query(
+    `INSERT INTO "Post" (id, "userId", "modelVersionId", "publishedAt") VALUES (900, $1, $2, now())`,
+    [CREATOR, VERSION]
+  );
+  for (const { id, type } of items)
+    await db.query(
+      `INSERT INTO "Image" (id, "userId", "postId", "nsfwLevel", type) VALUES ($1, $2, 900, 1, $3)`,
+      [id, CREATOR, type]
+    );
+};
+
+describe("the creator's own songs", () => {
+  it('are read for the showcase, and stay out of the list model cards share', async () => {
+    await ownPost([
+      { id: 901, type: 'image' },
+      { id: 902, type: 'audio' },
+    ]);
+    const shared = await getImagesForModelVersion({
+      modelVersionIds: [VERSION],
+      imagesPerVersion: 20,
+    });
+    expect(shared.map((image) => image.id)).toEqual([901]);
+    expect((await getOwnerSongsForVersion(VERSION)).map((song) => song.id)).toEqual([902]);
+  });
+});
+
+describe('getShowcaseFillIds: what a showcase may list without a pick', () => {
+  beforeEach(() => {
+    dbMock.dbRead.modelVersion.findUnique.mockResolvedValue({ modelId: MODEL } as never);
+  });
+  const fill = (imageIds: number[]) =>
+    getShowcaseFillIds({ modelVersionId: VERSION, site: 'red', imageIds });
+
+  it("leaves out the creator's own, a removed song, an opted-out author and one the creator hid", async () => {
+    await ownPost([{ id: 901, type: 'audio' }]);
+    const clean = await featured();
+    const optedOut = await featured({ user: { settings: { hideFromVersionShowcases: true } } });
+    const removed = await featured();
+    const hidden = await featured();
+    await db.query(`UPDATE "ModelVersionShowcaseItem" SET "removed" = true WHERE "imageId" = $1`, [
+      removed,
+    ]);
+    await setGallery({ hiddenImages: { [VERSION]: [hidden] } });
+    expect(await fill([901, clean, optedOut, removed, hidden])).toEqual([clean]);
+  });
+
+  it('reuses the eligible songs in any order asked, and still drops one removed since', async () => {
+    const kept = await featured();
+    const removed = await featured();
+    expect(await fill([kept, removed])).toEqual([kept, removed]);
+
+    // Seen only by a fresh eligibility read, so a reused one still lists the song.
+    await setGallery({ hiddenImages: { [VERSION]: [kept] } });
+    expect(await fill([removed, kept])).toEqual([removed, kept]);
+
+    await db.query(`UPDATE "ModelVersionShowcaseItem" SET "removed" = true WHERE "imageId" = $1`, [
+      removed,
+    ]);
+    expect(await fill([kept, removed])).toEqual([kept]);
   });
 });

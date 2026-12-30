@@ -1,6 +1,6 @@
 <script
   lang="ts"
-  generics="T extends { id: number; url: string; type: MediaType | null; nsfwLevel?: number; restricted?: boolean }"
+  generics="T extends { id: number; url: string; type: MediaType | null; nsfwLevel?: number; restricted?: boolean; secondReview?: boolean }"
 >
   import { goto } from '$app/navigation';
   import { page as pageState } from '$app/state';
@@ -102,7 +102,9 @@
   });
 
   const key = (item: T) => keyOf?.(item) ?? item.id;
-  const itemKeys = $derived(items.filter((item) => !item.restricted).map(key));
+  // A `secondReview` image is decided on its own card, never in a selection.
+  const canSelect = (item: T) => !item.restricted && !item.secondReview;
+  const itemKeys = $derived(items.filter(canSelect).map(key));
 
   function toggle(item: T, event: MouseEvent) {
     selected?.toggle(key(item), itemKeys, event.shiftKey);
@@ -196,7 +198,7 @@
             >
               <IconExternalLink size={16} />
             </a>
-          {:else if selected}
+          {:else if selected && canSelect(item)}
             <button
               type="button"
               onclick={(e) => toggle(item, e)}
@@ -244,7 +246,7 @@
               {getBrowsingLevelLabel(item.nsfwLevel)}
             </Badge>
           {/if}
-          {#if selected && !item.restricted}
+          {#if selected && canSelect(item)}
             <SelectionCheckbox
               selection={selected}
               key={key(item)}

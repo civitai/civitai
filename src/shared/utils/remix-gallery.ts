@@ -32,6 +32,8 @@ export type RemixGalleryPlacementData = {
    * the image LIVE, not the owner's window to answer.
    */
   awaitingReadiness?: boolean;
+  /** When the readiness pass started the owner's clock. Absent if it was reviewable from the start. */
+  readyAt?: string;
   /**
    * The readiness pass refused it for something about the image — blocked,
    * deleted, or rated above what the creator accepts — rather than a deadline

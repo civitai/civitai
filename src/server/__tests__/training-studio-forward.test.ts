@@ -33,6 +33,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import quantHandler from '~/pages/api/quant-studio/studio/[...path]';
 import handler, { config } from '~/pages/api/training-studio/studio/[route]';
@@ -447,5 +448,90 @@ describe('/api/quant-studio/studio/[...path]', () => {
     const res = await quant(['quants'], { method: 'GET' });
     expect(res.statusCode).toBe(403);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  describe('the quant list of a user with none', () => {
+    beforeEach(() => void installFakeCacheRedis());
+    const answer = (body: unknown) => fetchMock.mockResolvedValueOnce(Response.json(body));
+    const list = () => quant(['quants'], { method: 'GET' });
+
+    it('is asked of Quant Studio once, then answered here', async () => {
+      answer([]);
+      await list();
+      const res = await list();
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('is asked again as soon as they start a quant', async () => {
+      answer([]);
+      await list();
+      answer({ workflowId: 'wf-1' });
+      await quant(['quants'], { method: 'POST' });
+      answer([{ workflowId: 'wf-1' }]);
+      expect((await list()).body).toEqual([{ workflowId: 'wf-1' }]);
+    });
+
+    it('is not remembered from a list with quants', async () => {
+      answer([{ workflowId: 'wf-1' }]);
+      await list();
+      answer([{ workflowId: 'wf-1' }]);
+      expect((await list()).body).toEqual([{ workflowId: 'wf-1' }]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    describe('while Quant Studio is failing', () => {
+      beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'] }));
+      afterEach(() => void vi.useRealTimers());
+      const fail = () => fetchMock.mockRejectedValueOnce(new Error('timed out'));
+
+      it('is asked once, then refused here for a minute, then asked again', async () => {
+        fail();
+        expect((await list()).statusCode).toBe(502);
+        const refused = await list();
+        expect(refused.statusCode).toBe(503);
+        expect(refused.body).not.toEqual([]);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        vi.setSystemTime(Date.now() + 61_000);
+        answer([{ workflowId: 'wf-1' }]);
+        expect((await list()).body).toEqual([{ workflowId: 'wf-1' }]);
+      });
+
+      it('lets a submit through, and lists its quant', async () => {
+        fail();
+        await list();
+        answer({ workflowId: 'wf-1' });
+        expect((await quant(['quants'], { method: 'POST' })).statusCode).toBe(200);
+        answer([{ workflowId: 'wf-1' }]);
+        expect((await list()).body).toEqual([{ workflowId: 'wf-1' }]);
+      });
+
+      it('gives up on the list after 5 seconds, and on nothing else', async () => {
+        const deadline = vi.spyOn(AbortSignal, 'timeout');
+        const used = async (run: () => Promise<unknown>) => {
+          deadline.mockClear();
+          answer([{ workflowId: 'wf-1' }]);
+          await run();
+          return deadline.mock.calls.map(([ms]) => ms);
+        };
+        expect(await used(list)).toEqual([5_000]);
+        expect(await used(() => quant(['quote'], { method: 'GET' }))).toEqual([120_000]);
+        expect(await used(() => quant(['quants'], { method: 'POST' }))).toEqual([120_000]);
+        deadline.mockRestore();
+      });
+    });
+
+    it('does not hide a quant started while an empty list was being read', async () => {
+      fetchMock.mockImplementationOnce(async () => {
+        answer({ workflowId: 'wf-1' });
+        await quant(['quants'], { method: 'POST' });
+        return Response.json([]);
+      });
+      await list();
+      answer([{ workflowId: 'wf-1' }]);
+      expect((await list()).body).toEqual([{ workflowId: 'wf-1' }]);
+    });
   });
 });

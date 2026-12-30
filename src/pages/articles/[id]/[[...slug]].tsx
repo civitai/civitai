@@ -589,7 +589,9 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
               fallbackHtml={article.content}
               imageGuard={{ images: article.contentImages, nsfwLevel: article.nsfwLevel }}
               loopVideos
-              className={features.articleTypography ? articleBodyClasses.articleBody : undefined}
+              className={
+                features.articleTypography ? articleBodyClasses.articleBody : '[overflow:clip]'
+              }
               adSlot={BODY_AD}
             />
           </article>

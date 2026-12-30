@@ -167,7 +167,8 @@ export function SongTags({
           browsingLevel={nsfwLevel}
           onClick={
             !isBlocked
-              ? () => openSetBrowsingLevelModal({ imageId: id, nsfwLevel, isSong: true, isOwner })
+              ? () =>
+                  openSetBrowsingLevelModal({ imageId: id, nsfwLevel, subject: 'song', isOwner })
               : undefined
           }
           className={!isBlocked ? 'cursor-pointer' : ''}

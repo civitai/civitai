@@ -21,6 +21,7 @@ import { feedbackAreaLabel } from '$lib/feedback';
 import { needsReviewCountKey, needsReviewSources } from '$lib/minor-flags/needs-review';
 import { reportCountKey, reportEntityLabels, reportPath, reportQueueEntities } from '$lib/reports';
 import { SITE_APPEAL_QUEUES, siteAppealCountKey, siteAppealQueuePath } from '$lib/site-appeals';
+import { APPEAL_LINK_PATH } from '$lib/tickets/appeals';
 
 export const APP = 'moderator';
 
@@ -45,7 +46,8 @@ export const isAppRole = (value: string): boolean => value.startsWith(`${APP}:`)
 
 // Reachable by every authenticated moderator. The gate bounces a denied user here, so making it grantable
 // would let an admin build an infinite redirect.
-const UNRESTRICTED_PATHS = new Set(['/']);
+// `/appeal/<id>` only redirects, after checking the grant of the queue it leads to.
+const UNRESTRICTED_PATHS = new Set(['/', APPEAL_LINK_PATH]);
 // Reachable only by SUPER_ROLE and never grantable: the page that repairs a bad grant, and the one that
 // confirms stored training data deleted.
 const SUPER_ONLY_PATHS = new Set(['/admin', '/audit/training-data-purge']);
@@ -262,6 +264,7 @@ export const NAVIGATION: NavLink[] = [
     ],
   },
   { path: PRESERVED_VIEW_PAGE, label: 'Preserved-file review', hidden: true },
+  { path: APPEAL_LINK_PATH, label: 'Appeal link', hidden: true },
   {
     label: 'Retool',
     path: '/retool',

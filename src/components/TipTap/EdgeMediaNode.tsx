@@ -46,6 +46,28 @@ declare module '@tiptap/core' {
   }
 }
 
+/** The media node for a picked file, or undefined after telling the author why it was refused. */
+export function toMediaContent(file: File, accepts: MediaType[]) {
+  const type = MEDIA_TYPE[file.type];
+  if (!accepts.includes(type)) {
+    showWarningNotification({
+      message: `Unsupported file type. Supported types: ${accepts.join(', ')}`,
+    });
+    return;
+  }
+  const maxFileSize = getRichTextMaxFileSize(type);
+  if (file.size > maxFileSize) {
+    showWarningNotification({
+      message: `File is too big. Max file size is ${formatByteLimit(maxFileSize)}`,
+    });
+    return;
+  }
+  return {
+    type: EdgeMediaNode.name,
+    attrs: { url: URL.createObjectURL(file), type, filename: file.name },
+  };
+}
+
 export const EdgeMediaEditNode = EdgeMediaNode.extend<NodeOptions>({
   draggable: true,
 
@@ -73,33 +95,8 @@ export const EdgeMediaEditNode = EdgeMediaNode.extend<NodeOptions>({
       addMedia:
         (file) =>
         ({ commands }) => {
-          const type = MEDIA_TYPE[file.type];
-
-          // Validate media type
-          if (!this.options.accepts.includes(type)) {
-            showWarningNotification({
-              message: `Unsupported file type. Supported types: ${this.options.accepts.join(', ')}`,
-            });
-            return true;
-          }
-
-          // Validate file size
-          const maxFileSize = getRichTextMaxFileSize(type);
-          if (file.size > maxFileSize) {
-            showWarningNotification({
-              message: `File is too big. Max file size is ${formatByteLimit(maxFileSize)}`,
-            });
-            return true;
-          }
-
-          return commands.insertContent({
-            type: this.name,
-            attrs: {
-              url: URL.createObjectURL(file),
-              type,
-              filename: file.name,
-            },
-          });
+          const content = toMediaContent(file, this.options.accepts);
+          return content ? commands.insertContent(content) : true;
         },
     };
   },

@@ -210,7 +210,7 @@ export function netNewStickerPlacements(
   return delta;
 }
 
-export type StickerSurface = 'chat' | 'comment';
+export type StickerSurface = 'chat' | 'comment' | 'article';
 
 /**
  * Everything that varies per surface, in one table.
@@ -225,9 +225,12 @@ export const STICKER_SURFACES = {
   // Free and unlimited by decision (§4b.3), so it stores tokens and never charges.
   chat: { form: 'token', consumes: false, label: 'direct messages' },
   comment: { form: 'span', consumes: true, label: 'comments' },
+  // Free for owners: `assertOwnsNewStickers` checks each save. No label, so the shop does not
+  // promise articles while their sticker control is behind the article editor flag.
+  article: { form: 'span', consumes: false, label: null },
 } as const satisfies Record<
   StickerSurface,
-  { form: StickerContentForm; consumes: boolean; label: string }
+  { form: StickerContentForm; consumes: boolean; label: string | null }
 >;
 
 /** Whether a surface may hold sticker markup at all. Anything absent is denied. */
@@ -239,11 +242,11 @@ export const surfaceMayContainStickers = (surface: string): boolean => surface i
  * changes — and worse, can promise a surface stickers were deliberately denied.
  */
 export const stickerSurfaceLabels = () => {
-  const surfaces = Object.values(STICKER_SURFACES);
-  return {
-    charged: surfaces.filter((s) => s.consumes).map((s) => s.label),
-    free: surfaces.filter((s) => !s.consumes).map((s) => s.label),
-  };
+  const labels = (consumes: boolean) =>
+    Object.values(STICKER_SURFACES).flatMap((s) =>
+      s.consumes === consumes && s.label ? [s.label] : []
+    );
+  return { charged: labels(true), free: labels(false) };
 };
 
 /** `data.uses` when it is a usable positive integer, else null (= unlimited). */

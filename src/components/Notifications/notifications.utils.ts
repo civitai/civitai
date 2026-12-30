@@ -8,11 +8,13 @@ import { useGetAnnouncements } from '~/components/Announcements/announcements.ut
 import {
   selectUndismissedAnnouncements,
   useDismissedCreatorAnnouncements,
+  useReadCreatorAnnouncements,
 } from '~/components/Announcements/creator-announcement-dismissals';
 import { useQueryFollowedAnnouncements } from '~/components/Announcements/creator-announcements.utils';
 import { useSignalConnection } from '~/components/Signals/SignalsProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { NotificationCategory, SignalMessages } from '~/server/common/enums';
+import { SITE_ANNOUNCEMENT_TYPE } from '~/server/notifications/site-announcement.constants';
 import type { GetUserNotificationsSchema } from '~/server/schema/notification.schema';
 import type { NotificationGetAll, NotificationGetAllItem } from '~/types/router';
 import { getDisplayName } from '~/utils/string-helpers';
@@ -48,46 +50,68 @@ export const useQueryNotifications = (
   return { data, notifications, ...rest };
 };
 
+/**
+ * Homepage announcements as the notification area shows them: none for a user who switched "Site
+ * announcements" off, and none until that setting has loaded, so they never flash up for that user.
+ * The homepage itself reads `useGetAnnouncements` and ignores the setting.
+ */
+export function useNotificationAreaAnnouncements({ onlyUnread }: { onlyUnread?: boolean } = {}) {
+  const currentUser = useCurrentUser();
+  const { data, isLoading } = useGetAnnouncements();
+  const announcements = useMemo(
+    () => (onlyUnread ? data.filter((x) => !x.dismissed) : data),
+    [data, onlyUnread]
+  );
+  const { data: settings, isLoading: isSettingLoading } =
+    trpc.user.getNotificationSettings.useQuery(undefined, {
+      enabled: !!currentUser && announcements.length > 0,
+    });
+  const hidden =
+    isSettingLoading || !!settings?.some((setting) => setting.type === SITE_ANNOUNCEMENT_TYPE);
+  return {
+    data: useMemo(() => (hidden ? [] : announcements), [hidden, announcements]),
+    isLoading,
+    isSettingLoading,
+  };
+}
+
 export function useGetAnnouncementsAsNotifications({
   hideRead,
 }: {
   hideRead?: boolean;
 }): NotificationGetAllItem[] {
-  const { data } = useGetAnnouncements();
+  const { data } = useNotificationAreaAnnouncements({ onlyUnread: hideRead });
   return useMemo(
     () =>
-      data
-        ?.map(
-          (announcement) =>
-            ({
-              id: announcement.id,
+      data.map(
+        (announcement) =>
+          ({
+            id: announcement.id,
+            type: 'announcement',
+            category: 'announcement' as any,
+            createdAt: announcement.startsAt,
+            // Announcements are not paged, so they carry no list cursor position.
+            cursorAt: '',
+            read: announcement.dismissed,
+            details: {
+              url: announcement.metadata?.actions?.[0]?.link,
+              target: '_blank',
+              message: announcement.title,
+              actor: undefined,
+              content: undefined,
               type: 'announcement',
-              category: 'announcement' as any,
-              createdAt: announcement.startsAt,
-              // Announcements are not paged, so they carry no list cursor position.
-              cursorAt: '',
-              read: announcement.dismissed,
-              details: {
-                url: announcement.metadata?.actions?.[0]?.link,
-                target: '_blank',
-                message: announcement.title,
-                actor: undefined,
-                content: undefined,
-                type: 'announcement',
-              },
-            } as NotificationGetAllItem)
-        )
-        .filter((x) => (hideRead ? !x.read : true)),
-    [data, hideRead]
+            },
+          } as NotificationGetAllItem)
+      ),
+    [data]
   );
 }
 
 /**
- * The Announcements tab holds two independently-fetched, independently-dismissed sets —
- * Civitai's own and the ones from creators you follow — and its badge is the count of what
- * is undismissed across both.
+ * The Announcements tab holds two sets, fetched and marked as read separately (Civitai's own
+ * and the ones from creators you follow), and its badge counts the unread ones in both. Dismissing a creator's card also takes it out of the count.
  *
- * It takes the followed announcements and the dismissal set rather than a number, so the
+ * It takes the followed announcements and both id sets rather than a number, so the
  * call site has nothing left to get wrong: the bug this fixes was the creator half never
  * reaching the counter, and a function that accepts a count cannot tell a real one from a
  * zero. Everything that decides the number is inside here, where a test can reach it.
@@ -98,9 +122,18 @@ export function withAnnouncementCounts<T extends { all: number }>(
     platform,
     followed,
     dismissedIds,
-  }: { platform: number; followed: { id: number }[]; dismissedIds: number[] }
+    readIds,
+  }: {
+    platform: number;
+    followed: { id: number }[];
+    dismissedIds: number[];
+    readIds: number[];
+  }
 ): T & { announcements: number } {
-  const announcements = platform + selectUndismissedAnnouncements(followed, dismissedIds).length;
+  const announcements =
+    platform +
+    selectUndismissedAnnouncements(followed, dismissedIds).filter((x) => !readIds.includes(x.id))
+      .length;
   return { ...counts, all: counts.all + announcements, announcements };
 }
 
@@ -123,16 +156,17 @@ export function resolveMarkAsRead(selectedTab: string | null) {
 /**
  * Clearing the announcements half of the tab: both sets, or the badge goes up on a creator
  * post and then refuses to come down — a worse bug than the uncounted one this fixes.
+ * Creator cards are only marked read, so they stay in the list until their X is clicked.
  *
- * Takes its two dismissers so the pair can be asserted. Dropping either call is otherwise
+ * Takes its two writers so the pair can be asserted. Dropping either call is otherwise
  * invisible: they write to browser storage and return nothing.
  */
 export function clearAnnouncements(
   { platformIds, creatorIds }: { platformIds: number[]; creatorIds: number[] },
-  dismiss: { platform: (ids: number[]) => void; creator: (ids: number[]) => void }
+  clear: { platform: (ids: number[]) => void; creator: (ids: number[]) => void }
 ) {
-  dismiss.platform(platformIds);
-  dismiss.creator(creatorIds);
+  clear.platform(platformIds);
+  clear.creator(creatorIds);
 }
 
 // A floor is a lower bound from a recount that stopped at its row limit, hence the "+".
@@ -162,8 +196,11 @@ export const useQueryNotificationsCount = () => {
     staleTime: Infinity,
   });
 
-  const { data: allAnnouncements, isLoading: announcementsLoading } = useGetAnnouncements();
-  const announcements = allAnnouncements.filter((x) => !x.dismissed);
+  const { data: announcements, isLoading: announcementsLoading } = useNotificationAreaAnnouncements(
+    {
+      onlyUnread: true,
+    }
+  );
 
   // Followed-creator announcements are the SAME tab and the same dismiss affordance as the
   // rows above, so they belong in the same number — but they are a different query with a
@@ -172,6 +209,7 @@ export const useQueryNotificationsCount = () => {
   // twice.
   const { announcements: followedAnnouncements } = useQueryFollowedAnnouncements(!!currentUser);
   const dismissedCreatorIds = useDismissedCreatorAnnouncements();
+  const readCreatorIds = useReadCreatorAnnouncements();
 
   // Deliberately NOT gated on the followed query's loading state: this hook drives the header
   // bell on every page, and adding a third gate would blank the whole badge until a query the
@@ -202,6 +240,7 @@ export const useQueryNotificationsCount = () => {
         platform: announcements.length,
         followed: followedAnnouncements,
         dismissedIds: dismissedCreatorIds,
+        readIds: readCreatorIds,
       });
 };
 

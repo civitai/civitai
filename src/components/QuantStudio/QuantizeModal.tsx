@@ -1,10 +1,21 @@
-import { Group, Modal, Radio, Skeleton, Stack, Text, UnstyledButton } from '@mantine/core';
+import {
+  Anchor,
+  Button,
+  Group,
+  Modal,
+  Radio,
+  Skeleton,
+  Stack,
+  Text,
+  UnstyledButton,
+} from '@mantine/core';
 import clsx from 'clsx';
 import { useState } from 'react';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import {
+  isRefusal,
   mayHaveCharged,
   QUANT_KEEP_DAYS,
   useQuantQuotes,
@@ -12,11 +23,19 @@ import {
   useStartQuants,
   WINDOW_FORMATS,
 } from '~/components/QuantStudio/my-quants';
+import { hasUseLimits, quantLicense } from '~/components/QuantStudio/quant-license';
 import { quantFormatLabel } from '~/shared/constants/quant-studio.constants';
 import { Currency } from '~/shared/utils/prisma/enums';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 
-export default function QuantizeModal({ versionId }: { versionId: number }) {
+export default function QuantizeModal({
+  versionId,
+  baseModel,
+}: {
+  versionId: number;
+  baseModel: string;
+}) {
+  const license = quantLicense(baseModel);
   const dialog = useDialogContext();
   const quotes = useQuantQuotes(versionId);
   const start = useStartQuants(versionId);
@@ -28,6 +47,7 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
   const chosen = priced.find(
     (f) => f.format === picked && !f.quote.isError && !isSubmitHeld(versionId, f.format)
   );
+  const retryable = quotes.filter((q) => q.isError && !isRefusal(q.error));
   const quoteReady = typeof chosen?.quote.data === 'number' && !chosen.quote.isFetching;
 
   const submit = () => {
@@ -117,6 +137,30 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
             </UnstyledButton>
           );
         })}
+        {retryable.length > 0 && (
+          <Button
+            variant="light"
+            size="xs"
+            onClick={() => retryable.forEach((q) => void q.refetch())}
+          >
+            Try loading prices again
+          </Button>
+        )}
+        {license && hasUseLimits(baseModel) && (
+          <Text size="xs" c="dimmed" mt="xs">
+            By converting, you accept{' '}
+            <Anchor
+              href={license.url}
+              target="_blank"
+              rel="nofollow noreferrer"
+              td="underline"
+              inherit
+            >
+              this model&apos;s license
+            </Anchor>{' '}
+            and its use limits.
+          </Text>
+        )}
         <BuzzTransactionButton
           mt="xs"
           buzzAmount={chosen?.quote.data ?? 0}

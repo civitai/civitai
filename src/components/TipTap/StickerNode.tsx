@@ -1,5 +1,4 @@
 import { InputRule } from '@tiptap/core';
-import type { Node as PMNode } from '@tiptap/pm/model';
 import { useEffect, useState } from 'react';
 import type { ReactNodeViewProps } from '@tiptap/react';
 import { NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap/react';
@@ -7,10 +6,9 @@ import Suggestion from '@tiptap/suggestion';
 import { getStickerSuggestions } from '~/components/RichTextEditor/sticker-suggestion';
 import { Sticker } from '~/components/Sticker/Sticker';
 import type { AvailableSticker } from '~/components/Sticker/sticker.util';
-import { StickerNode } from '~/shared/tiptap/sticker.node';
+import { isJumboBlock, StickerNode } from '~/shared/tiptap/sticker.node';
 import {
   isValidStickerSlug,
-  STICKER_JUMBO_LIMIT,
   STICKER_SIZE,
   STICKER_SLUG_PATTERN,
 } from '~/shared/utils/sticker-token';
@@ -93,22 +91,6 @@ export const StickerEditNode = StickerNode.extend<unknown, StickerNodeStorage>({
   },
 });
 
-/**
- * Same rule the chat and comment renderers apply: a block holding nothing but
- * stickers draws them large. Re-derived from the document rather than shared with
- * `parseStickerLines`, which reads a token string — here the source of truth is
- * the ProseMirror node.
- */
-function isJumboBlock(parent: PMNode) {
-  let stickers = 0;
-  let hasOtherContent = false;
-  parent.forEach((child) => {
-    if (child.type.name === 'sticker') stickers++;
-    else if (child.isText ? !!child.text?.trim() : true) hasOtherContent = true;
-  });
-  return !hasOtherContent && stickers > 0 && stickers <= STICKER_JUMBO_LIMIT;
-}
-
 function StickerEditComponent({ node, editor, getPos }: ReactNodeViewProps<HTMLSpanElement>) {
   const { id } = node.attrs as { id: string };
   const [jumbo, setJumbo] = useState(false);
@@ -134,7 +116,7 @@ function StickerEditComponent({ node, editor, getPos }: ReactNodeViewProps<HTMLS
   }, [editor, getPos]);
 
   return (
-    <NodeViewWrapper as="span" data-drag-handle style={{ display: 'inline' }}>
+    <NodeViewWrapper as="span" data-type="sticker" data-drag-handle style={{ display: 'inline' }}>
       <Sticker cosmeticId={Number(id)} size={jumbo ? STICKER_SIZE.jumbo : STICKER_SIZE.inline} />
     </NodeViewWrapper>
   );

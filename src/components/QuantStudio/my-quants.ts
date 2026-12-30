@@ -1,6 +1,7 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { create } from 'zustand';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { onWorkflowSignal } from '~/components/Orchestrator/workflowHooks';
 import { registerSignalGroup } from '~/components/Signals/signals-registry.store';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -78,7 +79,9 @@ export function useMyQuants() {
     queryKey: MY_QUANTS_KEY,
     queryFn: () => studio<MyQuant[]>('quants'),
     enabled,
-    staleTime: 30_000,
+    staleTime: 5 * 60_000,
+    // Mounted in the header on every page: retries would multiply the load of an outage.
+    retry: false,
     refetchInterval: (query) =>
       query.state.data?.some((q) => q.state === 'running') ? RUNNING_REFETCH_MS : false,
   });
@@ -118,6 +121,13 @@ export function useQuantQuotes(
     })),
   });
 }
+
+/**
+ * Whether a failed quote is an answer about this user or model, which asking again won't change. Not
+ * every 4xx: the Studio answers 424 when it couldn't read the model and 422 for any orchestrator error.
+ */
+export const isRefusal = (e: Error & { status?: number }) =>
+  [400, 401, 403, 404].includes(e.status ?? 0);
 
 /** Paid submits in flight or with no clear answer, by version and format. Module scope: survives the window closing, not a reload. */
 const useSubmitHolds = create<{ holds: Record<string, number> }>(() => ({ holds: {} }));
@@ -179,9 +189,12 @@ export function useStartQuants(versionId: number) {
 }
 
 export async function downloadQuant(workflowId: string) {
-  const { url } = await studio<{ url: string }>(
+  const { url, baseModel } = await studio<{ url: string; baseModel?: string | null }>(
     `quants/${encodeURIComponent(workflowId)}/download`,
     { method: 'POST', body: {} }
   );
   window.location.assign(url);
+  openDialog(() => import('~/components/QuantStudio/QuantLicenseModal'), {
+    baseModel: baseModel ?? null,
+  });
 }

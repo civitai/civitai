@@ -7,6 +7,7 @@ import {
 } from '~/server/prom/image-upload-relay.metrics';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { handleEndpointError } from '~/server/utils/endpoint-helpers';
+import { rateLimitMetaFor } from '~/server/utils/rate-limit-error';
 import { isAllowedOriginRequest } from '~/server/utils/origin-helpers';
 import { logToAxiom } from '~/server/logging/client';
 import { uploadImageBufferToStore } from '~/utils/s3-utils';
@@ -483,7 +484,10 @@ export function tryAcquireRelaySlot(res: NextApiResponse): boolean {
     // map a client disconnect to 499. 429 is also the honest semantic: the request
     // was fine, there was no capacity for it right now.
     res.setHeader('Retry-After', String(RELAY_RETRY_AFTER_SECONDS));
-    res.status(429).json({ error: 'Upload fallback is busy' });
+    res.status(429).json({
+      error: 'Upload fallback is busy',
+      rateLimit: rateLimitMetaFor(RELAY_RETRY_AFTER_SECONDS),
+    });
     return false;
   }
   inFlight += 1;

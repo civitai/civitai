@@ -114,14 +114,18 @@ beforeEach(async () => {
 describe('withCuratedShowcases: the public API list', () => {
   const owner = (id: number) => ({ id, nsfwLevel: 1 } as unknown as ImagesForModelVersions);
 
-  it('replaces a curated version’s list with its showcase, community images included', async () => {
+  it('replaces a curated version’s list with its showcase: community images, no songs', async () => {
     mocks.entry = {
       modelVersionId: VERSION,
       rows: [
         row(9, 'red', { source: 'Community', position: 0 }),
+        row(8, 'red', { source: 'Community', position: 1 }),
         row(2, 'red', { excluded: true }),
       ],
-      community: [{ id: 9, site: 'red', nsfwLevel: 1 }],
+      community: [
+        { id: 9, site: 'red', nsfwLevel: 1 },
+        { id: 8, site: 'red', nsfwLevel: 1, type: 'audio' },
+      ],
     };
     const result = await showcase.withCuratedShowcases(
       { [VERSION]: { images: [owner(1), owner(2)] } },
@@ -410,7 +414,14 @@ describe('setVersionShowcase: what the write path refuses', () => {
   const version = {
     id: VERSION,
     status: 'Published',
-    model: { id: 1, name: 'Model', userId: 5, nsfw: false, status: 'Published' },
+    model: {
+      id: 1,
+      name: 'Model',
+      userId: 5,
+      nsfw: false,
+      status: 'Published',
+      user: { username: 'creator' },
+    },
   };
   beforeEach(() => {
     dbMock.dbWrite.modelVersion.findUnique.mockResolvedValue(version as never);
@@ -462,7 +473,14 @@ describe('setVersionShowcase: a valid save', () => {
   const version = {
     id: VERSION,
     status: 'Published',
-    model: { id: 1, name: 'Model', userId: 5, nsfw: false, status: 'Published' },
+    model: {
+      id: 1,
+      name: 'Model',
+      userId: 5,
+      nsfw: false,
+      status: 'Published',
+      user: { username: 'creator' },
+    },
   };
   beforeEach(() => {
     dbMock.dbWrite.modelVersion.findUnique.mockResolvedValue(version as never);
@@ -583,11 +601,19 @@ const tombstoneWrites = () =>
   dbMock.dbWrite.$executeRaw.mock.calls.filter(([query]) =>
     (Array.isArray(query) ? (query as string[]) : []).join('').includes('removed = TRUE')
   );
-const publishedVersion = () =>
+const publishedVersion = (version: object = {}) =>
   dbMock.dbWrite.modelVersion.findUnique.mockResolvedValue({
     id: VERSION,
+    ...version,
     status: 'Published',
-    model: { id: 1, name: 'Model', userId: 5, nsfw: false, status: 'Published' },
+    model: {
+      id: 1,
+      name: 'Model',
+      userId: 5,
+      nsfw: false,
+      status: 'Published',
+      user: { username: 'creator' },
+    },
   } as never);
 
 describe('moderatorRemoveFromVersionShowcase', () => {
@@ -702,6 +728,11 @@ describe('getVersionShowcaseEditor: what the editor is sent', () => {
       safeOnly,
     });
 
+  it('sends what the creator chose the page to open on', async () => {
+    publishedVersion({ meta: { showcaseOpensOn: 'visuals' } });
+    expect((await editor(false)).opensOn).toBe('visuals');
+  });
+
   it('sends a viewer who cannot view mature content no image above PG-13', async () => {
     const data = await editor(true);
     expect(data.ownerImages.map((image) => image.id)).toEqual([1]);
@@ -725,6 +756,20 @@ describe('getVersionShowcaseEditor: what the editor is sent', () => {
       expect((await editor(false)).listedOnComByOwnCover).toBe(warns);
     }
   );
+
+  it("adds the creator's own songs on a version whose base model makes audio", async () => {
+    dbMock.dbRead.$queryRaw.mockImplementation((async (query: unknown) =>
+      JSON.stringify(query).includes("= 'audio'")
+        ? [{ ...pg, id: 9 }]
+        : answerShowcase(query)) as never);
+    const ownIds = async () => {
+      const data = await editor(false);
+      return { makesAudio: data.makesAudio, own: data.ownerImages.map((image) => image.id) };
+    };
+    expect(await ownIds()).toEqual({ makesAudio: false, own: [1, 2] });
+    publishedVersion({ baseModel: 'ACE Audio' });
+    expect(await ownIds()).toEqual({ makesAudio: true, own: [1, 2, 9] });
+  });
 
   it('sends every image to a viewer who can', async () => {
     const data = await editor(false);

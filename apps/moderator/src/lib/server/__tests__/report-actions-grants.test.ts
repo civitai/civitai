@@ -31,6 +31,7 @@ const setReportStatus = vi.fn(async () => ({ ok: true, changed: true }));
 vi.mock('../reports.service', () => ({ setReportStatus, updateReportNotes: vi.fn() }));
 vi.mock('../users.service', () => ({ MAX_INT4: 2_147_483_647 }));
 vi.mock('../db', () => ({ dbRead: {}, dbWrite: {} }));
+vi.mock('../second-review', () => ({ secondReviewBulkRefusal: async () => null }));
 const canAccess = vi.fn((_user: unknown, _path: string) => true);
 vi.mock('../access', () => ({
   canAccess,

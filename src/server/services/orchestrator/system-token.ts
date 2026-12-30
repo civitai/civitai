@@ -1,14 +1,11 @@
+import { orchestratorServiceClient } from '@civitai/auth/service-token';
 import { env } from '~/env/server';
 import { hubServiceToken } from '~/server/auth/hub-service-token';
 import { outboundFetch } from '~/server/utils/fetch-timeout';
 
-const ORCHESTRATION_RESOURCE = 'https://orchestration.civitai.com';
-
 const serviceToken = () => {
-  const { ORCHESTRATOR_CLIENT_ID: clientId, ORCHESTRATOR_CLIENT_SECRET: clientSecret } = env;
-  return clientId && clientSecret
-    ? hubServiceToken(ORCHESTRATION_RESOURCE, { clientId, clientSecret })
-    : null;
+  const client = orchestratorServiceClient(env);
+  return client ? hubServiceToken(client.resource, client) : null;
 };
 
 export const isSystemOrchestratorConfigured = () =>

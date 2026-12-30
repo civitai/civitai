@@ -19,6 +19,7 @@ import type { GetTagsInput } from '~/server/schema/tag.schema';
 import {
   addTagVotesSchema,
   adjustTagsSchema,
+  getCategoryTagsSchema,
   deleteTagsSchema,
   getTagByNameSchema,
   getTagsInput,
@@ -26,7 +27,11 @@ import {
   getVotableTagsSchema,
   removeTagVotesSchema,
 } from '~/server/schema/tag.schema';
-import { FEED_TAG_BAR_EDGE_TAG, getTag } from '~/server/services/tag.service';
+import {
+  FEED_TAG_BAR_EDGE_TAG,
+  getCategoryTagsForTarget,
+  getTag,
+} from '~/server/services/tag.service';
 import { getFeedTagBarTags } from '~/server/services/system-cache';
 import { guardedProcedure, moderatorProcedure, publicProcedure, router } from '~/server/trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -61,6 +66,13 @@ export const tagRouter = router({
       })
     )
     .query(getAllTagsHandler),
+  // `useCategoryTags`' category chips. Viewer-independent (see `getCategoryTagsForTarget`), so
+  // it is edge-cached for signed-in callers too and listed in SHARED_EDGE_CACHE_PROCEDURES.
+  getCategories: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getCategoryTagsSchema)
+    .use(edgeCacheIt({ ttl: CacheTTL.md }))
+    .query(({ input }) => getCategoryTagsForTarget(input)),
   // No input: the chip set is server-owned (see feed-tag-bar.constants), which is
   // what keeps this edge-cacheable for everyone and keeps a caller from widening it.
   getFeedTagBar: publicProcedure

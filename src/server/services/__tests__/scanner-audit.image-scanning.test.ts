@@ -33,6 +33,7 @@ const scan = {
   animeRecognition: { label: 'Real', score: 0.6 },
   blockedReason: null,
   ageFrames: [] as AgeVerdict[],
+  flagFrames: [],
 };
 
 type Row = Record<string, unknown>;
@@ -120,6 +121,33 @@ describe('the minor decision row', () => {
     });
     return { record: decided.record, tagRuleMinor: tagRule.minor };
   };
+
+  it.each([
+    [
+      'sent to review',
+      { flags: ['minor' as const, 'child' as const], applied: true },
+      { label: 'md_f1', labelValue: 'minor,child', triggered: 1 },
+    ],
+    [
+      'matched, not sent',
+      { flags: ['csam' as const], applied: false },
+      { label: 'md_f1', labelValue: 'csam', triggered: 0 },
+    ],
+    [
+      'no realism reading',
+      { flags: [], applied: false },
+      { label: 'md_f0', labelValue: '', triggered: 0 },
+    ],
+  ])('records the realistic-flag rule: %s', async (_, realisticFlags, expected) => {
+    await recordImageScanningResult({
+      workflowId: 'wf',
+      imageId: 1,
+      scan,
+      minorDecision: { ...offDecision(false, false), realisticFlags },
+    });
+    expect(row(expected.label)).toMatchObject(expected);
+    expect(decisionRow()).toBeUndefined();
+  });
 
   it('records what on would decide while off, with whether the tag rule flagged', async () => {
     await recordImageScanningResult({

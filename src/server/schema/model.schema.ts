@@ -830,3 +830,6 @@ export const transferModelOwnershipSchema = z.object({
   modelIds: z.array(z.number().int().positive()).min(1),
   targetUserId: z.number().int().positive(),
 });
+
+export const getModelViewerStateSchema = z.object({ modelId: z.number() });
+export type GetModelViewerStateInput = z.infer<typeof getModelViewerStateSchema>;

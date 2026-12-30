@@ -512,6 +512,15 @@ describe('a save from the edit form with a body image listed on a report', () =>
     expect(savedContent()).toBe(body);
   });
 
+  it('keeps article blocks when putting the hidden image back', async () => {
+    const blocks =
+      '<div data-type="callout" data-kind="tip"><p>tip</p></div>' +
+      '<div data-type="columns"><div data-type="column"><p>one</p></div><div data-type="column"><p>two</p></div></div>' +
+      '<p data-variant="lead">lead</p>';
+    await upsert(editForm + blocks);
+    expect(savedContent()).toBe(body + blocks);
+  });
+
   it('🔴 answers the save with the body as the form sent it, without the hidden image', async () => {
     dbMock.dbWrite.article.update.mockImplementation((async ({ data }: any) => ({
       ...storedArticle,

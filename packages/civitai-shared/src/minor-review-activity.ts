@@ -15,6 +15,9 @@ export const MINOR_CLEARED_ACTIVITY = 'clearMinor';
 export const MINOR_RULED_ACTIVITIES = [MINOR_KEPT_ACTIVITY, MINOR_CLEARED_ACTIVITY] as const;
 /** The minor queue's `needsReview` key. */
 export const MINOR_REVIEW_QUEUE = 'minor';
+/** `KeyValue` row: images held for a second reviewer, as `{ "<image id>": true }`. Only a release
+ *  removes an id, so check the image is still in the minor queue. */
+export const SECOND_REVIEW_KEY = 'image-review:second-reviewer';
 /** `details` on the `review` row the main app's unblock writes for an image restored out of the minor queue. */
 export const MINOR_QUEUE_REVIEW_DETAILS = { queue: MINOR_REVIEW_QUEUE };
 /** An image's owner flagged their own image as showing a minor. */

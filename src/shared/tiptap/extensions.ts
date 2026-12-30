@@ -13,6 +13,8 @@ import { SizedImage } from '~/shared/tiptap/sized-image.node';
 import { TextAlignExtension } from '~/shared/tiptap/text-align';
 import { CivitaiEmbedNode } from '~/shared/tiptap/civitai-embed.node';
 import { SpoilerBlockNode, SpoilerMark } from '~/shared/tiptap/spoiler.node';
+import { StickerNode } from '~/shared/tiptap/sticker.node';
+import { articleBlockExtensions } from './article-blocks';
 import { markdownTableExtensions } from './markdown-table';
 
 export const tiptapExtensions = [
@@ -32,6 +34,9 @@ export const tiptapExtensions = [
   CivitaiEmbedNode,
   SpoilerMark,
   SpoilerBlockNode,
+  StickerNode,
+  // Likewise: only the article sanitizer keeps their markup.
+  ...articleBlockExtensions,
   // Shared readers can parse table nodes. Each field's save sanitizer must opt in with allowTables to keep them.
   ...markdownTableExtensions,
 ];

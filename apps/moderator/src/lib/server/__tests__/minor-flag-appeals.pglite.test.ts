@@ -198,6 +198,22 @@ const ids = async (
   return items.map((i) => i.modelId);
 };
 
+describe('one linked appeal', () => {
+  it('is read whatever its place in the queue, and only while it is a pending model flag appeal', async () => {
+    const linked = async (appealId: number) =>
+      (await getMinorFlagAppealsForReview({ limit: 1, offset: 0, appealId })).items.map(
+        (i) => i.appealId
+      );
+    const all = (await getMinorFlagAppealsForReview({ limit: 50 })).items.map((i) => i.appealId);
+    const last = all[all.length - 1];
+    expect(all.length).toBeGreaterThan(1);
+    expect(await linked(last)).toEqual([last]);
+    // 50 is decided, 51 is an image's.
+    expect(await linked(50)).toEqual([]);
+    expect(await linked(51)).toEqual([]);
+  });
+});
+
 describe('civitai.com face', () => {
   it("gives each row its model's .com face, or null when the model has none", async () => {
     await db.query(

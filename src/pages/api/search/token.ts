@@ -4,6 +4,7 @@ import { applyApiRequestPolicy } from '~/server/middleware/api-request-policy';
 import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
 import { requestDomainBrowsingLevelCap } from '~/server/utils/browsing-level';
 import { MixedAuthEndpoint } from '~/server/utils/endpoint-helpers';
+import { rateLimitMetaFor } from '~/server/utils/rate-limit-error';
 import { checkSiteSearchRateLimit } from '~/server/utils/site-search-rate-limit';
 
 // The token's rules come from the session and the host; nothing in the request can widen them.
@@ -21,6 +22,7 @@ export default MixedAuthEndpoint(async function handler(req, res, user) {
       message: 'Too many searches. Try again in a moment.',
       code: 'too_many_requests',
       type: 'invalid_request',
+      rateLimit: rateLimitMetaFor(rateLimit.retryAfterSeconds),
     });
   }
 

@@ -102,9 +102,10 @@ describe('model page getServerSideProps — modelPageDeferBelowFold', () => {
 
     expect(on).toEqual(off);
     // The prefetch set the comparison above runs over — so it cannot pass on two empty lists.
+    // No `common.getEntityAccess`: the fixture's versions are ungated, and it is prefetched only
+    // behind a live gate (`model-page-entity-access-prefetch.test.ts`).
     expect(on.map((c) => c.proc)).toEqual([
       'blocks.listForModel',
-      'common.getEntityAccess',
       'hiddenPreferences.getHidden',
       'image.getInfinite',
       'model.getById',

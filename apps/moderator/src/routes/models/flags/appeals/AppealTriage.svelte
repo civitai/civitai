@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { page } from '$app/state';
+  import AppealLinkNotice from '$lib/components/AppealLinkNotice.svelte';
   import ModelFlagTabs from '../ModelFlagTabs.svelte';
   import CrossTabChips from '$lib/components/minor-flags/CrossTabChips.svelte';
   import MetaChip from '$lib/components/minor-flags/MetaChip.svelte';
@@ -42,6 +44,10 @@
 
   let current = $state<number | null>(null);
   const ruling = rulingDraft<AppealRuling>(() => current);
+
+  // Server-rendered, the shell has no selection yet; hold the appeal notice until it does.
+  let hydrated = $state(false);
+  onMount(() => (hydrated = true));
 
   // Carries the page's query so a no-JS submit re-renders the same queue.
   const actionHref = (action: string) =>
@@ -92,7 +98,14 @@
   } satisfies ChipGroup);
 </script>
 
-{#snippet notice()}
+{#snippet notice({ unpicked }: { unpicked: boolean })}
+  {#if unpicked || !hydrated}
+    <AppealLinkNotice
+      notice={data.appealNotice}
+      anotherOpen={data.items.length > 0}
+      class="mx-6 mt-3"
+    />
+  {/if}
   {#if form?.rescanQueued}
     <p class="m-0 mx-6 mt-3 rounded-md border border-blue-500/30 bg-blue-500/10 p-3 text-sm text-blue-200">
       Model #{form.modelId}: the owner edited the text while the appeal was open, so it will be
@@ -138,6 +151,7 @@
     return [flagInForce(row), true, split, split];
   }}
   ondecision={(_row, index) => pressDecisionKey(index)}
+  pinned={data.pinned}
   bind:current
   pageNumber={data.page}
   hasMore={data.hasMore}

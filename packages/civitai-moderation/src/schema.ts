@@ -507,11 +507,42 @@ export const caseDecision = z.enum(
 export const caseDecisionLabel = (decision: string) =>
   (CASE_DECISIONS as Record<string, string>)[decision] ?? decision;
 
+/** The most one answer on a request form can hold. `answerLimitErrors` words each one for the person. */
+export const ANSWER_LIMITS = { text: 20_000, links: 200, link: 2_000 };
+
 const fieldValue = z.union([
-  z.string().max(20_000),
-  z.array(z.string().max(2_000)).max(200),
+  z.string().max(ANSWER_LIMITS.text),
+  z.array(z.string().max(ANSWER_LIMITS.link)).max(ANSWER_LIMITS.links),
   z.boolean(),
 ]);
+
+const shown = (n: number) => n.toLocaleString('en-US');
+
+/** What the person is sending: a new request, or an update to their case. */
+export type AnswersFor = 'request' | 'update';
+
+/** The answers past a limit, by field id, in words Legal settled. Never echoes an answer. */
+export function answerLimitErrors(
+  values: Record<string, unknown>,
+  sending: AnswersFor
+): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const [id, v] of Object.entries(values)) {
+    if (typeof v === 'string' && v.length > ANSWER_LIMITS.text)
+      errors[id] = `This answer is too long. The limit is ${shown(ANSWER_LIMITS.text)} characters.`;
+    if (!Array.isArray(v)) continue;
+    const long = v.findIndex((s) => typeof s === 'string' && s.length > ANSWER_LIMITS.link);
+    if (v.length > ANSWER_LIMITS.links)
+      errors[
+        id
+      ] = `Too many links. The limit is ${ANSWER_LIMITS.links} per ${sending}. Please send the rest in another ${sending}.`;
+    else if (long >= 0)
+      errors[id] = `Link number ${long + 1} is too long. The limit is ${shown(
+        ANSWER_LIMITS.link
+      )} characters per link.`;
+  }
+  return errors;
+}
 const fieldValues = z.record(z.string().max(40), fieldValue);
 const requestOrigin = {
   /** The submitter's ip as the main app saw it, for the spoke's rate limit and Turnstile check. */

@@ -10,6 +10,8 @@ import {
 import { songTextBright, songTextDimmed } from '~/components/Music/song-styles';
 import { SONG_CARD_TITLE, SongCardByline, SongCardSurface } from '~/components/Music/SongCardParts';
 import { guardLabelFor, SongCardArt } from '~/components/Cards/SongCardArt';
+import { SongCoverGuard } from '~/components/Music/SongCoverGuard';
+import { SongLevelBadge } from '~/components/Music/SongLevelBadge';
 import { isOwnScanFailure, ScanFailedBadge } from '~/components/Image/Infinite/OwnScanFailures';
 import { useOptionalCivitaiSessionContext } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
@@ -63,7 +65,7 @@ export function SongCardCover({
   getDetailState,
 }: {
   data: SongCardData;
-  /** Blur the cover by the viewer's browsing levels, as the image cards beside it are. */
+  /** Blur the whole song by its own level, as the image cards beside it are, not just its cover. */
   guard?: ConnectProps;
 } & SongDetailState) {
   const title = titleOf(data);
@@ -72,7 +74,17 @@ export function SongCardCover({
   const session = useOptionalCivitaiSessionContext();
   const scanFailed = isOwnScanFailure(data, session?.type === 'authed' ? session.id : undefined);
 
-  const content = (safe: boolean) => (
+  const content = ({
+    safe,
+    coverShown = safe,
+    blurredArt,
+    badges,
+  }: {
+    safe: boolean;
+    coverShown?: boolean;
+    blurredArt?: React.ReactNode;
+    badges: React.ReactNode;
+  }) => (
     <>
       <RoutedDialogLink
         underline="never"
@@ -84,12 +96,13 @@ export function SongCardCover({
       >
         <SongCardArt
           songId={data.id}
-          showCover={safe}
+          showCover={coverShown}
           width={320}
           iconSize={48}
           className="size-full"
           gradient
         />
+        {blurredArt}
       </RoutedDialogLink>
       <div className="pointer-events-none absolute inset-x-2 bottom-2 flex items-end justify-between">
         {safe && (
@@ -124,12 +137,10 @@ export function SongCardCover({
           />
         </div>
       )}
-      {(guard || scanFailed) && (
-        <div className="absolute left-[max(0.5rem,var(--event-decoration-clear-left,0px))] top-2 z-[4] flex items-center gap-1">
-          {guard && <ImageGuard2.BlurToggle />}
-          {scanFailed && <ScanFailedBadge image={data} />}
-        </div>
-      )}
+      <div className="absolute left-[max(0.5rem,var(--event-decoration-clear-left,0px))] top-2 z-[4] flex items-center gap-1">
+        {badges}
+        {scanFailed && <ScanFailedBadge image={data} />}
+      </div>
     </>
   );
 
@@ -137,10 +148,24 @@ export function SongCardCover({
     <div className="group relative min-h-0 w-full flex-1 overflow-hidden">
       {guard ? (
         <ImageGuard2 image={data} explainLabel={guardLabelFor(data.type)} {...guard}>
-          {content}
+          {(safe) => content({ safe, badges: <ImageGuard2.BlurToggle /> })}
         </ImageGuard2>
       ) : (
-        content(true)
+        <SongCoverGuard songId={data.id}>
+          {({ shown, blurredArt, toggle }) =>
+            content({
+              safe: true,
+              coverShown: shown,
+              blurredArt,
+              badges: (
+                <>
+                  <SongLevelBadge song={data} />
+                  {toggle}
+                </>
+              ),
+            })
+          }
+        </SongCoverGuard>
       )}
     </div>
   );

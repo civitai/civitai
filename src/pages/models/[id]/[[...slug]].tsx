@@ -189,7 +189,8 @@ import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon
 import { ModelDiscussion } from '~/components/Model/Discussion/ModelDiscussion';
 import { ModelVersionWrittenReviews } from '~/components/Model/ModelVersions/ModelVersionWrittenReviews';
 import { ModelGallery } from '~/components/Model/Gallery/ModelGallery';
-import { getBaseModelSeoName } from '@civitai/shared/basemodel2';
+import { getBaseModelMediaType, getBaseModelSeoName } from '@civitai/shared/basemodel2';
+import { SHOWCASE_VISUAL_TYPES } from '~/shared/constants/version-showcase.constants';
 import { AdBanner } from '~/components/Ads/AdPlacements';
 import { AdRail } from '~/components/Ads/AdRail';
 import { Meta } from '~/components/Meta/Meta';
@@ -352,6 +353,10 @@ export function ModelDetailsV2({
       include: [],
       withMeta: false,
       browsingLevel: comCardBrowsingLevel,
+      ...(selectedVersion &&
+        getBaseModelMediaType(selectedVersion.baseModel) === 'audio' && {
+          types: SHOWCASE_VISUAL_TYPES,
+        }),
     },
     { enabled: !!selectedVersion }
   );
@@ -1583,6 +1588,10 @@ export function ModelDetailsV2({
                   modelVersions={model.modelVersions}
                   showModerationOptions={isOwner}
                   showPOIWarning={model.poi}
+                  audio={
+                    !!selectedVersion &&
+                    getBaseModelMediaType(selectedVersion.baseModel) === 'audio'
+                  }
                   canReview={
                     !versionIsEarlyAccess || currentUser?.isMember || currentUser?.isModerator
                   }

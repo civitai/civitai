@@ -172,10 +172,11 @@ async function run({
   };
 }
 
+// No `common.getEntityAccess`: `F.MODEL`'s versions have no paid-access gate, and it is prefetched
+// only behind a live one (`model-page-entity-access-prefetch.test.ts`).
 const FULL_SIGNED_IN = [
   'fetch model.getById',
   'prefetch blocks.listForModel',
-  'prefetch common.getEntityAccess',
   'prefetch hiddenPreferences.getHidden',
   'prefetch model.getCollectionShowcase',
   'prefetch resourceReview.getUserResourceReview',
@@ -293,6 +294,18 @@ describe('model page getServerSideProps — ssrModelShellHero', () => {
     // The whole input, filters included, as a literal: the shell-hero harness seeds the client
     // cache under the key built from this alone, and asserts the client never asks for it again.
     expect(images(shell)[0].input).toEqual(F.CAROUSEL_SERVER_INPUT);
+  });
+
+  it('prefetches the image carousel an audio version asks for, without its songs', async () => {
+    const model = {
+      ...F.MODEL,
+      modelVersions: F.MODEL.modelVersions.map((v) => ({ ...v, baseModel: 'ACE Audio' })),
+    };
+    const { calls } = await run({ flag: false, model });
+    expect(calls.find((c) => c.proc === 'image.getInfinite')?.input).toEqual({
+      ...F.CAROUSEL_SERVER_INPUT,
+      types: ['image', 'video'],
+    });
   });
 
   // An error anywhere in the carousel prefetch (here the addons/filters step, before
