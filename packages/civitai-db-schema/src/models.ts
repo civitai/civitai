@@ -2247,6 +2247,9 @@ export interface SearchUploadAlert {
   reason: string;
   workflowId: string;
   createdAt: Date;
+  matchedHash: string | null;
+  matchedReason: string | null;
+  matchedImageId: string | null;
 }
 
 export interface Feedback {

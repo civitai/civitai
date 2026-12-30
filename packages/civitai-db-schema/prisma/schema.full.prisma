@@ -3012,7 +3012,8 @@ model IdempotencyKey {
   @@index([expiresAt])
 }
 
-/// A no-source search-by-image upload the scan refused or never finished, kept for the moderator
+/// A no-source search-by-image upload the scan refused or never finished, or any upload that matched
+/// a blocked image (`known-match`), kept for the moderator
 /// read whether or not its Discord alert was delivered. Ids, the reason and the time only, never the image.
 model SearchUploadAlert {
   id         Int      @id @default(autoincrement())
@@ -3020,6 +3021,11 @@ model SearchUploadAlert {
   reason     String
   workflowId String
   createdAt  DateTime @default(now()) @db.Timestamptz(6)
+  /// Set only on a `known-match` row: the blocked entry's hash and reason, and the id of a blocked
+  /// image with that hash, or "not found".
+  matchedHash    String?
+  matchedReason  String?
+  matchedImageId String?
 
   @@index([createdAt])
 }

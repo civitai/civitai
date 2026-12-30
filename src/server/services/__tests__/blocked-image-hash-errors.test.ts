@@ -7,7 +7,7 @@ const { $query } = vi.hoisted(() => ({ $query: vi.fn() }));
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: { $query } }));
 
 const { logToAxiom } = await import('~/server/logging/client');
-const { BlocklistStoreError, getIsImageBlocked } = await import(
+const { BlocklistStoreError, findBlockedImageMatch, getIsImageBlocked } = await import(
   '~/server/services/blocked-image-hash'
 );
 const { logPerceptualHashMatch } = await import('~/server/services/image-scan-pipeline');
@@ -41,6 +41,33 @@ describe('getIsImageBlocked on a failed lookup', () => {
     $query.mockResolvedValue([{ count: 1 }]);
 
     expect(await getIsImageBlocked(PHASH)).toBe(true);
+  });
+});
+
+describe('findBlockedImageMatch', () => {
+  it('names the matched entry, or null when nothing matches', async () => {
+    $query.mockResolvedValue([{ entryHash: DIGITS, reason: 'TOS' }]);
+    expect(await findBlockedImageMatch(PHASH)).toEqual({ hash: DIGITS, reason: 'TOS' });
+    $query.mockResolvedValue([{ entryHash: DIGITS, reason: '' }]);
+    expect(await findBlockedImageMatch(PHASH)).toEqual({ hash: DIGITS, reason: 'unknown' });
+    $query.mockResolvedValue([]);
+    expect(await findBlockedImageMatch(PHASH)).toBeNull();
+  });
+
+  // The client writes values into the query as they are, so an unquoted string fails every lookup.
+  it('quotes the reason it sorts by', async () => {
+    $query.mockResolvedValue([]);
+    await findBlockedImageMatch(PHASH);
+    const [strings, ...values] = $query.mock.calls[0];
+    expect(String.raw({ raw: strings }, ...values)).toContain("reason = 'CSAM'");
+  });
+
+  it('throws, never answering no match, when the check is off or the lookup fails', async () => {
+    await expect(findBlockedImageMatch(PHASH)).rejects.toBeInstanceOf(BlocklistStoreError);
+    $query.mockReset().mockResolvedValue([]);
+    setEnv({ BLOCKED_IMAGE_HASH_CHECK: false });
+    await expect(findBlockedImageMatch(PHASH)).rejects.toBeInstanceOf(BlocklistStoreError);
+    expect($query).not.toHaveBeenCalled();
   });
 });
 

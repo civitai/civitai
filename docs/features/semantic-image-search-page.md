@@ -163,12 +163,15 @@ refused (a refused check or `FORBIDDEN`), check-failed (a scan that failed) and 
 
 1. The browser uploads the file as a consumer blob. `imageSearchUpload.prepare` (source
    `{ kind: 'none' }` from the bar) submits an
-   orchestrator workflow with one `imageScanning` step on the blob and keeps the upload as a cache
-   record for an hour: owner, blob id and workflow id, never the blob's URL. Nothing is written to
-   the database; the orchestrator expires the blob, as it does for generator uploads.
+   orchestrator workflow with an `imageScanning` and a `mediaHash` step on the blob and keeps the upload as a cache
+   record for an hour: owner, blob id and workflow id, never the blob's URL. Preparing writes
+   nothing to the database; the orchestrator expires the blob, as it does for generator uploads.
 2. `imageSearchUpload.status` (polled) reports `pending`, `ready`, `refused` or `failed`. The scan
    gate (`search-upload-gate.ts`) reads the workflow and the blob's own verdict. It refuses a scan
-   that has not answered within ten minutes, and any block or age flag, for moderators too. A
+   that has not answered within ten minutes, and any block or age flag, for moderators too. An
+   image that passes is then checked against the blocked images: a match is refused and kept in
+   `SearchUploadAlert` (reason `known-match`, with no Discord alert), and a check that fails or
+   cannot run reports `failed`. A
    refusal says only "This image can't be used for search." and is logged with ids only. A scan
    that failed reports `failed` with "We couldn't check this image. Please try again."; it is
    logged but raises no moderator alert, and dropping the same image again scans it afresh.

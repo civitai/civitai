@@ -6210,6 +6210,13 @@ export type SearchUploadAlert = {
   reason: string;
   workflowId: string;
   createdAt: Generated<Timestamp>;
+  /**
+   * Set only on a `known-match` row: the blocked entry's hash and reason, and the id of a blocked
+   * image with that hash, or "not found".
+   */
+  matchedHash: string | null;
+  matchedReason: string | null;
+  matchedImageId: string | null;
 };
 export type ServiceDeal = {
   id: Generated<number>;

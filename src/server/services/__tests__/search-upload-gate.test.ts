@@ -6,6 +6,8 @@ import {
   type SearchUploadScan,
 } from '~/server/services/search-upload-gate';
 
+const HASH = '4c47634e8e9f0f47';
+
 describe('reading the scan workflow', () => {
   const output = (over: Record<string, unknown> = {}) => ({
     nsfwLevel: 'pg',
@@ -20,7 +22,10 @@ describe('reading the scan workflow', () => {
   });
   const succeeded = (out: unknown) => ({
     status: 'succeeded',
-    steps: [{ $type: 'imageScanning', output: out }],
+    steps: [
+      { $type: 'imageScanning', output: out },
+      { $type: 'mediaHash', output: { hashes: { perceptual: HASH } } },
+    ],
   });
 
   it.each(['unassigned', 'preparing', 'scheduled', 'processing', undefined])(
@@ -42,7 +47,28 @@ describe('reading the scan workflow', () => {
       blocked: false,
       minorDetected: false,
       childDetected: false,
+      perceptualHash: HASH,
     });
+  });
+
+  it.each<[string, unknown]>([
+    ['no hash step', undefined],
+    ['a hash step with no output', { $type: 'mediaHash' }],
+    ['an empty hash', { $type: 'mediaHash', output: { hashes: { perceptual: '' } } }],
+    ['a hash that is not hex', { $type: 'mediaHash', output: { hashes: { perceptual: 'zz' } } }],
+  ])('is failed on a passed scan with %s', (_name, step) => {
+    const { steps } = succeeded(output());
+    expect(readSearchUploadScan({ status: 'succeeded', steps: [steps[0], step] })).toEqual({
+      state: 'failed',
+    });
+  });
+
+  it('takes an all-zero hash as a hash', () => {
+    const zeros = '0'.repeat(16);
+    const hash = { $type: 'mediaHash', output: { hashes: { perceptual: zeros } } };
+    expect(
+      readSearchUploadScan({ status: 'succeeded', steps: [succeeded(output()).steps[0], hash] })
+    ).toMatchObject({ state: 'done', perceptualHash: zeros });
   });
 
   it.each<[string, unknown]>([
@@ -98,6 +124,7 @@ describe('reading the scan workflow', () => {
         blocked: false,
         minorDetected: false,
         childDetected: false,
+        perceptualHash: HASH,
       });
       expect(verdictOf(read)).toEqual({ verdict: 'ready' });
     });

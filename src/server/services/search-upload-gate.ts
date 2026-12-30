@@ -1,4 +1,4 @@
-import type { ImageScanningOutput } from '@civitai/orchestration-client';
+import type { ImageScanningOutput, MediaHashOutput } from '@civitai/orchestration-client';
 import { orchestratorNsfwLevelMap } from '~/shared/constants/browsingLevel.constants';
 
 /** The scan gate for search by uploaded image: whether an uploaded blob may be embedded and searched from. */
@@ -15,7 +15,11 @@ export type SearchUploadScan =
       blocked: boolean;
       minorDetected: boolean;
       childDetected: boolean;
+      /** The image's perceptual hash in hex. All zeros is a valid hash. */
+      perceptualHash: string;
     };
+
+const HASH_HEX = /^[0-9a-f]{1,16}$/i;
 
 const FAILED_STATUSES = new Set(['failed', 'expired', 'canceled']);
 
@@ -49,7 +53,7 @@ export function skippedForNoHuman(
   );
 }
 
-/** Pending until the workflow ends; a succeeded workflow without a usable scan reads as failed. */
+/** Pending until the workflow ends; a succeeded workflow without a usable scan and hash reads as failed. */
 export function readSearchUploadScan(workflow: {
   status?: string | null;
   steps?: unknown[] | null;
@@ -67,6 +71,11 @@ export function readSearchUploadScan(workflow: {
   if (!output || nsfwLevel === undefined || !age) return { state: 'failed' };
   const noHuman = skippedForNoHuman(age, output.humanRecognition);
   if (age.ran !== true && !noHuman) return { state: 'failed' };
+  const hash = (workflow.steps ?? []).find(
+    (s) => (s as { $type?: string } | null)?.$type === 'mediaHash'
+  ) as { output?: Partial<MediaHashOutput> } | undefined;
+  const perceptualHash = hash?.output?.hashes?.perceptual;
+  if (!perceptualHash || !HASH_HEX.test(perceptualHash)) return { state: 'failed' };
 
   return {
     state: 'done',
@@ -75,6 +84,7 @@ export function readSearchUploadScan(workflow: {
     blocked: !!output.blockedReason || output.csam === true,
     minorDetected: !!age.minorDetected,
     childDetected: !!age.childDetected,
+    perceptualHash,
   };
 }
 
@@ -89,7 +99,9 @@ export type SearchUploadRefusal =
   | 'timed-out'
   | 'blocked'
   | 'minor'
-  | 'blob-blocked';
+  | 'blob-blocked'
+  | 'known-match'
+  | 'match-unchecked';
 export type SearchUploadDecision =
   | { verdict: 'pending' | 'ready' }
   | { verdict: 'refused'; reason: SearchUploadRefusal };

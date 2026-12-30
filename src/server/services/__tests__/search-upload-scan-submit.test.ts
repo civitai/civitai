@@ -39,7 +39,7 @@ describe('submitSearchUploadScan', () => {
     expect(mockClientSubmit).not.toHaveBeenCalled();
   });
 
-  it('submits the blob as a single imageScanning step, with no callback, marked as a search upload', async () => {
+  it('submits the blob as one scan and one perceptual hash, with no callback, marked as a search upload', async () => {
     await expect(submitSearchUploadScan({ blobUrl: BLOB })).resolves.toBe('wf-1');
     const body = submittedBody();
     // The imageScanning step's output carries the age classification and face detections the gate
@@ -50,7 +50,15 @@ describe('submitSearchUploadScan', () => {
       metadata: { searchUpload: true },
       arguments: {},
       currencies: [],
-      steps: [{ $type: 'imageScanning', name: 'scan', priority: 'normal', input: { image: BLOB } }],
+      steps: [
+        { $type: 'imageScanning', name: 'scan', priority: 'normal', input: { image: BLOB } },
+        {
+          $type: 'mediaHash',
+          name: 'hash',
+          priority: 'normal',
+          input: { mediaUrl: BLOB, hashTypes: ['perceptual'] },
+        },
+      ],
     });
   });
 });

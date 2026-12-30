@@ -1,5 +1,6 @@
 import { env } from '~/env/server';
 import { clickhouse } from '~/server/clickhouse/client';
+import { BlockImageReason } from '~/shared/utils/prisma/enums';
 import { withRetries } from '~/utils/errorHandling';
 
 /**
@@ -32,6 +33,8 @@ export function canCheckBlockedImageHash() {
   return !!env.BLOCKED_IMAGE_HASH_CHECK && !!clickhouse;
 }
 
+const NEAR_MATCH_BITS = 5;
+
 /** Whether a perceptual hash is on the live blocklist, near matches included. */
 export async function getIsImageBlocked(hash: bigint) {
   if (!env.BLOCKED_IMAGE_HASH_CHECK || !clickhouse) return false;
@@ -43,7 +46,7 @@ export async function getIsImageBlocked(hash: bigint) {
       () => client.$query<{ count: number }>`
         SELECT cast(count() as int) as count
         FROM blocked_images
-        WHERE bitCount(bitXor(hash, ${hash})) < 5 AND disabled = false
+        WHERE bitCount(bitXor(hash, ${hash})) < ${NEAR_MATCH_BITS} AND disabled = false
       `,
       2,
       250
@@ -51,4 +54,32 @@ export async function getIsImageBlocked(hash: bigint) {
   );
 
   return (rows?.[0]?.count ?? 0) > 0;
+}
+
+export type BlockedImageMatch = { hash: string; reason: string };
+
+/**
+ * The live blocklist entry a hash matches, or null. A CSAM entry comes first, then the nearest.
+ * Unlike {@link getIsImageBlocked}, it throws when the blocklist cannot be read here.
+ */
+export async function findBlockedImageMatch(hash: bigint): Promise<BlockedImageMatch | null> {
+  const client = clickhouse;
+  if (!canCheckBlockedImageHash() || !client)
+    throw new BlocklistStoreError(new Error('blocklist not configured'));
+
+  const rows = await blocklistCall(() =>
+    withRetries(
+      () => client.$query<{ entryHash: string; reason: string }>`
+        SELECT toString(hash) AS entryHash, reason
+        FROM blocked_images
+        WHERE bitCount(bitXor(hash, ${hash})) < ${NEAR_MATCH_BITS} AND disabled = false
+        ORDER BY reason = '${BlockImageReason.CSAM}' DESC, bitCount(bitXor(hash, ${hash})), created_at DESC
+        LIMIT 1
+      `,
+      2,
+      250
+    )
+  );
+  const row = rows[0];
+  return row ? { hash: row.entryHash, reason: row.reason || 'unknown' } : null;
 }
