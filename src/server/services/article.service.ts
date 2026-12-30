@@ -9,7 +9,7 @@ import type { EventViewer } from '~/server/events/event-access';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
 import { Prisma } from '@prisma/client';
-import { ARTICLE_CATEGORY_LOCK } from '@civitai/shared/article-category';
+import { ARTICLE_CATEGORY_LOCK, withoutCategoryLock } from '@civitai/shared/article-category';
 import { csamHeldImageSql } from '@civitai/shared/csam-held';
 import { TRPCError } from '@trpc/server';
 import type { ManipulateType } from 'dayjs';
@@ -1074,6 +1074,9 @@ export const getArticleById = async ({
         cover: null,
       }),
       nsfwLevel: article.nsfwLevel as NsfwLevel,
+      lockedProperties: isModerator
+        ? article.lockedProperties
+        : withoutCategoryLock(article.lockedProperties ?? []),
       attachments,
       tags: article.tags.map(({ tag }) => ({
         ...tag,
@@ -1718,6 +1721,9 @@ export const upsertArticle = async ({
       // A shared draft leaves Scanned in the same write that changes its text. Under the lock, so
       // neither a link being created nor a concurrent save can slip between the read and the write.
       await lockAccessTokens(tx, id as number);
+      // The whole array is written back: a lock the moderator app adds or lifts meanwhile must not be lost.
+      if (data.lockedProperties)
+        await tx.$queryRaw`SELECT 1 FROM "Article" WHERE id = ${id} FOR UPDATE`;
       const stored = await tx.article.findUnique({
         where: { id: id as number },
         select: {
@@ -1728,9 +1734,9 @@ export const upsertArticle = async ({
           lockedProperties: true,
         },
       });
-      // Only the moderator app sets or lifts the category lock: a form opened before then must not undo it.
+      // The moderator app sets and lifts the category lock; a form opened before that must not undo it.
       if (data.lockedProperties) {
-        data.lockedProperties = data.lockedProperties.filter((p) => p !== ARTICLE_CATEGORY_LOCK);
+        data.lockedProperties = withoutCategoryLock(data.lockedProperties);
         if (stored?.lockedProperties?.includes(ARTICLE_CATEGORY_LOCK))
           data.lockedProperties.push(ARTICLE_CATEGORY_LOCK);
       }

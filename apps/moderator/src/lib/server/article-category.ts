@@ -1,6 +1,7 @@
-import { sql, type Transaction } from '@civitai/db/kysely';
+import { sql } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { ARTICLE_CATEGORY_LOCK } from '@civitai/shared/article-category';
+import type { Transaction } from 'kysely';
 import { logToAxiom } from './axiom';
 import { dbWrite } from './db';
 import { insertModActivity } from './mod-activity';
@@ -16,7 +17,7 @@ const CLEAR_ACTIVITY = 'clearCategory';
 
 type Category = { id: number; name: string };
 type Result = { ok: true } | { ok: false; error: string };
-/** `scanned`: the category the scan had given before the first change, kept across later ones. */
+/** `scanned`: the category from before the current override, kept when it is changed again. */
 type SetDetails = { from: number | null; to: number; scanned: number | null };
 
 export type ArticleCategory = {
@@ -45,7 +46,7 @@ const lastSet = (db: Transaction<DB> | typeof dbWrite, articleId: number) =>
     .where('entityType', '=', 'article')
     .where('entityId', '=', articleId)
     .where('activity', '=', SET_ACTIVITY)
-    .orderBy('createdAt', 'desc')
+    // Not `createdAt`: it is the transaction's start, so two moderators' changes can carry it out of order.
     .orderBy('id', 'desc')
     .limit(1)
     .executeTakeFirst();
@@ -203,7 +204,7 @@ async function recordCategoryLabel(
   await sql`SAVEPOINT article_category_label`.execute(trx);
   try {
     // Above the store's 2s lock_timeout, so one lock wait completes.
-    await sql`SET LOCAL statement_timeout = 5000`.execute(trx);
+    await sql`SET LOCAL statement_timeout = 3000`.execute(trx);
     await sql`
       SELECT label_store.record_label(
         p_subject_type => 'article_text',

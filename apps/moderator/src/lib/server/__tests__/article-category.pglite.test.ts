@@ -66,6 +66,7 @@ beforeEach(async () => {
       (${ROOT}, ${STAFF_ONLY});
     INSERT INTO "Article" VALUES (${ARTICLE}, 7, 'Title', 'Body', ${EVENT}, '{userNsfwLevel}');
     INSERT INTO "TagsOnArticle" VALUES (${ARTICLE}, ${STORY}), (${ARTICLE}, ${NOT_A_CATEGORY});
+    INSERT INTO "Article" VALUES (${ARTICLE + 1}, 7, 'Other', 'Body', ${GUIDE}, '{}');
   `);
   await applyLabelStore(db);
   dbHandle.current = new Kysely({ dialect: pgliteDialect(db) });
@@ -176,6 +177,18 @@ describe('returning an article to its scanned category', () => {
     });
   });
 
+  it('starts over after a return: a later scan is what the next override goes back to', async () => {
+    await set(STORY);
+    await undo();
+    await db.exec(`UPDATE "Article" SET "systemCategoryId" = ${GUIDE} WHERE id = ${ARTICLE}`);
+    expect(await getArticleCategory(ARTICLE)).toMatchObject({ scanned: 'guide', override: null });
+
+    await set(STORY);
+    await setArticleCategory({ articleId: ARTICLE + 1, categoryId: EVENT, userId: MODERATOR });
+    await undo();
+    expect((await stored()).category).toBe(GUIDE);
+  });
+
   it('leaves the article without a category when the scanned one is gone', async () => {
     await set(STORY);
     await db.exec(`DELETE FROM "Tag" WHERE id = ${EVENT}`);
@@ -213,6 +226,14 @@ describe('what the lookup shows', () => {
     });
   });
 
+  it('credits the change written last when an earlier transaction commits after a later one', async () => {
+    await set(STORY);
+    await set(GUIDE, OTHER_MODERATOR);
+    await db.exec(`UPDATE "ModActivity" SET "createdAt" = now() - interval '1 minute'
+      WHERE "userId" = ${OTHER_MODERATOR}`);
+    expect((await getArticleCategory(ARTICLE))?.override?.by).toBe('mod-b');
+  });
+
   it('shows who last set it, and what the scan had said', async () => {
     await set(STORY);
     await set(GUIDE, OTHER_MODERATOR);
@@ -238,8 +259,10 @@ describe('the page actions', () => {
   it.each(['setCategory', 'clearCategory'] as const)(
     '%s is refused without the permission',
     async (action) => {
+      await set(GUIDE);
+      const before = await stored();
       expect(await run(action, {})).toMatchObject({ status: 403 });
-      expect(await activity()).toEqual([]);
+      expect(await stored()).toEqual(before);
     }
   );
 

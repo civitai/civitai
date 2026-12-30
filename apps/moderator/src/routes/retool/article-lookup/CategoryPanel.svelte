@@ -18,21 +18,27 @@
   const pickedName = $derived(category.options.find((o) => String(o.id) === picked)?.name);
 
   const setForm = new FormState({
+    onSubmit: () => (clearForm.error = null),
     onSuccess: () => {
       picked = '';
-      clearForm.error = null;
       toast.success('Category changed');
     },
     reload: true,
     reset: false,
   });
   const clearForm = new FormState({
-    onSuccess: () => {
-      setForm.error = null;
-      toast.success('Moderator category removed');
-    },
+    onSubmit: () => (setForm.error = null),
+    onSuccess: () => toast.success('Moderator category removed'),
     reload: true,
   });
+  // With no scanned category, lists and boards fall back to the author's pick.
+  const returnLabel = $derived(
+    category.scanned
+      ? `Return to scanned (${category.scanned})`
+      : category.authorPicked.length
+        ? `Return to the author's pick (${category.authorPicked.join(', ')})`
+        : 'Remove category'
+  );
   const busy = $derived(setForm.submitting || clearForm.submitting);
   const error = $derived(setForm.error ?? clearForm.error);
 </script>
@@ -94,17 +100,15 @@
         <form method="POST" action="?/clearCategory" use:enhance={clearForm.enhance}>
           <input type="hidden" name="articleId" value={articleId} />
           <Button type="submit" variant="outline" disabled={busy}>
-            {category.scanned
-              ? `Return to scanned (${category.scanned})`
-              : 'Remove category (scan gave none)'}
+            {returnLabel}
           </Button>
         </form>
       {/if}
     </div>
     {#if error}<ErrorAlert class="mt-3" message={error} />{/if}
     <p class="mt-2 text-xs text-dark-2">
-      Category lists and writer leaderboards use the scanned category unless a moderator sets one. Later
-      scans don't change a category set by a moderator.
+      Readers, category lists and writer leaderboards get the scanned category, or the author's pick when
+      the scan gave none. A category set by a moderator replaces both, and later scans don't change it.
     </p>
   {/if}
 </section>

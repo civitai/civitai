@@ -164,6 +164,19 @@ describe('upsertArticle — moderator', () => {
     expect(updateData().lockedProperties).toEqual(['userNsfwLevel', 'systemCategoryId']);
   });
 
+  it('keeps a category lock committed while it waited for the row', async () => {
+    mockDbWrite.$queryRaw.mockImplementation((async (sql: TemplateStringsArray) => {
+      if (sql.join?.('').includes('"Article" WHERE id =  FOR UPDATE'))
+        mockStored({ lockedProperties: ['systemCategoryId'] });
+      return [];
+    }) as never);
+
+    await upsert({ userId: MODERATOR_ID, isModerator: true, lockedProperties: ['userNsfwLevel'] });
+    mockDbWrite.$queryRaw.mockReset();
+
+    expect(updateData().lockedProperties).toEqual(['userNsfwLevel', 'systemCategoryId']);
+  });
+
   it('does not bring back a category lock that was lifted since the form opened', async () => {
     await upsert({
       userId: MODERATOR_ID,

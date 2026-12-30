@@ -52,19 +52,6 @@ points on Active Writers, Rising Writers and Community Builders; a guide is an a
 workflow, data prep, comparative study or ML Research category. "Half-life" is how many days after publishing an article
 keeps half its points.
 
-The badge on article cards and the article page shows that same category (`shownArticleCategory`): the
-system category, else the author's pick. The editor shows the author's pick, and tells them when the article
-is listed under another category. Search documents carry `systemCategory`, requeued when a scan or a
-moderator changes it.
-
-A moderator can change the system category on the moderator app's Article Lookup, with the
-`article.category.override` permission. That adds `systemCategoryId` to the article's
-`lockedProperties`, and the text scan leaves the category of a locked article alone, author edits,
-backfills and re-asks included. Returning it to the scanned one lifts the lock and restores the category
-from before the first change. Each change is a `ModActivity` row (`setCategory`, `clearCategory`) with
-the category before and after. The category filters use a change at once; the boards use it from the next
-nightly run, and past days are not recomputed.
-
 | Board              | Id                 | Per-article value                                                | Half-life | Articles counted                              |
 | ------------------ | ------------------ | ---------------------------------------------------------------- | --------- | --------------------------------------------- |
 | Active Writers     | `writer-active`    | `√views/2 + √readers×7 + √bookmarks×10 + √participants×5`        | 90 days   | Best 30 from the last 365 days                |
@@ -73,6 +60,19 @@ nightly run, and past days are not recomputed.
 | Community Builders | `writer-community` | `√participants×6 + √answers×20 + √first-time answers×10`         | 180 days  | Best 10 from the last 365 days                |
 
 The same formulas ship as each board's `scoringDescription` in the migration; change both together.
+
+The badge on article cards and the article page shows the category the boards use
+(`shownArticleCategory`): the system category, else the author's pick. So does the follower notification. The editor shows the author's pick, and tells them when the article
+is listed under another category. Search documents carry `systemCategory`, requeued when a scan or a
+moderator changes it.
+
+A moderator can change the system category on the moderator app's Article Lookup, with the
+`article.category.override` permission. That adds `systemCategoryId` to the article's
+`lockedProperties`, and the text scan leaves the category of a locked article alone, author edits,
+backfills and re-asks included. Returning it to the scanned one lifts the lock and restores the category
+from before the override. Each change is a `ModActivity` row (`setCategory`, `clearCategory`) with
+the category before and after. The category filters use a change at once; the boards use it from the next
+nightly run, and past days are not recomputed.
 
 - **Readers** are distinct people other than the author who reacted to the article
   (`ArticleReaction`). **Participants** are distinct people other than the author who commented

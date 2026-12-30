@@ -65,10 +65,12 @@ export function newArticleFromFollowingQuery({ lastSent }: { lastSent: string })
             -- No title: the row's details reach the client raw (the realtime signal), and a
             -- follower whose level excludes the article must not get it.
             'username', u.username,
-            'articleCategory', ac.name,
+            'articleCategory', COALESCE(sc.name, ac.name),
             'articleNsfwLevel', a."nsfwLevel"
           ) "details"
         FROM "Article" a
+        -- The category readers see (shownArticleCategory): the assigned one, else the author's pick.
+        LEFT JOIN "Tag" sc ON sc.id = a."systemCategoryId"
         -- LEFT: an article published before its author picks a category still reaches followers,
         -- and adding the category later cannot, because the cursor has already passed it.
         LEFT JOIN LATERAL (

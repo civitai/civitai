@@ -1,3 +1,4 @@
+import { withoutCategoryLock } from '@civitai/shared/article-category';
 import { Prisma } from '@prisma/client';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
 import { searchClient as client, updateDocs } from '~/server/meilisearch/client';
@@ -125,6 +126,7 @@ export const transformData = async ({
         metadata: articleMetadataForViewer(articleRecord.metadata as ArticleMetadata | null, {
           isOwner: false,
         }),
+        lockedProperties: withoutCategoryLock(articleRecord.lockedProperties ?? []),
         user: withoutUserImage(user),
         // The legacy `cover` is the same image's key. Null, not absent: an update merges into the
         // stored document.
