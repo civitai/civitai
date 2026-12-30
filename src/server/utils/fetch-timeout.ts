@@ -1,3 +1,6 @@
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import { FLIPT_FEATURE_FLAGS, isFliptSync } from '~/server/flipt/client';
 
 /**
@@ -52,4 +55,31 @@ export type OutboundFetchInit = RequestInit & {
 export function outboundFetch(input: string | URL | Request, init: OutboundFetchInit) {
   const { timeoutMs, ...rest } = init;
   return fetch(input, { ...rest, signal: withFetchTimeout(timeoutMs, rest.signal) });
+}
+
+/**
+ * `outboundFetch` on behalf of a response being written: aborted when `res` closes, so a client that
+ * leaves stops the upstream call. The response's close, not the request's: a request closes as soon
+ * as its body has been read. Resolves null on any failure, calling `onError` unless the client left.
+ */
+export function outboundFetchWhileOpen(
+  res: { on(event: 'close', listener: () => void): unknown },
+  input: string | URL,
+  init: OutboundFetchInit & { onError?: (error: unknown) => void }
+): Promise<Response | null> {
+  const { onError, ...rest } = init;
+  const leaving = new AbortController();
+  res.on('close', () => leaving.abort());
+  return outboundFetch(input, { ...rest, signal: leaving.signal }).catch((error: unknown) => {
+    if (!leaving.signal.aborted) onError?.(error);
+    return null;
+  });
+}
+
+/** Streams an upstream body into `res`; a reader leaving mid-stream ends it, nothing more. */
+export async function pipeResponseBody(
+  body: ReadableStream<Uint8Array>,
+  res: NodeJS.WritableStream
+): Promise<void> {
+  await pipeline(Readable.fromWeb(body as NodeReadableStream), res).catch(() => undefined);
 }

@@ -176,6 +176,12 @@ const EXPECTED_SOURCE_BY_CALL_SITE: Record<CallSiteKey, ExpectedCallSite> = {
     siteNote: "the block host's pre-check on every App Block generation prompt",
     arg: { kind: 'absent' },
   },
+  // CivBot's chat runs, which the site submits itself; they never pass through `generateFromGraph`.
+  'src/server/services/blocks/pass-through-prompt-audit.ts::runPromptAudit': {
+    sites: 1,
+    siteNote: "the audit of a CivBot run's prompts",
+    arg: { kind: 'absent' },
+  },
   // The Training Studio's check on an edit prompt before the Studio submits the edit to the
   // orchestrator itself; that generation never passes through `generateFromGraph`.
   'src/pages/api/training-studio/check-text.ts::auditEditPrompt': {

@@ -1,7 +1,18 @@
 import { PassThrough } from 'node:stream';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
+import type * as CivitaiRedis from '@civitai/redis';
 import type * as FliptClient from '~/server/flipt/client';
+
+// A real hub session: the site verifies the cookie's token with this key and asks the hub (faked
+// below) who it names. Set before `@civitai/auth` reads its environment.
+const hubKey = await vi.hoisted(async () => {
+  const { generateKeyPairSync } = await import('node:crypto');
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  process.env.AUTH_JWT_PUBLIC_KEY = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  process.env.AUTH_JWT_ISSUER = 'http://hub.test';
+  return privateKey;
+});
 
 // src/__tests__/setup.ts mocks the client for every unit test; the submit here needs the real one.
 vi.unmock('@civitai/orchestration-client');
@@ -11,6 +22,14 @@ vi.mock('@civitai/next-axiom', () => ({
     (...args: unknown[]) =>
       handler(...args),
 }));
+// `@civitai/auth` reads the shared session cache through its own Redis client: the same fake.
+vi.mock('@civitai/redis', async (importOriginal) => {
+  const { redisMock } = await import('~/__tests__/mocks/redis.mock');
+  return {
+    ...(await importOriginal<typeof CivitaiRedis>()),
+    createCacheRedis: () => redisMock.redis,
+  };
+});
 // The `civbot` flag on for everyone; every other flag as Flipt would answer with no rule.
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
@@ -25,6 +44,8 @@ import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 import { relayCivBotMcp, type CivBotCaller } from '~/server/services/assistant/civbot-mcp';
 import { civBotDevBearer } from '~/server/services/assistant/civbot-token';
 import { createRealApiPair } from '~/server/utils/__tests__/real-api-response';
+import { hostSessionCookieName, sessionCookieName } from '@civitai/auth';
+import { sign } from 'node:crypto';
 import mcpRoute from '~/pages/api/assistant/mcp';
 
 /**
@@ -72,12 +93,34 @@ const fetchStub = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
         },
       ],
     });
+  if (entry.url === 'http://hub.test/api/auth/identity')
+    return Response.json({ id: 42, username: 'tester', isModerator: false });
   if (entry.url === `${ORCHESTRATOR}/mcp/v2`) return fake.mcp();
   if (entry.url.startsWith(`${ORCHESTRATOR}/v2/consumer/workflows`)) return fake.submit();
   throw new Error(`unexpected fetch ${entry.url}`);
 });
 vi.stubGlobal('fetch', fetchStub);
 afterAll(() => vi.unstubAllGlobals());
+
+/** The cookies of a signed-in browser session for user 42. */
+function sessionCookies(): Record<string, string> {
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const now = Math.floor(Date.now() / 1000);
+  const unsigned = `${encode({ alg: 'ES256', typ: 'JWT' })}.${encode({
+    sub: '42',
+    iss: 'http://hub.test',
+    iat: now,
+    exp: now + 3600,
+  })}`;
+  const signature = sign('sha256', Buffer.from(unsigned), {
+    key: hubKey,
+    dsaEncoding: 'ieee-p1363',
+  }).toString('base64url');
+  const token = `${unsigned}.${signature}`;
+  return Object.fromEntries(
+    [hostSessionCookieName(false), sessionCookieName(false)].map((name) => [name, token])
+  );
+}
 
 const submits = () => sent.filter((s) => s.url.startsWith(`${ORCHESTRATOR}/v2/consumer/workflows`));
 const mcpCalls = () => sent.filter((s) => s.url === `${ORCHESTRATOR}/mcp/v2`);
@@ -263,12 +306,20 @@ describe('a real run is submitted by the site', () => {
     expect(submits()).toHaveLength(0);
   });
 
-  it('a failed submit is a tool error, never a success without an id', async () => {
+  it('a refused submit is a tool error, never a success without an id', async () => {
     fake.submit = () =>
       Response.json({ title: 'Insufficient buzz', detail: 'Not enough Buzz' }, { status: 403 });
     const result = resultOf(await call(runStep()));
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toBeUndefined();
+    expect(submits()).toHaveLength(1);
+  });
+
+  it('a submit whose outcome is unknown is a protocol error saying the run may be queued', async () => {
+    fake.submit = () => Response.json({ title: 'Server error' }, { status: 503 });
+    const answer = JSON.parse((await call(runStep())).body) as Record<string, unknown>;
+    expect(answer).not.toHaveProperty('result');
+    expect(answer).toMatchObject({ id: 9, error: { message: expect.stringMatching(/queued/) } });
     expect(submits()).toHaveLength(1);
   });
 });
@@ -288,7 +339,7 @@ describe('everything else reaches the orchestrator unchanged', () => {
     const answer = await call(message);
     expect(submits()).toHaveLength(0);
     expect(mcpCalls()).toHaveLength(1);
-    expect(JSON.parse(mcpCalls()[0].body)).toEqual(message);
+    expect(JSON.parse(mcpCalls()[0].body)).toEqual(toolCall('run_step', { ...args, whatif: true }));
     expect(mcpCalls()[0].headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
     expect(resultOf(answer).structuredContent).toEqual({ cost: { total: 4 } });
   });
@@ -319,6 +370,28 @@ describe('everything else reaches the orchestrator unchanged', () => {
     expect(listed.map((tool) => tool.name)).toEqual(['run_step', 'find_services']);
   });
 
+  it('refuses a body that is not one JSON-RPC object', async () => {
+    for (const body of ['{"jsonrpc":"2.0","method":"tools/call"}', [runStep()]]) {
+      const answer = await call(body);
+      expect(answer.status).toBe(400);
+    }
+    expect(sent).toHaveLength(0);
+  });
+
+  it.each([
+    ['arguments that are not an object', toolCall('run_step', 'x' as never)],
+    ['a job tool name in another case', toolCall('Run_Step', { stepType: 'textToImage' })],
+    [
+      'both a stepType and steps',
+      toolCall('run_workflow', { stepType: 'imageGen', steps: [{ $type: 'imageGen' }] }),
+    ],
+    ['a re-cased step type CivBot never runs', toolCall('run_step', { stepType: 'WDTAGGING' })],
+  ])('refuses %s, forwarding nothing', async (_label, message) => {
+    givenCivBot({ civbot: true, generation: true, training: true });
+    expect(resultOf(await call(message)).isError).toBe(true);
+    expect(sent).toHaveLength(0);
+  });
+
   it.each(['web_search', 'fetch_page'])('refuses a call to %s', async (name) => {
     const result = resultOf(await call(toolCall(name, { query: 'x' })));
     expect(result.isError).toBe(true);
@@ -342,28 +415,38 @@ describe('the caller', () => {
     expect(sent).toHaveLength(0);
   });
 
-  it('with the dev key outside development, is still refused', async () => {
+  it.each([
+    ['development', 200],
+    ['production', 401],
+  ])('with the dev key and a signed-in session, in %s, answers %i', async (nodeEnv, status) => {
     setEnv({ CIVBOT_DEV_TOKEN: 'dev:key' });
-    const { req, res } = createRealApiPair({
-      method: 'POST',
-      url: '/api/assistant/mcp',
-      headers: { authorization: 'Bearer dev:key', host: 'civitai.com' },
-    });
-    (req as { body?: unknown }).body = runStep();
+    vi.stubEnv('NODE_ENV', nodeEnv);
+    try {
+      const { req, res } = createRealApiPair({
+        method: 'POST',
+        url: '/api/assistant/mcp',
+        headers: { authorization: 'Bearer dev:key', host: 'civitai.com' },
+        cookies: sessionCookies(),
+      });
+      // Answered by the route itself, so the status is the whole outcome.
+      (req as { body?: unknown }).body = toolCall('web_search', { query: 'x' });
 
-    await mcpRoute(req, res);
+      await mcpRoute(req, res);
 
-    expect(res.statusCode).toBe(401);
-    expect(sent).toHaveLength(0);
+      expect(res.statusCode).toBe(status);
+      expect(mcpCalls()).toHaveLength(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('takes the dev key in place of a token only in development', () => {
     setEnv({ CIVBOT_DEV_TOKEN: 'dev:key' });
-    expect(civBotDevBearer('Bearer dev:key')).toBeNull();
+    expect(civBotDevBearer('dev:key')).toBeNull();
     vi.stubEnv('NODE_ENV', 'development');
     try {
-      expect(civBotDevBearer('Bearer dev:key')).toBe('dev:key');
-      expect(civBotDevBearer('Bearer another')).toBeNull();
+      expect(civBotDevBearer('dev:key')).toBe('dev:key');
+      expect(civBotDevBearer('another')).toBeNull();
     } finally {
       vi.unstubAllEnvs();
     }

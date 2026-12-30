@@ -301,27 +301,6 @@ function isUncheckedPrompt(prompt: string | undefined): boolean {
   return !!prompt?.trim() && !isExternalModerationConfigured();
 }
 
-/**
- * `auditPromptServer` for a CivBot submit. Its refusals keep the on-site wording, account status
- * included: CivBot acts for the viewer on the site itself.
- */
-async function auditAssistantPrompt(
-  options: AuditPromptOptions & { assistant: AssistantPromptOrigin['name']; stepType: string }
-): Promise<void> {
-  const { assistant, stepType, ...audit } = options;
-  await auditPromptServer({ ...audit, assistantOrigin: { name: assistant, stepType } });
-  if (isUncheckedPrompt(options.prompt)) {
-    logWithoutWaiting({
-      name: 'prompt-check-unavailable',
-      type: 'error',
-      userId: options.userId,
-      reason: 'unconfigured',
-      payload: { assistant },
-    });
-    throw new PromptCheckUnavailableError();
-  }
-}
-
 function toAppBlockRefusal(
   e: unknown,
   { appBlockId, stepType }: { appBlockId: string; stepType: string }
@@ -496,18 +475,31 @@ async function runPromptAudit(
   if (collected.tooLarge) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: PROMPT_TOO_LARGE_MESSAGE });
   }
+  const stepType = collected.auditedTypes.join(',');
   const audit = {
     prompt: collected.prompt,
     negativePrompt: collected.negativePrompt || undefined,
     userId: ctx.userId,
     isGreen: ctx.isGreen,
     isModerator: await ctx.loadIsModerator(),
-    stepType: collected.auditedTypes.join(','),
   };
-  if ('appBlockId' in ctx)
+  if ('appBlockId' in ctx) {
     await auditAppBlockPrompt(
-      { ...audit, appBlockId: ctx.appBlockId },
+      { ...audit, appBlockId: ctx.appBlockId, stepType },
       { refuseUnconfigured: true }
     );
-  else await auditAssistantPrompt({ ...audit, assistant: ctx.assistant });
+    return;
+  }
+  // CivBot acts for the viewer on the site itself, so its refusals keep the on-site wording.
+  await auditPromptServer({ ...audit, assistantOrigin: { name: ctx.assistant, stepType } });
+  if (isUncheckedPrompt(audit.prompt)) {
+    logWithoutWaiting({
+      name: 'prompt-check-unavailable',
+      type: 'error',
+      userId: ctx.userId,
+      reason: 'unconfigured',
+      payload: { assistant: ctx.assistant },
+    });
+    throw new PromptCheckUnavailableError();
+  }
 }

@@ -1,6 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { TRPCError } from '@trpc/server';
-import { bearerTokenFromHeader } from '~/server/auth/bearer-token';
+import { readRequestBearerToken } from '~/server/auth/request-bearer-token';
 import { relayCivBotMcp } from '~/server/services/assistant/civbot-mcp';
 import { civBotDevBearer } from '~/server/services/assistant/civbot-token';
 import { AuthedEndpoint } from '~/server/utils/endpoint-helpers';
@@ -22,8 +22,7 @@ export const config = { api: { bodyParser: { sizeLimit: '4mb' }, responseLimit: 
 const relay = AuthedEndpoint(
   async (req, res, user) => {
     // The user must be the token's (or, with the dev key, the session's): the relay acts with it.
-    const token =
-      bearerTokenFromHeader(req.headers.authorization) ?? (req as CivBotRequest)[DEV_BEARER];
+    const token = readRequestBearerToken(req) ?? (req as CivBotRequest)[DEV_BEARER];
     if (!token) return res.status(401).json({ error: 'Unauthorized' });
     try {
       const record = await claimRateLimitAttempt({
@@ -54,7 +53,7 @@ const relay = AuthedEndpoint(
  * request's own session, and the key still goes to the orchestrator.
  */
 export default function civBotMcp(req: NextApiRequest, res: NextApiResponse) {
-  const devBearer = civBotDevBearer(req.headers.authorization);
+  const devBearer = civBotDevBearer(readRequestBearerToken(req));
   if (devBearer) {
     delete req.headers.authorization;
     (req as CivBotRequest)[DEV_BEARER] = devBearer;

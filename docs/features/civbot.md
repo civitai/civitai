@@ -75,11 +75,11 @@ Every posting tool except `list_my_generations`, which only reads, needs the Pos
 
 ## Generation
 
-CivBot's generations run through the site, with the generator's prompt checks and each site's content rules; web search and page fetching are off.
-- The chat's orchestrator tools come from `/api/assistant/mcp` (`src/server/services/assistant/civbot-mcp.ts`), called with the user's own CivBot token. Pricing, lookups and the other tools reach the orchestrator's MCP server unchanged; `web_search` and `fetch_page` are left out of the tool list and refused.
-- A run (`run_step` / `run_workflow` with `whatif: false`) is submitted by the site: the generation switch and the user's mute status apply, the prompts get the generator's checks as CivBot's (`auditPassThroughPrompts`), and on civitai.com the workflow refuses mature content. The chat gets the workflow id back; a refusal comes back as the tool's error, which the chat shows.
+CivBot's chat makes things through the site: its generations get the generator's prompt checks and each site's content rules. Web search and page fetching are off.
+- The chat's orchestrator tools come from `/api/assistant/mcp` (`src/server/services/assistant/civbot-mcp.ts`). Lookups pass through to the orchestrator's MCP server; `web_search` and `fetch_page` are left out of the tool list and refused.
+- A run (`run_step` / `run_workflow` with `whatif: false`) is submitted by the site: the generation switch and the user's mute status apply, the prompts get the generator's checks as CivBot's (`auditPassThroughPrompts`), and on civitai.com the workflow refuses mature content. The chat gets the workflow id back, or the refusal as the tool's error. When the submit's outcome is unknown (a timeout or a service error), the chat is told the run may already be queued, and looks for it before reporting a failure.
 - A blocked prompt is recorded with CivBot as its origin, which the moderator app shows as "Written by CivBot for the user".
-- In development, when the token route answers with the dev key (`CIVBOT_DEV_TOKEN`), the MCP route takes the user from the request's own session and still sends the dev key to the orchestrator.
+- In development, when the token route answers with the dev key (`CIVBOT_DEV_TOKEN`), the MCP route takes the user from the request's own session and sends the dev key to the orchestrator.
 - The moderator test chat reaches the same route through `/civbot/test/mcp?site=…`, which calls the main app as the site the moderator picked.
 
 ## Adding a tool

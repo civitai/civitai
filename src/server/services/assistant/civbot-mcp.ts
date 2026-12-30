@@ -1,12 +1,11 @@
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
-import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { TRPCError } from '@trpc/server';
 import {
   CIVBOT_CAPABILITIES,
   CIVBOT_EXCLUDED_ORCHESTRATION_TOOLS,
   CIVBOT_JOB_TOOLS,
+  CIVBOT_MCP_REQUEST_HEADERS,
+  CIVBOT_MCP_RESPONSE_HEADERS,
   civBotToolDecision,
   type CivBotCapability,
 } from '@civitai/shared/civbot';
@@ -23,7 +22,7 @@ import { assertWorkflowOwner } from '~/server/services/orchestrator/assert-workf
 import { outputRestrictions } from '~/server/services/orchestrator/form-graph/output-restrictions';
 import { submitWorkflow } from '~/server/services/orchestrator/workflows';
 import { getBlockAllowedAccountTypes } from '~/server/utils/buzz-helpers';
-import { outboundFetch } from '~/server/utils/fetch-timeout';
+import { outboundFetchWhileOpen, pipeResponseBody } from '~/server/utils/fetch-timeout';
 import { BuzzTypes } from '~/shared/constants/buzz.constants';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
 import { callerTagsRefusal } from '~/shared/utils/app-block-tags';
@@ -54,15 +53,12 @@ const EXCLUDED_TOOLS: ReadonlySet<string> = new Set(CIVBOT_EXCLUDED_ORCHESTRATIO
 const EVERY_CAPABILITY = Object.fromEntries(
   CIVBOT_CAPABILITIES.map((key) => [key, true])
 ) as Record<CivBotCapability, boolean>;
-// Session and protocol headers the MCP client and server exchange; nothing else crosses.
-const FORWARDED_REQUEST_HEADERS = [
-  'accept',
-  'content-type',
-  'mcp-session-id',
-  'mcp-protocol-version',
-  'last-event-id',
-];
-const FORWARDED_RESPONSE_HEADERS = ['content-type', 'mcp-session-id', 'retry-after', 'allow'];
+// Names that differ from a tool CivBot gates only by case.
+const GATED_TOOL_NAMES: ReadonlySet<string> = new Set(
+  [...CIVBOT_JOB_TOOLS, ...EXCLUDED_TOOLS].map((name) => name.toLowerCase())
+);
+const MAY_BE_QUEUED =
+  'The run may already have been queued. Check your generations before trying again.';
 
 // Calls that reach the orchestrator unchanged price, describe or look things up; the element waits
 // 60 s for them. A GET is the server's own event stream, which the client reopens when it ends.
@@ -80,6 +76,9 @@ const orchestratorMcpUrl = () =>
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** A submit whose outcome is unknown: answered as a protocol error, not a tool's refusal. */
+type Indeterminate = { indeterminate: string };
 
 const toolError = (text: string): ToolResult => ({
   content: [{ type: 'text', text }],
@@ -100,30 +99,34 @@ export async function relayCivBotMcp(
   if (req.method !== 'POST') return pipeUpstream(await forward(req, res, caller), res);
 
   const message: unknown = req.body;
-  if (Array.isArray(message))
+  if (!isObject(message))
     return void res
       .status(400)
-      .json(rpcError(null, -32600, 'Batched requests are not supported here.'));
+      .json(rpcError(null, -32600, 'Expected one JSON-RPC request object.'));
 
-  if (isObject(message) && message.method === 'tools/call') {
+  let forwarded: Record<string, unknown> = message;
+  if (message.method === 'tools/call') {
     const call = message as JsonRpcMessage;
+    const id = call.id ?? null;
     const name = call.params?.name;
-    const args = isObject(call.params?.arguments) ? call.params.arguments : {};
     if (typeof name === 'string' && EXCLUDED_TOOLS.has(name))
-      return reply(req, res, call.id ?? null, toolError(`CivBot does not use ${name}.`));
+      return reply(req, res, id, toolError(`CivBot does not use ${name}.`));
     if (typeof name === 'string' && CIVBOT_JOB_TOOLS.has(name)) {
+      const args = call.params?.arguments;
+      if (!isObject(args)) return reply(req, res, id, toolError(`${name} needs its arguments.`));
       if (args.whatif !== undefined && typeof args.whatif !== 'boolean')
-        return reply(req, res, call.id ?? null, toolError('whatif must be true or false.'));
+        return reply(req, res, id, toolError('whatif must be true or false.'));
       const refusal = await jobRefusal(name, args, caller, req);
-      if (refusal) return reply(req, res, call.id ?? null, toolError(refusal));
-      if (args.whatif === false)
-        return reply(req, res, call.id ?? null, await runJob(name, args, caller));
-    }
+      if (refusal) return reply(req, res, id, toolError(refusal));
+      if (args.whatif === false) return reply(req, res, id, await runJob(name, args, caller));
+      // Priced only: the orchestrator is told so in as many words.
+      forwarded = { ...message, params: { ...call.params, arguments: { ...args, whatif: true } } };
+    } else if (typeof name === 'string' && GATED_TOOL_NAMES.has(name.toLowerCase()))
+      return reply(req, res, id, toolError(`Unknown tool: ${name}.`));
   }
 
-  const upstream = await forward(req, res, caller);
-  if (upstream && isObject(message) && message.method === 'tools/list')
-    return sendToolsList(upstream, res);
+  const upstream = await forward(req, res, caller, forwarded);
+  if (upstream && message.method === 'tools/list') return sendToolsList(upstream, res);
   return pipeUpstream(upstream, res);
 }
 
@@ -153,45 +156,35 @@ async function jobRefusal(
 async function forward(
   req: NextApiRequest,
   res: NextApiResponse,
-  caller: CivBotCaller
+  caller: CivBotCaller,
+  body?: Record<string, unknown>
 ): Promise<Response | null> {
   const headers = new Headers({ authorization: `Bearer ${caller.token}` });
-  for (const name of FORWARDED_REQUEST_HEADERS) {
+  for (const name of CIVBOT_MCP_REQUEST_HEADERS) {
     const value = req.headers[name];
     if (typeof value === 'string') headers.set(name, value);
   }
-  // The response's close, not the request's: a request closes as soon as its body has been read.
-  const leaving = new AbortController();
-  res.on('close', () => leaving.abort());
   const method = req.method ?? 'GET';
   const url = orchestratorMcpUrl();
   if (!url) return null;
-  return outboundFetch(url, {
+  return outboundFetchWhileOpen(res, url, {
     method,
     headers,
-    body:
-      method === 'POST'
-        ? typeof req.body === 'string'
-          ? req.body
-          : JSON.stringify(req.body)
-        : undefined,
+    body: body ? JSON.stringify(body) : undefined,
     timeoutMs: FORWARD_TIMEOUT_MS[method] ?? FORWARD_TIMEOUT_MS.POST,
-    signal: leaving.signal,
     redirect: 'manual',
-  }).catch((error: unknown) => {
-    if (!leaving.signal.aborted)
+    onError: (error) =>
       logToAxiom({
         name: 'civbot-mcp',
         type: 'error',
         message: 'The orchestrator MCP server did not answer',
         error: safeError(error),
-      });
-    return null;
+      }),
   });
 }
 
 function copyHeaders(upstream: Response, res: NextApiResponse) {
-  for (const name of FORWARDED_RESPONSE_HEADERS) {
+  for (const name of CIVBOT_MCP_RESPONSE_HEADERS) {
     const value = upstream.headers.get(name);
     if (value) res.setHeader(name, value);
   }
@@ -210,8 +203,7 @@ async function pipeUpstream(upstream: Response | null, res: NextApiResponse): Pr
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
   }
-  // A client that leaves mid-stream aborts the upstream read; that ends the response, nothing more.
-  await pipeline(Readable.fromWeb(upstream.body as NodeReadableStream), res).catch(() => undefined);
+  await pipeResponseBody(upstream.body, res);
 }
 
 const isEventStream = (type: string | null) => /^text\/event-stream\b/i.test(type?.trim() ?? '');
@@ -279,8 +271,17 @@ function rpcError(id: JsonRpcId, code: number, message: string) {
 }
 
 /** A tools/call answer in the transport the client accepts: JSON, else one event on a stream. */
-function reply(req: NextApiRequest, res: NextApiResponse, id: JsonRpcId, result: ToolResult) {
-  const body = JSON.stringify({ jsonrpc: '2.0', id, result });
+function reply(
+  req: NextApiRequest,
+  res: NextApiResponse,
+  id: JsonRpcId,
+  result: ToolResult | Indeterminate
+) {
+  const body = JSON.stringify(
+    'indeterminate' in result
+      ? rpcError(id, -32603, result.indeterminate)
+      : { jsonrpc: '2.0', id, result }
+  );
   const accept = String(req.headers.accept ?? '');
   const streamOnly =
     /text\/event-stream/i.test(accept) && !/application\/json|\*\/\*/i.test(accept);
@@ -339,7 +340,7 @@ async function runJob(
   name: string,
   args: Record<string, unknown>,
   caller: CivBotCaller
-): Promise<ToolResult> {
+): Promise<ToolResult | Indeterminate> {
   const job = jobSteps(name, args);
   if (!job)
     return toolError(
@@ -383,7 +384,18 @@ async function runJob(
       },
       ...(blocking ? { query: { wait: BLOCKING_WAIT_SECONDS } } : {}),
       maxAttempts: 1,
+    }).catch((error: unknown) => {
+      if (!submitOutcomeUnknown(error)) throw error;
+      logToAxiom({
+        name: 'civbot-mcp',
+        type: 'error',
+        message: 'CivBot job submit outcome unknown',
+        userId: user.id,
+        error: safeError(error),
+      });
+      return null;
     });
+    if (workflow === null) return { indeterminate: MAY_BE_QUEUED };
     if (!workflow?.id) return toolError('The generation service did not start the run.');
     await assertWorkflowOwner(workflow, user.id, token);
     return submitted(workflow, blocking);
@@ -399,6 +411,19 @@ async function runJob(
     });
     return toolError('This could not be started right now. Please try again.');
   }
+}
+
+// A timeout, a lost connection or a 5xx: the orchestrator may have accepted the run before failing.
+const UNKNOWN_OUTCOME_CODES: ReadonlySet<TRPCError['code']> = new Set([
+  'INTERNAL_SERVER_ERROR',
+  'SERVICE_UNAVAILABLE',
+  'BAD_GATEWAY',
+  'GATEWAY_TIMEOUT',
+  'TIMEOUT',
+]);
+
+function submitOutcomeUnknown(error: unknown): boolean {
+  return !(error instanceof TRPCError) || UNKNOWN_OUTCOME_CODES.has(error.code);
 }
 
 type SubmittedWorkflow = Awaited<ReturnType<typeof submitWorkflow>>;

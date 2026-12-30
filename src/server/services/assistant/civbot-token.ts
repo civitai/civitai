@@ -1,6 +1,5 @@
 import { mintAppToken } from '@civitai/auth';
 import { env } from '~/env/server';
-import { bearerTokenFromHeader } from '~/server/auth/bearer-token';
 import { dbWrite } from '~/server/db/client';
 import { simpleBuzzLimitToBudgets } from '~/server/schema/api-key.schema';
 import { oauthScopeBitsFor } from '~/server/services/blocks/block-oauth-scope';
@@ -60,8 +59,8 @@ export function civBotDevToken(): CivBotToken | null {
   return { token: env.CIVBOT_DEV_TOKEN, expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
 }
 
-/** The dev key (`civBotDevToken`) when a request's `Authorization` header carries it, or null. */
-export function civBotDevBearer(authorization: unknown): string | null {
+/** The dev key (`civBotDevToken`) when it is the request's bearer token, or null. */
+export function civBotDevBearer(token: string | undefined): string | null {
   const dev = civBotDevToken();
-  return dev && bearerTokenFromHeader(authorization) === dev.token ? dev.token : null;
+  return dev && token === dev.token ? dev.token : null;
 }

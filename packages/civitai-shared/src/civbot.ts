@@ -190,13 +190,32 @@ export const CIVBOT_EXCLUDED_ORCHESTRATION_TOOLS: readonly string[] = ['web_sear
 /** CivBot's orchestrator MCP endpoint on the main app: generation goes through the site's checks. */
 export const CIVBOT_MCP_ROUTE = '/api/assistant/mcp';
 
+/** The MCP session and protocol headers a relay of CivBot's orchestrator MCP passes on, each way. */
+export const CIVBOT_MCP_REQUEST_HEADERS: readonly string[] = [
+  'accept',
+  'content-type',
+  'mcp-session-id',
+  'mcp-protocol-version',
+  'last-event-id',
+];
+export const CIVBOT_MCP_RESPONSE_HEADERS: readonly string[] = [
+  'content-type',
+  'mcp-session-id',
+  'retry-after',
+  'allow',
+  'x-accel-buffering',
+];
+
 /** The orchestrator's job tools; their input names the steps they run. */
 export const CIVBOT_JOB_TOOLS: ReadonlySet<string> = new Set(['run_step', 'run_workflow']);
 
-/** Every step type a `run_step` / `run_workflow` call would run: `stepType`, or each step's `$type`. */
-export function jobStepTypes(input: unknown): (string | undefined)[] {
+/**
+ * Every step type a job tool call would run: `run_step`'s `stepType`, or each of `run_workflow`'s
+ * steps' `$type`. A call naming both fields is refused before this is read.
+ */
+export function jobStepTypes(tool: string, input: unknown): (string | undefined)[] {
   const args = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
-  if (typeof args.stepType === 'string') return [args.stepType];
+  if (tool === 'run_step') return [typeof args.stepType === 'string' ? args.stepType : undefined];
   const listed = args.steps as unknown;
   const steps = Array.isArray(listed) ? listed : (listed as { steps?: unknown } | undefined)?.steps;
   if (!Array.isArray(steps) || !steps.length) return [undefined];
@@ -209,13 +228,21 @@ export function jobStepTypes(input: unknown): (string | undefined)[] {
 
 export type CivBotToolDecision = { allow: true } | { refuse: string };
 
+const folded = (types: ReadonlySet<string>): ReadonlySet<string> =>
+  new Set([...types].map((type) => type.toLowerCase()));
+const NEVER_RUN = folded(CIVBOT_NEVER_RUN_STEP_TYPES);
+const INPUT = folded(CIVBOT_INPUT_STEP_TYPES);
+const TRAINING = folded(CIVBOT_TRAINING_STEP_TYPES);
+const GENERATION = folded(CIVBOT_GENERATION_STEP_TYPES);
+
 const offMessage = (capability: CivBotCapability) =>
   `${CIVBOT_CAPABILITY_LABELS[capability]} is turned off in CivBot right now. Tell the user so; don't try another way.`;
 
 /**
  * Whether CivBot may make this call. Tools outside the map and the job tools pass (the knowledge tools,
- * the orchestrator's lookups). A job step whose type is on neither list runs only when generation and
- * training are both on, so a new step type never slips past an off switch.
+ * the orchestrator's lookups). Step types are compared ignoring case. A job step whose type is on
+ * neither list runs only when generation and training are both on, so a new step type never slips past
+ * an off switch.
  */
 export function civBotToolDecision(
   name: string,
@@ -231,17 +258,21 @@ export function civBotToolDecision(
   if (CIVBOT_NEVER_TOOLS.has(name))
     return { refuse: `CivBot does not use ${name}: it charges the user for each call.` };
   if (!CIVBOT_JOB_TOOLS.has(name)) return { allow: true };
-  for (const type of jobStepTypes(input)) {
-    if (type && CIVBOT_NEVER_RUN_STEP_TYPES.has(type))
+  const args = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  if ('stepType' in args && 'steps' in args)
+    return { refuse: 'Call run_step with a stepType, or run_workflow with steps, not both.' };
+  for (const type of jobStepTypes(name, input)) {
+    const key = type?.toLowerCase();
+    if (key && NEVER_RUN.has(key))
       return {
         refuse: `CivBot does not run ${type} jobs directly. Training starts from start_training, and dataset labels come from caption_training_images.`,
       };
     const needs: CivBotCapability[] =
-      type && CIVBOT_INPUT_STEP_TYPES.has(type)
+      key && INPUT.has(key)
         ? []
-        : type && CIVBOT_TRAINING_STEP_TYPES.has(type)
+        : key && TRAINING.has(key)
         ? ['training']
-        : type && CIVBOT_GENERATION_STEP_TYPES.has(type)
+        : key && GENERATION.has(key)
         ? ['generation']
         : ['generation', 'training'];
     const off = needs.find((capability) => !capabilities[capability]);

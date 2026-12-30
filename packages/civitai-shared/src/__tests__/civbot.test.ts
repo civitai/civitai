@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   civBotToolDecision,
+  jobStepTypes,
   knowledgePath,
   parseCivBotSettings,
   readKnowledgeDocument,
@@ -51,6 +52,24 @@ describe('civBotToolDecision', () => {
       'refuse'
     );
     expect(civBotToolDecision('run_workflow', input, caps(['generation', 'training']))).toEqual({
+      allow: true,
+    });
+  });
+
+  it('judges the steps each tool submits, and refuses a call naming both', () => {
+    const both = { stepType: 'imageGen', steps: [{ $type: 'training' }] };
+    expect(jobStepTypes('run_workflow', both)).toEqual(['training']);
+    expect(jobStepTypes('run_step', both)).toEqual(['imageGen']);
+    expect(civBotToolDecision('run_workflow', both, caps(['generation']))).toHaveProperty('refuse');
+    expect(civBotToolDecision('run_step', both, caps(['generation']))).toHaveProperty('refuse');
+  });
+
+  it('compares step types ignoring case', () => {
+    const everything = caps(['generation', 'training', 'posting', 'modelCreation']);
+    expect(civBotToolDecision('run_step', { stepType: 'WdTagging' }, everything)).toHaveProperty(
+      'refuse'
+    );
+    expect(civBotToolDecision('run_step', { stepType: 'IMAGEGEN' }, caps(['generation']))).toEqual({
       allow: true,
     });
   });
