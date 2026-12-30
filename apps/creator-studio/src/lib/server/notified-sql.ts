@@ -9,15 +9,17 @@ import { sql } from '@civitai/db/kysely';
 // the same for every model, so one scan of them serves all. It adds up because a person holds at most
 // one `ModelEngagement` row per model, so nobody both has the bell on and mutes it.
 //
-// `blocked` is read once up front: checked per person against both directions, Postgres can compare every
-// follower with every block.
+// `blocked` and `followers` are tested with IN / NOT IN, not a join or NOT EXISTS. Postgres expects one row
+// in each, so it would loop over the whole list per person; an uncorrelated IN list is hashed instead. With
+// NOT EXISTS the follower half ran past 15 s for 54,611 followers and 3,313 blocks, and 0.2 s this way
+// (production replica, 2026-12-30). Neither list can hold a NULL, which would make NOT IN match nobody.
 //
 // The follower scan relies on `UserEngagement_type_targetUserId_idx`, see `follower-reach.ts`.
 //
 // No `$lib` imports: the main app's notification tests load this file to hold the two together.
 export function notifiedCountsSql(uid: number) {
   const reachable = (person: string) => sql`
-    NOT EXISTS (SELECT 1 FROM blocked b WHERE b.id = ${sql.ref(person)})
+    ${sql.ref(person)} NOT IN (SELECT id FROM blocked)
     AND NOT EXISTS (
       SELECT 1 FROM "UserNotificationSettings" uns
       WHERE uns."userId" = ${sql.ref(person)} AND uns.type = 'new-model-version'
@@ -36,11 +38,10 @@ export function notifiedCountsSql(uid: number) {
     ), adjustments AS (
       SELECT
         me."modelId",
-        count(*) FILTER (WHERE me.type = 'Notify' AND f."userId" IS NULL)
-          - count(*) FILTER (WHERE me.type = 'Mute' AND f."userId" IS NOT NULL) AS delta
+        count(*) FILTER (WHERE me.type = 'Notify' AND me."userId" NOT IN (SELECT "userId" FROM followers))
+          - count(*) FILTER (WHERE me.type = 'Mute' AND me."userId" IN (SELECT "userId" FROM followers)) AS delta
       FROM "Model" m
       JOIN "ModelEngagement" me ON me."modelId" = m.id AND me.type IN ('Notify', 'Mute')
-      LEFT JOIN followers f ON f."userId" = me."userId"
       WHERE m."userId" = ${uid} AND m.status = 'Published' AND ${reachable('me.userId')}
       GROUP BY me."modelId"
     )
