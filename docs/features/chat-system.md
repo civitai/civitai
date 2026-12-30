@@ -46,7 +46,7 @@ One row per person, message and reaction; the three are its primary key.
 - `messageId`: Reference to message (cascades on a hard delete)
 - `userId`: Who reacted (no foreign key)
 - `reaction`: An emoji, or `sticker:<cosmeticId>` (`src/shared/utils/reaction-key.ts`)
-- `createdAt`: When it was added, restarted when it is added again
+- `createdAt`: When it was added; adding it again overwrites this and clears `removedAt`, so moderators see only the last round
 - `removedAt`: When it was taken back; hidden from members, kept for moderators
 
 Remove-all-content deletes a user's reactions outright.
@@ -88,7 +88,8 @@ Creates new messages in chats:
 - **Hourly limit** (`chat.reactions-hourly`): adding and taking back both count, so either can be refused.
 - **Reading:** `getInfiniteMessages` returns the active reactions with each message. Someone who left
   does not see reactions added since. A creator-made sticker that is taken down disappears from old
-  reactions on the next load; an official one does not.
+  reactions on the next load; an official one does not. To hide an official one, set `removedAt` by hand on
+  the active rows whose `reaction` is `sticker:<cosmeticId>`.
 - **Live updates:** `chat:message-reaction` to the `chat:<id>` group. Reactions never notify, mark a
   chat unread, or earn rewards.
 - **Moderators** see reactions, taken-back ones included, whether or not the flag is on, in the moderator
