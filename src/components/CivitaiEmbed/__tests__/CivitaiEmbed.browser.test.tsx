@@ -43,6 +43,7 @@ const mocks = vi.hoisted(() => {
     image: [
       { id: 7, name: 'Safe image', nsfwLevel: 1, url: 'safe-image.jpg' },
       { id: 8, name: 'Spicy image', nsfwLevel: 16, url: 'mature-image.jpg' },
+      { id: 14, name: 'Spicy song', nsfwLevel: 16, url: 'mature-song.mp3', type: 'audio' },
       { id: 9, name: 'Safe video', nsfwLevel: 1, url: 'safe-video.mp4', type: 'video' },
       {
         id: 12,
@@ -206,6 +207,10 @@ async function levelGate() {
     return Flags.intersects(nsfwLevel, level) ? <img src={url} alt="" /> : null;
   };
 }
+// The song card has its own suite; here only whether it is mounted matters.
+vi.mock('~/components/CivitaiEmbed/CivitaiEmbedSong', () => ({
+  CivitaiEmbedSong: () => <button>Play</button>,
+}));
 vi.mock('~/components/Cards/ModelCard', async () => {
   const useMedia = await levelGate();
   return {
@@ -376,6 +381,16 @@ describe('Civitai cards in an article', () => {
 
     await userEvent.click(page.getByRole('button', { name: 'Show' }));
     await vi.waitFor(() => expect(host().innerHTML).toContain('mature-cover.jpg'));
+  });
+
+  test('a mature song has nothing to play until it is shown', async () => {
+    renderArticle(article([link('image', 14)]));
+
+    await settled();
+    expect(page.getByRole('button', { name: 'Play' }).elements()).toHaveLength(0);
+
+    await userEvent.click(page.getByRole('button', { name: 'Show' }));
+    await expect.element(page.getByRole('button', { name: 'Play' })).toBeInTheDocument();
   });
 
   test('a mature image gets the same placeholder, and Show reveals only that card', async () => {
