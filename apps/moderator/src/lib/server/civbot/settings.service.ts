@@ -4,6 +4,7 @@ import {
   CIVBOT_SETTINGS_KEY,
   parseCivBotSettings,
   serializeCivBotSettings,
+  type CivBotAudience,
   type CivBotCapability,
   type CivBotSettings,
 } from '@civitai/shared/civbot';
@@ -66,19 +67,15 @@ export async function compareAndSetCivBotSettings(
   return Number(updated.numUpdatedRows) > 0;
 }
 
-/** Turns one switch on or off, carrying every other stored key over. Audited; a no-op writes nothing. */
-export async function saveCivBotSwitch(
-  key: CivBotSwitch,
-  on: boolean,
+/** Saves `change` of the stored settings, carrying every other stored key over. Audited; a no-op writes nothing. */
+async function saveCivBotSettings(
+  change: (current: CivBotSettings) => CivBotSettings,
   moderatorId: number
 ): Promise<SaveOutcome> {
   const before = await readStored();
   const current = parseCivBotSettings(before);
-  const next: CivBotSettings =
-    key === 'civbot'
-      ? { ...current, enabled: on }
-      : { ...current, capabilities: { ...current.capabilities, [key]: on } };
-  const unchanged = key === 'civbot' ? current.enabled === on : current.capabilities[key] === on;
+  const next = change(current);
+  const unchanged = JSON.stringify(next) === JSON.stringify(current);
   if (before !== null && unchanged) return { ok: true, changed: false };
 
   if (!(await compareAndSetCivBotSettings(before, next)))
@@ -93,6 +90,18 @@ export async function saveCivBotSwitch(
   });
   return { ok: true, changed: true };
 }
+
+export const saveCivBotSwitch = (key: CivBotSwitch, on: boolean, moderatorId: number) =>
+  saveCivBotSettings(
+    (current) =>
+      key === 'civbot'
+        ? { ...current, enabled: on }
+        : { ...current, capabilities: { ...current.capabilities, [key]: on } },
+    moderatorId
+  );
+
+export const saveCivBotAudience = (audience: CivBotAudience, moderatorId: number) =>
+  saveCivBotSettings((current) => ({ ...current, audience }), moderatorId);
 
 export const getLastCivBotSettingsChange = (): Promise<CivBotSettingsChange | null> =>
   getLastConfigChange(settingsAudit, parseCivBotSettings);

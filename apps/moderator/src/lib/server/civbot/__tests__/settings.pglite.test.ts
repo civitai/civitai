@@ -18,9 +18,12 @@ vi.mock('../../db', () => ({
   },
 }));
 
-const { compareAndSetCivBotSettings, saveCivBotSwitch, getLastCivBotSettingsChange } = await import(
-  '../settings.service'
-);
+const {
+  compareAndSetCivBotSettings,
+  saveCivBotAudience,
+  saveCivBotSwitch,
+  getLastCivBotSettingsChange,
+} = await import('../settings.service');
 
 const MOD = 990000007;
 let db: PGlite;
@@ -116,6 +119,30 @@ describe('saveCivBotSwitch', () => {
   it('writes and audits nothing when the switch is already in that position', async () => {
     await store({ civbot: false });
     expect(await saveCivBotSwitch('civbot', false, MOD)).toEqual({ ok: true, changed: false });
+    expect((await db.query(`SELECT 1 FROM "ModActivity"`)).rows).toHaveLength(0);
+  });
+});
+
+describe('saveCivBotAudience', () => {
+  it('saves the audience over the row it read, keeps the other keys, and records it', async () => {
+    await store({ civbot: false, posting: true, futureSwitch: true });
+    expect(await saveCivBotAudience('testers', MOD)).toEqual({ ok: true, changed: true });
+    expect(await stored()).toMatchObject({
+      civbot: false,
+      posting: true,
+      futureSwitch: true,
+      audience: 'testers',
+    });
+
+    const change = await getLastCivBotSettingsChange();
+    expect(change?.moderatorId).toBe(MOD);
+    expect(change?.before?.audience).toBe('mods');
+    expect(change?.after?.audience).toBe('testers');
+  });
+
+  it('writes and audits nothing when the audience is already that', async () => {
+    await store({ audience: 'everyone' });
+    expect(await saveCivBotAudience('everyone', MOD)).toEqual({ ok: true, changed: false });
     expect((await db.query(`SELECT 1 FROM "ModActivity"`)).rows).toHaveLength(0);
   });
 });

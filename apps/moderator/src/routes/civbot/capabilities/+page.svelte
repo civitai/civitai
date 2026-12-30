@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    CIVBOT_AUDIENCE_LABELS,
     CIVBOT_CAPABILITIES,
     CIVBOT_CAPABILITY_LABELS,
     type CivBotSettings,
@@ -7,6 +8,7 @@
   import * as Card from '@civitai/ui/components/ui/card/index.js';
   import RecentChanges from '$lib/components/config/RecentChanges.svelte';
   import { capabilityGates, hasNoTools } from '$lib/civbot/capabilities';
+  import AudienceSetting from './AudienceSetting.svelte';
   import CapabilitySwitch from './CapabilitySwitch.svelte';
   import type { PageData } from './$types';
 
@@ -18,6 +20,7 @@
     settings
       ? [
           `CivBot ${settings.enabled ? 'on' : 'off'}`,
+          `Audience: ${CIVBOT_AUDIENCE_LABELS[settings.audience]}`,
           ...CIVBOT_CAPABILITIES.map(
             (key) => `${CIVBOT_CAPABILITY_LABELS[key]} ${settings.capabilities[key] ? 'on' : 'off'}`
           ),
@@ -45,6 +48,7 @@
       on={data.settings.enabled}
       {canEdit}
     />
+    <AudienceSetting audience={data.settings.audience} {canEdit} />
     {#each CIVBOT_CAPABILITIES as capability (capability)}
       <CapabilitySwitch
         name={capability}

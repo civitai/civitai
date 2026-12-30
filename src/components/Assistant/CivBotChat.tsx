@@ -121,7 +121,7 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
   const capabilities = isModerator ? ALL_ON : settings?.capabilities ?? ALL_OFF;
   const capabilitiesRef = useRef(capabilities);
   capabilitiesRef.current = capabilities;
-  const brakePulled = !isModerator && settings?.enabled === false;
+  const closed = (!isModerator && settings?.enabled === false) || settings?.available === false;
   const [ready, setReady] = useState(false);
   const site = useMemo(siteHost, []);
   const siteTools = useSiteTools();
@@ -234,7 +234,7 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
       .join('\n\n');
   }, [ready, siteTools, site, capabilities, username]);
 
-  if (state === 'disabled' || brakePulled)
+  if (state === 'disabled' || closed)
     return (
       <Center h="100%" p="md">
         <Text ta="center" size="sm">

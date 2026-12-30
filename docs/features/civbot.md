@@ -1,6 +1,6 @@
 # CivBot
 
-**Status:** in progress (2026-12-22). This lands with the CivBot replacement PR (civitai/civitai#12534). The PR stays a draft until CivBot can publish models, post images, generate and train. It ships with the Flipt flag `civbot` off, and launch is turning that flag on.
+**Status:** in progress (2026-12-22). This lands with the CivBot replacement PR (civitai/civitai#12534). The PR stays a draft until CivBot can publish models, post images, generate and train. It ships with the audience at Mods only, and launch is widening it and the Flipt flag `civbot`'s rules (see Audience).
 
 CivBot is the site's own assistant: `<civitai-chat>` in the help menu and on `/support`. It answers from the knowledge store and acts on the site through tools that pages register. Moderators control it from the moderator app at `/civbot`.
 
@@ -8,7 +8,7 @@ CivBot is the site's own assistant: `<civitai-chat>` in the help menu and on `/s
 
 ### Capabilities (`/civbot/capabilities`)
 
-Five switches are stored as one JSON value in Postgres `KeyValue['civbot:capabilities']`. The schema, the parser and the tool map live in `packages/civitai-shared/src/civbot.ts`.
+Five switches and the audience are stored as one JSON value in Postgres `KeyValue['civbot:capabilities']`. The schema, the parser and the tool map live in `packages/civitai-shared/src/civbot.ts`.
 
 | Switch | When off |
 |---|---|
@@ -23,7 +23,7 @@ A capability with no tools is shown to moderators as "No tools yet" and is never
 How the switches are enforced:
 - The chat (`src/components/Assistant/CivBotChat.tsx`) reads them through `system.getCivBotSettings`. That procedure has a 60s server cache, and the chat refetches it every 60s while open, so a change reaches open chats within about 2 minutes.
 - Tools whose capability is off are filtered out of what the chat is given.
-- CivBot's MCP route (`/api/assistant/mcp`) applies `civBotToolDecision` to every `run_step` / `run_workflow` call, pricing included, with the stored switches, and refuses them all while the `civbot` flag is off for the user or, for anyone but a moderator, while CivBot is off. Moderators are read from their account, not from the chat token.
+- CivBot's MCP route (`/api/assistant/mcp`) applies `civBotToolDecision` to every `run_step` / `run_workflow` call, pricing included, with the stored switches, and refuses them all while the user is outside the audience (below) or, for anyone but a moderator, while CivBot is off. Moderators are read from their account, not from the chat token.
 - `beforeToolCall` refuses any call by the latest values, using `civBotToolDecision`. For orchestrator jobs it checks every step's type: a type on neither the training list nor the generation list runs only when both are on.
 - The model is told which capabilities are off, so it says so instead of trying.
 - The empty chat shows a strip of what CivBot can do, each capability on or off.
@@ -32,6 +32,32 @@ How the switches are enforced:
 **What the switches are not:** a spend control. The chat's token carries `ai:write:budgeted`, so the user's consent and daily Buzz cap bound spend. Microphone transcription isn't covered by any switch.
 
 Every save is a compare-and-set on the row, and keys a newer version stored are kept. Each save is audited in `ModActivity` (`CivBotSettings` / `civbot.settings.update`).
+
+### Audience (`/civbot/capabilities`)
+
+Who may use CivBot is decided by two things together: the Flipt flag `civbot`, and the audience moderators pick next to the brake.
+
+`civbot` is a variant flag. Each rule serves the variant `on` to one segment, and the segment of the rule that matched a user is what the audience is checked against:
+
+| Audience | Who gets CivBot |
+|---|---|
+| **Mods only** (the default, and what a missing or unknown value reads as) | Users whose matching rule is the `moderators` segment's |
+| **Testers and mods** | The `moderators` or `testers` segment's |
+| **Everyone the civbot flag is on for** | Any rule's |
+
+So the flag's rules are expected to be, in order: `moderators`, then `testers`, then a segment every signed-in user matches. A choice takes effect only once the flag has a rule for its segment; the flag disabled, or no rule matching, keeps CivBot from everyone.
+
+- **Moderators** (by their account) get CivBot whenever the flag is on for them, whatever the audience.
+- A developer's `FLIPT_LOCAL_OVERRIDES=civbot=on` counts as a match for every audience.
+- While `civbot` is still a boolean flag, which cannot say which segment matched, it keeps CivBot for moderator accounts it is on for and nobody else, whatever the audience. The audience applies once it is a variant flag.
+- When Flipt cannot answer otherwise (unreachable, or the flag missing), nobody gets CivBot.
+
+Where it is enforced, all through `src/server/services/assistant/civbot-access.ts`:
+- The help menu: the `assistant` feature the page receives is set by `getFeatureFlagsAsync` (`isCivBotOpenTo`), from the cached settings; every synchronous read of it is off.
+- The token route and the MCP route refuse a user outside the audience as if the flag were off (`civBotAccessRefusal`).
+- An open chat: `system.getCivBotSettings` also answers whether the viewer is still in the audience, and the chat closes as it does for the brake on its next refresh.
+
+The audience is saved like the switches, with the same compare-and-set, audit and `civbot.capabilities.edit` permission.
 
 ### Knowledge and personas (`/civbot/knowledge`, `/civbot/personas`)
 

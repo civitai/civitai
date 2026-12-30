@@ -29,9 +29,33 @@ export const CIVBOT_CAPABILITY_LABELS: Record<CivBotCapability, string> = {
   training: 'Training',
 };
 
+/** The variant a rule of the Flipt variant flag `civbot` serves to turn CivBot on. */
+export const CIVBOT_FLIPT_ON_VARIANT = 'on';
+export const CIVBOT_MODERATORS_SEGMENT = 'moderators';
+export const CIVBOT_TESTERS_SEGMENT = 'testers';
+
+/** Which of the users the `civbot` flag is on for may use CivBot, by the segment of the rule that matched. */
+export const CIVBOT_AUDIENCES = ['mods', 'testers', 'everyone'] as const;
+export type CivBotAudience = (typeof CIVBOT_AUDIENCES)[number];
+
+export const CIVBOT_AUDIENCE_LABELS: Record<CivBotAudience, string> = {
+  mods: 'Mods only',
+  testers: 'Testers (the testers segment in Flipt) and mods',
+  everyone: 'Everyone the civbot flag is on for',
+};
+
+/** The segments whose `civbot` rule lets a user in, per audience; `null` admits any rule's match. */
+export const CIVBOT_AUDIENCE_SEGMENTS: Record<CivBotAudience, readonly string[] | null> = {
+  mods: [CIVBOT_MODERATORS_SEGMENT],
+  testers: [CIVBOT_MODERATORS_SEGMENT, CIVBOT_TESTERS_SEGMENT],
+  everyone: null,
+};
+
 export type CivBotSettings = {
   /** The brake: only an explicit `false` stops CivBot, so a missing row never hides it. */
   enabled: boolean;
+  /** Missing or unknown reads as `mods`, the narrowest. */
+  audience: CivBotAudience;
   capabilities: Record<CivBotCapability, boolean>;
 };
 
@@ -40,6 +64,9 @@ export function parseCivBotSettings(raw: unknown): CivBotSettings {
   const value = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   return {
     enabled: value.civbot !== false,
+    audience: (CIVBOT_AUDIENCES as readonly unknown[]).includes(value.audience)
+      ? (value.audience as CivBotAudience)
+      : 'mods',
     capabilities: Object.fromEntries(
       CIVBOT_CAPABILITIES.map((key) => [key, value[key] === true])
     ) as Record<CivBotCapability, boolean>,
@@ -52,7 +79,7 @@ export function serializeCivBotSettings(
   stored: unknown
 ): Record<string, unknown> {
   const kept = stored && typeof stored === 'object' ? (stored as Record<string, unknown>) : {};
-  return { ...kept, civbot: next.enabled, ...next.capabilities };
+  return { ...kept, civbot: next.enabled, audience: next.audience, ...next.capabilities };
 }
 
 /**

@@ -108,21 +108,29 @@ describe('civBotToolDecision', () => {
 });
 
 describe('CivBot settings', () => {
-  it('reads a missing row as CivBot on with every capability off', () => {
-    expect(parseCivBotSettings(undefined)).toEqual({ enabled: true, capabilities: caps([]) });
-    expect(parseCivBotSettings({ civbot: false, posting: 'true' })).toEqual({
+  it('reads a missing row as CivBot on for mods only, with every capability off', () => {
+    expect(parseCivBotSettings(undefined)).toEqual({
+      enabled: true,
+      audience: 'mods',
+      capabilities: caps([]),
+    });
+    expect(parseCivBotSettings({ civbot: false, posting: 'true', audience: 'all' })).toEqual({
       enabled: false,
+      audience: 'mods',
       capabilities: caps([]),
     });
   });
 
-  it('keeps keys a newer version stored when an older one saves', () => {
+  it('round-trips the audience, keeping keys a newer version stored when an older one saves', () => {
     const stored = { civbot: true, posting: false, futureCapability: true };
-    const saved = serializeCivBotSettings(
-      { enabled: true, capabilities: caps(['posting']) },
-      stored
-    );
+    const settings = {
+      enabled: true,
+      audience: 'testers' as const,
+      capabilities: caps(['posting']),
+    };
+    const saved = serializeCivBotSettings(settings, stored);
     expect(saved).toMatchObject({ futureCapability: true, posting: true });
+    expect(parseCivBotSettings(saved)).toEqual(settings);
   });
 });
 

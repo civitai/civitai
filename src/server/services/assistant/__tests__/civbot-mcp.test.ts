@@ -30,11 +30,15 @@ vi.mock('@civitai/redis', async (importOriginal) => {
     createCacheRedis: () => redisMock.redis,
   };
 });
-// The `civbot` flag on for everyone; every other flag as Flipt would answer with no rule.
+// The `civbot` flag on for everyone, through the rule of `flag.segment`; every other flag as Flipt
+// would answer with no rule.
+const flag = vi.hoisted(() => ({ segment: 'signed-in' }));
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   ensureFliptInitialized: async () => undefined,
-  isFliptSync: (key: string) => (key === 'civbot' ? true : null),
+  getFliptVariantDetailSync: (key: string) =>
+    key === 'civbot' ? { match: true, variantKey: 'on', segmentKeys: [flag.segment] } : null,
+  isFliptSync: () => null,
 }));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -47,6 +51,7 @@ import { createRealApiPair } from '~/server/utils/__tests__/real-api-response';
 import { hostSessionCookieName, sessionCookieName } from '@civitai/auth';
 import { sign } from 'node:crypto';
 import mcpRoute from '~/pages/api/assistant/mcp';
+import tokenRoute from '~/pages/api/assistant/token';
 
 /**
  * CivBot's MCP endpoint: real runs are submitted by the site with the generator's prompt checks, the
@@ -125,14 +130,17 @@ function sessionCookies(): Record<string, string> {
 const submits = () => sent.filter((s) => s.url.startsWith(`${ORCHESTRATOR}/v2/consumer/workflows`));
 const mcpCalls = () => sent.filter((s) => s.url === `${ORCHESTRATOR}/mcp/v2`);
 
-/** CivBot's stored switches (`civbot` is the brake), and whether the caller's account is a moderator. */
+/**
+ * CivBot's stored settings (`civbot` is the brake; the audience is everyone unless given), and
+ * whether the caller's account is a moderator.
+ */
 function givenCivBot(
-  settings: Record<string, boolean>,
+  settings: Record<string, boolean | string>,
   { moderator = false }: { moderator?: boolean } = {}
 ) {
   dbMock.dbWrite.keyValue.findUnique.mockImplementation(async () => ({
     key: 'civbot-settings',
-    value: settings,
+    value: { audience: 'everyone', ...settings },
   }));
   dbMock.dbRead.user.findUnique.mockImplementation(async () => ({ isModerator: moderator }));
 }
@@ -229,6 +237,7 @@ beforeEach(() => {
   });
   installFakeCacheRedis();
   givenSwitch('enabled');
+  flag.segment = 'signed-in';
   givenCivBot({ civbot: true, generation: true });
 });
 
@@ -544,5 +553,41 @@ describe('CivBot switches', () => {
     const result = resultOf(await call(runStep()));
     expect(result.structuredContent).toEqual({ workflowId: WORKFLOW_ID });
     expect(submits()).toHaveLength(1);
+  });
+});
+
+describe('the audience', () => {
+  beforeEach(() => {
+    flag.segment = 'testers';
+  });
+
+  const mint = async () => {
+    setEnv({ CIVBOT_DEV_TOKEN: 'dev:key' });
+    vi.stubEnv('NODE_ENV', 'development');
+    try {
+      const { req, res } = createRealApiPair({
+        url: '/api/assistant/token',
+        headers: { host: 'civitai.com' },
+        cookies: sessionCookies(),
+      });
+      await tokenRoute(req, res);
+      return res.statusCode;
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  };
+
+  it('refuses a tester while the audience is mods, on the token and MCP routes', async () => {
+    givenCivBot({ civbot: true, audience: 'mods', generation: true });
+    expect(await mint()).toBe(404);
+    const result = resultOf(await call(runStep()));
+    expect(result).toMatchObject({ isError: true, content: [{ text: 'CivBot is not available' }] });
+    expect(sent.filter((s) => s.url.startsWith(ORCHESTRATOR))).toHaveLength(0);
+  });
+
+  it('admits a tester once the audience is testers, on the token and MCP routes', async () => {
+    givenCivBot({ civbot: true, audience: 'testers', generation: true });
+    expect(await mint()).toBe(200);
+    expect(resultOf(await call(runStep())).structuredContent).toEqual({ workflowId: WORKFLOW_ID });
   });
 });

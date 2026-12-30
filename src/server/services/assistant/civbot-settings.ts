@@ -16,7 +16,7 @@ export function getCivBotSettings(): Promise<CivBotSettings> {
   );
 }
 
-/** Read from the primary on every token mint, so pulling the brake stops new chats at once. */
-export async function isCivBotEnabled(): Promise<boolean> {
-  return parseCivBotSettings(await dbKV.get(CIVBOT_SETTINGS_KEY)).enabled;
+/** Uncached, for every token mint and job call, so pulling the brake stops new chats at once. */
+export async function readCivBotSettings(): Promise<CivBotSettings> {
+  return parseCivBotSettings(await dbKV.get(CIVBOT_SETTINGS_KEY));
 }

@@ -1152,6 +1152,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // models landing For-You shelf (model-landing.service.ts, Node's getPersonalLeadModelIds). Off,
   // unknown or Flipt down: plain Hot, and no shelf.
   PERSONAL_HOT_LEAD = 'personal-hot-lead',
+  // Who gets CivBot. A VARIANT flag: its matching rule's segment is checked against CivBot's
+  // audience setting (`~/server/services/assistant/civbot-access`), and a boolean flag has none.
+  // Read per user with `buildFliptContext`; unreadable is off.
+  CIVBOT = 'civbot',
 }
 
 // Flags exempt from caching: incident kill-switches where an operator expects a

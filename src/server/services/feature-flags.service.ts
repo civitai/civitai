@@ -1,5 +1,4 @@
 import type { IncomingMessage } from 'http';
-import { buildFliptContext as buildSharedFliptContext } from '@civitai/flipt/context';
 import type * as FliptClient from '~/server/flipt/client';
 import { camelCase } from 'lodash-es';
 import type { NextApiRequest } from 'next';
@@ -9,18 +8,18 @@ import type { RegionInfo } from '~/server/utils/region-blocking';
 import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
 import { getDisplayName } from '~/utils/string-helpers';
 import { colorDomainNames, type ColorDomain } from '~/shared/constants/domain.constants';
-import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { KNIGHTS_APP_FLIPT_FLAG } from '~/shared/constants/knights.constants';
 import {
   QUANT_STUDIO_FLIPT_FLAG,
   QUANT_STUDIO_SHARE_FLIPT_FLAG,
 } from '~/shared/constants/quant-studio.constants';
 import { APP_LISTINGS_AGENTIC_REVIEW_FLAG } from '~/shared/constants/connect-agent-review.constants';
-import { OnboardingSteps } from '~/server/common/enums';
-import { Flags } from '~/shared/utils/flags';
 import { CLASSIC_TRAINER_RETIRES_AT } from '~/shared/constants/training.constants';
 import { formatDate } from '~/utils/date-helpers';
 import { createCachedFlagGate } from '~/server/utils/cached-flag-gate';
+import { buildFliptContext } from '~/server/utils/flipt-context';
+
+export { buildFliptContext };
 
 export type ServerAvailability = ColorDomain;
 
@@ -855,12 +854,12 @@ const featureFlags = createFeatureFlags({
   semanticCrucibleSearch: { availability: [], fliptKey: 'semantic-crucible-search' },
   buzz: ['public'],
   referralProgramV2: { availability: ['public'], fliptKey: 'referral-program-v2' },
-  // CivBot in the help menu (components/Assistant). Dark: Flipt is its only switch.
+  // CivBot in the help menu (components/Assistant). Set only by `getFeatureFlagsAsync`, from the
+  // `civbot` variant flag and CivBot's audience setting (`isCivBotOpenTo`); every synchronous read is off.
   assistant: {
     displayName: 'CivBot Assistant',
     description: `A helpful chat assistant that can answer questions about Stable Diffusion, Civitai, and more! We're still training it, so please report any issues you find!`,
     availability: [],
-    fliptKey: 'civbot',
   },
   assistantPersonality: ['bronze', 'silver', 'gold'],
   bounties: ['blue', 'red', 'public'],
@@ -1686,27 +1685,6 @@ if (typeof window === 'undefined') {
   loadFliptModule();
 }
 
-/**
- * `domain` is the site's color from getRequestBoardDomainColor (green|blue|red); omitted when the
- * host resolves to no color.
- */
-export function buildFliptContext(user?: SessionUser, host?: string): Record<string, string> {
-  const domain = host ? getRequestBoardDomainColor({ headers: { host } }) : undefined;
-  const extra: Record<string, string> = {
-    // Creator Program membership is recorded as an onboarding-step bit (set on join in
-    // creator-program.service, cleared on leave) — the bit lives in the app, not the package.
-    ...(user
-      ? {
-          isInCreatorProgram: String(
-            Flags.hasFlag(user.onboarding, OnboardingSteps.CreatorProgram)
-          ),
-        }
-      : {}),
-    ...(domain ? { domain } : {}),
-  };
-  return buildSharedFliptContext(user, Object.keys(extra).length ? extra : undefined);
-}
-
 /** `buildFliptContext` for a feature-flag request context: its user and its host. */
 function buildRequestFliptContext({ user, req, host = req?.headers.host }: FeatureAccessContext) {
   return buildFliptContext(user, host);
@@ -2251,7 +2229,20 @@ export async function getFeatureFlagsAsync(ctx: FeatureAccessContext) {
   if (flipt) {
     await flipt.ensureFliptInitialized();
   }
-  return getFeatureFlags(ctx);
+  const flags = getFeatureFlags(ctx);
+  // `typeof window` block: the module reads the database and the flag client, which must stay out of
+  // the client bundle.
+  if (typeof window === 'undefined') {
+    let open = false;
+    if (ctx.user) {
+      const { isCivBotOpenTo } = await import('~/server/services/assistant/civbot-access');
+      // A page render must not fail on CivBot's settings: unreadable hides it.
+      open = await isCivBotOpenTo(ctx.user, ctx.host ?? ctx.req?.headers.host).catch(() => false);
+    }
+    if (open) flags.assistant = true;
+    else delete (flags as Partial<FeatureAccess>).assistant;
+  }
+  return flags;
 }
 
 export const toggleableFeatures = Object.entries(featureFlags)
