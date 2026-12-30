@@ -1427,8 +1427,11 @@
       "/ecosystems",
       "/ecosystems/[key]",
       "/events/[slug]",
+      "/events/[slug]/celebration-board",
+      "/events/[slug]/cheer-board",
       "/events/[slug]/leaderboard",
       "/events/[slug]/team",
+      "/events/[slug]/tree/[code]",
       "/features/[slug]",
       "/games/chopped",
       "/games/knights-of-new-order",
@@ -1509,6 +1512,7 @@
       "/moderator/scanner-policies",
       "/moderator/service-status",
       "/moderator/site-alerts",
+      "/moderator/spotlight",
       "/moderator/strikes",
       "/moderator/suspicious-audit-matches",
       "/moderator/tags",
@@ -2436,6 +2440,14 @@
                     "type": "integer",
                     "exclusiveMinimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "link": {
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "linkText": {
+                    "type": "string",
+                    "maxLength": 40
                   }
                 },
                 "required": [

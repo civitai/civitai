@@ -43,6 +43,10 @@ import {
 import { listingSortSchema } from '~/server/schema/blocks/app-listing-read.schema';
 import { MARKETPLACE_CATEGORIES } from '~/server/services/blocks/marketplace-categories.constants';
 import {
+  ANNOUNCEMENT_CLICK_LINK_MAX,
+  ANNOUNCEMENT_CLICK_LINK_TEXT_MAX,
+} from '~/shared/constants/announcement.constants';
+import {
   APP_STORE_ACTIONS,
   APP_STORE_LISTING_ID_RE,
   APP_STORE_POSITION_MAX,
@@ -814,12 +818,17 @@ const feedTagBarClickSchema = z.object({
 //
 // `creatorId` is carried even though it is derivable from `announcementId` in Postgres:
 // the Creator Studio read is a ClickHouse query and would otherwise need a join it has no
-// table for. Both are ids, so neither can carry user text into the `details` column.
+// table for. `link` and `linkText` are free text from the browser: treat them as untrusted when
+// reading `details`.
 const announcementClickSchema = z.object({
   type: z.literal('Announcement_Click'),
   details: z.object({
     announcementId: z.number().int().positive(),
     creatorId: z.number().int().positive(),
+    // The pressed button, by content: its position changes meaning when the creator edits the links.
+    // Optional: a tab loaded before this shipped still sends without them.
+    link: z.string().max(ANNOUNCEMENT_CLICK_LINK_MAX).optional(),
+    linkText: z.string().max(ANNOUNCEMENT_CLICK_LINK_TEXT_MAX).optional(),
   }),
 });
 
