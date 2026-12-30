@@ -34,9 +34,8 @@ export type FeaturePageViewerCard = {
 const pictureUrl = (url: string) => getEdgeUrl(url, { width: PICTURE_WIDTH, optimized: true });
 
 /**
- * Only a scanned, PG profile picture leaves the site, as in `conn_fp."ProfilePicture"`; the lookup
- * already drops one that is held, blocked or restricted. `User.image` is never sent: nothing records
- * that it was scanned.
+ * Only a scanned, PG profile picture leaves the site, as in `conn_fp."ProfilePicture"`.
+ * `User.image` is never sent: nothing records that it was scanned.
  */
 export function toViewerCard(
   username: string | undefined,
