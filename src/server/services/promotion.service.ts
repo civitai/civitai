@@ -364,8 +364,8 @@ async function assertUnderPendingCap({
 
 /**
  * One promoted thing per page at a time, pending or live. A second copy would
- * only buy a second slot of the same rotation, or hand the host a second fee for
- * the same decision.
+ * buy no second model card (a model shows once) and only another turn in the
+ * gallery's rotation, or hand the host a second fee for the same decision.
  */
 async function assertNotAlreadyPromoted({
   surface,
@@ -560,7 +560,8 @@ export async function actOnPromotion({
     throw throwBadRequestError(`promotion: that promotion is already ${placement.status}`);
 
   if (action === 'approve') {
-    // Accepting pays the host for a run, so its surface has to be serving. A decline only refunds.
+    // Accepting pays the host for a run, so its surface has to be serving. A decline starts no run: the
+    // buyer is refunded, less any decline fee the host set.
     if (!promotionSurfaceEnabled(features, placement.surface))
       throw throwAuthorizationError('promotion: this is not available yet');
     // The row is committed before its escrow is taken, so a host can see it while

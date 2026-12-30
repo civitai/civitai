@@ -18,7 +18,7 @@ export const isPromotionSurface = (surface: string): surface is PromotionSurface
 
 export type PromotionFeatures = { creatorPromotions?: boolean; sponsoredModelSlots?: boolean };
 
-/** Each surface opens on its own flag, so model slots can open while gallery posts stay with testers. */
+/** Each surface opens on its own flag. */
 export const promotionSurfaceEnabled = (features: PromotionFeatures, surface: PromotionSurface) =>
   !!(surface === 'modelPromotion' ? features.sponsoredModelSlots : features.creatorPromotions);
 

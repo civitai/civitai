@@ -26,14 +26,13 @@ import { domainSpendType } from '~/server/utils/buzz-helpers';
 import { assertPromotionsEnabled } from '~/server/utils/promotion-gate';
 import type { PromotionSurface } from '~/shared/utils/promotion';
 
-// On the procedure rather than in each resolver, so a procedure added here is
-// gated by construction.
 const promotionsEnabled = (surface?: PromotionSurface) =>
   middleware(({ ctx, next }) => {
     assertPromotionsEnabled(ctx, surface);
     return next();
   });
-// Open on either surface's flag; a procedure that knows its surface narrows it.
+// Open on either surface's flag. A procedure that knows its surface must narrow to it; `act` narrows in
+// the service, for an accept only.
 const promotionProcedure = protectedProcedure.use(promotionsEnabled());
 
 export const promotionRouter = router({

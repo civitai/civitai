@@ -332,7 +332,7 @@ export const placementNotifications = createNotificationProcessor({
     `,
   },
 
-  /** A sponsored slot request the page owner never sees expires at 48 hours and refunds. */
+  /** An unanswered sponsored slot request expires and refunds, so the page owner has to hear of it. */
   'model-promotion-pending': {
     displayName: 'Sponsored slot awaiting your review',
     category: NotificationCategory.Creator,
@@ -359,7 +359,8 @@ export const placementNotifications = createNotificationProcessor({
         WHERE p.surface = 'modelPromotion'
           AND p."targetType" = 'model'
           AND p.status = 'pending'
-          -- Set once the escrow is held, as for remixes above.
+          -- Stamped by holdPlacementEscrow just before it charges: null means the
+          -- escrow has not been attempted. Non-null does not prove it is held.
           AND p."expiresAt" IS NOT NULL
           AND p."createdAt" > '${lastSent}'
           AND NOT EXISTS (SELECT 1 FROM "UserNotificationSettings" WHERE "userId" = p."ownerId" AND type = 'model-promotion-pending')
