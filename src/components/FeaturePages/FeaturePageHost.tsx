@@ -150,6 +150,8 @@ export function FeaturePageFrame({
       src={src}
       title={title}
       sandbox={FEATURE_PAGE_SANDBOX}
+      // The launch video's fullscreen button; a cross-origin frame may not go fullscreen without it.
+      allow="fullscreen"
       referrerPolicy="no-referrer"
       // -mt-3 cancels the sub nav's mb-3 so the banner meets it.
       className="-mt-3 block w-full border-0"
