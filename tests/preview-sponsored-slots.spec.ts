@@ -25,6 +25,13 @@ const DECLINE_FEE = 10;
 
 const OUT_DIR = path.join('test-results', 'shots-13081');
 const COPY_WINDOW_MS = 5 * 60_000;
+/** One-time tips that would cover the page. Ids from src/components/Alerts/notice-registry.ts. */
+const SITE_TIPS = [
+  'nav-customize-notice',
+  'yellow-buzz-migration',
+  'remix-gallery-explainer',
+  'first-model-published',
+];
 
 type Ledger = {
   transactions: { amount: number; description?: string | null; date: string }[];
@@ -100,6 +107,14 @@ async function answerNotifications(page: Page, item: Record<string, unknown>) {
   });
 }
 
+/** Records the tips as read, as their own X does, and closes the nav tip if it still opens. */
+async function dismissTips(page: Page) {
+  for (const alertId of SITE_TIPS)
+    await trpcMutation(page.request, 'user.dismissAlert', { alertId });
+  const tip = page.getByRole('dialog').filter({ hasText: 'Make this nav yours' });
+  await page.addLocatorHandler(tip, () => tip.getByRole('button', { name: 'Dismiss' }).click());
+}
+
 async function requestSlot(page: Page, hostId: number, shots?: { menu: string; checkout: string }) {
   await openPage(page, `/models/${PROMOTED_MODEL_ID}`);
   await page.getByRole('button', { name: 'Model options' }).first().click();
@@ -140,10 +155,14 @@ test.describe('sponsored model slot walkthrough', () => {
     const buyer = await buyerContext.newPage();
     const owner = await ownerContext.newPage();
 
+    // A stuck step fails while there is still time to photograph it and read the ledger.
+    for (const page of [buyer, owner]) page.setDefaultTimeout(60_000);
+
     try {
       for (const page of [buyer, owner]) {
         await openPage(page, '/');
         await acceptTermsForThisDomain(page);
+        await dismissTips(page);
       }
 
       const lent = await trpcQuery<{ user?: { id: number } }>(buyer.request, 'model.getById', {
@@ -234,9 +253,13 @@ test.describe('sponsored model slot walkthrough', () => {
           { timeout: 60_000, intervals: [3_000] }
         )
         .toBe(true)
-        .finally(() => save('ledger-buyer-after-decline.json', ledger));
+        .finally(() => save('ledger-buyer-after-decline.json', ledger))
+        // Reported below without stopping, so the accept half is still photographed.
+        .catch(() => undefined);
       const refund = ledger.find((row) => /^Refund: your model/i.test(row.description ?? ''));
-      expect(Math.abs(refund?.amount ?? 0)).toBe(DAILY_PRICE - DECLINE_FEE);
+      expect
+        .soft(Math.abs(refund?.amount ?? 0), 'refund after the decline')
+        .toBe(DAILY_PRICE - DECLINE_FEE);
 
       await requestSlot(buyer, host.id);
       await openPage(owner, '/user/placements?type=promotion&tab=received');
