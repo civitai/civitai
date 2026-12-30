@@ -1,4 +1,5 @@
 import { sql } from 'kysely';
+import { normalizeLabel } from '@civitai/shared/moderation-label';
 import {
   parseThresholdOverrides,
   THRESHOLD_OVERRIDES_KEY,
@@ -9,9 +10,6 @@ import { usersByIds } from './users.service';
 
 const ACTIVITY = 'setLyricsThreshold';
 const HISTORY_LIMIT = 20;
-
-/** Labels are stored in the form the main app compares them in, so one label never has two entries. */
-const normalizeLabel = (label: string) => label.trim().toLowerCase();
 
 export type LyricsThreshold = { label: string; threshold: number };
 export type LyricsThresholdChange = {

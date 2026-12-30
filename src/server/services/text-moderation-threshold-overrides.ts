@@ -10,6 +10,7 @@ import {
   labelResultErrored,
   normalizeLabel,
   triggeredLabelDetails,
+  triggeredLabelKeys,
 } from '~/server/services/moderation-label-helpers';
 
 /** What the scanner decided, and the overrides that dropped a label from it. */
@@ -54,7 +55,7 @@ export function applyThresholdOverrides({
       min,
     ])
   );
-  // A failed label scores 0, which is under every override.
+  // Leave out failed labels: they score 0, so any override would drop them.
   const answered = { results: output.results.filter((r) => !labelResultErrored(r)) };
   const dropped: Record<string, number> = {};
   for (const label of output.triggeredLabels) {
@@ -68,8 +69,11 @@ export function applyThresholdOverrides({
 
   const { blocked, triggeredLabels } = output;
   const remaining = triggeredLabels.filter((label) => !(label in dropped));
+  // Read from both of the scanner's views: a label can be triggered in `results` alone.
+  const droppedKeys = new Set(Object.keys(dropped).map(normalizeLabel));
+  const stillTriggered = [...triggeredLabelKeys(output)].some((key) => !droppedKeys.has(key));
   return {
-    output: { ...output, blocked: blocked && remaining.length > 0, triggeredLabels: remaining },
+    output: { ...output, blocked: blocked && stillTriggered, triggeredLabels: remaining },
     scannerVerdict: { blocked, triggeredLabels, overrides: dropped },
   };
 }

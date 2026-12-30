@@ -34,6 +34,12 @@ describe('applyThresholdOverrides', () => {
     expect(output).toMatchObject({ blocked: true, triggeredLabels: ['Beta'] });
   });
 
+  it('stays blocked while a label is triggered only in the per-label results', () => {
+    const output = scan({ Alpha: 0.4, Beta: 0.1 });
+    output.results[1].triggered = true;
+    expect(judge(output).output).toMatchObject({ blocked: true, triggeredLabels: [] });
+  });
+
   it('matches a label whatever its casing', () => {
     expect(judge(scan({ ALPHA: 0.4 })).output.blocked).toBe(false);
   });
