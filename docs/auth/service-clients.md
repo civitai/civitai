@@ -51,6 +51,8 @@ The signals API is another: `signalsFetch` (`src/server/signals/signals-fetch.ts
 `SIGNALS_RESOURCE` when the resource and the service client are set, and no token otherwise.
 Make every request to `SIGNALS_ENDPOINT` with it. A url handed to another service to call back on, such as a
 workflow callback, is one signals signed for that user and signal type (`orchestrator.utils.ts`).
+Another app makes its signals requests with `signalsFetch(env)` and gets that url from `signedSignalUrl`, both
+in `@civitai/auth/service-token`.
 
 The token is cached in redis and shared by every pod: refreshed once it is 5 minutes old and never handed
 out past 10, a budget that assumes the hub's 15-minute lifetime. Only a minted token is cached; a failed
