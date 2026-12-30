@@ -148,7 +148,8 @@ if (!writable) {
  */
 function readRows(text) {
   // A write (INSERT, ALTER, …) answers with an empty body.
-  if (writable && text.trim() === '') return [];
+  const isRead = explain || /^\s*(SELECT|WITH|SHOW|DESC|DESCRIBE|EXISTS|EXPLAIN)\b/i.test(query);
+  if (writable && !isRead && text.trim() === '') return [];
 
   let answer;
   try {

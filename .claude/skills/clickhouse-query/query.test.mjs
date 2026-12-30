@@ -110,6 +110,7 @@ test('a connection that breaks after some rows is refused', async () => {
 
 test('an empty answer to a read is refused', async () => {
   assertRefused(await run((res) => res.end()), /cut off|incomplete/i);
+  assertRefused(await run((res) => res.end(), ['--writable', 'SELECT id FROM t']), /cut off|incomplete/i);
 });
 
 test('an empty answer to a write is fine', async () => {
