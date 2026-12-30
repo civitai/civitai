@@ -75,7 +75,7 @@ const writes = () =>
       (sql as TemplateStringsArray).join('?').includes('systemCategoryId')
     );
 
-const writeArgs = () => writes().map(([, ...args]) => args);
+const writeArgs = () => writes().map(([, tagId, articleId]) => [tagId, articleId]);
 
 let textHash: string;
 const redisStore = new Map<string, string>();
@@ -404,7 +404,7 @@ describe('handleTextCategoryCallback', () => {
     await callback();
     expect(writeArgs()).toEqual([[12, 5]]);
     const sql = (writes()[0][0] as TemplateStringsArray).join('?');
-    expect(sql).toMatch(/UPDATE "Article" SET "systemCategoryId" = \? WHERE id = \?/);
+    expect(sql).toMatch(/UPDATE "Article" SET "systemCategoryId" = \?\s+WHERE id = \?/);
     expect(sql).not.toContain('TagsOnArticle');
   });
 

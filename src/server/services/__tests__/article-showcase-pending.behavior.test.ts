@@ -40,7 +40,7 @@ beforeAll(async () => {
       title text, "publishedAt" timestamp, "nsfwLevel" int, "userNsfwLevel" int, "userId" int,
       "createdAt" timestamp DEFAULT now(), "updatedAt" timestamp DEFAULT now(), unlisted boolean,
       availability text, status "ArticleStatus", ingestion "ArticleIngestionStatus",
-      "isOfficial" boolean);
+      "isOfficial" boolean, "systemCategoryId" int);
     CREATE TABLE "Tag" (id int PRIMARY KEY, name text, "isCategory" boolean);
     CREATE TABLE "TagsOnArticle" ("articleId" int, "tagId" int);
     CREATE TABLE "Cosmetic" (id int PRIMARY KEY, data jsonb, type text, source text, name text,

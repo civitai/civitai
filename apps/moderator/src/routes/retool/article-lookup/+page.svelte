@@ -2,6 +2,7 @@
   import LookupSearch from '$lib/components/LookupSearch.svelte';
   import type { PageData } from './$types';
   import ArticleDetailPanel from './ArticleDetailPanel.svelte';
+  import CategoryPanel from './CategoryPanel.svelte';
   import MetricsPanel from './MetricsPanel.svelte';
 
   let { data }: { data: PageData } = $props();
@@ -21,5 +22,14 @@
 {:else if data.result}
   {@const result = data.result}
   <ArticleDetailPanel article={result.article} civitaiUrl={data.civitaiUrl} />
+  {#if data.category}
+    {#key result.article.id}
+      <CategoryPanel
+        articleId={result.article.id}
+        category={data.category}
+        canChange={!!data.grants['article.category.override']}
+      />
+    {/key}
+  {/if}
   <MetricsPanel metrics={result.metrics} />
 {/if}

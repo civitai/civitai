@@ -187,6 +187,7 @@ export const articleSelect = {
   ...articleDetailSelect,
   coverImage: coverSelect,
   bannerImage: coverSelect,
+  systemCategory: { select: { id: true, name: true } },
   stats: {
     select: {
       favoriteCountAllTime: true,

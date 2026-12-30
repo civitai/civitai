@@ -9,6 +9,7 @@ import type { EventViewer } from '~/server/events/event-access';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
 import { Prisma } from '@prisma/client';
+import { ARTICLE_CATEGORY_LOCK } from '@civitai/shared/article-category';
 import { csamHeldImageSql } from '@civitai/shared/csam-held';
 import { TRPCError } from '@trpc/server';
 import type { ManipulateType } from 'dayjs';
@@ -210,6 +211,7 @@ type ArticleRaw = {
       isCategory: boolean;
     };
   }[];
+  systemCategory: { id: number; name: string } | null;
   user: {
     id: number;
     username: string | null;
@@ -622,6 +624,10 @@ export const getArticles = async ({
             WHERE at."articleId" = a."id"
             AND "tagId" IS NOT NULL
         ) as "tags",
+        (
+          SELECT jsonb_build_object('id', sc.id, 'name', sc.name)
+          FROM "Tag" sc WHERE sc.id = a."systemCategoryId"
+        ) as "systemCategory",
         jsonb_build_object(
           'id', u."id",
           'username', u."username",
@@ -938,6 +944,7 @@ export const getArticleById = async ({
         // Page-only: kept out of the shared select so the webhook and search payloads are unchanged.
         bannerImage: { select: { ...imageSelect, minor: true } },
         moderatorNsfwLevel: true,
+        systemCategory: { select: { id: true, name: true } },
         scheduledAt: true,
         reactions: viewerReactionsSelect(userId),
       },
@@ -1713,8 +1720,20 @@ export const upsertArticle = async ({
       await lockAccessTokens(tx, id as number);
       const stored = await tx.article.findUnique({
         where: { id: id as number },
-        select: { title: true, content: true, metadata: true, ingestion: true },
+        select: {
+          title: true,
+          content: true,
+          metadata: true,
+          ingestion: true,
+          lockedProperties: true,
+        },
       });
+      // Only the moderator app sets or lifts the category lock: a form opened before then must not undo it.
+      if (data.lockedProperties) {
+        data.lockedProperties = data.lockedProperties.filter((p) => p !== ARTICLE_CATEGORY_LOCK);
+        if (stored?.lockedProperties?.includes(ARTICLE_CATEGORY_LOCK))
+          data.lockedProperties.push(ARTICLE_CATEGORY_LOCK);
+      }
       const storedMetadata = (stored?.metadata as ArticleMetadata | null) ?? prevMetadata;
       const textChanged =
         (data.title !== undefined && data.title !== stored?.title) ||

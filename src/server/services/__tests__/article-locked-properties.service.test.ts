@@ -154,6 +154,25 @@ describe('upsertArticle — moderator', () => {
     expect(data.userNsfwLevel).toBe(8);
     expect(data.lockedProperties).toEqual(['userNsfwLevel', 'nsfw']);
   });
+
+  // The lock is set in the moderator app; an edit form opened before that sends locks without it.
+  it('keeps a category lock the form does not know about', async () => {
+    mockStored({ lockedProperties: ['systemCategoryId'] });
+
+    await upsert({ userId: MODERATOR_ID, isModerator: true, lockedProperties: ['userNsfwLevel'] });
+
+    expect(updateData().lockedProperties).toEqual(['userNsfwLevel', 'systemCategoryId']);
+  });
+
+  it('does not bring back a category lock that was lifted since the form opened', async () => {
+    await upsert({
+      userId: MODERATOR_ID,
+      isModerator: true,
+      lockedProperties: ['userNsfwLevel', 'systemCategoryId'],
+    });
+
+    expect(updateData().lockedProperties).toEqual(['userNsfwLevel']);
+  });
 });
 
 describe('upsertArticle — status while unpublished for a violation', () => {
