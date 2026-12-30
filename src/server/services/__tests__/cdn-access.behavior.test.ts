@@ -259,6 +259,10 @@ beforeAll(async () => {
       details jsonb NOT NULL DEFAULT '{}',
       images jsonb NOT NULL DEFAULT '[]'
     );
+    -- In production a table that triggers on "CsamReport" keep in step.
+    CREATE VIEW "CsamReportListedImage" AS
+      SELECT r.id AS "reportId", x->>'id' AS "imageId", (x->>'id')::bigint AS "imageIdNum"
+      FROM "CsamReport" r CROSS JOIN LATERAL jsonb_array_elements(r.images) x;
     CREATE TABLE "Cosmetic" (id int PRIMARY KEY, "createdById" int, data jsonb);
     CREATE TABLE "CosmeticShopItem" (
       id int PRIMARY KEY,
@@ -4621,6 +4625,7 @@ describe('edge purge retry', () => {
   });
 });
 
+// The rule and its reasons: civitai/civitai#13110.
 describe('a block the owner could lift, on a banned account', () => {
   const awaitingVerification = async (id: number, over?: Parameters<typeof image>[1]) => {
     await image(id, over);
@@ -4637,6 +4642,9 @@ describe('a block the owner could lift, on a banned account', () => {
       (async (strings: TemplateStringsArray, ...values: unknown[]) =>
         (await sql(strings, ...values)).rows) as never
     );
+    dbMock.dbRead.$executeRaw.mockResolvedValue(0 as never);
+    dbMock.dbRead.$transaction.mockImplementation(((queries: Promise<unknown>[]) =>
+      Promise.all(queries)) as never);
   });
   afterEach(async () => {
     await sql`DELETE FROM "User"`;
@@ -4654,6 +4662,56 @@ describe('a block the owner could lift, on a banned account', () => {
     await setBanned(false);
     await syncCdnAccess();
     expect(callsFor(u(1))).toEqual(['deny', 'allow']);
+  });
+
+  it.each([
+    ['its owner is on an unsent report', () => unsentReport(OWNER)],
+    ['a sent report with a verified copy covers it', () => verifiedReport([1])],
+    [
+      'a report that names no user lists it',
+      () => sql`INSERT INTO "CsamReport" ("reportSentAt", images) VALUES (now(), '[{"id": 1}]')`,
+    ],
+    ['it is flagged for review', () => sql`UPDATE "Image" SET "needsReview" = 'csam' WHERE id = 1`],
+  ])('stays denied after an unban when %s', async (_, arrange) => {
+    await awaitingVerification(1);
+    await awaitingVerification(2, { userId: OTHER_OWNER });
+    await arrange();
+    for (const banned of [true, false]) {
+      await setBanned(banned);
+      await setBanned(banned, OTHER_OWNER);
+      await syncCdnAccess();
+      await reconcileCdnAccess();
+    }
+    expect(callsFor(u(1))).toEqual(['deny']);
+    // The same steps lift an image nothing keeps.
+    expect(callsFor(u(2))).toEqual(['deny', 'allow']);
+  });
+
+  it('a failed report lookup keeps the deny after an unban, and starts none', async () => {
+    await awaitingVerification(1);
+    await setBanned(true);
+    await syncCdnAccess();
+    await awaitingVerification(2, { userId: OTHER_OWNER });
+    await setBanned(false);
+    await pg.db.exec(`ALTER VIEW "CsamReportListedImage" RENAME TO "ListedAway"`);
+    try {
+      await syncCdnAccess();
+    } finally {
+      await pg.db.exec(`ALTER VIEW "ListedAway" RENAME TO "CsamReportListedImage"`);
+    }
+    expect(callsFor(u(1))).toEqual(['deny']);
+    expect(callsFor(u(2))).toEqual([]);
+    expect(errorLogs('cdn-access-deny-kept-lookup')).toHaveLength(1);
+
+    await reconcileCdnAccess();
+    expect(callsFor(u(1))).toEqual(['deny', 'allow']);
+  });
+
+  it('a report alone does not start a deny', async () => {
+    await awaitingVerification(1);
+    await unsentReport(OWNER);
+    await syncCdnAccess();
+    expect(callsFor(u(1))).toEqual([]);
   });
 
   it('is denied when the block lands after the ban', async () => {

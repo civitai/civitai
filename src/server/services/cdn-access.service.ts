@@ -2,7 +2,11 @@ import { POST_PENDING_DELETE_REASON } from '@civitai/db-queries/content-deletion
 import { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { env } from '~/env/server';
-import { isHardBlockedImage, OWNER_MEDIA_EXEMPT_BLOCKS } from '~/shared/utils/image-blocked';
+import {
+  isHardBlockedImage,
+  isOwnerExemptBlock,
+  OWNER_MEDIA_EXEMPT_BLOCKS,
+} from '~/shared/utils/image-blocked';
 import type { UnpublishReason } from '~/server/common/moderation-helpers';
 import { MODERATOR_TAKEDOWN_ACTIVITIES } from '~/server/common/moderator-takedown-activities';
 import { scanKeepsRowSql } from '~/server/common/image-visibility';
@@ -97,6 +101,8 @@ export type ImageAccessFacts = {
   /** `scanKeepsRowSql` holds for the row. */
   keptRow: boolean;
   ownerBanned: boolean;
+  /** An owner-exempt block on a reported or flagged image: a deny on its url outlives an unban. */
+  keepsDeny: boolean;
   post: PostAccessFacts | null;
 };
 
@@ -539,7 +545,6 @@ export async function recordShopTakedownArtwork(shopItemId: number): Promise<Sho
   return result;
 }
 
-/** Every image row and takedown on these urls, with what `desiredUrlAccess` needs. Reads the primary. */
 const ownerBannedSql = Prisma.sql`EXISTS (
   SELECT 1 FROM "User" ob WHERE ob.id = i."userId" AND ob."bannedAt" IS NOT NULL
 )`;
@@ -564,7 +569,9 @@ export async function queueOwnerBanAccess(userId: number) {
  * sync. Changes nothing. A deny set on the image server directly has no row here, so it counts too.
  */
 export async function countMissingAccessRows() {
-  const [row] = await dbRead.$queryRaw<{ blocked: number; ownerBanned: number; owners: number }[]>`
+  const [, [row]] = await dbRead.$transaction([
+    dbRead.$executeRaw`SET LOCAL statement_timeout = '60s'`,
+    dbRead.$queryRaw<{ blocked: number; ownerBanned: number; owners: number }[]>`
     SELECT
       count(*) FILTER (WHERE NOT m.exempt)::int AS "blocked",
       count(*) FILTER (WHERE m.exempt)::int AS "ownerBanned",
@@ -581,10 +588,41 @@ export async function countMissingAccessRows() {
             AND q."entityType" = ${EntityType.Image}::"EntityType" AND q."entityId" = i.id
         )
     ) m
-  `;
+  `,
+  ]);
   return row;
 }
 
+/**
+ * Of these owner-exempt blocks, the images flagged for review, listed on a report or whose owner is
+ * named on one, sent and covered or not. A failed lookup keeps them all: that only leaves a deny in place.
+ */
+async function denyKept(images: { id: number; userId: number; csamReview: boolean }[]) {
+  if (!images.length) return new Set<number>();
+  try {
+    const rows = await dbWrite.$queryRaw<{ id: number }[]>`
+      SELECT x.id
+      FROM unnest(${images.map((x) => x.id)}::int[], ${images.map((x) => x.userId)}::int[])
+        AS x(id, "userId")
+      WHERE ${Prisma.raw(ownerReportedText('x."userId"'))}
+        OR EXISTS (SELECT 1 FROM "CsamReportListedImage" li WHERE li."imageIdNum" = x.id)
+    `;
+    return new Set([
+      ...rows.map((r) => r.id),
+      ...images.filter((x) => x.csamReview).map((x) => x.id),
+    ]);
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'cdn-access-deny-kept-lookup',
+      message: 'report lookup failed; keeping every deny in place',
+      error: safeError(error),
+    });
+    return new Set(images.map((x) => x.id));
+  }
+}
+
+/** Every image row and takedown on these urls, with what `desiredUrlAccess` needs. Reads the primary. */
 async function loadFacts(urls: string[]) {
   const byUrl = new Map<string, UrlAccessFacts>();
   if (!urls.length) return byUrl;
@@ -632,7 +670,7 @@ async function loadFacts(urls: string[]) {
       SELECT url, "userId" FROM "ImageCdnShopTakedown" WHERE url = ANY(${urls})
     `,
   ]);
-  const [holds, coverage, sqlHeld] = await Promise.all([
+  const [holds, coverage, sqlHeld, keepsDeny] = await Promise.all([
     ownerHolds([
       ...rows.map((r) => r.userId),
       ...[...deleteRows, ...shopRows].flatMap((r) => (r.userId === null ? [] : [r.userId])),
@@ -644,6 +682,7 @@ async function loadFacts(urls: string[]) {
       ),
     ]),
     heldUrls(urls),
+    denyKept(rows.filter((r) => r.ingestion === 'Blocked' && isOwnerExemptBlock(r.blockedFor))),
   ]);
   const { covered } = coverage;
   const entry = (url: string) => {
@@ -660,6 +699,7 @@ async function loadFacts(urls: string[]) {
       lastTakedownActivityAt: row.lastTakedownActivityAt,
       keptRow: row.keptRow,
       ownerBanned: row.ownerBanned,
+      keepsDeny: keepsDeny.has(row.id),
       held:
         row.csamReview ||
         holds.held(row.userId) ||
@@ -853,9 +893,10 @@ function callFor(
 ) {
   if (!cdnImageKey(url)) return null;
   if (!facts || (!facts.images.length && !facts.deletes.length)) return null;
-  return plannedCall(desiredUrlAccess(facts), current?.state, {
+  const call = plannedCall(desiredUrlAccess(facts), current?.state, {
     takedown: facts.deletes.length > 0 || deferred,
   });
+  return call === 'allow' && facts.images.some((x) => x.keepsDeny) ? null : call;
 }
 
 async function applyCall(url: string, call: CdnCall, gate: RetractionGate, claim: UrlClaim) {
