@@ -74,12 +74,18 @@ describe('Creator Studio notified count', () => {
       perModel[modelId] = (await pg.query(query as string)).rows.length;
     }
 
-    const { sql, parameters } = notifiedCountsSql(ME).compile(db);
+    const { sql, parameters } = notifiedCountsSql(ME, [10, 11, 12, 20]).compile(db);
     const counted = await pg.query<{ modelId: number; notified: number }>(sql, [...parameters]);
     expect(
       Object.fromEntries(counted.rows.map((r) => [Number(r.modelId), Number(r.notified)]))
     ).toEqual(perModel);
     // The figures themselves, so both sides going empty together cannot pass.
     expect(perModel).toEqual({ 10: 4, 11: 3 });
+  });
+
+  it('counts only the models asked for', async () => {
+    const { sql, parameters } = notifiedCountsSql(ME, [10]).compile(db);
+    const { rows } = await pg.query<{ modelId: number; notified: number }>(sql, [...parameters]);
+    expect(rows.map((r) => [r.modelId, Number(r.notified)])).toEqual([[10, 4]]);
   });
 });

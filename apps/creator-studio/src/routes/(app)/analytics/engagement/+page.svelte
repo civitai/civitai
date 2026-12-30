@@ -34,15 +34,8 @@
   const rows = $derived(data.engagement ?? []);
   const needAttention = $derived(rows.filter((m) => m.comments > 0 || m.downvotes > 0).length);
   const hotRank = (modelId: number): number | null => data.hotRanks?.ranks[modelId] ?? null;
-  const notified = (modelId: number): number | null => data.notified?.[modelId] ?? null;
   const sortValue = (m: NonNullable<PageData['engagement']>[number], key: string): number =>
-    key === 'comments'
-      ? m.comments
-      : key === 'upvotes'
-        ? m.upvotes
-        : key === 'notified'
-          ? (notified(m.modelId) ?? -1)
-          : m.downvotes;
+    key === 'comments' ? m.comments : key === 'upvotes' ? m.upvotes : m.downvotes;
   const sorted = $derived.by(() => {
     const list = [...rows];
     const dir = sortDir === 'desc' ? -1 : 1;
@@ -59,6 +52,33 @@
   const totalPages = $derived(Math.max(1, Math.ceil(sorted.length / perPage)));
   const curPage = $derived(Math.min(pageNum, totalPages));
   const pageRows = $derived(sorted.slice((curPage - 1) * perPage, curPage * perPage));
+
+  // Counted for the visible models only, after the page has rendered: for a creator with many models the
+  // whole list takes too long to count. So this column can't be sorted.
+  const pageIds = $derived(
+    pageRows
+      .map((m) => m.modelId)
+      .sort((a, b) => a - b)
+      .join(',')
+  );
+  let notified = $state.raw<{ ids: string; counts: Record<number, number> | null } | null>(null);
+  $effect(() => {
+    const ids = pageIds;
+    if (!ids) return;
+    const request = new AbortController();
+    fetch(`/analytics/engagement/notified?ids=${ids}`, { signal: request.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+      .then((counts) => {
+        if (!request.signal.aborted) notified = { ids, counts };
+      });
+    return () => request.abort();
+  });
+  const notifiedLoading = $derived(notified?.ids !== pageIds);
+  const notifiedNote = $derived(
+    !notifiedLoading && !notified?.counts ? ' · Notified unavailable right now' : ''
+  );
+
   // No snapshot day complete yet (the job is new or off): no column, rather than a column of "—" that
   // reads as "none of your models rank". A failed read still shows it, marked unavailable.
   const showHotRank = $derived(data.hotRanks === null || data.hotRanks.day !== null);
@@ -70,16 +90,7 @@
         : ''
   );
 
-  const SERIES_COLORS = [
-    '#4dabf7',
-    '#f783ac',
-    '#ffa94d',
-    '#69db7c',
-    '#a78bfa',
-    '#63e6be',
-    '#ff8787',
-    '#ffd43b',
-  ];
+  const SERIES_COLORS = ['#4dabf7', '#f783ac', '#ffa94d', '#69db7c', '#a78bfa', '#63e6be', '#ff8787', '#ffd43b'];
   const history = $derived(data.hotRanks?.history ?? {});
   const historyDays = $derived(data.hotRanks?.days ?? []);
   const nameById = $derived(new Map(rows.map((m) => [m.modelId, m.name ?? `Model ${m.modelId}`])));
@@ -112,11 +123,7 @@
     maintainAspectRatio: false,
     interaction: { mode: 'index' as const, intersect: false },
     plugins: {
-      legend: {
-        display: true,
-        position: 'bottom' as const,
-        labels: { boxWidth: 12, font: { size: 11 } },
-      },
+      legend: { display: true, position: 'bottom' as const, labels: { boxWidth: 12, font: { size: 11 } } },
       tooltip: {
         callbacks: {
           label: (ctx: { dataset: { label?: string }; parsed: { y: number | null } }) =>
@@ -127,10 +134,7 @@
     scales: {
       x: { ticks: { maxTicksLimit: 10, autoSkip: true } },
       // Rank 1 is the best, so it sits at the top.
-      y: {
-        reverse: true,
-        ticks: { precision: 0, callback: (v: number | string) => `#${Number(v).toLocaleString()}` },
-      },
+      y: { reverse: true, ticks: { precision: 0, callback: (v: number | string) => `#${Number(v).toLocaleString()}` } },
     },
   };
 </script>
@@ -177,10 +181,7 @@
   <div class="cs-panel p-4">
     <p class="mb-3 text-sm font-medium text-white">
       Engagement by model
-      <span class="text-xs text-dark-2"
-        >· all-time{hotRankNote}{data.notified ? '' : ' · Notified unavailable right now'} · click a column
-        to sort</span
-      >
+      <span class="text-xs text-dark-3">· all-time{hotRankNote}{notifiedNote} · click a column to sort</span>
     </p>
 
     {#snippet sortHead(key: string, label: string, hint: string | undefined = undefined)}
@@ -223,11 +224,6 @@
           {@render sortHead('comments', 'Comments')}
           {@render sortHead('upvotes', 'Upvotes')}
           {@render sortHead('downvotes', 'Downvotes')}
-          {@render sortHead(
-            'notified',
-            'Notified',
-            'People who would be notified if you published a new version now: your followers plus anyone with the bell on for this model, minus people who muted it, turned these notifications off, or are blocked. Updated hourly.'
-          )}
           {#if showHotRank}
             {@render sortHead(
               'hotRank',
@@ -235,11 +231,16 @@
               'Position in the Hot feed, among every model it can show, before browsing-level filters. Updated nightly.'
             )}
           {/if}
+          <Table.Head
+            class="text-right text-dark-2"
+            title="People who would be notified if you published a new version now: your followers plus anyone with the bell on for this model, minus people who muted it, turned these notifications off, or are blocked. Updated hourly."
+          >
+            Notified
+          </Table.Head>
         </Table.Row>
       </Table.Header>
       <Table.Body>
         {#each pageRows as m (m.modelId)}
-          {@const count = notified(m.modelId)}
           <Table.Row>
             <Table.Cell>
               <a
@@ -268,15 +269,16 @@
             >
               {m.downvotes ? num(m.downvotes) : '—'}
             </Table.Cell>
-            <Table.Cell class="text-right tabular-nums {count ? 'text-white' : 'text-dark-4'}">
-              {count === null ? '—' : num(count)}
-            </Table.Cell>
             {#if showHotRank}
               {@const rank = hotRank(m.modelId)}
               <Table.Cell class="text-right tabular-nums {rank ? 'text-white' : 'text-dark-4'}">
                 {rank ? `#${num(rank)}` : '—'}
               </Table.Cell>
             {/if}
+            {@const count = notifiedLoading ? undefined : notified?.counts?.[m.modelId]}
+            <Table.Cell class="text-right tabular-nums {count ? 'text-white' : 'text-dark-2'}">
+              {notifiedLoading ? '…' : count === undefined ? '—' : num(count)}
+            </Table.Cell>
           </Table.Row>
         {/each}
       </Table.Body>
