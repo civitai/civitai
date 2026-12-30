@@ -12,7 +12,12 @@ import { usersByIds } from './users.service';
 const ACTIVITY = 'setLyricsThreshold';
 const HISTORY_LIMIT = 20;
 
-export type LyricsThreshold = { label: string; threshold: number };
+export type LyricsThreshold = {
+  label: string;
+  threshold: number;
+  /** The label may not be raised, so the main app ignores the value. */
+  ignored: boolean;
+};
 export type LyricsThresholdChange = {
   id: number;
   at: Date;
@@ -36,7 +41,11 @@ export async function getLyricsThresholds(): Promise<{
   const overrides = parseThresholdOverrides(row?.value ?? {});
   return {
     thresholds: Object.entries(overrides?.TrackLyrics ?? {})
-      .map(([label, threshold]) => ({ label: normalizeLabel(label), threshold }))
+      .map(([label, threshold]) => ({
+        label: normalizeLabel(label),
+        threshold,
+        ignored: !canRaiseThreshold(label),
+      }))
       .sort((a, b) => a.label.localeCompare(b.label)),
     malformed: !overrides,
   };

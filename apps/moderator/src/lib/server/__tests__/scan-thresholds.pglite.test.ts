@@ -71,7 +71,7 @@ describe('setLyricsThreshold', () => {
 
     expect(parseThresholdOverrides(await stored())).toEqual({ TrackLyrics: { celebrity: 0.9 } });
     expect(await getLyricsThresholds()).toEqual({
-      thresholds: [{ label: 'celebrity', threshold: 0.9 }],
+      thresholds: [{ label: 'celebrity', threshold: 0.9, ignored: false }],
       malformed: false,
     });
     expect(await getLyricsThresholdHistory()).toMatchObject([
@@ -110,7 +110,7 @@ describe('setLyricsThreshold', () => {
     expect(await getLyricsThresholds()).toEqual({ thresholds: [], malformed: true });
     await set('Explicit', 0.6);
     expect(await getLyricsThresholds()).toEqual({
-      thresholds: [{ label: 'explicit', threshold: 0.6 }],
+      thresholds: [{ label: 'explicit', threshold: 0.6, ignored: false }],
       malformed: false,
     });
   });
@@ -127,6 +127,9 @@ describe('a label that may not be raised', () => {
     await pg.exec(
       `INSERT INTO "KeyValue" VALUES ('text-moderation:threshold-overrides', '{"TrackLyrics":{"unlisted":0.9}}')`
     );
+    expect((await getLyricsThresholds()).thresholds).toEqual([
+      { label: 'unlisted', threshold: 0.9, ignored: true },
+    ]);
     expect(await set('Unlisted', null)).toEqual({ changed: true });
     expect(await stored()).toEqual({ TrackLyrics: {} });
   });
