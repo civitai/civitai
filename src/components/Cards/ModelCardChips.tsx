@@ -38,12 +38,8 @@ function ModFlagBadge({ labels }: { labels: string[] }) {
 const accessChipStyles = { label: { display: 'flex', alignItems: 'center', gap: 4 } } as const;
 
 /**
- * A link, not a labelled `div`: the card header is `pointer-events: none` so its chips fall through
- * to the image link, and making this one hit-testable — which it must be, or the tooltip's trigger
- * is never reached — took that away. An anchor gives the click back.
- *
- * `pointer-events-auto` is load-bearing: the header is `pointer-events: none` and the `.chip` this
- * card uses never turns it back on, so without it the chip takes neither the hover nor the click.
+ * The card header is `pointer-events: none`, so clicks on its chips fall through to the image link.
+ * This chip needs `pointer-events-auto` for its tooltip, which stops that, so it is a link itself.
  *
  * The name comes from ARIA because the content is an abstract glyph, and a merged discount has to
  * ride in the name too: `aria-label` overrides the subtree, so the drawn "20% off" reaches no
