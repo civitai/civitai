@@ -6,16 +6,15 @@ import {
   spokeFollowResponse,
   spokeForbiddenResponse,
   spokeReauthResponse,
-  spokeSwitchAccountUrl,
   spokeUnavailableResponse,
   withSetCookies,
   type SessionUser,
 } from '@civitai/auth';
 import { guard, isRevoked } from '$lib/server/auth';
 import { isQuantStudioAllowed } from '$lib/server/flipt';
-import { notAvailablePage } from '$lib/server/not-available-page';
+import { mainAppOrigin } from '$lib/server/main-app';
 
-// Local UI preview without an auth hub: on by default in `vite dev`, off with QUANT_STUDIO_DEV_LOGIN=0.
+// Local `/api` calls without an auth hub: on by default in `vite dev`, off with QUANT_STUDIO_DEV_LOGIN=0.
 // `dev` is false in the built server, so this is dead code in production.
 const DEV_LOGIN = dev && process.env.QUANT_STUDIO_DEV_LOGIN !== '0';
 const DEV_USER = { id: 0, username: 'dev-preview', isModerator: true } as unknown as SessionUser;
@@ -37,6 +36,9 @@ const FORBIDDEN_REDIRECT = 'https://civitai.com';
 
 export const handle: Handle = async ({ event, resolve }) => {
   if (PUBLIC_PATHS.has(event.url.pathname)) return resolve(event);
+  // The pages are closed: quants are made on civitai.com's model page, which calls /api here.
+  if (!event.url.pathname.startsWith('/api/'))
+    return new Response(null, { status: 302, headers: { location: mainAppOrigin() } });
 
   if (DEV_LOGIN) {
     event.locals.user = DEV_USER;
@@ -74,13 +76,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 
   if (!(await isQuantStudioAllowed(result.user))) {
     return withSetCookies(
-      event.url.pathname.startsWith('/api/')
-        ? Response.json({ message: "Quant Studio isn't available yet." }, { status: 403 })
-        : notAvailablePage({
-            username: result.user.username ?? undefined,
-            // The helper needs an absolute URL; href is origin + pathname + search.
-            switchUrl: spokeSwitchAccountUrl(event.url.href),
-          }),
+      Response.json({ message: "Quant Studio isn't available yet." }, { status: 403 }),
       result.setCookies
     );
   }

@@ -113,7 +113,7 @@ describe('POST /api/quants/[id]/download', () => {
     serve({ model: ready });
     await expect(download()).resolves.toEqual({
       status: 200,
-      body: { url: 'https://files.test/q.safetensors' },
+      body: { url: 'https://files.test/q.safetensors', baseModel: 'SDXL 1.0' },
     });
   });
 

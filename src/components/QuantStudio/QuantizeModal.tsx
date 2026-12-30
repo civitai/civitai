@@ -1,4 +1,4 @@
-import { Group, Modal, Radio, Skeleton, Stack, Text, UnstyledButton } from '@mantine/core';
+import { Anchor, Group, Modal, Radio, Skeleton, Stack, Text, UnstyledButton } from '@mantine/core';
 import clsx from 'clsx';
 import { useState } from 'react';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
@@ -12,11 +12,19 @@ import {
   useStartQuants,
   WINDOW_FORMATS,
 } from '~/components/QuantStudio/my-quants';
+import { hasUseLimits, quantLicense } from '~/components/QuantStudio/quant-license';
 import { quantFormatLabel } from '~/shared/constants/quant-studio.constants';
 import { Currency } from '~/shared/utils/prisma/enums';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 
-export default function QuantizeModal({ versionId }: { versionId: number }) {
+export default function QuantizeModal({
+  versionId,
+  baseModel,
+}: {
+  versionId: number;
+  baseModel: string;
+}) {
+  const license = quantLicense(baseModel);
   const dialog = useDialogContext();
   const quotes = useQuantQuotes(versionId);
   const start = useStartQuants(versionId);
@@ -117,6 +125,21 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
             </UnstyledButton>
           );
         })}
+        {license && hasUseLimits(baseModel) && (
+          <Text size="xs" c="dimmed" mt="xs">
+            By converting, you accept{' '}
+            <Anchor
+              href={license.url}
+              target="_blank"
+              rel="nofollow noreferrer"
+              td="underline"
+              inherit
+            >
+              this model&apos;s license
+            </Anchor>{' '}
+            and its use limits.
+          </Text>
+        )}
         <BuzzTransactionButton
           mt="xs"
           buzzAmount={chosen?.quote.data ?? 0}

@@ -168,7 +168,7 @@ var actionArms = map[string]actionArm{
 		str("tag").trimmed().maxLength(64).null(),
 		num("tagId").null(),
 		enum("action", lit("select", "clear")))),
-	"Announcement_Click": requiredDetails(strip(positiveInt("announcementId"), positiveInt("creatorId"))),
+	"Announcement_Click": requiredDetails(strip(positiveInt("announcementId"), positiveInt("creatorId"), str("link").maxLength(500).opt(), str("linkText").maxLength(40).opt())),
 	"AppsBuild_Action": requiredDetails(strip(
 		enum("action", lit("view", "request_access", "agent_prompt_copy", "create_entry")),
 		enum("state", lit("pitch", "first-app", "workbench")))),

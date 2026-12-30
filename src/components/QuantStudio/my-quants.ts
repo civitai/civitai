@@ -1,6 +1,7 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { create } from 'zustand';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { onWorkflowSignal } from '~/components/Orchestrator/workflowHooks';
 import { registerSignalGroup } from '~/components/Signals/signals-registry.store';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -78,7 +79,9 @@ export function useMyQuants() {
     queryKey: MY_QUANTS_KEY,
     queryFn: () => studio<MyQuant[]>('quants'),
     enabled,
-    staleTime: 30_000,
+    staleTime: 5 * 60_000,
+    // Mounted in the header on every page: retries would multiply the load of an outage.
+    retry: false,
     refetchInterval: (query) =>
       query.state.data?.some((q) => q.state === 'running') ? RUNNING_REFETCH_MS : false,
   });
@@ -179,9 +182,12 @@ export function useStartQuants(versionId: number) {
 }
 
 export async function downloadQuant(workflowId: string) {
-  const { url } = await studio<{ url: string }>(
+  const { url, baseModel } = await studio<{ url: string; baseModel?: string | null }>(
     `quants/${encodeURIComponent(workflowId)}/download`,
     { method: 'POST', body: {} }
   );
   window.location.assign(url);
+  openDialog(() => import('~/components/QuantStudio/QuantLicenseModal'), {
+    baseModel: baseModel ?? null,
+  });
 }

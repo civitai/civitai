@@ -1392,6 +1392,10 @@ function trackBatchFixtures(): Fixture[] {
       type: 'Announcement_Click',
       details: { creatorId: 2, announcementId: 9007199254740991 },
     }),
+    one('action-announcement-click-link', {
+      type: 'Announcement_Click',
+      details: { linkText: 'Go', link: '/models/1', announcementId: 1, creatorId: 2 },
+    }),
     one('action-apps-build', {
       type: 'AppsBuild_Action',
       details: { state: 'pitch', action: 'agent_prompt_copy' },

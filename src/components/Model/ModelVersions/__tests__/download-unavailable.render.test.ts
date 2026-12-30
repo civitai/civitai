@@ -2,7 +2,9 @@ import { createElement } from 'react';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MantineProvider } from '@mantine/core';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
+import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import type * as FeatureFlagsProvider from '~/providers/FeatureFlagsProvider';
 import type * as MantineOverlays from '~/components/MantineOverlays';
 
@@ -49,18 +51,21 @@ const secondFile = {
 type Props = Parameters<typeof DownloadVariantDropdown>[0];
 
 function render(props: Partial<Props>) {
+  const dropdown = createElement(DownloadVariantDropdown, {
+    files: [file],
+    versionId: 7,
+    modelType: 'Checkpoint',
+    baseModel: 'SDXL 1.0',
+    canQuantize: false,
+    canDownload: false,
+    onPurchase: () => undefined,
+    ...props,
+  } as Props);
   return renderToStaticMarkup(
     createElement(
-      MantineProvider,
-      null,
-      createElement(DownloadVariantDropdown, {
-        files: [file],
-        versionId: 7,
-        modelType: 'Checkpoint',
-        canDownload: false,
-        onPurchase: () => undefined,
-        ...props,
-      } as Props)
+      QueryClientProvider,
+      { client: new QueryClient() },
+      createElement(SignedOutSessionProvider, null, createElement(MantineProvider, null, dropdown))
     )
   );
 }
