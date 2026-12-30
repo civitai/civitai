@@ -259,7 +259,7 @@ beforeAll(async () => {
       details jsonb NOT NULL DEFAULT '{}',
       images jsonb NOT NULL DEFAULT '[]'
     );
-    -- In production a table that triggers on "CsamReport" keep in step.
+    -- A view here; in production a table that a trigger keeps in step with "CsamReport".
     CREATE VIEW "CsamReportListedImage" AS
       SELECT r.id AS "reportId", x->>'id' AS "imageId", (x->>'id')::bigint AS "imageIdNum"
       FROM "CsamReport" r CROSS JOIN LATERAL jsonb_array_elements(r.images) x;
