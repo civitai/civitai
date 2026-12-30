@@ -17,12 +17,13 @@ import { resolve } from 'node:path';
  * measured at 39 route chunks the feed does not already have, 585,542 bytes, evaluated on the feed's
  * main thread once per session. Only reading the source catches either.
  */
-const modelCard = () => readFileSync(resolve(__dirname, '..', 'ModelCard.tsx'), 'utf-8');
+const read = (file: string) => readFileSync(resolve(__dirname, '..', file), 'utf-8');
+const chips = () => read('ModelCardChips.tsx');
 
 /** The chip's `<Badge …>` opening tag, so assertions are free of prop ORDER. */
 function badgeTag(source: string) {
   const chipAt = source.indexOf('function AccessChip');
-  expect(chipAt, 'AccessChip is gone from ModelCard.tsx').toBeGreaterThan(-1);
+  expect(chipAt, 'AccessChip is gone from ModelCardChips.tsx').toBeGreaterThan(-1);
 
   const open = source.indexOf('<Badge', chipAt);
   expect(open, 'AccessChip no longer renders a Badge').toBeGreaterThan(-1);
@@ -38,7 +39,7 @@ function badgeTag(source: string) {
 
 describe('the access chip stays hit-testable', () => {
   test('the chip carries pointer-events-auto on the badge itself', () => {
-    const tag = badgeTag(modelCard());
+    const tag = badgeTag(chips());
 
     // Scoped to the one tag, not to a prefix of the component: a prefix window is prop-ORDER
     // dependent, so reordering two attributes reddens it while the class sits three lines below —
@@ -51,16 +52,15 @@ describe('the access chip stays hit-testable', () => {
   });
 
   test('the chip links through NextLink, which is the wrapper that disables prefetch', () => {
-    const source = modelCard();
-
     // `next/link` prefetches on viewport entry in the pages router. `~/components/NextLink` exists
     // to turn that off and is what the card's own link uses; a raw import here pulled the
     // model-detail route graph on every feed session. Nothing rendered can observe the difference —
     // both spellings produce an `<a>` with the same href.
-    expect(badgeTag(source)).toContain('component={NextLink}');
-    expect(source, 'a raw `next/link` import is back, and it prefetches').not.toContain(
-      "from 'next/link'"
-    );
+    expect(badgeTag(chips())).toContain('component={NextLink}');
+    expect(
+      chips() + read('ModelCard.tsx'),
+      'a raw `next/link` import is back, and it prefetches'
+    ).not.toContain("from 'next/link'");
   });
 
   test('the `.chip` the card actually uses still does not re-enable pointer events', () => {

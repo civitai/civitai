@@ -61,7 +61,7 @@ type Deps struct {
 // The hand-backs. Each is a shape this port does not answer; Node answers it.
 var (
 	// errSurface is a surface other than sticker: storyline (Node refuses it), the promotion surfaces
-	// (gated per viewer by creatorPromotions), and remixGallery (no client asks this route for it).
+	// (gated per viewer by creatorPromotions or sponsoredModelSlots), and remixGallery (no client asks this route for it).
 	errSurface = fallback.New("placement-space-surface")
 	// errTarget is a model target: no sticker is placed on a model, and Node refuses it.
 	errTarget = fallback.New("placement-space-target")

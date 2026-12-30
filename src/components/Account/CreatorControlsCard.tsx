@@ -51,6 +51,7 @@ export function CreatorControlsCard({
     !flags.stickerPlacement &&
     !flags.remixGallery &&
     !flags.creatorPromotions &&
+    !flags.sponsoredModelSlots &&
     !flags.creatorJourney
   )
     return <>{stickerFooter}</>;

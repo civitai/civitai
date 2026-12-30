@@ -170,9 +170,9 @@ func ServeAssociated(ctx context.Context, d *AssocDeps, req AssocRequest) (*Asso
 	if err != nil {
 		return nil, err
 	}
-	// getSponsoredModel takes the second slot with a paid run (chosen at random between overlapping
-	// runs): not ported. With the flag known off for this viewer there is none; otherwise any approved
-	// run on the source model within the longest run length falls back, live or not.
+	// Paid cards (getSponsoredModels) are not ported, so a page that may have one falls back: any approved
+	// run within the longest run length, live or not. Node shows them by sponsored-model-slots, but this
+	// reads the creator-promotions mirror: a viewer it knows is off is served without paid cards.
 	if in.Type == AssociationSuggested {
 		var fv *feed.Viewer
 		if viewer != nil {
