@@ -32,6 +32,7 @@ import {
   type SearchUploadVerdict,
 } from '~/server/services/search-upload-gate';
 import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
+import { rateLimitMetaFor, throwRateLimited } from '~/server/utils/rate-limit-error';
 import type { SessionUser } from '~/types/session';
 
 /** The only thing a refused upload's owner is told. */
@@ -240,7 +241,7 @@ async function releaseHold(key: RedisKeyTemplateCache, token: string) {
 export async function withSearchUploadSearch<T>(userId: number, run: () => Promise<T>) {
   const token = randomUUID();
   if (!(await takeHold(searchingKey(userId), token, SEARCHING_HOLD_SECONDS)))
-    throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'A search is already running.' });
+    throwRateLimited(rateLimitMetaFor(SEARCHING_HOLD_SECONDS), 'A search is already running.');
   try {
     return await run();
   } finally {
@@ -295,7 +296,7 @@ export async function prepareSearchUpload({
   // Taken atomically before the slot and the scan, so two uploads at once cannot both pass.
   const pendingSeconds = Math.ceil(SEARCH_UPLOAD_SCAN_TIMEOUT_MS / 1000);
   if (!(await takeHold(pendingKey(userId), uploadId, pendingSeconds)))
-    throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: SEARCH_UPLOAD_BUSY_MESSAGE });
+    throwRateLimited(rateLimitMetaFor(pendingSeconds), SEARCH_UPLOAD_BUSY_MESSAGE);
 
   let workflowId: string | undefined;
   try {
