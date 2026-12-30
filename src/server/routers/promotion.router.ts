@@ -38,8 +38,8 @@ const promotionProcedure = protectedProcedure.use(promotionsEnabled());
 
 export const promotionRouter = router({
   createGalleryPromotion: guardedProcedure
-    .use(promotionsEnabled('galleryPromotion'))
     .use(refuseImpersonatedMoney)
+    .use(promotionsEnabled('galleryPromotion'))
     .input(createGalleryPromotionSchema)
     .mutation(({ input, ctx }) =>
       // `...input` first, so no client value can survive the session's id.
@@ -51,8 +51,8 @@ export const promotionRouter = router({
     ),
 
   createModelPromotion: guardedProcedure
-    .use(promotionsEnabled('modelPromotion'))
     .use(refuseImpersonatedMoney)
+    .use(promotionsEnabled('modelPromotion'))
     .input(createModelPromotionSchema)
     .mutation(({ input, ctx }) =>
       createModelPromotion({
