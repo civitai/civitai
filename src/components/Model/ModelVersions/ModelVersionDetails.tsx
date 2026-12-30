@@ -135,6 +135,7 @@ import { useQueryUserResourceReview } from '~/components/ResourceReview/resource
 import { useModelViewerStateReady } from '~/components/Model/ModelVersions/useModelViewerState';
 import { ResourceReviewThumbActions } from '~/components/ResourceReview/ResourceReviewThumbActions';
 import { GenerateButton } from '~/components/RunStrategy/GenerateButton';
+import { offersTrialGeneration } from '~/components/Model/ModelVersions/trial-generation';
 import { ShareButton } from '~/components/ShareButton/ShareButton';
 import { IconCivitai } from '~/components/SVG/IconCivitai';
 import { ThumbsDownIcon, ThumbsUpIcon } from '~/components/ThumbsIcon/ThumbsIcon';
@@ -409,6 +410,12 @@ function ModelVersionDetailsContent({
     // !shouldOmit &&
     (!isEarlyAccess || !!paidAccessTerms?.generation || hasGeneratePermissions);
   const canGenerate = couldGenerate && version.canGenerate;
+  const showFreeTrial =
+    canGenerate &&
+    !model.mode &&
+    !isNonCommercial &&
+    !isLoadingAccess &&
+    offersTrialGeneration(paidAccessTerms, generationRequiresPurchase);
   const publishVersionMutation = trpc.modelVersion.publish.useMutation();
   const publishModelMutation = trpc.model.publish.useMutation();
   const requestReviewMutation = trpc.model.requestReview.useMutation();
@@ -1163,6 +1170,11 @@ function ModelVersionDetailsContent({
                       )}
                     </div>
                   ) : null}
+                  {showFreeTrial && (
+                    <Text size="xs" fw={500} ta="center" data-testid="free-trial-label">
+                      Free to try
+                    </Text>
+                  )}
                   {canGenerate &&
                     !isLoadingAccess &&
                     isNonCommercial &&
