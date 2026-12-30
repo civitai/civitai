@@ -24,6 +24,7 @@ import type { MediaType } from '$lib/media/edge-url';
 import { FLAG_KEPT_THROUGH_BLOCK, type ImageReviewType } from '$lib/image-review';
 import { DEFAULT_REPORT_REASONS } from '$lib/reports';
 import { onHeldTabText, songAppealImages } from './audio-review-count';
+import { REPORT_ENTITIES } from './report-entities';
 import {
   FEEDBACK_CAPTURE_METADATA_KEY,
   FEEDBACK_CAPTURE_OWNER_ID,
@@ -703,6 +704,26 @@ export async function getReportedImageQueue({
   return { items, nextCursor };
 }
 
+/**
+ * Whether report `reportId` is there and its image is not. Deleting an image deletes its
+ * `ImageReport` row, so what is left is a report no entity's table links.
+ */
+export async function reportLostItsImage(reportId: number): Promise<boolean> {
+  const linked = sql.join(
+    REPORT_ENTITIES.map(
+      (e) => sql`EXISTS (SELECT 1 FROM ${sql.table(e.reportTable)} x WHERE x."reportId" = r.id)`
+    ),
+    sql` OR `
+  );
+  const row = await dbRead
+    .selectFrom('Report as r')
+    .select('r.id')
+    .where('r.id', '=', reportId)
+    .where(sql<boolean>`NOT (${linked})`)
+    .executeTakeFirst();
+  return !!row;
+}
+
 export type AppealReportRow = {
   id: number;
   reason: string;
@@ -744,8 +765,11 @@ export async function getAppealImageQueue({
   limit,
   csamReview,
   songs,
+  imageId,
 }: {
   browsingLevel: number;
+  /** Only this image's appeal, whatever its rating. */
+  imageId?: number;
   cursor?: number;
   limit: number;
   csamReview: boolean;
@@ -816,7 +840,10 @@ export async function getAppealImageQueue({
       'mu.username as moderatorUsername',
       'review.createdAt as removedAt',
     ])
-    .where(sql<boolean>`(i."nsfwLevel" = 0 OR (i."nsfwLevel" & ${browsingLevel}) != 0)`)
+    .$if(imageId != null, (qb) => qb.where('i.id', '=', imageId!))
+    .$if(imageId == null, (qb) =>
+      qb.where(sql<boolean>`(i."nsfwLevel" = 0 OR (i."nsfwLevel" & ${browsingLevel}) != 0)`)
+    )
     .where('i.needsReview', '=', 'appeal')
     .$if(songs === 'exclude', (qb) => qb.where('i.id', 'not in', songAppealImages().select('i.id')))
     .$if(songs === 'only', (qb) => qb.where('i.id', 'in', songAppealImages().select('i.id')))

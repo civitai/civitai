@@ -1,6 +1,8 @@
 import { fail, type RequestEvent } from '@sveltejs/kit';
 import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
+import { openLinkedAppeal } from '$lib/server/appeal-link.service';
+import { AUDIO_REVIEW_PATH } from '$lib/tickets/appeals';
 import {
   APPEAL_FILTERS,
   AUDIO_TABS,
@@ -65,6 +67,8 @@ const querySchema = z.object({
   q: z.string().trim().max(100).catch(''),
   page: z.coerce.number().int().min(1).max(500).catch(1),
   selected: int4Id.optional().catch(undefined),
+  // Appeals: the one appeal a link names. A search replaces it.
+  appeal: int4Id.optional().catch(undefined),
   // Held and Disputes: one owner's rows (the owner card's links).
   owner: int4Id.optional().catch(undefined),
 });
@@ -107,13 +111,54 @@ export const load: PageServerLoad = async ({ url, locals }) => {
   }
   if (tab === 'appeals') {
     const appealSort: AppealSort = sort === 'newest' ? 'newest' : 'oldest';
+    const linked = q ? undefined : parsed.appeal;
+    if (linked) {
+      const [{ row, notice }, counts] = await Promise.all([
+        openLinkedAppeal(linked, AUDIO_REVIEW_PATH, user, async ({ entityId }) => {
+          const one = await getSongAppeals({
+            sort: 'oldest',
+            filter: 'all',
+            q: '',
+            page: 1,
+            user,
+            imageId: entityId,
+          });
+          return one.items.length ? one : null;
+        }),
+        songTabCounts(),
+      ]);
+      const none = {
+        items: [],
+        hasMore: false,
+        total: 0,
+        facets: { all: 0, song: 0, cover: 0 },
+        offset: 0,
+      };
+      return {
+        tab,
+        appeals: {
+          ...(row ?? none),
+          filters: { sort: appealSort, kind: 'all' as const },
+          single: linked,
+          notice,
+        },
+        counts,
+        ...shared,
+        page: 1,
+      };
+    }
     const [appeals, counts] = await Promise.all([
       getSongAppeals({ sort: appealSort, filter: parsed.kind, q, page, user }),
       songTabCounts(),
     ]);
     return {
       tab,
-      appeals: { ...appeals, filters: { sort: appealSort, kind: parsed.kind } },
+      appeals: {
+        ...appeals,
+        filters: { sort: appealSort, kind: parsed.kind },
+        single: null,
+        notice: null,
+      },
       counts: { ...counts, appeals: appeals.facets.all },
       ...shared,
     };

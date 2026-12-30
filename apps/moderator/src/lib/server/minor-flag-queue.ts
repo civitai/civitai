@@ -1,7 +1,8 @@
 import { fail, json } from '@sveltejs/kit';
 import { z } from 'zod';
 import type { Actions, RequestEvent } from '@sveltejs/kit';
-import { parseForm, parseQuery } from '$lib/server/query';
+import { openLinkedAppeal } from '$lib/server/appeal-link.service';
+import { appealLinkId, parseForm, parseQuery } from '$lib/server/query';
 import { withheldCoverImages } from '$lib/server/retracted-media';
 import {
   checkedResolutionReason,
@@ -234,8 +235,37 @@ export async function loadAppealQueue(url: URL, user: App.Locals['user'] | undef
   ]);
 
   const facets = groups ? appealFacets(groups, appealFilters) : null;
+  // A linked appeal opens although the filters or paging leave it off this page.
+  const linked = appealLinkId(url);
+  const { row, notice: appealNotice } =
+    linked && !queue.items.some((i) => i.appealId === linked)
+      ? await openLinkedAppeal(
+          linked,
+          MODEL_FLAGS_APPEALS_PATH,
+          user,
+          async () =>
+            (
+              await getMinorFlagAppealsForReview({ limit: 1, offset: 0, appealId: linked })
+            ).items[0]
+        )
+      : { row: null, notice: null };
   const items = await withheldCoverImages(queue.items, user, 'model-flag-appeals');
-  return { limit, page, offset, q, appealFilters, facets, ...queue, items, fullBleed: true };
+  const pinned = row
+    ? (await withheldCoverImages([row], user, 'model-flag-appeals'))[0] ?? null
+    : null;
+  return {
+    limit,
+    page,
+    offset,
+    q,
+    appealFilters,
+    facets,
+    ...queue,
+    items,
+    pinned,
+    appealNotice,
+    fullBleed: true,
+  };
 }
 
 export type AppealQueueData = Awaited<ReturnType<typeof loadAppealQueue>>;

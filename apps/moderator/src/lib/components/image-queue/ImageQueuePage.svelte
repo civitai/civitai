@@ -1,4 +1,6 @@
 <script lang="ts">
+  import AppealLinkNotice from '$lib/components/AppealLinkNotice.svelte';
+  import { IMAGE_APPEALS_PATH } from '$lib/tickets/appeals';
   import AgentBadge from '$lib/components/AgentBadge.svelte';
   import { enhance } from '$app/forms';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
@@ -537,7 +539,9 @@
     civitaiUrl={data.civitaiUrl}
     nextCursor={data.nextCursor}
     keyOf={(item) => item.report.id}
-    empty="No images to review in this queue."
+    empty={data.reportImageDeleted
+      ? "This report's image has been deleted."
+      : 'No images to review in this queue.'}
     itemClass={cardClass}
     selected={canAct ? selected : undefined}
   >
@@ -591,6 +595,12 @@
     {/snippet}
   </ImageQueueGrid>
 {:else if data.kind === 'appeal'}
+  <AppealLinkNotice
+    notice={data.appealNotice}
+    shown={data.singleAppeal}
+    queueHref={data.singleAppeal ? IMAGE_APPEALS_PATH : undefined}
+    class="mb-3"
+  />
   {#if data.withheldCount > 0}
     <p class="mb-3 text-sm text-dark-2" data-testid="appeals-withheld-count">
       {withheldAppealsNote(data.withheldCount)}
@@ -600,7 +610,7 @@
     items={data.items}
     civitaiUrl={data.civitaiUrl}
     nextCursor={data.nextCursor}
-    empty="No images to review in this queue."
+    empty={data.singleAppeal ? 'Nothing to decide.' : 'No images to review in this queue.'}
     itemClass={cardClass}
     {selected}
   >

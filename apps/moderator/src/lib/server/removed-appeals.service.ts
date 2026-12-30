@@ -51,7 +51,7 @@ export function parseRemovedAppealRuling(form: FormData):
 
 // The owners and images the main app's getAppealExcludedIds (src/server/services/report.service.ts)
 // excludes from appeals are left out here, listed or decided; keep the two in step.
-const appealExcluded = sql<boolean>`(
+export const appealExcluded = sql<boolean>`(
   EXISTS (SELECT 1 FROM "CsamReport" cr WHERE cr."userId" = a."userId")
   OR EXISTS (
     SELECT 1 FROM "UserReport" ur JOIN "Report" r ON r.id = ur."reportId"
@@ -87,8 +87,11 @@ export async function countRemovedAppeals(): Promise<number> {
 export async function getRemovedAppeals({
   limit,
   withheld,
+  appealId,
 }: {
   limit: number;
+  /** Only this appeal, under the same exclusions. */
+  appealId?: number;
   withheld: (imageIds: number[]) => Promise<Iterable<number>>;
 }) {
   const rows = await pendingRemoved()
@@ -113,6 +116,7 @@ export async function getRemovedAppeals({
       'a.entityRemovedAt',
       'a.buzzTransactionId',
     ])
+    .$if(appealId != null, (qb) => qb.where('a.id', '=', appealId!))
     .orderBy('a.entityRemovedAt', 'asc')
     .orderBy('a.id', 'asc')
     .limit(limit + 1)
