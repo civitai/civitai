@@ -19,6 +19,9 @@ const QUANT_FORWARD_ROUTES: ReadonlyArray<[RegExp, readonly string[]]> = [
   [/^quants\/[\w-]{1,128}\/(download|share)$/, ['POST']],
 ];
 
+// The header asks for the list on every page load, so a slow Studio must not hold those requests open.
+const LIST_TIMEOUT_MS = 5_000;
+
 const FAILURES = {
   unconfirmed: {
     status: 502,
@@ -63,13 +66,25 @@ export default AuthedEndpoint(
     }
     const search = params.size ? `?${params}` : '';
 
-    // The header asks for the list on every page load, and most users have never made a quant.
+    // Most users have never made a quant.
     const isList = route === 'quants' && req.method === 'GET';
     const quantsKey = `${REDIS_KEYS.CACHES.USER_QUANTS}:${user.id}` as const;
-    if (isList && (await redis.get(quantsKey).catch(() => null)) === 'none')
-      return res.status(200).json([]);
+    const downKey = `${REDIS_KEYS.CACHES.USER_QUANTS_DOWN}:${user.id}` as const;
+    if (isList) {
+      const [known, down] = await Promise.all(
+        [quantsKey, downKey].map((key) => redis.get(key).catch(() => null))
+      );
+      if (known === 'none') return res.status(200).json([]);
+      if (down)
+        return res
+          .status(503)
+          .json({ message: 'Your quants could not be loaded. Try again soon.' });
+    }
     if (route === 'quants' && req.method === 'POST')
-      await redis.set(quantsKey, 'some', { EX: CacheTTL.hour }).catch(() => null);
+      await Promise.all([
+        redis.set(quantsKey, 'some', { EX: CacheTTL.hour }).catch(() => null),
+        redis.del(downKey).catch(() => null),
+      ]);
 
     const { status, body, upstreamStatus } = await forwardToStudio({
       route,
@@ -79,7 +94,10 @@ export default AuthedEndpoint(
       sessionCookies,
       origin: studioOrigin(quantStudioUrl()),
       failures: FAILURES,
+      timeoutMs: isList ? LIST_TIMEOUT_MS : undefined,
     });
+    if (isList && status >= 500)
+      await redis.set(downKey, '1', { EX: CacheTTL.xs }).catch(() => null);
     if (status >= 500)
       logToAxiom({
         name: 'quant-studio-forward-failed',

@@ -3627,6 +3627,8 @@ const REDIS_KEYS_UNPREFIXED = {
     TENSOR_METADATA_SUMMARY: 'packed:caches:tensor-metadata-summary',
     // Per user: 'none' (listed no quants) or 'some' (started one, so never answer from here).
     USER_QUANTS: 'caches:user-quants',
+    // Per user: their quant list just failed to load, so don't ask Quant Studio again yet.
+    USER_QUANTS_DOWN: 'caches:user-quants-down',
     IMAGE_RESOURCES: 'packed:caches:image-resources',
     USER_DOWNLOADS: 'packed:caches:user-downloads:v2',
     // Legacy annual-sub-payment and reward rows, per user and query window.

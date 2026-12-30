@@ -80,6 +80,8 @@ export function useMyQuants() {
     queryFn: () => studio<MyQuant[]>('quants'),
     enabled,
     staleTime: 5 * 60_000,
+    // Mounted in the header on every page: retries would multiply the load of an outage.
+    retry: false,
     refetchInterval: (query) =>
       query.state.data?.some((q) => q.state === 'running') ? RUNNING_REFETCH_MS : false,
   });
