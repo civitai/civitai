@@ -3,7 +3,10 @@ import { paginationSchema } from '~/server/schema/base.schema';
 import { DomainColor } from '~/shared/utils/prisma/enums';
 import { imageReferenceInputSchema } from '~/server/schema/image.schema';
 import { isHttpUrl } from '~/utils/url-helpers';
-import { MAX_ANNOUNCEMENT_DISMISSALS_PER_REQUEST } from '~/shared/constants/announcement.constants';
+import {
+  CREATOR_ANNOUNCEMENT_MAX_ACTIONS,
+  MAX_ANNOUNCEMENT_DISMISSALS_PER_REQUEST,
+} from '~/shared/constants/announcement.constants';
 
 export const domainColorEnum = z.enum(DomainColor);
 
@@ -135,9 +138,6 @@ export const creatorAnnouncementActionSchema = z.object({
     }),
   linkText: z.string().trim().min(1).max(40),
 });
-
-/** Link buttons on one creator announcement. More than one is a member feature (`assertActionCount`). */
-export const CREATOR_ANNOUNCEMENT_MAX_ACTIONS = 3;
 
 /**
  * Who may put more than one link button on an announcement. A lapsed or failed-payment membership

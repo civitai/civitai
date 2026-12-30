@@ -26,6 +26,16 @@ describe('announcement analytics wiring', () => {
     ).toBe(true);
   });
 
+  // `z.object` strips unknown keys, so a schema without the field accepts the click and loses which
+  // link it was.
+  it('keeps which link was clicked', () => {
+    const parsed = trackActionSchema.parse({
+      type: 'Announcement_Click',
+      details: { announcementId: 1, creatorId: 2, linkIndex: 1 },
+    });
+    expect(parsed.details).toEqual({ announcementId: 1, creatorId: 2, linkIndex: 1 });
+  });
+
   it('rejects a click that names no announcement', () => {
     expect(
       trackActionSchema.safeParse({ type: 'Announcement_Click', details: { creatorId: 2 } }).success

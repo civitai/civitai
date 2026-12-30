@@ -76,10 +76,10 @@ export function CreatorAnnouncement({
       // no announcement table to join against.
       onActionClick={
         creatorId
-          ? () =>
+          ? (_action, linkIndex) =>
               trackAction({
                 type: 'Announcement_Click',
-                details: { announcementId: announcement.id, creatorId },
+                details: { announcementId: announcement.id, creatorId, linkIndex },
               }).catch(() => undefined)
           : undefined
       }

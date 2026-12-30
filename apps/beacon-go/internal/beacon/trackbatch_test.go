@@ -321,6 +321,8 @@ func TestActionArmFields(t *testing.T) {
 		{"int past MAX_SAFE_INTEGER", `{"type":"Announcement_Click","details":{"announcementId":9007199254740992,"creatorId":1}}`, "-"},
 		{"int with a fraction", `{"type":"Announcement_Click","details":{"announcementId":1.5,"creatorId":1}}`, "-"},
 		{"positive int at 0", `{"type":"Announcement_Click","details":{"announcementId":0,"creatorId":1}}`, "-"},
+		{"optional int range at 0", `{"type":"Announcement_Click","details":{"announcementId":1,"creatorId":1,"linkIndex":0}}`, `{"announcementId":1,"creatorId":1,"linkIndex":0}`},
+		{"optional int range past max", `{"type":"Announcement_Click","details":{"announcementId":1,"creatorId":1,"linkIndex":3}}`, "-"},
 		{"int range at max", `{"type":"App_Session","details":{"appBlockId":"a","host":"page","durationMs":86400000,"submits":0,"messagesToHost":0}}`, `{"appBlockId":"a","host":"page","durationMs":86400000,"submits":0,"messagesToHost":0}`},
 		{"int range past max", `{"type":"App_Session","details":{"appBlockId":"a","host":"page","durationMs":86400001,"submits":0,"messagesToHost":0}}`, "-"},
 		{"int range below min", `{"type":"App_Session","details":{"appBlockId":"a","host":"page","durationMs":1,"submits":-1,"messagesToHost":0}}`, "-"},

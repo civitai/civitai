@@ -16,6 +16,11 @@ export type AnnouncementMetrics = {
   /** Per announcement id. A missing id means no rows, which is a real zero — both reads are all-time. */
   impressions: Record<number, number>;
   clicks: Record<number, number>;
+  /**
+   * Clicks per link position (0-based) within an announcement. Sums to less than `clicks` when some
+   * clicks were recorded before the event carried a position.
+   */
+  linkClicks: Record<number, Record<number, number>>;
   /** How many people mute this creator's announcements right now. Postgres, so retroactive and exact. */
   mutedNow: number;
   /** Followers, i.e. who a non-profile-only announcement can reach before mutes are subtracted. */
@@ -26,7 +31,8 @@ export type AnnouncementMetrics = {
 // or a delete re-runs the load. `mutedNow` stays outside the cache — it is the one figure a
 // creator can change by asking someone, and it is a single indexed count.
 const announcementClickhouse = createCache({
-  name: 'announcement-metrics',
+  // Versioned: a cached value without `linkClicks` would outlive the deploy that added it.
+  name: 'announcement-metrics-v2',
   ttlSeconds: 600,
   fetch: ({ userId, ids }: { userId: number; ids: string }) => readClickhouse(userId, ids),
 });
@@ -81,6 +87,25 @@ async function countFollowers(userId: number): Promise<number> {
   return Number(row?.followerCount ?? 0);
 }
 
+export type ClickRow = {
+  id: number | string;
+  /** Null for a click recorded before the event carried a position. */
+  linkIndex: number | string | null;
+  clicks: number | string;
+};
+
+export function tallyClicks(rows: ClickRow[]): Pick<AnnouncementMetrics, 'clicks' | 'linkClicks'> {
+  const clicks: AnnouncementMetrics['clicks'] = {};
+  const linkClicks: AnnouncementMetrics['linkClicks'] = {};
+  for (const row of rows) {
+    const id = Number(row.id);
+    const count = Number(row.clicks);
+    clicks[id] = (clicks[id] ?? 0) + count;
+    if (row.linkIndex != null) (linkClicks[id] ??= {})[Number(row.linkIndex)] = count;
+  }
+  return { clicks, linkClicks };
+}
+
 async function readClickhouse(
   userId: number,
   idList: string
@@ -94,17 +119,22 @@ async function readClickhouse(
         )
       : [],
     idList
-      ? ch.$query<{ id: number | string; clicks: number | string }>(
+      ? ch.$query<ClickRow>(
           // 🔴 `time >= …` is the only predicate that prunes. `actions` is ORDER BY (time, type),
           // so a `type` filter alone reads every one of its 92.8M rows (measured: 11,157 of 11,157
           // marks, ~900ms) and gets worse by ~215M rows a year. The floor is the day the feature
           // shipped, and no row of these types can predate it.
-          `SELECT JSONExtractUInt(details, 'announcementId') AS id, count() AS clicks FROM actions
+          //
+          // `Nullable` because a missing key otherwise extracts as 0, which is the first link.
+          `SELECT JSONExtractUInt(details, 'announcementId') AS id,
+                  JSONExtract(details, 'linkIndex', 'Nullable(UInt8)') AS linkIndex,
+                  count() AS clicks
+           FROM actions
            WHERE time >= toDate('${ACTIONS_FLOOR}')
              AND type = 'Announcement_Click'
              AND JSONExtractUInt(details, 'creatorId') = ${userId}
              AND id IN (${idList})
-           GROUP BY id`
+           GROUP BY id, linkIndex`
         )
       : [],
   ]);
@@ -113,6 +143,6 @@ async function readClickhouse(
     impressions: Object.fromEntries(
       impressionRows.map((r) => [Number(r.id), Number(r.impressions)])
     ),
-    clicks: Object.fromEntries(clickRows.map((r) => [Number(r.id), Number(r.clicks)])),
+    ...tallyClicks(clickRows),
   };
 }

@@ -1,10 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
-import {
-  CREATOR_ANNOUNCEMENT_CONTENT_MAX,
-  CREATOR_ANNOUNCEMENT_MAX_ACTIONS,
-} from '~/server/schema/announcement.schema';
+import { CREATOR_ANNOUNCEMENT_CONTENT_MAX } from '~/server/schema/announcement.schema';
+import { CREATOR_ANNOUNCEMENT_MAX_ACTIONS } from '~/shared/constants/announcement.constants';
 import { LINK_BUTTONS_MAX as CREATOR_STUDIO_LINK_BUTTONS_MAX } from '../../../../apps/creator-studio/src/lib/announcements';
 import type * as BlocklistService from '~/server/services/blocklist.service';
 

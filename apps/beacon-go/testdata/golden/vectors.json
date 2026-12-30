@@ -1427,8 +1427,11 @@
       "/ecosystems",
       "/ecosystems/[key]",
       "/events/[slug]",
+      "/events/[slug]/celebration-board",
+      "/events/[slug]/cheer-board",
       "/events/[slug]/leaderboard",
       "/events/[slug]/team",
+      "/events/[slug]/tree/[code]",
       "/features/[slug]",
       "/games/chopped",
       "/games/knights-of-new-order",
@@ -1509,6 +1512,7 @@
       "/moderator/scanner-policies",
       "/moderator/service-status",
       "/moderator/site-alerts",
+      "/moderator/spotlight",
       "/moderator/strikes",
       "/moderator/suspicious-audit-matches",
       "/moderator/tags",
@@ -1540,6 +1544,8 @@
       "/product/odor",
       "/product/vault",
       "/purchase/buzz",
+      "/quant-studio",
+      "/quant-studio/new",
       "/redeem-code",
       "/redirect",
       "/region-blocked",
@@ -2436,6 +2442,11 @@
                     "type": "integer",
                     "exclusiveMinimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "linkIndex": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2
                   }
                 },
                 "required": [
