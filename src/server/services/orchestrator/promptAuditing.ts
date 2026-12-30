@@ -12,6 +12,7 @@ import { stripBenignPhrases } from '~/server/services/blocklist.service';
 import {
   attachPromptOrigin,
   type AppPromptOrigin,
+  type AssistantPromptOrigin,
   type PromptOrigin,
 } from '~/server/services/orchestrator/prompt-origin';
 import { applyPendingReviewMute } from '~/server/services/user-restriction.service';
@@ -326,6 +327,8 @@ export interface AuditPromptOptions {
   moderationSource?: ExternalModerationSource;
   /** An App Block submit: recorded on a stored block's origin so moderators see it came from an app. */
   appOrigin?: AppPromptOrigin;
+  /** A CivBot submit: recorded on a stored block's origin so moderators see CivBot wrote the prompt. */
+  assistantOrigin?: AssistantPromptOrigin;
   /**
    * A verdict the caller already has on this exact prompt, so its check and this audit cannot
    * disagree. Used only when `prompt` and `isGreen` match and there is no negative prompt.
@@ -578,6 +581,7 @@ export async function auditPromptServer(options: AuditPromptOptions): Promise<vo
     acknowledgedSoftBlock,
     moderationSource,
     appOrigin,
+    assistantOrigin,
     classified,
   } = options;
 
@@ -739,7 +743,11 @@ export async function auditPromptServer(options: AuditPromptOptions): Promise<vo
       remixOfId: remixOfId ?? null,
       inputImages,
       inputVideo,
-      origin: appOrigin ? { incomplete: true, app: appOrigin } : { incomplete: true },
+      origin: {
+        incomplete: true,
+        ...(appOrigin ? { app: appOrigin } : {}),
+        ...(assistantOrigin ? { assistant: assistantOrigin } : {}),
+      },
       time: new Date().toISOString(),
     };
 

@@ -3,6 +3,7 @@
   import type { CivitaiChat } from '@civitai/components-chat/civitai-chat';
   import {
     CIVBOT_DAILY_BUZZ_CAP,
+    CIVBOT_EXCLUDED_ORCHESTRATION_TOOLS,
     civBotHoldsScopes,
     civBotOffInstructions,
     civBotToolDecision,
@@ -50,7 +51,13 @@
           import('@civitai/components-chat/civitai-chat/define'),
           tokens.get(),
         ]);
-        configureChat({ name: voice.name, model: CIVBOT_CHAT_MODEL, models: [], maxSteps: 10 });
+        configureChat({
+          name: voice.name,
+          model: CIVBOT_CHAT_MODEL,
+          models: [],
+          maxSteps: 10,
+          orchestrationMcpUrl: `/civbot/test/mcp?site=${encodeURIComponent(site)}`,
+        });
         await customElements.whenDefined('civitai-chat');
         const app = await initialize({
           token: () => tokens.get(),
@@ -74,7 +81,10 @@
         chat.tools = knowledgeTools(registry, site);
         chat.beforeToolCall = (name, input) => civBotToolDecision(name, input, capabilities);
         chat.examples = voice.questions.map((question) => ({ title: question, prompt: question }));
-        chat.mcp = { site: false };
+        chat.mcp = {
+          site: false,
+          orchestration: { exclude: [...CIVBOT_EXCLUDED_ORCHESTRATION_TOOLS] },
+        };
         chat.app = app;
         phase = 'ready';
       })().catch((error: unknown) => {

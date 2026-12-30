@@ -55,6 +55,12 @@ describe('civBotToolDecision', () => {
     });
   });
 
+  it('transcribes dictation with every switch off', () => {
+    expect(civBotToolDecision('run_step', { stepType: 'transcription' }, caps([]))).toEqual({
+      allow: true,
+    });
+  });
+
   it('runs a step type on neither list only when generation and training are both on', () => {
     const input = { stepType: 'someNewStep' };
     expect(civBotToolDecision('run_step', input, caps(['generation']))).toHaveProperty('refuse');

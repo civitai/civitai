@@ -11,6 +11,8 @@ import {
   CIVBOT_CAPABILITIES,
   CIVBOT_CAPABILITIES_WITH_TOOLS,
   CIVBOT_CAPABILITY_LABELS,
+  CIVBOT_EXCLUDED_ORCHESTRATION_TOOLS,
+  CIVBOT_MCP_ROUTE,
   CIVBOT_TOOLS,
   civBotOffInstructions,
   civBotSiteInstructions,
@@ -154,7 +156,11 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
         loadVoice(personality, site),
         import('@civitai/components-chat/civitai-chat/define'),
       ]);
-      configureChat({ ...CIVBOT_CHAT_CONFIG, name: voice.name });
+      configureChat({
+        ...CIVBOT_CHAT_CONFIG,
+        name: voice.name,
+        orchestrationMcpUrl: new URL(CIVBOT_MCP_ROUTE, window.location.origin).toString(),
+      });
       await customElements.whenDefined('civitai-chat');
       const app = await initialize({
         token: () => tokens.getToken(),
@@ -172,7 +178,10 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
       };
       setQuestions(voice.questions);
       // Posting goes through the page's own editor (`start_post`), not the site MCP's post card.
-      el.mcp = { site: false };
+      el.mcp = {
+        site: false,
+        orchestration: { exclude: [...CIVBOT_EXCLUDED_ORCHESTRATION_TOOLS] },
+      };
       el.app = app;
       setReady(true);
     })().catch(() => {

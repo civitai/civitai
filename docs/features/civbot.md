@@ -23,12 +23,13 @@ A capability with no tools is shown to moderators as "No tools yet" and is never
 How the switches are enforced:
 - The chat (`src/components/Assistant/CivBotChat.tsx`) reads them through `system.getCivBotSettings`. That procedure has a 60s server cache, and the chat refetches it every 60s while open, so a change reaches open chats within about 2 minutes.
 - Tools whose capability is off are filtered out of what the chat is given.
+- CivBot's MCP route (`/api/assistant/mcp`) applies `civBotToolDecision` to every `run_step` / `run_workflow` call, pricing included, with the stored switches, and refuses them all while the `civbot` flag is off for the user or, for anyone but a moderator, while CivBot is off. Moderators are read from their account, not from the chat token.
 - `beforeToolCall` refuses any call by the latest values, using `civBotToolDecision`. For orchestrator jobs it checks every step's type: a type on neither the training list nor the generation list runs only when both are on.
 - The model is told which capabilities are off, so it says so instead of trying.
 - The empty chat shows a strip of what CivBot can do, each capability on or off.
 - **Moderators keep every capability.** For them, the strip marks an off one "off for users".
 
-**What the switches are not:** a spend control. The chat's token carries `ai:write:budgeted`, so the user's consent and daily Buzz cap bound spend. A modified client can call the orchestrator directly. Web search and microphone transcription aren't covered by any switch.
+**What the switches are not:** a spend control. The chat's token carries `ai:write:budgeted`, so the user's consent and daily Buzz cap bound spend. Microphone transcription isn't covered by any switch.
 
 Every save is a compare-and-set on the row, and keys a newer version stored are kept. Each save is audited in `ModActivity` (`CivBotSettings` / `civbot.settings.update`).
 
@@ -71,6 +72,15 @@ Every posting tool except `list_my_generations`, which only reads, needs the Pos
   2. It publishes only with that code, in a later reply than the summary's: a new reply starts only when the user sends a message. A change to the draft voids the code.
 
   It publishes through the editor's own Publish button (`post-publish-handle.ts`): the same checks, given to CivBot as reasons when they fail, and the same call.
+
+## Generation
+
+CivBot's generations run through the site, with the generator's prompt checks and each site's content rules; web search and page fetching are off.
+- The chat's orchestrator tools come from `/api/assistant/mcp` (`src/server/services/assistant/civbot-mcp.ts`), called with the user's own CivBot token. Pricing, lookups and the other tools reach the orchestrator's MCP server unchanged; `web_search` and `fetch_page` are left out of the tool list and refused.
+- A run (`run_step` / `run_workflow` with `whatif: false`) is submitted by the site: the generation switch and the user's mute status apply, the prompts get the generator's checks as CivBot's (`auditPassThroughPrompts`), and on civitai.com the workflow refuses mature content. The chat gets the workflow id back; a refusal comes back as the tool's error, which the chat shows.
+- A blocked prompt is recorded with CivBot as its origin, which the moderator app shows as "Written by CivBot for the user".
+- In development, when the token route answers with the dev key (`CIVBOT_DEV_TOKEN`), the MCP route takes the user from the request's own session and still sends the dev key to the orchestrator.
+- The moderator test chat reaches the same route through `/civbot/test/mcp?site=…`, which calls the main app as the site the moderator picked.
 
 ## Adding a tool
 

@@ -19,6 +19,8 @@ export type TriggerOrigin = {
   };
   /** Submitted through an App Block, so the app may have written the prompt, not the user. */
   app?: { appBlockId: string; stepType: string };
+  /** Submitted by CivBot, which writes the prompt from what the user asked for. */
+  assistant?: { name: string; stepType: string };
 };
 
 type OriginInput = {
@@ -39,6 +41,7 @@ export type OriginView = {
     | 'legacy-remix'
     | 'enhancer'
     | 'app'
+    | 'assistant'
     | 'typed'
     | 'unrecorded'
     | 'incomplete'
@@ -104,6 +107,17 @@ export function triggerOrigin(trigger: OriginInput): OriginView {
       enhancerVerified: false,
     };
   }
+  if (origin?.assistant) {
+    return {
+      kind: 'assistant',
+      label: `Written by CivBot for the user (${origin.assistant.stepType})`,
+      verified: false,
+      match: 'unknown',
+      incomplete,
+      alsoEnhancer: false,
+      enhancerVerified: false,
+    };
+  }
   if (trigger.remixOfId && trigger.remixOfId > 0) {
     return {
       kind: 'legacy-remix',
@@ -152,6 +166,7 @@ type Tally = {
   enhancer: number;
   enhancerUnconfirmed: number;
   app: number;
+  assistant: number;
   typed: number;
   unrecorded: number;
   /** Prompts whose lookup failed and found nothing. */
@@ -170,6 +185,7 @@ function tally(triggers: readonly OriginInput[]): Tally {
     enhancer: 0,
     enhancerUnconfirmed: 0,
     app: 0,
+    assistant: 0,
     typed: 0,
     unrecorded: 0,
     incomplete: 0,
@@ -182,6 +198,7 @@ function tally(triggers: readonly OriginInput[]): Tally {
     if (view.incomplete && view.kind !== 'incomplete') t.partial++;
     if (view.kind === 'enhancer') view.verified ? t.enhancer++ : t.enhancerUnconfirmed++;
     else if (view.kind === 'app') t.app++;
+    else if (view.kind === 'assistant') t.assistant++;
     else if (view.kind === 'typed') t.typed++;
     else if (view.kind === 'unrecorded') t.unrecorded++;
     else if (view.kind === 'incomplete') t.incomplete++;
@@ -211,6 +228,7 @@ export function originSummary(triggers: readonly OriginInput[]): {
     t.enhancer && `${t.enhancer} enhancer`,
     t.enhancerUnconfirmed && `${t.enhancerUnconfirmed} enhancer (unconfirmed)`,
     t.app && `${t.app} App Block`,
+    t.assistant && `${t.assistant} CivBot`,
     t.typed && `${t.typed} typed`,
     t.unrecorded && `${t.unrecorded} not recorded`,
     t.incomplete && `${t.incomplete} incomplete`,
@@ -246,6 +264,7 @@ export function originSummary(triggers: readonly OriginInput[]): {
     [t.enhancer, 'came from the prompt enhancer'],
     [t.enhancerUnconfirmed, 'matched a prompt enhancer output that could not be confirmed'],
     [t.app, `${one ? 'was' : 'were'} submitted by an App Block`],
+    [t.assistant, `${one ? 'was' : 'were'} written by CivBot`],
   ];
   const lead = leads.findIndex(([count]) => count > 0);
   const tail = [
@@ -278,6 +297,7 @@ export function originSummary(triggers: readonly OriginInput[]): {
     lead < 4 && t.enhancer && `${t.enhancer} enhancer output`,
     lead < 5 && t.enhancerUnconfirmed && `${t.enhancerUnconfirmed} unconfirmed enhancer output`,
     lead < 6 && t.app && `${t.app} submitted by an App Block`,
+    lead < 7 && t.assistant && `${t.assistant} written by CivBot`,
     ...tail,
     t.partial && `${t.partial} origin lookup incomplete`,
   ].filter(Boolean);

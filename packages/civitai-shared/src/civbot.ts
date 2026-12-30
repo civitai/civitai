@@ -178,8 +178,17 @@ export const CIVBOT_NEVER_RUN_STEP_TYPES: ReadonlySet<string> = new Set([
   'audioCaptioning',
 ]);
 
+/** Step types that read the user's own input (the composer's dictation), under no capability switch. */
+export const CIVBOT_INPUT_STEP_TYPES: ReadonlySet<string> = new Set(['transcription']);
+
 /** Built-in chat tools CivBot never uses: `caption_media` charges the user per call, as App Assistant's config notes. */
 export const CIVBOT_NEVER_TOOLS: ReadonlySet<string> = new Set(['caption_media']);
+
+/** Orchestrator tools CivBot leaves out: it does not search the web or read pages from it. */
+export const CIVBOT_EXCLUDED_ORCHESTRATION_TOOLS: readonly string[] = ['web_search', 'fetch_page'];
+
+/** CivBot's orchestrator MCP endpoint on the main app: generation goes through the site's checks. */
+export const CIVBOT_MCP_ROUTE = '/api/assistant/mcp';
 
 /** The orchestrator's job tools; their input names the steps they run. */
 export const CIVBOT_JOB_TOOLS: ReadonlySet<string> = new Set(['run_step', 'run_workflow']);
@@ -228,7 +237,9 @@ export function civBotToolDecision(
         refuse: `CivBot does not run ${type} jobs directly. Training starts from start_training, and dataset labels come from caption_training_images.`,
       };
     const needs: CivBotCapability[] =
-      type && CIVBOT_TRAINING_STEP_TYPES.has(type)
+      type && CIVBOT_INPUT_STEP_TYPES.has(type)
+        ? []
+        : type && CIVBOT_TRAINING_STEP_TYPES.has(type)
         ? ['training']
         : type && CIVBOT_GENERATION_STEP_TYPES.has(type)
         ? ['generation']

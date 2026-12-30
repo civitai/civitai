@@ -6,8 +6,7 @@ import {
   enableCivBot,
   mintCivBotToken,
 } from '~/server/services/assistant/civbot-token';
-import { isCivBotEnabled } from '~/server/services/assistant/civbot-settings';
-import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
+import { civBotAccessRefusal } from '~/server/services/assistant/civbot-access';
 import { AuthedEndpoint } from '~/server/utils/endpoint-helpers';
 import { requireFullScopeSession } from '~/server/utils/require-full-scope-session';
 
@@ -20,11 +19,11 @@ export default AuthedEndpoint(
   async (req, res, user, session) => {
     if (!requireFullScopeSession(req, res)) return;
     if (refuseWhileImpersonating(session, res)) return;
-    if (!(await getFeatureFlagsAsync({ user, req })).assistant)
-      return res.status(404).json({ error: 'CivBot is not available' });
-    // The brake: moderators keep CivBot so they can test it while it is off for everyone else.
-    if (!user.isModerator && !(await isCivBotEnabled()))
-      return res.status(503).json({ error: 'CivBot is off right now', code: 'civbot_off' });
+    const refusal = await civBotAccessRefusal({ user, req });
+    if (refusal)
+      return res
+        .status(refusal.status)
+        .json({ error: refusal.error, ...(refusal.code ? { code: refusal.code } : {}) });
     if (req.method === 'POST' && !req.headers['content-type']?.startsWith('application/json'))
       return res.status(415).json({ error: 'Expected a JSON request' });
 
