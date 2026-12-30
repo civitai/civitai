@@ -22,4 +22,20 @@ describe('the profile cover', () => {
     expect(coverImg()!.getAttribute('loading')).toBe('eager');
     expect(coverImg()!.getAttribute('fetchpriority')).toBe('high');
   });
+
+  // An animated cover, as recorded at upload, is served as uploaded; a still one keeps the resized,
+  // re-encoded variant.
+  test.each([
+    ['the classic cover', true, ProfileCoverImage],
+    ['the classic cover', false, ProfileCoverImage],
+    ["the redesign's cover fill", true, ProfileCoverFill],
+    ["the redesign's cover fill", false, ProfileCoverFill],
+  ])('%s (animated: %s) requests the matching variant', async (_, animated, Cover) => {
+    renderWithProviders(<Cover image={{ ...COVER, metadata: { coverImage: true, animated } }} />);
+
+    await vi.waitFor(() => expect(coverImg()).not.toBeNull());
+    const src = coverImg()!.getAttribute('src');
+    if (animated) expect(src).toContain('/original=true/');
+    else expect(src).toContain('/width=1600,optimized=true/');
+  });
 });

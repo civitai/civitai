@@ -11,6 +11,8 @@ const sharedMetadata = z.object({
   remixSourceReviewed: z.boolean().optional(),
   profilePicture: z.boolean().optional(),
   coverImage: z.boolean().optional(),
+  /** Set on a profile cover or page background uploaded animated; see `isAnimatedProfileImage`. */
+  animated: z.boolean().optional(),
   username: z.string().optional(),
   userId: z.number().optional(),
   nsfwLevelReason: z.string().nullish(),

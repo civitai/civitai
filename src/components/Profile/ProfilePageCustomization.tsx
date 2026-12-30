@@ -12,6 +12,7 @@ import {
   themePanel,
 } from '~/components/Profile/profile-card-color';
 import type { ProfileInk } from '~/components/Profile/profile-card-color';
+import { profileBannerEdgeOptions } from '~/components/Profile/profile.utils';
 import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
 import { Flags } from '~/shared/utils/flags';
@@ -105,7 +106,7 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
   return (
     <>
       <style>{rules.join('')}</style>
-      {background && <ProfilePageBackground url={background.url} />}
+      {background && <ProfilePageBackground image={background} />}
     </>
   );
 }
@@ -115,7 +116,7 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
  * scrolls away: the content scrolls over it, under a light scrim. The image pans with the page
  * (alignBackground), so the bottom of the profile shows its bottom.
  */
-export function ProfilePageBackground({ url }: { url: string }) {
+export function ProfilePageBackground({ image }: { image: { url: string; metadata?: unknown } }) {
   const [backgroundEl, setBackgroundEl] = useState<HTMLDivElement | null>(null);
   const scrollRef = useScrollAreaRef();
   useEffect(() => {
@@ -153,7 +154,7 @@ export function ProfilePageBackground({ url }: { url: string }) {
         className="pointer-events-none sticky top-0 z-[-1] -mx-6 -mb-[100dvh] h-[100dvh]"
         style={{
           backgroundImage: `linear-gradient(rgba(14,15,18,.3),rgba(14,15,18,.3)),url(${JSON.stringify(
-            getEdgeUrl(url, { width: 1920 })
+            getEdgeUrl(image.url, profileBannerEdgeOptions(image, 1920))
           )})`,
           backgroundSize: 'cover',
           // The vertical position is alignBackground's, so React never resets it on re-render.
