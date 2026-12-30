@@ -41,6 +41,7 @@ import { HiddenMetricNotice } from '~/components/Model/HiddenMetricNotice';
 import type { UseQueryModelReturn } from '~/components/Model/model.utils';
 import type { HiddenModelMetrics } from '~/server/utils/model-metric-privacy';
 import { ModelTypeBadge } from '~/components/Model/ModelTypeBadge/ModelTypeBadge';
+import { SponsoredBadge } from '~/components/Promotion/SponsoredBadge';
 import { ThumbsUpIcon } from '~/components/ThumbsIcon/ThumbsIcon';
 import { UserAvatarSimple } from '~/components/UserAvatar/UserAvatarSimple';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -69,6 +70,7 @@ export const ModelCard = memo(function ModelCard({
   linkVersionId,
   compact,
   priority,
+  sponsored,
 }: Props) {
   return (
     <ModelCardContent
@@ -76,6 +78,7 @@ export const ModelCard = memo(function ModelCard({
       linkVersionId={linkVersionId}
       compact={compact}
       priority={priority}
+      sponsored={sponsored}
     />
   );
 });
@@ -150,7 +153,7 @@ function AccessChip({
   );
 }
 
-function ModelCardContent({ data, linkVersionId, compact, priority }: Props) {
+function ModelCardContent({ data, linkVersionId, compact, priority, sponsored }: Props) {
   const theme = useMantineTheme();
   const colorScheme = useComputedColorScheme('dark');
 
@@ -268,6 +271,12 @@ function ModelCardContent({ data, linkVersionId, compact, priority }: Props) {
       header={
         <div className="flex w-full items-start justify-between">
           <div className="flex flex-wrap gap-1">
+            {sponsored && (
+              <SponsoredBadge
+                kind="model"
+                className="pointer-events-auto flex h-[26px] items-center"
+              />
+            )}
             {modFlagLabels.length > 0 && <ModFlagBadge labels={modFlagLabels} />}
             {isPrivate && (
               <Badge
@@ -501,4 +510,6 @@ type Props = {
   compact?: boolean;
   /** In the feed's first row; see `AspectRatioImageCard`. */
   priority?: boolean;
+  /** A paid slot: labels the card as sponsored. */
+  sponsored?: boolean;
 };
