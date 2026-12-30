@@ -35,6 +35,8 @@ export type BatchComposerState = {
   shared: SharedSettings;
   /** Hide Prompt on every image. Kept out of `shared`: presets don't carry it. */
   hidePrompts: boolean;
+  /** The profile folder every created post goes into. Kept out of `shared`: presets don't carry it. */
+  folderId: number | null;
   /** Names behind `shared.promotedVersionId`, from the version query or the picked resource. */
   promotedNames: { model: string; version: string } | null;
   /** The saved preset section 2 currently matches; cleared by any edit to it. */
@@ -55,6 +57,7 @@ export type BatchComposerState = {
   setImagesPerPost: (count: number) => void;
   updateShared: (patch: Partial<SharedSettings>) => void;
   setHidePrompts: (hidePrompts: boolean) => void;
+  setFolderId: (folderId: number | null) => void;
   /** Names may lag the id while the version query is in flight. */
   setPromoted: (version: ({ id: number } & Partial<PromotedVersion>) | null) => void;
   hydrate: (draft: ComposerDraft | null) => void;
@@ -94,6 +97,7 @@ export function createBatchComposerStore(input: {
       titleTemplate: input.titleTemplate,
     },
     hidePrompts: false,
+    folderId: null as number | null,
     promotedNames: null,
     presetId: null,
     schedule: defaultScheduleSettings(input.now ?? new Date(), input.startAt),
@@ -139,6 +143,10 @@ export function createBatchComposerStore(input: {
           set((state) => {
             state.hidePrompts = hidePrompts;
           }),
+        setFolderId: (folderId) =>
+          set((state) => {
+            state.folderId = folderId;
+          }),
         setPromoted: (version) =>
           set((state) => {
             if (
@@ -164,6 +172,7 @@ export function createBatchComposerStore(input: {
             state.imagesPerPost = draft.imagesPerPost;
             state.shared = draft.shared;
             state.hidePrompts = draft.hidePrompts;
+            state.folderId = draft.folderId;
             state.promotedNames = draft.promotedNames;
             state.presetId = draft.presetId;
             state.schedule = draft.schedule;
