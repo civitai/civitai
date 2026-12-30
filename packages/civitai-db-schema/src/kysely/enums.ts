@@ -842,6 +842,12 @@ export const AuctionType = {
   Article: 'Article',
 } as const;
 export type AuctionType = (typeof AuctionType)[keyof typeof AuctionType];
+export const AuctionBaseKind = {
+  addons: 'addons',
+  misc: 'misc',
+  checkpoints: 'checkpoints',
+} as const;
+export type AuctionBaseKind = (typeof AuctionBaseKind)[keyof typeof AuctionBaseKind];
 export const ModerationRuleAction = {
   Approve: 'Approve',
   Block: 'Block',

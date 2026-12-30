@@ -1,5 +1,5 @@
 {
-  "name": "gate-ecosystem-hidden",
+  "name": "gate-base-model-disabled-keeps",
   "request": {
     "input": "{\"json\":{\"fromId\":9001,\"type\":\"Suggested\",\"browsingLevel\":31}}",
     "viewer": {
@@ -68,7 +68,8 @@
     "gateRules": {
       "migrated": true,
       "entries": [
-        "{\"id\":\"e\",\"availableTo\":\"nobody\",\"presentation\":\"hidden\",\"ecosystems\":[\"SDXL\"]}"
+        "{\"id\":\"e\",\"availableTo\":\"nobody\",\"presentation\":\"disabled\",\"baseModels\":[\"SDXL 1.0\",\"Pony\"]}",
+        "{\"id\":\"x\",\"availableTo\":\"nobody\",\"presentation\":\"experimental\",\"baseModels\":[\"SDXL 1.0\"]}"
       ]
     },
     "wildcardSets": [
@@ -632,7 +633,7 @@
               "remixOfId": null
             }
           ],
-          "canGenerate": false,
+          "canGenerate": true,
           "version": {
             "id": 6001,
             "name": "v6001",
@@ -996,7 +997,7 @@
               "remixOfId": null
             }
           ],
-          "canGenerate": false,
+          "canGenerate": true,
           "version": {
             "id": 6001,
             "name": "v6001",

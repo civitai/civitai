@@ -147,7 +147,7 @@ browser multipart upload through `/api/upload` goes through `startMultipartUploa
 
 **Constants and enums.** `src/shared/constants/` (`browsingLevel.constants.ts`, `buzz.constants.ts`,
 `generation.constants.ts`, …), `~/shared/utils/prisma/enums`, and for base model facts
-`@civitai/shared/basemodel2`. A magic number or an inlined string union that one of these already
+`@civitai/shared/basemodel`. A magic number or an inlined string union that one of these already
 names is a finding. ⚠️ Some constants
 exist in two places and only one is enforced — if you find a second copy, say which one the runtime
 reads.

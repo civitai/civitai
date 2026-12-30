@@ -99,8 +99,6 @@ export function toIndexedVersions(
         ...getPartnerDisclosure(flags),
         // Keeps the column's name but holds readiness — the loaded-only filter reads this.
         generatorLoaded: isGeneratorReady({ generatorLoaded: x.generatorLoaded, usageControl }),
-        // The turbo filter matches on this flag, not on samplingMode (resource-select.service.ts buildFilter).
-        turbo: samplingMode === 'turbo',
         samplingMode,
         ...versionPricing(paidAccessTerms, x.id),
         metrics: maskHiddenVersionMetrics(vMetrics[0], hidden),

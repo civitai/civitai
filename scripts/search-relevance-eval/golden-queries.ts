@@ -18,7 +18,7 @@
  *           prompts never name the subject.
  */
 
-import { getSurface } from '@civitai/shared/basemodel2';
+import { getSurface } from '@civitai/shared/basemodel';
 
 export type GoldenTarget = 'images' | 'models';
 

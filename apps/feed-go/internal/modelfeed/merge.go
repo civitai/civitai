@@ -261,8 +261,6 @@ func logMergeFailure(ctx context.Context, d *Deps, q *PageQuery, legs []string, 
 			names[i] = "(other)"
 			if _, ok := generationTypes[bm]; ok {
 				names[i] = bm
-			} else if _, ok := gateEcosystems[bm]; ok {
-				names[i] = bm
 			}
 		}
 		return append(attrs, slog.Int("legs", len(legs)), slog.Any("baseModels", names), slog.Any("types", q.Types),

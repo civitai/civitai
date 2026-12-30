@@ -9,8 +9,8 @@
 > - A LoRA names the sampling mode it switches its checkpoint to (`settings.samplingMode`: turbo,
 >   lightning, hyper, lcm) with an
 >   optional own band (`settings.sampling`). The modes offered are the catalogue sampling mode
->   rows of the version's base model, not ecosystem opt-ins. A turbo block is still written
->   beside it until the release settles.
+>   rows of the version's base model, not ecosystem opt-ins. The turbo block, `versions.turbo` and
+>   `filterTurbo` are gone (the catalogue cleanup); turbo filters on `versions.samplingMode`.
 > - The generator offers one sampling mode option on the graphs that mount it (Anima base, Fibo 2.0 and
 >   MOSS Image today), wherever the checkpoint's base model offers a sampling mode: named by the
 >   mode, with a mode choice where there are several. Switching Turbo on adds the last turbo LoRA
@@ -18,8 +18,7 @@
 >   catalogue's default for its base model; with none, and for the other modes, it opens the
 >   picker, and it is on once a LoRA is chosen. On those graphs Additional Resources' picker offers no
 >   sampling mode LoRA (one brought in by a remix stays). Once step 4 relabels the few-step builds,
->   one such as Anima Turbo has neither the option nor the LoRAs to pick; until then the Anima Turbo
->   checkpoint is labelled Anima and offers the Turbo option. A save keeps the checkpoint's
+>   one such as Anima Turbo has neither the option nor the LoRAs to pick (relabelled 2026-12-23). A save keeps the checkpoint's
 >   `settings.generation.turboLora` only while it names a Turbo LoRA that loads on the checkpoint by
 >   the fit rows, and otherwise clears it; the checkpoint editor sets it where the base model has a
 >   turbo mode. A mode row's default LoRA is on its catalogue row. The last pick is kept per

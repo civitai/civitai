@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseModelKeys, isSupported } from '@civitai/shared/basemodel2';
+import { baseModelKeys, isSupported } from '@civitai/shared/basemodel';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { getWorkflowsFor } from '~/shared/generation/config/workflow-availability';
 import type { GenerationCtx } from '~/shared/generation/context';

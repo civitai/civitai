@@ -7,7 +7,14 @@ import type { GateRuleView } from '~/shared/generation/gates';
 const sdxlGate = {
   availableTo: 'moderators',
   presentation: 'hidden',
-  ecosystems: ['SDXL'],
+  baseModels: [
+    'SDXL 0.9',
+    'SDXL 1.0',
+    'SDXL 1.0 LCM',
+    'SDXL Lightning',
+    'SDXL Hyper',
+    'SDXL Turbo',
+  ],
   workflows: [],
   modelVersionIds: [],
 } satisfies GateRuleView;

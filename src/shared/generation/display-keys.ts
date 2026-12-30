@@ -16,7 +16,7 @@ import { DRAFT_WORKFLOW } from '~/shared/constants/generation.constants';
 import { splitResourcesByType } from '~/shared/utils/resource.utils';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { reconcileSelectors } from '~/shared/form-graph/generation/reconcile';
-import { normalizeSelection, withLegacyEcosystem } from '~/shared/form-graph/generation/base-model';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { isMediaHost } from '~/shared/utils/media-host';
 import { env as clientEnv } from '~/env/client';
@@ -33,7 +33,7 @@ import {
   getBaseModelFromResources,
   getBaseModelMediaType,
   resolveBaseModel,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import { ENGINE_TO_ECOSYSTEM } from '~/shared/utils/engine.utils';
 import { removeEmpty } from '~/utils/object-helpers';
 
@@ -399,9 +399,8 @@ export function mapDataToGraphInput(
   // Count images from params
   const imageCount = p?.images?.length ?? (p?.sourceImage ? 1 : 0);
 
-  // The previous release reads the selection from `ecosystem`, as a key.
   const baseModel = resolveBaseModel(ecosystem);
-  const selection = baseModel ? withLegacyEcosystem({ baseModel }) : { ecosystem };
+  const selection = baseModel ? { baseModel } : { ecosystem };
 
   // Resolve workflow from step type + params + ecosystem context
   const workflow = resolveWorkflow(options?.stepType, p, ecosystem, imageCount);

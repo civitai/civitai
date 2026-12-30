@@ -9,7 +9,7 @@ import {
   getDefaultBaseModel,
   isSupported,
   type OutputType,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 
 const EXT = {
   limits: { maxQuantity: 8, maxResources: 9, vidQuantity: 4 },

@@ -1,5 +1,5 @@
 import { defineGraph, rootScope } from 'form-graph';
-import { resolveBaseModel } from '@civitai/shared/basemodel2';
+import { resolveBaseModel } from '@civitai/shared/basemodel';
 import type { GenerationCtx } from '~/shared/generation/context';
 import {
   AVATAR_WORKFLOW,

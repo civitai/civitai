@@ -38,7 +38,7 @@ vi.mock('~/server/redis/caches', () => ({ dataForModelsCache: { refresh: vi.fn()
 
 import { upsertModelVersionHandler } from '~/server/controllers/model-version.controller';
 import { nonCommercialBaseModels } from '~/server/common/constants';
-import { isHiddenBaseModel } from '@civitai/shared/basemodel2';
+import { isHiddenBaseModel } from '@civitai/shared/basemodel';
 
 const OWNER_ID = 5479411;
 /** The model named in the payload. */

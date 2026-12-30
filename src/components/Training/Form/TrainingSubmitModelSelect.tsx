@@ -91,7 +91,7 @@ import {
   trainingLicenseBaseModel,
   trainingModelInfo,
 } from '~/utils/training';
-import { getSurfaceBaseModels, getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { getSurfaceBaseModels, getSurfaceKeyFor } from '@civitai/shared/basemodel';
 import { useTrainingImageStore } from '~/store/training.store';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';

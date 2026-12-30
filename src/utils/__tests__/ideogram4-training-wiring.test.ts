@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BM, catalogue, getSurfaceKeyFor, getTrainingAirs } from '@civitai/shared/basemodel2';
+import { BM, catalogue, getSurfaceKeyFor, getTrainingAirs } from '@civitai/shared/basemodel';
 import { trainingDetailsObj } from '~/server/schema/model-version.schema';
 import { getBaseModelWarning } from '~/shared/constants/base-model-warnings.constants';
 import { getDefaultEngine, isAiToolkitMandatory, trainingModelInfo } from '~/utils/training';

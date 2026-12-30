@@ -4,7 +4,7 @@ import {
   getFamilyBaseModels,
   getLegacyEcosystemKey,
   getSurfaces,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 
 /**
  * Base models grouped the way people name them ("SDXL", "Pony", "Flux"); what a user saves as

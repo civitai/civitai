@@ -1,4 +1,4 @@
-import { getSurfaceKeyFor, isModelLocked } from '@civitai/shared/basemodel2';
+import { getSurfaceKeyFor, isModelLocked } from '@civitai/shared/basemodel';
 import { DRAFT_WORKFLOW } from '~/shared/constants/generation.constants';
 import {
   getDefaultBaseModelForWorkflow,

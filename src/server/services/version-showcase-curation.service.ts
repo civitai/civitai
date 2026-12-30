@@ -33,7 +33,7 @@ import {
   throwBadRequestError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
-import { getBaseModelMediaType } from '@civitai/shared/basemodel2';
+import { getBaseModelMediaType } from '@civitai/shared/basemodel';
 import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import {
   coverColumnForSite,

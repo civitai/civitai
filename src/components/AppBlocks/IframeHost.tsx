@@ -111,7 +111,7 @@ import {
 } from './reactionGate';
 import type { AppFeedbackRecentError } from '~/server/schema/app-feedback.schema';
 import { openResourceSelectModal } from '~/components/Dialog/triggers/resource-select';
-import { getSurfaceBaseModels, getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { getSurfaceBaseModels, getSurfaceKeyFor } from '@civitai/shared/basemodel';
 import { trpc } from '~/utils/trpc';
 import {
   sharedStorageErrorReply,

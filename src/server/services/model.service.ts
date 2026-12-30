@@ -64,7 +64,7 @@ import {
   isBaseModelDisabled,
   isMatureRestricted,
   matureRestrictedBaseModels,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import {
   ImageConnectionType,
   ModelSort,

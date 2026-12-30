@@ -8,7 +8,7 @@ import {
 } from '@civitai/buzz';
 import { EARLY_ACCESS_CONFIG } from '~/server/common/constants';
 import type { ModelVersionPaidAccessInputSchema } from '~/server/schema/model-version.schema';
-import { isMatureRestricted, matureRestrictedBaseModels } from '@civitai/shared/basemodel2';
+import { isMatureRestricted, matureRestrictedBaseModels } from '@civitai/shared/basemodel';
 import { ModelUsageControl } from '~/shared/utils/prisma/enums';
 import type { FormPaidAccessConfig } from '~/components/Resource/Forms/model-version-monetization-defaults';
 

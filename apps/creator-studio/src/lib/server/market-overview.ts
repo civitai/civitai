@@ -1,7 +1,7 @@
 import { error, json, type RequestHandler } from '@sveltejs/kit';
 import { sql } from '@civitai/db/kysely';
 import { sfwBrowsingLevelsFlag } from '@civitai/shared';
-import { baseModelKeys, legacyEcosystemKeys } from '@civitai/shared/basemodel2';
+import { baseModelKeys, legacyEcosystemKeys } from '@civitai/shared/basemodel';
 import { safeError } from '@civitai/axiom';
 import type { SessionUser } from '@civitai/auth';
 import { dbRead } from '$lib/server/db';

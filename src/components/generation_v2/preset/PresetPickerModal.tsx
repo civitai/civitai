@@ -14,7 +14,7 @@ import {
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { applyPreset } from '~/components/generation_v2/preset/applyPreset';
 import { constants } from '~/server/common/constants';
-import { getSurface, getSurfaces } from '@civitai/shared/basemodel2';
+import { getSurface, getSurfaces } from '@civitai/shared/basemodel';
 import { presetSurfaceOf } from '~/shared/form-graph/generation/base-model';
 import {
   getDefaultBaseModelForWorkflow,

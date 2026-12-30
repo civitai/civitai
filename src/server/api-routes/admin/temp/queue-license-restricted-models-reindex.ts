@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import * as z from 'zod';
-import { isKnownBaseModel } from '@civitai/shared/basemodel2';
+import { isKnownBaseModel } from '@civitai/shared/basemodel';
 import { nonCommercialBaseModels, sameLicenseBaseModels } from '~/server/common/constants';
 import { dbRead } from '~/server/db/client';
 import {

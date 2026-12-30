@@ -1,5 +1,5 @@
 {
-  "name": "gate-ecosystem-child-only",
+  "name": "gate-base-model-other-only",
   "request": {
     "input": "{\"json\":{\"fromId\":9001,\"type\":\"Suggested\",\"browsingLevel\":31}}",
     "viewer": {
@@ -68,7 +68,7 @@
     "gateRules": {
       "migrated": true,
       "entries": [
-        "{\"id\":\"e\",\"availableTo\":\"nobody\",\"presentation\":\"hidden\",\"ecosystems\":[\"Pony\"]}"
+        "{\"id\":\"e\",\"availableTo\":\"nobody\",\"presentation\":\"hidden\",\"baseModels\":[\"Pony\"]}"
       ]
     },
     "wildcardSets": [

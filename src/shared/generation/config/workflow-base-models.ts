@@ -5,7 +5,7 @@
  * workflow-availability.ts; catalogue-workflow-parity.test.ts checks every generating base model
  * is listed.
  */
-import { BM } from '@civitai/shared/basemodel2';
+import { BM } from '@civitai/shared/basemodel';
 
 export const workflowBaseModelIds: Record<string, readonly number[]> = {
   txt2img: [

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { samplingModes, type SamplingMode } from '@civitai/shared/basemodel2/model';
+import { samplingModes, type SamplingMode } from '@civitai/shared/basemodel/model';
 import { rangeSchema } from '~/shared/zod/range.schema';
 import { rootScope } from 'form-graph';
 import type { FieldDef } from 'form-graph';
@@ -35,7 +35,7 @@ import {
   filterCompatibleResources,
   getAddonLevel,
   getCompatibleAddonBaseModels,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 
 export const MAX_PROMPT_LENGTH = 6000;
@@ -383,18 +383,7 @@ export const SNIPPETS: FieldDef<SnippetsValue> = {
 
 // --- resources / model ---------------------------------------------------------
 
-/**
- * The release before sampling modes marks a turbo LoRA with `turbo` (`true`, or the band in older
- * state) rather than `samplingMode`. It reaches us from that release's server or client mid-deploy
- * or after a rollback, and from form state it saved in the browser.
- */
-export function withLegacyTurbo(value: unknown): unknown {
-  if (!value || typeof value !== 'object') return value;
-  const r = value as { turbo?: unknown; samplingMode?: unknown };
-  return r.turbo && r.samplingMode == null ? { ...r, samplingMode: 'turbo' } : value;
-}
-
-const resourceObjectSchema = z.object({
+export const resourceSchema = z.object({
   id: z.number(),
   baseModel: z.string().optional(),
   model: z.object({ type: z.string() }),
@@ -415,8 +404,7 @@ const resourceObjectSchema = z.object({
   workflowId: z.string().optional(),
   name: z.string().optional(),
 });
-export const resourceSchema = z.preprocess(withLegacyTurbo, resourceObjectSchema);
-export type ResourceData = z.infer<typeof resourceObjectSchema>;
+export type ResourceData = z.infer<typeof resourceSchema>;
 
 export const resourceInputSchema = z.union([
   z.number().transform((id) => ({ id })),

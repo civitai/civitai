@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { ImageSort } from '~/server/common/enums';
-import { baseModelKeys } from '@civitai/shared/basemodel2';
+import { baseModelKeys } from '@civitai/shared/basemodel';
 import { jumpToMonthParam } from '~/shared/utils/jump-to-month';
 import { MediaType, MetricTimeframe, ReviewReactions } from '~/shared/utils/prisma/enums';
 import { postgresSlugify } from '~/utils/string-helpers';

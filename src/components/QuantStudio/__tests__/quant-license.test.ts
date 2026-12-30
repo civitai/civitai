@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { baseModelKeys } from '@civitai/shared/basemodel2';
+import { baseModelKeys } from '@civitai/shared/basemodel';
 import { describe, expect, it } from 'vitest';
 import { hasUseLimits, quantLicense } from '~/components/QuantStudio/quant-license';
 

@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { getGeneratingBaseModels, getLegacyEcosystemKey } from '@civitai/shared/basemodel2';
+import { getGeneratingBaseModels, getLegacyEcosystemKey } from '@civitai/shared/basemodel';
 import {
+  ON_SITE_AUDIO_BASE_MODELS,
   ON_SITE_AUDIO_ECOSYSTEMS,
   ON_SITE_SOURCE_WORKFLOWS,
   isImageMetaOnSite,
@@ -34,6 +35,16 @@ describe('isImageMetaOnSite', () => {
       ).toBe(true);
     }
   );
+
+  // A song generated since the catalogue records its base model, not an ecosystem key.
+  it('reads a song by its base model as on-site', () => {
+    expect(
+      isImageMetaOnSite({ prompt: 'a song', workflow: 'txt2music', baseModel: 'Seed Audio' })
+    ).toBe(true);
+    expect(
+      isImageMetaOnSite({ prompt: 'a song', workflow: 'txt2music', baseModel: 'SDXL 1.0' })
+    ).toBe(false);
+  });
 
   it('reads song-shaped meta as not on-site unless it is all there', () => {
     const song = { prompt: 'a song', workflow: 'txt2music', ecosystem: 'SeedAudio' };
@@ -75,6 +86,7 @@ describe('feed-go reads the same on-site lists', () => {
   };
 
   it.each([
+    ['onSiteAudioBaseModels', ON_SITE_AUDIO_BASE_MODELS],
     ['onSiteAudioEcosystems', ON_SITE_AUDIO_ECOSYSTEMS],
     ['onSiteSourceWorkflows', ON_SITE_SOURCE_WORKFLOWS],
   ] as const)('%s', (name, set) => {
@@ -82,8 +94,11 @@ describe('feed-go reads the same on-site lists', () => {
   });
 });
 
-// Song meta records the previous release's ecosystem key, so the set holds those.
-it('knows every audio ecosystem the generator offers (mirror it in apps/feed-go/internal/generationdata)', () => {
-  const legacyKeys = getGeneratingBaseModels('audio').map(getLegacyEcosystemKey);
-  expect([...ON_SITE_AUDIO_ECOSYSTEMS].sort()).toEqual([...new Set(legacyKeys)].sort());
+// Song meta records its base model, and older meta its ecosystem key.
+it('knows every audio base model the generator offers (mirror it in apps/feed-go/internal/generationdata)', () => {
+  const audio = getGeneratingBaseModels('audio');
+  expect([...ON_SITE_AUDIO_BASE_MODELS].sort()).toEqual([...audio].sort());
+  expect([...ON_SITE_AUDIO_ECOSYSTEMS].sort()).toEqual(
+    [...new Set(audio.map(getLegacyEcosystemKey))].sort()
+  );
 });

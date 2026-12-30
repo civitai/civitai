@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel';
 import { pickSurfaceBaseModel } from '~/shared/generation/config/workflow-availability';
 
 export const useSurfaceBaseModelStore = create<{ lastUsed: Record<string, string> }>()(

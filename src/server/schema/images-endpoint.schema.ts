@@ -2,7 +2,7 @@ import * as z from 'zod';
 import { constants, IMAGE_IDS_BATCH_MAX } from '~/server/common/constants';
 import { ImageSort } from '~/server/common/enums';
 import { keysetCursorSchema } from '~/server/schema/base.schema';
-import { baseModelKeys } from '@civitai/shared/basemodel2';
+import { baseModelKeys } from '@civitai/shared/basemodel';
 import {
   nsfwBrowsingLevelsFlag,
   NsfwLevelDeprecated,

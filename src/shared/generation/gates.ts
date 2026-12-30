@@ -23,12 +23,10 @@
 
 import { z } from 'zod';
 import {
-  baseModelsOfEcosystem,
   getSurfaceBaseModels,
   getSurfaceGeneratingBaseModels,
-  getLegacyEcosystemKey,
   getSurfaceKeyFor,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 
 // WHO keeps access — everyone else is gated. Positive ("available to") framing,
 // matching the legacy allow-list model ("testers have it; others hidden"):
@@ -62,8 +60,6 @@ export const gateRuleSchema = z.object({
   message: z.string().nullish(),
   // attach any number of targets:
   baseModels: z.array(z.string()).default([]),
-  /** The older target, read only when `baseModels` is empty (`targetBaseModels`). */
-  ecosystems: z.array(z.string()).default([]),
   workflows: z.array(z.string()).default([]),
   modelVersionIds: z.array(z.number().int().positive()).default([]),
 });
@@ -98,20 +94,18 @@ export function applicableRulesFor(rules: GateRule[], user: GateUserCtx): GateRu
 /** The fields of a rule the generator client reads. */
 export type GateRuleView = Pick<
   GateRule,
-  'availableTo' | 'presentation' | 'message' | 'ecosystems' | 'workflows' | 'modelVersionIds'
-> & {
-  /** Absent from an earlier release's server, which sent no base models. */
-  baseModels?: string[];
-};
+  'availableTo' | 'presentation' | 'message' | 'baseModels' | 'workflows' | 'modelVersionIds'
+>;
 
 /** SERVER: the client-rendered form of applicable rules. Hidden items render no message, so none is sent. */
-export function toGateRuleViews(rules: GateRule[]): GateRuleView[] {
+export function toGateRuleViews(rules: GateRule[]): (GateRuleView & { ecosystems: [] })[] {
   return rules.map((r) => ({
     availableTo: r.availableTo,
     presentation: r.presentation,
     message: r.presentation === 'hidden' ? undefined : r.message,
     baseModels: r.baseModels,
-    ecosystems: r.ecosystems,
+    // Always empty; an open tab of the previous release still reads it.
+    ecosystems: [],
     workflows: r.workflows,
     modelVersionIds: r.modelVersionIds,
   }));
@@ -220,7 +214,7 @@ export function rulesToStates(rules: GateRuleView[]): ResolvedGates {
       state,
       message: state === 'hidden' ? undefined : rule.message ?? undefined,
     };
-    for (const b of targetBaseModels(rule))
+    for (const b of rule.baseModels)
       baseModels.set(b, pickStrongerGate(baseModels.get(b), resolution));
     for (const w of rule.workflows)
       workflows.set(w, pickStrongerGate(workflows.get(w), resolution));
@@ -243,38 +237,6 @@ export function surfaceGates(baseModels: Map<string, GateResolution>): Map<strin
 
 /** Each context's rules are folded once: the graph reads them on every pass. */
 const resolvedByRules = new WeakMap<GateRuleView[], ResolvedGates>();
-
-/**
- * A rule's base model targets. A rule without `baseModels` (or an earlier server's view of one,
- * which has no such field) is an older one: its ecosystems are read
- * as their base models. A rule with them carries `ecosystems` only for releases that predate
- * `baseModels`, and they are ignored here because they cover each picked base model's siblings too.
- */
-export function targetBaseModels(rule: Pick<GateRuleView, 'baseModels' | 'ecosystems'>): string[] {
-  return rule.baseModels?.length ? rule.baseModels : rule.ecosystems.flatMap(baseModelsOfEcosystem);
-}
-
-/**
- * The `ecosystems` a rule saved with `baseModels` carries for a rollback: a release that reads only
- * `ecosystems` gates each base model's ecosystem, siblings included, so the rule fails closed there.
- */
-export function legacyEcosystemsOf(baseModels: string[]): string[] {
-  return [...new Set(baseModels.flatMap((b) => getLegacyEcosystemKey(b) ?? []))];
-}
-
-/**
- * The self-hosted base models a config disables. A server of the release before base models sends
- * only their ecosystem keys.
- */
-export function selfHostedDisabledBaseModelsOf(config: {
-  selfHostedDisabledBaseModels?: string[];
-  selfHostedDisabledEcosystems?: string[];
-}): string[] {
-  return (
-    config.selfHostedDisabledBaseModels ??
-    (config.selfHostedDisabledEcosystems ?? []).flatMap(baseModelsOfEcosystem)
-  );
-}
 
 /**
  * Base model values per surface: a surface is gated when every base model it offers is, with the
@@ -445,7 +407,7 @@ export function experimentalTargets(rules: GateRuleView[]): ExperimentalTargets 
   for (const rule of rules) {
     if (rule.presentation !== 'experimental') continue;
     const message = rule.message ?? undefined;
-    for (const b of targetBaseModels(rule)) baseModels.set(b, message);
+    for (const b of rule.baseModels) baseModels.set(b, message);
     for (const w of rule.workflows) workflows.set(w, message);
     for (const id of rule.modelVersionIds) modelVersionIds.set(id, message);
   }

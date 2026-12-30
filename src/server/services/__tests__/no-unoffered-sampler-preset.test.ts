@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseModelKeys, isSupported } from '@civitai/shared/basemodel2';
+import { baseModelKeys, isSupported } from '@civitai/shared/basemodel';
 import { isWorkflowAvailableFor } from '~/shared/generation/config/workflow-availability';
 import { workflowConfigs } from '~/shared/generation/config/workflows';
 import { probeField, PROBE_CTX } from '~/shared/generation/field-probe';

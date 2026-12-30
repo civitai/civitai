@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { trainingModelInfo } from '~/utils/training';
 import { MODEL_CARDS } from '../../../../apps/training-studio/src/lib/data/trainingModels';
-import { catalogue } from '../../../../packages/civitai-shared/src/basemodel2';
+import { catalogue } from '../../../../packages/civitai-shared/src/basemodel';
 import { data } from '../../../../packages/civitai-shared/src/catalogue/explicit/data';
 
 // Training rows follow what the trainers offer (the in-app trainer and the Training Studio).

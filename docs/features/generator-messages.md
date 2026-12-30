@@ -36,9 +36,8 @@ type GeneratorMessage = {
   dismissible: boolean;
   audiences: MessageAudience[];   // empty = everyone
   baseModels: string[];
-  ecosystems: string[];           // read only when baseModels is empty; saved beside it for a rollback
   workflows: string[];
-  modelVersionIds: number[];      // all four targets empty = every generation
+  modelVersionIds: number[];      // all three targets empty = every generation
   createdAt?: number;             // epoch ms, set on first save; the only order
 };
 ```

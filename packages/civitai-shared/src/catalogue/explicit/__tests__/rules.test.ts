@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { baseModelProblems, supportProblems, tableProblems } from '../model';
 import { familyDrift } from '../authoring';
 import { data } from '../data';
-import { catalogue } from '../../../basemodel2';
+import { catalogue } from '../../../basemodel';
 
 // The rules data.ts, edited by hand, is held to.
 const byName = (name: string) => data.baseModel.find((b) => b.key === name)!;

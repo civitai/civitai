@@ -44,7 +44,7 @@ import { publishedDateParam, publishedRangeError } from '~/shared/utils/publishe
 import { postgresSlugify } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 import { booleanString } from '~/utils/zod-helpers';
-import { baseModelKeys } from '@civitai/shared/basemodel2';
+import { baseModelKeys } from '@civitai/shared/basemodel';
 import { usernameSchema } from '~/shared/zod/username.schema';
 import { pageRefusal } from '~/components/Search/search-refusal';
 import { hashMatchOf } from '~/components/Model/hash-match';

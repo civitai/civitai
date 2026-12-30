@@ -1,5 +1,5 @@
 import type { RingProgressProps, TooltipProps } from '@mantine/core';
-import { resolveBaseModel } from '@civitai/shared/basemodel2';
+import { resolveBaseModel } from '@civitai/shared/basemodel';
 import { surfaceOfParams } from '~/shared/form-graph/generation/base-model';
 import {
   ActionIcon,

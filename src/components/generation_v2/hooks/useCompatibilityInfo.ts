@@ -6,7 +6,7 @@
  */
 
 import { useMemo } from 'react';
-import { getBaseModel, getSurfaceBaseModels } from '@civitai/shared/basemodel2';
+import { getBaseModel, getSurfaceBaseModels } from '@civitai/shared/basemodel';
 import { baseModelForSurface } from '~/store/surface-base-model.store';
 import { targetWorkflowFor } from '~/shared/form-graph/generation/selector-coherence';
 import {

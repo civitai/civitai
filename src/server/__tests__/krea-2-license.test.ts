@@ -4,7 +4,7 @@ import {
   getBaseModelLicence,
   getSurfaceBaseModels,
   getSurfaceKeyFor,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 
 // The licence link on the Krea 2 Raw and Turbo model cards, pinned to the commit that
 // published the 22 Jun 2026 text.

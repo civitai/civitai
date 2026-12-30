@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getBaseModelsByTrainingAir, getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { getBaseModelsByTrainingAir, getSurfaceKeyFor } from '@civitai/shared/basemodel';
 import { MODEL_CARDS } from '../../../../../apps/training-studio/src/lib/data/trainingModels';
 import { baseModelForTrainedAir } from '../raw-air-seed';
 

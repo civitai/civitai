@@ -93,7 +93,7 @@ import { BlockedReason } from '~/server/common/enums';
 import type { ImageMetaProps, UnmatchedResource } from '~/server/schema/image.schema';
 import type { VideoMetadata } from '~/server/schema/media.schema';
 import type { PostEditImageDetail, ResourceHelper } from '~/server/services/post.service';
-import { getAddonTargets, getMergedAddonOptions } from '@civitai/shared/basemodel2';
+import { getAddonTargets, getMergedAddonOptions } from '@civitai/shared/basemodel';
 import { browsingLevelLabels } from '~/shared/constants/browsingLevel.constants';
 import {
   CosmeticEntity,

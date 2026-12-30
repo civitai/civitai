@@ -3,6 +3,8 @@
 > Status: **Partially implemented** (branch `refactor/generation-gating-consolidation`).
 > Captures how to collapse the duplicated wiring behind the generation "gating"
 > features (gated ecosystems, self-hosted toggle, disabled workflows).
+> Historical: `selfHostedDisabledEcosystems` and ecosystem gate targets have since been removed
+> (see `generation-gating-rules-model.md`).
 
 ## What landed (and what was deliberately skipped)
 

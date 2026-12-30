@@ -20,9 +20,9 @@ Gate targets:
 - a **new surface** (picker entry): `--ecosystem <key>`, an old ecosystem key: a base model's `legacyEcosystemKey` in `data.ts`, else its surface's key. For a new surface that is the surface key (`MuseImage`). The key is case-sensitive.
 - a **new version in an existing base model**: `--version <id>`.
 
-A `--base-model` rule saves `baseModels`, which the generator reads, plus their old ecosystem keys (`getLegacyEcosystemKey`) for a rollback to a release that reads only those, as `/moderator/generation-config` does. An `--ecosystem` rule saves the key alone, which the generator reads as its base models on every read (`baseModelsOfEcosystem`: the one base model carrying it as `legacyEcosystemKey`, else the surface's base models that carry none), so a base model added to the surface later is gated too. The script reads the local catalogue (hence `tsx`), so a base model or key it doesn't know is refused rather than written: add the base model's rows to `data.ts` first.
+Every rule saves `baseModels`, the only base model target the generator reads. An `--ecosystem` rule saves the key's base models as the catalogue lists them when the rule is written (`baseModelsOfEcosystem`: the one base model carrying it as `legacyEcosystemKey`, else the surface's base models that carry none), so a base model added to the surface later is not gated: add a `--base-model` rule for it. The script reads the local catalogue (hence `tsx`), so a base model or key it doesn't know is refused rather than written: add the base model's rows to `data.ts` first.
 
-Adding an `--ecosystem` or `--version` rule **before** the code deploys is safe: a rule that names something the running code doesn't know yet has no effect. A release that predates base model targets drops `baseModels` when it saves a rule and enforces the ecosystem copy, which would gate the whole ecosystem for good. So `add` and `disable` refuse a `--base-model` target when the rules they read carry no `baseModels` list, and `add`, `disable`, `enable` and `remove --from-rule` read their write back: a new `--base-model` rule the server widened is deleted again, and `remove --from-rule` fails if the target is still gated. Use `--ecosystem` or `--version` until a release that reads base models is live.
+Adding a rule **before** the code deploys is safe: a rule that names something the running code doesn't know yet has no effect. `add`, `disable` and `remove --from-rule` read their write back, and `remove --from-rule` fails if the target is still gated.
 
 ## What `disable` writes
 
@@ -34,7 +34,7 @@ For an outage, when one generator fails for everyone and the cause is outside ou
 | --- | --- |
 | `list [--json]` | Every rule on the site. |
 | `add <target> [--message <m>] [--writable]` | Adds a rule this skill owns, with the id `onboard-bm-<key>` (other than letters, digits and `.`, each run of characters becomes `-`), `onboard-eco-<key>` or `onboard-mv-<id>`. |
-| `remove <target> [--from-rule <id>] [--writable]` | Removes this skill's rule. With `--from-rule`, removes the target from a rule someone set by hand. A rule on base models is rewritten as its remaining base models. A rule on ecosystems alone only loses a key named with `--ecosystem`; any other target is refused, so edit that rule on `/moderator/generation-config`. |
+| `remove <target> [--from-rule <id>] [--writable]` | Removes this skill's rule. With `--from-rule`, removes the target from a rule someone set by hand. A rule on base models is rewritten as its remaining base models. |
 | `disable <target> --message <m> [--writable]` | Adds or rewrites the incident rule `incident-<ecosystem key>-<UTC date>`, `incident-bm-<key>-<UTC date>` (keys lowercased) or `incident-mv-<id>-<UTC date>`, then reads it back. |
 | `enable <target> [--writable]` | Deletes every `incident-*` rule that names only this target, then reads back that they are gone. It refuses if an incident rule also gates something else. |
 

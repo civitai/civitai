@@ -3,7 +3,7 @@
  */
 
 import { scopedAddress } from 'form-graph';
-import { allDefaultVersionIds, getSurfaces } from '@civitai/shared/basemodel2';
+import { allDefaultVersionIds, getSurfaces } from '@civitai/shared/basemodel';
 import type { ResourceData } from '~/shared/form-graph/generation/defs';
 import { isRawAirResource } from '~/shared/utils/air';
 import type { GenerationResourceValue } from '~/shared/types/generation.types';
@@ -58,9 +58,7 @@ export function toResourceData(r: GenerationResourceValue): ResourceData {
     // model.id rides along in form state (the output schema drops it); families key behaviour off it.
     model: { id: r.model?.id, type: r.model?.type } as ResourceData['model'],
     strength: r.strength,
-    ...(r.samplingMode
-      ? { samplingMode: r.samplingMode }
-      : r.turbo && { samplingMode: 'turbo' as const }),
+    ...(r.samplingMode && { samplingMode: r.samplingMode }),
     ...(r.recommendedSettings && { recommendedSettings: r.recommendedSettings }),
     trainedWords: r.trainedWords && r.trainedWords.length > 0 ? r.trainedWords : undefined,
     ...(r.fileId != null && { fileId: r.fileId }),

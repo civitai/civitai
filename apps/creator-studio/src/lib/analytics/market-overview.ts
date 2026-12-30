@@ -1,6 +1,6 @@
 import { accessPrice, resolveModelVersionPricing, type ModelVersionTerms } from '@civitai/buzz';
 import { sfwBrowsingLevelsFlag } from '@civitai/shared';
-import { getSurface, getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { getSurface, getSurfaceKeyFor } from '@civitai/shared/basemodel';
 
 // A cell's figures are shown only when this many distinct sellers are in it. Aggregate prices over a thin
 // bucket would otherwise read as one creator's price list.

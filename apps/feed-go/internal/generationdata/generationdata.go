@@ -799,8 +799,13 @@ func removeEmpty(o superjson.Object) superjson.Object {
 	return out
 }
 
-// onSiteAudioEcosystems is ON_SITE_AUDIO_ECOSYSTEMS (src/server/utils/image-onsite.ts), which
-// src/server/utils/__tests__/image-onsite.test.ts holds to the generator's audio ecosystems.
+// onSiteAudioBaseModels and onSiteAudioEcosystems are ON_SITE_AUDIO_BASE_MODELS and
+// ON_SITE_AUDIO_ECOSYSTEMS (src/server/utils/image-onsite.ts), which
+// src/server/utils/__tests__/image-onsite.test.ts holds to the generator's audio base models.
+var onSiteAudioBaseModels = map[string]bool{
+	"ACE Audio": true, "MiniMax Music 3": true, "YuE2": true, "Sonilo": true, "Seed Audio": true,
+}
+
 var onSiteAudioEcosystems = map[string]bool{
 	"Ace": true, "MiniMaxMusic3": true, "YuE2": true, "Sonilo": true, "SeedAudio": true,
 }
@@ -830,10 +835,16 @@ func onSite(m superjson.Object) bool {
 
 // Mirrors isOnSiteSongMeta (src/server/utils/image-onsite.ts).
 func onSiteSong(m superjson.Object) bool {
-	workflow, _ := m.Get("workflow")
+	if workflow, _ := m.Get("workflow"); workflow != "txt2music" {
+		return false
+	}
+	baseModel, _ := m.Get("baseModel")
+	if b, ok := baseModel.(string); ok && onSiteAudioBaseModels[b] {
+		return true
+	}
 	ecosystem, _ := m.Get("ecosystem")
-	e, isString := ecosystem.(string)
-	return workflow == "txt2music" && isString && onSiteAudioEcosystems[e]
+	e, ok := ecosystem.(string)
+	return ok && onSiteAudioEcosystems[e]
 }
 
 // Mirrors isOnSiteSourceWorkflowMeta (src/server/utils/image-onsite.ts).

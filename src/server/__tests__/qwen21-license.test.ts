@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { getBaseModelLicence, isNonCommercialBaseModel } from '@civitai/shared/basemodel2';
+import { getBaseModelLicence, isNonCommercialBaseModel } from '@civitai/shared/basemodel';
 import { NC_EARNINGS_NOTICE } from '~/shared/constants/nc-earnings-notice.constants';
 
 const NAME = 'Qwen-Image-2.1 Civitai Generation License';

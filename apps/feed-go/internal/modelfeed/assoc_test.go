@@ -715,7 +715,7 @@ func TestAssocFallbacks(t *testing.T) {
 			return AssocRequest{Input: assocIn(9001, lvl(1)), Viewer: &Viewer{ID: 1003}}
 		}},
 		{"gate-rules-testers", func(e *assocEnv) AssocRequest {
-			e.gates.rules = []GateRule{{AvailableTo: "testers", Presentation: "hidden", Ecosystems: []string{"SDXL"}}}
+			e.gates.rules = []GateRule{{AvailableTo: "testers", Presentation: "hidden", BaseModels: []string{"SDXL 1.0"}}}
 			return AssocRequest{Input: assocIn(9001, lvl(1)), Viewer: &Viewer{ID: 1003}}
 		}},
 		{"model-assoc-unconfigured", func(e *assocEnv) AssocRequest {
@@ -816,23 +816,22 @@ func TestAssocCanGenerate(t *testing.T) {
 	if !gen(e, nil) {
 		t.Fatal("a disabled rule keeps canGenerate: want true")
 	}
-	// Ecosystem targets (served, no longer the gate-rules-ecosystem fallback): the SDXL 1.0 version is
-	// in the SDXL ecosystem; the Pony ecosystem (a child of SDXL) and other keys do not reach it.
-	e.gates.rules = []GateRule{{AvailableTo: "nobody", Presentation: "hidden", Ecosystems: []string{"SDXL"}}}
+	// Base model targets: the version is on SDXL 1.0; other base models do not reach it.
+	e.gates.rules = []GateRule{{AvailableTo: "nobody", Presentation: "hidden", BaseModels: []string{"SDXL 1.0"}}}
 	if gen(e, nil) || gen(e, &Viewer{ID: 1004, IsModerator: true}) {
-		t.Fatal("hidden nobody rule on the SDXL ecosystem: want false")
+		t.Fatal("hidden nobody rule on SDXL 1.0: want false")
 	}
-	e.gates.rules = []GateRule{{AvailableTo: "moderators", Presentation: "hidden", Ecosystems: []string{"SDXL"}}}
+	e.gates.rules = []GateRule{{AvailableTo: "moderators", Presentation: "hidden", BaseModels: []string{"SDXL 1.0"}}}
 	if gen(e, &Viewer{ID: 1003}) || !gen(e, &Viewer{ID: 1004, IsModerator: true}) {
-		t.Fatal("hidden moderators rule on the SDXL ecosystem: want false for a user, true for a moderator")
+		t.Fatal("hidden moderators rule on SDXL 1.0: want false for a user, true for a moderator")
 	}
-	e.gates.rules = []GateRule{{AvailableTo: "nobody", Presentation: "hidden", Ecosystems: []string{"Pony", "Flux1"}}}
+	e.gates.rules = []GateRule{{AvailableTo: "nobody", Presentation: "hidden", BaseModels: []string{"Pony", "Flux.1 D"}}}
 	if !gen(e, nil) {
-		t.Fatal("hidden rule on other ecosystems (a child of SDXL included): want true")
+		t.Fatal("hidden rule on other base models: want true")
 	}
-	e.gates.rules = []GateRule{{AvailableTo: "testers", Presentation: "hidden", Ecosystems: []string{"Pony"}}}
+	e.gates.rules = []GateRule{{AvailableTo: "testers", Presentation: "hidden", BaseModels: []string{"Pony"}}}
 	if !gen(e, &Viewer{ID: 1003}) {
-		t.Fatal("hidden testers rule naming only another ecosystem, a signed-in user: want true (no fallback)")
+		t.Fatal("hidden testers rule naming only another base model, a signed-in user: want true (no fallback)")
 	}
 	// The rules are read only when a shown card could generate.
 	e = twoModelEnv()

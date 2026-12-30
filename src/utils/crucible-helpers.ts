@@ -1,6 +1,6 @@
 import type { CrucibleJudgingStatus } from '~/server/schema/crucible.schema';
 import { CrucibleIngestionStatus, CrucibleStatus, MediaType } from '~/shared/utils/prisma/enums';
-import { makesMediaType } from '@civitai/shared/basemodel2';
+import { makesMediaType } from '@civitai/shared/basemodel';
 import { getWorkflowsFor } from '~/shared/generation/config/workflow-availability';
 import type { RemixEngine } from '~/shared/constants/remix.constants';
 import type { RemixSourceImage } from '~/shared/utils/remix-tier';

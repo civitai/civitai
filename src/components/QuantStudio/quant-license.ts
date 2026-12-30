@@ -1,4 +1,4 @@
-import { getBaseModelLicence, getLegacyEcosystemKey } from '@civitai/shared/basemodel2';
+import { getBaseModelLicence, getLegacyEcosystemKey } from '@civitai/shared/basemodel';
 
 const Z_IMAGE_LICENSE = '/licenses/z-image-LICENSE.txt';
 /** License copies this site serves, by base model. */

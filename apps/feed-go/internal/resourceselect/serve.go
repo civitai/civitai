@@ -108,7 +108,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 		return nil, err
 	}
 	pinActive := in.Tab == "all" && in.Query == "" && len(in.FilterTypes) == 0 &&
-		len(in.FilterBaseModels) == 0 && !in.FilterLoaded && !in.FilterTurbo &&
+		len(in.FilterBaseModels) == 0 && !in.FilterLoaded &&
 		in.FilterSamplingMode == "" && in.TagName == ""
 	var exclude []int
 	var pinned []any
@@ -164,7 +164,7 @@ func lookup(ctx context.Context, d *Deps, req Request) (superjson.Object, error)
 	base := in
 	base.Tab, base.TagName = "all", ""
 	base.Resources, base.FilterTypes, base.FilterBaseModels = nil, nil, nil
-	base.FilterLoaded, base.FilterTurbo, base.FilterSamplingMode = false, false, ""
+	base.FilterLoaded, base.FilterSamplingMode = false, ""
 	f := false
 	base.HidePaid = &f
 	var model, version clause

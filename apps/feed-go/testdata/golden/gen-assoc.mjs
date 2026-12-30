@@ -54,7 +54,7 @@ const { toPublicApiVersionFlags, isGenerationDisabled } = await repo(
   'packages/civitai-shared/src/model-version-flags.constants.ts'
 );
 const { isMatureRestricted, isGenerationSwitchedOff } = await repo(
-  'packages/civitai-shared/src/basemodel2/index.ts'
+  'packages/civitai-shared/src/basemodel/index.ts'
 );
 const { isGenerationEligible } = await repo(
   'packages/civitai-shared/src/generation-eligibility.ts'
@@ -620,7 +620,7 @@ function handler(world, spec) {
       const subject = { id: v.id, baseModel: v.baseModel };
       const hasTestingAccess = isMod ? true : viewer?.id ? null : false;
       // feed-go's fallback: a hidden testers rule (testing access is a per-user Flipt answer there)
-      // that names this version, by id or by base model (an older rule's through its ecosystems).
+      // that names this version, by id or by base model.
       const testers = rules.filter(
         (r) => r.availableTo === 'testers' && r.presentation === 'hidden'
       );
@@ -628,7 +628,7 @@ function handler(world, spec) {
         hasTestingAccess === null &&
         testers.some((r) =>
           gates.isTargetedBy(subject, {
-            baseModels: new Set(gates.targetBaseModels(r)),
+            baseModels: new Set(r.baseModels),
             versionIds: new Set(r.modelVersionIds),
           })
         )
@@ -1031,32 +1031,31 @@ const specs = [
       },
     },
   },
-  // The ecosystem gate: a hidden rule's ecosystem target reaches a version through its base model's
-  // own ecosystem key (isTargetedBy), never a parent's.
+  // The base model gate: a hidden rule reaches the versions on the base models it names.
   {
-    name: 'gate-ecosystem-hidden',
+    name: 'gate-base-model-hidden',
     viewer: 'viewer',
     cap: 0,
     input: input({ browsingLevel: 31 }),
     world: {
       gateRules: GATE([
-        { id: 'e', availableTo: 'nobody', presentation: 'hidden', ecosystems: ['SDXL'] },
+        { id: 'e', availableTo: 'nobody', presentation: 'hidden', baseModels: ['SDXL 1.0'] },
       ]),
     },
   },
   {
-    name: 'gate-ecosystem-child-only',
+    name: 'gate-base-model-other-only',
     viewer: 'viewer',
     cap: 0,
     input: input({ browsingLevel: 31 }),
     world: {
       gateRules: GATE([
-        { id: 'e', availableTo: 'nobody', presentation: 'hidden', ecosystems: ['Pony'] },
+        { id: 'e', availableTo: 'nobody', presentation: 'hidden', baseModels: ['Pony'] },
       ]),
     },
   },
   {
-    name: 'gate-ecosystem-moderator-exempt',
+    name: 'gate-base-model-moderator-exempt',
     viewer: 'mod',
     cap: 0,
     input: input({ browsingLevel: 31 }),
@@ -1066,27 +1065,27 @@ const specs = [
           id: 'e',
           availableTo: 'moderators',
           presentation: 'hidden',
-          ecosystems: ['SDXL', 'Pony'],
+          baseModels: ['SDXL 1.0', 'Pony'],
         },
       ]),
     },
   },
   {
-    name: 'gate-ecosystem-disabled-keeps',
+    name: 'gate-base-model-disabled-keeps',
     viewer: 'viewer',
     cap: 0,
     input: input({ browsingLevel: 31 }),
     world: {
       gateRules: GATE([
-        { id: 'e', availableTo: 'nobody', presentation: 'disabled', ecosystems: ['SDXL', 'Pony'] },
-        { id: 'x', availableTo: 'nobody', presentation: 'experimental', ecosystems: ['SDXL'] },
+        { id: 'e', availableTo: 'nobody', presentation: 'disabled', baseModels: ['SDXL 1.0', 'Pony'] },
+        { id: 'x', availableTo: 'nobody', presentation: 'experimental', baseModels: ['SDXL 1.0'] },
       ]),
     },
   },
   {
-    // A base model the tables do not hold, and a deprecated (disabled) one, next to an SDXL one, every
-    // ecosystem they could be in hidden.
-    name: 'gate-ecosystem-unknown-and-deprecated',
+    // A base model the tables do not hold, and a deprecated (disabled) one, next to an SDXL one, both
+    // named by a hidden rule.
+    name: 'gate-base-model-unknown-and-deprecated',
     viewer: 'viewer',
     cap: 0,
     input: input({ browsingLevel: 31 }),
@@ -1103,40 +1102,40 @@ const specs = [
       ],
       images: [...IMAGES, img(8130, 1001, 6013, 1), img(8140, 1002, 6014, 1)],
       gateRules: GATE([
-        { id: 'e', availableTo: 'nobody', presentation: 'hidden', ecosystems: ['SD3', 'Other'] },
+        { id: 'e', availableTo: 'nobody', presentation: 'hidden', baseModels: ['SD 3', 'Not A Base Model'] },
       ]),
     },
   },
   {
-    name: 'gate-ecosystem-testers-signed-out',
+    name: 'gate-base-model-testers-signed-out',
     viewer: 'anon',
     cap: 1,
     input: input({ browsingLevel: 1 }),
     world: {
       gateRules: GATE([
-        { id: 't', availableTo: 'testers', presentation: 'hidden', ecosystems: ['SDXL'] },
+        { id: 't', availableTo: 'testers', presentation: 'hidden', baseModels: ['SDXL 1.0'] },
       ]),
     },
   },
   {
-    name: 'gate-ecosystem-testers-other-ecosystem',
+    name: 'gate-base-model-testers-other-base-model',
     viewer: 'viewer',
     cap: 0,
     input: input({ browsingLevel: 31 }),
     world: {
       gateRules: GATE([
-        { id: 't', availableTo: 'testers', presentation: 'hidden', ecosystems: ['Flux1'] },
+        { id: 't', availableTo: 'testers', presentation: 'hidden', baseModels: ['Flux.1 S', 'Flux.1 D'] },
       ]),
     },
   },
   {
-    name: 'fallback-gate-testers-ecosystem',
+    name: 'fallback-gate-testers-base-model',
     viewer: 'viewer',
     cap: 0,
     input: input({ browsingLevel: 31 }),
     world: {
       gateRules: GATE([
-        { id: 't', availableTo: 'testers', presentation: 'hidden', ecosystems: ['SDXL'] },
+        { id: 't', availableTo: 'testers', presentation: 'hidden', baseModels: ['SDXL 1.0'] },
       ]),
     },
   },

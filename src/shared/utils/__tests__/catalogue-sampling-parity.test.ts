@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { samplingFromGraph } from './graph-sampling';
-import {
-  allDefaultVersionIds,
-  catalogue,
-} from '../../../../packages/civitai-shared/src/basemodel2';
+import { allDefaultVersionIds, catalogue } from '../../../../packages/civitai-shared/src/basemodel';
 import { data } from '../../../../packages/civitai-shared/src/catalogue/explicit/data';
 import { FEW_STEP_BUILDS } from '~/shared/form-graph/generation/few-step-builds';
 

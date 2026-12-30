@@ -16,7 +16,7 @@ import { SemanticSearchFeedback } from '~/components/SemanticSearch/SemanticSear
 import type { PickedTag } from '~/components/SemanticSearch/TagMultiPicker';
 import { TagMultiPicker } from '~/components/SemanticSearch/TagMultiPicker';
 import { SEMANTIC_QUERY_MAX_LENGTH } from '~/server/schema/semantic-image-search.schema';
-import { getBaseModelSelectData } from '@civitai/shared/basemodel2';
+import { getBaseModelSelectData } from '@civitai/shared/basemodel';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { showErrorNotification } from '~/utils/notifications';
 import { useScrollToTopOnChange } from '~/hooks/useScrollToTopOnChange';

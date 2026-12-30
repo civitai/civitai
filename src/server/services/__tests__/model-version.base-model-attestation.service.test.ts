@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { buildBaseModelAttestation } from '~/shared/constants/base-model-attestation.constants';
 import { ModelStatus } from '~/shared/utils/prisma/enums';
-import { getSamplingModes } from '@civitai/shared/basemodel2';
 
 // The attestation gate at the two model-version.service writes that can make an H3 version public or
 // bring a public one into scope, and the sampling mode settings a save writes. Scaffold mirrors model-version.owner-fields.service.test.ts.
@@ -273,36 +272,5 @@ describe('upsertModelVersion — H3 attestation', () => {
 
     expect(mockTx.modelVersion.update).toHaveBeenCalled();
     expect(writtenMeta()).toBeUndefined();
-  });
-});
-
-// What a save writes to a LoRA's settings: beside the turbo sampling mode, the previous release's turbo
-// block, its empty band filled from the base model's turbo preset, so a rollback still reads it.
-describe('upsertModelVersion — sampling mode settings', () => {
-  const band = { min: 4, max: 8, default: 6 };
-  const writtenSettings = () => mockTx.modelVersion.update.mock.calls[0]?.[0]?.data?.settings;
-
-  it('keeps a full turbo block beside the turbo sampling mode, filled from the preset', async () => {
-    seedExisting({ baseModel: 'Anima', status: ModelStatus.Draft, publishedAt: null });
-
-    await edit({
-      baseModel: 'Anima',
-      settings: { samplingMode: 'turbo', sampling: { steps: band } },
-    });
-
-    const written = writtenSettings();
-    expect(written).toMatchObject({ samplingMode: 'turbo', sampling: { steps: band } });
-    expect(written.turbo).toEqual({
-      steps: band,
-      cfgScale: getSamplingModes('Anima').find((m) => m.mode === 'turbo')?.sampling?.cfgScale,
-    });
-  });
-
-  it('writes no turbo block once the sampling mode is switched off', async () => {
-    seedExisting({ baseModel: 'Anima', status: ModelStatus.Draft, publishedAt: null });
-
-    await edit({ baseModel: 'Anima', settings: { samplingMode: null, turbo: { steps: band } } });
-
-    expect(writtenSettings()).toEqual({ samplingMode: null });
   });
 });

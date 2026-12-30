@@ -79,7 +79,7 @@ describe('createBid on a model auction', () => {
       id: 20,
       startAt: dayjs().subtract(1, 'hour').toDate(),
       endAt: dayjs().add(1, 'hour').toDate(),
-      auctionBase: { id: 10, type: 'Model', ecosystem: 'Misc' },
+      auctionBase: { id: 10, type: 'Model', kind: 'misc', addonKey: null },
       bids: [],
     } as never);
   });
@@ -128,7 +128,7 @@ describe('the daily recurring-bid charge', () => {
         entityId: VERSION_ID,
         amount: 100,
         accountType: 'yellow',
-        auctionBase: { id: 10, type: 'Model', ecosystem: 'Misc' },
+        auctionBase: { id: 10, type: 'Model', kind: 'misc', addonKey: null },
       },
     ] as never);
     dbMock.dbWrite.auction.findMany.mockResolvedValue([
@@ -185,7 +185,7 @@ describe('the featured-checkpoints auction', () => {
       id: 21,
       startAt: dayjs().subtract(1, 'hour').toDate(),
       endAt: dayjs().add(1, 'hour').toDate(),
-      auctionBase: { id: 1, type: 'Model', ecosystem: null },
+      auctionBase: { id: 1, type: 'Model', kind: 'checkpoints', addonKey: null },
       bids: [],
     } as never);
     dbMock.dbWrite.modelVersion.findFirst.mockResolvedValue(checkpoint('SDXL Turbo') as never);
@@ -206,7 +206,7 @@ describe('the featured-checkpoints auction', () => {
       id: 21,
       startAt: dayjs().subtract(1, 'hour').toDate(),
       endAt: dayjs().add(1, 'hour').toDate(),
-      auctionBase: { id: 1, type: 'Model', ecosystem: null },
+      auctionBase: { id: 1, type: 'Model', kind: 'checkpoints', addonKey: null },
       bids: [],
     } as never);
     dbMock.dbWrite.modelVersion.findFirst.mockResolvedValue(checkpoint('SDXL 1.0 LCM') as never);
@@ -233,7 +233,7 @@ describe('the featured-checkpoints auction', () => {
         entityId: VERSION_ID,
         amount: 100,
         accountType: 'yellow',
-        auctionBase: { id: 1, type: 'Model', ecosystem: null },
+        auctionBase: { id: 1, type: 'Model', kind: 'checkpoints', addonKey: null },
       },
     ] as never);
     dbMock.dbWrite.auction.findMany.mockResolvedValue([
@@ -259,9 +259,13 @@ describe('which bids can win when an auction settles', () => {
         { id: 4, status: 'Published', baseModel: 'SD 1.5', model: { type: 'LORA' } },
       ] as never);
     // The featured-checkpoints auction: only base models that can be auctioned.
-    expect([...(await _ineligibleModelVersionIds([1, 2], null))]).toEqual([1]);
+    expect([
+      ...(await _ineligibleModelVersionIds([1, 2], { kind: 'checkpoints', addonKey: null })),
+    ]).toEqual([1]);
     // An add-on auction: only the base models it lists.
-    expect([...(await _ineligibleModelVersionIds([3, 4], 'SDXL'))]).toEqual([4]);
+    expect([
+      ...(await _ineligibleModelVersionIds([3, 4], { kind: 'addons', addonKey: 'SDXL' })),
+    ]).toEqual([4]);
   });
 
   it('disqualifies an unpublished version and any non-commercial version, so their bids are refunded', async () => {
@@ -274,9 +278,11 @@ describe('which bids can win when an auction settles', () => {
       { id: 5, status: 'Published', baseModel: 'Flux.3 Klein', model },
       { id: 6, status: 'Published', baseModel: 'SDXL 1.0', model },
     ] as never);
-    expect([...(await _ineligibleModelVersionIds([1, 2, 3, 4, 5, 6], 'Misc'))].sort()).toEqual([
-      2, 3, 4, 5,
-    ]);
+    expect(
+      [
+        ...(await _ineligibleModelVersionIds([1, 2, 3, 4, 5, 6], { kind: 'misc', addonKey: null })),
+      ].sort()
+    ).toEqual([2, 3, 4, 5]);
     expect(dbMock.dbWrite.modelVersion.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: { in: [1, 2, 3, 4, 5, 6] } } })
     );

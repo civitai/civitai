@@ -18,7 +18,7 @@ The implementation followed the plan; the notable specifics and deviations:
 
 ### Server (as-built)
 
-- **Classification** — the catalogue: a base model whose generation row is not `apiOnly` is self-hosted (`selfHostedBaseModels` in `@civitai/shared/basemodel2`). A row that omits `apiOnly` counts as self-hosted. `data.ts` sets it per base model; Ideogram 4.0 (generation switched off) is API-only with 4.5 and 4.6.
+- **Classification** — the catalogue: a base model whose generation row is not `apiOnly` is self-hosted (`selfHostedBaseModels` in `@civitai/shared/basemodel`). A row that omits `apiOnly` counts as self-hosted. `data.ts` sets it per base model; Ideogram 4.0 (generation switched off) is API-only with 4.5 and 4.6.
 - **Storage** — `selfHostedMode` added to `generationStatusSchema` (same Redis `generation:status` object). **No `selfHostedMessage`** — the self-hosted toggle is mode-only; the client shows fixed copy. `selfHostedUpdatedBy` audit stamp is kept.
 - **Service** — `getSelfHostedDisabledBaseModels({ selfHostedMode, isMember, isModerator })` resolver (mods → `[]`; `disabled` → all; `memberOnly` → all for non-members). `getGenerationConfig` returns `selfHostedDisabledBaseModels` + `selfHostedMode`, and `selfHostedDisabledEcosystems` (their ecosystems) for a client of the release before base models. `setSelfHostedGenerationStatus` mirrors `setGenerationStatus` and preserves the other's fields.
 - **Enforcement** — done in `buildGenerationContext` (orchestration-new.service.ts), which adds `selfHostedDisabledBaseModels` to the server `externalCtx`. `generateFromGraph`/`whatIfFromGraph` → `validateInput` → `generationGraph.safeParse` runs the base model node's refine, so a blocked base model 400s server-side. (No separate check added to `orchestrator.router.ts` — the graph is the guard.)
@@ -119,8 +119,8 @@ In `src/server/services/generation/generation.service.ts`, extend `GenerationCon
 ```ts
 export type GenerationConfig = {
   // ...existing fields...
-  /** Self-hosted ecosystems disabled FOR THIS USER (resolved against mode + tier). */
-  selfHostedDisabledEcosystems: string[];
+  /** Self-hosted base models disabled FOR THIS USER (resolved against mode + tier). */
+  selfHostedDisabledBaseModels: string[];
   /** Why they're disabled, so the client can show the right alert/CTA. */
   selfHostedMode: 'enabled' | 'memberOnly' | 'disabled';
 };
@@ -202,6 +202,6 @@ For provider-discriminated handlers, the produced input also carries `provider` 
 1. **Granularity** ✅ Clean ecosystem-key level. No special cases, no version-level lists.
 2. **Where the flag lives** ✅ Per-ecosystem `selfHosted: true` flag on the ecosystem record.
 3. **Storage** ✅ New `selfHostedMode` field on the existing `generationStatus` object.
-4. **List shape** ✅ Ecosystem list only (`selfHostedDisabledEcosystems`) + `selfHostedMode`.
+4. **List shape** ✅ Ecosystem list only (`selfHostedDisabledEcosystems`) + `selfHostedMode`. (Superseded: the list is base models, `selfHostedDisabledBaseModels`; the ecosystem list was removed in the catalogue cleanup.)
 
 The plan is implementation-ready.

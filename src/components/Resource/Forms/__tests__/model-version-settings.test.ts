@@ -17,18 +17,15 @@ describe('scopeRecommendedSettings', () => {
       strength: 1,
       samplingMode: undefined,
       sampling: undefined,
-      turbo: undefined,
     });
   });
 
-  // The turbo block is rebuilt on submit; one loaded with the version must not ride along.
-  it('keeps a sampling mode the editor rendered, with its sampling, and no loaded turbo block', () => {
+  it('keeps a sampling mode the editor rendered, with its sampling', () => {
     const scoped = scopeRecommendedSettings(
-      { samplingMode: 'turbo', sampling, turbo: sampling },
+      { samplingMode: 'turbo', sampling },
       { samplingModeSection: true, turboLoraPicker: false }
     );
     expect(scoped).toMatchObject({ samplingMode: 'turbo', sampling });
-    expect(scoped?.turbo).toBeUndefined();
   });
 
   // Unticking the sampling mode leaves the band inputs' values in the form; the server refuses a
