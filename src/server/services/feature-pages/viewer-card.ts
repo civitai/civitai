@@ -93,12 +93,12 @@ export function toViewerCard(
 }
 
 /** The viewer's card, or their name alone when the lookup fails or is slow: the render waits on it. */
-export async function getFeaturePageViewerCard(user: {
-  id: number;
-  username?: string;
-}): Promise<FeaturePageViewerCard> {
+export async function getFeaturePageViewerCard(
+  user: { id: number; username?: string },
+  getLooks: typeof getCosmeticsAndProfilePicturesForUsers = getCosmeticsAndProfilePicturesForUsers
+): Promise<FeaturePageViewerCard> {
   const nameOnly = user.username ? { username: user.username } : {};
-  const card = getCosmeticsAndProfilePicturesForUsers([user.id]).then(
+  const card = getLooks([user.id]).then(
     (lookup) => toViewerCard(user.username, lookup(user.id)),
     (e) => {
       logToAxiom({

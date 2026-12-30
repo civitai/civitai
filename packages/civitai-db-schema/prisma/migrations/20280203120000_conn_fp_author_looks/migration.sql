@@ -24,7 +24,7 @@ WHERE i."type" = 'image' AND i."ingestion" = 'Scanned' AND i."scannedAt" IS NOT 
   WHERE u."profilePictureId" = i."id" AND c."entityType" = 'featurePage');
 
 -- One row per Feature Pages comment author who wears something, as the finished value of the platform's
--- comment@v1 authorCosmetics: no cosmetic owned but not worn, and no shop listing.
+-- comment@v1 authorCosmetics: no cosmetic owned but not worn, and nothing of a worn one's shop listing.
 --   worn       "equippedAt" set and "equippedToId" null; of each type the last one put on
 --   withheld   the rule of getWithheldCosmeticIds, but a listing that is not Published and has no recorded
 --              verdict ("displayApproved") counts as withheld, where the site also reads its history

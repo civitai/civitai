@@ -1,11 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import '~/__tests__/mocks/logging.mock';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
-
-const lookup = vi.hoisted(() => vi.fn());
-vi.mock('~/server/services/user.service', () => ({
-  getCosmeticsAndProfilePicturesForUsers: lookup,
-}));
 
 import { getFeaturePageViewerCard, toViewerCard } from '../viewer-card';
 
@@ -22,10 +17,6 @@ const looks = (picture: object | null, cosmetics: object[] = []) =>
 const worn = (type: CosmeticType, data: object, name = 'Thing') => ({
   data: null,
   cosmetic: { id: 1, type, name, data },
-});
-
-beforeEach(() => {
-  lookup.mockReset();
 });
 
 describe('toViewerCard', () => {
@@ -64,18 +55,25 @@ describe('toViewerCard', () => {
 });
 
 describe('getFeaturePageViewerCard', () => {
+  const ada = { id: 7, username: 'ada' };
+
+  it("gives the viewer's own looks", async () => {
+    const card = await getFeaturePageViewerCard(
+      ada,
+      async (ids) => (id) => looks(ids.includes(id) && id === ada.id ? PICTURE : null)
+    );
+    expect(card).toEqual({ username: 'ada', image: expect.stringContaining(PICTURE.url) });
+  });
+
   it('gives the name alone when the lookup fails', async () => {
-    lookup.mockRejectedValue(new Error('cache down'));
-    await expect(getFeaturePageViewerCard({ id: 7, username: 'ada' })).resolves.toEqual({
-      username: 'ada',
-    });
+    const card = getFeaturePageViewerCard(ada, () => Promise.reject(new Error('cache down')));
+    await expect(card).resolves.toEqual({ username: 'ada' });
   });
 
   it('gives the name alone when the lookup hangs, so the page still renders', async () => {
     vi.useFakeTimers();
     try {
-      lookup.mockReturnValue(new Promise(() => undefined));
-      const card = getFeaturePageViewerCard({ id: 7, username: 'ada' });
+      const card = getFeaturePageViewerCard(ada, () => new Promise(() => undefined));
       await vi.advanceTimersByTimeAsync(2_000);
       await expect(card).resolves.toEqual({ username: 'ada' });
     } finally {

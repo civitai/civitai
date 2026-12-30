@@ -111,4 +111,102 @@ describe('conn_fp."AuthorCosmetics"', () => {
     await db.exec(`UPDATE "Cosmetic" SET "createdById" = ${CREATOR}, flags = 4`);
     expect(await worn()).toBeUndefined();
   });
+
+  const url = `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${ART}/width=96,optimized=true/${ART}.jpeg`;
+  const offsets = { top: -50, right: 50, bottom: 0, left: 1.5 };
+  const wear = async (type: string, data: object, name = 'Gold') => {
+    await db.query('UPDATE "Cosmetic" SET type = $1, data = $2, name = $3', [
+      type,
+      JSON.stringify(data),
+      name,
+    ]);
+    return worn();
+  };
+
+  // The platform drops a comment whose author has a value outside comment@v1's limits.
+  it.each<[string, string, object, object | undefined]>([
+    [
+      'a badge',
+      'Badge',
+      { url: ART, animated: true },
+      { badge: { url, name: 'Gold', animated: true } },
+    ],
+    ['a badge whose url is no image id', 'Badge', { url: `${ART}/x` }, undefined],
+    [
+      'a decoration',
+      'ProfileDecoration',
+      { url: ART, offset: '-4.5px', offsets },
+      { decoration: { url, offset: '-4.5px', offsets } },
+    ],
+    [
+      'a decoration whose url is no image id',
+      'ProfileDecoration',
+      { url: 'https://x.test/a.png' },
+      undefined,
+    ],
+    [
+      'an offset with another unit',
+      'ProfileDecoration',
+      { url: ART, offset: '4em' },
+      { decoration: { url } },
+    ],
+    [
+      'an offset of three digits',
+      'ProfileDecoration',
+      { url: ART, offset: '100px' },
+      { decoration: { url } },
+    ],
+    ...(['top', 'right', 'bottom', 'left'] as const).flatMap((side) =>
+      [-51, 51, '1', undefined].map((value): [string, string, object, object] => [
+        `offsets with ${side} ${JSON.stringify(value)}`,
+        'ProfileDecoration',
+        { url: ART, offsets: { ...offsets, [side]: value } },
+        { decoration: { url } },
+      ])
+    ),
+    [
+      'a text nameplate',
+      'NamePlate',
+      { variant: 'text', color: '#a1B2c3' },
+      { nameplate: { variant: 'text', color: '#a1B2c3' } },
+    ],
+    [
+      'a text nameplate with a named color',
+      'NamePlate',
+      { variant: 'text', color: 'red' },
+      undefined,
+    ],
+    ['a color of five digits', 'NamePlate', { variant: 'text', color: '#12345' }, undefined],
+    [
+      'a gradient nameplate',
+      'NamePlate',
+      { variant: 'gradient', gradient: { from: '#fff', to: '#000', deg: 360 } },
+      { nameplate: { variant: 'gradient', gradient: { from: '#fff', to: '#000', deg: 360 } } },
+    ],
+    [
+      'a gradient from a bad color',
+      'NamePlate',
+      { variant: 'gradient', gradient: { from: 'x', to: '#000' } },
+      undefined,
+    ],
+    [
+      'a gradient to a bad color',
+      'NamePlate',
+      { variant: 'gradient', gradient: { from: '#fff', to: 'x' } },
+      undefined,
+    ],
+    ...[-1, 361].map((deg): [string, string, object, object] => [
+      `a gradient of ${deg} degrees`,
+      'NamePlate',
+      { variant: 'gradient', gradient: { from: '#fff', to: '#000', deg } },
+      { nameplate: { variant: 'gradient', gradient: { from: '#fff', to: '#000' } } },
+    ]),
+  ])('keeps to the limits of comment@v1 for %s', async (_, type, data, expected) => {
+    expect(await wear(type, data)).toEqual(expected);
+  });
+
+  it('cuts a long badge name, and leaves out a badge without one', async () => {
+    expect((await wear('Badge', { url: ART }, 'n'.repeat(101))).badge.name).toBe('n'.repeat(100));
+    expect(await wear('Badge', { url: ART }, '')).toBeUndefined();
+  });
 });
