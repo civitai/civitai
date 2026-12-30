@@ -52,6 +52,33 @@
   const totalPages = $derived(Math.max(1, Math.ceil(sorted.length / perPage)));
   const curPage = $derived(Math.min(pageNum, totalPages));
   const pageRows = $derived(sorted.slice((curPage - 1) * perPage, curPage * perPage));
+
+  // Counted for the visible models only, after the page has rendered: for a creator with many models the
+  // whole list takes too long to count. So this column can't be sorted.
+  const pageIds = $derived(
+    pageRows
+      .map((m) => m.modelId)
+      .sort((a, b) => a - b)
+      .join(',')
+  );
+  let notified = $state.raw<{ ids: string; counts: Record<number, number> | null } | null>(null);
+  $effect(() => {
+    const ids = pageIds;
+    if (!ids) return;
+    const request = new AbortController();
+    fetch(`/analytics/engagement/notified?ids=${ids}`, { signal: request.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+      .then((counts) => {
+        if (!request.signal.aborted) notified = { ids, counts };
+      });
+    return () => request.abort();
+  });
+  const notifiedLoading = $derived(notified?.ids !== pageIds);
+  const notifiedNote = $derived(
+    !notifiedLoading && !notified?.counts ? ' · Notified unavailable right now' : ''
+  );
+
   // No snapshot day complete yet (the job is new or off): no column, rather than a column of "—" that
   // reads as "none of your models rank". A failed read still shows it, marked unavailable.
   const showHotRank = $derived(data.hotRanks === null || data.hotRanks.day !== null);
@@ -154,7 +181,7 @@
   <div class="cs-panel p-4">
     <p class="mb-3 text-sm font-medium text-white">
       Engagement by model
-      <span class="text-xs text-dark-3">· all-time{hotRankNote} · click a column to sort</span>
+      <span class="text-xs text-dark-3">· all-time{hotRankNote}{notifiedNote} · click a column to sort</span>
     </p>
 
     {#snippet sortHead(key: string, label: string, hint: string | undefined = undefined)}
@@ -204,6 +231,12 @@
               'Position in the Hot feed, among every model it can show, before browsing-level filters. Updated nightly.'
             )}
           {/if}
+          <Table.Head
+            class="text-right text-dark-2"
+            title="People who would be notified if you published a new version now: your followers plus anyone with the bell on for this model, minus people who muted it, turned these notifications off, or are blocked. A version published within 2 hours of the model itself notifies nobody. Updated hourly."
+          >
+            Notified
+          </Table.Head>
         </Table.Row>
       </Table.Header>
       <Table.Body>
@@ -242,6 +275,10 @@
                 {rank ? `#${num(rank)}` : '—'}
               </Table.Cell>
             {/if}
+            {@const count = notifiedLoading ? undefined : notified?.counts?.[m.modelId]}
+            <Table.Cell class="text-right tabular-nums {count ? 'text-white' : 'text-dark-2'}">
+              {notifiedLoading ? '…' : count === undefined ? '—' : num(count)}
+            </Table.Cell>
           </Table.Row>
         {/each}
       </Table.Body>
