@@ -10,7 +10,8 @@
  * `feedGoTransportLiveNow`, `feedGoTransportSiteStatus`, `feedGoTransportBugLatest`, and the
  * signed-in `feedGoTransportChatUnreadCount`, `feedGoTransportDismissedAnnouncements`,
  * `feedGoTransportFreeStanding`, `feedGoTransportSearchHydration`,
- * `feedGoTransportEntityCollaborators`, `feedGoTransportAuctions`, and
+ * `feedGoTransportEntityCollaborators`, `feedGoTransportAuctions`,
+ * `feedGoTransportFollowedAnnouncements`, `feedGoTransportContestDetails`, and
  * `feedGoTransportModelAssociated`),
  * kept out of
  * `~/utils/trpc` so the provider that writes them does not import the tRPC client module (component
@@ -51,6 +52,8 @@ let feedGoTransportFreeStandingEnabled = false;
 let feedGoTransportSearchHydrationEnabled = false;
 let feedGoTransportEntityCollaboratorsEnabled = false;
 let feedGoTransportAuctionsEnabled = false;
+let feedGoTransportFollowedAnnouncementsEnabled = false;
+let feedGoTransportContestDetailsEnabled = false;
 let feedGoTransportModelAssociatedEnabled = false;
 let feedGoTransportStorylinePostsEnabled = false;
 let feedGoTransportStickerPlacementsEnabled = false;
@@ -94,6 +97,8 @@ const GO_TRANSPORT_FLAGS: Readonly<Record<string, () => boolean>> = {
   'user.getSearchHydration': () => feedGoTransportSearchHydrationEnabled,
   'entityCollaborator.get': () => feedGoTransportEntityCollaboratorsEnabled,
   'auction.getAll': () => feedGoTransportAuctionsEnabled,
+  'announcement.getFollowedAnnouncements': () => feedGoTransportFollowedAnnouncementsEnabled,
+  'image.getContestCollectionDetails': () => feedGoTransportContestDetailsEnabled,
   'model.getAssociatedResourcesCardData': () => feedGoTransportModelAssociatedEnabled,
   'storyline.getForPosts': () => feedGoTransportStorylinePostsEnabled,
   'placement.getStickerPlacementsAndCounts': () => feedGoTransportStickerPlacementsEnabled,
@@ -244,6 +249,16 @@ export function setFeedGoTransportEntityCollaboratorsEnabled(enabled: boolean) {
 /** `feedGoTransportAuctions`: `auction.getAll` (the active auctions). */
 export function setFeedGoTransportAuctionsEnabled(enabled: boolean) {
   feedGoTransportAuctionsEnabled = enabled;
+}
+
+/** `feedGoTransportFollowedAnnouncements`: `announcement.getFollowedAnnouncements` (the bell's feed). */
+export function setFeedGoTransportFollowedAnnouncementsEnabled(enabled: boolean) {
+  feedGoTransportFollowedAnnouncementsEnabled = enabled;
+}
+
+/** `feedGoTransportContestDetails`: `image.getContestCollectionDetails` (an image's contest entries). */
+export function setFeedGoTransportContestDetailsEnabled(enabled: boolean) {
+  feedGoTransportContestDetailsEnabled = enabled;
 }
 
 /**

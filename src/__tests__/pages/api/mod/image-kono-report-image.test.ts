@@ -227,6 +227,24 @@ describe('/api/mod/image/kono-report-image', () => {
     }
   );
 
+  it('files a reported case with its reason, once per case, and anew for a later case', async () => {
+    const reported = { imageId: IMAGE, case: { id: 7, reason: 'RealisticMinors' } };
+    const first = await call(reported);
+    expect((await reports())[0].details).toMatchObject({
+      violation: `${KNIGHTS_VIOLATION}: Realistic Minors`,
+      knightsCaseId: 7,
+    });
+    await harness.pg.exec(`UPDATE "Report" SET status = 'Unactioned'`);
+
+    expect((await call(reported)).json).toEqual({
+      reportId: reportIdOf(first.json),
+      created: false,
+    });
+    const later = await call({ imageId: IMAGE, case: { id: 8, reason: 'Other' } });
+    expect(later.json).toEqual({ reportId: expect.any(Number), created: true });
+    expect(reportIdOf(later.json)).not.toBe(reportIdOf(first.json));
+  });
+
   it('files for another image although this one has its report', async () => {
     const first = await call({ imageId: IMAGE });
     const other = await call({ imageId: OTHER_IMAGE });
@@ -322,6 +340,7 @@ describe('/api/mod/image/kono-report-image', () => {
     ['a reason', { imageId: IMAGE, reason: 'NSFW' }],
     ['details', { imageId: IMAGE, details: 'free text' }],
     ['a reporter', { imageId: IMAGE, userId: 5 }],
+    ['an unknown case reason', { imageId: IMAGE, case: { id: 7, reason: 'NSFW' } }],
     ['no image id', {}],
     ['a non-integer image id', { imageId: 1.5 }],
     ['a negative image id', { imageId: -3 }],

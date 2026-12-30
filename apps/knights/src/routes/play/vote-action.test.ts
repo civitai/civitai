@@ -21,7 +21,6 @@ const guard = vi.hoisted(() => vi.fn());
 vi.mock('$lib/server/vote-limits/runtime', () => ({
   voteGate: { guard },
   pauseFor: vi.fn(),
-  trippedPauseFor: vi.fn(),
 }));
 vi.mock('$lib/server/image-url', () => ({ imageUrl: (key: string) => key }));
 const liveLimits = vi.hoisted(() => Promise.resolve([{ windowSeconds: 60, max: 2 }]));
@@ -179,6 +178,25 @@ describe('vote action', () => {
     });
   });
 
+  it.each([
+    [60, /take a moment with each image/i],
+    [3600, /the hourly vote limit/],
+    [86400, /the daily vote limit/],
+  ])(
+    'says why a vote the ledger refuses is paused (%is window)',
+    async (windowSeconds, message) => {
+      castVote.mockResolvedValue({
+        status: 'limited',
+        until: new Date('2026-12-15T12:00:30Z'),
+        windowSeconds,
+      });
+      expect(await submit({ item: queueItem(3), answer: '4' })).toMatchObject({
+        status: 429,
+        data: { message: expect.stringMatching(message) },
+      });
+    }
+  );
+
   it('passes the moderator flag so moderators are not paced', async () => {
     castVote.mockResolvedValue({ status: 'recorded' });
     await submit({ item: queueItem(3), answer: '4' }, { isModerator: true });
@@ -328,57 +346,6 @@ describe('vote action', () => {
       status: 409,
       data: { message: expect.stringMatching(/reset/i) },
     });
-  });
-});
-
-describe('vote action block reason', () => {
-  it('passes the chosen reason to a rating vote and to a hidden check', async () => {
-    castVote.mockResolvedValue({ status: 'recorded' });
-    answerHiddenCheck.mockResolvedValue({ status: 'recorded' });
-
-    expect(await submit({ item: queueItem(3), answer: '32', blockReason: 'Bestiality' })).toEqual({
-      success: true,
-    });
-    await submit({ item: hiddenItem(5), answer: '32', blockReason: 'Other' });
-
-    expect(castVote).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ answer: '32', blockReason: 'Bestiality' }),
-      expect.anything()
-    );
-    expect(answerHiddenCheck).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ answer: '32', blockReason: 'Other' }),
-      expect.anything()
-    );
-  });
-
-  it('answers 400 with a friendly message for a reason not on the list, writing nothing', async () => {
-    const result = await submit({ item: queueItem(3), answer: '32', blockReason: 'Nope' });
-    expect(result).toMatchObject({
-      status: 400,
-      data: { message: expect.stringMatching(/reason/i) },
-    });
-    expect(castVote).not.toHaveBeenCalled();
-  });
-
-  it('answers 400, not 409, when the service finds Blocked without a reason or a reason without Blocked', async () => {
-    castVote.mockResolvedValue({ status: 'rejected', reason: 'bad-block-reason' });
-    expect(await submit({ item: queueItem(3), answer: '32' })).toMatchObject({
-      status: 400,
-      data: { message: expect.stringMatching(/reason/i) },
-    });
-    expect(await submit({ item: queueItem(3), answer: '8', blockReason: 'Other' })).toMatchObject({
-      status: 400,
-    });
-  });
-
-  it('refuses a reason on a yes/no answer', async () => {
-    const item = sealItem('secret', 7, { kind: 'yesno', id: 41 });
-    expect(await submit({ item, answer: 'yes', blockReason: 'Other' })).toMatchObject({
-      status: 400,
-    });
-    expect(castYesNoVote).not.toHaveBeenCalled();
   });
 });
 

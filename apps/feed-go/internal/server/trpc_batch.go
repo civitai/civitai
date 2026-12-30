@@ -196,6 +196,12 @@ var batchRoutes = map[string]func(s *Server) procedureRoute{
 	ProcedureAuctions: func(s *Server) procedureRoute {
 		return pick(EndpointAuctions, s.ServeAuctions, errAuctionsOff, s.computeAuctions, s.computeAuctionsFn)
 	},
+	ProcedureFollowedAnnouncements: func(s *Server) procedureRoute {
+		return pick(EndpointFollowedAnnouncements, s.ServeFollowedAnnouncements, errFollowedAnnouncementsOff, s.computeFollowedAnnouncements, s.computeFollowedAnnouncementsFn)
+	},
+	ProcedureContestDetails: func(s *Server) procedureRoute {
+		return pick(EndpointContestDetails, s.ServeContestDetails, errContestDetailsOff, s.computeContestDetails, s.computeContestDetailsFn)
+	},
 	ProcedureAssociated: func(s *Server) procedureRoute {
 		return s.associatedServeRoute()
 	},

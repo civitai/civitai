@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import type * as Audit from '~/utils/metadata/audit';
@@ -9,7 +9,11 @@ import { NsfwLevel } from '~/server/common/enums';
 import { auditPostImageMeta } from '~/utils/metadata/audit';
 import { explicitMinorTagIds, minorRelatedTagIds } from '@civitai/shared';
 import { styleTags, tagsNeedingReview } from '~/libs/tags';
-import { scanTagsNeedMinorReview } from '~/server/utils/tag-rules';
+import {
+  scanTagsNeedMinorReview,
+  type ScanFrameFlags,
+  type ScanReviewFlag,
+} from '~/server/utils/tag-rules';
 import { TagSource } from '~/shared/utils/prisma/enums';
 
 /**
@@ -31,11 +35,14 @@ vi.mock('~/server/services/blocklist.service', async (importOriginal) => ({
   getBlocklistData: vi.fn(() => reviewTagList.read()),
 }));
 const ageVerdictFlag = vi.hoisted(() => ({ on: false }));
+const realisticFlagReview = vi.hoisted(() => ({ on: false }));
 vi.mock('~/server/flipt/client', async (importOriginal) => {
   const actual = await importOriginal<typeof Flipt>();
   return {
     ...actual,
     isFlipt: vi.fn(async (key: string) => {
+      if (key === actual.FLIPT_FEATURE_FLAGS.SCAN_REALISTIC_FLAG_REVIEW)
+        return realisticFlagReview.on;
       if (key !== actual.FLIPT_FEATURE_FLAGS.SCAN_AGE_VERDICT) return false;
       return ageVerdictFlag.on;
     }),
@@ -76,6 +83,8 @@ const scan = {
   associatedMinor: false,
   /** A moderator's not-a-minor ruling stands on the image. */
   ruledClear: false,
+  /** A collection judge's minimum rating. */
+  judgeFloor: 0,
 };
 
 const ageFrame = (state: string, minor = false, child = false) => ({
@@ -90,12 +99,15 @@ beforeEach(() => {
   vi.clearAllMocks();
   reviewTagList.read = async () => [];
   ageVerdictFlag.on = false;
+  realisticFlagReview.on = false;
   scan.ruledClear = false;
+  scan.judgeFloor = 0;
   vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation((async (strings: TemplateStringsArray) => {
     const text = strings.join('');
     if (text.includes('TagsOnImageDetails'))
       return scan.tags.map((tag, i) => ({ id: 10 + i, type: 'Label', confidence: 90, ...tag }));
     if (text.includes('is_new_user')) return [{ isNewUser: false }];
+    if (text.includes('"judgeFloor"')) return [{ judgeFloor: scan.judgeFloor }];
     if (text.includes(' AS stands')) return [{ stands: scan.ruledClear }];
     return [{ poi: false, minor: scan.associatedMinor, hasResource: scan.associatedMinor }];
   }) as never);
@@ -391,10 +403,10 @@ describe('below R, a minor tag routes to review on the tagger signal list', () =
   });
 });
 
-// Golden: the scan's minor outputs with the age-verdict flag off, which no verdict the scan carries
-// may change. To change the off path on purpose, write `results` over the fixture once and say why
+// Golden: the scan's minor outputs with both scan-review flags off, which no verdict or flag the scan
+// carries may change. To change the off path on purpose, write `results` over the fixture once and say why
 // in the PR; never hand-edit it.
-describe('with the age-verdict flag off, the scan decides as before', () => {
+describe('with both scan-review flags off, the scan decides as before', () => {
   const GOLDEN = path.join(__dirname, '__fixtures__', 'scan-minor-decision.golden.json');
   const SIGNAL = 'listed signal';
   const EXPLICIT_ONLY_ID = 124418;
@@ -433,6 +445,7 @@ describe('with the age-verdict flag off, the scan decides as before', () => {
                   image: { ...image, type } as ScanImage,
                   workflowId: 'wf',
                   ageFrames,
+                  flagFrames: [{ flags: ['csam', 'minor', 'child'], realistic: true }],
                 } as Parameters<typeof resolveScanOutcome>[0]);
                 const a = outcome.audit;
                 results[`t${t}|L${level}|r${+associated}|s${signals.length}|v${v}|${type}`] = [
@@ -655,6 +668,183 @@ describe('with the age-verdict flag on, the age classifier decides', () => {
     ageVerdictFlag.on = true;
     await decide({ tags: [{ name: MINOR_TAG, nsfwLevel: R }], ageFrames: [ageFrame('ran')] });
     expect(rulingLookups()).toHaveLength(1);
+  });
+});
+
+// The rule and its scope: civitai/civitai#13036.
+describe('with the realistic-flag review on', () => {
+  const MINOR_TAG = tagsNeedingReview[0];
+  const flagged = (flags: ScanReviewFlag[], realistic: boolean | null = true): ScanFrameFlags => ({
+    flags,
+    realistic,
+  });
+
+  async function decide({
+    level = X,
+    flagFrames,
+    tags = [{ name: 'scene', nsfwLevel: level }],
+    ageFrames,
+    ...rest
+  }: {
+    level?: number;
+    flagFrames?: ScanFrameFlags[];
+    tags?: { name: string; nsfwLevel: number }[];
+    ageFrames?: ReturnType<typeof ageFrame>[];
+    type?: string;
+    prompt?: string;
+    stored?: Partial<ScanImage>;
+  }) {
+    scan.tags = tags;
+    const outcome = await resolveScanOutcome({
+      image: { ...image, type: rest.type ?? 'image', ...rest.stored } as ScanImage,
+      workflowId: 'wf',
+      prompt: rest.prompt,
+      ageFrames,
+      flagFrames,
+    } as Parameters<typeof resolveScanOutcome>[0]);
+    return {
+      minor: outcome.audit?.minor,
+      reviewKey: outcome.reviewKey,
+      blockedFor: outcome.audit?.blockedFor,
+      level: outcome.audit?.nsfwLevel,
+      checkedLevel: outcome.audit?.checkedLevel,
+      recorded: outcome.audit?.minorDecision?.realisticFlags,
+    };
+  }
+
+  beforeEach(() => {
+    realisticFlagReview.on = true;
+    scan.associatedMinor = false;
+  });
+
+  it.each<ScanReviewFlag>(['csam', 'minor', 'child'])(
+    'the %s flag alone sends a realistic image to review, and changes nothing else on it',
+    async (flag) => {
+      for (const level of [X, XXX])
+        expect(await decide({ level, flagFrames: [flagged([flag])] })).toEqual({
+          minor: false,
+          reviewKey: 'minor',
+          blockedFor: undefined,
+          level,
+          checkedLevel: level,
+          recorded: { flags: [flag], applied: true },
+        });
+    }
+  );
+
+  it.each([
+    ['no flag', { flagFrames: [flagged([])] }],
+    [
+      'an image that is not realistic',
+      { flagFrames: [flagged(['csam', 'minor', 'child'], false)] },
+    ],
+    ['a rating of R', { level: R, flagFrames: [flagged(['csam', 'minor', 'child'])] }],
+    ['no rating', { level: 0, flagFrames: [flagged(['csam', 'minor', 'child'])] }],
+    ['no scan flags at all', {}],
+  ])('does not act on %s', async (_, input) => {
+    expect(await decide(input)).toMatchObject({ reviewKey: null, recorded: undefined });
+  });
+
+  it('records, but does not send, a flagged image with no realism reading', async () => {
+    expect(await decide({ flagFrames: [flagged(['minor'], null)] })).toMatchObject({
+      reviewKey: null,
+      recorded: { flags: [], applied: false },
+    });
+  });
+
+  it("a prompt's keywords do not raise the rating it reads", async () => {
+    onTestFinished(() => void vi.mocked(dbMock.dbWrite.tag.findMany).mockReset());
+    vi.mocked(dbMock.dbWrite.tag.findMany).mockImplementation((async ({
+      where,
+    }: {
+      where: { name: { in: string[] } };
+    }) =>
+      where.name.in.map((name, i) => ({
+        id: 900 + i,
+        name,
+        nsfwLevel: X,
+        type: 'Label',
+      }))) as never);
+    expect(
+      await decide({
+        level: PG,
+        flagFrames: [flagged(['minor'])],
+        prompt: 'nude, sex, penis, vaginal',
+      })
+    ).toMatchObject({ checkedLevel: X, level: PG, reviewKey: null, recorded: undefined });
+  });
+
+  it("reads a collection judge's minimum as the rating", async () => {
+    scan.judgeFloor = X;
+    expect(await decide({ level: PG, flagFrames: [flagged(['minor'])] })).toMatchObject({
+      reviewKey: 'minor',
+    });
+  });
+
+  it.each([
+    [R, X, 'minor'],
+    [X, R, null],
+  ])(
+    'scanned %s but locked at %s, it reads the locked rating',
+    async (level, locked, reviewKey) => {
+      expect(
+        await decide({
+          level,
+          flagFrames: [flagged(['minor'])],
+          stored: { nsfwLevel: locked, nsfwLevelLocked: true },
+        })
+      ).toMatchObject({ reviewKey });
+    }
+  );
+
+  it('on a video, the flag and the realism reading must come from the same frame', async () => {
+    expect(
+      await decide({ type: 'video', flagFrames: [flagged([]), flagged(['child'])] })
+    ).toMatchObject({ reviewKey: 'minor' });
+    expect(
+      await decide({ type: 'video', flagFrames: [flagged([]), flagged(['child'], false)] })
+    ).toMatchObject({ reviewKey: null });
+  });
+
+  it('keeps every review the tag rule asks for', async () => {
+    const tags = [{ name: MINOR_TAG, nsfwLevel: R }];
+    for (const flagFrames of [undefined, [flagged([])], [flagged(['minor'], false)]])
+      expect(await decide({ tags, flagFrames })).toMatchObject({ minor: true, reviewKey: 'minor' });
+  });
+
+  it('adds to the age-verdict flag when both are on', async () => {
+    ageVerdictFlag.on = true;
+    expect(
+      await decide({ ageFrames: [ageFrame('ran')], flagFrames: [flagged(['csam'])] })
+    ).toMatchObject({ minor: false, reviewKey: 'minor' });
+  });
+
+  it.each([false, true])(
+    'a standing not-a-minor ruling stops it (age-verdict flag on: %s)',
+    async (ageVerdictOn) => {
+      ageVerdictFlag.on = ageVerdictOn;
+      scan.ruledClear = true;
+      expect(
+        await decide({ ageFrames: [ageFrame('ran')], flagFrames: [flagged(['minor'])] })
+      ).toMatchObject({ reviewKey: null, recorded: { flags: ['minor'], applied: false } });
+    }
+  );
+
+  it('a stored csam review key stays', async () => {
+    expect(
+      await decide({
+        flagFrames: [flagged(['minor'])],
+        stored: { needsReview: 'csam' } as Partial<ScanImage>,
+      })
+    ).toMatchObject({ reviewKey: 'csam' });
+  });
+
+  it('off, it records what it would have sent and sends nothing', async () => {
+    realisticFlagReview.on = false;
+    expect(await decide({ flagFrames: [flagged(['minor'])] })).toMatchObject({
+      reviewKey: null,
+      recorded: { flags: ['minor'], applied: false },
+    });
   });
 });
 

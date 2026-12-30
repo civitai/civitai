@@ -36,6 +36,9 @@
   const seen = (id: number) => metrics?.impressions[id] ?? 0;
   const clicked = (id: number) => metrics?.clicks[id] ?? 0;
 
+  const linkClicked = (id: number, index: number) => metrics?.linkClicks[id]?.[index] ?? 0;
+  const otherClicks = (id: number) => metrics?.otherClicks[id] ?? 0;
+
   const num = (value: number) => value.toLocaleString();
 
   const formatDate = (value: Date | string) =>
@@ -135,6 +138,28 @@
               {/if}
             {/if}
           </div>
+          {#if metrics && announcement.links.length > 1}
+            {@const earlier = otherClicks(announcement.id)}
+            <ul class="mt-2 flex flex-col gap-1 text-xs text-dark-2">
+              {#each announcement.links as link, index (index)}
+                {@const count = linkClicked(announcement.id, index)}
+                <li class="flex min-w-0 items-center gap-2">
+                  <span class="truncate" title={link.link}>{link.linkText}</span>
+                  <span class="shrink-0">
+                    <span class="font-medium text-white">
+                      {num(count)}
+                    </span>
+                    {count === 1 ? 'Click' : 'Clicks'}
+                  </span>
+                </li>
+              {/each}
+              {#if earlier > 0}
+                <li>
+                  {num(earlier)} on earlier links, or from before links were counted separately
+                </li>
+              {/if}
+            </ul>
+          {/if}
         </div>
         <div class="flex shrink-0 flex-col items-end gap-2">
           {#if confirmingId !== announcement.id}

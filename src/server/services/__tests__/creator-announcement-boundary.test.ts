@@ -5,7 +5,15 @@ import {
   CREATOR_ANNOUNCEMENT_CONTENT_MAX,
   CREATOR_ANNOUNCEMENT_MAX_ACTIONS,
 } from '~/server/schema/announcement.schema';
-import { LINK_BUTTONS_MAX as CREATOR_STUDIO_LINK_BUTTONS_MAX } from '../../../../apps/creator-studio/src/lib/announcements';
+import {
+  ANNOUNCEMENT_CLICK_LINK_MAX,
+  ANNOUNCEMENT_CLICK_LINK_TEXT_MAX,
+} from '~/shared/constants/announcement.constants';
+import {
+  CLICK_LINK_MAX as CREATOR_STUDIO_CLICK_LINK_MAX,
+  LINK_BUTTONS_MAX as CREATOR_STUDIO_LINK_BUTTONS_MAX,
+  LINK_TEXT_MAX as CREATOR_STUDIO_LINK_TEXT_MAX,
+} from '../../../../apps/creator-studio/src/lib/announcements';
 import type * as BlocklistService from '~/server/services/blocklist.service';
 
 // The property under test is that a creator write cannot reach a sitewide surface, and it
@@ -1041,6 +1049,13 @@ describe('link buttons: up to three, more than one for members only', () => {
   // it would offer a button this schema then refuses with a 400.
   it('matches the cap Creator Studio offers', () => {
     expect(CREATOR_STUDIO_LINK_BUTTONS_MAX).toBe(CREATOR_ANNOUNCEMENT_MAX_ACTIONS);
+  });
+
+  // Creator Studio cuts a stored button to these lengths to find its clicks. Cut differently, a long link
+  // would show none.
+  it('cuts a tracked link where Creator Studio does', () => {
+    expect(CREATOR_STUDIO_CLICK_LINK_MAX).toBe(ANNOUNCEMENT_CLICK_LINK_MAX);
+    expect(CREATOR_STUDIO_LINK_TEXT_MAX).toBe(ANNOUNCEMENT_CLICK_LINK_TEXT_MAX);
   });
 
   it('refuses a fourth button at the schema, for anyone, members included', () => {

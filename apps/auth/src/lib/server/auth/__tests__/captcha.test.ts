@@ -19,6 +19,7 @@ import {
   isCaptchaEnabled,
   captchaSiteKey,
   captchaManagedSiteKey,
+  isManagedCaptchaRequired,
   verifyCaptchaToken,
 } from '../captcha';
 import { register, captchaVerificationsTotal } from '$lib/server/metrics';
@@ -36,6 +37,7 @@ beforeEach(() => {
   delete process.env.CF_INVISIBLE_TURNSTILE_SITEKEY;
   delete process.env.CF_MANAGED_TURNSTILE_SECRET;
   delete process.env.CF_MANAGED_TURNSTILE_SITEKEY;
+  delete process.env.AUTH_SIGNUP_MANAGED_CAPTCHA;
   delete process.env.ORIGIN;
   vi.restoreAllMocks();
 });
@@ -43,6 +45,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   delete process.env.CF_MANAGED_TURNSTILE_SECRET;
   delete process.env.CF_MANAGED_TURNSTILE_SITEKEY;
+  delete process.env.AUTH_SIGNUP_MANAGED_CAPTCHA;
   delete process.env.ORIGIN;
 });
 
@@ -116,6 +119,60 @@ describe('captchaManagedSiteKey', () => {
       'a token was sent to Cloudflare with no secret to verify it against'
     ).not.toHaveBeenCalled();
     expect(rejectRow()).toMatchObject({ reason: 'no-secret', mode: 'managed' });
+  });
+});
+
+// The managed keys are already set wherever the login fallback runs, so they alone must not switch
+// the signup step on: it takes the explicit flag, matched exactly.
+describe('isManagedCaptchaRequired', () => {
+  const configureBothWidgets = () => {
+    process.env.CF_INVISIBLE_TURNSTILE_SECRET = 'inv-secret';
+    process.env.CF_MANAGED_TURNSTILE_SECRET = 'man-secret';
+    process.env.CF_MANAGED_TURNSTILE_SITEKEY = 'managed-site-key';
+  };
+
+  it('is off with both widgets configured but the flag unset', () => {
+    configureBothWidgets();
+    expect(isManagedCaptchaRequired()).toBe(false);
+  });
+
+  it('is off with both widgets configured and the flag empty', () => {
+    configureBothWidgets();
+    process.env.AUTH_SIGNUP_MANAGED_CAPTCHA = '';
+    expect(isManagedCaptchaRequired()).toBe(false);
+  });
+
+  it('is on with the flag exactly true and both widgets configured', () => {
+    configureBothWidgets();
+    process.env.AUTH_SIGNUP_MANAGED_CAPTCHA = 'true';
+    expect(isManagedCaptchaRequired()).toBe(true);
+  });
+
+  it.each(['TRUE', 'True', '1', 'yes', ' true'])('is off with the flag set to %j', (value) => {
+    configureBothWidgets();
+    process.env.AUTH_SIGNUP_MANAGED_CAPTCHA = value;
+    expect(isManagedCaptchaRequired()).toBe(false);
+  });
+
+  it('is off with the flag true but no managed sitekey', () => {
+    configureBothWidgets();
+    delete process.env.CF_MANAGED_TURNSTILE_SITEKEY;
+    process.env.AUTH_SIGNUP_MANAGED_CAPTCHA = 'true';
+    expect(isManagedCaptchaRequired()).toBe(false);
+  });
+
+  it('is off with the flag true but no managed secret', () => {
+    configureBothWidgets();
+    delete process.env.CF_MANAGED_TURNSTILE_SECRET;
+    process.env.AUTH_SIGNUP_MANAGED_CAPTCHA = 'true';
+    expect(isManagedCaptchaRequired()).toBe(false);
+  });
+
+  it('is off with the flag true but captcha disabled (no invisible secret)', () => {
+    configureBothWidgets();
+    delete process.env.CF_INVISIBLE_TURNSTILE_SECRET;
+    process.env.AUTH_SIGNUP_MANAGED_CAPTCHA = 'true';
+    expect(isManagedCaptchaRequired()).toBe(false);
   });
 });
 
@@ -298,7 +355,7 @@ describe('captcha verification counter — result x widget mode', () => {
     stubSiteverify({ success: true, hostname: HUB_HOST, action: 'login' });
     expect(await verifyCaptchaToken('tok')).toBe(true);
     expect(await captchaSamples()).toEqual([
-      { labels: { result: 'success', mode: 'invisible' }, value: 1 },
+      { labels: { result: 'success', mode: 'invisible', flow: 'login' }, value: 1 },
     ]);
   });
 
@@ -307,7 +364,7 @@ describe('captcha verification counter — result x widget mode', () => {
     stubSiteverify({ success: true, hostname: HUB_HOST, action: 'login' });
     expect(await verifyCaptchaToken('tok', undefined, { mode: 'managed' })).toBe(true);
     expect(await captchaSamples()).toEqual([
-      { labels: { result: 'success', mode: 'managed' }, value: 1 },
+      { labels: { result: 'success', mode: 'managed', flow: 'login' }, value: 1 },
     ]);
   });
 
@@ -315,8 +372,21 @@ describe('captcha verification counter — result x widget mode', () => {
     expect(await verifyCaptchaToken(undefined, undefined, { mode: 'managed' })).toBe(false);
     expect(await verifyCaptchaToken(undefined)).toBe(false);
     expect(await captchaSamples()).toEqual([
-      { labels: { result: 'no_token', mode: 'managed' }, value: 1 },
-      { labels: { result: 'no_token', mode: 'invisible' }, value: 1 },
+      { labels: { result: 'no_token', mode: 'managed', flow: 'login' }, value: 1 },
+      { labels: { result: 'no_token', mode: 'invisible', flow: 'login' }, value: 1 },
+    ]);
+  });
+
+  it('counts the confirm step under flow=confirm, apart from the login page', async () => {
+    process.env.CF_MANAGED_TURNSTILE_SECRET = 'man-secret';
+    stubSiteverify({ success: true, hostname: HUB_HOST, action: 'login' });
+    expect(await verifyCaptchaToken('tok', undefined, { mode: 'managed', flow: 'confirm' })).toBe(
+      true
+    );
+    expect(await verifyCaptchaToken('tok', undefined, { mode: 'managed' })).toBe(true);
+    expect(await captchaSamples()).toEqual([
+      { labels: { result: 'success', mode: 'managed', flow: 'confirm' }, value: 1 },
+      { labels: { result: 'success', mode: 'managed', flow: 'login' }, value: 1 },
     ]);
   });
 
@@ -324,7 +394,7 @@ describe('captcha verification counter — result x widget mode', () => {
     // Invisible secret set, managed one absent → a managed submit has nothing to verify against.
     expect(await verifyCaptchaToken('tok', undefined, { mode: 'managed' })).toBe(false);
     expect(await captchaSamples()).toEqual([
-      { labels: { result: 'no_secret', mode: 'managed' }, value: 1 },
+      { labels: { result: 'no_secret', mode: 'managed', flow: 'login' }, value: 1 },
     ]);
   });
 
@@ -335,7 +405,7 @@ describe('captcha verification counter — result x widget mode', () => {
     );
     expect(await verifyCaptchaToken('tok')).toBe(false);
     expect(await captchaSamples()).toEqual([
-      { labels: { result: 'http_error', mode: 'invisible' }, value: 1 },
+      { labels: { result: 'http_error', mode: 'invisible', flow: 'login' }, value: 1 },
     ]);
   });
 
@@ -362,7 +432,7 @@ describe('captcha verification counter — result x widget mode', () => {
     stubSiteverify({ success: false, 'error-codes': ['timeout-or-duplicate'] });
     expect(await verifyCaptchaToken('tok')).toBe(false);
     expect(await captchaSamples()).toEqual([
-      { labels: { result: 'siteverify_failed', mode: 'invisible' }, value: 1 },
+      { labels: { result: 'siteverify_failed', mode: 'invisible', flow: 'login' }, value: 1 },
     ]);
     logToAxiom.mockImplementation(async () => undefined);
   });
@@ -371,7 +441,7 @@ describe('captcha verification counter — result x widget mode', () => {
     stubSiteverify({ success: false, 'error-codes': ['timeout-or-duplicate'] });
     expect(await verifyCaptchaToken('tok')).toBe(false);
     expect(await captchaSamples()).toEqual([
-      { labels: { result: 'siteverify_failed', mode: 'invisible' }, value: 1 },
+      { labels: { result: 'siteverify_failed', mode: 'invisible', flow: 'login' }, value: 1 },
     ]);
   });
 
@@ -380,7 +450,7 @@ describe('captcha verification counter — result x widget mode', () => {
     stubSiteverify({ success: true, hostname: 'civitai.com', action: 'login' });
     expect(await verifyCaptchaToken('tok', undefined, { mode: 'managed' })).toBe(false);
     expect(await captchaSamples()).toEqual([
-      { labels: { result: 'hostname_mismatch', mode: 'managed' }, value: 1 },
+      { labels: { result: 'hostname_mismatch', mode: 'managed', flow: 'login' }, value: 1 },
     ]);
   });
 
@@ -396,7 +466,7 @@ describe('captcha verification counter — result x widget mode', () => {
     );
     expect(await verifyCaptchaToken('tok', undefined, { mode: 'managed' })).toBe(false);
     expect(await captchaSamples()).toEqual([
-      { labels: { result: 'verify_error', mode: 'managed' }, value: 1 },
+      { labels: { result: 'verify_error', mode: 'managed', flow: 'login' }, value: 1 },
     ]);
   });
 
@@ -408,7 +478,7 @@ describe('captcha verification counter — result x widget mode', () => {
     );
     expect(await verifyCaptchaToken('tok')).toBe(false);
     expect(await captchaSamples()).toEqual([
-      { labels: { result: 'verify_error', mode: 'invisible' }, value: 1 },
+      { labels: { result: 'verify_error', mode: 'invisible', flow: 'login' }, value: 1 },
     ]);
   });
 
@@ -435,7 +505,7 @@ describe('captcha verification counter — result x widget mode', () => {
     stubSiteverify({ success: true, hostname: HUB_HOST, action: 'signup' });
     expect(await verifyCaptchaToken('tok')).toBe(false);
     expect(await captchaSamples()).toEqual([
-      { labels: { result: 'action_mismatch', mode: 'invisible' }, value: 1 },
+      { labels: { result: 'action_mismatch', mode: 'invisible', flow: 'login' }, value: 1 },
     ]);
   });
 
@@ -444,12 +514,13 @@ describe('captcha verification counter — result x widget mode', () => {
   // the whole label set, so dropping `result` or renaming the metric fails here by name rather than
   // as a confusing empty-sample assertion elsewhere. Asserted on the label SET, not the exposition
   // string — prom-client emits labels in insertion order, so a string match would go red for
-  // reordering `{ result, mode }`, which no consumer can observe.
+  // reordering `{ result, mode }`, which no consumer can observe. `flow` was added for the email
+  // sign-up confirm step; a new label leaves `sum by (result)` unchanged.
   it('keeps the metric name and the result label (external consumers aggregate on them)', async () => {
     stubSiteverify({ success: true, hostname: HUB_HOST, action: 'login' });
     await verifyCaptchaToken('tok');
     const samples = await captchaSamples(); // empty if the metric were renamed
     expect(samples).toHaveLength(1);
-    expect(Object.keys(samples[0].labels).sort()).toEqual(['mode', 'result']);
+    expect(Object.keys(samples[0].labels).sort()).toEqual(['flow', 'mode', 'result']);
   });
 });

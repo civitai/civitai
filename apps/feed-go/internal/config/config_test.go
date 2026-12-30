@@ -953,6 +953,23 @@ func TestLoadGenerationDataComfyDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_GENERATION_DATA_ON_SITE is off unless set to a true value (DESIGN.md §36.7).
+func TestLoadGenerationDataOnSiteDefaultsOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GENERATION_DATA_ON_SITE", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GenerationDataOnSite != want {
+			t.Errorf("FEED_GO_GENERATION_DATA_ON_SITE=%q -> %v, want %v", in, c.GenerationDataOnSite, want)
+		}
+	}
+}
+
 // FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED is off unless set to a true value (DESIGN.md §36).
 func TestLoadGenerationDataServeMediaCappedDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
@@ -1158,6 +1175,36 @@ func TestLoadServeEntityCollaboratorsAndAuctionsDefaultOff(t *testing.T) {
 	read := map[string]func(*Config) bool{
 		"FEED_GO_SERVE_ENTITY_COLLABORATORS": func(c *Config) bool { return c.ServeEntityCollaborators },
 		"FEED_GO_SERVE_AUCTIONS":             func(c *Config) bool { return c.ServeAuctions },
+	}
+	for env := range read {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			for other := range read {
+				t.Setenv(other, "")
+			}
+			t.Setenv(env, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for other, get := range read {
+				w := want && other == env
+				if got := get(c); got != w {
+					t.Errorf("%s=%q -> %s %v, want %v", env, in, other, got, w)
+				}
+			}
+		}
+	}
+}
+
+// FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS and FEED_GO_SERVE_CONTEST_DETAILS are each off unless set to a true
+// value, and one does not turn the other on (DESIGN.md §44).
+func TestLoadServeFollowedAnnouncementsAndContestDetailsDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	read := map[string]func(*Config) bool{
+		"FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS": func(c *Config) bool { return c.ServeFollowedAnnouncements },
+		"FEED_GO_SERVE_CONTEST_DETAILS":        func(c *Config) bool { return c.ServeContestDetails },
 	}
 	for env := range read {
 		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {

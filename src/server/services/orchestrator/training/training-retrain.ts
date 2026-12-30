@@ -161,7 +161,9 @@ export type RetrainDeps = {
   ownerOrchestrator: (userId: number) => Promise<OwnerOrchestrator | null>;
   /** The orchestrator's manager `/refund` of a workflow: its HTTP status, 0 on a transport failure. */
   forceRefund: (workflowId: string) => Promise<number>;
-  callbacksFor: (userId: number) => WorkflowCallback[] | undefined;
+  callbacksFor: (
+    userId: number
+  ) => WorkflowCallback[] | undefined | Promise<WorkflowCallback[] | undefined>;
   /** Each answers the user-facing refusal, or null when the run may go ahead. */
   gates: {
     /** Whether a moderator action withholds the source's outputs from its owner (a model trained
@@ -515,7 +517,7 @@ export async function runRetrainSource(
   const mature = await matureGreenRefusal(source, orchestrator);
   if (mature) return skip(mature.reason, mature.detail);
 
-  const body = buildRetrainBody(source, deps.callbacksFor(userId));
+  const body = buildRetrainBody(source, await deps.callbacksFor(userId));
   result.body = body;
   result.bodySha256 = bodySha256(body);
   // Never quoted under the externalId: an estimate could be stored under it and returned in place of

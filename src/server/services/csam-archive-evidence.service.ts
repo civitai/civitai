@@ -22,6 +22,7 @@ export const EVIDENCE_VERIFIED_AT = EVIDENCE_VERIFIED_KEY;
 type Candidate = { id: number; type: string };
 
 type ArchiveObjectRow = {
+  id: number;
   csamReportId: number;
   kind: CsamArchiveObjectKind;
   key: string;
@@ -53,6 +54,9 @@ const UNSUPPORTED_SQL = sql<boolean>`(
 const STALE_HOURS = 6;
 // Inlined, never bound: a bound JS number reaches make_interval as int8 (42883).
 const STALE_INTERVAL = sql.raw(`make_interval(hours => ${STALE_HOURS})`);
+
+/** Failures that building the archive again can cure. */
+const REBUILDABLE = new Set<CheckFailure>(['object_missing', 'entries_mismatch', 'images_missing']);
 
 const MEDIA_KIND: Partial<Record<string, CsamArchiveObjectKind>> = {
   Image: 'images',
@@ -146,12 +150,17 @@ export async function checkReportEvidence(
 /**
  * Checks every archived report not yet marked verified, marks the ones whose stored evidence
  * passes, and publishes how many reports are in each incomplete state.
+ *
+ * `rebuild` clears `archivedAt` on a report with a `REBUILDABLE` failure, so the in-app archive
+ * builds it again (see `MAX_ARCHIVE_ATTEMPTS`) and it can count as stale until then. Pass false
+ * unless the in-app archive is known to be on: the separate archiver may own the report instead.
  */
 export async function checkCsamArchiveEvidence({
   s3 = getCsamS3Client(),
   bucket = env.CSAM_BUCKET_NAME as string,
   now = new Date(),
-}: { s3?: S3; bucket?: string; now?: Date } = {}) {
+  rebuild = false,
+}: { s3?: S3; bucket?: string; now?: Date; rebuild?: boolean } = {}) {
   const counts: Record<CsamArchiveIncompleteReason, number> = {
     skipped: 0,
     stale: 0,
@@ -202,7 +211,7 @@ export async function checkCsamArchiveEvidence({
   `;
   const objects = candidates.length
     ? await dbWrite.$queryRaw<ArchiveObjectRow[]>`
-        SELECT "csamReportId", kind, key, etag, entries, "namedExpected", "namedMissing"
+        SELECT id, "csamReportId", kind, key, etag, entries, "namedExpected", "namedMissing"
         FROM "CsamReportArchiveObject"
         WHERE "csamReportId" = ANY(${candidates.map((c) => c.id)}::int[])
         ORDER BY "uploadedAt" DESC, id DESC
@@ -211,14 +220,12 @@ export async function checkCsamArchiveEvidence({
 
   let verified = 0;
   for (const report of candidates) {
+    const stored = objects.filter((o) => o.csamReportId === report.id);
+    const newestObject = Math.max(...stored.map((o) => o.id));
     let failure: CheckFailure | null;
+    let reopened = false;
     try {
-      failure = await checkReportEvidence(
-        s3,
-        bucket,
-        report,
-        objects.filter((o) => o.csamReportId === report.id)
-      );
+      failure = await checkReportEvidence(s3, bucket, report, stored);
       if (!failure) {
         const marked = await dbWrite.$executeRaw`
           UPDATE "CsamReport"
@@ -227,6 +234,21 @@ export async function checkCsamArchiveEvidence({
           WHERE id = ${report.id} AND NOT ${MARKED}
         `;
         if (marked !== 1) failure = 'check_error';
+      } else if (rebuild && REBUILDABLE.has(failure)) {
+        // Leaves a stamp set over five minutes after the checked copy was recorded: the in-app archive
+        // stamps right after recording its objects, so a later one is the separate archiver's or a
+        // person's. A newer object means another copy was stored since.
+        reopened =
+          (await dbWrite.$executeRaw`
+            UPDATE "CsamReport" SET "archivedAt" = NULL
+            WHERE id = ${report.id}
+              AND NOT ${MARKED}
+              AND "archivedAt" < (
+                SELECT max(o."uploadedAt") FROM "CsamReportArchiveObject" o
+                WHERE o."csamReportId" = ${report.id}
+                HAVING max(o.id) = ${newestObject}
+              ) + interval '5 minutes'
+          `) === 1;
       }
     } catch (e) {
       failure = 'check_error';
@@ -242,6 +264,7 @@ export async function checkCsamArchiveEvidence({
       reportType: report.type,
       verified: !failure,
       reason: failure ?? undefined,
+      message: reopened ? 'archivedAt cleared' : undefined,
     });
   }
 

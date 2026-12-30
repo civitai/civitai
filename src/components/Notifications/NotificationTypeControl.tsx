@@ -5,7 +5,10 @@ import {
   useToggleNotificationSetting,
   useTogglePushSetting,
 } from '~/components/Notifications/useNotificationSettings';
-import { isEmailNotificationType } from '~/server/notifications/utils.notifications';
+import {
+  isEmailNotificationType,
+  isPushableNotificationType,
+} from '~/server/notifications/utils.notifications';
 
 type ControlValue = 'off' | 'on' | 'push';
 
@@ -39,7 +42,7 @@ export function NotificationTypeControl({
       displayName={displayName}
       checked={checked}
       pushOn={pushOn}
-      pushAvailable={pushAvailable}
+      pushAvailable={pushAvailable && isPushableNotificationType(type)}
       disabled={disabled}
     />
   );

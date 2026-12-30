@@ -1,25 +1,32 @@
+import { rateLimit } from '~/server/middleware.trpc';
 import {
+  getShowcaseFillIdsSchema,
   getVersionShowcaseEditorSchema,
   myImageShowcaseFeaturesSchema,
   setVersionShowcaseCoverSchema,
+  setVersionShowcaseOpensOnSchema,
   setVersionShowcaseSchema,
   versionShowcaseImageSchema,
 } from '~/server/schema/version-showcase.schema';
 import { getMyImageShowcaseFeatures } from '~/server/services/version-showcase.service';
 import {
+  getShowcaseFillIds,
   getVersionShowcaseEditor,
   moderatorRemoveFromVersionShowcase,
   removeMyImageFromVersionShowcase,
   setVersionShowcase,
   setVersionShowcaseCover,
+  setVersionShowcaseOpensOn,
 } from '~/server/services/version-showcase-curation.service';
 import {
   guardedProcedure,
   isFlagProtected,
   moderatorProcedure,
   protectedProcedure,
+  publicProcedure,
   router,
 } from '~/server/trpc';
+import { usageLimits } from '~/shared/constants/usage-limits';
 
 // Curating is behind the flag. Removals are not: turning the flag off must not take away the
 // author's or a moderator's way to take an image down.
@@ -35,6 +42,10 @@ export const versionShowcaseRouter = router({
         safeOnly: !ctx.features.canViewNsfw,
       })
     ),
+  getFillIds: publicProcedure
+    .input(getShowcaseFillIdsSchema)
+    .use(rateLimit(usageLimits('models.showcase-fill-reads')))
+    .query(({ input }) => getShowcaseFillIds(input)),
   set: guardedProcedure
     .input(setVersionShowcaseSchema)
     .use(isFlagProtected('modelVersionShowcase'))
@@ -46,6 +57,16 @@ export const versionShowcaseRouter = router({
     .use(isFlagProtected('modelVersionShowcase'))
     .mutation(({ input, ctx }) =>
       setVersionShowcaseCover({
+        ...input,
+        userId: ctx.user.id,
+        isModerator: !!ctx.user.isModerator,
+      })
+    ),
+  setOpensOn: guardedProcedure
+    .input(setVersionShowcaseOpensOnSchema)
+    .use(isFlagProtected('modelVersionShowcase'))
+    .mutation(({ input, ctx }) =>
+      setVersionShowcaseOpensOn({
         ...input,
         userId: ctx.user.id,
         isModerator: !!ctx.user.isModerator,

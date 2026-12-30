@@ -1,7 +1,8 @@
 import { sql, type ExpressionBuilder, type Kysely, type SqlBool, type Transaction } from 'kysely';
 import { utc } from '@civitai/db/kysely';
+import { YESNO_REPORTED } from '@civitai/db/knights';
 import type { DB } from '@civitai/db-schema/kysely';
-import { asksBlockReason, blockReasonProblem } from '../../block-reasons';
+import { BLOCKED_ANSWER, offeredAnswers, type BlockReason } from '../../block-reasons';
 import { recordVoteDay } from '../daily/daily.service';
 import { heldSql } from '../conversion/held';
 import { metrics, type VoteKind } from '../metrics';
@@ -15,7 +16,7 @@ import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
 import { KNIGHTS_TAG_GROUPS } from '../knights-tag-groups';
 import { canVote } from './ranks';
 import { levelForExp, voteWeight } from './resolution';
-import { paceLimits, voteLockUntil, type VoteLimits } from './vote-rate';
+import { paceLimits, overLimit, type VoteLimits } from './vote-rate';
 
 /** First key of the per-player advisory lock that serialises a player's votes. */
 const VOTE_PACING_LOCK_NAMESPACE = 7_301;
@@ -30,7 +31,6 @@ export type VoteRejection =
   | 'no-player'
   | 'not-eligible'
   | 'bad-answer'
-  | 'bad-block-reason'
   | 'already-voted'
   | 'own-image'
   | 'no-weight'
@@ -82,8 +82,6 @@ export async function insertVote(
   input: {
     userId: number;
     answer: string;
-    /** Why the voter blocked the image: required with Blocked on the rating question, refused with anything else. */
-    blockReason?: string | null;
     now: Date;
     lockPlayer?: boolean;
   },
@@ -102,13 +100,8 @@ export async function insertVote(
   if (!isRank(player.rankType) || !canVote(player.rankType, subject.stage)) {
     return rejected('not-eligible');
   }
-  if (!subject.options.some((o) => o.value === input.answer)) return rejected('bad-answer');
-  const reasonProblem = asksBlockReason(subject.questionKey)
-    ? blockReasonProblem(input.answer, input.blockReason)
-    : input.blockReason
-    ? 'unexpected'
-    : null;
-  if (reasonProblem) return rejected('bad-block-reason');
+  if (!offeredAnswers(subject.questionKey, subject.options).some((o) => o.value === input.answer))
+    return rejected('bad-answer');
 
   // Ratings, hidden checks and yes/no all reach the ledger here; `creditLateJudgment` carries its own check.
   const owned = await trx
@@ -168,7 +161,6 @@ export async function insertVote(
       imageId: subject.imageId,
       stage: subject.stage,
       answer: input.answer,
-      blockReason: input.blockReason || null,
       weight,
       xp: PROGRESSION.voteXp,
       gold,
@@ -182,6 +174,40 @@ export async function insertVote(
     gold,
     weight,
   };
+}
+
+/**
+ * Writes the ledger row of a player's report of a rating image (`recordRatingReport`): it weighs nothing and pays nothing
+ * until the moderators rule, and it is the player's one judgment of that image.
+ */
+export async function insertReportRow(
+  trx: Transaction<DB>,
+  report: {
+    playerId: number;
+    itemId: number;
+    questionKey: string;
+    imageId: number;
+    stage: string;
+    reason: BlockReason;
+    now: Date;
+  }
+): Promise<void> {
+  await trx
+    .insertInto('KnightsVote')
+    .values({
+      itemId: report.itemId,
+      playerId: report.playerId,
+      createdAt: utc(report.now),
+      questionKey: report.questionKey,
+      imageId: report.imageId,
+      stage: report.stage,
+      answer: BLOCKED_ANSWER,
+      blockReason: report.reason,
+      weight: 0,
+      gold: 0,
+      xp: 0,
+    })
+    .execute();
 }
 
 /**
@@ -315,7 +341,7 @@ export async function creditLateJudgment(
   const limits = await paceLimits({ isModerator }, { voteLimits });
   return db.transaction().execute(async (trx) => {
     await lockPlayerVoting(trx, userId);
-    if (limits && (await voteLockUntil(trx, userId, now, limits))) return false;
+    if (limits && (await overLimit(trx, userId, now, limits))) return false;
     const item = await trx
       .selectFrom('KnightsQueueItem as i')
       .innerJoin('KnightsQuestion as q', 'q.key', 'i.questionKey')
@@ -335,12 +361,17 @@ export async function creditLateJudgment(
       .where('i.questionKey', '=', KNIGHTS_NSFW_LEVEL_QUESTION)
       .where(servedTo(userId))
       .executeTakeFirst();
-    if (!item || item.status === 'Open' || item.ownerId === userId) return false;
+    // A reported item is only paused: a row written now would bar the player from judging it when it resumes.
+    if (!item || ['Open', YESNO_REPORTED].includes(item.status) || item.ownerId === userId)
+      return false;
     // A settled rating still waiting on its write-back can be rerouted, and a reroute regrades every vote on the item
     // (`regradeVotes`), this row included.
     if (item.status === 'Resolved' && item.appliedAt === null) return false;
     if (now.getTime() - item.updatedAt.getTime() > LATE_JUDGMENT_WINDOW_MS) return false;
-    const options = (item.options as { value: string }[] | null) ?? [];
+    const options = offeredAnswers(
+      item.questionKey,
+      (item.options as { value: string }[] | null) ?? []
+    );
     if (!options.some((option) => option.value === answer)) return false;
 
     const judged = await trx

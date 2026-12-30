@@ -8,7 +8,7 @@ import {
   type VersionResponse,
 } from './quant-core';
 
-const version = (over: Partial<VersionResponse> = {}, fp = 'fp16', format = 'SafeTensor') =>
+const version = (over: Partial<VersionResponse> = {}, format = 'SafeTensor') =>
   ({
     id: 20,
     name: 'v2.0',
@@ -18,30 +18,27 @@ const version = (over: Partial<VersionResponse> = {}, fp = 'fp16', format = 'Saf
     model: { name: 'Lanternfall XL', type: 'Checkpoint' },
     files: [
       { id: 1, sizeKB: 100, primary: false, metadata: { format: 'GGUF' } },
-      { id: 2, sizeKB: 6_000_000, primary: true, metadata: { format, fp } },
+      { id: 2, sizeKB: 6_000_000, primary: true, metadata: { format } },
     ],
     ...over,
   } as VersionResponse);
 
 describe('toQuantSource', () => {
-  it('takes the primary full-precision safetensors file of a checkpoint', () => {
+  it('takes the primary safetensors file of a checkpoint', () => {
     expect(toQuantSource(version())).toMatchObject({
       ok: true,
-      source: { fileId: 2, sizeKB: 6_000_000, precision: 'fp16' },
+      source: { fileId: 2, sizeKB: 6_000_000 },
     });
   });
 
   it.each([
-    ['an already quantized file', version({}, 'fp8')],
-    ['a GGUF file', version({}, 'fp16', 'GGUF')],
+    ['a GGUF file', version({}, 'GGUF')],
     ['a LoRA', version({ model: { name: 'x', type: 'LORA' } })],
     ['a version without an AIR', version({ air: undefined })],
     [
       'a version with no primary file',
       version({
-        files: [
-          { id: 2, sizeKB: 1, primary: false, metadata: { format: 'SafeTensor', fp: 'fp16' } },
-        ],
+        files: [{ id: 2, sizeKB: 1, primary: false, metadata: { format: 'SafeTensor' } }],
       }),
     ],
   ])('refuses %s', (_label, v) => {

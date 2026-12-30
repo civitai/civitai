@@ -93,13 +93,38 @@ export function secondaryClickhouseConfig(
   };
 }
 
+export type PrimarySwapConfig = {
+  /** True only when METRICS_PRIMARY_SWAP_ENABLED is exactly 'true'. */
+  enabled: boolean;
+};
+
+/**
+ * Whether the metric batcher writes to the secondary destination (CLICKHOUSE_SECONDARY_*) as its
+ * primary, with the default ClickHouse demoted to a best-effort copy. Off unless exactly 'true'.
+ */
+export function primarySwapConfig(env: NodeJS.ProcessEnv = process.env): PrimarySwapConfig {
+  return { enabled: env.METRICS_PRIMARY_SWAP_ENABLED === 'true' };
+}
+
 /**
  * Whether rows that handlers write to the metric events table themselves (rather than through
- * the metric batcher) are also handed to the secondary tee. Off unless exactly 'true', and has
- * no effect while the tee itself is off.
+ * the metric batcher) are also handed to the secondary tee. Off unless exactly 'true'. Without
+ * the primary swap it has no effect while the tee itself is off. Under the primary swap
+ * (METRICS_PRIMARY_SWAP_ENABLED) it is ignored: handler rows always go to the secondary store,
+ * which is then the batcher's primary.
  */
 export function teeHandlerInsertsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.METRICS_TEE_HANDLER_INSERTS === 'true';
+}
+
+function embedClient(env: NodeJS.ProcessEnv) {
+  const resource = env.ORCHESTRATOR_RESOURCE;
+  const shared = !!resource && !!env.SERVICE_CLIENT_ID && !!env.SERVICE_CLIENT_SECRET;
+  return {
+    embedClientId: (shared ? env.SERVICE_CLIENT_ID : env.ORCHESTRATOR_CLIENT_ID) ?? '',
+    embedClientSecret: (shared ? env.SERVICE_CLIENT_SECRET : env.ORCHESTRATOR_CLIENT_SECRET) ?? '',
+    embedResource: resource || 'https://orchestration.civitai.com',
+  };
 }
 
 export const config = {
@@ -117,6 +142,7 @@ export const config = {
     url: process.env.CLICKHOUSE_URL!,
     metricEventsTable: process.env.CLICKHOUSE_METRIC_EVENTS_TABLE ?? 'entityMetricEvents_month',
     secondary: secondaryClickhouseConfig(),
+    primarySwap: primarySwapConfig(),
     teeHandlerInserts: teeHandlerInsertsEnabled(),
   },
   redis: {
@@ -319,9 +345,9 @@ export const config = {
     imageLocation: process.env.VECTOR_IMAGE_LOCATION ?? '',
     orchestratorEndpoint: process.env.ORCHESTRATOR_ENDPOINT ?? '',
     embedToken: process.env.VECTOR_EMBED_TOKEN ?? '',
-    // A hub service client for the orchestrator; without it, the classical VECTOR_EMBED_TOKEN.
-    embedClientId: process.env.ORCHESTRATOR_CLIENT_ID ?? '',
-    embedClientSecret: process.env.ORCHESTRATOR_CLIENT_SECRET ?? '',
+    // The app's hub service client, used for the orchestrator once ORCHESTRATOR_RESOURCE is set (or
+    // under its earlier ORCHESTRATOR_CLIENT_* names); without it, the classical VECTOR_EMBED_TOKEN.
+    ...embedClient(process.env),
     hubUrl: process.env.AUTH_HUB_INTERNAL_URL ?? process.env.AUTH_JWT_ISSUER ?? '',
     // Orchestrator jobs in flight per process: one per step, i.e. per image. An upper bound: the
     // orchestrator's per-account quota (its RateLimit headers) usually lowers it.

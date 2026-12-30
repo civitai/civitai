@@ -51,7 +51,7 @@ export interface VersionResponse {
     id: number;
     sizeKB: number;
     primary?: boolean;
-    metadata?: { format?: string; fp?: string; size?: string };
+    metadata?: { format?: string };
   }>;
 }
 
@@ -65,26 +65,25 @@ export interface QuantSource {
   air: string;
   fileId: number;
   sizeKB: number;
-  precision: string;
 }
 
-const FULL_PRECISION = new Set(['fp32', 'fp16', 'bf16']);
+export const FULL_PRECISION: ReadonlySet<string> = new Set(['fp32', 'fp16', 'bf16']);
 const QUANTIZABLE_TYPES = new Set(['Checkpoint']);
 
-/** The version as a quant source, or why it can't be one. */
+/**
+ * The version as a quant source, or why it can't be one. Its precision is a separate read
+ * (`readPrecision`): `metadata.fp` is a label the uploader can edit or leave out.
+ */
 export function toQuantSource(
   version: VersionResponse
 ): { ok: true; source: QuantSource } | { ok: false; reason: 'not-quantizable' } {
   // The submit names only the version, so the check must be about the file the orchestrator takes.
   const primary = version.files.find((f) => f.primary);
-  const fp = primary?.metadata?.fp;
   if (
     !primary ||
     !version.air ||
     !QUANTIZABLE_TYPES.has(version.model.type) ||
-    primary.metadata?.format !== 'SafeTensor' ||
-    !fp ||
-    !FULL_PRECISION.has(fp)
+    primary.metadata?.format !== 'SafeTensor'
   )
     return { ok: false, reason: 'not-quantizable' };
   return {
@@ -99,7 +98,6 @@ export function toQuantSource(
       air: version.air,
       fileId: primary.id,
       sizeKB: primary.sizeKB,
-      precision: fp,
     },
   };
 }

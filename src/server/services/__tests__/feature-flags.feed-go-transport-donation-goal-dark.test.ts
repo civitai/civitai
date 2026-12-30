@@ -71,6 +71,8 @@ describe('feedGoTransportDonationGoal is dark until its own Flipt key turns it o
         key === 'feed-go-transport-search-hydration' ||
         key === 'feed-go-transport-entity-collaborators' ||
         key === 'feed-go-transport-auctions' ||
+        key === 'feed-go-transport-followed-announcements' ||
+        key === 'feed-go-transport-contest-details' ||
         key === 'feed-go-transport-model-associated' ||
         key === 'feed-go-transport-placement-space' ||
         key === 'feed-go-transport-check-notifications' ||
@@ -103,6 +105,8 @@ describe('feedGoTransportDonationGoal is dark until its own Flipt key turns it o
     expect(flags.feedGoTransportSearchHydration).toBe(true);
     expect(flags.feedGoTransportEntityCollaborators).toBe(true);
     expect(flags.feedGoTransportAuctions).toBe(true);
+    expect(flags.feedGoTransportFollowedAnnouncements).toBe(true);
+    expect(flags.feedGoTransportContestDetails).toBe(true);
     expect(flags.feedGoTransportModelAssociated).toBe(true);
     expect(flags.feedGoTransportPlacementSpace).toBe(true);
     expect(flags.feedGoTransportCheckNotifications).toBe(true);
@@ -142,6 +146,8 @@ describe('feedGoTransportDonationGoal is dark until its own Flipt key turns it o
     expect(flags.feedGoTransportSearchHydration).toBeFalsy();
     expect(flags.feedGoTransportEntityCollaborators).toBeFalsy();
     expect(flags.feedGoTransportAuctions).toBeFalsy();
+    expect(flags.feedGoTransportFollowedAnnouncements).toBeFalsy();
+    expect(flags.feedGoTransportContestDetails).toBeFalsy();
     expect(flags.feedGoTransportModelAssociated).toBeFalsy();
     expect(flags.feedGoTransportPlacementSpace).toBeFalsy();
     expect(flags.feedGoTransportCheckNotifications).toBeFalsy();

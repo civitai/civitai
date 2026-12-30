@@ -4,7 +4,7 @@
   import { dev } from '$app/environment';
   import { beforeNavigate, invalidate } from '$app/navigation';
   import type { SubmitFunction } from '@sveltejs/kit';
-  import BlockReasons from './BlockReasons.svelte';
+  import ReportPicker from './ReportPicker.svelte';
   import ApprenticeMeter from './ApprenticeMeter.svelte';
   import RailSheet from './RailSheet.svelte';
   import CheckpointRecap from './CheckpointRecap.svelte';
@@ -17,7 +17,7 @@
   import RankUpDialog from './RankUpDialog.svelte';
   import ResetNotice from './ResetNotice.svelte';
   import Countdown from '$lib/Countdown.svelte';
-  import { limitPhrase } from '$lib/vote-limit-copy';
+  import { pauseReason } from '$lib/vote-limit-copy';
   import Icon from '$lib/Icon.svelte';
   import QuestionTime from './QuestionTime.svelte';
   import { QUESTIONS_DONE_MS, runCue } from './question-run';
@@ -47,11 +47,12 @@
     postVote,
     refillCount,
     refusalNote,
+    reportRefused,
     skillCheckCue,
     SHIELD_CUE,
     type PickedItem,
   } from './optimistic';
-  import { BLOCKED_ANSWER, BLOCK_REASONS, asksBlockReason, type BlockReason } from '$lib/block-reasons';
+  import { BLOCK_REASONS } from '$lib/block-reasons';
   import { REPORT_NOTE_MAX, REPORT_REASONS } from '$lib/report-reasons';
   import type { ActionData, PageData } from './$types';
   import type { PlayerStatsSignal } from '$lib/server/live/announce';
@@ -105,14 +106,14 @@
   let picked = $state<string | null>(null);
   let failedItem = $state<string | null>(null);
   let imageFailed = $derived(!!view && failedItem === view.item.key);
-  let reasonItem = $state<string | null>(null);
-  let choosingReason = $derived(!!view && reasonItem === view.item.key);
-  // The report picker, for the yes/no question on screen: a reason is selected, then sent with an optional note on the skip.
+  // The report picker, for the item on screen: a reason is selected, then sent with an optional note on the skip.
   let reportItem = $state<string | null>(null);
   let reportReason = $state<string | null>(null);
   let reportNote = $state('');
   let choosingReport = $derived(!!view && reportItem === view.item.key);
-  let reportable = $derived(yesNo && !!view?.item.reportable);
+  let reportsLeft = $derived(data.mode === 'queue' ? data.reportsLeft : 0);
+  let reportable = $derived(yesNo ? !!view?.item.reportable : reportsLeft > 0);
+  let reportReasons = $derived(yesNo ? REPORT_REASONS : BLOCK_REASONS);
   // The item on screen that other players settled: it stays up under a card, locked, until the player moves on.
   let settledItem = $state<string | null>(null);
   let settledOnScreen = $derived(!!view && settledItem === view.item.key);
@@ -141,7 +142,6 @@
     return () => clearTimeout(timer);
   });
   const startQuestions = () => (questionTimeItem = null);
-  let blockReason = $state<BlockReason | null>(null);
   // The ruling toast floats over the image stage; it is only an alert, so the answers stay live under it.
   const rulingNotice = dismissible(
     () => (data.notices.length > 0 ? data.notices.map((notice) => notice.key).join(' ') : null),
@@ -171,7 +171,7 @@
   // Header-menu dialogs (feedback, restart career) don't set `dialogOpen`; the reason picker is this page's own.
   const headerDialogOpen = () =>
     !!document.querySelector(
-      '[role="dialog"][aria-modal="true"]:not([aria-labelledby="block-reason-title"])'
+      '[role="dialog"][aria-modal="true"]:not([aria-labelledby="report-title"])'
     );
 
   // The number keys answer in option order (a yes/no question also takes Y and N), in the queue and the apprenticeship alike,
@@ -195,15 +195,10 @@
       }
       return;
     }
-    if (choosingReason) {
-      const reason = answerForKey([...BLOCK_REASONS], event.key);
-      if (reason && !event.ctrlKey && !event.metaKey && !event.altKey) pickReason(reason);
-      return;
-    }
     if (choosingReport) {
       // The note field keeps its own keys; elsewhere a number selects that reason, typing nothing.
       if ((event.target as HTMLElement | null)?.closest('input')) return;
-      const reason = answerForKey([...REPORT_REASONS], event.key);
+      const reason = answerForKey([...reportReasons], event.key);
       if (reason && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
         reportReason = reason;
@@ -256,13 +251,6 @@
     skipForm?.requestSubmit(button);
     reportNote = '';
     confirmReport();
-  }
-
-  function pickReason(reason: string) {
-    blockReason = reason as BlockReason;
-    reasonItem = null;
-    const blocked = answers?.querySelector<HTMLButtonElement>(`button[value="${BLOCKED_ANSWER}"]`);
-    if (blocked) answers?.requestSubmit(blocked);
   }
 
   // The header owns the sound engine's setup, so the saved choice is read once it has run.
@@ -341,8 +329,6 @@
     withSubmitter(formData, submitter);
     submitting = true;
     picked = answerOf(submitter);
-    if (picked === BLOCKED_ANSWER && blockReason) formData.set('blockReason', blockReason);
-    blockReason = null;
     playPress(action, submitter);
     if (picked) {
       // A plain post starts at once: no vote is queued ahead of it.
@@ -651,7 +637,9 @@
       local = null;
       tracker.settle(key);
       const { result } = options;
-      const settled = result.type === 'success' || (result.type === 'failure' && result.status === 409);
+      const settled =
+        result.type === 'success' ||
+        (result.type === 'failure' && result.status === 409 && !reportRefused(result));
       if (!settled) tracker.release(key);
     };
   };
@@ -696,9 +684,6 @@
     if (cooling || !tracker.claim(key, token, input.action.search.startsWith('?/vote'))) return;
     unstick();
     withSubmitter(input.formData, input.submitter);
-    const answer = answerOf(input.submitter);
-    if (answer === BLOCKED_ANSWER && blockReason) input.formData.set('blockReason', blockReason);
-    blockReason = null;
     playPress(input.action, input.submitter);
     local = buffer.next();
     preloaded.delete(next.item.key);
@@ -746,7 +731,6 @@
     syncBuffer();
     const onScreen = view?.item;
     if (!onScreen || !gone.has(onScreen.live) || tracker.has(onScreen.key) || settledOnScreen) return;
-    reasonItem = null;
     reportItem = null;
     settledItem = onScreen.key;
     settledReady = false;
@@ -819,7 +803,7 @@
       return {
         kind: 'lockout' as const,
         seconds: shown.lockoutSeconds,
-        limit: limitPhrase(shown.lockoutWindowSeconds ?? null),
+        reason: pauseReason(shown.lockoutWindowSeconds ?? null),
       };
     if (view) return { kind: 'queue-stage' as const, view };
     return { kind: 'clear' as const, daily: shown.daily };
@@ -853,12 +837,12 @@
 <svelte:window
   {onkeydown}
   onbeforeunload={(event) => {
-    // Votes still queued would be dropped silently.
-    if (tracker.pending > 0) event.preventDefault();
+    // Votes and reports still queued, or held for the next image, would be dropped silently.
+    if (tracker.pending > 0 || submitting) event.preventDefault();
   }}
 />
 
-{#snippet pill(option: { value: string; label: string }, index: number, locked: boolean, asksReason: boolean)}
+{#snippet pill(option: { value: string; label: string }, index: number, locked: boolean)}
   <AnswerPill
     {option}
     {index}
@@ -866,12 +850,6 @@
     hint={levelHint.get(option.value)}
     yesNo={yesNo}
     disabled={submitting || locked}
-    onclick={asksReason && option.value === BLOCKED_ANSWER
-      ? (event) => {
-          event.preventDefault();
-          reasonItem = view?.item.key ?? null;
-        }
-      : undefined}
   />
 {/snippet}
 
@@ -1002,7 +980,7 @@
         <form class="answers answer-row" method="POST" action="?/apprentice" use:enhance={submitApprentice} bind:this={answers}>
           {@render practiceFields(apprentice.item)}
           {#each apprentice.options as option, index (option.value)}
-            {@render pill(option, index, false, false)}
+            {@render pill(option, index, false)}
           {/each}
         </form>
         {#if !yesNo}
@@ -1051,11 +1029,7 @@
       {@render levelToast(false)}
       <section class="lockout" role="status" aria-label="Judging paused">
         <h2>A moment of rest</h2>
-        <p>
-          {#if screen.limit}You reached {screen.limit}.{:else}You reached the Order's pace limit: too
-            many judgments in too short a time.{/if} It says nothing about your accuracy. Rest a little;
-          the queue will wait.
-        </p>
+        <p>{screen.reason}</p>
         <Countdown seconds={pausedSeconds ?? 0} label="Time until judging resumes" />
         <p class="muted">
           {#if reopensAt}Voting reopens at {reopensAt}, by itself.{:else}Judging resumes by itself.{/if}
@@ -1127,14 +1101,14 @@
         <form class="answers answer-row" method="POST" action="?/vote" use:enhance={submitJudgment} bind:this={answers}>
           <input type="hidden" name="item" value={shown.item.id} />
           {#each shown.question.options as option, index (option.value)}
-            {@render pill(option, index, imageFailed || settledOnScreen || questionTimeShowing, asksBlockReason(shown.question.key))}
+            {@render pill(option, index, imageFailed || settledOnScreen || questionTimeShowing)}
           {/each}
         </form>
         <form class="skip" class:reportable method="POST" action="?/skip" use:enhance={submitJudgment} bind:this={skipForm}>
           <input type="hidden" name="item" value={shown.item.id} />
           <button type="submit" name="settled" value="1" hidden tabindex="-1" aria-label="Continue" bind:this={settledSubmit}></button>
           {#if reportable}
-            {#each REPORT_REASONS as reason (reason.value)}
+            {#each reportReasons as reason (reason.value)}
               <button type="submit" name="report" value={reason.value} hidden tabindex="-1" aria-label={reason.label}></button>
             {/each}
             <input type="hidden" name="note" value={reportNote} />
@@ -1167,6 +1141,16 @@
             <button type="submit" class="quiet" disabled={submitting || settledOnScreen} aria-label="Skip" title="Skip (Space)">
               <Icon name="skip-forward" size={14} /><span class="skiplabel">Skip</span><span class="space">&nbsp;·&nbsp;Space</span>
             </button>
+            <button
+              type="button"
+              class="quiet flag"
+              aria-label="Report"
+              title={reportable ? 'Report this image (R)' : 'No reports available right now'}
+              disabled={!reportable || submitting || imageFailed || settledOnScreen}
+              onclick={openReport}
+            >
+              <Icon name="flag" size={14} /><span class="skiplabel">Report</span><span class="space">&nbsp;·&nbsp;R</span>
+            </button>
           {/if}
         </form>
         {#if !yesNo}
@@ -1175,12 +1159,10 @@
           </span>
         {/if}
         <span class="rowtool">{@render soundToggle()}</span>
-        {#if choosingReason}
-          <BlockReasons onpick={pickReason} oncancel={() => (reasonItem = null)} />
-        {:else if choosingReport}
-          <BlockReasons
-            title="What is the problem?"
-            reasons={REPORT_REASONS}
+        {#if choosingReport}
+          <ReportPicker
+            title={yesNo ? 'What is the problem?' : 'Why are you reporting it?'}
+            reasons={reportReasons}
             noteMax={REPORT_NOTE_MAX}
             bind:selected={reportReason}
             onpick={pickReport}
@@ -1611,8 +1593,9 @@
       gap: 6px;
     }
     .skip {
-      display: block;
+      display: flex;
       flex: none;
+      gap: 6px;
     }
     .quiet {
       display: flex;

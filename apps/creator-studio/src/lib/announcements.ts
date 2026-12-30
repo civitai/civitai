@@ -17,6 +17,8 @@ export const CONTENT_MAX = 500;
  */
 export const CONTENT_CEILING = 1500;
 export const LINK_TEXT_MAX = 40;
+/** Mirrors ANNOUNCEMENT_CLICK_LINK_MAX in the main app: a click event carries this much of the link. */
+export const CLICK_LINK_MAX = 500;
 /**
  * Mirrors CREATOR_ANNOUNCEMENT_MAX_ACTIONS in the main app. More than one is a member feature, and the
  * main app is what enforces that — the composer only decides whether to offer the control.

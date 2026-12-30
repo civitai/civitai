@@ -245,6 +245,12 @@ type Config struct {
 	// answer an image whose meta carries ComfyUI meta (`comfy`) as imageMetaOutput reads it
 	// (generationdata.Deps.Comfy). Off, it is the `generation-data-comfy` hand-back, as before.
 	GenerationDataComfy bool
+	// GenerationDataOnSite is FEED_GO_GENERATION_DATA_ON_SITE (default off): with ServeGenerationData,
+	// answer an on-site generation (generationdata.Deps.OnSite) with `onSite: true` and displayKeys left
+	// out, which the web client then computes in the browser; every check after the on-site one still
+	// hands back where it applies. Off, it is the `generation-data-on-site` hand-back, as before, and
+	// feed_go_generation_data_on_site_total{switch="off"} counts what each would have come to on.
+	GenerationDataOnSite bool
 	// GenerationDataServeMediaCapped is FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED (default off): with
 	// ServeGenerationData, answer an image rated outside the domain cap as viewerCanSeeImageMedia and
 	// withoutMediaReferences decide it (generationdata.Deps.MediaCapped): a session or a full-scope personal
@@ -309,6 +315,14 @@ type Config struct {
 	// ServeAuctions is FEED_GO_SERVE_AUCTIONS (default off): compute `auction.getAll` on the public route
 	// (DESIGN.md §43). Off, every request there is the `auctions-off` fallback.
 	ServeAuctions bool
+	// ServeFollowedAnnouncements is FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS (default off): compute
+	// `announcement.getFollowedAnnouncements` on the public route (DESIGN.md §44). Off, every request
+	// there is the `followed-announcements-off` fallback.
+	ServeFollowedAnnouncements bool
+	// ServeContestDetails is FEED_GO_SERVE_CONTEST_DETAILS (default off): compute
+	// `image.getContestCollectionDetails` on the public route (DESIGN.md §44). Off, every request there is
+	// the `contest-details-off` fallback.
+	ServeContestDetails bool
 	// NotificationsEndpoint and NotificationsToken are NOTIFICATIONS_ENDPOINT and NOTIFICATIONS_TOKEN
 	// (the same vars as the Node app): the notification service user.checkNotifications reads its
 	// unread counts from, and its shared producer token. Only the count is ever called with them
@@ -1298,6 +1312,7 @@ func Load() (*Config, error) {
 		ServeAssociatedSignedIn:          boolEnv("FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", false),
 		GenerationDataResourcesLookup:    boolEnv("FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP", false),
 		GenerationDataComfy:              boolEnv("FEED_GO_GENERATION_DATA_COMFY", false),
+		GenerationDataOnSite:             boolEnv("FEED_GO_GENERATION_DATA_ON_SITE", false),
 		GenerationDataServeMediaCapped:   boolEnv("FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED", false),
 		GenerationDataServeAPIKey:        boolEnv("FEED_GO_GENERATION_DATA_SERVE_API_KEY", false),
 		GenerationDataServeOAuthKey:      boolEnv("FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY", false),
@@ -1313,6 +1328,8 @@ func Load() (*Config, error) {
 		ServeSearchHydration:             boolEnv("FEED_GO_SERVE_SEARCH_HYDRATION", false),
 		ServeEntityCollaborators:         boolEnv("FEED_GO_SERVE_ENTITY_COLLABORATORS", false),
 		ServeAuctions:                    boolEnv("FEED_GO_SERVE_AUCTIONS", false),
+		ServeFollowedAnnouncements:       boolEnv("FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS", false),
+		ServeContestDetails:              boolEnv("FEED_GO_SERVE_CONTEST_DETAILS", false),
 		NotificationsEndpoint:            os.Getenv("NOTIFICATIONS_ENDPOINT"),
 		NotificationsToken:               os.Getenv("NOTIFICATIONS_TOKEN"),
 		UserCreatorServeSSR:              boolEnv("FEED_GO_USER_CREATOR_SERVE_SSR", false),

@@ -353,6 +353,33 @@ describe('systemOrchestratorCredential', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('uses the shared service client only once ORCHESTRATOR_RESOURCE is set, and mints for it', async () => {
+    const fetch = vi.fn(async () =>
+      Response.json({ access_token: 'hub-tok', token_type: 'Bearer', expires_in: 900 })
+    );
+    vi.stubGlobal('fetch', fetch);
+    const env = {
+      SERVICE_CLIENT_ID: 'shared-client',
+      SERVICE_CLIENT_SECRET: 'x',
+      ORCHESTRATOR_ACCESS_TOKEN: 'classic',
+      ORCHESTRATOR_ENDPOINT: 'https://orchestration.test/',
+    };
+
+    expect(systemOrchestratorCredential(env)?.kind).toBe('classic');
+    expect(fetch).not.toHaveBeenCalled();
+
+    const credential = systemOrchestratorCredential({
+      ...env,
+      ORCHESTRATOR_RESOURCE: 'https://orchestration.test',
+    });
+    expect(credential?.kind).toBe('service');
+    expect(await credential?.token()).toBe('hub-tok');
+    const [, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(new URLSearchParams(String(init.body)).get('resource')).toBe(
+      'https://orchestration.test'
+    );
+  });
+
   it('stays classical in ORCHESTRATOR_MODE=dev, even with the client env set', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);

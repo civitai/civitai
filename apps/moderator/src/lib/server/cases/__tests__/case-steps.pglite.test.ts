@@ -148,6 +148,7 @@ const tick = async (now: string) => {
     db,
     alert: async (_subject, text) => sent.push(text),
     filingAlert: async () => undefined,
+    infoAlert: async (_subject, text) => sent.push(text),
     heartbeat: { read: async () => null, write: async () => undefined },
     now: () => new Date(now),
   });
@@ -413,7 +414,7 @@ describe('the intimate-image mark', () => {
   });
 });
 
-describe('late information', () => {
+describe('information sent after a Decision', () => {
   it('alerts again at 60 minutes, not at 59', async () => {
     const ref = await file('dmca-notice');
     const { id } = await record(ref);
@@ -424,10 +425,10 @@ describe('late information', () => {
         [id, time]
       );
     await add(later(2));
-    expect(await tick(later(2))).toContain('new information');
+    expect(await tick(later(2))).toContain('sent after its Decision');
     await add(later(2.5));
     expect(await tick(later(2 + 59 / 60))).toBe('');
-    expect(await tick(later(3))).toContain('new information');
+    expect(await tick(later(3))).toContain('sent after its Decision');
   });
 });
 

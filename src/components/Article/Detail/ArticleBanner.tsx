@@ -34,7 +34,7 @@ export function ArticleBanner({
         {(safe) => {
           const content = (
             <>
-              <ImageGuard2.BlurToggle className="absolute left-2 top-2 z-10" />
+              {!!image.id && <ImageGuard2.BlurToggle className="absolute left-2 top-2 z-10" />}
               {!bare && (
                 <ImageContextMenu image={image} noDelete className="absolute right-2 top-2 z-10" />
               )}

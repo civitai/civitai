@@ -834,3 +834,27 @@ CREATE TABLE "EntityCollaborator" (
   status       "EntityCollaboratorStatus" NOT NULL DEFAULT 'Pending',
   PRIMARY KEY ("entityType", "entityId", "userId")
 );
+
+-- announcement.getFollowedAnnouncements (internal/followedannouncements SQL): the author and profile-only
+-- columns its statement reads, on the table getDismissedAnnouncements' statement already reads.
+ALTER TABLE "Announcement"
+  ADD COLUMN "userId"      integer,
+  ADD COLUMN "profileOnly" boolean NOT NULL DEFAULT false;
+
+-- image.getContestCollectionDetails (internal/contestdetails SQL): the columns Node's contest-entries
+-- statement (contestCollectionItemsStatement) reads, with the enums it reads them through.
+CREATE TYPE "CollectionMode" AS ENUM ('Contest', 'Bookmark', 'Folder');
+CREATE TYPE "CollectionItemRejectionReason" AS ENUM ('OffTopic', 'WrongFormat', 'Duplicate', 'Quality', 'RulesViolation', 'Other', 'Automated');
+ALTER TABLE "Collection"
+  ADD COLUMN name     text NOT NULL DEFAULT '',
+  ADD COLUMN metadata jsonb,
+  ADD COLUMN mode     "CollectionMode";
+ALTER TABLE "CollectionItem"
+  ADD COLUMN "rejectionReason" "CollectionItemRejectionReason",
+  ADD COLUMN "rejectionDetail" text;
+CREATE TABLE "CollectionItemScore" (
+  "userId"           integer NOT NULL,
+  "collectionItemId" integer NOT NULL,
+  score              integer NOT NULL,
+  PRIMARY KEY ("userId", "collectionItemId")
+);

@@ -12,6 +12,7 @@ import {
 import { baseFileSchema } from '~/server/schema/file.schema';
 import { tagSchema } from '~/server/schema/tag.schema';
 import { getSanitizedStringSchema } from '~/server/schema/utils.schema';
+import { ARTICLE_BODY_SANITIZE_OPTIONS } from '~/utils/html-sanitize-helpers';
 import { commaDelimitedNumberArray } from '~/utils/zod-helpers';
 import { imageReferenceInputSchema } from '~/server/schema/image.schema';
 import type { ArticleUnpublishReason } from '~/server/common/moderation-helpers';
@@ -67,10 +68,10 @@ export const getInfiniteArticlesSchema = infiniteQuerySchema
   .merge(articleWhereSchema);
 
 /** An article body, sanitized on the way in. */
-export const articleContentSchema = getSanitizedStringSchema({
-  allowBlurbs: true,
-  allowTables: true,
-}).refine((data) => data && data.length > 0 && data !== '<p></p>', 'Cannot be empty');
+export const articleContentSchema = getSanitizedStringSchema(ARTICLE_BODY_SANITIZE_OPTIONS).refine(
+  (data) => data && data.length > 0 && data !== '<p></p>',
+  'Cannot be empty'
+);
 
 export type UpsertArticleInput = z.infer<typeof upsertArticleInput>;
 export const upsertArticleInput = z.object({

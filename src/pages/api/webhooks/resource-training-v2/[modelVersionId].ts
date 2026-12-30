@@ -15,6 +15,7 @@ import {
   type CustomTrainingStep,
 } from '~/server/services/training.service';
 import { withSignals } from '~/server/signals/wrapper';
+import { signalsFetch } from '~/server/signals/signals-fetch';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { queueNewTrainingModerationWebhook } from '~/server/webhooks/training-moderation.webhooks';
 import { TrainingStatus } from '~/shared/utils/prisma/enums';
@@ -92,7 +93,7 @@ export default WebhookEndpoint(async (req, res) => {
               fileMetadata: result.fileMetadata,
             };
             await withSignals(() =>
-              fetch(
+              signalsFetch(
                 `${env.SIGNALS_ENDPOINT}/users/${result.userId}/signals/${SignalMessages.TrainingUpdate}`,
                 {
                   method: 'POST',

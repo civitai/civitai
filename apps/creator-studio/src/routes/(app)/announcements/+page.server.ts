@@ -26,10 +26,7 @@ export const load: PageServerLoad = async ({ locals, request }) => {
   // Runs after the list because the ids to ask ClickHouse about are the rows Postgres just
   // returned. `null` on failure rather than a throw: these numbers decorate a page whose real
   // job is composing and deleting announcements, and a ClickHouse outage must not take that away.
-  const metrics = await getAnnouncementMetrics(
-    locals.user.id,
-    announcements.map((a) => a.id)
-  ).catch(() => null);
+  const metrics = await getAnnouncementMetrics(locals.user.id, announcements).catch(() => null);
 
   return {
     announcements,

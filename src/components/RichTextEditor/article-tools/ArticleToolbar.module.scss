@@ -1,0 +1,108 @@
+.toolbar {
+  gap: 8px;
+  padding: 10px 12px;
+
+  // Over the editor's floating menus (.bubbleTooltip), which may sit over the closed toolbar.
+  &:has(.tools) {
+    z-index: 2;
+  }
+
+  :global([data-rich-text-editor-control]) {
+    min-width: 30px;
+    height: 30px;
+  }
+
+  @media (max-width: 640px) {
+    :global([data-rich-text-editor-control]) {
+      min-width: 36px;
+      height: 36px;
+    }
+
+    .allTools {
+      order: -1;
+    }
+  }
+}
+
+.allTools {
+  display: flex;
+}
+
+.statusBar {
+  display: flex;
+  gap: var(--mantine-spacing-md);
+  padding: 8px 12px;
+  border-top: 1px solid var(--mantine-color-default-border);
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+}
+
+.tableGrid {
+  display: grid;
+  grid-template-columns: repeat(6, 22px);
+  gap: 4px;
+
+  button {
+    height: 22px;
+    border: 1px solid var(--mantine-color-default-border);
+    border-radius: 3px;
+
+    &[data-hot] {
+      border-color: var(--mantine-primary-color-filled);
+      background-color: var(--mantine-primary-color-light);
+    }
+  }
+}
+
+.tools {
+  flex-basis: 100%;
+  max-height: 45dvh;
+  overflow-y: auto;
+  padding: var(--mantine-spacing-xs);
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+
+.toolGroups {
+  columns: 220px;
+  column-gap: var(--mantine-spacing-lg);
+}
+
+.toolGroup {
+  break-inside: avoid;
+  margin-bottom: var(--mantine-spacing-md);
+}
+
+.tool {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  min-height: 32px;
+  border-radius: var(--mantine-radius-sm);
+  cursor: pointer;
+
+  &:hover {
+    background-color: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-5));
+  }
+}
+
+.removableEmbed {
+  position: relative;
+}
+
+.removeEmbed {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--mantine-radius-sm);
+  background-color: rgb(0 0 0 / 75%);
+  color: white;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+
+  &:hover {
+    background-color: var(--mantine-color-red-filled);
+  }
+}

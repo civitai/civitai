@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import type { ResolutionVerdict } from '@civitai/shared/resolution-reasons';
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
+  import AppealLinkNotice from '$lib/components/AppealLinkNotice.svelte';
   import TriageRow from '$lib/components/triage/TriageRow.svelte';
   import TriageShell from '$lib/components/triage/TriageShell.svelte';
   import { shortAge } from '$lib/format';
@@ -19,7 +21,17 @@
   const canBan = $derived(data.grants['user.ban'] === true);
   let current = $state<number | null>(null);
   const ruling = rulingDraft<Verdict>(() => current);
+
+  // Server-rendered, the shell has no selection yet; hold the notice until it does.
+  let hydrated = $state(false);
+  onMount(() => (hydrated = true));
 </script>
+
+{#snippet notice({ unpicked }: { unpicked: boolean })}
+  {#if unpicked || !hydrated}
+    <AppealLinkNotice notice={data.appealNotice} anotherOpen={data.items.length > 0} />
+  {/if}
+{/snippet}
 
 <div class="flex flex-col gap-3 px-6 pb-4 lg:h-[calc(100svh-3rem)]">
   <h1 class="m-0 text-xl font-semibold text-white">{data.queue.title}</h1>
@@ -37,7 +49,9 @@
       if (verdict) ruling.choose(verdict);
     }}
     outcomeFor={outcomeLabel}
+    pinned={data.pinned}
     bind:current
+    {notice}
     pageNumber={data.page}
     hasMore={data.hasMore}
     offset={data.offset}

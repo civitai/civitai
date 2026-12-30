@@ -233,14 +233,10 @@ export async function getUserBuzzTransactions({
 
   // Remove duplicate user ids
   const toUserIds = new Set(
-    transactions
-      .filter((t) => buzzSpendTypes.some((b) => b === t.toAccountType))
-      .map((t) => t.toAccountId)
+    transactions.filter((t) => isUserAccount(t.toAccountType)).map((t) => t.toAccountId)
   );
   const fromUserIds = new Set(
-    transactions
-      .filter((t) => buzzSpendTypes.some((b) => b === t.fromAccountType))
-      .map((t) => t.fromAccountId)
+    transactions.filter((t) => isUserAccount(t.fromAccountType)).map((t) => t.fromAccountId)
   );
   // Remove account 0 (central bank)
   toUserIds.delete(0);
@@ -255,8 +251,8 @@ export async function getUserBuzzTransactions({
     transactions: transactions.map(({ ledgerType, ...t }) => {
       const row = redactTransactionCounterparty({
         ...t,
-        toUser: toUserIds.has(t.toAccountId) ? usersById.get(t.toAccountId) : undefined,
-        fromUser: fromUserIds.has(t.fromAccountId) ? usersById.get(t.fromAccountId) : undefined,
+        toUser: isUserAccount(t.toAccountType) ? usersById.get(t.toAccountId) : undefined,
+        fromUser: isUserAccount(t.fromAccountType) ? usersById.get(t.fromAccountId) : undefined,
       });
       return withBuzzTipAttribution(includeTipAttribution ? ledgerType : undefined, accountId, row);
     }),
@@ -447,22 +443,26 @@ async function queryCounts(query: string) {
   }
 }
 
+// Only a spend account's id is a user id: a Creator Program bank's is its month (202612), which is
+// also some member's id.
+const isUserAccount = (accountType: string) => buzzSpendTypes.some((t) => t === accountType);
+
 async function hydrateTransactions(rows: ClickhouseBuzzTransaction[], accountId: number) {
-  const counterpartyIds = new Set<number>();
-  for (const row of rows) {
-    if (row.fromAccountId !== 0) counterpartyIds.add(row.fromAccountId);
-    if (row.toAccountId !== 0) counterpartyIds.add(row.toAccountId);
+  const userIds = new Set<number>();
+  for (const { fromAccountId, fromAccountType, toAccountId, toAccountType } of rows) {
+    if (fromAccountId !== 0 && isUserAccount(fromAccountType)) userIds.add(fromAccountId);
+    if (toAccountId !== 0 && isUserAccount(toAccountType)) userIds.add(toAccountId);
   }
 
-  const users = counterpartyIds.size ? await getUsers({ ids: [...counterpartyIds] }) : [];
+  const users = userIds.size ? await getUsers({ ids: [...userIds] }) : [];
   const usersById = new Map(users.map((u) => [u.id, u]));
 
   return rows.map((row) => {
     const transaction = redactTransactionCounterparty({
       ...toSignedTransaction(row, accountId),
       bankable: row.bankable || null,
-      fromUser: usersById.get(row.fromAccountId),
-      toUser: usersById.get(row.toAccountId),
+      fromUser: isUserAccount(row.fromAccountType) ? usersById.get(row.fromAccountId) : undefined,
+      toUser: isUserAccount(row.toAccountType) ? usersById.get(row.toAccountId) : undefined,
     });
     return withBuzzTipAttribution(row.type, accountId, transaction);
   });
@@ -643,8 +643,11 @@ async function formatExportBatch(
 ) {
   const missing = new Set<number>();
   for (const row of rows) {
-    for (const id of [row.fromAccountId, row.toAccountId])
-      if (id !== 0 && !usernames.has(id)) missing.add(id);
+    for (const [id, type] of [
+      [row.fromAccountId, row.fromAccountType],
+      [row.toAccountId, row.toAccountType],
+    ] as const)
+      if (id !== 0 && isUserAccount(type) && !usernames.has(id)) missing.add(id);
   }
   if (missing.size) {
     for (const user of await getUsers({ ids: [...missing] })) {
@@ -667,8 +670,8 @@ async function formatExportBatch(
         // Signed in `toSignedTransaction`; a folded workflow row carries its net here.
         row.amount,
         isDebit ? row.fromAccountType : row.toAccountType,
-        counterpartyName(row.fromAccountId, usernames.get(row.fromAccountId)),
-        counterpartyName(row.toAccountId, usernames.get(row.toAccountId)),
+        counterpartyName(row.fromAccountId, row.fromAccountType, usernames),
+        counterpartyName(row.toAccountId, row.toAccountType, usernames),
         row.description,
         entityUrl,
         redactTransactionCounterparty({ type, externalTransactionId: row.externalTransactionId })
@@ -722,9 +725,10 @@ export async function* streamUserBuzzTransactionsCsv({
   if (!started) yield header;
 }
 
-function counterpartyName(accountId: number, username?: string) {
+function counterpartyName(accountId: number, accountType: string, usernames: Map<number, string>) {
   if (accountId === 0) return 'Civitai';
-  return username ?? `User ${accountId}`;
+  if (!isUserAccount(accountType)) return '';
+  return usernames.get(accountId) ?? `User ${accountId}`;
 }
 
 export async function createBuzzTransaction(

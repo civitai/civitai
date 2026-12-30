@@ -1023,18 +1023,6 @@ describe('an answer one level off the reference', () => {
     expect(notice.correctLabel).toBeTruthy();
     expect(notice.correctLabel).not.toBe(notice.answerLabel);
   });
-
-  it('treats Blocked next to the top level as a failure, not a close call', async () => {
-    await seedPlayer(pg, 1);
-    const ref = await reference(10, '16');
-    expect(
-      await answerHiddenCheck(
-        db,
-        { userId: 1, referenceId: ref, answer: '32', blockReason: 'Bestiality' },
-        { now: () => NOW, mirrorXp: mirror as never, grade: { settings, resetPlayer } }
-      )
-    ).toMatchObject({ check: { verdict: 'failed' } });
-  });
 });
 
 describe('a held shield', () => {

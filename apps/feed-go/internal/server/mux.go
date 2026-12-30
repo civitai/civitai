@@ -41,7 +41,10 @@ import (
 // (FEED_GO_SERVE_FREE_STANDING; ServeFreeStandingHTTP) and ServeSearchHydration
 // (FEED_GO_SERVE_SEARCH_HYDRATION; ServeSearchHydrationHTTP), and `entityCollaborator.get` and
 // `auction.getAll`, the same behind ServeEntityCollaborators (FEED_GO_SERVE_ENTITY_COLLABORATORS;
-// ServeEntityCollaboratorsHTTP) and ServeAuctions (FEED_GO_SERVE_AUCTIONS; ServeAuctionsHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
+// ServeEntityCollaboratorsHTTP) and ServeAuctions (FEED_GO_SERVE_AUCTIONS; ServeAuctionsHTTP), and
+// `announcement.getFollowedAnnouncements` and `image.getContestCollectionDetails`, the same behind
+// ServeFollowedAnnouncements (FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS; ServeFollowedAnnouncementsHTTP) and
+// ServeContestDetails (FEED_GO_SERVE_CONTEST_DETAILS; ServeContestDetailsHTTP). With V1Fallback set (FEED_GO_V1_FALLBACK_URL), also
 // `GET /api/v1/models` and everything under `/api/v1/models/`, computed only with ServeV1Models
 // (FEED_GO_SERVE_V1_MODELS), else proxied to V1Fallback; without it those paths are not routed here.
 // With V1ImagesFallback set (FEED_GO_V1_IMAGES_FALLBACK_URL; V1Fallback alone does not mount it),
@@ -117,6 +120,8 @@ func publicRoutes(s *Server) []publicRoute {
 		{"/api/trpc/" + ProcedureSearchHydration, s.countTRPCEntry(EndpointSearchHydration, http.HandlerFunc(s.ServeSearchHydrationHTTP))},
 		{"/api/trpc/" + ProcedureEntityCollaborators, s.countTRPCEntry(EndpointEntityCollaborators, http.HandlerFunc(s.ServeEntityCollaboratorsHTTP))},
 		{"/api/trpc/" + ProcedureAuctions, s.countTRPCEntry(EndpointAuctions, http.HandlerFunc(s.ServeAuctionsHTTP))},
+		{"/api/trpc/" + ProcedureFollowedAnnouncements, s.countTRPCEntry(EndpointFollowedAnnouncements, http.HandlerFunc(s.ServeFollowedAnnouncementsHTTP))},
+		{"/api/trpc/" + ProcedureContestDetails, s.countTRPCEntry(EndpointContestDetails, http.HandlerFunc(s.ServeContestDetailsHTTP))},
 		{"/api/trpc/" + ProcedureGenerationData, s.countTRPCEntry(EndpointGenerationData, http.HandlerFunc(s.ServeGenerationDataHTTP))},
 		{"/api/trpc/" + ProcedureAssociated, s.countTRPCEntry(EndpointAssociated, http.HandlerFunc(s.ServeAssociatedHTTP))},
 		// A tRPC batch of several procedures (`/api/trpc/<p1>,<p2>`, trpc_batch.go): every exact route

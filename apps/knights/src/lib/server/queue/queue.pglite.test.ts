@@ -213,21 +213,16 @@ async function fiveKnights(first = 1) {
   for (let i = 0; i < 5; i++) await player(first + i, 'Knight');
 }
 
-async function vote(userId: number, itemId: number, answer: string, blockReason?: string) {
-  return castVote(
-    db,
-    { userId, itemId, answer, blockReason: blockReason ?? (answer === '32' ? 'Other' : undefined) },
-    deps()
+/** A Blocked vote can no longer be cast, so '32' stands for one cast before reports, which the item still counts. */
+async function vote(userId: number, itemId: number, answer: string) {
+  if (answer !== '32') return castVote(db, { userId, itemId, answer }, deps());
+  await pg.query(
+    `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","blockReason","weight")
+     SELECT id, $2, $3, "questionKey", "imageId", "minRank", '32', 'Other', 1 FROM "KnightsQueueItem" WHERE id=$1`,
+    [itemId, userId, deps().now()]
   );
+  return { status: 'recorded' as const };
 }
-
-const reasons = async (id: number) =>
-  (
-    await pg.query<{ playerId: number; blockReason: string | null }>(
-      `SELECT "playerId", "blockReason" FROM "KnightsVote" WHERE "itemId"=$1 ORDER BY "playerId"`,
-      [id]
-    )
-  ).rows;
 
 describe('getFeed', () => {
   it('returns open Knight items the player has not voted, and never the rating', async () => {
@@ -659,54 +654,19 @@ describe('castVote rejections', () => {
   });
 });
 
-describe('castVote block reasons', () => {
-  const rejected = { status: 'rejected', reason: 'bad-block-reason' };
-
-  it('refuses a Blocked vote with no reason or one that is not on the list, and writes nothing', async () => {
+describe('Blocked is not an answer', () => {
+  it('is neither offered nor accepted on a rating', async () => {
     await player(1, 'Knight');
     await image(10);
     const id = await item(10);
 
-    expect(await castVote(db, { userId: 1, itemId: id, answer: '32' }, deps())).toMatchObject(
-      rejected
-    );
-    expect(
-      await castVote(db, { userId: 1, itemId: id, answer: '32', blockReason: '' }, deps())
-    ).toMatchObject(rejected);
-    expect(await vote(1, id, '32', 'Whatever')).toMatchObject(rejected);
-    expect(await reasons(id)).toEqual([]);
-  });
-
-  it('refuses a reason on any other rating', async () => {
-    await player(1, 'Knight');
-    await image(10);
-    const id = await item(10);
-
-    expect(await vote(1, id, '8', 'Other')).toMatchObject(rejected);
-    expect(await reasons(id)).toEqual([]);
-  });
-
-  it('stores the reason on a Blocked vote and none on another rating', async () => {
-    await player(1, 'Knight');
-    await player(2, 'Knight');
-    await image(10);
-    const id = await item(10);
-
-    expect(await vote(1, id, '32', 'DepictsRealPerson')).toMatchObject({ status: 'recorded' });
-    expect(await vote(2, id, '8')).toMatchObject({ status: 'recorded' });
-
-    expect(await reasons(id)).toEqual([
-      { playerId: 1, blockReason: 'DepictsRealPerson' },
-      { playerId: 2, blockReason: null },
-    ]);
-  });
-
-  it('refuses a reason on a question that is not the rating', async () => {
-    await player(1, 'Knight');
-    await image(10);
-    const id = await item(10, { question: 'knights.test.bool' });
-
-    expect(await vote(1, id, 'yes', 'Other')).toMatchObject(rejected);
+    const feed = await getFeed(db, 1);
+    expect(feed?.question.options.map((option) => option.value)).toEqual(['1', '2', '4', '8', '16']);
+    expect(await castVote(db, { userId: 1, itemId: id, answer: '32' }, deps())).toEqual({
+      status: 'rejected',
+      reason: 'bad-answer',
+    });
+    expect(await verdicts(id)).toEqual([]);
   });
 });
 
@@ -921,13 +881,8 @@ describe('resolution', () => {
     await image(10, 16);
     const id = await item(10);
     const unrestricted = { ...deps(), restrictDownRating: () => false };
-    for (const u of [1, 2, 3, 4]) {
-      await castVote(
-        db,
-        { userId: u, itemId: id, answer: '32', blockReason: 'Other' },
-        unrestricted
-      );
-    }
+    for (const u of [1, 2, 3, 4]) await vote(u, id, '32');
+    await castVote(db, { userId: 5, itemId: id, answer: '16' }, unrestricted);
 
     expect(await itemRow(id)).toMatchObject({ status: 'Inquisitor', escalationReason: 'blocked' });
     expect(applyConsensus).not.toHaveBeenCalled();
@@ -946,6 +901,7 @@ describe('resolution', () => {
     await image(10, 16);
     const id = await item(10);
     for (const u of [1, 2, 3, 4]) await vote(u, id, '32');
+    await vote(5, id, '16');
 
     expect(await itemRow(id)).toMatchObject({
       status: 'Inquisitor',
@@ -2073,6 +2029,7 @@ describe('closeModeratorRuledItems', () => {
     await lockImage(pg, 10, { reason: 'Moderator review', level: 2 });
     const id = await item(10);
     for (const u of [1, 2, 3, 4]) await vote(u, id, '32');
+    await vote(5, id, '16');
     expect(await itemRow(id)).toMatchObject({ status: 'Inquisitor', escalationReason: 'blocked' });
     const before = { item: await itemRow(id), votes: await verdicts(id) };
 

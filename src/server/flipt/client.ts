@@ -360,6 +360,9 @@ export enum FLIPT_FEATURE_FLAGS {
   RECIPE_RUNNER_LOOP = 'recipe-runner-loop',
   // The weekly missed-notification digest email (`missed-notification-digest` job), evaluated per user.
   MISSED_NOTIFICATION_DIGEST = 'missed-notification-digest',
+  // Percentage by user id: which accounts created before `MISSED_DIGEST_DEFAULT_ON_FROM` get the digest
+  // without opting in. Create it (disabled) before the deploy: a missing key logs an error per user.
+  MISSED_NOTIFICATION_DIGEST_OLDER_ACCOUNTS = 'missed-notification-digest-older-accounts',
   // The `tree-farm-post-event` job; off, missing or unreadable: it does nothing. Leave it on until
   // claims close: grants still write unlimited copies, and only a later run gives them their 100.
   TREE_FARM_2026_POST_EVENT = 'tree-farm-2026-post-event',
@@ -912,6 +915,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // unreadable.
   SCAN_AGE_VERDICT = 'scan-age-verdict',
 
+  // Adds a rule to the image scan's minor review: see readRealisticFlagMatch. It only ever adds
+  // images to that review. DEFAULT-OFF: created disabled; turning it on is a product decision.
+  // Evaluated with the imageId; read as off when unreadable.
+  SCAN_REALISTIC_FLAG_REVIEW = 'scan-realistic-flag-review',
+
   // Submits a second, shadow-only scan of an ingested image on the v2 rater and stores its axes in
   // Image.nsfwAxes. DEFAULT-OFF: apply the nsfwAxes migration first. Never changes the verdict.
   // Evaluated with the imageId, so ramp by percentage.
@@ -1212,6 +1220,7 @@ const FLIPT_EVAL_CACHE_BYPASS = new Set<string>([
   // Evaluated once per user in a pass over every user, each entity once a week: cached entries
   // would never be read again and would push out the ones that are.
   FLIPT_FEATURE_FLAGS.MISSED_NOTIFICATION_DIGEST,
+  FLIPT_FEATURE_FLAGS.MISSED_NOTIFICATION_DIGEST_OLDER_ACCOUNTS,
 ]);
 
 // 🔴 SHARED_STATE — this module is emitted TWICE in the production server build.

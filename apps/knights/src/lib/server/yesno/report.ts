@@ -2,12 +2,14 @@ import { sql, type Kysely } from 'kysely';
 import {
   IMAGE_PULL_FILING,
   IMAGE_PULL_REPORTED,
+  IMAGE_PULL_REVIEW,
   MOD_TAG_REVIEW_SOURCE,
+  REPORT_REVIEW_SOURCE,
   YESNO_REPORTED,
 } from '@civitai/db/knights';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { KNIGHTS_IMAGE_REPORT_REASON } from '@civitai/shared/new-order';
+import { KNIGHTS_IMAGE_REPORT_REASON, KNIGHTS_MINOR_REASONS } from '@civitai/shared/new-order';
 import { reportNote, type ReportReason } from '$lib/report-reasons';
 import { heldSql } from '../conversion/held';
 import { backoffMinutes } from '../queue/queue.service';
@@ -19,7 +21,13 @@ import { YESNO_AUDIENCE } from './keys';
 export const IMAGE_GONE = 'image-gone';
 
 /** Files one main-app Report on the image and returns its id, or `IMAGE_GONE`; a throw leaves the pull to be filed again. */
-export type FileImageReport = (imageId: number) => Promise<number | typeof IMAGE_GONE>;
+export type FileImageReport = (
+  imageId: number,
+  reviewed?: ReviewedCase
+) => Promise<number | typeof IMAGE_GONE>;
+
+/** The pull that opened the case (an item can have several cases over time), and why players reported the image. */
+export type ReviewedCase = { id: number; reason: string };
 export type ReportDeps = { threshold: number; fileReport: FileImageReport };
 export type ReportInput = {
   playerId: number;
@@ -47,7 +55,7 @@ const NOTHING: ReportOutcome = { recorded: false, pulled: false, pulledImage: nu
  * pulled from every yes/no question and Acolyte pair too (`KnightsImagePull`, read by `yesNoServableImage`). A report from a
  * player whose vote would not count (held, so weighing 0, or due a career reset) is stored, so they are not dealt the
  * question again, but does not count. Runs under the item row lock, as a vote does, so exactly one report pulls it; it takes
- * no player lock, so the vote's order (player, then item) is never inverted. A tag review item takes no report.
+ * no player lock, so the vote's order (player, then item) is never inverted. Tag review and report review items take no report.
  */
 export async function recordReport(
   db: Kysely<DB>,
@@ -68,7 +76,8 @@ export async function recordReport(
       !item ||
       item.status !== 'Open' ||
       item.audience !== YESNO_AUDIENCE.players ||
-      item.source === MOD_TAG_REVIEW_SOURCE
+      item.source === MOD_TAG_REVIEW_SOURCE ||
+      item.source === REPORT_REVIEW_SOURCE
     )
       return NOTHING;
 
@@ -127,7 +136,7 @@ export async function recordReport(
 }
 
 /** Whether the player's votes would not count: held (weight 0) or due a career reset (refused). */
-async function votesNotCounted(db: Kysely<DB>, playerId: number): Promise<boolean> {
+export async function votesNotCounted(db: Kysely<DB>, playerId: number): Promise<boolean> {
   const { rows } = await sql<{ held: boolean }>`SELECT ${heldSql(
     'me.id'
   )} AS held FROM (SELECT ${playerId}::int AS id) me`.execute(db);
@@ -139,7 +148,8 @@ type FileOutcome = 'filed' | 'failed' | 'not-needed' | 'none';
 
 /**
  * Files the main-app Report for the image's open pull, once per image: a pull already filed (or not needed), or an image an
- * earlier pull filed for, calls nothing. Each call to the main app counts an attempt. A failed filing is logged and leaves
+ * earlier yes/no report's pull filed for, calls nothing. A reviewed rating report (`IMAGE_PULL_REVIEW`) always files its own, since the
+ * moderators' answer to it grades its reporters. Each call to the main app counts an attempt. A failed filing is logged and leaves
  * the pull open and pending (the image stays out of Knights) for the tick (`fileOpenImagePulls`) or the next pull.
  */
 export async function fileImagePull(
@@ -150,7 +160,7 @@ export async function fileImagePull(
 ): Promise<FileOutcome> {
   const pulls = await db
     .selectFrom('KnightsImagePull')
-    .select(['id', 'reportId', 'filing', 'resolvedAt'])
+    .select(['id', 'itemId', 'reason', 'reportId', 'filing', 'resolvedAt'])
     .where('imageId', '=', imageId)
     .orderBy('id', 'desc')
     .execute();
@@ -162,8 +172,11 @@ export async function fileImagePull(
       .where('id', '=', open.id)
       .where('filing', '=', IMAGE_PULL_FILING.pending);
 
-  const earlier = pulls.find((pull) => pull.reportId !== null)?.reportId ?? null;
-  if (earlier !== null) {
+  const isReview = open.reason === IMAGE_PULL_REVIEW;
+  const earlier =
+    pulls.find((pull) => pull.reportId !== null && pull.reason !== IMAGE_PULL_REVIEW)?.reportId ??
+    null;
+  if (!isReview && earlier !== null) {
     await pending(db).set({ reportId: earlier, filing: IMAGE_PULL_FILING.filed }).execute();
     return 'filed';
   }
@@ -173,7 +186,8 @@ export async function fileImagePull(
   };
   let answer: Awaited<ReturnType<FileImageReport>>;
   try {
-    answer = await fileReport(imageId);
+    const reviewed = isReview ? await reviewedCaseOf(db, open) : null;
+    answer = await (reviewed ? fileReport(imageId, reviewed) : fileReport(imageId));
   } catch (error) {
     console.error('knights: could not file the main-app report for a pulled image', {
       imageId,
@@ -189,9 +203,43 @@ export async function fileImagePull(
     return 'not-needed';
   }
   await pending(db)
-    .set({ ...attempted, reportId: answer, filing: IMAGE_PULL_FILING.filed })
+    .set({
+      ...attempted,
+      reportId: answer,
+      filing: IMAGE_PULL_FILING.filed,
+      // Nothing waits on the answer to a skill check's report.
+      ...(open.itemId < 0 ? { resolvedAt: utc(now) } : {}),
+    })
     .execute();
   return 'filed';
+}
+
+/**
+ * A possible minor comes first, even when the case was opened for another reason. Null for a skill check whose stored
+ * report names none: the player reported it twice, and only the first report is kept.
+ */
+async function reviewedCaseOf(
+  db: Kysely<DB>,
+  { id, itemId }: { id: number; itemId: number }
+): Promise<ReviewedCase | null> {
+  const minor = await db
+    .selectFrom('KnightsQuestionReport')
+    .select('reason')
+    .where('itemId', '=', itemId)
+    .where('reason', 'in', [...KNIGHTS_MINOR_REASONS])
+    // A skill check's reports are never counted.
+    .$if(itemId > 0, (qb) => qb.where('counted', '=', true).where('resolvedAt', 'is', null))
+    .orderBy('id', 'asc')
+    .limit(1)
+    .executeTakeFirst();
+  if (minor) return { id, reason: minor.reason };
+  if (itemId < 0) return null;
+  const { reason } = await db
+    .selectFrom('KnightsQueueItem')
+    .select(sql<string>`"meta"->>'reportReason'`.as('reason'))
+    .where('id', '=', itemId)
+    .executeTakeFirstOrThrow();
+  return { id, reason };
 }
 
 /** The skip action's report: stored, and an image pull filed, without ever failing the skip. Logged when it cannot be stored. */

@@ -4,6 +4,7 @@ import { logToAxiom, safeError } from '~/server/logging/client';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import type { GetSignalsAccessTokenResponse } from '~/server/schema/signals.schema';
 import { SignalsCallTimeoutError, withSignals } from '~/server/signals/wrapper';
+import { signalsFetch } from '~/server/signals/signals-fetch';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 
 // Degraded result returned when the signals service is transiently
@@ -59,9 +60,12 @@ export async function getAccessToken({ id }: GetByIdInput) {
   try {
     // Own lane: a reconnect storm of token mints must not crowd out signal
     // pushes on the shared 'default' lane (the circuit breaker stays shared).
-    response = await withSignals(() => fetch(`${env.SIGNALS_ENDPOINT}/users/${id}/accessToken`), {
-      lane: 'token',
-    });
+    response = await withSignals(
+      () => signalsFetch(`${env.SIGNALS_ENDPOINT}/users/${id}/accessToken`),
+      {
+        lane: 'token',
+      }
+    );
   } catch (err) {
     logSignalsFailSoft(
       err instanceof SignalsCallTimeoutError ? `circuit-${err.reason}` : 'fetch-failed',

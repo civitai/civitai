@@ -1,5 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import AppealLinkNotice from '$lib/components/AppealLinkNotice.svelte';
+  import { AUDIO_REVIEW_PATH, type AppealLinkNotice as LinkNotice } from '$lib/tickets/appeals';
   import { IconMusic, IconPhoto } from '@tabler/icons-svelte';
   import TriageFilterChips, {
     type ChipGroup,
@@ -39,6 +41,9 @@
       total: number;
       facets: Record<AppealFilter, number>;
       offset: number;
+      /** The one appeal a link names, which is then all the list holds. */
+      single: number | null;
+      notice: LinkNotice | null;
     };
     filters: { sort: AppealSort; kind: AppealFilter };
     q: string;
@@ -79,15 +84,28 @@
 {#snippet listHeader()}
   <div class="flex flex-col gap-2.5">
     {@render tabsBar()}
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <TriageFilterChips sort={sortGroup} selectionParam={SELECTION} />
-    </div>
-    <TriageFilterChips groups={[kindGroup]} selectionParam={SELECTION} />
+    {#if !appeals.single}
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <TriageFilterChips sort={sortGroup} selectionParam={SELECTION} />
+      </div>
+      <TriageFilterChips groups={[kindGroup]} selectionParam={SELECTION} />
+    {/if}
   </div>
 {/snippet}
 
 {#snippet empty()}
-  <QueueEmpty nothing="No pending appeals" q={q} pick="Select an appeal to review it." />
+  <QueueEmpty nothing={appeals.single ? 'Nothing to decide' : 'No pending appeals'} q={q} pick="Select an appeal to review it." />
+{/snippet}
+
+{#snippet notice()}
+  {#if appeals.single}
+    <AppealLinkNotice
+      notice={appeals.notice}
+      shown={appeals.single}
+      queueHref="{AUDIO_REVIEW_PATH}?tab=appeals"
+      class="mx-6 mt-3"
+    />
+  {/if}
 {/snippet}
 
 <TriageShell
@@ -107,6 +125,7 @@
   total={appeals.total}
   {form}
   {listHeader}
+  {notice}
   {empty}
 >
   {#snippet listRow(row, state)}

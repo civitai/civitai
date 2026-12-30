@@ -9,6 +9,7 @@ import {
 } from '~/server/auth/system-account-eligibility';
 import { logToAxiom } from '~/server/logging/client';
 import { addApiKey, deleteApiKeys } from '~/server/services/api-key.service';
+import { SYSTEM_ACTOR_ID } from '~/server/common/system-actor';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { HeaderTokenSecuredEndpoint } from '~/server/utils/endpoint-helpers';
 import { distinctAdminToken } from '~/server/utils/admin-token';
@@ -19,7 +20,6 @@ import { generateKey, generateSecretHash } from '~/server/utils/key-generator';
  * this response, and never again; a second call with the same name replaces it.
  */
 
-const SYSTEM_ACTOR_ID = -1;
 const MAX_EXPIRY_DAYS = 365;
 
 // Any named scope inside Full. The opt-in bits above Full are left out; NON_USER_SCOPES among them

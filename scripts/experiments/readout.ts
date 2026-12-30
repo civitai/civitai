@@ -72,8 +72,9 @@ export const READOUT_PLANS: Record<ExperimentKey, ReadoutPlan> = {
     secondary: [],
     guardrail: [],
     split: [0.5, 0.5],
-    // Placeholder until the flag-on PR sets the date 30 days after the last exposure it will count.
-    readOn: '2099-01-01',
+    // Counts exposures from 2026-12-30 (flag on) for 8 weeks, then 30 days for the last of them:
+    // read with `--since 2026-12-30 --until 2027-02-23`.
+    readOn: '2027-03-26',
   },
 };
 

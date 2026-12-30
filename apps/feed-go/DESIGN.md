@@ -9386,7 +9386,7 @@ statement. Only shapes the port reproduces exactly are answered:
 | `generation-data-comfy`                                              | ComfyUI meta with `FEED_GO_GENERATION_DATA_COMFY` off; with it on, only a value the port does not model: a string JSON.parse would reject after the two replacements (Node then reads `{}`), or one `comfyMetaSchema` refuses (null, a non-object, a prompt or workflow that is not an object, nodes that are not a list of objects)  |
 | `generation-data-external`                                           | an external source, whose URLs zod validates                                                                                                                                                                                                                                                                                          |
 | `generation-data-source-images`                                      | recorded source images on an image whose media the viewer may see: Node reads each source's visibility to decide the media references (a withheld meta never asks)                                                                                                                                                                    |
-| `generation-data-on-site`                                            | an on-site generation: its `displayKeys` run the generation graph. A deliberate, permanent hand-back: `getGenerationDisplayKeys` parses the meta through `generationHub` (`src/shared/form-graph`, 73 files, about 10.5k lines, and the `form-graph` engine), which is not worth a port for this route                                |
+| `generation-data-on-site`                                            | an on-site generation with `FEED_GO_GENERATION_DATA_ON_SITE` off: its `displayKeys` run the generation graph (`getGenerationDisplayKeys`, `src/shared/form-graph`), which is not ported. On, it is answered with `displayKeys` undefined, which the web client computes itself (§36.7)                                                |
 | `generation-data-meta-value`                                         | a meta value the parse reads with a coercion, a default or a failure (a number as a string, a null where a string or number is read, a malformed nested record), a non-ASCII key where the ControlNet rule lower-cases keys, `__proto__`                                                                                              |
 | `generation-data-value`                                              | an answer value superjson writes otherwise than the writer here                                                                                                                                                                                                                                                                       |
 
@@ -9409,7 +9409,9 @@ procedure's own share is read from `feed_go_generation_data_resources_cache_tota
 look an image-resources miss up on the replica (§36.4). `FEED_GO_GENERATION_DATA_COMFY` (default off):
 answer ComfyUI meta (§36.4). `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED` (default off): answer an image
 rated outside the domain cap (§36.4). `FEED_GO_GENERATION_DATA_SERVE_API_KEY` and
-`FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY` (default off): decide API keys and OAuth tokens (§36.5). Every other env name of this route starts
+`FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY` (default off): decide API keys and OAuth tokens (§36.5).
+`FEED_GO_GENERATION_DATA_ON_SITE` (default off): answer an on-site generation with `displayKeys`
+undefined instead of handing it back (§36.7). Every other env name of this route starts
 `FEED_GO_GENERATION_DATA_` (the deletion clock's `generation-data` label; `FEED_GO_GENERATION_` alone is
 other knobs'). `kysely-hot-reads-7`
 picks only which client reads the faces; this port always sends the Kysely statement (Prisma's reads the
@@ -9575,8 +9577,8 @@ The endpoint takes a serve slot from the shared pool and runs under the request 
 own wait (`FEED_GO_SSR_PREFETCH_TIMEOUT_MS`, default 400 ms) and its open calls
 (`FEED_GO_SSR_PREFETCH_MAX_IN_FLIGHT`, default 16 per process, shared with the other SSR prefetches).
 Counted by the app on `civitai_app_feed_go_ssr_prefetch_total{procedure="image.getGenerationData"}`, here
-under `mode="ssr"`. The on-site hand-back (§36.2, `generation-data-on-site`, permanent) is expected
-to be the largest reason.
+under `mode="ssr"`. The on-site hand-back (§36.2, `generation-data-on-site`, while
+`FEED_GO_GENERATION_DATA_ON_SITE` is off: §36.7) is expected to be the largest reason.
 
 Parity: `TestGenerationDataSSRGolden` requires the endpoint's body to equal, byte for byte, the superjson
 envelope of every served golden (the `result.data` of the body `generation-data.feed-go-golden.test.ts`
@@ -9586,6 +9588,69 @@ the app side, `src/server/services/__tests__/generation-data.feed-go-golden.test
 prefetch wrapper and requires the dehydrated state to equal the one the real procedure's own prefetch
 dehydrates. A value with shared references would dehydrate without them (the referentialEqualities
 divergence above): equal data on hydration, not equal bytes. Rollback: the app's flag off, or this switch.
+
+### 36.7 On-site generations (`FEED_GO_GENERATION_DATA_ON_SITE`, default off)
+
+`generation-data-on-site` is the largest hand-back of the route: about 36k calls an hour for signed-in
+viewers. Node answers them only because of `displayKeys`, which `getGenerationDisplayKeys` computes by
+running the meta through the generation graph (§36.1 step 7); every other part of the answer is the
+off-site answer's, with `onSite: true`. The web change civitai#13039 moves that computation into the
+browser: the image page's `ImageMeta` computes the keys from the answer's `meta` and `resources` when
+the answer is `onSite`, has a `meta` and has no `displayKeys` (undefined). Node keeps writing the keys
+it computes, or null when the graph cannot resolve the meta (then every key is shown, as today).
+
+With the switch on, `generationdata.Serve` no longer hands an on-site meta back: the call goes on
+through every check after the meta, in Node's order, and each still hands back where it applies (a
+resources miss the lookup refuses or fails, a record it cannot read, the viewer's level unread where a
+face is read, the process's non-ASCII key, a value superjson writes otherwise). Every hand-back
+before the on-site check (media blocked or capped, a resources miss without the lookup, ComfyUI meta
+without its switch, an external source, recorded source images, a song, a meta value) is unchanged.
+The answer is the off-site one with `onSite: true` and `displayKeys` undefined: superjson writes a JSON
+`null` annotated `["undefined"]` in `meta.values` (devalue its undefined), so the client reads
+undefined, never Node's null. Off, the hand-back is exactly as before.
+
+**Order: the web release first.** Until civitai#13039 is live, a client given no `displayKeys` shows
+every meta key of an on-site image (the off-site view, A1111 junk keys included), so the switch goes on
+only after that release has shipped, on the public route and the SSR prefetch alike (the same deps).
+Rollback: the switch off; nothing is written, so nothing outlives it.
+
+**The shadow count, while off.** `feed_go_generation_data_on_site_total{feed_endpoint="generation-data",
+switch, outcome}` counts every on-site meta that reached the check (the public route and the SSR
+prefetch together; `feed_go_fallback_total{reason="generation-data-on-site"}` splits them by `mode`).
+Off (`switch="off"`), each call is still handed back, and `outcome` is what it would have come to with
+the switch on, decided by `onSiteShadow` from what `Serve` has already read, with no read and no write
+of its own:
+
+| `outcome`                                                                                                           | Off: the call would have been                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `served`                                                                                                            | answered here (every check after the on-site one passes)                                                                                                               |
+| `lookup-unread`                                                                                                     | an image-resources miss `FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP` would read on the replica. That read is made only to serve, so the shadow does not make it: unknown |
+| `generation-data-level-prefs-unread`                                                                                | handed back: a resource's face would be read and the viewer's saved level is unreadable (asked of the session, no read)                                                |
+| `generation-data-meta-value`, `generation-data-value`                                                               | handed back by the process's key check or the answer's value check (the answer is built over the cached resources, checked, and dropped)                               |
+| `generation-data-resources-miss`, `generation-data-resources-lookup-failed`, `generation-data-cache-value`, `error` | on only: the lookup's own outcomes, and a failed statement (Node's 500)                                                                                                |
+
+The faces statement is not sent either: it only renames a resource to its .com name or fails as any
+statement does, so the shadow leaves out only an `error` or a value check on a .com name. Its CPU is
+one answer built and checked per on-site call, which the serve path would spend anyway. On
+(`switch="on"`), `outcome` is how the call ended, the lookup's outcomes included. Every outcome is
+seeded at 0 on both switch states.
+
+Reading it before the flip: `sum by (outcome) (rate(feed_go_generation_data_on_site_total{switch="off"}[1h]))`.
+`served` over the total is the share of the on-site hand-back the switch answers; `lookup-unread` is the
+share whose fate the shadow does not know (at most all of it served, at least none), so the saving lies
+between `served` and `served + lookup-unread`. After the flip, `switch="on"` gives the measured split, and
+`generation-data-on-site` leaves the fallback ledger.
+
+Parity: no shared golden. `gen-generation-data.mjs` refuses an on-site meta and
+`generation-data.feed-go-golden.test.ts` requires Node's bytes from the real procedure, which writes the
+keys (or null) where this port writes undefined; a shared fixture cannot express "Go omits, Node sends",
+and the difference is the point of the switch. Go-only tests hold it instead: `TestServeOnSiteOff`,
+`TestServeOnSiteOn` (the answer as a literal), `TestServeOnSiteLaterReasons` (each later check hands back
+on, and the shadow names the same outcome off with no faces read or lookup made), `TestServeOnSiteLookup`
+and, on the public route and the SSR endpoint over the golden harness, `TestGenerationDataOnSiteSwitch`
+and `TestGenerationDataOnSiteSeeded`. The one known difference in what the user sees is the web change's:
+a resource with a NULL strength, which Node's graph refuses (null, every key) and the client computes
+from the served undefined strength (the filtered keys).
 
 ## 37. `GET /api/v1/model-versions/[id]` (REST; served only behind `FEED_GO_SERVE_V1_MODEL_VERSIONS`, default off)
 
@@ -10112,7 +10177,10 @@ The sticker art behind every sticker overlay and the sticker picker: the second 
 `packed:caches:cosmetics2:<id>`, ttl a day, an L1 while `COSMETICS_L1` is on), then the entries whose
 `type` is `Sticker`, in ascending id order (the result's integer keys), mapped to `{ id, name, slug, url,
 animated, anchor: parseStickerAnchor(data), contentScale: parseStickerContentScale(data) }` and kept when
-`slug` and `url` are truthy. No edgeCacheIt: createContext's policy (private for a session).
+`slug` and `url` are truthy. It carries `edgeCacheIt` (an hour) and is in
+`SHARED_EDGE_CACHE_PROCEDURES`, so a signed-in browser sends it unmarked and Node's signed-in answer is
+public; this port still answers a session with createContext's private policy (a known divergence that
+only narrows caching).
 
 Served (`internal/stickercosmetics`, `computeStickerCosmetics`): an unbatched GET or a batch call, from a
 signed-in session that is not banned or an API key's user (a moderator gets the same answer), when the
@@ -10347,6 +10415,8 @@ route is added here.
 
 ### 43.4 Not ported (the candidates read for this batch)
 
+(§44 ports the empty answer of the first and third below, and hands every other request back.)
+
 - `announcement.getFollowedAnnouncements`: narrowed through a per-process frozen memo of the live authors
   (behind a Flipt switch), so a Node pod's answer depends on its memo's age; plus the author identity
   hydration and the per-request cover levels.
@@ -10378,3 +10448,94 @@ fixture marked `handBack` takes the path feed-go hands back (a post with collabo
 stale or missing entry is refetched from the primary). `signedinreads_golden_test.go` holds the Go routes
 to the same fixtures. Known divergence: none in what is served; Node's lock-holder race (a stale entry
 served while another caller refreshes) is answered by the app, since every stale entry is handed back.
+
+## 44. Empty answers: `announcement.getFollowedAnnouncements` and `image.getContestCollectionDetails` (tRPC; served only behind `FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS` and `FEED_GO_SERVE_CONTEST_DETAILS`, each default off)
+
+Two high-rate signed-in reads whose answer is almost always empty: the bell asks for the creator feed on
+every signed-in page, and most viewers follow nobody with a live announcement; the image page asks for an
+image's contest entries, and most images are in no contest. §43.4 left both unported because of what
+their NON-empty answer reads (a per-pod memo, author identity, cover levels; per-viewer collection
+permissions and rejection fields). This port answers only the empty case, decided by one replica
+statement that no viewer state can widen, and hands back everything else. Neither writes anything;
+neither carries edgeCacheIt.
+
+### 44.1 What the Node path does
+
+- `announcement.getFollowedAnnouncements` (`announcement.router.ts`, `protectedProcedure`,
+  `isFlagProtected('creatorAnnouncements')`): input `{ limit = 20 (1..50), cursor?, domain? }` with
+  `.default({ limit: 20 })`, `domain` overwritten by applyRequestDomainColor. getFollowedAnnouncements
+  (`creator-announcement.service.ts`) first narrows through the live-author short-circuit (Flipt switch
+  `creator-feed-shortcircuit`, a per-pod 30 s memo of authors with a feedable announcement, then the
+  viewer's follow rows among them); an empty narrowing returns `{ items: [], nextCursor: undefined }`.
+  Otherwise the feed query (Prisma, `followedAnnouncementsWhere`) reads the live, non-profile-only rows in
+  the domain whose author the viewer follows, minus banned authors, muted authors and blocks/hides either
+  way; no row is the same `{ items: [], nextCursor: undefined }`.
+- `image.getContestCollectionDetails` (`image.router.ts`, `publicProcedure`, scope `MediaRead`, input
+  `getByIdSchema`): getImageContestCollectionDetailsHandler checks the viewer may open the image (else
+  `{ collectionItems: [], post: null }`), reads the image's contest entries through a per-pod LRU (or, with
+  `contest-collection-items-redis-cache`, a shared cache), both filled by queryContestCollectionItems
+  (`contest-collection-items.cache.ts`, contestCollectionItemsStatement), filters them per viewer, reads
+  rejection fields and the entry's post. An image with no entry is `{ collectionItems: [], post: null }`
+  on every branch.
+
+### 44.2 What is served, and what is handed back
+
+`announcement.getFollowedAnnouncements` (`internal/followedannouncements`, `computeFollowedAnnouncements`
+in `internal/server/emptyreads.go`): a GET from a signed-in session that is not banned, deleted, a
+moderator or an API key's user, whose `creator-announcements` flag reads on from Flipt (as
+`user.checkNotifications` reads its flags), on a Host without a port. One statement on the replica, every
+call: does any announcement exist that is not profile-only, is enabled, is live at the request's instant
+(both bounds inclusive, one instant), is in the request's domain (`domain::text[] && [all, color]`, no
+condition without a color), and whose author the viewer follows (a `Follow` row in UserEngagement)? Each
+is a condition of `followedAnnouncementsWhere`; its other conditions only remove rows. So `false` means
+Node's feed is empty, and the answer is `{ items: [], nextCursor: undefined }`. Handed back:
+`followed-announcements-off`, `followed-announcements-unconfigured`, `method`, `input-envelope`,
+`input-invalid` (a limit outside 1..50, a null or non-numeric cursor, a domain that is not a DomainColor),
+`input-unknown-key`, `verified-bot`, the viewer reasons (`-signed-out`, `-banned`, `-api-key`,
+`-deleted`, `-moderator`), `-flag-off`, `-flag-unknown`, `-host-port`, `followed-announcements-limit` (a
+fractional limit in range), `followed-announcements-cursor` (any cursor: the client is paging a feed that
+had rows), `followed-announcements-present` (the statement found a row) and `followed-announcements-read`.
+
+`image.getContestCollectionDetails` (`internal/contestdetails`, `computeContestDetails` in
+`internal/server/emptyreads.go`): a GET from a signed-in session that is not banned or an API key's user,
+a moderator included. Node's own statement (contestCollectionItemsStatement for the one id, Prisma's
+rendered text byte for byte) on the replica, every call; no row is `{ collectionItems: [], post: null }`.
+The visibility check is not made: with no entry, both of its outcomes give that answer. Handed back:
+`contest-details-off`, `contest-details-unconfigured`, `method`, `input-envelope`, `input-invalid` (no
+input too), `input-unknown-key`, `verified-bot`, the three viewer reasons (`-signed-out`, `-banned`,
+`-api-key`), `contest-details-id` (an id that is not an int4), `contest-details-present` (any row) and
+`contest-details-read`.
+
+Both answers carry the private Cache-Control (createContext's for a session); signed out is handed back,
+unbatched or in a batch, as in §43.
+
+### 44.3 Flags and settings
+
+`FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS`, `FEED_GO_SERVE_CONTEST_DETAILS` (each default off; off, the route
+proxies every request to the Node app before anything is read). The followed feed also needs FLIPT_URL
+(the `creator-announcements` read; without it every request is `-flag-unknown`). Client flags, dark
+(`[]`, fail closed): `feedGoTransportFollowedAnnouncements` (`feed-go-transport-followed-announcements`)
+and `feedGoTransportContestDetails` (`feed-go-transport-contest-details`), each moving only its own
+procedure to `/api/trpc-go/<procedure>` for a signed-in browser, with a literal `next.config.mjs` rewrite
+back to `/api/trpc`. Both batch in the cohort while their flag is off, and both are batchRoutes members.
+No edge route is added here.
+
+### 44.4 Parity evidence and known divergences
+
+`testdata/golden/followed-announcements/` and `testdata/golden/contest-details/` (`gen-empty-reads.mjs`).
+`src/server/services/__tests__/empty-reads.feed-go-golden.test.ts` runs the real routers: the followed
+feed for each fixture's host and input, with the short-circuit off and on, must answer the fixture's
+bytes, and the feed query's `where` is pinned literally (the statement in 44.2 was written against it: a
+change to the where fails that test and re-opens the superset argument); the contest details must send
+the fixture's statement (text and arguments) and answer the fixture's bytes to a viewer, a moderator, the
+owner and a viewer who may not open the image. A fixture marked `handBack` must take the path feed-go
+hands back. `emptyreads_golden_test.go` holds the Go routes to the same fixtures (statement, arguments,
+bytes); the integration tests run both statements on Postgres (each condition of the followed statement,
+the inclusive bounds, the color overlap; the contest statement's mode filter).
+
+Known divergences, both toward fresher answers: Node's contest entries are cached (the per-pod LRU for up
+to 30 minutes, nothing busts it; the shared cache until a bust or its TTL), so an image whose last entry
+was just removed can still show it from Node while feed-go answers empty; an image just entered is handed
+back and Node answers from its cache as before. Node's live-author memo may miss an author who went live
+within its TTL (the accepted delay in creator-announcement.service.ts); feed-go reads the replica and
+hands that viewer back, so Node answers it as before. Replica lag applies to both alike.

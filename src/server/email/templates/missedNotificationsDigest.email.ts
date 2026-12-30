@@ -3,14 +3,12 @@ import { createEmail, type EmailRenderContext } from '~/server/email/templates/b
 import { absoluteUrl, notificationSettingsUrl } from '~/server/email/templates/notification.email';
 import {
   EMAIL_DIVIDER_CLASS,
+  EMAIL_MUTED_CLASS,
   emailFontStack,
   emailTheme,
   simpleEmailWithTemplate,
 } from '~/server/email/templates/util';
-import {
-  MISSED_DIGEST_DISPLAY_NAME,
-  MISSED_DIGEST_EMAIL_TYPE,
-} from '~/server/notifications/missed-digest.constants';
+import { MISSED_DIGEST_EMAIL_TYPE } from '~/server/notifications/missed-digest.constants';
 import { getBaseUrl } from '~/server/utils/url-helpers';
 
 /** Where the digest's rewritten (non-item) links start counting: above any item position. */
@@ -22,6 +20,8 @@ export type MissedNotificationsDigestData = {
   to: string;
   /** The newest unseen notifications, newest first, already capped. */
   items: MissedNotificationsDigestItem[];
+  /** New homepage announcements: listed last, under their own heading, and never counted. */
+  announcements?: MissedNotificationsDigestItem[];
   /** Unseen notifications in the window, including the listed ones. */
   total: number;
   /** True when `total` stopped at its ceiling, so the real number may be higher. */
@@ -70,6 +70,11 @@ const moreLine = (data: MissedNotificationsDigestData) => {
   return data.totalIsFloor ? `and ${Math.max(more, 0)}+ more` : `and ${more} more`;
 };
 
+const SETTINGS_LABEL = 'Adjust your notifications';
+const WHY_LINE = "You're getting this because you have notifications you haven't seen.";
+const announcementHeading = (count: number) =>
+  count === 1 ? 'Site announcement' : 'Site announcements';
+
 export const missedNotificationsDigestEmail = createEmail({
   template: 'missedNotificationsDigest',
   mailClass: 'lifecycle',
@@ -92,15 +97,22 @@ export const missedNotificationsDigestEmail = createEmail({
     // Outlook does not carry the body cell's font into a nested table, so the cell sets its own;
     // em-text gives it the body's dark-mode colour, and the divider class the dark border.
     const font = emailFontStack.replace(/"/g, "'");
-    const rows = data.items
+    const announcements = data.announcements ?? [];
+    const rows = [...data.items, ...announcements]
       .map(({ message, url }, i) => {
         const link = absoluteUrl(url);
         const text = escapeHtml(digestItemText(message));
+        const heading =
+          announcements.length && i === data.items.length
+            ? `<span class="${EMAIL_MUTED_CLASS}" style="display: block; font-size: 12px; line-height: 16px; font-weight: bold; color: ${
+                emailTheme.muted
+              };">${announcementHeading(announcements.length)}</span>`
+            : '';
         const divider = i === 0 ? '' : ` border-top: 1px solid ${emailTheme.border};`;
         const classes = i === 0 ? 'em-text' : `em-text ${EMAIL_DIVIDER_CLASS}`;
         return `<tr><td class="${classes}" style="padding: 12px 0;${divider} text-align: left; font-family: ${font}; font-size: 16px; line-height: 24px; color: ${
           emailTheme.text
-        }; word-break: break-word;">${
+        }; word-break: break-word;">${heading}${
           link
             ? `<a href="${escapeHtml(link)}" style="color: ${emailTheme.link};">${text}</a>`
             : text
@@ -109,11 +121,16 @@ export const missedNotificationsDigestEmail = createEmail({
       .join('');
     const more = moreLine(data);
     const linkStyle = `color: ${emailTheme.link};`;
-    const footer = `You can turn this weekly digest off anytime in your <a href="${notificationSettingsUrl()}" style="${linkStyle}">notification settings</a> ("${escapeHtml(
-      MISSED_DIGEST_DISPLAY_NAME
-    )}"). Or <a href="${escapeHtml(
+    const footer = `${escapeHtml(
+      WHY_LINE
+    )} Turn this weekly email off, or any type of notification, in your <a href="${notificationSettingsUrl()}" style="${linkStyle}">notification settings</a>. Or <a href="${escapeHtml(
       unsubscribeUrl
-    )}" style="${linkStyle}">unsubscribe from this digest</a>.`;
+    )}" style="${linkStyle}">unsubscribe with one click</a>.`;
+    const settingsButton = `<table role="presentation" border="0" cellspacing="0" cellpadding="0" style="margin: 0 auto;"><tr><td align="center" style="border: 1px solid ${
+      emailTheme.link
+    }; border-radius: 8px; mso-padding-alt: 12px 24px;"><a href="${notificationSettingsUrl()}" target="_blank" style="display: inline-block; padding: 12px 24px; min-width: 160px; font-family: ${font}; font-size: 16px; line-height: 24px; font-weight: bold; color: ${
+      emailTheme.link
+    }; text-align: center; text-decoration: none;">${SETTINGS_LABEL}</a></td></tr></table>`;
     return simpleEmailWithTemplate({
       icon: '📬',
       accent: 'blue',
@@ -126,34 +143,43 @@ export const missedNotificationsDigestEmail = createEmail({
       }`,
       btnUrl: escapeHtml(data.allUrl ?? notificationsPageUrl()),
       btnLabel: 'See all notifications',
+      afterButton: settingsButton,
       footer,
     });
   },
   text: (data: MissedNotificationsDigestData, ctx?: EmailRenderContext) => {
     const more = moreLine(data);
-    return [
-      `You have ${countLabel(data)} on Civitai you haven't seen.`,
-      data.items
+    const announcements = data.announcements ?? [];
+    const lines = (items: MissedNotificationsDigestItem[]) =>
+      items
         .map(({ message, url }) => {
           const link = absoluteUrl(url);
           const text = digestItemText(message);
           return link ? `- ${text}\n  ${link}` : `- ${text}`;
         })
-        .join('\n\n'),
+        .join('\n\n');
+    return [
+      `You have ${countLabel(data)} on Civitai you haven't seen.`,
+      lines(data.items),
+      announcements.length
+        ? `${announcementHeading(announcements.length)}:\n\n${lines(announcements)}`
+        : '',
       more ?? '',
       `See all notifications: ${data.allUrl ?? notificationsPageUrl()}`,
-      `You can turn this weekly digest off anytime in your notification settings ("${MISSED_DIGEST_DISPLAY_NAME}"): ${notificationSettingsUrl()}`,
-      `Or unsubscribe from this digest: ${ctx?.unsubscribeUrl ?? data.unsubscribeUrl}`,
+      `${SETTINGS_LABEL}: ${notificationSettingsUrl()}`,
+      `${WHY_LINE} Turn this weekly email off, or any type of notification, in your notification settings.`,
+      `Or unsubscribe with one click: ${ctx?.unsubscribeUrl ?? data.unsubscribeUrl}`,
     ]
       .filter(Boolean)
       .join('\n\n');
   },
-  testData: async () => ({
-    to: 'test@test.com',
+  testData: async (input?: { to?: string }) => ({
+    to: input?.to ?? 'test@test.com',
     items: [
       { message: 'Someone replied to your comment.', url: '/models/1' },
       { message: 'Your image got 10 reactions.', url: '/images/1' },
     ],
+    announcements: [{ message: 'A new contest starts on Saturday', url: '/events' }],
     total: 14,
     totalIsFloor: false,
     unsubscribeUrl: `${getBaseUrl()}/api/notifications/email-unsubscribe?u=1&t=missed-notification-digest&s=x`,

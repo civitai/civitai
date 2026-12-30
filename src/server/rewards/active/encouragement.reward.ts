@@ -1,5 +1,6 @@
 import type { ReactionEntityType } from '~/server/schema/reaction.schema';
 import { createBuzzEvent } from '../base.reward';
+import { recordSignupImageReaction } from '../new-account-guard';
 
 export const encouragementReward = createBuzzEvent({
   type: 'encouragement',
@@ -12,6 +13,11 @@ export const encouragementReward = createBuzzEvent({
   onDemand: true,
   getKey: async (input: ReactionEvent) => {
     if (input.ownerId === input.reactorId) return false;
+    if (
+      input.type === 'image' &&
+      (await recordSignupImageReaction(input.reactorId, input.entityId))
+    )
+      return false;
 
     return {
       toUserId: input.reactorId,

@@ -17,7 +17,11 @@ type Props = Omit<RichTextEditorControlProps, 'icon' | 'onClick'> & {
   maxFileSize?: number;
 };
 
-export function InsertImageControl({ accepts = ['image'], ...props }: Omit<Props, 'maxFileSize'>) {
+export function InsertImageControl({
+  accepts = ['image'],
+  label = 'Insert Image',
+  ...props
+}: Omit<Props, 'maxFileSize'> & { label?: string }) {
   const { editor } = useRichTextEditorContext();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const acceptedMimeTypes = getMimeTypesFromMediaTypes(accepts);
@@ -50,12 +54,7 @@ export function InsertImageControl({ accepts = ['image'], ...props }: Omit<Props
   };
 
   return (
-    <RichTextEditor.Control
-      {...props}
-      onClick={handleClick}
-      aria-label="Insert Image"
-      title="Insert Image"
-    >
+    <RichTextEditor.Control {...props} onClick={handleClick} aria-label={label} title={label}>
       <IconPhoto size={16} stroke={1.5} />
       <input
         type="file"

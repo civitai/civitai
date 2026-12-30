@@ -12,6 +12,7 @@ import { colorDomainNames, type ColorDomain } from '~/shared/constants/domain.co
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { KNIGHTS_APP_FLIPT_FLAG } from '~/shared/constants/knights.constants';
 import {
+  QUANT_STUDIO_EXCLUSIONS_FLIPT_FLAG,
   QUANT_STUDIO_FLIPT_FLAG,
   QUANT_STUDIO_SHARE_FLIPT_FLAG,
 } from '~/shared/constants/quant-studio.constants';
@@ -123,6 +124,10 @@ const featureFlags = createFeatureFlags({
   // Off: the minor-flag review button stays hidden past the free daily requests. `[]` = DARK, fails
   // CLOSED when absent or Flipt is down.
   paidMinorReviewRequests: { availability: [], fliptKey: 'paid-minor-review-requests' },
+  // A new page load or tab reuses the viewer's last Buzz balance (localStorage, keyed by user id) for
+  // up to 2 minutes instead of calling `buzz.getBuzzAccount`; signal reconnects and spends still
+  // refetch (`~/components/Buzz/buzz-balance-reuse`). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  buzzBalanceReuse: { availability: [], fliptKey: 'buzz-balance-reuse' },
   // Sends `homeBlock.getHomeBlock` (signed in) to `/api/trpc-go`, as `feedGoTransport` does for the
   // gallery feed; its own flag, so it can be turned on or killed alone. Enable only once the edge
   // routes `/api/trpc-go/homeBlock.getHomeBlock`. `[]` = DARK, fails CLOSED when absent or Flipt is down.
@@ -239,6 +244,20 @@ const featureFlags = createFeatureFlags({
   feedGoTransportAuctions: {
     availability: [],
     fliptKey: 'feed-go-transport-auctions',
+  },
+  // `announcement.getFollowedAnnouncements` (the bell's creator feed, signed in) and
+  // `image.getContestCollectionDetails` (an image's contest entries, signed in) to `/api/trpc-go`, each
+  // behind its own flag; the Go service answers only their empty case and hands the rest back. Enable
+  // one only once the edge routes its exact `/api/trpc-go/<procedure>` path to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS / FEED_GO_SERVE_CONTEST_DETAILS). `[]` =
+  // DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportFollowedAnnouncements: {
+    availability: [],
+    fliptKey: 'feed-go-transport-followed-announcements',
+  },
+  feedGoTransportContestDetails: {
+    availability: [],
+    fliptKey: 'feed-go-transport-contest-details',
   },
   // Sends `model.getAssociatedResourcesCardData` (a model page's Suggested Resources, signed in) to
   // `/api/trpc-go`, as the flags above do; its own flag. Enable only once (1) the edge routes
@@ -1107,6 +1126,10 @@ const featureFlags = createFeatureFlags({
   // picker — and not the node: a blurb span already in a draft must keep parsing, or turning
   // this off would unwrap references the fan-out job still owns.
   textBlurbs: { availability: ['mod'], fliptKey: 'text-blurbs' },
+  // The article editor's extended toolbar, paste cleanup and Markdown export. The blocks it inserts stay
+  // registered and readable with the flag off, or an unflagged save would flatten them.
+  // Remove once the new editor is on for everyone.
+  articleEditorTools: { availability: ['mod'], fliptKey: 'article-editor-tools' },
   // Inserting cards only (paste and the Embed dialog). Stored cards and
   // content.getEmbedAvailability serve every reader, flag or not.
   articleCivitaiCards: ['public'],
@@ -1139,6 +1162,8 @@ const featureFlags = createFeatureFlags({
   quantStudio: { availability: ['mod'], fliptKey: QUANT_STUDIO_FLIPT_FLAG },
   // Whether the Studio offers Share.
   quantStudioShare: { availability: ['mod'], fliptKey: QUANT_STUDIO_SHARE_FLIPT_FLAG },
+  // Excludes selected base models from new quants (QUANT_EXCLUDED_BASE_MODELS). Off without Flipt.
+  quantStudioExclusions: { availability: [], fliptKey: QUANT_STUDIO_EXCLUSIONS_FLIPT_FLAG },
   newOrderReset: ['granted'],
   changelogEdit: ['granted'],
   bugsPage: ['public'],

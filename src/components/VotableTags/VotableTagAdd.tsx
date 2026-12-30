@@ -22,7 +22,7 @@ export function VotableTagAdd({ addTag, autosuggest }: VotableTagAddProps) {
       include: ['nsfwLevel'],
     },
     {
-      enabled: autosuggest && debouncedSearch.trim().length > 0,
+      enabled: !!autosuggest && debouncedSearch.trim().length > 0,
     }
   );
 

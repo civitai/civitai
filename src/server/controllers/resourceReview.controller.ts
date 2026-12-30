@@ -13,6 +13,7 @@ import {
   deleteResourceReview,
   getReviewImageIds,
   getUserRatingTotals,
+  getUserResourceReview,
   toggleExcludeResourceReview,
   updateResourceReview,
   upsertResourceReview,
@@ -25,10 +26,24 @@ import {
 import type {
   CreateResourceReviewInput,
   GetResourceReviewImagesInput,
+  GetUserResourceReviewInput,
   UpdateResourceReviewInput,
   UpsertResourceReviewInput,
 } from '../schema/resourceReview.schema';
 import { hasEntityAccess } from '../services/common.service';
+import { withMaskedDetails } from '~/server/services/profanity-mask.service';
+
+/** The viewer's own reviews of a model or version, with their masked details. */
+export const getUserResourceReviewHandler = async ({
+  input,
+  ctx,
+}: {
+  input: GetUserResourceReviewInput;
+  ctx: ProtectedContext;
+}) => {
+  const reviews = await getUserResourceReview({ ...input, userId: ctx.user.id });
+  return reviews ? withMaskedDetails(reviews) : reviews;
+};
 
 export const upsertResourceReviewHandler = async ({
   input,

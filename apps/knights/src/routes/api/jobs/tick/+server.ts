@@ -28,6 +28,7 @@ import { resetDeps } from '$lib/server/smites/runtime';
 import { expireSmites, resetPendingPlayers } from '$lib/server/smites/smites.service';
 import { tagReviewPort, yesNoConfig } from '$lib/server/yesno/runtime';
 import { closeStrandedYesNo } from '$lib/server/yesno/sweep';
+import { advanceReportCases } from '$lib/server/yesno/report-cases';
 import { fileOpenImagePulls } from '$lib/server/yesno/report';
 import { reportImageToMainApp } from '$lib/server/yesno/image-report';
 import {
@@ -60,6 +61,10 @@ export const POST: RequestHandler = async ({ request }) => {
   );
   const writeBacks = await settle('rating write-back', () =>
     applyPendingResolutions(db, queueDeps)
+  );
+  // Before the moderator-ruled sweep, so an item it reopens with a moderator's level on it closes in the same tick.
+  const reportCases = await settle('report cases', () =>
+    advanceReportCases(db, { now: new Date(), mirror: queueDeps.mirrorXp })
   );
   const moderatorRuled = await settle('moderator-ruled sweep', () =>
     closeModeratorRuledItems(db, { now: new Date(), mirror: queueDeps.mirrorXp, moved: collect })
@@ -155,6 +160,7 @@ export const POST: RequestHandler = async ({ request }) => {
   if (
     !escalation.ok ||
     !writeBacks.ok ||
+    !reportCases.ok ||
     !moderatorRuled.ok ||
     !unservable.ok ||
     !reviews.ok ||
@@ -176,7 +182,11 @@ export const POST: RequestHandler = async ({ request }) => {
     writeback: writeBacks.value.failed ?? 0,
     moderator_ruled: moderatorRuled.value.failed,
     payout: progression.value.failed,
-    yesno: yesNo.value.failed + tagReview.value.failed + imagePulls.value.failed,
+    yesno:
+      yesNo.value.failed +
+      tagReview.value.failed +
+      imagePulls.value.failed +
+      reportCases.value.failed,
     reset: resets.value.failed,
     buzz_grant: conversions.value.failed,
     tag_writeback: tagWriteBack.value.failed + tagWriteBack.value.exhausted,
@@ -203,6 +213,7 @@ export const POST: RequestHandler = async ({ request }) => {
     hiddenChecksGraded: hidden.value.graded,
     yesNoClosed: yesNo.value.unplayable + yesNo.value.stale,
     imagePullsFiled: imagePulls.value.filed,
+    reportCasesAdvanced: reportCases.value.advanced,
     tagReviewCreated: tagReview.value.created,
     tagReviewRuled: tagReview.value.ruled,
     tagReviewWrittenBack: tagWriteBack.value.applied,

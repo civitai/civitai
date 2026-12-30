@@ -227,21 +227,19 @@ describe('legacy :emoji: tokens', () => {
   });
 });
 
-// Justin's draft copy for the "uses per purchase" bubble said "public spaces like
-// comments and articles". Articles are deliberately not a sticker surface — that
-// denial is what closed the free-sticker bypass — so the copy is derived from the
-// table rather than written by hand.
+// The shop copy is derived from the table rather than written by hand. Articles hold stickers but
+// have no label yet: the control is behind the article editor flag, so the copy must not promise it.
 describe('surface copy is derived, not written', () => {
   const { charged, free } = stickerSurfaceLabels();
 
   it('partitions exactly by the consumes flag', () => {
-    const entries = Object.values(STICKER_SURFACES);
+    const entries = Object.values(STICKER_SURFACES).filter((s) => s.label);
     expect(charged).toEqual(entries.filter((s) => s.consumes).map((s) => s.label));
     expect(free).toEqual(entries.filter((s) => !s.consumes).map((s) => s.label));
     expect(charged.length + free.length).toBe(entries.length);
   });
 
-  it('names comments and DMs, and cannot name a denied surface', () => {
+  it('names comments and DMs, and not articles', () => {
     expect(charged).toEqual(['comments']);
     expect(free).toEqual(['direct messages']);
     expect([...charged, ...free].join(' ')).not.toMatch(/article/i);

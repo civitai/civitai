@@ -1,3 +1,4 @@
+import { clearBuzzBalance } from '~/components/Buzz/buzz-balance-reuse';
 import {
   Alert,
   Anchor,
@@ -73,7 +74,12 @@ export function PlanChangeCharge({
         {data.invoiceUrl ? (
           <>
             Pay{' '}
-            <Anchor href={data.invoiceUrl} target="_blank" rel="noopener noreferrer">
+            <Anchor
+              href={data.invoiceUrl}
+              onClick={() => clearBuzzBalance()}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
               its invoice
             </Anchor>{' '}
             before changing your plan again.

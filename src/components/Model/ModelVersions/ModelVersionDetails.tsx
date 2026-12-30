@@ -132,6 +132,7 @@ import {
   UserResourceReviewComposite,
 } from '~/components/ResourceReview/EditUserResourceReview';
 import { useQueryUserResourceReview } from '~/components/ResourceReview/resourceReview.utils';
+import { useModelViewerStateReady } from '~/components/Model/ModelVersions/useModelViewerState';
 import { ResourceReviewThumbActions } from '~/components/ResourceReview/ResourceReviewThumbActions';
 import { GenerateButton } from '~/components/RunStrategy/GenerateButton';
 import { ShareButton } from '~/components/ShareButton/ShareButton';
@@ -166,6 +167,7 @@ import {
   getLegacyEcosystemKey,
   isMatureRestricted,
   isNonCommercialBaseModel,
+  getBaseModelMediaType,
 } from '@civitai/shared/basemodel2';
 import { SfwOnlyBadge } from '~/components/SfwOnlyBadge/SfwOnlyBadge';
 import { getEcosystemSeoPageForKey } from '~/shared/constants/ecosystem-seo.constants';
@@ -290,6 +292,7 @@ function ModelVersionDetailsContent({
   const { collection, setShowcaseCollection, settingShowcase } = useModelShowcaseCollection({
     modelId: model.id,
     withModels: false,
+    enabled: !!model.meta?.showcaseCollectionId,
   });
 
   const canDownload = version.canDownload || hasDownloadPermissions;
@@ -343,6 +346,7 @@ function ModelVersionDetailsContent({
   const quantizable = useQuantizable({
     files: modelFilesVisible,
     modelType: model.type,
+    baseModel: version.baseModel,
     canDownload,
   });
 
@@ -462,16 +466,19 @@ function ModelVersionDetailsContent({
       props: { modelVersionId: version.id, reason, modelVersion: permissionData },
     });
   };
-  const { currentUserReview } = useQueryUserResourceReview({
-    modelId: model.id,
-    modelVersionId: version.id,
-  });
+  // Both viewer reads below come from one `model.getViewerState` request, which seeds their caches;
+  // each fetches on its own only when that request is not wanted or its half failed.
+  const viewerStateReady = useModelViewerStateReady(model.id);
+  const { currentUserReview } = useQueryUserResourceReview(
+    { modelId: model.id, modelVersionId: version.id },
+    { enabled: viewerStateReady.reviews }
+  );
   const isFavorite = currentUserReview?.recommended;
 
-  const { alreadyDownloaded } = useQueryModelVersionsEngagement({
-    modelId: model.id,
-    versionId: version.id,
-  });
+  const { alreadyDownloaded } = useQueryModelVersionsEngagement(
+    { modelId: model.id, versionId: version.id },
+    { enabled: viewerStateReady.engaged }
+  );
 
   // Notification toggle state
   // PR2: per-visible-set membership for this single model (Notify/Mute).
@@ -566,12 +573,13 @@ function ModelVersionDetailsContent({
 
   const cleanDescription = version.description ? removeTags(version.description) : '';
 
-  const hasPosts = !!version.posts?.length;
+  // A post stays after its last image is deleted, so a post alone is not enough to publish.
+  const hasPostWithImage = !!version.posts?.some((post) => post.hasImages);
   const showPublishButton =
     isOwnerOrMod &&
     (version.status !== ModelStatus.Published || model.status !== ModelStatus.Published) &&
     hasFiles &&
-    hasPosts &&
+    hasPostWithImage &&
     !isPrivateModel;
 
   // Show republish button for private models that are unpublished
@@ -588,7 +596,7 @@ function ModelVersionDetailsContent({
     isPrivateModel &&
     (isModelUnpublished || isVersionUnpublished) &&
     hasFiles &&
-    hasPosts &&
+    hasPostWithImage &&
     // Only moderators can republish UnpublishedViolation, owners can republish Unpublished
     (model.status === ModelStatus.UnpublishedViolation ||
     version.status === ModelStatus.UnpublishedViolation
@@ -676,6 +684,7 @@ function ModelVersionDetailsContent({
           isLoadingAccess={isLoadingAccess}
           archived={archived}
           notCommerciallyLocked={notCommerciallyLocked}
+          baseModel={version.baseModel}
           canQuantize={quantizable}
           onPurchase={() => onPurchase('download')}
         />
@@ -708,6 +717,16 @@ function ModelVersionDetailsContent({
         limit={CAROUSEL_LIMIT}
         minor={model.minor}
         initialMobile={initialMobile}
+        audio={
+          getBaseModelMediaType(version.baseModel) === 'audio'
+            ? {
+                modelName: model.name,
+                versionName: version.name,
+                opensOn: version.meta?.showcaseOpensOn,
+                isOfficial: model.isOfficial,
+              }
+            : undefined
+        }
       />
     ) : null;
 

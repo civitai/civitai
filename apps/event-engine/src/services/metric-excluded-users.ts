@@ -5,7 +5,8 @@ import { excludedUsersMetrics } from '@/metrics';
 /**
  * The reaction-farm suppression list, cached in memory.
  *
- * `metricExcludedUsers` is written by `/api/admin/reaction-abuse` and filtered by
+ * `metricExcludedUsers` is written by `/api/admin/reaction-abuse` and by the
+ * signup burst rule (both via `excludeUsersFromMetrics`), and filtered by
  * the ClickHouse aggregate the metric cache repopulates from (those view
  * definitions live in ClickHouse, not in this repo). The Redis increment path did
  * not filter it, so `metrics:<type>:<id>` counted suppressed reactions until its

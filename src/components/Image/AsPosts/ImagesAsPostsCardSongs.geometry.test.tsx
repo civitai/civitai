@@ -206,6 +206,38 @@ describe('songs in a model gallery', () => {
     expect(useMusicPlayerStore.getState().listName).toBe('this post');
   });
 
+  test("a tail that lands before the viewer's hidden preferences does not shorten the carousel", async () => {
+    // The order the test above leaves to chance: the post's tail answers while the hidden
+    // preferences are still loading. The tail is unfiltered until they load, so it must not count
+    // yet — counting the seed alone made the second arrow wrap back to the first song.
+    const seed = [item(1, 'audio', 'Midnight Arcade'), item(2, 'audio', 'Palm Static')];
+    const tail = { ...item(3, 'audio', 'Chrome Heart'), postId: 1, userId: 103 };
+    let releasePreferences!: (value: object) => void;
+    const preferences = new Promise<object>((resolve) => (releasePreferences = resolve));
+    let tailAnswered!: () => void;
+    const tailSent = new Promise<void>((resolve) => (tailAnswered = resolve));
+    await renderGallery([post(1, seed, { imageCount: 3 })], [], {
+      flags: { galleryLazyPostImages: true },
+      answer: (path) => {
+        if (path === 'hiddenPreferences.getHidden') return preferences;
+        if (path === 'image.getInfinite') {
+          tailAnswered();
+          return { items: [tail] };
+        }
+      },
+    });
+    await tailSent;
+    // Let the answered tail reach the query cache and the carousel.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    nextSlide();
+    nextSlide();
+    releasePreferences({});
+    await page.getByRole('button', { name: 'Play Chrome Heart' }).click();
+
+    expect(useMusicPlayerStore.getState().current?.title).toBe('Chrome Heart');
+  });
+
   test("the song's menu keeps the gallery's own moderation items", async () => {
     await renderGallery([post(1, [item(1, 'audio', 'Midnight Arcade')])]);
     await page.getByRole('button', { name: 'Song options' }).click();
