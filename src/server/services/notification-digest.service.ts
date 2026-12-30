@@ -32,7 +32,10 @@ import {
   MISSED_DIGEST_STATE_COLUMNS,
   type MissedDigestState,
 } from '~/server/notifications/missed-digest.constants';
-import { isMissedDigestOn } from '~/server/notifications/missed-digest-settings';
+import {
+  digestFliptContext,
+  isMissedDigestOn,
+} from '~/server/notifications/missed-digest-settings';
 import { SITE_ANNOUNCEMENT_TYPE } from '~/server/notifications/site-announcement.constants';
 import {
   silenceCheckTypeAges,
@@ -234,7 +237,7 @@ function digestFliptEvaluation(userId: number, isModerator: boolean) {
   return {
     flag: FLIPT_FEATURE_FLAGS.MISSED_NOTIFICATION_DIGEST,
     entityId: String(userId),
-    context: { userId: String(userId), isModerator: String(isModerator) },
+    context: digestFliptContext(userId, isModerator),
   };
 }
 
@@ -264,7 +267,6 @@ async function unclaimSend(
 
 type RenderedItem = MissedNotificationsDigestItem & { type: string };
 
-/** Whether the migration adding `announcementIds` has been applied. */
 async function hasAnnouncementIds(db: Kysely<DB>) {
   try {
     await sql`SELECT "announcementIds" FROM "UserNotificationDigest" LIMIT 1`.execute(db);

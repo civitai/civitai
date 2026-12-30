@@ -14,6 +14,12 @@ import {
 // and importing it from notification-email.service instead pulls the settings service into the
 // email templates' import cycle.
 
+/** What a segment on either digest flag can match on. */
+export const digestFliptContext = (userId: number, isModerator: boolean) => ({
+  userId: String(userId),
+  isModerator: String(isModerator),
+});
+
 /** Whether the weekly digest is on for this user. An opt-out row wins over everything. */
 export async function isMissedDigestOn(
   userId: number,
@@ -21,10 +27,11 @@ export async function isMissedDigestOn(
 ) {
   if (optedOut) return false;
   if (optedIn || createdAt.getTime() >= MISSED_DIGEST_DEFAULT_ON_FROM.getTime()) return true;
-  return isFlipt(FLIPT_FEATURE_FLAGS.MISSED_NOTIFICATION_DIGEST_OLDER_ACCOUNTS, String(userId), {
-    userId: String(userId),
-    isModerator: String(isModerator),
-  });
+  return isFlipt(
+    FLIPT_FEATURE_FLAGS.MISSED_NOTIFICATION_DIGEST_OLDER_ACCOUNTS,
+    String(userId),
+    digestFliptContext(userId, isModerator)
+  );
 }
 
 /**
