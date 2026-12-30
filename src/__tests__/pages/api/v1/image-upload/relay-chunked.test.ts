@@ -483,7 +483,7 @@ describe('chunked image-upload relay', () => {
 
       const res = await sendPart(session, 1, CHUNKED_RELAY_PIECE_BYTES);
       expect(res.statusCode).toBe(429);
-      const meta = parseRateLimitMeta(res.body.rateLimit);
+      const meta = parseRateLimitMeta((res.body as { rateLimit?: unknown }).rateLimit);
       expect(meta).toBeDefined();
       expect(meta?.retryAfterSeconds).toBe(Number(res.headers['Retry-After']));
       expect(mockUploadPart).not.toHaveBeenCalled();
