@@ -233,7 +233,7 @@
           {/if}
           <Table.Head
             class="text-right text-dark-2"
-            title="People who would be notified if you published a new version now: your followers plus anyone with the bell on for this model, minus people who muted it, turned these notifications off, or are blocked. Updated hourly."
+            title="People who would be notified if you published a new version now: your followers plus anyone with the bell on for this model, minus people who muted it, turned these notifications off, or are blocked. A version published within 2 hours of the model itself notifies nobody. Updated hourly."
           >
             Notified
           </Table.Head>

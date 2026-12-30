@@ -1,14 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const holder = vi.hoisted(() => ({
-  execute: vi.fn(async (): Promise<{ rows: unknown[] }> => ({
+  execute: vi.fn(async (_db: unknown): Promise<{ rows: unknown[] }> => ({
     rows: [{ modelId: 10, notified: '7' }],
   })),
+  limit: vi.fn(async (_db: unknown) => undefined),
+  trx: {},
   asked: vi.fn(),
   logged: vi.fn(),
 }));
 
-vi.mock('$lib/server/db', () => ({ dbRead: {} }));
+vi.mock('@civitai/db/kysely', () => ({ sql: () => ({ execute: holder.limit }) }));
+vi.mock('$lib/server/db', () => ({
+  dbRead: {
+    transaction: () => ({ execute: (run: (trx: unknown) => unknown) => run(holder.trx) }),
+  },
+}));
 vi.mock('$lib/server/cache', () => ({
   createCache: ({ fetch }: { fetch: (args: unknown) => Promise<unknown> }) => ({ get: fetch }),
 }));
@@ -37,6 +44,12 @@ describe('GET /analytics/engagement/notified', () => {
     const res = await get('30,10,30');
     expect(await res.json()).toEqual({ 10: 7 });
     expect(holder.asked).toHaveBeenCalledWith(1, [10, 30]);
+    // The time limit applies only inside the transaction it is set in, and only to what follows it.
+    expect(holder.limit).toHaveBeenCalledWith(holder.trx);
+    expect(holder.execute).toHaveBeenCalledWith(holder.trx);
+    expect(holder.limit.mock.invocationCallOrder[0]).toBeLessThan(
+      holder.execute.mock.invocationCallOrder[0]
+    );
   });
 
   it('refuses bad ids and more than a page of them, without a query', async () => {

@@ -1,5 +1,6 @@
 import { error, json, type RequestHandler } from '@sveltejs/kit';
 import { safeError } from '@civitai/axiom';
+import { sql } from '@civitai/db/kysely';
 import { parseInt4Id } from '$lib/analytics/reactors';
 import { createCache } from '$lib/server/cache';
 import { dbRead } from '$lib/server/db';
@@ -13,6 +14,8 @@ export type NotifiedCounts = Record<number, number>;
 
 const MAX_MODELS = Math.max(...PAGE_SIZE_OPTIONS);
 const TIMEOUT_MS = 5000;
+// Longer than the wait above, so a slow read can still finish and be cached for the next visit.
+const QUERY_LIMIT = sql`set local statement_timeout = '10s'`;
 
 const cache = createCache({
   name: 'analytics:notified:v1',
@@ -25,7 +28,10 @@ const cache = createCache({
     modelIds: string;
   }): Promise<NotifiedCounts> => {
     const ids = modelIds.split(',').map(Number);
-    const { rows } = await notifiedCountsSql(Number(userId), ids).execute(dbRead);
+    const { rows } = await dbRead.transaction().execute(async (trx) => {
+      await QUERY_LIMIT.execute(trx);
+      return notifiedCountsSql(Number(userId), ids).execute(trx);
+    });
     return Object.fromEntries(rows.map((r) => [Number(r.modelId), Number(r.notified)]));
   },
   ttlSeconds: 3600,
