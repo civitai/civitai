@@ -1,8 +1,10 @@
 import { SEARCH_UPLOAD_CAPACITY_MESSAGE } from '~/shared/constants/site-usage-limits';
 import { usageLimits } from '~/shared/constants/usage-limits';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
+import type { DB } from '@civitai/db-schema/kysely';
 import { TRPCError } from '@trpc/server';
 import { createHash, randomUUID } from 'crypto';
+import { type Insertable, sql } from 'kysely';
 import type { NextApiRequest } from 'next';
 import { dbRead } from '~/server/db/client';
 import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
@@ -377,8 +379,8 @@ async function releaseBusy(uploadId: string, userId: number) {
 
 /** The scan's result, read from the workflow until it ends and then kept on the record. */
 async function scanFor(uploadId: string, record: SearchUploadRecord): Promise<SearchUploadScan> {
-  // A scan kept before hashes were taken has none: read again, it fails.
-  if (record.scan && (record.scan.state === 'failed' || record.scan.perceptualHash))
+  // A scan kept before hashes were taken lacks the field, and is read again.
+  if (record.scan && (record.scan.state === 'failed' || record.scan.perceptualHash !== undefined))
     return record.scan;
   const workflow = await getWorkflow({
     client: internalOrchestratorClient,
@@ -426,6 +428,8 @@ export const NO_SOURCE_ALERT_TITLE = 'Upload search refusal (no source)';
 const NO_SOURCE_ALERT_READ_DAYS = 7;
 const NO_SOURCE_ALERTS_MAX = 1000;
 
+type AlertRow = Insertable<DB['SearchUploadAlert']> & { createdAt: Date };
+
 /** Ids, the reason and the time only: never the image's URL or blob id. */
 export type NoSourceRefusalAlert = {
   reason: NoSourceAlertReason;
@@ -434,17 +438,34 @@ export type NoSourceRefusalAlert = {
   at: string;
 };
 
+/**
+ * Writes an upload's one row, or leaves the one it has: a write is tried again when an earlier try
+ * failed or only seemed to. The lock is held to commit, so of two writers the second sees the row.
+ */
+async function writeAlertRow(row: AlertRow) {
+  await kyselyWrite.transaction().execute(async (trx) => {
+    const lockKey = `search-upload-alert:${row.workflowId}`;
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`.execute(trx);
+    const kept = await trx
+      .selectFrom('SearchUploadAlert')
+      .select('id')
+      .where('workflowId', '=', row.workflowId)
+      // Bounds the read to the createdAt index; an upload is decided within hours.
+      .where('createdAt', '>=', new Date(Date.now() - 24 * 60 * 60 * 1000))
+      .limit(1)
+      .executeTakeFirst();
+    if (!kept) await trx.insertInto('SearchUploadAlert').values(row).execute();
+  });
+}
+
 async function keepNoSourceAlert(alert: NoSourceRefusalAlert) {
   try {
-    await kyselyWrite
-      .insertInto('SearchUploadAlert')
-      .values({
-        userId: alert.userId,
-        reason: alert.reason,
-        workflowId: alert.workflowId,
-        createdAt: new Date(alert.at),
-      })
-      .execute();
+    await writeAlertRow({
+      userId: alert.userId,
+      reason: alert.reason,
+      workflowId: alert.workflowId,
+      createdAt: new Date(alert.at),
+    });
     return true;
   } catch (error) {
     logToAxiom({
@@ -529,12 +550,14 @@ const MATCHED_IMAGE_DEADLINE_MS = 2000;
 async function matchFor(
   uploadId: string,
   record: SearchUploadRecord,
-  perceptualHash: string
+  perceptualHash: string | null
 ): Promise<BlockedImageMatch | null | undefined> {
   if (record.matchCleared) return null;
-  let failure = 'timed out';
+  let failure = perceptualHash ? 'timed out' : 'no hash';
+  const lookup = async () =>
+    perceptualHash ? findBlockedImageMatch(computePerceptualHash(perceptualHash)!) : undefined;
   const match = await withTimeoutFallback(
-    (async () => findBlockedImageMatch(computePerceptualHash(perceptualHash)!))().catch((error) => {
+    lookup().catch((error) => {
       failure = error instanceof Error ? error.name : 'unknown';
       return undefined;
     }),
@@ -577,18 +600,15 @@ async function matchedImageId(hash: string) {
 async function keepMatch(record: SearchUploadRecord, match: BlockedImageMatch) {
   const imageId = await matchedImageId(match.hash);
   try {
-    await kyselyWrite
-      .insertInto('SearchUploadAlert')
-      .values({
-        userId: record.userId,
-        reason: KNOWN_MATCH,
-        workflowId: record.workflowId,
-        createdAt: new Date(),
-        matchedHash: match.hash,
-        matchedReason: match.reason,
-        matchedImageId: imageId,
-      })
-      .execute();
+    await writeAlertRow({
+      userId: record.userId,
+      reason: KNOWN_MATCH,
+      workflowId: record.workflowId,
+      createdAt: new Date(),
+      matchedHash: match.hash,
+      matchedReason: match.reason,
+      matchedImageId: imageId,
+    });
     return true;
   } catch (error) {
     logToAxiom({
@@ -625,7 +645,7 @@ async function decide(uploadId: string, record: SearchUploadRecord) {
     if (match !== null)
       decision = { verdict: 'refused', reason: match ? KNOWN_MATCH : 'match-unchecked' };
   }
-  // A no-source refusal still to be alerted: the sweep keeps the upload until it is.
+  // A no-source refusal whose row is still to be kept: the sweep keeps the upload until it is.
   let unsettled = false;
   if (decision.verdict === 'refused') {
     const { reason } = decision;
@@ -660,14 +680,19 @@ async function decide(uploadId: string, record: SearchUploadRecord) {
         }
       }
     } else if (match) {
+      // A row that could not be written is tried again by the sweep for an upload with no source. Any
+      // other upload is written again only if it is read again; until then there is the logged error.
+      unsettled = true;
       const claimed = await redis.set(alertClaimKey(uploadId), '1', {
         NX: true,
         EX: ALERT_CLAIM_SECONDS,
       });
       if (claimed !== null) {
         try {
-          // A row that could not be written is tried again by the next decide.
-          if (await keepMatch(record, match)) await keep();
+          if (await keepMatch(record, match)) {
+            await keep();
+            unsettled = false;
+          }
         } finally {
           await redis.del(alertClaimKey(uploadId));
         }
@@ -773,12 +798,14 @@ export async function sweepNoSourceUploads(now = Date.now()) {
     }
     let decided = false;
     let vanished = false;
+    let matched = false;
     let lateReason: SearchUploadRefusal | null = null;
     try {
       const record = await redis.packed.get<SearchUploadRecord>(recordKey(entry.uploadId));
       if (!record) vanished = true;
       else {
         const { decision, unsettled } = await decide(entry.uploadId, record);
+        matched = decision.verdict === 'refused' && decision.reason === KNOWN_MATCH;
         if (decision.verdict === 'refused' && decision.reason === 'timed-out') {
           const late = await lateContent(entry.uploadId, record);
           decided = late !== undefined;
@@ -804,7 +831,8 @@ export async function sweepNoSourceUploads(now = Date.now()) {
         });
       counts.decided++;
     } else if (vanished || now - entry.createdAt >= NO_SOURCE_SWEEP_DEADLINE_MS) {
-      if (await sysRedis.zRem(SWEEP_KEY, member)) {
+      // A match raises no alert, even when its row could not be written by now.
+      if ((await sysRedis.zRem(SWEEP_KEY, member)) && !matched) {
         await alertNoSourceRefusal({
           reason: 'scan-incomplete',
           userId: entry.userId,

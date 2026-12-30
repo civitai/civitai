@@ -861,8 +861,18 @@ describe('an upload checked against the blocked images', () => {
     $query.mockRejectedValue(new Error('down'));
     await expect(anchor()).resolves.toMatchObject({ imageUrl: BLOB_URL });
     expect($query).toHaveBeenCalledTimes(1);
-    expect($query.mock.calls[0]).toContain(BigInt(`0x${HASH}`));
     expect(await rows()).toEqual([]);
+  });
+
+  it('looks up the signed form of a hash whose top bit is set', async () => {
+    const { status: ended, steps } = scanned();
+    const hash = { $type: 'mediaHash', output: { hashes: { perceptual: '9d47f6c6b85be943' } } };
+    wf.getWorkflow.mockResolvedValue({ status: ended, steps: [steps[0], hash] });
+    await status();
+    const [strings, ...values] = $query.mock.calls[0];
+    expect(String.raw({ raw: strings }, ...values)).toMatch(
+      /WHERE bitCount\(bitXor\(hash, -7113445753051420349\)\)/
+    );
   });
 
   it('refuses a match with only the generic message, and keeps one row naming the entry', async () => {
@@ -954,6 +964,145 @@ describe('an upload checked against the blocked images', () => {
     await expect(status()).resolves.toEqual(failed);
     expect($query).not.toHaveBeenCalled();
     expect(await rows()).toEqual([]);
+  });
+
+  it.each(['succeeded', 'failed'])(
+    'alerts on a flagged upload with no source and no hash, from a workflow that %s',
+    async (ended) => {
+      store.clear();
+      const { steps } = scanned({
+        jointAgeClassification: { ran: true, detections: [], minorDetected: true },
+      });
+      wf.getWorkflow.mockResolvedValue({ status: ended, steps: [steps[0]] });
+      ({ uploadId } = await prepare({ kind: 'none' }));
+      await expect(status()).resolves.toEqual({
+        status: 'refused',
+        message: SEARCH_UPLOAD_REFUSED_MESSAGE,
+      });
+      expect(await rows()).toMatchObject([{ reason: 'minor', matchedHash: null }]);
+    }
+  );
+
+  it.each<[string, () => void]>([
+    ['is down', () => $query.mockRejectedValue(new Error('down'))],
+    ['does not answer', () => $query.mockReturnValue(new Promise(() => undefined))],
+    ['is switched off', () => setEnv({ BLOCKED_IMAGE_HASH_CHECK: false })],
+  ])('alerts on a flagged upload with no source when the check %s', async (_, arrange) => {
+    store.clear();
+    arrange();
+    wf.getWorkflow.mockResolvedValue(
+      scanned({ jointAgeClassification: { ran: true, detections: [], minorDetected: true } })
+    );
+    ({ uploadId } = await prepare({ kind: 'none' }));
+    await expect(status()).resolves.toMatchObject({ status: 'refused' });
+    expect(await rows()).toMatchObject([{ reason: 'minor', matchedHash: null }]);
+  });
+
+  it('has the sweep keep a match row that could not be written at first', async () => {
+    store.clear();
+    $query.mockResolvedValue([ENTRY]);
+    ({ uploadId } = await prepare({ kind: 'none' }));
+    const sweep = () => sweepNoSourceUploads(Date.now() + NO_SOURCE_SWEEP_GRACE_MS);
+    await pg.exec('ALTER TABLE "SearchUploadAlert" RENAME TO "SearchUploadAlertAway"');
+    try {
+      await expect(status()).resolves.toMatchObject({ status: 'refused' });
+      await sweep();
+    } finally {
+      await pg.exec('ALTER TABLE "SearchUploadAlertAway" RENAME TO "SearchUploadAlert"');
+    }
+    await sweep();
+    expect(await rows()).toMatchObject([{ reason: 'known-match' }]);
+  });
+
+  describe('keeps one row for one refusal', () => {
+    const sweep = (after = NO_SOURCE_SWEEP_GRACE_MS) => sweepNoSourceUploads(Date.now() + after);
+    const flagged = () =>
+      scanned({ jointAgeClassification: { ran: true, detections: [], minorDetected: true } });
+    /** Runs the insert, then fails as a dropped connection would. */
+    const failAfterInsert = () => {
+      const query = pg.query.bind(pg);
+      let fails = 1;
+      return vi.spyOn(pg, 'query').mockImplementation(async (text, ...rest) => {
+        const result = await query(text, ...rest);
+        if (/^insert into "SearchUploadAlert"/i.test(text) && fails-- > 0)
+          throw new Error('connection terminated');
+        return result as never;
+      });
+    };
+    const refusals: [string, () => void][] = [
+      ['known-match', () => $query.mockResolvedValue([ENTRY])],
+      ['minor', () => wf.getWorkflow.mockResolvedValue(flagged())],
+    ];
+    const start = async (arrange: () => void) => {
+      store.clear();
+      arrange();
+      ({ uploadId } = await prepare({ kind: 'none' }));
+    };
+
+    it.each(refusals)('on two sweeps at once (%s)', async (reason, arrange) => {
+      await start(arrange);
+      await Promise.all([sweep(), sweep()]);
+      expect(await rows()).toMatchObject([{ reason }]);
+    });
+
+    it.each(refusals)('on a sweep beside the uploader (%s)', async (reason, arrange) => {
+      await start(arrange);
+      await Promise.all([status(), sweep(), status()]);
+      expect(await rows()).toMatchObject([{ reason }]);
+    });
+
+    it.each(refusals)(
+      'when the insert lands but reports an error (%s)',
+      async (reason, arrange) => {
+        await start(arrange);
+        const spy = failAfterInsert();
+        try {
+          await status();
+          expect(await rows()).toHaveLength(1);
+          await sweep();
+          await status();
+        } finally {
+          spy.mockRestore();
+        }
+        const kept = await rows();
+        expect(kept).toMatchObject([{ reason }]);
+        expect((kept[0] as { createdAt: Date }).createdAt.getTime()).toBeLessThanOrEqual(
+          Date.now()
+        );
+      }
+    );
+
+    it('and takes the lock for the upload before looking for its row', async () => {
+      await start(refusals[0][1]);
+      const spy = vi.spyOn(pg, 'query');
+      try {
+        await status();
+        const at = (part: RegExp) => spy.mock.calls.findIndex(([text]) => part.test(text));
+        expect(at(/pg_advisory_xact_lock/)).toBeGreaterThanOrEqual(0);
+        expect(at(/pg_advisory_xact_lock/)).toBeLessThan(at(/from "SearchUploadAlert"/));
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+
+  it('raises no alert for a match whose row was never written by the deadline', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+    setEnv({ DISCORD_WEBHOOK_MOD_ALERTS: 'https://discord.test/mod-alerts' });
+    store.clear();
+    $query.mockResolvedValue([ENTRY]);
+    ({ uploadId } = await prepare({ kind: 'none' }));
+    await pg.exec('ALTER TABLE "SearchUploadAlert" RENAME TO "SearchUploadAlertAway"');
+    try {
+      const swept = await sweepNoSourceUploads(Date.now() + NO_SOURCE_SWEEP_DEADLINE_MS);
+      expect(swept).toMatchObject({ incomplete: 0, waiting: 0 });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      await pg.exec('ALTER TABLE "SearchUploadAlertAway" RENAME TO "SearchUploadAlert"');
+      vi.unstubAllGlobals();
+      setEnv({ DISCORD_WEBHOOK_MOD_ALERTS: undefined });
+    }
   });
 
   it('keeps a match apart from the no-source alerts', async () => {

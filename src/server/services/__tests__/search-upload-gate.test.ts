@@ -56,10 +56,21 @@ describe('reading the scan workflow', () => {
     ['a hash step with no output', { $type: 'mediaHash' }],
     ['an empty hash', { $type: 'mediaHash', output: { hashes: { perceptual: '' } } }],
     ['a hash that is not hex', { $type: 'mediaHash', output: { hashes: { perceptual: 'zz' } } }],
-  ])('is failed on a passed scan with %s', (_name, step) => {
-    const { steps } = succeeded(output());
-    expect(readSearchUploadScan({ status: 'succeeded', steps: [steps[0], step] })).toEqual({
-      state: 'failed',
+  ])('keeps what the scan found, with no hash, on %s', (_name, step) => {
+    const { steps } = succeeded(output({ csam: true }));
+    expect(readSearchUploadScan({ status: 'succeeded', steps: [steps[0], step] })).toMatchObject({
+      state: 'done',
+      blocked: true,
+      perceptualHash: null,
+    });
+  });
+
+  it('keeps what a finished scan found when the workflow failed, but no hash', () => {
+    const { steps } = succeeded(output({ csam: true }));
+    expect(readSearchUploadScan({ status: 'failed', steps })).toMatchObject({
+      state: 'done',
+      blocked: true,
+      perceptualHash: null,
     });
   });
 
