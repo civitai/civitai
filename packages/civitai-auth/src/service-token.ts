@@ -315,7 +315,17 @@ export type OrchestratorCredential = Pick<ServiceTokenSource, 'token' | 'invalid
   kind: 'service' | 'classic';
 };
 
-const orchestratorSources = new Map<string, ServiceTokenSource>();
+const sources = new Map<string, ServiceTokenSource>();
+
+function sharedSource(input: ServiceTokenSourceInput): ServiceTokenSource {
+  const key = `${input.clientId}\n${input.clientSecret}\n${input.resource}`;
+  let source = sources.get(key);
+  if (!source) {
+    source = createServiceTokenSource(input);
+    sources.set(key, source);
+  }
+  return source;
+}
 
 export type OrchestratorMisconfiguration = {
   endpointOrigin: string | null;
@@ -355,15 +365,47 @@ export function systemOrchestratorCredential(
       }
       return null;
     }
-    const key = `${clientId}\n${clientSecret}\n${resource}`;
-    let source = orchestratorSources.get(key);
-    if (!source) {
-      source = createServiceTokenSource({ clientId, clientSecret, resource });
-      orchestratorSources.set(key, source);
-    }
+    const source = sharedSource({ clientId, clientSecret, resource });
     return { kind: 'service', token: source.token, invalidate: source.invalidate };
   }
   const classic = env.ORCHESTRATOR_ACCESS_TOKEN;
   if (!classic) return null;
   return { kind: 'classic', token: async () => classic, invalidate: () => undefined };
+}
+
+export type SignalsEnv = ServiceClientEnv & {
+  SIGNALS_RESOURCE?: string;
+  [key: string]: string | undefined;
+};
+
+/**
+ * An app's token for the signals API, or null: `SIGNALS_RESOURCE` switches the app's service client
+ * on for it.
+ */
+export function signalsCredential(env: SignalsEnv): ServiceTokenSource | null {
+  const resource = env.SIGNALS_RESOURCE;
+  const client = resource
+    ? serviceClientFromEnv(env, 'BUZZ') ?? legacyClient(env, 'ORCHESTRATOR')
+    : null;
+  return client && resource ? sharedSource({ ...client, resource }) : null;
+}
+
+/** `fetch` for an app's own requests to the signals API: sends its token when it has one. */
+export const signalsFetch = (env: SignalsEnv) => serviceTokenFetch(() => signalsCredential(env));
+
+/**
+ * The url to hand another service to publish one user's signal on, such as a workflow callback:
+ * `url` signed by signals for that user and signal type. The plain `url` when the app has no signals
+ * token or signing fails; signals honours that only until it requires credentials.
+ */
+export async function signedSignalUrl(env: SignalsEnv, url: string): Promise<string> {
+  if (!signalsCredential(env)) return url;
+  try {
+    const res = await signalsFetch(env)(`${url}/signedUrl`, { signal: AbortSignal.timeout(3000) });
+    if (!res.ok) return url;
+    const { url: signed } = (await res.json()) as { url?: string };
+    return signed ?? url;
+  } catch {
+    return url;
+  }
 }

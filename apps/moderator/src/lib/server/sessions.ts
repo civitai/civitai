@@ -1,6 +1,7 @@
 import {
   SESSION_REGISTRY_KEYS,
   createSessionRegistry,
+  signalsFetch,
   type SessionRegistry,
   type SessionRegistryRedis,
 } from '@civitai/auth';
@@ -46,7 +47,7 @@ async function sendSessionSignal(userId: number): Promise<void> {
   const endpoint = env.SIGNALS_ENDPOINT;
   if (!endpoint) return;
   try {
-    await fetch(`${endpoint}/users/${userId}/signals/session:refresh`, {
+    await signalsFetch(env)(`${endpoint}/users/${userId}/signals/session:refresh`, {
       method: 'POST',
       body: JSON.stringify({ type: 'invalid' }),
       headers: { 'Content-Type': 'application/json' },
