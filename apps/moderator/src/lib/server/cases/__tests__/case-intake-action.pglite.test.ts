@@ -388,7 +388,7 @@ describe('caseIntake', () => {
       if (typeof v === 'string') expect(alerts[0].join(' ')).not.toContain(v);
   });
 
-  it('says in the alert when there is no email address to answer', async () => {
+  it('says in the alert when no receipt went for want of an address', async () => {
     const noEmail = {
       ...definition,
       fields: textContact.fields,
@@ -401,7 +401,7 @@ describe('caseIntake', () => {
     await settled();
     expect(out.receipt).toBe('no-address');
     expect(alerts).toHaveLength(1);
-    expect(alerts[0][1]).toContain('No email address: contact them by hand.');
+    expect(alerts[0][1]).toContain('Receipt not sent.');
     expect(alerts[0][1]).not.toContain('555');
     expect(legalCopied).toEqual([true]);
   });

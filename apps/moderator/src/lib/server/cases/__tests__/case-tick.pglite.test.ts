@@ -313,7 +313,7 @@ describe('caseTick filing alerts', () => {
     expect(alerts).toEqual([]);
   });
 
-  it('copies Legal on a retry only when a case in it calls for that, and names one with no email', async () => {
+  it('copies Legal on a retry only when a case in it calls for that', async () => {
     const { pg, file, filingAlerts, legalCopied, deps } = await setup();
     const notice = await file('2026-11-23T10:00:00Z', false, 'filing');
     await pg.query("UPDATE case_record SET process_key = 'dmca-notice'");
@@ -322,14 +322,14 @@ describe('caseTick filing alerts', () => {
       [notice.caseId]
     );
     await caseTick(deps('2026-11-23T10:15:00Z'));
-    expect(filingAlerts[0]).toContain('No email address: contact them by hand.');
+    expect(filingAlerts[0]).toContain('Receipt not sent.');
 
     const second = await file('2026-11-23T10:20:00Z', false, 'filing');
     await pg.query("UPDATE case_record SET process_key = 'dmca-notice'");
     await file('2026-11-23T10:21:00Z', false, 'filing');
     await caseTick(deps('2026-11-23T10:45:00Z'));
     expect(filingAlerts[1]).toContain(second.publicRef);
-    expect(filingAlerts[1]).not.toMatch(/No email address|Receipt not sent/);
+    expect(filingAlerts[1]).not.toContain('Receipt not sent.');
     expect(legalCopied).toEqual([false, true]);
   });
 

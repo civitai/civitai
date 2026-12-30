@@ -4,7 +4,7 @@ import { caseLabel, type CaseAlertSend } from './case-alert';
 import { onThreshold, type CasesDb } from './cases.db';
 import { isMinorFlagged } from './intake';
 import type { IntakeValues } from './intake-values';
-import { noAddressSql, receiptUnsentSql } from './no-address';
+import { receiptUnsentSql } from './no-address';
 import {
   DMCA_COUNTER_NOTICE,
   DMCA_NOTICE,
@@ -30,7 +30,6 @@ export const filingAlertKind = (
 export const filingAlertCopiesLegal = (kind: FilingAlertKind, processKey: string) =>
   kind === 'minor' || LEGAL_COPY_PROCESSES.includes(processKey);
 
-export const NO_EMAIL_LINE = 'No email address: contact them by hand.';
 export const NO_RECEIPT_LINE = 'Receipt not sent.';
 
 /**
@@ -66,7 +65,6 @@ export async function retryFilingAlerts(
         'c.process_key as processKey',
         'c.received_at as receivedAt',
         sql<FilingAlertKind>`e.threshold`.as('kind'),
-        noAddressSql(sql.ref('c.id')).as('noAddress'),
         receiptUnsentSql(sql.ref('c.id')).as('receiptUnsent'),
       ])
       .where('e.type', '=', 'filing-alert')
@@ -102,9 +100,7 @@ export async function retryFilingAlerts(
             (r) =>
               `${caseLabel({ ...r, minor: r.kind === 'minor' })} was filed ${new Date(
                 r.receivedAt as unknown as string
-              ).toISOString()}${
-                r.noAddress ? `. ${NO_EMAIL_LINE}` : r.receiptUnsent ? `. ${NO_RECEIPT_LINE}` : ''
-              }`
+              ).toISOString()}${r.receiptUnsent ? `. ${NO_RECEIPT_LINE}` : ''}`
           ),
         ].join('\n'),
         { copyLegal: rows.some((r) => filingAlertCopiesLegal(r.kind, r.processKey)) }

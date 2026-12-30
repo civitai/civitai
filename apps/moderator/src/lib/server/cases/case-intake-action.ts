@@ -12,7 +12,6 @@ import {
   filingAlertCopiesLegal,
   filingAlertKind,
   markFilingAlerted,
-  NO_EMAIL_LINE,
   NO_RECEIPT_LINE,
 } from './filing-alert';
 import { fileIntakeCase, IntakeRefusedError, submitterRole } from './intake';
@@ -159,7 +158,7 @@ export async function caseIntake(
 
 /** What the filing alert adds when no receipt went. A queued one that fails later is not reported here. */
 const RECEIPT_LINE: Partial<Record<CaseIntakeResult['receipt'], string>> = {
-  'no-address': NO_EMAIL_LINE,
+  'no-address': NO_RECEIPT_LINE,
   'no-notice': NO_RECEIPT_LINE,
   capped: NO_RECEIPT_LINE,
   error: NO_RECEIPT_LINE,
