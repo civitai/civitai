@@ -18,7 +18,7 @@ We check content at the point it comes in, and we keep checking after.
 
 - **Generation requests are checked before they run**, and prompts that ask for prohibited content are refused.
 - **Images you start from are checked too.** You can only build on images that are allowed on the site.
-- **When you edit a picture that may show a person, and we can't tell that it was made with AI or is anime-style, we treat it as a real photo.** Results rated above PG-13 are then blocked. This check is automatic and can be wrong. If you think we made a mistake, contact [support@civitai.com](mailto:support@civitai.com).
+- **When you edit a picture that may show a person, and we can't tell that it was made with AI or is anime-style, we treat it as a real photo.** Results rated above PG-13 are then blocked. You still pay Buzz for a blocked result. This check is automatic and can be wrong. If you think we made a mistake, contact [support@civitai.com](mailto:support@civitai.com).
 - **Models are checked before they're used.** Models that have been taken down can't be used to generate.
 - **Generated images are rated before you receive them.**
 
