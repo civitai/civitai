@@ -289,7 +289,9 @@ function DetailsModal({ model, details }: { model: z.infer<typeof schema>; detai
                 'media',
                 'mentions',
                 'colors',
+                'sticker',
               ]}
+              stickerSurface="modelDescription"
               editorSize="xl"
               placeholder="What does your model do? What's it for? What is your model good at? What should it be used for? What is your resource bad at? How should it not be used?"
               withAsterisk

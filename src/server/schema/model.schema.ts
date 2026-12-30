@@ -19,6 +19,7 @@ import { tagSchema } from '~/server/schema/tag.schema';
 import { publishedDateSchema } from '~/shared/utils/published-range';
 import { MAX_MODEL_FEED_TAGS } from '~/shared/utils/model-feed-tags';
 import { getSanitizedStringSchema } from '~/server/schema/utils.schema';
+import { MODEL_DESCRIPTION_SANITIZE_OPTIONS } from '~/utils/html-sanitize-helpers';
 import {
   AssociationType,
   Availability,
@@ -289,9 +290,9 @@ export const modelUpsertSchema = z.object({
   ...licensingSchema.shape,
   id: z.coerce.number().optional(),
   name: z.string().trim().min(1, 'Name cannot be empty.'),
-  description: getSanitizedStringSchema({ allowBlurbs: true, allowTables: true }).nullish(),
+  description: getSanitizedStringSchema(MODEL_DESCRIPTION_SANITIZE_OPTIONS.description).nullish(),
   sfwName: z.string().trim().max(MODEL_NAME_MAX_LENGTH, SFW_NAME_TOO_LONG_MESSAGE).nullish(),
-  sfwDescription: getSanitizedStringSchema({ allowTables: true })
+  sfwDescription: getSanitizedStringSchema(MODEL_DESCRIPTION_SANITIZE_OPTIONS.sfwDescription)
     .pipe(z.string().max(SFW_DESCRIPTION_MAX_LENGTH, SFW_DESCRIPTION_TOO_LONG_MESSAGE))
     .nullish(),
   coverImageId: z.number().int().positive().nullish(),

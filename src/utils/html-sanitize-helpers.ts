@@ -307,7 +307,7 @@ const isArticleBlockAttribs = (attribs: Record<string, string>) =>
 export type santizeHtmlOptions = sanitize.IOptions & {
   stripEmpty?: boolean;
   allowTables?: boolean;
-  /** Opt-in for surfaces that gate sticker ownership (chat, comments, articles). */
+  /** Opt-in for surfaces that gate sticker ownership (`STICKER_SURFACES`). */
   allowStickers?: boolean;
   /** Opt-in for surfaces registered with the blurb fan-out. */
   allowBlurbs?: boolean;
@@ -322,6 +322,19 @@ export const ARTICLE_BODY_SANITIZE_OPTIONS = {
   allowArticleBlocks: true,
   allowStickers: surfaceMayContainStickers('article'),
 } satisfies santizeHtmlOptions;
+
+/** The form, input schema and re-sanitize must match, or one silently strips what another kept. */
+export const MODEL_DESCRIPTION_SANITIZE_OPTIONS = {
+  description: {
+    allowBlurbs: true,
+    allowTables: true,
+    allowStickers: surfaceMayContainStickers('modelDescription'),
+  },
+  sfwDescription: {
+    allowTables: true,
+    allowStickers: surfaceMayContainStickers('modelDescription'),
+  },
+} satisfies Record<string, santizeHtmlOptions>;
 
 // The hostname allowlist admits any path on a player host. A new-provider iframe must also
 // match its provider's player URL shape (isAllowedPlayerUrl), or it is dropped whole.

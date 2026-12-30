@@ -239,9 +239,9 @@ describe('surface copy is derived, not written', () => {
     expect(charged.length + free.length).toBe(entries.length);
   });
 
-  it('names comments and DMs, and not articles', () => {
+  it('names comments, DMs and model descriptions, and not articles', () => {
     expect(charged).toEqual(['comments']);
-    expect(free).toEqual(['direct messages']);
+    expect(free).toEqual(['direct messages', 'model descriptions']);
     expect([...charged, ...free].join(' ')).not.toMatch(/article/i);
   });
 });

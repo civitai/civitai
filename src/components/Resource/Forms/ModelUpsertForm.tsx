@@ -88,18 +88,15 @@ import {
 import { RequestLockReviewLink } from '~/components/Model/LockReview/RequestLockReview';
 import { NsfwLockSource } from '~/components/Model/LockReview/ComFaceDisputeAlert';
 import { matureLockReasonSentence } from '~/shared/constants/mature-lock-reason.constants';
+import { MODEL_DESCRIPTION_SANITIZE_OPTIONS } from '~/utils/html-sanitize-helpers';
 import { requestableLocks } from '@civitai/shared/lock-review';
 
 const schema = modelUpsertSchema
   .extend({
     category: z.coerce.number().gt(0, 'Required'),
-    // `allowBlurbs` must mirror `modelUpsertSchema`'s own description field. This override exists
-    // only to add the empty check, but re-declaring the field also re-declares the sanitize — and
-    // without the flag this strips `data-type`/`data-id` off a blurb CLIENT-SIDE, before the
-    // request is sent. The server schema never sees the reference, no BlurbReference row is
-    // written, and the words are left frozen as ordinary text: the control renders, the chip
-    // inserts, and the feature silently does nothing on this surface alone.
-    description: getSanitizedStringSchema({ allowBlurbs: true, allowTables: true }).refine(
+    // Re-declared only for the empty check. It must sanitize like `modelUpsertSchema`: anything
+    // stripped here (a blurb, a sticker) is gone before the request is sent, with no error.
+    description: getSanitizedStringSchema(MODEL_DESCRIPTION_SANITIZE_OPTIONS.description).refine(
       (data) => {
         return data && data.length > 0 && data !== '<p></p>';
       },
@@ -539,7 +536,9 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
         'mentions',
         'colors',
         'blurb',
+        'sticker',
       ]}
+      stickerSurface="modelDescription"
       editorSize="xl"
       placeholder="What does your model do? What's it for? What is your model good at? What should it be used for? What is your resource bad at? How should it not be used?"
       withAsterisk

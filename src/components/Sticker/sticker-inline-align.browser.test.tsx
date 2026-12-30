@@ -128,3 +128,15 @@ describe('inline sticker alignment', () => {
     );
   });
 });
+
+test('RenderHtml draws only a sticker id the save check reads', async () => {
+  await renderWithProviders(
+    <RenderHtml
+      allowStickers
+      html={`<p><span data-type="sticker" data-id="7"></span><span data-type="sticker" data-id=" 7"></span></p>`}
+    />
+  );
+  await vi.waitFor(() => expect(document.querySelector('[data-id="7"] img')).not.toBeNull());
+  expect(document.querySelectorAll('[data-type="sticker"]')).toHaveLength(2);
+  expect(document.querySelectorAll('[data-type="sticker"] img')).toHaveLength(1);
+});
