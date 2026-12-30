@@ -8,6 +8,7 @@ import { resolveClientIp } from '~/server/utils/client-ip';
 import { isProd } from '~/env/other';
 import { env } from '~/env/server';
 import { outwardTrafficAllowed } from '~/env/local-origin';
+import { PG_INT4_MAX } from '~/server/common/constants';
 import type { NewOrderImageRatingStatus, NsfwLevel } from '~/server/common/enums';
 import type { AllModKeys } from '~/server/jobs/entity-moderation';
 import { logToAxiom } from '~/server/logging/client';
@@ -21,6 +22,7 @@ import type {
   VIEW_TYPES,
 } from '~/server/schema/track.schema';
 import type { ProhibitedSources } from '~/server/schema/user.schema';
+import { isModelViewSource } from '~/shared/constants/model-view-source.constants';
 import type { CommentEntityType } from '~/shared/utils/prisma/enums';
 import type { NsfwLevelDeprecated } from '~/shared/constants/browsingLevel.constants';
 import type { ReportEntity } from '~/shared/utils/report-helpers';
@@ -764,7 +766,21 @@ export class Tracker {
     browsingLevel?: number;
     details?: Record<string, unknown>;
   }) {
-    return this.track('views', values);
+    const viewed = this.track('views', values);
+
+    // Its own table: the tracker service drops `details` from a `views` row.
+    const source = values.details?.source;
+    if (
+      values.type !== 'ModelView' ||
+      values.entityType !== 'Model' ||
+      !Number.isInteger(values.entityId) ||
+      values.entityId < 1 ||
+      values.entityId > PG_INT4_MAX ||
+      !isModelViewSource(source)
+    )
+      return viewed;
+    const counted = this.send('modelViewSources', { modelId: values.entityId, source });
+    return Promise.all([viewed, counted]).then(([sent]) => sent);
   }
 
   // Feed impressions — entities SEEN in a feed rather than opened. Deliberately

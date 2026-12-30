@@ -136,7 +136,8 @@ import { useToggleFavoriteMutation } from '~/components/ResourceReview/resourceR
 import { GenerateButton } from '~/components/RunStrategy/GenerateButton';
 import { ThumbsUpIcon } from '~/components/ThumbsIcon/ThumbsIcon';
 import { useTourContext } from '~/components/Tours/ToursProvider';
-import { TrackView } from '~/components/TrackView/TrackView';
+import { TrackModelView } from '~/components/TrackView/TrackModelView';
+import { withoutSourceTag } from '~/components/TrackView/model-view-source';
 import { env } from '~/env/client';
 import { moderatorModelLookupPath } from '~/shared/constants/moderator-app';
 import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
@@ -634,7 +635,13 @@ export function ModelDetailsV2({
   // One-way (state never drives this back): the url already decides the selection.
   useEffect(() => {
     if (loadingModel || !selectedVersion) return;
-    if (selectedVersion.id === modelVersionId && !missingSlug) return;
+    if (selectedVersion.id === modelVersionId && !missingSlug) {
+      // The replace below drops the whole query; here only the notification tag has to go, so a
+      // copied link does not carry it.
+      const untagged = withoutSourceTag(router.asPath);
+      if (untagged) router.replace(untagged, undefined, { shallow: true });
+      return;
+    }
     router.replace(
       getModelUrl({
         modelId: id,
@@ -835,7 +842,7 @@ export function ModelDetailsV2({
   return (
     <Gated {...gatedProps}>
       <ComCardPreviewScope previewing={previewingComCard}>
-        <TrackView entityId={model.id} entityType="Model" type="ModelView" />
+        <TrackModelView modelId={model.id} />
         <TrackRecentModel modelId={model.id} />
         <AdRail show={showRail} className={classes.mainRegion}>
           <Container size="xl" px={0} className={classes.contentCol} data-tour="model:start">
