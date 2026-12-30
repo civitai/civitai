@@ -211,8 +211,6 @@ var pageRoutes = []string{
 	"/product/odor",
 	"/product/vault",
 	"/purchase/buzz",
-	"/quant-studio",
-	"/quant-studio/new",
 	"/redeem-code",
 	"/redirect",
 	"/region-blocked",
