@@ -41,6 +41,14 @@ Defined once in `packages/civitai-notifications/src/constants.ts` and re-exporte
 `src/server/common/enums.ts`. It is a `const` tuple plus a derived union, **not** a TypeScript
 `enum`, so import it rather than restating the members — the list has grown before and will again.
 
+To add one, keep this order. A value the database or the deployed app does not know is rejected, and
+that notification is lost:
+
+1. Add it to `constants.ts` and `containers/notification-db/docker-init/01_all_ddl.sql`, and merge.
+2. Run `ALTER TYPE "NotificationCategory" ADD VALUE IF NOT EXISTS '<name>' BEFORE '<next name>';` on
+   the notification database by hand, then release `apps/notifications`.
+3. Only then merge the change that sends notifications with it.
+
 ## Processors
 
 Processors live in `src/server/notifications/*.notifications.ts`, are built with
