@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const holder = vi.hoisted(() => ({
   hotRanks: (() => Promise.resolve(null)) as () => Promise<unknown>,
   notified: (() => Promise.resolve({ 10: 7 })) as () => Promise<unknown>,
+  logged: vi.fn(),
 }));
 
 vi.mock('$lib/server/engagement', () => ({
@@ -12,7 +13,7 @@ vi.mock('$lib/server/engagement', () => ({
   hotRankAsOf: (day: string | null) => (day ? 'as of last night' : null),
 }));
 vi.mock('$lib/server/notified', () => ({ getNotifiedCounts: () => holder.notified() }));
-vi.mock('$lib/server/logger', () => ({ getLogger: () => ({ logToAxiom: () => undefined }) }));
+vi.mock('$lib/server/logger', () => ({ getLogger: () => ({ logToAxiom: holder.logged }) }));
 vi.mock('$lib/server/table-sort', () => ({ readTableSort: () => null }));
 
 const { load } = await import('../../../routes/(app)/analytics/engagement/+page.server');
@@ -47,10 +48,14 @@ describe('engagement page load', () => {
     holder.hotRanks = () => Promise.resolve({ day: null });
     holder.notified = () => Promise.reject(new Error('replica down'));
     expect(await run()).toMatchObject({ engagement: [{ modelId: 10 }], notified: null });
+    expect(holder.logged).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: 'engagement-notified-unavailable' })
+    );
 
     holder.notified = () => new Promise(() => undefined);
     const result = run();
     await vi.advanceTimersByTimeAsync(3_000);
     expect(await result).toMatchObject({ engagement: [{ modelId: 10 }], notified: null });
+    expect(holder.logged).toHaveBeenLastCalledWith({ name: 'engagement-notified-timeout' });
   });
 });

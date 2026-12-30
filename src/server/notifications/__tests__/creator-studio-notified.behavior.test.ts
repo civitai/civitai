@@ -41,7 +41,8 @@ beforeAll(async () => {
       (100, 10, 'v2', 'Published', null), (110, 11, 'v2', 'Published', null);
     INSERT INTO "UserEngagement" VALUES
       (101, ${ME}, 'Follow'), (102, ${ME}, 'Follow'), (103, ${ME}, 'Follow'), (104, ${ME}, 'Follow'),
-      (105, ${ME}, 'Follow'), (${ME}, 105, 'Block'), (107, ${ME}, 'Hide'), (108, 2, 'Follow');
+      (105, ${ME}, 'Follow'), (${ME}, 105, 'Block'), (107, ${ME}, 'Hide'), (108, 2, 'Follow'),
+      (112, ${ME}, 'Block'), (${ME}, 111, 'Hide');
     INSERT INTO "ModelEngagement" VALUES
       (102, 10, 'Notify'), -- follows and has the bell on: once, not twice
       (103, 10, 'Mute'),   -- follows, muted this model
@@ -51,7 +52,8 @@ beforeAll(async () => {
       (108, 10, 'Mute'),   -- mutes without following: must not subtract
       (109, 10, 'Notify'), -- bell only, turned the notification off
       (110, 10, 'Hide'),
-      (111, 10, 'Notify'), -- bell only
+      (111, 10, 'Notify'), -- bell only, hidden by the creator: still notified
+      (112, 10, 'Notify'), -- blocks the creator
       (106, 20, 'Notify');
     INSERT INTO "UserNotificationSettings" VALUES
       (104, 'new-model-version'), (109, 'new-model-version'), (101, 'new-comment');

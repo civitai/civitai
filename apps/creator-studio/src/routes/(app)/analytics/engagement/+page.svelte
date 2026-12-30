@@ -34,14 +34,14 @@
   const rows = $derived(data.engagement ?? []);
   const needAttention = $derived(rows.filter((m) => m.comments > 0 || m.downvotes > 0).length);
   const hotRank = (modelId: number): number | null => data.hotRanks?.ranks[modelId] ?? null;
-  const notified = (modelId: number): number => data.notified?.[modelId] ?? 0;
+  const notified = (modelId: number): number | null => data.notified?.[modelId] ?? null;
   const sortValue = (m: NonNullable<PageData['engagement']>[number], key: string): number =>
     key === 'comments'
       ? m.comments
       : key === 'upvotes'
         ? m.upvotes
         : key === 'notified'
-          ? notified(m.modelId)
+          ? (notified(m.modelId) ?? -1)
           : m.downvotes;
   const sorted = $derived.by(() => {
     const list = [...rows];
@@ -177,7 +177,7 @@
   <div class="cs-panel p-4">
     <p class="mb-3 text-sm font-medium text-white">
       Engagement by model
-      <span class="text-xs text-dark-3"
+      <span class="text-xs text-dark-2"
         >· all-time{hotRankNote}{data.notified ? '' : ' · Notified unavailable right now'} · click a column
         to sort</span
       >
@@ -226,7 +226,7 @@
           {@render sortHead(
             'notified',
             'Notified',
-            'People who would be notified if you published a new version now: your followers plus anyone with the bell on for this model, minus people who muted it or turned these notifications off. Updated hourly.'
+            'People who would be notified if you published a new version now: your followers plus anyone with the bell on for this model, minus people who muted it, turned these notifications off, or are blocked. Updated hourly.'
           )}
           {#if showHotRank}
             {@render sortHead(
@@ -239,6 +239,7 @@
       </Table.Header>
       <Table.Body>
         {#each pageRows as m (m.modelId)}
+          {@const count = notified(m.modelId)}
           <Table.Row>
             <Table.Cell>
               <a
@@ -267,10 +268,8 @@
             >
               {m.downvotes ? num(m.downvotes) : '—'}
             </Table.Cell>
-            <Table.Cell
-              class="text-right tabular-nums {notified(m.modelId) ? 'text-white' : 'text-dark-4'}"
-            >
-              {notified(m.modelId) ? num(notified(m.modelId)) : '—'}
+            <Table.Cell class="text-right tabular-nums {count ? 'text-white' : 'text-dark-4'}">
+              {count === null ? '—' : num(count)}
             </Table.Cell>
             {#if showHotRank}
               {@const rank = hotRank(m.modelId)}
