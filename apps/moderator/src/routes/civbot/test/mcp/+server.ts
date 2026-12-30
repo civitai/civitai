@@ -41,10 +41,12 @@ async function relay(request: Request, url: URL, method: keyof typeof TIMEOUT_MS
   const base = env.CIVITAI_INTERNAL_URL ? civitaiInternalUrl() : production ? null : publicOrigin;
   if (!base) error(503, 'CivBot is not available here.');
   // The tester's token goes only to a local or in-cluster main app from here.
-  if (!production && site === 'civitai.red' && !isLocalOrInternal(base))
+  if (!production && !isLocalOrInternal(base))
     error(
       400,
-      'Testing civitai.red needs CIVITAI_LINK_URL (or CIVITAI_INTERNAL_URL) pointing at a local main app.'
+      `Testing ${site} needs ${
+        site === 'civitai.red' ? 'CIVITAI_LINK_URL' : 'CIVITAI_APP_URL'
+      } (or CIVITAI_INTERNAL_URL) pointing at a local main app.`
     );
 
   const headers = new Headers();

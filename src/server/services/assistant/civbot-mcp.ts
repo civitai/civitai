@@ -50,6 +50,11 @@ type ToolResult = {
 };
 
 const EXCLUDED_TOOLS: ReadonlySet<string> = new Set(CIVBOT_EXCLUDED_ORCHESTRATION_TOOLS);
+/** The job tools' arguments the checks read; a re-cased copy of one is refused. */
+const JOB_ARGUMENT_KEYS: ReadonlySet<string> = new Set(['whatif', 'stepType', 'steps', 'input']);
+const JOB_ARGUMENT_KEYS_FOLDED: ReadonlySet<string> = new Set(
+  [...JOB_ARGUMENT_KEYS].map((key) => key.toLowerCase())
+);
 const EVERY_CAPABILITY = Object.fromEntries(
   CIVBOT_CAPABILITIES.map((key) => [key, true])
 ) as Record<CivBotCapability, boolean>;
@@ -105,15 +110,23 @@ export async function relayCivBotMcp(
       .json(rpcError(null, -32600, 'Expected one JSON-RPC request object.'));
 
   let forwarded: Record<string, unknown> = message;
-  if (message.method === 'tools/call') {
+  const method = typeof message.method === 'string' ? message.method : '';
+  if (method !== 'tools/call' && method.toLowerCase() === 'tools/call')
+    return void res.status(400).json(rpcError(message.id ?? null, -32601, 'Unknown method.'));
+  if (method === 'tools/call') {
     const call = message as JsonRpcMessage;
     const id = call.id ?? null;
     const name = call.params?.name;
+    if (typeof name !== 'string') return reply(req, res, id, toolError('Name the tool to call.'));
     if (typeof name === 'string' && EXCLUDED_TOOLS.has(name))
       return reply(req, res, id, toolError(`CivBot does not use ${name}.`));
     if (typeof name === 'string' && CIVBOT_JOB_TOOLS.has(name)) {
       const args = call.params?.arguments;
       if (!isObject(args)) return reply(req, res, id, toolError(`${name} needs its arguments.`));
+      const recased = Object.keys(args).find(
+        (key) => !JOB_ARGUMENT_KEYS.has(key) && JOB_ARGUMENT_KEYS_FOLDED.has(key.toLowerCase())
+      );
+      if (recased) return reply(req, res, id, toolError(`Unknown argument: ${recased}.`));
       if (args.whatif !== undefined && typeof args.whatif !== 'boolean')
         return reply(req, res, id, toolError('whatif must be true or false.'));
       const refusal = await jobRefusal(name, args, caller, req);
@@ -164,6 +177,8 @@ async function forward(
     const value = req.headers[name];
     if (typeof value === 'string') headers.set(name, value);
   }
+  // The body sent is always this JSON, whatever the client declared.
+  if (body) headers.set('content-type', 'application/json');
   const method = req.method ?? 'GET';
   const url = orchestratorMcpUrl();
   if (!url) return null;

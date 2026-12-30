@@ -263,7 +263,12 @@ export function civBotToolDecision(
     return { refuse: 'Call run_step with a stepType, or run_workflow with steps, not both.' };
   for (const type of jobStepTypes(name, input)) {
     const key = type?.toLowerCase();
-    if (key && NEVER_RUN.has(key))
+    if (!key)
+      return {
+        refuse:
+          'Give run_step a stepType, or each run_workflow step a $type, as get_input_schema names it.',
+      };
+    if (NEVER_RUN.has(key))
       return {
         refuse: `CivBot does not run ${type} jobs directly. Training starts from start_training, and dataset labels come from caption_training_images.`,
       };

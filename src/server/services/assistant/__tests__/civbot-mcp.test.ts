@@ -378,6 +378,12 @@ describe('everything else reaches the orchestrator unchanged', () => {
     expect(sent).toHaveLength(0);
   });
 
+  it('refuses tools/call spelt in another case, forwarding nothing', async () => {
+    const answer = await call({ ...runStep(), method: 'Tools/Call' });
+    expect(answer.status).toBe(400);
+    expect(sent).toHaveLength(0);
+  });
+
   it.each([
     ['arguments that are not an object', toolCall('run_step', 'x' as never)],
     ['a job tool name in another case', toolCall('Run_Step', { stepType: 'textToImage' })],
@@ -386,6 +392,14 @@ describe('everything else reaches the orchestrator unchanged', () => {
       toolCall('run_workflow', { stepType: 'imageGen', steps: [{ $type: 'imageGen' }] }),
     ],
     ['a re-cased step type CivBot never runs', toolCall('run_step', { stepType: 'WDTAGGING' })],
+    [
+      'a re-cased whatif',
+      toolCall('run_step', { stepType: 'textToImage', input: {}, WhatIf: false }),
+    ],
+    [
+      'a tool name that is not text',
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: ['run_step'] } },
+    ],
   ])('refuses %s, forwarding nothing', async (_label, message) => {
     givenCivBot({ civbot: true, generation: true, training: true });
     expect(resultOf(await call(message)).isError).toBe(true);

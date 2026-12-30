@@ -74,6 +74,15 @@ describe('civBotToolDecision', () => {
     });
   });
 
+  it('refuses a job whose step types it cannot read, even for a caller with every switch on', () => {
+    const everything = caps(['generation', 'training', 'posting', 'modelCreation']);
+    expect(civBotToolDecision('run_step', {}, everything)).toHaveProperty('refuse');
+    expect(civBotToolDecision('run_workflow', { steps: 'x' }, everything)).toHaveProperty('refuse');
+    expect(
+      civBotToolDecision('run_workflow', { steps: [{ $type: 'imageGen' }, {}] }, everything)
+    ).toHaveProperty('refuse');
+  });
+
   it('transcribes dictation with every switch off', () => {
     expect(civBotToolDecision('run_step', { stepType: 'transcription' }, caps([]))).toEqual({
       allow: true,
