@@ -30,22 +30,22 @@ const stored = async () =>
 
 describe('the yes/no questions switch', () => {
   it('follows the default while the player has never set it, with or without a KnightsPlayer row', async () => {
-    expect(await playerPrefs(db, 1, true)).toEqual({ yesNo: true });
-    expect(await playerPrefs(db, 1, false)).toEqual({ yesNo: false });
+    expect(await playerPrefs(db, 1, true)).toEqual({ yesNo: true, yesNoOff: false });
+    expect(await playerPrefs(db, 1, false)).toEqual({ yesNo: false, yesNoOff: false });
 
     await pg.exec(
       `INSERT INTO "KnightsPlayer" ("playerId", "shieldWeek") VALUES (1, '2026-12-14')`
     );
-    expect(await playerPrefs(db, 1, true)).toEqual({ yesNo: true });
-    expect(await playerPrefs(db, 1, false)).toEqual({ yesNo: false });
+    expect(await playerPrefs(db, 1, true)).toEqual({ yesNo: true, yesNoOff: false });
+    expect(await playerPrefs(db, 1, false)).toEqual({ yesNo: false, yesNoOff: false });
   });
 
   it("keeps the player's own choice whatever the default says", async () => {
     await setYesNoQuestions(db, 1, false, NOW);
-    expect(await playerPrefs(db, 1, true)).toEqual({ yesNo: false });
+    expect(await playerPrefs(db, 1, true)).toEqual({ yesNo: false, yesNoOff: true });
 
     await setYesNoQuestions(db, 1, true, NOW);
-    expect(await playerPrefs(db, 1, false)).toEqual({ yesNo: true });
+    expect(await playerPrefs(db, 1, false)).toEqual({ yesNo: true, yesNoOff: false });
   });
 
   it('creates the KnightsPlayer row when the player has none, and leaves an existing row otherwise as it was', async () => {
@@ -68,7 +68,7 @@ describe('the yes/no questions switch', () => {
         throw new Error('connection reset');
       },
     } as unknown as Kysely<DB>;
-    expect(await playerPrefs(broken, 1, true)).toEqual({ yesNo: false });
+    expect(await playerPrefs(broken, 1, true)).toEqual({ yesNo: false, yesNoOff: true });
   });
 });
 

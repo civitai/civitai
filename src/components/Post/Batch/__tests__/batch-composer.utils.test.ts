@@ -342,6 +342,7 @@ describe('draft serialisation', () => {
       titleTemplate: '{model} — {n}',
     },
     hidePrompts: true,
+    folderId: 12,
     presetId: 3,
     promotedNames: { model: 'Neon Noir', version: 'v2.0' },
     schedule: {
@@ -386,6 +387,11 @@ describe('draft serialisation', () => {
   it('reads a draft saved before Hide prompts existed as prompts shown', () => {
     const { hidePrompts: _hidePrompts, ...saved } = serializeDraft(draft());
     expect(parseDraft(saved, now)?.hidePrompts).toBe(false);
+  });
+
+  it('reads a draft saved before the folder picker existed as no folder', () => {
+    const { folderId: _folderId, ...saved } = serializeDraft(draft());
+    expect(parseDraft(saved, now)?.folderId).toBeNull();
   });
 
   it('rejects anything it cannot read', () => {

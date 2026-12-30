@@ -61,6 +61,19 @@ keeps half its points.
 
 The same formulas ship as each board's `scoringDescription` in the migration; change both together.
 
+The badge on article cards and the article page shows the category the boards use
+(`shownArticleCategory`): the system category, else the author's pick. So does the follower notification. The editor shows the author's pick, and tells them when the article
+is listed under another category. Search documents carry `systemCategory`, requeued when a scan or a
+moderator changes it.
+
+A moderator can change the system category on the moderator app's Article Lookup, with the
+`article.category.override` permission. That adds `systemCategoryId` to the article's
+`lockedProperties`, and the text scan leaves the category of a locked article alone, author edits,
+backfills and re-asks included. Returning it to the scanned one lifts the lock and restores the category
+from before the override. Each change is a `ModActivity` row (`setCategory`, `clearCategory`) with
+the category before and after. The category filters use a change at once; the boards use it from the next
+nightly run, and past days are not recomputed.
+
 - **Readers** are distinct people other than the author who reacted to the article
   (`ArticleReaction`). **Participants** are distinct people other than the author who commented
   (`CommentV3` rows on the article, replies included), ignoring deleted, hidden and

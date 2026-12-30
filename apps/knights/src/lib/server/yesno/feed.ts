@@ -10,9 +10,11 @@ import { isRank } from '../ranks';
 import { headingOf } from './headings';
 import { playableItems } from './items';
 import { MOD_TAG_REVIEW_AXIS, readWithoutJit } from '@civitai/db/knights';
-import { axisKey, YESNO_KEY_PREFIX } from './keys';
+import { axisKey, CONTENT_CHECK_AXIS, YESNO_KEY_PREFIX } from './keys';
+import { notReporterOf } from './rating-report';
 
 const TAG_REVIEW_KEY = axisKey(MOD_TAG_REVIEW_AXIS);
+const CONTENT_CHECK_KEY = axisKey(CONTENT_CHECK_AXIS);
 
 type Executor = Kysely<DB> | Transaction<DB>;
 
@@ -27,7 +29,7 @@ export type YesNoOffer = {
   category: { heading: string };
   /** Set only on the first question of a stretch. */
   banner: { heading: string } | null;
-  /** The player may report it: every question but a tag review item. */
+  /** The player may report it: every question but a tag review item or a content check. */
   reportable: boolean;
 };
 
@@ -44,6 +46,7 @@ function unanswered(
       .where('i.minRank', 'in', stages)
       .where('img.userId', 'is distinct from', userId)
       .where(servedTo(userId))
+      .$if(axis === CONTENT_CHECK_KEY, (qb) => qb.where(notReporterOf(userId)))
       .$if(exclude.length > 0, (qb) => qb.where('i.id', 'not in', exclude))
       .where((eb) =>
         eb.not(
@@ -155,6 +158,8 @@ export async function pickYesNo(
     stretch: number;
     /** The moderator tag review source is switched on: its axis is offered, whatever `share` says. */
     tagReview?: boolean;
+    /** Content checks on reported images are offered, ahead of every other axis. */
+    reviews?: boolean;
     force?: boolean;
     /** Question ids the player has skipped. */
     exclude?: number[];
@@ -191,8 +196,12 @@ export async function pickYesNo(
   )
     .map((q) => q.key)
     .filter((key) => !hiddenAxes.has(key))
-    // The tag review axis follows its own switch; every other axis follows the share.
-    .filter((key) => (key === TAG_REVIEW_KEY ? input.tagReview === true : input.share > 0));
+    // The tag review axis and content checks follow their own switches; every other axis follows the share.
+    .filter((key) => {
+      if (key === TAG_REVIEW_KEY) return input.tagReview === true;
+      if (key === CONTENT_CHECK_KEY) return input.reviews === true;
+      return input.share > 0;
+    });
   if (axes.length === 0) return null;
 
   const { axis: current, run } = await currentStretch(
@@ -204,6 +213,7 @@ export async function pickYesNo(
   const at = current ? axes.indexOf(current) : -1;
   // Stay on the axis for the rest of its stretch, then try the others in turn, wrapping back to it last.
   const order = [
+    ...axes.filter((key) => key === CONTENT_CHECK_KEY),
     ...(current && run < input.stretch && at !== -1 ? [current] : []),
     ...axes.slice(at + 1),
     ...axes.slice(0, at + 1),
@@ -223,7 +233,7 @@ export async function pickYesNo(
       height: found.height,
       category: { heading },
       banner: axis === current ? null : { heading },
-      reportable: axis !== TAG_REVIEW_KEY,
+      reportable: axis !== TAG_REVIEW_KEY && axis !== CONTENT_CHECK_KEY,
     };
   }
   return null;

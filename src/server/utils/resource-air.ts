@@ -1,6 +1,7 @@
-import { isLoadableWeightFile } from '~/server/utils/loadable-weight-file';
+import { isLoadableWeightFile, versionWeightFiles } from '~/server/utils/loadable-weight-file';
 import { getPrimaryFile, sortByQuality } from '~/server/utils/model-helpers';
 import { stringifyAIR } from '~/shared/utils/air';
+import { modelFileScanAir } from '~/shared/utils/model-file-scan-air';
 import type { ModelType, ScanResultCode } from '~/shared/utils/prisma/enums';
 import { ModelFileVisibility } from '~/shared/utils/prisma/enums';
 import { getFileLabel } from '~/utils/file-display-helpers';
@@ -148,4 +149,31 @@ export function modelVersionToAir(
     fileType: generationFile?.type,
     fileId: fileId != null && fileId !== generationFile?.id ? fileId : undefined,
   });
+}
+
+/**
+ * A superset of the AIRs the site builds for a version (generation, the mini endpoint, file scans),
+ * since the orchestrator caches per exact AIR string. Weight files count in any state (replaced,
+ * private, unscanned) so a file that just changed state is still evicted. The plain AIR and the
+ * file-kind AIR are both kept: a Checkpoint whose file is a diffusion model or UNet is reachable
+ * under either.
+ */
+export function modelVersionAirVariants({ id, baseModel, model, files }: ModelVersionAirInput) {
+  const air = (fileType?: string, fileId?: number) =>
+    stringifyAIR({ baseModel, type: model.type, modelId: model.id, id, fileType, fileId });
+  const weightFiles = versionWeightFiles(files ?? []);
+  return [
+    air(),
+    ...weightFiles.flatMap((file) => [
+      air(file.type),
+      air(file.type, file.id),
+      modelFileScanAir({
+        fileId: file.id,
+        modelVersionId: id,
+        modelId: model.id,
+        modelType: model.type,
+        baseModel,
+      }),
+    ]),
+  ];
 }

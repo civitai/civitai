@@ -30,8 +30,8 @@ const FP_VALUES = [
   'fp32', 'fp16', 'bf16', 'mxfp8', 'fp8_mixed', 'fp8_scaled', 'fp8', 'int8', 'nf4', 'nvfp4', 'int4',
 ];
 const HANDLERS_DIR = resolve(projectRoot, 'src/server/services/orchestrator/form-graph');
-// Mirrors LOADABLE_FILE_TYPES in src/utils/file-display-helpers.ts, which checkLoadable applies.
-const LOADABLE_FILE_TYPES = ['Model', 'Pruned Model', 'Diffusion Model', 'UNet', 'Negative', 'VAE'];
+// Mirrors WEIGHT_FILE_TYPES in src/server/utils/loadable-weight-file.ts, which checkLoadable applies.
+const WEIGHT_FILE_TYPES = ['Model', 'Pruned Model', 'Diffusion Model', 'UNet', 'Negative', 'VAE'];
 // Closed models reachable only through their provider's API, plus fal, which hosts third-party models.
 const EXTERNAL_ENGINES = [
   'fal', 'openai', 'google', 'gemini', 'seedance', 'seedream', 'kling', 'kling-v3',
@@ -383,12 +383,12 @@ async function files() {
   }
   if (!uploaded.length) return console.log(`NOT READY: no files yet. Upload at ${uploadUrl}`);
 
-  const weights = uploaded.filter((f) => LOADABLE_FILE_TYPES.includes(f.type));
+  const weights = uploaded.filter((f) => WEIGHT_FILE_TYPES.includes(f.type));
   const scannedWeights = weights.filter((f) => f.scannedAt);
   const needsSafeTensor = version.model.type === 'Checkpoint';
   if (!weights.length)
     return console.log(
-      `\nNOT READY: no weight file. One file must have type ${LOADABLE_FILE_TYPES.join(', ')}. Fix the file types at ${uploadUrl}`
+      `\nNOT READY: no weight file. One file must have type ${WEIGHT_FILE_TYPES.join(', ')}. Fix the file types at ${uploadUrl}`
     );
   if (!scannedWeights.length)
     return console.log('\nNOT READY: the weight files are still being scanned. Check again in a few minutes.');
@@ -444,7 +444,7 @@ async function hfImports() {
   }
   console.log(
     `
-Attach with: attach-import --import <id> --version <id> --type <${LOADABLE_FILE_TYPES.join('|')}|Text Encoder|Config|...>`
+Attach with: attach-import --import <id> --version <id> --type <${WEIGHT_FILE_TYPES.join('|')}|Text Encoder|Config|...>`
   );
   console.log('The type decides whether the version can load — read the filename, do not guess.');
 }

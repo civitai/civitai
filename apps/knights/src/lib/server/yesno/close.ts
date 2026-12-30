@@ -7,7 +7,7 @@ import { settleItemVotes } from '../progression/progression';
 import { lockItemVoters } from '../queue/queue.service';
 
 export type Closing =
-  | { kind: 'consensus'; value: 'yes' | 'no'; by: number }
+  | { kind: 'consensus'; value: 'yes' | 'no'; by: number | null }
   | {
       kind: 'none';
       reason: 'no-consensus' | 'unplayable' | 'stale' | 'retired' | 'moderator-ruled';

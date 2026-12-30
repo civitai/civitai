@@ -113,6 +113,12 @@ get a `label_skipped` case event instead. No `rule` row exists for the question,
 A failure inside `record_label` is noted by the store, and one at the call through `note_failure`; either is retried from
 the case page.
 
+Article category changes (`apps/moderator/src/lib/server/article-category.ts`): one `moderator` label per change a
+moderator makes on Article Lookup, subject `article_text` (`contentHash` = hash of the title and body), family
+`article_category`, question `article.category`, value the category's name, ref `ArticleCategory:<ModActivity id>`,
+recorded in the change's own transaction under a savepoint. The snapshot is empty, so no article text is stored.
+Returning an article to its scanned category records no label. No `rule` row exists for the question.
+
 Pipelines submit predictions to `POST /api/mod/label-store/predictions` as a moderator holding the
 moderator-app permission `labelStore.submitPrediction`. Images only, up to 500 per call; each comes back
 recorded, a duplicate, or rejected with a reason. The ref is stored as `pipeline:<sourceRef>` under family

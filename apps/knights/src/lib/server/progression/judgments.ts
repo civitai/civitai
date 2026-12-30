@@ -1,7 +1,8 @@
 import { sql, type Kysely, type SqlBool } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
-import { readWithoutJit } from '@civitai/db/knights';
+import { isReportRow, readWithoutJit, YESNO_REPORTED } from '@civitai/db/knights';
+import { BLOCK_REASONS, BLOCKED_ANSWER } from '$lib/block-reasons';
 import { answeredImageServable, failClosed } from '../skill-check/eligible';
 import {
   answerImageId,
@@ -17,7 +18,15 @@ const YES_NO_OPTIONS = [
   { value: 'no', label: 'No' },
 ];
 
-export type JudgmentStatus = 'pending' | 'correct' | 'wrong' | 'inconclusive';
+export type JudgmentStatus =
+  | 'pending'
+  | 'correct'
+  | 'wrong'
+  | 'inconclusive'
+  /** A report nobody has ruled on, or that was set aside. */
+  | 'reported'
+  /** A report the moderators have. */
+  | 'under-review';
 
 export const JUDGMENT_FILTERS = [
   'all',
@@ -25,6 +34,7 @@ export const JUDGMENT_FILTERS = [
   'wrong',
   'pending',
   'inconclusive',
+  'reported',
   'smites',
 ] as const;
 export type JudgmentFilter = (typeof JUDGMENT_FILTERS)[number];
@@ -41,7 +51,9 @@ export type Judgment = {
   /** Null when the image is no longer one the public feeds would show. */
   imageKey: string | null;
   prompt: string;
+  /** The reason given, for a report. */
   answerLabel: string;
+  report: boolean;
   /** The settled answer, for a vote that turned out wrong or a skill check that was close. */
   verdictLabel: string | null;
   /** A skill check answered one level off its known answer: inconclusive, no reward and no penalty. */
@@ -70,13 +82,15 @@ export const statusOf = (verdict: string): JudgmentStatus =>
 function filterClause(filter: Exclude<JudgmentFilter, 'all'>) {
   switch (filter) {
     case 'pending':
-      return sql<SqlBool>`(j."settledAt" IS NULL OR j."verdict" NOT IN ('correct', 'failed', 'inconclusive'))`;
+      return sql<SqlBool>`(NOT j."report" AND (j."settledAt" IS NULL OR j."verdict" NOT IN ('correct', 'failed', 'inconclusive')))`;
     case 'correct':
       return sql<SqlBool>`(j."settledAt" IS NOT NULL AND j."verdict" = 'correct')`;
     case 'wrong':
       return sql<SqlBool>`(j."settledAt" IS NOT NULL AND j."verdict" = 'failed')`;
     case 'inconclusive':
-      return sql<SqlBool>`(j."settledAt" IS NOT NULL AND j."verdict" = 'inconclusive')`;
+      return sql<SqlBool>`(NOT j."report" AND j."settledAt" IS NOT NULL AND j."verdict" = 'inconclusive')`;
+    case 'reported':
+      return sql<SqlBool>`j."report"`;
     case 'smites':
       return sql<SqlBool>`(j."smite" OR j."shielded")`;
   }
@@ -140,9 +154,49 @@ async function listJudgmentsIn(
         ),
         'img.url as imageKey',
         answeredImageServable(eb as never, skillChecks).as('servable'),
+        isReportRow('v').as('report'),
+        'v.blockReason as reportReason',
+        sql<boolean>`(it."status" = ${YESNO_REPORTED} AND it."meta"->>'reportPullId' IS NOT NULL) IS TRUE`.as(
+          'withModerators'
+        ),
       ])
       .where('v.playerId', '=', userId)
       .where('v.createdAt', '>=', careerStart);
+
+    // A reported skill check has no ledger row. It must read exactly like a report nobody else made.
+    const checkReports = db
+      .selectFrom('KnightsQuestionReport as qr')
+      .innerJoin('KnightsQuestion as q', 'q.key', 'qr.questionKey')
+      .leftJoin('KnightsReferenceImage as r', (join) => join.on(sql<SqlBool>`r.id = -qr."itemId"`))
+      .leftJoin('Image as img', 'img.id', 'qr.imageId')
+      .leftJoin('Post as p', 'p.id', 'img.postId')
+      .select((eb) => [
+        sql<string>`'vote'`.as('kind'),
+        'qr.itemId',
+        'qr.imageId',
+        sql<string>`${BLOCKED_ANSWER}`.as('answer'),
+        sql<string>`'inconclusive'`.as('verdict'),
+        'qr.createdAt as settledAt',
+        sql<number>`0`.as('xp'),
+        sql<number>`0`.as('gold'),
+        'qr.createdAt',
+        sql<boolean>`false`.as('close'),
+        sql<boolean>`false`.as('high'),
+        sql<boolean>`false`.as('smite'),
+        sql<boolean>`false`.as('shielded'),
+        'q.prompt',
+        sql<string | null>`NULL::text`.as('itemPrompt'),
+        'q.options',
+        sql<string | null>`NULL::text`.as('resolved'),
+        'img.url as imageKey',
+        answeredImageServable(eb as never, skillChecks).as('servable'),
+        sql<boolean>`true`.as('report'),
+        'qr.reason as reportReason',
+        sql<boolean>`false`.as('withModerators'),
+      ])
+      .where('qr.playerId', '=', userId)
+      .where('qr.itemId', '<', 0)
+      .where('qr.createdAt', '>=', careerStart);
 
     // Graded when given, so never pending.
     const practice = db
@@ -178,11 +232,14 @@ async function listJudgmentsIn(
         'a.correctAnswer as resolved',
         'img.url as imageKey',
         answeredImageServable(eb as never, skillChecks).as('servable'),
+        sql<boolean>`false`.as('report'),
+        sql<string | null>`NULL::text`.as('reportReason'),
+        sql<boolean>`false`.as('withModerators'),
       ])
       .where('a.playerId', '=', userId)
       .where('a.createdAt', '>=', careerStart);
 
-    let query = db.selectFrom(votes.unionAll(practice).as('j')).selectAll();
+    let query = db.selectFrom(votes.unionAll(practice).unionAll(checkReports).as('j')).selectAll();
     if (filter !== 'all') query = query.where(filterClause(filter));
 
     return query
@@ -201,7 +258,13 @@ async function listJudgmentsIn(
     judgments: rows.slice(0, pageSize).map((r) => {
       const options = r.options as { value: string; label: string }[];
       const labelOf = (value: string) => options.find((o) => o.value === value)?.label ?? value;
-      const status = r.settledAt ? statusOf(r.verdict) : 'pending';
+      const graded = r.settledAt ? statusOf(r.verdict) : 'pending';
+      const status =
+        !r.report || graded === 'correct' || graded === 'wrong'
+          ? graded
+          : r.withModerators
+          ? 'under-review'
+          : 'reported';
       return {
         itemId: r.itemId,
         kind: r.kind as Judgment['kind'],
@@ -209,9 +272,14 @@ async function listJudgmentsIn(
         imageKey: r.servable && r.imageKey ? r.imageKey : null,
         // A yes/no question carries its own words; the question row only holds the generic ones.
         prompt: r.itemPrompt ?? r.prompt,
-        answerLabel: labelOf(r.answer),
+        answerLabel: r.report
+          ? BLOCK_REASONS.find((reason) => reason.value === r.reportReason)?.label ?? 'Other'
+          : labelOf(r.answer),
+        report: Boolean(r.report),
         verdictLabel:
-          (status === 'wrong' || r.close || r.high) && r.resolved ? labelOf(r.resolved) : null,
+          !r.report && (status === 'wrong' || r.close || r.high) && r.resolved
+            ? labelOf(r.resolved)
+            : null,
         close: r.close,
         high: r.high,
         smite: r.smite,

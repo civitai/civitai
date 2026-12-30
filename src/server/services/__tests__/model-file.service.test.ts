@@ -2,11 +2,11 @@ import { Prisma } from '@prisma/client';
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as TrainingDataRestricted from '~/server/services/training-data-restricted.service';
+import type * as DbHelpers from '~/server/db/db-helpers';
 
 // One local named `mockDbRead` served BOTH clients, and the file drives both sides of a genuine
-// split: `count` (model-file.service:599), `findFirst` (:617) and `findMany` (:36) are dbRead,
-// while `findUnique` and `update` belong to markFileReplaced (:334, :347) and restoreReplacedFile
-// (:368, :382) and are dbWrite.
+// split: `count`, `findFirst` and `findMany` are dbRead, while `findUnique` and `update` belong
+// to markFileReplaced and restoreReplacedFile and are dbWrite.
 //
 // 🔴 `expect(mockDbWrite.modelFile.update).not.toHaveBeenCalled()` below is the assertion that
 // makes the routing load-bearing: `update` exists only on dbWrite, so routing it to dbRead would
@@ -30,6 +30,10 @@ vi.mock('~/server/utils/cache-helpers', () => ({
   fetchThroughCache: (_key: string, read: () => Promise<unknown>) => read(),
 }));
 vi.mock('~/server/cloudflare/client', () => ({ purgeCache: vi.fn() }));
+vi.mock('~/server/db/db-helpers', async (importOriginal) => ({
+  ...(await importOriginal<typeof DbHelpers>()),
+  getCurrentLSN: vi.fn(async () => '0/ABC'),
+}));
 const { mockVersionHasStudioDataset } = vi.hoisted(() => ({
   mockVersionHasStudioDataset: vi.fn(async (_db: unknown, _versionId: number) => false),
 }));
@@ -53,6 +57,8 @@ import {
 } from '~/server/services/model-file.service';
 import { constants } from '~/server/common/constants';
 import { ModelFileVisibility } from '~/shared/utils/prisma/enums';
+import { installAirCodec } from '~/__tests__/mocks/air-codec';
+import { setEnv } from '~/__tests__/mocks/env.mock';
 
 const OFFICIAL = constants.system.officialUserId;
 
@@ -576,5 +582,78 @@ describe('createFile — a second Training Data file on a Training Studio versio
     studioVersion(true);
     await create({ userId: 999, isModerator: true });
     expect(createdVisibility()).toBe('Public');
+  });
+});
+
+describe('replacing or restoring a file busts the version in the orchestrator', () => {
+  let restoreAirStub: (() => void) | undefined;
+  const fetchMock = vi.fn();
+  const bustedAirs = () =>
+    fetchMock.mock.calls
+      .filter(
+        ([url, init]) =>
+          init?.method === 'DELETE' && new URL(url as string).host === 'orchestrator.test'
+      )
+      .map(([url]) => decodeURIComponent(new URL(url as string).pathname.split('/').pop()!))
+      .sort();
+  const versionAirs = [
+    'urn:air:sdxl:checkpoint:civitai:5@10',
+    'urn:air:sdxl:checkpoint:civitai:5@10+88',
+  ];
+
+  beforeEach(() => {
+    restoreAirStub = installAirCodec();
+    setEnv({
+      ORCHESTRATOR_ENDPOINT: 'https://orchestrator.test',
+      ORCHESTRATOR_ACCESS_TOKEN: 'tok',
+    });
+    fetchMock.mockResolvedValue({ ok: true, status: 204, statusText: 'No Content' });
+    vi.stubGlobal('fetch', fetchMock);
+    mockDbWrite.modelVersion.findMany.mockResolvedValue([
+      {
+        id: 10,
+        baseModel: 'SDXL 1.0',
+        model: { id: 5, type: 'Checkpoint' },
+        files: [{ id: 88, type: 'Model' }],
+      },
+    ] as never);
+  });
+  afterEach(() => {
+    restoreAirStub?.();
+    vi.unstubAllGlobals();
+  });
+
+  it('on replace', async () => {
+    mockDbWrite.modelFile.findUnique.mockResolvedValue({
+      id: 88,
+      visibility: ModelFileVisibility.Public,
+      metadata: {},
+      modelVersionId: 10,
+      replacedAt: null,
+    });
+
+    await markFileReplaced({ fileId: 88, recommendedResourceId: 1 });
+
+    expect(bustedAirs()).toEqual(versionAirs);
+  });
+
+  it('on restore', async () => {
+    mockDbWrite.modelFile.findUnique.mockResolvedValue({
+      id: 88,
+      url: 'https://storage.test/88',
+      name: 'model.safetensors',
+      type: 'Model',
+      sizeKB: 1024,
+      scannedAt: new Date('2026-12-01T00:00:00Z'),
+      replacedAt: new Date(),
+      dataPurged: false,
+      metadata: {},
+      modelVersionId: 10,
+      modelVersion: { model: { type: 'Checkpoint' } },
+    });
+
+    await restoreReplacedFile({ id: 88 });
+
+    expect(bustedAirs()).toEqual(versionAirs);
   });
 });

@@ -30,6 +30,14 @@ const mocks = vi.hoisted(() => ({
   /** Answer every post as made by an earlier attempt, at this time. */
   alreadyCreatedAt: null as Date | null,
   drafts: new Map<string, unknown>(),
+  features: { batchPostScheduling: true, postPlanner: false } as Record<string, boolean>,
+  folderCalls: [] as { collectionId: number; postIds?: number[] }[],
+  /** Refuse every folder add with this message. */
+  folderError: '',
+  /** Every post id the scheduleBatch fake has handed out, unique across calls. */
+  createdPostIds: [] as number[],
+  /** While set, a folder add waits on it, so a test can look at the screen mid-request. */
+  holdFolder: null as Promise<void> | null,
 }));
 
 vi.mock('idb-keyval', () => ({
@@ -57,7 +65,7 @@ vi.mock('~/components/ImageGeneration/GenerationForm/ResourceSelectCard', () => 
 
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({ batchPostScheduling: true, postPlanner: false }),
+  useFeatureFlags: () => mocks.features,
 }));
 vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof BrowsingLevelModule>()),
@@ -101,6 +109,23 @@ vi.mock('~/hooks/useMediaUpload', () => ({
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcModule>()),
   trpc: makeTrpcProxy({
+    'profileFolders.getAll': {
+      useQuery: () => ({
+        data: { rows: [{ id: null, name: '', folders: [{ id: 31, name: 'Neon set' }] }] },
+        isLoading: false,
+      }),
+    },
+    'collection.bulkSaveItems': {
+      useMutation: () => ({
+        isPending: false,
+        mutateAsync: async (input: { collectionId: number; postIds?: number[] }) => {
+          mocks.folderCalls.push(input);
+          if (mocks.holdFolder) await mocks.holdFolder;
+          if (mocks.folderError) throw new Error(mocks.folderError);
+          return {};
+        },
+      }),
+    },
     'post.validateBatchSchedule': {
       useQuery: () => ({ data: mocks.validateResult, isFetching: false, isLoading: false }),
     },
@@ -115,11 +140,15 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
             );
           const earlier = mocks.alreadyCreatedAt;
           return {
-            created: input.posts.map((post, index) => ({
-              postId: index + 1,
-              publishedAt: (earlier ?? post.publishedAt).toISOString(),
-              ...(earlier ? { alreadyCreated: true as const } : {}),
-            })),
+            created: input.posts.map((post) => {
+              const postId = 1000 + mocks.createdPostIds.length;
+              mocks.createdPostIds.push(postId);
+              return {
+                postId,
+                publishedAt: (earlier ?? post.publishedAt).toISOString(),
+                ...(earlier ? { alreadyCreated: true as const } : {}),
+              };
+            }),
           };
         },
       }),
@@ -167,6 +196,11 @@ describe('BatchComposer', () => {
     mocks.throwMessage = '';
     mocks.alreadyCreatedAt = null;
     mocks.drafts.clear();
+    mocks.features = { batchPostScheduling: true, postPlanner: false };
+    mocks.folderCalls = [];
+    mocks.folderError = '';
+    mocks.createdPostIds = [];
+    mocks.holdFolder = null;
   });
 
   test('a reload brings every uploaded image back from the draft', async () => {
@@ -432,6 +466,96 @@ describe('BatchComposer', () => {
       await expect.poll(() => thumbUrls()).toEqual(names([3, 1, 2, 4]));
       await schedule();
       expect(sentUrls()).toEqual(names([3, 1, 2, 4]));
+    });
+  });
+  test('with folders off there is no folder picker', async () => {
+    mocks.features = { ...mocks.features, profileRedesign: true, profileFolders: false };
+    await uploadPosts(2);
+    await expect.element(page.getByRole('switch', { name: 'Hide prompts' })).toBeInTheDocument();
+    expect(page.getByTestId('batch-folder-select').elements()).toHaveLength(0);
+  });
+
+  describe('with profile folders on', () => {
+    beforeEach(() => {
+      mocks.features = { ...mocks.features, profileRedesign: true, profileFolders: true };
+    });
+
+    async function pickFolder() {
+      await userEvent.click(page.getByTestId('batch-folder-select'));
+      await userEvent.click(page.getByRole('option', { name: 'Neon set' }));
+    }
+
+    async function scheduleIntoFolder() {
+      await uploadPosts(POST_COUNT);
+      await pickFolder();
+      await userEvent.click(page.getByTestId('batch-review-button'));
+      await expect.element(page.getByText(/Shared: folder Neon set/)).toBeInTheDocument();
+      const schedule = page.getByTestId('batch-schedule-button');
+      await expect.element(schedule).toBeEnabled();
+      await userEvent.click(schedule);
+      await expect.element(page.getByTestId('batch-success-summary')).toBeInTheDocument();
+    }
+
+    const sentIds = (calls: typeof mocks.folderCalls) =>
+      calls.flatMap((call) => call.postIds ?? []).sort((a, b) => a - b);
+
+    test('every created post goes into the picked folder', async () => {
+      await scheduleIntoFolder();
+      await expect.element(page.getByTestId('batch-folder-added')).toHaveTextContent('Neon set');
+      // One folder add per scheduled chunk, carrying that chunk's post ids.
+      expect(mocks.folderCalls).toHaveLength(mocks.scheduleCalls.length);
+      expect(mocks.folderCalls.map((call) => call.collectionId)).toEqual(
+        mocks.folderCalls.map(() => 31)
+      );
+      expect(mocks.createdPostIds).toHaveLength(POST_COUNT);
+      expect(sentIds(mocks.folderCalls)).toEqual(mocks.createdPostIds);
+    });
+
+    test('a refused folder add keeps the posts and the retry sends exactly the missed ones', async () => {
+      mocks.folderError = 'Folders are not available';
+      await scheduleIntoFolder();
+      const missed = page.getByTestId('batch-folder-missed');
+      await expect
+        .element(missed)
+        .toHaveTextContent(`${POST_COUNT} posts were scheduled but not added to Neon set`);
+      expect(mocks.createdPostIds).toHaveLength(POST_COUNT);
+
+      // Refused again: the warning stays throughout and nothing claims success, even mid-request.
+      let release = () => undefined as void;
+      mocks.holdFolder = new Promise<void>((resolve) => (release = resolve));
+      let before = mocks.folderCalls.length;
+      await userEvent.click(page.getByRole('button', { name: 'Add to folder again' }));
+      await expect.poll(() => mocks.folderCalls.length).toBeGreaterThan(before);
+      await expect.element(missed).toHaveTextContent(`${POST_COUNT} posts were scheduled`);
+      expect(page.getByTestId('batch-folder-added').elements()).toHaveLength(0);
+      mocks.holdFolder = null;
+      release();
+      await expect.element(page.getByRole('button', { name: 'Add to folder again' })).toBeEnabled();
+      await expect.element(missed).toHaveTextContent(`${POST_COUNT} posts were scheduled`);
+      expect(page.getByTestId('batch-folder-added').elements()).toHaveLength(0);
+
+      mocks.folderError = '';
+      before = mocks.folderCalls.length;
+      await userEvent.click(page.getByRole('button', { name: 'Add to folder again' }));
+      await expect.element(page.getByTestId('batch-folder-added')).toBeInTheDocument();
+      expect(page.getByTestId('batch-folder-missed').elements()).toHaveLength(0);
+      expect(sentIds(mocks.folderCalls.slice(before))).toEqual(mocks.createdPostIds);
+    });
+
+    test('a picked folder survives a reload through the draft', async () => {
+      const rendered = await uploadPosts(2);
+      await pickFolder();
+      await expect
+        .poll(() =>
+          [...mocks.drafts.values()].some(
+            (draft) => (draft as { folderId?: number | null }).folderId === 31
+          )
+        )
+        .toBe(true);
+      rendered.rerender(<div data-testid="between-reloads" />);
+      await expect.element(page.getByTestId('between-reloads')).toBeInTheDocument();
+      rendered.rerender(<BatchComposer />);
+      await expect.element(page.getByTestId('batch-folder-select')).toHaveValue('Neon set');
     });
   });
 });

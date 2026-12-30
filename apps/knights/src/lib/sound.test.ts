@@ -278,13 +278,12 @@ describe('judgmentSound', () => {
   it('gives each rating its own sound', () => {
     const vote = (answer: string) =>
       judgmentSound({ skip: false, answer, submitterName: 'answer' });
-    expect(['1', '2', '4', '8', '16', '32'].map(vote)).toEqual([
+    expect(['1', '2', '4', '8', '16'].map(vote)).toEqual([
       'press-pg',
       'press-pg13',
       'press-r',
       'press-x',
       'press-xxx',
-      'press-blocked',
     ]);
   });
 

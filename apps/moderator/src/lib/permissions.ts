@@ -175,6 +175,7 @@ export const PERMISSIONS = [
   { id: 'feedback.bug.promote', label: 'Promote feedback to a Known Issue' },
   { id: 'textScan.prompt.publish', label: 'Publish text-scan prompt versions (production)' },
   { id: 'textScan.modelRules.edit', label: 'Edit Model rules (production)' },
+  { id: 'textScan.thresholds.edit', label: 'Raise scan thresholds for song lyrics (production)' },
   { id: 'textScan.testSets.edit', label: 'Create and edit text-scan test sets and their cases' },
   // `/decisions`: reading the inbox is the page grant; recording a ruling is this. A ruling is
   // labelled data other systems will train and calibrate on, so who may produce it is its own call.
@@ -268,6 +269,9 @@ export const PERMISSIONS = [
   // The scan minor review list decides which scanned images go to a moderator for minor review, so
   // editing it is apart from the `/blocklists` page grant that opens every other list.
   { id: 'blocklists.scanMinorReview', label: 'Edit the Scan Minor Review Tag list' },
+  // Apart from the `/retool/article-lookup` page grant: the category decides which writer leaderboards,
+  // and so which badges, an article counts toward.
+  { id: 'article.category.override', label: 'Change the category the scan gave an article' },
 ] as const satisfies readonly { id: string; label: string }[];
 
 export type Permission = (typeof PERMISSIONS)[number];

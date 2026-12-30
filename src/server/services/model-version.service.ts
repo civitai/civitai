@@ -184,6 +184,7 @@ import {
   bustOrchestratorModelCache,
   getOrchestratorVersionAirs,
 } from '~/server/services/orchestrator/models';
+import { withVersionAirBust } from '~/server/services/orchestrator/version-air-bust';
 import { bustVersionScannedFileAirs } from '~/server/services/orchestrator/scanned-file-airs';
 import { addPostImage, bustCachesForPosts, createPost } from '~/server/services/post.service';
 import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
@@ -1312,6 +1313,13 @@ export const upsertModelVersion = async ({
           }
         : undefined;
 
+    // The base model (ecosystem) and model id are in the AIR, so a bust after the write would derive
+    // only the new AIRs.
+    const airChanged =
+      (data.baseModel !== undefined && data.baseModel !== existingVersion.baseModel) ||
+      (data.modelId !== undefined && data.modelId !== existingVersion.model.id);
+    const airsBeforeChange = airChanged ? await getOrchestratorVersionAirs([id]) : [];
+
     const version = await dbWrite.$transaction(
       async (tx) => {
         // The name and trained words were scanned as a diff against `storedText`. Lock the row and
@@ -1451,6 +1459,10 @@ export const upsertModelVersion = async ({
     if (!isModerator && comTextChanged) {
       await queueComFaceRecheck(version.modelId);
       await queueComFaceRestore(version.modelId);
+    }
+    if (airChanged) {
+      await bustOrchestratorAirs(airsBeforeChange);
+      await bustOrchestratorModelCache(version.id);
     }
 
     const paidAccessBefore = tracker ? await readPaidAccessAuditState(version.id) : null;
@@ -1777,84 +1789,86 @@ export const deleteVersionById = async ({
   // nukes ModelFileHash rows, so they must be read before the delete.
   let modelFileHashes: string[] = [];
 
-  const version = await dbWrite.$transaction(async (tx) => {
-    // Locked, so a run can't enter a locked status between this check and the delete.
-    const [run] = await tx.$queryRaw<{ trainingStatus: TrainingStatus | null; flags: number }[]>`
+  const version = await withVersionAirBust([id], () =>
+    dbWrite.$transaction(async (tx) => {
+      // Locked, so a run can't enter a locked status between this check and the delete.
+      const [run] = await tx.$queryRaw<{ trainingStatus: TrainingStatus | null; flags: number }[]>`
       SELECT "trainingStatus", flags FROM "ModelVersion" WHERE id = ${id} FOR UPDATE
     `;
-    // The lock stops the owner pulling the weights; it never blocks a moderator's removal.
-    if (run && !isModerator && isWeightsLocked(run.flags))
-      throw throwBadRequestError(
-        "This version's weights are locked, so it can't be deleted until a moderator unlocks them."
-      );
-    if (
-      !isModerator &&
-      run?.trainingStatus &&
-      versionRemovalLockedTrainingStatuses.includes(run.trainingStatus)
-    )
-      throw throwBadRequestError(
-        "This version's training run is in progress, under review or denied, so it can't be deleted."
-      );
-
-    // Snapshot URLs + hashes inside the tx — must read before the cascade nukes
-    // the ModelFile / ModelFileHash rows.
-    const files = await tx.modelFile.findMany({
-      where: { modelVersionId: id },
-      select: { url: true, hashes: { select: { hash: true } } },
-    });
-    modelFileUrls = files.map((f) => f.url);
-    modelFileHashes = files.flatMap((f) => f.hashes.map((h) => h.hash));
-
-    const data = await tx.modelVersion.findFirstOrThrow({
-      where: { id },
-      select: {
-        id: true,
-        modelId: true,
-        status: true,
-        meta: true,
-      },
-    });
-
-    const meta = data.meta as ModelVersionMeta;
-    if (meta?.hadEarlyAccessPurchase) {
-      if (!isModerator) {
+      // The lock stops the owner pulling the weights; it never blocks a moderator's removal.
+      if (run && !isModerator && isWeightsLocked(run.flags))
         throw throwBadRequestError(
-          'Cannot delete a model version that has had early access purchases.'
+          "This version's weights are locked, so it can't be deleted until a moderator unlocks them."
         );
-      }
-      // Moderators may only delete once the early access period is over —
-      // deleting mid-period would strip buyers of paid access with no refund. Read the gate row
-      // fresh from the tx (primary), not the cache/replica: this guard protects buyers' money, so
-      // it must not act on a lagged endsAt. Timed gate only; permanent (endsAt null) never blocked.
-      const paidAccess = await tx.paidAccess.findUnique({
-        where: { entityType_entityId: { entityType: 'ModelVersion', entityId: id } },
+      if (
+        !isModerator &&
+        run?.trainingStatus &&
+        versionRemovalLockedTrainingStatuses.includes(run.trainingStatus)
+      )
+        throw throwBadRequestError(
+          "This version's training run is in progress, under review or denied, so it can't be deleted."
+        );
+
+      // Snapshot URLs + hashes inside the tx — must read before the cascade nukes
+      // the ModelFile / ModelFileHash rows.
+      const files = await tx.modelFile.findMany({
+        where: { modelVersionId: id },
+        select: { url: true, hashes: { select: { hash: true } } },
       });
-      if (paidAccess && isTimedGateActive(paidAccess)) {
-        throw throwBadRequestError(
-          'Cannot delete a model version while its early access period is still active.'
-        );
+      modelFileUrls = files.map((f) => f.url);
+      modelFileHashes = files.flatMap((f) => f.hashes.map((h) => h.hash));
+
+      const data = await tx.modelVersion.findFirstOrThrow({
+        where: { id },
+        select: {
+          id: true,
+          modelId: true,
+          status: true,
+          meta: true,
+        },
+      });
+
+      const meta = data.meta as ModelVersionMeta;
+      if (meta?.hadEarlyAccessPurchase) {
+        if (!isModerator) {
+          throw throwBadRequestError(
+            'Cannot delete a model version that has had early access purchases.'
+          );
+        }
+        // Moderators may only delete once the early access period is over —
+        // deleting mid-period would strip buyers of paid access with no refund. Read the gate row
+        // fresh from the tx (primary), not the cache/replica: this guard protects buyers' money, so
+        // it must not act on a lagged endsAt. Timed gate only; permanent (endsAt null) never blocked.
+        const paidAccess = await tx.paidAccess.findUnique({
+          where: { entityType_entityId: { entityType: 'ModelVersion', entityId: id } },
+        });
+        if (paidAccess && isTimedGateActive(paidAccess)) {
+          throw throwBadRequestError(
+            'Cannot delete a model version while its early access period is still active.'
+          );
+        }
       }
-    }
 
-    // EntityAccess and PaidAccess are polymorphic (no FK), so the version cascade won't remove
-    // purchased-access / gate rows — clean them up here or they orphan. (A permanent gate passes
-    // the delete guard above, so its PaidAccess row would otherwise survive and inflate the owner's
-    // permanent-cap count.)
-    await tx.entityAccess.deleteMany({
-      where: { accessToId: id, accessToType: 'ModelVersion' },
-    });
-    await tx.paidAccess.deleteMany({
-      where: { entityType: 'ModelVersion', entityId: id },
-    });
+      // EntityAccess and PaidAccess are polymorphic (no FK), so the version cascade won't remove
+      // purchased-access / gate rows — clean them up here or they orphan. (A permanent gate passes
+      // the delete guard above, so its PaidAccess row would otherwise survive and inflate the owner's
+      // permanent-cap count.)
+      await tx.entityAccess.deleteMany({
+        where: { accessToId: id, accessToType: 'ModelVersion' },
+      });
+      await tx.paidAccess.deleteMany({
+        where: { entityType: 'ModelVersion', entityId: id },
+      });
 
-    // The caller returns the whole row, so it is read here, under the lock taken above.
-    const deleted = await tx.modelVersion.findUniqueOrThrow({ where: { id } });
-    const removed = await tx.$executeRaw`DELETE FROM "ModelVersion" WHERE id = ${id}`;
-    if (!removed) throw throwNotFoundError(`No model version with id ${id}`);
-    await updateModelLastVersionAt({ id: deleted.modelId, tx });
+      // The caller returns the whole row, so it is read here, under the lock taken above.
+      const deleted = await tx.modelVersion.findUniqueOrThrow({ where: { id } });
+      const removed = await tx.$executeRaw`DELETE FROM "ModelVersion" WHERE id = ${id}`;
+      if (!removed) throw throwNotFoundError(`No model version with id ${id}`);
+      await updateModelLastVersionAt({ id: deleted.modelId, tx });
 
-    return deleted;
-  });
+      return deleted;
+    })
+  );
 
   // Post-commit: deleteBidsForModelVersion issues external Buzz refunds
   // (buzzApiFetch + retries) and notifications. It runs on its own connection
@@ -4308,9 +4322,9 @@ export const mergeVersions = async ({
   // A showcase failure never fails the merge.
   const { repointVersionShowcases } = await import('~/server/services/version-showcase.service');
   await repointVersionShowcases(targetVersionId, sourceVersionIds);
-  // Then the AIRs read before the write, and the file-pinned AIRs, which version busts never reach: a
-  // pinned AIR names its version, so a moved file is cached under its source's AIR, and the target's
-  // coverage now counts the moved files.
+  // Then the AIRs read before the write, and the file-pinned AIRs of files version busts miss (non-weight,
+  // or moved off the version): a pinned AIR names its version, so a moved file is cached under its
+  // source's AIR, and the target's coverage now counts the moved files.
   const versionAir = (id: number) => ({
     modelId,
     baseModel: baseModelByVersion.get(id) ?? '',

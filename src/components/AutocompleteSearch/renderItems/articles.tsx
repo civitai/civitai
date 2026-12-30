@@ -16,6 +16,7 @@ import { ActionIconBadge, ViewMoreItem } from '~/components/AutocompleteSearch/r
 import type { SearchIndexDataMap } from '~/components/Search/search.utils2';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
+import { shownArticleCategory } from '~/shared/utils/article-category';
 import styles from './common.module.scss';
 
 export const ArticlesSearchItem = forwardRef<
@@ -24,7 +25,9 @@ export const ArticlesSearchItem = forwardRef<
 >(({ value, hit, ...props }, ref) => {
   if (!hit) return <ViewMoreItem ref={ref} value={value} {...props} />;
 
-  const { coverImage, user, tags, stats, title } = hit;
+  const { coverImage, user, stats, title } = hit;
+  const category = shownArticleCategory(hit);
+  const tags = (hit.tags ?? []).filter((tag) => !tag.isCategory);
   const { commentCount, viewCount, favoriteCount, ...reactionStats } = stats || {
     commentCount: 0,
     viewCount: 0,
@@ -82,7 +85,7 @@ export const ArticlesSearchItem = forwardRef<
               NSFW
             </Badge>
           )}
-          {tags?.map((tag) => (
+          {[...(category ? [category] : []), ...tags].map((tag) => (
             <Badge key={tag.id} size="xs">
               {tag.name}
             </Badge>

@@ -346,6 +346,23 @@ describe('enqueueKnightsItems', () => {
     expect(outcome.outcome).toBe('duplicate');
   });
 
+  it('keeps an image players reported from being asked again', async () => {
+    await enqueueKnightsItems(
+      db,
+      { source: 'a', questionKey: Q, items: [{ imageId: 1, priority: 1 }] },
+      NOW
+    );
+    await pg.query(`UPDATE "KnightsQueueItem" SET "status" = 'Reported'`);
+
+    const [outcome] = await enqueueKnightsItems(
+      db,
+      { source: 'a', questionKey: Q, items: [{ imageId: 1, priority: 1 }] },
+      NOW
+    );
+
+    expect(outcome.outcome).toBe('duplicate');
+  });
+
   it('refuses an image with no post, a gone post, or a post that is a draft or not live yet when the caller requires a published post, and queues live ones', async () => {
     // NOW is 2026-12-11 10:00 UTC.
     await pg.exec(`

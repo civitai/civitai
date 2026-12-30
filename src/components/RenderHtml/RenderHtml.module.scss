@@ -1,4 +1,7 @@
+@use '../RichTextEditor/article-blocks' as blocks;
+
 .htmlRenderer {
+  @include blocks.bullet-levels;
 
   // Remove margin from the first child (prevents large gap when content starts with a header)
   & > div > :first-child {

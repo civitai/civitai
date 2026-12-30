@@ -62,12 +62,13 @@ async function article(
     availability = 'Public',
     nsfwLevel = 1,
     contentScannedAt = null as string | null,
+    systemCategoryId = null as number | null,
   } = {}
 ) {
   await db.query(
     `INSERT INTO "Article" (id, "userId", title, status, "publishedAt", "tosViolation", ingestion,
-       unlisted, availability, "nsfwLevel", "contentScannedAt")
-     VALUES ($1, $2, $3, $4, $5::timestamp, $6, $7, $8, $9, $10, $11::timestamp)`,
+       unlisted, availability, "nsfwLevel", "contentScannedAt", "systemCategoryId")
+     VALUES ($1, $2, $3, $4, $5::timestamp, $6, $7, $8, $9, $10, $11::timestamp, $12)`,
     [
       id,
       userId,
@@ -80,6 +81,7 @@ async function article(
       availability,
       nsfwLevel,
       contentScannedAt,
+      systemCategoryId,
     ]
   );
   if (category) {
@@ -118,7 +120,8 @@ beforeAll(async () => {
       unlisted BOOLEAN NOT NULL DEFAULT false,
       availability TEXT NOT NULL DEFAULT 'Public',
       "nsfwLevel" INT NOT NULL DEFAULT 1,
-      "contentScannedAt" TIMESTAMP(3)
+      "contentScannedAt" TIMESTAMP(3),
+      "systemCategoryId" INT
     );
     CREATE TABLE "Tag" (id INT PRIMARY KEY, name TEXT NOT NULL);
     CREATE TABLE "TagsOnTags" ("fromTagId" INT NOT NULL, "toTagId" INT NOT NULL);
@@ -324,6 +327,14 @@ describe('articles with no category — notified anyway (Justin, 2026-10-16)', (
     const rows = await run();
     expect(recipientsOf(rows, 11)).toEqual([F1, F2]);
     expect(rows[0].details.articleCategory).toBeNull();
+  });
+
+  it('names the assigned category over the one the author picked', async () => {
+    await article(11, '2026-10-16 10:00:10', { category: 'announcement', systemCategoryId: 3 });
+
+    const rows = await run();
+    expect(recipientsOf(rows, 11)).toEqual([F1, F2]);
+    expect(rows[0].details.articleCategory).toBe('guide');
   });
 
   it('an article with two categories is announced once per follower', async () => {

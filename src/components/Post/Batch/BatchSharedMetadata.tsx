@@ -1,6 +1,15 @@
-import { Badge, Button, Checkbox, CloseButton, Switch, Text } from '@mantine/core';
+import {
+  Badge,
+  Button,
+  Checkbox,
+  CloseButton,
+  Select,
+  Switch,
+  Text,
+  TextInput,
+} from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
-import { IconLock, IconPlus } from '@tabler/icons-react';
+import { IconFolder, IconLock, IconPlus } from '@tabler/icons-react';
 import { useEffect, useMemo, useState } from 'react';
 import { AlwaysOpenCombobox } from '~/components/Combobox/AlwaysOpenComboBox';
 import type { ComboboxOption } from '~/components/Combobox/combobox.types';
@@ -11,6 +20,11 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useQueryTools } from '~/components/Tool/tools.utils';
 import { MAX_MANUAL_RESOURCES_PER_IMAGE, POST_TAG_LIMIT } from '~/server/common/constants';
+import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
+import {
+  useCreateProfileFolder,
+  useOwnProfileFolders,
+} from '~/components/Profile/Folders/useProfileFolders';
 import type { GenerationResource } from '~/shared/types/generation.types';
 import { getDisplayName } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
@@ -198,6 +212,7 @@ export function BatchSharedMetadata({
           data-testid="batch-hide-prompts"
         />
       </Field>
+      <FolderField disabled={disabled} />
       <TitleTemplateInput
         value={shared.titleTemplate}
         onChange={(titleTemplate) => updateShared({ titleTemplate })}
@@ -205,6 +220,101 @@ export function BatchSharedMetadata({
         disabled={disabled}
       />
     </fieldset>
+  );
+}
+
+function FolderField({ disabled }: { disabled?: boolean }) {
+  const [folderId, setFolderId] = useBatchComposerStore((state) => [
+    state.folderId,
+    state.setFolderId,
+  ]);
+  const batchFolders = useOwnProfileFolders();
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState('');
+  const create = useCreateProfileFolder({
+    onCreated: (folder) => {
+      setFolderId(folder.id);
+      setCreating(false);
+      setNewName('');
+    },
+  });
+  // A folder deleted since it was picked (say, in a saved draft) is cleared, not kept invisibly.
+  // A just-created one is not stale: the mutation stays pending until the list has refetched.
+  const stale =
+    !create.isPending &&
+    !!batchFolders &&
+    !batchFolders.loading &&
+    !batchFolders.failed &&
+    folderId !== null &&
+    !batchFolders.folders.some((folder) => folder.id === folderId);
+  useEffect(() => {
+    if (stale) setFolderId(null);
+  }, [stale, setFolderId]);
+  if (!batchFolders) return null;
+  const { folders, loading } = batchFolders;
+
+  return (
+    <Field label="Folder">
+      {creating ? (
+        <form
+          className="flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (newName.trim()) create.mutate({ name: newName.trim() });
+          }}
+        >
+          <TextInput
+            className="flex-1"
+            size="xs"
+            placeholder="New folder name"
+            maxLength={profileFolderLimits.name}
+            value={newName}
+            onChange={(event) => setNewName(event.currentTarget.value)}
+            disabled={disabled}
+            autoFocus
+          />
+          <Button
+            type="submit"
+            size="xs"
+            loading={create.isPending}
+            disabled={disabled || !newName.trim()}
+          >
+            Create
+          </Button>
+          <Button size="xs" variant="default" onClick={() => setCreating(false)}>
+            Cancel
+          </Button>
+        </form>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            size="xs"
+            className="min-w-[200px] flex-1 sm:max-w-[300px]"
+            placeholder={loading ? 'Loading…' : folders.length ? 'No folder' : 'No folders yet'}
+            leftSection={<IconFolder size={14} />}
+            data={folders.map((folder) => ({ value: String(folder.id), label: folder.name }))}
+            value={folderId && folders.some((f) => f.id === folderId) ? String(folderId) : null}
+            onChange={(value) => setFolderId(value ? Number(value) : null)}
+            clearable
+            searchable={folders.length > 6}
+            disabled={disabled || !folders.length}
+            data-testid="batch-folder-select"
+          />
+          <Button
+            size="compact-sm"
+            variant="default"
+            leftSection={<IconPlus size={14} />}
+            onClick={() => setCreating(true)}
+            disabled={disabled}
+          >
+            New folder
+          </Button>
+        </div>
+      )}
+      <Text size="xs" c="dimmed" mt={4}>
+        Every post goes into this profile folder. Visitors see each one there once it goes live.
+      </Text>
+    </Field>
   );
 }
 

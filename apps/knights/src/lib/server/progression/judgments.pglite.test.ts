@@ -11,6 +11,7 @@ import {
   type QueueDeps,
 } from '../queue/queue.service';
 import { PROGRESSION } from './config';
+import { recordRatingReport } from '../yesno/rating-report';
 import { JUDGMENT_FILTERS, listJudgments, type JudgmentFilter } from './judgments';
 
 const NOW = new Date('2026-12-15T12:00:00Z');
@@ -39,7 +40,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await pg.exec(
-    `TRUNCATE "KnightsVote","KnightsInquisitorVote","KnightsInquisitorReview","KnightsQueueItem","NewOrderPlayer","NewOrderSmite","Image","Post","KnightsApprenticeAnswer","KnightsYesNoReference","KnightsReferenceImage" RESTART IDENTITY`
+    `TRUNCATE "KnightsVote","KnightsInquisitorVote","KnightsInquisitorReview","KnightsQueueItem","NewOrderPlayer","NewOrderSmite","Image","Post","KnightsApprenticeAnswer","KnightsYesNoReference","KnightsReferenceImage","KnightsQuestionReport" RESTART IDENTITY`
   );
   await pg.exec(
     `INSERT INTO "NewOrderPlayer" ("userId","rankType","startAt") VALUES (1,'Knight','2026-01-01'),(2,'Knight','2026-01-01')`
@@ -149,6 +150,83 @@ describe('listJudgments', () => {
         expect(ids).not.toContain(pendingBefore);
         expect(ids).not.toContain(settledBefore);
       }
+    });
+  });
+
+  describe('reports', () => {
+    const at = new Date('2026-12-15T11:00:00Z');
+    const report = (ref: { kind: 'queue' | 'hidden'; id: number }) =>
+      recordRatingReport(
+        db,
+        { playerId: 1, ref, reason: 'DepictsRealPerson', now: at },
+        { dailyCap: 20, threshold: 2 }
+      );
+    const reportItem = async (imageId: number) => {
+      await seedImage(pg, imageId);
+      const id = await enqueueItem(
+        db,
+        { questionKey: 'knights.image.nsfwLevel', imageId, source: 'test' },
+        NOW
+      );
+      await report({ kind: 'queue', id });
+      return id;
+    };
+    const reportCheck = async (imageId: number) => {
+      await seedImage(pg, imageId);
+      const { rows } = await pg.query<{ id: number }>(
+        `INSERT INTO "KnightsReferenceImage" ("imageId","pool","answer","source") VALUES ($1,'hiddenCheck','4','agreement') RETURNING id`,
+        [imageId]
+      );
+      await report({ kind: 'hidden', id: rows[0].id });
+    };
+
+    it('shows a reported skill check exactly as a report nobody else made, under every filter', async () => {
+      await reportItem(70);
+      await reportCheck(71);
+
+      for (const filter of JUDGMENT_FILTERS) {
+        const { judgments } = await listJudgments(db, 1, { page: 1, filter });
+        const shown = filter === 'all' || filter === 'reported';
+        expect(judgments.map((j) => j.imageId).sort()).toEqual(shown ? [70, 71] : []);
+        const [one, other] = judgments.map(({ itemId, imageId, imageKey, ...rest }) => ({
+          ...rest,
+          hasImage: !!imageKey,
+        }));
+        expect(one).toEqual(other);
+      }
+      expect((await listJudgments(db, 1, { page: 1 })).judgments[0]).toMatchObject({
+        status: 'reported',
+        report: true,
+        answerLabel: 'Depicts Real Person',
+        xp: 0,
+        gold: 0,
+      });
+      expect((await listJudgments(db, 2, { page: 1 })).judgments).toEqual([]);
+    });
+
+    it('follows a report to the moderators and to their ruling', async () => {
+      const id = await reportItem(70);
+      const read = async () => (await listJudgments(db, 1, { page: 1 })).judgments[0];
+      await pg.exec(
+        `UPDATE "KnightsQueueItem" SET status = 'Reported', meta = '{"reportPausedAt":"x"}'`
+      );
+      expect((await read()).status).toBe('reported');
+      await pg.exec(`UPDATE "KnightsQueueItem" SET meta = '{"reportPullId":1}'`);
+      expect((await read()).status).toBe('under-review');
+
+      const settle = (verdict: string) =>
+        pg.query(`UPDATE "KnightsVote" SET verdict = $1, "settledAt" = now() WHERE "itemId" = $2`, [
+          verdict,
+          id,
+        ]);
+      await settle('correct');
+      expect((await read()).status).toBe('correct');
+      // Rated later: the rating is not the answer to the report.
+      await pg.exec(`UPDATE "KnightsQueueItem" SET status = 'Resolved', "resolvedValue" = '4'`);
+      await settle('failed');
+      expect(await read()).toMatchObject({ status: 'wrong', verdictLabel: null });
+      await settle('inconclusive');
+      expect((await read()).status).toBe('reported');
     });
   });
 
