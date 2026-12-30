@@ -8,6 +8,7 @@ it('tells the page owner about held, unanswered model slot requests, and honours
     lastSent: '2026-01-01',
     lastSentDate: new Date('2026-01-01'),
     clickhouse: undefined,
+    excludedUserIds: undefined,
   })) as string;
   expect(query).toContain(`p.surface = 'modelPromotion'`);
   expect(query).toContain(`p.status = 'pending'`);
@@ -19,6 +20,7 @@ it('tells the page owner about held, unanswered model slot requests, and honours
 
 it('opens the promotions review tab', () => {
   const message = placementNotifications[TYPE].prepareMessage({
+    type: TYPE,
     details: { placerUsername: 'buyer', modelName: 'Host model', amount: 700 },
   });
   expect(message!.message).toBe(
