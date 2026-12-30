@@ -1,6 +1,7 @@
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import {
+  countMissingAccessRows,
   reconcileCdnAccess,
   retractHardDeletes,
   retryTakedownPersists,
@@ -52,5 +53,23 @@ async function syncAndRetract() {
 
 export const cdnAccessReconcile = createJob('cdn-access-reconcile', '40 4 * * *', async () => {
   if (!(await isFlipt(FLIPT_FEATURE_FLAGS.CDN_ACCESS_SYNC))) return { reason: 'flag-off' };
-  return reconcileCdnAccess();
+  const totals = await reconcileCdnAccess();
+  // Count only, and never at the cost of the pass above.
+  const missing = await countMissingAccessRows().catch((error: unknown) => {
+    logToAxiom({
+      type: 'error',
+      name: 'cdn-access-missing-rows-failed',
+      message: 'the count of blocked images without an access row failed',
+      error: safeError(error),
+    });
+    return 'failed' as const;
+  });
+  if (missing !== 'failed')
+    logToAxiom({
+      type: 'info',
+      name: 'cdn-access-missing-rows',
+      message: 'blocked images without an access row',
+      payload: missing,
+    });
+  return { ...totals, missing };
 });

@@ -2,11 +2,11 @@ import { POST_PENDING_DELETE_REASON } from '@civitai/db-queries/content-deletion
 import { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { env } from '~/env/server';
-import { isHardBlockedImage } from '~/shared/utils/image-blocked';
+import { isHardBlockedImage, OWNER_MEDIA_EXEMPT_BLOCKS } from '~/shared/utils/image-blocked';
 import type { UnpublishReason } from '~/server/common/moderation-helpers';
 import { MODERATOR_TAKEDOWN_ACTIVITIES } from '~/server/common/moderator-takedown-activities';
 import { scanKeepsRowSql } from '~/server/common/image-visibility';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { uniq } from 'lodash-es';
 import {
@@ -96,6 +96,7 @@ export type ImageAccessFacts = {
   held: boolean;
   /** `scanKeepsRowSql` holds for the row. */
   keptRow: boolean;
+  ownerBanned: boolean;
   post: PostAccessFacts | null;
 };
 
@@ -144,6 +145,9 @@ export function desiredImageAccess(image: ImageAccessFacts): CdnAccess {
       !!image.lastTakedownActivityAt &&
       image.lastTakedownActivityAt.getTime() >= image.blockedAt.getTime();
     access = human ? 'retract' : 'deny';
+  } else if (image.ingestion === 'Blocked' && image.ownerBanned) {
+    // A block its owner could lift themselves: a banned owner no longer can.
+    access = 'deny';
   } else if (image.ingestion !== 'Scanned' && image.keptRow) {
     access = 'deny';
   }
@@ -417,6 +421,7 @@ type FactsRow = {
   userId: number;
   csamReview: boolean;
   keptRow: boolean;
+  ownerBanned: boolean;
   postId: number | null;
   postOwnerId: number | null;
   postUnpublished: boolean | null;
@@ -535,6 +540,51 @@ export async function recordShopTakedownArtwork(shopItemId: number): Promise<Sho
 }
 
 /** Every image row and takedown on these urls, with what `desiredUrlAccess` needs. Reads the primary. */
+const ownerBannedSql = Prisma.sql`EXISTS (
+  SELECT 1 FROM "User" ob WHERE ob.id = i."userId" AND ob."bannedAt" IS NOT NULL
+)`;
+const ownerExemptBlockSql = Prisma.sql`i."blockedFor" = ANY(${[
+  ...OWNER_MEDIA_EXEMPT_BLOCKS,
+]}::text[])`;
+
+/**
+ * Queues the images whose access follows the owner's ban (`desiredImageAccess`) for the sync. Call it
+ * after `bannedAt` is committed, for a ban and an unban alike.
+ */
+export async function queueOwnerBanAccess(userId: number) {
+  await dbWrite.$executeRaw`
+    SELECT queue_cdn_access_sync(i.id, 'Image', NULL) FROM "Image" i
+    WHERE i."userId" = ${userId} AND i.ingestion = 'Blocked'::"ImageIngestionStatus"
+      AND ${ownerExemptBlockSql}
+  `;
+}
+
+/**
+ * Counts the blocked images that ask for a deny and have neither an "ImageCdnAccess" row nor a queued
+ * sync. Changes nothing. A deny set on the image server directly has no row here, so it counts too.
+ */
+export async function countMissingAccessRows() {
+  const [row] = await dbRead.$queryRaw<{ blocked: number; ownerBanned: number; owners: number }[]>`
+    SELECT
+      count(*) FILTER (WHERE NOT m.exempt)::int AS "blocked",
+      count(*) FILTER (WHERE m.exempt)::int AS "ownerBanned",
+      count(DISTINCT m."userId")::int AS "owners"
+    FROM (
+      SELECT i."userId", COALESCE(${ownerExemptBlockSql}, false) AS exempt
+      FROM "Image" i
+      WHERE i.ingestion = 'Blocked'::"ImageIngestionStatus"
+        AND (${ownerExemptBlockSql} IS NOT TRUE OR ${ownerBannedSql})
+        AND NOT EXISTS (SELECT 1 FROM "ImageCdnAccess" a WHERE a.url = i.url)
+        AND NOT EXISTS (
+          SELECT 1 FROM "JobQueue" q
+          WHERE q.type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
+            AND q."entityType" = ${EntityType.Image}::"EntityType" AND q."entityId" = i.id
+        )
+    ) m
+  `;
+  return row;
+}
+
 async function loadFacts(urls: string[]) {
   const byUrl = new Map<string, UrlAccessFacts>();
   if (!urls.length) return byUrl;
@@ -544,6 +594,7 @@ async function loadFacts(urls: string[]) {
         i.id, i.url, i."userId", i.ingestion::text AS ingestion, i."blockedFor",
         i."needsReview" IS NOT DISTINCT FROM 'csam' AS "csamReview",
         ${scanKeepsRowSql('i')} AS "keptRow",
+        ${ownerBannedSql} AS "ownerBanned",
         q."createdAt" AS "blockedAt",
         ma."lastActedAt" AS "lastTakedownActivityAt",
         p.id AS "postId",
@@ -608,6 +659,7 @@ async function loadFacts(urls: string[]) {
       blockedAt: row.blockedAt,
       lastTakedownActivityAt: row.lastTakedownActivityAt,
       keptRow: row.keptRow,
+      ownerBanned: row.ownerBanned,
       held:
         row.csamReview ||
         holds.held(row.userId) ||

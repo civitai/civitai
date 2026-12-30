@@ -9,6 +9,7 @@ const row = (over: Partial<ImageAccessFacts>): ImageAccessFacts => ({
   lastTakedownActivityAt: null,
   held: false,
   keptRow: false,
+  ownerBanned: false,
   post: null,
   ...over,
 });

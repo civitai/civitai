@@ -172,7 +172,10 @@ const { retryRetractedEdgePurges } = await import('~/server/services/retracted-e
 const { persistDeletedTakedowns, PERSIST_RETRY_MAX_ATTEMPTS } = await import(
   '~/server/services/cdn-access.service'
 );
-const { cdnAccessSync } = await import('~/server/jobs/cdn-access-sync');
+const { cdnAccessSync, cdnAccessReconcile } = await import('~/server/jobs/cdn-access-sync');
+const { queueOwnerBanAccess, countMissingAccessRows } = await import(
+  '~/server/services/cdn-access.service'
+);
 const { getImageEdgePurgeUrls } = await import('~/server/services/image-edge-purge');
 const { EVIDENCE_VERIFIED_KEY, CSAM_HOLD_POST_UNPUBLISH_REASON } = await import(
   '~/server/services/cdn-access.service'
@@ -4615,5 +4618,100 @@ describe('edge purge retry', () => {
     }
     expect(purged).toEqual([['/a']]);
     expect(await queued()).toEqual([]);
+  });
+});
+
+describe('a block the owner could lift, on a banned account', () => {
+  const awaitingVerification = async (id: number, over?: Parameters<typeof image>[1]) => {
+    await image(id, over);
+    await sql`UPDATE "Image" SET ingestion = 'Blocked', "blockedFor" = 'AiNotVerified' WHERE id = ${id}`;
+  };
+  const setBanned = async (banned: boolean, userId = OWNER) => {
+    await sql`INSERT INTO "User" (id, "bannedAt") VALUES (${userId}, ${banned ? new Date() : null})
+              ON CONFLICT (id) DO UPDATE SET "bannedAt" = EXCLUDED."bannedAt"`;
+    await queueOwnerBanAccess(userId);
+  };
+  beforeEach(async () => {
+    await sql`DELETE FROM "User"`;
+    dbMock.dbRead.$queryRaw.mockImplementation(
+      (async (strings: TemplateStringsArray, ...values: unknown[]) =>
+        (await sql(strings, ...values)).rows) as never
+    );
+  });
+  afterEach(async () => {
+    await sql`DELETE FROM "User"`;
+  });
+
+  it('is denied by the ban, never retracted, and served again after an unban', async () => {
+    await awaitingVerification(1);
+    await syncCdnAccess();
+    expect(callsFor(u(1))).toEqual([]);
+
+    await setBanned(true);
+    await syncCdnAccess();
+    expect(callsFor(u(1))).toEqual(['deny']);
+
+    await setBanned(false);
+    await syncCdnAccess();
+    expect(callsFor(u(1))).toEqual(['deny', 'allow']);
+  });
+
+  it('is denied when the block lands after the ban', async () => {
+    await setBanned(true);
+    await awaitingVerification(1);
+    await syncCdnAccess();
+    expect(callsFor(u(1))).toEqual(['deny']);
+  });
+
+  it('leaves the image rows and other owners alone', async () => {
+    await awaitingVerification(1);
+    await awaitingVerification(2, { userId: OTHER_OWNER });
+    await image(3);
+    await syncCdnAccess();
+    await setBanned(true);
+    await syncCdnAccess();
+    expect(callsFor(u(2))).toEqual([]);
+    expect(callsFor(u(3))).toEqual([]);
+    expect(
+      (await sql`SELECT ingestion::text, "blockedFor" FROM "Image" WHERE id = 1`).rows
+    ).toEqual([{ ingestion: 'Blocked', blockedFor: 'AiNotVerified' }]);
+    expect(
+      (await sql`SELECT 1 FROM "JobQueue" WHERE type = 'BlockedImageDelete' AND "entityId" = 1`)
+        .rows
+    ).toEqual([]);
+  });
+
+  it('counts the blocked images with no access row, and the daily job changes nothing for them', async () => {
+    await image(1);
+    await scannerBlock(1);
+    await awaitingVerification(2);
+    await awaitingVerification(3, { userId: OTHER_OWNER });
+    await image(4);
+    await scannerBlock(4);
+    await sql`INSERT INTO "User" (id, "bannedAt") VALUES (${OWNER}, now())`;
+    // Still queued: the sync will get to them.
+    expect(await countMissingAccessRows()).toEqual({ blocked: 0, ownerBanned: 0, owners: 0 });
+
+    await sql`DELETE FROM "JobQueue" WHERE type = 'CdnAccessSync'`;
+    await sql`INSERT INTO "ImageCdnAccess" (url, state, "deniedAt") VALUES (${u(
+      4
+    )}, 'Denied', now())`;
+    expect(await countMissingAccessRows()).toEqual({ blocked: 1, ownerBanned: 1, owners: 1 });
+
+    expect(await cdnAccessReconcile.run({}).result).toMatchObject({
+      missing: { blocked: 1, ownerBanned: 1, owners: 1 },
+    });
+    expect(calls).toEqual([]);
+    expect(await countMissingAccessRows()).toEqual({ blocked: 1, ownerBanned: 1, owners: 1 });
+    expect(logsOf('info', 'cdn-access-missing-rows')).toHaveLength(1);
+  });
+
+  it('a failed count does not fail the daily job', async () => {
+    dbMock.dbRead.$queryRaw.mockRejectedValue(new Error('replica down') as never);
+    expect(await cdnAccessReconcile.run({}).result).toMatchObject({
+      missing: 'failed',
+      checked: 0,
+    });
+    expect(errorLogs('cdn-access-missing-rows-failed')).toHaveLength(1);
   });
 });

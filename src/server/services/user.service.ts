@@ -3334,6 +3334,16 @@ export const toggleBan = async ({
     return tx.user.findUniqueOrThrow({ where: { id }, omit: { subscriptionId: true } });
   });
   if (!onlyBan) userUpdateCounter?.inc({ location: 'user.service:updateUserById:toggleBan' });
+  await import('~/server/services/cdn-access.service')
+    .then(({ queueOwnerBanAccess }) => queueOwnerBanAccess(id))
+    .catch((error: Error) =>
+      logToAxiom({
+        type: 'error',
+        name: 'toggle-ban-queue-cdn-access',
+        userId: id,
+        message: error.message,
+      })
+    );
   void syncOwnerEventHats(id);
   void syncEventRosterMember(id);
   void (bannedAt ? onStorySparkPostsRestored : onStorySparkPostsHidden)({ authorId: id });
