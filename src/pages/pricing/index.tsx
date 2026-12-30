@@ -51,8 +51,6 @@ export default function Pricing() {
   const paymentProvider = usePaymentProvider();
 
   const [interval, setInterval] = useState<'month' | 'year'>('month');
-  // On green site: default to green
-  // On yellow site: default to yellow, which lists what is for sale there
   const [selectedBuzzType, setSelectedBuzzType] = useState<BuzzSpendType>(
     features.isGreen ? 'green' : queryBuzzType ?? 'yellow'
   );
