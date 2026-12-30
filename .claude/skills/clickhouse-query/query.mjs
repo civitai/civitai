@@ -147,8 +147,9 @@ if (!writable) {
  * "200 OK" and some of the rows. Those rows look like a result, so anything incomplete throws.
  */
 function readRows(text) {
-  // A write (INSERT, ALTER, …) answers with an empty body.
-  const isRead = explain || /^\s*(SELECT|WITH|SHOW|DESC|DESCRIBE|EXISTS|EXPLAIN)\b/i.test(query);
+  // A write (INSERT, ALTER, …) answers with an empty body. WITH is not in the list: it can start an INSERT too, and
+  // an error after a write that worked would make somebody run it twice.
+  const isRead = explain || /^\s*(SELECT|SHOW|DESC|DESCRIBE|EXISTS|EXPLAIN)\b/i.test(query);
   if (writable && !isRead && text.trim() === '') return [];
 
   let answer;

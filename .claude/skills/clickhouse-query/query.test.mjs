@@ -114,9 +114,11 @@ test('an empty answer to a read is refused', async () => {
 });
 
 test('an empty answer to a write is fine', async () => {
-  const result = await run((res) => res.end(), ['--writable', 'INSERT INTO t SELECT 1']);
-  assert.equal(result.code, 0, result.stderr);
-  assert.equal(JSON.parse(result.stdout).rowCount, 0);
+  for (const write of ['INSERT INTO t SELECT 1', 'WITH y AS (SELECT 1) INSERT INTO t SELECT * FROM y']) {
+    const result = await run((res) => res.end(), ['--writable', write]);
+    assert.equal(result.code, 0, `${write}: ${result.stderr}`);
+    assert.equal(JSON.parse(result.stdout).rowCount, 0);
+  }
 });
 
 test('an error status is refused', async () => {
