@@ -98,6 +98,7 @@
     "./html-escape": "./src/html-escape.ts",
     "./song-csam-hold": "./src/song-csam-hold.ts",
     "./kept-hide-marker": "./src/kept-hide-marker.ts",
+    "./article-category": "./src/article-category.ts",
     "./rule-hold-review": "./src/rule-hold-review.ts",
     "./owner-deleted-lift": "./src/owner-deleted-lift.ts",
     "./owner-media": "./src/owner-media.ts",
@@ -108,7 +109,9 @@
     "./username-lookalike.fixtures": "./src/username-lookalike.fixtures.ts",
     "./report-subjects.fixtures": "./src/report-subjects.fixtures.ts",
     "./safe-fetch": "./src/safe-fetch.ts",
-    "./ssrf-hostname": "./src/ssrf-hostname.ts"
+    "./ssrf-hostname": "./src/ssrf-hostname.ts",
+    "./moderation-label": "./src/moderation-label.ts",
+    "./text-scan-thresholds": "./src/text-scan-thresholds.ts"
   },
   "scripts": {
     "test": "vitest run",

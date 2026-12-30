@@ -15,6 +15,7 @@ import { useEffect, useState } from 'react';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { folderSavePayload } from '~/components/Profile/Folders/folder-rows';
 import { FolderPrivacyBadges } from '~/components/Profile/Folders/FolderPrivacyBadges';
+import { useCreateProfileFolder } from '~/components/Profile/Folders/useProfileFolders';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
 import type { FolderItemType } from '~/server/services/profile-folder-guard';
@@ -39,17 +40,12 @@ export default function AddToFolderModal({ type, id }: AddToFolderModalProps) {
       setChecked(new Set(folders.filter((folder) => folder.contains).map((folder) => folder.id)));
   }, [folders, isLoading, checked]);
 
-  const create = trpc.profileFolders.create.useMutation({
-    onSuccess: async (folder) => {
+  const create = useCreateProfileFolder({
+    onCreated: async (folder) => {
       setNewName('');
       setChecked((current) => new Set([...(current ?? []), folder.id]));
       await utils.profileFolders.getForItem.invalidate({ type, id });
     },
-    onError: (error) =>
-      showErrorNotification({
-        title: 'Could not create the folder',
-        error: new Error(error.message),
-      }),
   });
   const save = trpc.collection.saveItem.useMutation();
 

@@ -98,6 +98,7 @@ async function detailArticle(
       tags: [],
       content: '',
       metadata: null,
+      lockedProperties: ['userNsfwLevel', 'systemCategoryId'],
       cover: 'cover-key',
       coverImage: null,
       bannerImage: null,
@@ -187,6 +188,17 @@ describe.each([
     const image = cover(4, true, OTHER_IMAGE_OWNER);
     expect(await coverFor(image, viewers['the owner'])).toBeUndefined();
     expect((await coverFor(image, { id: OTHER_IMAGE_OWNER }))?.id).toBe(COVER);
+  });
+});
+
+describe('getArticleById and the moderator category lock', () => {
+  it.each([
+    ['a signed-out viewer', ['userNsfwLevel']],
+    ['the owner', ['userNsfwLevel']],
+    ['a moderator', ['userNsfwLevel', 'systemCategoryId']],
+  ] as const)('returns the right locks to %s', async (who, locks) => {
+    const { lockedProperties } = await detailArticle(cover(1, null), viewers[who], 'coverImage');
+    expect(lockedProperties).toEqual(locks);
   });
 });
 

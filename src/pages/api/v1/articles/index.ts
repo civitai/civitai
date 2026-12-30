@@ -139,7 +139,8 @@ async function handler(
     const { nextPage } = getNextPage({ req, nextCursor: nextCursorStr });
 
     return res.status(200).json({
-      items: items.map((item) =>
+      // `systemCategory` is not part of the documented response.
+      items: items.map(({ systemCategory: _, ...item }) =>
         item.user ? { ...item, user: withPublicAvatar(item.user, browsingLevel) } : item
       ),
       metadata: { nextCursor: nextCursorStr, nextPage },

@@ -42,6 +42,10 @@ import {
 } from '~/shared/utils/prisma/enums';
 import { isDefined } from '~/utils/type-guards';
 import { servableProfilePicture } from '~/server/services/profile-picture.servable';
+import {
+  listableFoldersWhere,
+  seesAllFolders,
+} from '~/server/services/profile-folder-reads.service';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
@@ -89,10 +93,14 @@ export const getUserContentOverview = async ({
   username,
   userId,
   variant = 'all',
+  viewerId,
+  isModerator,
 }: {
   username?: string;
   userId?: number;
   variant?: UserContentOverviewVariant;
+  viewerId?: number;
+  isModerator?: boolean;
 }) => {
   if (!username && !userId) {
     throwBadRequestError('Either username or id must be provided');
@@ -118,7 +126,13 @@ export const getUserContentOverview = async ({
       ? getUserContentOverviewSfwFromCache
       : getUserContentOverviewFromCache;
   const data = await fetchFn([userId]);
-  return data[userId];
+  const overview = data[userId];
+  // The cached count is what a visitor's Folders tab lists; the owner and moderators list them all.
+  if (!overview || !seesAllFolders({ userId, viewerId, isModerator })) return overview;
+  const folderCount = await dbRead.collection.count({
+    where: listableFoldersWhere({ userId, seesAll: true }),
+  });
+  return { ...overview, folderCount };
 };
 
 /**

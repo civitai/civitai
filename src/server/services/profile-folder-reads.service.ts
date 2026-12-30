@@ -16,7 +16,11 @@ import { countableImageSql } from '~/server/services/image-visibility.service';
 import { createCachedObject } from '~/server/utils/cache-helpers';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
 import { Flags } from '~/shared/utils/flags';
-import { CollectionMode, CollectionType } from '~/shared/utils/prisma/enums';
+import {
+  CollectionMode,
+  CollectionReadConfiguration,
+  CollectionType,
+} from '~/shared/utils/prisma/enums';
 
 export type FolderItemRef = { type: FolderItemType; id: number };
 export type FolderCounts = {
@@ -197,6 +201,14 @@ export const seesAllFolders = ({
   viewerId?: number;
   isModerator?: boolean;
 }) => viewerId === userId || !!isModerator;
+
+/** The folders a profile's Folders tab may list. Visitors also lose the ones hidden in a row. */
+export const listableFoldersWhere = ({ userId, seesAll }: { userId: number; seesAll: boolean }) =>
+  ({
+    userId,
+    mode: CollectionMode.Folder,
+    ...(seesAll ? {} : { read: CollectionReadConfiguration.Public }),
+  } satisfies Prisma.CollectionWhereInput);
 
 /**
  * `getFolderSummaries` for the viewer: the owner and moderators read it live, so their own adds,

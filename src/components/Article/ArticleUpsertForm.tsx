@@ -38,6 +38,7 @@ import { InputArticleTags } from '~/components/Article/ArticleTagsInput';
 import type { ArticlePreviewDraft } from '~/components/Article/ArticlePreviewModal';
 import { ArticleScanStatus } from '~/components/Article/ArticleScanStatus';
 import { ArticleUnshownImagesAlert } from '~/components/Article/ArticleUnshownImagesAlert';
+import { ArticleCategoryNotice } from '~/components/Article/ArticleCategoryNotice';
 import { openArticleShareDraftModal } from '~/components/Article/ArticleShareDraftModal';
 import { getUserNsfwLevelSubmit } from '~/components/Article/article-nsfw-submit';
 import { getArticleScheduleSubmit } from '~/components/Article/article-schedule-submit';
@@ -378,7 +379,9 @@ export function ArticleUpsertForm({ article }: Props) {
       content: (values.content as string) ?? '',
       coverImage: values.coverImage,
       bannerImage: features.articleTypography ? values.bannerImage : null,
-      category: data?.items.find((cat) => cat.id === values.categoryId)?.name,
+      category:
+        article?.systemCategory?.name ??
+        data?.items.find((cat) => cat.id === values.categoryId)?.name,
       tags: (values.tags ?? []).map((tag) => tag.name),
       attachments: values.attachments ?? [],
       isOfficial: !!values.isOfficial,
@@ -719,6 +722,10 @@ export function ArticleUpsertForm({ article }: Props) {
                   data={categories}
                   nothingFoundMessage="Nothing found"
                   loading={loadingCategories}
+                />
+                <ArticleCategoryNotice
+                  systemCategory={article?.systemCategory}
+                  pickedId={form.watch('categoryId')}
                 />
               </SettingsCard>
               {!facelift && (

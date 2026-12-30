@@ -340,9 +340,8 @@ export async function autoResolveArticleRatingReview(args: AutoResolveArgs): Pro
       reviewId = args.reviewId;
     }
 
-    // Clear override, unlock userNsfwLevel, and pin userNsfwLevel to the
-    // suggested level so the post-update recompute lands on `suggestedLevel`
-    // (gate #5 guaranteed derived <= suggestedLevel before we got here).
+    // Row lock: the array is written back whole, and the moderator app may be changing another entry.
+    await tx.$queryRaw`SELECT 1 FROM "Article" WHERE id = ${args.articleId} FOR UPDATE`;
     const current = await tx.article.findUnique({
       where: { id: args.articleId },
       select: { lockedProperties: true },
@@ -350,6 +349,9 @@ export async function autoResolveArticleRatingReview(args: AutoResolveArgs): Pro
     const lockedSet = new Set<string>(current?.lockedProperties ?? []);
     lockedSet.delete('userNsfwLevel');
 
+    // Clear override, unlock userNsfwLevel, and pin userNsfwLevel to the
+    // suggested level so the post-update recompute lands on `suggestedLevel`
+    // (gate #5 guaranteed derived <= suggestedLevel before we got here).
     await tx.article.update({
       where: { id: args.articleId },
       data: {
