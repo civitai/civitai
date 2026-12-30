@@ -1729,25 +1729,30 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
     const f = facts.get(url);
     if (!f || desiredUrlAccess(f) !== 'retract') unpaceAt.set(url, readAt);
   }
-  // The cap is shared as the batch is (`splitTurns`): takedowns of images that still exist first, with
-  // about a fifth kept for deletions, each by owner in turn with deferrals ahead of new rows. The
-  // others are denied.
+  // The cap is shared as the batch is (`splitTurns`), by the same queue rows: takedowns first, a Creator
+  // Shop one included, with about a fifth kept for deletions. In each group owners take turns, counted
+  // apart so an owner's deletions never hold back their takedown, with an owner's deferrals ahead of
+  // their new rows. The others are denied.
   const wantsRetract = planned.filter((url) => plannedCall.get(url) === 'retract');
-  const isDeletedUrl = (url: string) =>
-    !facts.get(url)?.images.some((image) => desiredImageAccess(image) === 'retract');
+  const takedownUrls = new Set(queue.flatMap((q, i) => (q.deletion ? [] : urlsByRow[i])));
+  const isDeletedUrl = (url: string) => !takedownUrls.has(url);
   const ownerOfUrl = (url: string) => {
     const f = facts.get(url);
     return f?.images[0]?.ownerId ?? f?.deletes[0]?.ownerId ?? null;
   };
+  const deferredFirst = [
+    ...wantsRetract.filter((url) => deferredUrls.has(url)),
+    ...wantsRetract.filter((url) => !deferredUrls.has(url)),
+  ];
   const mayRetract = new Set(
     splitTurns(
-      ownerTurns(
-        [
-          ...wantsRetract.filter((url) => deferredUrls.has(url)),
-          ...wantsRetract.filter((url) => !deferredUrls.has(url)),
-        ],
-        ownerOfUrl
-      ),
+      [
+        ...ownerTurns(
+          deferredFirst.filter((url) => !isDeletedUrl(url)),
+          ownerOfUrl
+        ),
+        ...ownerTurns(deferredFirst.filter(isDeletedUrl), ownerOfUrl),
+      ],
       maxRetracts,
       isDeletedUrl
     )

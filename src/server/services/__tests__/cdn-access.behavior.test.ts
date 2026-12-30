@@ -2807,6 +2807,34 @@ describe('retractions per run', () => {
       expect(retracted()).toBe(30);
     });
 
+    it("does not count an owner's deletions against that owner's takedown", async () => {
+      await queueDeletions(1, 30, OWNER);
+      for (let id = 1; id <= 40; id++) {
+        await image(id, { userId: OTHER_OWNER });
+        await moderatorBlock(id);
+      }
+      await syncCdnAccess();
+      await image(41, { userId: OWNER });
+      await moderatorBlock(41);
+
+      await syncCdnAccess();
+      expect(callsFor(u(41))).toEqual(['retract']);
+    });
+
+    it('retracts a shop takedown as a takedown, not as a deletion', async () => {
+      const art = u(200);
+      await queueDeletions(1, BULK, OTHER_OWNER);
+      await age(600);
+      await syncCdnAccess();
+      await sql`INSERT INTO "ImageCdnShopTakedown" (url, "shopItemId", "userId")
+                VALUES (${art}, 1, ${OTHER_OWNER}::int)`;
+      await sql`SELECT queue_cdn_access_sync(-1, 'Image',
+            ${JSON.stringify({ shopTakedown: true, urls: [art] })}::jsonb)`;
+
+      await syncCdnAccess();
+      expect(callsFor(art)).toEqual(['retract']);
+    });
+
     it('reports how long the oldest takedown has waited, leaving deletions out', async () => {
       const waitingSince = () => vi.mocked(oldestWaitingGauge.set).mock.lastCall?.[0];
       const lastCheck = () => vi.mocked(lastSyncGauge.set).mock.lastCall?.[0];
