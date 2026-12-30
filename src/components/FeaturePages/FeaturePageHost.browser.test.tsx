@@ -18,6 +18,7 @@ const deps = {
   maskProfanity: false,
   discussion: false,
   viewerAuthor: null,
+  viewerCard: null,
   vote: vi.fn(),
   mine: vi.fn(),
   comment: vi.fn(),

@@ -26,6 +26,7 @@ import {
   platformRefusalSchema,
   viewerHandleSchema,
 } from '~/server/services/feature-pages/platform-wire';
+import { getFeaturePageViewerCard } from '~/server/services/feature-pages/viewer-card';
 
 // The data.civitai.com platform's internal write path (no ingress), and the audience of its tokens.
 const SIGNER_TOKEN_RESOURCE = 'https://data.civitai.com';
@@ -167,9 +168,14 @@ export async function getFeaturePageProps({ ctx, features, session }: FeaturePag
   const feature = `${FEATURE_PAGES_FEATURE_URN_PREFIX}${slug}`;
   const embed = resolveFeaturePageEmbed(env.FEATURE_PAGES_EMBED_URL, feature, ctx.req.headers.host);
   if (!embed || !isFeaturePagesSignerConfigured()) return { notFound: true as const };
-  const viewerAuthor = session?.user ? await getFeaturePageViewerHandle(session.user.id) : null;
+  const [viewerAuthor, viewerCard] = session?.user
+    ? await Promise.all([
+        getFeaturePageViewerHandle(session.user.id),
+        getFeaturePageViewerCard(session.user),
+      ])
+    : [null, null];
   const title = featurePageTitleFromSlug(slug);
-  return { props: { ...embed, feature, title, viewerAuthor } };
+  return { props: { ...embed, feature, title, viewerAuthor, viewerCard } };
 }
 
 const viewerHandleKey = (userId: number) =>

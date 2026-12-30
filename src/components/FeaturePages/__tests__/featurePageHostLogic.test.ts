@@ -5,6 +5,7 @@ import {
   MAX_COMMENT_READS,
   MAX_QUEUED_COMMENT_READS,
 } from '../featurePageHostLogic';
+import type { FeaturePageViewerCard } from '~/server/services/feature-pages/viewer-card';
 import { FEATURE_PAGES_SET_USERNAME_MESSAGE } from '~/shared/constants/feature-pages.constants';
 
 const ORIGIN = 'https://features.example.com';
@@ -22,6 +23,7 @@ function setup(
     uninitialised?: boolean;
     discussion?: boolean;
     viewerAuthor?: string | null;
+    viewerCard?: FeaturePageViewerCard | null;
   } = {}
 ) {
   const frame = { postMessage: vi.fn() };
@@ -37,6 +39,7 @@ function setup(
     maskProfanity: true,
     discussion: overrides.discussion ?? true,
     viewerAuthor: overrides.viewerAuthor ?? null,
+    viewerCard: overrides.viewerCard ?? null,
     comment: vi.fn(async () => ({ comment: { urn: 'urn:data.civitai.com:c1', text: 'hi' } })),
     editComment: vi.fn(async () => ({ comment: { urn: 'urn:data.civitai.com:c1', text: 'hi!' } })),
     retractComment: vi.fn(async () => ({ comment: 'urn:data.civitai.com:c1' })),
@@ -182,6 +185,18 @@ describe('feature page host messages', () => {
     const { frame, send } = setup({ viewerAuthor: author });
     send({ type: 'fp-ready' });
     expect(frame.postMessage.mock.calls[0][0].payload.viewer).toEqual({ author });
+  });
+
+  it("sends the viewer's name, picture and cosmetics beside their handle", () => {
+    const author = `h1:${'a'.repeat(64)}`;
+    const viewerCard = {
+      username: 'ada',
+      image: 'https://image.civitai.com/x/p/width=96/p.jpeg',
+      cosmetics: { nameplate: { variant: 'text' as const, color: '#fff' } },
+    };
+    const { frame, send } = setup({ viewerAuthor: author, viewerCard });
+    send({ type: 'fp-ready' });
+    expect(frame.postMessage.mock.calls[0][0].payload.viewer).toEqual({ ...viewerCard, author });
   });
 });
 

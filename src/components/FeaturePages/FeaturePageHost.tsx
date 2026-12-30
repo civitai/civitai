@@ -14,6 +14,7 @@ import type {
   FeaturePageVoteInput,
   FeaturePageMineInput,
 } from '~/server/schema/feature-pages.schema';
+import type { FeaturePageViewerCard } from '~/server/services/feature-pages/viewer-card';
 import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
@@ -30,12 +31,14 @@ export function FeaturePageHost({
   feature,
   title,
   viewerAuthor,
+  viewerCard,
 }: {
   src: string;
   origin: string;
   feature: string;
   title: string;
   viewerAuthor: string | null;
+  viewerCard: FeaturePageViewerCard | null;
 }) {
   const router = useRouter();
   const currentUser = useCurrentUser();
@@ -59,6 +62,7 @@ export function FeaturePageHost({
       maskProfanity,
       discussion,
       viewerAuthor,
+      viewerCard,
       openLogin: () => openLoginHere('perform-action'),
       vote: (input) => vote(input as FeaturePageVoteInput),
       comment: (input) => comment(input as FeaturePageCommentInput),
@@ -96,6 +100,7 @@ export function FeaturePageHost({
       maskProfanity,
       discussion,
       viewerAuthor,
+      viewerCard,
       router,
       utils,
       vote,
