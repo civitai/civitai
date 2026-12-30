@@ -139,6 +139,17 @@ function declineMessage(details: Record<string, unknown>) {
 export const stickerTargetNoun = (mediaType: unknown) =>
   mediaType === 'video' ? 'video' : 'image';
 
+/**
+ * When a remix submission reached its owner's queue, as a window on the pending alerts.
+ *
+ * One sent before its image was ready is hidden from the owner until the readiness pass clears
+ * `awaitingReadiness` and stamps `readyAt`, and the pass may refuse it instead. Windowing on
+ * `createdAt` alone would drop a submission that became ready after the run that skipped it.
+ */
+const remixReviewableSince = (lastSent: string) => `
+          AND NOT (p.data ? 'awaitingReadiness')
+          AND COALESCE((p.data->>'readyAt')::timestamptz AT TIME ZONE 'UTC', p."createdAt") > '${lastSent}'`;
+
 export const placementNotifications = createNotificationProcessor({
   'sticker-placement-pending': {
     displayName: 'Sticker awaiting your review',
@@ -312,7 +323,7 @@ export const placementNotifications = createNotificationProcessor({
           -- the escrow has not been attempted, and a notification landing in that
           -- gap sends someone to review a submission about to be unwound.
           AND p."expiresAt" IS NOT NULL
-          AND p."createdAt" > '${lastSent}'
+          ${remixReviewableSince(lastSent)}
           -- A row means opted OUT, and there is no global filter — every
           -- processor that honours its own toggle writes this clause itself. It
           -- was missing here, so the setting rendered, saved, and did nothing.
@@ -369,7 +380,7 @@ export const placementNotifications = createNotificationProcessor({
           AND p."targetType" = 'image'
           AND p.status = 'pending'
           AND p.free
-          AND p."createdAt" > '${lastSent}'
+          ${remixReviewableSince(lastSent)}
           -- A row here means opted OUT, and its own type rather than the paid
           -- one's: silencing free submissions must not silence the queue a
           -- creator is being paid for.
