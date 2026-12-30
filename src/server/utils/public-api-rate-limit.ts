@@ -49,13 +49,10 @@ export { resolveClientIp };
  * handler.)
  */
 
-// CONSERVATIVE ceilings, chosen strict on purpose for a fresh public surface:
-//   - Unauthenticated: 60 requests / minute / IP. A human browsing paginated
-//     articles/collections issues at most a handful of requests per page view;
-//     60/min (1/s sustained) is generous for that yet hard-caps a scraper walking
-//     the catalog from a single IP.
-//   - Authenticated: the fallback for a family with neither a registry id nor its
-//     own `auth` number. Every current family has one of those.
+// - Unauthenticated: 60 requests / minute / IP. A human paging articles or collections makes a
+//   handful of requests per page view, so this is generous for them and a hard cap on one IP
+//   walking the catalog.
+// - Authenticated: used only by a family with neither a registry id nor its own `auth` number.
 export const PUBLIC_API_RATE_LIMIT_UNAUTH_MAX = 60;
 export const PUBLIC_API_RATE_LIMIT_AUTH_MAX = 120;
 export const PUBLIC_API_RATE_LIMIT_WINDOW_SECONDS = 60;

@@ -94,9 +94,8 @@ export function usageLimitMeta(
 }
 
 /**
- * A counter refusal's meta. With no `count` the store failed closed, so the caller did not reach
- * their own limit and the meta names no entry; nor does it without an `id`. `counts` is read only
- * with a `count`.
+ * A counter refusal's meta. It names entry `id`, with `counts`, only when it has both an `id` and a
+ * `count`: no `count` means the store failed closed, so the caller never reached their limit.
  */
 export function counterRefusalMeta(
   id: UsageLimitId | undefined,
