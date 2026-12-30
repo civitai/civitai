@@ -22,3 +22,6 @@ export const isRemovalClaimProcess = (key: string) => REMOVAL_CLAIM_PROCESSES.ha
 /** The DMCA forms, whose notices come from the DMCA sender. */
 const DMCA_FORM_PROCESSES: ReadonlySet<string> = new Set([DMCA_NOTICE, DMCA_COUNTER_NOTICE]);
 export const isDmcaFormProcess = (key: string) => DMCA_FORM_PROCESSES.has(key);
+
+/** The forms whose alert emails are copied to Legal; a minor-flagged filing is copied whatever its form. */
+export const LEGAL_COPY_PROCESSES = [INTIMATE_IMAGE_REMOVAL, DMCA_COUNTER_NOTICE];

@@ -13,7 +13,7 @@ import {
   filingAlertKind,
   markFilingAlerted,
   NO_EMAIL_LINE,
-  type FilingAlertSend,
+  NO_RECEIPT_LINE,
 } from './filing-alert';
 import { fileIntakeCase, IntakeRefusedError, submitterRole } from './intake';
 import { checkIntakeValues } from './intake-values';
@@ -21,7 +21,7 @@ import { createIntakeRateLimit } from './intake-rate-limit';
 import { noticeTime, renderNotice } from './notice-render';
 import { defaultSendDeps, hashAddress, sendNotice, type SendDeps } from './send-notice';
 import { verifyTurnstile } from './turnstile';
-import { filingAlert } from './case-alert';
+import { filingAlert, type CaseAlertSend } from './case-alert';
 
 /** How long a party's link opens their case. */
 export const PARTY_LINK_DAYS = 365;
@@ -63,7 +63,7 @@ export type CaseIntakeDeps = {
     receipt?: string;
     outcome?: string;
   }) => void;
-  alert: FilingAlertSend;
+  alert: CaseAlertSend;
   background: (work: Promise<unknown>) => void;
   now?: () => Date;
   /** Receipts one address gets in a day; null is no cap. Defaults to RECEIPTS_PER_ADDRESS_PER_DAY. */
@@ -137,7 +137,7 @@ export async function caseIntake(
             subject: `${ALERTED_FORMS[def.key]} filed: ${filed.publicRef}`,
             text: `A new case was filed as ${filed.publicRef} (${def.title}).`,
           };
-    // The case reference only: nothing the submitter wrote goes in an alert.
+    // Nothing the submitter wrote goes in an alert.
     const text = [about.text, RECEIPT_LINE[receipt]].filter(Boolean).join('\n');
     deps.background(
       deps
@@ -157,11 +157,12 @@ export async function caseIntake(
   return done(receipt);
 }
 
-/** What the filing alert adds when no receipt went. One the relay refuses later shows on the case only. */
+/** What the filing alert adds when no receipt went. A queued one that fails later is not reported here. */
 const RECEIPT_LINE: Partial<Record<CaseIntakeResult['receipt'], string>> = {
   'no-address': NO_EMAIL_LINE,
-  capped: 'Receipt not sent.',
-  error: 'Receipt not sent.',
+  'no-notice': NO_RECEIPT_LINE,
+  capped: NO_RECEIPT_LINE,
+  error: NO_RECEIPT_LINE,
 };
 
 /** Queues a new case's receipt. Never throws, so the filing alert always follows. */

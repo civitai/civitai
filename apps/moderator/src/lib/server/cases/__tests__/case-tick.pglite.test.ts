@@ -329,7 +329,7 @@ describe('caseTick filing alerts', () => {
     await file('2026-11-23T10:21:00Z', false, 'filing');
     await caseTick(deps('2026-11-23T10:45:00Z'));
     expect(filingAlerts[1]).toContain(second.publicRef);
-    expect(filingAlerts[1]).not.toContain('No email address');
+    expect(filingAlerts[1]).not.toMatch(/No email address|Receipt not sent/);
     expect(legalCopied).toEqual([false, true]);
   });
 

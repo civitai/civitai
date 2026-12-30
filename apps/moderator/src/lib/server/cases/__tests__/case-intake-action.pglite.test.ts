@@ -423,6 +423,16 @@ describe('caseIntake', () => {
     expect(alerts[0][1]).toContain('Receipt not sent.');
   });
 
+  it('says in the alert when the form has no receipt to send', async () => {
+    const out = await caseIntake(input(), {
+      ...deps(),
+      definition: async () => ({ versionId, definition: { ...definition, notices: [] } }),
+    });
+    await settled();
+    expect(out.receipt).toBe('no-notice');
+    expect(alerts[0][1]).toContain('Receipt not sent.');
+  });
+
   // Intake and the tick together, over one database: what a claimant's filing really goes through.
   const tickAt = (at: string) => {
     const retried: string[] = [];
@@ -456,6 +466,16 @@ describe('caseIntake', () => {
       expect(await tickAt('2026-11-20T16:30:00Z')).toEqual([]);
     }
   );
+
+  it('says in a late alert when the receipt did not go either', async () => {
+    mint.fail = true;
+    await caseIntake(input(), {
+      ...deps(),
+      alert: async () => Promise.reject(new Error('SES down')),
+    });
+    await settled();
+    expect((await tickAt('2026-11-20T16:15:00Z'))[0]).toContain('Receipt not sent.');
+  });
 
   it.each([
     ['minor-flagged', { values: { ...values, minor: true } }],

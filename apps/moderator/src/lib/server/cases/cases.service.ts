@@ -9,7 +9,7 @@ import { owedCountSql } from './case-state';
 import { pauseSends } from './brake';
 import { acquireRunLock, releaseRunLock, renewRunLock, runLockKey } from './run-lock';
 import { casesDb, noticesOfBatch, type CasesDb } from './cases.db';
-import { noAddressSql } from './no-address';
+import { noAddressSql, receiptUnsentSql } from './no-address';
 import { readPiiLockdown, type PiiLockdown } from './pii-lockdown';
 import { defaultSendDeps, sendBatch } from './send-notice';
 
@@ -89,9 +89,7 @@ export async function listFiledCases({
         >`(SELECT n.status FROM case_notice n WHERE n.case_id = c.id AND n.notice_id = 'receipt' ORDER BY n.id DESC LIMIT 1)`.as(
           'receipt'
         ),
-        sql<boolean>`EXISTS (SELECT 1 FROM case_event e WHERE e.case_id = c.id AND e.type = 'receipt-unsent')`.as(
-          'receiptUnsent'
-        ),
+        receiptUnsentSql(sql.ref('c.id')).as('receiptUnsent'),
         noAddressSql(sql.ref('c.id')).as('noAddress'),
       ])
       .where('c.import_batch_id', 'is', null)

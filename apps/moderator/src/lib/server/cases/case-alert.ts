@@ -25,14 +25,19 @@ export async function caseAlert(
 export const caseLabel = (c: { minor: boolean; publicRef: string; processKey: string }) =>
   `${c.minor ? '[MINOR, escalate to Legal] ' : ''}${c.publicRef} (${c.processKey})`;
 
-/** A new filing's alert, first attempt or retry: Legal is copied when the caller says so. */
-export const filingAlert = (subject: string, text: string, { copyLegal }: { copyLegal: boolean }) =>
-  caseAlert(subject, text, 'caseIntakeAlert', {
-    cc: copyLegal ? env.CASE_MINOR_ALERT_CC : undefined,
-  });
+export type CaseAlertSend = (
+  subject: string,
+  text: string,
+  options: { copyLegal: boolean }
+) => Promise<unknown>;
 
-/** What a party sent to a case: Legal is copied for the forms the caller names. */
-export const infoAlert = (subject: string, text: string, { copyLegal }: { copyLegal: boolean }) =>
-  caseAlert(subject, text, 'caseInfoAlert', {
-    cc: copyLegal ? env.CASE_MINOR_ALERT_CC : undefined,
-  });
+const legalCopyAlert =
+  (template: string): CaseAlertSend =>
+  (subject, text, { copyLegal }) =>
+    caseAlert(subject, text, template, { cc: copyLegal ? env.CASE_MINOR_ALERT_CC : undefined });
+
+/** A new filing's alert, first attempt or retry. */
+export const filingAlert = legalCopyAlert('caseIntakeAlert');
+
+/** What a party sent to a case. */
+export const infoAlert = legalCopyAlert('caseInfoAlert');
