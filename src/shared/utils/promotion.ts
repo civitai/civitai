@@ -1,3 +1,4 @@
+import { PG_INT4_MAX } from '~/server/common/constants';
 import { Flags } from '~/shared/utils/flags';
 import type { PlacementSurface } from '~/shared/utils/placement';
 import { parseCivitaiUrlSafe } from '~/utils/civitai-url';
@@ -68,15 +69,16 @@ export const isPromotionLive = (
   now = new Date()
 ) => acceptedAt <= now && now < (endsAt ? new Date(endsAt) : promotionRunEndsAt(acceptedAt, days));
 
-/** A link to one of our model pages, or a bare model id. */
-export function parseHostModelId(value: string) {
-  const trimmed = value.trim();
-  if (/^\d+$/.test(trimmed)) {
-    const id = Number(trimmed);
-    return Number.isSafeInteger(id) && id > 0 ? id : null;
-  }
-  const ref = parseCivitaiUrlSafe(trimmed);
-  return ref?.type === 'model' ? ref.modelId : null;
+const asModelId = (id: number) => (id > 0 && id <= PG_INT4_MAX ? id : null);
+
+/** Digits alone, as a model id. Null past what the id column holds, which a query would throw on. */
+export const parseBareModelId = (value: string) =>
+  /^\d+$/.test(value.trim()) ? asModelId(Number(value.trim())) : null;
+
+/** The model a link to one of our model pages names. */
+export function parseModelLink(value: string) {
+  const ref = parseCivitaiUrlSafe(value.trim());
+  return ref?.type === 'model' ? asModelId(ref.modelId) : null;
 }
 
 const positiveInt = (value: unknown): value is number =>

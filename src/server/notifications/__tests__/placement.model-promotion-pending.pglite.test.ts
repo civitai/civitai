@@ -13,6 +13,7 @@ const OPTED_OUT_OWNER = 3;
 const due = {
   ownerId: OWNER,
   surface: 'modelPromotion',
+  targetType: 'model',
   status: 'pending',
   expiresAt: AFTER as string | null,
   createdAt: AFTER,
@@ -24,6 +25,7 @@ const placements: Record<number, Partial<typeof due>> = {
   4: { expiresAt: null },
   5: { createdAt: BEFORE },
   6: { ownerId: OPTED_OUT_OWNER },
+  7: { targetType: 'post' },
 };
 
 let db: PGlite;
@@ -44,10 +46,16 @@ beforeAll(async () => {
   `);
   for (const [id, overrides] of Object.entries(placements)) {
     const p = { ...due, ...overrides };
-    await db.query(
-      `INSERT INTO "Placement" VALUES ($1, $2, $3, 10, 'model', $4, $5, 700, $6, $7)`,
-      [Number(id), p.ownerId, BUYER, p.surface, p.status, p.expiresAt, p.createdAt]
-    );
+    await db.query(`INSERT INTO "Placement" VALUES ($1, $2, $3, 10, $4, $5, $6, 700, $7, $8)`, [
+      Number(id),
+      p.ownerId,
+      BUYER,
+      p.targetType,
+      p.surface,
+      p.status,
+      p.expiresAt,
+      p.createdAt,
+    ]);
   }
 });
 afterAll(() => db.close());

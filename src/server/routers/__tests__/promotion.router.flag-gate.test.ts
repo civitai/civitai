@@ -85,6 +85,10 @@ const GATED: [string, (c: Callers) => Promise<unknown>][] = [
   ['promotion.getHostsForPost', ({ promotion }) => promotion.getHostsForPost({ postId: 2 })],
   ['promotion.getModelOffer', ({ promotion }) => promotion.getModelOffer({ modelId: 1 })],
   [
+    'promotion.getPromotableModels',
+    ({ promotion }) => promotion.getPromotableModels({ hostModelId: 1 }),
+  ],
+  [
     'promotion.getPending',
     ({ promotion }) => promotion.getPending({ surface: 'galleryPromotion' }),
   ],
@@ -171,6 +175,11 @@ describe('each flag opens its own surface only', () => {
     surface === 'modelPromotion'
       ? ['offer', ({ promotion }) => promotion.getModelOffer({ modelId: 1 })]
       : ['offer', ({ promotion }) => promotion.getHostsForPost({ postId: 2 })],
+    ...(surface === 'modelPromotion'
+      ? ([
+          ['own models', ({ promotion }) => promotion.getPromotableModels({ hostModelId: 1 })],
+        ] as typeof GATED)
+      : []),
     ['received', ({ promotion }) => promotion.getPending({ surface })],
     ['sent', ({ promotion }) => promotion.getMine({ surface })],
     ['price range', ({ placement }) => placement.getPriceRange({ surface })],

@@ -25,7 +25,6 @@ import {
   IconDotsVertical,
   IconDownload,
   IconEdit,
-  IconSpeakerphone,
   IconExclamationMark,
   IconFlag,
   IconLock,
@@ -65,7 +64,6 @@ import { openUnpublishModal } from '~/components/Dialog/triggers/unpublish';
 import { HelpButton } from '~/components/HelpButton/HelpButton';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { openDialog } from '~/components/Dialog/openDialog';
-import { ModelPromotionModal } from '~/components/Promotion/ModelPromotionModal';
 
 import { HideModelButton } from '~/components/HideModelButton/HideModelButton';
 import { BlockUserButton } from '~/components/HideUserButton/BlockUserButton';
@@ -1064,19 +1062,6 @@ export function ModelDetailsV2({
                                 Edit Model
                               </Menu.Item>
                             </>
-                          )}
-                          {isCreator && published && features.sponsoredModelSlots && (
-                            <Menu.Item
-                              leftSection={<IconSpeakerphone size={14} stroke={1.5} />}
-                              onClick={() =>
-                                dialogStore.trigger({
-                                  component: ModelPromotionModal,
-                                  props: { modelId: model.id },
-                                })
-                              }
-                            >
-                              Sponsor a slot
-                            </Menu.Item>
                           )}
                           {features.collections && (
                             <AddToCollectionMenuItem

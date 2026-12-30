@@ -3,6 +3,7 @@ import {
   createGalleryPromotionSchema,
   createModelPromotionSchema,
   getModelPromotionOfferSchema,
+  getPromotableModelsSchema,
   getPromotionHostsForPostSchema,
   getPromotionQueueSchema,
 } from '~/server/schema/promotion.schema';
@@ -13,6 +14,7 @@ import {
   getModelPromotionOffer,
   getMyPromotions,
   getPendingPromotions,
+  getPromotableModels,
   getPromotionHostsForPost,
 } from '~/server/services/promotion.service';
 import {
@@ -77,6 +79,11 @@ export const promotionRouter = router({
     .use(promotionsEnabled('modelPromotion'))
     .input(getModelPromotionOfferSchema)
     .query(({ input, ctx }) => getModelPromotionOffer({ ...input, placerId: ctx.user.id })),
+
+  getPromotableModels: promotionProcedure
+    .use(promotionsEnabled('modelPromotion'))
+    .input(getPromotableModelsSchema)
+    .query(({ input, ctx }) => getPromotableModels({ ...input, placerId: ctx.user.id })),
 
   getPending: promotionProcedure.input(getPromotionQueueSchema).query(({ input, ctx }) => {
     assertPromotionsEnabled(ctx, input.surface);

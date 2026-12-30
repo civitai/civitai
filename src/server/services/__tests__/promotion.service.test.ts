@@ -65,6 +65,7 @@ const {
   createGalleryPromotion,
   createModelPromotion,
   getModelPromotionOffer,
+  getPromotableModels,
   getSponsoredModels,
   hostPromotionLevel,
 } = await import('~/server/services/promotion.service');
@@ -729,6 +730,107 @@ describe('the space settings schema', () => {
     expect(issues({ surface: 'sticker', declineFeePercent: 30 })).toEqual(['declineFeePercent']);
     expect(issues({ surface: 'remixGallery', declineFeePercent: 0 })).toEqual([
       'declineFeePercent',
+    ]);
+  });
+});
+
+describe("the buyer's own models for a page", () => {
+  const row = (over: Record<string, unknown> = {}) => ({
+    ...promotedModel,
+    name: 'Autumn Ink',
+    type: 'LORA',
+    metrics: [],
+    ...over,
+  });
+  const running = (resolvedAt: Date) => [
+    { status: 'approved', resolvedAt, data: { modelId: PROMOTED_MODEL, days: 1 } },
+  ];
+  const list = (query?: string) =>
+    getPromotableModels({ hostModelId: HOST_MODEL, placerId: PLACER, query });
+  const buy = () =>
+    createModelPromotion({
+      placerId: PLACER,
+      modelId: HOST_MODEL,
+      promotedModelId: PROMOTED_MODEL,
+      days: 1,
+      expectedDeclineFeePercent: HOST_DECLINE_PERCENT,
+      spendType: 'green',
+    });
+
+  // Both ends of each rule: a reason the list gives is a purchase refused, and no reason is a purchase made.
+  it.each([
+    ['one that fits', {}, [], null, null],
+    ['a minor model', { minor: true }, [], "Can't be sponsored", 'cannot be promoted'],
+    ['a private one', { availability: 'Private' }, [], "Can't be sponsored", 'cannot be promoted'],
+    ['an unrated one', { nsfwLevel: 0 }, [], 'Still being rated', 'still being rated'],
+    [
+      'one rated above the page',
+      { nsfwLevel: NsfwLevel.X },
+      [],
+      'Rated above what this page shows',
+      'rated above',
+    ],
+    [
+      'one already running here',
+      {},
+      running(new Date()),
+      'Already on this page',
+      'already promoted',
+    ],
+    ['one whose run ended', {}, running(new Date(Date.now() - 2 * DAY_MS)), null, null],
+  ])('%s: the list and the purchase agree', async (_name, over, placements, reason, refusal) => {
+    hostRow = { ...hostModel, gallerySettings: { level: CAPPED } };
+    const model = row(over);
+    dbMock.dbRead.model.findMany.mockResolvedValue([model]);
+    dbMock.dbRead.placement.findMany.mockResolvedValue(placements);
+    dbMock.dbWrite.model.findUnique.mockImplementation(
+      async ({ where }: { where: { id: number } }) => (where.id === HOST_MODEL ? hostRow : model)
+    );
+    dbMock.dbWrite.placement.findMany.mockResolvedValue(placements);
+
+    expect(await list()).toEqual([
+      { id: PROMOTED_MODEL, name: 'Autumn Ink', type: 'LORA', reason },
+    ]);
+    if (refusal) await expect(buy()).rejects.toThrow(refusal);
+    else await expect(buy()).resolves.toBeTruthy();
+  });
+
+  // Asserted on the queries: a mocked findMany returns its rows whatever `where` says.
+  const wheres = () => dbMock.dbRead.model.findMany.mock.calls.map(([args]) => args.where);
+
+  it.each([undefined, 'ink', '85', 'https://civitai.com/models/85/autumn-ink'])(
+    "only ever reads the buyer's own published models (%s)",
+    async (query) => {
+      dbMock.dbRead.model.findMany.mockResolvedValue([]);
+      await list(query);
+      expect(wheres().length).toBeGreaterThan(0);
+      for (const where of wheres())
+        expect(where).toMatchObject({ userId: PLACER, status: 'Published', deletedAt: null });
+    }
+  );
+
+  it('puts an exact id ahead of the names that contain it', async () => {
+    dbMock.dbRead.model.findMany.mockImplementation(async ({ where }: { where: { id?: number } }) =>
+      where.id ? [row()] : [row({ id: 900, name: 'Ink 85' }), row()]
+    );
+    expect((await list('85')).map((model) => model.id)).toEqual([85, 900]);
+  });
+
+  it('answers a link with that model alone, and a link to anything else with nothing', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([row()]);
+    await list('https://civitai.com/models/85/autumn-ink');
+    expect(wheres()).toEqual([expect.objectContaining({ id: 85 })]);
+
+    dbMock.dbRead.model.findMany.mockClear();
+    expect(await list('https://civitai.com/posts/85')).toEqual([]);
+    expect(dbMock.dbRead.model.findMany).not.toHaveBeenCalled();
+  });
+
+  it('searches a number too large to be an id as a name only', async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([]);
+    await list('99999999999');
+    expect(wheres()).toEqual([
+      expect.objectContaining({ name: { contains: '99999999999', mode: 'insensitive' } }),
     ]);
   });
 });
