@@ -1,4 +1,5 @@
-import type { Kysely, Transaction } from 'kysely';
+import { sql, type Kysely, type SqlBool, type Transaction } from 'kysely';
+import { isReportRowSql } from '@civitai/db/knights';
 import { NEW_ORDER_VOTE_LIMIT_DEFAULTS } from '@civitai/shared/new-order-config';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
@@ -70,6 +71,7 @@ export async function overLimit(
         .select('createdAt')
         .where('playerId', '=', playerId)
         .where('createdAt', inclusive ? '>=' : '>', utc(since))
+        .where(sql<SqlBool>`NOT ${isReportRowSql}`)
         .orderBy('createdAt', 'desc')
         .offset(max - 1)
         .limit(1)

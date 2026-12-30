@@ -8,6 +8,8 @@ type Executor = Kysely<DB> | Transaction<DB>;
 export type PlayerPrefs = {
   /** Whether yes/no questions may be served to this player. */
   yesNo: boolean;
+  /** The player switched questions off themselves; only that keeps a Templar or Paladin from content checks. */
+  yesNoOff: boolean;
 };
 
 /**
@@ -25,10 +27,13 @@ export async function playerPrefs(
       .select('yesNoQuestions')
       .where('playerId', '=', playerId)
       .executeTakeFirst();
-    return { yesNo: row?.yesNoQuestions ?? playerDefault };
+    return {
+      yesNo: row?.yesNoQuestions ?? playerDefault,
+      yesNoOff: row?.yesNoQuestions === false,
+    };
   } catch (error) {
     console.error('knights: could not read the player settings', { playerId, error });
-    return { yesNo: false };
+    return { yesNo: false, yesNoOff: true };
   }
 }
 

@@ -1,6 +1,12 @@
 import { sql, type ExpressionBuilder, type Kysely, type SqlBool, type Transaction } from 'kysely';
 import { utc } from '@civitai/db/kysely';
-import { closeItems, gradeKnightsVotes, readWithoutJit, setVotesAside } from '@civitai/db/knights';
+import {
+  closeItems,
+  gradeKnightsVotes,
+  isReportRowSql,
+  readWithoutJit,
+  setVotesAside,
+} from '@civitai/db/knights';
 import type { DB } from '@civitai/db-schema/kysely';
 import { NsfwLevel } from '@civitai/shared';
 import {
@@ -11,6 +17,7 @@ import {
   NO_CONSENSUS_RERATE_REASON,
   type KnightsEscalationReason,
 } from '@civitai/shared/new-order';
+import { offeredAnswers } from '../../block-reasons';
 import { PROGRESSION } from '../progression/config';
 import { mirrorXp, type XpDelta, type XpMirror } from '../progression/legacy-exp';
 import { settleAndMirror, settleItemVotes } from '../progression/progression';
@@ -116,7 +123,6 @@ export type RejectReason =
   | 'unavailable'
   | 'not-eligible'
   | 'bad-answer'
-  | 'bad-block-reason'
   | 'already-voted'
   | 'own-image'
   | 'no-weight'
@@ -401,7 +407,7 @@ export async function getFeed(
         key: lead.questionKey,
         kind: lead.kind,
         prompt: lead.prompt,
-        options: lead.options as QuestionOption[],
+        options: offeredAnswers(lead.questionKey, lead.options as QuestionOption[]),
       };
     }
     const pool = rows
@@ -626,6 +632,15 @@ async function regradeVotes(
           : sql<string>`CASE WHEN "answer" = ${verdict.correctAnswer} THEN 'correct' ELSE 'failed' END`,
     })
     .where('itemId', '=', itemId)
+    .where(sql<SqlBool>`NOT ${isReportRowSql}`)
+    .execute();
+  // A settled report keeps the verdict the moderators gave it.
+  await trx
+    .updateTable('KnightsVote')
+    .set({ verdict: verdict === 'pending' ? 'pending' : 'inconclusive' })
+    .where('itemId', '=', itemId)
+    .where('settledAt', 'is', null)
+    .where(isReportRowSql)
     .execute();
 }
 
@@ -653,12 +668,13 @@ async function toInquisitor(
   metrics.escalation(escalationReason);
 }
 
-export async function lockItemVoters(trx: Executor, itemId: number) {
+/** Several items' voters are locked at once, so the rows still go in one order. */
+export async function lockItemVoters(trx: Executor, itemId: number | number[]) {
   await trx
     .selectFrom('NewOrderPlayer')
     .select('userId')
     .where('userId', 'in', (eb) =>
-      eb.selectFrom('KnightsVote').select('playerId').where('itemId', '=', itemId)
+      eb.selectFrom('KnightsVote').select('playerId').where('itemId', 'in', [itemId].flat())
     )
     .orderBy('userId', 'asc')
     .forUpdate()
@@ -692,7 +708,6 @@ export async function castVote(
     userId: number;
     itemId: number;
     answer: string;
-    blockReason?: string | null;
     isModerator?: boolean;
   },
   deps: QueueDeps

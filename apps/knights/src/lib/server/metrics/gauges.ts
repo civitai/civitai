@@ -1,9 +1,9 @@
 import { sql, type Expression, type ExpressionBuilder, type Kysely, type SqlBool } from 'kysely';
 import { Gauge, type Registry } from 'prom-client';
-import { REFERENCE_POOL, REFERENCE_SOURCE } from '@civitai/db/knights';
+import { REFERENCE_POOL, REFERENCE_SOURCE, YESNO_REPORTED } from '@civitai/db/knights';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { KNIGHTS_STAGE_RANKS } from '@civitai/shared/new-order';
+import { KNIGHTS_NSFW_LEVEL_QUESTION, KNIGHTS_STAGE_RANKS } from '@civitai/shared/new-order';
 import { votePartitionName } from '../queue/vote-partition';
 import { MOD_TAG_REVIEW_SOURCE } from '@civitai/db/knights';
 import { YESNO_SOURCE } from '../yesno/keys';
@@ -34,6 +34,8 @@ export type GaugeSnapshot = {
   newestAgeSeconds: Partial<Record<string, number>>;
   overdue: number;
   inquisitor: number;
+  /** Since the oldest reported rating image was paused; 0 when none is. */
+  reportOldestAgeSeconds: number;
   writebackPending: number;
   buzzGrantsStuck: { failed: number; pending: number };
   shopPurchasesStuck: number;
@@ -91,6 +93,13 @@ export async function readGaugeSnapshot(db: Kysely<DB>, now: Date): Promise<Gaug
       eb.and([eb('status', '=', 'Open'), eb('expiresAt', '<', ago(now, OVERDUE_AFTER_MS))])
     );
     const inquisitor = await countItems((eb) => eb('status', '=', 'Inquisitor'));
+    // `updatedAt` moves when the moderators take the case, so the pause's own stamp is read.
+    const reported = await trx
+      .selectFrom('KnightsQueueItem')
+      .select(sql<Date | null>`min(("meta"->>'reportPausedAt')::timestamptz)`.as('oldest'))
+      .where('status', '=', YESNO_REPORTED)
+      .where('questionKey', '=', KNIGHTS_NSFW_LEVEL_QUESTION)
+      .executeTakeFirstOrThrow();
     // (status, appliedAt) index: only the unapplied Resolved rows, not every Resolved item.
     const writebackPending = await countItems((eb) =>
       eb.and([
@@ -172,6 +181,7 @@ export async function readGaugeSnapshot(db: Kysely<DB>, now: Date): Promise<Gaug
       newestAgeSeconds,
       overdue,
       inquisitor,
+      reportOldestAgeSeconds: reported.oldest ? ageSeconds(now, reported.oldest) : 0,
       writebackPending,
       buzzGrantsStuck: { failed: grants.failed, pending: grants.pending },
       shopPurchasesStuck: purchases.n,
@@ -272,6 +282,12 @@ export function registerGauges(register: Registry, load: Load) {
   );
   gauge('knights_inquisitor_items', 'Items waiting for an Inquisitor ruling.', [], (g, s) =>
     g.set(s.inquisitor)
+  );
+  gauge(
+    'knights_image_report_oldest_age_seconds',
+    'Time since the oldest reported image still undecided was paused (0 when none).',
+    [],
+    (g, s) => g.set(s.reportOldestAgeSeconds)
   );
   gauge(
     'knights_writeback_pending_items',

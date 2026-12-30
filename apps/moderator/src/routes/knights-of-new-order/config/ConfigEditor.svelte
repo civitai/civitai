@@ -15,6 +15,7 @@
     DRIP_LABEL,
     dripError,
     gameFormData,
+    isCount,
     killSwitchConfirmText,
     MAX_OPEN_DEFAULT,
     MAX_OPEN_LABEL,
@@ -23,6 +24,7 @@
     maxOpenError,
     numberCustom,
     numberDefault,
+    numberError,
     numberPlaceholder,
     percentError,
     saveError,
@@ -78,7 +80,7 @@
     ...Object.fromEntries(
       (Object.keys(NUMBER_ROWS) as NumberKey[]).map((key) => [
         key,
-        draft.numbers[key].reset ? null : percentError(draft.numbers[key].text, false),
+        draft.numbers[key].reset ? null : numberError(key, draft.numbers[key].text),
       ])
     ),
   } as Record<string, string | null>);
@@ -96,6 +98,7 @@
     'skillCheckRetireMissRate',
     'apprenticeSmites',
   ];
+  const REPORTS: KnightsGameSettingKey[] = ['reportDailyCap', 'imageReportThreshold'];
   const DANGER: ToggleKey[] = ['shopDisabled', 'conversionDisabled', 'signalsDisabled'];
 
   // Through the page's two existing actions, so validation, carry-over and the audit stay the server's.
@@ -158,7 +161,7 @@
   >
     <NumberInput
       id="cfg-{key}"
-      unit="%"
+      unit={isCount(key) ? undefined : '%'}
       placeholder={numberPlaceholder(key)}
       value={draft.numbers[key].text}
       invalid={Boolean(errors[key])}
@@ -320,6 +323,15 @@
       </Card.Header>
       <Card.Content>
         {@render rows(SKILL_CHECKS)}
+      </Card.Content>
+    </Card.Root>
+
+    <Card.Root id="image-reports">
+      <Card.Header>
+        <Card.Title>Image reports</Card.Title>
+      </Card.Header>
+      <Card.Content>
+        {@render rows(REPORTS)}
       </Card.Content>
     </Card.Root>
   </fieldset>

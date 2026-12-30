@@ -15,7 +15,8 @@ const thresholds = {
 
 // Each player is `n` votes, one per `step` apart, ending `ago` before now.
 const SETUP = `
-CREATE TABLE "KnightsVote" ("playerId" int, "createdAt" timestamp, "questionKey" text, answer text);
+CREATE TABLE "KnightsVote" ("playerId" int, "createdAt" timestamp, "questionKey" text, answer text,
+  "blockReason" text, weight real NOT NULL DEFAULT 1);
 
 -- 1: 28 of 30 votes are '1', spread over 30 minutes: dominant-answer spammer.
 INSERT INTO "KnightsVote" SELECT 1, now() - interval '2 hours' + n * interval '1 minute', 'knights.image.nsfwLevel',
@@ -38,6 +39,9 @@ INSERT INTO "KnightsVote" SELECT 6, now() - interval '30 hours' + n * interval '
 -- 7: a spammer on some other question.
 INSERT INTO "KnightsVote" SELECT 7, now() - interval '2 hours' + n * interval '1 minute', 'knights.other.question', '1'
   FROM generate_series(0, 29) n;
+-- 8: 25 image reports and no rating.
+INSERT INTO "KnightsVote" SELECT 8, now() - interval '2 hours' + n * interval '1 minute', 'knights.image.nsfwLevel', '32',
+  'Other', 0 FROM generate_series(0, 24) n;
 `;
 
 let pg: PGlite;
@@ -82,6 +86,10 @@ describe('loadV2AbuseSuspects query', () => {
 
   it('leaves out an honest varied rater', async () => {
     expect((await loadV2AbuseSuspects(thresholds)).map((s) => s.userId)).not.toContain(4);
+  });
+
+  it('does not count image reports as ratings', async () => {
+    expect((await loadV2AbuseSuspects(thresholds)).map((s) => s.userId)).not.toContain(8);
   });
 
   it('leaves out a player under minTotalRatings however fast or uniform', async () => {

@@ -412,7 +412,7 @@
     text-decoration: underline;
     cursor: pointer;
   }
-  /* Last in the sidebar and styled like the player's Blocked answer, away from the level row. */
+  /* Last in the sidebar, away from the level row. */
   .inq-send {
     display: flex;
     flex-direction: column;
