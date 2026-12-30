@@ -34,8 +34,15 @@
   const rows = $derived(data.engagement ?? []);
   const needAttention = $derived(rows.filter((m) => m.comments > 0 || m.downvotes > 0).length);
   const hotRank = (modelId: number): number | null => data.hotRanks?.ranks[modelId] ?? null;
+  const notified = (modelId: number): number => data.notified?.[modelId] ?? 0;
   const sortValue = (m: NonNullable<PageData['engagement']>[number], key: string): number =>
-    key === 'comments' ? m.comments : key === 'upvotes' ? m.upvotes : m.downvotes;
+    key === 'comments'
+      ? m.comments
+      : key === 'upvotes'
+        ? m.upvotes
+        : key === 'notified'
+          ? notified(m.modelId)
+          : m.downvotes;
   const sorted = $derived.by(() => {
     const list = [...rows];
     const dir = sortDir === 'desc' ? -1 : 1;
@@ -63,7 +70,16 @@
         : ''
   );
 
-  const SERIES_COLORS = ['#4dabf7', '#f783ac', '#ffa94d', '#69db7c', '#a78bfa', '#63e6be', '#ff8787', '#ffd43b'];
+  const SERIES_COLORS = [
+    '#4dabf7',
+    '#f783ac',
+    '#ffa94d',
+    '#69db7c',
+    '#a78bfa',
+    '#63e6be',
+    '#ff8787',
+    '#ffd43b',
+  ];
   const history = $derived(data.hotRanks?.history ?? {});
   const historyDays = $derived(data.hotRanks?.days ?? []);
   const nameById = $derived(new Map(rows.map((m) => [m.modelId, m.name ?? `Model ${m.modelId}`])));
@@ -96,7 +112,11 @@
     maintainAspectRatio: false,
     interaction: { mode: 'index' as const, intersect: false },
     plugins: {
-      legend: { display: true, position: 'bottom' as const, labels: { boxWidth: 12, font: { size: 11 } } },
+      legend: {
+        display: true,
+        position: 'bottom' as const,
+        labels: { boxWidth: 12, font: { size: 11 } },
+      },
       tooltip: {
         callbacks: {
           label: (ctx: { dataset: { label?: string }; parsed: { y: number | null } }) =>
@@ -107,7 +127,10 @@
     scales: {
       x: { ticks: { maxTicksLimit: 10, autoSkip: true } },
       // Rank 1 is the best, so it sits at the top.
-      y: { reverse: true, ticks: { precision: 0, callback: (v: number | string) => `#${Number(v).toLocaleString()}` } },
+      y: {
+        reverse: true,
+        ticks: { precision: 0, callback: (v: number | string) => `#${Number(v).toLocaleString()}` },
+      },
     },
   };
 </script>
@@ -154,7 +177,10 @@
   <div class="cs-panel p-4">
     <p class="mb-3 text-sm font-medium text-white">
       Engagement by model
-      <span class="text-xs text-dark-3">· all-time{hotRankNote} · click a column to sort</span>
+      <span class="text-xs text-dark-3"
+        >· all-time{hotRankNote}{data.notified ? '' : ' · Notified unavailable right now'} · click a column
+        to sort</span
+      >
     </p>
 
     {#snippet sortHead(key: string, label: string, hint: string | undefined = undefined)}
@@ -197,6 +223,11 @@
           {@render sortHead('comments', 'Comments')}
           {@render sortHead('upvotes', 'Upvotes')}
           {@render sortHead('downvotes', 'Downvotes')}
+          {@render sortHead(
+            'notified',
+            'Notified',
+            'People who would be notified if you published a new version now: your followers plus anyone with the bell on for this model, minus people who muted it or turned these notifications off. Updated hourly.'
+          )}
           {#if showHotRank}
             {@render sortHead(
               'hotRank',
@@ -235,6 +266,11 @@
                 : 'text-dark-4'}"
             >
               {m.downvotes ? num(m.downvotes) : '—'}
+            </Table.Cell>
+            <Table.Cell
+              class="text-right tabular-nums {notified(m.modelId) ? 'text-white' : 'text-dark-4'}"
+            >
+              {notified(m.modelId) ? num(notified(m.modelId)) : '—'}
             </Table.Cell>
             {#if showHotRank}
               {@const rank = hotRank(m.modelId)}
