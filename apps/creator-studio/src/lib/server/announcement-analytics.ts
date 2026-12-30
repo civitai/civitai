@@ -27,7 +27,7 @@ export type AnnouncementMetrics = {
    * their shared count, so do not sum these; use `otherClicks` for the remainder.
    */
   linkClicks: Record<number, number[]>;
-  /** Clicks on a link since edited or removed, or recorded before the event named its link. */
+  /** The rest of `clicks`: links since edited or removed, clicks that named no link, and links not read. */
   otherClicks: Record<number, number>;
   /** How many people mute this creator's announcements right now. Postgres, so retroactive and exact. */
   mutedNow: number;

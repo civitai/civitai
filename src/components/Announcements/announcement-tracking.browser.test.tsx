@@ -124,11 +124,9 @@ function resetSpies() {
   impressionRef = { current: null };
 }
 
-async function renderCreator(withAuthor = true) {
+async function renderCreator(withAuthor = true, announcement = creatorAnnouncement) {
   const { CreatorAnnouncement } = await import('~/components/Announcements/CreatorAnnouncement');
-  renderWithProviders(
-    <CreatorAnnouncement announcement={creatorAnnouncement} withAuthor={withAuthor} />
-  );
+  renderWithProviders(<CreatorAnnouncement announcement={announcement} withAuthor={withAuthor} />);
   await expect.element(page.getByText('new lora dropping')).toBeInTheDocument();
 }
 
@@ -161,6 +159,25 @@ describe('announcement analytics is creator-only', () => {
     });
     // Count as well as shape: two handlers firing one event doubles a number a creator reads.
     expect(trackAction).toHaveBeenCalledTimes(1);
+  });
+
+  // The event schema refuses longer values, so an uncut one would lose the whole click.
+  test('a click on a long link sends as much of it as the event carries', async () => {
+    resetSpies();
+    const long = { link: `#${'x'.repeat(600)}`, linkText: `Go look ${'y'.repeat(60)}` };
+    await renderCreator(true, { ...creatorAnnouncement, metadata: { actions: [long] } });
+
+    await page.getByRole('link', { name: 'Go look' }).click();
+
+    expect(trackAction).toHaveBeenCalledWith({
+      type: 'Announcement_Click',
+      details: {
+        announcementId: 2,
+        creatorId: 99,
+        link: long.link.slice(0, 500),
+        linkText: long.linkText.slice(0, 40),
+      },
+    });
   });
 
   // The card has TWO roots — `withAuthor` picks the stacked one, the profile carousel renders
