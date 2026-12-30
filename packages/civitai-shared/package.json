@@ -98,6 +98,7 @@
     "./html-escape": "./src/html-escape.ts",
     "./song-csam-hold": "./src/song-csam-hold.ts",
     "./kept-hide-marker": "./src/kept-hide-marker.ts",
+    "./article-category": "./src/article-category.ts",
     "./rule-hold-review": "./src/rule-hold-review.ts",
     "./owner-deleted-lift": "./src/owner-deleted-lift.ts",
     "./owner-media": "./src/owner-media.ts",

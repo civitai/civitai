@@ -7,6 +7,9 @@ import { ltree } from '@electric-sql/pglite/contrib/ltree';
 import { Prisma } from '@prisma/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installAirCodec } from '~/__tests__/mocks/air-codec';
+import { setEnv } from '~/__tests__/mocks/env.mock';
+import type * as DbHelpers from '~/server/db/db-helpers';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
 /**
@@ -41,6 +44,10 @@ const { holder, indexes, metrics, session, pictures, tracked, docStore } = vi.ho
 const { payout, searchQueue } = vi.hoisted(() => ({
   payout: { settles: false as boolean | 'throws', claimed: [] as number[] },
   searchQueue: vi.fn(async (_args: { indexName: string; items: unknown[] }) => undefined),
+}));
+vi.mock('~/server/db/db-helpers', async (importOriginal) => ({
+  ...(await importOriginal<typeof DbHelpers>()),
+  getCurrentLSN: vi.fn(async () => '0/ABC'),
 }));
 vi.mock('~/server/services/bounty.service', async (importOriginal) => ({
   ...((await importOriginal()) as Record<string, unknown>),
@@ -1323,5 +1330,48 @@ describe('removeAllContent and the profile archive', () => {
 
     expect(archive).not.toHaveBeenCalled();
     expect(await remaining(CLEAN)).toEqual(all(0));
+  });
+});
+
+describe('removeAllContent and the orchestrator cache', () => {
+  let restoreAirStub: (() => void) | undefined;
+  afterEach(() => {
+    restoreAirStub?.();
+    vi.unstubAllGlobals();
+  });
+
+  it("evicts the AIRs of the account's versions, read before their models are deleted", async () => {
+    restoreAirStub = installAirCodec();
+    setEnv({
+      ORCHESTRATOR_ENDPOINT: 'https://orchestrator.test',
+      ORCHESTRATOR_ACCESS_TOKEN: 'tok',
+    });
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => ({
+      ok: true,
+      status: 204,
+      statusText: 'No Content',
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const modelGone = async () =>
+      !(await holder.db.query(`SELECT 1 FROM "Model" WHERE id = ${MODEL}`)).rows.length;
+    vi.mocked(dbMock.dbWrite.modelVersion.findMany).mockImplementation((async (args: {
+      where: { id?: { in: number[] } };
+    }) => {
+      if (await modelGone()) return [];
+      if (!args.where.id) return [{ id: MODEL_VERSION(MODEL) }];
+      return args.where.id.in.map((id) => ({
+        id,
+        baseModel: 'SDXL 1.0',
+        model: { id: MODEL, type: 'LORA' },
+        files: [],
+      }));
+    }) as never);
+
+    await removeAllContent({ id: CLEAN });
+
+    const deleted = fetchMock.mock.calls
+      .filter(([, init]) => (init as RequestInit | undefined)?.method === 'DELETE')
+      .map(([url]) => decodeURIComponent(new URL(url as string).pathname.split('/').pop()!));
+    expect(deleted).toEqual([`urn:air:sdxl:lora:civitai:${MODEL}@${MODEL_VERSION(MODEL)}`]);
   });
 });

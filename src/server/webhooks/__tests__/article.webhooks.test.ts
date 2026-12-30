@@ -104,6 +104,13 @@ describe('new-article webhook payload', () => {
     expect(payload[0].metadata).toEqual({ theme: 'x' });
   });
 
+  it('does not reveal that a moderator set the category', async () => {
+    const { payload } = await send([
+      { ...article(image(10)), lockedProperties: ['userNsfwLevel', 'systemCategoryId'] },
+    ]);
+    expect(payload[0].lockedProperties).toEqual(['userNsfwLevel']);
+  });
+
   it('sends a servable cover', async () => {
     const { payload } = await send([article(image(10))]);
     expect(payload[0].coverImage).toMatchObject({ id: 10 });

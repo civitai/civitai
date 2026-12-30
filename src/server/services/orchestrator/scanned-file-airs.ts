@@ -3,7 +3,7 @@ import { bustOrchestratorScannedFileCache } from '~/server/services/orchestrator
 import type { ModelType } from '~/shared/utils/prisma/enums';
 
 /**
- * Busts the file-pinned AIR of every file of the version; version busts never reach them.
+ * Busts the file-pinned AIR of every file of the version; version busts reach only its weight files.
  * `goneFileIds`: files no longer on the version (replaced, or moved to another), whose AIR under it
  * may still be cached.
  */

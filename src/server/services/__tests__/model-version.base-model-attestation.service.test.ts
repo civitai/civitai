@@ -4,7 +4,7 @@ import { buildBaseModelAttestation } from '~/shared/constants/base-model-attesta
 import { ModelStatus } from '~/shared/utils/prisma/enums';
 
 // The attestation gate at the two model-version.service writes that can make an H3 version public or
-// bring a public one into scope, and the sampling mode settings a save writes. Scaffold mirrors model-version.owner-fields.service.test.ts.
+// bring a public one into scope, and the AIRs a base model change evicts. Scaffold mirrors model-version.owner-fields.service.test.ts.
 
 const { mockTx, mockPreventReplicationLag } = vi.hoisted(() => ({
   mockTx: {
@@ -60,7 +60,11 @@ vi.mock('~/server/services/image.service', () => ({
   uploadImageFromUrl: vi.fn(),
 }));
 vi.mock('~/server/services/notification.service', () => ({ createNotification: vi.fn() }));
-vi.mock('~/server/services/orchestrator/models', () => ({ bustOrchestratorModelCache: vi.fn() }));
+vi.mock('~/server/services/orchestrator/models', () => ({
+  bustOrchestratorModelCache: vi.fn(),
+  getOrchestratorVersionAirs: vi.fn(async () => []),
+  bustOrchestratorAirs: vi.fn(),
+}));
 vi.mock('~/server/services/post.service', () => ({ addPostImage: vi.fn(), createPost: vi.fn() }));
 vi.mock('~/server/services/model.service', () => ({ updateModelLastVersionAt: vi.fn() }));
 vi.mock('~/server/services/model-file.service', () => ({
@@ -80,6 +84,11 @@ import {
   publishModelVersionById,
   upsertModelVersion,
 } from '~/server/services/model-version.service';
+import {
+  bustOrchestratorAirs,
+  bustOrchestratorModelCache,
+  getOrchestratorVersionAirs,
+} from '~/server/services/orchestrator/models';
 
 const H3 = 'MiniMax H3';
 const MODEL_ID = 42;
@@ -272,5 +281,55 @@ describe('upsertModelVersion — H3 attestation', () => {
 
     expect(mockTx.modelVersion.update).toHaveBeenCalled();
     expect(writtenMeta()).toBeUndefined();
+  });
+});
+
+describe('upsertModelVersion — base model change', () => {
+  it('evicts the AIRs read before the write, and the new ones after it', async () => {
+    seedExisting();
+    vi.mocked(getOrchestratorVersionAirs).mockResolvedValueOnce([
+      'urn:air:sdxl:lora:civitai:42@100',
+    ]);
+
+    await edit({ baseModel: 'Illustrious' });
+
+    const [read] = vi.mocked(getOrchestratorVersionAirs).mock.invocationCallOrder;
+    const [write] = mockTx.modelVersion.update.mock.invocationCallOrder;
+    const [bust] = vi.mocked(bustOrchestratorAirs).mock.invocationCallOrder;
+    expect(read).toBeLessThan(write);
+    expect(bust).toBeGreaterThan(write);
+    expect(bustOrchestratorAirs).toHaveBeenCalledWith(['urn:air:sdxl:lora:civitai:42@100']);
+    expect(bustOrchestratorModelCache).toHaveBeenCalledWith(VERSION_ID);
+  });
+
+  it('still busts the new AIRs when the read of the old ones came back empty', async () => {
+    seedExisting();
+
+    await edit({ baseModel: 'Illustrious' });
+
+    expect(bustOrchestratorModelCache).toHaveBeenCalledWith(VERSION_ID);
+  });
+
+  it('evicts the old AIRs when a moderator moves the version to another model', async () => {
+    seedExisting();
+
+    vi.mocked(getOrchestratorVersionAirs).mockResolvedValueOnce([
+      'urn:air:sdxl:lora:civitai:42@100',
+    ]);
+
+    await edit({ modelId: MODEL_ID + 1 }, MOD_ID);
+
+    const [read] = vi.mocked(getOrchestratorVersionAirs).mock.invocationCallOrder;
+    const [write] = mockTx.modelVersion.update.mock.invocationCallOrder;
+    expect(read).toBeLessThan(write);
+    expect(bustOrchestratorAirs).toHaveBeenCalledWith(['urn:air:sdxl:lora:civitai:42@100']);
+  });
+
+  it('reads no AIRs when the base model is unchanged', async () => {
+    seedExisting();
+
+    await edit({ baseModel: 'SDXL 1.0' });
+
+    expect(getOrchestratorVersionAirs).not.toHaveBeenCalled();
   });
 });

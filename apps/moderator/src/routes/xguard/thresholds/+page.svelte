@@ -38,7 +38,8 @@
   <p>
     Production setting. A label below its threshold here no longer counts against a song's lyrics. This
     can only loosen XGuard: a value under its own threshold does nothing. It applies to new XGuard scans
-    of song lyrics, not to lyrics the text scan handles.
+    of song lyrics, not to lyrics the text scan handles. Some labels keep XGuard's own threshold and are not
+    offered.
     <a href="/xguard/labels" class={LINK_CLASS}>All labels</a>
   </p>
 </header>
@@ -71,7 +72,9 @@
         {#each data.thresholds as t (t.label)}
           <TableRow>
             <TableCell class="text-dark-0">{t.label}</TableCell>
-            <TableCell class="text-right tabular-nums text-dark-0">{t.threshold}</TableCell>
+            <TableCell class="text-right tabular-nums text-dark-0">
+              {t.threshold}{#if t.ignored}<span class="text-dark-2"> (ignored: this label cannot be raised)</span>{/if}
+            </TableCell>
             {#if canEdit}
               <TableCell>
                 <form method="POST" action="?/remove" use:enhance={submit}>

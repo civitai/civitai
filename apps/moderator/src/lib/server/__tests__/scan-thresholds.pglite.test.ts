@@ -36,11 +36,11 @@ CREATE TABLE "EntityModeration" (
 );
 INSERT INTO "User" ("id", "username") VALUES (1, 'mod-one');
 INSERT INTO "EntityModeration" VALUES
-  ('TrackLyrics', '{Beta,Alpha}', '{"results":[]}'),
-  ('TrackLyrics', '{alpha}', '{"results":[]}'),
-  ('TrackLyrics', '{}', '{"results":[],"scannerVerdict":{"triggeredLabels":["Delta"]}}'),
-  ('TrackLyrics', '{Epsilon}', '{"version":1,"labels":{}}'),
-  ('Article', '{Gamma}', '{"results":[]}');
+  ('TrackLyrics', '{Explicit,Celebrity,Unlisted}', '{"results":[]}'),
+  ('TrackLyrics', '{celebrity}', '{"results":[]}'),
+  ('TrackLyrics', '{}', '{"results":[],"scannerVerdict":{"triggeredLabels":["Nsfw"]}}'),
+  ('TrackLyrics', '{Scat}', '{"version":1,"labels":{}}'),
+  ('Article', '{Suggestive}', '{"results":[]}');
 `;
 
 let pg: PGlite;
@@ -64,66 +64,85 @@ const stored = async () =>
 
 describe('setLyricsThreshold', () => {
   it('stores what the main app reads, one label at a time, and logs each change', async () => {
-    await set('Alpha', 0.5);
-    await set('Beta', 0.6);
-    await set('Alpha', 0.9);
-    await set('Beta', null);
+    await set('Celebrity', 0.5);
+    await set('Explicit', 0.6);
+    await set('Celebrity', 0.9);
+    await set('Explicit', null);
 
-    expect(parseThresholdOverrides(await stored())).toEqual({ TrackLyrics: { alpha: 0.9 } });
+    expect(parseThresholdOverrides(await stored())).toEqual({ TrackLyrics: { celebrity: 0.9 } });
     expect(await getLyricsThresholds()).toEqual({
-      thresholds: [{ label: 'alpha', threshold: 0.9 }],
+      thresholds: [{ label: 'celebrity', threshold: 0.9, ignored: false }],
       malformed: false,
     });
     expect(await getLyricsThresholdHistory()).toMatchObject([
-      { by: 'mod-one', label: 'beta', from: 0.6, to: null },
-      { by: 'mod-one', label: 'alpha', from: 0.5, to: 0.9 },
-      { by: 'mod-one', label: 'beta', from: null, to: 0.6 },
-      { by: 'mod-one', label: 'alpha', from: null, to: 0.5 },
+      { by: 'mod-one', label: 'explicit', from: 0.6, to: null },
+      { by: 'mod-one', label: 'celebrity', from: 0.5, to: 0.9 },
+      { by: 'mod-one', label: 'explicit', from: null, to: 0.6 },
+      { by: 'mod-one', label: 'celebrity', from: null, to: 0.5 },
     ]);
   });
 
   it('treats two spellings of a label as one', async () => {
-    await set('Alpha', 0.5);
-    expect(await set(' ALPHA', 0.5)).toEqual({ changed: false });
-    await set('alpha', null);
+    await set('Celebrity', 0.5);
+    expect(await set(' CELEBRITY', 0.5)).toEqual({ changed: false });
+    await set('celebrity', null);
     expect(await stored()).toEqual({ TrackLyrics: {} });
   });
 
   it('logs nothing when the value is already set', async () => {
-    await set('Alpha', 0.5);
-    expect(await set('Alpha', 0.5)).toEqual({ changed: false });
+    await set('Celebrity', 0.5);
+    expect(await set('Celebrity', 0.5)).toEqual({ changed: false });
     expect(await getLyricsThresholdHistory()).toHaveLength(1);
   });
 
   it('changes nothing when the change cannot be logged', async () => {
-    await set('Alpha', 0.5);
+    await set('Celebrity', 0.5);
     await pg.exec(`ALTER TABLE "ModActivity" ADD CONSTRAINT refuse CHECK (id < 0) NOT VALID`);
-    await expect(set('Alpha', 0.9)).rejects.toThrow();
+    await expect(set('Celebrity', 0.9)).rejects.toThrow();
     await pg.exec(`ALTER TABLE "ModActivity" DROP CONSTRAINT refuse`);
-    expect(await stored()).toEqual({ TrackLyrics: { alpha: 0.5 } });
+    expect(await stored()).toEqual({ TrackLyrics: { celebrity: 0.5 } });
   });
 
   it('reports a malformed setting, and replaces it on save', async () => {
     await pg.exec(
-      `INSERT INTO "KeyValue" VALUES ('text-moderation:threshold-overrides', '{"TrackLyrics":{"Alpha":50}}')`
+      `INSERT INTO "KeyValue" VALUES ('text-moderation:threshold-overrides', '{"TrackLyrics":{"Celebrity":50}}')`
     );
     expect(await getLyricsThresholds()).toEqual({ thresholds: [], malformed: true });
-    await set('Beta', 0.6);
+    await set('Explicit', 0.6);
     expect(await getLyricsThresholds()).toEqual({
-      thresholds: [{ label: 'beta', threshold: 0.6 }],
+      thresholds: [{ label: 'explicit', threshold: 0.6, ignored: false }],
       malformed: false,
     });
   });
 });
 
+describe('a label that may not be raised', () => {
+  it('cannot be saved, whatever its spelling', async () => {
+    await expect(set(' UNLISTED', 0.9)).rejects.toThrow();
+    expect(await stored()).toBeUndefined();
+    expect(await getLyricsThresholdHistory()).toEqual([]);
+  });
+
+  it('can still have a stored threshold removed', async () => {
+    await pg.exec(
+      `INSERT INTO "KeyValue" VALUES ('text-moderation:threshold-overrides', '{"TrackLyrics":{"unlisted":0.9}}')`
+    );
+    expect((await getLyricsThresholds()).thresholds).toEqual([
+      { label: 'unlisted', threshold: 0.9, ignored: true },
+    ]);
+    expect(await set('Unlisted', null)).toEqual({ changed: true });
+    expect(await stored()).toEqual({ TrackLyrics: {} });
+  });
+});
+
 describe('getLyricsScanLabels', () => {
   it('offers each XGuard label once, including one a threshold already dropped', async () => {
-    expect(await getLyricsScanLabels()).toEqual(['alpha', 'beta', 'delta']);
+    expect(await getLyricsScanLabels()).toEqual(['celebrity', 'explicit', 'nsfw']);
   });
 
   it('keeps offering a configured label that no stored scan carries any more', async () => {
-    await set('Zeta', 0.5);
-    expect(await getLyricsScanLabels()).toEqual(['alpha', 'beta', 'delta', 'zeta']);
+    await set('Urine', 0.5);
+    expect(await getLyricsScanLabels()).toEqual(['celebrity', 'explicit', 'nsfw', 'urine']);
   });
 });
 
@@ -142,27 +161,28 @@ describe('page actions', () => {
   };
 
   it('saves and removes a threshold', async () => {
-    expect(await post('save', { label: 'alpha', threshold: '0.5' })).toMatchObject({
+    expect(await post('save', { label: 'celebrity', threshold: '0.5' })).toMatchObject({
       changed: true,
     });
-    expect(await stored()).toEqual({ TrackLyrics: { alpha: 0.5 } });
-    expect(await post('remove', { label: 'alpha' })).toMatchObject({ changed: true });
+    expect(await stored()).toEqual({ TrackLyrics: { celebrity: 0.5 } });
+    expect(await post('remove', { label: 'celebrity' })).toMatchObject({ changed: true });
     expect(await stored()).toEqual({ TrackLyrics: {} });
   });
 
   it.each(['save', 'remove'] as const)('refuses %s without the permission', async (action) => {
-    await set('Alpha', 0.5);
-    expect(await post(action, { label: 'alpha', threshold: '0.9' }, {})).toMatchObject({
+    await set('Celebrity', 0.5);
+    expect(await post(action, { label: 'celebrity', threshold: '0.9' }, {})).toMatchObject({
       status: 403,
     });
-    expect(await stored()).toEqual({ TrackLyrics: { alpha: 0.5 } });
+    expect(await stored()).toEqual({ TrackLyrics: { celebrity: 0.5 } });
   });
 
   it.each([
-    ['an empty threshold', { label: 'alpha', threshold: ' ' }],
-    ['a percentage', { label: 'alpha', threshold: '50' }],
-    ['text', { label: 'alpha', threshold: 'high' }],
-    ['a label that never triggered on lyrics', { label: 'gamma', threshold: '0.5' }],
+    ['an empty threshold', { label: 'celebrity', threshold: ' ' }],
+    ['a percentage', { label: 'celebrity', threshold: '50' }],
+    ['text', { label: 'celebrity', threshold: 'high' }],
+    ['a label that may not be raised', { label: 'unlisted', threshold: '0.5' }],
+    ['a label that never triggered on lyrics', { label: 'suggestive', threshold: '0.5' }],
   ])('refuses %s', async (_name, fields) => {
     expect(await post('save', fields)).toMatchObject({ status: 400 });
     expect(await stored()).toBeUndefined();
