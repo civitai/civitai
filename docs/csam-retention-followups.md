@@ -45,6 +45,10 @@ leaves `reportSentAt` (or `archivedAt`) NULL and retries hourly, with the except
   which is retried with no limit; a full-URL file that stays unreadable is recorded `missing` in the
   manifest after a bounded time. The images archive bounds the source bytes it holds at once
   (`MAX_ARCHIVE_SOURCE_BYTES`).
+- While the in-app archive flag reads as on, a report loses `archivedAt` and is archived again when
+  `checkCsamArchiveEvidence` finds its stored archive missing, changed, short, or without an item the
+  report names. If the last of `MAX_ARCHIVE_ATTEMPTS` stored archives fails too, the report leaves the
+  queue with `archivedAt` still NULL, so a person has to look.
 - `data.json` carries the reported user's record and `reportId`, their `models`, `modelVersions` and
   `images`, then one section per entry of `userContentSections` in `csam.service-new.ts` (today
   `comments`, every `CommentV3` row by the user, keyset-paged). This
