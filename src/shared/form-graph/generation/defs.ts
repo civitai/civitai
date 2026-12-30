@@ -470,6 +470,8 @@ export const resourcesDef = cachedFactory(function resourcesDef(opts: {
    * that keeps them.
    */
   filterIncompatible?: boolean;
+  /** Replaces the generic message when the limit has a reason worth telling the user. */
+  limitMessage?: string;
 }) {
   const { baseModel, limit } = opts;
   const resourceTypes = opts.resourceTypes ?? DEFAULT_RESOURCE_TYPES;
@@ -480,7 +482,7 @@ export const resourcesDef = cachedFactory(function resourcesDef(opts: {
     // undefined (default []), so the def's T stays ResourceData[]
     output: resourceSchema
       .array()
-      .max(limit, 'You have exceeded the maximum number of allowed resources')
+      .max(limit, opts.limitMessage ?? 'You have exceeded the maximum number of allowed resources')
       .optional() as unknown as z.ZodType<ResourceData[]>,
     default: [],
     meta: (value) => ({
