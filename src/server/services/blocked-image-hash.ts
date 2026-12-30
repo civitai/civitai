@@ -34,6 +34,9 @@ export function canCheckBlockedImageHash() {
 }
 
 const NEAR_MATCH_BITS = 5;
+/** The one condition for a hash being blocked. $query writes it into the SQL as it is. */
+const isLiveMatch = (hash: bigint) =>
+  `bitCount(bitXor(hash, ${hash})) < ${NEAR_MATCH_BITS} AND disabled = false`;
 
 /** Whether a perceptual hash is on the live blocklist, near matches included. */
 export async function getIsImageBlocked(hash: bigint) {
@@ -46,7 +49,7 @@ export async function getIsImageBlocked(hash: bigint) {
       () => client.$query<{ count: number }>`
         SELECT cast(count() as int) as count
         FROM blocked_images
-        WHERE bitCount(bitXor(hash, ${hash})) < ${NEAR_MATCH_BITS} AND disabled = false
+        WHERE ${isLiveMatch(hash)}
       `,
       2,
       250
@@ -72,8 +75,11 @@ export async function findBlockedImageMatch(hash: bigint): Promise<BlockedImageM
       () => client.$query<{ entryHash: string; reason: string }>`
         SELECT toString(hash) AS entryHash, reason
         FROM blocked_images
-        WHERE bitCount(bitXor(hash, ${hash})) < ${NEAR_MATCH_BITS} AND disabled = false
-        ORDER BY reason = '${BlockImageReason.CSAM}' DESC, bitCount(bitXor(hash, ${hash})), created_at DESC
+        WHERE ${isLiveMatch(hash)}
+        ORDER BY
+          reason = '${BlockImageReason.CSAM}' DESC,
+          bitCount(bitXor(hash, ${hash})),
+          created_at DESC
         LIMIT 1
       `,
       2,

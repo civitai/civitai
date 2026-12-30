@@ -77,6 +77,23 @@ describe('findBlockedImageMatch', () => {
   });
 });
 
+describe('the blocked condition', () => {
+  const LOOKUP_HASH = BigInt('-7113508249236581437');
+
+  it.each([
+    ['getIsImageBlocked', getIsImageBlocked],
+    ['findBlockedImageMatch', findBlockedImageMatch],
+  ])('%s matches near hashes on enabled entries only', async (_, lookup) => {
+    $query.mockResolvedValue([]);
+    await lookup(LOOKUP_HASH);
+    const [strings, ...values] = $query.mock.calls[0];
+    const where = String.raw({ raw: strings }, ...values).match(/WHERE (.*)/)?.[1];
+    expect(where).toMatch(
+      /^bitCount\(bitXor\(hash, -7113508249236581437\)\) < \d+ AND disabled = false$/
+    );
+  });
+});
+
 describe('the scan match log on a failed lookup', () => {
   it('logs the failure with no hash', async () => {
     await logPerceptualHashMatch({ imageId: 7, pHash: PHASH });
