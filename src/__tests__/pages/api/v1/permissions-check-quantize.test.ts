@@ -216,6 +216,12 @@ describe('GET /api/v1/permissions/check?permission=Quantize', () => {
       });
     });
 
+    it('answers no once on when the version cannot be read', async () => {
+      exclusions.on = true;
+      dbMock.dbRead.modelVersion.findUnique.mockResolvedValue(null as never);
+      expect(await ask({ userId: EXCLUSIONS_USER })).toEqual({ [PUBLIC]: false });
+    });
+
     it('leaves other base models alone once on', async () => {
       exclusions.on = true;
       baseModel('SDXL 1.0');

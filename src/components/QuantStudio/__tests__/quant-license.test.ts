@@ -5,7 +5,7 @@ import { hasUseLimits, quantLicense } from '~/components/QuantStudio/quant-licen
 
 describe('quantLicense', () => {
   // Every quant download must link its license (civitai/civitai#13085).
-  // A new base model listed here needs a license with a url in the catalogue.
+  // A base model this reports needs a license with a url in the catalogue.
   it('links the license of every base model that has one', () => {
     const noLicense = new Set(['ODOR', 'Other', 'Upscaler']);
     expect(baseModelKeys.filter((key) => !noLicense.has(key) && !quantLicense(key))).toEqual([]);

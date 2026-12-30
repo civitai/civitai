@@ -40,7 +40,7 @@ export function useQuantizable({
   return !!candidate && !!summary && FULL_PRECISIONS.has(summaryPrecision(summary) ?? '');
 }
 
-/** The quantize line, when offered, over the viewer's own quants, which stay either way. */
+/** Also renders for a viewer who can't quantize this version now but has quants of it. */
 export function QuantizeEntryRow({
   versionId,
   baseModel,

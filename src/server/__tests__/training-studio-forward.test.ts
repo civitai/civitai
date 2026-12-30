@@ -473,6 +473,17 @@ describe('/api/quant-studio/studio/[...path]', () => {
       expect((await list()).body).toEqual([{ workflowId: 'wf-1' }]);
     });
 
+    it.each([
+      ['a failed read', () => Response.json([], { status: 502 })],
+      ['a list with quants', () => Response.json([{ workflowId: 'wf-1' }])],
+    ])('is not remembered from %s', async (_label, first) => {
+      fetchMock.mockResolvedValueOnce(first());
+      await list();
+      answer([{ workflowId: 'wf-1' }]);
+      expect((await list()).body).toEqual([{ workflowId: 'wf-1' }]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
     it('does not hide a quant started while an empty list was being read', async () => {
       fetchMock.mockImplementationOnce(async () => {
         answer({ workflowId: 'wf-1' });
