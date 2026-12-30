@@ -74,6 +74,7 @@
 | Qwen 2                      | Next-generation Qwen image generation model                                                           |
 | Qwen 2.1                    | Qwen's 7B model for text-to-image generation and multi-reference image editing                        |
 | Qwen 3                      | Alibaba's Qwen 3 image generation model                                                               |
+| Qwen 3.5                    | Alibaba's Qwen Image 3.5 text-to-image and editing model, run by fal                                  |
 | Reve                        | Reve AI's controllable 4K text-to-image generation and editing model                                  |
 | SD 1.4                      | The original Stable Diffusion with broad community support                                            |
 | SD 1.5                      | The original Stable Diffusion with broad community support                                            |

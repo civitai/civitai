@@ -148,6 +148,7 @@ export const BM = {
   BooguTurbo: 130,
   LensTurbo: 131,
   MageFlowTurbo: 132,
+  Qwen35: 133,
 } as const;
 
 export const data: Tables = {
@@ -1215,6 +1216,17 @@ export const data: Tables = {
       surfaceId: 41,
       settings: {},
       hidden: false,
+      disabled: false,
+    },
+    {
+      id: BM.Qwen35,
+      key: 'Qwen 3.5',
+      air: 'qwen3',
+      mediaTypes: ['image'],
+      licenceId: 27,
+      surfaceId: 41,
+      settings: {},
+      hidden: true,
       disabled: false,
     },
     // ---- Stable Cascade ----
@@ -3481,6 +3493,13 @@ export const data: Tables = {
       enabled: true,
       modelTypes: ['Checkpoint'],
       settings: { defaultVersionId: 3207633, apiOnly: true },
+    },
+    {
+      baseModelId: BM.Qwen35,
+      support: 'generation',
+      enabled: true,
+      modelTypes: ['Checkpoint'],
+      settings: { defaultVersionId: 3540462, apiOnly: true },
     },
     // ---- Stable Cascade ----
     {
