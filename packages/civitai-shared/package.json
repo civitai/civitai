@@ -108,7 +108,8 @@
     "./username-lookalike.fixtures": "./src/username-lookalike.fixtures.ts",
     "./report-subjects.fixtures": "./src/report-subjects.fixtures.ts",
     "./safe-fetch": "./src/safe-fetch.ts",
-    "./ssrf-hostname": "./src/ssrf-hostname.ts"
+    "./ssrf-hostname": "./src/ssrf-hostname.ts",
+    "./text-scan-thresholds": "./src/text-scan-thresholds.ts"
   },
   "scripts": {
     "test": "vitest run",

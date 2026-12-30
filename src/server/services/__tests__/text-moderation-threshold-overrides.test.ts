@@ -1,11 +1,8 @@
 import type { XGuardModerationOutput } from '@civitai/orchestration-client';
 import { describe, expect, it } from 'vitest';
-import {
-  applyThresholdOverrides,
-  parseThresholdOverrides,
-} from '~/server/services/text-moderation-threshold-overrides';
+import { applyThresholdOverrides } from '~/server/services/text-moderation-threshold-overrides';
 
-const overrides = parseThresholdOverrides('{"TrackLyrics":{"Alpha":0.5}}')!;
+const overrides = { TrackLyrics: { Alpha: 0.5 } };
 
 /** Every label's scanner threshold is 0.3, and any label at or above it triggers and blocks. */
 function scan(scores: Record<string, number>) {
@@ -56,28 +53,20 @@ describe('applyThresholdOverrides', () => {
       'TrackLyrics',
     ],
     [
+      'a label the scanner failed on',
+      {
+        blocked: true,
+        triggeredLabels: ['Alpha'],
+        results: [{ label: 'Alpha', score: 0, threshold: 0.3, error: 'timed out' }],
+      } as unknown as XGuardModerationOutput,
+      'TrackLyrics',
+    ],
+    [
       'a block that names no label',
       { blocked: true, triggeredLabels: [], results: [] },
       'TrackLyrics',
     ],
   ])('leaves the verdict alone for %s', (_name, output, entityType) => {
     expect(judge(output, entityType)).toEqual({ output });
-  });
-});
-
-describe('parseThresholdOverrides', () => {
-  it.each([
-    'not json',
-    '[]',
-    '{"TrackLyrics":0.5}',
-    '{"TrackLyrics":{"Alpha":"0.5"}}',
-    // a percentage would unblock every score
-    '{"TrackLyrics":{"Alpha":50}}',
-    // an adapter that reads the per-label results would still act on a dropped label
-    '{"TrackLyrics":{"Alpha":0.5},"Model":{"Alpha":0.5}}',
-    // one bad entry voids the good one too
-    '{"TrackLyrics":{"Alpha":0.5,"Beta":-1}}',
-  ])('rejects %s', (raw) => {
-    expect(parseThresholdOverrides(raw)).toBeNull();
   });
 });

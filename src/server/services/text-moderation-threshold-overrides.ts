@@ -1,13 +1,16 @@
 import type { XGuardModerationOutput } from '@civitai/orchestration-client';
-import * as z from 'zod';
-import { normalizeLabel, triggeredLabelDetails } from '~/server/services/moderation-label-helpers';
-
-// Add an entity type only if its adapter decides from `blocked` and `triggeredLabels`: one that reads
-// `results` still acts on a dropped label.
-const thresholdOverridesSchema = z.strictObject({
-  TrackLyrics: z.record(z.string(), z.number().min(0).max(1)).optional(),
-});
-export type ThresholdOverrides = z.infer<typeof thresholdOverridesSchema>;
+import {
+  parseThresholdOverrides,
+  THRESHOLD_OVERRIDES_KEY,
+  type ThresholdOverrides,
+} from '@civitai/shared/text-scan-thresholds';
+import { dbKV } from '~/server/db/db-helpers';
+import { logToAxiom } from '~/server/logging/client';
+import {
+  labelResultErrored,
+  normalizeLabel,
+  triggeredLabelDetails,
+} from '~/server/services/moderation-label-helpers';
 
 /** What the scanner decided, and the overrides that dropped a label from it. */
 export type ScannerVerdict = {
@@ -16,12 +19,19 @@ export type ScannerVerdict = {
   overrides: Record<string, number>;
 };
 
-/** Null when any part is malformed, so a bad entry never applies the rest. */
-export function parseThresholdOverrides(raw: string): ThresholdOverrides | null {
+/** What moderators saved. Missing, malformed or unreadable: none, so the scanner's verdict stands. */
+export async function readThresholdOverrides(): Promise<ThresholdOverrides> {
   try {
-    return thresholdOverridesSchema.parse(JSON.parse(raw));
-  } catch {
-    return null;
+    const overrides = parseThresholdOverrides(await dbKV.get(THRESHOLD_OVERRIDES_KEY, {}));
+    if (!overrides) throw new Error('The stored value is malformed');
+    return overrides;
+  } catch (e) {
+    logToAxiom({
+      name: 'text-moderation-threshold-overrides',
+      type: 'error',
+      message: (e as Error).message,
+    });
+    return {};
   }
 }
 
@@ -44,11 +54,13 @@ export function applyThresholdOverrides({
       min,
     ])
   );
+  // A failed label scores 0, which is under every override.
+  const answered = { results: output.results.filter((r) => !labelResultErrored(r)) };
   const dropped: Record<string, number> = {};
   for (const label of output.triggeredLabels) {
     const key = normalizeLabel(label);
     const threshold = thresholds.get(key);
-    const score = triggeredLabelDetails(output, new Set([key]))[0]?.score;
+    const score = triggeredLabelDetails(answered, new Set([key]))[0]?.score;
     if (threshold !== undefined && score !== undefined && score < threshold)
       dropped[label] = threshold;
   }

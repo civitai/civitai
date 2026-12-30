@@ -1,6 +1,6 @@
+import { THRESHOLD_OVERRIDES_KEY } from '@civitai/shared/text-scan-thresholds';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 import type * as ModerationAdapters from '~/server/services/moderation-adapters';
 
@@ -57,6 +57,15 @@ function matches(where: Record<string, unknown>) {
   });
 }
 
+/** The moderator app's saved setting, as the main app reads it. */
+function storedThresholds(value: object) {
+  dbMock.dbWrite.keyValue.findUnique.mockImplementationOnce((async ({
+    where,
+  }: {
+    where: { key: string };
+  }) => (where.key === THRESHOLD_OVERRIDES_KEY ? { key: where.key, value } : null)) as never);
+}
+
 async function callback(
   workflowId: string,
   { blocked = false, status = 'succeeded', entityType = 'Article', results = [] as object[] } = {}
@@ -84,7 +93,6 @@ async function callback(
 
 beforeEach(() => {
   vi.clearAllMocks();
-  resetEnv();
   // The edited text's scan is in flight.
   row = {
     entityType: 'Article',
@@ -115,7 +123,7 @@ describe('a text-moderation callback for the current submit', () => {
   });
 
   it('records and applies the verdict under a configured threshold, keeping the scanner verdict', async () => {
-    setEnv({ TEXT_MODERATION_THRESHOLD_OVERRIDES: '{"TrackLyrics":{"nsfw":0.5}}' });
+    storedThresholds({ TrackLyrics: { nsfw: 0.5 } });
     row = { ...row, entityType: 'TrackLyrics' };
     await callback('wf-new', {
       blocked: true,
@@ -136,8 +144,14 @@ describe('a text-moderation callback for the current submit', () => {
     );
   });
 
-  it('keeps the scanner verdict when the configured thresholds are malformed', async () => {
-    setEnv({ TEXT_MODERATION_THRESHOLD_OVERRIDES: '{"TrackLyrics":{"nsfw":50}}' });
+  it.each([
+    ['malformed', () => storedThresholds({ TrackLyrics: { nsfw: 50 } })],
+    [
+      'unreadable',
+      () => dbMock.dbWrite.keyValue.findUnique.mockRejectedValueOnce(new Error('database down')),
+    ],
+  ])('keeps the scanner verdict when the thresholds are %s', async (_name, arrange) => {
+    arrange();
     row = { ...row, entityType: 'TrackLyrics' };
     await callback('wf-new', {
       blocked: true,

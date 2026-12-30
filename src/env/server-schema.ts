@@ -1028,9 +1028,6 @@ export const serverSchema = z
     // Only consulted when EXTERNAL_MODERATION_CATEGORIES is unset; in category mode
     // membership decides and the score is never read.
     EXTERNAL_MODERATION_THRESHOLD: z.coerce.number().optional().default(0.5),
-    // Higher XGuard thresholds for a song's lyrics, JSON: { TrackLyrics: { label: 0..1 } }.
-    // Private, like EXTERNAL_MODERATION_CATEGORIES. Unset or malformed: the scanner's verdict stands.
-    TEXT_MODERATION_THRESHOLD_OVERRIDES: z.string().optional(),
     // Hard request timeout (ms) for the external moderation call. Bounds the
     // fail-soft path: when the moderation gateway is slow/hanging (503/504 waves),
     // the fetch is aborted at this deadline instead of parking the whole generation

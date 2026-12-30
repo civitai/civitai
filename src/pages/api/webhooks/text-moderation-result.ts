@@ -27,7 +27,6 @@
  */
 import type { WorkflowEvent, XGuardModerationStep } from '@civitai/orchestration-client';
 import { getWorkflow } from '@civitai/orchestration-client';
-import { env } from '~/env/server';
 import { logToAxiom } from '~/server/logging/client';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import {
@@ -42,24 +41,11 @@ import {
 } from '~/server/services/shadow-sexual-prompt.service';
 import {
   applyThresholdOverrides,
-  parseThresholdOverrides,
+  readThresholdOverrides,
 } from '~/server/services/text-moderation-threshold-overrides';
 import { logScanVerdict, xguardVerdict } from '~/server/services/text-scan/verdict-log';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { EntityModerationStatus } from '~/shared/utils/prisma/enums';
-
-function thresholdOverrides() {
-  const raw = env.TEXT_MODERATION_THRESHOLD_OVERRIDES;
-  if (!raw) return {};
-  const overrides = parseThresholdOverrides(raw);
-  if (!overrides)
-    logToAxiom({
-      name: 'text-moderation-result',
-      type: 'error',
-      message: 'TEXT_MODERATION_THRESHOLD_OVERRIDES is malformed; no override applied',
-    });
-  return overrides ?? {};
-}
 
 async function handleCallback(event: WorkflowEvent): Promise<void> {
   const { data } = await getWorkflow({
@@ -105,7 +91,8 @@ async function handleCallback(event: WorkflowEvent): Promise<void> {
       const { output, scannerVerdict } = applyThresholdOverrides({
         entityType,
         output: moderationStep.output,
-        overrides: thresholdOverrides(),
+        // Only lyrics have overrides, so no other scan pays for the read.
+        overrides: entityType === 'TrackLyrics' ? await readThresholdOverrides() : {},
       });
       const { blocked, triggeredLabels } = output;
 
