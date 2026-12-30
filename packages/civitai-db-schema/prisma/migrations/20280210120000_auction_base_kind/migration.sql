@@ -2,7 +2,8 @@
 -- in place of the `ecosystem` column (null for featured checkpoints, 'Misc', else the key).
 --
 -- NOT AUTO-APPLIED: a human runs this by hand, BEFORE the deploy that reads the new columns. The
--- release before it neither reads nor writes them, so it can run any time ahead of that deploy.
+-- release before it never reads them, and no app code inserts AuctionBase rows, so it can run any
+-- time ahead of that deploy.
 -- Re-running it is safe until `ecosystem` is dropped after the deploy
 -- (20280210130000_auction_base_drop_ecosystem).
 --

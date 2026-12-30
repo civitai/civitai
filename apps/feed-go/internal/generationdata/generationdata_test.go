@@ -232,7 +232,7 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 // Songs record no civitaiResources, so txt2music plus an audio base model (or, in older meta, its
 // ecosystem key) marks them on site (PR #11929).
 func TestReadMetaOnSiteSong(t *testing.T) {
-	var onSite []string
+	onSite := make([]string, 0, 10)
 	for _, ecosystem := range []string{"Ace", "MiniMaxMusic3", "YuE2", "Sonilo", "SeedAudio"} {
 		onSite = append(onSite, `{"seed": 1, "prompt": "a song", "workflow": "txt2music", "ecosystem": "`+ecosystem+`"}`)
 	}
