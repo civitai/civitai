@@ -3,17 +3,12 @@
 /** Flipt flag keys for Quant Studio. */
 export const QUANT_STUDIO_FLIPT_FLAG = 'quantStudio';
 export const QUANT_STUDIO_SHARE_FLIPT_FLAG = 'quantStudioShare';
+export const QUANT_STUDIO_EXCLUSIONS_FLIPT_FLAG = 'quantStudioExclusions';
 
 export const QUANT_STUDIO_URL = 'https://quant.civitai.com';
-/** The civitai.com route that hosts the Studio's element. */
-export const QUANT_STUDIO_SITE_PATH = '/quant-studio';
 
-export function quantStudioNewHref(modelVersionId?: number, format?: string) {
-  const params = new URLSearchParams();
-  if (modelVersionId) params.set('modelVersionId', String(modelVersionId));
-  if (format) params.set('format', format);
-  return `${QUANT_STUDIO_SITE_PATH}/new${params.size ? `?${params}` : ''}`;
-}
+/** Base models no new quant can be made of while `quantStudioExclusions` is on. */
+export const QUANT_EXCLUDED_BASE_MODELS: readonly string[] = ['Flux.1 D'];
 
 /** A quant format as people read it: `int8_convrot` → `INT8`, `nvfp4` → `NVFP4`. */
 export const quantFormatLabel = (format: string) =>

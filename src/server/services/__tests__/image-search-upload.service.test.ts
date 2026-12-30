@@ -5,6 +5,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import type * as RateLimitBucket from '~/server/utils/rate-limit-bucket';
 import { isFailClosedRateLimitScope } from '~/server/utils/rate-limit-bucket';
+import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
+import { parseRateLimitMeta } from '~/shared/utils/rate-limit-meta';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -217,9 +219,12 @@ describe("one of the viewer's upload searches at a time", () => {
     let release!: () => void;
     const first = withSearchUploadSearch(5, () => new Promise<void>((r) => (release = r)));
     await Promise.resolve();
-    await expect(withSearchUploadSearch(5, async () => 'second')).rejects.toMatchObject({
-      code: 'TOO_MANY_REQUESTS',
-    });
+    const second = await withSearchUploadSearch(5, async () => 'second').catch((e: unknown) => e);
+    expect(second).toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    // The toast's "Try again at" is the hold's own 60 s expiry: a bound, since it frees on finish.
+    const meta = parseRateLimitMeta(rateLimitMetaOf(second));
+    expect(meta).toBeDefined();
+    expect(meta?.retryAfterSeconds).toBe(60);
     await expect(withSearchUploadSearch(6, async () => 'other viewer')).resolves.toBe(
       'other viewer'
     );
@@ -451,9 +456,13 @@ describe('preparing a search upload', () => {
   it('refuses while the viewer has an upload still being scanned, without taking a slot', async () => {
     await prepare();
     h.claim.mockClear();
-    await expect(
-      prepare('https://orchestration.civitai.com/v2/consumer/blobs/blob-2')
-    ).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    const refusal = await prepare(
+      'https://orchestration.civitai.com/v2/consumer/blobs/blob-2'
+    ).catch((e: unknown) => e);
+    expect(refusal).toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    const meta = parseRateLimitMeta(rateLimitMetaOf(refusal));
+    expect(meta).toBeDefined();
+    expect(meta?.retryAfterSeconds).toBe(Math.ceil(SEARCH_UPLOAD_SCAN_TIMEOUT_MS / 1000));
     expect(h.claim).not.toHaveBeenCalled();
   });
 

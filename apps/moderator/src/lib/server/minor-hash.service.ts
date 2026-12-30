@@ -330,7 +330,11 @@ export type MinorFlagAppealRow = {
   comFace: ComFace | null;
 };
 
-export type AppealQuery = Page & { filters?: AppealFilters };
+export type AppealQuery = Page & {
+  filters?: AppealFilters;
+  /** Only this appeal. */
+  appealId?: number;
+};
 
 const APPEAL_TRAINED_WORDS_CAP = 8;
 const APPEAL_TAGS_CAP = 12;
@@ -544,6 +548,7 @@ export async function getMinorFlagAppealsForReview({
   offset = 0,
   search,
   filters = DEFAULT_APPEAL_FILTERS,
+  appealId,
 }: AppealQuery) {
   const inner =
     filters.sort === 'newest'
@@ -594,6 +599,7 @@ export async function getMinorFlagAppealsForReview({
         AND ${appealSourcePredicate(filters.source)}
         AND ${appealFlagPredicate(filters.flag)}
         AND ${searchPredicate(search, userRefs)}
+        AND ${appealId == null ? sql`TRUE` : sql`a.id = ${appealId}`}
       ORDER BY ${inner}
       LIMIT ${limit + 1} OFFSET ${offset}
     )

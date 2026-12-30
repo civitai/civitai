@@ -12,6 +12,8 @@
     correct: 'Rightly judged',
     wrong: 'Not quite',
     inconclusive: 'Set aside',
+    reported: 'Reported',
+    'under-review': 'Under moderator review',
   } as const;
 
   const FILTERS = [
@@ -20,6 +22,7 @@
     ['wrong', 'Wrong'],
     ['pending', 'Pending'],
     ['inconclusive', 'Inconclusive'],
+    ['reported', 'Reported'],
     ['smites', 'Smites'],
   ] as const;
 </script>
@@ -58,7 +61,7 @@
         <div class="body">
           <p class="prompt">{judgment.prompt}</p>
           <p class="answer">
-            Your answer: {judgment.answerLabel}{#if judgment.close && judgment.verdictLabel}
+            {judgment.report ? 'Your report' : 'Your answer'}: {judgment.answerLabel}{#if judgment.close && judgment.verdictLabel}
               <span class="dot">·</span> Close: the answer was {judgment.verdictLabel}, one level off, so no reward and no penalty{:else if judgment.high && judgment.verdictLabel}
               <span class="dot">·</span> Above the Order: the answer was {judgment.verdictLabel}, so no reward and no penalty{:else if judgment.verdictLabel}
               <span class="dot">·</span> The verdict: {judgment.verdictLabel}{/if}

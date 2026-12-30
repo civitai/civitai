@@ -21,6 +21,7 @@ CREATE TYPE public."NotificationCategory" AS ENUM (
     'Buzz',
     'Creator',
     'Referral',
+    'Service',
     'System',
     'Moderation',
     'Other'

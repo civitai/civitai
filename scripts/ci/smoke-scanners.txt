@@ -282,6 +282,7 @@ src/server/services/personal-data-export/__tests__/personal-data-export.guards.t
 src/server/services/__tests__/account-deletion-marker-clearing.test.ts
 src/server/services/__tests__/account-deletion-restrictions.behavior.test.ts
 src/server/services/__tests__/app-access-request.service.test.ts
+src/server/services/__tests__/app-platform-rate-limit-meta.test.ts
 src/server/services/__tests__/article-share.service.test.ts
 src/server/services/__tests__/ban-completion-stamp.sql.service.test.ts
 src/server/services/__tests__/block-revocation-ttl.test.ts

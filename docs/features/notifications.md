@@ -41,6 +41,14 @@ Defined once in `packages/civitai-notifications/src/constants.ts` and re-exporte
 `src/server/common/enums.ts`. It is a `const` tuple plus a derived union, **not** a TypeScript
 `enum`, so import it rather than restating the members — the list has grown before and will again.
 
+To add one, keep this order. A value the database or the deployed app does not know is rejected, and
+that notification is lost:
+
+1. Add it to `constants.ts` and `containers/notification-db/docker-init/01_all_ddl.sql`, and merge.
+2. Run `ALTER TYPE "NotificationCategory" ADD VALUE IF NOT EXISTS '<name>' BEFORE '<next name>';` on
+   the notification database by hand, then release `apps/notifications`.
+3. Only then merge the change that sends notifications with it.
+
 ## Processors
 
 Processors live in `src/server/notifications/*.notifications.ts`, are built with
@@ -195,20 +203,32 @@ email-only checkbox (`systemEmailNotificationTypes`); its on-site notice is alwa
 One email a week listing the notifications a user has not seen (`UserNotification.viewed` false)
 in the last seven days, or since their last digest if that is later: the newest ten, "and N more",
 and a link to `/user/notifications`. Types that send their own email (`defaultEmail`) are left out,
-so the digest never repeats one. It covers account activity only: announcements, promotions and
-reminders (`DIGEST_EXCLUDED_TYPES`) are neither listed nor counted. Users with nothing unseen get
-nothing.
+so the digest never repeats one. Promotions and reminders (`DIGEST_EXCLUDED_TYPES`) are neither
+listed nor counted. Users with nothing unseen get nothing.
 
-- **Opt-in for older accounts, opt-out for newer ones.** `isMissedDigestOn`
-  (`missed-digest.constants.ts`) decides it for the job, the settings switch ("Weekly email of
-  notifications you missed") and the one-click unsubscribe. An account created before
-  `MISSED_DIGEST_DEFAULT_ON_FROM` (2026-12-01 01:00 UTC) gets it only with a
-  `UserEmailNotificationOptOut` row of type `missed-notification-digest-opt-in`; a newer account gets
-  it unless it has a row of type `missed-notification-digest`. That opt-out row means off for every
-  account and wins over an opt-in row. Turning it on deletes the opt-out row and writes the opt-in
-  row; turning it off (switch or unsubscribe) does the reverse.
-- **Skipped:** no verified email, digest off (`skipped.opted-out`, which counts older accounts that
-  never opted in as well as opt-outs), every notification turned off (the same rule the Knights app
+- **Homepage announcements** go last, under their own heading, and are not counted. The job reads the
+  `Announcement` rows through `getCurrentAnnouncements`, so audience, targeting, dates and domain
+  follow the site the email links to (`NEXTAUTH_URL`); no notification is created. It lists those
+  that went live since the user's last digest, less the ones they closed (as recorded on their
+  account) and the ones already emailed to them (`UserNotificationDigest.announcementIds`). An
+  announcement alone never sends an email. While that column is missing the digest lists none.
+- **"Site announcements" setting** (`site-announcement`, `site-announcement.constants.ts`): off
+  removes homepage announcements from the digest and from the notification area (list, Announcements
+  tab and bell count). The homepage still shows them. No notification has this type.
+
+- **On unless turned off, older accounts in steps.** `isMissedDigestOn`
+  (`missed-digest-settings.ts`) decides it for the job, the settings switch ("Weekly email of
+  notifications you missed") and the one-click unsubscribe. A `UserEmailNotificationOptOut` row of
+  type `missed-notification-digest` means off for every account and wins over everything. Without
+  one, an account is on if it was created from `MISSED_DIGEST_DEFAULT_ON_FROM` (2026-12-01 01:00 UTC),
+  has an opt-in row (`missed-notification-digest-opt-in`), or is reached by the Flipt flag
+  `missed-notification-digest-older-accounts`. Turning it on deletes the opt-out row and writes the
+  opt-in row; turning it off (switch or unsubscribe) does the reverse.
+- **Raising the older-accounts step:** the flag is a percentage by user id. Raise it before a pass
+  starts and check bounces and complaints between steps; off, missing or unreadable, only opted-in
+  older accounts get the digest. A missing key logs an error per user, so create it before the deploy.
+- **Skipped:** no verified email, digest off (`skipped.opted-out`, which counts older accounts the
+  rollout has not reached as well as opt-outs), every notification turned off (the same rule the Knights app
   applies), or sent a digest in the last six days.
 - **Job:** `missed-notification-digest`, hourly. One pass walks every user in id order, resuming
   where the last run stopped (`KeyValue` `missed-notification-digest:cursor`); a new pass starts a

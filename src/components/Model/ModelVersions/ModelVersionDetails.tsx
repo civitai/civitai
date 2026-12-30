@@ -346,6 +346,7 @@ function ModelVersionDetailsContent({
   const quantizable = useQuantizable({
     files: modelFilesVisible,
     modelType: model.type,
+    baseModel: version.baseModel,
     canDownload,
   });
 
@@ -683,6 +684,7 @@ function ModelVersionDetailsContent({
           isLoadingAccess={isLoadingAccess}
           archived={archived}
           notCommerciallyLocked={notCommerciallyLocked}
+          baseModel={version.baseModel}
           canQuantize={quantizable}
           onPurchase={() => onPurchase('download')}
         />

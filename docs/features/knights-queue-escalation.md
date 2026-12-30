@@ -2,6 +2,8 @@
 
 An open queue item waits at one stage (Knight, Templar or Paladin) for `KNIGHTS_STAGE_TTL_HOURS` (72 h). It leaves the stage when its votes settle, when its votes split to the stage maximum, or when the window lapses. `POST /api/jobs/tick` handles the lapse (`escalateExpired`); a split is handled in `castVote`. Both hand an item up through the same function (`escalate` in `queue.service.ts`).
 
+Players no longer answer Blocked, they [report the image](knights-image-reports.md). The Blocked rules below apply to votes cast before that. A reported item is `Reported`, not `Open`, so none of these rules move it until its case is decided; one put back in rating gets the paused time added to `expiresAt`.
+
 ## Rule 1: stages nobody can serve are skipped
 
 An item is never handed to a stage nobody can serve. On every escalation, whatever the reason, the item goes to the next stage after its own that has an eligible player at that rank or higher (`nextStaffedRank`), or, when none does, it has reached the end of the path (rule 4). A higher rank can judge a lower stage (`canVote`), so with only Paladins an item leaving the Knight stage goes to the Templar stage, where Paladins serve it; with no Templars and no Paladins the Knight stage is the end of the path.

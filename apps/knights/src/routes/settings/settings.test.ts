@@ -58,7 +58,7 @@ beforeEach(() => {
   getStanding.mockReset();
   getStanding.mockResolvedValue({ banned: false, muted: false });
   playerPrefs.mockReset();
-  playerPrefs.mockResolvedValue({ yesNo: true });
+  playerPrefs.mockResolvedValue({ yesNo: true, yesNoOff: false });
   setYesNoQuestions.mockReset();
   setYesNoQuestions.mockResolvedValue(undefined);
   hiddenTagGroups.mockReset();
@@ -79,7 +79,7 @@ describe('settings load', () => {
 
   it("shows the player's switch, read with the Config page default", async () => {
     yesNo.playerDefault = true;
-    playerPrefs.mockResolvedValue({ yesNo: false });
+    playerPrefs.mockResolvedValue({ yesNo: false, yesNoOff: true });
 
     expect(await run()).toMatchObject({ questions: { available: true, on: false } });
     expect(playerPrefs).toHaveBeenCalledWith(PRIMARY, 7, true);
@@ -90,6 +90,24 @@ describe('settings load', () => {
     expect((await run()).questions).toBeNull();
     yesNo.tagReview = true;
     expect((await run()).questions).toEqual({ available: true, on: true });
+  });
+
+  it.each(['Templar', 'Paladin'])(
+    'keeps the switch for a %s while only content checks are served',
+    async (rank) => {
+      yesNo.share = 0;
+      getPlayerStatus.mockResolvedValue({ rank, level: 55 });
+      expect((await run()).questions).toEqual({ available: true, on: true });
+    }
+  );
+
+  it('shows the switch on for a Templar who never set it, since content checks reach them, but not for a Knight', async () => {
+    playerPrefs.mockResolvedValue({ yesNo: false, yesNoOff: false });
+    expect((await run()).questions).toMatchObject({ on: false });
+    getPlayerStatus.mockResolvedValue({ rank: 'Templar', level: 55 });
+    expect((await run()).questions).toMatchObject({ on: true });
+    playerPrefs.mockResolvedValue({ yesNo: false, yesNoOff: true });
+    expect((await run()).questions).toMatchObject({ on: false });
   });
 
   it('offers no switch to an Acolyte, whose practice questions are part of training', async () => {

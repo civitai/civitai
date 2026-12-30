@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
 
-  type Status = 'pending' | 'correct' | 'wrong' | 'inconclusive';
+  type Status = 'pending' | 'correct' | 'wrong' | 'inconclusive' | 'reported' | 'under-review';
   // `stamp` presses the seal in (the design's M2); a list staggers its seals with `delay`. Pending never stamps.
   let { status, label, stamp = false, delay = 0 }: { status: Status; label: string; stamp?: boolean; delay?: number } = $props();
 
@@ -10,6 +10,8 @@
     wrong: 'x',
     pending: 'hourglass',
     inconclusive: 'minus',
+    reported: 'flag',
+    'under-review': 'hourglass',
   } as const;
 </script>
 
@@ -56,18 +58,22 @@
   .wrong {
     color: var(--io-crimson-text);
   }
-  .pending .seal {
+  .pending .seal,
+  .under-review .seal {
     background: var(--io-gold-muted);
     color: var(--io-gold);
   }
-  .pending {
+  .pending,
+  .under-review {
     color: var(--io-gold);
   }
-  .inconclusive .seal {
+  .inconclusive .seal,
+  .reported .seal {
     background: #b8ac92;
     color: var(--io-bg);
   }
-  .inconclusive {
+  .inconclusive,
+  .reported {
     color: #b8ac92;
   }
 </style>

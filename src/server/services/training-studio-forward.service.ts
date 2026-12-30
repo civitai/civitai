@@ -87,6 +87,7 @@ export async function forwardToStudio({
   sessionCookies,
   origin = studioOrigin(),
   failures = { unconfirmed: UNCONFIRMED, notStarted: NOT_STARTED },
+  timeoutMs = FORWARD_TIMEOUT_MS,
 }: {
   route: string;
   method: string;
@@ -97,6 +98,7 @@ export async function forwardToStudio({
   origin?: string;
   /** The answers written when the spoke's own answer can't be passed on. */
   failures?: { unconfirmed: StudioForwardResult; notStarted: StudioForwardResult };
+  timeoutMs?: number;
 }): Promise<StudioForwardResult> {
   const url = `${origin}/api/${route}${search}`;
   let res: Response;
@@ -110,7 +112,7 @@ export async function forwardToStudio({
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
       redirect: 'manual',
-      timeoutMs: FORWARD_TIMEOUT_MS,
+      timeoutMs,
     });
   } catch {
     return { ...failures.unconfirmed, upstreamStatus: null };

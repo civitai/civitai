@@ -10,6 +10,7 @@ const HEADINGS: Record<string, string> = {
   rendering_style: 'Photo or illustration',
   subject_state: 'Who or what is shown',
   tag_review: 'Tag review',
+  content_check: 'Content check',
 };
 
 export const headingOf = (questionKey: string, prefix: string): string =>

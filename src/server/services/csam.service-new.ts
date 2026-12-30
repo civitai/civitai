@@ -353,6 +353,25 @@ export async function getCsamsToReport() {
   ) as unknown as CsamReportProps[];
 }
 
+/**
+ * Stored archives after which a report is not built again, since each build stores every file again.
+ * If the last one fails its check too, the report stays unarchived for a person to look at.
+ */
+export const MAX_ARCHIVE_ATTEMPTS = 3;
+
+/** Archives stored per report: each one records one base bundle. */
+async function countStoredArchives(reportIds: number[]) {
+  const attempts = new Map<number, number>();
+  if (!reportIds.length) return attempts;
+  const bases = await dbRead.csamReportArchiveObject.findMany({
+    where: { csamReportId: { in: reportIds }, kind: 'base' },
+    select: { csamReportId: true },
+  });
+  for (const { csamReportId } of bases)
+    attempts.set(csamReportId, (attempts.get(csamReportId) ?? 0) + 1);
+  return attempts;
+}
+
 export async function getCsamsToArchive() {
   const data = await dbRead.csamReport.findMany({
     where: { reportSentAt: { not: null }, archivedAt: null },
@@ -399,7 +418,13 @@ export async function getCsamsToArchive() {
       reason,
       count,
     });
-  return reports.filter((report) => !unsupported(report));
+  const supported = reports.filter((report) => !unsupported(report));
+  const stored = await countStoredArchives(supported.map((report) => report.id));
+  const attempts = (report: CsamReportProps) => stored.get(report.id) ?? 0;
+  // Rebuilds go last, so within a run they do not delay a report's first copy.
+  return supported
+    .filter((report) => attempts(report) < MAX_ARCHIVE_ATTEMPTS)
+    .sort((a, b) => attempts(a) - attempts(b));
 }
 
 const namedGeneratedImageUrls = (report: Pick<CsamReportProps, 'details'>) =>

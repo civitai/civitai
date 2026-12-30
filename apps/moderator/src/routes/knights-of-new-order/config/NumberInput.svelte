@@ -10,7 +10,7 @@
     oninput,
   }: {
     id: string;
-    unit: string;
+    unit?: string;
     value: string;
     placeholder?: string;
     invalid?: boolean;
@@ -31,7 +31,9 @@
     aria-describedby={invalid ? `${id}-error` : undefined}
     oninput={(event) => oninput(event.currentTarget.value)}
   />
-  <InputGroup.Addon align="inline-end">
-    <InputGroup.Text>{unit}</InputGroup.Text>
-  </InputGroup.Addon>
+  {#if unit}
+    <InputGroup.Addon align="inline-end">
+      <InputGroup.Text>{unit}</InputGroup.Text>
+    </InputGroup.Addon>
+  {/if}
 </InputGroup.Root>

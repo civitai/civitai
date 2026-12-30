@@ -21,5 +21,5 @@ Derived with ffmpeg, then encoded the same way:
 
 | File | Made from | Length |
 |---|---|---|
-| press-pg, press-pg13, press-r, press-x, press-xxx, press-blocked | `press`, pitch-shifted +8, +5, +2, -2, -5 and -9 semitones at the same length (`asetrate`, `aresample`, `atempo`) | 0.12s |
+| press-pg, press-pg13, press-r, press-x, press-xxx | `press`, pitch-shifted +8, +5, +2, -2 and -5 semitones at the same length (`asetrate`, `aresample`, `atempo`) | 0.12s |
 | skip | Pink noise band-passed to 900-3800 Hz, 25 ms fade-in, exponential 120 ms fade-out: a soft swish | 0.16s |

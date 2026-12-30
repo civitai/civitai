@@ -14,6 +14,7 @@ import { useQueryFollowedAnnouncements } from '~/components/Announcements/creato
 import { useSignalConnection } from '~/components/Signals/SignalsProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { NotificationCategory, SignalMessages } from '~/server/common/enums';
+import { SITE_ANNOUNCEMENT_TYPE } from '~/server/notifications/site-announcement.constants';
 import type { GetUserNotificationsSchema } from '~/server/schema/notification.schema';
 import type { NotificationGetAll, NotificationGetAllItem } from '~/types/router';
 import { getDisplayName } from '~/utils/string-helpers';
@@ -49,37 +50,60 @@ export const useQueryNotifications = (
   return { data, notifications, ...rest };
 };
 
+/**
+ * Homepage announcements as the notification area shows them: none for a user who switched "Site
+ * announcements" off, and none until that setting has loaded, so they never flash up for that user.
+ * The homepage itself reads `useGetAnnouncements` and ignores the setting.
+ */
+export function useNotificationAreaAnnouncements({ onlyUnread }: { onlyUnread?: boolean } = {}) {
+  const currentUser = useCurrentUser();
+  const { data, isLoading } = useGetAnnouncements();
+  const announcements = useMemo(
+    () => (onlyUnread ? data.filter((x) => !x.dismissed) : data),
+    [data, onlyUnread]
+  );
+  const { data: settings, isLoading: isSettingLoading } =
+    trpc.user.getNotificationSettings.useQuery(undefined, {
+      enabled: !!currentUser && announcements.length > 0,
+    });
+  const hidden =
+    isSettingLoading || !!settings?.some((setting) => setting.type === SITE_ANNOUNCEMENT_TYPE);
+  return {
+    data: useMemo(() => (hidden ? [] : announcements), [hidden, announcements]),
+    isLoading,
+    isSettingLoading,
+  };
+}
+
 export function useGetAnnouncementsAsNotifications({
   hideRead,
 }: {
   hideRead?: boolean;
 }): NotificationGetAllItem[] {
-  const { data } = useGetAnnouncements();
+  const { data } = useNotificationAreaAnnouncements({ onlyUnread: hideRead });
   return useMemo(
     () =>
-      data
-        ?.map(
-          (announcement) =>
-            ({
-              id: announcement.id,
+      data.map(
+        (announcement) =>
+          ({
+            id: announcement.id,
+            type: 'announcement',
+            category: 'announcement' as any,
+            createdAt: announcement.startsAt,
+            // Announcements are not paged, so they carry no list cursor position.
+            cursorAt: '',
+            read: announcement.dismissed,
+            details: {
+              url: announcement.metadata?.actions?.[0]?.link,
+              target: '_blank',
+              message: announcement.title,
+              actor: undefined,
+              content: undefined,
               type: 'announcement',
-              category: 'announcement' as any,
-              createdAt: announcement.startsAt,
-              // Announcements are not paged, so they carry no list cursor position.
-              cursorAt: '',
-              read: announcement.dismissed,
-              details: {
-                url: announcement.metadata?.actions?.[0]?.link,
-                target: '_blank',
-                message: announcement.title,
-                actor: undefined,
-                content: undefined,
-                type: 'announcement',
-              },
-            } as NotificationGetAllItem)
-        )
-        .filter((x) => (hideRead ? !x.read : true)),
-    [data, hideRead]
+            },
+          } as NotificationGetAllItem)
+      ),
+    [data]
   );
 }
 
@@ -172,8 +196,11 @@ export const useQueryNotificationsCount = () => {
     staleTime: Infinity,
   });
 
-  const { data: allAnnouncements, isLoading: announcementsLoading } = useGetAnnouncements();
-  const announcements = allAnnouncements.filter((x) => !x.dismissed);
+  const { data: announcements, isLoading: announcementsLoading } = useNotificationAreaAnnouncements(
+    {
+      onlyUnread: true,
+    }
+  );
 
   // Followed-creator announcements are the SAME tab and the same dismiss affordance as the
   // rows above, so they belong in the same number — but they are a different query with a

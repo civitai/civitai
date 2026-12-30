@@ -40,6 +40,7 @@ const MIGRATIONS = [
   '20271231220000_knights_shop_shield_kind',
   '20280110120000_knights_queue_item_agreement_intake_idx',
   '20280121120000_knights_apprentice_answer_repeat_after_reset',
+  '20280202120000_knights_image_report',
 ].map((name) =>
   fileURLToPath(
     new URL(

@@ -24,6 +24,17 @@ export async function readVersion(
   return (await res.json()) as VersionResponse;
 }
 
+/**
+ * The precision of the file's weights, as the model page's Quantize button reads it, or null when they
+ * name none. A 422 throws: the main app also answers it when the file host fails for a moment.
+ */
+export async function readPrecision(token: string, fileId: number): Promise<string | null> {
+  const res = await call(token, `/api/v1/model-files/${fileId}/tensor-metadata?summaryOnly=true`);
+  if (res.status === 400) return null;
+  if (!res.ok) throw new Error(`tensor-metadata read answered HTTP ${res.status}`);
+  return ((await res.json()) as { precision?: string | null }).precision ?? null;
+}
+
 async function permission(
   token: string,
   userId: number,

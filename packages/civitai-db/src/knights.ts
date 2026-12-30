@@ -48,6 +48,10 @@ export const YESNO_REPORTED = 'Reported';
 export const REPORT_REMOVED = 'report-removed';
 /** `reason` of a "KnightsImagePull": most reports on the pulled question named the image. */
 export const IMAGE_PULL_REPORTED = 'players-reported';
+/** `reason` of a "KnightsImagePull" that follows one reported rating image to the moderators' ruling. Knights resolves it. */
+export const IMAGE_PULL_REVIEW = 'review-confirmed';
+/** `source` of the yes/no question reviewers answer about a reported rating image, and of the reference images mixed in. */
+export const REPORT_REVIEW_SOURCE = 'report-review';
 /** `filing` of a "KnightsImagePull": its main-app report is still to file, filed, or not needed (the image is gone). */
 export const IMAGE_PULL_FILING = {
   pending: 'pending',
@@ -358,7 +362,20 @@ export async function countOpenServableKnightItems(db: Kysely<DB>, limit: number
   return Number(row.n);
 }
 
-/** Settles every still-pending vote on an item against the answer it was finally decided as. */
+/**
+ * A "KnightsVote" row that is a player's report of a rating image, not a vote: Blocked with a reason, at weight 0 (so is an old
+ * Blocked vote of a held player). Only the moderators' ruling on the report makes it correct or wrong. Never NULL. `votes` is the ledger's alias, for a joined read.
+ */
+export const isReportRow = (votes?: string) => {
+  const column = (name: string) => sql.ref(votes ? `${votes}.${name}` : name);
+  return sql<SqlBool>`(${column('answer')} = ${sql.lit(String(NsfwLevel.Blocked))} AND ${column(
+    'blockReason'
+  )} IS NOT NULL AND ${column('weight')} = 0)`;
+};
+
+export const isReportRowSql = isReportRow();
+
+/** Settles every still-pending vote on an item against the answer it was finally decided as; a report is set aside. */
 export async function gradeKnightsVotes(
   db: Kysely<DB> | Transaction<DB>,
   itemId: number,
@@ -367,7 +384,7 @@ export async function gradeKnightsVotes(
   await db
     .updateTable('KnightsVote')
     .set({
-      verdict: sql<string>`CASE WHEN "answer" = ${correctAnswer} THEN 'correct' ELSE 'failed' END`,
+      verdict: sql<string>`CASE WHEN ${isReportRowSql} THEN 'inconclusive' WHEN "answer" = ${correctAnswer} THEN 'correct' ELSE 'failed' END`,
     })
     .where('itemId', '=', itemId)
     .where('verdict', '=', 'pending')
@@ -487,7 +504,12 @@ export function tallyByAnswer(
 }
 
 /** Closes items with no outcome: no label and nothing written back. Their pending votes are set aside (`setVotesAside`). */
-export async function closeItems(trx: Transaction<DB>, itemIds: number[], now: Date, reason?: string) {
+export async function closeItems(
+  trx: Transaction<DB>,
+  itemIds: number[],
+  now: Date,
+  reason?: string
+) {
   await trx
     .updateTable('KnightsQueueItem')
     .set({ status: 'Closed', updatedAt: utc(now), ...(reason ? { reason } : {}) })

@@ -1,4 +1,5 @@
 import { sql, type Kysely, type SqlBool, type Transaction } from 'kysely';
+import { isReportRowSql } from '@civitai/db/knights';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { getLevelProgression } from './levels';
@@ -40,7 +41,8 @@ export async function ledgerOf(db: Executor, playerId: number): Promise<Ledger> 
 /**
  * The bulk XP the player's votes are still to be paid: `correctXp` on each vote since the `startAt` reset that has no
  * payout yet and is not graded wrong, so a vote awaiting its verdict counts, and so does one graded correct but not yet
- * settled. The vote XP is already in `exp`. Hidden checks settle through the same payout, so they count alike.
+ * settled. The vote XP is already in `exp`. Hidden checks settle through the same payout, so they count alike. A report is
+ * left out: it promises nothing until the moderators rule.
  * Reads the player's own votes on (playerId, createdAt), which also prunes the monthly partitions to those since the reset.
  */
 export async function pendingXpOf(db: Executor, playerId: number): Promise<number> {
@@ -53,6 +55,7 @@ export async function pendingXpOf(db: Executor, playerId: number): Promise<numbe
     )
     .where('v.settledAt', 'is', null)
     .where('v.verdict', 'in', ['pending', 'correct'])
+    .where(sql<SqlBool>`NOT ${isReportRowSql}`)
     .executeTakeFirstOrThrow();
   return Number(n) * PROGRESSION.correctXp;
 }

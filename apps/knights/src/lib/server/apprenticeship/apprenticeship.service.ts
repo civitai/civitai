@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { sql, type Kysely, type SqlBool, type Transaction } from 'kysely';
 import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
+import { offeredAnswers } from '../../block-reasons';
 import { getLevelProgression } from '../progression/levels';
 import { grantAcolyteLevelGold } from './level-gold';
 import type { DB } from '@civitai/db-schema/kysely';
@@ -201,7 +202,10 @@ async function ratingOptions(db: Executor): Promise<{ prompt: string; options: Q
     .select(['prompt', 'options'])
     .where('key', '=', KNIGHTS_NSFW_LEVEL_QUESTION)
     .executeTakeFirstOrThrow();
-  return { prompt: question.prompt, options: question.options as QuestionOption[] };
+  return {
+    prompt: question.prompt,
+    options: offeredAnswers(KNIGHTS_NSFW_LEVEL_QUESTION, question.options as QuestionOption[]),
+  };
 }
 
 /** `core` is the curated trials set; `harvested` is every other trials reference. */

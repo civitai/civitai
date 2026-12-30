@@ -76,7 +76,16 @@ vi.mock('$lib/server/yesno/cadence', () => ({
   servedHistory,
 }));
 vi.mock('$lib/server/yesno/vote', () => ({ castYesNoVote: vi.fn() }));
-vi.mock('$lib/server/yesno/runtime', () => ({ yesNoConfig: () => yesNoSettings }));
+const reportsToday = vi.hoisted(() => vi.fn(async () => 0));
+vi.mock('$lib/server/yesno/rating-report', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('$lib/server/yesno/rating-report')>()),
+  recordRatingReport: vi.fn(),
+  reportsToday,
+}));
+vi.mock('$lib/server/yesno/runtime', () => ({
+  yesNoConfig: () => yesNoSettings,
+  ratingReportSettings: async () => ({ dailyCap: 20, threshold: 2 }),
+}));
 vi.mock('$lib/server/player-prefs', () => ({ playerPrefs }));
 vi.mock('$lib/server/apprenticeship/runtime', () => ({
   apprenticeDeps: { now: () => new Date('2026-12-15T12:00:00Z') },
@@ -157,7 +166,7 @@ beforeEach(() => {
   servedHistory.mockResolvedValue([]);
   yesNoSettings.share = 0.7;
   playerPrefs.mockReset();
-  playerPrefs.mockResolvedValue({ yesNo: true });
+  playerPrefs.mockResolvedValue({ yesNo: true, yesNoOff: false });
 });
 
 describe('play load', () => {
@@ -727,7 +736,7 @@ describe('play load yes/no questions', () => {
   });
 
   it('serves the rating, never a question, to a player who turned questions off in Knights settings', async () => {
-    playerPrefs.mockResolvedValue({ yesNo: false });
+    playerPrefs.mockResolvedValue({ yesNo: false, yesNoOff: true });
     pickYesNo.mockResolvedValue(offer);
 
     const page = await run();
