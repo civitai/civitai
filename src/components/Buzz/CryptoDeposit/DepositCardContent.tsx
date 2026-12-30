@@ -458,8 +458,7 @@ export function DepositCardContent({
   );
 }
 
-// "Do not send cbBTC" alone reads as "no BTC" on the Bitcoin panel, so that one leads with what to
-// send. "Only BTC" would be wrong on the Base and Ethereum panels, which take other coins.
+// "Only BTC" is for the Bitcoin panel alone: the Base and Ethereum panels take other coins.
 function CbBtcWarning({ bitcoinPanel }: { bitcoinPanel: boolean }) {
   return (
     <Alert

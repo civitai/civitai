@@ -99,7 +99,7 @@ describe('DepositCardContent cbBTC notice', () => {
     renderCard('evm', 'usdc', network);
     await expect.element(page.getByText(cbBtc)).toBeInTheDocument();
     expect(document.body.textContent).toContain('Do not send cbBTC to this address');
-    // These panels take other coins, so "only BTC" here could cost a depositor their money.
+    // These panels take other coins.
     expect(document.body.textContent).not.toMatch(/only BTC/i);
     expect(isAboveAddress()).toBe(true);
   });
