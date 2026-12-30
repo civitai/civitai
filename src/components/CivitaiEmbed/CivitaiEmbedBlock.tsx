@@ -13,6 +13,7 @@ import {
   useCivitaiEmbedContext,
   useEmbedView,
 } from '~/components/CivitaiEmbed/CivitaiEmbedProvider';
+import { CivitaiEmbedSong } from '~/components/CivitaiEmbed/CivitaiEmbedSong';
 import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
 import { useImagesContext } from '~/components/Image/Providers/ImagesProvider';
@@ -27,14 +28,17 @@ import type { CivitaiEmbedDisplay } from '~/shared/tiptap/civitai-embed.node';
 import type { CivitaiEmbedItem, CivitaiEmbedType } from '~/shared/tiptap/civitai-embed.utils';
 import { getCivitaiEmbedHref, toCivitaiEmbedItem } from '~/shared/tiptap/civitai-embed.utils';
 import { Flags } from '~/shared/utils/flags';
+import { MediaType } from '~/shared/utils/prisma/enums';
 
 const typeLabel = { model: 'model', image: 'image' } as const;
 
 type EntityProps = { item: CivitaiEmbedItem; data: EmbedModel | EmbedImage };
 
-function EntityCard({ item, data }: EntityProps) {
+export function EntityCard({ item, data }: EntityProps) {
   const versionedModels = useCivitaiEmbedContext()?.versionedModels;
   const versioned = item.versionId ? versionedModels?.get(item.versionId) : undefined;
+  if (item.type === 'image' && (data as EmbedImage).type === MediaType.audio)
+    return <CivitaiEmbedSong data={data as EmbedImage} />;
   return item.type === 'model' ? (
     <ModelCard
       // Only that card's own model: a version id shared by two links must not swap models.
@@ -142,10 +146,16 @@ const MAX_HEIGHT = '80vh';
 const MAX_COLUMN_RATIO = 4 / 3;
 
 /**
- * One image or video at the article's column width. Gated by the same ImageGuard2 the image card
- * uses, so anything the card would blur is blurred here too.
+ * One image, video or song at the article's column width. Gated by the same ImageGuard2 the image
+ * card uses, so anything the card would blur is blurred here too.
  */
-export function FullWidthMedia({ data }: EntityProps) {
+export function FullWidthMedia(props: EntityProps) {
+  const image = props.data as EmbedImage;
+  if (image.type === MediaType.audio) return <CivitaiEmbedSong data={image} full />;
+  return <FullWidthPicture {...props} />;
+}
+
+function FullWidthPicture({ data }: EntityProps) {
   const image = data as EmbedImage;
   const { getImages, ...context } = useImagesContext();
   const features = useFeatureFlags();
@@ -249,7 +259,7 @@ export function CivitaiEmbedBlock({
     .filter((item): item is CivitaiEmbedItem => !!item);
   if (!items.length) return null;
 
-  // Full width only means something for a lone image or video; anything else stays a card row.
+  // Full width only means something for a lone image, video or song; anything else stays a card row.
   if (display === 'full' && items.length === 1 && items[0].type === 'image')
     return (
       <div data-type="civitaiEmbed" className="my-4 w-full">
