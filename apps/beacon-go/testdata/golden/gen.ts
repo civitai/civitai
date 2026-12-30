@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import * as z from 'zod';
-import { isModelViewSource } from '~/shared/constants/model-view-source.constants';
+import { isModelViewSource } from '@civitai/shared';
 import type { AddViewSchema } from '~/server/schema/track.schema';
 import { getMatchingPathname } from '~/shared/constants/pathname.constants';
 import {

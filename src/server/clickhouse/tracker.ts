@@ -22,7 +22,7 @@ import type {
   VIEW_TYPES,
 } from '~/server/schema/track.schema';
 import type { ProhibitedSources } from '~/server/schema/user.schema';
-import { isModelViewSource } from '~/shared/constants/model-view-source.constants';
+import { isModelViewSource } from '@civitai/shared';
 import type { CommentEntityType } from '~/shared/utils/prisma/enums';
 import type { NsfwLevelDeprecated } from '~/shared/constants/browsingLevel.constants';
 import type { ReportEntity } from '~/shared/utils/report-helpers';

@@ -1,4 +1,4 @@
-import type { ModelViewSource } from '~/shared/constants/model-view-source.constants';
+import type { ModelViewSource } from '@civitai/shared';
 import { isCivitaiSiteUrl } from '~/utils/civitai-url';
 
 /**

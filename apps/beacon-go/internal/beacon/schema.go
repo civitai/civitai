@@ -78,7 +78,7 @@ func set(vals ...string) map[string]bool {
 // TrackDetailsMaxChars is TRACK_DETAILS_MAX_CHARS (256 KiB of JSON characters).
 const TrackDetailsMaxChars = 256 * 1024
 
-// modelViewSources is MODEL_VIEW_SOURCES (src/shared/constants/model-view-source.constants.ts).
+// modelViewSources is MODEL_VIEW_SOURCES (packages/civitai-shared/src/model-view-source.constants.ts).
 var modelViewSources = set("external", "models", "search", "home", "media", "other-model", "profile",
 	"collections", "articles", "generator", "notifications", "other")
 

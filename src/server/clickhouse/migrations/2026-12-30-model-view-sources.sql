@@ -14,7 +14,7 @@
 -- column that table lacks fails its whole batch.
 --
 -- No user, IP or referring site is stored. `source` values: MODEL_VIEW_SOURCES in
--- src/shared/constants/model-view-source.constants.ts.
+-- packages/civitai-shared/src/model-view-source.constants.ts.
 --
 -- Verify, AFTER applying:
 --   SHOW CREATE TABLE default.modelViewSources;

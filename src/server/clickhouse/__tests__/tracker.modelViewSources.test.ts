@@ -59,7 +59,7 @@ describe('Tracker.view and modelViewSources', () => {
   });
 
   it('keeps the Go port on the same list of sources', async () => {
-    const { MODEL_VIEW_SOURCES } = await import('~/shared/constants/model-view-source.constants');
+    const { MODEL_VIEW_SOURCES } = await import('@civitai/shared');
     const go = read('../../../../apps/beacon-go/internal/beacon/schema.go');
     const list = /modelViewSources = set\(([\s\S]*?)\)/.exec(go)?.[1] ?? '';
     expect([...list.matchAll(/"([^"]+)"/g)].map((m) => m[1])).toEqual([...MODEL_VIEW_SOURCES]);
