@@ -5,7 +5,14 @@ import {
 } from '@flipt-io/flipt-client-js';
 import { fliptCacheKeySuffix, TtlCache, type TtlCacheStats } from './cache';
 import { loadFliptConnection, loadFliptTuning, type FliptConfig, type FliptTuning } from './env';
-import { projectedContextPart, readBooleanFlagInputs } from './projection';
+import {
+  projectedContextPart,
+  readBooleanFlagInputs,
+  readFlagTypes,
+  type FliptFlagType,
+} from './projection';
+
+export type { FliptFlagType } from './projection';
 import {
   createLiveFetcher,
   createSnapshotFetcher,
@@ -146,6 +153,11 @@ export type FliptFeatureFlags = {
    */
   getClientSync(): FliptNodeClient | null;
   /**
+   * The flag's type in the flag state the client evaluates (live, else seeded), read without
+   * evaluating it. `null` before init, or when that state has no such flag.
+   */
+  getFlagType(flag: string): FliptFlagType | null;
+  /**
    * Cumulative eval-cache counters for both caches. Pure read; safe to call on a
    * scrape interval. See `TtlCacheStats` — `expiredMisses` vs `rotations` is what
    * separates a TTL-bound cache (raise the TTL) from a capacity-bound one (raise
@@ -269,6 +281,9 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
   // The newest snapshot this process holds from live fetches, and when it last saved one.
   let liveData: unknown;
   let liveEtag: string | null = null;
+  // Flag types of the newest live body and of the seeded snapshot, for `getFlagType`.
+  let liveFlagTypes = new Map<string, FliptFlagType>();
+  let seededFlagTypes = new Map<string, FliptFlagType>();
   let lastSaveAt = 0;
 
   function saveSnapshot(changed: boolean) {
@@ -322,6 +337,7 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
       if (replacing) dropSeeded();
       seeded = next;
       seededSavedAt = snapshot.savedAt;
+      seededFlagTypes = readFlagTypes(snapshot.data);
       log(
         `[flipt] Flipt unreachable; evaluating from ${
           replacing ? 'a newer' : 'the'
@@ -358,6 +374,7 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
           onSnapshot: (data, etag) => {
             attemptBody = data;
             liveData = data;
+            liveFlagTypes = readFlagTypes(data);
             liveEtag = etag;
             noteSnapshotBody(data, etag);
             saveSnapshot(true);
@@ -612,6 +629,12 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
     config,
 
     getClientSync: () => current(),
+
+    getFlagType(flag) {
+      if (instance) return liveFlagTypes.get(flag) ?? null;
+      if (seeded) return seededFlagTypes.get(flag) ?? null;
+      return null;
+    },
 
     async ensureInitialized() {
       await getInstance();

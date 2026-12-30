@@ -1327,6 +1327,8 @@ export const getFliptEvalCacheTtlMs = (): number => flipt.config.evalCacheTtlMs;
 // `close()` it on the way out — its config poller is a timer that otherwise keeps the
 // process alive. `getClientSync` closes over the instance (no `this`), like the above.
 export const getFliptClientSync = flipt.getClientSync;
+// A flag's type in the flag state being evaluated, read without evaluating it.
+export const getFliptFlagType = flipt.getFlagType;
 // Registers the last-known flag-state store. Called once at server boot by
 // ~/server/flipt/snapshot-store (it needs sysRedis, which this module must not import: it is in
 // the _app client graph, and ~/server/redis/client imports this module).

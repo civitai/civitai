@@ -8,7 +8,8 @@ import type { NextApiRequest } from 'next';
 import {
   ensureFliptInitialized,
   FLIPT_FEATURE_FLAGS,
-  getFliptClientSync,
+  getFliptFlagType,
+  getFliptLocalOverride,
   getFliptVariantDetailSync,
   readFliptBoolean,
 } from '~/server/flipt/client';
@@ -24,21 +25,6 @@ export type CivBotAccessRefusal = { status: 404 | 503; error: string; code?: 'ci
  */
 type CivBotFlag = false | { segmentKeys: readonly string[] | null };
 
-/** The engine's answer when a boolean flag is evaluated as a variant flag. */
-const NOT_A_VARIANT_FLAG = /is not a variant flag/;
-
-/** Whether the variant evaluation failed only because `civbot` is still a boolean flag. */
-function isBooleanFlag(entityId: string, context: Record<string, string>): boolean {
-  const client = getFliptClientSync();
-  if (!client) return false;
-  try {
-    client.evaluateVariant({ flagKey: FLIPT_FEATURE_FLAGS.CIVBOT, entityId, context });
-    return false;
-  } catch (error) {
-    return NOT_A_VARIANT_FLAG.test(String(error));
-  }
-}
-
 const variantOn = (detail: FliptVariantDetail) =>
   detail.match && detail.variantKey === CIVBOT_FLIPT_ON_VARIANT;
 
@@ -47,14 +33,16 @@ async function evaluateCivBotFlag(
   host: string | undefined
 ): Promise<CivBotFlag> {
   await ensureFliptInitialized();
+  const flag = FLIPT_FEATURE_FLAGS.CIVBOT;
   const entityId = String(user.id);
   const context = buildFliptContext(user, host);
-  const detail = getFliptVariantDetailSync(FLIPT_FEATURE_FLAGS.CIVBOT, entityId, context);
-  if (detail) return variantOn(detail) && { segmentKeys: detail.segmentKeys };
-  // Until flag state makes `civbot` a variant flag: its boolean answer keeps CivBot for moderators.
-  if (!isBooleanFlag(entityId, context)) return false;
-  const on = await readFliptBoolean(FLIPT_FEATURE_FLAGS.CIVBOT, entityId, context);
-  return on === true && { segmentKeys: null };
+  // Until flag state makes `civbot` a variant flag, its boolean answer keeps CivBot for moderators.
+  // Branching on the type first: a variant evaluation of a boolean flag throws, uncached, every call.
+  if (getFliptFlagType(flag) === 'boolean' && getFliptLocalOverride(flag) === undefined) {
+    return (await readFliptBoolean(flag, entityId, context)) === true && { segmentKeys: null };
+  }
+  const detail = getFliptVariantDetailSync(flag, entityId, context);
+  return !!detail && variantOn(detail) && { segmentKeys: detail.segmentKeys };
 }
 
 /** A developer's local override counts as a match on every segment; a boolean flag matches none. */

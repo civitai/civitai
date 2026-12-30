@@ -8,12 +8,14 @@ import type * as FliptClient from '~/server/flipt/client';
 // The real Flipt engine, fed flag state over HTTP the way production fetches it: the access decision
 // reads the matching rule's segment from the engine's own answer (docs/features/civbot.md → Audience).
 const flipt = vi.hoisted(() => ({ current: null as FliptFeatureFlags | null }));
+const evalErrors = vi.hoisted(() => [] as unknown[]);
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   ensureFliptInitialized: () => flipt.current!.ensureInitialized(),
   getFliptVariantDetailSync: (...args: Parameters<FliptFeatureFlags['getVariantDetailSync']>) =>
     flipt.current!.getVariantDetailSync(...args),
-  getFliptClientSync: () => flipt.current!.getClientSync(),
+  getFliptFlagType: (flag: string) => flipt.current!.getFlagType(flag),
+  getFliptLocalOverride: (flag: string) => flipt.current!.config.localOverrides[flag],
   readFliptBoolean: (...args: Parameters<FliptFeatureFlags['readBoolean']>) =>
     flipt.current!.readBoolean(...args),
   isFliptSync: () => null,
@@ -93,6 +95,7 @@ function givenFlipt(flags: unknown[], localOverrides: Record<string, string> = {
     localOverrides,
     log: () => undefined,
     onInitError: () => undefined,
+    onEvalError: (error) => evalErrors.push(error),
   });
 }
 
@@ -109,6 +112,7 @@ const refusal = (id: number) =>
   civBotAccessRefusal({ user: user(id), req: { headers: {} } as NextApiRequest });
 
 beforeEach(() => {
+  evalErrors.length = 0;
   installFakeCacheRedis();
   givenFlipt([civbotFlag(LAUNCH_RULES)]);
 });
@@ -169,6 +173,19 @@ describe('who may use CivBot', () => {
     expect(await refusal(TESTER)).toMatchObject({ status: 404 });
     expect((await getFeatureFlagsAsync({ user: user(MODERATOR) })).assistant).toBe(true);
     expect((await getFeatureFlagsAsync({ user: user(TESTER) })).assistant).toBeFalsy();
+  });
+
+  it('reads a boolean civbot flag without a failing variant evaluation', async () => {
+    givenFlipt([booleanFlag(true)]);
+    givenAudience('everyone');
+    await flipt.current!.ensureInitialized();
+    const variantCalls = vi.spyOn(flipt.current!.getClientSync()!, 'evaluateVariant');
+    for (let i = 0; i < 20; i++) {
+      await refusal(MODERATOR);
+      await getFeatureFlagsAsync({ user: user(TESTER) });
+    }
+    expect(variantCalls).not.toHaveBeenCalled();
+    expect(evalErrors).toEqual([]);
   });
 
   it('refuses a moderator while a boolean civbot flag is off', async () => {

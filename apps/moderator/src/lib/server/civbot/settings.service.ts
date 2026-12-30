@@ -20,7 +20,7 @@ import {
 const settingsAudit = { type: 'CivBotSettings', id: 1, activity: 'civbot.settings.update' };
 
 export const CIVBOT_SETTINGS_CONFLICT =
-  'Another moderator saved at the same time. Reload the page to see their change, then try again.';
+  'The settings changed while saving. Reload the page and try again.';
 
 /** `civbot` is the brake; the rest are the capabilities. */
 export type CivBotSwitch = 'civbot' | CivBotCapability;
