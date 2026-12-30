@@ -100,7 +100,11 @@
 
 {#snippet notice({ unpicked }: { unpicked: boolean })}
   {#if unpicked || !hydrated}
-    <AppealLinkNotice notice={data.appealNotice} class="mx-6 mt-3" />
+    <AppealLinkNotice
+      notice={data.appealNotice}
+      anotherOpen={data.items.length > 0}
+      class="mx-6 mt-3"
+    />
   {/if}
   {#if form?.rescanQueued}
     <p class="m-0 mx-6 mt-3 rounded-md border border-blue-500/30 bg-blue-500/10 p-3 text-sm text-blue-200">

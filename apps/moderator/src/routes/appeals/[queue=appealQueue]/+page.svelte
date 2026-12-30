@@ -28,7 +28,9 @@
 </script>
 
 {#snippet notice({ unpicked }: { unpicked: boolean })}
-  {#if unpicked || !hydrated}<AppealLinkNotice notice={data.appealNotice} />{/if}
+  {#if unpicked || !hydrated}
+    <AppealLinkNotice notice={data.appealNotice} anotherOpen={data.items.length > 0} />
+  {/if}
 {/snippet}
 
 <div class="flex flex-col gap-3 px-6 pb-4 lg:h-[calc(100svh-3rem)]">
