@@ -8,10 +8,7 @@ import { SONG_CARD_TEXT_HEIGHT } from '~/components/Music/song-card.constants';
 import { useTrackImpression } from '~/components/TrackView/useTrackImpression';
 import type { EmbedImage } from '~/components/CivitaiEmbed/CivitaiEmbedProvider';
 
-/**
- * A song in an article, as its Song Card. The whole song blurs by its own level, as the image cards
- * beside it do, so a blurred one has no play button.
- */
+/** A song in an article, as its Song Card. */
 export function CivitaiEmbedSong({ data, full }: { data: EmbedImage; full?: boolean }) {
   const { getImages, ...context } = useImagesContext();
   const ref = useTrackImpression([{ entityType: 'Image', entityId: data.id }]);

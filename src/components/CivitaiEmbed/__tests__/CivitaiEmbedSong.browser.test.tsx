@@ -45,6 +45,7 @@ function renderViewer(ui: React.ReactElement) {
   );
 }
 
+const { ImagesProvider } = await import('~/components/Image/Providers/ImagesProvider');
 const { EntityCard, FullWidthMedia } = await import('~/components/CivitaiEmbed/CivitaiEmbedBlock');
 
 const song = {
@@ -81,8 +82,9 @@ const render = (ui: React.ReactElement) =>
 const playButton = () => page.getByRole('button', { name: 'Play Night Drive' });
 
 describe.each(displays)('a song embed, %s', (_, data, ui) => {
-  test('plays in place, as a list of only itself', async () => {
-    render(ui);
+  test('plays in place, with no other song of the article up next', async () => {
+    const neighbour = { ...data, id: data.id + 10 };
+    render(<ImagesProvider images={[data, neighbour]}>{ui}</ImagesProvider>);
 
     // Hidden until hover on a mouse, so the click is forced past the zero opacity.
     await userEvent.click(playButton(), { force: true });
@@ -91,6 +93,7 @@ describe.each(displays)('a song embed, %s', (_, data, ui) => {
     expect(player.current?.id).toBe(data.id);
     expect(player.playing).toBe(true);
     expect(player.listName).toBe('Article');
+    expect(player.list).toEqual([]);
   });
 
   test('blurred, it has no play button until it is shown', async () => {
