@@ -1168,13 +1168,21 @@ function ModelVersionDetailsContent({
                       {features.imageGeneration && (
                         <LoadedCornerBadge readiness={generatorReadiness(version)} />
                       )}
+                      {/* Sits on the button's edge so the card gets no taller. */}
+                      {showFreeTrial && (
+                        <Badge
+                          className="pointer-events-none absolute -bottom-2 left-1/2 z-10 -translate-x-1/2 shadow-md"
+                          color="green.8"
+                          variant="filled"
+                          radius="xl"
+                          tt="none"
+                          data-testid="free-trial-label"
+                        >
+                          Free to try
+                        </Badge>
+                      )}
                     </div>
                   ) : null}
-                  {showFreeTrial && (
-                    <Text size="xs" fw={500} ta="center" data-testid="free-trial-label">
-                      Free to try
-                    </Text>
-                  )}
                   {canGenerate &&
                     !isLoadingAccess &&
                     isNonCommercial &&
