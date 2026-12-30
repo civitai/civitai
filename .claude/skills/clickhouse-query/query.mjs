@@ -142,6 +142,29 @@ if (!writable) {
   }
 }
 
+/**
+ * The rows of a complete answer. ClickHouse can fail, or lose the connection, after it has sent
+ * "200 OK" and some of the rows. Those rows look like a result, so anything incomplete throws.
+ */
+function readRows(text) {
+  // A write (INSERT, ALTER, …) answers with an empty body.
+  if (writable && text.trim() === '') return [];
+
+  let answer;
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    const serverError = text.match(/Code: \d+\. DB::Exception:[^\n]*/)?.[0];
+    throw new Error(serverError ?? 'the answer was cut off, so the result is incomplete. Nothing was printed.');
+  }
+
+  if (answer.exception) throw new Error(answer.exception);
+  if (!Array.isArray(answer.data) || answer.data.length !== answer.rows) {
+    throw new Error(`the result is incomplete: ${answer.data?.length ?? 0} of ${answer.rows ?? 'an unknown number of'} rows arrived. Nothing was printed.`);
+  }
+  return answer.data;
+}
+
 async function main() {
   const client = createClient({
     host: process.env.CLICKHOUSE_HOST,
@@ -163,10 +186,11 @@ async function main() {
 
     const result = await client.query({
       query: finalQuery,
-      format: 'JSONEachRow',
+      // One document with its own row count, so an answer that was cut off can't pass for a complete one.
+      format: 'JSON',
     });
 
-    const rows = await result.json();
+    const rows = readRows(await result.text());
     const elapsed = Date.now() - start;
 
     if (jsonOutput) {
