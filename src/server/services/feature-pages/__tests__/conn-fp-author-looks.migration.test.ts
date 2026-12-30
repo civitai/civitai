@@ -76,6 +76,14 @@ describe('conn_fp."ProfilePicture"', () => {
     expect(await pictures()).toEqual([]);
   });
 
+  it('returns no picture that no commenter wears', async () => {
+    await db.exec(`
+      INSERT INTO "User"(id, username, "profilePictureId") VALUES (2, 'bob', 11);
+      INSERT INTO "Image" SELECT v.id, url, type, ingestion, "scannedAt", "nsfwLevel", "tosViolation", "needsReview", "blockedFor"
+        FROM "Image", (VALUES (11), (12)) v(id);`);
+    expect((await pictures()).map((picture) => picture.id)).toEqual([10]);
+  });
+
   it('returns nothing for someone who has not commented on a feature page', async () => {
     await db.exec(`UPDATE "CommentV3" SET "entityType" = 'image'`);
     expect(await pictures()).toEqual([]);

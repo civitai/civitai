@@ -198,6 +198,13 @@ describe('feature page host messages', () => {
     send({ type: 'fp-ready' });
     expect(frame.postMessage.mock.calls[0][0].payload.viewer).toEqual({ ...viewerCard, author });
   });
+
+  it('sends nothing about a viewer who has no platform handle', () => {
+    const viewerCard = { username: 'ada', image: 'https://image.civitai.com/x/p/width=96/p.jpeg' };
+    const { frame, send } = setup({ viewerAuthor: null, viewerCard });
+    send({ type: 'fp-ready' });
+    expect(frame.postMessage.mock.calls[0][0].payload).not.toHaveProperty('viewer');
+  });
 });
 
 describe('feature page frame height', () => {
