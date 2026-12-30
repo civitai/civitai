@@ -49,7 +49,7 @@ One row per person, message and reaction; the three are its primary key.
 - `createdAt`: When it was added; adding it again overwrites this and clears `removedAt`, so moderators see only the last round
 - `removedAt`: When it was taken back; hidden from members, kept for moderators
 
-Remove-all-content deletes a user's reactions outright.
+Remove-all-content and the reaction erasure for a data request delete a user's reactions outright.
 
 ## Core Services
 

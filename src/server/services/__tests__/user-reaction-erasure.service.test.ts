@@ -128,6 +128,10 @@ function world(): World {
       CommentV3Reaction: [...rows(USER, 'commentId', [55]), ...rows(OTHER, 'commentId', [55], 100)],
       ResourceReviewReaction: rows(USER, 'reviewId', [70]),
       ClubPostReaction: rows(USER, 'clubPostId', [75]),
+      ChatMessageReaction: [
+        ...rows(USER, 'messageId', [80, 81]),
+        ...rows(OTHER, 'messageId', [80], 100),
+      ],
     },
   };
 }
@@ -151,6 +155,7 @@ describe('removeUserReactions', () => {
         CommentV3Reaction: 1,
         ResourceReviewReaction: 1,
         ClubPostReaction: 1,
+        ChatMessageReaction: 2,
       },
       remaining: 0,
     });
@@ -269,6 +274,7 @@ describe('countUserReactions', () => {
       CommentV3Reaction: 1,
       ResourceReviewReaction: 1,
       ClubPostReaction: 0,
+      ChatMessageReaction: 2,
     });
   });
 

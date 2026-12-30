@@ -13,8 +13,8 @@ import { articleMetrics, bountyEntryMetrics, postMetrics } from '~/server/metric
  * - `queue`: the Postgres metric whose rows are recomputed only for queued ids.
  * - Image, Article and BountyEntry counts in ClickHouse and Redis follow the DELETE itself: those tables
  *   are REPLICA IDENTITY FULL and the event engine's reaction handlers emit the -1 from CDC.
- * - CommentV3Reaction's counts are a trigger on its table. ResourceReviewReaction and ClubPostReaction
- *   have no counter.
+ * - CommentV3Reaction's counts are a trigger on its table. ResourceReviewReaction, ClubPostReaction and
+ *   ChatMessageReaction have no counter.
  *
  * NOT corrected here: a content owner's all-time reactions-received score (ClickHouse
  * `reactions_owner_scores`, read by `UserMetric.reactionCount`), which the un-react path lowers with a
@@ -39,6 +39,7 @@ const TABLES = [
   { table: 'CommentV3Reaction', fk: 'commentId' },
   { table: 'ResourceReviewReaction', fk: 'reviewId' },
   { table: 'ClubPostReaction', fk: 'clubPostId' },
+  { table: 'ChatMessageReaction', fk: 'messageId' },
 ] as const;
 
 /** Every table name, for a guard that a new reaction table in the schema is listed here. */
