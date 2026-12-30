@@ -2781,13 +2781,28 @@ describe('retractions per run', () => {
       await age(600);
       let next = 1;
       for (let run = 0; run < 4; run++) {
-        for (let i = 0; i < 20; i++, next++) {
+        // More than a run's cap, so only the reserved share leaves room for deletions.
+        for (let i = 0; i < 40; i++, next++) {
           await image(next);
           await moderatorBlock(next);
         }
         await syncCdnAccess();
       }
       for (let n = 1; n <= 12; n++) expect(await stateOf(url(n))).toBe('Retracted');
+    });
+
+    it("retracts one owner's takedown ahead of another owner's waiting ones", async () => {
+      for (let id = 1; id <= 80; id++) {
+        await image(id, { userId: OWNER });
+        await moderatorBlock(id);
+      }
+      await syncCdnAccess();
+      await image(81, { userId: OTHER_OWNER });
+      await moderatorBlock(81);
+
+      await syncCdnAccess();
+      expect(callsFor(u(81))).toEqual(['retract']);
+      expect(retracted()).toBe(30);
     });
 
     it('reports how long the oldest takedown has waited, leaving deletions out', async () => {
