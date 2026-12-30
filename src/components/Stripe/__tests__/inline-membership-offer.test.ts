@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { getInlineMembershipOffer } from '~/components/Stripe/inline-membership-offer';
+import { PaymentProvider } from '~/shared/utils/prisma/enums';
 
 const plan = (tier: string, unitAmount: number, meta: Record<string, unknown> = {}) => ({
+  provider: PaymentProvider.Stripe as PaymentProvider,
   price: { unitAmount },
   metadata: { tier, ...meta },
 });
@@ -49,6 +51,23 @@ describe('getInlineMembershipOffer', () => {
       selectedUnitAmount: 4000,
     });
     expect(offer?.priceLabel).toBe('$50/mo');
+  });
+
+  it('names the Buzz color of the Stripe plans civitai.com sells', () => {
+    const green = products.map((p) => ({ ...p, metadata: { ...p.metadata, buzzType: 'green' } }));
+    const offer = getInlineMembershipOffer({ products: green, subscription: null, features });
+    expect(offer?.headline).toBe('10,000 Green Buzz + Pro perks.');
+  });
+
+  it('offers nothing from the prepaid plans civitai.red lists, which /pricing does not sell', () => {
+    const prepaid = products.map((p) => ({
+      ...p,
+      provider: PaymentProvider.Civitai,
+      metadata: { ...p.metadata, buzzType: 'yellow' },
+    }));
+    const args = { products: prepaid, subscription: null, features };
+    expect(getInlineMembershipOffer(args)).toBeNull();
+    expect(getInlineMembershipOffer({ ...args, selectedUnitAmount: 1000 })).toBeNull();
   });
 
   it('offers nothing where the site cannot sell a membership', () => {
