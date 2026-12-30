@@ -2747,6 +2747,7 @@ describe('retractions per run', () => {
 
       await syncCdnAccess();
       expect(callsFor(u(1))).toEqual(['retract']);
+      // Two runs at the default cap of 15.
       expect(retracted()).toBe(30);
     });
 
@@ -2802,6 +2803,7 @@ describe('retractions per run', () => {
 
       await syncCdnAccess();
       expect(callsFor(u(81))).toEqual(['retract']);
+      // Two runs at the default cap of 15.
       expect(retracted()).toBe(30);
     });
 

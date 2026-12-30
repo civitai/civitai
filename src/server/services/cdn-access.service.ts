@@ -1729,8 +1729,9 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
     const f = facts.get(url);
     if (!f || desiredUrlAccess(f) !== 'retract') unpaceAt.set(url, readAt);
   }
-  // The cap is shared as the batch is: takedowns of images that still exist first, deletions in the
-  // rest, each by owner in turn with deferrals ahead of new rows. The others are denied.
+  // The cap is shared as the batch is (`splitTurns`): takedowns of images that still exist first, with
+  // about a fifth kept for deletions, each by owner in turn with deferrals ahead of new rows. The
+  // others are denied.
   const wantsRetract = planned.filter((url) => plannedCall.get(url) === 'retract');
   const isDeletedUrl = (url: string) =>
     !facts.get(url)?.images.some((image) => desiredImageAccess(image) === 'retract');
