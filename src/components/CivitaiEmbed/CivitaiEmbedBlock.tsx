@@ -81,7 +81,7 @@ export function UnavailableTile({ item }: { item: CivitaiEmbedItem }) {
  * that level turned off. Only viewers with mature content on reach this; Show widens the level
  * for this one card, as ExplainHiddenImages' "Show Hidden" does, and the domain cap still wins.
  */
-function MaturePlaceholder({
+export function MaturePlaceholder({
   item,
   data,
   Entity = EntityCard,

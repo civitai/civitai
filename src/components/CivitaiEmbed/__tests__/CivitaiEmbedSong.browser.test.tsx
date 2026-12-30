@@ -46,7 +46,7 @@ function renderViewer(ui: React.ReactElement) {
 }
 
 const { ImagesProvider } = await import('~/components/Image/Providers/ImagesProvider');
-const { EntityCard, FullWidthMedia } = await import('~/components/CivitaiEmbed/CivitaiEmbedBlock');
+const { EntityCard, FullWidthMedia, MaturePlaceholder } = await import('~/components/CivitaiEmbed/CivitaiEmbedBlock');
 
 const song = {
   id: 20,
@@ -116,4 +116,26 @@ describe.each(displays)('a song embed, %s', (_, data, ui) => {
       .element(page.getByRole('link', { name: 'Open Night Drive' }))
       .toHaveAttribute('href', `/images/${data.id}`);
   });
+});
+
+test('a song above the viewer level has nothing to play until it is shown', async () => {
+  settings.browsingLevel = NsfwLevel.PG;
+  const data = { ...song, id: 40 };
+  render(<MaturePlaceholder item={{ type: 'image', id: data.id }} data={data} />);
+  await expect.element(page.getByTestId('civitai-embed-mature')).toBeInTheDocument();
+  const show = page.getByRole('button', { name: 'Show', exact: true });
+  await expect.element(show).toBeInTheDocument();
+  expect(playButton().elements()).toHaveLength(0);
+
+  await userEvent.click(show);
+
+  // The revealed card still blurs it by the viewer's own setting, so it takes its own Show.
+  const uncover = page.getByRole('button', { name: 'Show', exact: true });
+  await expect.element(page.getByRole('button', { name: 'Show content' })).toBeInTheDocument();
+  expect(playButton().elements()).toHaveLength(0);
+
+  // The overlay's styles are not loaded here, so a pointer click cannot reach the button.
+  (uncover.element() as HTMLElement).click();
+
+  await expect.element(playButton()).toBeInTheDocument();
 });
