@@ -334,7 +334,7 @@ export function DepositCardContent({
                     network={currencyState.selectedNetwork?.network}
                   />
                 )}
-                {showCbBtcWarning && <CbBtcWarning />}
+                {showCbBtcWarning && <CbBtcWarning bitcoinPanel={chain === 'btc'} />}
                 {isEmpty && loading ? (
                   <Skeleton height={38} radius="md" />
                 ) : (
@@ -458,19 +458,25 @@ export function DepositCardContent({
   );
 }
 
-function CbBtcWarning() {
+// "Do not send cbBTC" alone reads as "no BTC" on the Bitcoin panel, so that one leads with what to
+// send. "Only BTC" would be wrong on the Base and Ethereum panels, which take other coins.
+function CbBtcWarning({ bitcoinPanel }: { bitcoinPanel: boolean }) {
   return (
     <Alert
       color="red"
       variant="light"
       radius="md"
       icon={<IconAlertTriangle size={18} />}
-      title="Do not send cbBTC to this address"
+      title={
+        bitcoinPanel ? 'Send only BTC on the Bitcoin network' : 'Do not send cbBTC to this address'
+      }
       data-testid="cbbtc-warning"
     >
       <Text size="sm">
-        cbBTC (Coinbase Wrapped BTC) is not supported. A cbBTC deposit will not be credited as Buzz,
-        and only NowPayments, our payment processor, can refund it.
+        {bitcoinPanel
+          ? "cbBTC (Coinbase Wrapped BTC) is a different coin and won't be credited as Buzz. Only"
+          : 'cbBTC (Coinbase Wrapped BTC) is not supported. A cbBTC deposit will not be credited as Buzz, and only'}{' '}
+        NowPayments, our payment processor, can refund it.
       </Text>
     </Alert>
   );
