@@ -876,6 +876,8 @@ describe('an upload checked against the blocked images', () => {
   });
 
   it('refuses a match with only the generic message, and keeps one row naming the entry', async () => {
+    const { logToAxiom } = await import('~/server/logging/client');
+    vi.mocked(logToAxiom).mockClear();
     $query.mockResolvedValue([ENTRY]);
     await pg.query('INSERT INTO "Image" (id, "pHash", ingestion) VALUES (77, $1, $2)', [
       ENTRY.entryHash,
@@ -900,7 +902,6 @@ describe('an upload checked against the blocked images', () => {
         matchedImageId: '77',
       },
     ]);
-    const { logToAxiom } = await import('~/server/logging/client');
     const logged = JSON.stringify(vi.mocked(logToAxiom).mock.calls);
     expect(logged).toContain('known-match');
     expect(logged).not.toContain(ENTRY.entryHash);
