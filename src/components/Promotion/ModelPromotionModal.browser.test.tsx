@@ -67,7 +67,7 @@ beforeEach(() => {
 afterEach(() => dialogStore.closeAll());
 
 describe('sponsoring a slot on a page', () => {
-  test('names the page, and buys the picked model a place on it', async () => {
+  test('names the page, and sends the picked model, run length and shown terms to the purchase', async () => {
     open();
     await expect
       .element(
@@ -115,6 +115,18 @@ describe('sponsoring a slot on a page', () => {
     open();
     await expect.element(page.getByRole('link', { name: 'Publish a model' })).toBeVisible();
     expect(buy.elements()).toHaveLength(0);
+  });
+
+  test('a model published since the dialog was last open is offered', async () => {
+    models = [];
+    open();
+    await expect.element(page.getByRole('link', { name: 'Publish a model' })).toBeVisible();
+    dialogStore.closeAll();
+    await expect.poll(() => page.getByRole('dialog').elements()).toHaveLength(0);
+
+    models = catalogue;
+    dialogStore.trigger({ component: ModelPromotionModal, props: { hostModelId: HOST } });
+    await expect.element(page.getByRole('button', { name: /Autumn Ink/ })).toBeVisible();
   });
 
   test('a search with no match says so', async () => {

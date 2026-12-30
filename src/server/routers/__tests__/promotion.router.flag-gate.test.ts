@@ -164,6 +164,7 @@ describe('creator promotions are closed with the flag absent', () => {
   });
 });
 
+// The policy is `promotionSurfaceEnabled`: model slots open separately from sponsored gallery posts.
 describe('each flag opens its own surface only', () => {
   const calls = (surface: 'galleryPromotion' | 'modelPromotion'): typeof GATED => [
     surface === 'modelPromotion'

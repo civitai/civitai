@@ -77,7 +77,7 @@ describe('the hub source picker', () => {
     await expect.element(page.getByPlaceholder('Search tags — or paste a link')).toBeVisible();
   });
 
-  test('a pinned tab has no tabs, no bulk add for tags, and asks for a search first', async () => {
+  test('a pinned tab has no tabs, and asks for a search first', async () => {
     show({ only: 'tags' });
     await expect
       .element(page.getByText('Search for a tag — mecha, portraits, landscapes.'))

@@ -272,7 +272,7 @@ const MODEL_REFUSAL_MESSAGE: Record<ModelPromotionRefusal, string> = {
   aboveMaxLevel: "promotion: that model is rated above what this model's page shows",
 };
 
-/** Why one model can't be promoted on a page, for the purchase and for the buyer's picker. */
+/** Why one model can't be promoted on a page. Decides the purchase, the host's accept and the buyer's picker. */
 function modelPromotionRefusal(
   promoted: Pick<
     HostModel,
@@ -400,8 +400,7 @@ function isBlockingPromotion(
 
 /**
  * One promoted thing per page at a time, pending or live. A second copy would
- * buy no second model card (a model shows once), the Go feed service does not
- * serve two gallery runs live on one version, and the host could collect a
+ * buy no second model card (a model shows once), and the host could collect a
  * second fee for the same decision.
  */
 async function assertNotAlreadyPromoted({
@@ -832,8 +831,8 @@ const MODEL_REFUSAL_REASON: Record<ModelPromotionRefusal | 'alreadyHere', string
 };
 
 /**
- * The buyer's own published models for a host page, each with why it can't go there, by the rules the
- * purchase applies. A listing only: the purchase re-decides all of it.
+ * The buyer's own published models for a host page, each with why that model can't go there. No reason
+ * is not a yes: refusals about the page or the buyer are not here, and the purchase re-decides all of it.
  */
 export async function getPromotableModels({
   hostModelId,
@@ -846,7 +845,7 @@ export async function getPromotableModels({
 }) {
   const term = query?.trim() || undefined;
   const linkedId = term ? parseModelLink(term) : null;
-  // A link to something else names no model of theirs, and as a name search it would only miss.
+  // Only a model page link is read. As a name search, any other link would only miss.
   if (term && linkedId == null && /^https?:/i.test(term)) return [];
 
   const [host, models, placements] = await Promise.all([

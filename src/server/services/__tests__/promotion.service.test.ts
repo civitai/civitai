@@ -757,7 +757,6 @@ describe("the buyer's own models for a page", () => {
       spendType: 'green',
     });
 
-  // Both ends of each rule: a reason the list gives is a purchase refused, and no reason is a purchase made.
   it.each([
     ['one that fits', {}, [], null, null],
     ['a minor model', { minor: true }, [], "Can't be sponsored", 'cannot be promoted'],

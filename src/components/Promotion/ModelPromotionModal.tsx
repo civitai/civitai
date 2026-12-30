@@ -28,10 +28,11 @@ export function ModelPromotionModal({ hostModelId }: { hostModelId: number }) {
     isError,
   } = trpc.promotion.getModelOffer.useQuery({ modelId: hostModelId });
   const quote = offer?.open ? offer : null;
-  // The list the picker opens on, so this is not a second request.
+  // The list the picker opens on, so this is not a second request. Always stale, so reopening the dialog
+  // after publishing a model finds it.
   const { data: newest } = trpc.promotion.getPromotableModels.useQuery(
     { hostModelId, query: undefined },
-    { enabled: !!quote }
+    { enabled: !!quote, staleTime: 0 }
   );
 
   const create = trpc.promotion.createModelPromotion.useMutation({

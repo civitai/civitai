@@ -44,7 +44,7 @@ export function SearchPickerPanel({
   headerAction?: ReactNode;
   /** The rows. */
   children?: ReactNode;
-  /** What to say instead of rows. */
+  /** A message under the rows. It does not replace them, so pass it only when there are none. */
   empty?: ReactNode;
   footer?: ReactNode;
 }) {
