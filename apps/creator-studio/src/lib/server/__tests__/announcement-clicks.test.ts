@@ -6,23 +6,48 @@ vi.mock('$lib/server/cache', () => ({ createCache: vi.fn() }));
 
 import { tallyClicks } from '../announcement-analytics';
 
+const a = { link: '/models/1', linkText: 'First' };
+const b = { link: '/models/2', linkText: 'Second' };
+
 describe('tallyClicks', () => {
   it('keeps each link apart and adds them up for the announcement', () => {
     expect(
-      tallyClicks([
-        { id: '7', linkIndex: 0, clicks: '2' },
-        { id: '7', linkIndex: 2, clicks: '5' },
-        { id: '8', linkIndex: 1, clicks: '1' },
-      ])
-    ).toEqual({ clicks: { 7: 7, 8: 1 }, linkClicks: { 7: { 0: 2, 2: 5 }, 8: { 1: 1 } } });
+      tallyClicks(
+        [
+          { id: '7', ...a, clicks: '2' },
+          { id: '7', ...b, clicks: '5' },
+          { id: '8', ...b, clicks: '1' },
+        ],
+        [
+          { id: 7, links: [a, b] },
+          { id: 8, links: [a, b] },
+        ]
+      )
+    ).toEqual({ clicks: { 7: 7, 8: 1 }, linkClicks: { 7: [2, 5], 8: [0, 1] } });
   });
 
-  it('counts a click with no position in the total only, not on the first link', () => {
+  it('follows a link that moved and never credits its clicks to the one that took its place', () => {
+    const rows = [
+      { id: 7, ...a, clicks: 40 },
+      { id: 7, ...b, clicks: 3 },
+    ];
+    expect(tallyClicks(rows, [{ id: 7, links: [b, a] }]).linkClicks).toEqual({ 7: [3, 40] });
+    const replaced = { link: '/models/3', linkText: 'Third' };
+    expect(tallyClicks(rows, [{ id: 7, links: [replaced, b] }])).toEqual({
+      clicks: { 7: 43 },
+      linkClicks: { 7: [0, 3] },
+    });
+  });
+
+  it('counts a click that names no link in the total only', () => {
     expect(
-      tallyClicks([
-        { id: 7, linkIndex: null, clicks: 40 },
-        { id: 7, linkIndex: 0, clicks: 3 },
-      ])
-    ).toEqual({ clicks: { 7: 43 }, linkClicks: { 7: { 0: 3 } } });
+      tallyClicks([{ id: 7, link: '', linkText: '', clicks: 40 }], [{ id: 7, links: [a, b] }])
+    ).toEqual({ clicks: { 7: 40 }, linkClicks: { 7: [0, 0] } });
+  });
+
+  it('matches a link longer than the event carries', () => {
+    const long = { link: `/models/1?q=${'x'.repeat(600)}`, linkText: 'Long' };
+    const row = { id: 7, link: long.link.slice(0, 500), linkText: 'Long', clicks: 4 };
+    expect(tallyClicks([row], [{ id: 7, links: [long, b] }]).linkClicks).toEqual({ 7: [4, 0] });
   });
 });

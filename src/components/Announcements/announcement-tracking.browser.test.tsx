@@ -157,7 +157,7 @@ describe('announcement analytics is creator-only', () => {
 
     expect(trackAction).toHaveBeenCalledWith({
       type: 'Announcement_Click',
-      details: { announcementId: 2, creatorId: 99, linkIndex: 0 },
+      details: { announcementId: 2, creatorId: 99, link: action.link, linkText: 'Go look' },
     });
     // Count as well as shape: two handlers firing one event doubles a number a creator reads.
     expect(trackAction).toHaveBeenCalledTimes(1);

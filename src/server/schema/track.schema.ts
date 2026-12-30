@@ -42,7 +42,10 @@ import {
 } from '~/shared/constants/user-menu-groups.constants';
 import { listingSortSchema } from '~/server/schema/blocks/app-listing-read.schema';
 import { MARKETPLACE_CATEGORIES } from '~/server/services/blocks/marketplace-categories.constants';
-import { CREATOR_ANNOUNCEMENT_MAX_ACTIONS } from '~/shared/constants/announcement.constants';
+import {
+  ANNOUNCEMENT_CLICK_LINK_MAX,
+  ANNOUNCEMENT_CLICK_LINK_TEXT_MAX,
+} from '~/shared/constants/announcement.constants';
 import {
   APP_STORE_ACTIONS,
   APP_STORE_LISTING_ID_RE,
@@ -821,13 +824,10 @@ const announcementClickSchema = z.object({
   details: z.object({
     announcementId: z.number().int().positive(),
     creatorId: z.number().int().positive(),
-    // Position of the pressed button. Optional: a tab loaded before this shipped still sends without it.
-    linkIndex: z
-      .number()
-      .int()
-      .min(0)
-      .max(CREATOR_ANNOUNCEMENT_MAX_ACTIONS - 1)
-      .optional(),
+    // The pressed button, by content: its position changes meaning when the creator edits the links.
+    // Optional: a tab loaded before this shipped still sends without them.
+    link: z.string().max(ANNOUNCEMENT_CLICK_LINK_MAX).optional(),
+    linkText: z.string().max(ANNOUNCEMENT_CLICK_LINK_TEXT_MAX).optional(),
   }),
 });
 

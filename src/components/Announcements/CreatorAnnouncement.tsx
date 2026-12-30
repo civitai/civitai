@@ -5,6 +5,10 @@ import { useTrackEvent } from '~/components/TrackView/track.utils';
 import type { CreatorAnnouncement as CreatorAnnouncementModel } from '~/components/Announcements/creator-announcement.types';
 import { DaysFromNow } from '~/components/Dates/DaysFromNow';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
+import {
+  ANNOUNCEMENT_CLICK_LINK_MAX,
+  ANNOUNCEMENT_CLICK_LINK_TEXT_MAX,
+} from '~/shared/constants/announcement.constants';
 
 export const DEFAULT_ANNOUNCEMENT_TITLE = 'Creator Announcement';
 export const CREATOR_ANNOUNCEMENT_LABEL = 'Creator announcement';
@@ -76,10 +80,15 @@ export function CreatorAnnouncement({
       // no announcement table to join against.
       onActionClick={
         creatorId
-          ? (_action, linkIndex) =>
+          ? ({ link, linkText }) =>
               trackAction({
                 type: 'Announcement_Click',
-                details: { announcementId: announcement.id, creatorId, linkIndex },
+                details: {
+                  announcementId: announcement.id,
+                  creatorId,
+                  link: link.slice(0, ANNOUNCEMENT_CLICK_LINK_MAX),
+                  linkText: linkText.slice(0, ANNOUNCEMENT_CLICK_LINK_TEXT_MAX),
+                },
               }).catch(() => undefined)
           : undefined
       }

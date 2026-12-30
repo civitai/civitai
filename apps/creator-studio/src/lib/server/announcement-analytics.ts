@@ -3,6 +3,7 @@ import { getClickhouse } from '$lib/server/clickhouse';
 import { createCache } from '$lib/server/cache';
 import { IMPRESSION_ENTITY } from '$lib/server/view-entities';
 import { entityImpressionTotalsSql } from '$lib/server/analytics-sql';
+import { CLICK_LINK_MAX, LINK_TEXT_MAX, type AnnouncementLink } from '$lib/announcements';
 
 // Pruning floor for the `actions` reads below, and deliberately EARLIER than the date creators are
 // shown. `actions` is ORDER BY (time, type), so a type filter alone reads all 92.8M rows and only a
@@ -17,10 +18,10 @@ export type AnnouncementMetrics = {
   impressions: Record<number, number>;
   clicks: Record<number, number>;
   /**
-   * Clicks per link position (0-based) within an announcement. Sums to less than `clicks` when some
-   * clicks were recorded before the event carried a position.
+   * Clicks on each of an announcement's current links, in their order. Sums to less than `clicks` when
+   * some were on a link since edited or removed, or were recorded before the event named its link.
    */
-  linkClicks: Record<number, Record<number, number>>;
+  linkClicks: Record<number, number[]>;
   /** How many people mute this creator's announcements right now. Postgres, so retroactive and exact. */
   mutedNow: number;
   /** Followers, i.e. who a non-profile-only announcement can reach before mutes are subtracted. */
@@ -31,7 +32,7 @@ export type AnnouncementMetrics = {
 // or a delete re-runs the load. `mutedNow` stays outside the cache — it is the one figure a
 // creator can change by asking someone, and it is a single indexed count.
 const announcementClickhouse = createCache({
-  // Versioned: a cached value without `linkClicks` would outlive the deploy that added it.
+  // Versioned: a cached value without `clickRows` would outlive the deploy that added it.
   name: 'announcement-metrics-v2',
   ttlSeconds: 600,
   fetch: ({ userId, ids }: { userId: number; ids: string }) => readClickhouse(userId, ids),
@@ -50,15 +51,15 @@ const announcementClickhouse = createCache({
  */
 export async function getAnnouncementMetrics(
   userId: number,
-  announcementIds: number[]
+  announcements: { id: number; links: AnnouncementLink[] }[]
 ): Promise<AnnouncementMetrics> {
-  const [mutedNow, followers, clickhouse] = await Promise.all([
+  const [mutedNow, followers, { impressions, clickRows }] = await Promise.all([
     countMutes(userId),
     countFollowers(userId),
-    announcementClickhouse.get({ userId, ids: announcementIds.join(',') }),
+    announcementClickhouse.get({ userId, ids: announcements.map((a) => a.id).join(',') }),
   ]);
 
-  return { ...clickhouse, mutedNow, followers };
+  return { impressions, ...tallyClicks(clickRows, announcements), mutedNow, followers };
 }
 
 async function countMutes(userId: number): Promise<number> {
@@ -89,27 +90,43 @@ async function countFollowers(userId: number): Promise<number> {
 
 export type ClickRow = {
   id: number | string;
-  /** Null for a click recorded before the event carried a position. */
-  linkIndex: number | string | null;
+  /** Both empty for a click recorded before the event named its link. */
+  link: string;
+  linkText: string;
   clicks: number | string;
 };
 
-export function tallyClicks(rows: ClickRow[]): Pick<AnnouncementMetrics, 'clicks' | 'linkClicks'> {
+export function tallyClicks(
+  rows: ClickRow[],
+  announcements: { id: number; links: AnnouncementLink[] }[]
+): Pick<AnnouncementMetrics, 'clicks' | 'linkClicks'> {
+  const key = (id: number | string, link: string, linkText: string) =>
+    JSON.stringify([Number(id), link, linkText]);
+
   const clicks: AnnouncementMetrics['clicks'] = {};
-  const linkClicks: AnnouncementMetrics['linkClicks'] = {};
+  const byLink = new Map<string, number>();
   for (const row of rows) {
     const id = Number(row.id);
-    const count = Number(row.clicks);
-    clicks[id] = (clicks[id] ?? 0) + count;
-    if (row.linkIndex != null) (linkClicks[id] ??= {})[Number(row.linkIndex)] = count;
+    clicks[id] = (clicks[id] ?? 0) + Number(row.clicks);
+    byLink.set(key(id, row.link, row.linkText), Number(row.clicks));
   }
+
+  const linkClicks = Object.fromEntries(
+    announcements.map(({ id, links }) => [
+      id,
+      links.map(
+        ({ link, linkText }) =>
+          byLink.get(key(id, link.slice(0, CLICK_LINK_MAX), linkText.slice(0, LINK_TEXT_MAX))) ?? 0
+      ),
+    ])
+  );
   return { clicks, linkClicks };
 }
 
 async function readClickhouse(
   userId: number,
   idList: string
-): Promise<Omit<AnnouncementMetrics, 'mutedNow' | 'followers'>> {
+): Promise<Pick<AnnouncementMetrics, 'impressions'> & { clickRows: ClickRow[] }> {
   const ch = getClickhouse();
 
   const [impressionRows, clickRows] = await Promise.all([
@@ -124,17 +141,16 @@ async function readClickhouse(
           // so a `type` filter alone reads every one of its 92.8M rows (measured: 11,157 of 11,157
           // marks, ~900ms) and gets worse by ~215M rows a year. The floor is the day the feature
           // shipped, and no row of these types can predate it.
-          //
-          // `Nullable` because a missing key otherwise extracts as 0, which is the first link.
           `SELECT JSONExtractUInt(details, 'announcementId') AS id,
-                  JSONExtract(details, 'linkIndex', 'Nullable(UInt8)') AS linkIndex,
+                  JSONExtractString(details, 'link') AS link,
+                  JSONExtractString(details, 'linkText') AS linkText,
                   count() AS clicks
            FROM actions
            WHERE time >= toDate('${ACTIONS_FLOOR}')
              AND type = 'Announcement_Click'
              AND JSONExtractUInt(details, 'creatorId') = ${userId}
              AND id IN (${idList})
-           GROUP BY id, linkIndex`
+           GROUP BY id, link, linkText`
         )
       : [],
   ]);
@@ -143,6 +159,6 @@ async function readClickhouse(
     impressions: Object.fromEntries(
       impressionRows.map((r) => [Number(r.id), Number(r.impressions)])
     ),
-    ...tallyClicks(clickRows),
+    clickRows,
   };
 }

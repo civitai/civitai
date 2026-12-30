@@ -1394,7 +1394,7 @@ function trackBatchFixtures(): Fixture[] {
     }),
     one('action-announcement-click-link', {
       type: 'Announcement_Click',
-      details: { linkIndex: 2, announcementId: 1, creatorId: 2 },
+      details: { linkText: 'Go', link: '/models/1', announcementId: 1, creatorId: 2 },
     }),
     one('action-apps-build', {
       type: 'AppsBuild_Action',

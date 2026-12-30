@@ -37,9 +37,9 @@
   const clicked = (id: number) => metrics?.clicks[id] ?? 0;
 
   const linkClicked = (id: number, index: number) => metrics?.linkClicks[id]?.[index] ?? 0;
-  // Clicks from before each one recorded its link, so the per-link figures can fall short of the total.
+  // Clicks on links since edited or removed, or from before a click recorded its link.
   const unattributed = (id: number) =>
-    clicked(id) - Object.values(metrics?.linkClicks[id] ?? {}).reduce((sum, n) => sum + n, 0);
+    clicked(id) - (metrics?.linkClicks[id] ?? []).reduce((sum, n) => sum + n, 0);
 
   const num = (value: number) => value.toLocaleString();
 
@@ -155,7 +155,9 @@
                 </li>
               {/each}
               {#if earlier > 0}
-                <li>{num(earlier)} from before clicks were counted per link</li>
+                <li>
+                  {num(earlier)} on earlier links, or from before links were counted separately
+                </li>
               {/if}
             </ul>
           {/if}

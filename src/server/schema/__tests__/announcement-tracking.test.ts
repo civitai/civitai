@@ -31,9 +31,14 @@ describe('announcement analytics wiring', () => {
   it('keeps which link was clicked', () => {
     const parsed = trackActionSchema.parse({
       type: 'Announcement_Click',
-      details: { announcementId: 1, creatorId: 2, linkIndex: 1 },
+      details: { announcementId: 1, creatorId: 2, link: '/models/1', linkText: 'Go' },
     });
-    expect(parsed.details).toEqual({ announcementId: 1, creatorId: 2, linkIndex: 1 });
+    expect(parsed.details).toEqual({
+      announcementId: 1,
+      creatorId: 2,
+      link: '/models/1',
+      linkText: 'Go',
+    });
   });
 
   it('rejects a click that names no announcement', () => {

@@ -4,5 +4,9 @@
  */
 export const MAX_ANNOUNCEMENT_DISMISSALS_PER_REQUEST = 100;
 
-/** Link buttons on one creator announcement. More than one is a member feature (`assertActionCount`). */
-export const CREATOR_ANNOUNCEMENT_MAX_ACTIONS = 3;
+/**
+ * How much of a button's link and text a click event carries. Creator Studio cuts the stored button the
+ * same way to match clicks to it.
+ */
+export const ANNOUNCEMENT_CLICK_LINK_MAX = 500;
+export const ANNOUNCEMENT_CLICK_LINK_TEXT_MAX = 40;
