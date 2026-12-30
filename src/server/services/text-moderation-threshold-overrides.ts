@@ -1,5 +1,6 @@
 import type { XGuardModerationOutput } from '@civitai/orchestration-client';
 import {
+  canRaiseThreshold,
   parseThresholdOverrides,
   THRESHOLD_OVERRIDES_KEY,
   type ThresholdOverrides,
@@ -38,7 +39,8 @@ export async function readThresholdOverrides(): Promise<ThresholdOverrides> {
 
 /**
  * Drops each triggered label scoring under its entity type's override, and unblocks once none is
- * left. An override can only raise a threshold: it never adds a label.
+ * left. An override can only raise a threshold: it never adds a label. One stored for a label that may
+ * not be raised is ignored.
  */
 export function applyThresholdOverrides({
   entityType,
@@ -50,10 +52,9 @@ export function applyThresholdOverrides({
   overrides: ThresholdOverrides;
 }): { output: XGuardModerationOutput; scannerVerdict?: ScannerVerdict } {
   const thresholds = new Map(
-    Object.entries(overrides[entityType as keyof ThresholdOverrides] ?? {}).map(([label, min]) => [
-      normalizeLabel(label),
-      min,
-    ])
+    Object.entries(overrides[entityType as keyof ThresholdOverrides] ?? {})
+      .filter(([label]) => canRaiseThreshold(label))
+      .map(([label, min]) => [normalizeLabel(label), min])
   );
   // Leave out failed labels: they score 0, so any override would drop them.
   const answered = { results: output.results.filter((r) => !labelResultErrored(r)) };

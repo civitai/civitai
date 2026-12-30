@@ -38,7 +38,8 @@
   <p>
     Production setting. A label below its threshold here no longer counts against a song's lyrics. This
     can only loosen XGuard: a value under its own threshold does nothing. It applies to new XGuard scans
-    of song lyrics, not to lyrics the text scan handles.
+    of song lyrics, not to lyrics the text scan handles. Some labels keep XGuard's own threshold and are not
+    offered.
     <a href="/xguard/labels" class={LINK_CLASS}>All labels</a>
   </p>
 </header>

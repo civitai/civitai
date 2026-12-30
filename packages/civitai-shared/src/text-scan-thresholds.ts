@@ -1,7 +1,25 @@
 import { z } from 'zod';
+import { normalizeLabel } from './moderation-label';
 
 /** `KeyValue` row the moderator app writes and the main app's text-moderation webhook reads. */
 export const THRESHOLD_OVERRIDES_KEY = 'text-moderation:threshold-overrides';
+
+// An allow-list, so a label the scanner adds later keeps its own threshold until it is listed here.
+const RAISABLE_LABELS: ReadonlySet<string> = new Set([
+  'bestiality',
+  'celebrity',
+  'explicit',
+  'extremism',
+  'impersonating civitai staff',
+  'menstruation',
+  'nsfw',
+  'scat',
+  'suggestive',
+  'urine',
+]);
+
+/** Whether moderators may raise the label's threshold. Every label not listed stays fixed. */
+export const canRaiseThreshold = (label: string) => RAISABLE_LABELS.has(normalizeLabel(label));
 
 export const thresholdSchema = z.number().min(0).max(1);
 
