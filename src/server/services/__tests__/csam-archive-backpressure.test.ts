@@ -409,6 +409,44 @@ describe('getCsamsToArchive', () => {
     expect(reports.map((r) => r.id)).toEqual([1, 3]);
   });
 
+  it('archives a report with no copy yet before one that is built again', async () => {
+    dbMock.dbRead.csamReport.findMany.mockResolvedValueOnce([
+      { id: 1, details: {} },
+      { id: 2, details: {} },
+      { id: 3, details: {} },
+    ] as never);
+    dbMock.dbRead.csamReportArchiveObject.findMany.mockResolvedValueOnce([
+      { csamReportId: 1, kind: 'base' },
+    ] as never);
+
+    const reports = await getCsamsToArchive();
+
+    expect(reports.map((r) => r.id)).toEqual([2, 3, 1]);
+  });
+
+  it('builds a failing report again until three archives were stored, then leaves it out', async () => {
+    dbMock.dbRead.csamReport.findMany.mockResolvedValueOnce([
+      { id: 1, details: {} },
+      { id: 2, details: {} },
+      { id: 3, details: {} },
+    ] as never);
+    const stored = [
+      ...Array.from({ length: 2 }, () => ({ csamReportId: 1, kind: 'base' })),
+      ...Array.from({ length: 3 }, () => ({ csamReportId: 2, kind: 'base' })),
+      ...Array.from({ length: 3 }, () => ({ csamReportId: 3, kind: 'images' })),
+    ];
+    dbMock.dbRead.csamReportArchiveObject.findMany.mockImplementationOnce((async (args: {
+      where: { csamReportId: { in: number[] }; kind: string };
+    }) =>
+      stored.filter(
+        (o) => args.where.csamReportId.in.includes(o.csamReportId) && o.kind === args.where.kind
+      )) as never);
+
+    const reports = await getCsamsToArchive();
+
+    expect(reports.map((r) => r.id)).toEqual([3, 1]);
+  });
+
   it('leaves reports it cannot archive unstamped and counts them, while the rest archive', async () => {
     const generatorEvidence = {
       id: 11,
