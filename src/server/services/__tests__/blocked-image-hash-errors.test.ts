@@ -45,28 +45,34 @@ describe('getIsImageBlocked on a failed lookup', () => {
 });
 
 describe('findBlockedImageMatch', () => {
+  const LOOKUP_HASH = BigInt('-7113508249236581437');
+  const ENTRY_HASH = '-7113508249236581438';
+
   it('names the matched entry, or null when nothing matches', async () => {
-    $query.mockResolvedValue([{ entryHash: DIGITS, reason: 'TOS' }]);
-    expect(await findBlockedImageMatch(PHASH)).toEqual({ hash: DIGITS, reason: 'TOS' });
-    $query.mockResolvedValue([{ entryHash: DIGITS, reason: '' }]);
-    expect(await findBlockedImageMatch(PHASH)).toEqual({ hash: DIGITS, reason: 'unknown' });
+    $query.mockResolvedValue([{ entryHash: ENTRY_HASH, reason: 'TOS' }]);
+    expect(await findBlockedImageMatch(LOOKUP_HASH)).toEqual({ hash: ENTRY_HASH, reason: 'TOS' });
+    $query.mockResolvedValue([{ entryHash: ENTRY_HASH, reason: '' }]);
+    expect(await findBlockedImageMatch(LOOKUP_HASH)).toEqual({
+      hash: ENTRY_HASH,
+      reason: 'unknown',
+    });
     $query.mockResolvedValue([]);
-    expect(await findBlockedImageMatch(PHASH)).toBeNull();
+    expect(await findBlockedImageMatch(LOOKUP_HASH)).toBeNull();
   });
 
   // The client writes values into the query as they are, so an unquoted string fails every lookup.
   it('quotes the reason it sorts by', async () => {
     $query.mockResolvedValue([]);
-    await findBlockedImageMatch(PHASH);
+    await findBlockedImageMatch(LOOKUP_HASH);
     const [strings, ...values] = $query.mock.calls[0];
     expect(String.raw({ raw: strings }, ...values)).toContain("reason = 'CSAM'");
   });
 
   it('throws, never answering no match, when the check is off or the lookup fails', async () => {
-    await expect(findBlockedImageMatch(PHASH)).rejects.toBeInstanceOf(BlocklistStoreError);
+    await expect(findBlockedImageMatch(LOOKUP_HASH)).rejects.toBeInstanceOf(BlocklistStoreError);
     $query.mockReset().mockResolvedValue([]);
     setEnv({ BLOCKED_IMAGE_HASH_CHECK: false });
-    await expect(findBlockedImageMatch(PHASH)).rejects.toBeInstanceOf(BlocklistStoreError);
+    await expect(findBlockedImageMatch(LOOKUP_HASH)).rejects.toBeInstanceOf(BlocklistStoreError);
     expect($query).not.toHaveBeenCalled();
   });
 });

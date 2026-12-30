@@ -6,7 +6,7 @@ import {
   type SearchUploadScan,
 } from '~/server/services/search-upload-gate';
 
-const HASH = '4c47634e8e9f0f47';
+const HASH = '50c5edb30c928ca5';
 
 describe('reading the scan workflow', () => {
   const output = (over: Record<string, unknown> = {}) => ({

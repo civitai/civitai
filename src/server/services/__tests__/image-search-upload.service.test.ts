@@ -189,7 +189,7 @@ describe('the global daily upload cap', () => {
 
 const BLOB_URL = 'https://orchestration.civitai.com/v2/consumer/blobs/blob-1';
 const SOURCE = { kind: 'image' as const, id: 9 };
-const HASH = '4c47634e8e9f0f47';
+const HASH = '50c5edb30c928ca5';
 const scanned = (over: Record<string, unknown> = {}) => ({
   status: 'succeeded',
   steps: [
