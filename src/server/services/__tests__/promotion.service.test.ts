@@ -767,7 +767,7 @@ describe("the buyer's own models for a page", () => {
       'one rated above the page',
       { nsfwLevel: NsfwLevel.X },
       [],
-      'Rated above what this page shows',
+      "This page doesn't show its rating",
       'rated above',
     ],
     [

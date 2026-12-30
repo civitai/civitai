@@ -28,6 +28,11 @@ export function ModelPromotionModal({ hostModelId }: { hostModelId: number }) {
     isError,
   } = trpc.promotion.getModelOffer.useQuery({ modelId: hostModelId });
   const quote = offer?.open ? offer : null;
+  // The list the picker opens on, so this is not a second request.
+  const { data: newest } = trpc.promotion.getPromotableModels.useQuery(
+    { hostModelId, query: undefined },
+    { enabled: !!quote }
+  );
 
   const create = trpc.promotion.createModelPromotion.useMutation({
     onSuccess: () => {
@@ -74,6 +79,13 @@ export function ModelPromotionModal({ hostModelId }: { hostModelId: number }) {
         </Alert>
       ) : !quote ? (
         <Text size="sm">{offer && !offer.open ? offer.reason : null}</Text>
+      ) : newest?.length === 0 ? (
+        <Text size="sm">
+          <Anchor component={Link} href="/models/create" onClick={dialog.onClose}>
+            Publish a model
+          </Anchor>{' '}
+          first, then you can sponsor it here.
+        </Text>
       ) : (
         <Stack gap="md">
           {picked ? (
@@ -148,7 +160,6 @@ function OwnModelPicker({
   );
 
   const matches = data?.length ?? 0;
-  const noModels = !term && !isFetching && data?.length === 0;
   const message = isError
     ? "Couldn't load your models. Try again."
     : !data || isFetching || matches
@@ -168,19 +179,12 @@ function OwnModelPicker({
           ? term
             ? `${matches} ${matches === 1 ? 'match' : 'matches'}`
             : matches === 1
-            ? 'Your model'
+            ? null
             : `Your ${matches} newest models`
           : null
       }
       empty={
-        noModels ? (
-          <Text size="sm">
-            <Anchor component={Link} href="/models/create">
-              Publish a model
-            </Anchor>{' '}
-            first, then you can sponsor it here.
-          </Text>
-        ) : message ? (
+        message ? (
           <Text size="xs" c="dimmed">
             {message}
           </Text>

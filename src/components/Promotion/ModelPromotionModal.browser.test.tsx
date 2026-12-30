@@ -10,7 +10,7 @@ import { TestApp } from '../../../test/testApp';
 const HOST = 74;
 const catalogue = [
   { id: 85, name: 'Autumn Ink', type: 'LORA', reason: null },
-  { id: 96, name: 'Night Market', type: 'LORA', reason: 'Rated above what this page shows' },
+  { id: 96, name: 'Night Market', type: 'LORA', reason: "This page doesn't show its rating" },
 ];
 
 /** The daily price the page has now, and the inputs each call was sent. */
@@ -96,7 +96,7 @@ describe('sponsoring a slot on a page', () => {
     open();
     const row = page.getByRole('button', { name: /Night Market/ });
     await expect.element(row).toBeDisabled();
-    await expect.element(page.getByText('Rated above what this page shows')).toBeVisible();
+    await expect.element(page.getByText("This page doesn't show its rating")).toBeVisible();
   });
 
   test('searches what was typed, and Change goes back to the list', async () => {
@@ -110,14 +110,20 @@ describe('sponsoring a slot on a page', () => {
     await expect.element(buy).toBeDisabled();
   });
 
-  test('someone with nothing published is told to publish first', async () => {
+  test('someone with nothing published is told to publish first, with nothing to buy', async () => {
     models = [];
     open();
     await expect.element(page.getByRole('link', { name: 'Publish a model' })).toBeVisible();
-    await expect.element(buy).toBeDisabled();
+    expect(buy.elements()).toHaveLength(0);
+  });
 
+  test('a search with no match says so', async () => {
+    open();
+    await expect.element(page.getByText('Your 2 newest models')).toBeVisible();
+    models = [];
     await userEvent.fill(box, 'zzz');
     await expect.element(page.getByText('None of your models match that.')).toBeVisible();
+    await expect.element(buy).toBeDisabled();
   });
 
   // Offers are cached for the whole visit, so without the refetch a retry would resend the old price.

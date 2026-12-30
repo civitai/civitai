@@ -827,7 +827,7 @@ const PROMOTABLE_MODELS_LIMIT = 25;
 const MODEL_REFUSAL_REASON: Record<ModelPromotionRefusal | 'alreadyHere', string> = {
   notPromotable: "Can't be sponsored",
   unrated: 'Still being rated',
-  aboveMaxLevel: 'Rated above what this page shows',
+  aboveMaxLevel: "This page doesn't show its rating",
   alreadyHere: 'Already on this page',
 };
 
