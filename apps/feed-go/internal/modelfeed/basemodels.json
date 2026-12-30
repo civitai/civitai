@@ -279,6 +279,9 @@
     "Qwen 3": [
       "Checkpoint"
     ],
+    "Qwen 3.5": [
+      "Checkpoint"
+    ],
     "SD 1.4": [
       "Checkpoint",
       "DoRA",
@@ -667,6 +670,9 @@
     "Qwen 3": [
       "Qwen3"
     ],
+    "Qwen 3.5": [
+      "Qwen3"
+    ],
     "Reve": [
       "Reve"
     ],
@@ -866,6 +872,7 @@
     "Qwen 2.1",
     "Qwen 2.1 Turbo",
     "Qwen 3",
+    "Qwen 3.5",
     "Seed Audio",
     "Seedance",
     "Seedream",
