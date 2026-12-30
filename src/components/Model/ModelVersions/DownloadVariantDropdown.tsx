@@ -48,8 +48,9 @@ interface DownloadVariantDropdownProps {
   archived?: boolean;
   /** Base model is non-commercial and the viewer has no access: keep the lock, no purchase path. */
   notCommerciallyLocked?: boolean;
-  /** Adds the quantize line and the viewer's own quants under Download (`useQuantizable`). */
-  canQuantize?: boolean;
+  baseModel: string;
+  /** Offers the quantize line under Download (`useQuantizable`). */
+  canQuantize: boolean;
   onPurchase?: () => void;
   /**
    * Optional controlled selection. When `onSelectFileId` is provided the parent
@@ -72,6 +73,7 @@ export function DownloadVariantDropdown({
   isLoadingAccess,
   archived,
   notCommerciallyLocked,
+  baseModel,
   canQuantize,
   onPurchase,
   selectedFileId: controlledFileId,
@@ -148,7 +150,9 @@ export function DownloadVariantDropdown({
     );
   }
 
-  const quantSection = canQuantize ? <QuantizeEntryRow versionId={versionId} /> : null;
+  const quantSection = (
+    <QuantizeEntryRow versionId={versionId} baseModel={baseModel} canQuantize={canQuantize} />
+  );
 
   if (modelFiles.length === 1) {
     const file = modelFiles[0];
