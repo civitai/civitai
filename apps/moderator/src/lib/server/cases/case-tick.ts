@@ -2,7 +2,7 @@ import { sql, type Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { caseAlert, caseLabel, filingAlert, infoAlert } from './case-alert';
 import { casesDb, onThreshold, type CasesDb } from './cases.db';
-import { retryFilingAlerts } from './filing-alert';
+import { retryFilingAlerts, type FilingAlertSend } from './filing-alert';
 import { sendInfoAlerts, type InfoAlertSend } from './info-alert';
 
 /** The clocks a case can carry, in the order a moderator should read them. */
@@ -37,7 +37,7 @@ export type CaseTickHeartbeat = { at: string } & CaseTickResult;
 export type CaseTickDeps = {
   db: CasesDb;
   alert: (subject: string, text: string) => Promise<unknown>;
-  filingAlert: (subject: string, text: string) => Promise<unknown>;
+  filingAlert: FilingAlertSend;
   infoAlert: InfoAlertSend;
   heartbeat: {
     read: () => Promise<CaseTickHeartbeat | null>;

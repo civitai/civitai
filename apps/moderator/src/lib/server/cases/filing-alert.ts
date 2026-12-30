@@ -4,15 +4,35 @@ import { caseLabel } from './case-alert';
 import { onThreshold, type CasesDb } from './cases.db';
 import { isMinorFlagged } from './intake';
 import type { IntakeValues } from './intake-values';
-import { INTIMATE_IMAGE_REMOVAL } from './process-keys';
+import { noAddressSql } from './no-address';
+import { DMCA_COUNTER_NOTICE, DMCA_NOTICE, INTIMATE_IMAGE_REMOVAL } from './process-keys';
 
 export type FilingAlertKind = 'minor' | 'filing';
+
+/** The forms whose every filing is alerted, as the alert's subject names them. */
+export const ALERTED_FORMS: Record<string, string> = {
+  [INTIMATE_IMAGE_REMOVAL]: 'Intimate image request',
+  [DMCA_NOTICE]: 'Copyright notice',
+  [DMCA_COUNTER_NOTICE]: 'Copyright counter-notice',
+};
 
 export const filingAlertKind = (
   def: ProcessDefinition,
   values: IntakeValues
 ): FilingAlertKind | null =>
-  isMinorFlagged(values) ? 'minor' : def.key === INTIMATE_IMAGE_REMOVAL ? 'filing' : null;
+  isMinorFlagged(values) ? 'minor' : def.key in ALERTED_FORMS ? 'filing' : null;
+
+export type FilingAlertSend = (
+  subject: string,
+  text: string,
+  options: { copyLegal: boolean }
+) => Promise<unknown>;
+
+/** Legal asked not to be copied on ordinary copyright notices; counter-notices start a legal clock. */
+export const filingAlertCopiesLegal = (kind: FilingAlertKind, processKey: string) =>
+  kind === 'minor' || processKey !== DMCA_NOTICE;
+
+export const NO_EMAIL_LINE = 'No email address: contact them by hand.';
 
 /**
  * Counted from receipt: long enough that intake's own send, bounded by the mail client's default
@@ -28,13 +48,13 @@ export const markFilingAlerted = (db: CasesDb, sent: { caseId: number; kind: Fil
     .execute();
 
 /**
- * Sends the filing alerts intake could not, in one email. A decided case is included: Legal is copied on
- * these, and a decision doesn't mean Legal was told. If marking them fails after the send, the next run
+ * Sends the filing alerts intake could not, in one email, copied to Legal if any case in it calls for
+ * that. A decided case is included: a decision doesn't mean Legal was told. If marking them fails after the send, the next run
  * sends them again: a duplicate alert is acceptable, a missed one is not.
  */
 export async function retryFilingAlerts(
   db: CasesDb,
-  alert: (subject: string, text: string) => Promise<unknown>,
+  alert: FilingAlertSend,
   at: Date
 ): Promise<{ alerted: number; unsent: number }> {
   return db.transaction().execute(async (trx) => {
@@ -47,6 +67,7 @@ export async function retryFilingAlerts(
         'c.process_key as processKey',
         'c.received_at as receivedAt',
         sql<FilingAlertKind>`e.threshold`.as('kind'),
+        noAddressSql(sql.ref('c.id')).as('noAddress'),
       ])
       .where('e.type', '=', 'filing-alert')
       .where('c.is_test', '=', false)
@@ -81,9 +102,10 @@ export async function retryFilingAlerts(
             (r) =>
               `${caseLabel({ ...r, minor: r.kind === 'minor' })} was filed ${new Date(
                 r.receivedAt as unknown as string
-              ).toISOString()}`
+              ).toISOString()}${r.noAddress ? `. ${NO_EMAIL_LINE}` : ''}`
           ),
-        ].join('\n')
+        ].join('\n'),
+        { copyLegal: rows.some((r) => filingAlertCopiesLegal(r.kind, r.processKey)) }
       );
     } catch (e) {
       const code = (e as Error)?.name || 'Error';

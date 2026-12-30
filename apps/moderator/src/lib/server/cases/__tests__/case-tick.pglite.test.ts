@@ -49,19 +49,23 @@ async function setup() {
     );
   const alerts: { subject: string; text: string }[] = [];
   const filingAlerts: string[] = [];
+  const legalCopied: boolean[] = [];
   let beat: Awaited<ReturnType<Parameters<typeof caseTick>[0]['heartbeat']['read']>> = null;
   const deps = (now: string) => ({
     db,
     now: () => new Date(now),
     alert: async (subject: string, text: string) => void alerts.push({ subject, text }),
-    filingAlert: async (_subject: string, text: string) => void filingAlerts.push(text),
+    filingAlert: async (_subject: string, text: string, o: { copyLegal: boolean }) => {
+      filingAlerts.push(text);
+      legalCopied.push(o.copyLegal);
+    },
     infoAlert: async () => undefined,
     heartbeat: {
       read: async () => beat,
       write: async (b: NonNullable<typeof beat>) => void (beat = b),
     },
   });
-  return { pg, file, alerts, filingAlerts, deps, heartbeat: () => beat };
+  return { pg, file, alerts, filingAlerts, legalCopied, deps, heartbeat: () => beat };
 }
 
 describe('caseTick', () => {
@@ -307,6 +311,26 @@ describe('caseTick filing alerts', () => {
     expect(lines[1]).toContain(plain.publicRef);
     expect(filingAlerts[0]).not.toMatch(/claimant@example\.com|civitai\.com\/images/);
     expect(alerts).toEqual([]);
+  });
+
+  it('copies Legal on a retry only when a case in it calls for that, and names one with no email', async () => {
+    const { pg, file, filingAlerts, legalCopied, deps } = await setup();
+    const notice = await file('2026-11-23T10:00:00Z', false, 'filing');
+    await pg.query("UPDATE case_record SET process_key = 'dmca-notice'");
+    await pg.query(
+      `INSERT INTO case_event (case_id, type, data) VALUES ($1, 'receipt-unsent', '{"reason":"no-address"}')`,
+      [notice.caseId]
+    );
+    await caseTick(deps('2026-11-23T10:15:00Z'));
+    expect(filingAlerts[0]).toContain('No email address: contact them by hand.');
+
+    const second = await file('2026-11-23T10:20:00Z', false, 'filing');
+    await pg.query("UPDATE case_record SET process_key = 'dmca-notice'");
+    await file('2026-11-23T10:21:00Z', false, 'filing');
+    await caseTick(deps('2026-11-23T10:45:00Z'));
+    expect(filingAlerts[1]).toContain(second.publicRef);
+    expect(filingAlerts[1]).not.toContain('No email address');
+    expect(legalCopied).toEqual([false, true]);
   });
 
   it('leaves a filing alone while intake may still be sending its alert', async () => {

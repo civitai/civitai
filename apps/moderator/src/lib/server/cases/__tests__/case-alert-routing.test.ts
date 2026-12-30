@@ -23,26 +23,31 @@ beforeEach(() => {
 const sent = () => (sendEmailStrict.mock.calls as unknown as [Record<string, unknown>][])[0][0];
 
 describe('case alert routing', () => {
-  it('copies the minor-flag intake alert to the configured address', async () => {
+  const copies = [
+    [true, 'legal@example.test'],
+    [false, null],
+  ] as const;
+
+  it.each(copies)("copies Legal on intake's alert when asked: %s", async (copyLegal, cc) => {
     const deps = defaultCaseIntakeDeps({
       mainDb: {} as Kysely<DB>,
       appUrl: 'https://example.test',
       systemUserId: -1,
       log: () => undefined,
     });
-    await deps.alert('s', 't');
-    expect(sent()).toMatchObject({ to: 'mods@example.test', cc: 'legal@example.test' });
+    await deps.alert('s', 't', { copyLegal });
+    expect(sent()).toMatchObject({ to: 'mods@example.test', cc });
   });
 
-  it("copies Legal on a filing alert's retry too", async () => {
-    await defaultCaseTickDeps({} as Kysely<DB>).filingAlert('s', 't');
-    expect(sent()).toMatchObject({ to: 'mods@example.test', cc: 'legal@example.test' });
-  });
+  it.each(copies)(
+    "copies Legal on a filing alert's retry when asked: %s",
+    async (copyLegal, cc) => {
+      await defaultCaseTickDeps({} as Kysely<DB>).filingAlert('s', 't', { copyLegal });
+      expect(sent()).toMatchObject({ to: 'mods@example.test', cc });
+    }
+  );
 
-  it.each([
-    [true, 'legal@example.test'],
-    [false, null],
-  ])('copies Legal on added information when asked: %s', async (copyLegal, cc) => {
+  it.each(copies)('copies Legal on added information when asked: %s', async (copyLegal, cc) => {
     await defaultCaseTickDeps({} as Kysely<DB>).infoAlert('s', 't', { copyLegal });
     expect(sent()).toMatchObject({ to: 'mods@example.test', cc });
   });

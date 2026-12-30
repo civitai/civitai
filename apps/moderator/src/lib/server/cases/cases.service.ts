@@ -86,7 +86,7 @@ export async function listFiledCases({
         infoAlertUnsentSql(sql.ref('c.id')).as('infoAlertUnsent'),
         sql<
           string | null
-        >`(SELECT n.status FROM case_notice n WHERE n.case_id = c.id ORDER BY n.id DESC LIMIT 1)`.as(
+        >`(SELECT n.status FROM case_notice n WHERE n.case_id = c.id AND n.notice_id = 'receipt' ORDER BY n.id DESC LIMIT 1)`.as(
           'receipt'
         ),
         sql<boolean>`EXISTS (SELECT 1 FROM case_event e WHERE e.case_id = c.id AND e.type = 'receipt-unsent')`.as(
