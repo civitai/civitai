@@ -280,7 +280,7 @@ async function archiveTick(tick: Tick) {
   }
 
   try {
-    await checkCsamArchiveEvidence();
+    await checkCsamArchiveEvidence({ rebuild: tick.inAppOn && tick.readable });
   } catch (e) {
     logToAxiom({
       name: 'csam-report',
