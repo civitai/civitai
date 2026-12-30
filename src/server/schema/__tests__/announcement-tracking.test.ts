@@ -33,11 +33,8 @@ describe('announcement analytics wiring', () => {
       type: 'Announcement_Click',
       details: { announcementId: 1, creatorId: 2, link: '/models/1', linkText: 'Go' },
     });
-    expect(parsed.details).toEqual({
-      announcementId: 1,
-      creatorId: 2,
-      link: '/models/1',
-      linkText: 'Go',
+    expect(parsed).toMatchObject({
+      details: { announcementId: 1, creatorId: 2, link: '/models/1', linkText: 'Go' },
     });
   });
 

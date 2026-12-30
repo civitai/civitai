@@ -6,7 +6,7 @@ export const MAX_ANNOUNCEMENT_DISMISSALS_PER_REQUEST = 100;
 
 /**
  * How much of a button's link and text a click event carries. Creator Studio cuts the stored button the
- * same way to match clicks to it.
+ * same way to match clicks to it. The text limit is also the composer's, so a button's text is never cut.
  */
 export const ANNOUNCEMENT_CLICK_LINK_MAX = 500;
 export const ANNOUNCEMENT_CLICK_LINK_TEXT_MAX = 40;

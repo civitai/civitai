@@ -14,9 +14,9 @@ describe('tallyClicks', () => {
     expect(
       tallyClicks(
         [
-          { id: '7', ...a, clicks: '2' },
-          { id: '7', ...b, clicks: '5' },
-          { id: '8', ...b, clicks: '1' },
+          { id: '7', ...a, clicks: '2', total: '7' },
+          { id: '7', ...b, clicks: '5', total: '7' },
+          { id: '8', ...b, clicks: '1', total: '1' },
         ],
         [
           { id: 7, links: [a, b] },
@@ -32,8 +32,8 @@ describe('tallyClicks', () => {
 
   it('follows a link that moved and never credits its clicks to the one that took its place', () => {
     const rows = [
-      { id: 7, ...a, clicks: 40 },
-      { id: 7, ...b, clicks: 3 },
+      { id: 7, ...a, clicks: 40, total: 43 },
+      { id: 7, ...b, clicks: 3, total: 43 },
     ];
     expect(tallyClicks(rows, [{ id: 7, links: [b, a] }]).linkClicks).toEqual({ 7: [3, 40] });
     const replaced = { link: '/models/3', linkText: 'Third' };
@@ -46,14 +46,17 @@ describe('tallyClicks', () => {
 
   it('counts a click that names no link in the total only', () => {
     expect(
-      tallyClicks([{ id: 7, link: '', linkText: '', clicks: 40 }], [{ id: 7, links: [a, b] }])
+      tallyClicks(
+        [{ id: 7, link: '', linkText: '', clicks: 40, total: 40 }],
+        [{ id: 7, links: [a, b] }]
+      )
     ).toEqual({ clicks: { 7: 40 }, linkClicks: { 7: [0, 0] }, otherClicks: { 7: 40 } });
   });
 
   it('takes the shared count of two identical buttons off the remainder once', () => {
     const rows = [
-      { id: 7, link: '', linkText: '', clicks: 4 },
-      { id: 7, ...a, clicks: 5 },
+      { id: 7, link: '', linkText: '', clicks: 4, total: 9 },
+      { id: 7, ...a, clicks: 5, total: 9 },
     ];
     expect(tallyClicks(rows, [{ id: 7, links: [a, a] }])).toEqual({
       clicks: { 7: 9 },
@@ -62,9 +65,19 @@ describe('tallyClicks', () => {
     });
   });
 
+  it('keeps clicks on links that were not read in the total', () => {
+    expect(
+      tallyClicks([{ id: 7, ...a, clicks: 5, total: 12 }], [{ id: 7, links: [a, b] }])
+    ).toEqual({
+      clicks: { 7: 12 },
+      linkClicks: { 7: [5, 0] },
+      otherClicks: { 7: 7 },
+    });
+  });
+
   it('matches a link longer than the event carries', () => {
     const long = { link: `/models/1?q=${'x'.repeat(600)}`, linkText: 'Long' };
-    const row = { id: 7, link: long.link.slice(0, 500), linkText: 'Long', clicks: 4 };
+    const row = { id: 7, link: long.link.slice(0, 500), linkText: 'Long', clicks: 4, total: 4 };
     expect(tallyClicks([row], [{ id: 7, links: [long, b] }]).linkClicks).toEqual({ 7: [4, 0] });
   });
 });

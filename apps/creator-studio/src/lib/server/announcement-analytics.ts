@@ -14,6 +14,10 @@ import { CLICK_LINK_MAX, LINK_TEXT_MAX } from '$lib/announcements';
 // sitting next to each other where one of them would read as the start of counting.
 const ACTIONS_FLOOR = '2026-08-28';
 
+// Links read per announcement, busiest first. An announcement shows at most three at a time; the rest
+// are ones since edited or removed, which only count towards the total.
+const LINKS_PER_ANNOUNCEMENT = 50;
+
 export type AnnouncementMetrics = {
   /** Per announcement id. A missing id means no rows, which is a real zero — both reads are all-time. */
   impressions: Record<number, number>;
@@ -98,6 +102,8 @@ export type ClickRow = {
   link: string;
   linkText: string;
   clicks: number | string;
+  /** Clicks on the announcement as a whole, including links past `LINKS_PER_ANNOUNCEMENT`. */
+  total: number | string;
 };
 
 export function tallyClicks(
@@ -111,7 +117,7 @@ export function tallyClicks(
   const byLink = new Map<string, number>();
   for (const row of rows) {
     const id = Number(row.id);
-    clicks[id] = (clicks[id] ?? 0) + Number(row.clicks);
+    clicks[id] = Number(row.total);
     byLink.set(key(id, row.link, row.linkText), Number(row.clicks));
   }
 
@@ -155,13 +161,16 @@ async function readClickhouse(
           `SELECT JSONExtractUInt(details, 'announcementId') AS id,
                   JSONExtractString(details, 'link') AS link,
                   JSONExtractString(details, 'linkText') AS linkText,
-                  count() AS clicks
+                  count() AS clicks,
+                  sum(count()) OVER (PARTITION BY id) AS total
            FROM actions
            WHERE time >= toDate('${ACTIONS_FLOOR}')
              AND type = 'Announcement_Click'
              AND JSONExtractUInt(details, 'creatorId') = ${userId}
              AND id IN (${idList})
-           GROUP BY id, link, linkText`
+           GROUP BY id, link, linkText
+           ORDER BY id, clicks DESC
+           LIMIT ${LINKS_PER_ANNOUNCEMENT} BY id`
         )
       : [],
   ]);
