@@ -1,5 +1,5 @@
-import { dbWrite } from '../db';
-import { withModerators } from '../mod-activity';
+import { dbWrite } from './db';
+import { withModerators } from './mod-activity';
 
 /** A config's audit stream: `ModActivity` rows with this entity pair whose activity is `<activity> {before, after}`. */
 export type ConfigAuditEntity = { type: string; id: number; activity: string };

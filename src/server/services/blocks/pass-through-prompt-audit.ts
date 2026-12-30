@@ -10,6 +10,7 @@ import {
 } from '~/server/services/blocks/steps/orchestrator-denylist';
 import { collectBlockStepTemplates, foldCase } from '~/server/services/blocks/workflow-graph';
 import { PromptCheckUnavailableError } from '~/server/services/orchestrator/prompt-check-unavailable';
+import type { AssistantPromptOrigin } from '~/server/services/orchestrator/prompt-origin';
 import {
   auditPromptServer,
   classifyPromptServer,
@@ -242,9 +243,11 @@ function stricter(
   return MODE_STRICTNESS[b] > MODE_STRICTNESS[a] ? b : a;
 }
 
-type AuditContext = {
+/** Who wrote the steps: an App Block's code, or CivBot on the viewer's behalf. */
+type PromptAuthor = { appBlockId: string } | { assistant: AssistantPromptOrigin['name'] };
+
+type AuditContext = PromptAuthor & {
   userId: number;
-  appBlockId: string;
   isGreen: boolean;
   /** Read only in `enforce`, so the other modes cost no user lookup. */
   loadIsModerator: () => Promise<boolean>;
@@ -281,7 +284,7 @@ export async function auditAppBlockPrompt(
   } catch (e) {
     throw toAppBlockRefusal(e, { appBlockId, stepType });
   }
-  if (refuseUnconfigured && options.prompt?.trim() && !isExternalModerationConfigured()) {
+  if (refuseUnconfigured && isUncheckedPrompt(options.prompt)) {
     logWithoutWaiting({
       name: 'prompt-check-unavailable',
       type: 'error',
@@ -291,6 +294,11 @@ export async function auditAppBlockPrompt(
     });
     throw toAppBlockRefusal(new PromptCheckUnavailableError(), { appBlockId, stepType });
   }
+}
+
+/** A prompt the external classifier would not see, because it is not configured. */
+function isUncheckedPrompt(prompt: string | undefined): boolean {
+  return !!prompt?.trim() && !isExternalModerationConfigured();
 }
 
 function toAppBlockRefusal(
@@ -337,7 +345,8 @@ export async function shadowPassThroughPromptAudit(
   collected: PassThroughAuditText
 ): Promise<void> {
   const name = 'app-block-pass-through-prompt-audit';
-  const { appBlockId } = ctx;
+  const appBlockId = 'appBlockId' in ctx ? ctx.appBlockId : undefined;
+  const assistant = 'assistant' in ctx ? ctx.assistant : undefined;
   const stepTypes = collected.auditedTypes.join(',');
   const literal = collected.promptRefs.length === 0;
   const argumentRefs = collected.promptRefs.filter((r) => r === 'argument').length;
@@ -380,7 +389,15 @@ export async function shadowPassThroughPromptAudit(
       wouldRefuse,
       durationMs: Math.round(performance.now() - started),
       // Not Axiom fields: the dataset is at its field limit (no-new-axiom-field.test.ts).
-      payload: { literal, argumentRefs, stepRefs, tooLarge, externalError, externalSkipped },
+      payload: {
+        literal,
+        argumentRefs,
+        stepRefs,
+        tooLarge,
+        externalError,
+        externalSkipped,
+        assistant,
+      },
     });
   } catch (e) {
     logToAxiom({
@@ -390,14 +407,14 @@ export async function shadowPassThroughPromptAudit(
       stepTypes,
       message: (e as Error).message,
       durationMs: Math.round(performance.now() - started),
-      payload: { literal, argumentRefs, stepRefs, tooLarge },
+      payload: { literal, argumentRefs, stepRefs, tooLarge, assistant },
     });
   }
 }
 
 /**
- * The prompt gate for App Blocks pass-through and multi-step submits, run before any quote
- * or reservation. `enforce` refuses what `auditPromptServer` refuses on the main generator,
+ * The prompt gate for App Blocks pass-through and multi-step submits and CivBot's generation
+ * submits, run before any quote or reservation. `enforce` refuses what `auditPromptServer` refuses on the main generator,
  * and any prompt it cannot read as literal text; `log` refuses nothing and runs off the
  * request path.
  */
@@ -458,16 +475,31 @@ async function runPromptAudit(
   if (collected.tooLarge) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: PROMPT_TOO_LARGE_MESSAGE });
   }
-  await auditAppBlockPrompt(
-    {
-      prompt: collected.prompt,
-      negativePrompt: collected.negativePrompt || undefined,
+  const stepType = collected.auditedTypes.join(',');
+  const audit = {
+    prompt: collected.prompt,
+    negativePrompt: collected.negativePrompt || undefined,
+    userId: ctx.userId,
+    isGreen: ctx.isGreen,
+    isModerator: await ctx.loadIsModerator(),
+  };
+  if ('appBlockId' in ctx) {
+    await auditAppBlockPrompt(
+      { ...audit, appBlockId: ctx.appBlockId, stepType },
+      { refuseUnconfigured: true }
+    );
+    return;
+  }
+  // CivBot acts for the viewer on the site itself, so its refusals keep the on-site wording.
+  await auditPromptServer({ ...audit, assistantOrigin: { name: ctx.assistant, stepType } });
+  if (isUncheckedPrompt(audit.prompt)) {
+    logWithoutWaiting({
+      name: 'prompt-check-unavailable',
+      type: 'error',
       userId: ctx.userId,
-      isGreen: ctx.isGreen,
-      isModerator: await ctx.loadIsModerator(),
-      appBlockId: ctx.appBlockId,
-      stepType: collected.auditedTypes.join(','),
-    },
-    { refuseUnconfigured: true }
-  );
+      reason: 'unconfigured',
+      payload: { assistant: ctx.assistant },
+    });
+    throw new PromptCheckUnavailableError();
+  }
 }

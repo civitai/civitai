@@ -31,6 +31,11 @@ export type Cache<Args extends CacheArgs, T> = {
   get(args: Args): Promise<T>;
   /** Invalidate the entry for these args. */
   bust(args: Args): Promise<void>;
+  /**
+   * Store `value` for these args with a fresh TTL, after a write whose result the caller already holds.
+   * Unlike `bust`, the next read is a hit, so a burst of readers right after the write doesn't refetch.
+   */
+  replace(args: Args, value: T): Promise<void>;
 };
 
 export type CacheDefinition<Args extends CacheArgs, T> = {
@@ -74,6 +79,16 @@ function makeBuilder<K extends RedisKeyTemplates>(base: {
     // Per-instance in-flight registry: coalesces concurrent misses for the same key into one fetch.
     const inflight = new Map<K, Promise<T>>();
 
+    async function store(key: K, args: Args, value: T) {
+      try {
+        const ttl = typeof ttlSeconds === 'function' ? ttlSeconds(args) : ttlSeconds;
+        const withJitter = ttl + Math.floor(Math.random() * ttl * 0.1); // +0–10% jitter
+        await base.getClient().packed.set(key, value, { EX: withJitter });
+      } catch {
+        /* ignore write failure — the value is still returned */
+      }
+    }
+
     async function readThrough(key: K, args: Args): Promise<T> {
       try {
         const hit = await base.getClient().packed.get<T>(key);
@@ -82,13 +97,7 @@ function makeBuilder<K extends RedisKeyTemplates>(base: {
         /* redis miss/down → fall through to the source */
       }
       const value = await fetch(args);
-      try {
-        const ttl = typeof ttlSeconds === 'function' ? ttlSeconds(args) : ttlSeconds;
-        const withJitter = ttl + Math.floor(Math.random() * ttl * 0.1); // +0–10% jitter
-        await base.getClient().packed.set(key, value, { EX: withJitter });
-      } catch {
-        /* ignore write failure — the value is still returned */
-      }
+      await store(key, args, value);
       return value;
     }
 
@@ -113,6 +122,10 @@ function makeBuilder<K extends RedisKeyTemplates>(base: {
         } catch {
           /* ignore */
         }
+      },
+
+      replace(args: Args, value: T) {
+        return store(keyOf(args), args, value);
       },
     };
   };

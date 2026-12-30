@@ -1,5 +1,6 @@
 import type { ChatConfig, ChatExample, CivitaiChat } from '@civitai/components-chat/civitai-chat';
 import { APP_ASSISTANT_DEFAULT_MODEL, APP_ASSISTANT_MODELS } from '@civitai/app-assistant';
+import { env } from '~/env/client';
 
 /**
  * Each step is one paid model request. The tool-call limit in `assistantGate` ends a reply first when its
@@ -29,7 +30,7 @@ export const APP_ASSISTANT_EXCLUDED_TOOLS = [
  * keeps the pick with the chat; a chat saved with any other model replies with the default. OpenRouter
  * ids: the orchestrator routes any id that is not an AIR to OpenRouter, where no free allowance
  * applies, so every step is paid. `configureChat` is page-wide and never reset, so a chat opened
- * anywhere after App Assistant would inherit it too; today App Assistant is the only chat on the site.
+ * anywhere after App Assistant would inherit it too.
  */
 export const APP_ASSISTANT_CHAT_CONFIG = {
   name: 'App Assistant',
@@ -38,6 +39,8 @@ export const APP_ASSISTANT_CHAT_CONFIG = {
   modelsOnly: true,
   maxSteps: APP_ASSISTANT_MAX_STEPS,
   contextBudgetTokens: APP_ASSISTANT_CONTEXT_BUDGET_TOKENS,
+  // The chat's config is page-wide, and CivBot points this at the site's own route.
+  orchestrationMcpUrl: `${env.NEXT_PUBLIC_ORCHESTRATOR_ENDPOINT.replace(/\/+$/, '')}/mcp/v2`,
 } satisfies Partial<ChatConfig>;
 
 export const APP_ASSISTANT_MCP: CivitaiChat['mcp'] = {

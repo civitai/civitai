@@ -554,6 +554,8 @@ const FULL_SCOPE_SESSION_ROUTES = [
   'apps/dev/entry-url',
   // The dev-tunnel host's errors from the caller's own live preview, for App Assistant.
   'apps/dev/preview-errors',
+  // CivBot's chat token, minted for the caller's own consent.
+  'assistant/token',
   'auth/freshdesk',
   // Raw key download, moderators only.
   'download/[...key]',

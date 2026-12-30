@@ -10,6 +10,8 @@ import { edgeCacheIt } from '~/server/middleware.trpc';
 import { CacheTTL, KEY_VALUE_KEYS } from '~/server/common/constants';
 import { dbKV } from '~/server/db/db-helpers';
 import { getClientBenignLists } from '~/server/services/blocklist.service';
+import { isCivBotOpenTo } from '~/server/services/assistant/civbot-access';
+import { getCivBotSettings } from '~/server/services/assistant/civbot-settings';
 import { getSiteStatus } from '~/server/services/site-status.service';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { parseUserMenuDefaultPins } from '~/shared/constants/user-menu.constants';
@@ -38,6 +40,13 @@ export const systemRouter = router({
   getLiveFeatureFlags: publicProcedure.meta({ requiredScope: TokenScope.Full }).query(() => {
     return getLiveFeatureFlags();
   }),
+  // `available`: whether the viewer is still in CivBot's audience, so an open chat closes when not.
+  getCivBotSettings: publicProcedure
+    .meta({ requiredScope: TokenScope.Full })
+    .query(async ({ ctx }) => ({
+      ...(await getCivBotSettings()),
+      available: ctx.user ? await isCivBotOpenTo(ctx.user, ctx.req.headers.host) : false,
+    })),
   getCreationBlockedTags: publicProcedure
     .meta({ requiredScope: TokenScope.Full })
     .use(edgeCacheIt({ ttl: CacheTTL.hour }))

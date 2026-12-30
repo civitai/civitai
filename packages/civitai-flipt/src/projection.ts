@@ -94,6 +94,29 @@ export function readBooleanFlagInputs(data: unknown): Map<string, BooleanFlagInp
   return out;
 }
 
+export type FliptFlagType = 'boolean' | 'variant';
+
+/**
+ * Each flag's type in a snapshot body, by key. A flag listed twice, or of a type this module does
+ * not know, is left out.
+ */
+export function readFlagTypes(data: unknown): Map<string, FliptFlagType> {
+  const out = new Map<string, FliptFlagType>();
+  if (!isRecord(data) || !Array.isArray(data.flags)) return out;
+  const seen = new Set<string>();
+  for (const flag of data.flags) {
+    if (!isRecord(flag) || typeof flag.key !== 'string') continue;
+    if (seen.has(flag.key)) {
+      out.delete(flag.key);
+      continue;
+    }
+    seen.add(flag.key);
+    if (flag.type === 'BOOLEAN_FLAG_TYPE') out.set(flag.key, 'boolean');
+    else if (flag.type === 'VARIANT_FLAG_TYPE') out.set(flag.key, 'variant');
+  }
+  return out;
+}
+
 /**
  * The context part of a projected key: each property's value, in `properties` order, or a marker
  * for an absent property. Values are URI-encoded, so `&`, `=` and `!` inside one cannot alias

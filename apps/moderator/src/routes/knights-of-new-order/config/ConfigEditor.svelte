@@ -47,7 +47,7 @@
   import NumberInput from './NumberInput.svelte';
   import { postForResult } from './post-action';
   import SaveActions from './SaveActions.svelte';
-  import SettingRow from './SettingRow.svelte';
+  import SettingRow from '$lib/components/config/SettingRow.svelte';
 
   let {
     settings,

@@ -1155,6 +1155,10 @@ export enum FLIPT_FEATURE_FLAGS {
   // models landing For-You shelf (model-landing.service.ts, Node's getPersonalLeadModelIds). Off,
   // unknown or Flipt down: plain Hot, and no shelf.
   PERSONAL_HOT_LEAD = 'personal-hot-lead',
+  // Who gets CivBot. A VARIANT flag: its matching rule's segment is checked against CivBot's
+  // audience setting (`~/server/services/assistant/civbot-access`), and a boolean flag has none.
+  // Read per user with `buildFliptContext`; unreadable is off.
+  CIVBOT = 'civbot',
 }
 
 // Flags exempt from caching: incident kill-switches where an operator expects a
@@ -1327,6 +1331,8 @@ export const getFliptEvalCacheTtlMs = (): number => flipt.config.evalCacheTtlMs;
 // `close()` it on the way out — its config poller is a timer that otherwise keeps the
 // process alive. `getClientSync` closes over the instance (no `this`), like the above.
 export const getFliptClientSync = flipt.getClientSync;
+// A flag's type in the flag state being evaluated, read without evaluating it.
+export const getFliptFlagType = flipt.getFlagType;
 // Registers the last-known flag-state store. Called once at server boot by
 // ~/server/flipt/snapshot-store (it needs sysRedis, which this module must not import: it is in
 // the _app client graph, and ~/server/redis/client imports this module).

@@ -1362,6 +1362,9 @@ importers:
       '@civitai/clickhouse':
         specifier: workspace:*
         version: link:../../packages/civitai-clickhouse
+      '@civitai/components-chat':
+        specifier: ^0.37.0
+        version: 0.37.0(@civitai/sdk@0.38.0)(lit@3.3.3)(zod@4.6.7)
       '@civitai/db':
         specifier: workspace:*
         version: link:../../packages/civitai-db
@@ -1389,6 +1392,9 @@ importers:
       '@civitai/redis':
         specifier: workspace:*
         version: link:../../packages/civitai-redis
+      '@civitai/sdk':
+        specifier: ^0.38.0
+        version: 0.38.0
       '@civitai/shared':
         specifier: workspace:*
         version: link:../../packages/civitai-shared
@@ -1404,12 +1410,18 @@ importers:
       '@tanstack/svelte-virtual':
         specifier: 3.13.12
         version: 3.13.12(svelte@5.56.3(@typescript-eslint/types@8.60.1))
+      jose:
+        specifier: ^6.0.11
+        version: 6.0.12
       jszip:
         specifier: ^3.10.1
         version: 3.10.1
       kysely:
         specifier: ^0.28.7
         version: 0.28.17
+      lit:
+        specifier: ^3.3.3
+        version: 3.3.3
       tw-animate-css:
         specifier: ^1.4.0
         version: 1.4.0

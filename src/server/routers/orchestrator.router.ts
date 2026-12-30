@@ -341,6 +341,19 @@ export const orchestratorRouter = router({
       const [visible] = await withoutTrainingWeightHandlesFor(ctx.user, [gated]);
       return visible;
     }),
+  /** One of the user's workflows in the generator feed's shape (`queryGeneratedImages`), by id. */
+  getGeneratedWorkflow: orchestratorOwnWorkProcedure
+    .meta({ requiredScope: TokenScope.AIServicesRead })
+    .input(workflowIdSchema)
+    .query(async ({ ctx, input }) => {
+      const workflow = await getWorkflow({
+        token: ctx.token,
+        path: { workflowId: input.workflowId },
+      });
+      const [gated] = await withholdTrainingOutputs(ctx.user, [workflow]);
+      const [formatted] = await formatGenerationResponse2([gated], ctx.user);
+      return formatted ?? null;
+    }),
   // #endregion
 
   // #region [requests]

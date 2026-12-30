@@ -22,6 +22,8 @@ import { usePostEditParams, usePostEditStore } from '~/components/Post/EditV2/Po
 import { PostEditApplyPreset } from '~/components/Post/EditV2/PostEditApplyPreset';
 import { ReorderImagesButton } from '~/components/Post/EditV2/PostReorderImages';
 import { SchedulePostModal } from '~/components/Post/EditV2/SchedulePostModal';
+import type { PostPublishOutcome } from '~/components/Post/EditV2/post-publish-handle';
+import { useProvidePostPublish } from '~/components/Post/EditV2/post-publish-handle';
 import { storylinePublishMessage } from '~/components/Storyline/editor/storyline-publish-message';
 import { usePostStorylineDraft } from '~/components/Storyline/editor/usePostStorylineDraft';
 import { useStorylineDraftPublish } from '~/components/Storyline/editor/useStorylineDraftPublish';
@@ -190,61 +192,66 @@ export function PostEditSidebar({ post }: { post: PostDetailEditable }) {
 
   // #region [publish post]
   const publish = (publishedAt = new Date()) =>
-    updatePostMutation.mutate(
-      {
-        id: post.id ?? 0,
-        title: !post.title ? params.postTitle : undefined,
-        publishedAt,
-        collectionId,
-        collectionTagId,
-        expectedPrice: storylinePublish.expectedPrice,
-      },
-      {
-        onSuccess: async (result, post) => {
-          const { id, publishedAt } = post;
-          updatePost((data) => {
-            data.publishedAt = publishedAt ?? null;
-          });
-          if (result?.storyline) {
-            const { link, message, ...said } = storylinePublishMessage(result.storyline, {
-              chapterNumber: storylineChapterNumber,
-              startsBranch: storylineDraft?.parentChapter?.startsBranch,
-            });
-            showNotification({
-              ...said,
-              message: link ? (
-                <>
-                  {message}{' '}
-                  <Anchor component={Link} href={link.href} inherit>
-                    {link.label}
-                  </Anchor>
-                </>
-              ) : (
-                message
-              ),
-              autoClose: link ? false : 10000,
-            });
-            await Promise.all([
-              queryUtils.storyline.getForPosts.invalidate(),
-              queryUtils.storyline.getPendingForPost.invalidate({ postId: id }),
-            ]);
-          }
-          if (publishedAt && afterPublish) await afterPublish({ postId: id, publishedAt });
-          else {
-            if (returnUrl) router.push(safeInternalPath(returnUrl, `/posts/${post.id}`));
-            else router.push({ pathname: `/posts/${post.id}`, query: removeEmpty({ returnUrl }) });
-          }
-          await queryUtils.image.getImagesAsPostsInfinite.invalidate();
-          queryUtils.orchestrator.getPostedOutputs.invalidate();
+    new Promise<PostPublishOutcome>((resolve) =>
+      updatePostMutation.mutate(
+        {
+          id: post.id ?? 0,
+          title: !post.title ? params.postTitle : undefined,
+          publishedAt,
+          collectionId,
+          collectionTagId,
+          expectedPrice: storylinePublish.expectedPrice,
         },
-        onError: async (error) => {
-          if (await storylinePublish.handleError(error)) return;
-          showErrorNotification({
-            title: 'There was an error while trying to publish your post',
-            error,
-          });
-        },
-      }
+        {
+          onSuccess: async (result, post) => {
+            const { id, publishedAt } = post;
+            updatePost((data) => {
+              data.publishedAt = publishedAt ?? null;
+            });
+            if (result?.storyline) {
+              const { link, message, ...said } = storylinePublishMessage(result.storyline, {
+                chapterNumber: storylineChapterNumber,
+                startsBranch: storylineDraft?.parentChapter?.startsBranch,
+              });
+              showNotification({
+                ...said,
+                message: link ? (
+                  <>
+                    {message}{' '}
+                    <Anchor component={Link} href={link.href} inherit>
+                      {link.label}
+                    </Anchor>
+                  </>
+                ) : (
+                  message
+                ),
+                autoClose: link ? false : 10000,
+              });
+              await Promise.all([
+                queryUtils.storyline.getForPosts.invalidate(),
+                queryUtils.storyline.getPendingForPost.invalidate({ postId: id }),
+              ]);
+            }
+            if (publishedAt && afterPublish) await afterPublish({ postId: id, publishedAt });
+            else {
+              if (returnUrl) router.push(safeInternalPath(returnUrl, `/posts/${post.id}`));
+              else
+                router.push({ pathname: `/posts/${post.id}`, query: removeEmpty({ returnUrl }) });
+            }
+            await queryUtils.image.getImagesAsPostsInfinite.invalidate();
+            queryUtils.orchestrator.getPostedOutputs.invalidate();
+            resolve({ ok: true });
+          },
+          onError: async (error) => {
+            resolve({ ok: false, error: error.message });
+            if (await storylinePublish.handleError(error)) return;
+            showErrorNotification({
+              title: 'There was an error while trying to publish your post',
+              error,
+            });
+          },
+        }
+      )
     );
 
   const imagesInReview = useMemo(
@@ -277,6 +284,60 @@ export function PostEditSidebar({ post }: { post: PostDetailEditable }) {
       onConfirm: () => publish(date),
     });
   };
+
+  // The same checks as the button, in words, for CivBot's publish_post.
+  const publishProblems = useMemo(() => {
+    const problems: string[] = [];
+    if (post.publishedAt) problems.push('This post is already published or scheduled.');
+    if (isUnpublishedByParent)
+      problems.push('Its model was unpublished; publishing the model again brings the post back.');
+    if (isUnavailable) problems.push('This post cannot be published.');
+    if (takedownNotice && !currentUser?.isModerator)
+      problems.push('A moderator took this post down.');
+    if (!hasImages) problems.push('The post has no pictures or videos yet.');
+    if (isReordering) problems.push('The pictures are being reordered.');
+    if (!isAiVerified)
+      problems.push(
+        'A picture is missing the generation details an AI image needs; the editor shows which.'
+      );
+    const licenseViolations = getLicenseViolationDetails(addedImages);
+    if (licenseViolations) problems.push(licenseViolations);
+    if (songsMissingGenre) problems.push(SONG_GENRE_REQUIRED_PUBLISH_REASON);
+    if (!features.canWrite) problems.push('Civitai is read-only right now.');
+    if (storylinePublish.blocked) problems.push('The storyline chapter cannot be published yet.');
+    return problems;
+  }, [
+    post.publishedAt,
+    isUnpublishedByParent,
+    isUnavailable,
+    takedownNotice,
+    currentUser?.isModerator,
+    hasImages,
+    isReordering,
+    isAiVerified,
+    addedImages,
+    songsMissingGenre,
+    features.canWrite,
+    storylinePublish.blocked,
+  ]);
+  const publishRef = useRef(publish);
+  publishRef.current = publish;
+  useProvidePostPublish(
+    useMemo(
+      () => ({
+        postId: post.id,
+        label: publishLabel,
+        problems: publishProblems,
+        imagesInReview: imagesInReview.length,
+        publish: () => {
+          // What CivBot just filled in is still in the editor's debounced saves.
+          flushPendingSaves();
+          return publishRef.current();
+        },
+      }),
+      [post.id, publishLabel, publishProblems, imagesInReview.length, flushPendingSaves]
+    )
+  );
 
   const handlePublish = (date?: Date, confirmPublish = params.confirmPublish) => {
     const needsConfirm = confirmPublish || imagesInReview.length > 0;

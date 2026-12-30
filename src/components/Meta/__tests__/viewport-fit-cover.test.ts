@@ -80,6 +80,9 @@ const INSET_CONSUMERS = [
   // into that gap; the bottom edge is the keyboard's, so there is no bottom inset to pay.
   'src/components/AppBlocks/ChromeFeedbackEntry.tsx',
   'src/components/AppLayout/AppFooter.tsx',
+  // CivBot's popup sits `fixed` above the footer's cluster, so it pays the right inset the cluster
+  // does; its bottom reads --app-footer-offset, which already carries the bottom inset.
+  'src/components/Assistant/FloatingHelpMenu.tsx',
   // The phone account menu's sheet: starts under the header plus the top inset and pads its
   // bottom by the home indicator's, because it is `fixed` and the page pads only `#__next`.
   'src/components/AppLayout/AppHeader/UserMenuV2/UserMenuMobile.tsx',

@@ -100,6 +100,17 @@ describe('createRedisCacheBuilder', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('replace serves the new value without re-fetching', async () => {
+    const { builder } = fakeClient();
+    const fetch = vi.fn(async ({ id }: { id: number }) => `old ${id}`);
+    const cache = builder({ name: 'thing', fetch, ttlSeconds: 10 });
+
+    await cache.get({ id: 1 });
+    await cache.replace({ id: 1 }, 'new 1');
+    expect(await cache.get({ id: 1 })).toBe('new 1');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('fails open — a redis read error still returns a freshly fetched value', async () => {
     const { builder, client } = fakeClient();
     client.packed.get.mockRejectedValueOnce(new Error('redis down'));

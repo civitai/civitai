@@ -42,11 +42,19 @@ function agentFor(host: string): Agent {
  * rather than being followed: the next hop would get the public Host forced on it, and a hop to the
  * public https origin would drop the Cookie. Unset, it is the global fetch.
  */
-export const mainAppHostFetch: typeof fetch = (input, init = {}) => {
+export const mainAppHostFetch: typeof fetch = (input, init = {}) =>
+  mainAppFetchAs(civitaiAppUrl(), input, init);
+
+/** `mainAppHostFetch` arriving as the public site at `publicOrigin` (`civitaiAppUrl()` or `civitaiLinkUrl()`). */
+export function mainAppFetchAs(
+  publicOrigin: string,
+  input: Parameters<typeof fetch>[0],
+  init: RequestInit = {}
+): Promise<Response> {
   if (!env.CIVITAI_INTERNAL_URL) return globalThis.fetch(input, init);
   return undiciFetch(input as Parameters<typeof undiciFetch>[0], {
     ...(init as Parameters<typeof undiciFetch>[1]),
     redirect: 'manual',
-    dispatcher: agentFor(new URL(civitaiAppUrl()).host),
+    dispatcher: agentFor(new URL(publicOrigin).host),
   }) as unknown as Promise<Response>;
-};
+}

@@ -258,6 +258,15 @@ export const PERMISSIONS = [
   // Sends account registration emails to the model provider, a separate call from running turns. Also
   // needs User Lookup, where a moderator reads emails today.
   { id: 'assistant.emails', label: 'Let the mod assistant read account registration emails' },
+  // CivBot on the main site. Each change reaches every user within minutes, with no review: the switches
+  // turn what CivBot may do on or off, a document is what it answers from, and a persona is the system
+  // prompt of an agent that can act and spend, so each is its own grant.
+  { id: 'civbot.capabilities.edit', label: 'Turn CivBot and its capabilities on or off' },
+  {
+    id: 'civbot.knowledge.edit',
+    label: 'Add, edit, delete and restore CivBot knowledge documents',
+  },
+  { id: 'civbot.personas.edit', label: 'Edit and restore CivBot personas' },
   // The `/cases` PAGE grant opens the takedown case list. These are the rights inside it. Three ids
   // because the harms differ:
   // - acting sends legal notices;

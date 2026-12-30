@@ -17,6 +17,7 @@ import { TICKET_COUNT_KEYS } from '$lib/tickets/counts';
 import { PRESERVED_VIEW_PAGE } from '$lib/preserved-view';
 import { GENERATION_DISPUTES_PATH } from '$lib/generation-dispute';
 import { GENERATION_REQUEST_PATH } from './generation-request';
+import { CIVBOT_PATH, CIVBOT_TABS } from '$lib/civbot/paths';
 import { feedbackAreaLabel } from '$lib/feedback';
 import { needsReviewCountKey, needsReviewSources } from '$lib/minor-flags/needs-review';
 import { reportCountKey, reportEntityLabels, reportPath, reportQueueEntities } from '$lib/reports';
@@ -352,6 +353,12 @@ export const NAVIGATION: NavLink[] = [
       { path: '/assistant', label: 'Mod Assistant' },
       { path: '/assistant/audit', label: 'Assistant Audit' },
     ],
+  },
+  {
+    label: 'CivBot',
+    path: CIVBOT_PATH,
+    tabs: true,
+    children: CIVBOT_TABS.map((tab) => ({ path: tab.path, label: tab.label })),
   },
   // One grant covers the whole lab. Its sub-pages (labels, runs, docs) resolve here by prefix rather than
   // being listed: they are steps of one loop, and granting a reviewer the queue but not the run history

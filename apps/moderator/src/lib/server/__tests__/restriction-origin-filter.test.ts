@@ -65,6 +65,14 @@ describe('origin filter', () => {
     expect(list).toMatch(/and not \(.*'\$\.origin\.app'/s);
   });
 
+  it('keeps a prompt CivBot wrote out of typed', async () => {
+    const [list] = await emitted(() =>
+      getGenerationRestrictions({ page: 1, limit: 20, origin: 'typed' })
+    );
+    expect(list).toContain(`jsonb_path_exists(ur."triggers", '$.origin.assistant'::jsonpath)`);
+    expect(list).toMatch(/and not \(.*'\$\.origin\.assistant'/s);
+  });
+
   it('does not exclude incomplete rows from the remix filter', async () => {
     const [list] = await emitted(() =>
       getGenerationRestrictions({ page: 1, limit: 20, origin: 'remix' })

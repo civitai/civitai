@@ -3393,6 +3393,8 @@ const REDIS_KEYS_UNPREFIXED = {
   },
   SYSTEM: {
     MODERATED_TAGS: 'packed:system:moderated_tags',
+    // CivBot's switches, read through a 60s cache: `KeyValue['civbot:capabilities']` is the source.
+    CIVBOT_SETTINGS: 'system:civbot-settings',
     TAG_RULES: 'system:tag-rules',
     SYSTEM_TAGS: 'system:tags',
     TAGS_NEEDING_REVIEW: 'system:tags-needing-review',

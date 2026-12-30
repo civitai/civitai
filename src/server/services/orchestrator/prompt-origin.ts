@@ -26,11 +26,15 @@ export type PromptOrigin = {
   };
   /** Submitted through an App Block, so the app, not the viewer, may have written the prompt. */
   app?: AppPromptOrigin;
+  /** Submitted by CivBot, which writes the prompt from what the viewer asked for. */
+  assistant?: AssistantPromptOrigin;
   /** A lookup failed or timed out: missing evidence is not evidence of absence. */
   incomplete?: true;
 };
 
 export type AppPromptOrigin = { appBlockId: string; stepType: string };
+
+export type AssistantPromptOrigin = { name: 'civbot'; stepType: string };
 
 export type BuildPromptOriginOptions = {
   prompt: string;
@@ -259,7 +263,12 @@ export async function attachPromptOrigin({
   try {
     const built = await buildPromptOrigin(lookup);
     // Written when the entry was created; the lookup cannot know it.
-    const origin: PromptOrigin = entry.origin?.app ? { ...built, app: entry.origin.app } : built;
+    const { app, assistant } = entry.origin ?? {};
+    const origin: PromptOrigin = {
+      ...built,
+      ...(app ? { app } : {}),
+      ...(assistant ? { assistant } : {}),
+    };
 
     const attempt = async (): Promise<boolean> => {
       try {

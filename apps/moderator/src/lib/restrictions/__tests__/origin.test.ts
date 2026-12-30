@@ -155,6 +155,17 @@ describe('triggerOrigin', () => {
 });
 
 describe('originSummary', () => {
+  it('counts CivBot prompts apart from typed ones', () => {
+    const civBot = {
+      prompt: 'p',
+      origin: { assistant: { name: 'civbot', stepType: 'textToImage' } },
+    };
+    const summary = originSummary([civBot, typed]);
+    expect(summary.chip).toBe('1 CivBot · 1 typed');
+    expect(summary.verdict).toMatch(/1 of 2 blocked prompts were written by CivBot/);
+    expect(triggerOrigin(civBot).label).toBe('Written by CivBot for the user (textToImage)');
+  });
+
   it('counts App Block prompts apart from typed ones', () => {
     const app = { prompt: 'p', origin: { app: { appBlockId: 'apb_1', stepType: 'textToImage' } } };
     const summary = originSummary([app, typed]);

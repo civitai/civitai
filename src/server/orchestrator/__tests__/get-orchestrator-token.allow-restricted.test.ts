@@ -13,6 +13,8 @@ const ALLOWED = {
     procedures: [
       'cancelWorkflow',
       'deleteWorkflow',
+      // CivBot's read of one of the account's own generations, in the generator feed's shape.
+      'getGeneratedWorkflow',
       'getWorkflow',
       'queryGeneratedImages',
       'queryWorkflowsByTags',

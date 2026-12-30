@@ -59,6 +59,7 @@ import {
   getPassThroughPromptAuditMode,
 } from '~/server/services/blocks/pass-through-prompt-audit';
 import { auditPromptServer } from '~/server/services/orchestrator/promptAuditing';
+import { PromptCheckUnavailableError } from '~/server/services/orchestrator/prompt-check-unavailable';
 import { appSubmitFailureFromResult } from '~/shared/constants/app-telemetry.constants';
 import {
   PROMPT_CHECK_UNAVAILABLE_ERROR_CODE,
@@ -268,6 +269,34 @@ describe('the stored block names the app', () => {
       origin: { ...(origin as object), app: undefined },
     });
     expect(strip(appEntry)).toEqual(strip(plainEntry));
+  });
+});
+
+describe('a CivBot submit', () => {
+  const civBot = {
+    userId: 5,
+    assistant: 'civbot' as const,
+    isGreen: false,
+    loadIsModerator: async () => false,
+  };
+
+  it('keeps the on-site wording and records CivBot as the prompt origin', async () => {
+    flagsViolence();
+    sysRedis.lLen.mockResolvedValue(100);
+    const e = await refusalOf(auditPassThroughPrompts({ ...civBot, steps }, 'enforce'));
+    expect(e).not.toBeInstanceOf(AppBlockPromptRefusalError);
+    expect((e as Error).message).toMatch(/^Your prompt was flagged: violence\. Your account/);
+    const stored = JSON.parse(sysRedis.lPush.mock.calls[0][1] as string);
+    expect(stored.origin).toEqual({
+      incomplete: true,
+      assistant: { name: 'civbot', stepType: 'videogen' },
+    });
+  });
+
+  it('refuses a clean prompt while the classifier is unconfigured', async () => {
+    h.configured.mockImplementation(() => false);
+    const e = await refusalOf(auditPassThroughPrompts({ ...civBot, steps }, 'enforce'));
+    expect(e).toBeInstanceOf(PromptCheckUnavailableError);
   });
 });
 

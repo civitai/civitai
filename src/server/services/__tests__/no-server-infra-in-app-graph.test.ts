@@ -199,6 +199,12 @@ const SERVER_ONLY_EDGES: { file: string; spec: string; reason: string }[] = [
     reason:
       'makes a page render on a static-asset Cache-Control rule path private; server-only because it writes a response header.',
   },
+  {
+    file: 'src/server/services/feature-flags.service.ts',
+    spec: '~/server/services/assistant/civbot-access',
+    reason:
+      'whether CivBot is offered to the viewer (the `assistant` flag), from the `civbot` flag and the audience setting; server-only because it reads the database and the flag client.',
+  },
 ];
 
 /**
