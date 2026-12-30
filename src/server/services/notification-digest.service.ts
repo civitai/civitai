@@ -11,7 +11,7 @@ import {
   missedNotificationsDigestEmail,
   type MissedNotificationsDigestItem,
 } from '~/server/email/templates/missedNotificationsDigest.email';
-import { logToAxiom } from '~/server/logging/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
 import type { BareNotification } from '~/server/notifications/base.notifications';
 import { notifications } from '~/server/notifications/client';
 import {
@@ -542,7 +542,20 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
         }
         const announcements =
           listAnnouncements && !recipient.announcementsOff && user.lastSentAt
-            ? await newAnnouncements(write, { userId: user.id, since: user.lastSentAt, at: runAt })
+            ? await newAnnouncements(write, {
+                userId: user.id,
+                since: user.lastSentAt,
+                at: runAt,
+              }).catch((e) => {
+                logToAxiom({
+                  type: 'error',
+                  name: 'notification-digest',
+                  message: 'announcements could not be read; digest sent without them',
+                  error: safeError(e),
+                  payload: { userId: user.id },
+                });
+                return [];
+              })
             : [];
         const announcementIds = announcements.map((x) => x.id);
         const to = recipient.email;

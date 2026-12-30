@@ -1587,6 +1587,14 @@ describe('homepage announcements in the digest', () => {
     expect(announcedTo('one@example.com')).toEqual([1]);
   });
 
+  it('when the announcements cannot be read the digest still goes out, without them', async () => {
+    await announce(1);
+    dbMock.dbWrite.announcement.findMany.mockRejectedValue(new Error('unavailable'));
+    expect((await run()).cycleDone).toBe(true);
+    expect(mailedTo()).toEqual(['nine@example.com', 'one@example.com']);
+    expect(announcedTo('one@example.com')).toEqual([]);
+  });
+
   it('before the migration the digest still goes out, without announcements', async () => {
     await seed({ withAnnouncementIds: false });
     await announce(1);
