@@ -1,7 +1,7 @@
 ---
 title: How Civitai Keeps Generation and Sharing Safe
 description: What Civitai does not allow, how we stop it when you generate, share, upload or train, and how we label AI-generated content.
-lastmod: 2026-12-20
+lastmod: 2027-01-08
 ---
 
 Civitai is a place to create with AI and share what you make. We want everyone, from first-time creators to researchers and regulators, to understand what we don't allow, and how we stop it. This page explains it in plain language.
@@ -18,6 +18,7 @@ We check content at the point it comes in, and we keep checking after.
 
 - **Generation requests are checked before they run**, and prompts that ask for prohibited content are refused.
 - **Images you start from are checked too.** You can only build on images that are allowed on the site.
+- **When you edit a picture that may show a person, and we can't tell that it was made with AI or is anime-style, we treat it as a real photo.** Results rated above PG-13 are then blocked. This check is automatic and can be wrong. If you think we made a mistake, contact [support@civitai.com](mailto:support@civitai.com).
 - **Models are checked before they're used.** Models that have been taken down can't be used to generate.
 - **Generated images are rated before you receive them.**
 
@@ -57,4 +58,4 @@ If you build with Civitai's generation API, our rules apply to your requests and
 
 For safety questions, contact [compliance@civitai.com](mailto:compliance@civitai.com). To report content, use the report option on the page, or [contact support](https://civitai.com/support).
 
-_Last updated: December 20, 2026_
+_Last updated: January 8, 2027_
