@@ -9569,25 +9569,25 @@ banned or a moderator) and hands back every reason §36.2 lists, plus two of its
 | `generation-data-ssr-off`    | `FEED_GO_GENERATION_DATA_SERVE_SSR` is off (no store is read, no serve slot taken); `FEED_GO_SERVE_GENERATION_DATA` neither opens nor closes this endpoint                         |
 | `generation-data-ssr-viewer` | the page's own viewer (`x-feed-go-ssr-viewer`, written by the app, never forwarded) is absent or is not the session resolved here: the answer is the viewer's (owner view, blocks) |
 
-Two gates, both default off: the app's Flipt flag `feed-go-ssr-prefetch-generation-data` (per request
-entity) and this switch. The app asks only for a signed-in page whose session is not a moderator's
-(anything else would only be handed back: `skipped_viewer` on its counter), and never for a signed-out
-viewer under `generationDataRequiresLogin`, whose page prefetches `image.getPublicProcessData` instead.
-The endpoint takes a serve slot from the shared pool and runs under the request budget; the app bounds its
-own wait (`FEED_GO_SSR_PREFETCH_TIMEOUT_MS`, default 400 ms) and its open calls
-(`FEED_GO_SSR_PREFETCH_MAX_IN_FLIGHT`, default 16 per process, shared with the other SSR prefetches).
-Counted by the app on `civitai_app_feed_go_ssr_prefetch_total{procedure="image.getGenerationData"}`, here
-under `mode="ssr"`. The on-site hand-back (§36.2, `generation-data-on-site`, while
-`FEED_GO_GENERATION_DATA_ON_SITE` is off: §36.7) is expected to be the largest reason.
+**The app no longer calls this endpoint.** The app-side arm that asked it (the Flipt flag
+`feed-go-ssr-prefetch-generation-data`, `prefetchGenerationDataForSsr` and its `skipped_viewer` outcome)
+was removed after an A/B kept that flag off: a served prefetch did not make the page's render cheaper,
+and its answer left `displayKeys` undefined where Node's resolver fills them. The image page now always
+prefetches `image.getGenerationData` with Node's resolver (`ssg.image.getGenerationData.prefetch`), or
+`image.getPublicProcessData` for a signed-out viewer under `generationDataRequiresLogin`. The endpoint, its
+switch (`FEED_GO_GENERATION_DATA_SERVE_SSR`, default off) and its Go tests are unchanged and simply
+unreached; the public route (§36.1–§36.5, §36.7) is unaffected. The SSR prefetch via feed-go still covers
+`image.getInfinite`, `user.getCreator` and `hiddenPreferences.getHidden`.
+
+While the app called it, there were two gates, both default off: the app's flag (per request entity) and
+this switch. The endpoint takes a serve slot from the shared pool and runs under the request budget.
 
 Parity: `TestGenerationDataSSRGolden` requires the endpoint's body to equal, byte for byte, the superjson
 envelope of every served golden (the `result.data` of the body `generation-data.feed-go-golden.test.ts`
 holds to the real procedure), and each NOT_FOUND golden to be handed back by name;
-`TestGenerationDataSSRHandBacks` holds the hand-backs above, the viewer classes and an on-site image. On
-the app side, `src/server/services/__tests__/generation-data.feed-go-golden.test.ts` (its SSR prefetch block) seeds each golden's envelope through the
-prefetch wrapper and requires the dehydrated state to equal the one the real procedure's own prefetch
-dehydrates. A value with shared references would dehydrate without them (the referentialEqualities
-divergence above): equal data on hydration, not equal bytes. Rollback: the app's flag off, or this switch.
+`TestGenerationDataSSRHandBacks` holds the hand-backs above, the viewer classes and an on-site image. The
+app-side half of that parity (seeding each golden's envelope through the removed prefetch wrapper) went
+with the wrapper; `generation-data.feed-go-golden.test.ts` still holds the real procedure to every golden.
 
 ### 36.7 On-site generations (`FEED_GO_GENERATION_DATA_ON_SITE`, default off)
 
