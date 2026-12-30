@@ -35,7 +35,11 @@ vi.mock('~/server/services/image.service', () => ({
   uploadImageFromUrl: vi.fn(),
 }));
 vi.mock('~/server/services/notification.service', () => ({ createNotification: vi.fn() }));
-vi.mock('~/server/services/orchestrator/models', () => ({ bustOrchestratorModelCache: vi.fn() }));
+vi.mock('~/server/services/orchestrator/models', () => ({
+  bustOrchestratorModelCache: vi.fn(),
+  getOrchestratorVersionAirs: vi.fn(async () => []),
+  bustOrchestratorAirs: vi.fn(),
+}));
 vi.mock('~/server/services/post.service', () => ({ addPostImage: vi.fn(), createPost: vi.fn() }));
 vi.mock('~/server/services/model.service', () => ({
   updateModelLastVersionAt: vi.fn(),
@@ -67,6 +71,10 @@ vi.mock('~/utils/storage-resolver', () => ({
 }));
 
 import { deleteVersionById } from '~/server/services/model-version.service';
+import {
+  bustOrchestratorAirs,
+  getOrchestratorVersionAirs,
+} from '~/server/services/orchestrator/models';
 
 const VERSION_ID = 4242;
 
@@ -138,5 +146,21 @@ describe('deleteVersionById — training run lock', () => {
     await deleteVersionById({ id: VERSION_ID, isModerator: true });
 
     expect(versionDeleted()).toBe(true);
+  });
+});
+
+describe('deleteVersionById — orchestrator cache', () => {
+  it('evicts the AIRs read before the delete, which a later bust can no longer derive', async () => {
+    stubVersion(null);
+    vi.mocked(getOrchestratorVersionAirs).mockResolvedValueOnce([
+      'urn:air:sdxl:lora:civitai:7@4242',
+    ]);
+
+    await deleteVersionById({ id: VERSION_ID, isModerator: false });
+
+    const [read] = vi.mocked(getOrchestratorVersionAirs).mock.invocationCallOrder;
+    const [write] = vi.mocked(mockDbWrite.$executeRaw).mock.invocationCallOrder;
+    expect(read).toBeLessThan(write);
+    expect(bustOrchestratorAirs).toHaveBeenCalledWith(['urn:air:sdxl:lora:civitai:7@4242']);
   });
 });

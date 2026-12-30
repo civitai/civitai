@@ -21,7 +21,11 @@ vi.mock('~/server/services/model-version.service', () => ({
 }));
 vi.mock('~/utils/s3-utils', () => ({ deleteModelFileObject: vi.fn() }));
 vi.mock('~/server/redis/resource-data.redis', () => ({ resourceDataCache: { bust: vi.fn() } }));
-vi.mock('~/server/services/orchestrator/models', () => ({ bustOrchestratorModelCache: vi.fn() }));
+vi.mock('~/server/services/orchestrator/models', () => ({
+  bustOrchestratorModelCache: vi.fn(),
+  getOrchestratorVersionAirs: vi.fn(async () => []),
+  bustOrchestratorAirs: vi.fn(),
+}));
 vi.mock('~/server/utils/cache-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof CacheHelpers>()),
   createCachedObject: () => ({ bust: vi.fn(), fetch: vi.fn() }),

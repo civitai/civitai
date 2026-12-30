@@ -41,10 +41,13 @@ import {
   getOrchestratorVersionAirs,
 } from '~/server/services/orchestrator/models';
 import { bustVersionScannedFileAirs } from '~/server/services/orchestrator/scanned-file-airs';
+import { withVersionAirBust } from '~/server/services/orchestrator/version-air-bust';
 import { deleteModelFileObject } from '~/utils/s3-utils';
 import { deregisterFileLocationsByFile } from '~/utils/storage-resolver';
 import { primaryModelFileTypes } from '~/utils/file-display-helpers';
 import { prepareFile } from '~/utils/file-helpers';
+import { isWeightFileType } from '~/server/utils/loadable-weight-file';
+import { isEqual } from 'lodash-es';
 import {
   assertFileTypeChangeAllowed,
   assertFormatChangeAllowed,
@@ -353,9 +356,10 @@ export async function updateFile({
     inputData.visibility = ModelFileVisibility.Private;
 
   const typeChanged = inputData.type !== undefined && inputData.type !== modelFile.type;
-  // The file kind can change the version's AIR (a diffusion model or UNet), and the bust after the
-  // write derives only the new one. Never throws.
-  if (typeChanged) await bustOrchestratorModelCache(modelFile.modelVersionId);
+  // The file kind is in the AIR, so the bust after the write derives only the new one.
+  const airsBeforeTypeChange = typeChanged
+    ? await getOrchestratorVersionAirs([modelFile.modelVersionId])
+    : [];
 
   const scanReset = scanResetForFileChange(modelFile, change);
   const { count } = await dbWrite.modelFile.updateMany({
@@ -379,11 +383,16 @@ export async function updateFile({
   // A relabel that keeps the scan can bring the file into the ones pricing reads precision from.
   if (typeChanged && !Object.keys(scanReset).length)
     await queueTensorSummaryReads({ fileIds: [id] });
-  // GenerationCoverage decides by file type and scan, so the version's cached coverage is stale.
-  if (typeChanged || Object.keys(scanReset).length)
+  const generationFileInputChanged =
+    (inputData.visibility !== undefined && inputData.visibility !== modelFile.visibility) ||
+    (metadata !== undefined && !isEqual(metadata, modelFile.metadata));
+  // Coverage decides by file type and scan; visibility and metadata decide the generation file
+  // (getGenerationFile).
+  if (typeChanged || generationFileInputChanged || Object.keys(scanReset).length)
     await Promise.all([
       resourceDataCache.bust([modelFile.modelVersionId]),
       bustOrchestratorModelCache(modelFile.modelVersionId),
+      bustOrchestratorAirs(airsBeforeTypeChange),
       bustVersionScannedFileAirs(modelFile.modelVersionId, modelFile.modelVersion),
     ]).catch((error) =>
       logToAxiom({
@@ -645,6 +654,7 @@ export async function deleteFile({
     },
     select: {
       type: true,
+      modelVersionId: true,
       modelVersion: {
         select: {
           trainingStatus: true,
@@ -698,7 +708,9 @@ export async function deleteFile({
   // Soft for an owner's Training Data so moderators can still audit it; purge-replaced-files
   // removes it later.
   const softDelete = keepsRemovedFile(file.type, isModerator);
-  const rows = await dbWrite.$queryRaw<{ modelVersionId: number; modelId: number; url: string }[]>`
+  const rows = await withVersionAirBust(
+    isWeightFileType(file) ? [file.modelVersionId] : [],
+    () => dbWrite.$queryRaw<{ modelVersionId: number; modelId: number; url: string }[]>`
     ${
       softDelete
         ? Prisma.sql`UPDATE "ModelFile" mf SET "deletedAt" = now() FROM "ModelVersion" mv, "Model" m`
@@ -727,7 +739,8 @@ export async function deleteFile({
       mv.id as "modelVersionId",
       m.id as "modelId",
       mf.url as "url"
-  `;
+  `
+  );
 
   const row = rows[0];
   if (row?.modelVersionId) await deleteFilesForModelVersionCache(row.modelVersionId);
@@ -779,6 +792,8 @@ export async function markFileReplaced({
   });
 
   await deleteFilesForModelVersionCache(file.modelVersionId);
+  // Replacing or restoring a file can change which file generates (getGenerationFile).
+  await bustOrchestratorModelCache(file.modelVersionId);
   return { modelVersionId: file.modelVersionId };
 }
 
@@ -835,6 +850,8 @@ export async function restoreReplacedFile({ id }: { id: number }) {
   );
 
   await deleteFilesForModelVersionCache(file.modelVersionId);
+  // Replacing or restoring a file can change which file generates (getGenerationFile).
+  await bustOrchestratorModelCache(file.modelVersionId);
   return { modelVersionId: file.modelVersionId };
 }
 
