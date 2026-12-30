@@ -12,6 +12,7 @@ import type { FolderCounts, FolderItemRef } from '~/server/services/profile-fold
 import {
   emptyFolderCounts,
   getViewerFolderSummaries,
+  listableFoldersWhere,
   seesAllFolders,
 } from '~/server/services/profile-folder-reads.service';
 import { queueScamScan } from '~/server/services/text-scan/scam-scan-queue';
@@ -20,7 +21,8 @@ import {
   throwBadRequestError,
   throwConflictError,
 } from '~/server/utils/errorHandling';
-import { CollectionMode, CollectionReadConfiguration } from '~/shared/utils/prisma/enums';
+import type { CollectionReadConfiguration } from '~/shared/utils/prisma/enums';
+import { CollectionMode } from '~/shared/utils/prisma/enums';
 
 /** Saves the caller's folder rows whole. Every folder in them must be one of the caller's. */
 export async function setFolderRows({
@@ -82,8 +84,8 @@ export type ProfileFolderRow = { id: string | null; name: string; folders: Profi
 /**
  * A user's folders in their rows. Visitors get Public folders that are not hidden; Unlisted
  * folders open by link but are not listed. The owner and moderators get all of them. Folders in no
- * row come last, in an untitled row. The Folders tab count (userFolderCountCache) repeats the
- * visitor rule in SQL; change both together.
+ * row come last, in an untitled row. The visitor's Folders tab count (userFolderCountCache) repeats
+ * the visitor rule in SQL; change both together.
  */
 export async function getProfileFolders(
   {
@@ -97,11 +99,7 @@ export async function getProfileFolders(
   const seesAll = seesAllFolders({ userId, viewerId, isModerator });
   const [folders, profile] = await Promise.all([
     dbRead.collection.findMany({
-      where: {
-        userId,
-        mode: CollectionMode.Folder,
-        ...(seesAll ? {} : { read: CollectionReadConfiguration.Public }),
-      },
+      where: listableFoldersWhere({ userId, seesAll }),
       select: { id: true, name: true, description: true, read: true },
       orderBy: { createdAt: 'asc' },
       take: profileFolderLimits.folders,
