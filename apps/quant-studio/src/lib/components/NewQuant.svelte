@@ -129,7 +129,7 @@
               {source.modelName} <span class="text-dark-2">· {source.versionName}</span>
             </p>
             <p class="text-sm text-dark-2">
-              {source.precision} · safetensors · {formatSize(source.sizeKB)}
+              safetensors · {formatSize(source.sizeKB)}
               {#if source.baseModel}· {source.baseModel}{/if}
             </p>
           </div>

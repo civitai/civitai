@@ -12,6 +12,7 @@ import { colorDomainNames, type ColorDomain } from '~/shared/constants/domain.co
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { KNIGHTS_APP_FLIPT_FLAG } from '~/shared/constants/knights.constants';
 import {
+  QUANT_STUDIO_EXCLUSIONS_FLIPT_FLAG,
   QUANT_STUDIO_FLIPT_FLAG,
   QUANT_STUDIO_SHARE_FLIPT_FLAG,
 } from '~/shared/constants/quant-studio.constants';
@@ -1161,6 +1162,8 @@ const featureFlags = createFeatureFlags({
   quantStudio: { availability: ['mod'], fliptKey: QUANT_STUDIO_FLIPT_FLAG },
   // Whether the Studio offers Share.
   quantStudioShare: { availability: ['mod'], fliptKey: QUANT_STUDIO_SHARE_FLIPT_FLAG },
+  // Excludes selected base models from new quants (QUANT_EXCLUDED_BASE_MODELS). Off without Flipt.
+  quantStudioExclusions: { availability: [], fliptKey: QUANT_STUDIO_EXCLUSIONS_FLIPT_FLAG },
   newOrderReset: ['granted'],
   changelogEdit: ['granted'],
   bugsPage: ['public'],

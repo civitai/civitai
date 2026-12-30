@@ -43,6 +43,8 @@ const version = {
 function serve(opts: {
   version?: 404 | 503 | Record<string, unknown>;
   permission: Partial<Record<'Quantize' | 'Download', boolean | number>>;
+  /** The primary file's weight precision, or the HTTP status its read answers. Defaults to fp16. */
+  precision?: string | number;
   /** The orchestrator's answer to the submit, as an HTTP status; a workflow when omitted. */
   orchestrator?: number;
 }) {
@@ -62,6 +64,10 @@ function serve(opts: {
       return typeof opts.version === 'number'
         ? json({ error: 'Model not found' }, opts.version)
         : json({ ...version, ...opts.version });
+    if (url.pathname === '/api/v1/model-files/2/tensor-metadata')
+      return typeof opts.precision === 'number'
+        ? json({ error: 'no' }, opts.precision)
+        : json({ precision: opts.precision ?? 'fp16' });
     if (url.pathname === '/api/v1/permissions/check') {
       const answer = opts.permission[url.searchParams.get('permission') as 'Quantize'];
       if (typeof answer === 'number') return json({ error: 'no' }, answer);
@@ -131,12 +137,25 @@ describe('POST /api/quants', () => {
     expect(seen.submitted).toBe(false);
   });
 
-  it('refuses, and spends nothing, a source that is not quantizable', async () => {
-    const fp8 = [
-      { id: 2, sizeKB: 1, primary: true, metadata: { format: 'SafeTensor', fp: 'fp8' } },
-    ];
-    const seen = serve({ version: { files: fp8 }, permission: { Quantize: true } });
-    await expect(submit()).resolves.toEqual({ status: 403 });
+  // The model page's button reads the weights too; `metadata.fp` is a label the uploader can edit.
+  it.each([
+    ['a missing', { format: 'SafeTensor' }],
+    ['a wrong', { format: 'SafeTensor', fp: 'fp8' }],
+  ])('takes a full-precision file with %s precision label', async (_label, metadata) => {
+    const files = [{ id: 2, sizeKB: 1, primary: true, metadata }];
+    const seen = serve({ version: { files }, permission: { Quantize: true } });
+    await expect(submit()).resolves.toEqual({ status: 200 });
+    expect(seen.submitted).toBe(true);
+  });
+
+  it.each([
+    ['is already quantized', 'fp8', 403],
+    ['has a format with no precision', 400, 403],
+    ['header read failed, perhaps for a moment', 422, 424],
+    ['could not be read right now', 503, 424],
+  ])('refuses, and spends nothing, when the file %s', async (_label, precision, status) => {
+    const seen = serve({ precision, permission: { Quantize: true } });
+    await expect(submit()).resolves.toEqual({ status });
     expect(seen.submitted).toBe(false);
   });
 });
