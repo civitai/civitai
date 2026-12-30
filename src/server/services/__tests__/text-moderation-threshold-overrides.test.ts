@@ -41,6 +41,11 @@ describe('applyThresholdOverrides', () => {
     expect(judge(scan({ ALPHA: 0.4 })).output.blocked).toBe(false);
   });
 
+  it('finds the score when the result spells the label differently', () => {
+    const output = { ...scan({ 'alpha ': 0.4 }), triggeredLabels: ['Alpha'] };
+    expect(judge(output).output).toMatchObject({ blocked: false, triggeredLabels: [] });
+  });
+
   it.each([
     ['a score equal to the override', scan({ Alpha: 0.5 }), 'TrackLyrics'],
     ['a label with no override', scan({ Beta: 0.4 }), 'TrackLyrics'],

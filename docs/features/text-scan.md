@@ -53,7 +53,8 @@ song waits on before going public (`audio-scan/apply-song-scan.ts`). The `nsfw` 
 and never rates or blocks the song. Off or in shadow, the lyrics fall back to XGuard like other
 entities: its verdict decides the song too, and lyrics it blocks block the song. Only the text scan
 holds lyrics for `csam`. Private config (`TEXT_MODERATION_THRESHOLD_OVERRIDES`) can raise XGuard's
-thresholds for lyrics; the row then keeps the scanner's own verdict in `result.scannerVerdict`.
+thresholds for lyrics; when that drops a label, the row keeps the scanner's own verdict in
+`result.scannerVerdict`.
 ServiceOffering's (a Creator Services offering's title and description → `nsfw`) feeds the
 offering's rating, which is the highest of the seller's pick, this verdict and its cover image's
 level. The offering is shown once its content checks complete. Off or in shadow, XGuard runs, as for

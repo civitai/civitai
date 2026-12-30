@@ -1,5 +1,6 @@
 import type { XGuardModerationOutput } from '@civitai/orchestration-client';
 import * as z from 'zod';
+import { normalizeLabel, triggeredLabelDetails } from '~/server/services/moderation-label-helpers';
 
 // Add an entity type only if its adapter decides from `blocked` and `triggeredLabels`: one that reads
 // `results` still acts on a dropped label.
@@ -39,15 +40,16 @@ export function applyThresholdOverrides({
 }): { output: XGuardModerationOutput; scannerVerdict?: ScannerVerdict } {
   const thresholds = new Map(
     Object.entries(overrides[entityType as keyof ThresholdOverrides] ?? {}).map(([label, min]) => [
-      label.toLowerCase(),
+      normalizeLabel(label),
       min,
     ])
   );
   const dropped: Record<string, number> = {};
   for (const label of output.triggeredLabels) {
-    const threshold = thresholds.get(label.toLowerCase());
-    const score = output.results.find((r) => r.label === label)?.score;
-    if (threshold !== undefined && typeof score === 'number' && score < threshold)
+    const key = normalizeLabel(label);
+    const threshold = thresholds.get(key);
+    const score = triggeredLabelDetails(output, new Set([key]))[0]?.score;
+    if (threshold !== undefined && score !== undefined && score < threshold)
       dropped[label] = threshold;
   }
   if (!Object.keys(dropped).length) return { output };
