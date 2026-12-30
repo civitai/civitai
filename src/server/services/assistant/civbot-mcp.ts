@@ -16,6 +16,7 @@ import { mutedAccountRefusal } from '~/server/services/account-restriction.servi
 import { isAccountMuted } from '~/server/services/account-standing.service';
 import { civBotAccessRefusal } from '~/server/services/assistant/civbot-access';
 import { getCivBotSettings } from '~/server/services/assistant/civbot-settings';
+import { checkAppStepResources } from '~/server/services/blocks/app-step-resources';
 import { auditPassThroughPrompts } from '~/server/services/blocks/pass-through-prompt-audit';
 import { assertGenerationAllowedNow } from '~/server/services/generation/generation-status-gate';
 import { assertWorkflowOwner } from '~/server/services/orchestrator/assert-workflow-owner';
@@ -112,7 +113,9 @@ export async function relayCivBotMcp(
   let forwarded: Record<string, unknown> = message;
   const method = typeof message.method === 'string' ? message.method : '';
   if (method !== 'tools/call' && method.toLowerCase() === 'tools/call')
-    return void res.status(400).json(rpcError(message.id ?? null, -32601, 'Unknown method.'));
+    return void res
+      .status(400)
+      .json(rpcError((message as JsonRpcMessage).id ?? null, -32601, 'Unknown method.'));
   if (method === 'tools/call') {
     const call = message as JsonRpcMessage;
     const id = call.id ?? null;
@@ -385,6 +388,20 @@ async function runJob(
       },
       'enforce'
     );
+    // The App Blocks resource rule, with no moderator exemption: the model writes these steps.
+    const { capOutput } = job.workflowArguments
+      ? await checkAppStepResources(
+          { steps: job.steps, arguments: job.workflowArguments },
+          user.id,
+          {
+            workflow: true,
+          }
+        )
+      : {
+          capOutput: (
+            await Promise.all(job.steps.map((step) => checkAppStepResources(step.input, user.id)))
+          ).some((check) => check.capOutput),
+        };
     const tags = (args.tags as string[] | undefined) ?? [];
     const workflow = await submitWorkflow({
       token,
@@ -395,7 +412,7 @@ async function runJob(
         tags: isGreen ? ['green', ...tags] : tags,
         ...(metadata ? { metadata } : {}),
         currencies: BuzzTypes.toOrchestratorType(getBlockAllowedAccountTypes(isGreen)),
-        ...outputRestrictions(false, isGreen ? false : undefined),
+        ...outputRestrictions(capOutput, isGreen ? false : undefined),
       },
       ...(blocking ? { query: { wait: BLOCKING_WAIT_SECONDS } } : {}),
       maxAttempts: 1,

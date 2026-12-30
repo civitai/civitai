@@ -194,8 +194,6 @@ describe('routes under /api/mod', () => {
  */
 const FULL_CREDENTIAL = 'full credential';
 const OUTSIDE_WRAPPERS: Record<string, string> = {
-  // CivBot's token: moderators skip the brake (they keep CivBot to test it while it is off for users).
-  'assistant/token': FULL_CREDENTIAL,
   'media/ingest/[mediaId]': FULL_CREDENTIAL,
   'testing/model3d-seed': FULL_CREDENTIAL,
   'blocks/submit-version':

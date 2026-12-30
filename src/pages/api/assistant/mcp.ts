@@ -1,9 +1,8 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { TRPCError } from '@trpc/server';
 import { readRequestBearerToken } from '~/server/auth/request-bearer-token';
 import { relayCivBotMcp } from '~/server/services/assistant/civbot-mcp';
 import { civBotDevBearer } from '~/server/services/assistant/civbot-token';
-import { AuthedEndpoint } from '~/server/utils/endpoint-helpers';
+import { AuthedEndpoint, handleEndpointError } from '~/server/utils/endpoint-helpers';
 import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
 import { getRequestDomainColor } from '~/server/utils/server-domain';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -33,8 +32,7 @@ const relay = AuthedEndpoint(
       });
       await record();
     } catch (error) {
-      if (!(error instanceof TRPCError) || error.code !== 'TOO_MANY_REQUESTS') throw error;
-      return res.status(429).json({ error: error.message });
+      return handleEndpointError(res, error);
     }
     await relayCivBotMcp(req, res, {
       user,

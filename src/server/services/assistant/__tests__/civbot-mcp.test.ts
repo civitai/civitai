@@ -306,6 +306,41 @@ describe('a real run is submitted by the site', () => {
     expect(submits()).toHaveLength(0);
   });
 
+  it('a model version on a base model that restricts mature output holds the run to PG-13', async () => {
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValueOnce([
+      {
+        id: 100,
+        baseModel: 'Fibo 2.0',
+        status: 'Published',
+        availability: 'Public',
+        usageControl: 'Download',
+        model: { userId: 7 },
+      },
+    ]);
+    await call(
+      runStep({
+        input: { prompt: 'a quiet harbour', model: 'urn:air:other:checkpoint:civitai:1@100' },
+      })
+    );
+    expect(submittedBody()).toMatchObject({ nsfwLevel: 'pg13', allowMatureContent: false });
+  });
+
+  it('a model version the user cannot generate with is refused, and nothing is submitted', async () => {
+    dbMock.dbRead.modelVersion.findMany.mockResolvedValueOnce([]);
+    const result = resultOf(
+      await call(
+        runStep({
+          input: { prompt: 'a quiet harbour', model: 'urn:air:other:checkpoint:civitai:1@100' },
+        })
+      )
+    );
+    expect(result).toMatchObject({
+      isError: true,
+      content: [{ text: 'model version 100 is not available for generation' }],
+    });
+    expect(submits()).toHaveLength(0);
+  });
+
   it('a refused submit is a tool error, never a success without an id', async () => {
     fake.submit = () =>
       Response.json({ title: 'Insufficient buzz', detail: 'Not enough Buzz' }, { status: 403 });

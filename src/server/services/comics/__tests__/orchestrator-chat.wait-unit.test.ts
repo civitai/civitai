@@ -325,6 +325,7 @@ describe('every statically-resolvable `wait:` in src/ is a seconds value', () =>
   it('matches the known ledger of numeric wait sites', () => {
     expect(new Set(numeric.map((s) => `${s.file}:${s.token}`))).toEqual(
       new Set([
+        'server/services/assistant/civbot-mcp.ts:BLOCKING_WAIT_SECONDS',
         'server/services/blocks/steps/text-output-moderation.ts:SCAN_WAIT_SECONDS',
         'server/services/comics/orchestrator-chat.ts:CHAT_COMPLETION_WAIT_SECONDS',
         'server/services/creator-service-deal-video-preview.ts:TRANSCODE_WAIT_SECONDS',
