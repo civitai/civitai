@@ -3,7 +3,7 @@ import { placementNotifications } from '~/server/notifications/placement.notific
 
 const TYPE = 'model-promotion-pending';
 
-it('tells the page owner about held, unanswered model slot requests, and honours the opt-out', async () => {
+it('tells the page owner about unanswered model slot requests whose escrow step has started, and honors the opt-out', async () => {
   const query = (await placementNotifications[TYPE].prepareQuery!({
     lastSent: '2026-01-01',
     lastSentDate: new Date('2026-01-01'),

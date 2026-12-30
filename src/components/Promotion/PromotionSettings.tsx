@@ -213,7 +213,6 @@ function PromotionSurfaceSettings({
   );
 }
 
-/** The promotion surfaces open to this viewer, priced separately. */
 export function PromotionSettings({ flat }: { flat?: boolean } = {}) {
   const features = useFeatureFlags();
 

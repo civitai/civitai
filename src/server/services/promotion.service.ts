@@ -364,8 +364,9 @@ async function assertUnderPendingCap({
 
 /**
  * One promoted thing per page at a time, pending or live. A second copy would
- * buy no second model card (a model shows once) and only another turn in the
- * gallery's rotation, or hand the host a second fee for the same decision.
+ * buy no second model card (a model shows once), the Go feed service does not
+ * serve two gallery runs live on one version, and the host could collect a
+ * second fee for the same decision.
  */
 async function assertNotAlreadyPromoted({
   surface,
@@ -560,8 +561,8 @@ export async function actOnPromotion({
     throw throwBadRequestError(`promotion: that promotion is already ${placement.status}`);
 
   if (action === 'approve') {
-    // Accepting pays the host for a run, so its surface has to be serving. A decline starts no run: the
-    // buyer is refunded, less any decline fee the host set.
+    // Only accepting needs the surface open: a decline starts no run and refunds the buyer, less any
+    // decline fee the host set.
     if (!promotionSurfaceEnabled(features, placement.surface))
       throw throwAuthorizationError('promotion: this is not available yet');
     // The row is committed before its escrow is taken, so a host can see it while
@@ -631,7 +632,7 @@ async function liveApprovedPromotions({
   return rows;
 }
 
-/** Every running sponsored model card for a model page's Suggested Resources, first accepted first. */
+/** The running sponsored model cards for a model page's Suggested Resources, one per model, first accepted first. */
 export async function getSponsoredModels({
   modelId,
   features,

@@ -1891,6 +1891,9 @@ no hash was cached — a case this service falls back on (`metrics-miss` without
   the mirror must follow or sponsored posts diverge (`membership` diffs on page 1 of a promoted
   version). With Flipt down, Node's static fallback for this flag (`availability: ['mod']`) also
   answers on for moderators and off when signed out, so `mods-testers` still agrees.
+  The mirror also decides the §17 fallback on paid model cards, which Node gates on `sponsored-model-slots`:
+  a viewer it reads as off gets that list without them, so keep it unknown (`true`) while
+  `sponsored-model-slots` is on for any such viewer.
 - a run that ends, or a placement approved, between Node's lookup and this one (milliseconds apart).
 
 ## 10. Measurement plan — CPU per call, Go vs Node, same traffic
@@ -5810,8 +5813,9 @@ scope read for an uncacheable row as `scopedOwnList` reads a scoped key's.
 2. **Source visibility.** Not for a moderator or `fromId` 0: the source model's `poi` and owner; a POI
    model is its owner's and moderators' (`canViewPoiModel`), anyone else gets NOT_FOUND.
 3. **Targets.** The `ModelAssociations` rows of the source and type, by `index`; a falsy `toModelId`
-   is an article card (`getArticles`). With `type` Suggested, `getSponsoredModels` puts every
-   running paid card in from the second slot, first accepted first (`sponsored-model-slots`). The port
+   is an article card (`getArticles`). With `type` Suggested, `getSponsoredModels` puts the
+   running paid cards in, one per model, first accepted first, from the second slot (the first when no
+   other card is left) (`sponsored-model-slots`). The port
    does not compute them: it falls back on any approved run unless its `creator-promotions` mirror is
    known off, which is not the flag Node reads.
 4. **Models.** `getModelsRaw` with `ids` (so Private versions are listed), the default sort, no
@@ -5894,7 +5898,9 @@ topk(10, sum by (reason) (rate(feed_go_fallback_total{feed_endpoint="model-assoc
   which falls back here;
 - a Wildcards card's `wildcards` flag is read from Flipt here (cached per viewer, `fliptuser.UserFlag`);
   with Flipt unreachable Node answers the flag's static availability (`public`: on), this service hands
-  the request back.
+  the request back;
+- paid model cards are gated by `sponsored-model-slots` in Node and by the `creator-promotions` mirror
+  here: a viewer the mirror reads as off gets the list without them, even with a run live.
 
 Each served fixture's answer is also written as devalue and held byte for byte to Node's devalue body
 (`testdata/golden/devalue/model-assoc/`, written by the same generator; `TestAssocGoldenDevalue`): the
@@ -8880,7 +8886,7 @@ checked against (§32.4).
 Router `placement.getSpace` (`publicProcedure`, input `getPlacementSpaceSchema`: `surface` one of
 `placementSurfaces`, `targetType` `image` or `model`, `targetId` a positive integer):
 
-1. `assertPromotionSurfaceReadable`: a `storyline` surface is refused (403); a promotion surface needs the
+1. `assertPromotionSurfaceReadable`: a `storyline` surface is refused (401); a promotion surface needs the
    viewer's feature for it (`galleryPromotion`: `creatorPromotions`; `modelPromotion`:
    `sponsoredModelSlots`); a sticker space reads nothing of the viewer;
 2. `isFliptSync('placement-space-read-cache')` (a global boolean, no entity): on, the space rows are read
@@ -8920,7 +8926,7 @@ shared with §25 (`placement.getRemixGalleryVisibility`), which still reads no t
 | `method`, `input-envelope`, `input-invalid`, `input-unknown-key`    | not a GET, a batch or an envelope the app reads differently; the schema's 400 (a surface or target type outside the enums, an id that is not a positive integer), and an id past int4 (Node's primary read then fails); a key zod strips other than `authed` |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares                                                                                                                                                                                                                     |
 | `placement-space-banned`, `placement-space-api-key`                 | a banned session's context and a bearer credential's scope are not modelled                                                                                                                                                                                  |
-| `placement-space-surface`                                           | any surface but `sticker`: `storyline` (Node's 403), the promotion surfaces (gated per viewer by `creatorPromotions` or `sponsoredModelSlots`), `remixGallery` (no client asks this procedure for it)                                                        |
+| `placement-space-surface`                                           | any surface but `sticker`: `storyline` (Node's 401), the promotion surfaces (gated per viewer by `creatorPromotions` or `sponsoredModelSlots`), `remixGallery` (no client asks this procedure for it)                                                        |
 | `placement-space-target`                                            | a model target (Node's 400)                                                                                                                                                                                                                                  |
 | `placement-space-read-cache`                                        | the read-cache flag on, or not known off (Node would read the display cache, which this port does not read)                                                                                                                                                  |
 | `placement-space-no-image`                                          | an image the primary does not hold (Node's 400)                                                                                                                                                                                                              |

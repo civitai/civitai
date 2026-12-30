@@ -332,7 +332,6 @@ export const placementNotifications = createNotificationProcessor({
     `,
   },
 
-  /** An unanswered sponsored slot request expires and refunds, so the page owner has to hear of it. */
   'model-promotion-pending': {
     displayName: 'Sponsored slot awaiting your review',
     category: NotificationCategory.Creator,

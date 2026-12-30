@@ -976,9 +976,9 @@ const featureFlags = createFeatureFlags({
   // gate rendering a gallery that already has entries, or an owner declining
   // what is already waiting on their work.
   remixGallery: { availability: ['mod'], fliptKey: 'remix-gallery' },
-  // Paid "Sponsored" posts in someone else's model gallery: buying, reviewing and serving.
+  // Paid "Sponsored" posts in someone else's model gallery: buying, the review queue, accepting and serving.
   creatorPromotions: { availability: ['mod'], fliptKey: 'creator-promotions' },
-  // Paid "Sponsored" models in someone else's Suggested Resources: buying, reviewing and serving.
+  // Paid "Sponsored" models in someone else's Suggested Resources: buying, the review queue, accepting and serving.
   sponsoredModelSlots: { availability: ['mod'], fliptKey: 'sponsored-model-slots' },
   // The journey page, its entry points and the tier pointer in score refusals, plus tier badge grants
   // and their notifications (see creator-journey-flag.service.ts for the off-session evaluation).

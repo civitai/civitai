@@ -510,6 +510,5 @@ type Props = {
   compact?: boolean;
   /** In the feed's first row; see `AspectRatioImageCard`. */
   priority?: boolean;
-  /** A paid slot: labels the card as sponsored. */
   sponsored?: boolean;
 };

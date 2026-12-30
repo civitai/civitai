@@ -2381,8 +2381,8 @@ export const getAssociatedResourcesCardDataHandler = async ({
         : { id: toArticleId, resourceType: 'article' as const }
     );
 
-    // Paid, host-accepted model promotions go in together from the second slot. The
-    // viewer's own level and hidden lists still apply to them below, like any other card.
+    // Paid, host-accepted model promotions. The viewer's own level and hidden lists
+    // still apply to them below, like any other card.
     const sponsored =
       type === 'Suggested'
         ? await getSponsoredModels({ modelId: fromId, features: ctx.features }).catch(() => [])
