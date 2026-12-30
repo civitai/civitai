@@ -2,6 +2,7 @@ import { fail } from '@sveltejs/kit';
 import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
 import { requireAccess, requiresGrant } from '$lib/server/access';
+import { canRaiseThreshold } from '@civitai/shared/text-scan-thresholds';
 import { parseForm } from '$lib/server/query';
 import {
   getLyricsScanLabels,
@@ -50,6 +51,8 @@ export const actions: Actions = {
     requireAccess(locals.user, '/xguard');
     const input = parseForm(saveForm, await request.formData());
     if (typeof input === 'string') return fail(400, { error: input });
+    if (!canRaiseThreshold(input.label))
+      return fail(400, { error: "This label keeps XGuard's own threshold." });
     // A label XGuard never uses would match nothing and look saved.
     if (!(await getLyricsScanLabels()).includes(input.label))
       return fail(400, { error: 'XGuard has not triggered that label on lyrics.' });

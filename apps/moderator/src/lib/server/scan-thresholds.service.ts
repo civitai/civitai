@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 import { normalizeLabel } from '@civitai/shared/moderation-label';
 import {
+  canRaiseThreshold,
   parseThresholdOverrides,
   THRESHOLD_OVERRIDES_KEY,
 } from '@civitai/shared/text-scan-thresholds';
@@ -11,7 +12,12 @@ import { usersByIds } from './users.service';
 const ACTIVITY = 'setLyricsThreshold';
 const HISTORY_LIMIT = 20;
 
-export type LyricsThreshold = { label: string; threshold: number };
+export type LyricsThreshold = {
+  label: string;
+  threshold: number;
+  /** The label may not be raised, so the main app ignores the value. */
+  ignored: boolean;
+};
 export type LyricsThresholdChange = {
   id: number;
   at: Date;
@@ -35,14 +41,18 @@ export async function getLyricsThresholds(): Promise<{
   const overrides = parseThresholdOverrides(row?.value ?? {});
   return {
     thresholds: Object.entries(overrides?.TrackLyrics ?? {})
-      .map(([label, threshold]) => ({ label: normalizeLabel(label), threshold }))
+      .map(([label, threshold]) => ({
+        label: normalizeLabel(label),
+        threshold,
+        ignored: !canRaiseThreshold(label),
+      }))
       .sort((a, b) => a.label.localeCompare(b.label)),
     malformed: !overrides,
   };
 }
 
 /**
- * The labels XGuard has triggered on stored lyrics scans, plus any already configured. A threshold drops
+ * The raisable labels XGuard has triggered on stored lyrics scans, plus any already configured. A threshold drops
  * its label from `triggeredLabels`, so the scanner's own verdict is read too. Text-scan rows carry
  * `labels` instead of `results`, and no threshold here reaches them.
  */
@@ -58,7 +68,8 @@ export async function getLyricsScanLabels(): Promise<string[]> {
       WHERE "entityType" = 'TrackLyrics' AND result ? 'results'`.execute(dbRead),
     getLyricsThresholds(),
   ]);
-  return [...new Set([...rows, ...thresholds].map((r) => normalizeLabel(r.label)))].sort();
+  const labels = new Set([...rows, ...thresholds].map((r) => normalizeLabel(r.label)));
+  return [...labels].filter(canRaiseThreshold).sort();
 }
 
 export async function getLyricsThresholdHistory(): Promise<LyricsThresholdChange[]> {
@@ -82,7 +93,8 @@ export async function getLyricsThresholdHistory(): Promise<LyricsThresholdChange
 
 /**
  * Sets one label's threshold, or removes it with `threshold: null`, and logs the change in the same
- * transaction. The row lock keeps two moderators' saves from dropping each other's label.
+ * transaction. The row lock keeps two moderators' saves from dropping each other's label. Refuses to set
+ * one for a label that may not be raised; removing it is always allowed.
  */
 export async function setLyricsThreshold({
   label: rawLabel,
@@ -94,6 +106,8 @@ export async function setLyricsThreshold({
   userId: number;
 }): Promise<{ changed: boolean }> {
   const label = normalizeLabel(rawLabel);
+  if (threshold !== null && !canRaiseThreshold(label))
+    throw new Error('This label keeps its own threshold');
   return dbWrite.transaction().execute(async (trx) => {
     await trx
       .insertInto('KeyValue')
