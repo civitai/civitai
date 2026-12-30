@@ -1,15 +1,8 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type * as TrpcModule from '~/utils/trpc';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
-import { makeTrpcProxy } from '../../../test/trpcProxyStub';
-
-vi.mock('~/utils/trpc', async (importOriginal) => ({
-  ...(await importOriginal<typeof TrpcModule>()),
-  trpc: makeTrpcProxy({}),
-}));
-
+import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
 import { DialogProvider } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { openDialog } from '~/components/Dialog/openDialog';
@@ -22,17 +15,14 @@ import type { ServerDomains } from '~/shared/constants/domain.constants';
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-/** Answers the Studio's routes from `answer`; returns the paths asked for. */
-function studioAnswers(answer: (path: string) => Response) {
-  const asked: string[] = [];
+/** Answers the Studio's routes from `answer`. */
+function studioAnswers(answer: () => Response) {
   const realFetch = window.fetch;
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (!url.startsWith('/api/quant-studio/studio/')) return realFetch(input, init);
-    asked.push(url);
-    return answer(url);
+    return answer();
   });
-  return asked;
 }
 
 afterEach(() => {
@@ -44,20 +34,24 @@ const retry = () => page.getByRole('button', { name: 'Try loading prices again' 
 
 function openQuantizeWindow() {
   renderWithProviders(
-    <AppProvider
-      seed={1}
-      canIndex={false}
-      settings={{} as UserContentSettings}
-      liveNow={false}
-      domain="blue"
-      host="civitai.com"
-      serverDomains={{ blue: { primary: 'civitai.com', aliases: [] } } as unknown as ServerDomains}
-      availableOAuthProviders={[]}
-      verifiedBot={null}
-      isAuthed
-    >
-      <DialogProvider />
-    </AppProvider>,
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <AppProvider
+        seed={1}
+        canIndex={false}
+        settings={{} as UserContentSettings}
+        liveNow={false}
+        domain="blue"
+        host="civitai.com"
+        serverDomains={
+          { blue: { primary: 'civitai.com', aliases: [] } } as unknown as ServerDomains
+        }
+        availableOAuthProviders={[]}
+        verifiedBot={null}
+        isAuthed
+      >
+        <DialogProvider />
+      </AppProvider>
+    </ScriptedTrpcNetwork>,
     { user: { id: 1 } }
   );
   openDialog(() => import('~/components/QuantStudio/QuantizeModal'), {
@@ -95,10 +89,10 @@ describe('quantize window prices', () => {
 test('downloading a quant shows the license of the model it was made from', async () => {
   studioAnswers(() => json(200, { url: '#quant-file', baseModel: 'SDXL 1.0' }));
   renderWithProviders(
-    <>
+    <ScriptedTrpcNetwork answer={() => undefined}>
       <DownloadQuantButton quant={{ workflowId: 'wf-1' } as MyQuant} />
       <DialogProvider />
-    </>,
+    </ScriptedTrpcNetwork>,
     { user: { id: 1 } }
   );
   await userEvent.click(page.getByRole('button', { name: 'Download' }));
