@@ -39,6 +39,7 @@ import {
   wordMatchTier,
 } from '~/server/services/semantic-search-client';
 import { Flags } from '~/shared/utils/flags';
+import { isImageShownBlocked } from '~/shared/utils/image-blocked';
 import { ArticleEngagementType, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import type { SessionUser } from '~/types/session';
 
@@ -46,9 +47,10 @@ export { MAX_HITS_PER_USER };
 
 type HydratedArticle = Awaited<ReturnType<typeof getArticles>>['items'][number];
 
-/** The feed's own rule for a card (`useApplyHiddenPreferences`): its cover's rating is in the view. */
+/** The feed's cover checks (`useApplyHiddenPreferences`): not blocked, for anyone, and rated in the view. */
 const coverInView = (article: HydratedArticle, level: number, viewer?: SessionUser) =>
   !!article.coverImage &&
+  !isImageShownBlocked(article.coverImage) &&
   (Flags.intersects(article.coverImage.nsfwLevel, level) ||
     // Not rated yet: listed for its author and moderators only.
     (article.coverImage.nsfwLevel === 0 &&

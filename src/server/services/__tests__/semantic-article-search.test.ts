@@ -19,6 +19,8 @@ const h = vi.hoisted(() => ({
   // Ratings by article id; PG when not named.
   coverLevels: {} as Record<number, number>,
   pictureLevels: {} as Record<number, number>,
+  // Block state by article id; a scanned, unblocked cover when not named.
+  coverBlocks: {} as Record<number, { ingestion: string; blockedFor: string | null }>,
   stripBenignPhrases: vi.fn(async (text: string) => text),
   includesInappropriate:
     vi.fn<(input: { prompt?: string }, nsfw?: boolean) => 'minor' | 'poi' | false>(),
@@ -73,7 +75,14 @@ vi.mock('~/server/services/article.service', () => ({
           profilePicture: { id: id * 100, nsfwLevel: h.pictureLevels[id] ?? 1 },
         },
         coverImage:
-          id === 13 ? undefined : { id: id * 10, tags: [], nsfwLevel: h.coverLevels[id] ?? 1 },
+          id === 13
+            ? undefined
+            : {
+                id: id * 10,
+                tags: [],
+                nsfwLevel: h.coverLevels[id] ?? 1,
+                ...(h.coverBlocks[id] ?? { ingestion: 'Scanned', blockedFor: null }),
+              },
       })),
     };
   },
@@ -145,6 +154,7 @@ beforeEach(() => {
   h.follows = [];
   h.coverLevels = {};
   h.pictureLevels = {};
+  h.coverBlocks = {};
   h.stripBenignPhrases.mockReset().mockImplementation(async (text: string) => text);
   h.includesInappropriate.mockReset().mockReturnValue(false);
   h.includesPoi.mockReset().mockReturnValue(false);
@@ -223,6 +233,19 @@ describe('semantic article search', () => {
       expect(await listedFor({ id: 99 } as SessionUser)).toBe(0);
       expect(await listedFor({ id: 10 } as SessionUser)).toBe(1);
       expect(await listedFor(MOD)).toBe(1);
+    });
+
+    it.each([
+      ['with a reason', { ingestion: 'Scanned', blockedFor: 'tos' }],
+      ['whose reason is withheld', { ingestion: 'Blocked', blockedFor: null }],
+    ])('lists no article with a blocked cover %s, rated or not', async (_, block) => {
+      h.coverBlocks = { 10: block };
+      for (const user of [{ id: 10 } as SessionUser, MOD]) {
+        for (const level of [1, 0]) {
+          h.coverLevels = { 10: level };
+          expect((await search([10, 20], 1, user)).items.map((a) => a.id)).toEqual([20]);
+        }
+      }
     });
   });
 
