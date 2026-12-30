@@ -255,7 +255,6 @@ export const useChatMessageReactionSignal = () => {
 
   const onUpdate = useCallback(
     (signal: ChatReactionSignal) => {
-      // The signal reaches everyone in the chat; only a viewer with the feature is shown reactions.
       if (features.chatReactions) patchChatReaction(queryUtils, signal);
     },
     [queryUtils, features.chatReactions]

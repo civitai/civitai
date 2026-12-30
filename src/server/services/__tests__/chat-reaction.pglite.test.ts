@@ -7,7 +7,7 @@ import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import allEmoji from '~/shared/constants/all-emoji.json';
 import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
 
-/** Reacting to a chat message, against the committed migration. Ids are invented. */
+/** Reacting to a chat message, against the committed migration. */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -275,7 +275,7 @@ describe('taking a reaction back', () => {
 
     await add('🔥');
     expect(await rows()).toEqual([{ reaction: '🔥', removedAt: null }]);
-    // Nothing but the live update, however often it is repeated.
+    // The chat group's signal is the only URL requested, however often this repeats.
     expect(new Set(signals.map((s) => s.url)).size).toBe(1);
   });
 

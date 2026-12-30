@@ -473,7 +473,7 @@ export async function getTranscript(
   /** A history source could not be read, so a message may have more versions than `edits` holds — and
    *  one with none is unknown, not unrecorded. */
   editsPartial: boolean;
-  /** Every reaction per message, taken-back ones included, oldest first. */
+  /** Reactions per message, taken-back ones included, oldest first. Incomplete when `reactionsPartial`. */
   reactions: Record<number, MessageReaction[]>;
   /** Some reactions are missing: over the cap, or the table could not be read. */
   reactionsPartial: boolean;
@@ -651,8 +651,8 @@ export type MessageReaction = {
 const REACTIONS_CAP = 5_000;
 
 /**
- * Over the cap, the reactions members still see come first, then the latest taken back. Never none:
- * reacting and taking back in bulk would then hide a chat's reactions from its moderators.
+ * Over the cap, keeps active reactions first, then the latest taken back. Truncates rather than drop
+ * them all, or reacting and taking back in bulk would hide a chat's reactions from its moderators.
  */
 async function getMessageReactions(
   messageIds: number[]

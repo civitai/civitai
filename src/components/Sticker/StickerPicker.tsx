@@ -40,9 +40,9 @@ export function StickerPicker({
   position = 'top-end',
 }: {
   onSelect: (sticker: ResolvedSticker) => void;
-  /** Supplying this adds the free base-emoji tab; surfaces without it stay sticker-only. */
+  /** Supplying this adds the free emoji tab; surfaces without it stay sticker-only. */
   onSelectEmoji?: (char: string) => void;
-  /** Offer every standard emoji, loaded on first open, instead of the base set. */
+  /** Offer the full emoji list (no skin-tone variants), loaded on first open, not the base set. */
   allEmoji?: boolean;
   onOpenedChange?: (opened: boolean) => void;
   /** Balances are only meaningful where placements are charged. */
@@ -90,7 +90,7 @@ export function StickerPicker({
   const [everyEmoji, setEveryEmoji] = useState<BaseEmoji[]>();
   useEffect(() => {
     if (!allEmoji || !everOpened) return;
-    // On failure the base set stays, and the next picker opened tries again.
+    // On failure this picker keeps the base set, even when reopened.
     import('~/shared/constants/all-emoji.json')
       .then(({ default: all }) =>
         setEveryEmoji(all.emoji.map(([char, slug, keywords]) => ({ char, slug, keywords })))

@@ -262,7 +262,7 @@ describe('removeAllContent and the bounty index', () => {
 it("removeAllContent deletes the account's reactions on other people's chat messages", async () => {
   await removeAllContent({ id: USER });
 
-  // The account's own messages take their reactions with them; these have no message to go with.
+  // Reactions on the account's own messages cascade; this removes the ones it left on other people's.
   const statements = vi.mocked(dbMock.dbWrite.$executeRaw).mock.calls.map(flatten);
   expect(
     statements.filter((sql) => sql.text.includes('DELETE FROM "ChatMessageReaction"'))

@@ -177,8 +177,8 @@ async function assertCanUseSticker({
 }
 
 /**
- * The chat the reaction was taken back in, or null when there was none. Needs only that the row is the
- * caller's, so it works while muted, blocked, out of the chat, or with the flag off.
+ * The chat the reaction was taken back in, or null when there was none. Checks only that the row is the
+ * caller's: a mute, a block, leaving the chat or the flag being off must not trap a reaction.
  */
 async function takeBackReaction({
   messageId,

@@ -154,7 +154,7 @@ beforeEach(() => {
   sent = [];
   h.ports.length = 0;
   vi.stubGlobal('SharedWorker', FakeSharedWorker);
-  // The page caches this list, so its answer has to be read each time.
+  // A getter: the page caches this MediaQueryList, and tests change `h.hover` after it is built.
   vi.stubGlobal('matchMedia', (query: string) =>
     query.includes('hover: hover')
       ? {
