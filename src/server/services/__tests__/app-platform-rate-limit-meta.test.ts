@@ -309,7 +309,7 @@ function populationFiles(): Record<Population, string[]> {
   const out: Record<Population, string[]> = { app: [], site: [] };
   const walkDir = (dir: string) => {
     for (const entry of fs.readdirSync(path.join(REPO_ROOT, dir), { withFileTypes: true })) {
-      const rel = path.join(dir, entry.name);
+      const rel = path.posix.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (entry.name === '__tests__' || entry.name === 'node_modules') continue;
         walkDir(rel);
