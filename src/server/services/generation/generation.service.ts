@@ -1106,7 +1106,7 @@ export async function getGenerationConfig(
         hasTestingAccess,
       })
     ),
-    // Always empty; an open tab of the previous release still reads it.
+    // Each message's `ecosystems` is always []; an open tab of the previous release still reads it.
     generatorMessages: applicableMessagesFor(generatorMessages, {
       isMember,
       tier: user.tier ?? 'free',
