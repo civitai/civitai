@@ -1,3 +1,4 @@
+import { NEWEST_BLOCKLIST_ROW_SQL } from '@civitai/shared/held-media';
 import { env } from '~/env/server';
 import { clickhouse } from '~/server/clickhouse/client';
 import { BlockImageReason } from '~/shared/utils/prisma/enums';
@@ -34,9 +35,11 @@ export function canCheckBlockedImageHash() {
 }
 
 const NEAR_MATCH_BITS = 5;
-/** The one condition for a hash being blocked. $query writes it into the SQL as it is. */
-const isLiveMatch = (hash: bigint) =>
-  `bitCount(bitXor(hash, ${hash})) < ${NEAR_MATCH_BITS} AND disabled = false`;
+/**
+ * The one match distance, for both lookups. They differ in which rows count: getIsImageBlocked reads
+ * every enabled row, findBlockedImageMatch each hash's newest. $query writes it into the SQL as it is.
+ */
+const isNearMatch = (hash: bigint) => `bitCount(bitXor(hash, ${hash})) < ${NEAR_MATCH_BITS}`;
 
 /** Whether a perceptual hash is on the live blocklist, near matches included. */
 export async function getIsImageBlocked(hash: bigint) {
@@ -49,7 +52,7 @@ export async function getIsImageBlocked(hash: bigint) {
       () => client.$query<{ count: number }>`
         SELECT cast(count() as int) as count
         FROM blocked_images
-        WHERE ${isLiveMatch(hash)}
+        WHERE ${isNearMatch(hash)} AND disabled = false
       `,
       2,
       250
@@ -73,13 +76,18 @@ export async function findBlockedImageMatch(hash: bigint): Promise<BlockedImageM
   const rows = await blocklistCall(() =>
     withRetries(
       () => client.$query<{ entryHash: string; reason: string }>`
-        SELECT toString(hash) AS entryHash, reason
-        FROM blocked_images
-        WHERE ${isLiveMatch(hash)}
+        SELECT toString(hash) AS entryHash, tupleElement(newest, 1) AS reason
+        FROM (
+          SELECT hash, ${NEWEST_BLOCKLIST_ROW_SQL} AS newest, max(created_at) AS newestAt
+          FROM blocked_images
+          WHERE ${isNearMatch(hash)}
+          GROUP BY hash
+        )
+        WHERE tupleElement(newest, 2) = false
         ORDER BY
-          reason = '${BlockImageReason.CSAM}' DESC,
+          tupleElement(newest, 1) = '${BlockImageReason.CSAM}' DESC,
           bitCount(bitXor(hash, ${hash})),
-          created_at DESC
+          newestAt DESC
         LIMIT 1
       `,
       2,

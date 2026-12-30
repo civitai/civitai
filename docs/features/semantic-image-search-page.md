@@ -158,7 +158,7 @@ more than one. Only `/images` reads it; the other feeds built on `ImagesInfinite
 while it is active the semantic search procedures get no input. A typed query, "more like this",
 removing its chip, or a different signed-in user clears it. Errors under the chip are told by tRPC
 code: busy (`TOO_MANY_REQUESTS`), expired (`NOT_FOUND`, `BAD_REQUEST`, `PRECONDITION_FAILED`),
-refused (a refused check or `FORBIDDEN`), check-failed (a scan that failed) and unavailable
+refused (a refused check or `FORBIDDEN`), check-failed (a scan or blocked-image check that failed) and unavailable
 (anything else).
 
 1. The browser uploads the file as a consumer blob. `imageSearchUpload.prepare` (source
@@ -170,11 +170,11 @@ refused (a refused check or `FORBIDDEN`), check-failed (a scan that failed) and 
    gate (`search-upload-gate.ts`) reads the workflow and the blob's own verdict. It refuses a scan
    that has not answered within ten minutes, and any block or age flag, for moderators too. An
    image that passes is then checked against the blocked images: a match is refused and kept in
-   `SearchUploadAlert` (reason `known-match`, with no Discord alert), and a check that fails or
-   cannot run reports `failed`. A
+   `SearchUploadAlert` (reason `known-match`, with no Discord alert). A
    refusal says only "This image can't be used for search." and is logged with ids only. A scan
-   that failed reports `failed` with "We couldn't check this image. Please try again."; it is
-   logged but raises no moderator alert, and dropping the same image again scans it afresh.
+   that failed, or a blocked-image check that failed, was slow or could not run, reports `failed`
+   with "We couldn't check this image. Please try again."; it is logged but raises no moderator
+   alert, and dropping the same image again scans it afresh.
 3. `imageSearchUpload.search` takes the upload id and the blob URL, re-checks the gate on every
    page, refuses an upload above the viewer's levels, caps results at the upload's level like "More
    like this", and asks the search service's `POST /v1/similar` with the blob URL. Hydration is

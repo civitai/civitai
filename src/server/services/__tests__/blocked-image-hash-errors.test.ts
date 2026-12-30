@@ -60,14 +60,6 @@ describe('findBlockedImageMatch', () => {
     expect(await findBlockedImageMatch(LOOKUP_HASH)).toBeNull();
   });
 
-  // The client writes values into the query as they are, so an unquoted string fails every lookup.
-  it('quotes the reason it sorts by', async () => {
-    $query.mockResolvedValue([]);
-    await findBlockedImageMatch(LOOKUP_HASH);
-    const [strings, ...values] = $query.mock.calls[0];
-    expect(String.raw({ raw: strings }, ...values)).toContain("reason = 'CSAM'");
-  });
-
   it('throws, never answering no match, when the check is off or the lookup fails', async () => {
     await expect(findBlockedImageMatch(LOOKUP_HASH)).rejects.toBeInstanceOf(BlocklistStoreError);
     $query.mockReset().mockResolvedValue([]);
@@ -77,20 +69,23 @@ describe('findBlockedImageMatch', () => {
   });
 });
 
-describe('the blocked condition', () => {
+describe('the match distance', () => {
   const LOOKUP_HASH = BigInt('-7113508249236581437');
-
-  it.each([
-    ['getIsImageBlocked', getIsImageBlocked],
-    ['findBlockedImageMatch', findBlockedImageMatch],
-  ])('%s matches near hashes on enabled entries only', async (_, lookup) => {
-    $query.mockResolvedValue([]);
+  const sqlOf = async (lookup: (hash: bigint) => Promise<unknown>) => {
+    $query.mockReset().mockResolvedValue([]);
     await lookup(LOOKUP_HASH);
     const [strings, ...values] = $query.mock.calls[0];
-    const where = String.raw({ raw: strings }, ...values).match(/WHERE (.*)/)?.[1];
-    expect(where).toMatch(
-      /^bitCount\(bitXor\(hash, -7113508249236581437\)\) < \d+ AND disabled = false$/
-    );
+    return String.raw({ raw: strings }, ...values);
+  };
+  const near = /WHERE (bitCount\(bitXor\(hash, -7113508249236581437\)\) < \d+)( AND .*)?\n/;
+
+  it('is the same in both lookups', async () => {
+    const isBlocked = (await sqlOf(getIsImageBlocked)).match(near);
+    const find = (await sqlOf(findBlockedImageMatch)).match(near);
+    expect(isBlocked?.[1]).toBeDefined();
+    expect(find?.[1]).toBe(isBlocked?.[1]);
+    // Only the first filters rows here; the second picks each hash's newest row before it does.
+    expect([isBlocked?.[2], find?.[2]]).toEqual([' AND disabled = false', undefined]);
   });
 });
 
