@@ -39,6 +39,10 @@ import {
   readShadowSexualPromptMetadata,
   recordShadowSexualPrompt,
 } from '~/server/services/shadow-sexual-prompt.service';
+import {
+  applyThresholdOverrides,
+  readThresholdOverrides,
+} from '~/server/services/text-moderation-threshold-overrides';
 import { logScanVerdict, xguardVerdict } from '~/server/services/text-scan/verdict-log';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { EntityModerationStatus } from '~/shared/utils/prisma/enums';
@@ -75,8 +79,6 @@ async function handleCallback(event: WorkflowEvent): Promise<void> {
       if (!moderationStep?.output)
         throw new Error(`missing xGuardModeration output - ${event.workflowId}`);
 
-      const { blocked, triggeredLabels } = moderationStep.output;
-
       // Audit log write happens before `recordEntityModerationSuccess` so
       // we capture the full results array (with non-triggered scores etc.)
       // before the slimmer trims it for operational storage. Opt-in via
@@ -86,11 +88,20 @@ async function handleCallback(event: WorkflowEvent): Promise<void> {
 
       if (!hasEntity) return;
 
+      const { output, scannerVerdict } = applyThresholdOverrides({
+        entityType,
+        output: moderationStep.output,
+        // Only lyrics have overrides, so no other scan pays for the read.
+        overrides: entityType === 'TrackLyrics' ? await readThresholdOverrides() : {},
+      });
+      const { blocked, triggeredLabels } = output;
+
       const recorded = await recordEntityModerationSuccess({
         entityType,
         entityId,
         workflowId: event.workflowId,
-        output: moderationStep.output,
+        output,
+        scannerVerdict,
       });
       if (!recorded) {
         logToAxiom({
@@ -121,7 +132,7 @@ async function handleCallback(event: WorkflowEvent): Promise<void> {
           workflowId: event.workflowId,
           blocked,
           triggeredLabels,
-          output: moderationStep.output,
+          output,
         });
       }
       return;

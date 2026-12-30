@@ -1,3 +1,4 @@
+import { THRESHOLD_OVERRIDES_KEY } from '@civitai/shared/text-scan-thresholds';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
@@ -42,6 +43,7 @@ type Row = {
   workflowId: string | null;
   status: string;
   blocked: boolean | null;
+  result?: unknown;
 };
 let row: Row;
 
@@ -55,16 +57,28 @@ function matches(where: Record<string, unknown>) {
   });
 }
 
-async function callback(workflowId: string, { blocked = false, status = 'succeeded' } = {}) {
+/** The moderator app's saved setting, as the main app reads it. */
+function storedThresholds(value: object) {
+  dbMock.dbWrite.keyValue.findUnique.mockImplementationOnce((async ({
+    where,
+  }: {
+    where: { key: string };
+  }) => (where.key === THRESHOLD_OVERRIDES_KEY ? { key: where.key, value } : null)) as never);
+}
+
+async function callback(
+  workflowId: string,
+  { blocked = false, status = 'succeeded', entityType = 'Article', results = [] as object[] } = {}
+) {
   getWorkflow.mockResolvedValue({
     data: {
       id: workflowId,
       status,
-      metadata: { mode: 'text', entityType: 'Article', entityId: ARTICLE, version: '1' },
+      metadata: { mode: 'text', entityType, entityId: ARTICLE, version: '1' },
       steps: [
         {
           $type: 'xGuardModeration',
-          output: { blocked, triggeredLabels: blocked ? ['nsfw'] : [], results: [] },
+          output: { blocked, triggeredLabels: blocked ? ['nsfw'] : [], results },
         },
       ],
     },
@@ -106,6 +120,45 @@ describe('a text-moderation callback for the current submit', () => {
     await callback('wf-new', { blocked: true });
     expect(row).toMatchObject({ status: 'Succeeded', blocked: true });
     expect(applyResult).toHaveBeenCalledWith(expect.objectContaining({ entityId: ARTICLE }));
+  });
+
+  it('records and applies the verdict under a configured threshold, keeping the scanner verdict', async () => {
+    storedThresholds({ TrackLyrics: { nsfw: 0.5 } });
+    row = { ...row, entityType: 'TrackLyrics' };
+    await callback('wf-new', {
+      blocked: true,
+      entityType: 'TrackLyrics',
+      results: [{ label: 'nsfw', score: 0.4, threshold: 0.3 }],
+    });
+    expect(row).toMatchObject({
+      status: 'Succeeded',
+      blocked: false,
+      triggeredLabels: [],
+      result: {
+        results: [{ label: 'nsfw', score: 0.4, threshold: 0.3 }],
+        scannerVerdict: { blocked: true, triggeredLabels: ['nsfw'], overrides: { nsfw: 0.5 } },
+      },
+    });
+    expect(applyResult).toHaveBeenCalledWith(
+      expect.objectContaining({ blocked: false, triggeredLabels: [] })
+    );
+  });
+
+  it.each([
+    ['malformed', () => storedThresholds({ TrackLyrics: { nsfw: 50 } })],
+    [
+      'unreadable',
+      () => dbMock.dbWrite.keyValue.findUnique.mockRejectedValueOnce(new Error('database down')),
+    ],
+  ])('keeps the scanner verdict when the thresholds are %s', async (_name, arrange) => {
+    arrange();
+    row = { ...row, entityType: 'TrackLyrics' };
+    await callback('wf-new', {
+      blocked: true,
+      entityType: 'TrackLyrics',
+      results: [{ label: 'nsfw', score: 0.4, threshold: 0.3 }],
+    });
+    expect(row).toMatchObject({ status: 'Succeeded', blocked: true });
   });
 });
 
