@@ -3013,8 +3013,8 @@ model IdempotencyKey {
 }
 
 /// A no-source search-by-image upload the scan refused or never finished, or any upload that matched
-/// a blocked image (`known-match`), kept for the moderator
-/// read whether or not its Discord alert was delivered. Ids, the reason and the time only, never the image.
+/// a blocked image (`known-match`), kept for the moderator read whether or not its Discord alert was
+/// delivered. Ids, the reason, the time and the matched entry only, never the image.
 model SearchUploadAlert {
   id         Int      @id @default(autoincrement())
   userId     Int
