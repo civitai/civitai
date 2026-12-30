@@ -3,10 +3,10 @@ import type { ModelType, ScanResultCode } from '~/shared/utils/prisma/enums';
 import { ScanResultCode as ScanResult } from '~/shared/utils/prisma/enums';
 
 /**
- * A file the cluster can serve as weights. Types mirror the coverage view minus its
+ * File types the cluster can serve as weights. Types mirror the coverage view minus its
  * `trainingResults` disjunct — a training archive is not a weight.
  */
-export const LOADABLE_FILE_TYPES = [
+export const WEIGHT_FILE_TYPES = [
   'Model',
   'Pruned Model',
   'Diffusion Model',
@@ -14,6 +14,15 @@ export const LOADABLE_FILE_TYPES = [
   'Negative',
   'VAE',
 ];
+
+/** A file of a kind that can be weights, whatever its state: replaced, private or unscanned. */
+export function isWeightFileType(file: { type: string }) {
+  return WEIGHT_FILE_TYPES.includes(file.type);
+}
+
+export function versionWeightFiles<T extends { type: string }>(files: T[]) {
+  return files.filter(isWeightFileType);
+}
 
 /**
  * Format is an allow-list because `format` is free text and frequently unset; a deny-list cannot
@@ -34,7 +43,7 @@ type ScannedFile = {
 export function excludedFromCoverage(file: ScannedFile) {
   return (
     hasFailedScan(file) ||
-    (LOADABLE_FILE_TYPES.includes(file.type) &&
+    (isWeightFileType(file) &&
       (file.pickleScanResult === ScanResult.Error || file.virusScanResult === ScanResult.Error))
   );
 }
@@ -46,7 +55,7 @@ type WeightFileCandidate = ScannedFile & {
 
 /** A scanned weight file whose scan does not uncover the version, in any format. */
 export function isServableWeightFile(file: WeightFileCandidate) {
-  return !!file.scannedAt && LOADABLE_FILE_TYPES.includes(file.type) && !excludedFromCoverage(file);
+  return !!file.scannedAt && isWeightFileType(file) && !excludedFromCoverage(file);
 }
 
 /**
