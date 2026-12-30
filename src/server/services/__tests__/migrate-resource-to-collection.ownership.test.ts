@@ -1,9 +1,17 @@
 import type { Prisma } from '@prisma/client';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { getHeldGalleryLevel, migrateResourceToCollection } from '~/server/services/model.service';
 import { recordedOwnership } from './model-ownership-db';
+import { installAirCodec } from '~/__tests__/mocks/air-codec';
+import { setEnv } from '~/__tests__/mocks/env.mock';
+import type * as DbHelpers from '~/server/db/db-helpers';
+
+vi.mock('~/server/db/db-helpers', async (importOriginal) => ({
+  ...(await importOriginal<typeof DbHelpers>()),
+  getCurrentLSN: vi.fn(async () => '0/ABC'),
+}));
 
 /**
  * Splitting a model into a collection creates one model per extra version. Each new model records its
@@ -180,5 +188,52 @@ describe('migrateResourceToCollection', () => {
       .filter((name) => name !== undefined);
     expect(names.map((name) => name.length)).toEqual([150, 150, 150]);
     expect(names[0]).toBe(`${'m'.repeat(148)} -`);
+  });
+});
+
+describe('migrateResourceToCollection and the orchestrator cache', () => {
+  let restoreAirStub: (() => void) | undefined;
+  afterEach(() => {
+    restoreAirStub?.();
+    vi.unstubAllGlobals();
+  });
+  it('evicts each moved version under the model id it had before the move', async () => {
+    installFakeCacheRedis();
+    stubSplit();
+    restoreAirStub = installAirCodec();
+    setEnv({
+      ORCHESTRATOR_ENDPOINT: 'https://orchestrator.test',
+      ORCHESTRATOR_ACCESS_TOKEN: 'tok',
+    });
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => ({
+      ok: true,
+      status: 204,
+      statusText: 'No Content',
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    // The model id as stored at the time: the moved versions belong to new models once created.
+    const createsBefore = vi.mocked(dbMock.dbWrite.model.create).mock.calls.length;
+    vi.mocked(dbMock.dbWrite.modelVersion.findMany).mockImplementation((async (args: {
+      where?: { id?: { in?: number[] } };
+    }) =>
+      (args?.where?.id?.in ?? []).map((id) => ({
+        id,
+        baseModel: 'SDXL 1.0',
+        model: {
+          id:
+            vi.mocked(dbMock.dbWrite.model.create).mock.calls.length > createsBefore ? 100 + id : 1,
+          type: 'LORA',
+        },
+        files: [],
+      }))) as never);
+
+    await migrateResourceToCollection({ id: 1, collectionName: 'c' } as never);
+
+    const deleted = fetchMock.mock.calls
+      .filter(([, init]) => (init as RequestInit | undefined)?.method === 'DELETE')
+      .map(([url]) => decodeURIComponent(new URL(url as string).pathname.split('/').pop()!));
+    expect(deleted).toEqual(
+      expect.arrayContaining(['urn:air:sdxl:lora:civitai:1@11', 'urn:air:sdxl:lora:civitai:1@12'])
+    );
   });
 });

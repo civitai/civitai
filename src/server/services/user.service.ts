@@ -282,6 +282,7 @@ import {
 import { asJsonbObject, asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { postHoldsHeldTextSql } from '~/server/services/post-text-hold';
 import { folderRowsWithoutNames } from '~/server/schema/profile-folders.schema';
+import { withVersionAirBust } from '~/server/services/orchestrator/version-air-bust';
 
 export const getUsersByIds = async (userIds: number[]) => {
   const users = await dbRead.user.findMany({
@@ -2352,8 +2353,16 @@ export const removeAllContent = async ({
       Prisma.sql`"userId" = ${id} AND NOT ${postHoldsHeldTextSql(Prisma.raw('"Post".id'))}`
     ),
   });
+  // primary: the versions the delete below removes, one the replica lacks included
+  const versions = await dbWrite.modelVersion.findMany({
+    where: { model: { userId: id } },
+    select: { id: true },
+  });
   // Locked models included: the weights lock never blocks a moderator's removal.
-  await dbWrite.$executeRaw`DELETE FROM "Model" WHERE "userId" = ${id}`;
+  await withVersionAirBust(
+    versions.map((version) => version.id),
+    () => dbWrite.$executeRaw`DELETE FROM "Model" WHERE "userId" = ${id}`
+  );
   await dbWrite.$executeRaw`DELETE FROM "ChatMessage" WHERE "userId" = ${id}`;
   await dbWrite.$executeRaw`DELETE FROM "ChatMember" WHERE "userId" = ${id}`;
   // Rows, storage objects and caches; then any image uploaded since the list was read.

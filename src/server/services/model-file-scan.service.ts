@@ -55,7 +55,11 @@ import {
   unpublishModelVersionById,
 } from '~/server/services/model-version.service';
 import { hasFailedScan } from '~/server/utils/failed-scan';
-import { excludedFromCoverage, LOADABLE_FILE_TYPES } from '~/server/utils/loadable-weight-file';
+import {
+  excludedFromCoverage,
+  isWeightFileType,
+  WEIGHT_FILE_TYPES,
+} from '~/server/utils/loadable-weight-file';
 import { bustVersionScannedFileAirs } from '~/server/services/orchestrator/scanned-file-airs';
 import { Tracker } from '~/server/clickhouse/client';
 import { diffEntityChanges } from '~/server/utils/entity-change-helpers';
@@ -657,9 +661,9 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
   // arms of GenerationCoverage), and both caches hold the old answer — the orchestrator's until
   // expiry, resourceDataCache for an hour. Last and logged, not thrown: the scan result is
   // already written, and a throw would make the orchestrator redeliver the whole workflow.
-  // A failed scan of any file, or an errored scan of a loadable one, uncovers the version, and a
+  // A failed scan of any file, or an errored scan of a weight file, uncovers the version, and a
   // clean rescan recovers it, so both bust too.
-  if (coverageMoved || (ranScan && LOADABLE_FILE_TYPES.includes(file.type)))
+  if (coverageMoved || (ranScan && isWeightFileType(file)))
     await Promise.all([
       resourceDataCache.bust([modelVersionId]),
       bustOrchestratorModelCache(modelVersionId),
@@ -680,7 +684,7 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
 }
 
 // Text encoders are opened by loaders outside the generator too.
-export const PICKLE_LOADED_FILE_TYPES = [...LOADABLE_FILE_TYPES, 'Text Encoder'];
+export const PICKLE_LOADED_FILE_TYPES = [...WEIGHT_FILE_TYPES, 'Text Encoder'];
 
 function pickleVerdictFor(
   pickleScan: NonNullable<ScanOutcome['pickleScan']>,
@@ -792,7 +796,7 @@ export async function applyScanOnlyOutcome(outcome: ScanOutcome): Promise<void> 
       pickleScanResult: pickleAfter,
       virusScanResult: virusAfter,
     });
-  if (coverageMoved || LOADABLE_FILE_TYPES.includes(file.type))
+  if (coverageMoved || isWeightFileType(file))
     await Promise.all([
       resourceDataCache.bust([file.modelVersionId]),
       bustOrchestratorModelCache(file.modelVersionId),
@@ -809,7 +813,7 @@ type FailedScanFile = {
 };
 
 // The orchestrator caches answers for hours per exact AIR, so one cached during an outage fails
-// every retry until busted. The scan's file-pinned AIR is a separate entry from the version's.
+// every retry until busted. The file bust is separate because the version bust skips non-weight files.
 // Logged, not thrown, so the retry bump already written stands.
 async function bustAfterFailedScan(modelVersionId: number, file: FailedScanFile) {
   try {

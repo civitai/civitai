@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
+import type * as DbHelpers from '~/server/db/db-helpers';
 
 // Same stub set as model-moderation.upsert-wiring.test.ts — upsertModel's transitive import graph
 // reaches db, search, redis and the orchestrator client, none of which this suite exercises.
@@ -84,9 +85,15 @@ vi.mock('~/server/utils/cache-helpers', () => ({
 }));
 vi.mock('~/utils/s3-utils', () => ({ deleteModelFileObjects: vi.fn() }));
 vi.mock('~/utils/storage-resolver', () => ({ deregisterFileLocationsBatch: vi.fn() }));
+vi.mock('~/server/db/db-helpers', async (importOriginal) => ({
+  ...(await importOriginal<typeof DbHelpers>()),
+  getCurrentLSN: vi.fn(async () => '0/ABC'),
+}));
 
 import { upsertModel } from '~/server/services/model.service';
 import { bustMvCache } from '~/server/services/model-version.service';
+import { installAirCodec } from '~/__tests__/mocks/air-codec';
+import { setEnv } from '~/__tests__/mocks/env.mock';
 import type { ModelUpsertInput } from '~/server/schema/model.schema';
 import {
   Availability,
@@ -228,5 +235,57 @@ describe('upsertModel — busts version caches when generation coverage can chan
     vi.mocked(bustMvCache).mockRejectedValueOnce(new Error('redis down'));
 
     await expect(upsert({ allowCommercialUse: [CommercialUse.RentCivit] })).resolves.toBeTruthy();
+  });
+});
+
+describe('upsertModel — model type change', () => {
+  let restoreAirStub: (() => void) | undefined;
+  afterEach(() => {
+    restoreAirStub?.();
+    vi.unstubAllGlobals();
+  });
+  const fetchMock = vi.fn();
+  const invalidatedAirs = () =>
+    fetchMock.mock.calls
+      .filter(([, init]) => init?.method === 'DELETE')
+      .map(([url]) => decodeURIComponent(new URL(url as string).pathname.split('/').pop()!));
+
+  beforeEach(() => {
+    restoreAirStub = installAirCodec();
+    setEnv({
+      ORCHESTRATOR_ENDPOINT: 'https://orchestrator.test',
+      ORCHESTRATOR_ACCESS_TOKEN: 'tok',
+    });
+    fetchMock.mockResolvedValue({ ok: true, status: 204, statusText: 'No Content' });
+    vi.stubGlobal('fetch', fetchMock);
+    // Reads the type as stored at the time, so a read after the write derives the new AIRs.
+    mockDbWrite.modelVersion.findMany.mockImplementation((async () =>
+      VERSION_IDS.map((id) => ({
+        id,
+        baseModel: 'SDXL 1.0',
+        model: {
+          id: MODEL_ID,
+          type: mockDbWrite.model.update.mock.calls.length
+            ? ModelType.Checkpoint
+            : storedModel.type,
+        },
+        files: [],
+      }))) as never);
+  });
+
+  it('evicts the AIRs the versions had under the old type, after the write', async () => {
+    await upsert({ type: ModelType.Checkpoint });
+
+    expect(invalidatedAirs()).toEqual(
+      VERSION_IDS.map((id) => `urn:air:sdxl:lora:civitai:${MODEL_ID}@${id}`)
+    );
+    const [write] = mockDbWrite.model.update.mock.invocationCallOrder;
+    expect(fetchMock.mock.invocationCallOrder[0]).toBeGreaterThan(write);
+  });
+
+  it('evicts nothing when the type is unchanged', async () => {
+    await upsert({ name: 'A renamed model' });
+
+    expect(invalidatedAirs()).toEqual([]);
   });
 });

@@ -50,6 +50,10 @@ vi.mock('~/server/utils/cache-helpers', async (importOriginal) => ({
 
 import { deleteFile, updateFile } from '~/server/services/model-file.service';
 import { buildDeletedFilesQuery } from '~/server/jobs/purge-replaced-files';
+import {
+  bustOrchestratorAirs,
+  getOrchestratorVersionAirs,
+} from '~/server/services/orchestrator/models';
 
 let db: PGlite;
 
@@ -75,6 +79,7 @@ describe('deleteFile', () => {
   beforeEach(() => {
     dbMock.dbWrite.modelFile.findFirst.mockResolvedValue({
       type: 'Model',
+      modelVersionId: versionOf(OWNER),
       modelVersion: { trainingStatus: null, model: { status: 'Published' } },
     } as never);
   });
@@ -86,6 +91,31 @@ describe('deleteFile', () => {
 
     expect(await fileIds(db)).not.toContain(fileOf(versionOf(OWNER)));
     expect(mockDeleteObject).toHaveBeenCalledWith(urlOf(versionOf(OWNER)));
+  });
+
+  it('evicts the AIRs the version had before the delete', async () => {
+    // Derives the pinned AIR from the rows, as the real read does, so a read after the delete misses it.
+    vi.mocked(getOrchestratorVersionAirs).mockImplementationOnce(async () =>
+      (await fileIds(db)).includes(fileOf(versionOf(OWNER))) ? ['urn:air:a@1+2'] : []
+    );
+
+    await remove();
+
+    expect(getOrchestratorVersionAirs).toHaveBeenCalledWith([versionOf(OWNER)]);
+    expect(bustOrchestratorAirs).toHaveBeenCalledTimes(1);
+    expect(bustOrchestratorAirs).toHaveBeenCalledWith(['urn:air:a@1+2']);
+  });
+
+  it('reads no AIRs for a file that is not a weight', async () => {
+    dbMock.dbWrite.modelFile.findFirst.mockResolvedValue({
+      type: 'Config',
+      modelVersionId: versionOf(OWNER),
+      modelVersion: { trainingStatus: null, model: { status: 'Published' } },
+    } as never);
+
+    await remove();
+
+    expect(getOrchestratorVersionAirs).not.toHaveBeenCalled();
   });
 
   it('reports a database error and deletes nothing', async () => {
