@@ -187,6 +187,13 @@ describe('adding a reaction', () => {
     expect(signals).toHaveLength(1);
   });
 
+  it('tells the chat once when two adds race', async () => {
+    await Promise.all([add('🔥'), add('🔥')]);
+
+    expect(await rows()).toHaveLength(1);
+    expect(signals).toHaveLength(1);
+  });
+
   it('refuses anyone who cannot read the message as a member', async () => {
     for (const options of [
       { userId: STRANGER },

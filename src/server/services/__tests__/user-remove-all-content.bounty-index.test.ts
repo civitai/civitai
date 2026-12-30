@@ -266,5 +266,7 @@ it("removeAllContent deletes the account's reactions on other people's chat mess
   const statements = vi.mocked(dbMock.dbWrite.$executeRaw).mock.calls.map(flatten);
   expect(
     statements.filter((sql) => sql.text.includes('DELETE FROM "ChatMessageReaction"'))
-  ).toMatchObject([{ values: [USER] }]);
+  ).toMatchObject([
+    { text: 'DELETE FROM "ChatMessageReaction" WHERE "userId" = $1', values: [USER] },
+  ]);
 });
