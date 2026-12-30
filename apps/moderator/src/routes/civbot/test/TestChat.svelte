@@ -2,11 +2,13 @@
   import { onMount } from 'svelte';
   import type { CivitaiChat } from '@civitai/components-chat/civitai-chat';
   import {
+    CIVBOT_AI_DISCLOSURE,
     CIVBOT_DAILY_BUZZ_CAP,
     CIVBOT_EXCLUDED_ORCHESTRATION_TOOLS,
     civBotHoldsScopes,
     civBotOffInstructions,
     civBotToolDecision,
+    watchChatEmpty,
     type CivBotCapability,
   } from '@civitai/shared/civbot';
   import {
@@ -31,12 +33,14 @@
   let host: HTMLDivElement;
   let phase = $state<'loading' | 'consent' | 'ready' | 'failed'>('loading');
   let failure = $state('');
+  let chatEmpty = $state(true);
   const tokens = createChatTokens();
 
   let start = () => {};
 
   onMount(() => {
     let cancelled = false;
+    let stopWatching: (() => void) | undefined;
     // Same origin: the registry sends browsers no CORS headers (`registry/subscribe/+server.ts`).
     const registry = createKnowledgeRegistry('/civbot/test/registry');
 
@@ -85,6 +89,9 @@
           site: false,
           orchestration: { exclude: [...CIVBOT_EXCLUDED_ORCHESTRATION_TOOLS] },
         };
+        // Before `app`: starting the chat opens the last one, which may already have messages.
+        stopWatching?.();
+        stopWatching = watchChatEmpty(chat, (empty) => (chatEmpty = empty));
         chat.app = app;
         phase = 'ready';
       })().catch((error: unknown) => {
@@ -101,6 +108,7 @@
 
     return () => {
       cancelled = true;
+      stopWatching?.();
       host?.replaceChildren();
     };
   });
@@ -125,6 +133,9 @@
     </p>
     <Button size="sm" onclick={turnOn}>Turn on CivBot</Button>
   </div>
+{/if}
+{#if phase === 'ready' && chatEmpty}
+  <p class="m-0 text-center text-xs text-dark-2">{CIVBOT_AI_DISCLOSURE}</p>
 {/if}
 <div
   bind:this={host}

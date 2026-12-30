@@ -4,6 +4,7 @@ import {
   jobStepTypes,
   knowledgePath,
   parseCivBotSettings,
+  watchChatEmpty,
   readKnowledgeDocument,
   serializeCivBotSettings,
   writeKnowledgeDocument,
@@ -108,17 +109,15 @@ describe('civBotToolDecision', () => {
 });
 
 describe('CivBot settings', () => {
-  it('reads a missing row as CivBot on for mods only, with every capability off', () => {
-    expect(parseCivBotSettings(undefined)).toEqual({
-      enabled: true,
-      audience: 'mods',
-      capabilities: caps([]),
-    });
-    expect(parseCivBotSettings({ civbot: false, posting: 'true', audience: 'all' })).toEqual({
-      enabled: false,
-      audience: 'mods',
-      capabilities: caps([]),
-    });
+  it('reads a missing row, or a brake that is not true, as CivBot off for mods only', () => {
+    const off = { enabled: false, audience: 'mods', capabilities: caps([]) };
+    expect(parseCivBotSettings(undefined)).toEqual(off);
+    expect(parseCivBotSettings({ civbot: 'true', posting: 'true', audience: 'all' })).toEqual(off);
+    expect(parseCivBotSettings({ civbot: true }).enabled).toBe(true);
+  });
+
+  it('reads a stored everyone as testers while everyone is not offered', () => {
+    expect(parseCivBotSettings({ civbot: true, audience: 'everyone' }).audience).toBe('testers');
   });
 
   it('round-trips the audience, keeping keys a newer version stored when an older one saves', () => {
@@ -131,6 +130,23 @@ describe('CivBot settings', () => {
     const saved = serializeCivBotSettings(settings, stored);
     expect(saved).toMatchObject({ futureCapability: true, posting: true });
     expect(parseCivBotSettings(saved)).toEqual(settings);
+  });
+});
+
+describe('watchChatEmpty', () => {
+  it('is empty on a new chat, and not once a message goes or a saved chat opens', () => {
+    const chat = new EventTarget();
+    const seen: boolean[] = [];
+    const stop = watchChatEmpty(chat, (empty) => seen.push(empty));
+    const change = (saved: boolean) =>
+      chat.dispatchEvent(new CustomEvent('chat-change', { detail: { chatId: 'c', saved } }));
+    change(false);
+    chat.dispatchEvent(new Event('before-send'));
+    change(true);
+    change(false);
+    stop();
+    change(true);
+    expect(seen).toEqual([true, false, false, true]);
   });
 });
 

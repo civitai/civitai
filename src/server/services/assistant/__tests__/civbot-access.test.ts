@@ -125,9 +125,10 @@ describe('who may use CivBot', () => {
     ['testers', MOD_SEGMENT_USER, true],
     ['testers', TESTER, true],
     ['testers', SOMEONE, false],
+    // Everyone is not offered yet: a stored `everyone` admits as `testers` does.
     ['everyone', MOD_SEGMENT_USER, true],
     ['everyone', TESTER, true],
-    ['everyone', SOMEONE, true],
+    ['everyone', SOMEONE, false],
   ])('audience %s, user %i: admitted %s', async (audience, id, admitted) => {
     givenAudience(audience);
     const answer = await refusal(id);
@@ -206,9 +207,16 @@ describe('who may use CivBot', () => {
     expect(await refusal(SOMEONE)).toBeNull();
   });
 
+  it('keeps CivBot off for users, not moderators, while the brake was never saved', async () => {
+    dbMock.dbWrite.keyValue.findUnique.mockImplementation(async () => null);
+    givenFlipt([civbotFlag(['moderators'])]);
+    expect(await refusal(MOD_SEGMENT_USER)).toMatchObject({ status: 503, code: 'civbot_off' });
+    expect(await refusal(MODERATOR)).toBeNull();
+  });
+
   it('pulls the brake on an admitted user who is not a moderator', async () => {
-    givenAudience('everyone', false);
-    expect(await refusal(SOMEONE)).toMatchObject({ status: 503, code: 'civbot_off' });
+    givenAudience('testers', false);
+    expect(await refusal(TESTER)).toMatchObject({ status: 503, code: 'civbot_off' });
   });
 });
 

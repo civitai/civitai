@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 import {
   CIVBOT_CAPABILITIES,
   CIVBOT_SETTINGS_KEY,
+  CIVBOT_UNAVAILABLE_AUDIENCES,
   parseCivBotSettings,
   serializeCivBotSettings,
   type CivBotAudience,
@@ -100,8 +101,15 @@ export const saveCivBotSwitch = (key: CivBotSwitch, on: boolean, moderatorId: nu
     moderatorId
   );
 
-export const saveCivBotAudience = (audience: CivBotAudience, moderatorId: number) =>
-  saveCivBotSettings((current) => ({ ...current, audience }), moderatorId);
+export async function saveCivBotAudience(
+  audience: CivBotAudience,
+  moderatorId: number
+): Promise<SaveOutcome> {
+  const unavailable = CIVBOT_UNAVAILABLE_AUDIENCES[audience];
+  if (unavailable)
+    return { ok: false, error: `That audience is not available yet. ${unavailable}` };
+  return saveCivBotSettings((current) => ({ ...current, audience }), moderatorId);
+}
 
 export const getLastCivBotSettingsChange = (): Promise<CivBotSettingsChange | null> =>
   getLastConfigChange(settingsAudit, parseCivBotSettings);

@@ -29,6 +29,31 @@ export const CIVBOT_CAPABILITY_LABELS: Record<CivBotCapability, string> = {
   training: 'Training',
 };
 
+/** Shown on CivBot's start screen, before the first message. */
+export const CIVBOT_AI_DISCLOSURE =
+  'CivBot is an AI assistant, not a person. It can make mistakes.';
+
+type ChatEvents = {
+  addEventListener(type: string, listener: (event: Event) => void): void;
+  removeEventListener(type: string, listener: (event: Event) => void): void;
+};
+
+/**
+ * Calls `onChange` with whether the open `<civitai-chat>` has no messages yet: a chat opened unsaved is
+ * new, and a chat is saved only after its first message. Returns the unsubscribe.
+ */
+export function watchChatEmpty(chat: ChatEvents, onChange: (empty: boolean) => void): () => void {
+  const changed = (event: Event) =>
+    onChange(!(event as CustomEvent<{ saved?: boolean }>).detail?.saved);
+  const sent = () => onChange(false);
+  chat.addEventListener('chat-change', changed);
+  chat.addEventListener('before-send', sent);
+  return () => {
+    chat.removeEventListener('chat-change', changed);
+    chat.removeEventListener('before-send', sent);
+  };
+}
+
 /** The variant a rule of the Flipt variant flag `civbot` serves to turn CivBot on. */
 export const CIVBOT_FLIPT_ON_VARIANT = 'on';
 export const CIVBOT_MODERATORS_SEGMENT = 'moderators';
@@ -44,6 +69,11 @@ export const CIVBOT_AUDIENCE_LABELS: Record<CivBotAudience, string> = {
   everyone: 'Everyone the civbot flag is on for',
 };
 
+/** Audiences moderators cannot pick yet, and why. */
+export const CIVBOT_UNAVAILABLE_AUDIENCES: Partial<Record<CivBotAudience, string>> = {
+  everyone: 'Needs chat messages to be checked first.',
+};
+
 /** The segments whose `civbot` rule lets a user in, per audience; `null` admits any rule's match. */
 export const CIVBOT_AUDIENCE_SEGMENTS: Record<CivBotAudience, readonly string[] | null> = {
   mods: [CIVBOT_MODERATORS_SEGMENT],
@@ -52,21 +82,26 @@ export const CIVBOT_AUDIENCE_SEGMENTS: Record<CivBotAudience, readonly string[] 
 };
 
 export type CivBotSettings = {
-  /** The brake: only an explicit `false` stops CivBot, so a missing row never hides it. */
+  /** The brake: only an explicit `true` lets users in, so a missing or broken row keeps CivBot off. */
   enabled: boolean;
-  /** Missing or unknown reads as `mods`, the narrowest. */
+  /** Missing or unknown reads as `mods`, the narrowest; `everyone` reads as `testers` until it is offered. */
   audience: CivBotAudience;
   capabilities: Record<CivBotCapability, boolean>;
 };
+
+function parseAudience(stored: unknown): CivBotAudience {
+  if (!(CIVBOT_AUDIENCES as readonly unknown[]).includes(stored)) return 'mods';
+  // Not offered yet (CIVBOT_UNAVAILABLE_AUDIENCES): drop this line when it is.
+  if (stored === 'everyone') return 'testers';
+  return stored as CivBotAudience;
+}
 
 /** A capability is on only when stored as `true`; anything missing or malformed reads as off. */
 export function parseCivBotSettings(raw: unknown): CivBotSettings {
   const value = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   return {
-    enabled: value.civbot !== false,
-    audience: (CIVBOT_AUDIENCES as readonly unknown[]).includes(value.audience)
-      ? (value.audience as CivBotAudience)
-      : 'mods',
+    enabled: value.civbot === true,
+    audience: parseAudience(value.audience),
     capabilities: Object.fromEntries(
       CIVBOT_CAPABILITIES.map((key) => [key, value[key] === true])
     ) as Record<CivBotCapability, boolean>,

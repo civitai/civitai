@@ -32,7 +32,7 @@ vi.mock('@civitai/redis', async (importOriginal) => {
 });
 // The `civbot` flag on for everyone, through the rule of `flag.segment`; every other flag as Flipt
 // would answer with no rule.
-const flag = vi.hoisted(() => ({ segment: 'signed-in' }));
+const flag = vi.hoisted(() => ({ segment: 'testers' }));
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   ensureFliptInitialized: async () => undefined,
@@ -131,7 +131,7 @@ const submits = () => sent.filter((s) => s.url.startsWith(`${ORCHESTRATOR}/v2/co
 const mcpCalls = () => sent.filter((s) => s.url === `${ORCHESTRATOR}/mcp/v2`);
 
 /**
- * CivBot's stored settings (`civbot` is the brake; the audience is everyone unless given), and
+ * CivBot's stored settings (`civbot` is the brake; the audience is testers unless given), and
  * whether the caller's account is a moderator.
  */
 function givenCivBot(
@@ -140,7 +140,7 @@ function givenCivBot(
 ) {
   dbMock.dbWrite.keyValue.findUnique.mockImplementation(async () => ({
     key: 'civbot-settings',
-    value: { audience: 'everyone', ...settings },
+    value: { audience: 'testers', ...settings },
   }));
   dbMock.dbRead.user.findUnique.mockImplementation(async () => ({ isModerator: moderator }));
 }
@@ -237,7 +237,7 @@ beforeEach(() => {
   });
   installFakeCacheRedis();
   givenSwitch('enabled');
-  flag.segment = 'signed-in';
+  flag.segment = 'testers';
   givenCivBot({ civbot: true, generation: true });
 });
 
@@ -557,10 +557,6 @@ describe('CivBot switches', () => {
 });
 
 describe('the audience', () => {
-  beforeEach(() => {
-    flag.segment = 'testers';
-  });
-
   const mint = async () => {
     setEnv({ CIVBOT_DEV_TOKEN: 'dev:key' });
     vi.stubEnv('NODE_ENV', 'development');

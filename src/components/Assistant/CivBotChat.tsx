@@ -32,6 +32,7 @@ import {
   speakingAs,
 } from '~/components/Assistant/knowledge';
 import { CIVBOT_CHAT_MODEL } from '@civitai/shared/civbot-knowledge';
+import { CivBotDisclosure } from '~/components/Assistant/CivBotDisclosure';
 import { usePageSuggestions } from '~/components/Assistant/suggestions';
 import { siteToolDecision, useSiteTools } from '~/components/Assistant/webmcp';
 import {
@@ -294,6 +295,7 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
           })}
         </Group>
       )}
+      <CivBotDisclosure chatRef={ref} />
       {!ready && (
         <Center className="absolute inset-0">
           <Loader size="sm" />

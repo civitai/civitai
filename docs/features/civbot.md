@@ -12,7 +12,7 @@ Five switches and the audience are stored as one JSON value in Postgres `KeyValu
 
 | Switch | When off |
 |---|---|
-| **CivBot** (the brake) | The token route refuses to mint for non-moderators, opening the chat shows "CivBot is off right now", and an open chat closes on its next refresh. Only an explicit `false` pulls it: a missing row leaves CivBot on. |
+| **CivBot** (the brake) | The token route refuses to mint for non-moderators, opening the chat shows "CivBot is off right now", and an open chat closes on its next refresh. Only an explicit `true` lets users in: a missing row, or any other value, keeps CivBot off for them until a moderator turns it on. Moderators are not affected. |
 | **Posting images** | `start_post` and `fill_post_draft` are not offered, and calls to them are refused. |
 | **Generation** | `open_generator` is not offered. Orchestrator `run_step` / `run_workflow` calls whose steps make media are refused. |
 | **Training** | Orchestrator calls with a training step (`training`, `imageResourceTraining`) are refused. |
@@ -43,7 +43,7 @@ Who may use CivBot is decided by two things together: the Flipt flag `civbot`, a
 |---|---|
 | **Mods only** (the default, and what a missing or unknown value reads as) | Users whose matching rule is the `moderators` segment's |
 | **Testers and mods** | The `moderators` or `testers` segment's |
-| **Everyone the civbot flag is on for** | Any rule's |
+| **Everyone the civbot flag is on for** | Not offered yet: it needs chat messages to be checked first. The page shows it disabled, the save refuses it, and a stored `everyone` reads as Testers and mods. |
 
 So the flag's rules are expected to be, in order: `moderators`, then `testers`, then a segment every signed-in user matches. A choice takes effect only once the flag has a rule for its segment; the flag disabled, or no rule matching, keeps CivBot from everyone.
 
@@ -79,6 +79,10 @@ Configuration (a deployment without it shows "not configured"). There is no stag
 - `CIVBOT_KNOWLEDGE_REGISTRY_URL`: optional; defaults to `https://registry-exp.civitai.com`.
 
 **The store is not behind the flag.** Other chat apps already read it, so a save on these pages is a live edit from the day the page ships.
+
+## The start screen
+
+Before the first message, the chat shows "CivBot is an AI assistant, not a person. It can make mistakes." (`CIVBOT_AI_DISCLOSURE`), on the site and in the moderator test chat. It is shown while the open chat has no messages: a newly started chat, until a message is sent (`watchChatEmpty`, from the element's `chat-change` and `before-send` events).
 
 ## Getting around
 

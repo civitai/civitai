@@ -93,7 +93,7 @@ describe('compareAndSetCivBotSettings', () => {
     const wrote = await compareAndSetCivBotSettings(
       // Key order differs from the stored row: jsonb compares values, not text.
       { posting: false, futureSwitch: true, civbot: true },
-      { ...allOff, capabilities: { ...allOff.capabilities, posting: true } }
+      { ...allOff, enabled: true, capabilities: { ...allOff.capabilities, posting: true } }
     );
     expect(wrote).toBe(true);
     expect(await stored()).toMatchObject({ civbot: true, posting: true, futureSwitch: true });
@@ -140,9 +140,17 @@ describe('saveCivBotAudience', () => {
     expect(change?.after?.audience).toBe('testers');
   });
 
+  it('refuses everyone, which is not offered yet, and writes nothing', async () => {
+    await store({ civbot: true, audience: 'testers' });
+    const result = await saveCivBotAudience('everyone', MOD);
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('not available') });
+    expect(await stored()).toEqual({ civbot: true, audience: 'testers' });
+    expect((await db.query(`SELECT 1 FROM "ModActivity"`)).rows).toHaveLength(0);
+  });
+
   it('writes and audits nothing when the audience is already that', async () => {
-    await store({ audience: 'everyone' });
-    expect(await saveCivBotAudience('everyone', MOD)).toEqual({ ok: true, changed: false });
+    await store({ audience: 'testers' });
+    expect(await saveCivBotAudience('testers', MOD)).toEqual({ ok: true, changed: false });
     expect((await db.query(`SELECT 1 FROM "ModActivity"`)).rows).toHaveLength(0);
   });
 });

@@ -4,6 +4,7 @@
   import {
     CIVBOT_AUDIENCE_LABELS,
     CIVBOT_AUDIENCES,
+    CIVBOT_UNAVAILABLE_AUDIENCES,
     type CivBotAudience,
   } from '@civitai/shared/civbot';
   import { Label } from '@civitai/ui/components/ui/label/index.js';
@@ -61,10 +62,17 @@
       disabled={!canEdit || pending !== null}
     >
       {#each CIVBOT_AUDIENCES as option (option)}
-        <div class="flex items-center gap-2">
-          <RadioGroupItem value={option} id="civbot-audience-{option}" />
-          <Label for="civbot-audience-{option}" class="font-normal text-dark-1">
-            {CIVBOT_AUDIENCE_LABELS[option]}
+        {@const unavailable = CIVBOT_UNAVAILABLE_AUDIENCES[option]}
+        <div class="flex items-start gap-2">
+          <RadioGroupItem
+            value={option}
+            id="civbot-audience-{option}"
+            class="mt-0.5"
+            disabled={!!unavailable}
+          />
+          <Label for="civbot-audience-{option}" class="flex flex-col font-normal text-dark-1">
+            <span>{CIVBOT_AUDIENCE_LABELS[option]}</span>
+            {#if unavailable}<span class="text-xs text-dark-2">{unavailable}</span>{/if}
           </Label>
         </div>
       {/each}

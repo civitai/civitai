@@ -43,7 +43,7 @@
     <CapabilitySwitch
       name="civbot"
       label="CivBot on"
-      description="The brake. Off: the chat won't open for users, and an open chat closes itself."
+      description="The brake. Off, or never saved: the chat won't open for users, and an open chat closes itself."
       gates={[]}
       on={data.settings.enabled}
       {canEdit}

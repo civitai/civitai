@@ -5,6 +5,7 @@ import type { Actions, PageServerLoad } from './$types';
 import { requireAccess, requiresGrant } from '$lib/server/access';
 import { parseForm } from '$lib/server/query';
 import {
+  CIVBOT_SETTINGS_CONFLICT,
   CIVBOT_SWITCHES,
   getCivBotSettings,
   getLastCivBotSettingsChange,
@@ -54,9 +55,8 @@ export const actions: Actions = {
     if (typeof input === 'string') return fail(400, { error: input });
     try {
       const result = await saveCivBotAudience(input.audience, locals.user.id);
-      return result.ok
-        ? { success: true, changed: result.changed }
-        : fail(409, { error: result.error });
+      if (result.ok) return { success: true, changed: result.changed };
+      return fail(result.error === CIVBOT_SETTINGS_CONFLICT ? 409 : 400, { error: result.error });
     } catch (error) {
       console.error('civbot settings: could not save the audience', { error });
       return fail(500, {
