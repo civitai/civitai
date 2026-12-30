@@ -1065,7 +1065,7 @@ export function ModelDetailsV2({
                               </Menu.Item>
                             </>
                           )}
-                          {isCreator && published && features.creatorPromotions && (
+                          {isCreator && published && features.sponsoredModelSlots && (
                             <Menu.Item
                               leftSection={<IconSpeakerphone size={14} stroke={1.5} />}
                               onClick={() =>
@@ -1075,7 +1075,7 @@ export function ModelDetailsV2({
                                 })
                               }
                             >
-                              Promote this model
+                              Sponsor a slot
                             </Menu.Item>
                           )}
                           {features.collections && (
@@ -1533,7 +1533,7 @@ export function ModelDetailsV2({
         {canLoadBelowTheFold && (
           <div className="flex flex-col gap-8">
             {/* A sponsored card can run on a page with no suggestions of its own. */}
-            {(isOwner || model.hasSuggestedResources || features.creatorPromotions) && (
+            {(isOwner || model.hasSuggestedResources || features.sponsoredModelSlots) && (
               <>
                 {model.hasSuggestedResources && <AdUnitTopSection />}
                 {selectedVersion && (

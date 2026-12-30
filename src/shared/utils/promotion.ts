@@ -8,13 +8,22 @@ import { parseCivitaiUrlSafe } from '~/utils/civitai-url';
  * model, paid in full to the host when they accept.
  */
 export const PROMOTION_SURFACES = [
-  'galleryPromotion',
   'modelPromotion',
+  'galleryPromotion',
 ] as const satisfies readonly PlacementSurface[];
 export type PromotionSurface = (typeof PROMOTION_SURFACES)[number];
 
 export const isPromotionSurface = (surface: string): surface is PromotionSurface =>
   (PROMOTION_SURFACES as readonly string[]).includes(surface);
+
+export type PromotionFeatures = { creatorPromotions?: boolean; sponsoredModelSlots?: boolean };
+
+/** Each surface opens on its own flag, so model slots can open while gallery posts stay with testers. */
+export const promotionSurfaceEnabled = (features: PromotionFeatures, surface: PromotionSurface) =>
+  !!(surface === 'modelPromotion' ? features.sponsoredModelSlots : features.creatorPromotions);
+
+export const enabledPromotionSurfaces = (features: PromotionFeatures) =>
+  PROMOTION_SURFACES.filter((surface) => promotionSurfaceEnabled(features, surface));
 
 export const PROMOTION_TARGET_TYPE = 'model' as const;
 

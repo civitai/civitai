@@ -20,13 +20,24 @@ vi.hoisted(() => {
   vi.stubEnv('SERVER_DOMAIN_RED_ALIASES', '');
 });
 
-const { getModelsRaw, getImagesForModelVersion, getImagesForModelVersionCache, modelRow } =
-  vi.hoisted(() => ({
-    getModelsRaw: vi.fn(),
-    getImagesForModelVersion: vi.fn(),
-    getImagesForModelVersionCache: vi.fn(),
-    modelRow: { minor: false, sfwOnly: false },
-  }));
+const {
+  getModelsRaw,
+  getImagesForModelVersion,
+  getImagesForModelVersionCache,
+  getSponsoredModels,
+  readTargets,
+  modelRow,
+} = vi.hoisted(() => ({
+  getModelsRaw: vi.fn(),
+  getImagesForModelVersion: vi.fn(),
+  getImagesForModelVersionCache: vi.fn(),
+  getSponsoredModels: vi.fn(async (): Promise<unknown[]> => []),
+  readTargets: vi.fn(async () => [
+    { toModelId: 100, toArticleId: null },
+    { toModelId: 101, toArticleId: null },
+  ]),
+  modelRow: { minor: false, sfwOnly: false },
+}));
 
 // The real holdShowcaseImages; only the model read is stubbed.
 vi.mock('~/server/services/model.service', async (importOriginal) => ({
@@ -40,13 +51,10 @@ vi.mock('~/server/services/image.service', async (importOriginal) => ({
 }));
 vi.mock('~/server/services/hot-reads-6.reads', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  readModelAssociationTargetsViaKysely: vi.fn(async () => [
-    { toModelId: 100, toArticleId: null },
-    { toModelId: 101, toArticleId: null },
-  ]),
+  readModelAssociationTargetsViaKysely: readTargets,
 }));
 vi.mock('~/server/db/kyselyDb.lazy', () => ({ loadKyselyDb: async () => ({ kyselyRead: {} }) }));
-vi.mock('~/server/services/promotion.service', () => ({ getSponsoredModel: async () => null }));
+vi.mock('~/server/services/promotion.service', () => ({ getSponsoredModels }));
 vi.mock('~/server/services/generation/coverage-source', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   nextCoverageEnabled: async () => false,
@@ -334,5 +342,89 @@ describe('associated-resource card images', () => {
       covers({ nsfwLevel: NsfwLevel.R });
       expect(await cardImages(viewer, {}, { cover, browsingLevel: 3 })).toEqual([1]);
     });
+  });
+});
+
+describe('sponsored cards in Suggested Resources', () => {
+  // The model's own rating. Organic order is 1, 2, 3, 4; model 5 is only there as a paid run.
+  const levels: Record<number, number> = {
+    1: NsfwLevel.PG,
+    2: NsfwLevel.PG,
+    3: NsfwLevel.PG,
+    4: NsfwLevel.X,
+    5: NsfwLevel.X,
+  };
+  const run = (modelId: number, servingLevel: number) => ({
+    placementId: modelId * 10,
+    modelId,
+    servingLevel,
+  });
+
+  async function cards() {
+    const result = (await getAssociatedResourcesCardDataHandler({
+      input: { fromId: 9, type: 'Suggested', browsingLevel: 31 },
+      ctx: { features: {}, req: { headers: {} }, user: { id: 99 } },
+    } as never)) as { id: number; sponsored: boolean }[];
+    return result.map(({ id, sponsored }) => [id, sponsored]);
+  }
+
+  beforeEach(() => {
+    redisMock.redis.get.mockResolvedValue(null);
+    dbMock.dbRead.$queryRaw.mockResolvedValue([]);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([]);
+    readTargets.mockResolvedValue(
+      [1, 2, 3, 4].map((toModelId) => ({ toModelId, toArticleId: null }))
+    );
+    getModelsRaw.mockResolvedValue({
+      items: Object.entries(levels).map(([id, nsfwLevel]) => ({
+        id: Number(id),
+        name: `model ${id}`,
+        nsfwLevel,
+        mode: null,
+        minor: false,
+        sfwOnly: false,
+        user: { id: 8 },
+        modelVersions: [{ id: Number(id) + 1000 }],
+        hashes: [],
+        tagsOnModels: [],
+        rank: {},
+        metricPrivacy: null,
+      })),
+    });
+    getImagesForModelVersion.mockResolvedValue(
+      Object.keys(levels).map((id) => ({
+        ...image(Number(id), NsfwLevel.PG),
+        userId: 8,
+        modelVersionId: Number(id) + 1000,
+      }))
+    );
+  });
+
+  it('go in together from the second slot, once each', async () => {
+    getSponsoredModels.mockResolvedValue([
+      run(3, NsfwLevel.PG),
+      run(5, NsfwLevel.PG | NsfwLevel.X),
+    ]);
+    expect(await cards()).toEqual([
+      [1, false],
+      [3, true],
+      [5, true],
+      [2, false],
+      [4, false],
+    ]);
+  });
+
+  it('are each held to their own accepted level, so one over it drops alone', async () => {
+    getSponsoredModels.mockResolvedValue([
+      run(3, NsfwLevel.PG),
+      run(4, NsfwLevel.PG),
+      run(5, NsfwLevel.PG | NsfwLevel.X),
+    ]);
+    expect(await cards()).toEqual([
+      [1, false],
+      [3, true],
+      [5, true],
+      [2, false],
+    ]);
   });
 });

@@ -22,6 +22,7 @@ import {
 } from '~/shared/utils/placement';
 import type { PlacementSpaceSettings } from '~/shared/utils/placement';
 import type { PromotionSurface } from '~/shared/utils/promotion';
+import { enabledPromotionSurfaces } from '~/shared/utils/promotion';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -212,15 +213,15 @@ function PromotionSurfaceSettings({
   );
 }
 
-/** Both promotion surfaces, priced separately. Renders nothing while the flag is off. */
+/** The promotion surfaces open to this viewer, priced separately. */
 export function PromotionSettings({ flat }: { flat?: boolean } = {}) {
   const features = useFeatureFlags();
-  if (!features.creatorPromotions) return null;
 
   return (
     <>
-      <PromotionSurfaceSettings surface="galleryPromotion" flat={flat} />
-      <PromotionSurfaceSettings surface="modelPromotion" flat={flat} />
+      {enabledPromotionSurfaces(features).map((surface) => (
+        <PromotionSurfaceSettings key={surface} surface={surface} flat={flat} />
+      ))}
     </>
   );
 }

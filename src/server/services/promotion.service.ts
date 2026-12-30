@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { uniqBy } from 'lodash-es';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { tagIdsForImagesCache } from '~/server/redis/caches';
@@ -37,6 +38,7 @@ import type {
   PromotionAcceptance,
   PromotionRunDays,
   PromotionSurface,
+  PromotionFeatures,
 } from '~/shared/utils/promotion';
 import {
   galleryPromotionRefusal,
@@ -50,6 +52,7 @@ import {
   PROMOTION_QUEUE_LIMIT,
   PROMOTION_RUN_DAYS,
   PROMOTION_TARGET_TYPE,
+  promotionSurfaceEnabled,
 } from '~/shared/utils/promotion';
 
 const LIVE_STATUSES = ['pending', 'approved'] as const;
@@ -122,18 +125,15 @@ export function hostPromotionLevel(
  * What a running promotion may be shown at on its page now. The host's own cap
  * is the one frozen at accept, so lowering it cannot hide a paid run; the
  * platform lock is read as it stands today, because it is a safety rule and not
- * the host's choice. `undefined` when the page is gone.
+ * the host's choice.
  */
-async function promotionServingLevel(modelId: number, acceptedLevel: number | undefined) {
-  const model = await dbRead.model.findUnique({
-    where: { id: modelId },
-    select: { minor: true, sfwOnly: true, gallerySettings: true },
-  });
-  if (!model) return undefined;
-  return acceptedLevel
+const promotionServingLevel = (
+  model: Pick<HostModel, 'minor' | 'sfwOnly' | 'gallerySettings'>,
+  acceptedLevel: number | undefined
+) =>
+  acceptedLevel
     ? Flags.intersection(acceptedLevel, platformPromotionLevel(model))
     : hostPromotionLevel(model);
-}
 
 async function loadGalleryHostSettings(model: HostModel): Promise<GalleryHostSettings> {
   const settings = (model.gallerySettings ?? {}) as ModelGallerySettingsSchema;
@@ -532,10 +532,12 @@ export async function actOnPromotion({
   placementId,
   action,
   userId,
+  features,
 }: {
   placementId: number;
   action: 'approve' | 'decline';
   userId: number;
+  features: PromotionFeatures;
 }) {
   const placement = await dbWrite.placement.findUnique({
     where: { id: placementId },
@@ -558,6 +560,9 @@ export async function actOnPromotion({
     throw throwBadRequestError(`promotion: that promotion is already ${placement.status}`);
 
   if (action === 'approve') {
+    // Accepting pays the host for a run, so its surface has to be serving. A decline only refunds.
+    if (!promotionSurfaceEnabled(features, placement.surface))
+      throw throwAuthorizationError('promotion: this is not available yet');
     // The row is committed before its escrow is taken, so a host can see it while
     // the hold is still in flight. Accepting then would pay out of nothing.
     if (!(await isPlacementEscrowFunded({ placementId, amount: placement.amount })))
@@ -625,31 +630,38 @@ async function liveApprovedPromotions({
   return rows;
 }
 
-const pickOne = <T>(items: T[]) =>
-  items.length ? items[Math.floor(Math.random() * items.length)] : undefined;
-
-/** The sponsored model card for a model page's Suggested Resources, if any is running. */
-export async function getSponsoredModel({
+/** Every running sponsored model card for a model page's Suggested Resources, first accepted first. */
+export async function getSponsoredModels({
   modelId,
   features,
 }: {
   modelId: number;
-  features: Pick<FeatureAccess, 'creatorPromotions'>;
+  features: Pick<FeatureAccess, 'sponsoredModelSlots'>;
 }) {
-  if (!features.creatorPromotions) return undefined;
+  if (!features.sponsoredModelSlots) return [];
   const rows = await liveApprovedPromotions({ surface: 'modelPromotion', modelId });
-  const live = rows.flatMap((row) => {
-    const data = parseModelPromotionData(row.data);
-    if (!data || !row.resolvedAt) return [];
-    if (!isPromotionLive({ acceptedAt: row.resolvedAt, ...data })) return [];
-    return [{ placementId: row.id, ...data }];
-  });
-  const picked = pickOne(live);
-  if (!picked) return undefined;
+  const live = rows
+    .flatMap((row) => {
+      const data = parseModelPromotionData(row.data);
+      if (!data || !row.resolvedAt) return [];
+      if (!isPromotionLive({ acceptedAt: row.resolvedAt, ...data })) return [];
+      return [{ placementId: row.id, acceptedAt: row.resolvedAt.getTime(), ...data }];
+    })
+    .sort((a, b) => a.acceptedAt - b.acceptedAt || a.placementId - b.placementId);
+  if (!live.length) return [];
 
-  const servingLevel = await promotionServingLevel(modelId, picked.acceptedLevel);
-  if (!servingLevel) return undefined;
-  return { placementId: picked.placementId, modelId: picked.modelId, servingLevel };
+  const host = await dbRead.model.findUnique({
+    where: { id: modelId },
+    select: { minor: true, sfwOnly: true, gallerySettings: true },
+  });
+  if (!host) return [];
+  // The purchase refuses a second run of the same model, but two at once can both pass.
+  return uniqBy(live, 'modelId').flatMap((run) => {
+    const servingLevel = promotionServingLevel(host, run.acceptedLevel);
+    return servingLevel
+      ? [{ placementId: run.placementId, modelId: run.modelId, servingLevel }]
+      : [];
+  });
 }
 
 /**

@@ -65,7 +65,7 @@ const {
   createGalleryPromotion,
   createModelPromotion,
   getModelPromotionOffer,
-  getSponsoredModel,
+  getSponsoredModels,
   hostPromotionLevel,
 } = await import('~/server/services/promotion.service');
 
@@ -89,7 +89,8 @@ let hostRow: typeof hostModel & Record<string, unknown> = { ...hostModel };
 const CAPPED = NsfwLevel.PG | NsfwLevel.R;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** The viewer's flags. Sparse, as at runtime, so `{}` is the flag absent. */
-const ON = { creatorPromotions: true };
+const ON = { sponsoredModelSlots: true };
+const BOTH = { ...ON, creatorPromotions: true };
 
 const cleanImage = (id: number) => ({
   id,
@@ -162,7 +163,12 @@ const HOST_DECLINE_PERCENT = 20;
 describe('actOnPromotion', () => {
   it('refuses anyone but the page owner, and moves no money', async () => {
     await expect(
-      actOnPromotion({ placementId: PLACEMENT, action: 'approve', userId: STRANGER })
+      actOnPromotion({
+        placementId: PLACEMENT,
+        action: 'approve',
+        userId: STRANGER,
+        features: BOTH,
+      })
     ).rejects.toThrow('not on your page');
     expect(settlePlacement).not.toHaveBeenCalled();
   });
@@ -173,7 +179,7 @@ describe('actOnPromotion', () => {
       status: 'approved',
     });
     await expect(
-      actOnPromotion({ placementId: PLACEMENT, action: 'decline', userId: OWNER })
+      actOnPromotion({ placementId: PLACEMENT, action: 'decline', userId: OWNER, features: BOTH })
     ).rejects.toThrow('already approved');
     expect(settlePlacement).not.toHaveBeenCalled();
   });
@@ -183,7 +189,7 @@ describe('actOnPromotion', () => {
   it('refuses to accept before the buyer’s escrow is receipted', async () => {
     isPlacementEscrowFunded.mockResolvedValue(false);
     await expect(
-      actOnPromotion({ placementId: PLACEMENT, action: 'approve', userId: OWNER })
+      actOnPromotion({ placementId: PLACEMENT, action: 'approve', userId: OWNER, features: BOTH })
     ).rejects.toThrow('still processing');
     expect(isPlacementEscrowFunded).toHaveBeenCalledWith({
       placementId: PLACEMENT,
@@ -208,7 +214,12 @@ describe('actOnPromotion', () => {
         amount: DAILY_PRICE,
         data: { modelId: PROMOTED_MODEL, days: 1 },
       });
-      await actOnPromotion({ placementId: PLACEMENT, action: 'approve', userId: OWNER });
+      await actOnPromotion({
+        placementId: PLACEMENT,
+        action: 'approve',
+        userId: OWNER,
+        features: BOTH,
+      });
 
       expect(dbMock.dbWrite.placement.updateMany).toHaveBeenCalledWith({
         where: { id: PLACEMENT, status: 'pending' },
@@ -237,13 +248,18 @@ describe('actOnPromotion', () => {
         where.id === HOST_MODEL ? hostRow : { ...promotedModel, nsfwLevel: NsfwLevel.R }
     );
     await expect(
-      actOnPromotion({ placementId: PLACEMENT, action: 'approve', userId: OWNER })
+      actOnPromotion({ placementId: PLACEMENT, action: 'approve', userId: OWNER, features: BOTH })
     ).rejects.toThrow('rated above');
     expect(settlePlacement).not.toHaveBeenCalled();
   });
 
   it('records the images the host accepted', async () => {
-    await actOnPromotion({ placementId: PLACEMENT, action: 'approve', userId: OWNER });
+    await actOnPromotion({
+      placementId: PLACEMENT,
+      action: 'approve',
+      userId: OWNER,
+      features: BOTH,
+    });
 
     expect(dbMock.dbWrite.placement.updateMany).toHaveBeenCalledTimes(1);
     const written = dbMock.dbWrite.placement.updateMany.mock.calls[0][0] as {
@@ -261,14 +277,19 @@ describe('actOnPromotion', () => {
   it('re-checks the post at accept, refusing one that changed since purchase', async () => {
     postImages = [cleanImage(11), { ...cleanImage(12), acceptableMinor: true }];
     await expect(
-      actOnPromotion({ placementId: PLACEMENT, action: 'approve', userId: OWNER })
+      actOnPromotion({ placementId: PLACEMENT, action: 'approve', userId: OWNER, features: BOTH })
     ).rejects.toThrow('cannot be promoted');
     expect(settlePlacement).not.toHaveBeenCalled();
   });
 
   it('declines without re-checking the post or the escrow', async () => {
     postImages = [{ ...cleanImage(11), minor: true }];
-    await actOnPromotion({ placementId: PLACEMENT, action: 'decline', userId: OWNER });
+    await actOnPromotion({
+      placementId: PLACEMENT,
+      action: 'decline',
+      userId: OWNER,
+      features: BOTH,
+    });
     expect(isPlacementEscrowFunded).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.placement.updateMany).not.toHaveBeenCalled();
     expect(settlePlacement).toHaveBeenCalledTimes(1);
@@ -574,7 +595,37 @@ describe('hostPromotionLevel', () => {
   });
 });
 
-describe('getSponsoredModel', () => {
+describe('answering with the surface closed', () => {
+  const answer = (action: 'approve' | 'decline', features: Record<string, boolean>) =>
+    actOnPromotion({ placementId: PLACEMENT, action, userId: OWNER, features });
+
+  beforeEach(() => {
+    dbMock.dbWrite.placement.findUnique.mockResolvedValue({
+      id: PLACEMENT,
+      surface: 'modelPromotion',
+      targetId: HOST_MODEL,
+      ownerId: OWNER,
+      placerId: PLACER,
+      status: 'pending',
+      amount: 100,
+      data: { modelId: PROMOTED_MODEL, days: 1 },
+    });
+  });
+
+  it('refuses to accept a model slot on the gallery flag alone', async () => {
+    await expect(answer('approve', { creatorPromotions: true })).rejects.toThrow(
+      'not available yet'
+    );
+    expect(settlePlacement).not.toHaveBeenCalled();
+  });
+
+  it('still declines it', async () => {
+    await answer('decline', { creatorPromotions: true });
+    expect(settlePlacement).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('getSponsoredModels', () => {
   it('serves a live run at the frozen cap and the host page lock as it is now', async () => {
     hostRow = { ...hostModel, sfwOnly: true };
     dbMock.dbRead.placement.findMany.mockResolvedValue([
@@ -590,16 +641,41 @@ describe('getSponsoredModel', () => {
         },
       },
     ]);
-    await expect(getSponsoredModel({ modelId: HOST_MODEL, features: ON })).resolves.toEqual({
-      placementId: PLACEMENT,
-      modelId: PROMOTED_MODEL,
-      servingLevel: CAPPED & sfwBrowsingLevelsFlag,
-    });
+    await expect(getSponsoredModels({ modelId: HOST_MODEL, features: ON })).resolves.toEqual([
+      {
+        placementId: PLACEMENT,
+        modelId: PROMOTED_MODEL,
+        servingLevel: CAPPED & sfwBrowsingLevelsFlag,
+      },
+    ]);
     expect(dbMock.dbRead.placement.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ surface: 'modelPromotion', status: 'approved' }),
       })
     );
+  });
+
+  it('serves every live run, first accepted first, each model once', async () => {
+    const run = (id: number, modelId: number, acceptedMinutesAgo: number, endsInMinutes = 60) => ({
+      id,
+      placerId: PLACER,
+      resolvedAt: new Date(Date.now() - acceptedMinutesAgo * 60_000),
+      data: {
+        modelId,
+        days: 1,
+        acceptedLevel: CAPPED,
+        endsAt: new Date(Date.now() + endsInMinutes * 60_000).toISOString(),
+      },
+    });
+    dbMock.dbRead.placement.findMany.mockResolvedValue([
+      run(4, 904, 10),
+      run(1, 901, 30),
+      run(3, 903, 40, -1), // ended
+      run(2, 902, 20),
+      run(5, 901, 5), // a second run of a model already showing
+    ]);
+    const served = await getSponsoredModels({ modelId: HOST_MODEL, features: ON });
+    expect(served.map(({ placementId }) => placementId)).toEqual([1, 2, 4]);
   });
 });
 
@@ -616,7 +692,7 @@ describe('serving with the flag absent', () => {
         data: { postId: POST, days: 1, modelVersionIds: [HOST_VERSION], imageIds: [11] },
       },
     ]);
-    await expect(getSponsoredModel({ modelId: HOST_MODEL, features: {} })).resolves.toBeUndefined();
+    await expect(getSponsoredModels({ modelId: HOST_MODEL, features: {} })).resolves.toEqual([]);
     expect(dbMock.dbRead.placement.findMany).not.toHaveBeenCalled();
   });
 });

@@ -30,7 +30,7 @@ export function ModelPromotionModal({ modelId }: { modelId: number }) {
   const create = trpc.promotion.createModelPromotion.useMutation({
     onSuccess: () => {
       showSuccessNotification({
-        title: 'Promotion sent',
+        title: 'Request sent',
         message: 'It is waiting for the page owner to review it.',
       });
       utils.promotion.invalidate();
@@ -38,7 +38,7 @@ export function ModelPromotionModal({ modelId }: { modelId: number }) {
     },
     onError: (error) =>
       showErrorNotification({
-        title: "Couldn't promote this model",
+        title: "Couldn't sponsor that slot",
         error: new Error(error.message),
       }),
   });
@@ -56,7 +56,7 @@ export function ModelPromotionModal({ modelId }: { modelId: number }) {
       {...dialog}
       title={
         <span className="flex flex-col gap-0.5">
-          <span>Promote this model</span>
+          <span>Sponsor a slot</span>
           <Text span size="xs" fw={400} c="dimmed" className="block leading-snug">
             Show this model, marked Sponsored, in another model page&apos;s Suggested Resources.
           </Text>
@@ -97,6 +97,7 @@ export function ModelPromotionModal({ modelId }: { modelId: number }) {
 
         <PromotionCheckout
           quote={quote}
+          buyLabel="Sponsor"
           days={days}
           onDaysChange={setDays}
           loading={create.isPending}
