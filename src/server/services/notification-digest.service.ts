@@ -91,8 +91,8 @@ export type DigestCursor = { cycleStartedAt: string; lastUserId: number; done: b
 
 export const digestSkipReasons = [
   'no-verified-email',
-  // The digest is off for the user (`isMissedDigestOn`): an opt-out, or an older account the
-  // older-accounts rollout has not reached that never opted in.
+  // The digest is off for the user (`isMissedDigestOn`): they opted out, or the older-accounts rollout
+  // has not reached them and they never opted in.
   'opted-out',
   'not-in-rollout',
   'all-notifications-off',
