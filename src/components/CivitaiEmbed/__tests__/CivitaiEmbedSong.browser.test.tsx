@@ -46,7 +46,9 @@ function renderViewer(ui: React.ReactElement) {
 }
 
 const { ImagesProvider } = await import('~/components/Image/Providers/ImagesProvider');
-const { EntityCard, FullWidthMedia, MaturePlaceholder } = await import('~/components/CivitaiEmbed/CivitaiEmbedBlock');
+const { EntityCard, FullWidthMedia, MaturePlaceholder } = await import(
+  '~/components/CivitaiEmbed/CivitaiEmbedBlock'
+);
 
 const song = {
   id: 20,
