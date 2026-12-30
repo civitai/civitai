@@ -121,7 +121,6 @@ describe('anon_shell_reach_total counts signed-out shell-route documents', () =>
         labels: { route: MODELS, returning: 'false', automated: 'false', cookie_shell: 'false' },
       },
     ]);
-    // Beside page_render_total, one for one.
     expect((await rowsOf(PAGE_RENDER_METRIC)).map((r) => r.value)).toEqual([1]);
   });
 

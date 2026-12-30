@@ -16,7 +16,7 @@ import { isAutomatedUserAgent } from '~/server/utils/bot-detection/automated-age
 import { parseVerifiedBotHeader, VERIFIED_BOT_HEADER } from '~/server/utils/bot-detection/header';
 import { isNextDataRequest } from '~/server/utils/next-data-request';
 import { NAV_BANNERS_DISMISSED_COOKIE } from '~/shared/constants/nav-banner.constants';
-import { APPS_RAIL_COOKIE } from '~/shared/utils/cookies';
+import { APPS_RAIL_COOKIE, LAST_HUB_COOKIE } from '~/shared/utils/cookies';
 
 /**
  * MEASURE ONLY. How many signed-out full HTML renders of the static-shell routes could be served
@@ -59,8 +59,7 @@ export const RETURNING_VISITOR_COOKIES: ReadonlySet<string> = new Set([
   NAV_BANNERS_DISMISSED_COOKIE,
   ANNOUNCEMENTS_DISMISSED_COOKIE,
   APPS_RAIL_COOKIE,
-  // LAST_HUB_COOKIE (`~/components/Hubs/hub.utils`, which pulls the tRPC client).
-  'hub-last-viewed',
+  LAST_HUB_COOKIE,
   TRPC_POOL_COOKIE,
   ...Object.values(SHELL_ROUTES).map((route) => route.cookie),
 ]);
@@ -92,11 +91,8 @@ type RenderRequest = {
   headers: Record<string, string | string[] | undefined>;
 };
 
-/** The labels a render counts under, or `null` when it does not count. Exported for tests. */
-export function anonShellReachLabels(
-  pathname: string,
-  req: RenderRequest
-): Record<Labels, string> | null {
+/** The labels a render counts under, or `null` when it does not count. */
+function anonShellReachLabels(pathname: string, req: RenderRequest): Record<Labels, string> | null {
   if (!(pathname in SHELL_ROUTES)) return null;
   const route = SHELL_ROUTES[pathname as ShellRoutePattern];
   if (route.pagePath && !route.pagePath.test(requestPath(req.url))) return null;
@@ -114,7 +110,6 @@ export function anonShellReachLabels(
   };
 }
 
-/** Called from `_document.getInitialProps`, beside `recordPageRender`. */
 export function recordAnonShellReach(pathname: string, req: RenderRequest) {
   try {
     const labels = anonShellReachLabels(pathname, req);
