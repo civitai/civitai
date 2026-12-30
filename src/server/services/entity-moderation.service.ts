@@ -9,6 +9,7 @@ import type {
 } from '~/server/services/text-scan/types';
 import { EntityModerationStatus } from '~/shared/utils/prisma/enums';
 import type { RatedEntitySnapshot } from '~/server/services/text-scan/rated-entities';
+import type { ScannerVerdict } from '~/server/services/text-moderation-threshold-overrides';
 
 type SlimMatchedTermsText = { text: string[] };
 type SlimMatchedTermsPrompt = { positivePrompt: string[]; negativePrompt: string[] };
@@ -146,11 +147,14 @@ export async function recordEntityModerationSuccess(
     entityId,
     workflowId,
     output,
+    scannerVerdict,
   }: {
     entityType: string;
     entityId: number;
     workflowId: string;
     output: XGuardModerationOutput;
+    /** The scanner's own verdict, when `output` differs from it. */
+    scannerVerdict?: ScannerVerdict;
   },
   tx?: Prisma.TransactionClient
 ) {
@@ -162,7 +166,10 @@ export async function recordEntityModerationSuccess(
       status: EntityModerationStatus.Succeeded,
       blocked,
       triggeredLabels,
-      result: slimTextModerationOutput(output) as Prisma.InputJsonValue,
+      result: {
+        ...slimTextModerationOutput(output),
+        ...(scannerVerdict ? { scannerVerdict } : {}),
+      } as Prisma.InputJsonValue,
     },
   });
   return result.count > 0;

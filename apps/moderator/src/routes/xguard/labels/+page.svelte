@@ -20,6 +20,7 @@
   <p>
     What exists, how much of it is confirmed, and what the last evaluation said.
     <a href="/xguard/docs" class="text-blue-4 hover:text-blue-3">Operator guide &amp; API &rarr;</a>
+    <a href="/xguard/thresholds" class="text-blue-4 hover:text-blue-3">Lyrics thresholds &rarr;</a>
   </p>
 </header>
 

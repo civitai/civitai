@@ -19,6 +19,7 @@ import { useEffect, useState } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { SortableItem, SortableItemHandle } from '~/components/ImageUpload/SortableItem';
+import { useCreateProfileFolder } from '~/components/Profile/Folders/useProfileFolders';
 import type { FolderRowSchema } from '~/server/schema/profile-folders.schema';
 import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
@@ -73,13 +74,11 @@ export default function ManageFoldersModal({ userId }: ManageFoldersModalProps) 
     );
   }, [data, entries]);
 
-  const create = trpc.profileFolders.create.useMutation({
-    onSuccess: (folder) => {
+  const create = useCreateProfileFolder({
+    onCreated: (folder) => {
       setNewName('');
       showSuccessNotification({ message: `Folder "${folder.name}" created` });
       setCreatedKey(`folder-${folder.id}`);
-      void utils.profileFolders.getAll.invalidate({ userId });
-      void utils.userProfile.overview.invalidate();
       setEntries((current) => [
         ...(current ?? []),
         {
@@ -92,11 +91,6 @@ export default function ManageFoldersModal({ userId }: ManageFoldersModalProps) 
         },
       ]);
     },
-    onError: (error) =>
-      showErrorNotification({
-        title: 'Could not create the folder',
-        error: new Error(error.message),
-      }),
   });
   useEffect(() => {
     if (!createdKey) return;
