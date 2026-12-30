@@ -1,10 +1,21 @@
-import { Anchor, Group, Modal, Radio, Skeleton, Stack, Text, UnstyledButton } from '@mantine/core';
+import {
+  Anchor,
+  Button,
+  Group,
+  Modal,
+  Radio,
+  Skeleton,
+  Stack,
+  Text,
+  UnstyledButton,
+} from '@mantine/core';
 import clsx from 'clsx';
 import { useState } from 'react';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import {
+  isRefusal,
   mayHaveCharged,
   QUANT_KEEP_DAYS,
   useQuantQuotes,
@@ -36,6 +47,7 @@ export default function QuantizeModal({
   const chosen = priced.find(
     (f) => f.format === picked && !f.quote.isError && !isSubmitHeld(versionId, f.format)
   );
+  const retryable = quotes.filter((q) => q.isError && !isRefusal(q.error));
   const quoteReady = typeof chosen?.quote.data === 'number' && !chosen.quote.isFetching;
 
   const submit = () => {
@@ -125,6 +137,15 @@ export default function QuantizeModal({
             </UnstyledButton>
           );
         })}
+        {retryable.length > 0 && (
+          <Button
+            variant="light"
+            size="xs"
+            onClick={() => retryable.forEach((q) => void q.refetch())}
+          >
+            Try loading prices again
+          </Button>
+        )}
         {license && hasUseLimits(baseModel) && (
           <Text size="xs" c="dimmed" mt="xs">
             By converting, you accept{' '}

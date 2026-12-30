@@ -122,6 +122,13 @@ export function useQuantQuotes(
   });
 }
 
+/**
+ * Whether a failed quote is an answer about this user or model, which asking again won't change. Not
+ * every 4xx: the Studio answers 424 when it couldn't read the model and 422 for any orchestrator error.
+ */
+export const isRefusal = (e: Error & { status?: number }) =>
+  [400, 401, 403, 404].includes(e.status ?? 0);
+
 /** Paid submits in flight or with no clear answer, by version and format. Module scope: survives the window closing, not a reload. */
 const useSubmitHolds = create<{ holds: Record<string, number> }>(() => ({ holds: {} }));
 const SUBMIT_HOLD_MS = 15 * 60 * 1000;
