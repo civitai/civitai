@@ -58,6 +58,7 @@ describe.each([
       lastSent: LAST_SENT,
       lastSentDate: new Date(LAST_SENT),
       clickhouse: undefined,
+      excludedUserIds: [],
     })) as string;
     const { rows } = await pg.query<{ key: string; userId: number }>(sql);
     return rows.map((r) => r.key).sort();
