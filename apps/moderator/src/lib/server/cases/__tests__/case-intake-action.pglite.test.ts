@@ -375,6 +375,7 @@ describe('caseIntake', () => {
       now: () => new Date(at),
       alert: async () => undefined,
       filingAlert: async (_subject, text) => void retried.push(text),
+      infoAlert: async () => undefined,
       heartbeat: { read: async () => null, write: async () => undefined },
     }).then(() => retried);
   };

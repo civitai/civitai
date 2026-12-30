@@ -55,6 +55,7 @@ async function setup() {
     now: () => new Date(now),
     alert: async (subject: string, text: string) => void alerts.push({ subject, text }),
     filingAlert: async (_subject: string, text: string) => void filingAlerts.push(text),
+    infoAlert: async () => undefined,
     heartbeat: {
       read: async () => beat,
       write: async (b: NonNullable<typeof beat>) => void (beat = b),

@@ -26,7 +26,10 @@ import { Reactions } from '~/components/Reaction/Reactions';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useTourContext } from '~/components/Tours/ToursProvider';
 import { ImageSort } from '~/server/common/enums';
-import { SHOWCASE_VISUAL_TYPES } from '~/shared/constants/version-showcase.constants';
+import {
+  SHOWCASE_VISUAL_TYPES,
+  type ShowcaseOpensOn,
+} from '~/shared/constants/version-showcase.constants';
 import { RemixMenu, isRemixMenuVisible } from '~/components/Image/Remix/RemixMenu';
 import { tourClickThroughZIndex } from '~/shared/constants/app-layout.constants';
 import { BrowsingSettingsAddonsProvider } from '~/providers/BrowsingSettingsAddonsProvider';
@@ -109,27 +112,32 @@ function useCarouselImages({
 function AudioVersionShowcase({
   modelName,
   versionName,
+  opensOn,
+  isOfficial,
   editButton,
   limit = 10,
   ...props
 }: Omit<Props, 'audio'> & NonNullable<Props['audio']> & { editButton: ReactNode }) {
-  const [view, setView] = useState<'audio' | 'visuals'>('audio');
+  const [picked, setPicked] = useState<ShowcaseOpensOn>();
   const browsingLevel = useBrowsingLevelDebounced();
   const tracks = useTrackShowcase({ ...props, browsingLevel });
   const visuals = useCarouselImages({ ...props, limit, types: SHOWCASE_VISUAL_TYPES });
 
   const hasSongs = tracks.songs.length > 0;
+  const hasVisuals = visuals.images.length > 0;
+  const wanted = picked ?? opensOn ?? (isOfficial || tracks.hasCreatorSongs ? 'audio' : 'visuals');
+  const view = hasSongs && (wanted === 'audio' || !hasVisuals) ? 'audio' : 'visuals';
   const loading = tracks.isLoading || visuals.isLoading;
 
   return (
     <>
       <div className="flex items-center justify-between gap-2 empty:hidden">
-        {!loading && hasSongs && visuals.images.length > 0 && (
+        {!loading && hasSongs && hasVisuals && (
           <SegmentedControl
             size="xs"
             aria-label="Showcase"
             value={view}
-            onChange={(value) => setView(value as typeof view)}
+            onChange={(value) => setPicked(value as ShowcaseOpensOn)}
             data={[
               { value: 'audio', label: 'Audio' },
               { value: 'visuals', label: 'Images & videos' },
@@ -140,7 +148,7 @@ function AudioVersionShowcase({
       </div>
       {loading ? (
         <TrackShowcaseSkeleton />
-      ) : hasSongs && view === 'audio' ? (
+      ) : view === 'audio' ? (
         <TrackShowcase songs={tracks.songs} modelName={modelName} versionName={versionName} />
       ) : (
         <ModelCarouselContent {...props} limit={limit} types={SHOWCASE_VISUAL_TYPES} />
@@ -369,5 +377,10 @@ type Props = {
   minor?: boolean;
   initialMobile?: boolean;
   /** Set for a version that makes audio: its songs take the carousel's place. */
-  audio?: { modelName: string; versionName: string };
+  audio?: {
+    modelName: string;
+    versionName: string;
+    opensOn?: ShowcaseOpensOn | null;
+    isOfficial: boolean;
+  };
 };
