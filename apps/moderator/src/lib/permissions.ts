@@ -269,6 +269,9 @@ export const PERMISSIONS = [
   // The scan minor review list decides which scanned images go to a moderator for minor review, so
   // editing it is apart from the `/blocklists` page grant that opens every other list.
   { id: 'blocklists.scanMinorReview', label: 'Edit the Scan Minor Review Tag list' },
+  // Apart from the `/retool/article-lookup` page grant: the category decides which writer leaderboards,
+  // and so which badges, an article counts toward.
+  { id: 'article.category.override', label: 'Change the category the scan gave an article' },
 ] as const satisfies readonly { id: string; label: string }[];
 
 export type Permission = (typeof PERMISSIONS)[number];

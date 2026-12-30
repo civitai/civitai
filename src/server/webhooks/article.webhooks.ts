@@ -1,3 +1,4 @@
+import { withoutCategoryLock } from '@civitai/shared/article-category';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import {
   hasBlockMarker,
@@ -100,6 +101,7 @@ export const articleWebhooks = createWebhookProcessor({
 
         return {
           ...article,
+          lockedProperties: withoutCategoryLock(article.lockedProperties ?? []),
           metadata: articleMetadataForViewer(article.metadata as ArticleMetadata | null, {
             isOwner: false,
           }),
