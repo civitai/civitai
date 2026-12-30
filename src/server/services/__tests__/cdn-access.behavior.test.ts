@@ -161,6 +161,8 @@ const realFetch = globalThis.fetch;
 const s3Send = vi.spyOn(S3Client.prototype, 'send');
 
 const {
+  lastSyncGauge,
+  oldestWaitingGauge,
   syncCdnAccess,
   reconcileCdnAccess,
   retryTakedownPersists,
@@ -2786,6 +2788,33 @@ describe('retractions per run', () => {
         await syncCdnAccess();
       }
       for (let n = 1; n <= 12; n++) expect(await stateOf(url(n))).toBe('Retracted');
+    });
+
+    it('reports how long the oldest takedown has waited, leaving deletions out', async () => {
+      const waitingSince = () => vi.mocked(oldestWaitingGauge.set).mock.lastCall?.[0];
+      const lastCheck = () => vi.mocked(lastSyncGauge.set).mock.lastCall?.[0];
+      setEnv({ CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: 1 });
+      await queueDeletions(1, 20, OWNER);
+      await age(600);
+      const startedAt = Date.now() / 1000;
+      await syncCdnAccess();
+      expect(waitingSince()).toBe(0);
+      expect(lastCheck()).toBeGreaterThanOrEqual(startedAt);
+
+      await image(1, { userId: OTHER_OWNER });
+      await image(2, { userId: OTHER_OWNER });
+      await moderatorBlock(1);
+      await moderatorBlock(2);
+      const queuedAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      await sql`UPDATE "JobQueue" SET "createdAt" = ${queuedAt.toISOString()}::timestamptz,
+                  data = jsonb_set(data, '{seq}', to_jsonb(${queuedAt.toISOString()}::text))
+                WHERE type = 'CdnAccessSync' AND "entityId" IN (1, 2)`;
+      await syncCdnAccess();
+      expect(waitingSince()).toBeCloseTo(queuedAt.getTime() / 1000, 0);
+      setEnv({ CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: 30 });
+      await syncCdnAccess();
+      expect(await stateOf(u(2))).toBe('Retracted');
+      expect(waitingSince()).toBe(0);
     });
   });
 

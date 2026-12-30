@@ -36,7 +36,7 @@ import {
   RetractionNotDoneError,
   retractionShortfall,
 } from '~/server/services/image-cacher-retraction';
-import { registerCounterWithLabels } from '~/server/prom/client';
+import { registerCounterWithLabels, registerGauge } from '~/server/prom/client';
 import { purgeRetractedEdge } from '~/server/services/retracted-edge-purge';
 import { limitConcurrency, sleep } from '~/server/utils/concurrency-helpers';
 import type { MediaType } from '~/shared/utils/prisma/enums';
@@ -278,7 +278,25 @@ const retractionGaveUpCounter = registerCounterWithLabels({
   labelNames: ['path', 'reason'] as const,
 });
 
-type RetractionPath = 'hard-delete' | 'takedown' | 'deleted-takedown';
+const RETRACTION_PATHS = ['hard-delete', 'takedown', 'deleted-takedown'] as const;
+type RetractionPath = (typeof RETRACTION_PATHS)[number];
+// Started at 0: a series that first appears at 1 shows no increase, so the first failure would be missed.
+for (const path of RETRACTION_PATHS)
+  for (const reason of ['shortfall', 'error']) retractionGaveUpCounter.inc({ path, reason }, 0);
+
+export const oldestWaitingGauge = registerGauge({
+  name: 'cdn_access_sync_oldest_waiting_since_seconds',
+  help: 'Unix time the oldest row left in the CDN access queue was queued, deletions aside; 0 if none',
+});
+export const lastSyncGauge = registerGauge({
+  name: 'cdn_access_sync_last_check_seconds',
+  help: 'Unix time this pod last finished a CDN access sync; any pod can run it, so read the newest',
+});
+
+function recordSync(oldestWaiting?: Date) {
+  oldestWaitingGauge.set(oldestWaiting ? oldestWaiting.getTime() / 1000 : 0);
+  lastSyncGauge.set(Date.now() / 1000);
+}
 
 function retractionGaveUp(path: RetractionPath, imageKey: string, error: unknown) {
   const shortfall = error instanceof RetractionShortfallError;
@@ -1610,7 +1628,10 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
     ...splitTurns(newRows, limit - waitingTake, isDeletionRow),
     ...splitTurns(waiting, waitingTake, isDeletionRow),
   ];
-  if (!queue.length) return { queued: 0, calls: 0, failed: 0 };
+  if (!queue.length) {
+    recordSync();
+    return { queued: 0, calls: 0, failed: 0 };
+  }
 
   const imageIds = queue.filter((q) => q.entityType === 'Image').map((q) => q.entityId);
   const postIds = queue.filter((q) => q.entityType === 'Post').map((q) => q.entityId);
@@ -1952,6 +1973,9 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
       denyFailed,
       liftFailed,
     });
+
+  // Deletions are left out: they wait on purpose. The batch holds the oldest of the other rows.
+  recordSync(earliest(queue.filter((q) => !q.deletion && !removed.has(q)).map(waitedSince)));
 
   // Counted once `applyCall` returns: the image server accepted the retraction.
   const retracts = retractSent.size;

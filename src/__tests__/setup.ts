@@ -268,6 +268,7 @@ vi.mock('~/server/prom/client', () => ({
   // (e.g. meilisearch/client.ts, eventloop-longtask.ts). Each returns a stub.
   registerCounter: vi.fn(promMetricStub),
   registerCounterWithLabels: vi.fn(promMetricStub),
+  registerGauge: vi.fn(promMetricStub),
   registerGaugeWithLabels: vi.fn(promMetricStub),
   registerHistogram: vi.fn(promMetricStub),
   registerInstrumentationMetric: vi.fn(promMetricStub),
