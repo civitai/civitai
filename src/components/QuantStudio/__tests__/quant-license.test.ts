@@ -4,9 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { hasUseLimits, quantLicense } from '~/components/QuantStudio/quant-license';
 
 describe('quantLicense', () => {
-  it('links the license of every base model that names one', () => {
-    const unlinked = baseModelKeys.filter((key) => !quantLicense(key));
-    expect(unlinked.sort()).toEqual(['ODOR', 'Other', 'Upscaler']);
+  // Every quant download must link its license (civitai/civitai#13085). These three have none to link.
+  // A new base model listed here needs a license with a url in the catalogue.
+  it('links the license of every base model that has one', () => {
+    const noLicense = new Set(['ODOR', 'Other', 'Upscaler']);
+    expect(baseModelKeys.filter((key) => !noLicense.has(key) && !quantLicense(key))).toEqual([]);
   });
 
   it('offers our copy of the Z-Image license, and the file is there', () => {
@@ -20,6 +22,7 @@ describe('quantLicense', () => {
   });
 });
 
+// SD 1.x and SDXL family licenses set use limits, so converting asks to accept them (civitai/civitai#13085).
 it.each([
   ['SD 1.5', true],
   ['SDXL 1.0', true],

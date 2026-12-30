@@ -14,7 +14,7 @@ import { guard, isRevoked } from '$lib/server/auth';
 import { isQuantStudioAllowed } from '$lib/server/flipt';
 import { mainAppOrigin } from '$lib/server/main-app';
 
-// Local UI preview without an auth hub: on by default in `vite dev`, off with QUANT_STUDIO_DEV_LOGIN=0.
+// Local `/api` calls without an auth hub: on by default in `vite dev`, off with QUANT_STUDIO_DEV_LOGIN=0.
 // `dev` is false in the built server, so this is dead code in production.
 const DEV_LOGIN = dev && process.env.QUANT_STUDIO_DEV_LOGIN !== '0';
 const DEV_USER = { id: 0, username: 'dev-preview', isModerator: true } as unknown as SessionUser;
