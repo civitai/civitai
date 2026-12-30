@@ -75,7 +75,9 @@ function anonShellReachCounter(): Counter<Labels> {
         name: ANON_SHELL_REACH_METRIC,
         help:
           'Measure only: signed-out HTML renders of a static-shell route (no session cookie, not ' +
-          'a verified bot, on a page path the shell serves), counted once per document. returning ' +
+          'a verified bot, on a page path the shell serves), counted once per document. An upper ' +
+          'bound on shell reach: the per-request refusals (method, bypass param, authorization, ' +
+          'query token, region) are not applied. returning ' +
           'is whether the request carries a first-party cookie only an earlier page load sets ' +
           '(a lower bound); automated is the User-Agent test; cookie_shell is whether the ' +
           "route's shell cookie is present",
