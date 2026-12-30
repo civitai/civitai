@@ -28,6 +28,17 @@
   background-color: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-6));
 }
 
+@mixin bullet-levels {
+  // On the li: globals.css puts a disc on every ul, and being unlayered it beats any module's ul rule.
+  :is(ul, ol) ul > li {
+    list-style-type: circle;
+  }
+
+  :is(ul, ol) :is(ul, ol) ul > li {
+    list-style-type: square;
+  }
+}
+
 @mixin article-blocks {
   h4 {
     @include heading-4;
@@ -109,6 +120,8 @@
       margin-bottom: 0;
     }
   }
+
+  @include bullet-levels;
 
   ul[data-type='taskList'] {
     margin-block: 0 1.2em;
