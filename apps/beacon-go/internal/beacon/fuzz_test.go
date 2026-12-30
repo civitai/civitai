@@ -51,12 +51,12 @@ func FuzzCompute(f *testing.F) {
 		}
 		switch out.Response.Status {
 		case 200:
-			if out.Response.Body != "" || len(out.Writes) > 1 {
+			if out.Response.Body != "" || len(out.Writes) > 2 || (len(out.Writes) == 2 && (ping || out.Writes[1].Table != TableModelViewSources)) {
 				t.Fatalf("200 with body %q and %d writes", out.Response.Body, len(out.Writes))
 			}
 			for _, w := range out.Writes {
 				v, err := jsvalue.Parse(string(w.Body))
-				if w.Table != table || err != nil || !v.IsPlainObject() {
+				if (w.Table != table && w.Table != TableModelViewSources) || err != nil || !v.IsPlainObject() {
 					t.Fatalf("row %s %q: %v", w.Table, w.Body, err)
 				}
 			}
