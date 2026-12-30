@@ -10,7 +10,6 @@ const RAISABLE_LABELS: ReadonlySet<string> = new Set([
   'celebrity',
   'explicit',
   'extremism',
-  'impersonating civitai staff',
   'menstruation',
   'nsfw',
   'scat',
