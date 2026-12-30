@@ -2,7 +2,7 @@ import { describe, expect, test, vi, beforeEach } from 'vitest';
 import { page } from 'vitest/browser';
 import { cleanup } from 'vitest-browser-react';
 import { renderWithProviders } from '../../../test/component-setup';
-import type * as AnnouncementsUtils from '~/components/Announcements/announcements.utils';
+import type * as AppProvider from '~/providers/AppProvider';
 import type * as CreatorUtils from '~/components/Announcements/creator-announcements.utils';
 import type * as CurrentUser from '~/hooks/useCurrentUser';
 import type * as IsClientProvider from '~/providers/IsClientProvider';
@@ -31,9 +31,9 @@ const mocks = vi.hoisted(() => ({
   openReportModal: vi.fn(),
 }));
 
-vi.mock('~/components/Announcements/announcements.utils', async (importOriginal) => ({
-  ...(await importOriginal<typeof AnnouncementsUtils>()),
-  useGetAnnouncements: () => ({ data: mocks.civitai, isLoading: false }),
+vi.mock('~/providers/AppProvider', async (importOriginal) => ({
+  ...(await importOriginal<typeof AppProvider>()),
+  useAppContext: () => ({}),
 }));
 
 vi.mock('~/components/Announcements/creator-announcements.utils', async (importOriginal) => ({
@@ -92,6 +92,10 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     user: {
       getById: { useQuery: () => ({ data: undefined, isInitialLoading: false }) },
       getNotificationSettings: { useQuery: () => ({ data: mocks.settings, isLoading: false }) },
+    },
+    announcement: {
+      getAnnouncements: { useQuery: () => ({ data: mocks.civitai, isLoading: false }) },
+      getDismissedAnnouncements: { useQuery: () => ({ data: undefined }) },
     },
     // `CreatorAnnouncement` records analytics through `useTrackEvent`, which mounts the
     // trackShare mutation whether or not a share ever happens. Absent here the Proxy below
@@ -220,6 +224,16 @@ describe('AnnouncementsPanel', () => {
 
     await expect.element(page.getByText('Creator says hello')).toBeInTheDocument();
     expect(page.getByText('Civitai says hello').elements()).toHaveLength(0);
+  });
+
+  test('"Site announcements" switched off leaves the homepage carousel as it was', async () => {
+    mocks.settings = [{ type: 'site-announcement' }];
+    const { default: AnnouncementsCarousel } = await import(
+      '~/components/Announcements/AnnouncementsCarousel'
+    );
+    renderWithProviders(<AnnouncementsCarousel type="site" />);
+
+    await expect.element(page.getByText('Civitai says hello')).toBeInTheDocument();
   });
 
   test('creators chip off removes creator announcements from the panel', async () => {
