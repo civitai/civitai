@@ -850,7 +850,6 @@ export async function restoreReplacedFile({ id }: { id: number }) {
   );
 
   await deleteFilesForModelVersionCache(file.modelVersionId);
-  // Replacing or restoring a file can change which file generates (getGenerationFile).
   await bustOrchestratorModelCache(file.modelVersionId);
   return { modelVersionId: file.modelVersionId };
 }

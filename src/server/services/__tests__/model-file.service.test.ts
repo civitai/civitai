@@ -588,11 +588,18 @@ describe('createFile — a second Training Data file on a Training Studio versio
 describe('replacing or restoring a file busts the version in the orchestrator', () => {
   let restoreAirStub: (() => void) | undefined;
   const fetchMock = vi.fn();
-  const orchestratorDeletes = () =>
-    fetchMock.mock.calls.filter(
-      ([url, init]) =>
-        init?.method === 'DELETE' && new URL(url as string).host === 'orchestrator.test'
-    );
+  const bustedAirs = () =>
+    fetchMock.mock.calls
+      .filter(
+        ([url, init]) =>
+          init?.method === 'DELETE' && new URL(url as string).host === 'orchestrator.test'
+      )
+      .map(([url]) => decodeURIComponent(new URL(url as string).pathname.split('/').pop()!))
+      .sort();
+  const versionAirs = [
+    'urn:air:sdxl:checkpoint:civitai:5@10',
+    'urn:air:sdxl:checkpoint:civitai:5@10+88',
+  ];
 
   beforeEach(() => {
     restoreAirStub = installAirCodec();
@@ -603,7 +610,12 @@ describe('replacing or restoring a file busts the version in the orchestrator', 
     fetchMock.mockResolvedValue({ ok: true, status: 204, statusText: 'No Content' });
     vi.stubGlobal('fetch', fetchMock);
     mockDbWrite.modelVersion.findMany.mockResolvedValue([
-      { id: 10, baseModel: 'SDXL 1.0', model: { id: 5, type: 'Checkpoint' }, files: [] },
+      {
+        id: 10,
+        baseModel: 'SDXL 1.0',
+        model: { id: 5, type: 'Checkpoint' },
+        files: [{ id: 88, type: 'Model' }],
+      },
     ] as never);
   });
   afterEach(() => {
@@ -622,7 +634,7 @@ describe('replacing or restoring a file busts the version in the orchestrator', 
 
     await markFileReplaced({ fileId: 88, recommendedResourceId: 1 });
 
-    expect(orchestratorDeletes()).toHaveLength(1);
+    expect(bustedAirs()).toEqual(versionAirs);
   });
 
   it('on restore', async () => {
@@ -642,6 +654,6 @@ describe('replacing or restoring a file busts the version in the orchestrator', 
 
     await restoreReplacedFile({ id: 88 });
 
-    expect(orchestratorDeletes()).toHaveLength(1);
+    expect(bustedAirs()).toEqual(versionAirs);
   });
 });
