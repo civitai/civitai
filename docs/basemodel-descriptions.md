@@ -8,6 +8,7 @@
 | Key                         | Description                                                                                           |
 | --------------------------- | ----------------------------------------------------------------------------------------------------- |
 | ACE Audio                   | ACE Audio music generation model                                                                      |
+| ACE Music v1 Flash          | TimeDomain's open-weight model that generates songs with vocals from text, lyrics and style tags      |
 | Anima                       | Image generation model from CircleStone Labs                                                          |
 | AuraFlow                    | Open-source text-to-image model from Fal.ai with strong prompt adherence                              |
 | Boogu                       | Boogu's unified multimodal image generation and editing model                                         |

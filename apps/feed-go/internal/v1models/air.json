@@ -1,6 +1,7 @@
 {
   "ecosystems": {
     "ACE Audio": "ace",
+    "ACE Music v1 Flash": "acemusic",
     "Ace": "ace",
     "Anima": "anima",
     "Anima Turbo": "anima",
