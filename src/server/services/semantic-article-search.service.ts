@@ -46,6 +46,24 @@ export { MAX_HITS_PER_USER };
 
 type HydratedArticle = Awaited<ReturnType<typeof getArticles>>['items'][number];
 
+/** The feed's own rule for a card (`useApplyHiddenPreferences`): its cover's rating is in the view. */
+const coverInView = (article: HydratedArticle, level: number, viewer?: SessionUser) =>
+  !!article.coverImage &&
+  (Flags.intersects(article.coverImage.nsfwLevel, level) ||
+    // Not rated yet: listed for its author and moderators only.
+    (article.coverImage.nsfwLevel === 0 &&
+      !!viewer &&
+      (viewer.isModerator || viewer.id === article.user.id)));
+
+/** The author without a picture rated outside the view; viewers keep their own. */
+function withAuthorPictureInView(article: HydratedArticle, level: number, viewerId?: number) {
+  const { user } = article;
+  if (!user.profilePicture || user.id === viewerId) return article;
+  if (Flags.intersects(user.profilePicture.nsfwLevel, level)) return article;
+  // `image` too: avatars fall back to it, and it carries no rating.
+  return { ...article, user: { ...user, profilePicture: null, image: null } };
+}
+
 // Most followed creators sent to the index as a user filter; past it, hydration alone applies Followed.
 const MAX_INDEXED_FOLLOWS = 1000;
 // Most articles of the viewer's own list (bookmarks, hidden, a collection) sent to the index as an
@@ -280,11 +298,11 @@ export async function searchSemanticArticles({
     for (const id of visible) {
       const article = byId.get(id);
       // As the Meilisearch index: an article with no card image is not listed.
-      if (!article?.coverImage) continue;
+      if (!article || !coverInView(article, browsingLevel, user)) continue;
       const count = perUser.get(article.user.id) ?? 0;
       if (count >= MAX_HITS_PER_USER) continue;
       perUser.set(article.user.id, count + 1);
-      kept.push(article);
+      kept.push(withAuthorPictureInView(article, browsingLevel, user?.id));
     }
     hydrated += kept.length;
     return kept;

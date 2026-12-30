@@ -16,6 +16,9 @@ const h = vi.hoisted(() => ({
   // The feed filters each hydration was asked for.
   fetchArgs: [] as Record<string, unknown>[],
   follows: [] as number[],
+  // Ratings by article id; PG when not named.
+  coverLevels: {} as Record<number, number>,
+  pictureLevels: {} as Record<number, number>,
   stripBenignPhrases: vi.fn(async (text: string) => text),
   includesInappropriate:
     vi.fn<(input: { prompt?: string }, nsfw?: boolean) => 'minor' | 'poi' | false>(),
@@ -64,8 +67,13 @@ vi.mock('~/server/services/article.service', () => ({
     return {
       items: ids.map((id) => ({
         id,
-        user: { id: owner(id) },
-        coverImage: id === 13 ? undefined : { id: id * 10, tags: [] },
+        user: {
+          id: owner(id),
+          image: `image-${id}`,
+          profilePicture: { id: id * 100, nsfwLevel: h.pictureLevels[id] ?? 1 },
+        },
+        coverImage:
+          id === 13 ? undefined : { id: id * 10, tags: [], nsfwLevel: h.coverLevels[id] ?? 1 },
       })),
     };
   },
@@ -135,6 +143,8 @@ beforeEach(() => {
   h.fetched = [];
   h.fetchArgs = [];
   h.follows = [];
+  h.coverLevels = {};
+  h.pictureLevels = {};
   h.stripBenignPhrases.mockReset().mockImplementation(async (text: string) => text);
   h.includesInappropriate.mockReset().mockReturnValue(false);
   h.includesPoi.mockReset().mockReturnValue(false);
@@ -172,6 +182,48 @@ describe('semantic article search', () => {
     const { items } = await search([20, 13, 21, 10, 22, 23, 24]);
     expect(items.map((a) => a.id)).toEqual([20, 21, 10, 22]);
     expect(items.filter((a) => a.user.id === 7)).toHaveLength(MAX_HITS_PER_USER);
+  });
+
+  describe('ratings of what a card shows', () => {
+    it("drops an article whose cover is outside the viewer's levels, and keeps it inside them", async () => {
+      h.coverLevels = { 20: 2 };
+      expect((await search([20, 10])).items.map((a) => a.id)).toEqual([10]);
+      expect((await search([20, 10], 3)).items.map((a) => a.id)).toEqual([20, 10]);
+    });
+
+    it('does not count a dropped article toward its creator', async () => {
+      h.coverLevels = { 20: 2, 21: 2 };
+      const { items } = await search([20, 21, 22, 23, 24]);
+      expect(items.map((a) => a.id)).toEqual([22, 23, 24]);
+    });
+
+    it("withholds an author picture outside the viewer's levels, with its unrated fallback", async () => {
+      h.pictureLevels = { 20: 4 };
+      const { items } = await search([20, 10]);
+      expect(items.map((a) => a.user)).toEqual([
+        { id: 7, image: null, profilePicture: null },
+        { id: 10, image: 'image-10', profilePicture: { id: 1000, nsfwLevel: 1 } },
+      ]);
+      const wider = await search([20], 5);
+      expect(wider.items[0].user.profilePicture).toEqual({ id: 2000, nsfwLevel: 4 });
+    });
+
+    it('withholds an unrated author picture from everyone but its owner', async () => {
+      h.pictureLevels = { 10: 0 };
+      const pictureFor = async (id: number) =>
+        (await search([10], 1, { id } as SessionUser)).items[0].user.profilePicture;
+      expect(await pictureFor(99)).toBeNull();
+      expect(await pictureFor(10)).toEqual({ id: 1000, nsfwLevel: 0 });
+    });
+
+    it('lists an unrated article for its author and moderators only', async () => {
+      h.coverLevels = { 10: 0 };
+      const listedFor = async (user?: SessionUser) => (await search([10], 1, user)).items.length;
+      expect(await listedFor()).toBe(0);
+      expect(await listedFor({ id: 99 } as SessionUser)).toBe(0);
+      expect(await listedFor({ id: 10 } as SessionUser)).toBe(1);
+      expect(await listedFor(MOD)).toBe(1);
+    });
   });
 
   it('ranks the articles holding every query word first, those titled with them ahead', async () => {
@@ -657,8 +709,9 @@ describe.each([
   afterEach(() => vi.unstubAllGlobals());
 
   it(`hydrates covers as a moderator: ${asModerator}`, async () => {
-    const { semanticArticleSearchRouter } =
-      await import('~/server/routers/semantic-article-search.router');
+    const { semanticArticleSearchRouter } = await import(
+      '~/server/routers/semantic-article-search.router'
+    );
     const caller = semanticArticleSearchRouter.createCaller({
       acceptableOrigin: true,
       user: { id: 501, isModerator: true, muted: false, onboarding: 0x1f },
