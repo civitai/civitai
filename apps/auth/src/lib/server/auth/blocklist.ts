@@ -94,11 +94,11 @@ export function isBlockedSuffix(entries: string[], domain: string): boolean {
   });
 }
 
-/** 64 local + `@` + 255 domain: the most RFC 5321 allows its parts. */
+/** The sum of RFC 5321's per-part limits: 64 local + `@` + 255 domain. */
 const EMAIL_MAX_LENGTH = 320;
 
 /**
- * The address as it should be STORED and LOOKED UP. Empty when longer than an address can be.
+ * The address as it should be STORED and LOOKED UP. Empty above `EMAIL_MAX_LENGTH`.
  *
  * `userExistsByEmail` is both the returning-user exemption for the blocklist and the gate on the
  * `+`-alias block, and both key on the exact stored string. Without this a trailing dot is a free
