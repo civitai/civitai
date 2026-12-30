@@ -1,6 +1,5 @@
 import { useRouter } from 'next/router';
 import { useEffect, useState } from 'react';
-import { MembershipTypeSelector } from '~/components/Purchase/MembershipTypeSelector';
 import { RedMembershipUnavailable } from '~/components/Purchase/RedMembershipUnavailable';
 import { YellowMembershipUnavailable } from '~/components/Purchase/YellowMembershipUnavailable';
 import { GreenEnvironmentRedirect } from '~/components/Purchase/GreenEnvironmentRedirect';
@@ -52,9 +51,7 @@ export default function Pricing() {
   const paymentProvider = usePaymentProvider();
 
   const [interval, setInterval] = useState<'month' | 'year'>('month');
-  // On green site: default to green
-  // On yellow site: default to yellow (skip the selector entirely)
-  const [selectedBuzzType, setSelectedBuzzType] = useState<BuzzSpendType | undefined>(
+  const [selectedBuzzType, setSelectedBuzzType] = useState<BuzzSpendType>(
     features.isGreen ? 'green' : queryBuzzType ?? 'yellow'
   );
   const buzzConfig = useBuzzCurrencyConfig(selectedBuzzType);
@@ -81,21 +78,6 @@ export default function Pricing() {
     }
   }, [selectedBuzzType, features.isGreen, reason, serverDomains.green, syncAccount]);
 
-  // If no buzz type is selected and not on green environment, show selection screen
-  if (!features.isGreen && !selectedBuzzType) {
-    return (
-      <MembershipPageWrapper
-        title="Choose Your Membership Type"
-        introText="Before selecting a membership plan, please choose which type of Buzz you'd like to receive with your membership benefits."
-        reason={reason}
-        containerSize="md"
-        buzzType={selectedBuzzType}
-      >
-        <MembershipTypeSelector onSelect={setSelectedBuzzType} />
-      </MembershipPageWrapper>
-    );
-  }
-
   // If green membership is selected but we're not in green environment, redirect to green
   if (!features.isGreen && selectedBuzzType === 'green') {
     return (
@@ -104,7 +86,7 @@ export default function Pricing() {
           queryParams={{
             reason,
           }}
-          onGoBack={() => setSelectedBuzzType(undefined)}
+          onGoBack={() => setSelectedBuzzType('yellow')}
         />
       </MembershipPageWrapper>
     );
@@ -137,7 +119,7 @@ export default function Pricing() {
         >
           <RedMembershipUnavailable
             onSelectGreen={() => setSelectedBuzzType('green')}
-            onGoBack={() => setSelectedBuzzType(undefined)}
+            onGoBack={() => setSelectedBuzzType('yellow')}
           />
         </div>
       </MembershipPageWrapper>
@@ -202,7 +184,7 @@ export default function Pricing() {
         <MembershipPlans
           reason={reason}
           selectedBuzzType={selectedBuzzType}
-          onChangeBuzzType={() => setSelectedBuzzType(undefined)}
+          onChangeBuzzType={() => setSelectedBuzzType('yellow')}
           interval={interval}
           onIntervalChange={setInterval}
           subscription={subscription}
