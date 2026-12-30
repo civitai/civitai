@@ -26,8 +26,8 @@ import { describe, expect, it } from 'vitest';
  * WHAT IT CANNOT SEE: a 429 whose status or code arrives in a variable from outside these files
  * (a shared helper that throws its own bare TOO_MANY_REQUESTS, or a status forwarded from
  * upstream), meta on an error's `cause`, whether a `rateLimit` property holds a meta at all (it
- * reads the name, not the type), and whether a meta's id or retry time is right. The behavioural
- * suites pin the meta per surface.
+ * reads the name, not the type), a helper imported under another name, and whether a meta's id
+ * or retry time is right. The behavioural suites pin the meta per surface.
  */
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..');
@@ -65,15 +65,6 @@ export const SITE_SERVER_PATHS = ['src/server/', 'src/pages/api/'];
 
 /** The App Platform's helper module: it is where the meta and the 429 are put together. */
 const HELPER_MODULE = 'src/server/utils/app-rate-limit.ts';
-
-/** The site's helper modules, likewise. */
-const SITE_HELPER_MODULES = new Set([
-  'src/server/utils/rate-limit-bucket.ts',
-  'src/server/utils/rate-limit-error.ts',
-  'src/server/utils/endpoint-helpers.ts',
-  'src/server/utils/in-flight-limit.ts',
-  'src/server/utils/errorHandling.ts',
-]);
 
 /** A function that calls one of these builds the refusal's meta. */
 const META_BUILDERS = new Set([
@@ -224,6 +215,29 @@ const SITE_EXEMPT: Ledger = {
     reason:
       "Its meta rides on the error's `cause`, which this walk cannot see; it reaches clients.",
   },
+  'src/server/utils/errorHandling.ts :: throwRateLimitError :: TOO_MANY_REQUESTS': {
+    count: 1,
+    reason:
+      'The meta-less helper itself; each call of it is flagged and ledgered at its call site.',
+  },
+  'src/server/utils/in-flight-limit.ts :: withInFlightLimit :: TOO_MANY_REQUESTS': {
+    count: 1,
+    reason: 'The fallback for a caller with no `refusalMeta`, which is flagged at its call site.',
+  },
+  'src/server/utils/rate-limit-bucket.ts :: refuseWith :: TOO_MANY_REQUESTS': {
+    count: 1,
+    reason:
+      'Sent only when the binding rule has no retry time (a limit-0 gate); otherwise it sends the meta.',
+  },
+  'src/server/utils/rate-limit-bucket.ts :: claimRateLimitAttempt :: TOO_MANY_REQUESTS': {
+    count: 1,
+    reason:
+      '`refuseWith` always throws for a refused claim first; this line only satisfies the type checker.',
+  },
+  'src/server/utils/rate-limit-error.ts :: throwUpstreamRateLimited :: TOO_MANY_REQUESTS': {
+    count: 1,
+    reason: 'An upstream 429 that named no Retry-After: no retry time would be true.',
+  },
   'src/server/services/orchestrator/queue-limits.ts :: assertCanGenerate :: TOO_MANY_REQUESTS': {
     count: 1,
     reason: DEFERRED,
@@ -287,8 +301,7 @@ export function populationOf(rel: string): Population | null {
   if (rel.split('/').includes('__tests__')) return null;
   if (APP_PLATFORM_PATHS.some((p) => rel.startsWith(p)))
     return rel === HELPER_MODULE ? null : 'app';
-  if (SITE_SERVER_PATHS.some((p) => rel.startsWith(p)))
-    return SITE_HELPER_MODULES.has(rel) ? null : 'site';
+  if (SITE_SERVER_PATHS.some((p) => rel.startsWith(p))) return 'site';
   return null;
 }
 
@@ -551,16 +564,20 @@ describe('the App Platform population', () => {
 
 describe('the site population', () => {
   it('MAGNITUDE CONTROL — the walk reads the server files it claims to cover', () => {
-    expect(FILES.site.length).toBeGreaterThan(2500);
+    // 3,102 on 2026-12-30: the floor catches a lost subtree, not only a lost root.
+    expect(FILES.site.length).toBeGreaterThan(2800);
     for (const f of [
       'src/pages/api/search/token.ts',
       'src/pages/api/v1/image-upload/relay.ts',
       'src/server/services/image-search-upload.service.ts',
+      'src/server/services/orchestrator/workflows.ts',
       'src/server/routers/user.router.ts',
+      'src/server/trpc/caller-rate-limit.ts',
+      'src/server/utils/rate-limit-bucket.ts',
     ]) {
       expect(FILES.site, f).toContain(f);
     }
-    for (const f of [...SITE_HELPER_MODULES, HELPER_MODULE, ...FILES.app]) {
+    for (const f of [HELPER_MODULE, ...FILES.app]) {
       expect(FILES.site, f).not.toContain(f);
     }
   });

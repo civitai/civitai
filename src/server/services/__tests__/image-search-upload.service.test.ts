@@ -462,7 +462,7 @@ describe('preparing a search upload', () => {
     expect(refusal).toMatchObject({ code: 'TOO_MANY_REQUESTS' });
     const meta = parseRateLimitMeta(rateLimitMetaOf(refusal));
     expect(meta).toBeDefined();
-    expect(meta?.retryAfterSeconds).toBe(SEARCH_UPLOAD_SCAN_TIMEOUT_MS / 1000);
+    expect(meta?.retryAfterSeconds).toBe(Math.ceil(SEARCH_UPLOAD_SCAN_TIMEOUT_MS / 1000));
     expect(h.claim).not.toHaveBeenCalled();
   });
 
