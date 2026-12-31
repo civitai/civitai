@@ -280,6 +280,7 @@ import {
   type ShowcaseHat,
 } from '~/server/events/showcase-hat';
 import { asJsonbObject, asJsonbObjectSql } from '~/server/utils/jsonb-object';
+import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import { postHoldsHeldTextSql } from '~/server/services/post-text-hold';
 import { folderRowsWithoutNames } from '~/server/schema/profile-folders.schema';
 import { withVersionAirBust } from '~/server/services/orchestrator/version-air-bust';
@@ -1479,6 +1480,7 @@ export async function dropDeletedModelIdCaches(modelIds: number[]) {
   }
 }
 const DELETED_MODEL_CACHE_CHUNK = 500;
+const VOTE_ERASE_TIMEOUT_MS = 3_000;
 
 export const MEMORIALIZED_SCRUB_REFUSAL = 'account scrub refused: memorialized';
 
@@ -1670,6 +1672,19 @@ export const deleteUser = async ({
 
   await runStep('invalidate-session', () => invalidateSession(id, 'moderation'));
   await runStep('revoke-user-tokens', () => revokeUserTokens(user.id));
+  // Bounded as a whole (the call's own timeout leaves out minting its token): the subscription
+  // cancels below wait for it. What it misses, the hourly `erase-votes-of-deleted-accounts` job asks for.
+  await runStep('erase-feature-page-votes', async () => {
+    const { eraseFeaturePageVotes, isFeaturePagesSignerConfigured } = await import(
+      '~/server/services/feature-pages.service'
+    );
+    if (!isFeaturePagesSignerConfigured()) return;
+    await withTimeoutFallback(
+      eraseFeaturePageVotes(user.id, { timeoutMs: VOTE_ERASE_TIMEOUT_MS }),
+      VOTE_ERASE_TIMEOUT_MS,
+      null
+    );
+  });
   if (removeModels && actorId === user.id) {
     await runStep('log-self-deleted-weights-locked', async () => {
       const locked = await dbWrite.$queryRaw<{ modelId: number; versionId: number }[]>`

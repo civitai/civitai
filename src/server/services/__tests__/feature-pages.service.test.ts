@@ -312,3 +312,40 @@ describe('getFeaturePageProps', () => {
     expect(setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-store');
   });
 });
+
+describe('eraseFeaturePageVotes', () => {
+  it('sends the id and reads the counts', async () => {
+    signerReplies = [() => json(200, { ok: true, removed: 2, records: 3 })];
+    expect(await service.eraseFeaturePageVotes(4821)).toEqual({
+      outcome: 'done',
+      removed: 2,
+      records: 3,
+    });
+    const [[url, init]] = signerCalls();
+    expect(url).toBe(`${SIGNER}/internal/votes/erase`);
+    expect(JSON.parse(String(init.body))).toEqual({ uid: 4821 });
+  });
+
+  it.each([
+    ['owed', 503, { code: 'rewrite_owed' }],
+    ['unavailable', 503, { code: 'not_enrolled' }],
+    ['unavailable', 503, null],
+    ['unavailable', 502, { code: 'unavailable' }],
+    ['unavailable', 429, {}],
+    ['no-route', 404, { code: 'not_found' }],
+    ['refused', 400, { code: 'invalid' }],
+    ['refused', 500, {}],
+    ['refused', 200, { ok: true }],
+    ['refused', 200, null],
+  ])('answers %s for a %i with %o', async (outcome, status, body) => {
+    signerReplies = [() => json(status, body)];
+    expect(await service.eraseFeaturePageVotes(4821)).toEqual({ outcome });
+  });
+
+  it('answers unavailable for a refused token and for no answer, without throwing', async () => {
+    signerReplies = [() => json(401, {}), () => json(401, {})];
+    expect(await service.eraseFeaturePageVotes(4821)).toEqual({ outcome: 'unavailable' });
+    signerReplies = [];
+    expect(await service.eraseFeaturePageVotes(4821)).toEqual({ outcome: 'unavailable' });
+  });
+});

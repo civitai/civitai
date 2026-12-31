@@ -7,6 +7,7 @@ import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import type * as KyselyDb from '~/server/db/kyselyDb';
 import type * as SessionInvalidation from '~/server/auth/session-invalidation';
 import type * as HatSync from '~/server/events/points/sync';
+import type * as FeaturePagesService from '~/server/services/feature-pages.service';
 import type * as PaddleService from '~/server/services/paddle.service';
 import type * as StripeService from '~/server/services/stripe.service';
 import type * as UserRestrictionService from '~/server/services/user-restriction.service';
@@ -74,6 +75,13 @@ vi.mock('~/server/events/points/sync', async (importOriginal) => ({
   syncOwnerEventHats: hatSync.owner,
 }));
 
+const votes = vi.hoisted(() => ({ configured: true, erase: vi.fn() }));
+vi.mock('~/server/services/feature-pages.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof FeaturePagesService>()),
+  isFeaturePagesSignerConfigured: () => votes.configured,
+  eraseFeaturePageVotes: votes.erase,
+}));
+
 import * as UserService from '~/server/services/user.service';
 
 const USER_ID = 42;
@@ -89,6 +97,7 @@ const record = (step: string) => async () => void ran.push(step);
 
 const ALL_STEPS = [
   'session',
+  'votes',
   'runnerAuthorizations',
   'stripe',
   'follows',
@@ -130,6 +139,8 @@ beforeEach(async () => {
   dbMock.dbWrite.userEngagement.deleteMany.mockResolvedValue({ count: 0 });
   dbMock.dbWrite.userProfile.deleteMany.mockResolvedValue({ count: 0 });
   dbMock.dbWrite.userLink.deleteMany.mockResolvedValue({ count: 0 });
+  votes.configured = true;
+  votes.erase.mockImplementation(record('votes'));
   invalidateSession.mockImplementation(record('session'));
   cancelSubscription.mockImplementation(record('stripe'));
   cancelSubscriptionPlan.mockImplementation(record('paddle'));
@@ -179,6 +190,38 @@ describe('deleteUser — the post-commit tail is unskippable', () => {
     await expect(deleteUser()).resolves.toBeDefined();
 
     expect(ran).toEqual(ALL_STEPS);
+  });
+
+  it("asks the platform to erase the account's feature page votes", async () => {
+    await deleteUser();
+    expect(votes.erase).toHaveBeenCalledWith(USER_ID, { timeoutMs: 3000 });
+  });
+
+  it('a platform that never answers holds the subscription cancels for 3 seconds at most', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let timerSet = () => undefined as void;
+      const waiting = new Promise<void>((resolve) => (timerSet = resolve));
+      votes.erase.mockImplementation(() => {
+        ran.push('votes');
+        setImmediate(timerSet);
+        return new Promise(() => undefined);
+      });
+      const deletion = deleteUser();
+      await waiting;
+      expect(ran).not.toContain('stripe');
+      await vi.advanceTimersByTimeAsync(3000);
+      await expect(deletion).resolves.toBeDefined();
+      expect(ran).toEqual(ALL_STEPS);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('asks nothing where Feature Pages is not configured', async () => {
+    votes.configured = false;
+    await deleteUser();
+    expect(ran).toEqual(ALL_STEPS.filter((step) => step !== 'votes'));
   });
 
   // Delete is reversible (restoreUser); a restored account must not get them back.

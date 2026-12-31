@@ -22,9 +22,12 @@ import {
 } from '~/shared/constants/feature-pages.constants';
 import {
   PLATFORM_HANDLE_PATH,
+  PLATFORM_REWRITE_OWED,
   PLATFORM_ROUTE_MISSING,
+  PLATFORM_VOTES_ERASE_PATH,
   platformRefusalSchema,
   viewerHandleSchema,
+  votesErasedSchema,
 } from '~/server/services/feature-pages/platform-wire';
 
 // The data.civitai.com platform's internal write path (no ingress), and the audience of its tokens.
@@ -307,4 +310,40 @@ export async function castFeaturePageVote(userId: number, input: FeaturePageVote
 export async function getMyFeaturePageVotes(userId: number, input: FeaturePageMineInput) {
   const reply = await postToSigner(SIGNER_MINE_PATH, { uid: userId, requests: input.requests });
   return parseReply(mineReplySchema, reply, SIGNER_MINE_PATH);
+}
+
+export type FeaturePageVoteErasure =
+  | { outcome: 'done'; removed: number; records: number }
+  /** The votes are gone; the platform needs one more call, for any account, to finish. */
+  | { outcome: 'owed' }
+  /** The platform has no such route yet, or cannot work for anyone right now. */
+  | { outcome: 'no-route' | 'unavailable' }
+  /** Any other answer, which can be about this one account. */
+  | { outcome: 'refused' };
+
+/** Erases an account's votes on the platform. Never throws, and logs no user id. */
+export async function eraseFeaturePageVotes(
+  userId: number,
+  { timeoutMs }: { timeoutMs?: number } = {}
+): Promise<FeaturePageVoteErasure> {
+  let reply: SignerReply;
+  try {
+    reply = await callSigner(PLATFORM_VOTES_ERASE_PATH, {
+      method: 'POST',
+      body: { uid: userId },
+      timeoutMs,
+    });
+  } catch {
+    return { outcome: 'unavailable' };
+  }
+  const { status } = reply;
+  if (status === 200) {
+    const parsed = votesErasedSchema.safeParse(reply.body);
+    return parsed.success ? { outcome: 'done', ...parsed.data } : { outcome: 'refused' };
+  }
+  if (status === 503 && signerErrorCode(reply) === PLATFORM_REWRITE_OWED)
+    return { outcome: 'owed' };
+  if (isRouteMissing(reply)) return { outcome: 'no-route' };
+  if ([401, 429, 502, 503].includes(status)) return { outcome: 'unavailable' };
+  return { outcome: 'refused' };
 }
