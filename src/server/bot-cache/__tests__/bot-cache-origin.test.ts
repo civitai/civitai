@@ -6,6 +6,7 @@ import type * as ShellResponse from '~/server/shell/shell-response';
 import type * as Zlib from 'zlib';
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { instrumentationRegistry } from '@civitai/telemetry/client';
 
 /**
  * The proxy half of the bot HTML origin cache: a stored render is served only to a request
@@ -57,6 +58,7 @@ vi.mock('zlib', async (importOriginal) => {
 import { resetBotCacheFlagGateForTests } from '~/server/bot-cache/bot-cache';
 import type { BotCacheEntry } from '~/server/bot-cache/bot-cache-origin';
 import {
+  BOT_CACHE_ORIGIN_METRIC,
   botCacheKey,
   captureBotCacheRender,
   storeBotCacheRender,
@@ -72,6 +74,10 @@ const brotliCompress = vi.mocked(zlib.brotliCompress);
 const SECRET = 'bot-cache-origin-secret-5d1e';
 const IMAGE_ROUTE = '/images/[imageId]';
 const HTML = '<!DOCTYPE html><html><body><main>stored image 1 é</main></body></html>';
+const GPTBOT_UA =
+  'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)';
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0 Safari/537.36';
 const STORED_HEADERS = {
   'content-type': 'text/html; charset=utf-8',
   'cache-control': 'private, no-store',
@@ -98,6 +104,26 @@ function crawler(url = 'https://civitai.com/images/1', headers: Record<string, s
   });
 }
 
+/** A crawler that only names itself in its User-Agent: no edge header. */
+function selfDeclared(url = 'https://civitai.com/images/1', headers: Record<string, string> = {}) {
+  return new NextRequest(url, {
+    headers: { host: new URL(url).host, 'user-agent': GPTBOT_UA, 'cf-ipcountry': 'US', ...headers },
+  });
+}
+
+/** The counter's value for one label set (0 when the series does not exist). */
+async function originCount(labels: Record<string, string>) {
+  const metric = instrumentationRegistry.getSingleMetric(BOT_CACHE_ORIGIN_METRIC);
+  if (!metric) return 0;
+  const { values } = await metric.get();
+  const match = values.find(
+    (v) =>
+      Object.keys(labels).length === Object.keys(v.labels).length &&
+      Object.entries(labels).every(([k, value]) => v.labels[k] === value)
+  );
+  return match?.value ?? 0;
+}
+
 /** What the store path writes for `url` (host, path and query as the render would read them). */
 async function seed(url = 'https://civitai.com/images/1', pattern: string = IMAGE_ROUTE) {
   const { host, pathname, search } = new URL(url);
@@ -105,7 +131,8 @@ async function seed(url = 'https://civitai.com/images/1', pattern: string = IMAG
     keyFor(host, pathname, search),
     pattern as never,
     STORED_HEADERS,
-    Buffer.from(HTML)
+    Buffer.from(HTML),
+    'verified'
   );
   expect(store.size, 'the entry is in the store').toBeGreaterThan(0);
 }
@@ -158,6 +185,24 @@ describe('botCacheKey', () => {
       'botcache:v1:build-a:m:civitai.com:/models/1?'
     );
   });
+
+  it('keeps an Android tablet apart from a phone: the profile seeds its phone layout on "Mobi" alone', () => {
+    // Both are `isMobileUserAgent`; only the phone is `isPhoneUserAgent`. One entry for both would
+    // hand a phone crawler a tablet's profile render (or the reverse), whichever asked first.
+    const tablet =
+      'Mozilla/5.0 (Linux; Android 13; SM-X700) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0 Safari/537.36 (compatible; examplebot/1.0)';
+    const phone =
+      'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0 Mobile Safari/537.36 (compatible; examplebot/1.0)';
+    expect(botCacheKey('civitai.com', '/user/bob', '', tablet)).toBe(
+      'botcache:v1:build-a:t:civitai.com:/user/bob?'
+    );
+    expect(botCacheKey('civitai.com', '/user/bob', '', phone)).toBe(
+      'botcache:v1:build-a:m:civitai.com:/user/bob?'
+    );
+    expect(botCacheKey('civitai.com', '/user/bob', '', GPTBOT_UA)).toBe(
+      'botcache:v1:build-a:d:civitai.com:/user/bob?'
+    );
+  });
 });
 
 describe('botCacheCandidatePattern', () => {
@@ -201,6 +246,13 @@ describe('serving a stored render', () => {
     expect(response.headers.get('x-civ-bot-cache')).toBe('miss');
   });
 
+  it('a self-declared crawler (no edge header) is served the entry a verified one stored', async () => {
+    await seed();
+    const response = await serve(selfDeclared());
+    await expectServed(response);
+    expect(response.headers.get('set-cookie')).toBeNull();
+  });
+
   it('a different build id misses the entry an earlier build stored', async () => {
     await seed();
     h.buildId = 'build-b';
@@ -215,12 +267,32 @@ describe('never served to a request botCacheRefusal refuses, though its entry ex
     ['a cookie', 'https://civitai.com/images/1', { cookie: 'civitai-consent=accepted' }],
     ['an Authorization header', 'https://civitai.com/images/1', { authorization: 'Bearer key' }],
     ['a token param', 'https://civitai.com/images/1?token=abc', {}],
-    ['the wrong secret', 'https://civitai.com/images/1', { 'x-civ-cf-verified-bot': 'guess' }],
+    [
+      'the wrong secret, from a browser',
+      'https://civitai.com/images/1',
+      { 'x-civ-cf-verified-bot': 'guess', 'user-agent': BROWSER_UA },
+    ],
     ['the civitai.red host', 'https://civitai.red/images/1', {}],
     ['a blocked region', 'https://civitai.com/images/1', { 'cf-ipcountry': 'GB' }],
   ])('%s', async (_, url, headers) => {
     await seed(url);
     const response = await serve(crawler(url, headers));
+    expectRendered(response);
+    expect(response.headers.get('x-civ-bot-cache')).toBeNull();
+    expect(redisMock.redis.packed.get).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, string, Record<string, string>]>([
+    ['a cookie', 'https://civitai.com/images/1', { cookie: 'civitai-consent=accepted' }],
+    ['the civitai.red host', 'https://civitai.red/images/1', {}],
+    ['a blocked region', 'https://civitai.com/images/1', { 'cf-ipcountry': 'GB' }],
+  ])('a self-declared crawler with %s', async (_, url, headers) => {
+    await seed(url);
+    // INSTRUMENT CHECK: the same crawler without the one change is served on civitai.com.
+    await seed();
+    await expectServed(await serve(selfDeclared()));
+    redisMock.redis.packed.get.mockClear();
+    const response = await serve(selfDeclared(url, headers));
     expectRendered(response);
     expect(response.headers.get('x-civ-bot-cache')).toBeNull();
     expect(redisMock.redis.packed.get).not.toHaveBeenCalled();
@@ -289,24 +361,41 @@ describe('storing', () => {
     const html = Buffer.from(
       Array.from({ length: 300 * 1024 }, () => Math.floor(Math.random() * 256))
     );
-    await storeBotCacheRender(keyFor('civitai.com', '/images/1'), IMAGE_ROUTE as never, {}, html);
+    await storeBotCacheRender(
+      keyFor('civitai.com', '/images/1'),
+      IMAGE_ROUTE as never,
+      {},
+      html,
+      'verified'
+    );
     expect(store.size).toBe(0);
     // INSTRUMENT CHECK: a page under the cap is stored by the same call.
     await storeBotCacheRender(
       keyFor('civitai.com', '/images/1'),
       IMAGE_ROUTE as never,
       {},
-      Buffer.from(HTML)
+      Buffer.from(HTML),
+      'verified'
     );
     expect(store.size).toBe(1);
   });
 
-  it('stores for 300 s', async () => {
+  it('stores for 300 s by default', async () => {
     await seed();
     expect(redisMock.redis.packed.set).toHaveBeenCalledWith(
       'botcache:v1:build-a:d:civitai.com:/images/1?',
       expect.objectContaining({ pattern: IMAGE_ROUTE }),
       { EX: 300 }
+    );
+  });
+
+  it('stores for BOT_CACHE_ORIGIN_TTL_S when it is set', async () => {
+    setEnv({ BOT_CACHE_ORIGIN_TTL_S: 3600 });
+    await seed();
+    expect(redisMock.redis.packed.set).toHaveBeenCalledWith(
+      'botcache:v1:build-a:d:civitai.com:/images/1?',
+      expect.objectContaining({ pattern: IMAGE_ROUTE }),
+      { EX: 3600 }
     );
   });
 });
@@ -398,6 +487,40 @@ describe('the render after a failed lookup is not stored', () => {
     expect(brotliCompress).toHaveBeenCalledTimes(1);
     const control = keyFor('civitai.com', '/images/3');
     await vi.waitFor(() => expect([...store.keys()]).toContain(control));
+  });
+});
+
+describe('the origin-cache counter carries the crawler source', () => {
+  it('lookups: verified and self_declared hits and misses are counted apart', async () => {
+    const before = {
+      vHit: await originCount({ event: 'hit', phase: 'lookup', source: 'verified' }),
+      sHit: await originCount({ event: 'hit', phase: 'lookup', source: 'self_declared' }),
+      sMiss: await originCount({ event: 'miss', phase: 'lookup', source: 'self_declared' }),
+    };
+    await seed();
+    await expectServed(await serve(crawler()));
+    await expectServed(await serve(selfDeclared()));
+    await expectServed(await serve(selfDeclared()));
+    expectRendered(await serve(selfDeclared('https://civitai.com/images/404')));
+    expect(await originCount({ event: 'hit', phase: 'lookup', source: 'verified' })).toBe(
+      before.vHit + 1
+    );
+    expect(await originCount({ event: 'hit', phase: 'lookup', source: 'self_declared' })).toBe(
+      before.sHit + 2
+    );
+    expect(await originCount({ event: 'miss', phase: 'lookup', source: 'self_declared' })).toBe(
+      before.sMiss + 1
+    );
+  });
+
+  it('stores: the source of the render request', async () => {
+    const before = await originCount({ event: 'store', phase: 'store', source: 'self_declared' });
+    sendThroughCapture('/images/7', undefined, { 'user-agent': GPTBOT_UA });
+    await vi.waitFor(async () =>
+      expect(await originCount({ event: 'store', phase: 'store', source: 'self_declared' })).toBe(
+        before + 1
+      )
+    );
   });
 });
 

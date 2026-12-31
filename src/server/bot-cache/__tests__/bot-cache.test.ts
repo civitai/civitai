@@ -39,12 +39,18 @@ import {
   botCacheRefusal,
   botCacheResponseRefusal,
   botCacheSeed,
+  botCacheSource,
   resetBotCacheFlagGateForTests,
   resolveBotCacheRoute,
 } from '~/server/bot-cache/bot-cache';
 
 const SECRET = 'bot-cache-unit-secret-7f3a';
 const MODEL_ROUTE = '/models/[id]/[[...slug]]';
+/** A person's browser: no crawler word in it, so only the edge header can make it one. */
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0 Safari/537.36';
+const GPTBOT_UA =
+  'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)';
 
 type Req = { method: string; url: string; headers: Record<string, string> };
 
@@ -71,6 +77,14 @@ const without = (req: Req, header: string): Req => {
 
 const refusal = (req: Req, pathname = MODEL_ROUTE, degraded = false) =>
   botCacheRefusal(req as never, pathname, { degraded });
+
+/** An eligible request from a person's browser: only the edge header makes it a crawler. */
+const browser = (headers: Record<string, string> = {}) =>
+  eligible({}, { 'user-agent': BROWSER_UA, ...headers });
+
+/** A crawler that names itself in its User-Agent and carries no edge header. */
+const selfDeclared = (over: Partial<Req> = {}, headers: Record<string, string> = {}) =>
+  without(eligible(over, { 'user-agent': GPTBOT_UA, ...headers }), 'x-civ-cf-verified-bot');
 
 beforeEach(() => {
   resetEnv();
@@ -130,15 +144,18 @@ describe('botCacheRefusal', () => {
     ['cookie', eligible({}, { cookie: 'civitai-consent=accepted' })],
     ['region', eligible({}, { 'cf-ipcountry': 'GB' })],
     ['region', eligible({}, { 'x-isuk': '1' })],
-    ['no-bot-header', without(eligible(), 'x-civ-cf-verified-bot')],
-    ['no-bot-header', eligible({}, { 'x-civ-cf-verified-bot': '' })],
-    ['bot-header-mismatch', eligible({}, { 'x-civ-cf-verified-bot': 'guess' })],
-    ['bot-header-mismatch', eligible({}, { 'x-civ-cf-verified-bot': `${SECRET}x` })],
-    ['bot-header-mismatch', eligible({}, { 'x-civ-cf-verified-bot': '1' })],
+    // A person's browser: neither a verified nor a self-declared crawler.
+    ['no-bot-header', without(browser(), 'x-civ-cf-verified-bot')],
+    ['no-bot-header', browser({ 'x-civ-cf-verified-bot': '' })],
+    ['no-bot-header', without(eligible({}, { 'user-agent': '' }), 'x-civ-cf-verified-bot')],
+    ['no-bot-header', without(without(eligible(), 'user-agent'), 'x-civ-cf-verified-bot')],
+    ['bot-header-mismatch', browser({ 'x-civ-cf-verified-bot': 'guess' })],
+    ['bot-header-mismatch', browser({ 'x-civ-cf-verified-bot': `${SECRET}x` })],
+    ['bot-header-mismatch', browser({ 'x-civ-cf-verified-bot': '1' })],
     // The origin's own IP-verified header is not the edge's.
     [
       'no-bot-header',
-      without(eligible({}, { 'x-civitai-verified-bot': 'googlebot' }), 'x-civ-cf-verified-bot'),
+      without(browser({ 'x-civitai-verified-bot': 'googlebot' }), 'x-civ-cf-verified-bot'),
     ],
     ['degraded', eligible(), MODEL_ROUTE, true],
   ])('refuses with %s', (reason, req, pathname, degraded) => {
@@ -151,8 +168,8 @@ describe('botCacheRefusal', () => {
   it('refuses with no-secret when the secret is unset or empty, whatever the header says', () => {
     for (const secret of [undefined, '']) {
       setEnv({ CF_VERIFIED_BOT_HEADER_SECRET: secret });
-      expect(refusal(eligible()), String(secret)).toBe('no-secret');
-      expect(refusal(eligible({}, { 'x-civ-cf-verified-bot': '' })), String(secret)).toBe(
+      expect(refusal(browser()), String(secret)).toBe('no-secret');
+      expect(refusal(browser({ 'x-civ-cf-verified-bot': '' })), String(secret)).toBe(
         'no-bot-header'
       );
     }
@@ -172,6 +189,77 @@ describe('botCacheRefusal', () => {
     refusal(eligible({}, { cookie: 'a=1' }));
     refusal(eligible(), MODEL_ROUTE, true);
     expect(flipt.calls).toEqual([]);
+  });
+});
+
+describe('botCacheRefusal: a self-declared crawler (User-Agent only, no edge header)', () => {
+  it('qualifies, as a self_declared source', () => {
+    const req = selfDeclared();
+    expect(req.headers, 'precondition: no edge header').not.toHaveProperty('x-civ-cf-verified-bot');
+    expect(refusal(req)).toBeNull();
+    expect(resolveBotCacheRoute(req as never, MODEL_ROUTE, { degraded: false })).toBe('models');
+    expect(botCacheSource(req as never)).toBe('self_declared');
+  });
+
+  it.each([
+    [
+      'PerplexityBot',
+      'Mozilla/5.0 (compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)',
+    ],
+    [
+      'Amazonbot',
+      'Mozilla/5.0 (compatible; Amazonbot/0.1; +https://developer.amazon.com/support/amazonbot)',
+    ],
+    ['SemrushBot', 'Mozilla/5.0 (compatible; SemrushBot/7~bl; +http://www.semrush.com/bot.html)'],
+    ['AhrefsBot', 'Mozilla/5.0 (compatible; AhrefsBot/7.0; +http://ahrefs.com/robot/)'],
+    ['DotBot', 'Mozilla/5.0 (compatible; DotBot/1.2; +https://opensiteexplorer.org/dotbot)'],
+  ])('qualifies for %s', (_, ua) => {
+    expect(refusal(selfDeclared({}, { 'user-agent': ua }))).toBeNull();
+  });
+
+  it('a header that does not verify still leaves it a self-declared crawler', () => {
+    for (const presented of ['guess', `${SECRET}x`]) {
+      const req = eligible({}, { 'user-agent': GPTBOT_UA, 'x-civ-cf-verified-bot': presented });
+      expect(refusal(req), presented).toBeNull();
+      expect(botCacheSource(req as never), presented).toBe('self_declared');
+    }
+    setEnv({ CF_VERIFIED_BOT_HEADER_SECRET: undefined });
+    expect(refusal(selfDeclared())).toBeNull();
+  });
+
+  // Each case changes ONE fact of the self-declared request the first test allows, and that
+  // request is re-checked as allowed first, so the refusal cannot come from somewhere else.
+  it.each<[string, Req, string?, boolean?]>([
+    ['cookie', selfDeclared({}, { cookie: 'civitai-consent=accepted' })],
+    ['cookie', selfDeclared({}, { cookie: '__Secure-civ-token=a.b.c' })],
+    ['authorization', selfDeclared({}, { authorization: 'Bearer key' })],
+    ['query-token', selfDeclared({ url: '/models/4201?token=abc' })],
+    ['method', selfDeclared({ method: 'POST' })],
+    ['route', selfDeclared(), '/user/[username]/manage-categories'],
+    ['data-request', selfDeclared({}, { 'x-nextjs-data': '1' })],
+    ['host', selfDeclared({}, { host: 'civitai.red' })],
+    ['host', selfDeclared({}, { host: 'civitaired.com' })],
+    ['region', selfDeclared({}, { 'cf-ipcountry': 'GB' })],
+    ['region', selfDeclared({}, { 'x-isuk': '1' })],
+    ['degraded', selfDeclared(), MODEL_ROUTE, true],
+  ])('refuses with %s', (reason, req, pathname, degraded) => {
+    expect(refusal(selfDeclared()), 'precondition: the unchanged request qualifies').toBeNull();
+    expect(refusal(req, pathname ?? MODEL_ROUTE, degraded ?? false)).toBe(reason);
+  });
+
+  it('refuses with kill-switch while bot-html-edge-cache is off', () => {
+    expect(refusal(selfDeclared()), 'precondition: qualifies with the flag on').toBeNull();
+    flipt.on = new Set(['shell-master']);
+    resetBotCacheFlagGateForTests();
+    expect(refusal(selfDeclared())).toBe('kill-switch');
+  });
+});
+
+describe('botCacheSource', () => {
+  it('verified whenever the edge header verifies, whatever the User-Agent', () => {
+    expect(botCacheSource(eligible() as never)).toBe('verified');
+    expect(botCacheSource(eligible({}, { 'user-agent': GPTBOT_UA }) as never)).toBe('verified');
+    expect(botCacheSource(browser() as never)).toBe('verified');
   });
 });
 

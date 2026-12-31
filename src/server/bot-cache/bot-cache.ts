@@ -4,6 +4,7 @@ import { FLIPT_FEATURE_FLAGS } from '~/server/flipt/client';
 import { isNextDataRequest } from '~/server/prom/ssr-cpu.metrics';
 import { applyShellPrivateHeaders } from '~/server/shell/shell-response';
 import { createCachedFlagGate, readFliptSwitch } from '~/server/utils/otel-withspan-gate';
+import { isAutomatedUserAgent } from '~/server/utils/bot-detection/automated-agent';
 import { getRegion, isRegionBlocked, isRegionRestricted } from '~/server/utils/region-blocking';
 import { requestCarriesQueryToken } from '~/server/utils/request-query-token';
 import { isHostForColor } from '~/server/utils/server-domain';
@@ -16,14 +17,21 @@ import type { BotCacheRouteName, BotCacheRoutePattern } from '~/server/bot-cache
 import { BOT_CACHE_ROUTES } from '~/server/bot-cache/bot-cache-routes';
 
 /**
- * Bot HTML cache: whether a verified crawler's full page render may be stored by the origin cache
+ * Bot HTML cache: whether a crawler's full page render may be stored by the origin cache
  * (`~/server/bot-cache/bot-cache-origin`) and served to other crawlers. The render is the anonymous
  * one, made viewer-independent by `_app` (no region, a per-URL seed, no `verifiedBot`), so only
  * request facts that are part of the cache key, or that this predicate requires of every request
  * it serves, may decide it.
  *
- * The response carries no edge-cache directive: the edge cannot scope a cache to verified
- * crawlers, and a shared copy of this render served to people would skip their consent banner.
+ * A crawler is either one the edge verified (`CF_VERIFIED_BOT_HEADER`) or one that names itself
+ * in its User-Agent (`isAutomatedUserAgent`). The second is a spoofable, attribution-grade string
+ * test, which is acceptable here because nothing private is served: the render is the
+ * viewer-independent anonymous public page, so a forged crawler UA gains nothing it could not get
+ * by fetching the page signed out. Every other condition holds for both, and the render does not
+ * depend on which one asked.
+ *
+ * The response carries no edge-cache directive: the edge cannot scope a cache to crawlers, and a
+ * shared copy of this render served to people would skip their consent banner.
  *
  * Green (civitai.com) only: on a mature-capable host a verified bot's render carries content an
  * anonymous viewer does not get, so it cannot be shared.
@@ -34,6 +42,12 @@ export type { BotCacheRouteName, BotCacheRoutePattern } from '~/server/bot-cache
 
 /** Set by the edge on a verified crawler's request, to `CF_VERIFIED_BOT_HEADER_SECRET`. */
 export const CF_VERIFIED_BOT_HEADER = 'x-civ-cf-verified-bot';
+
+/**
+ * Which kind of crawler a request `botCacheRefusal` allowed is: `verified` by the edge header, or
+ * `self_declared` by its User-Agent alone. A metric label only; it never changes the render.
+ */
+export type BotCacheSource = 'verified' | 'self_declared';
 
 /** Why a request is not answered with a cacheable render. See `botCacheRefusal`. */
 export type BotCacheRefusal =
@@ -81,6 +95,31 @@ function headerValue(raw: string | string[] | undefined) {
   return Array.isArray(raw) ? raw[0] : raw;
 }
 
+/** The edge header's verdict: `verified`, or why it does not verify the request. */
+function edgeVerdict(
+  req: BotCacheRequest
+): 'verified' | 'no-bot-header' | 'no-secret' | 'bot-header-mismatch' {
+  const presented = headerValue(req.headers[CF_VERIFIED_BOT_HEADER]);
+  if (!presented) return 'no-bot-header';
+  const secret = env.CF_VERIFIED_BOT_HEADER_SECRET;
+  if (!secret) return 'no-secret';
+  if (!timingSafeEqualStrings(secret, presented)) return 'bot-header-mismatch';
+  return 'verified';
+}
+
+/**
+ * The crawler `req` is, or the edge header's refusal when it is neither: a header that does not
+ * verify still leaves a self-declared crawler one.
+ */
+function crawlerSource(
+  req: BotCacheRequest
+): BotCacheSource | Exclude<ReturnType<typeof edgeVerdict>, 'verified'> {
+  const verdict = edgeVerdict(req);
+  if (verdict === 'verified') return 'verified';
+  if (isAutomatedUserAgent(req.headers['user-agent'])) return 'self_declared';
+  return verdict;
+}
+
 /**
  * The first reason `req` must not get a cacheable render, or `null` when it may. `pathname`
  * is the page pattern Next rendered (`ctx.pathname`). `degraded`: the settings bootstrap failed, so
@@ -101,15 +140,20 @@ export function botCacheRefusal(
   const region = getRegion(req);
   if (isRegionBlocked(region) || isRegionRestricted(region)) return 'region';
 
-  const presented = headerValue(req.headers[CF_VERIFIED_BOT_HEADER]);
-  if (!presented) return 'no-bot-header';
-  const secret = env.CF_VERIFIED_BOT_HEADER_SECRET;
-  if (!secret) return 'no-secret';
-  if (!timingSafeEqualStrings(secret, presented)) return 'bot-header-mismatch';
+  const source = crawlerSource(req);
+  if (source !== 'verified' && source !== 'self_declared') return source;
 
   if (degraded) return 'degraded';
   if (!flagGate()) return 'kill-switch';
   return null;
+}
+
+/**
+ * Which crawler a request `botCacheRefusal` ALLOWED is, for a metric label. On any other request
+ * the answer means nothing: it reads `self_declared` whenever the edge header does not verify.
+ */
+export function botCacheSource(req: BotCacheRequest): BotCacheSource {
+  return crawlerSource(req) === 'verified' ? 'verified' : 'self_declared';
 }
 
 /** The bot-cache route `req` is rendered as, or `null` for an ordinary render. */

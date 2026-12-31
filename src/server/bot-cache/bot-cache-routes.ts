@@ -1,5 +1,5 @@
 /**
- * The pages a verified crawler's render may be cached for (`~/server/bot-cache/bot-cache`), keyed
+ * The pages a crawler's render may be cached for (`~/server/bot-cache/bot-cache`), keyed
  * by page pattern. A leaf with no imports: the proxy reads it on every request, before deciding to
  * load anything else.
  */

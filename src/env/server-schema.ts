@@ -12,6 +12,7 @@ import {
 import { isProd } from './other';
 import { isClusterLocalServiceUrl } from './cluster-local-url';
 import { isPlainHttpsUrl } from './plain-https-url';
+import { parseBotCacheOriginTtl } from './bot-cache-origin-ttl';
 
 // Strict integer env values: digits only, so '', ' 3', '2.5' and '-1' are rejected instead of being
 // coerced (z.coerce turns '' into 0). Mirrors packages/civitai-db/src/env.ts — both schemas are
@@ -535,6 +536,9 @@ export const serverSchema = z
     // The value the edge puts in `x-civ-cf-verified-bot` on a verified crawler's request. Unset or
     // empty: no request is treated as one (`~/server/bot-cache/bot-cache`).
     CF_VERIFIED_BOT_HEADER_SECRET: z.string().optional(),
+    // Seconds the bot HTML origin cache keeps a stored render: a whole number, clamped to
+    // [60, 21600]. Unset, empty or invalid gives 300, never a failed boot (bot-cache-origin-ttl.ts).
+    BOT_CACHE_ORIGIN_TTL_S: z.preprocess(parseBotCacheOriginTtl, z.number().int()),
     JOB_TOKEN: z.string(),
     WEBHOOK_URL: z.url().optional(),
     WEBHOOK_TOKEN: z.string(),

@@ -145,6 +145,7 @@ import { runMiddlewares } from '~/server/middleware/index';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import type { RoutePage, Variant } from './bot-cache-render.harness';
 import {
+  BROWSER_NO_COOKIE,
   CRAWLER_A,
   CRAWLER_B,
   CRAWLER_C,
@@ -152,10 +153,12 @@ import {
   expectNotCacheable,
   makeReq,
   makeRes,
+  nextDataOf,
   NOW,
   render as renderRoute,
   renderPage,
   SECRET,
+  SELF_DECLARED_CRAWLER,
 } from './bot-cache-render.harness';
 
 const IMAGE_PAGE: RoutePage = {
@@ -224,6 +227,22 @@ describe('flag on: a cacheable render is one object for every crawler', () => {
     expect(pageProps.flags).not.toHaveProperty('perRequestFlagLeak');
   });
 
+  it('byte-identical HTML for a self-declared crawler (no edge header), and no cookie', async () => {
+    const a = await render(CRAWLER_A);
+    const self = await render(SELF_DECLARED_CRAWLER);
+    expectCacheable(self.headers);
+    expect(self.html).toBe(a.html);
+  });
+
+  it('a self-declared crawler: no region, the per-URL seed, no verifiedBot, region-free flags', async () => {
+    const { pageProps } = await render(SELF_DECLARED_CRAWLER);
+    expect(pageProps).not.toHaveProperty('region');
+    expect(pageProps.verifiedBot).toBeNull();
+    expect(pageProps.seed).toBe((await render(CRAWLER_A)).pageProps.seed);
+    expect(pageProps.seed).not.toBe(NOW);
+    expect(pageProps.flags).not.toHaveProperty('perRequestFlagLeak');
+  });
+
   it('INSTRUMENT CHECK: another URL does change the bytes', async () => {
     const a = await render(CRAWLER_A);
     const other = await render({ url: '/images/987654321' });
@@ -268,11 +287,43 @@ describe('a render that must not be stored', () => {
     expectNotCacheable(a.headers);
   });
 
-  it('a request without the edge secret: not cacheable, and the ordinary render', async () => {
-    const a = await render({ headers: { 'x-civ-cf-verified-bot': 'guess' } });
+  it('a browser with a wrong edge secret: not cacheable, and the ordinary render', async () => {
+    // A crawler User-Agent would make it a self-declared crawler, which the header cannot undo.
+    const a = await render({
+      headers: { ...BROWSER_NO_COOKIE.headers, 'x-civ-cf-verified-bot': 'guess' },
+    });
     expectNotCacheable(a.headers);
     expect(a.pageProps.verifiedBot).toBeNull();
     expect(a.pageProps.region).toMatchObject({ countryCode: 'US' });
+  });
+
+  it('INVARIANT GUARD: a browser without a cookie or the edge header: not marked, and the ordinary render', async () => {
+    const req = makeReq('/images/1', BROWSER_NO_COOKIE);
+    expect(req.headers, 'precondition: no cookie, no edge header').not.toHaveProperty('cookie');
+    expect(req.headers).not.toHaveProperty('x-civ-cf-verified-bot');
+    const res = makeRes();
+    const html = await renderPage(IMAGE_PAGE, req, res);
+    expect((req as unknown as Record<string, unknown>)[BOT_CACHE_REQ_KEY]).toBeUndefined();
+    expectNotCacheable(res.getHeaders());
+    const { pageProps } = nextDataOf(html).props;
+    expect(pageProps.region).toMatchObject({ countryCode: 'US' });
+    expect(pageProps.seed).toBe(NOW);
+    expect(pageProps.flags).toHaveProperty('perRequestFlagLeak', true);
+  });
+
+  it('INSTRUMENT CHECK: the self-declared crawler request IS marked', async () => {
+    const req = makeReq('/images/1', SELF_DECLARED_CRAWLER);
+    await renderPage(IMAGE_PAGE, req, makeRes());
+    expect((req as unknown as Record<string, unknown>)[BOT_CACHE_REQ_KEY]).toBe('images');
+  });
+
+  it('a self-declared crawler on civitai.red: not cacheable', async () => {
+    expectCacheable((await render(SELF_DECLARED_CRAWLER)).headers);
+    const a = await render({
+      ...SELF_DECLARED_CRAWLER,
+      headers: { ...SELF_DECLARED_CRAWLER.headers, host: 'civitai.red' },
+    });
+    expectNotCacheable(a.headers);
   });
 
   it('civitai.red: not cacheable', async () => {
@@ -387,6 +438,33 @@ describe('origin cache: a stored render is served to the next crawler', () => {
     expect(second.headers.get('Cloudflare-CDN-Cache-Control')).toBeNull();
     expect(second.headers.get('Cache-Tag')).toBeNull();
     expectCacheable(res.getHeaders());
+  });
+
+  it('a render a verified crawler stored is served to a self-declared one, and the reverse', async () => {
+    expect((await proxy('/images/1')).headers.get('x-civ-bot-cache')).toBe('miss');
+    const verified = await renderAndSend('/images/1');
+    await vi.waitFor(() => expect(storedPaths()).toContain('/images/1?'));
+    const toSelf = await proxy('/images/1', SELF_DECLARED_CRAWLER);
+    expect(toSelf.headers.get('x-civ-bot-cache')).toBe('hit');
+    expect(await toSelf.text()).toBe(verified.html);
+
+    expect((await proxy('/images/5', SELF_DECLARED_CRAWLER)).headers.get('x-civ-bot-cache')).toBe(
+      'miss'
+    );
+    const self = await renderAndSend('/images/5', SELF_DECLARED_CRAWLER);
+    await vi.waitFor(() => expect(storedPaths()).toContain('/images/5?'));
+    const toVerified = await proxy('/images/5');
+    expect(toVerified.headers.get('x-civ-bot-cache')).toBe('hit');
+    expect(await toVerified.text()).toBe(self.html);
+  });
+
+  it('INVARIANT GUARD: a browser without a cookie is never served or stored', async () => {
+    await renderAndSend('/images/1');
+    await vi.waitFor(() => expect(storedPaths()).toContain('/images/1?'));
+    const response = await proxy('/images/1', BROWSER_NO_COOKIE);
+    expect(response.headers.get('x-civ-bot-cache')).toBeNull();
+    await renderAndSend('/images/6', BROWSER_NO_COOKIE);
+    expect(storedPaths()).not.toContain('/images/6?');
   });
 
   it.each<[string, () => void]>([

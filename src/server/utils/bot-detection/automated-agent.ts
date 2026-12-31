@@ -1,13 +1,16 @@
 /**
  * Is this User-Agent a crawler, link unfurler or other automated fetcher?
  *
- * Two uses, neither of them access control:
+ * Three uses, none of them access control:
  * - ATTRIBUTION: deciding whether a request should count as a person using something (an
  *   off-site app visit).
  * - The model page's bare-URL redirect (`rendersBareUrlInPlace` in
  *   `~/server/page-data/model-detail`): under `modelBareUrlInPlace` a match keeps the redirect to
  *   the slug URL, where a person gets the same page rendered in place. Both answers are the same
  *   public page with the same canonical, so spoofing the UA either way gains nothing.
+ * - The bot HTML cache (`botCacheRefusal` in `~/server/bot-cache/bot-cache`): a cookie-less match
+ *   may be answered with the cached anonymous render of a public page instead of a fresh one. That
+ *   render is viewer-independent, so spoofing the UA gains nothing a signed-out fetch does not.
  *
  * It is a UA string test: trivially spoofable in either direction, so it must never gate access
  * or anything a forger benefits from. `verifyBot` (beside this file) is
