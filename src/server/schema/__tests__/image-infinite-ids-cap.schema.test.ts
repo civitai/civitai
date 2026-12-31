@@ -13,3 +13,58 @@ describe('getInfiniteImagesSchema ids cap', () => {
     expect(getInfiniteImagesSchema.safeParse(withIds(201)).success).toBe(false);
   });
 });
+
+// Every id here binds to a Postgres int4 column. One past int4 used to pass the schema and fail in
+// Prisma ("Unable to fit integer value ... into an INT4"), so image.getInfinite answered 500, not 400.
+describe('getInfiniteImagesSchema int4 ids', () => {
+  const scalarIds = [
+    'collectionId',
+    'collectionTagId',
+    'modelId',
+    'modelVersionId',
+    'model3dId',
+    'postId',
+    'userId',
+    'hubId',
+    'imageId',
+    'reviewId',
+    'remixOfId',
+  ];
+  const arrayIds = [
+    'prioritizedUserIds',
+    'tags',
+    'techniques',
+    'tools',
+    'excludedTagIds',
+    'excludedUserIds',
+    'ids',
+    'postIds',
+  ];
+  const withValue = (field: string, value: number) =>
+    getInfiniteImagesSchema.safeParse({ [field]: arrayIds.includes(field) ? [value] : value });
+
+  describe.each([...scalarIds, ...arrayIds])('%s', (field) => {
+    it.each([
+      ['the int4 maximum', 2147483647],
+      ['the int4 minimum', -2147483648],
+      ['an ordinary id', 42],
+    ])('accepts %s', (_, value) => {
+      expect(withValue(field, value).success).toBe(true);
+    });
+
+    it.each([
+      ['one past the int4 maximum', 2147483648],
+      ['one past the int4 minimum', -2147483649],
+      ['a 64-bit-sized id', 954968417486564700],
+      ['a fraction', 1.5],
+    ])('refuses %s', (_, value) => {
+      const result = withValue(field, value);
+      expect(result.success).toBe(false);
+      // The refusal names this field, not some other input the parse tripped on.
+      const paths = result.error?.issues.map((issue) => issue.path) ?? [];
+      expect(paths.length).toBeGreaterThan(0);
+      for (const path of paths)
+        expect(path).toEqual(arrayIds.includes(field) ? [field, 0] : [field]);
+    });
+  });
+});
