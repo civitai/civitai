@@ -192,6 +192,9 @@ export function withSongCoversStub<T extends object>(trpc: T): T {
     toggleBookmarkedSong: { useMutation: useToggleSavedSongMutation },
     // The byline's `UserAvatar` reads a user by id only when it isn't handed one; songs carry theirs.
     getById: { useQuery: () => ({ data: undefined, isInitialLoading: false }) },
+    // The creator avatar's hover card (`UserHoverCard`) reads the creator when the pointer rests on
+    // it; without this a click that passes over the avatar throws and re-renders the feed.
+    getCreator: { useQuery: () => ({ data: undefined, isLoading: false }) },
   };
   // `trpc.useQueries` for chunked reads: each `t.image.getSongCovers(input)` is one read.
   const useQueries = (build: (t: unknown) => unknown[]) =>
