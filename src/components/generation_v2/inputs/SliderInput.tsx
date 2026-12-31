@@ -35,7 +35,7 @@ export interface SliderInputProps extends Omit<InputWrapperProps, 'children' | '
   disabled?: boolean;
   warning?: string;
   /** An advisory band painted on the track in place of the filled bar, so the thumb is a position, not an amount. */
-  recommended?: { min: number; max: number };
+  recommended?: { min: number; max: number; default?: number };
   /** In the mobile generator: − and + buttons either side of the track, for fine values. */
   steppers?: boolean;
 }
@@ -99,7 +99,7 @@ export function SliderInput({
   precision: initialPrecision,
   ariaLabel,
   numberProps,
-  presets,
+  presets: givenPresets,
   label,
   disabled,
   warning,
@@ -121,7 +121,8 @@ export function SliderInput({
   const shown = draft ?? current;
   const name = ariaLabel ?? accessibleNameOf(label);
   const format = (v: number) => (precision ? v.toFixed(precision) : String(v));
-  const hasPresets = !!presets?.length;
+  const presets = withRecommendedPreset(givenPresets, recommended?.default);
+  const hasPresets = presets.length > 0;
   // A band that is a single value (CFG 1 for some turbo LoRAs) reads as that value, not a range.
   const recommendation =
     recommended &&
@@ -328,6 +329,12 @@ export function SliderInput({
 // =============================================================================
 // Helpers
 // =============================================================================
+
+/** The recommended default leads the presets, and replaces one that has its value. */
+function withRecommendedPreset(presets: PresetOption[] = [], value?: number): PresetOption[] {
+  if (value === undefined) return presets;
+  return [{ label: 'Recommended', value }, ...presets.filter((p) => p.value !== value)];
+}
 
 const getComputedWidth = (elem: HTMLInputElement, min: number, max: number, precision?: number) => {
   const stringValue = [min, max]
