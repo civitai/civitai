@@ -27,6 +27,7 @@ const OTHER_SAME = [
   'Fibo 2.0 Turbo',
   'Krea 2',
   'Krea 2 Turbo',
+  'ACE Music v1 Flash',
 ];
 
 // Exact permalinks. The LTX list is derived from the catalogue's base models and matched
