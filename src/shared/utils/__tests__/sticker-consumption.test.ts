@@ -100,14 +100,15 @@ describe('netNewStickerPlacements', () => {
 // charges is exactly the shape that made stickers free on ~30 surfaces.
 describe('STICKER_SURFACES', () => {
   it('denies any surface not listed', () => {
-    expect(surfaceMayContainStickers('modelDescription')).toBe(false);
+    expect(surfaceMayContainStickers('modelVersionDescription')).toBe(false);
     expect(surfaceMayContainStickers('bounty')).toBe(false);
   });
 
-  it('allows the three that gate ownership', () => {
+  it('allows the ones that gate ownership', () => {
     expect(surfaceMayContainStickers('article')).toBe(true);
     expect(surfaceMayContainStickers('chat')).toBe(true);
     expect(surfaceMayContainStickers('comment')).toBe(true);
+    expect(surfaceMayContainStickers('modelDescription')).toBe(true);
   });
 
   it('pairs each surface with the form it actually renders', () => {
@@ -116,8 +117,9 @@ describe('STICKER_SURFACES', () => {
     expect(STICKER_SURFACES.article.form).toBe('span');
   });
 
-  it('keeps DMs and articles free and comments charged', () => {
+  it('keeps DMs, articles and model descriptions free and comments charged', () => {
     expect(STICKER_SURFACES.article.consumes).toBe(false);
+    expect(STICKER_SURFACES.modelDescription.consumes).toBe(false);
     expect(STICKER_SURFACES.chat.consumes).toBe(false);
     expect(STICKER_SURFACES.comment.consumes).toBe(true);
   });

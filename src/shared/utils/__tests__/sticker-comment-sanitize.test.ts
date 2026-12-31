@@ -44,9 +44,8 @@ describe('sticker markup through comment sanitization', () => {
 
 // Stickers are paid goods, and `span[data-type][data-id]` is in the DEFAULT
 // allowlist because mentions need it. Without an explicit opt-in, sticker markup
-// pasted into a model description, bounty, review or changelog would be stored
-// and rendered as the paid sticker for free. Denied by default; the surfaces
-// that charge opt in.
+// pasted into a bounty, review or changelog would be stored and rendered as the
+// paid sticker for free. Denied by default; surfaces that check ownership opt in.
 describe('sticker markup is denied unless a surface opts in', () => {
   const stickerSpan = '<p><span data-type="sticker" data-id="12"></span></p>';
 

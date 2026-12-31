@@ -13,10 +13,12 @@ export async function assertOwnsNewStickers({
   userId,
   content,
   previousContent,
+  kind,
 }: {
   userId: number;
   content: string;
   previousContent?: string | null;
+  kind: 'article' | 'model';
 }) {
   const stored = countStickerPlacements(previousContent ?? '', 'span');
   const added = [...countStickerPlacements(content, 'span').keys()].filter((id) => !stored.has(id));
@@ -40,7 +42,7 @@ export async function assertOwnsNewStickers({
   });
   throw throwBadRequestError(
     stickers.length
-      ? `The article's author doesn't own these stickers: ${stickers
+      ? `The ${kind}'s author doesn't own these stickers: ${stickers
           .map(({ name }) => name)
           .join(', ')}. Remove them to save.`
       : "One of the stickers you added doesn't exist. Remove it to save."
