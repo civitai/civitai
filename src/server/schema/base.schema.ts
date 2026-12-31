@@ -43,6 +43,16 @@ export const infiniteQuerySchema = z.object({
 export const INT4_MAX = 2147483647;
 
 /**
+ * An id bound for a Postgres `int4` column. Without the bound, an id past int4 passes the schema and
+ * fails when Prisma binds it, so the caller gets an INTERNAL_SERVER_ERROR instead of BAD_REQUEST.
+ */
+export const int4IdSchema = z
+  .number()
+  .int()
+  .gte(-INT4_MAX - 1)
+  .lte(INT4_MAX);
+
+/**
  * Floor for a keyset cursor's numeric value, in EVERY spelling — the number and
  * bigint members of `keysetCursorSchema` below, and the per-token range check in
  * `parseCursor` (`src/server/utils/pagination-helpers.ts`) that covers the

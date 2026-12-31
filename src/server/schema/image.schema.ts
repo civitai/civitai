@@ -7,6 +7,7 @@ import { constants } from '~/server/common/constants';
 import {
   baseQuerySchema,
   infiniteQuerySchema,
+  int4IdSchema,
   keysetCursorSchema,
   paginationSchema,
   periodModeSchema,
@@ -579,8 +580,8 @@ export const getInfiniteImagesSchema = baseQuerySchema
   .extend({
     // - from imagesQueryParamSchema
     baseModels: z.string().array().optional(),
-    collectionId: z.number().optional(),
-    collectionTagId: z.number().optional(),
+    collectionId: int4IdSchema.optional(),
+    collectionTagId: int4IdSchema.optional(),
     hideAutoResources: z.boolean().optional(),
     hideManualResources: z.boolean().optional(),
     followed: z.boolean().optional(),
@@ -588,34 +589,34 @@ export const getInfiniteImagesSchema = baseQuerySchema
     hidden: z.boolean().optional(),
     jumpTo: jumpToMonthSchema.optional(),
     limit: z.number().min(0).max(200).default(constants.galleryFilterDefaults.limit),
-    modelId: z.number().optional(),
+    modelId: int4IdSchema.optional(),
     // The viewer's level before a model gallery's cap narrows `browsingLevel`. A
     // sponsored post is served at this and the cap frozen when its host accepted.
     preCapBrowsingLevel: z.number().int().min(0).optional(),
-    modelVersionId: z.number().optional(),
+    modelVersionId: int4IdSchema.optional(),
     // Filter the gallery to posts linked to a single Model3D
     // (Post.model3dId). Resolved server-side into a postIds prefilter so the
     // existing image fetch path is reused unchanged.
-    model3dId: z.number().optional(),
+    model3dId: int4IdSchema.optional(),
     notPublished: z.coerce.boolean().optional(),
     period: z.enum(MetricTimeframe).default(constants.galleryFilterDefaults.period),
     periodMode: periodModeSchema,
-    postId: z.number().optional(),
-    prioritizedUserIds: z.array(z.number()).optional(),
+    postId: int4IdSchema.optional(),
+    prioritizedUserIds: z.array(int4IdSchema).optional(),
     reactions: z.array(z.enum(ReviewReactions)).optional(),
     // section: z.enum(imageSections),
     scheduled: z.coerce.boolean().optional(),
     sort: z.enum(ImageSort).default(constants.galleryFilterDefaults.sort),
-    tags: z.array(z.number()).optional(),
-    techniques: z.number().array().optional(),
-    tools: z.number().array().optional(),
+    tags: z.array(int4IdSchema).optional(),
+    techniques: int4IdSchema.array().optional(),
+    tools: int4IdSchema.array().optional(),
     types: z.array(z.enum(MediaType)).optional(),
-    userId: z.number().optional(),
+    userId: int4IdSchema.optional(),
     username: usernameSchema.optional(),
     // Serve a user-composed hub. The source ids are resolved server-side from
     // this id — the client never sends them. An arbitrary client-supplied OR
     // group would be an unbounded-cost query anyone could post.
-    hubId: z.number().optional(),
+    hubId: int4IdSchema.optional(),
     // Sources the VIEWER switched off for this session, on a hub they do not own.
     // Read only as a subtraction from what `hubId` resolves to, so a forged entry
     // narrows the forger's own feed and can widen nobody's.
@@ -633,22 +634,22 @@ export const getInfiniteImagesSchema = baseQuerySchema
 
     // - additional
     cursor: keysetCursorSchema.optional(),
-    excludedTagIds: z.array(z.number()).optional(),
-    excludedUserIds: z.array(z.number()).optional(),
+    excludedTagIds: z.array(int4IdSchema).optional(),
+    excludedUserIds: z.array(int4IdSchema).optional(),
     // excludedImageIds: z.array(z.number()).optional(),
     generation: z.enum(ImageGenerationProcess).array().optional(),
     // Raw SQL serves ids queries, so keep it bounded; sticker-book sends up to 200.
-    ids: z.array(z.number()).max(200).optional(),
-    imageId: z.number().optional(),
+    ids: z.array(int4IdSchema).max(200).optional(),
+    imageId: int4IdSchema.optional(),
     include: z.array(imageInclude).default((): ImageInclude[] => ['cosmetics']),
     includeBaseModel: z.boolean().optional(),
     pending: z.boolean().optional(),
     publishedOnly: z.boolean().optional(),
-    postIds: z.number().array().optional(),
-    reviewId: z.number().optional(),
+    postIds: int4IdSchema.array().optional(),
+    reviewId: int4IdSchema.optional(),
     skip: z.number().optional(),
     withTags: z.boolean().optional(),
-    remixOfId: z.number().optional(),
+    remixOfId: int4IdSchema.optional(),
     remixesOnly: z.boolean().optional(),
     nonRemixesOnly: z.boolean().optional(),
     disablePoi: z.boolean().optional(),
