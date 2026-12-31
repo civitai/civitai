@@ -38,6 +38,8 @@ export function QuantTracker() {
     <IconCheck size={12} stroke={3} />
   );
   const color = running.length ? 'violet' : failedNews ? 'red' : 'green';
+  const queuedCount = running.filter((q) => q.queued).length;
+  const processingCount = running.length - queuedCount;
   const readyCount = listed.filter((q) => q.state === 'ready').length;
 
   return (
@@ -64,7 +66,8 @@ export function QuantTracker() {
           </Text>
           <Text size="xs" c="dimmed">
             {[
-              running.length ? `${running.length} running` : null,
+              queuedCount ? `${queuedCount} queued` : null,
+              processingCount ? `${processingCount} running` : null,
               readyCount ? `${readyCount} ready` : null,
             ]
               .filter(Boolean)
