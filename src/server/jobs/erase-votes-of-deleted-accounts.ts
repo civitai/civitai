@@ -42,7 +42,6 @@ const RUN_BUDGET_MS = 4 * 60 * 1000;
 const PAGE = 200;
 /** More unfinished accounts than this are not about single accounts: no new ones are asked. */
 const MAX_RETRIES = 500;
-/** Accounts in a row the platform could not serve at all before the run gives up. */
 const MAX_UNAVAILABLE = 3;
 const OWED_ATTEMPTS = 3;
 const OWED_PAUSE_MS = 1000;
@@ -113,7 +112,6 @@ async function deletedAtNow(userId: number): Promise<string | null> {
   return row?.deletedAt ?? null;
 }
 
-/** Works from `state` until it has caught up or must stop, and returns the state to store. */
 async function runFrom(
   state: State,
   {
@@ -331,7 +329,6 @@ export const eraseVotesOfDeletedAccountsJob = createJob(
   }
 );
 
-/** Hourly: logs an error when no run of the job above has finished for 26 hours. */
 export async function checkVoteEraseHeartbeat(now = new Date()) {
   const [last, beat] = await getJobDate(VOTE_ERASE_HEARTBEAT_KEY);
   if (last.getTime() === 0) {

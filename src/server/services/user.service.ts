@@ -1672,8 +1672,8 @@ export const deleteUser = async ({
 
   await runStep('invalidate-session', () => invalidateSession(id, 'moderation'));
   await runStep('revoke-user-tokens', () => revokeUserTokens(user.id));
-  // Bounded as a whole (the call's own timeout leaves out minting its token): the subscription
-  // cancels below wait for it. What it misses, the hourly `erase-votes-of-deleted-accounts` job asks for.
+  // Bounded as a whole: the call's own timeout leaves out minting its token. What this misses, the
+  // `erase-votes-of-deleted-accounts` job asks for.
   await runStep('erase-feature-page-votes', async () => {
     const { eraseFeaturePageVotes, isFeaturePagesSignerConfigured } = await import(
       '~/server/services/feature-pages.service'
