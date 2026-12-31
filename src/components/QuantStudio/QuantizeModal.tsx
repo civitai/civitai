@@ -25,7 +25,6 @@ import {
 } from '~/components/QuantStudio/my-quants';
 import { hasUseLimits, quantLicense } from '~/components/QuantStudio/quant-license';
 import { QUANT_BUZZ_TYPES, quantFormatLabel } from '~/shared/constants/quant-studio.constants';
-import { useRedHref } from '~/hooks/useRedHref';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { Currency } from '~/shared/utils/prisma/enums';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
@@ -40,7 +39,6 @@ export default function QuantizeModal({
   const license = quantLicense(baseModel);
   const dialog = useDialogContext();
   const features = useFeatureFlags();
-  const redHref = useRedHref();
   const quotes = useQuantQuotes(versionId);
   const start = useStartQuants(versionId);
   const isSubmitHeld = useIsSubmitHeld();
@@ -167,18 +165,7 @@ export default function QuantizeModal({
         )}
         {features.isGreen && (
           <Text size="xs" mt="xs">
-            Copies are paid with Yellow or Blue Buzz. Green Buzz can&apos;t be used here. You can
-            buy Yellow Buzz on{' '}
-            <Anchor
-              href={redHref('/purchase/buzz')}
-              target="_blank"
-              rel="noreferrer nofollow"
-              td="underline"
-              inherit
-            >
-              civitai.red
-            </Anchor>
-            .
+            Copies are paid with Yellow or Blue Buzz. Green Buzz can&apos;t be used here.
           </Text>
         )}
         <BuzzTransactionButton

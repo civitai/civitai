@@ -102,6 +102,7 @@ describe('quantize window prices', () => {
   });
 });
 
+// Quants are paid in Yellow or Blue on every domain, never Green: #12396, #13125.
 describe('quantize window payment', () => {
   const PRICE = 35;
   const makeCopy = () => page.getByRole('button', { name: /Make a copy/ });
@@ -140,9 +141,6 @@ describe('quantize window payment', () => {
     openQuantizeWindow({ site: 'green', balance: { yellow: 0, blue: 0, green: 1000 } });
 
     await expect.element(greenNote()).toBeVisible();
-    await expect
-      .element(page.getByRole('link', { name: 'civitai.red' }))
-      .toHaveAttribute('href', expect.stringContaining('//civitai.red/purchase/buzz'));
 
     await expect.element(makeCopy()).toBeEnabled();
     await userEvent.click(makeCopy());
