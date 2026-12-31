@@ -10,6 +10,7 @@ import type * as CookiesNext from 'cookies-next';
 import type { AppContext } from 'next/app';
 import type client from 'prom-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ANON_SHELL_REACH_METRIC } from '~/server/prom/anon-shell-reach.metrics';
 import { PAGE_RENDER_METRIC } from '~/server/prom/route-traffic.metrics';
 import type * as FeatureFlagsService from '~/server/services/feature-flags.service';
 import { usePagesManifestFixture } from '~/server/utils/__tests__/pages-manifest.fixture';
@@ -84,9 +85,9 @@ const degraded = () =>
 
 beforeEach(() => {
   usePagesManifestFixture();
-  (
-    instrumentationRegistry.getSingleMetric(PAGE_RENDER_METRIC) as client.Counter | undefined
-  )?.reset();
+  for (const name of [PAGE_RENDER_METRIC, ANON_SHELL_REACH_METRIC]) {
+    (instrumentationRegistry.getSingleMetric(name) as client.Counter | undefined)?.reset();
+  }
   h.jar = {};
   h.bootstrap.mockReset();
   anonymous();
@@ -198,5 +199,41 @@ describe('page_render_total authed', () => {
     await runApp(req, '/404');
     await runDocument(req, '/404');
     expect((await rows())[0]?.labels.authed).toBe('false');
+  });
+});
+
+// Its decision is pinned as a function of the request in `anon-shell-reach-metric.test.ts`; this
+// pins that `_document` records it once per HTML document, beside page_render_total.
+describe('anon_shell_reach_total beside page_render_total', () => {
+  async function anonRows() {
+    const metric = instrumentationRegistry.getSingleMetric(ANON_SHELL_REACH_METRIC) as
+      | client.Counter<string>
+      | undefined;
+    return metric ? (await metric.get()).values : [];
+  }
+
+  it('a signed-out shell-route document counts once in each', async () => {
+    const req = { headers: { 'user-agent': 'Mozilla/5.0' }, url: '/models/1/slug' };
+    await runApp(req, '/models/[id]/[[...slug]]');
+    await runDocument(req, '/models/[id]/[[...slug]]');
+    expect(await anonRows()).toEqual([
+      {
+        value: 1,
+        labels: {
+          route: '/models/[id]/[[...slug]]',
+          returning: 'false',
+          automated: 'false',
+          cookie_shell: 'false',
+        },
+      },
+    ]);
+    expect((await rows()).map((r) => r.value)).toEqual([1]);
+  });
+
+  it('a /_next/data request that reaches _document counts zero', async () => {
+    const req = { headers: {}, url: '/_next/data/build/images/123.json' };
+    await runApp(req, '/images/[imageId]');
+    await runDocument(req, '/images/[imageId]');
+    expect(await anonRows()).toEqual([]);
   });
 });

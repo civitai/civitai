@@ -55,7 +55,7 @@ export function hubUrl(hub: { key: string; name: string }) {
  * the hubs the viewer actually owns — a stale key is a hub that was deleted, or one
  * someone else's cookie named.
  */
-export const LAST_HUB_COOKIE = 'hub-last-viewed';
+export { LAST_HUB_COOKIE } from '~/shared/utils/cookies';
 
 const sourceKindLabels: Record<string, string> = {
   User: 'Creator',

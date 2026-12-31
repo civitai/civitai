@@ -4,6 +4,7 @@ import type { DocumentContext } from 'next/document';
 import clsx from 'clsx';
 import { sampleImageRender } from '~/server/logging/image-render-sample';
 import { recordPageRender } from '~/server/prom/route-traffic.metrics';
+import { recordAnonShellReach } from '~/server/prom/anon-shell-reach.metrics';
 import { measureRenderCpu, ssrPrefetchCohort, ssrRequestKind } from '~/server/prom/ssr-cpu.metrics';
 import { shellPageDataPrefetchScript } from '~/components/Shell/shell-page-data';
 import { generatorQueueEarlyHeadScript } from '~/components/ImageGeneration/utils/generatorQueueEarly';
@@ -27,6 +28,7 @@ export default class _Document extends Document {
       ssrPrefetchCohort(ctx.req)
     );
     recordPageRender(ctx.pathname, ctx.req as never);
+    recordAnonShellReach(ctx.pathname, ctx.req as never);
     // Reached only once the page rendered, so a shell render that throws never carries these; and
     // only when the page's own getServerSideProps took the shell branch, not on `_app`'s mark alone.
     const marks = ctx.req as {
