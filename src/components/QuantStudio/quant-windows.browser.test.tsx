@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { Notifications, notifications } from '@mantine/notifications';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
@@ -9,7 +10,7 @@ import { dialogStore } from '~/components/Dialog/dialogStore';
 import { openDialog } from '~/components/Dialog/openDialog';
 import type { MyQuant } from '~/components/QuantStudio/my-quants';
 import { DownloadQuantButton, MyQuantRow } from '~/components/QuantStudio/MyQuantRow';
-import { QuantTracker } from '~/components/QuantStudio/QuantTracker';
+import { QuantFinishedToasts, QuantTracker } from '~/components/QuantStudio/QuantTracker';
 import { SignalProvider } from '~/components/Signals/SignalsProvider';
 import { AppProvider } from '~/providers/AppProvider';
 import type { UserContentSettings } from '~/server/schema/user.schema';
@@ -238,4 +239,45 @@ test('a copy that never started says so, and one that broke does not', async () 
   await expect.element(page.getByText("Didn't start in time", { exact: true })).toBeVisible();
   await expect.element(page.getByText("Didn't start in time · ⚡ 7 refunded")).toBeVisible();
   await expect.element(page.getByText("Couldn't be made")).toBeVisible();
+});
+
+function RefetchButton() {
+  const queryClient = useQueryClient();
+  return <button onClick={() => queryClient.invalidateQueries()}>Refetch</button>;
+}
+
+test('the pop-up says a copy did not start in time, not that it could not be made', async () => {
+  const quant = {
+    workflowId: 'wf-1',
+    createdAt: new Date().toISOString(),
+    state: 'running',
+    format: 'fp8',
+    queued: true,
+    progress: null,
+    modelVersionId: 7,
+    modelId: 1,
+    modelName: 'Some model',
+    versionName: 'v1',
+    charged: 7,
+    refunded: null,
+  };
+  let answer: object = quant;
+  studioAnswers(() => json(200, [answer]));
+  renderWithProviders(
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <Notifications />
+      <QuantTracker />
+      <QuantFinishedToasts />
+      <RefetchButton />
+    </ScriptedTrpcNetwork>,
+    { user: { id: 1 }, flags: { quantStudio: true } }
+  );
+  await expect.element(page.getByRole('button', { name: 'Quants' })).toBeVisible();
+
+  answer = { ...quant, state: 'failed', queued: false, timedOut: true };
+  await userEvent.click(page.getByRole('button', { name: 'Refetch' }));
+
+  await expect
+    .element(page.getByText("Your fp8 quant of Some model didn't start in time"))
+    .toBeVisible();
 });
