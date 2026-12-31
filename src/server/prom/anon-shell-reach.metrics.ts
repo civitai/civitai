@@ -91,8 +91,14 @@ type RenderRequest = {
   headers: Record<string, string | string[] | undefined>;
 };
 
-/** The labels a render counts under, or `null` when it does not count. */
-function anonShellReachLabels(pathname: string, req: RenderRequest): Record<Labels, string> | null {
+/**
+ * The labels a render counts under, or `null` when it does not count. Exported so its tests can
+ * read it as a function of the request, with no module mocked.
+ */
+export function anonShellReachLabels(
+  pathname: string,
+  req: RenderRequest
+): Record<Labels, string> | null {
   if (!(pathname in SHELL_ROUTES)) return null;
   const route = SHELL_ROUTES[pathname as ShellRoutePattern];
   if (route.pagePath && !route.pagePath.test(requestPath(req.url))) return null;
