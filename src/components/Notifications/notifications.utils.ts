@@ -56,11 +56,8 @@ export const useQueryNotifications = (
  * announcements" off, and none until that setting is known, so they never flash up for that user.
  * The homepage itself reads `useGetAnnouncements` and ignores the setting.
  *
- * The setting comes from, in order: the viewer's notification-settings list when it is in the
- * cache (the account page loads it, and its toggle writes to it, so a change made this session
- * wins); the page load's bootstrap bit (`siteAnnouncementsOff`, from a full render or a shell's
- * page data); and only when neither is there, a fetch of that list. The bootstrap bit is what
- * keeps the bell from fetching the whole list on every page load.
+ * A notification-settings list in the cache (loaded or toggled this session) wins over the
+ * page-load bit (`siteAnnouncementsOff`); the list is fetched only when neither is there.
  */
 export function useNotificationAreaAnnouncements({ onlyUnread }: { onlyUnread?: boolean } = {}) {
   const currentUser = useCurrentUser();

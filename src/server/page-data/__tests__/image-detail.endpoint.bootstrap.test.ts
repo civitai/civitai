@@ -222,12 +222,7 @@ describe('the page-data endpoint’s settings bootstrap request', () => {
   });
 });
 
-/**
- * `siteAnnouncementsOff`: the header bell's "Site announcements" switch, read by the bootstrap so
- * the bell does not fetch the viewer's whole notification-settings list on every page load. One
- * point read on the `(userId, type)` unique key, only for a signed-in viewer with an announcement
- * to hide; it reaches the shell through the page data, and a full render through `_app`.
- */
+/** `siteAnnouncementsOff`: the header bell's "Site announcements" switch, read by the bootstrap. */
 describe('the site-announcements switch in the bootstrap', () => {
   const findUnique = () => dbMock.dbRead.userNotificationSettings.findUnique;
   const ownerSeeds = (session: unknown = { user: USERS.owner }) =>

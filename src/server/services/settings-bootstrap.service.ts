@@ -116,8 +116,7 @@ export async function resolveSettingsBootstrap({ req, res }: AuthArgs) {
 
 /**
  * Whether the viewer switched "Site announcements" off: the one notification setting the header
- * bell reads on every page. A point read on the `(userId, type)` unique key; the bell otherwise
- * fetched the viewer's whole settings list on every page load to answer this.
+ * bell reads on every page.
  */
 async function isSiteAnnouncementsOff(userId: number) {
   const row = await dbRead.userNotificationSettings.findUnique({

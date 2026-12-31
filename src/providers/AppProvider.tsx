@@ -32,9 +32,7 @@ type AppProviderProps = {
   // client paint compute `dismissed` from the SAME value — the hydration-match
   // guarantee behind the SSR-exact feed-CLS fix. Absent → treated as empty.
   announcementsDismissed?: DismissedByType;
-  // Whether the signed-in viewer switched "Site announcements" off, read by the bootstrap only when
-  // there is an announcement to hide. The bell reads it instead of fetching the viewer's whole
-  // notification-settings list on every page (`useNotificationAreaAnnouncements`). Absent: unknown.
+  // Whether the signed-in viewer switched "Site announcements" off. Absent: unknown, not false.
   siteAnnouncementsOff?: boolean;
   // SSR-computed `event.getNavBanners` (anon + authed) and the dismissed-strip cookie, so the nav
   // announcement slot is in the server HTML and never shifts the page when it arrives.

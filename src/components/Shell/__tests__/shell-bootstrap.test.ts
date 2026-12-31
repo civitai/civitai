@@ -800,9 +800,8 @@ describe('a shell boot adopts the page data into the state a full render would h
  * What every page's layout reads, and a full render seeds from the settings bootstrap or the
  * page's `trpcState`. On a shell boot the same values arrive in the page data, which is shared by
  * every shell route (`shellPageDataBody`), so this holds for the image and model shells alike.
- * `user.getNotificationSettings` is here because the bell used to fetch the whole list on every
- * page with an active announcement, only to learn whether site announcements are switched off;
- * the bootstrap now carries that one bit (`siteAnnouncementsOff`).
+ * `user.getNotificationSettings` is here: the bootstrap carries the one bit the bell needs from it
+ * (`siteAnnouncementsOff`).
  */
 const APP_SHELL_PROCEDURES = [
   'siteAlerts.getActive',
