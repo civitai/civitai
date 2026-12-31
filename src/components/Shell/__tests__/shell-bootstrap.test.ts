@@ -315,15 +315,15 @@ function ImageConsumer() {
   return null;
 }
 
+/** `useQueryHiddenPreferences().isLoading` at every commit of the app-shell consumers. */
+const hiddenLoadingCommits: boolean[] = [];
+
 /**
  * The app-shell queries a page's layout and `_app` read on EVERY page, from the first render — the
  * header's site-alert and nav-banner strips (`NavAnnouncementSlot`), the hidden preferences
  * (`HiddenPreferencesProvider`), the announcements and the bell's count. Mounted, like `AppLayout`
  * mounts them, whether or not the shell is ready.
  */
-/** `useQueryHiddenPreferences().isLoading` at every commit of the app-shell consumers. */
-const hiddenLoadingCommits: boolean[] = [];
-
 function AppShellConsumers() {
   useSiteAlerts();
   useEventPromos();
