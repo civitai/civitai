@@ -158,7 +158,14 @@ export function useShellBootstrap(active: boolean, page: ShellPageInputs): Shell
   const appShell = useMemo(
     () =>
       data && ready
-        ? { region: data.region, tosMeta: data.tosMeta, siteAlerts: data.siteAlerts }
+        ? {
+            region: data.region,
+            tosMeta: data.tosMeta,
+            siteAlerts: data.siteAlerts,
+            // Keyed by the domain colour only the consumer resolves, so it goes in as that
+            // query's `initialData`, as a full render's seed does.
+            announcements: data.announcements,
+          }
         : null,
     [data, ready]
   );

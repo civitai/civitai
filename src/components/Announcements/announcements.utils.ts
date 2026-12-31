@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo } from 'react';
 import { useDomainColor } from '~/hooks/useDomainColor';
 import { useIsClient } from '~/providers/IsClientProvider';
 import { useAppContext } from '~/providers/AppProvider';
+import { useShellSeedsPending } from '~/components/Shell/shell-bootstrap-context';
 import type { AnnouncementType } from '~/server/schema/announcement.schema';
 import { trpc } from '~/utils/trpc';
 import {
@@ -74,7 +75,7 @@ export function useGetAnnouncements(type: AnnouncementType = 'site') {
   const dismissedSeed = announcementsDismissed?.[type] ?? EMPTY_DISMISSED;
   const { data, ...rest } = trpc.announcement.getAnnouncements.useQuery(
     { domain: domainColor },
-    { initialData, staleTime: ANNOUNCEMENTS_STALE_TIME }
+    { initialData, staleTime: ANNOUNCEMENTS_STALE_TIME, enabled: !useShellSeedsPending() }
   );
   // The query returns every announcement for the domain (all types); narrow to the
   // requested type client-side. `?? 'site'` keeps untyped/legacy announcements in

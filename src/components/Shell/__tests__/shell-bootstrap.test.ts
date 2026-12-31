@@ -107,6 +107,18 @@ const { ShellBootstrapProvider, useShellBootstrap, useShellReady } = await impor
 );
 const { shellFallbackUrl, shellNavigation } = await import('~/components/Shell/shell-page-data');
 const { parseCookies } = await import('~/shared/utils/cookies');
+const { BrowsingSettingsAddonsProvider } = await import(
+  '~/providers/BrowsingSettingsAddonsProvider'
+);
+const { useSiteAlerts } = await import('~/components/SiteAlerts/SiteAlertStrips');
+const { useEventPromos } = await import('~/components/Events/useEventPromos');
+const { useQueryHiddenPreferences } = await import(
+  '~/hooks/hidden-preferences/useHiddenPreferences'
+);
+const { useGetAnnouncements } = await import('~/components/Announcements/announcements.utils');
+const { useQueryNotificationsCount } = await import(
+  '~/components/Notifications/notifications.utils'
+);
 const { clientTransformer } = await import('~/shared/utils/trpc-union-transformer');
 
 // ── Fixtures ────────────────────────────────────────────────────────────────────────────────────
@@ -163,15 +175,36 @@ const SITE_ALERTS = {
     },
   ],
 };
+// As the page data carries it: JSON, so the dates are strings.
+const ANNOUNCEMENTS = [
+  {
+    id: 41,
+    title: 'Fixture announcement',
+    content: 'Fixture content',
+    emoji: null,
+    color: 'blue',
+    metadata: {},
+    createdAt: '2026-10-20T00:00:00.000Z',
+    startsAt: '2026-10-20T00:00:00.000Z',
+    endsAt: null,
+  },
+];
+const BROWSING_SETTINGS_ADDONS = [
+  { type: 'all', nsfwLevels: [], excludedTags: [], generationDefaultValues: {} },
+];
+const HIDDEN_PREFERENCES = { hiddenTags: [], hiddenUsers: [], hiddenModels: [], hiddenImages: [] };
 const IMAGE = { id: 101, nsfwLevel: 4, userId: 7, createdAt: new Date('2025-05-06T07:08:09.000Z') };
 
 const imageKey = getQueryKey(trpc.image.get, { id: 101 }, 'query');
 const liveNowKey = getQueryKey(trpc.system.getLiveNow, undefined, 'query');
+const hiddenKey = getQueryKey(trpc.hiddenPreferences.getHidden, undefined, 'query');
 
 /** `trpcState` as `createServerSideProps` dehydrates it: the server transformer's serialize. */
 function trpcStateFor(image: typeof IMAGE) {
   const qc = new QueryClient();
   qc.setQueryData(imageKey, image);
+  // Both page resolvers prefetch the viewer's hidden preferences (a NotFound for a blocked creator).
+  qc.setQueryData(hiddenKey, HIDDEN_PREFERENCES);
   return JSON.parse(JSON.stringify(clientTransformer.output.serialize(dehydrate(qc))));
 }
 
@@ -182,6 +215,8 @@ function payload(over: Record<string, unknown> = {}) {
     settings: SETTINGS,
     tosMeta: TOS_META,
     siteAlerts: SITE_ALERTS,
+    announcements: ANNOUNCEMENTS,
+    browsingSettingsAddons: BROWSING_SETTINGS_ADDONS,
     following: FOLLOWING,
     liveNow: true,
     navBanners: NAV_BANNERS,
@@ -209,6 +244,8 @@ function shellPageProps(over: Record<string, unknown> = {}) {
     cookies: parseCookies({}),
     hasAuthCookie: true,
     flags: { shellImages: true },
+    // Viewer-independent, so the shell render itself carries it (`_app`'s shell seeds).
+    browsingSettingsAddons: BROWSING_SETTINGS_ADDONS,
     liveNow: true,
     verifiedBot: null,
     ...over,
@@ -230,6 +267,8 @@ function fullRenderPageProps(data: ReturnType<typeof payload>) {
     eventSeeds: data.eventSeeds,
     tosMeta: data.tosMeta,
     siteAlerts: data.siteAlerts,
+    announcements: data.announcements,
+    browsingSettingsAddons: data.browsingSettingsAddons,
     liveNow: data.liveNow,
     region: data.region,
     verifiedBot: null,
@@ -276,14 +315,37 @@ function ImageConsumer() {
   return null;
 }
 
+/** `useQueryHiddenPreferences().isLoading` at every commit of the app-shell consumers. */
+const hiddenLoadingCommits: boolean[] = [];
+
+/**
+ * The app-shell queries a page's layout and `_app` read on EVERY page, from the first render — the
+ * header's site-alert and nav-banner strips (`NavAnnouncementSlot`), the hidden preferences
+ * (`HiddenPreferencesProvider`), the announcements and the bell's count. Mounted, like `AppLayout`
+ * mounts them, whether or not the shell is ready.
+ */
+function AppShellConsumers() {
+  useSiteAlerts();
+  useEventPromos();
+  const { isLoading: hiddenLoading } = useQueryHiddenPreferences();
+  useEffect(() => {
+    hiddenLoadingCommits.push(hiddenLoading);
+  });
+  useGetAnnouncements();
+  useQueryNotificationsCount();
+  return null;
+}
+
 function Probe({
   adsGated,
   consentCookie,
   withAds,
+  withAppShell,
 }: {
   adsGated: boolean;
   consentCookie: unknown;
   withAds: boolean;
+  withAppShell: boolean;
 }) {
   const session = useSession();
   const flags = useFeatureFlags();
@@ -312,13 +374,27 @@ function Probe({
     commits.push(view);
   });
   // A shell page renders its content only once the shell is ready.
-  return h('div', null, shellReady ? h(ImageConsumer) : null, withAds ? h(AdsReader) : null);
+  return h(
+    'div',
+    null,
+    shellReady ? h(ImageConsumer) : null,
+    withAds ? h(AdsReader) : null,
+    withAppShell ? h(AppShellConsumers) : null
+  );
 }
 
 type PageProps = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 /** `_app`'s shell wiring, reduced to the providers it touches. */
-function ShellApp({ pageProps, withAds = false }: { pageProps: PageProps; withAds?: boolean }) {
+function ShellApp({
+  pageProps,
+  withAds = false,
+  withAppShell = false,
+}: {
+  pageProps: PageProps;
+  withAds?: boolean;
+  withAppShell?: boolean;
+}) {
   const {
     session,
     cookies: pageCookies,
@@ -332,6 +408,8 @@ function ShellApp({ pageProps, withAds = false }: { pageProps: PageProps; withAd
     eventSeeds,
     tosMeta,
     siteAlerts,
+    announcements,
+    browsingSettingsAddons,
     region,
     verifiedBot = null,
     hasAuthCookie: pageHasAuthCookie,
@@ -355,7 +433,11 @@ function ShellApp({ pageProps, withAds = false }: { pageProps: PageProps; withAd
     adsGated: pageAdsGated,
   });
 
-  const probe = h(Probe, { adsGated, consentCookie: cookies.consent, withAds });
+  const probed = h(Probe, { adsGated, consentCookie: cookies.consent, withAds, withAppShell });
+  // As `_app` wraps the page: the provider seeded from the page's `browsingSettingsAddons`.
+  const probe = withAppShell
+    ? h(BrowsingSettingsAddonsProvider, { initialData: browsingSettingsAddons } as never, probed)
+    : probed;
   const app = h(
     AppProvider,
     {
@@ -369,6 +451,7 @@ function ShellApp({ pageProps, withAds = false }: { pageProps: PageProps; withAd
       eventSeeds,
       tosMeta,
       siteAlerts,
+      announcements,
       region,
       domain: 'blue',
       host: 'civitai.com',
@@ -414,6 +497,7 @@ function ShellApp({ pageProps, withAds = false }: { pageProps: PageProps; withAd
 const Wrapped = trpc.withTRPC(ShellApp as never) as unknown as ComponentType<{
   pageProps: PageProps;
   withAds?: boolean;
+  withAppShell?: boolean;
 }>;
 
 // ── Transport ───────────────────────────────────────────────────────────────────────────────────
@@ -441,6 +525,11 @@ function stubFetch() {
 }
 
 const trpcRequests = () => requests.filter((r) => r.startsWith('/api/trpc'));
+/** The procedures the run's tRPC requests asked for, batched ones split, sorted. */
+const trpcProcedures = () =>
+  trpcRequests()
+    .flatMap((r) => r.split('?')[0].slice('/api/trpc/'.length).split(','))
+    .sort();
 
 /** A `window.__civShell` the test resolves when it chooses. */
 function deferredShell() {
@@ -469,8 +558,11 @@ async function rerender(pageProps: PageProps) {
   await settle();
 }
 
-async function render(pageProps: PageProps, { withAds = false, strict = false } = {}) {
-  const tree: ReactNode = h(Wrapped, { pageProps, withAds });
+async function render(
+  pageProps: PageProps,
+  { withAds = false, strict = false, withAppShell = false } = {}
+) {
+  const tree: ReactNode = h(Wrapped, { pageProps, withAds, withAppShell });
   root = createRoot(document.createElement('div'));
   await act(async () => {
     root?.render(strict ? h(StrictMode, null, tree) : tree);
@@ -687,6 +779,117 @@ describe('a shell boot adopts the page data into the state a full render would h
       flagsReady: true,
     });
     expect(requests).toEqual([]);
+  });
+});
+
+// ── App-shell queries ───────────────────────────────────────────────────────────────────────────
+
+/**
+ * What every page's layout reads, and a full render seeds from the settings bootstrap or the
+ * page's `trpcState`. On a shell boot the same values arrive in the page data, which is shared by
+ * every shell route (`shellPageDataBody`), so this holds for the image and model shells alike.
+ * (`user.getNotificationSettings` is not one: no render seeds it, and the bell asks for it on a
+ * full render too, for a signed-in viewer with an unread announcement — the equality pins that.)
+ */
+const APP_SHELL_PROCEDURES = [
+  'siteAlerts.getActive',
+  'event.getNavBanners',
+  'hiddenPreferences.getHidden',
+  'announcement.getAnnouncements',
+  // Seeded by the shell render itself (global, viewer-independent): never asked for at the base
+  // either, kept so a change that stops seeding it shows here.
+  'system.getBrowsingSettingAddons',
+];
+
+describe('the app-shell queries on a shell boot', () => {
+  const answerTrpc = () => {
+    // Every tRPC query answers an empty list (or `{}` for the bell's counts), so a run that does
+    // reach the network renders on rather than throwing.
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const raw = input instanceof Request ? input.url : String(input);
+      const url = new URL(raw, 'http://localhost');
+      requests.push(`${url.pathname}${url.search}`);
+      if (url.pathname.startsWith('/api/page-data')) return pageDataAnswer();
+      if (url.pathname === '/api/auth/session') return json({});
+      const procedures = url.pathname.slice('/api/trpc/'.length).split(',');
+      const results = procedures.map((p) => ({
+        result: { data: { json: p === 'user.checkNotifications' ? {} : [] } },
+      }));
+      return json(url.searchParams.get('batch') ? results : results[0]);
+    });
+  };
+
+  it('asks for none of them while the page data is pending', async () => {
+    answerTrpc();
+    deferredShell();
+    await render(shellPageProps(), { withAppShell: true });
+
+    expect(last().shellReady).toBe(false);
+    expect(trpcProcedures()).toEqual([]);
+  });
+
+  it('keeps the hidden preferences loading while they are held, and settles them on adoption', async () => {
+    answerTrpc();
+    hiddenLoadingCommits.length = 0;
+    const resolve = deferredShell();
+    await render(shellPageProps(), { withAppShell: true });
+
+    // Held, not settled: the hidden filters must not read as applied before the viewer's are in.
+    expect(last().shellReady).toBe(false);
+    expect(hiddenLoadingCommits.length).toBeGreaterThan(0);
+    expect(hiddenLoadingCommits.every((loading) => loading)).toBe(true);
+
+    resolve(json(payload()));
+    await settle();
+    expect(last().shellReady).toBe(true);
+    expect(hiddenLoadingCommits[hiddenLoadingCommits.length - 1]).toBe(false);
+    expect(trpcProcedures().filter((p) => APP_SHELL_PROCEDURES.includes(p))).toEqual([]);
+  });
+
+  it('asks the network for exactly what a full render of the same page asks for, and none of them', async () => {
+    answerTrpc();
+    const data = payload();
+
+    await render(fullRenderPageProps(data), { withAppShell: true });
+    const fullRender = trpcProcedures();
+    act(() => root?.unmount());
+    queryClient.clear();
+    commits.length = 0;
+    requests.length = 0;
+
+    const resolve = deferredShell();
+    await render(shellPageProps(), { withAppShell: true });
+    resolve(json(data));
+    await settle();
+
+    expect(last().shellReady).toBe(true);
+    expect(trpcProcedures()).toEqual(fullRender);
+    // Pinned literally too, so the equality cannot pass on two runs that both fetch them.
+    expect(trpcProcedures().filter((p) => APP_SHELL_PROCEDURES.includes(p))).toEqual([]);
+  });
+
+  it('reads the page data’s values, under the keys the consumers read', async () => {
+    answerTrpc();
+    window.__civShell = Promise.resolve(json(payload()));
+    await render(shellPageProps(), { withAppShell: true });
+
+    expect(last().shellReady).toBe(true);
+    const announcements = queryClient.getQueryData(
+      getQueryKey(trpc.announcement.getAnnouncements, { domain: 'blue' }, 'query')
+    ) as { id: number; createdAt: unknown }[];
+    expect(announcements.map((a) => a.id)).toEqual([41]);
+    // Revived as a full render's seed is.
+    expect(announcements[0].createdAt).toBeInstanceOf(Date);
+    expect(
+      queryClient.getQueryData(
+        getQueryKey(trpc.system.getBrowsingSettingAddons, undefined, 'query')
+      )
+    ).toEqual(BROWSING_SETTINGS_ADDONS);
+    expect(queryClient.getQueryData(hiddenKey)).toEqual(HIDDEN_PREFERENCES);
+    expect(
+      queryClient.getQueryData(getQueryKey(trpc.siteAlerts.getActive, { v: 3 }, 'query'))
+    ).toEqual(SITE_ALERTS);
+    expect(trpcProcedures().filter((p) => APP_SHELL_PROCEDURES.includes(p))).toEqual([]);
   });
 });
 

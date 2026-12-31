@@ -75,7 +75,8 @@ type AppProviderProps = {
   /**
    * Only for an app that booted on a static shell page: `null` until its page data arrives (the
    * viewer-dependent queries below stay off and `regionPending` is true), then the viewer's
-   * region, and the ToS and site-alert seeds the shell render did not carry, applied once.
+   * region, and the ToS, site-alert and announcement seeds the shell render did not carry, applied
+   * once.
    */
   shell?: AppShellUpgrade | null;
 };
@@ -84,6 +85,7 @@ export type AppShellUpgrade = {
   region?: RegionInfo;
   tosMeta?: TosMeta;
   siteAlerts?: SiteAlertsPayload;
+  announcements?: AnnouncementsSeed;
 };
 
 type AppContext = {
@@ -241,6 +243,7 @@ export function AppProvider({
             region: shell?.region,
             tosMeta: state.tosMeta ?? shell?.tosMeta,
             siteAlerts: state.siteAlerts ?? shell?.siteAlerts,
+            announcements: state.announcements ?? reviveAnnouncementsSeed(shell?.announcements),
             regionPending: shellPending,
           },
     [state, shell, shellPending]

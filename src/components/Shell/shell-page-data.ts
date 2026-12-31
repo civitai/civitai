@@ -4,6 +4,7 @@ import type { TosMeta } from '~/server/services/content.service';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { RegionInfo } from '~/server/utils/region-blocking';
 import type { NavBanner } from '~/shared/constants/nav-banner.constants';
+import type { AnnouncementsSeed } from '~/providers/announcements-seed';
 import type { SiteAlertsPayload } from '~/shared/constants/site-alert.constants';
 import type { EventSeed } from '~/server/services/event-seeds.service';
 import {
@@ -24,6 +25,7 @@ export type ShellPageData = {
   following?: number[];
   navBanners?: NavBanner[];
   siteAlerts?: SiteAlertsPayload;
+  announcements?: AnnouncementsSeed;
   eventSeeds?: EventSeed[];
   liveNow?: boolean;
   flags: FeatureAccess;
