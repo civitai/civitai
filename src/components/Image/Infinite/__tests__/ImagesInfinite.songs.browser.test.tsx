@@ -33,9 +33,10 @@ const feed = vi.hoisted(() => ({
     | undefined,
 }));
 
+const flags = vi.hoisted(() => ({} as { imageCardReactionSummary?: boolean }));
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({}),
+  useFeatureFlags: () => flags,
 }));
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const actual = await importOriginal<typeof Trpc>();
@@ -345,6 +346,21 @@ describe('songs in an image feed', () => {
     const { width, height } = feed.masonry!.imageDimensions(picture);
     const args = { imageRatio: width / height, width: 300, height: (height / width) * 300 };
     expect(feed.masonry!.adjustHeight(args, picture)).toBe(adjustImagesCardHeight(args));
+  });
+
+  test('with the reaction summary, the image reservation is the one-row card height', async () => {
+    flags.imageCardReactionSummary = true;
+    try {
+      await renderWithProviders(<ImagesInfiniteContent songListName="All music" />);
+      await expect.poll(() => feed.masonry).toBeDefined();
+      const { width, height } = feed.masonry!.imageDimensions(picture);
+      const args = { imageRatio: width / height, width: 300, height: (height / width) * 300 };
+      const reserved = feed.masonry!.adjustHeight(args, picture);
+      expect(reserved).toBe(adjustImagesCardHeight(args, { reactionSummary: true }));
+      expect(reserved).toBeLessThan(adjustImagesCardHeight(args));
+    } finally {
+      delete flags.imageCardReactionSummary;
+    }
   });
 });
 

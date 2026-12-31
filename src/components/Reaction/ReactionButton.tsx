@@ -1,5 +1,5 @@
 import type { ReviewReactions } from '~/shared/utils/prisma/enums';
-import { cloneElement, useCallback, useMemo, useRef } from 'react';
+import { cloneElement, useCallback, useRef } from 'react';
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
@@ -47,6 +47,20 @@ const useStore = create<ReactionStore>()(
     }))
   )
 );
+
+/** A reaction's count with the viewer's unsaved toggle applied. */
+export function optimisticReactionCount(
+  initialCount: number,
+  hasReactedInitial: boolean,
+  hasReacted: boolean
+) {
+  if (hasReactedInitial) {
+    // The count can lag the viewer's own reaction; it is at least theirs.
+    const optimisticCount = initialCount > 0 ? initialCount : 1;
+    return hasReacted ? optimisticCount : Math.max(0, optimisticCount - 1);
+  }
+  return hasReacted ? initialCount + 1 : initialCount;
+}
 
 export const useReactionsStore = ({
   entityType,
@@ -97,12 +111,7 @@ export function ReactionButton({
   const hasReacted = useStore((state) => state.reactions?.[key]?.[reaction] ?? !!userReaction);
   const toggleReaction = useStore((state) => state.toggleReaction);
 
-  const count = useMemo(() => {
-    if (hasReactedInitial) {
-      const optimisticCount = initialCount > 0 ? initialCount : 1;
-      return hasReacted ? optimisticCount : Math.max(0, optimisticCount - 1);
-    } else return hasReacted ? initialCount + 1 : initialCount;
-  }, [hasReactedInitial, hasReacted, initialCount]);
+  const count = optimisticReactionCount(initialCount, hasReactedInitial, hasReacted);
 
   // What the store held when this button last toggled, and how many server answers had landed.
   const snapshot = useRef<{ previous: boolean; answers: number } | undefined>(undefined);

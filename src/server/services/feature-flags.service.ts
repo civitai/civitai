@@ -895,6 +895,8 @@ const featureFlags = createFeatureFlags({
   creatorsProgram: ['mod', 'granted'],
   // Article reading typography; see ArticleBody.module.scss.
   articleTypography: { availability: ['mod', 'granted'], fliptKey: 'article-typography' },
+  // Feed image cards show one reaction summary chip in place of the per-reaction counts.
+  imageCardReactionSummary: { availability: ['mod'], fliptKey: 'image-card-reaction-summary' },
   // The banking-change notice alert and modal on the Buzz dashboard. Dark until the Flipt flag is on.
   bankingChangeNotice: { availability: [], fliptKey: 'banking-change-notice' },
   buzzWithdrawalTransfer: ['granted'],

@@ -38,3 +38,14 @@
     background: alpha(var(--mantine-color-blue-6), 0.32);
   }
 }
+
+.summaryStack {
+  display: inline-flex;
+  align-items: center;
+  font-size: 1.2em;
+  line-height: 1;
+
+  & > span + span {
+    margin-left: -0.3em;
+  }
+}
