@@ -9,6 +9,7 @@ import { dialogStore } from '~/components/Dialog/dialogStore';
 import { openDialog } from '~/components/Dialog/openDialog';
 import type { MyQuant } from '~/components/QuantStudio/my-quants';
 import { DownloadQuantButton } from '~/components/QuantStudio/MyQuantRow';
+import { QuantTracker } from '~/components/QuantStudio/QuantTracker';
 import { SignalProvider } from '~/components/Signals/SignalsProvider';
 import { AppProvider } from '~/providers/AppProvider';
 import type { UserContentSettings } from '~/server/schema/user.schema';
@@ -181,4 +182,31 @@ test('downloading a quant shows the license of the model it was made from', asyn
   await expect
     .element(page.getByRole('dialog').getByRole('link', { name: /CreativeML Open RAIL\+\+-M/ }))
     .toBeVisible();
+});
+
+test('the header list counts a copy still waiting for a machine as queued, not running', async () => {
+  const quant = (workflowId: string, queued: boolean) => ({
+    workflowId,
+    createdAt: new Date().toISOString(),
+    state: 'running',
+    format: 'fp8',
+    queued,
+    progress: null,
+    modelVersionId: 7,
+    modelId: 1,
+    modelName: 'Some model',
+    versionName: 'v1',
+    charged: 7,
+    refunded: null,
+  });
+  studioAnswers(() => json(200, [quant('wf-1', true), quant('wf-2', false), quant('wf-3', false)]));
+  renderWithProviders(
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <QuantTracker />
+    </ScriptedTrpcNetwork>,
+    { user: { id: 1 }, flags: { quantStudio: true } }
+  );
+  await userEvent.click(page.getByRole('button', { name: 'Quants' }));
+
+  await expect.element(page.getByText('1 queued · 2 running')).toBeVisible();
 });

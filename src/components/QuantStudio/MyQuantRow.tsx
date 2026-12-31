@@ -150,7 +150,11 @@ export function MyQuantRow({ quant, showModel = false }: { quant: MyQuant; showM
           mt={4}
         />
         <Text size="xs" c="dimmed">
-          {percent === null ? 'Starting…' : percent >= 100 ? 'Finishing…' : `${percent}%`}
+          {percent === null
+            ? 'Starting…'
+            : percent >= 100
+            ? 'Saving your copy. This can take several minutes.'
+            : `${percent}%`}
         </Text>
       </>
     );

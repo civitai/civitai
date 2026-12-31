@@ -178,7 +178,8 @@ export default function QuantizeModal({
           disabled={!chosen || !quoteReady}
         />
         <Text size="xs" c="dimmed">
-          A few minutes. You can leave this page: progress shows in the header. Available to
+          This can take a few minutes or more than an hour. If it doesn&apos;t start within 4 hours,
+          it&apos;s canceled. You can leave this page: progress shows in the header. Available to
           download for {QUANT_KEEP_DAYS} days.
         </Text>
       </Stack>
