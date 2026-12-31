@@ -13,6 +13,7 @@ import {
 import { useQueryFollowedAnnouncements } from '~/components/Announcements/creator-announcements.utils';
 import { useSignalConnection } from '~/components/Signals/SignalsProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useMaybeAppContext } from '~/providers/AppProvider';
 import { NotificationCategory, SignalMessages } from '~/server/common/enums';
 import { SITE_ANNOUNCEMENT_TYPE } from '~/server/notifications/site-announcement.constants';
 import type { GetUserNotificationsSchema } from '~/server/schema/notification.schema';
@@ -52,22 +53,31 @@ export const useQueryNotifications = (
 
 /**
  * Homepage announcements as the notification area shows them: none for a user who switched "Site
- * announcements" off, and none until that setting has loaded, so they never flash up for that user.
+ * announcements" off, and none until that setting is known, so they never flash up for that user.
  * The homepage itself reads `useGetAnnouncements` and ignores the setting.
+ *
+ * A notification-settings list in the cache (loaded or toggled this session) wins over the
+ * page-load bit (`siteAnnouncementsOff`); the list is fetched only when neither is there.
  */
 export function useNotificationAreaAnnouncements({ onlyUnread }: { onlyUnread?: boolean } = {}) {
   const currentUser = useCurrentUser();
+  // The bit is the signed-in viewer's; once signed out, the setting no longer applies. Without
+  // the provider (component tests) it is unknown, and the list is fetched as before.
+  const siteAnnouncementsOff = useMaybeAppContext()?.siteAnnouncementsOff;
+  const seededOff = currentUser ? siteAnnouncementsOff : undefined;
   const { data, isLoading } = useGetAnnouncements();
   const announcements = useMemo(
     () => (onlyUnread ? data.filter((x) => !x.dismissed) : data),
     [data, onlyUnread]
   );
+  // Still subscribed when disabled: a list another component loads or writes is read from here.
   const { data: settings, isLoading: isSettingLoading } =
     trpc.user.getNotificationSettings.useQuery(undefined, {
-      enabled: !!currentUser && announcements.length > 0,
+      enabled: !!currentUser && announcements.length > 0 && seededOff === undefined,
     });
-  const hidden =
-    isSettingLoading || !!settings?.some((setting) => setting.type === SITE_ANNOUNCEMENT_TYPE);
+  const hidden = settings
+    ? settings.some((setting) => setting.type === SITE_ANNOUNCEMENT_TYPE)
+    : seededOff ?? isSettingLoading;
   return {
     data: useMemo(() => (hidden ? [] : announcements), [hidden, announcements]),
     isLoading,

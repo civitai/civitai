@@ -65,6 +65,7 @@ export function shellPageDataBody({
     settings,
     tosMeta: bootstrap.tosMeta,
     announcements: bootstrap.announcements,
+    siteAnnouncementsOff: bootstrap.siteAnnouncementsOff,
     following: bootstrap.following,
     browsingSettingsAddons: bootstrap.browsingSettingsAddons,
     liveNow: bootstrap.liveNow,

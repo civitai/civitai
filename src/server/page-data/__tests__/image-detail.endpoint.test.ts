@@ -116,6 +116,7 @@ beforeEach(() => {
       // dropped, and the keys test below checks the endpoint names every seed.
       tosMeta: null,
       announcements: null,
+      siteAnnouncementsOff: user ? false : undefined,
       following: user ? [1, 2] : undefined,
       browsingSettingsAddons: null,
       liveNow: false,
@@ -212,6 +213,7 @@ describe('page-data parity with getServerSideProps', () => {
         'session',
         'settings',
         'siteAlerts',
+        'siteAnnouncementsOff',
         'tosMeta',
         'trpcState',
         'userFeatureFlags',

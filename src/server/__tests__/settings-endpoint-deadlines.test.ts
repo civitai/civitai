@@ -407,6 +407,8 @@ describe('settings bootstrap during a server render', () => {
       navBanners: [],
       siteAlerts: { version: 7, alerts: [] },
       eventSeeds: [],
+      // Signed in with an announcement, and no opt-out row (the db mock's `findUnique` is null).
+      siteAnnouncementsOff: false,
       session: { user: { id: 42, username: 'x' } },
     });
   });

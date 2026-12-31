@@ -11,6 +11,7 @@ import type * as ServerDomain from '~/server/utils/server-domain';
 import type * as SystemCache from '~/server/services/system-cache';
 import type * as UserService from '~/server/services/user.service';
 import { fakeResponse, USERS } from '~/server/page-data/__tests__/image-detail.fixtures';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 
 /**
  * How `GET /api/page-data/images/[imageId]` builds the request its settings bootstrap reads. Here
@@ -40,7 +41,8 @@ const h = vi.hoisted(() => ({
   // Every seed answers with a value, not `undefined`: the body is JSON on the wire, which drops an
   // undefined member, and the keys test below checks the endpoint sends every seed.
   tosMeta: vi.fn(async (_args: unknown) => ({} as unknown)),
-  announcements: vi.fn(async (_args: unknown) => [] as unknown[]),
+  // One announcement, so the viewer's site-announcements switch is read and answered too.
+  announcements: vi.fn(async (_args: unknown) => [{ id: 41 }] as unknown[]),
 }));
 
 vi.mock('~/server/auth/bearer-token', () => ({ getSessionFromBearerToken: h.bearer }));
@@ -217,5 +219,72 @@ describe('the page-data endpoint’s settings bootstrap request', () => {
     expect(h.hubSession).toHaveBeenCalled();
     expect(h.settings).not.toHaveBeenCalled();
     expect(h.tosMeta).not.toHaveBeenCalled();
+  });
+});
+
+/** `siteAnnouncementsOff`: the header bell's "Site announcements" switch, read by the bootstrap. */
+describe('the site-announcements switch in the bootstrap', () => {
+  const findUnique = () => dbMock.dbRead.userNotificationSettings.findUnique;
+  const ownerSeeds = (session: unknown = { user: USERS.owner }) =>
+    resolveSettingsBootstrapSeeds(
+      { headers: { host: PUBLIC_HOST }, cookies: cookies(), url: '/images/101' } as never,
+      session as never,
+      {}
+    );
+
+  beforeEach(() => {
+    h.announcements.mockImplementation(async () => [{ id: 41 }]);
+    findUnique().mockReset();
+  });
+
+  it('is true for a viewer with the opt-out row, read on its unique key', async () => {
+    findUnique().mockResolvedValue({ id: 3 });
+    expect((await ownerSeeds()).siteAnnouncementsOff).toBe(true);
+    expect(findUnique()).toHaveBeenCalledTimes(1);
+    expect(findUnique()).toHaveBeenCalledWith({
+      where: { userId_type: { userId: USERS.owner.id, type: 'site-announcement' } },
+      select: { id: true },
+    });
+  });
+
+  it('is false for a viewer without it', async () => {
+    findUnique().mockResolvedValue(null);
+    expect((await ownerSeeds()).siteAnnouncementsOff).toBe(false);
+    expect(findUnique()).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not read when there is no announcement to hide', async () => {
+    h.announcements.mockImplementation(async () => []);
+    findUnique().mockResolvedValue({ id: 3 });
+    expect((await ownerSeeds()).siteAnnouncementsOff).toBeUndefined();
+    expect(findUnique()).not.toHaveBeenCalled();
+  });
+
+  it('is not read for a signed-out viewer', async () => {
+    findUnique().mockResolvedValue({ id: 3 });
+    const seeds = await ownerSeeds(null);
+    // Control: there was an announcement, so the absence is the session's doing.
+    expect(seeds.announcements).toEqual([{ id: 41 }]);
+    expect(seeds.siteAnnouncementsOff).toBeUndefined();
+    expect(findUnique()).not.toHaveBeenCalled();
+  });
+
+  it('is unknown, not false, when the read fails', async () => {
+    findUnique().mockRejectedValue(new Error('read failed'));
+    expect((await ownerSeeds()).siteAnnouncementsOff).toBeUndefined();
+  });
+
+  it('reaches the shell in the page data, and a full render in its bootstrap', async () => {
+    findUnique().mockResolvedValue({ id: 3 });
+    const { res, body } = await fetchPageData();
+    expect(res.statusCode).toBe(200);
+    expect((body as { siteAnnouncementsOff?: unknown }).siteAnnouncementsOff).toBe(true);
+
+    const render = (await resolveSettingsBootstrapForRender({
+      headers: { host: PUBLIC_HOST },
+      cookies: cookies(),
+      url: '/images/101',
+    } as never)) as { siteAnnouncementsOff?: unknown };
+    expect(render.siteAnnouncementsOff).toBe(true);
   });
 });

@@ -165,6 +165,7 @@ export function useShellBootstrap(active: boolean, page: ShellPageInputs): Shell
             // Keyed by the domain colour only the consumer resolves, so it goes in as that
             // query's `initialData`, as a full render's seed does.
             announcements: data.announcements,
+            siteAnnouncementsOff: data.siteAnnouncementsOff,
           }
         : null,
     [data, ready]

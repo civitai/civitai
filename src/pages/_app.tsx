@@ -172,6 +172,7 @@ type CustomAppProps = {
   tosMeta?: TosMeta;
   announcements?: AnnouncementsSeed;
   announcementsDismissed?: DismissedByType;
+  siteAnnouncementsOff?: boolean;
   navBanners?: NavBanner[];
   navBannersDismissed?: string[];
   siteAlerts?: SiteAlertsPayload;
@@ -216,6 +217,7 @@ function MyApp(props: CustomAppProps) {
       tosMeta,
       announcements,
       announcementsDismissed,
+      siteAnnouncementsOff,
       navBanners,
       navBannersDismissed,
       siteAlerts,
@@ -311,6 +313,7 @@ function MyApp(props: CustomAppProps) {
       tosMeta={tosMeta}
       announcements={announcements}
       announcementsDismissed={announcementsDismissed}
+      siteAnnouncementsOff={siteAnnouncementsOff}
       navBanners={navBanners}
       navBannersDismissed={navBannersDismissed}
       siteAlerts={siteAlerts}
@@ -711,6 +714,7 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     settings: UserContentSettings;
     tosMeta?: TosMeta;
     announcements?: AnnouncementsSeed;
+    siteAnnouncementsOff?: boolean;
     following?: number[];
     // Absent on the degraded path. `browsingSettingsAddons` must stay possibly-
     // undefined all the way to the provider — see the endpoint for why `[]` is
@@ -773,6 +777,7 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
       settings: undefined as unknown as UserContentSettings,
       tosMeta: undefined,
       announcements: undefined,
+      siteAnnouncementsOff: undefined,
       following: undefined,
       browsingSettingsAddons: undefined,
       liveNow: undefined,
@@ -787,6 +792,7 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     session,
     tosMeta,
     announcements,
+    siteAnnouncementsOff,
     following,
     browsingSettingsAddons,
     // Fail closed to "not live". `getLiveNow` reads the main redis with no internal
@@ -1020,6 +1026,7 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
       tosMeta,
       announcements,
       announcementsDismissed,
+      siteAnnouncementsOff,
       navBanners,
       navBannersDismissed,
       siteAlerts,

@@ -116,7 +116,7 @@ const { useQueryHiddenPreferences } = await import(
   '~/hooks/hidden-preferences/useHiddenPreferences'
 );
 const { useGetAnnouncements } = await import('~/components/Announcements/announcements.utils');
-const { useQueryNotificationsCount } = await import(
+const { useNotificationAreaAnnouncements, useQueryNotificationsCount } = await import(
   '~/components/Notifications/notifications.utils'
 );
 const { clientTransformer } = await import('~/shared/utils/trpc-union-transformer');
@@ -216,6 +216,8 @@ function payload(over: Record<string, unknown> = {}) {
     tosMeta: TOS_META,
     siteAlerts: SITE_ALERTS,
     announcements: ANNOUNCEMENTS,
+    // The viewer has not switched site announcements off.
+    siteAnnouncementsOff: false,
     browsingSettingsAddons: BROWSING_SETTINGS_ADDONS,
     following: FOLLOWING,
     liveNow: true,
@@ -268,6 +270,7 @@ function fullRenderPageProps(data: ReturnType<typeof payload>) {
     tosMeta: data.tosMeta,
     siteAlerts: data.siteAlerts,
     announcements: data.announcements,
+    siteAnnouncementsOff: data.siteAnnouncementsOff,
     browsingSettingsAddons: data.browsingSettingsAddons,
     liveNow: data.liveNow,
     region: data.region,
@@ -317,6 +320,8 @@ function ImageConsumer() {
 
 /** `useQueryHiddenPreferences().isLoading` at every commit of the app-shell consumers. */
 const hiddenLoadingCommits: boolean[] = [];
+/** The announcement ids the notification area shows, at every commit of the app-shell consumers. */
+const areaCommits: number[][] = [];
 
 /**
  * The app-shell queries a page's layout and `_app` read on EVERY page, from the first render — the
@@ -332,6 +337,10 @@ function AppShellConsumers() {
     hiddenLoadingCommits.push(hiddenLoading);
   });
   useGetAnnouncements();
+  const { data: areaAnnouncements } = useNotificationAreaAnnouncements();
+  useEffect(() => {
+    areaCommits.push(areaAnnouncements.map((a) => a.id));
+  });
   useQueryNotificationsCount();
   return null;
 }
@@ -409,6 +418,7 @@ function ShellApp({
     tosMeta,
     siteAlerts,
     announcements,
+    siteAnnouncementsOff,
     browsingSettingsAddons,
     region,
     verifiedBot = null,
@@ -452,6 +462,7 @@ function ShellApp({
       tosMeta,
       siteAlerts,
       announcements,
+      siteAnnouncementsOff,
       region,
       domain: 'blue',
       host: 'civitai.com',
@@ -615,6 +626,7 @@ beforeEach(() => {
   cookieWrites.length = 0;
   queryClient.clear();
   commits.length = 0;
+  areaCommits.length = 0;
   adsEnabledCommits.length = 0;
   adScripts.length = 0;
   clearCookies();
@@ -788,14 +800,15 @@ describe('a shell boot adopts the page data into the state a full render would h
  * What every page's layout reads, and a full render seeds from the settings bootstrap or the
  * page's `trpcState`. On a shell boot the same values arrive in the page data, which is shared by
  * every shell route (`shellPageDataBody`), so this holds for the image and model shells alike.
- * (`user.getNotificationSettings` is not one: no render seeds it, and the bell asks for it on a
- * full render too, for a signed-in viewer with an unread announcement — the equality pins that.)
+ * `user.getNotificationSettings` is here: the bootstrap carries the one bit the bell needs from it
+ * (`siteAnnouncementsOff`).
  */
 const APP_SHELL_PROCEDURES = [
   'siteAlerts.getActive',
   'event.getNavBanners',
   'hiddenPreferences.getHidden',
   'announcement.getAnnouncements',
+  'user.getNotificationSettings',
   // Seeded by the shell render itself (global, viewer-independent): never asked for at the base
   // either, kept so a change that stops seeding it shows here.
   'system.getBrowsingSettingAddons',
@@ -890,6 +903,142 @@ describe('the app-shell queries on a shell boot', () => {
       queryClient.getQueryData(getQueryKey(trpc.siteAlerts.getActive, { v: 3 }, 'query'))
     ).toEqual(SITE_ALERTS);
     expect(trpcProcedures().filter((p) => APP_SHELL_PROCEDURES.includes(p))).toEqual([]);
+  });
+});
+
+// ── Site announcements in the notification area ─────────────────────────────────────────────────
+
+/**
+ * The bell hides homepage announcements from a viewer who switched "Site announcements" off. It
+ * learns that from the bootstrap's `siteAnnouncementsOff` bit (full render: pageProps; shell boot:
+ * page data), so no page load asks for the viewer's whole notification-settings list. Without the
+ * bit it still asks, and hides the announcements until the answer is in: fail-closed either way.
+ */
+describe('the notification area’s site announcements', () => {
+  const SETTINGS_KEY = getQueryKey(trpc.user.getNotificationSettings, undefined, 'query');
+  const OPTED_OUT = [{ id: 3, type: 'site-announcement', disabledAt: '2026-10-01T00:00:00.000Z' }];
+  let notificationSettings: unknown[] = [];
+
+  beforeEach(() => {
+    notificationSettings = [];
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const raw = input instanceof Request ? input.url : String(input);
+      const url = new URL(raw, 'http://localhost');
+      requests.push(`${url.pathname}${url.search}`);
+      if (url.pathname.startsWith('/api/page-data')) return pageDataAnswer();
+      if (url.pathname === '/api/auth/session') return json({});
+      const procedures = url.pathname.slice('/api/trpc/'.length).split(',');
+      const results = procedures.map((p) => ({
+        result: {
+          data: {
+            json:
+              p === 'user.checkNotifications'
+                ? {}
+                : p === 'user.getNotificationSettings'
+                ? notificationSettings
+                : [],
+          },
+        },
+      }));
+      return json(url.searchParams.get('batch') ? results : results[0]);
+    });
+  });
+
+  const settingsRequests = () =>
+    trpcProcedures().filter((p) => p === 'user.getNotificationSettings');
+
+  async function boot(mode: 'full' | 'shell', data: ReturnType<typeof payload>) {
+    if (mode === 'full') return render(fullRenderPageProps(data), { withAppShell: true });
+    const resolve = deferredShell();
+    await render(shellPageProps(), { withAppShell: true });
+    resolve(json(data));
+    await settle();
+    expect(last().shellReady).toBe(true);
+  }
+
+  it.each(['full', 'shell'] as const)(
+    '%s: a viewer who left them on sees them, and the settings list is never fetched',
+    async (mode) => {
+      await boot(mode, payload({ siteAnnouncementsOff: false }));
+      expect(areaCommits[areaCommits.length - 1]).toEqual([41]);
+      expect(settingsRequests()).toEqual([]);
+    }
+  );
+
+  it.each(['full', 'shell'] as const)(
+    '%s: a viewer who switched them off never sees one, and the settings list is never fetched',
+    async (mode) => {
+      await boot(mode, payload({ siteAnnouncementsOff: true }));
+      // Control: the announcement is there to hide.
+      expect(
+        queryClient.getQueryData(
+          getQueryKey(trpc.announcement.getAnnouncements, { domain: 'blue' }, 'query')
+        )
+      ).toHaveLength(1);
+      expect(areaCommits.length).toBeGreaterThan(0);
+      expect(areaCommits.filter((ids) => ids.length > 0)).toEqual([]);
+      expect(settingsRequests()).toEqual([]);
+    }
+  );
+
+  it.each(['full', 'shell'] as const)(
+    '%s: without the bit it falls back to the settings list, hidden until it answers',
+    async (mode) => {
+      notificationSettings = OPTED_OUT;
+      await boot(mode, payload({ siteAnnouncementsOff: undefined }));
+      expect(settingsRequests()).toEqual(['user.getNotificationSettings']);
+      expect(areaCommits.length).toBeGreaterThan(0);
+      expect(areaCommits.filter((ids) => ids.length > 0)).toEqual([]);
+    }
+  );
+
+  it('control: without the bit, a viewer who left them on sees them once the list answers', async () => {
+    notificationSettings = [];
+    await boot('full', payload({ siteAnnouncementsOff: undefined }));
+    expect(settingsRequests()).toEqual(['user.getNotificationSettings']);
+    // Hidden while unknown, then shown.
+    expect(areaCommits[0]).toEqual([]);
+    expect(areaCommits[areaCommits.length - 1]).toEqual([41]);
+  });
+
+  // The bit is the signed-in viewer's: with no viewer (signed out since the page loaded) it no
+  // longer applies, and a signed-out visitor sees the announcements, as before.
+  it('does not hide them once there is no signed-in viewer', async () => {
+    await render(
+      {
+        ...fullRenderPageProps(payload({ siteAnnouncementsOff: true })),
+        session: null,
+        hasAuthCookie: false,
+      },
+      { withAppShell: true }
+    );
+    expect(last().sessionStatus).toBe('unauthenticated');
+    expect(areaCommits[areaCommits.length - 1]).toEqual([41]);
+    expect(settingsRequests()).toEqual([]);
+  });
+
+  // The account page's toggle writes the list into the cache (`useToggleNotificationSetting`); the
+  // bell follows that, not the page-load bit.
+  it('switching them off later in the session hides them at once', async () => {
+    await boot('full', payload({ siteAnnouncementsOff: false }));
+    expect(areaCommits[areaCommits.length - 1]).toEqual([41]);
+    await act(async () => {
+      queryClient.setQueryData(SETTINGS_KEY, OPTED_OUT);
+    });
+    await settle();
+    expect(areaCommits[areaCommits.length - 1]).toEqual([]);
+    expect(settingsRequests()).toEqual([]);
+  });
+
+  it('switching them back on later in the session shows them at once', async () => {
+    await boot('shell', payload({ siteAnnouncementsOff: true }));
+    expect(areaCommits[areaCommits.length - 1]).toEqual([]);
+    await act(async () => {
+      queryClient.setQueryData(SETTINGS_KEY, []);
+    });
+    await settle();
+    expect(areaCommits[areaCommits.length - 1]).toEqual([41]);
+    expect(settingsRequests()).toEqual([]);
   });
 });
 
