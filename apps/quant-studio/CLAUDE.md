@@ -21,6 +21,8 @@ pages are closed: the server hook sends them to civitai.com.
 - **Quantize check.** Before showing the flow and before a submit, the server asks the main app's
   `/api/v1/permissions/check` with `permission=Quantize`; a main app that doesn't answer `Quantize`
   yet is asked for `Download`. This is for a readable refusal.
+- **Formats per model family** come from `@civitai/shared/quant-formats`, which the main app's window reads
+  too. A price or an order for any other format answers 403.
 - **Price** is one orchestrator `whatif` for the selected format. Nothing is precomputed. Workflows
   pay in Yellow or Blue Buzz.
 - **Submit errors.** `POST /api/quants` answers 422 only when the orchestrator itself refused with a

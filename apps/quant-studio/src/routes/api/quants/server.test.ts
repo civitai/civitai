@@ -17,8 +17,10 @@ vi.stubGlobal('fetch', fetchMock);
 afterEach(() => fetchMock.mockReset());
 
 let POST: typeof import('./+server')['POST'];
+let quote: typeof import('../quote/+server')['GET'];
 beforeAll(async () => {
   ({ POST } = await import('./+server'));
+  ({ GET: quote } = await import('../quote/+server'));
 });
 
 const json = (body: unknown, status = 200) =>
@@ -79,10 +81,10 @@ function serve(opts: {
   return seen;
 }
 
-async function submit() {
+async function submit(format = 'fp8') {
   const request = new Request('http://quant.test/api/quants', {
     method: 'POST',
-    body: JSON.stringify({ modelVersionId: 20, format: 'fp8' }),
+    body: JSON.stringify({ modelVersionId: 20, format }),
   });
   const event = { request, locals: { user: { id: 5 }, devPreview: false } };
   try {
@@ -94,6 +96,37 @@ async function submit() {
     return { status: e.status };
   }
 }
+
+describe('formats per model family', () => {
+  it.each([
+    ['SDXL 1.0', ['int8_convrot', 'fp8'], ['int4', 'nvfp4']],
+    ['Illustrious', ['int8_convrot', 'fp8'], ['int4', 'nvfp4']],
+    ['SD 1.5', ['int8_convrot', 'fp8', 'nvfp4'], ['int4']],
+    ['ZImageTurbo', ['int8_convrot', 'fp8', 'nvfp4', 'int4'], []],
+    ['Flux.1 D', [], ['int8_convrot', 'fp8', 'nvfp4', 'int4']],
+  ])('%s: starts %j, and refuses %j spending nothing', async (baseModel, taken, refused) => {
+    for (const format of taken) {
+      const seen = serve({ version: { baseModel }, permission: { Quantize: true } });
+      expect([format, await submit(format)]).toEqual([format, { status: 200 }]);
+      expect(seen.submitted).toBe(true);
+    }
+    for (const format of refused) {
+      const seen = serve({ version: { baseModel }, permission: { Quantize: true } });
+      expect([format, await submit(format)]).toEqual([format, { status: 403 }]);
+      expect(seen.submitted).toBe(false);
+    }
+  });
+
+  it('refuses the price of a format it would not start', async () => {
+    const seen = serve({ permission: { Quantize: true } });
+    const url = new URL('http://quant.test/api/quote?modelVersionId=20&format=int4');
+    const event = { url, locals: { user: { id: 5 }, devPreview: false } };
+    await expect(
+      (async () => quote(event as unknown as Parameters<typeof quote>[0]))()
+    ).rejects.toMatchObject({ status: 403 });
+    expect(seen.submitted).toBe(false);
+  });
+});
 
 describe('POST /api/quants', () => {
   it('submits a quant the main app allows', async () => {

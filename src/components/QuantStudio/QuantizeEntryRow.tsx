@@ -2,13 +2,16 @@ import { Group, Text, ThemeIcon, UnstyledButton } from '@mantine/core';
 import { IconChevronRight, IconStack2 } from '@tabler/icons-react';
 import { useMemo } from 'react';
 import { openDialog } from '~/components/Dialog/openDialog';
-import { useMyQuants } from '~/components/QuantStudio/my-quants';
+import { useMyQuants, windowFormats } from '~/components/QuantStudio/my-quants';
 import { MyQuantRow } from '~/components/QuantStudio/MyQuantRow';
 import { useTensorSummary } from '~/components/Model/ModelVersions/useTensorSummary';
 import { summaryPrecision } from '~/utils/model-tensor-metadata';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { getPrimaryFile } from '~/server/utils/model-helpers';
-import { QUANT_EXCLUDED_BASE_MODELS } from '~/shared/constants/quant-studio.constants';
+import {
+  QUANT_EXCLUDED_BASE_MODELS,
+  quantFormatLabel,
+} from '~/shared/constants/quant-studio.constants';
 import { ModelType } from '~/shared/utils/prisma/enums';
 import type { ModelById } from '~/types/router';
 
@@ -34,6 +37,7 @@ export function useQuantizable({
     features.quantStudio &&
     canDownload &&
     !(features.quantStudioExclusions && QUANT_EXCLUDED_BASE_MODELS.includes(baseModel)) &&
+    windowFormats(baseModel).length > 0 &&
     modelType === ModelType.Checkpoint &&
     primary?.metadata?.format === 'SafeTensor';
   const { data: summary } = useTensorSummary(candidate ? primary.id : undefined);
@@ -76,7 +80,9 @@ export function QuantizeEntryRow({
                   Make a quantized copy
                 </Text>
                 <Text size="xs" c="dimmed">
-                  int8, fp8, nvfp4, int4
+                  {windowFormats(baseModel)
+                    .map((f) => quantFormatLabel(f.format).toLowerCase())
+                    .join(', ')}
                 </Text>
               </div>
             </Group>

@@ -1,4 +1,5 @@
 import { error } from '@sveltejs/kit';
+import { quantFormatsFor } from '@civitai/shared/quant-formats';
 import {
   FULL_PRECISION,
   isFormat,
@@ -36,6 +37,8 @@ export async function resolveSource(
     if (!version) return { ok: false, reason: 'not-found' };
     const parsed = toQuantSource(version);
     if (!parsed.ok) return parsed;
+    const formats = quantFormatsFor(parsed.source.baseModel);
+    if (!formats.length) return { ok: false, reason: 'no-format' };
     // The dev-login stub is not the user the pinned token belongs to, so it can't be asked about.
     if (!locals.devPreview && !(await mayQuantize(token, locals.user.id, modelVersionId)))
       return { ok: false, reason: 'not-allowed' };
@@ -43,7 +46,7 @@ export async function resolveSource(
     const precision = await readPrecision(token, parsed.source.fileId);
     if (!precision || !FULL_PRECISION.has(precision))
       return { ok: false, reason: 'not-quantizable' };
-    return { ok: true, source: parsed.source };
+    return { ok: true, source: parsed.source, formats };
   } catch (err) {
     void logToAxiom({
       name: 'quant-source',
@@ -84,20 +87,26 @@ export async function versionStillHeld(
   }
 }
 
-/** The source, or the request fails with the refusal's message. */
+/** The source to make in `format`, or the request fails with the refusal's message. */
 export async function requireSource(
   token: string,
   locals: App.Locals,
-  modelVersionId: number
+  modelVersionId: number,
+  format: ModelQuantizationFormat
 ): Promise<QuantSource> {
   const answer = await resolveSource(token, locals, modelVersionId);
   if (!answer.ok) error(answer.reason === 'not-found' ? 404 : 403, REFUSAL_MESSAGE[answer.reason]);
+  if (!answer.formats.includes(format)) error(403, FORMAT_REFUSAL);
   return answer.source;
 }
+
+const FORMAT_REFUSAL =
+  "This format isn't available for this kind of model, because ComfyUI and Forge Neo can't be relied on to open it. Pick another format.";
 
 export const REFUSAL_MESSAGE = {
   'not-found': "This model version doesn't exist or isn't available to you.",
   'not-quantizable':
     'Quant Studio takes full-precision (fp32, fp16 or bf16) safetensors checkpoints. LoRAs, GGUF files and files that are already quantized are not supported.',
   'not-allowed': "This model can't be converted, or you don't have access to download it.",
+  'no-format': "Quantized copies aren't available for this kind of model yet.",
 } as const;
