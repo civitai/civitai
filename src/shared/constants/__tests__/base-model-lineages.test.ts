@@ -35,6 +35,10 @@ describe('base-model lineages', () => {
     expect(names('eco:Chroma')).toEqual(['Chroma']);
   });
 
+  it('a base model on no surface is offered on its own', () => {
+    expect(names('eco:ACE Music v1 Flash')).toEqual(['ACE Music v1 Flash']);
+  });
+
   // Users have saved these keys; a rename would silently drop their preference.
   it("keeps the old ecosystem keys users saved, with their surface's builds", () => {
     expect(baseModelLineageByKey.get('eco:Anima')?.baseModels).toEqual(['Anima', 'Anima Turbo']);
