@@ -6,7 +6,7 @@ import { useRouter } from 'next/router';
 import { useEffect, useMemo, useState } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { ImagesCardMemoized } from '~/components/Image/Infinite/ImagesCard';
-import { adjustImagesCardHeight } from '~/components/Image/Infinite/images-card-footer';
+import { useAdjustImagesCardHeight } from '~/components/Image/Infinite/use-images-card-footer';
 import { ImagesProvider } from '~/components/Image/Providers/ImagesProvider';
 import { InViewLoader } from '~/components/InView/InViewLoader';
 import { MasonryColumnsVirtual } from '~/components/MasonryColumns/MasonryColumnsVirtual';
@@ -42,6 +42,7 @@ export function SemanticImageSearch() {
   const [types, setTypes] = useState<MediaType[]>([]);
   const browsingLevel = useBrowsingLevelDebounced();
   const { semanticVideoSearch } = useFeatureFlags();
+  const adjustCardHeight = useAdjustImagesCardHeight();
   // Clips are a separate index, so Video is searched on its own rather than mixed with images.
   const videos = !!semanticVideoSearch && types.length === 1 && types[0] === MediaType.video;
 
@@ -210,7 +211,7 @@ export function SemanticImageSearch() {
             <MasonryColumnsVirtual
               data={items}
               imageDimensions={(d) => ({ width: d?.width ?? 450, height: d?.height ?? 450 })}
-              adjustHeight={(args) => adjustImagesCardHeight(args)}
+              adjustHeight={(args) => adjustCardHeight(args)}
               maxItemHeight={600}
               render={ImagesCardMemoized}
               itemId={(d) => d.id}
