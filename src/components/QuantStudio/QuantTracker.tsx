@@ -110,7 +110,9 @@ export function QuantFinishedToasts() {
         });
       else if (quant.state === 'failed')
         showErrorNotification({
-          title: `Your ${name} couldn't be made`,
+          title: quant.timedOut
+            ? `Your ${name} didn't start in time`
+            : `Your ${name} couldn't be made`,
           error: new Error(
             quant.refunded
               ? `⚡ ${quant.refunded.toLocaleString()} has been refunded.`

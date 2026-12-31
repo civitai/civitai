@@ -167,7 +167,12 @@ export function MyQuantRow({ quant, showModel = false }: { quant: MyQuant; showM
   else if (quant.state === 'failed')
     detail = (
       <Text size="xs" c="dimmed">
-        {quant.refunded ? `⚡ ${quant.refunded.toLocaleString()} refunded` : "Couldn't be made"}
+        {[
+          quant.timedOut ? "Didn't start in time" : null,
+          quant.refunded ? `⚡ ${quant.refunded.toLocaleString()} refunded` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ') || "Couldn't be made"}
       </Text>
     );
   else if (quant.state === 'blocked')

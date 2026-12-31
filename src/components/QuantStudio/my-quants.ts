@@ -15,6 +15,8 @@ export type MyQuant = {
   format: string;
   /** Running but not yet picked up by a worker. Optional: absent from a Studio deployed before it. */
   queued?: boolean;
+  /** Failed because no worker started it in time. Optional: absent from a Studio deployed before it. */
+  timedOut?: boolean;
   /** 0..1 while processing, when the orchestrator has an estimate. */
   progress: number | null;
   modelVersionId: number | null;

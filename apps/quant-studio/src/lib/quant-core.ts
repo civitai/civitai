@@ -139,6 +139,8 @@ export interface QuantRow {
   format: string;
   /** Running but not yet picked up by a worker (unassigned, preparing or scheduled). */
   queued: boolean;
+  /** Failed because no worker started it before the orchestrator's time limit. */
+  timedOut: boolean;
   /** 0..1 while processing, when the orchestrator has an estimate. */
   progress: number | null;
   modelVersionId: number | null;
@@ -230,6 +232,7 @@ export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
     state,
     format,
     queued: QUEUED.has(status),
+    timedOut: status === 'expired',
     // The orchestrator can report an estimate before any worker has the step; only a processing step's means anything.
     progress:
       status === 'processing' && typeof rate === 'number' ? Math.min(Math.max(rate, 0), 1) : null,

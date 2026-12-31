@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { Notifications, notifications } from '@mantine/notifications';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
@@ -8,8 +9,8 @@ import { DialogProvider } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { openDialog } from '~/components/Dialog/openDialog';
 import type { MyQuant } from '~/components/QuantStudio/my-quants';
-import { DownloadQuantButton } from '~/components/QuantStudio/MyQuantRow';
-import { QuantTracker } from '~/components/QuantStudio/QuantTracker';
+import { DownloadQuantButton, MyQuantRow } from '~/components/QuantStudio/MyQuantRow';
+import { QuantFinishedToasts, QuantTracker } from '~/components/QuantStudio/QuantTracker';
 import { SignalProvider } from '~/components/Signals/SignalsProvider';
 import { AppProvider } from '~/providers/AppProvider';
 import type { UserContentSettings } from '~/server/schema/user.schema';
@@ -209,4 +210,74 @@ test('the header list counts a copy still waiting for a machine as queued, not r
   await userEvent.click(page.getByRole('button', { name: 'Quants' }));
 
   await expect.element(page.getByText('1 queued · 2 running')).toBeVisible();
+});
+
+test('a copy that never started says so, and one that broke does not', async () => {
+  studioAnswers(() => json(200, { total: 7 }));
+  const failed = (workflowId: string, over: Partial<MyQuant>): MyQuant => ({
+    workflowId,
+    createdAt: new Date().toISOString(),
+    state: 'failed',
+    format: 'fp8',
+    progress: null,
+    modelVersionId: null,
+    modelId: 1,
+    modelName: 'Some model',
+    versionName: 'v1',
+    charged: 7,
+    refunded: null,
+    ...over,
+  });
+  renderWithProviders(
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <MyQuantRow quant={failed('wf-1', { timedOut: true })} />
+      <MyQuantRow quant={failed('wf-2', { timedOut: true, refunded: 7 })} />
+      <MyQuantRow quant={failed('wf-3', {})} />
+    </ScriptedTrpcNetwork>,
+    { user: { id: 1 } }
+  );
+  await expect.element(page.getByText("Didn't start in time", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Didn't start in time · ⚡ 7 refunded")).toBeVisible();
+  await expect.element(page.getByText("Couldn't be made")).toBeVisible();
+});
+
+function RefetchButton() {
+  const queryClient = useQueryClient();
+  return <button onClick={() => queryClient.invalidateQueries()}>Refetch</button>;
+}
+
+test('the pop-up says a copy did not start in time, not that it could not be made', async () => {
+  const quant = {
+    workflowId: 'wf-1',
+    createdAt: new Date().toISOString(),
+    state: 'running',
+    format: 'fp8',
+    queued: true,
+    progress: null,
+    modelVersionId: 7,
+    modelId: 1,
+    modelName: 'Some model',
+    versionName: 'v1',
+    charged: 7,
+    refunded: null,
+  };
+  let answer: object = quant;
+  studioAnswers(() => json(200, [answer]));
+  renderWithProviders(
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <Notifications />
+      <QuantTracker />
+      <QuantFinishedToasts />
+      <RefetchButton />
+    </ScriptedTrpcNetwork>,
+    { user: { id: 1 }, flags: { quantStudio: true } }
+  );
+  await expect.element(page.getByRole('button', { name: 'Quants' })).toBeVisible();
+
+  answer = { ...quant, state: 'failed', queued: false, timedOut: true };
+  await userEvent.click(page.getByRole('button', { name: 'Refetch' }));
+
+  await expect
+    .element(page.getByText("Your fp8 quant of Some model didn't start in time"))
+    .toBeVisible();
 });
