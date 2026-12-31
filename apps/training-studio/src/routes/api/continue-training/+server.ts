@@ -11,7 +11,7 @@ import {
 import { DatasetUnreadableError, TrainingBatchValidationError } from '$lib/train-core';
 import { textCheckCookie, throwTextCheckHttpError } from '$lib/server/text-check';
 import { datasetRatingFor } from '$lib/server/dataset-rating';
-import { isTrainingExperimental, isKohyaAllowed } from '$lib/server/flipt';
+import { isKohyaAllowed } from '$lib/server/flipt';
 import { askerOf, assertNotWithheld, RunWithheldError } from '$lib/server/withheld';
 
 function parse(v: string | null): number | null {
@@ -80,8 +80,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         opts,
         textCheckCookie(locals, request),
         await datasetRatingFor(locals.user),
-        await isKohyaAllowed(locals),
-        await isTrainingExperimental(locals.user)
+        await isKohyaAllowed(locals)
       ),
     });
   } catch (err) {
