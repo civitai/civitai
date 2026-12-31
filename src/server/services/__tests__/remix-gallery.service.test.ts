@@ -1806,6 +1806,9 @@ describe('startReadyRemixSubmissionClocks', () => {
     ).toBeGreaterThan(47 * 3_600_000);
     expect(stamped).toBeLessThanOrEqual(48 * 3_600_000);
     expect(args.data.data).not.toHaveProperty('awaitingReadiness');
+    // The owner's alert goes out from this stamp, so it has to be the moment the clock started.
+    const { readyAt } = args.data.data as { readyAt: string };
+    expect(Math.abs(new Date(readyAt).getTime() - Date.now())).toBeLessThan(60_000);
     // The payload survives the strip.
     expect(args.data.data).toMatchObject({ imageId: SUBMITTED_IMAGE });
     expect(args.where).toMatchObject({ data: { path: ['awaitingReadiness'], equals: true } });

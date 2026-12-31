@@ -2,7 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { isRedCapableHost } from '~/server/utils/server-domain';
 import * as z from 'zod';
 import { Tracker } from '~/server/clickhouse/client';
-import { isNonCommercialBaseModel } from '@civitai/shared/basemodel2';
+import { isNonCommercialBaseModel } from '@civitai/shared/basemodel';
 import { constants, notCommerciallyAvailableMessage, PG_INT4_MAX } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
 import { REDIS_KEYS } from '~/server/redis/client';

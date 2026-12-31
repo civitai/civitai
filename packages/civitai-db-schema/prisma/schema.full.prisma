@@ -5985,12 +5985,15 @@ model UserEmailNotificationOptOut {
 // The weekly missed-notification digest: when each user was last sent one, so a user gets at most
 // one a week and no notification is listed in two of them. RAW SQL ONLY
 // (`notification-digest.service.ts`). Migration `20271117150000_user_notification_digest`, applied
-// by hand; the digest sends nothing while the table is missing.
+// by hand; the digest sends nothing while the table is missing. `announcementIds`: every homepage
+// announcement a digest listed for the user. Migration `20280202120000_digest_announcement_ids`; while
+// the column is missing the digest lists no announcements.
 // @no-type
 model UserNotificationDigest {
-  userId     Int      @id
-  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  lastSentAt DateTime
+  userId          Int      @id
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lastSentAt      DateTime
+  announcementIds Int[]    @default([])
 
   @@map("UserNotificationDigest")
 }
@@ -9168,10 +9171,20 @@ enum AuctionType {
   Article
 }
 
+/// What an auction takes: the add-ons of one key, the misc model types, or checkpoints.
+enum AuctionBaseKind {
+  addons
+  misc
+  checkpoints
+}
+
 model AuctionBase {
   id           Int         @id @default(autoincrement())
   type         AuctionType
-  ecosystem    String? // like Pony, SDXL, etc
+  kind         AuctionBaseKind
+  /// An add-on auction's key: a surface key, else a base model key (`getAddonAuctionKeys`). Null for
+  /// the other kinds.
+  addonKey     String?
   name         String
   slug         String
   quantity     Int // propagates to individual item
@@ -9185,7 +9198,7 @@ model AuctionBase {
   auctions      Auction[]
   recurringBids BidRecurring[]
 
-  @@unique([type, ecosystem])
+  @@unique([type, kind, addonKey])
   @@unique([name])
   @@unique([slug])
 }
@@ -9468,7 +9481,7 @@ model KnightsVote {
   converted   Boolean  @default(false)
   consequence String? // what a graded hidden check cost the player (warning | smite)
   noticedAt   DateTime? // when the player dismissed the notice of that cost
-  blockReason String? // why a Knight blocked an image (a NewOrderDamnedReason name); only on Blocked rating votes
+  blockReason String? // why a player reported (or, before reports, blocked) an image; only on rows with the Blocked answer
 
   @@id([itemId, playerId, createdAt])
   @@index([playerId, createdAt])
@@ -9513,9 +9526,10 @@ model KnightsUnsure {
   @@index([yesNoReferenceId])
 }
 
-/// A player's report of a yes/no queue item (`itemId`): `reason` is 'image' or 'question'. Never a vote. `questionKey` and
+/// A player's report of a yes/no question (`reason` 'image' or 'question') or of a rating image (a block reason; `itemId` is
+/// negative for a skill check). `questionKey` and
 /// `imageId` are a snapshot. Only `counted` rows count toward pulling the item (a held or reset-pending player's does not).
-/// A moderator's keep or remove, or the import withdrawing the item, sets `resolvedAt`.
+/// A moderator's keep or remove, the import withdrawing the item, or the end of a report case sets `resolvedAt`.
 model KnightsQuestionReport {
   id          BigInt    @id @default(autoincrement())
   playerId    Int
@@ -9532,6 +9546,7 @@ model KnightsQuestionReport {
 
   @@unique([playerId, itemId])
   @@index([itemId])
+  @@index([playerId, createdAt])
 }
 
 /// An image Knights players reported, out of every yes/no question and Acolyte pair while `resolvedAt` is null (one open

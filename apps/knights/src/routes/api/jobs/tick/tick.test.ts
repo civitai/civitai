@@ -19,6 +19,7 @@ const inquisitorOn = vi.hoisted(() => ({ value: true }));
 const runTagReview = vi.hoisted(() => vi.fn());
 const writeBackTagReviews = vi.hoisted(() => vi.fn());
 const fileOpenImagePulls = vi.hoisted(() => vi.fn());
+const advanceReportCases = vi.hoisted(() => vi.fn());
 vi.mock('$lib/server/db', () => ({ db: {} }));
 const logToAxiom = vi.hoisted(() => vi.fn());
 const buzzConfigured = vi.hoisted(() => vi.fn());
@@ -35,6 +36,7 @@ vi.mock('$lib/server/shop/purchase', () => ({ retryPendingPurchases }));
 vi.mock('$lib/server/shop/main-app', () => ({ getMainAppPort: () => ({}) }));
 vi.mock('$lib/server/yesno/sweep', () => ({ closeStrandedYesNo }));
 vi.mock('$lib/server/yesno/report', () => ({ fileOpenImagePulls }));
+vi.mock('$lib/server/yesno/report-cases', () => ({ advanceReportCases }));
 vi.mock('$lib/server/yesno/image-report', () => ({ reportImageToMainApp: vi.fn() }));
 vi.mock('$lib/server/inquisitor/review.service', () => ({
   sweepMissingReviews,
@@ -79,6 +81,8 @@ const run = () =>
 beforeEach(() => {
   fileOpenImagePulls.mockReset();
   fileOpenImagePulls.mockResolvedValue({ filed: 0, failed: 0 });
+  advanceReportCases.mockReset();
+  advanceReportCases.mockResolvedValue({ advanced: 0, failed: 0 });
   escalateExpired.mockReset();
   applyPendingResolutions.mockReset();
   closeModeratorRuledItems.mockReset();
@@ -170,6 +174,7 @@ describe('POST /api/jobs/tick', () => {
       hiddenChecksGraded: 0,
       yesNoClosed: 0,
       imagePullsFiled: 0,
+      reportCasesAdvanced: 0,
       tagReviewCreated: 0,
       tagReviewRuled: 0,
       tagReviewWrittenBack: 0,
@@ -222,6 +227,21 @@ describe('POST /api/jobs/tick', () => {
     expect(closeModeratorRuledItems.mock.invocationCallOrder[0]).toBeLessThan(
       settleFinalItems.mock.invocationCallOrder[0]
     );
+  });
+
+  it('advances report cases before the moderator-ruled sweep and the filing, and counts one that failed', async () => {
+    escalateExpired.mockResolvedValue({ escalated: 0 });
+    applyPendingResolutions.mockResolvedValue({ applied: 0 });
+    advanceReportCases.mockResolvedValue({ advanced: 2, failed: 1 });
+
+    const response = await run();
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ reportCasesAdvanced: 2 });
+    expect(tickItemFailures).toHaveBeenCalledWith('yesno', 1);
+    const order = advanceReportCases.mock.invocationCallOrder[0];
+    expect(order).toBeLessThan(closeModeratorRuledItems.mock.invocationCallOrder[0]);
+    expect(order).toBeLessThan(fileOpenImagePulls.mock.invocationCallOrder[0]);
   });
 
   it('closes items that can never be served before paying out, and reports each kind', async () => {

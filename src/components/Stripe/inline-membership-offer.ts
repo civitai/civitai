@@ -6,12 +6,13 @@ import {
 } from '~/components/Stripe/memberships.util';
 import type { SubscriptionProductMetadata } from '~/server/schema/subscriptions.schema';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
+import { PaymentProvider } from '~/shared/utils/prisma/enums';
 import { formatRewardsBoost, getAccountTypeLabel } from '~/utils/buzz';
 import { formatPriceForDisplay, numberWithCommas } from '~/utils/number-helpers';
 
 export type InlineMembershipOffer = { headline: string; detail: string; priceLabel: string };
 
-type Plan = Parameters<typeof getEligibleUpgradePlans>[0][number];
+type Plan = Parameters<typeof getEligibleUpgradePlans>[0][number] & { provider: PaymentProvider };
 
 /**
  * What `InlineMembershipUpsell` shows, as plain strings, so a surface that can't render the React card
@@ -33,7 +34,9 @@ export function getInlineMembershipOffer({
 }): InlineMembershipOffer | null {
   if (!canSellMemberships(features)) return null;
 
-  const eligible = getEligibleUpgradePlans(products, subscription);
+  // civitai.red lists the prepaid Civitai-provider plans, which /pricing no longer sells.
+  const sellable = products.filter((p) => p.provider !== PaymentProvider.Civitai);
+  const eligible = getEligibleUpgradePlans(sellable, subscription);
   const target = selectedUnitAmount
     ? pickClosestPlanByPrice(eligible, selectedUnitAmount)
     : eligible[0];

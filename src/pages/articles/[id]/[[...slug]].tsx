@@ -15,6 +15,7 @@ import {
 } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
 import { IconAlertCircle, IconBolt, IconBookmark, IconShare3 } from '@tabler/icons-react';
+import { shownArticleCategory } from '~/shared/utils/article-category';
 import dayjs from '~/shared/utils/dayjs';
 import { truncate } from 'lodash-es';
 import type { InferGetServerSidePropsType } from 'next';
@@ -297,7 +298,7 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
   const live = isArticleLive(article);
   // A member who turned ads off gets no rail column, rather than an empty one.
   const adsDisabledByUser = (currentUser?.isMember ?? false) && !allowAds;
-  const category = article.tags.find((tag) => tag.isCategory);
+  const category = shownArticleCategory(article);
   const tags = article.tags.filter((tag) => !tag.isCategory);
 
   const actionButtons = (
@@ -589,7 +590,9 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
               fallbackHtml={article.content}
               imageGuard={{ images: article.contentImages, nsfwLevel: article.nsfwLevel }}
               loopVideos
-              className={features.articleTypography ? articleBodyClasses.articleBody : undefined}
+              className={
+                features.articleTypography ? articleBodyClasses.articleBody : '[overflow:clip]'
+              }
               adSlot={BODY_AD}
             />
           </article>

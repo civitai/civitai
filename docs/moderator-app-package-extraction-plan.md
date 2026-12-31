@@ -1,7 +1,7 @@
 # Moderator App — Minimal Package Extraction Plan
 
 **Status:** plan · **Date:** 2026-06-04
-**Superseded in part (2026-12-21):** `basemodel.constants.ts` was deleted in the catalogue cutover. The base-model vocabulary now comes from `@civitai/shared/basemodel2`; drop it from the move list.
+**Superseded in part (2026-12-21):** `basemodel.constants.ts` was deleted in the catalogue cutover. The base-model vocabulary now comes from `@civitai/shared/basemodel`; drop it from the move list.
 **Companion to:** [`moderator-app-package-boundary.md`](./moderator-app-package-boundary.md) — that doc's _package recommendations_ (`@civitai/moderator-server`, `@civitai/shared-schema`, `@civitai/ui-common`) are **superseded by this doc**. Its analysis of what stays app-local / proxied remains valid.
 
 ## Premise (the only test)

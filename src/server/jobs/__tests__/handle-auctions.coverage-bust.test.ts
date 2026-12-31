@@ -45,7 +45,7 @@ type AuctionRow = Parameters<typeof _handleWinnersForAuction>[0];
 type Winners = Parameters<typeof _handleWinnersForAuction>[1];
 
 const checkpointAuction = {
-  auctionBase: { type: 'Model', ecosystem: null },
+  auctionBase: { type: 'Model', kind: 'checkpoints', addonKey: null },
   validFrom: new Date('2026-09-24'),
   validTo: new Date('2026-10-01'),
 } as unknown as AuctionRow;
@@ -84,6 +84,22 @@ describe('_handleWinnersForAuction — checkpoint coverage', () => {
     expect(searchIndexUpdate).toHaveBeenCalledWith([
       { id: 70, action: SearchIndexUpdateQueueAction.Update },
     ]);
+  });
+
+  // Only the featured-checkpoints auction makes its winners generatable.
+  it.each([
+    ['an add-on', { kind: 'addons', addonKey: 'SDXL' }],
+    ['the misc', { kind: 'misc', addonKey: null }],
+  ])('leaves coverage alone for %s auction', async (_, scope) => {
+    const auction = {
+      ...checkpointAuction,
+      auctionBase: { type: 'Model', ...scope },
+    } as unknown as AuctionRow;
+
+    await expect(_handleWinnersForAuction(auction, winners)).resolves.toBe(true);
+
+    expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+    expect(bustResourceData).toHaveBeenCalledWith([11, 12]);
   });
 
   it('reports failure and invalidates nothing when the coverage write fails', async () => {

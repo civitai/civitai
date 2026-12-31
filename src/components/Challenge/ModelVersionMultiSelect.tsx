@@ -15,7 +15,7 @@ import { Tooltip } from '~/components/MantineOverlays';
 import { IconPlus, IconX, IconCube } from '@tabler/icons-react';
 import { useState, useEffect } from 'react';
 import { openResourceSelectModal } from '~/components/Dialog/triggers/resource-select';
-import { baseModelKeys } from '@civitai/shared/basemodel2';
+import { baseModelKeys } from '@civitai/shared/basemodel';
 import type { GenerationResource } from '~/shared/types/generation.types';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 import { ModelType } from '~/shared/utils/prisma/enums';

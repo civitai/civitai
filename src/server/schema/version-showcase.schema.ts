@@ -1,9 +1,18 @@
 import * as z from 'zod';
-import { versionShowcaseSites } from '~/shared/constants/version-showcase.constants';
+import {
+  showcaseOpensOnOptions,
+  versionShowcaseSites,
+} from '~/shared/constants/version-showcase.constants';
 
 const site = z.enum(versionShowcaseSites);
 
 export const getVersionShowcaseEditorSchema = z.object({ modelVersionId: z.number().int() });
+
+export const getShowcaseFillIdsSchema = z.object({
+  modelVersionId: z.number().int(),
+  site,
+  imageIds: z.array(z.number().int()).max(50),
+});
 
 export const setVersionShowcaseSchema = z.object({
   modelVersionId: z.number().int(),
@@ -24,6 +33,11 @@ export const setVersionShowcaseCoverSchema = z.object({
   modelId: z.number().int(),
   site,
   imageId: z.number().int().nullable(),
+});
+
+export const setVersionShowcaseOpensOnSchema = z.object({
+  modelVersionId: z.number().int(),
+  opensOn: z.enum(showcaseOpensOnOptions).nullable(),
 });
 
 export const versionShowcaseImageSchema = z.object({

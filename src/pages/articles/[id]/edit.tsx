@@ -8,6 +8,7 @@ import { dbRead } from '~/server/db/client';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { getLoginLink } from '~/utils/login-helpers';
 import { parseNumericString } from '~/utils/query-string-helpers';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { trpc } from '~/utils/trpc';
 
 const querySchema = z.object({ id: z.preprocess(parseNumericString, z.number()) });
@@ -45,8 +46,10 @@ export default function ArticleEditPage({
 }: InferGetServerSidePropsType<typeof getServerSideProps>) {
   const { data, isLoading } = trpc.article.getById.useQuery({ id, edit: true });
 
+  const { articleEditorTools } = useFeatureFlags();
+
   return (
-    <Container size="lg">
+    <Container size={articleEditorTools ? 1240 : 'lg'}>
       {isLoading && !data ? (
         <Center p="xl">
           <Loader size="lg" />

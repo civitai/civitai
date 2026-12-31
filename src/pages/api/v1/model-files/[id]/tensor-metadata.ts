@@ -19,6 +19,7 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 import {
   inferTensorMetadataFormat,
   parseModelTensorMetadata,
+  summaryPrecision,
   supportsTensorVramEstimate,
 } from '~/utils/model-tensor-metadata';
 import { FAILED_SCAN_DOWNLOAD_MESSAGE } from '~/server/utils/failed-scan';
@@ -167,6 +168,8 @@ async function handler(
           },
           { ttl: CacheTTL.month }
         ));
+      // A summary cached before `precision` existed has none.
+      summary = { ...summary, precision: summaryPrecision(summary) };
       // The fill stores an estimate for every file, since the model's type can change later;
       // serve it only where it applies today.
       if (!estimateVram) summary = { ...summary, vramEstimate: null };

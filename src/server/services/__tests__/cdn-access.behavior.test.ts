@@ -161,6 +161,8 @@ const realFetch = globalThis.fetch;
 const s3Send = vi.spyOn(S3Client.prototype, 'send');
 
 const {
+  lastSyncGauge,
+  oldestWaitingGauge,
   syncCdnAccess,
   reconcileCdnAccess,
   retryTakedownPersists,
@@ -172,7 +174,10 @@ const { retryRetractedEdgePurges } = await import('~/server/services/retracted-e
 const { persistDeletedTakedowns, PERSIST_RETRY_MAX_ATTEMPTS } = await import(
   '~/server/services/cdn-access.service'
 );
-const { cdnAccessSync } = await import('~/server/jobs/cdn-access-sync');
+const { cdnAccessSync, cdnAccessReconcile } = await import('~/server/jobs/cdn-access-sync');
+const { queueOwnerBanAccess, countMissingAccessRows } = await import(
+  '~/server/services/cdn-access.service'
+);
 const { getImageEdgePurgeUrls } = await import('~/server/services/image-edge-purge');
 const { EVIDENCE_VERIFIED_KEY, CSAM_HOLD_POST_UNPUBLISH_REASON } = await import(
   '~/server/services/cdn-access.service'
@@ -256,6 +261,10 @@ beforeAll(async () => {
       details jsonb NOT NULL DEFAULT '{}',
       images jsonb NOT NULL DEFAULT '[]'
     );
+    -- A view here; in production a table that a trigger keeps in step with "CsamReport".
+    CREATE VIEW "CsamReportListedImage" AS
+      SELECT r.id AS "reportId", x->>'id' AS "imageId", (x->>'id')::bigint AS "imageIdNum"
+      FROM "CsamReport" r CROSS JOIN LATERAL jsonb_array_elements(r.images) x;
     CREATE TABLE "Cosmetic" (id int PRIMARY KEY, "createdById" int, data jsonb);
     CREATE TABLE "CosmeticShopItem" (
       id int PRIMARY KEY,
@@ -2723,6 +2732,144 @@ describe('retractions per run', () => {
     expect(callsFor(u(7))).toEqual(['deny']);
   });
 
+  describe('with a long queue of deletions', () => {
+    const BULK = 3000;
+    const url = (n: number) => u(10_000 + n);
+    const queueDeletions = (from: number, count: number, userId: number) =>
+      sql`SELECT count(queue_cdn_access_sync(${10_000}::int + n, 'Image', jsonb_build_object(
+            'url', '00000000-0000-4000-8000-' || lpad((${10_000}::int + n)::text, 12, '0'),
+            'userId', ${userId}::int, 'moderatorDelete', true, 'csamReview', false)))
+          FROM generate_series(${from}::int, ${from + count - 1}::int) n`;
+    const age = (minutes: number) =>
+      sql`UPDATE "JobQueue" SET "createdAt" = now() - interval '1 minute' * ${minutes}::int
+          WHERE type = 'CdnAccessSync'`;
+    const retracted = () => calls.filter((c) => kind(c) === 'retract').length;
+
+    it("retracts a moderator's takedown on the next run", async () => {
+      await queueDeletions(1, BULK, OWNER);
+      await age(600);
+      await syncCdnAccess();
+      await image(1, { userId: OTHER_OWNER });
+      await moderatorBlock(1);
+
+      await syncCdnAccess();
+      expect(callsFor(u(1))).toEqual(['retract']);
+      // Two runs at the default cap of 15.
+      expect(retracted()).toBe(30);
+    });
+
+    it('retracts a takedown that already waits on the cap ahead of them', async () => {
+      setEnv({ CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: 1 });
+      await image(1);
+      await image(2);
+      await moderatorBlock(1);
+      await moderatorBlock(2);
+      await syncCdnAccess();
+      expect(await stateOf(u(2))).toBe('Denied');
+      await queueDeletions(1, BULK, OTHER_OWNER);
+      await sql`UPDATE "JobQueue" SET "createdAt" = now() - interval '1 day'
+                WHERE type = 'CdnAccessSync' AND "entityId" > 10000`;
+
+      await syncCdnAccess();
+      expect(await stateOf(u(2))).toBe('Retracted');
+    });
+
+    it("retracts another owner's deleted image on the next run", async () => {
+      await queueDeletions(1, BULK, OWNER);
+      await age(600);
+      await syncCdnAccess();
+      await queueDeletions(BULK + 1, 1, OTHER_OWNER);
+
+      await syncCdnAccess();
+      expect(callsFor(url(BULK + 1))).toEqual(['retract']);
+    });
+
+    it('keeps retracting deletions while takedowns keep coming', async () => {
+      await queueDeletions(1, 12, OWNER);
+      await age(600);
+      let next = 1;
+      for (let run = 0; run < 4; run++) {
+        // More than a run's cap, so only the reserved share leaves room for deletions.
+        for (let i = 0; i < 40; i++, next++) {
+          await image(next);
+          await moderatorBlock(next);
+        }
+        await syncCdnAccess();
+      }
+      for (let n = 1; n <= 12; n++) expect(await stateOf(url(n))).toBe('Retracted');
+    });
+
+    it("retracts one owner's takedown ahead of another owner's waiting ones", async () => {
+      for (let id = 1; id <= 80; id++) {
+        await image(id, { userId: OWNER });
+        await moderatorBlock(id);
+      }
+      await syncCdnAccess();
+      await image(81, { userId: OTHER_OWNER });
+      await moderatorBlock(81);
+
+      await syncCdnAccess();
+      expect(callsFor(u(81))).toEqual(['retract']);
+      // Two runs at the default cap of 15.
+      expect(retracted()).toBe(30);
+    });
+
+    it("does not count an owner's deletions against that owner's takedown", async () => {
+      await queueDeletions(1, 30, OWNER);
+      for (let id = 1; id <= 40; id++) {
+        await image(id, { userId: OTHER_OWNER });
+        await moderatorBlock(id);
+      }
+      await syncCdnAccess();
+      await image(41, { userId: OWNER });
+      await moderatorBlock(41);
+
+      await syncCdnAccess();
+      expect(callsFor(u(41))).toEqual(['retract']);
+    });
+
+    it('retracts a shop takedown as a takedown, not as a deletion', async () => {
+      const art = u(200);
+      await queueDeletions(1, BULK, OTHER_OWNER);
+      await age(600);
+      await syncCdnAccess();
+      await sql`INSERT INTO "ImageCdnShopTakedown" (url, "shopItemId", "userId")
+                VALUES (${art}, 1, ${OTHER_OWNER}::int)`;
+      await sql`SELECT queue_cdn_access_sync(-1, 'Image',
+            ${JSON.stringify({ shopTakedown: true, urls: [art] })}::jsonb)`;
+
+      await syncCdnAccess();
+      expect(callsFor(art)).toEqual(['retract']);
+    });
+
+    it('reports how long the oldest takedown has waited, leaving deletions out', async () => {
+      const waitingSince = () => vi.mocked(oldestWaitingGauge.set).mock.lastCall?.[0];
+      const lastCheck = () => vi.mocked(lastSyncGauge.set).mock.lastCall?.[0];
+      setEnv({ CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: 1 });
+      await queueDeletions(1, 20, OWNER);
+      await age(600);
+      const startedAt = Date.now() / 1000;
+      await syncCdnAccess();
+      expect(waitingSince()).toBe(0);
+      expect(lastCheck()).toBeGreaterThanOrEqual(startedAt);
+
+      await image(1, { userId: OTHER_OWNER });
+      await image(2, { userId: OTHER_OWNER });
+      await moderatorBlock(1);
+      await moderatorBlock(2);
+      const queuedAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      await sql`UPDATE "JobQueue" SET "createdAt" = ${queuedAt.toISOString()}::timestamptz,
+                  data = jsonb_set(data, '{seq}', to_jsonb(${queuedAt.toISOString()}::text))
+                WHERE type = 'CdnAccessSync' AND "entityId" IN (1, 2)`;
+      await syncCdnAccess();
+      expect(waitingSince()).toBeCloseTo(queuedAt.getTime() / 1000, 0);
+      setEnv({ CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: 30 });
+      await syncCdnAccess();
+      expect(await stateOf(u(2))).toBe('Retracted');
+      expect(waitingSince()).toBe(0);
+    });
+  });
+
   it('the reconciler leaves an upgrade the drain still has queued to the drain', async () => {
     setEnv({ CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: 1 });
     await blockAll([1, 2]);
@@ -4615,5 +4762,154 @@ describe('edge purge retry', () => {
     }
     expect(purged).toEqual([['/a']]);
     expect(await queued()).toEqual([]);
+  });
+});
+
+// The rule and its reasons: civitai/civitai#13110.
+describe('a block the owner could lift, on a banned account', () => {
+  const awaitingVerification = async (id: number, over?: Parameters<typeof image>[1]) => {
+    await image(id, over);
+    await sql`UPDATE "Image" SET ingestion = 'Blocked', "blockedFor" = 'AiNotVerified' WHERE id = ${id}`;
+  };
+  const setBanned = async (banned: boolean, userId = OWNER) => {
+    await sql`INSERT INTO "User" (id, "bannedAt") VALUES (${userId}, ${banned ? new Date() : null})
+              ON CONFLICT (id) DO UPDATE SET "bannedAt" = EXCLUDED."bannedAt"`;
+    await queueOwnerBanAccess(userId);
+  };
+  beforeEach(async () => {
+    await sql`DELETE FROM "User"`;
+    dbMock.dbRead.$queryRaw.mockImplementation(
+      (async (strings: TemplateStringsArray, ...values: unknown[]) =>
+        (await sql(strings, ...values)).rows) as never
+    );
+    dbMock.dbRead.$executeRaw.mockResolvedValue(0 as never);
+    dbMock.dbRead.$transaction.mockImplementation(((queries: Promise<unknown>[]) =>
+      Promise.all(queries)) as never);
+  });
+  afterEach(async () => {
+    await sql`DELETE FROM "User"`;
+  });
+
+  it('is denied by the ban, never retracted, and served again after an unban', async () => {
+    await awaitingVerification(1);
+    await syncCdnAccess();
+    expect(callsFor(u(1))).toEqual([]);
+
+    await setBanned(true);
+    await syncCdnAccess();
+    expect(callsFor(u(1))).toEqual(['deny']);
+
+    await setBanned(false);
+    await syncCdnAccess();
+    expect(callsFor(u(1))).toEqual(['deny', 'allow']);
+  });
+
+  it.each([
+    ['its owner is on an unsent report', () => unsentReport(OWNER)],
+    ['a sent report with a verified copy covers it', () => verifiedReport([1])],
+    [
+      'a report that names no user lists it',
+      () => sql`INSERT INTO "CsamReport" ("reportSentAt", images) VALUES (now(), '[{"id": 1}]')`,
+    ],
+    ['it is flagged for review', () => sql`UPDATE "Image" SET "needsReview" = 'csam' WHERE id = 1`],
+  ])('stays denied after an unban when %s', async (_, arrange) => {
+    await awaitingVerification(1);
+    await awaitingVerification(2, { userId: OTHER_OWNER });
+    await arrange();
+    for (const banned of [true, false]) {
+      await setBanned(banned);
+      await setBanned(banned, OTHER_OWNER);
+      await syncCdnAccess();
+      await reconcileCdnAccess();
+    }
+    expect(callsFor(u(1))).toEqual(['deny']);
+    // The same steps lift an image nothing keeps.
+    expect(callsFor(u(2))).toEqual(['deny', 'allow']);
+  });
+
+  it('a failed report lookup keeps the deny after an unban, and starts none', async () => {
+    await awaitingVerification(1);
+    await setBanned(true);
+    await syncCdnAccess();
+    await awaitingVerification(2, { userId: OTHER_OWNER });
+    await setBanned(false);
+    await pg.db.exec(`ALTER VIEW "CsamReportListedImage" RENAME TO "ListedAway"`);
+    try {
+      await syncCdnAccess();
+    } finally {
+      await pg.db.exec(`ALTER VIEW "ListedAway" RENAME TO "CsamReportListedImage"`);
+    }
+    expect(callsFor(u(1))).toEqual(['deny']);
+    expect(callsFor(u(2))).toEqual([]);
+    expect(errorLogs('cdn-access-deny-kept-lookup')).toHaveLength(1);
+
+    await reconcileCdnAccess();
+    expect(callsFor(u(1))).toEqual(['deny', 'allow']);
+  });
+
+  it('a report alone does not start a deny', async () => {
+    await awaitingVerification(1);
+    await unsentReport(OWNER);
+    await syncCdnAccess();
+    expect(callsFor(u(1))).toEqual([]);
+  });
+
+  it('is denied when the block lands after the ban', async () => {
+    await setBanned(true);
+    await awaitingVerification(1);
+    await syncCdnAccess();
+    expect(callsFor(u(1))).toEqual(['deny']);
+  });
+
+  it('leaves the image rows and other owners alone', async () => {
+    await awaitingVerification(1);
+    await awaitingVerification(2, { userId: OTHER_OWNER });
+    await image(3);
+    await syncCdnAccess();
+    await setBanned(true);
+    await syncCdnAccess();
+    expect(callsFor(u(2))).toEqual([]);
+    expect(callsFor(u(3))).toEqual([]);
+    expect(
+      (await sql`SELECT ingestion::text, "blockedFor" FROM "Image" WHERE id = 1`).rows
+    ).toEqual([{ ingestion: 'Blocked', blockedFor: 'AiNotVerified' }]);
+    expect(
+      (await sql`SELECT 1 FROM "JobQueue" WHERE type = 'BlockedImageDelete' AND "entityId" = 1`)
+        .rows
+    ).toEqual([]);
+  });
+
+  it('counts the blocked images with no access row, and the daily job changes nothing for them', async () => {
+    await image(1);
+    await scannerBlock(1);
+    await awaitingVerification(2);
+    await awaitingVerification(3, { userId: OTHER_OWNER });
+    await image(4);
+    await scannerBlock(4);
+    await sql`INSERT INTO "User" (id, "bannedAt") VALUES (${OWNER}, now())`;
+    // Still queued: the sync will get to them.
+    expect(await countMissingAccessRows()).toEqual({ blocked: 0, ownerBanned: 0, owners: 0 });
+
+    await sql`DELETE FROM "JobQueue" WHERE type = 'CdnAccessSync'`;
+    await sql`INSERT INTO "ImageCdnAccess" (url, state, "deniedAt") VALUES (${u(
+      4
+    )}, 'Denied', now())`;
+    expect(await countMissingAccessRows()).toEqual({ blocked: 1, ownerBanned: 1, owners: 1 });
+
+    expect(await cdnAccessReconcile.run({}).result).toMatchObject({
+      missing: { blocked: 1, ownerBanned: 1, owners: 1 },
+    });
+    expect(calls).toEqual([]);
+    expect(await countMissingAccessRows()).toEqual({ blocked: 1, ownerBanned: 1, owners: 1 });
+    expect(logsOf('info', 'cdn-access-missing-rows')).toHaveLength(1);
+  });
+
+  it('a failed count does not fail the daily job', async () => {
+    dbMock.dbRead.$queryRaw.mockRejectedValue(new Error('replica down') as never);
+    expect(await cdnAccessReconcile.run({}).result).toMatchObject({
+      missing: 'failed',
+      checked: 0,
+    });
+    expect(errorLogs('cdn-access-missing-rows-failed')).toHaveLength(1);
   });
 });

@@ -27,7 +27,8 @@ import {
 } from '~/server/utils/content-served-body';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import type { MediaType } from '~/shared/utils/prisma/enums';
-import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
+import { assertOwnsNewStickers } from '~/server/services/sticker-ownership';
+import { MODEL_DESCRIPTION_SANITIZE_OPTIONS, sanitizeHtml } from '~/utils/html-sanitize-helpers';
 
 export type ModelDescriptionField = 'description' | 'sfwDescription';
 
@@ -35,12 +36,6 @@ export const MODEL_DESCRIPTION_CONNECTION: Record<ModelDescriptionField, ImageCo
   description: ImageConnectionType.Model,
   sfwDescription: ImageConnectionType.ModelSfw,
 };
-
-/** The input sanitizer's options for each field (`modelUpsertSchema`). */
-const FIELD_SANITIZE = {
-  description: { allowBlurbs: true, allowTables: true },
-  sfwDescription: { allowTables: true },
-} as const;
 
 const FIELDS = Object.keys(MODEL_DESCRIPTION_CONNECTION) as ModelDescriptionField[];
 
@@ -92,7 +87,7 @@ export async function descriptionImagesMovingWith(modelIds: number[]) {
 /**
  * Before a model description write: puts back the media the saver was not shown (`withheldOnSave`;
  * a model save is never the edit form's delete, so a missing placeholder's image goes back at the
- * end), then checks the urls each field adds (`assertContentUrlsUsable`). Returns the texts to write.
+ * end), then checks the urls and stickers each field adds. Returns the texts to write.
  */
 export async function prepareModelDescriptionSave({
   modelId,
@@ -143,15 +138,24 @@ export async function prepareModelDescriptionSave({
         editForm: false,
       });
       // What was put back skipped the input sanitizer, so the whole text goes through it again.
-      result[field] = kept === text ? text : sanitizeHtml(kept, FIELD_SANITIZE[field]);
+      result[field] =
+        kept === text ? text : sanitizeHtml(kept, MODEL_DESCRIPTION_SANITIZE_OPTIONS[field]);
     }
   }
+  // Both fields: text copied from one to the other adds no sticker the model did not have.
+  const storedText = FIELDS.map((field) => stored[field] ?? '').join('');
   for (const field of fields) {
     await assertContentUrlsUsable({
       content: result[field] ?? '',
       storedContent: stored[field],
       userId,
       ownerId,
+      kind: 'model',
+    });
+    await assertOwnsNewStickers({
+      userId: ownerId,
+      content: result[field] ?? '',
+      previousContent: storedText,
       kind: 'model',
     });
   }

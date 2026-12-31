@@ -64,7 +64,7 @@ import {
   isBaseModelDisabled,
   isMatureRestricted,
   matureRestrictedBaseModels,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import {
   ImageConnectionType,
   ModelSort,
@@ -271,6 +271,11 @@ import {
   purgePublicModelShowcaseEdgeCache,
 } from '~/server/services/model-version.service';
 import { availabilityToRestoreAfterPublish } from '~/server/services/model-version-availability';
+import {
+  bustOrchestratorAirs,
+  getOrchestratorVersionAirs,
+} from '~/server/services/orchestrator/models';
+import { withVersionAirBust } from '~/server/services/orchestrator/version-air-bust';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { recordModelUnpublish } from '~/server/services/model-mod-activity';
 import { getHighestTierSubscription } from '~/server/services/subscriptions.service';
@@ -3016,13 +3021,14 @@ export const permaDeleteModelById = async ({
   // it, which a retry deletes.
   await deleteImages(imageIds, { actor: PERMA_DELETE_ACTOR, updatePosts: false });
   await deletePostRows(kyselyOver(dbWrite), { ids: postIds, actor: PERMA_DELETE_ACTOR });
-  const [deletedModel] = await dbWrite.$queryRaw<
-    { id: number; userId: number; nsfwLevel: number }[]
-  >`
-    DELETE FROM "Model" m
-    WHERE m.id = ${id}
-    RETURNING m.id, m."userId", m."nsfwLevel"
-  `;
+  const [deletedModel] = await withVersionAirBust(
+    versionIds,
+    () => dbWrite.$queryRaw<{ id: number; userId: number; nsfwLevel: number }[]>`
+      DELETE FROM "Model" m
+      WHERE m.id = ${id}
+      RETURNING m.id, m."userId", m."nsfwLevel"
+    `
+  );
   // Gone already, by a concurrent delete.
   if (!deletedModel) throw new TRPCError({ code: 'NOT_FOUND', message: `No model with id ${id}` });
 
@@ -4982,10 +4988,11 @@ export const upsertModel = async (
       );
     }
 
+    let airsBeforeTypeChange: string[] = [];
     if (data.type && data.type !== beforeUpdate.type) {
       const versions = await dbWrite.modelVersion.findMany({
         where: { modelId: id },
-        select: { baseModel: true, publishedAt: true, status: true, meta: true },
+        select: { id: true, baseModel: true, publishedAt: true, status: true, meta: true },
       });
       for (const version of versions)
         assertNoUnattestedScopeEntry({
@@ -4993,6 +5000,10 @@ export const upsertModel = async (
           after: { ...version, modelType: data.type },
           ownerId: beforeUpdate.userId,
         });
+      // The model type is the AIR's type segment, so a bust after the write derives only the new AIRs.
+      airsBeforeTypeChange = await getOrchestratorVersionAirs(
+        versions.map((version) => version.id)
+      );
     }
 
     const prevGallerySettings = beforeUpdate.gallerySettings as ModelGallerySettingsSchema;
@@ -5328,9 +5339,11 @@ export const upsertModel = async (
       },
       { maxWait: 10000, timeout: 30000 }
     );
+    // Before the steps below, which can throw; this one cannot.
+    await bustOrchestratorAirs(airsBeforeTypeChange);
     // The owner's notice follows the level refresh, so a slow notice cannot keep the old level listed.
     try {
-      // First of the post-save steps, so a later one that throws cannot drop it. Re-checked even when
+      // First queued step, so a later one that throws cannot drop it. Re-checked even when
       // the gate ran: it read the description before blurb expansion, not the text stored.
       const listingChanged =
         (data.name !== undefined && data.name !== beforeUpdate.name) ||
@@ -8339,6 +8352,8 @@ export async function migrateResourceToCollection({
   const remainingVersions = filteredVersions.slice(1);
   const faceMoves = remainingVersions.some((v) => v.id === coverVersionId);
   const noFace = { sfwName: null, sfwDescription: null, sfwCoverImageId: null };
+  // Each moved version's AIRs carry the old model id, which a bust after the move cannot derive.
+  const oldAirs = await getOrchestratorVersionAirs(remainingVersions.map((v) => v.id));
 
   const { collection, modelIds, faceless, faceLossNotices } = await dbWrite.$transaction(
     async (tx) => {
@@ -8487,6 +8502,7 @@ export async function migrateResourceToCollection({
       ),
       // The versions now belong to new models.
       bustTwice(() => versionModelCache().bust(filteredVersions.map((v) => v.id))),
+      bustOrchestratorAirs(oldAirs),
     ]);
   } finally {
     const notices = faceLossNotices.filter((notice) => notice !== null);

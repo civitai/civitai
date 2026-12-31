@@ -97,6 +97,7 @@ const COSMETIC = 7;
 const CREATOR = 11;
 const MOD = 99;
 const MARKED_AT = '2026-10-19T12:00:00.000Z';
+const TAKEN_DOWN = 'the item was taken down; the takedown refunds its purchases';
 
 type Purchase = {
   userId: number;
@@ -1748,8 +1749,6 @@ describe('refundShopPurchases', () => {
       moderatorId: MOD,
     });
 
-  const TAKEN_DOWN = 'the item was taken down; the takedown refunds its purchases';
-
   beforeEach(() => {
     itemMeta = { purchases: 0 };
     // An `onLedgerRead` hook that never fired must not reach the next test.
@@ -2189,5 +2188,13 @@ describe('refundPurchaseForModerator', () => {
       error: 'Refund failed: debits 1000 do not match the price 1200',
     });
     expect(mocks.refundTransaction).not.toHaveBeenCalled();
+  });
+
+  // The takedown refunds its purchases (#6564), so a dashboard refund would pay the buyer twice.
+  it('refuses a taken-down item, saying the takedown refunds it, and moves nothing', async () => {
+    itemMeta = { ...itemMeta, takedown: { reason: 'tos', moderatorId: MOD, at: MARKED_AT } };
+    await expect(refund('p-1')).resolves.toEqual({ error: `Refund failed: ${TAKEN_DOWN}` });
+    expect(mocks.refundTransaction).not.toHaveBeenCalled();
+    expect(purchases[0].refunded).toBe(false);
   });
 });

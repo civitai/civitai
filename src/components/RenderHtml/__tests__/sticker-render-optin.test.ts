@@ -12,15 +12,18 @@ const SRC = path.resolve(__dirname, '../../..');
 const OPTED_IN = [
   'components/CommentsV3/CommentItem.tsx',
   'components/Model/ModelDiscussion/CommentDiscussionItem.tsx',
+  // `model.description` only: a version description's stickers are not checked on save.
+  'components/Model/ModelVersions/ModelVersionDetails.tsx',
 ];
 
-// Tiptap keeps a parallel renderer to RenderHtml, and registering the sticker
-// node there let a crafted article `contentJson` draw one with no opt-in at all.
-// Only the editor may register it — where the node exists so a sticker survives
-// an edit round-trip, not so it gets drawn.
+// Tiptap keeps a parallel renderer to RenderHtml. Its one stored source is an article body, whose
+// stickers are checked for ownership on save (`assertOwnsNewStickers`), and whose `contentJson` the
+// server builds from that body. Anything else registering the node would draw a paid sticker unchecked.
 const MAY_REGISTER_STICKER_NODE = [
+  'components/RichTextEditor/RenderRichText.tsx',
   'components/RichTextEditor/RichTextEditorComponent.tsx',
   'components/TipTap/StickerNode.tsx',
+  'shared/tiptap/extensions.ts',
   'shared/tiptap/sticker.node.ts',
 ];
 
@@ -47,13 +50,25 @@ describe('sticker rendering is opt-in', () => {
     expect(files.length).toBeGreaterThan(20);
   });
 
-  it('is granted only at the comment call sites', () => {
+  it('is granted only where a save checks the stickers', () => {
     const granted = files
       .filter((file) => fs.readFileSync(file, 'utf8').includes('allowStickers'))
       .map(relative)
       .sort();
 
     expect(granted).toEqual([...OPTED_IN].sort());
+  });
+
+  it('is granted to the model description, not the version descriptions beside it', () => {
+    const source = fs.readFileSync(
+      path.join(SRC, 'components/Model/ModelVersions/ModelVersionDetails.tsx'),
+      'utf8'
+    );
+    const granted = (source.match(/<RenderHtml\b[^>]*>/g) ?? []).filter((tag) =>
+      tag.includes('allowStickers')
+    );
+    expect(granted).toHaveLength(1);
+    expect(granted[0]).toContain('html={model.description}');
   });
 
   it('defaults to denying', () => {

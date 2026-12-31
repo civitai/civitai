@@ -836,6 +836,20 @@ describe('the recap', () => {
     expect(recap).toMatchObject({ cast: 34, confirmed: 18, graded: 21, pending: 13 });
   });
 
+  it('counts a report only once the moderators ruled on it', async () => {
+    await seedPlayer(pg, 1);
+    await ledger(1, D1, { correct: 5, pending: 2, inconclusive: 1 });
+    const asReports = `UPDATE "KnightsVote" SET answer = '32', "blockReason" = 'Other', weight = 0`;
+    await pg.exec(`${asReports} WHERE verdict IN ('pending', 'inconclusive')`);
+    await pg.exec(
+      `${asReports} WHERE "itemId" = (SELECT min("itemId") FROM "KnightsVote" WHERE verdict = 'correct')`
+    );
+
+    const recap = await getRecap(db, { playerId: 1, now: NOON(D2) });
+
+    expect(recap).toMatchObject({ cast: 5, confirmed: 5, pending: 0 });
+  });
+
   it('names the date when the last play day was not yesterday', async () => {
     await seedPlayer(pg, 1);
     await ledger(1, D1, { correct: 2 });

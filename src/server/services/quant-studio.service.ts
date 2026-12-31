@@ -1,9 +1,13 @@
 import { TRPCError } from '@trpc/server';
 import type { NextApiRequest } from 'next';
+import { dbRead } from '~/server/db/client';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { mayDownloadModelVersion } from '~/server/services/file.service';
 import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
-import { QUANTS_SUBMIT_BUCKET } from '~/shared/constants/quant-studio.constants';
+import {
+  QUANT_EXCLUDED_BASE_MODELS,
+  QUANTS_SUBMIT_BUCKET,
+} from '~/shared/constants/quant-studio.constants';
 import { usageLimits } from '~/shared/constants/usage-limits';
 import type { SessionUser } from '~/types/session';
 
@@ -13,7 +17,16 @@ export async function isQuantStudioOn(user: SessionUser): Promise<boolean> {
 }
 
 async function mayQuantizeModelVersion(modelVersionId: number, user: SessionUser | undefined) {
-  if (!user || !(await isQuantStudioOn(user))) return false;
+  if (!user) return false;
+  const features = await getFeatureFlagsAsync({ user });
+  if (!features.quantStudio) return false;
+  if (features.quantStudioExclusions) {
+    const version = await dbRead.modelVersion.findUnique({
+      where: { id: modelVersionId },
+      select: { baseModel: true },
+    });
+    if (!version || QUANT_EXCLUDED_BASE_MODELS.includes(version.baseModel)) return false;
+  }
   return mayDownloadModelVersion(modelVersionId, user);
 }
 

@@ -6,7 +6,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import type { Session } from '~/types/session';
 import * as z from 'zod';
 import { createModelFileDownloadUrl } from '~/server/common/model-helpers';
-import { isNonCommercialBaseModel } from '@civitai/shared/basemodel2';
+import { isNonCommercialBaseModel } from '@civitai/shared/basemodel';
 import { stopsCreatorEarnings } from '~/server/common/constants';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { trainingDataListing } from '~/server/services/training-data-restricted.service';

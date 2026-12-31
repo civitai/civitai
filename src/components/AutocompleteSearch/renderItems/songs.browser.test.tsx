@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
+import { BrowsingModeOverrideCtx } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { renderWithProviders } from '../../../../test/component-setup';
 
 const { SongsSearchItem } = await import('~/components/AutocompleteSearch/renderItems/songs');
@@ -27,7 +28,7 @@ const hit = (cover?: { nsfwLevel: number }) =>
 const renderRow = (cover?: { nsfwLevel: number }) =>
   renderWithProviders(<SongsSearchItem value="5" label="Night Drive" hit={hit(cover)} />);
 
-// The rule every dropdown row follows: a cover above PG-13 shows only as its blur hash.
+// A cover the viewer blurs (R or higher by default) shows only as its blur hash.
 describe('SongsSearchItem', () => {
   test('blurs a mature cover, and shows a safe one', async () => {
     renderRow({ nsfwLevel: R });
@@ -38,6 +39,16 @@ describe('SongsSearchItem', () => {
   test('leaves a safe cover unblurred, and shows the creator and length', async () => {
     renderRow({ nsfwLevel: PG });
     await expect.element(page.getByText('composer · 3:05')).toBeInTheDocument();
+    expect(page.getByTestId('song-cover-blurred').elements()).toHaveLength(0);
+  });
+
+  test('shows a mature cover to a viewer who turned blurring off', async () => {
+    renderWithProviders(
+      <BrowsingModeOverrideCtx.Provider value={{ userBrowsingLevel: PG | R, blurLevels: 0 }}>
+        <SongsSearchItem value="5" label="Night Drive" hit={hit({ nsfwLevel: R })} />
+      </BrowsingModeOverrideCtx.Provider>
+    );
+    await expect.element(page.getByText('Night Drive')).toBeInTheDocument();
     expect(page.getByTestId('song-cover-blurred').elements()).toHaveLength(0);
   });
 

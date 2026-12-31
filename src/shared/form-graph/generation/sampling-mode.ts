@@ -4,7 +4,7 @@ import {
   getSamplingModes,
   getAddonOptions,
   type SamplingMode,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import { TURBO_VARIANT_MODEL_TYPES } from '~/shared/constants/generation.constants';
 import type { GenerationResource } from '~/shared/types/generation.types';
 import { asResourceValue, defaultStrength } from '~/shared/utils/resource.utils';
@@ -16,7 +16,6 @@ import {
   type ResourceData,
   type ResourceSelectOption,
   type ResourcesMeta,
-  withLegacyTurbo,
 } from './defs';
 import { modelIdOf, perModelScope, perModelSlider } from './shared';
 
@@ -33,9 +32,8 @@ export function samplingModesFor(baseModel: string, model: unknown): SamplingMod
   return getSamplingModes(checkpointBaseModel(baseModel, model));
 }
 
-/** Read through `withLegacyTurbo`: the store keeps a picked or restored resource as it arrived. */
 export const samplingModeOf = (resource: unknown): SamplingMode | undefined =>
-  (withLegacyTurbo(resource) as ResourceData | null | undefined)?.samplingMode;
+  (resource as ResourceData | null | undefined)?.samplingMode;
 
 /** A LoRA of one of these modes, or the remembered turbo pick, which may not be hydrated yet. */
 const isSamplingModeOf =
@@ -220,9 +218,8 @@ const turboLoraInput = resourceInputSchema.optional();
 const turboLoraOutput = resourceSchema.optional();
 
 /**
- * The last turbo LoRA used with this checkpoint, so switching Turbo on adds it again. Kept under the
- * previous release's `turboLora` key and scope, so a pick survives the deploy and a rollback. Never
- * sent: the request carries the LoRA in `resources`.
+ * The last turbo LoRA used with this checkpoint, so switching Turbo on adds it again. Never sent: the
+ * request carries the LoRA in `resources`.
  */
 const turboLoraDef = ({ _ext }: { _ext: ResourceBlockNeeds }) =>
   samplingModesFor(_ext.baseModel, _ext.model).some((m) => m.mode === 'turbo')
@@ -276,9 +273,9 @@ export const samplingModeBlock = defineGraph<ResourceBlockNeeds>()
       if (!fresh || fresh.id === active.id) return;
       const existing = resources.find((r) => r !== active && (r as ResourceData).id === fresh.id);
       const rest = resources.filter((r) => r !== active && r !== existing);
-      // Tagged, `turbo` too for the previous release: an untagged entry is recognised by the
-      // remembered pick, which is still the old checkpoint's here.
-      const lora = { ...((existing as ResourceData) ?? fresh), samplingMode: 'turbo', turbo: true };
+      // Tagged: an untagged entry is recognised by the remembered pick, which is still the old
+      // checkpoint's here.
+      const lora = { ...((existing as ResourceData) ?? fresh), samplingMode: 'turbo' };
       return { resources: [...rest, lora], turboLora: fresh };
     },
   });
@@ -345,7 +342,7 @@ export const samplingModeSlider =
     const def = sliderDef({ ...opts, min, max, step, default: band.default });
     return {
       ...def,
-      meta: { ...def.meta, recommended: { min: band.min, max: band.max } },
+      meta: { ...def.meta, recommended: { min: band.min, max: band.max, default: band.default } },
       scope: [...(modelId != null ? [modelId] : []), mode, active.id],
     };
   };

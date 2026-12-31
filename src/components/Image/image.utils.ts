@@ -76,7 +76,7 @@ export const useImageQueryParams = () => useZodRouteParams(imagesQueryParamSchem
 // unscoped (all media types). Returning `undefined` here would let `removeEmpty`
 // drop `types` from the payload, so the feed would serve every media type.
 export const getDefaultMediaTypes = (
-  filterType: FilterKeys<'images' | 'videos' | 'music' | 'modelImages'>
+  filterType: FilterKeys<'images' | 'videos' | 'music' | 'modelImages' | 'audioModelImages'>
 ): MediaType[] | undefined => {
   if (filterType === 'images') return [MediaType.image];
   if (filterType === 'videos') return [MediaType.video];
@@ -86,7 +86,7 @@ export const getDefaultMediaTypes = (
 
 // could have userImages and userVideo
 export const useImageFilters = (
-  type: FilterKeys<'images' | 'videos' | 'music' | 'modelImages'>
+  type: FilterKeys<'images' | 'videos' | 'music' | 'modelImages' | 'audioModelImages'>
 ) => {
   const storeFilters = useFiltersContext((state) => state[type]);
   const { query } = useImageQueryParams(); // router params are the overrides

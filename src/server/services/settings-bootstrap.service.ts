@@ -19,6 +19,8 @@ import { logToAxiom } from '~/server/logging/client';
 import { eventViewerOf } from '~/server/events/event-viewer';
 import { withTrpcModeratorView } from '~/server/auth/full-user-credential';
 import { getRequestCredential } from '~/server/auth/request-credential';
+import { dbRead } from '~/server/db/client';
+import { SITE_ANNOUNCEMENT_TYPE } from '~/server/notifications/site-announcement.constants';
 
 /**
  * The per-user settings bootstrap: the session plus every ambient seed a page needs on its
@@ -112,6 +114,18 @@ export async function resolveSettingsBootstrap({ req, res }: AuthArgs) {
   );
 }
 
+/**
+ * Whether the viewer switched "Site announcements" off: the one notification setting the header
+ * bell reads on every page.
+ */
+async function isSiteAnnouncementsOff(userId: number) {
+  const row = await dbRead.userNotificationSettings.findUnique({
+    where: { userId_type: { userId, type: SITE_ANNOUNCEMENT_TYPE } },
+    select: { id: true },
+  });
+  return !!row;
+}
+
 /** The bootstrap's `session`: a session with no user fields is "signed out", never a session. */
 export function bootstrapSession(session: Awaited<ReturnType<typeof getServerAuthSession>>) {
   return session?.user && Object.keys(session.user).length > 0 ? session : null;
@@ -149,6 +163,31 @@ export async function resolveSettingsBootstrapSeeds(
     ...session.user,
     isModerator: !!credential && eventViewerOf({ ...credential, user: session.user }).isModerator,
   };
+  // Seeds the ambient `announcement.getAnnouncements` query (fires on every
+  // bootstrap, anon + authed). Match the resolver byte-for-byte: its
+  // `applyRequestDomainColor` middleware overrides the client input with
+  // `getRequestDomainColor(req)` (NO 'blue' fallback) for the request the BROWSER
+  // sends, so we resolve the same raw value from the viewer's host — not the
+  // internal bootstrap host, which maps to no domain and would seed the
+  // all-domains list under the client's per-domain query key (`viewerHost`). On
+  // failure fall back to undefined and let the client self-heal via a live fetch.
+  const announcementsRead = settle(
+    getCurrentAnnouncements({ domain: announcementsDomainColor, userId: session?.user?.id }),
+    undefined,
+    'getCurrentAnnouncements'
+  );
+  // The bell's "Site announcements" switch, read only for a signed-in viewer and only when there
+  // is an announcement for it to hide: with none, the bell never asks. `undefined` (no answer, or
+  // nothing to hide) leaves the bell to its own fail-closed read of the settings list. One deadline
+  // over the chain, from now, so waiting on the announcements cannot stretch the bootstrap.
+  const userId = session?.user?.id;
+  const siteAnnouncementsOffRead = settle(
+    announcementsRead.then((announcements) =>
+      userId && announcements?.length ? isSiteAnnouncementsOff(userId) : undefined
+    ),
+    undefined,
+    'isSiteAnnouncementsOff'
+  );
   const [
     settings,
     tosMeta,
@@ -159,6 +198,7 @@ export async function resolveSettingsBootstrapSeeds(
     navBanners,
     siteAlerts,
     eventSeeds,
+    siteAnnouncementsOff,
   ] = await Promise.all([
     // Content-settings view so SSR initialData matches the tRPC getSettings response
     // shape. `undefined` — NOT `{}` — because AppProvider passes this straight to
@@ -177,19 +217,7 @@ export async function resolveSettingsBootstrapSeeds(
     // `undefined` on failure: `useToSUpdateModal` guards on it and simply
     // doesn't prompt, which beats degrading the whole payload.
     settle(getTosMeta({ domainColor: domainColor ?? 'blue' }), undefined, 'getTosMeta'),
-    // Seeds the ambient `announcement.getAnnouncements` query (fires on every
-    // bootstrap, anon + authed). Match the resolver byte-for-byte: its
-    // `applyRequestDomainColor` middleware overrides the client input with
-    // `getRequestDomainColor(req)` (NO 'blue' fallback) for the request the BROWSER
-    // sends, so we resolve the same raw value from the viewer's host — not the
-    // internal bootstrap host, which maps to no domain and would seed the
-    // all-domains list under the client's per-domain query key (`viewerHost`). On
-    // failure fall back to undefined and let the client self-heal via a live fetch.
-    settle(
-      getCurrentAnnouncements({ domain: announcementsDomainColor, userId: session?.user?.id }),
-      undefined,
-      'getCurrentAnnouncements'
-    ),
+    announcementsRead,
     // Seeds the ambient, auth-gated `user.getFollowingUsers` query (fires
     // on every logged-in bootstrap wherever a follow/notify button mounts).
     // `getUserFollows` is the same redis-cached fn the resolver calls, so the
@@ -229,6 +257,7 @@ export async function resolveSettingsBootstrapSeeds(
       undefined,
       'getEventSeeds'
     ),
+    siteAnnouncementsOffRead,
   ]);
   return {
     settings,
@@ -240,6 +269,7 @@ export async function resolveSettingsBootstrapSeeds(
     navBanners,
     siteAlerts,
     eventSeeds,
+    siteAnnouncementsOff,
     session: bootstrapSession(viewerSession),
   };
 }

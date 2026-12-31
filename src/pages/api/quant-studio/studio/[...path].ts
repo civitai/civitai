@@ -1,4 +1,6 @@
+import { CacheTTL } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
+import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { isQuantStudioOn } from '~/server/services/quant-studio.service';
 import {
   forwardToStudio,
@@ -16,6 +18,9 @@ const QUANT_FORWARD_ROUTES: ReadonlyArray<[RegExp, readonly string[]]> = [
   [/^quants\/[\w-]{1,128}$/, ['GET']],
   [/^quants\/[\w-]{1,128}\/(download|share)$/, ['POST']],
 ];
+
+// The header asks for the list on every page load, so a slow Studio must not hold those requests open.
+const LIST_TIMEOUT_MS = 5_000;
 
 const FAILURES = {
   unconfirmed: {
@@ -61,6 +66,26 @@ export default AuthedEndpoint(
     }
     const search = params.size ? `?${params}` : '';
 
+    // Most users have never made a quant.
+    const isList = route === 'quants' && req.method === 'GET';
+    const quantsKey = `${REDIS_KEYS.CACHES.USER_QUANTS}:${user.id}` as const;
+    const downKey = `${REDIS_KEYS.CACHES.USER_QUANTS_DOWN}:${user.id}` as const;
+    if (isList) {
+      const [known, down] = await Promise.all(
+        [quantsKey, downKey].map((key) => redis.get(key).catch(() => null))
+      );
+      if (known === 'none') return res.status(200).json([]);
+      if (down)
+        return res
+          .status(503)
+          .json({ message: 'Your quants could not be loaded. Try again soon.' });
+    }
+    if (route === 'quants' && req.method === 'POST')
+      await Promise.all([
+        redis.set(quantsKey, 'some', { EX: CacheTTL.hour }).catch(() => null),
+        redis.del(downKey).catch(() => null),
+      ]);
+
     const { status, body, upstreamStatus } = await forwardToStudio({
       route,
       method: req.method!,
@@ -69,7 +94,10 @@ export default AuthedEndpoint(
       sessionCookies,
       origin: studioOrigin(quantStudioUrl()),
       failures: FAILURES,
+      timeoutMs: isList ? LIST_TIMEOUT_MS : undefined,
     });
+    if (isList && status >= 500)
+      await redis.set(downKey, '1', { EX: CacheTTL.xs }).catch(() => null);
     if (status >= 500)
       logToAxiom({
         name: 'quant-studio-forward-failed',
@@ -79,6 +107,9 @@ export default AuthedEndpoint(
         status,
         payload: upstreamStatus === undefined ? undefined : { upstreamStatus },
       });
+    // NX: a list read before a submit must not hide the quant that submit started.
+    if (isList && status === 200 && Array.isArray(body) && !body.length)
+      await redis.set(quantsKey, 'none', { EX: CacheTTL.md, NX: true }).catch(() => null);
     return res.status(status).json(body);
   },
   ['GET', 'POST']

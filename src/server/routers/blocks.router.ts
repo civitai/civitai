@@ -449,7 +449,7 @@ import {
   ConsentRevocation,
   CONSENT_REVOKE_MARKER_DEGRADED_MESSAGE,
 } from '~/server/services/blocks/consent-revocation.service';
-import { getAddonLevel, getBaseModel, isCatchAllBaseModel } from '@civitai/shared/basemodel2';
+import { getAddonLevel, getBaseModel, isCatchAllBaseModel } from '@civitai/shared/basemodel';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 import { canMountModelSlot, isAppReviewer } from '~/shared/utils/app-blocks-access';
 import { redactDeployDetailForAuthor } from '~/shared/utils/review-boot-check';

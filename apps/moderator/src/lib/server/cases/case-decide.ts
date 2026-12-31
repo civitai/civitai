@@ -137,7 +137,7 @@ export async function reopenCase(
   return { partyNotified: result.partyNotified, partyEnded: result.partyEnded };
 }
 
-/** Records that a person read what a party sent after the Decision; the Decision stands. */
+/** Records that a person read what a party sent. It changes no Decision and no deadline. */
 export async function reviewLateInfo(
   publicRef: string,
   { seen }: { seen: number },
@@ -146,13 +146,13 @@ export async function reviewLateInfo(
   await db.transaction().execute(async (tx) => {
     const c = await tx
       .selectFrom('case_record')
-      .select(['id', 'decision'])
+      .select('id')
       .where('public_ref', '=', publicRef)
       .forUpdate()
       .executeTakeFirst();
     if (!c) throw new CaseDecideRefusedError('No such case.', 404);
     const { latest } = await tx
-      .selectNoFrom(lateInfoSql(c.id, sql`${c.decision}::text`).as('latest'))
+      .selectNoFrom(lateInfoSql(c.id).as('latest'))
       .executeTakeFirstOrThrow();
     if (latest === null)
       throw new CaseDecideRefusedError('There is no new information to review.', 409);
@@ -319,7 +319,7 @@ export const decisionAtSql = (caseId: unknown) =>
     string | null
   >`(SELECT max(e.at) FROM case_event e WHERE e.case_id = ${caseId} AND e.type = 'decided')`;
 
-/** An event (`alias`) a party sent since the Decision was made or its new information last reviewed. */
+/** An event (`alias`) a party sent since the case was last decided or its new information last reviewed. */
 export const isLateInfoSql = (alias: string, caseId: unknown) => sql<boolean>`(
   ${sql.ref(`${alias}.case_id`)} = ${caseId} AND ${sql.ref(`${alias}.data`)}->>'partyId' IS NOT NULL
   AND ${sql.ref(`${alias}.id`)} > (SELECT COALESCE(max(d.id), 0) FROM case_event d
@@ -327,12 +327,12 @@ export const isLateInfoSql = (alias: string, caseId: unknown) => sql<boolean>`(
 )`;
 
 /**
- * The newest thing a party sent since the Decision was made or its new information last reviewed; null
- * for none, or an undecided case. The value is the event id, for `reviewLateInfo` to check against.
+ * The newest thing a party sent since the case was last decided or its new information last reviewed;
+ * null for none. The value is the event id, for `reviewLateInfo` to check against.
  */
-export const lateInfoSql = (caseId: unknown, decision: unknown) => sql<string | null>`(
+export const lateInfoSql = (caseId: unknown) => sql<string | null>`(
   SELECT max(e.id) FROM case_event e
-  WHERE ${decision} IS NOT NULL AND ${isLateInfoSql('e', caseId)}
+  WHERE ${isLateInfoSql('e', caseId)}
 )`;
 
 /** Whether a notice to anyone was sent at or after the case's latest `decided` event. */

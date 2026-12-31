@@ -26,7 +26,7 @@ question text of its own; overlapping axes share one;
 `votesToResolve` (`YESNO_CONSENSUS_VOTES`, 4, the Knight stage's count) is what `judgesNeeded` reads; the label store's rule row
 takes `minHuman` from the same constant, so a question settled on four unanimous answers has a store outcome. Neither it nor
 `maxVotes` decides a question in the game, which follows the rating stage rule below. The item's own `votesNeeded` is unused for yes/no.
-Statuses: `Open`, `Consensus`, `Reported` (players reported it, see [Reports](#reports)), `Closed` (reason `no-consensus`, `unplayable`, `stale`, `retired`, `moderator-retired` or `report-removed`). A yes/no item is never `Resolved`, so write-back and the rating
+Statuses: `Open`, `Consensus`, `Reported` (players reported it, see [Reports](#reports)), `Closed` (reason `no-consensus`, `unplayable`, `stale`, `retired`, `moderator-retired`, `report-removed`, or for a [content check](knights-image-reports.md) `report-upheld`, `report-dismissed` or `unservable`). A yes/no item is never `Resolved`, so write-back and the rating
 escalation and settle sweeps never touch it (it has no `expiresAt`; its own stage escalation is below). Rating `getFeed` and `castVote` exclude items with an `audience`. The partial unique index that allows one
 open rating item per question and image exempts yes/no items, which share an axis and an image.
 
@@ -84,6 +84,9 @@ Upload only the cleaned file: a withdrawn id is retired only within its own chun
 
 ## Reports (`report.ts`)
 
+This is about a yes/no question. Reporting an image instead of rating it is [image reports](knights-image-reports.md), whose content checks
+(axis `knights.yesno.content_check`, source `report-review`) are served as yes/no questions but take no report themselves.
+
 On a queue question a player can report the pair with the flag button after "Not sure" (or R), picking "Problem with the image" or
 "Problem with the question" (click or 1/2), then optionally adding a note ("Add details (optional)") and sending it (Send or Enter; Esc
 cancels). The reason and note ride the same `?/skip` action, so a report pays nothing, smites nothing, records no answer and gets the same reply as any
@@ -105,7 +108,7 @@ graded, as with "Not sure").
   "no open pull", so the image leaves every yes/no question and practice pair. The sweep's `servableImageForSweeps` does not read it,
   so the pull hides the image's other questions rather than closing them; one that ages out while hidden is still closed as stale. Knights then files one main-app Report on the image through
   `POST /api/mod/image/kono-report-image` (`image-report.ts`, `{ imageId }` only, the same token as the rating write-back) and keeps
-  its `reportId` on the pull (`filing` 'filed'). An image an earlier pull filed for files nothing more. The route's own 404 (the
+  its `reportId` on the pull (`filing` 'filed'). An image an earlier yes/no pull filed for files nothing more. The route's own 404 (the
   main app no longer has the image) marks the filing 'not-needed' and it is never tried again. Any other failure is logged and the
   image stays pulled; the tick (`fileOpenImagePulls`) retries pending filings, fewest attempts first, each waiting out the
   write-back's backoff, four at a time within a 45 s budget.
@@ -143,18 +146,19 @@ votes, never player rows.
   served, so a run ends at its length whatever the answer) plus the items already handed out ahead (`servedHistory`; a
   hidden check counts as a rating), and rolls each length from the item that ended the run before it, so a reload or the look-ahead
   never re-rolls. A due burst comes before the hidden-check roll; a hidden check rides only on a rating slot. When no question is
-  left, the slot is a rating; with no rating to show, a question is shown whenever there is one. A share of 0 switches questions
-  off; any other value leaves the cadence as it is. The share comes from `yesNoShare` on `system:knights-v2-sources`, set by the
+  left, the slot is a rating; with no rating to show, a question is shown whenever there is one. A share of 0 switches imported
+  questions off, not content checks; any other value leaves the cadence as it is. The share comes from `yesNoShare` on `system:knights-v2-sources`, set by the
   "Yes/no questions" switch on the moderator app's Knights of New Order Config page (stored as 1 or 0, off turns questions off,
   Reset clears it; read by Knights at most every 30 s), else `KNIGHTS_YESNO_DEFAULT_SHARE` (`@civitai/shared/new-order`).
   The stretch and the max age below are code constants in `yesno/config.ts` ([game settings](knights-sources.md#game-settings)).
 - Players can turn questions off on `/settings` ("Yes/no questions", labelled beta; `KnightsPlayer.yesNoQuestions`, migration
   `20271128120000_knights_player_question_settings`, by hand). The switch is read in `pickItem` (`playerPrefs`, on every pick, no
   cache), the one place a queue yes/no becomes due, so it covers the generated questions, the Paladin tag review source and
-  `GET /play/next` alike. A player who never touched it follows `yesNoPlayerDefault` on the Config page (off unless set), and a
+  `GET /play/next` alike. A player who never touched it follows `yesNoPlayerDefault` on the Config page (off unless set), except that
+  content checks reach every Templar and Paladin who did not switch questions off, so their switch shows on until they do; a
   failed read serves no question. Items handed out before a change can still be answered. Acolytes get no switch: their practice
   pairs (`KnightsYesNoReference`) are part of the apprenticeship. While the Config page serves no questions at all (share 0 and tag
-  review off), the Questions section is hidden; the stored choice is kept for when they come back.
+  review off), the Questions section is hidden below Templar (content checks are still served above); the stored choice is kept for when they come back.
 - From Knight up, `/settings` also has "Hide content": one switch per preset tag group (`KNIGHTS_TAG_GROUPS` in
   `apps/knights/src/lib/server/knights-tag-groups.ts`: furry, male focus, feet, bondage, futanari, gore, picked from the open
   queue's tags and agreed with Moderation; separate from the main site's browsing categories; stored as keys in
@@ -166,7 +170,7 @@ votes, never player rows.
   those axes for a player who hides it, whatever the image is tagged, since their images often carry none of the group's tags.
   No group is a browsing level, a whole kind of sexual content or an orientation tag alone (unit tests pin it): Knights is where mature content gets rated. A
   player's own hidden tags on the site never apply, and Acolyte practice is not filtered.
-- A stretch is 8 questions of one axis in a row (`DEFAULT_YESNO.stretch`); the next axis starts with a banner. The player's
+- Content checks come before any stretch. A stretch is 8 questions of one axis in a row (`DEFAULT_YESNO.stretch`); the next axis starts with a banner. The player's
   latest yes/no answers in the ledger say where they are in a stretch, so no state is kept. `GET /play/next` hands out up to 10 items at once, so each pick also counts the yes/no questions already handed out ahead of it and not yet on the ledger (`ahead` in `pickYesNo`): the stretch cap and the new-category banner hold across the buffer, and the banner is on the first question of a stretch only.
 - A question is offered only to a rank that may judge Knight items, on an image `yesNoServableImage` accepts, if it is `Open`, if the
   player has not answered or reported it, and if they have not answered the same words about the same image under another id. Questions under
@@ -194,7 +198,7 @@ current stage's (`minRank`) answers count, and earlier stages' answers stay pend
 A stage that reaches its cap without that agreement (a plain majority such as 7-3 included) does not close the question while a higher rank is staffed: it moves to the next
 staffed rank (`nextStaffedRank` over `staffedRanks`, as a rating item escalates: Knight, then Templar, then Paladin), with
 `escalatedAt` set and no deadline. Players below that rank are no longer served it or allowed to answer (`stagesWorkedBy` in the feed,
-`canVote` in `insertVote`). At the last staffed stage it closes as `no-consensus`; a yes/no question never goes to the Inquisitors.
+`canVote` in `insertVote`). At the last staffed stage it closes as `no-consensus` (a content check goes to the moderators); a yes/no question never goes to the Inquisitors.
 
 At the close, in the same transaction:
 
@@ -210,7 +214,7 @@ The tick (`sweep.ts`) closes, with no outcome, players' questions that cannot fi
 shown or their axis is switched off (`unplayable`, answered or not), or an answered one nobody has answered since for 14 days
 (`DEFAULT_YESNO.maxAgeDays`, `stale`). "No longer shown" is `servableImageForSweeps`: content removed or a post not published, never a
 cause that only hides (a Private post, a hidden model, a banned owner), which can be undone. Votes become `inconclusive`, their gold is
-dropped, the vote XP stays, labels already written stay. The sweep walks every open question in id order a page at a time within a time
+dropped, the vote XP stays, labels already written stay. The sweep walks every open question except content checks in id order a page at a time within a time
 budget and steps over one it cannot close, so a few cannot hold back the rest. A question with no answers is never closed for its age
 alone, so a large import is not retired for being waited on. Moderators' questions are not swept. A vote locks its own player row first, then the item row; a close, whether in a vote or in the sweep, locks the item row, then the voters' player rows in id order.
 

@@ -1,7 +1,6 @@
 import { Center, Loader, Text } from '@mantine/core';
 import React from 'react';
 import { Announcement } from '~/components/Announcements/Announcement';
-import { useGetAnnouncements } from '~/components/Announcements/announcements.utils';
 import { CreatorAnnouncement } from '~/components/Announcements/CreatorAnnouncement';
 import {
   dismissCreatorAnnouncements,
@@ -14,6 +13,7 @@ import {
   useCreatorAnnouncementsFeature,
   useQueryFollowedAnnouncements,
 } from '~/components/Announcements/creator-announcements.utils';
+import { useNotificationAreaAnnouncements } from '~/components/Notifications/notifications.utils';
 import { IconX } from '@tabler/icons-react';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 
@@ -34,12 +34,17 @@ export function AnnouncementsPanel({
   const showCivitai = sources.includes('civitai');
   const showCreators = sources.includes('creators') && creatorAnnouncementsEnabled;
 
-  const { data: civitai, isLoading: loadingCivitai } = useGetAnnouncements();
+  const {
+    data: civitai,
+    isLoading: loadingCivitai,
+    isSettingLoading,
+  } = useNotificationAreaAnnouncements();
   const { announcements: creators, isLoading: loadingCreators } =
     useQueryFollowedAnnouncements(showCreators);
   const dismissedCreatorIds = useDismissedCreatorAnnouncements();
 
-  const isLoading = (showCivitai && loadingCivitai) || (showCreators && loadingCreators);
+  const isLoading =
+    (showCivitai && (loadingCivitai || isSettingLoading)) || (showCreators && loadingCreators);
   const civitaiItems = showCivitai ? civitai : [];
   // Memoised because the prune effect below depends on it: a fresh array each render would
   // re-run the effect every render.

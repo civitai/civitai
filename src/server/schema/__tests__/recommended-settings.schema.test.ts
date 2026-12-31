@@ -16,45 +16,45 @@ describe('recommendedSettingsSchema', () => {
     });
   });
 
-  it('accepts a turbo block whose defaults sit inside their bands, coercing the form strings', () => {
+  it('accepts a band whose default sits inside it, coercing the form strings', () => {
     const parsed = recommendedSettingsSchema.parse({
-      turbo: { steps: range('4', '12', '8'), cfgScale: cfg },
+      samplingMode: 'turbo',
+      sampling: { steps: range('4', '12', '8'), cfgScale: cfg },
     });
-    expect(parsed.turbo).toEqual({ steps: range(4, 12, 8), cfgScale: cfg });
-  });
-
-  it('refuses a turbo block missing a band, since presence is what makes a LoRA turbo', () => {
-    expect(recommendedSettingsSchema.safeParse({ turbo: { steps: range(4, 12, 8) } }).success).toBe(
-      false
-    );
+    expect(parsed.sampling).toEqual({ steps: range(4, 12, 8), cfgScale: cfg });
   });
 
   // A cleared number input submits '', which plain coercion would read as 0 and accept.
   it('refuses a cleared field rather than reading it as zero', () => {
     const result = recommendedSettingsSchema.safeParse({
-      turbo: { steps: range('', 12, 8), cfgScale: cfg },
+      samplingMode: 'turbo',
+      sampling: { steps: range('', 12, 8), cfgScale: cfg },
     });
     expect(result.success).toBe(false);
-    expect(result.error?.issues.map((i) => i.path.join('.'))).toContain('turbo.steps.min');
+    expect(result.error?.issues.map((i) => i.path.join('.'))).toContain('sampling.steps.min');
   });
 
   it('refuses an inverted band and names the field', () => {
     const result = recommendedSettingsSchema.safeParse({
-      turbo: { steps: range(40, 20, 25), cfgScale: cfg },
+      samplingMode: 'turbo',
+      sampling: { steps: range(40, 20, 25), cfgScale: cfg },
     });
     expect(result.success).toBe(false);
-    expect(result.error?.issues.map((i) => i.path.join('.'))).toContain('turbo.steps.min');
+    expect(result.error?.issues.map((i) => i.path.join('.'))).toContain('sampling.steps.min');
   });
 
   it('refuses a default outside its band and names the field', () => {
     const result = recommendedSettingsSchema.safeParse({
-      turbo: { steps: range(4, 12, 8), cfgScale: range(2, 5, 7) },
+      samplingMode: 'turbo',
+      sampling: { steps: range(4, 12, 8), cfgScale: range(2, 5, 7) },
     });
     expect(result.success).toBe(false);
-    expect(result.error?.issues.map((i) => i.path.join('.'))).toContain('turbo.cfgScale.default');
+    expect(result.error?.issues.map((i) => i.path.join('.'))).toContain(
+      'sampling.cfgScale.default'
+    );
   });
 
-  // Saves replace the whole settings JSON, and the previous release reads this key after a rollback.
+  // Saves replace the whole settings JSON.
   it("keeps a checkpoint's stored Turbo LoRA", () => {
     const generation = { turboLora: { id: 3413516, strength: 0.8 } };
     expect(recommendedSettingsSchema.parse({ generation })).toEqual({ generation });

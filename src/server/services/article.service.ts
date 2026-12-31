@@ -2,13 +2,14 @@ import { rateLimitMetaUntil, throwRateLimited } from '~/server/utils/rate-limit-
 import { queueImageDeletes } from '@civitai/db-queries/content-deletion';
 import { keptHiddenSqlText } from '@civitai/db-queries/pending-deletes';
 import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
-import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
+import { ARTICLE_BODY_SANITIZE_OPTIONS, sanitizeHtml } from '~/utils/html-sanitize-helpers';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { mayDropWithheld, servedBody, withheldOnSave } from '~/server/utils/content-served-body';
 import type { EventViewer } from '~/server/events/event-access';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
 import { Prisma } from '@prisma/client';
+import { ARTICLE_CATEGORY_LOCK, withoutCategoryLock } from '@civitai/shared/article-category';
 import { csamHeldImageSql } from '@civitai/shared/csam-held';
 import { TRPCError } from '@trpc/server';
 import type { ManipulateType } from 'dayjs';
@@ -101,6 +102,7 @@ import {
   getCosmeticsForEntity,
   getEventDecorationsForEntity,
 } from '~/server/services/cosmetic.service';
+import { assertOwnsNewStickers } from '~/server/services/sticker-ownership';
 import { resolveCoverImageId } from '~/server/services/cover-image.service';
 import { shopArtworkUrls } from '~/server/services/image-url-ownership';
 import { enqueueImageIngestion, resolveIngestionError } from '~/server/services/image.service';
@@ -209,6 +211,7 @@ type ArticleRaw = {
       isCategory: boolean;
     };
   }[];
+  systemCategory: { id: number; name: string } | null;
   user: {
     id: number;
     username: string | null;
@@ -621,6 +624,10 @@ export const getArticles = async ({
             WHERE at."articleId" = a."id"
             AND "tagId" IS NOT NULL
         ) as "tags",
+        (
+          SELECT jsonb_build_object('id', sc.id, 'name', sc.name)
+          FROM "Tag" sc WHERE sc.id = a."systemCategoryId"
+        ) as "systemCategory",
         jsonb_build_object(
           'id', u."id",
           'username', u."username",
@@ -937,6 +944,7 @@ export const getArticleById = async ({
         // Page-only: kept out of the shared select so the webhook and search payloads are unchanged.
         bannerImage: { select: { ...imageSelect, minor: true } },
         moderatorNsfwLevel: true,
+        systemCategory: { select: { id: true, name: true } },
         scheduledAt: true,
         reactions: viewerReactionsSelect(userId),
       },
@@ -1066,6 +1074,9 @@ export const getArticleById = async ({
         cover: null,
       }),
       nsfwLevel: article.nsfwLevel as NsfwLevel,
+      lockedProperties: isModerator
+        ? article.lockedProperties
+        : withoutCategoryLock(article.lockedProperties ?? []),
       attachments,
       tags: article.tags.map(({ tag }) => ({
         ...tag,
@@ -1140,7 +1151,14 @@ const ARTICLE_VIOLATION_STATUS_LOCKED_MESSAGE =
  * A save answers with the body only as the caller sent it, and with none when it sent none: the
  * stored body can hold images the saver may not see.
  */
-function articleSaveAnswer<T extends { content: string | null; userId: number; metadata: unknown }>(
+function articleSaveAnswer<
+  T extends {
+    content: string | null;
+    userId: number;
+    metadata: unknown;
+    lockedProperties: string[];
+  }
+>(
   saved: T,
   sentContent: string | undefined,
   saver: { userId: number; isModerator?: boolean }
@@ -1148,6 +1166,9 @@ function articleSaveAnswer<T extends { content: string | null; userId: number; m
   const { content: _stored, metadata, ...rest } = saved;
   const answer = {
     ...rest,
+    lockedProperties: saver.isModerator
+      ? rest.lockedProperties
+      : withoutCategoryLock(rest.lockedProperties ?? []),
     metadata: articleMetadataForViewer((metadata as ArticleMetadata) ?? null, {
       isOwner: saved.userId === saver.userId,
       isModerator: saver.isModerator,
@@ -1264,8 +1285,7 @@ export const upsertArticle = async ({
       });
       // What was put back skipped the input sanitizer, so the whole body goes through it again.
       // The same options as `articleContentSchema`, so a re-sanitize keeps what the input allowed.
-      data.content =
-        kept === sent ? sent : sanitizeHtml(kept, { allowBlurbs: true, allowTables: true });
+      data.content = kept === sent ? sent : sanitizeHtml(kept, ARTICLE_BODY_SANITIZE_OPTIONS);
     }
 
     if (data.content) {
@@ -1334,6 +1354,12 @@ export const upsertArticle = async ({
       userId: article?.userId ?? userId,
     });
     await assertNoShopArtworkInContent(data.content, article?.content);
+    await assertOwnsNewStickers({
+      userId: article?.userId ?? userId,
+      content: data.content,
+      previousContent: article?.content,
+      kind: 'article',
+    });
 
     // TODO make coverImage required here and in db
     // create image entity to be attached to article
@@ -1706,10 +1732,25 @@ export const upsertArticle = async ({
       // A shared draft leaves Scanned in the same write that changes its text. Under the lock, so
       // neither a link being created nor a concurrent save can slip between the read and the write.
       await lockAccessTokens(tx, id as number);
+      // The whole array is written back, so the category lock read below must still hold at the write.
+      if (data.lockedProperties)
+        await tx.$queryRaw`SELECT 1 FROM "Article" WHERE id = ${id} FOR UPDATE`;
       const stored = await tx.article.findUnique({
         where: { id: id as number },
-        select: { title: true, content: true, metadata: true, ingestion: true },
+        select: {
+          title: true,
+          content: true,
+          metadata: true,
+          ingestion: true,
+          lockedProperties: true,
+        },
       });
+      // The moderator app sets and lifts the category lock; a form opened before that must not undo it.
+      if (data.lockedProperties) {
+        data.lockedProperties = withoutCategoryLock(data.lockedProperties);
+        if (stored?.lockedProperties?.includes(ARTICLE_CATEGORY_LOCK))
+          data.lockedProperties.push(ARTICLE_CATEGORY_LOCK);
+      }
       const storedMetadata = (stored?.metadata as ArticleMetadata | null) ?? prevMetadata;
       const textChanged =
         (data.title !== undefined && data.title !== stored?.title) ||

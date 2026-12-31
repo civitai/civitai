@@ -30,7 +30,7 @@ var promotionSurfaces = []string{"galleryPromotion", "modelPromotion"}
 const (
 	// ReasonFreeStandingSurface: a surface assertPromotionSurfaceReadable refuses or gates per viewer.
 	// `storyline` is refused (Node's 401); a promotion surface reads the viewer's `creatorPromotions`
-	// flag, which this port does not evaluate. Node answers both.
+	// or `sponsoredModelSlots` flag, which this port does not evaluate. Node answers both.
 	ReasonFreeStandingSurface = "free-standing-surface"
 	// ReasonFreeStandingRead: a count failed. Node's query rejects (a 500); the app answers it.
 	ReasonFreeStandingRead = "free-standing-read"

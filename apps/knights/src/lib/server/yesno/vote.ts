@@ -1,5 +1,11 @@
 import type { Kysely } from 'kysely';
-import { MOD_TAG_REVIEW_SOURCE, readWithoutJit, removalLowersLevel } from '@civitai/db/knights';
+import {
+  MOD_TAG_REVIEW_SOURCE,
+  readWithoutJit,
+  removalLowersLevel,
+  REPORT_REVIEW_SOURCE,
+  YESNO_REPORTED,
+} from '@civitai/db/knights';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { PROGRESSION } from '../progression/config';
@@ -16,16 +22,18 @@ import {
   type RejectReason,
 } from '../queue/queue.service';
 import { nextStaffedRank } from '../queue/ranks';
+import type { Pause } from '../queue/vote-rate';
 import { creditVote, insertVote } from '../queue/vote-record';
 import { decideYesNo } from './decide';
 import { tagIdOf } from './tag-review';
 import { playableItems } from './items';
 import { YESNO_ANSWERS } from './keys';
 import { closeYesNoItem } from './close';
+import { notReporterOf, referenceClosing, reportedItemOf } from './rating-report';
 
 export type YesNoVoteResult =
   | { status: 'rejected'; reason: RejectReason }
-  | { status: 'limited'; until: Date }
+  | ({ status: 'limited' } & Pause)
   | { status: 'recorded' };
 
 /**
@@ -52,8 +60,8 @@ export async function castYesNoVote(
 
       // Serialises one player's answers even when pacing is skipped, so the same-words check below cannot be raced.
       await lockPlayerVoting(trx, input.userId);
-      const until = await pacingGate(trx, input.userId, now, limits);
-      if (until) return { result: { status: 'limited', until }, xp: [] };
+      const pause = await pacingGate(trx, input.userId, now, limits);
+      if (pause) return { result: { status: 'limited', ...pause }, xp: [] };
 
       const locked = await trx
         .selectFrom('KnightsQueueItem')
@@ -64,10 +72,12 @@ export async function castYesNoVote(
       if (!locked || locked.status !== 'Open') return rejected('not-open');
 
       const tagReview = locked.source === MOD_TAG_REVIEW_SOURCE;
+      const contentCheck = locked.source === REPORT_REVIEW_SOURCE;
       const item = await readWithoutJit(trx, (trx) =>
         playableItems(trx, { tagReview })
           .where('i.id', '=', input.itemId)
           .where(servedTo(input.userId))
+          .$if(contentCheck, (qb) => qb.where(notReporterOf(input.userId)))
           .select(['i.id', 'i.questionKey', 'i.imageId', 'i.minRank', 'i.prompt', 'i.meta'])
           .executeTakeFirst()
       );
@@ -140,9 +150,10 @@ export async function castYesNoVote(
       });
       if (decision.kind === 'pending') return { result: { status: 'recorded' }, xp: voted };
 
+      const reference = contentCheck && reportedItemOf(item.meta) === null;
       // A stage that runs out of answers without a majority hands the question to the next staffed rank, as a rating item does.
       // The last stage gives it up: yes/no questions never go to the Inquisitors, and carry no stage deadline.
-      if (decision.kind === 'exhausted') {
+      if (decision.kind === 'exhausted' && !reference) {
         const next = nextStaffedRank(item.minRank, await staffedRanks(trx, now));
         if (next && next !== 'Inquisitor') {
           await trx
@@ -154,10 +165,23 @@ export async function castYesNoVote(
         }
       }
 
+      const answeredNo = decision.kind === 'consensus' && decision.value === 'no';
+      // Only the moderators uphold a report, so the answers wait for them; `advanceReportCases` takes it from here.
+      if (contentCheck && !reference && !answeredNo) {
+        await trx
+          .updateTable('KnightsQueueItem')
+          .set({ status: YESNO_REPORTED, updatedAt: utc(now) })
+          .where('id', '=', item.id)
+          .execute();
+        return { result: { status: 'recorded' }, xp: voted };
+      }
+
       const settled = await closeYesNoItem(
         trx,
         item.id,
-        decision.kind === 'consensus'
+        reference
+          ? referenceClosing(item.meta, input.userId)
+          : decision.kind === 'consensus'
           ? { kind: 'consensus', value: decision.value, by: input.userId }
           : { kind: 'none', reason: 'no-consensus' },
         now

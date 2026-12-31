@@ -20,7 +20,7 @@ import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { ElementInView, useElementInView } from '~/components/IntersectionObserver/ElementInView';
 import { Metrics } from '~/components/Metrics';
-import { ImageBuzzTip, Reactions } from '~/components/Reaction/Reactions';
+import { ImageBuzzTip, Reactions, ReactionSummary } from '~/components/Reaction/Reactions';
 import { CardStickerOverlay } from '~/components/Sticker/CardStickerOverlay';
 import { HatTimeLeft } from '~/components/HatTurf/HatTimeLeft';
 import { HatTurfBadge } from '~/components/HatTurf/HatTurfBadge';
@@ -56,10 +56,7 @@ import { useRetractedMedia } from '~/components/RetractedMedia/retracted-media';
 import { useStorylineForPost } from '~/components/Storyline/StorylineBatchProvider';
 import { StorylinePill } from '~/components/Storyline/StorylinePill';
 import clsx from 'clsx';
-import {
-  getImagesCardFooterHeight,
-  isImagesCardFooterOneRow,
-} from '~/components/Image/Infinite/images-card-footer';
+import { useImagesCardFooter } from '~/components/Image/Infinite/use-images-card-footer';
 import { isImageShownBlocked } from '~/shared/utils/image-blocked';
 import classes from './ImagesCard.module.scss';
 
@@ -483,7 +480,8 @@ function ImageReactions({
   // Read here, not in the card: a hat push re-renders every mounted card's row, but not the card.
   const turf = !!useTurfFeed() && safe;
   const inView = useElementInView();
-  const oneRow = isImagesCardFooterOneRow(width);
+  const footer = useImagesCardFooter(width);
+  const { oneRow, reactionSummary: summary } = footer;
   const nudge = useReactionNudgeClass({
     imageId: image.id,
     ownerId: image.user.id,
@@ -511,7 +509,9 @@ function ImageReactions({
         return (
           <div
             className={clsx(cardClasses.footer, classes.actionsFooter)}
-            style={{ ['--footer-height' as string]: `${getImagesCardFooterHeight(width)}px` }}
+            style={{
+              ['--footer-height' as string]: `${footer.height}px`,
+            }}
             onClick={(e) => {
               // The padding around the buttons must not open the card's image link.
               if (!readonly) {
@@ -524,24 +524,37 @@ function ImageReactions({
               className={clsx(cardClasses.actions, oneRow && [cardClasses.oneLine, classes.fitRow])}
             >
               <div className={cardClasses.actionRow}>
-                <Reactions
-                  className={clsx(
-                    cardClasses.reactions,
-                    classes.bar,
-                    oneRow && classes.fitReactions,
-                    nudge
-                  )}
-                  entityId={image.id}
-                  entityType="image"
-                  reactions={image.reactions}
-                  metrics={metrics}
-                  metricsUnknown={image.stats?.statsUnknown}
-                  targetUserId={image.user.id}
-                  readonly={readonly}
-                  invisibleEmpty
-                  disableBuzzTip
-                  abbreviate
-                />
+                {summary ? (
+                  <ReactionSummary
+                    className={nudge}
+                    entityId={image.id}
+                    entityType="image"
+                    reactions={image.reactions}
+                    metrics={metrics}
+                    metricsUnknown={image.stats?.statsUnknown}
+                    targetUserId={image.user.id}
+                    readonly={readonly}
+                  />
+                ) : (
+                  <Reactions
+                    className={clsx(
+                      cardClasses.reactions,
+                      classes.bar,
+                      oneRow && classes.fitReactions,
+                      nudge
+                    )}
+                    entityId={image.id}
+                    entityType="image"
+                    reactions={image.reactions}
+                    metrics={metrics}
+                    metricsUnknown={image.stats?.statsUnknown}
+                    targetUserId={image.user.id}
+                    readonly={readonly}
+                    invisibleEmpty
+                    disableBuzzTip
+                    abbreviate
+                  />
+                )}
               </div>
               <div className={cardClasses.tipRow}>
                 {!image.poi && !(readonly && !hasReactions) && (

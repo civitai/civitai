@@ -347,13 +347,13 @@ INSERT INTO "GenerationBaseModel" ("baseModel") VALUES ('Krea 2') ON CONFLICT DO
 
 `AuctionBase` is the FK anchor for `Auction`/`Bid`/`BidRecurring` (Buzz money + history) and holds runtime economics. **There is no `createAuctionBase` mutation** — a new add-on auction can only be created by raw SQL INSERT today. This is a **deliberate, product-gated step, not automatic**: *generatable ≠ should be featured*. Skip it for video / `modelLocked` / experimental base models unless product wants a paid featured auction for them. Admins tune `active`/`minPrice`/`quantity` afterward via `updateAuctionBase` at [moderator/auctions.tsx](src/pages/moderator/auctions.tsx) (no deploy). Checkpoints are not auctioned here: the catalogue's auction row (step 5a) admits them to the featured-checkpoints auction.
 
-- **`ecosystem` must equal the surface key** (`'Anima'`, `'Krea2'`), or a base model key for an auction of that base model alone (`'ZImageTurbo'`). The bid button sends an add-on to the auction keyed by its base model, else by its surface (`getAddonAuctionKeys`); a key that is both is read as the surface. **Not** the display name.
-- **Don't touch the two sentinel rows:** `ecosystem = NULL` (Featured Checkpoints) and `ecosystem = 'Misc'` are hand-managed, not per-surface.
+- **`kind = 'addons'`, and `addonKey` must equal the surface key** (`'Anima'`, `'Krea2'`), or a base model key for an auction of that base model alone (`'ZImageTurbo'`). The bid button sends an add-on to the auction keyed by its base model, else by its surface (`getAddonAuctionKeys`); a key that is both is read as the surface. **Not** the display name.
+- **Don't touch the two sentinel rows:** `kind = 'checkpoints'` (Featured Checkpoints) and `kind = 'misc'` are hand-managed, not per-surface.
 - Conventions from existing rows: `type = 'Model'`, default economics `quantity 40, minPrice 100, runForDays 1, validForDays 1, active true`; `name = 'Featured Resources - <displayName>'`; `slug = 'featured-resources-<keylowercased>'` (e.g. key `Krea2` → slug `featured-resources-krea2`).
 
 ```sql
-INSERT INTO "AuctionBase" (type, ecosystem, name, quantity, "minPrice", active, slug, "runForDays", "validForDays")
-VALUES ('Model', 'Krea2', 'Featured Resources - Krea 2', 40, 100, true, 'featured-resources-krea2', 1, 1);
+INSERT INTO "AuctionBase" (type, kind, "addonKey", name, quantity, "minPrice", active, slug, "runForDays", "validForDays")
+VALUES ('Model', 'addons', 'Krea2', 'Featured Resources - Krea 2', 40, 100, true, 'featured-resources-krea2', 1, 1);
 ```
 
 **Operational gotcha — new rows don't appear until an `Auction` instance exists.** The `/auctions` sidebar lists currently-running `Auction` instances, not `AuctionBase` rows. New instances are only spawned by the daily `createNewAuctions` step in `handle-auctions.ts` (`startAt <= now < endAt`). So a fresh `AuctionBase` is invisible for **up to 24h**. To surface it immediately, also insert a live `Auction` mirroring the current window (same `startAt`/`endAt` as today's other auctions):
@@ -363,7 +363,7 @@ INSERT INTO "Auction" ("startAt","endAt","quantity","minPrice","auctionBaseId","
 SELECT date_trunc('day', now()), date_trunc('day', now()) + interval '1 day', ab.quantity, ab."minPrice", ab.id,
        date_trunc('day', now()) + interval '1 day', date_trunc('day', now()) + interval '2 day', false
 FROM "AuctionBase" ab
-WHERE ab.ecosystem = 'Krea2';
+WHERE ab.kind = 'addons' AND ab."addonKey" = 'Krea2';
 ```
 
 Surface every INSERT above to the user as SQL that needs to be applied manually to each environment — do not assume they auto-run. State which coverage branch you determined applies, so the reader can check your reasoning rather than just running the SQL.

@@ -14,11 +14,6 @@ const h = vi.hoisted(() => ({
 vi.mock('~/server/signals/wrapper', () => ({
   withSignals: (fn: () => Promise<unknown>) => fn(),
 }));
-vi.mock('~/server/utils/fetch-timeout', () => ({
-  outboundFetch: vi.fn(async (url: string, init: { body: string }) => {
-    h.signals.push({ url, body: init.body });
-  }),
-}));
 vi.mock('~/server/services/blocklist.service', () => ({
   throwOnBlockedLinkDomain: vi.fn(async () => undefined),
   throwOnBlockedMessagePattern: vi.fn(async () => undefined),
@@ -169,9 +164,10 @@ describe('createMessage from an Invited member', () => {
     // Clients append in arrival order, so firing both at once can show the message first.
     let land!: () => void;
     const fetchMock = vi.mocked(fetch);
-    fetchMock.mockImplementationOnce((async (url: string, init: { body: string }) => {
+    fetchMock.mockImplementation((async (url: string, init: { body: string }) => {
       h.signals.push({ url, body: init.body });
-      await new Promise<void>((r) => (land = r));
+      const isNotice = url.endsWith(SignalMessages.ChatNewMessage) && !land;
+      if (isNotice) await new Promise<void>((r) => (land = r));
     }) as never);
 
     const sending = send(AGENT, 'first');

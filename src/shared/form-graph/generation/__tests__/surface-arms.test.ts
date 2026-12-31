@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getSurfaceGeneratingBaseModels, getSurfaces } from '@civitai/shared/basemodel2';
+import { getSurfaceGeneratingBaseModels, getSurfaces } from '@civitai/shared/basemodel';
 import {
   getDefaultBaseModelForWorkflow,
   getWorkflowsFor,

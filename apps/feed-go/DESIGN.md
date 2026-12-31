@@ -1891,6 +1891,9 @@ no hash was cached — a case this service falls back on (`metrics-miss` without
   the mirror must follow or sponsored posts diverge (`membership` diffs on page 1 of a promoted
   version). With Flipt down, Node's static fallback for this flag (`availability: ['mod']`) also
   answers on for moderators and off when signed out, so `mods-testers` still agrees.
+  The mirror also decides the §17 fallback on paid model cards, which Node gates on `sponsored-model-slots`:
+  a viewer it reads as off gets that list without them, so keep it unknown (`true`) while
+  `sponsored-model-slots` is on for any such viewer.
 - a run that ends, or a placement approved, between Node's lookup and this one (milliseconds apart).
 
 ## 10. Measurement plan — CPU per call, Go vs Node, same traffic
@@ -2310,7 +2313,7 @@ compared at `POST /internal/shadow/api/v1/images`. The public route exists but c
    `username` (a cached numeric name as a string), `baseModel` (the checkpoint resource's raw
    `baseModel`, else null: `getBaseModelFromResources` as image.service.ts imports it, from
    `src/server/redis/caches.ts`, not the same-named catalogue function in
-   `packages/civitai-shared/src/basemodel2/generation.ts`) and
+   `packages/civitai-shared/src/basemodel/generation.ts`) and
    `modelVersionIds` (the detected resources), and `meta`: null without `withMeta`; with it, the
    image's entry of `imageMetaCache` (`{id, meta}`, its `meta` null when the image hides it), flat
    when `flatMeta` says so and, when it is absent, flat on the feed path and wrapped as `{ id, meta }`
@@ -5810,8 +5813,11 @@ scope read for an uncacheable row as `scopedOwnList` reads a scoped key's.
 2. **Source visibility.** Not for a moderator or `fromId` 0: the source model's `poi` and owner; a POI
    model is its owner's and moderators' (`canViewPoiModel`), anyone else gets NOT_FOUND.
 3. **Targets.** The `ModelAssociations` rows of the source and type, by `index`; a falsy `toModelId`
-   is an article card (`getArticles`). With `type` Suggested, `getSponsoredModel` may put a paid run
-   in the second slot (`creator-promotions`).
+   is an article card (`getArticles`). With `type` Suggested, `getSponsoredModels` puts the
+   running paid cards in, one per model, first accepted first, from the second slot (the first when no
+   other card is left) (`sponsored-model-slots`). The port
+   does not compute them: it falls back on any approved run unless its `creator-promotions` mirror is
+   known off, which is not the flag Node reads.
 4. **Models.** `getModelsRaw` with `ids` (so Private versions are listed), the default sort, no
    `take` (at most 101 rows, none popped), no `include` (no frames or event hats). Its addon
    resolution mutates the handler's `modelInput`, so the image read sees the same exclusions.
@@ -5837,10 +5843,10 @@ hashes, hiddenMetrics, rank, images, canGenerate, version, sponsored }`.
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Input       | `fromId` (int4), `type`, `browsingLevel`; the client keys `authed` / `direction`                                                                                                                                                                                                                                                                                                                                                                                                                         | any other key (`input-unknown-key`); a value the schema refuses, a fractional or out-of-int4 `fromId`, a non-numeric or negative `browsingLevel` (`input-invalid`)                                                                                                                                                                                                                                                 |
 | Viewer      | as §4                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | a banned session (`model-assoc-banned-session`); a POI source for a viewer who may not see it (`model-assoc-source-hidden`: Node's 404, never sampled); a verified crawler, by its header or the public route's own crawler decision (`verified-bot`); an API key's user (`model-assoc-api-key`: the owner and moderator views follow the key's scope, `isSessionOrFullUserKey` / `actsAsModerator`, not modelled) |
-| Targets     | model associations                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | an article among them (`model-assoc-articles`); more than 100 distinct models (`model-assoc-many`); with `creator-promotions` not known off for the viewer (`FEED_GO_CREATOR_PROMOTIONS`, as §8), any approved model-card run on the source resolved within 7 days, live or not (`model-assoc-sponsored`: Node picks one at random)                                                                                |
+| Targets     | model associations                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | an article among them (`model-assoc-articles`); more than 100 distinct models (`model-assoc-many`); with `creator-promotions` not known off for the viewer (`FEED_GO_CREATOR_PROMOTIONS`, as §8), any approved model-card run on the source resolved within 7 days, live or not (`model-assoc-sponsored`: Node shows every running one)                                                                                |
 | Covers      | the picked cover, found as model.getAll finds it (§15.2) on any of the model's versions; picked by `assocCoverImageID`, which also has Node's .com cover of a non-mature model                                                                                                                                                                                                                                                                                                                           | a chosen cover the owner lookup does not find that has a featured community showcase row (`model-community-cover`, §16.9): the whole request                                                                                                                                                                                                                                                                       |
 | Caches      | model.getAll's (§15.2), including the misses it computes; the hidden-preferences hash                                                                                                                                                                                                                                                                                                                                                                                                                    | a missing hidden-preferences field (`model-assoc-hidden-prefs-miss`: Node reads the database and writes it); the gallery-settings and held-level fallbacks of §15.2                                                                                                                                                                                                                                                |
-| canGenerate | coverage (`generation-coverage-next` mirrored by `FEED_GO_GENERATION_COVERAGE_NEXT`, both states), the explicit-coverage versions, Private versions, `hidden` gate rules on version ids or ecosystems for moderators / nobody / signed out testers (an ecosystem reaches a version through its base model's own ecosystem key, `gateEcosystems` in basemodels.json: isTargetedBy's answers, regenerated by `scripts/feed-go-basemodels.ts` and held to Node by its drift test); a Wildcards card (§17.6) | a shown Wildcards card whose `wildcards` flag cannot be read here (no `FLIPT_URL`, or a failed read: `model-assoc-wildcards`); the gate rules unmigrated or unreadable (`gate-rules-unmigrated`, `gate-rules-unreadable`); a `hidden` testers rule naming a version that would generate, by id or ecosystem, for a signed-in non-moderator (`gate-rules-testers`: testing access is a per-user Flipt answer)       |
+| canGenerate | coverage (`generation-coverage-next` mirrored by `FEED_GO_GENERATION_COVERAGE_NEXT`, both states), the explicit-coverage versions, Private versions, `hidden` gate rules on version ids or base models for moderators / nobody / signed out testers (a rule's `baseModels` match the version's base model); a Wildcards card (§17.6) | a shown Wildcards card whose `wildcards` flag cannot be read here (no `FLIPT_URL`, or a failed read: `model-assoc-wildcards`); the gate rules unmigrated or unreadable (`gate-rules-unmigrated`, `gate-rules-unreadable`); a `hidden` testers rule naming a version that would generate, by id or base model, for a signed-in non-moderator (`gate-rules-testers`: testing access is a per-user Flipt answer)       |
 
 ### 17.3 Sampler, comparison, measurement
 
@@ -5892,7 +5898,9 @@ topk(10, sum by (reason) (rate(feed_go_fallback_total{feed_endpoint="model-assoc
   which falls back here;
 - a Wildcards card's `wildcards` flag is read from Flipt here (cached per viewer, `fliptuser.UserFlag`);
   with Flipt unreachable Node answers the flag's static availability (`public`: on), this service hands
-  the request back.
+  the request back;
+- paid model cards are gated by `sponsored-model-slots` in Node and by the `creator-promotions` mirror
+  here: a viewer the mirror reads as off gets the list without them, even with a run live.
 
 Each served fixture's answer is also written as devalue and held byte for byte to Node's devalue body
 (`testdata/golden/devalue/model-assoc/`, written by the same generator; `TestAssocGoldenDevalue`): the
@@ -7624,7 +7632,7 @@ call is Node's; this service writes the answer.
 Router `src/server/routers/model.router.ts` (`getResourceSelect`: `publicProcedure`,
 `getResourceSelectSchema`), `getResourceSelectModels` (`src/server/services/resource-select.service.ts`):
 `coverageAudience(ctx.user)` (two Flipt flags), then a lookup (`lookupResourceSelectModel`: the pasted
-model or version, one hit, the type, base-model, loaded, turbo, sampling-mode, tag and pricing filters dropped) or a tab: `featured`
+model or version, one hit, the type, base-model, loaded, sampling-mode (turbo included), tag and pricing filters dropped) or a tab: `featured`
 reads getFeaturedModels, `recent` / `liked` read the viewer's id lists, the default browse (`all` with
 no query or filter) pins the official models of the requested types: their ids are kept out of the
 search stream on every page, and on the first page their Postgres-built index records are prepended.
@@ -8878,8 +8886,9 @@ checked against (§32.4).
 Router `placement.getSpace` (`publicProcedure`, input `getPlacementSpaceSchema`: `surface` one of
 `placementSurfaces`, `targetType` `image` or `model`, `targetId` a positive integer):
 
-1. `assertPromotionSurfaceReadable`: a `storyline` surface is refused (403); a promotion surface needs the
-   viewer's `creatorPromotions` feature; a sticker space reads nothing of the viewer;
+1. `assertPromotionSurfaceReadable`: a `storyline` surface is refused (401); a promotion surface needs the
+   viewer's feature for it (`galleryPromotion`: `creatorPromotions`; `modelPromotion`:
+   `sponsoredModelSlots`); a sticker space reads nothing of the viewer;
 2. `isFliptSync('placement-space-read-cache')` (a global boolean, no entity): on, the space rows are read
    through a Redis display cache (`resolvePlacementSpaceForDisplay`); off, unknown or unreadable,
    `resolvePlacementSpaceFor`. In production it reads off: no `civitai_app_cache_hit_total` or
@@ -8917,7 +8926,7 @@ shared with §25 (`placement.getRemixGalleryVisibility`), which still reads no t
 | `method`, `input-envelope`, `input-invalid`, `input-unknown-key`    | not a GET, a batch or an envelope the app reads differently; the schema's 400 (a surface or target type outside the enums, an id that is not a positive integer), and an id past int4 (Node's primary read then fails); a key zod strips other than `authed` |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares                                                                                                                                                                                                                     |
 | `placement-space-banned`, `placement-space-api-key`                 | a banned session's context and a bearer credential's scope are not modelled                                                                                                                                                                                  |
-| `placement-space-surface`                                           | any surface but `sticker`: `storyline` (Node's 403), the promotion surfaces (gated per viewer by `creatorPromotions`), `remixGallery` (no client asks this procedure for it)                                                                                 |
+| `placement-space-surface`                                           | any surface but `sticker`: `storyline` (Node's 401), the promotion surfaces (gated per viewer by `creatorPromotions` or `sponsoredModelSlots`), `remixGallery` (no client asks this procedure for it)                                                        |
 | `placement-space-target`                                            | a model target (Node's 400)                                                                                                                                                                                                                                  |
 | `placement-space-read-cache`                                        | the read-cache flag on, or not known off (Node would read the display cache, which this port does not read)                                                                                                                                                  |
 | `placement-space-no-image`                                          | an image the primary does not hold (Node's 400)                                                                                                                                                                                                              |
@@ -9386,7 +9395,7 @@ statement. Only shapes the port reproduces exactly are answered:
 | `generation-data-comfy`                                              | ComfyUI meta with `FEED_GO_GENERATION_DATA_COMFY` off; with it on, only a value the port does not model: a string JSON.parse would reject after the two replacements (Node then reads `{}`), or one `comfyMetaSchema` refuses (null, a non-object, a prompt or workflow that is not an object, nodes that are not a list of objects)  |
 | `generation-data-external`                                           | an external source, whose URLs zod validates                                                                                                                                                                                                                                                                                          |
 | `generation-data-source-images`                                      | recorded source images on an image whose media the viewer may see: Node reads each source's visibility to decide the media references (a withheld meta never asks)                                                                                                                                                                    |
-| `generation-data-on-site`                                            | an on-site generation: its `displayKeys` run the generation graph. A deliberate, permanent hand-back: `getGenerationDisplayKeys` parses the meta through `generationHub` (`src/shared/form-graph`, 73 files, about 10.5k lines, and the `form-graph` engine), which is not worth a port for this route                                |
+| `generation-data-on-site`                                            | an on-site generation with `FEED_GO_GENERATION_DATA_ON_SITE` off: its `displayKeys` run the generation graph (`getGenerationDisplayKeys`, `src/shared/form-graph`), which is not ported. On, it is answered with `displayKeys` undefined, which the web client computes itself (§36.7)                                                |
 | `generation-data-meta-value`                                         | a meta value the parse reads with a coercion, a default or a failure (a number as a string, a null where a string or number is read, a malformed nested record), a non-ASCII key where the ControlNet rule lower-cases keys, `__proto__`                                                                                              |
 | `generation-data-value`                                              | an answer value superjson writes otherwise than the writer here                                                                                                                                                                                                                                                                       |
 
@@ -9409,7 +9418,9 @@ procedure's own share is read from `feed_go_generation_data_resources_cache_tota
 look an image-resources miss up on the replica (§36.4). `FEED_GO_GENERATION_DATA_COMFY` (default off):
 answer ComfyUI meta (§36.4). `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED` (default off): answer an image
 rated outside the domain cap (§36.4). `FEED_GO_GENERATION_DATA_SERVE_API_KEY` and
-`FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY` (default off): decide API keys and OAuth tokens (§36.5). Every other env name of this route starts
+`FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY` (default off): decide API keys and OAuth tokens (§36.5).
+`FEED_GO_GENERATION_DATA_ON_SITE` (default off): answer an on-site generation with `displayKeys`
+undefined instead of handing it back (§36.7). Every other env name of this route starts
 `FEED_GO_GENERATION_DATA_` (the deletion clock's `generation-data` label; `FEED_GO_GENERATION_` alone is
 other knobs'). `kysely-hot-reads-7`
 picks only which client reads the faces; this port always sends the Kysely statement (Prisma's reads the
@@ -9567,25 +9578,88 @@ banned or a moderator) and hands back every reason §36.2 lists, plus two of its
 | `generation-data-ssr-off`    | `FEED_GO_GENERATION_DATA_SERVE_SSR` is off (no store is read, no serve slot taken); `FEED_GO_SERVE_GENERATION_DATA` neither opens nor closes this endpoint                         |
 | `generation-data-ssr-viewer` | the page's own viewer (`x-feed-go-ssr-viewer`, written by the app, never forwarded) is absent or is not the session resolved here: the answer is the viewer's (owner view, blocks) |
 
-Two gates, both default off: the app's Flipt flag `feed-go-ssr-prefetch-generation-data` (per request
-entity) and this switch. The app asks only for a signed-in page whose session is not a moderator's
-(anything else would only be handed back: `skipped_viewer` on its counter), and never for a signed-out
-viewer under `generationDataRequiresLogin`, whose page prefetches `image.getPublicProcessData` instead.
-The endpoint takes a serve slot from the shared pool and runs under the request budget; the app bounds its
-own wait (`FEED_GO_SSR_PREFETCH_TIMEOUT_MS`, default 400 ms) and its open calls
-(`FEED_GO_SSR_PREFETCH_MAX_IN_FLIGHT`, default 16 per process, shared with the other SSR prefetches).
-Counted by the app on `civitai_app_feed_go_ssr_prefetch_total{procedure="image.getGenerationData"}`, here
-under `mode="ssr"`. The on-site hand-back (§36.2, `generation-data-on-site`, permanent) is expected
-to be the largest reason.
+**The app no longer calls this endpoint.** The app-side arm that asked it (the Flipt flag
+`feed-go-ssr-prefetch-generation-data`, `prefetchGenerationDataForSsr` and its `skipped_viewer` outcome)
+was removed after an A/B kept that flag off: a served prefetch did not make the page's render cheaper,
+and its answer left `displayKeys` undefined where Node's resolver fills them. The image page now always
+prefetches `image.getGenerationData` with Node's resolver (`ssg.image.getGenerationData.prefetch`), or
+`image.getPublicProcessData` for a signed-out viewer under `generationDataRequiresLogin`. The endpoint, its
+switch (`FEED_GO_GENERATION_DATA_SERVE_SSR`, default off) and its Go tests are unchanged and simply
+unreached; the public route (§36.1–§36.5, §36.7) is unaffected. The SSR prefetch via feed-go still covers
+`image.getInfinite`, `user.getCreator` and `hiddenPreferences.getHidden`.
+
+While the app called it, there were two gates, both default off: the app's flag (per request entity) and
+this switch. The endpoint takes a serve slot from the shared pool and runs under the request budget.
 
 Parity: `TestGenerationDataSSRGolden` requires the endpoint's body to equal, byte for byte, the superjson
 envelope of every served golden (the `result.data` of the body `generation-data.feed-go-golden.test.ts`
 holds to the real procedure), and each NOT_FOUND golden to be handed back by name;
-`TestGenerationDataSSRHandBacks` holds the hand-backs above, the viewer classes and an on-site image. On
-the app side, `src/server/services/__tests__/generation-data.feed-go-golden.test.ts` (its SSR prefetch block) seeds each golden's envelope through the
-prefetch wrapper and requires the dehydrated state to equal the one the real procedure's own prefetch
-dehydrates. A value with shared references would dehydrate without them (the referentialEqualities
-divergence above): equal data on hydration, not equal bytes. Rollback: the app's flag off, or this switch.
+`TestGenerationDataSSRHandBacks` holds the hand-backs above, the viewer classes and an on-site image. The
+app-side half of that parity (seeding each golden's envelope through the removed prefetch wrapper) went
+with the wrapper; `generation-data.feed-go-golden.test.ts` still holds the real procedure to every golden.
+
+### 36.7 On-site generations (`FEED_GO_GENERATION_DATA_ON_SITE`, default off)
+
+`generation-data-on-site` is the largest hand-back of the route: about 36k calls an hour for signed-in
+viewers. Node answers them only because of `displayKeys`, which `getGenerationDisplayKeys` computes by
+running the meta through the generation graph (§36.1 step 7); every other part of the answer is the
+off-site answer's, with `onSite: true`. The web change civitai#13039 moves that computation into the
+browser: the image page's `ImageMeta` computes the keys from the answer's `meta` and `resources` when
+the answer is `onSite`, has a `meta` and has no `displayKeys` (undefined). Node keeps writing the keys
+it computes, or null when the graph cannot resolve the meta (then every key is shown, as today).
+
+With the switch on, `generationdata.Serve` no longer hands an on-site meta back: the call goes on
+through every check after the meta, in Node's order, and each still hands back where it applies (a
+resources miss the lookup refuses or fails, a record it cannot read, the viewer's level unread where a
+face is read, the process's non-ASCII key, a value superjson writes otherwise). Every hand-back
+before the on-site check (media blocked or capped, a resources miss without the lookup, ComfyUI meta
+without its switch, an external source, recorded source images, a song, a meta value) is unchanged.
+The answer is the off-site one with `onSite: true` and `displayKeys` undefined: superjson writes a JSON
+`null` annotated `["undefined"]` in `meta.values` (devalue its undefined), so the client reads
+undefined, never Node's null. Off, the hand-back is exactly as before.
+
+**Order: the web release first.** Until civitai#13039 is live, a client given no `displayKeys` shows
+every meta key of an on-site image (the off-site view, A1111 junk keys included), so the switch goes on
+only after that release has shipped, on the public route and the SSR prefetch alike (the same deps).
+Rollback: the switch off; nothing is written, so nothing outlives it.
+
+**The shadow count, while off.** `feed_go_generation_data_on_site_total{feed_endpoint="generation-data",
+switch, outcome}` counts every on-site meta that reached the check (the public route and the SSR
+prefetch together; `feed_go_fallback_total{reason="generation-data-on-site"}` splits them by `mode`).
+Off (`switch="off"`), each call is still handed back, and `outcome` is what it would have come to with
+the switch on, decided by `onSiteShadow` from what `Serve` has already read, with no read and no write
+of its own:
+
+| `outcome`                                                                                                           | Off: the call would have been                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `served`                                                                                                            | answered here (every check after the on-site one passes)                                                                                                               |
+| `lookup-unread`                                                                                                     | an image-resources miss `FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP` would read on the replica. That read is made only to serve, so the shadow does not make it: unknown |
+| `generation-data-level-prefs-unread`                                                                                | handed back: a resource's face would be read and the viewer's saved level is unreadable (asked of the session, no read)                                                |
+| `generation-data-meta-value`, `generation-data-value`                                                               | handed back by the process's key check or the answer's value check (the answer is built over the cached resources, checked, and dropped)                               |
+| `generation-data-resources-miss`, `generation-data-resources-lookup-failed`, `generation-data-cache-value`, `error` | on only: the lookup's own outcomes, and a failed statement (Node's 500)                                                                                                |
+
+The faces statement is not sent either: it only renames a resource to its .com name or fails as any
+statement does, so the shadow leaves out only an `error` or a value check on a .com name. Its CPU is
+one answer built and checked per on-site call, which the serve path would spend anyway. On
+(`switch="on"`), `outcome` is how the call ended, the lookup's outcomes included. Every outcome is
+seeded at 0 on both switch states.
+
+Reading it before the flip: `sum by (outcome) (rate(feed_go_generation_data_on_site_total{switch="off"}[1h]))`.
+`served` over the total is the share of the on-site hand-back the switch answers; `lookup-unread` is the
+share whose fate the shadow does not know (at most all of it served, at least none), so the saving lies
+between `served` and `served + lookup-unread`. After the flip, `switch="on"` gives the measured split, and
+`generation-data-on-site` leaves the fallback ledger.
+
+Parity: no shared golden. `gen-generation-data.mjs` refuses an on-site meta and
+`generation-data.feed-go-golden.test.ts` requires Node's bytes from the real procedure, which writes the
+keys (or null) where this port writes undefined; a shared fixture cannot express "Go omits, Node sends",
+and the difference is the point of the switch. Go-only tests hold it instead: `TestServeOnSiteOff`,
+`TestServeOnSiteOn` (the answer as a literal), `TestServeOnSiteLaterReasons` (each later check hands back
+on, and the shadow names the same outcome off with no faces read or lookup made), `TestServeOnSiteLookup`
+and, on the public route and the SSR endpoint over the golden harness, `TestGenerationDataOnSiteSwitch`
+and `TestGenerationDataOnSiteSeeded`. The one known difference in what the user sees is the web change's:
+a resource with a NULL strength, which Node's graph refuses (null, every key) and the client computes
+from the served undefined strength (the filtered keys).
 
 ## 37. `GET /api/v1/model-versions/[id]` (REST; served only behind `FEED_GO_SERVE_V1_MODEL_VERSIONS`, default off)
 
@@ -10214,7 +10288,7 @@ Two more high-rate reads, ported dark as §41's were. Neither writes anything; n
 
 - `placement.getFreeStanding` (`placement.router.ts`, `protectedProcedure`, default scope): input
   `getPlacementSpaceSchema`; assertPromotionSurfaceReadable (`storyline` refused, a promotion surface
-  gated on the viewer's `creatorPromotions`); then, in parallel, getFreePlacementAllowance and
+  gated on the viewer's `creatorPromotions` or `sponsoredModelSlots`, by surface); then, in parallel, getFreePlacementAllowance and
   hasUsedFreePlacementOn (`free-placement.service.ts`), each countFreeTier over countPlacements
   (`packages/civitai-db-queries/src/placement.db.ts`) on `kyselyRead`: the base count, and only when it
   is not zero, the team- and then the event-waived counts, subtracted. The allowance's where is

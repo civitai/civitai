@@ -390,6 +390,12 @@ export default defineNextConfig(
         headers: [{ key: 'X-Frame-Options', value: 'DENY' }],
       });
 
+      // Launch-video captions: the player on a feature page runs on another origin and fetches them.
+      headers.push({
+        source: '/sounds/captions/:file([^/]+\\.vtt)',
+        headers: [{ key: 'Access-Control-Allow-Origin', value: '*' }],
+      });
+
       if (process.env.NODE_ENV === 'production') {
         for (const { source, cacheControl } of STATIC_ASSET_CACHE_RULES) {
           headers.push({ source, headers: [{ key: 'Cache-Control', value: cacheControl }] });

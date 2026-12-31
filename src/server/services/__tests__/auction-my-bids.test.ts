@@ -33,7 +33,7 @@ const activeAuction = {
   validTo: new Date('2026-07-22T00:00:00Z'),
   quantity: 2,
   minPrice: 100,
-  auctionBase: { id: 10, type: 'Model', ecosystem: 'sd1', name: 'SD1', slug: 'sd1' },
+  auctionBase: { id: 10, type: 'Model', kind: 'addons', addonKey: 'sd1', name: 'SD1', slug: 'sd1' },
 };
 const closedAuction = {
   ...activeAuction,

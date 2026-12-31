@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo, useState } from 'react';
-import type { SamplingMode } from '@civitai/shared/basemodel2/model';
+import type { SamplingMode } from '@civitai/shared/basemodel/model';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { isSortAvailable } from '~/components/Filters/sort-availability';
 import { useSortAvailability } from '~/components/Filters/useSortAvailability';

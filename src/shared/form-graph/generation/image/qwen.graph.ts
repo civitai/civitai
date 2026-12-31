@@ -14,6 +14,7 @@ import {
   aspectRatioDef,
   resourcesDef,
   sliderDef,
+  transparentDef,
 } from '../defs';
 import {
   familyScope,
@@ -30,7 +31,7 @@ import {
  * workflow-scoped version lists — a cross-workflow version hits the LOCK and
  * substitutes to the current workflow's default, probed); Qwen2 is the fal
  * build (negative prompt only); Qwen21 is the unified 7B Comfy build;
- * Qwen3 is DashScope (prompt expansion toggle).
+ * Qwen3 is the API line: v3.0 on DashScope, v3.5 on fal.
  */
 
 export const qwenVersionIds = {
@@ -74,6 +75,32 @@ const qwen3AspectRatios = [
   { label: '2:3', value: '2:3', width: 1056, height: 1584 },
   { label: '9:16', value: '9:16', width: 928, height: 1664 },
 ];
+
+export const qwen3VersionIds = {
+  v3: 3207633,
+  v35: 3540462,
+} as const;
+
+const qwen3VersionOptions = [
+  { label: 'v3.0', value: qwen3VersionIds.v3 },
+  { label: 'v3.5', value: qwen3VersionIds.v35 },
+];
+
+export const isQwen35 = (modelId: number | undefined) => modelId === qwen3VersionIds.v35;
+
+/** fal bills 1K up to 2.25MP and 2K above; each list must stay on its side. */
+const qwen35AspectRatios = { '1K': qwen3AspectRatios, '2K': qwen2AspectRatios };
+
+const RESOLUTION = {
+  input: z.enum(qwen21ResolutionOptions).optional(),
+  output: z.enum(qwen21ResolutionOptions),
+  default: '1K' as (typeof qwen21ResolutionOptions)[number],
+  correct: optionFallback(
+    qwen21ResolutionOptions,
+    '1K' as (typeof qwen21ResolutionOptions)[number]
+  ),
+  meta: { options: qwen21ResolutionOptions.map((value) => ({ label: value, value })) },
+};
 
 const isEditWorkflow = (workflow: string) => workflow.startsWith('img2img:edit');
 
@@ -133,16 +160,7 @@ const qwen21 = defineGraph<FamilyExt>()
     checkpointDef({ baseModel: _ext.baseModel, workflow: _ext.workflow, ext: _ext })
   )
   .field('resources', familyResources)
-  .field('resolution', {
-    input: z.enum(qwen21ResolutionOptions).optional(),
-    output: z.enum(qwen21ResolutionOptions),
-    default: '1K' as (typeof qwen21ResolutionOptions)[number],
-    correct: optionFallback(
-      qwen21ResolutionOptions,
-      '1K' as (typeof qwen21ResolutionOptions)[number]
-    ),
-    meta: { options: qwen21ResolutionOptions.map((value) => ({ label: value, value })) },
-  })
+  .field('resolution', RESOLUTION)
   .field('aspectRatio', ({ resolution, _ext }) =>
     _ext.workflow.startsWith('txt')
       ? aspectRatioDef({ options: qwen21AspectRatios[resolution], default: '1:1' })
@@ -150,18 +168,28 @@ const qwen21 = defineGraph<FamilyExt>()
   )
   .use(qwen21Modes);
 
-const qwen3 = defineGraph<FamilyExt>()
+const qwen3 = defineGraph<FamilyExt & { outputFormat?: string }>()
   .field('model', ({ _ext }) =>
-    checkpointDef({ baseModel: _ext.baseModel, workflow: _ext.workflow, ext: _ext })
+    checkpointDef({
+      baseModel: _ext.baseModel,
+      workflow: _ext.workflow,
+      ext: _ext,
+      versions: { options: qwen3VersionOptions },
+    })
   )
-  .field(
-    'aspectRatio',
+  .field('resolution', ({ model }) => (isQwen35(modelIdOf(model)) ? RESOLUTION : null))
+  // Edits keep an explicit size too: fal's imageSize 'auto' bills every image at the 2K rate.
+  .field('aspectRatio', ({ model, resolution }) =>
     aspectRatioDef({
-      options: qwen3AspectRatios,
+      options:
+        isQwen35(modelIdOf(model)) && resolution
+          ? qwen35AspectRatios[resolution]
+          : qwen3AspectRatios,
       default: '1:1',
       priorityOptions: ['16:9', '4:3', '1:1', '3:4', '9:16'],
     })
   )
+  .field('transparent', (bag) => (isQwen35(modelIdOf(bag.model)) ? transparentDef(bag) : null))
   .field('enablePromptExpansion', {
     input: z.boolean().optional(),
     output: z.boolean(),
@@ -177,15 +205,21 @@ const subFamilies = branch('surface', [
 ] as const);
 
 export const qwen = defineGraph<FamilyExt>({ scope: familyScope })
-  .field('images', (bag) => img2imgImages({ max: bag._ext.surface === 'Qwen21' ? 10 : 3 })(bag))
   .field('seed', SEED)
   .use(subFamilies)
-  // negativePrompt exists in the Qwen2/Qwen21/Qwen3 subgraphs; its in-branch
+  .field('images', (bag) =>
+    img2imgImages({
+      max: bag._ext.surface === 'Qwen21' || isQwen35(modelIdOf(bag.model)) ? 10 : 3,
+    })(bag)
+  )
+  // negativePrompt exists in the Qwen2/Qwen21/Qwen3 (v3.0 only) subgraphs; its in-branch
   // snippet registration never fires
   .use(
     makeTextBlock({
       negativePrompt: (ext) =>
-        ext.surface === 'Qwen2' || ext.surface === 'Qwen21' || ext.surface === 'Qwen3',
+        ext.surface === 'Qwen2' ||
+        ext.surface === 'Qwen21' ||
+        (ext.surface === 'Qwen3' && !isQwen35(modelIdOf(ext.model))),
       negativePromptRegistersTarget: false,
     })
   );

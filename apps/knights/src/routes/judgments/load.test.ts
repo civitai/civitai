@@ -58,6 +58,20 @@ describe('judgments load', () => {
     expect((await run('?status=nonsense')).filter).toBe('all');
   });
 
+  it('never sends the id of an undecided report, which would tell a skill check apart', async () => {
+    const at = new Date('2026-12-15T10:00:00Z');
+    listJudgments.mockResolvedValue({
+      hasMore: false,
+      judgments: [
+        { itemId: -4, status: 'reported', at },
+        { itemId: 9, status: 'reported', at },
+        { itemId: 10, status: 'wrong', at },
+      ],
+    });
+    const { judgments } = await run();
+    expect(judgments.map((j: { itemId: number | null }) => j.itemId)).toEqual([null, null, 10]);
+  });
+
   it('turns image keys into urls and leaves a withdrawn image without one', async () => {
     listJudgments.mockResolvedValue({
       hasMore: true,

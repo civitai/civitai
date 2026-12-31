@@ -17,7 +17,7 @@ const PLAIN_SURFACE = 'Flux1';
 
 describe('resolveExperimental', () => {
   it('returns undefined for a target no rule mentions', () => {
-    const targets = targetsFor(rule({ ecosystems: ['Wan'] }));
+    const targets = targetsFor(rule({ baseModels: ['Wan Video 14B t2v'] }));
 
     expect(resolveExperimental(targets, { kind: 'surface', key: PLAIN_SURFACE })).toBeUndefined();
     expect(resolveExperimental(targets, { kind: 'workflow', key: 'txt2vid' })).toBeUndefined();
@@ -44,7 +44,7 @@ describe('resolveExperimental', () => {
   it('ignores rules that are not experimental', () => {
     const targets = targetsFor(
       rule({ presentation: 'disabled', modelVersionIds: [999] }),
-      rule({ presentation: 'hidden', ecosystems: [PLAIN_SURFACE] })
+      rule({ presentation: 'hidden', baseModels: ['Flux.1 D'] })
     );
 
     expect(resolveExperimental(targets, { kind: 'modelVersion', key: 999 })).toBeUndefined();
@@ -66,7 +66,7 @@ describe('resolveExperimental', () => {
 describe('resolveExperimentalMatches', () => {
   it('keeps only experimental candidates, in the order given', () => {
     const targets = targetsFor(
-      rule({ ecosystems: ['MiniMaxH3'], message: 'Eco copy' }),
+      rule({ baseModels: ['MiniMax H3'], message: 'Eco copy' }),
       rule({ id: 'r2', modelVersionIds: [3216500], message: 'Version copy' })
     );
 

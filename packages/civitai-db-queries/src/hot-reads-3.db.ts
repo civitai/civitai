@@ -78,7 +78,8 @@ export function getUserSettings(db: Kysely<DB>, userId: number) {
 }
 
 /**
- * The owner's posts on these versions, `id asc`. No statement for an empty id list.
+ * The owner's posts on these versions, `id asc`, each with whether it has any image (a post stays
+ * after its last image is deleted). No statement for an empty id list.
  * `publishedOnly` keeps only posts whose `publishedAt` is now or earlier: a NULL `publishedAt`
  * never compares true, so unpublished posts drop out along with ones scheduled for later.
  */
@@ -89,7 +90,19 @@ export async function listModelPagePosts(
   if (!input.modelVersionIds.length) return [];
   let query = db
     .selectFrom('Post')
-    .select(['Post.id', 'Post.modelVersionId'])
+    .select((eb) => [
+      'Post.id',
+      'Post.modelVersionId',
+      eb
+        .exists(
+          eb
+            .selectFrom('Image')
+            .select(sql<number>`1`.as('one'))
+            .whereRef('Image.postId', '=', 'Post.id')
+        )
+        .$castTo<boolean>()
+        .as('hasImages'),
+    ])
     .where('Post.modelVersionId', 'in', input.modelVersionIds)
     .where('Post.userId', '=', input.userId);
   if (input.publishedOnly) query = query.where('Post.publishedAt', '<=', sql<Date>`now()`);

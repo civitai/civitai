@@ -130,7 +130,7 @@ export async function enhancePrompt({
         snippetTargets: input.snippetTargets ?? undefined,
       },
       steps: [createPromptEnhancementStep(input, { name: PROMPT_ENHANCEMENT_STEP_NAME })],
-      callbacks: getWorkflowCallbacks(userId),
+      callbacks: await getWorkflowCallbacks(userId),
       // @ts-ignore - BuzzSpendType is properly supported
       currencies: BuzzTypes.toOrchestratorType(currencies),
     },

@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import { samplingModes } from '@civitai/shared/basemodel2/model';
+import { samplingModes } from '@civitai/shared/basemodel/model';
 import { rangeSchema } from '~/shared/zod/range.schema';
 import type { Sampler } from '~/server/common/constants';
 import { constants } from '~/server/common/constants';

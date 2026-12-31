@@ -344,6 +344,7 @@ export type ComposerDraft = {
   imagesPerPost: number;
   shared: SharedSettings;
   hidePrompts: boolean;
+  folderId: number | null;
   presetId: number | null;
   promotedNames: { model: string; version: string } | null;
   schedule: ScheduleSettings;
@@ -381,6 +382,7 @@ const serializedDraftSchema = z.object({
   }),
   // Drafts saved before the toggle existed have none.
   hidePrompts: z.boolean().default(false),
+  folderId: z.number().nullable().default(null),
   presetId: z.number().nullable(),
   promotedNames: z.object({ model: z.string(), version: z.string() }).nullable(),
   schedule: z.object({
@@ -408,6 +410,7 @@ export function serializeDraft(draft: ComposerDraft): SerializedDraft {
     imagesPerPost: draft.imagesPerPost,
     shared: draft.shared,
     hidePrompts: draft.hidePrompts,
+    folderId: draft.folderId,
     presetId: draft.presetId,
     promotedNames: draft.promotedNames,
     schedule: {
@@ -441,6 +444,7 @@ export function parseDraft(raw: unknown, now: Date): ComposerDraft | null {
     imagesPerPost: data.imagesPerPost,
     shared: data.shared as SharedSettings,
     hidePrompts: data.hidePrompts,
+    folderId: data.folderId,
     presetId: data.presetId,
     promotedNames: data.promotedNames,
     schedule: stale ? defaultScheduleSettings(now) : schedule,

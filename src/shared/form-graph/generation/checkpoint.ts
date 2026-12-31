@@ -5,7 +5,7 @@ import {
   getSurfaceKeyFor,
   isModelLocked,
   resolveBaseModel,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import { rulesToStates, unselectableVersionIds } from '~/shared/generation/gates';
 import type { GenerationCtx } from '~/shared/generation/context';
 import {

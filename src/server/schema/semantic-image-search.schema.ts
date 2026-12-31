@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { baseQuerySchema } from '~/server/schema/base.schema';
-import { baseModelKeys } from '@civitai/shared/basemodel2';
+import { baseModelKeys } from '@civitai/shared/basemodel';
 import { MediaType } from '~/shared/utils/prisma/enums';
 
 export const SEMANTIC_QUERY_MAX_LENGTH = 500;

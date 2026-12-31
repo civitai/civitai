@@ -4,7 +4,7 @@ import {
   getBaseModel,
   getSurfaceBaseModels,
   resolveBaseModel,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import { workflowBaseModelIds } from './workflow-base-models';
 import {
   workflowConfigByKey,

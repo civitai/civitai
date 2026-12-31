@@ -11,6 +11,7 @@ import {
   notificationImageId,
   useNotificationThumbnails,
 } from '~/components/Notifications/notification-thumbnails';
+import { markModelViewSource, tagNotificationUrl } from '~/components/TrackView/model-view-source';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { useViewerBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { withArticleVisibility } from '~/server/notifications/article.notifications';
@@ -125,13 +126,15 @@ export function NotificationList({
           if (leavesSite) {
             // Another host (a mature item's result links to .red) is a full navigation, which cancels
             // the mark-read request still in flight: let it land first, but never hold the click long.
-            const url = details.url;
+            const url = tagNotificationUrl(details.url);
             return void Promise.race([
               Promise.resolve(clicked).catch(() => undefined),
               new Promise((resolve) => setTimeout(resolve, LEAVE_SITE_WAIT_MS)),
             ]).then(() => window.open(url, '_self'));
           }
-          if (details.target === '_blank') return window.open(details.url, '_blank');
+          if (details.target === '_blank')
+            return window.open(tagNotificationUrl(details.url), '_blank');
+          markModelViewSource(details.url, 'notifications');
           const toModal = details.url.includes('?dialog=');
           if (toModal) {
             const [pathname] = router.asPath.split('?');
@@ -159,7 +162,7 @@ export function NotificationList({
         return (
           <Paper<'a'>
             component={(details.url ? 'a' : 'div') as any}
-            href={details.url ?? ''}
+            href={details.url ? tagNotificationUrl(details.url) : ''}
             key={notification.id}
             onClick={handleClick}
             onAuxClick={handleMiddleClick}

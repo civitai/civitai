@@ -130,7 +130,8 @@ beforeEach(() => {
 describe('GET /api/v1/articles (list)', () => {
   it('returns the { items, metadata } envelope and serializes the composite cursor', async () => {
     mockGetArticles.mockResolvedValue({
-      items: [{ id: 1, title: 'a' }],
+      // `systemCategory` is not in the documented response.
+      items: [{ id: 1, title: 'a', systemCategory: { id: 9, name: 'story' } }],
       nextCursor: { v: 123.5, id: 7 },
     });
     const { req, res } = createMocks({ query: { limit: '2' } });
@@ -271,6 +272,7 @@ describe('GET /api/v1/articles/[id] (detail)', () => {
       id: 3,
       title: 't',
       moderatorNsfwLevel: 8,
+      systemCategory: { id: 9, name: 'story' },
       nsfwLevel: 1,
     });
     // Even an authed moderator caller must be evaluated as anonymous.

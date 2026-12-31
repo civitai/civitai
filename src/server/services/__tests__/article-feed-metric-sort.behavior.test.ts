@@ -42,7 +42,7 @@ beforeAll(async () => {
       title text, "publishedAt" timestamp, "nsfwLevel" int, "userNsfwLevel" int, "userId" int,
       "createdAt" timestamp DEFAULT now(), "updatedAt" timestamp DEFAULT now(), unlisted boolean,
       availability text, status "ArticleStatus", ingestion "ArticleIngestionStatus",
-      "isOfficial" boolean);
+      "isOfficial" boolean, "systemCategoryId" int);
     CREATE TABLE "Tag" (id int PRIMARY KEY, name text, "isCategory" boolean);
     CREATE TABLE "TagsOnArticle" ("articleId" int, "tagId" int);
     CREATE TABLE "Cosmetic" (id int PRIMARY KEY, data jsonb, type text, source text, name text,
@@ -78,7 +78,7 @@ beforeAll(async () => {
 });
 afterAll(() => pg.close());
 
-type Row = { id: number; cursorV: number };
+type Row = { id: number; cursorV: number; systemCategory: { id: number; name: string } | null };
 let pages: Row[][];
 
 // Runs the feed query against PGlite and stops: the order and the cursor are the whole question,
@@ -146,5 +146,17 @@ describe('article feed "Most ..." sorts within a period', () => {
   it('All Time keeps the precomputed rank', async () => {
     // Article 4 has no rank row, so it sorts last.
     expect(await feed(ArticleSort.MostBookmarks, MetricTimeframe.AllTime)).toEqual([3, 1, 2, 4]);
+  });
+});
+
+it('the feed carries the category the text scan or a moderator assigned', async () => {
+  await pg.exec(`INSERT INTO "Tag" (id, name, "isCategory") VALUES (9, 'story', true);
+    UPDATE "Article" SET "systemCategoryId" = 9 WHERE id = 1`);
+  await page(ArticleSort.Newest, MetricTimeframe.AllTime, 10);
+  expect(Object.fromEntries(pages.at(-1)!.map((r) => [r.id, r.systemCategory]))).toEqual({
+    1: { id: 9, name: 'story' },
+    2: null,
+    3: null,
+    4: null,
   });
 });

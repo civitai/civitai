@@ -3,6 +3,7 @@ import type { RichTextEditorControlProps } from '@mantine/tiptap';
 import { RichTextEditor, useRichTextEditorContext } from '@mantine/tiptap';
 import { IconCode } from '@tabler/icons-react';
 import type { Editor } from '@tiptap/core';
+import type { ReactNode } from 'react';
 import { useEffect, useMemo, useState } from 'react';
 import { ConsentBlockedEmbed } from '~/components/Consent/ConsentBlockedEmbed';
 import { useThirdPartyConsent } from '~/components/Consent/consent.context';
@@ -34,7 +35,7 @@ function detectFor(editor: Editor, input: string): ParsedEmbed | null {
   return editor.schema.nodes[node] ? parsed : null;
 }
 
-export function InsertEmbedControl(props: Props) {
+export function InsertEmbedControl({ icon, ...props }: Props) {
   const { editor } = useRichTextEditorContext();
 
   return (
@@ -46,12 +47,12 @@ export function InsertEmbedControl(props: Props) {
       aria-label={controlTitle}
       title={controlTitle}
     >
-      <IconCode size={16} stroke={1.5} />
+      {icon ?? <IconCode size={16} stroke={1.5} />}
     </RichTextEditor.Control>
   );
 }
 
-type Props = Omit<RichTextEditorControlProps, 'icon' | 'onClick'>;
+type Props = Omit<RichTextEditorControlProps, 'icon' | 'onClick'> & { icon?: ReactNode };
 
 function EmbedUrlModal({ editor }: { editor: Editor }) {
   const dialog = useDialogContext();

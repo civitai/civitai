@@ -216,7 +216,7 @@ export async function enqueueKnightsItems(
         SELECT 1 FROM "KnightsQueueItem" e
         WHERE e."questionKey" = ${input.questionKey}
           AND e."imageId" = v."imageId"
-          AND (${sql.lit(oncePerImage)} OR e."status" IN ('Open', 'Inquisitor', 'Ruling'))
+          AND (${sql.lit(oncePerImage)} OR e."status" IN ('Open', 'Inquisitor', 'Ruling', 'Reported'))
           AND NOT e."isHiddenCheck"
       )
       ON CONFLICT DO NOTHING

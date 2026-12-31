@@ -1,5 +1,5 @@
 import { scopedAddress } from 'form-graph';
-import { getSurfaces, legacyEcosystemKeys } from '@civitai/shared/basemodel2';
+import { getSurfaces, legacyEcosystemKeys } from '@civitai/shared/basemodel';
 
 /**
  * One-time carry-over of a user's v1 generation-form state into the

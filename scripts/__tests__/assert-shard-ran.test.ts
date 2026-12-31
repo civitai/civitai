@@ -179,7 +179,7 @@ describe('assert-shard-ran', () => {
   // 🔴 The suite grew 80% in files in a month, and BASE_FILES = 2,057 set a ceiling of 926.
   // Run 40108146824 on main had shards 1 and 2 exactly at it; in run 40113886304 they ran
   // 927 files each, every test passing, and failed. These are the four shards of that run,
-  // the one BASE_FILES was re-measured from. Shards 1 and 2 are red under the old constant.
+  // the one BASE_FILES = 3,706 was measured from. Shards 1 and 2 are red under the old constant.
   it.each([
     ['main shard 1', 1, 15969, 0, 927],
     ['main shard 2', 2, 14967, 26, 927],
@@ -187,6 +187,21 @@ describe('assert-shard-ran', () => {
     ['main shard 4', 4, 16175, 4, 926],
   ])('passes %s at the 2026-10-24 suite size', (_name, shard, passed, skipped, files) => {
     const r = run(report(`oct-${shard}-${files}`, { passed, skipped, files }), shard, 4);
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+  });
+
+  // The same again under BASE_FILES = 3,706 with six shards: a ceiling of 1,112. These are the
+  // six shards of run 52750119367, every test passing, where shards 1 and 2 failed.
+  it.each([
+    [1, 20505, 5, 1113],
+    [2, 20233, 9, 1113],
+    [3, 19201, 24, 1112],
+    [4, 20932, 63, 1112],
+    [5, 20408, 12, 1112],
+    [6, 19517, 2, 1112],
+  ])('passes shard %i/6 at the 2026-12-30 suite size', (shard, passed, skipped, files) => {
+    const r = run(report(`dec-${shard}`, { passed, skipped, files }), shard, 6);
     expect(r.stderr).toBe('');
     expect(r.status).toBe(0);
   });

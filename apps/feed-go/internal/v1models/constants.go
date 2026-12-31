@@ -3,7 +3,7 @@ package v1models
 import "strings"
 
 // matureRestrictedModels is matureRestrictedBaseModels('models') (packages/civitai-shared/src/
-// basemodel2): the base models whose mature versions the model surfaces leave out. Kept
+// basemodel): the base models whose mature versions the model surfaces leave out. Kept
 // in step with the Node list by src/server/__tests__/feed-go-v1-models-constants.test.ts, which reads
 // this block.
 var matureRestrictedModels = map[string]bool{

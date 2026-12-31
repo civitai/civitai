@@ -42,3 +42,51 @@ export function isAutomatedUserAgent(ua: string | string[] | null | undefined): 
   if (!value) return false;
   return AUTOMATED_AGENT_PATTERNS.some((re) => re.test(value));
 }
+
+/**
+ * Self-declared crawler families, for a metric label: which agents make up the automated share.
+ * A fixed list, so the label's cardinality is bounded; the raw UA is never a label value.
+ *
+ * Matched as a case-insensitive substring of the UA; the FIRST match wins, so a UA naming two
+ * entries takes the earlier one. `headlesschrome` is last so a named crawler that drives a headless
+ * browser is labelled by its name. Same spoofability as `isAutomatedUserAgent`: attribution only.
+ */
+export const AUTOMATED_AGENT_FAMILIES = [
+  'bingbot',
+  'googlebot',
+  'applebot',
+  'yandexbot',
+  'baiduspider',
+  'bytespider',
+  'petalbot',
+  'ahrefsbot',
+  'semrushbot',
+  'mj12bot',
+  'dotbot',
+  'oai-searchbot',
+  'chatgpt-user',
+  'gptbot',
+  'claudebot',
+  'perplexitybot',
+  'amazonbot',
+  'meta-externalagent',
+  'facebookexternalhit',
+  'ccbot',
+  'discordbot',
+  'twitterbot',
+  'headlesschrome',
+] as const;
+
+export type AutomatedAgentFamily = (typeof AUTOMATED_AGENT_FAMILIES)[number] | 'other' | 'none';
+
+/**
+ * `none` when `isAutomatedUserAgent` says the UA is not automated; otherwise the first
+ * `AUTOMATED_AGENT_FAMILIES` entry the UA contains, or `other`.
+ */
+export function automatedAgentFamily(
+  ua: string | string[] | null | undefined
+): AutomatedAgentFamily {
+  if (!isAutomatedUserAgent(ua)) return 'none';
+  const value = (Array.isArray(ua) ? ua[0] : ua)?.toLowerCase() ?? '';
+  return AUTOMATED_AGENT_FAMILIES.find((family) => value.includes(family)) ?? 'other';
+}

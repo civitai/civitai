@@ -611,6 +611,143 @@ describe('the check', () => {
   });
 });
 
+describe('a report that fails the check', () => {
+  const archivedAt = async (id: number) =>
+    (
+      await db.pg.query<{ a: Date | null }>(
+        `SELECT "archivedAt" AS a FROM "CsamReport" WHERE id = $1`,
+        [id]
+      )
+    ).rows[0].a;
+  const rebuild = () =>
+    checkCsamArchiveEvidence({ s3: storage, bucket: BUCKET, now: NOW, rebuild: true });
+
+  it.each([
+    ['its zip is not in storage', { stored: false }],
+    ['its zip lost entries', { inStorage: 1 }],
+    ['a named image is missing', { namedMissing: 1 }],
+  ])(
+    'goes back to the archive when %s',
+    async (
+      _,
+      { inStorage = 3, ...options }: { inStorage?: number; stored?: boolean; namedMissing?: number }
+    ) => {
+      const failing = await addReport('Image');
+      await addObject(failing, 'base');
+      await addZip(failing, 'images', 3, inStorage, options);
+      const passing = await addReport('Image');
+      await addObject(passing, 'base');
+      await addZip(passing, 'images', 3);
+
+      await rebuild();
+
+      expect(await archivedAt(failing)).toBeNull();
+      expect(await archivedAt(passing)).not.toBeNull();
+    }
+  );
+
+  it('stays archived when the in-app archive is off', async () => {
+    const id = await addReport('Image');
+    await addObject(id, 'base');
+    await addZip(id, 'images', 3, 1);
+
+    await run();
+
+    expect(await archivedAt(id)).not.toBeNull();
+  });
+
+  it('stays archived when building it again cannot help', async () => {
+    const id = await addReport('Image');
+    await addObject(id, 'base');
+    await addZip(id, 'images', 3, 3, { namedExpected: 0 });
+
+    const { counts } = await rebuild();
+
+    expect(counts.unverifiable).toBe(1);
+    expect(await archivedAt(id)).not.toBeNull();
+  });
+
+  it('stays archived when storage could not be read', async () => {
+    const id = await addReport('Image');
+    await addObject(id, 'base');
+    storage.failing.add(await addZip(id, 'images', 3));
+
+    const { counts } = await rebuild();
+
+    expect(counts.check_error).toBe(1);
+    expect(await archivedAt(id)).not.toBeNull();
+  });
+
+  it('keeps an archived date set an hour after the failed copy was stored', async () => {
+    const id = await addReport('Image', { archivedAt: new Date(NOW.getTime() + 60 * 60 * 1000) });
+    await addObject(id, 'base');
+    await addZip(id, 'images', 3, 1);
+
+    const { counts } = await rebuild();
+
+    expect(counts.entries_mismatch).toBe(1);
+    expect(await archivedAt(id)).not.toBeNull();
+  });
+
+  it.each([
+    [
+      'another copy was stored',
+      `INSERT INTO "CsamReportArchiveObject" ("csamReportId", kind, key, "uploadedAt") VALUES ($1, 'base', 'synthetic/newer', '2026-06-01 12:00:00')`,
+    ],
+    [
+      'the report was marked verified',
+      `UPDATE "CsamReport" SET details = '{"evidenceVerifiedAt":"2026-06-01T12:00:00.000Z"}' WHERE id = $1`,
+    ],
+  ])('keeps its date when %s during the check', async (_, statement) => {
+    const id = await addReport('Image');
+    await addObject(id, 'base');
+    await addZip(id, 'images', 3, 1);
+    const send = storage.send.bind(storage);
+    const during = vi.spyOn(storage, 'send').mockImplementationOnce(async (command) => {
+      await db.pg.query(statement, [id]);
+      return send(command);
+    });
+
+    const { counts } = await rebuild();
+    during.mockRestore();
+
+    expect(counts.entries_mismatch).toBe(1);
+    expect(await archivedAt(id)).not.toBeNull();
+  });
+
+  it('counts as stale after three failed copies', async () => {
+    const id = await addReport('Image', { archivedAt: null });
+    for (const suffix of ['-a', '-b', '-c']) await addObject(id, 'base', { suffix });
+
+    expect((await rebuild()).counts.stale).toBe(1);
+  });
+
+  it('leaves an old report without object records alone while a new broken one goes back', async () => {
+    const old = await addReport('Image');
+    const broken = await addReport('Image');
+    await addObject(broken, 'base');
+    await addZip(broken, 'images', 3, 1);
+
+    const { counts } = await rebuild();
+
+    expect(await archivedAt(old)).not.toBeNull();
+    expect(await archivedAt(broken)).toBeNull();
+    expect(Object.values(counts).reduce((sum, n) => sum + n, 0)).toBe(1);
+  });
+
+  it('counts as stale once its archived date is cleared', async () => {
+    const id = await addReport('Image');
+    await addObject(id, 'base');
+    await addZip(id, 'images', 3, 1);
+
+    const first = await rebuild();
+    const second = await rebuild();
+
+    expect(first.counts).toMatchObject({ entries_mismatch: 1, stale: 0 });
+    expect(second.counts).toMatchObject({ entries_mismatch: 0, stale: 1 });
+  });
+});
+
 describe('archive object records', () => {
   it.each([
     ['changed', `UPDATE "CsamReportArchiveObject" SET etag = 'x'`],

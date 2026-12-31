@@ -135,6 +135,7 @@ import { useQueryUserResourceReview } from '~/components/ResourceReview/resource
 import { useModelViewerStateReady } from '~/components/Model/ModelVersions/useModelViewerState';
 import { ResourceReviewThumbActions } from '~/components/ResourceReview/ResourceReviewThumbActions';
 import { GenerateButton } from '~/components/RunStrategy/GenerateButton';
+import { offersTrialGeneration } from '~/components/Model/ModelVersions/trial-generation';
 import { ShareButton } from '~/components/ShareButton/ShareButton';
 import { IconCivitai } from '~/components/SVG/IconCivitai';
 import { ThumbsDownIcon, ThumbsUpIcon } from '~/components/ThumbsIcon/ThumbsIcon';
@@ -167,7 +168,8 @@ import {
   getLegacyEcosystemKey,
   isMatureRestricted,
   isNonCommercialBaseModel,
-} from '@civitai/shared/basemodel2';
+  getBaseModelMediaType,
+} from '@civitai/shared/basemodel';
 import { SfwOnlyBadge } from '~/components/SfwOnlyBadge/SfwOnlyBadge';
 import { getEcosystemSeoPageForKey } from '~/shared/constants/ecosystem-seo.constants';
 import { ReportEntity } from '~/shared/utils/report-helpers';
@@ -345,6 +347,7 @@ function ModelVersionDetailsContent({
   const quantizable = useQuantizable({
     files: modelFilesVisible,
     modelType: model.type,
+    baseModel: version.baseModel,
     canDownload,
   });
 
@@ -407,6 +410,12 @@ function ModelVersionDetailsContent({
     // !shouldOmit &&
     (!isEarlyAccess || !!paidAccessTerms?.generation || hasGeneratePermissions);
   const canGenerate = couldGenerate && version.canGenerate;
+  const showFreeTrial =
+    canGenerate &&
+    !model.mode &&
+    !isNonCommercial &&
+    !isLoadingAccess &&
+    offersTrialGeneration(paidAccessTerms, generationRequiresPurchase);
   const publishVersionMutation = trpc.modelVersion.publish.useMutation();
   const publishModelMutation = trpc.model.publish.useMutation();
   const requestReviewMutation = trpc.model.requestReview.useMutation();
@@ -571,12 +580,13 @@ function ModelVersionDetailsContent({
 
   const cleanDescription = version.description ? removeTags(version.description) : '';
 
-  const hasPosts = !!version.posts?.length;
+  // A post stays after its last image is deleted, so a post alone is not enough to publish.
+  const hasPostWithImage = !!version.posts?.some((post) => post.hasImages);
   const showPublishButton =
     isOwnerOrMod &&
     (version.status !== ModelStatus.Published || model.status !== ModelStatus.Published) &&
     hasFiles &&
-    hasPosts &&
+    hasPostWithImage &&
     !isPrivateModel;
 
   // Show republish button for private models that are unpublished
@@ -593,7 +603,7 @@ function ModelVersionDetailsContent({
     isPrivateModel &&
     (isModelUnpublished || isVersionUnpublished) &&
     hasFiles &&
-    hasPosts &&
+    hasPostWithImage &&
     // Only moderators can republish UnpublishedViolation, owners can republish Unpublished
     (model.status === ModelStatus.UnpublishedViolation ||
     version.status === ModelStatus.UnpublishedViolation
@@ -681,6 +691,7 @@ function ModelVersionDetailsContent({
           isLoadingAccess={isLoadingAccess}
           archived={archived}
           notCommerciallyLocked={notCommerciallyLocked}
+          baseModel={version.baseModel}
           canQuantize={quantizable}
           onPurchase={() => onPurchase('download')}
         />
@@ -713,6 +724,16 @@ function ModelVersionDetailsContent({
         limit={CAROUSEL_LIMIT}
         minor={model.minor}
         initialMobile={initialMobile}
+        audio={
+          getBaseModelMediaType(version.baseModel) === 'audio'
+            ? {
+                modelName: model.name,
+                versionName: version.name,
+                opensOn: version.meta?.showcaseOpensOn,
+                isOfficial: model.isOfficial,
+              }
+            : undefined
+        }
       />
     ) : null;
 
@@ -1146,6 +1167,19 @@ function ModelVersionDetailsContent({
                       />
                       {features.imageGeneration && (
                         <LoadedCornerBadge readiness={generatorReadiness(version)} />
+                      )}
+                      {/* Sits on the button's edge so the card gets no taller. */}
+                      {showFreeTrial && (
+                        <Badge
+                          className="pointer-events-none absolute -bottom-2 left-1/2 z-10 -translate-x-1/2 shadow-md"
+                          color="green.8"
+                          variant="filled"
+                          radius="xl"
+                          tt="none"
+                          data-testid="free-trial-label"
+                        >
+                          Free to try
+                        </Badge>
                       )}
                     </div>
                   ) : null}
@@ -2106,7 +2140,7 @@ function ModelVersionDetailsContent({
           {model.description ? (
             <div ref={descriptionRef}>
               <ContentClamp maxHeight={descriptionMaxHeight}>
-                <RenderHtml html={model.description} withMentions allowTables />
+                <RenderHtml html={model.description} withMentions allowTables allowStickers />
               </ContentClamp>
             </div>
           ) : null}

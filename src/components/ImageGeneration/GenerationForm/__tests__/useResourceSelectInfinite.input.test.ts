@@ -81,7 +81,6 @@ describe('useResourceSelectInfinite — the tRPC input', () => {
       filterTypes: ['LORA'],
       filterBaseModels: ['SDXL 1.0'],
       filterSamplingMode: 'turbo',
-      filterTurbo: true,
     });
   });
 });

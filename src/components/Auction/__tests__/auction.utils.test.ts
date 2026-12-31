@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { canAuction } from '@civitai/shared/basemodel2';
-import { findModelAuction, getModelTypesForAuction } from '~/components/Auction/auction.utils';
+import { canAuction } from '@civitai/shared/basemodel';
+import {
+  findModelAuction,
+  getModelTypesForAuction,
+  type AuctionScope,
+} from '~/components/Auction/auction.utils';
 import { ModelType } from '~/shared/utils/prisma/enums';
 
-// The active add-on auctions' `AuctionBase.ecosystem` keys. A rename that orphans one leaves
+// The active add-on auctions' `AuctionBase.addonKey` keys. A rename that orphans one leaves
 // that auction taking no bids.
 const STORED_KEYS = [
   'Anima',
@@ -19,13 +23,20 @@ const STORED_KEYS = [
   'ZImageTurbo',
 ];
 
-const auctions = [null, 'Misc', ...STORED_KEYS].map((ecosystem) => ({
-  auctionBase: { ecosystem },
-}));
-const options = (ecosystem: string | null) =>
-  getModelTypesForAuction({ ecosystem } as Parameters<typeof getModelTypesForAuction>[0]);
-const lora = (ecosystem: string) =>
-  options(ecosystem).find((o) => o.type === ModelType.LORA)?.baseModels ?? [];
+/** An auction by the key its admin page shows: null for featured checkpoints, 'Misc', else its add-on key. */
+const scope = (key: string | null): AuctionScope =>
+  key === null
+    ? { kind: 'checkpoints', addonKey: null }
+    : key === 'Misc'
+    ? { kind: 'misc', addonKey: null }
+    : { kind: 'addons', addonKey: key };
+const keyOf = ({ kind, addonKey }: AuctionScope) =>
+  kind === 'checkpoints' ? null : kind === 'misc' ? 'Misc' : addonKey;
+
+const auctions = [null, 'Misc', ...STORED_KEYS].map((key) => ({ auctionBase: scope(key) }));
+const options = (key: string | null) =>
+  getModelTypesForAuction(scope(key) as Parameters<typeof getModelTypesForAuction>[0]);
+const lora = (key: string) => options(key).find((o) => o.type === ModelType.LORA)?.baseModels ?? [];
 
 describe('add-on auctions', () => {
   it.each(STORED_KEYS)('%s takes LoRAs and no checkpoints', (key) => {
@@ -58,8 +69,10 @@ describe('the checkpoint auction', () => {
 });
 
 describe('which auction a model bids into', () => {
-  const into = (baseModel: string, isCheckpoint = false) =>
-    findModelAuction(auctions, { baseModel, isCheckpoint })?.auctionBase.ecosystem;
+  const into = (baseModel: string, isCheckpoint = false) => {
+    const auction = findModelAuction(auctions, { baseModel, isCheckpoint });
+    return auction ? keyOf(auction.auctionBase) : undefined;
+  };
 
   it('sends a checkpoint to the featured-checkpoints auction', () => {
     expect(into('Flux.1 D', true)).toBeNull();

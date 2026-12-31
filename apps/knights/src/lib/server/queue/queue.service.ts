@@ -1,6 +1,12 @@
 import { sql, type ExpressionBuilder, type Kysely, type SqlBool, type Transaction } from 'kysely';
 import { utc } from '@civitai/db/kysely';
-import { closeItems, gradeKnightsVotes, readWithoutJit, setVotesAside } from '@civitai/db/knights';
+import {
+  closeItems,
+  gradeKnightsVotes,
+  isReportRowSql,
+  readWithoutJit,
+  setVotesAside,
+} from '@civitai/db/knights';
 import type { DB } from '@civitai/db-schema/kysely';
 import { NsfwLevel } from '@civitai/shared';
 import {
@@ -11,12 +17,13 @@ import {
   NO_CONSENSUS_RERATE_REASON,
   type KnightsEscalationReason,
 } from '@civitai/shared/new-order';
+import { offeredAnswers } from '../../block-reasons';
 import { PROGRESSION } from '../progression/config';
 import { mirrorXp, type XpDelta, type XpMirror } from '../progression/legacy-exp';
 import { settleAndMirror, settleItemVotes } from '../progression/progression';
 import { ESCALATED_FROM_LEVEL_META_KEY, postShownToKnights } from '@civitai/db/knights';
 import { servableImage, servableImageContent } from '../image-gate';
-import { paceLimits, voteLockUntil, type VoteLimit, type VoteLimits } from './vote-rate';
+import { paceLimits, overLimit, type Pause, type VoteLimit, type VoteLimits } from './vote-rate';
 import { votePartitionName } from './vote-partition';
 import { RANKS, rankIndex, type Rank } from '../ranks';
 import { heldSql } from '../conversion/held';
@@ -116,7 +123,6 @@ export type RejectReason =
   | 'unavailable'
   | 'not-eligible'
   | 'bad-answer'
-  | 'bad-block-reason'
   | 'already-voted'
   | 'own-image'
   | 'no-weight'
@@ -124,7 +130,7 @@ export type RejectReason =
 
 export type CastVoteResult =
   | { status: 'rejected'; reason: RejectReason }
-  | { status: 'limited'; until: Date }
+  | ({ status: 'limited' } & Pause)
   | { status: 'recorded' | 'resolved' | 'escalated' | 'inquisitor' };
 
 const addHours = (date: Date, hours: number) => new Date(date.getTime() + hours * 3_600_000);
@@ -401,7 +407,7 @@ export async function getFeed(
         key: lead.questionKey,
         kind: lead.kind,
         prompt: lead.prompt,
-        options: lead.options as QuestionOption[],
+        options: offeredAnswers(lead.questionKey, lead.options as QuestionOption[]),
       };
     }
     const pool = rows
@@ -626,6 +632,15 @@ async function regradeVotes(
           : sql<string>`CASE WHEN "answer" = ${verdict.correctAnswer} THEN 'correct' ELSE 'failed' END`,
     })
     .where('itemId', '=', itemId)
+    .where(sql<SqlBool>`NOT ${isReportRowSql}`)
+    .execute();
+  // A settled report keeps the verdict the moderators gave it.
+  await trx
+    .updateTable('KnightsVote')
+    .set({ verdict: verdict === 'pending' ? 'pending' : 'inconclusive' })
+    .where('itemId', '=', itemId)
+    .where('settledAt', 'is', null)
+    .where(isReportRowSql)
     .execute();
 }
 
@@ -653,12 +668,13 @@ async function toInquisitor(
   metrics.escalation(escalationReason);
 }
 
-export async function lockItemVoters(trx: Executor, itemId: number) {
+/** Several items' voters are locked at once, so the rows still go in one order. */
+export async function lockItemVoters(trx: Executor, itemId: number | number[]) {
   await trx
     .selectFrom('NewOrderPlayer')
     .select('userId')
     .where('userId', 'in', (eb) =>
-      eb.selectFrom('KnightsVote').select('playerId').where('itemId', '=', itemId)
+      eb.selectFrom('KnightsVote').select('playerId').where('itemId', 'in', [itemId].flat())
     )
     .orderBy('userId', 'asc')
     .forUpdate()
@@ -680,10 +696,10 @@ export async function pacingGate(
   userId: number,
   now: Date,
   limits: readonly VoteLimit[] | undefined
-): Promise<Date | null> {
+): Promise<Pause | null> {
   if (!limits) return null;
   await lockPlayerVoting(trx, userId);
-  return voteLockUntil(trx, userId, now, limits);
+  return overLimit(trx, userId, now, limits);
 }
 
 export async function castVote(
@@ -692,7 +708,6 @@ export async function castVote(
     userId: number;
     itemId: number;
     answer: string;
-    blockReason?: string | null;
     isModerator?: boolean;
   },
   deps: QueueDeps
@@ -712,8 +727,8 @@ export async function castVote(
 
         // Ahead of every row lock, so a player's votes always queue in one order (see `insertVote`).
         await lockPlayerVoting(trx, input.userId);
-        const until = await pacingGate(trx, input.userId, now, limits);
-        if (until) return { result: { status: 'limited', until } as const };
+        const pause = await pacingGate(trx, input.userId, now, limits);
+        if (pause) return { result: { status: 'limited', ...pause } as const };
 
         // The item row lock serialises every vote on one item: it is what keeps one vote per player
         // (the partitioned ledger cannot carry that unique key) and lets only one vote resolve the item.

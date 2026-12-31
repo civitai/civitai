@@ -3,9 +3,9 @@ import * as z from 'zod';
 import { constants } from '~/server/common/constants';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 import { MediaType, TrainingStatus } from '~/shared/utils/prisma/enums';
-import { baseModelKeys } from '@civitai/shared/basemodel2';
+import { baseModelKeys } from '@civitai/shared/basemodel';
 import type { ModelPricingFilter } from '~/shared/search/model-pricing-filter';
-import type { SamplingMode } from '@civitai/shared/basemodel2/model';
+import type { SamplingMode } from '@civitai/shared/basemodel/model';
 import { hasPricingFilter } from '~/shared/search/model-pricing-filter';
 
 export type ResourceSelectOptions = {
@@ -61,12 +61,7 @@ export type SelectableVersion = {
   canGenerateNext?: boolean;
   generatorLoaded?: boolean;
   samplingMode?: string | null;
-  turbo?: boolean;
 };
-
-/** A document indexed before `versions.samplingMode` carries only `turbo`. */
-const versionSamplingMode = (version: SelectableVersion) =>
-  version.samplingMode ?? (version.turbo ? 'turbo' : null);
 
 export type VersionHiddenReason =
   | 'added'
@@ -119,7 +114,7 @@ export function versionHiddenReason(
   )
     return 'generate';
   if (scope.loadedOnly && !version.generatorLoaded) return 'loaded';
-  const mode = versionSamplingMode(version);
+  const mode = version.samplingMode;
   if (scope.samplingMode && mode !== scope.samplingMode) return 'samplingMode';
   if (mode && scope.excludeSamplingModes?.includes(mode)) return 'excluded';
   return null;
@@ -233,8 +228,6 @@ export const toResourceSelectFilterInput = (filters: ResourceFilter) => ({
   hidePaid: filters.hidePaid,
   filterLoaded: filters.loadedOnly,
   filterSamplingMode: filters.samplingMode,
-  // A previous-release server knows only this.
-  filterTurbo: filters.samplingMode === 'turbo',
 });
 
 export const resourceSort = {

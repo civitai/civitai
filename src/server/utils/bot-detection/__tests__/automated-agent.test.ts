@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isAutomatedUserAgent } from '../automated-agent';
+import { automatedAgentFamily, isAutomatedUserAgent } from '../automated-agent';
 
 describe('isAutomatedUserAgent', () => {
   it.each([
@@ -39,5 +39,68 @@ describe('isAutomatedUserAgent', () => {
     expect(isAutomatedUserAgent(undefined)).toBe(false);
     expect(isAutomatedUserAgent('')).toBe(false);
     expect(isAutomatedUserAgent(['Discordbot/2.0'])).toBe(true);
+  });
+});
+
+describe('automatedAgentFamily', () => {
+  it.each([
+    ['Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)', 'bingbot'],
+    ['Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)', 'googlebot'],
+    [
+      'Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+      'googlebot',
+    ],
+    ['Mozilla/5.0 (compatible; AhrefsBot/7.0; +http://ahrefs.com/robot/)', 'ahrefsbot'],
+    ['Mozilla/5.0 (compatible; SemrushBot/7~bl; +http://www.semrush.com/bot.html)', 'semrushbot'],
+    [
+      'Mozilla/5.0 (Linux; Android 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36 (compatible; Bytespider; spider-feedback@bytedance.com)',
+      'bytespider',
+    ],
+    [
+      'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.1; +https://openai.com/gptbot)',
+      'gptbot',
+    ],
+    [
+      'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; OAI-SearchBot/1.0; +https://openai.com/searchbot)',
+      'oai-searchbot',
+    ],
+    [
+      'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ChatGPT-User/1.0; +https://openai.com/bot)',
+      'chatgpt-user',
+    ],
+    [
+      'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)',
+      'claudebot',
+    ],
+    [
+      'meta-externalagent/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)',
+      'meta-externalagent',
+    ],
+    [
+      'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+      'facebookexternalhit',
+    ],
+    ['CCBot/2.0 (https://commoncrawl.org/faq/)', 'ccbot'],
+    ['Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)', 'discordbot'],
+    ['Mozilla/5.0 HeadlessChrome/120.0', 'headlesschrome'],
+    // Two families named: the earlier list entry wins, so a crawler driving headless Chrome is
+    // labelled by its own name.
+    ['Mozilla/5.0 HeadlessChrome/120.0 (compatible; Googlebot/2.1)', 'googlebot'],
+    // Automated, but not a listed family.
+    ['Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)', 'other'],
+    ['some-crawler/1.0', 'other'],
+  ])('%s -> %s', (ua, family) => {
+    expect(automatedAgentFamily(ua)).toBe(family);
+  });
+
+  it('is none for a browser or a missing UA; an array reads its first value', () => {
+    expect(
+      automatedAgentFamily(
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
+      )
+    ).toBe('none');
+    expect(automatedAgentFamily(undefined)).toBe('none');
+    expect(automatedAgentFamily('')).toBe('none');
+    expect(automatedAgentFamily(['Twitterbot/1.0'])).toBe('twitterbot');
   });
 });

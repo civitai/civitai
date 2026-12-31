@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useBrowserRouter } from '~/components/BrowserRouter/BrowserRouterProvider';
+import { recordPathChange } from '~/components/TrackView/model-view-source';
 import { removeEmpty } from '~/utils/object-helpers';
 
 export function TrackPageView() {
@@ -27,6 +28,7 @@ export function TrackPageView() {
     function updateRef(value: string) {
       const current = ref.current.value;
       if (value !== current) {
+        recordPathChange(current, value);
         durationRef.current = getDuration();
         timeRef.current = [{ visible: Date.now() }];
         ref.current = {

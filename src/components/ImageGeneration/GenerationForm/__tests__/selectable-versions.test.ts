@@ -58,13 +58,6 @@ describe('selectableVersions', () => {
     expect(pick(versions, { excludeSamplingModes: ['turbo'] })).toEqual([1, 3]);
   });
 
-  // Until the reindex, a document carries `turbo` and no `samplingMode`.
-  it('reads a version indexed before samplingMode from its turbo flag', () => {
-    const versions = [version(1), version(2, { turbo: true })];
-    expect(pick(versions, { samplingMode: 'turbo' })).toEqual([2]);
-    expect(pick(versions, { excludeSamplingModes: ['turbo'] })).toEqual([1]);
-  });
-
   // The hit list skips the per-version pass when no filter asks for it, so a filter missing
   // from this predicate is silently never applied.
   it('the exclusion alone is reason to re-check versions', () => {

@@ -74,6 +74,7 @@ import {
 } from '~/server/utils/chat-group';
 import { getUserSettings, patchUserSettings } from '~/server/services/user.service';
 import { withSignals } from '~/server/signals/wrapper';
+import { signalsFetch } from '~/server/signals/signals-fetch';
 import {
   throwAuthorizationError,
   throwBadRequestError,
@@ -86,7 +87,6 @@ import { ChatMemberStatus, ChatMessageType } from '~/shared/utils/prisma/enums';
 import type { ChatCreateChat } from '~/types/router';
 import { isDefined } from '~/utils/type-guards';
 import { queueScamScan } from '~/server/services/text-scan/scam-scan-queue';
-import { outboundFetch } from '~/server/utils/fetch-timeout';
 
 export type ChatAuditEventRow = {
   createdAt: string;
@@ -347,7 +347,7 @@ export const updateChatHandler = async ({
     if (name === existing.name) return updated;
 
     withSignals(() =>
-      fetch(
+      signalsFetch(
         `${env.SIGNALS_ENDPOINT}/groups/chat:${existing.id}/signals/${SignalMessages.ChatRoomUpdated}`,
         {
           method: 'POST',
@@ -479,11 +479,14 @@ export const addUsersHandler = async ({
 
     for (const cmId of allowed) {
       withSignals(() =>
-        fetch(`${env.SIGNALS_ENDPOINT}/users/${cmId}/signals/${SignalMessages.ChatNewRoom}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(insertedChat as ChatCreateChat),
-        })
+        signalsFetch(
+          `${env.SIGNALS_ENDPOINT}/users/${cmId}/signals/${SignalMessages.ChatNewRoom}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(insertedChat as ChatCreateChat),
+          }
+        )
       ).catch(() => undefined);
     }
 
@@ -741,7 +744,7 @@ export const modifyUserHandler = async ({
       // written, and letting an unreachable signals service throw reported the
       // action as failed after it had actually succeeded.
       await withSignals(() =>
-        outboundFetch(`${env.SIGNALS_ENDPOINT}/users/${existing.userId}/groups`, {
+        signalsFetch(`${env.SIGNALS_ENDPOINT}/users/${existing.userId}/groups`, {
           timeoutMs: 10_000,
           method: 'DELETE',
           headers: { 'Content-Type': 'application/json' },
@@ -1162,7 +1165,7 @@ export const updateMessageHandler = async ({
 
     // Both participants are still rendering the old text until told otherwise.
     withSignals(() =>
-      fetch(
+      signalsFetch(
         `${env.SIGNALS_ENDPOINT}/groups/chat:${existing.chatId}/signals/${SignalMessages.ChatMessageUpdated}`,
         {
           method: 'POST',
@@ -1395,7 +1398,7 @@ export const isTypingHandler = async ({
     }
 
     withSignals(() =>
-      fetch(
+      signalsFetch(
         `${env.SIGNALS_ENDPOINT}/groups/chat:${chatId}/signals/${SignalMessages.ChatTypingStatus}`,
         {
           method: 'POST',

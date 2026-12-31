@@ -11,7 +11,7 @@ import { queueModelCollectionsReindex } from '~/server/services/collection-index
 import { queueModelArticlesReindex } from '~/server/services/article-cover-reindex';
 import { filterImagesForViewer } from '~/server/utils/model-getall-images';
 import { Flags } from '~/shared/utils/flags';
-import { getSponsoredModel } from '~/server/services/promotion.service';
+import { getSponsoredModels } from '~/server/services/promotion.service';
 import { sponsoredSlotIndex } from '~/shared/utils/promotion';
 import { Prisma } from '@prisma/client';
 import {
@@ -599,7 +599,9 @@ export const getModelHandler = async ({
           thumbsDownCountAllTime: versionMetrics?.thumbsDownCount ?? 0,
           earnedAmountAllTime: hideIf(versionHidden.buzz, versionMetrics?.earnedAmount ?? 0),
         },
-        posts: posts.filter((x) => x.modelVersionId === version.id).map((x) => ({ id: x.id })),
+        posts: posts
+          .filter((x) => x.modelVersionId === version.id)
+          .map((x) => ({ id: x.id, hasImages: x.hasImages })),
         hashes,
         earlyAccessDeadline,
         paidAccess: toModelVersionPaidAccessDto(paidAccess, sale),
@@ -2373,31 +2375,32 @@ export const getAssociatedResourcesCardDataHandler = async ({
       type,
     });
 
-    const resourcesIds = associatedResources.map(({ toModelId, toArticleId }) =>
+    let resourcesIds = associatedResources.map(({ toModelId, toArticleId }) =>
       toModelId
         ? { id: toModelId, resourceType: 'model' as const }
         : { id: toArticleId, resourceType: 'article' as const }
     );
 
-    // A paid, host-accepted model promotion takes the second slot. The viewer's
-    // own level and hidden lists still apply to it below, like any other card.
+    // Paid, host-accepted model promotions. The viewer's own level and hidden lists
+    // still apply to them below, like any other card.
     const sponsored =
       type === 'Suggested'
-        ? await getSponsoredModel({ modelId: fromId, features: ctx.features }).catch(
-            () => undefined
-          )
-        : undefined;
-    if (sponsored) {
-      // Its organic copy is dropped, as in the gallery, so the card the buyer paid
+        ? await getSponsoredModels({ modelId: fromId, features: ctx.features }).catch(() => [])
+        : [];
+    const sponsoredLevels = new Map(
+      sponsored.map(({ modelId, servingLevel }) => [modelId, servingLevel])
+    );
+    if (sponsored.length) {
+      // Organic copies are dropped, as in the gallery, so the card a buyer paid
       // for is the one in the sponsored slot.
-      const organic = resourcesIds.findIndex(
-        ({ id, resourceType }) => resourceType === 'model' && id === sponsored.modelId
+      resourcesIds = resourcesIds.filter(
+        ({ id, resourceType }) => resourceType !== 'model' || !id || !sponsoredLevels.has(id)
       );
-      if (organic >= 0) resourcesIds.splice(organic, 1);
-      resourcesIds.splice(sponsoredSlotIndex(0, resourcesIds.length), 0, {
-        id: sponsored.modelId,
-        resourceType: 'model' as const,
-      });
+      resourcesIds.splice(
+        sponsoredSlotIndex(0, resourcesIds.length),
+        0,
+        ...sponsored.map(({ modelId }) => ({ id: modelId, resourceType: 'model' as const }))
+      );
     }
 
     if (!resourcesIds.length) return [];
@@ -2591,13 +2594,11 @@ export const getAssociatedResourcesCardDataHandler = async ({
             const model = completeModels.find((model) => model.id === id);
             if (!model) return null;
             if (excludedUserIds.includes(model.user.id)) return null;
-            const isSponsored = id === sponsored?.modelId;
+            const servingLevel = sponsoredLevels.get(model.id);
+            const isSponsored = servingLevel !== undefined;
             // A buyer who re-rates their model above what the page may show ends
             // their own run.
-            if (
-              isSponsored &&
-              (!model.nsfwLevel || !Flags.hasFlag(sponsored.servingLevel, model.nsfwLevel))
-            )
+            if (isSponsored && (!model.nsfwLevel || !Flags.hasFlag(servingLevel, model.nsfwLevel)))
               return null;
 
             return { resourceType: 'model' as const, ...model, sponsored: isSponsored };

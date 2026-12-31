@@ -6,6 +6,8 @@ import { z } from 'zod';
 import { canAccess, denied } from './access';
 import { holdsCsamReview } from './held-media';
 import { withheldRefusal } from './retracted-media';
+import { dbWrite } from './db';
+import { secondReviewBulkRefusal } from './second-review';
 import { parseForm, parseIdList, userIdSchema, checkboxField } from './query';
 import { issueStrike, restoreImages, setImageFlag } from './user-actions.service';
 import {
@@ -45,6 +47,12 @@ const refuse = (scope: Scope, id: PermissionId) => fail(403, { scope, error: den
 async function refuseWithheld(user: App.Locals['user'], imageIds: number[]) {
   const error = await withheldRefusal(user, imageIds);
   return error ? fail(403, { scope: 'images' as const, error }) : null;
+}
+
+/** `secondReviewBulkRefusal`, scoped to the images form. */
+async function refuseSecondReview(imageIds: number[]) {
+  const error = await secondReviewBulkRefusal(dbWrite, imageIds);
+  return error ? fail(409, { scope: 'images' as const, error }) : null;
 }
 
 const idsSchema = z.object({
@@ -128,6 +136,8 @@ export function reportModerationActions(pagePath: string) {
       if (typeof input === 'string') return scopedFail('images', input);
       const withheldRemove = await refuseWithheld(locals.user, input.imageIds);
       if (withheldRemove) return withheldRemove;
+      const markedRemove = await refuseSecondReview(input.imageIds);
+      if (markedRemove) return markedRemove;
       // Striking the owners rides on the removal, so it needs the strike grant as the strike form does.
       if (input.strikeOwners && !locals.grants['user.strike'])
         return refuse('images', 'user.strike');
@@ -180,6 +190,8 @@ export function reportModerationActions(pagePath: string) {
       if (typeof input === 'string') return scopedFail('images', input);
       const withheldRestore = await refuseWithheld(locals.user, input.imageIds);
       if (withheldRestore) return withheldRestore;
+      const markedRestore = await refuseSecondReview(input.imageIds);
+      if (markedRestore) return markedRestore;
 
       const wasBlocked = await countBlockedImages(input.imageIds);
 
@@ -206,6 +218,8 @@ export function reportModerationActions(pagePath: string) {
       if (typeof input === 'string') return scopedFail('images', input);
       const withheldFlag = await refuseWithheld(locals.user, input.imageIds);
       if (withheldFlag) return withheldFlag;
+      const markedFlag = await refuseSecondReview(input.imageIds);
+      if (markedFlag) return markedFlag;
 
       const result = await setImageFlag({
         ...splitImageFlagValue(input.flagValue),

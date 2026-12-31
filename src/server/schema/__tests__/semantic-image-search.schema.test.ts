@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { semanticImageSearchSchema } from '~/server/schema/semantic-image-search.schema';
-import { baseModelKeys } from '@civitai/shared/basemodel2';
+import { baseModelKeys } from '@civitai/shared/basemodel';
 
 // The images feed's filters carry into the search unchanged: whatever the feed can select must parse.
 describe('semanticImageSearchSchema', () => {

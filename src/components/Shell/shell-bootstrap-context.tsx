@@ -28,3 +28,13 @@ export function useShellReady() {
   const context = useContext(ShellBootstrapContext);
   return !context || context.status === 'ready';
 }
+
+/**
+ * True on a shell boot until its page data is adopted; false on every other render. Seeded queries
+ * (the settings bootstrap, the page's `trpcState`) wait on it: on a shell boot the same seeds
+ * arrive in the page data, and a fetch started before they land is one the full render never makes.
+ * Here, not in `AppProvider`, so the many wholesale test mocks of that module need not name it.
+ */
+export function useShellSeedsPending() {
+  return !useShellReady();
+}

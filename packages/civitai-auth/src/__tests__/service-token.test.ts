@@ -11,6 +11,7 @@ import {
   serviceTokenFetch,
   ServiceTokenError,
   ServiceTokenUnavailableError,
+  signedSignalUrl,
   systemOrchestratorCredential,
 } from '../service-token';
 
@@ -353,6 +354,33 @@ describe('systemOrchestratorCredential', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('uses the shared service client only once ORCHESTRATOR_RESOURCE is set, and mints for it', async () => {
+    const fetch = vi.fn(async () =>
+      Response.json({ access_token: 'hub-tok', token_type: 'Bearer', expires_in: 900 })
+    );
+    vi.stubGlobal('fetch', fetch);
+    const env = {
+      SERVICE_CLIENT_ID: 'shared-client',
+      SERVICE_CLIENT_SECRET: 'x',
+      ORCHESTRATOR_ACCESS_TOKEN: 'classic',
+      ORCHESTRATOR_ENDPOINT: 'https://orchestration.test/',
+    };
+
+    expect(systemOrchestratorCredential(env)?.kind).toBe('classic');
+    expect(fetch).not.toHaveBeenCalled();
+
+    const credential = systemOrchestratorCredential({
+      ...env,
+      ORCHESTRATOR_RESOURCE: 'https://orchestration.test',
+    });
+    expect(credential?.kind).toBe('service');
+    expect(await credential?.token()).toBe('hub-tok');
+    const [, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(new URLSearchParams(String(init.body)).get('resource')).toBe(
+      'https://orchestration.test'
+    );
+  });
+
   it('stays classical in ORCHESTRATOR_MODE=dev, even with the client env set', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
@@ -475,5 +503,40 @@ describe('serviceTokenFetch', () => {
     await serviceTokenFetch(() => null)('https://fetch.test/a', { headers: { 'x-a': '1' } });
     expect(sent?.headers.get('x-a')).toBe('1');
     expect(sent?.headers.has('authorization')).toBe(false);
+  });
+});
+
+describe('signedSignalUrl', () => {
+  const plain = 'https://signals.test/users/7/signals/workflow-update';
+  const client = { SERVICE_CLIENT_ID: 'signals-client', SERVICE_CLIENT_SECRET: 'x' };
+
+  it("asks signals to sign the url with the app's token, once SIGNALS_RESOURCE is set", async () => {
+    const signals = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({ url: `${plain}?signature=abc` })
+    );
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) =>
+      String(input).startsWith('https://auth.test')
+        ? Response.json({ access_token: 'hub-tok', token_type: 'Bearer', expires_in: 900 })
+        : signals(String(input), init)
+    );
+
+    expect(await signedSignalUrl(client, plain)).toBe(plain);
+    expect(signals).not.toHaveBeenCalled();
+
+    const env = { ...client, SIGNALS_RESOURCE: 'https://signals.test' };
+    expect(await signedSignalUrl(env, plain)).toBe(`${plain}?signature=abc`);
+    const [url, init] = signals.mock.calls[0];
+    expect(url).toBe(`${plain}/signedUrl`);
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer hub-tok');
+  });
+
+  it('hands back the plain url when signals refuses to sign', async () => {
+    vi.stubGlobal('fetch', async (input: string | URL | Request) =>
+      String(input).startsWith('https://auth.test')
+        ? Response.json({ access_token: 'hub-tok', token_type: 'Bearer', expires_in: 900 })
+        : new Response(null, { status: 503 })
+    );
+    const env = { ...client, SIGNALS_RESOURCE: 'https://signals-down.test' };
+    expect(await signedSignalUrl(env, plain)).toBe(plain);
   });
 });

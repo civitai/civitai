@@ -24,7 +24,7 @@ vi.mock('~/server/services/orchestrator/assert-workflow-owner', async (importOri
   assertWorkflowOwner: (...args: unknown[]) => assertWorkflowOwner(...args),
 }));
 
-import { Air } from '@civitai/orchestration-client';
+import { installAirCodec } from '~/__tests__/mocks/air-codec';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import {
@@ -50,13 +50,6 @@ const checkpointVersion = { ...version, model: { ...version.model, type: 'Checkp
 const externalVersion = { ...version, usageControl: 'ExternalGeneration' };
 
 const versionAir = 'urn:air:sdxl:lora:civitai:42@501';
-
-/** The global `@civitai/orchestration-client` stub returns `''` from `Air.stringify`; the lookup needs a real one. */
-function installAirCodec() {
-  const air = Air as unknown as Record<string, unknown>;
-  air.stringify = ({ ecosystem, type, source, id, version }: Record<string, string>) =>
-    `urn:air:${ecosystem}:${type}:${source}:${id}@${version}`;
-}
 
 function orchestratorReturns(availability: unknown, size = 1024) {
   getModelClient.mockResolvedValue({ data: { air: versionAir, size, availability } });
@@ -208,17 +201,7 @@ describe('getResidency for picked files', () => {
   };
 
   beforeEach(() => {
-    (Air as unknown as Record<string, unknown>).stringify = ({
-      ecosystem,
-      type,
-      source,
-      id,
-      version,
-      modelFileId,
-    }: Record<string, string>) =>
-      `urn:air:${ecosystem}:${type}:${source}:${id}@${version}${
-        modelFileId ? `+${modelFileId}` : ''
-      }`;
+    installAirCodec();
     dbMock.dbRead.modelVersion.findMany.mockResolvedValue([krea]);
     orchestratorReturns({ status: 'available', workers: 1 });
   });

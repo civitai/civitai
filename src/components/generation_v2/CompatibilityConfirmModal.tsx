@@ -18,7 +18,7 @@ import {
   getSurface,
   getSurfaceKeyFor,
   getSurfaces,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import { baseModelForSurface } from '~/store/surface-base-model.store';
 import { ResourceItemContent } from '~/components/generation_v2/inputs/ResourceItemContent';
 import { ResidencyBatchProvider } from '~/components/ResourceLoad/ResourceResidency';

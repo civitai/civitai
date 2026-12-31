@@ -1,8 +1,9 @@
-import { Badge, Button, Loader, Text, TextInput, UnstyledButton } from '@mantine/core';
+import { Badge, Button, Text, UnstyledButton } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
-import { IconCheck, IconPlus, IconSearch, IconX } from '@tabler/icons-react';
+import { IconCheck, IconPlus, IconX } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useState } from 'react';
+import { SearchPickerPanel } from '~/components/SearchPickerPanel/SearchPickerPanel';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import type { HubSourceValue } from '~/components/Hubs/HubSourceEditor';
 import type { ProfileImage } from '~/server/selectors/image.selector';
@@ -243,134 +244,124 @@ export function HubSourceInput({
     }
   };
 
+  const resting = !url && !term ? tab?.resting : undefined;
+
   return (
-    <div className={clsx('flex flex-col', !flush && 'gap-2')}>
-      {/* No tabs in the keep-out box: it is one short list of things to hide, and a
-          second copy of the picker's whole apparatus for it is noise. None when the
-          caller has pinned a tab either — there is nothing to choose. */}
-      {!exclude && !only && (
-        <div className="flex flex-wrap gap-1.5">
-          {tabs.map((option) => (
-            <UnstyledButton
-              key={option.scope}
-              onClick={() => setScope(option.scope)}
-              className={clsx(
-                'rounded-full border px-3 py-1 text-xs font-semibold',
-                scope === option.scope
-                  ? 'border-blue-6 bg-blue-6 text-white'
-                  : 'border-gray-3 hover:bg-gray-1 dark:border-dark-4 dark:hover:bg-dark-6'
-              )}
-            >
-              {option.label}
-            </UnstyledButton>
-          ))}
-        </div>
-      )}
-
-      <TextInput
-        value={query}
-        disabled={disabled}
-        autoFocus={autoFocus}
-        placeholder={
-          exclude
-            ? 'Search creators, models and tags to keep out — or paste a link'
-            : `Search ${tab?.describes ?? 'sources'} — or paste a link`
-        }
-        leftSection={loading ? <Loader size={14} /> : <IconSearch size={16} />}
-        onChange={(event) => setQuery(event.currentTarget.value)}
-        className={clsx(flush && 'p-2')}
-      />
-
-      {(!exclude || !!term || !!url) && (
-        <div
-          className={clsx(
-            'border-gray-3 dark:border-dark-4',
-            flush ? 'border-t' : 'overflow-hidden rounded-md border'
-          )}
-        >
-          {!url && !term && !!tab?.resting ? (
-            <Text size="xs" c="dimmed" className="px-3 py-4">
-              {tab?.resting}
+    <SearchPickerPanel
+      value={query}
+      onChange={setQuery}
+      disabled={disabled}
+      autoFocus={autoFocus}
+      flush={flush}
+      loading={loading}
+      placeholder={
+        exclude
+          ? 'Search creators, models and tags to keep out — or paste a link'
+          : `Search ${tab?.describes ?? 'sources'} — or paste a link`
+      }
+      // No tabs in the keep-out box: it is one short list of things to hide, and a
+      // second copy of the picker's whole apparatus for it is noise. None when the
+      // caller has pinned a tab either — there is nothing to choose.
+      above={
+        !exclude && !only ? (
+          <div className="flex flex-wrap gap-1.5">
+            {tabs.map((option) => (
+              <UnstyledButton
+                key={option.scope}
+                onClick={() => setScope(option.scope)}
+                className={clsx(
+                  'rounded-full border px-3 py-1 text-xs font-semibold',
+                  scope === option.scope
+                    ? 'border-blue-6 bg-blue-6 text-white'
+                    : 'border-gray-3 hover:bg-gray-1 dark:border-dark-4 dark:hover:bg-dark-6'
+                )}
+              >
+                {option.label}
+              </UnstyledButton>
+            ))}
+          </div>
+        ) : null
+      }
+      listHidden={exclude && !term}
+      header={
+        url || resting
+          ? null
+          : term
+          ? `${items.length} ${items.length === 1 ? 'match' : 'matches'}`
+          : `Showing ${Math.min(items.length, PREVIEW_ROWS)} of ${abbreviateNumber(total)} ${
+              tab?.describes ?? 'sources'
+            }`
+      }
+      headerAction={
+        !exclude && !!tab?.template && !!onAddMany && !term && bulkCount > 0 ? (
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            className="ml-auto shrink-0"
+            loading={filling}
+            onClick={addMany}
+          >
+            Add {bulkCount}
+          </Button>
+        ) : null
+      }
+      empty={
+        resting ? (
+          <Text size="xs" c="dimmed">
+            {resting}
+          </Text>
+        ) : !items.length && !loading ? (
+          <>
+            <Text size="xs" c="dimmed">
+              {url
+                ? 'Not a link we recognise.'
+                : term
+                ? tab
+                  ? `No match in ${tab.label}.`
+                  : 'No match.'
+                : tab?.empty}
             </Text>
-          ) : (
-            <>
-              {!url && (
-                <div className="flex items-center gap-2 bg-gray-1 px-3 py-1.5 dark:bg-dark-7">
-                  <Text size="xs" c="dimmed" lineClamp={1}>
-                    {term
-                      ? `${items.length} ${items.length === 1 ? 'match' : 'matches'}`
-                      : `Showing ${Math.min(items.length, PREVIEW_ROWS)} of ${abbreviateNumber(
-                          total
-                        )} ${tab?.describes ?? 'sources'}`}
-                  </Text>
-                  {!exclude && !!tab?.template && !!onAddMany && !term && bulkCount > 0 && (
-                    <Button
-                      size="compact-xs"
-                      variant="subtle"
-                      className="ml-auto shrink-0"
-                      loading={filling}
-                      onClick={addMany}
-                    >
-                      Add {bulkCount}
-                    </Button>
-                  )}
-                </div>
-              )}
-
-              <div className="max-h-72 overflow-y-auto">
-                {items.slice(0, term || url ? undefined : PREVIEW_ROWS).map((item) => (
-                  <Row
-                    key={`${item.type}-${item.targetId}`}
-                    item={item}
-                    added={isAdded(item)}
-                    onToggle={() => (isAdded(item) ? onRemove(item) : add(item))}
-                    withKind={!only}
-                  />
-                ))}
-              </div>
-
-              {!items.length && !loading && (
-                <div className="flex flex-col gap-1 px-3 py-4">
-                  <Text size="xs" c="dimmed">
-                    {url
-                      ? 'Not a link we recognise.'
-                      : term
-                      ? tab
-                        ? `No match in ${tab.label}.`
-                        : 'No match.'
-                      : tab?.empty}
-                  </Text>
-                  {/* A scoped search that finds nothing cannot say why from the inside —
-                      "wrong drawer" is invisible unless the other drawers are checked.
-                      Never when a tab is PINNED: there is no strip to return by, and the
-                      caller that pinned it reads every pick as that one kind. */}
-                  {!only &&
-                    elsewhere.map((match) => {
-                      const other = tabs.find((item) => item.scope === match.scope);
-                      if (!other) return null;
-                      return (
-                        <UnstyledButton
-                          key={match.scope}
-                          onClick={() => setScope(match.scope)}
-                          className="text-xs font-semibold text-blue-5"
-                        >
-                          {match.count} in {other.label} →
-                        </UnstyledButton>
-                      );
-                    })}
-                </div>
-              )}
-
-              {!term && !url && total > Math.min(items.length, PREVIEW_ROWS) && (
-                <Text size="xs" c="dimmed" className="px-3 pb-2 pt-1.5">
-                  {abbreviateNumber(total - Math.min(items.length, PREVIEW_ROWS))} more — search to
-                  find them
-                </Text>
-              )}
-            </>
-          )}
-        </div>
-      )}
-    </div>
+            {/* A scoped search that finds nothing cannot say why from the inside —
+                "wrong drawer" is invisible unless the other drawers are checked.
+                Never when a tab is PINNED: there is no strip to return by, and the
+                caller that pinned it reads every pick as that one kind. */}
+            {!only &&
+              elsewhere.map((match) => {
+                const other = tabs.find((item) => item.scope === match.scope);
+                if (!other) return null;
+                return (
+                  <UnstyledButton
+                    key={match.scope}
+                    onClick={() => setScope(match.scope)}
+                    className="text-xs font-semibold text-blue-5"
+                  >
+                    {match.count} in {other.label} →
+                  </UnstyledButton>
+                );
+              })}
+          </>
+        ) : null
+      }
+      footer={
+        !resting && !term && total > Math.min(items.length, PREVIEW_ROWS)
+          ? `${abbreviateNumber(
+              total - Math.min(items.length, PREVIEW_ROWS)
+            )} more — search to find them`
+          : null
+      }
+    >
+      {!resting &&
+        items
+          .slice(0, term ? undefined : PREVIEW_ROWS)
+          .map((item) => (
+            <Row
+              key={`${item.type}-${item.targetId}`}
+              item={item}
+              added={isAdded(item)}
+              onToggle={() => (isAdded(item) ? onRemove(item) : add(item))}
+              withKind={!only}
+            />
+          ))}
+    </SearchPickerPanel>
   );
 }

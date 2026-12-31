@@ -1414,9 +1414,9 @@ export const userCollectionCountCache = {
   },
 };
 
-// Folders are collections, but the Collections tab lists none, so they get their own count. Keep
-// this in step with what getProfileFolders (profile-folders.service.ts) lists for a visitor: Public
-// and not hidden in a row. No cap needed: createFolder refuses past profileFolderLimits.folders.
+// Folders are collections, but the Collections tab lists none, so they get their own count: what
+// getProfileFolders (profile-folders.service.ts) lists for a visitor, Public and not hidden in a row.
+// Keep the two in step. The owner and moderators get a live count instead (getUserContentOverview).
 type UserFolderCount = { id: number; folderCount: number };
 export const userFolderCountCache = createUserContentCountCache<UserFolderCount>(
   'folderCount',

@@ -26,7 +26,7 @@ import {
   getSurfaceGeneratingBaseModels,
   getSurfaces,
   type Surface,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import type { GateItemState } from '~/shared/generation/gates';
 import { ExperimentalFlask } from '~/components/generation_v2/Experimental';
 import { SfwOnlyBadge } from '~/components/SfwOnlyBadge/SfwOnlyBadge';

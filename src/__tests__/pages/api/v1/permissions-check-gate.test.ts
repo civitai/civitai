@@ -6,7 +6,6 @@ import type * as CommonService from '~/server/services/common.service';
 import type * as KeyGenerator from '~/server/utils/key-generator';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import type { GateRule } from '~/shared/generation/gates';
-import { getLegacyEcosystemKey } from '@civitai/shared/basemodel2';
 import {
   CLIENT_CREDENTIALS_ONLY_SCOPES,
   TokenScope,
@@ -120,14 +119,12 @@ const rule = (over: Partial<GateRule>): GateRule => ({
   presentation: 'hidden',
   message: null,
   baseModels: [],
-  ecosystems: [],
   workflows: [],
   modelVersionIds: [],
   ...over,
 });
 
 const BASE_MODEL = 'SDXL 1.0';
-const ECOSYSTEM = getLegacyEcosystemKey(BASE_MODEL)!;
 const ALIAS_TARGET = 300;
 let versionRows: { id: number; baseModel: string; meta: unknown }[] = [];
 const cacheHeader = () =>
@@ -260,8 +257,8 @@ describe('GET /api/v1/permissions/check with generation gate rules', () => {
     expect(await ask('Bearer k')).toEqual({ [VERSION]: false });
   });
 
-  it("matches a rule on the version's ecosystem", async () => {
-    storedRules = [rule({ availableTo: 'moderators', ecosystems: [ECOSYSTEM] })];
+  it("matches a rule on the version's base model", async () => {
+    storedRules = [rule({ availableTo: 'moderators', baseModels: [BASE_MODEL] })];
     expect(await ask('Bearer k')).toEqual({ [VERSION]: false });
   });
 

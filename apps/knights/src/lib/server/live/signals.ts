@@ -1,3 +1,4 @@
+import { signalsFetch } from '@civitai/auth/service-token';
 import { KNIGHTS_GAME_SETTINGS as GAME } from '@civitai/shared/new-order';
 import { env } from '$env/dynamic/private';
 import { logToAxiom } from '../axiom';
@@ -20,7 +21,7 @@ export async function getSignalsAccessToken(userId: number): Promise<string | nu
   const endpoint = base();
   if (!endpoint || !(await signalsEnabled())) return null;
   try {
-    const res = await fetch(`${endpoint}/users/${userId}/accessToken`, {
+    const res = await signalsFetch(env)(`${endpoint}/users/${userId}/accessToken`, {
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!res.ok) {
@@ -55,7 +56,7 @@ async function post(path: string, data: unknown) {
   const endpoint = base();
   if (!endpoint) return;
   try {
-    const res = await fetch(`${endpoint}${path}`, {
+    const res = await signalsFetch(env)(`${endpoint}${path}`, {
       method: 'POST',
       body: JSON.stringify(data),
       headers: { 'Content-Type': 'application/json' },

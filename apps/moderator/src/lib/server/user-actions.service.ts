@@ -1095,10 +1095,7 @@ export async function setRewardsEligibility(input: {
 // anything not bought from the shop, so that statement was one mistyped key away from deleting every
 // claimed cosmetic on the site. Scoped by userId here, and to the specific purchase.
 //
-// A single cosmetic and a creator's box are refunded by the main app, which returns the Buzz from the
-// purchase's own ledger. A creator's box always reverses the creator's payout; a single cosmetic only
-// with `clawback`, otherwise Civitai pays. A pack and a platform box are taken back here, and their
-// Buzz is returned by hand in the Buzz panel.
+// A pack and a platform box are taken back here; their Buzz is returned by hand in the Buzz panel.
 export async function refundShopPurchase(input: {
   userId: number;
   buzzTransactionId: string;
@@ -1135,6 +1132,7 @@ export async function refundShopPurchase(input: {
       : { ok: true };
   }
   if (purchase.cosmeticId != null) {
+    // Without `clawback` the creator keeps the payout and Civitai pays for the refund.
     const result = await callModEndpoint(
       'cosmetic/refund-purchase',
       {

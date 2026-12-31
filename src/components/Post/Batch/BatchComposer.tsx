@@ -52,6 +52,7 @@ import { ModelModifier, ModelStatus } from '~/shared/utils/prisma/enums';
 import { BatchProgressModal } from './BatchProgressModal';
 import { BatchReviewTable } from './BatchReviewTable';
 import { BatchSharedMetadata, rememberShared } from './BatchSharedMetadata';
+import { useOwnProfileFolders } from '~/components/Profile/Folders/useProfileFolders';
 import { BatchSummaryRail } from './BatchSummaryRail';
 import type { PreviewView } from './SchedulePreview';
 import { dayElementId } from './SchedulePreview';
@@ -530,6 +531,7 @@ function ReviewScreen({
     reviewPlan,
     shared,
     hidePrompts,
+    folderId,
     closeReview,
     updateReviewPost,
     removeReviewPost,
@@ -540,6 +542,7 @@ function ReviewScreen({
     state.reviewPlan,
     state.shared,
     state.hidePrompts,
+    state.folderId,
     state.closeReview,
     state.updateReviewPost,
     state.removeReviewPost,
@@ -556,6 +559,10 @@ function ReviewScreen({
     enabled: posts.length > 0 && !submitting,
   });
   const [hardFailure, setHardFailure] = useState<string | null>(null);
+  const ownFolders = useOwnProfileFolders();
+  // With folders off, a folder kept in an older draft has nowhere to go and is ignored.
+  const folder = ownFolders?.folders.find((candidate) => candidate.id === folderId) ?? null;
+  const folderUnresolved = !!ownFolders && folderId !== null && !folder;
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   const issueByKey = useMemo(() => {
@@ -573,6 +580,12 @@ function ReviewScreen({
 
   const submitDisabledReason = !posts.length
     ? 'Nothing left to schedule'
+    : folderUnresolved
+    ? ownFolders.loading
+      ? 'Loading your folders…'
+      : ownFolders.failed
+      ? 'Could not load your folders. Reload the page, or go back and clear the folder.'
+      : 'The folder you picked no longer exists. Go back and pick another.'
     : validation.checking
     ? 'Checking your schedule…'
     : !validation.ok
@@ -604,6 +617,7 @@ function ReviewScreen({
     ...shared.techniques.map((technique) => technique.name),
     ...shared.tags.map((tag) => `#${tag}`),
     hidePrompts && 'prompts hidden',
+    folder && `folder ${folder.name}`,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -669,6 +683,7 @@ function ReviewScreen({
             resourceIds: shared.resources.map((resource) => resource.id),
             hideMeta: hidePrompts,
           }}
+          folder={folder}
           viewScheduledHref={viewScheduledHref}
           calendarHref={calendarHref}
           onCreated={(keys) => keys.forEach((key) => removeReviewPost(key))}

@@ -118,10 +118,13 @@ export async function getSiteAppealQueue({
   category,
   limit,
   offset,
+  appealId,
 }: {
   category: SiteAppealCategory;
   limit: number;
   offset: number;
+  /** Only this appeal. */
+  appealId?: number;
 }): Promise<{ items: SiteAppealRow[]; hasMore: boolean }> {
   const rows = (await pending(category)
     .leftJoin('User as u', 'u.id', 'a.userId')
@@ -135,6 +138,7 @@ export async function getSiteAppealQueue({
       'a.context',
       'a.createdAt',
     ])
+    .$if(appealId != null, (qb) => qb.where('a.id', '=', appealId!))
     .orderBy('a.createdAt', 'asc')
     .orderBy('a.id', 'asc')
     .limit(limit + 1)

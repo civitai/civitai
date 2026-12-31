@@ -639,9 +639,12 @@ export async function getSongAppeals({
   q,
   page,
   user,
+  imageId,
 }: {
   sort: AppealSort;
   filter: AppealFilter;
+  /** Only this song's or cover's appeal. */
+  imageId?: number;
   q: string;
   page: number;
   user: App.Locals['user'] | undefined;
@@ -651,6 +654,7 @@ export async function getSongAppeals({
     limit: APPEALS_READ,
     csamReview: holdsCsamReview(user),
     songs: 'only',
+    imageId,
   });
   const ids = items.map((i) => i.id);
   const [links, songs, counts] = await Promise.all([

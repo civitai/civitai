@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getSurfaces, isSupported, selfHostedBaseModels } from '@civitai/shared/basemodel2';
+import { getSurfaces, isSupported, selfHostedBaseModels } from '@civitai/shared/basemodel';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
@@ -45,7 +45,7 @@ describe('YuE2', () => {
       model: { id: 2944296, type: 'Checkpoint' },
     };
     const params = mapDataToGraphInput({}, [model as GenerationResource]);
-    expect(params).toMatchObject({ ecosystem: 'YuE2', workflow: 'txt2music' });
+    expect(params).toMatchObject({ baseModel: 'YuE2', workflow: 'txt2music' });
     const parsed = parse({ ...params, model, prompt: 'A hopeful synth-pop song' });
     expect(parsed.success).toBe(true);
     if (!parsed.success) return;
@@ -236,8 +236,7 @@ describe('YuE2 visibility', () => {
         name: '',
         availableTo: 'nobody' as const,
         presentation: 'hidden' as const,
-        baseModels: [],
-        ecosystems: ['YuE2'],
+        baseModels: ['YuE2'],
         workflows: [],
         modelVersionIds: [],
       },

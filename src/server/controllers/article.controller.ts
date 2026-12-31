@@ -1,3 +1,4 @@
+import { withoutCategoryLock } from '@civitai/shared/article-category';
 import { TRPCError } from '@trpc/server';
 
 import type { ProtectedContext } from '~/server/createContext';
@@ -122,6 +123,9 @@ export async function unpublishArticleHandler({
 
     return {
       ...updatedArticle,
+      lockedProperties: ctx.user.isModerator
+        ? updatedArticle.lockedProperties
+        : withoutCategoryLock(updatedArticle.lockedProperties ?? []),
       metadata: updatedArticle.metadata as ArticleMetadata | null,
     };
   } catch (error) {

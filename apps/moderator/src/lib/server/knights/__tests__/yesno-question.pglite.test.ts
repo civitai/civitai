@@ -237,17 +237,20 @@ describe('getYesNoQuestionItems', () => {
   });
 });
 
-describe('tag review items', () => {
-  it('are neither listed nor retired here: their answer is written back to the tag they name', async () => {
-    await seedItem(7, { imageId: 1, prompt: 'Should this image have the tag x?' });
-    await db.query(`UPDATE "KnightsQueueItem" SET "source" = 'mod-tag-review' WHERE "id" = 7`);
-    await seedItem(8, { imageId: 2 });
-    expect((await getYesNoQuestionItems()).items.map((i) => i.id)).toEqual([8]);
-    expect(await retireYesNoQuestion({ id: 7, by: MOD, note: 'no', now: NOW })).toMatchObject({
-      ok: false,
-    });
-    expect(await row(7)).toMatchObject({ status: 'Open', reason: null });
-  });
+describe('questions Knights asks by itself', () => {
+  it.each(['mod-tag-review', 'report-review'])(
+    'are neither listed nor retired here (%s)',
+    async (source) => {
+      await seedItem(7, { imageId: 1 });
+      await db.query(`UPDATE "KnightsQueueItem" SET "source" = $1 WHERE "id" = 7`, [source]);
+      await seedItem(8, { imageId: 2 });
+      expect((await getYesNoQuestionItems()).items.map((i) => i.id)).toEqual([8]);
+      expect(await retireYesNoQuestion({ id: 7, by: MOD, note: 'no', now: NOW })).toMatchObject({
+        ok: false,
+      });
+      expect(await row(7)).toMatchObject({ status: 'Open', reason: null });
+    }
+  );
 });
 
 describe('retireYesNoQuestion', () => {
@@ -673,6 +676,19 @@ describe('reported questions', () => {
     expect(await openPulls()).toEqual([]);
     expect(await getOrphanImagePulls()).toEqual([]);
     expect(await returnImagePull({ id: pull.id, by: MOD, now: NOW })).toMatchObject({ ok: false });
+  });
+
+  it('neither lists nor returns the pull of a reported rating image: its Report settles it', async () => {
+    await seedItem(9, { imageId: 3, audience: null });
+    await pullImage(3, 9, 56);
+    await db.query(`UPDATE "KnightsImagePull" SET reason = 'review-confirmed' WHERE "itemId" = 9`);
+    const { id } = (
+      await db.query<{ id: number }>(`SELECT id FROM "KnightsImagePull" WHERE "itemId" = 9`)
+    ).rows[0];
+
+    expect(await getOrphanImagePulls()).toEqual([]);
+    expect(await returnImagePull({ id, by: MOD, now: NOW })).toMatchObject({ ok: false });
+    expect(await openPulls()).toEqual([1, 3]);
   });
 
   it('return refuses a pull whose question still waits for a keep or remove', async () => {

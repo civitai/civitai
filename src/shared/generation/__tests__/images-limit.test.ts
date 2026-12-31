@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseModelKeys, isSupported } from '@civitai/shared/basemodel2';
+import { baseModelKeys, isSupported } from '@civitai/shared/basemodel';
 import { getWorkflowsFor } from '~/shared/generation/config/workflow-availability';
 import { getImagesLimit } from '../images-limit';
 
@@ -76,6 +76,7 @@ const BASE_MODELS_WITH_A_LIMIT: string[] = [
   'Qwen 2',
   'Qwen 2.1',
   'Qwen 3',
+  'Qwen 3.5',
   'SD 1.4',
   'SD 1.5',
   'SD 1.5 Hyper',
@@ -179,6 +180,7 @@ const NON_DEFAULT_LIMITS: Array<[string, string, number, number]> = [
   ['Qwen 2.1', 'img2img:edit', 1, 10],
   ['Qwen 2.1 Turbo', 'img2img:edit', 1, 10],
   ['Qwen 3', 'img2img:edit', 1, 3],
+  ['Qwen 3.5', 'img2img:edit', 1, 10],
   ['Qwen', 'img2img:edit', 1, 3],
   ['Seedance', 'img2vid:ref2vid', 1, 9],
   ['Seedream', 'img2img:edit', 1, 7],

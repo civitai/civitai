@@ -32,10 +32,9 @@ import {
   getGenerationConfig,
   getSelfHostedDisabledBaseModels,
   saveGateRule,
+  saveGeneratorMessage,
 } from '~/server/services/generation/generation.service';
-import { selfHostedBaseModels } from '@civitai/shared/basemodel2';
-import { data } from '../../../../../packages/civitai-shared/src/catalogue/explicit/data';
-import { legacyEcosystemsOf, selfHostedDisabledBaseModelsOf } from '~/shared/generation/gates';
+import { selfHostedBaseModels } from '@civitai/shared/basemodel';
 import {
   experimentalTargets,
   gateMessage,
@@ -52,7 +51,6 @@ const rules: GateRule[] = [
     presentation: 'hidden',
     message: 'MESSAGE-MOD-HIDDEN',
     baseModels: ['Pony'],
-    ecosystems: [],
     workflows: [],
     modelVersionIds: [101],
   },
@@ -63,7 +61,6 @@ const rules: GateRule[] = [
     presentation: 'disabled',
     message: 'Back soon.',
     baseModels: ['Illustrious'],
-    ecosystems: [],
     workflows: [],
     modelVersionIds: [],
   },
@@ -74,7 +71,6 @@ const rules: GateRule[] = [
     presentation: 'disabled',
     message: 'Provider outage.',
     baseModels: ['SDXL 1.0'],
-    ecosystems: [],
     workflows: [],
     modelVersionIds: [202],
   },
@@ -85,7 +81,6 @@ const rules: GateRule[] = [
     presentation: 'experimental',
     message: 'Early build.',
     baseModels: ['Flux.1 D'],
-    ecosystems: [],
     workflows: [],
     modelVersionIds: [],
   },
@@ -165,20 +160,36 @@ describe('getGenerationConfig gate rules', () => {
     expect(experimentalTargets(config.gateRules).baseModels.get('Flux.1 D')).toBe('Early build.');
     expect(allStrings(config).filter((s) => s.startsWith('NAME-'))).toEqual([]);
   });
+
+  // An open tab of the previous release calls `.flatMap` / `.length` on these.
+  it('every rule and message carries an empty ecosystems list', async () => {
+    await saveGeneratorMessage({
+      id: 'msg-sdxl',
+      name: 'SDXL note',
+      kind: 'info',
+      message: 'Note.',
+      dismissible: true,
+      audiences: [],
+      baseModels: ['SDXL 1.0'],
+      workflows: [],
+      modelVersionIds: [],
+    });
+    const config = await getGenerationConfig({});
+    const ecosystemsOf = (items: object[]) =>
+      items.map((i) => (i as { ecosystems?: unknown }).ecosystems);
+
+    expect(config.gateRules.length).toBeGreaterThan(0);
+    expect(new Set(ecosystemsOf(config.gateRules).map((e) => JSON.stringify(e)))).toEqual(
+      new Set(['[]'])
+    );
+    expect(ecosystemsOf(config.generatorMessages)).toEqual([[]]);
+  });
 });
 
 /**
  * The rules are read on every mini call and every generation submit. The migration marker is set
  * once and never cleared, so for a minute after a process read it set, it reads only the rules hash.
  */
-// A rolled-back release reads only `ecosystems`.
-describe('a saved gate rule', () => {
-  it('carries the ecosystems of its base models, whatever the client sent', async () => {
-    const saved = await saveGateRule({ ...rules[0], id: 'rule-rollback', ecosystems: [] });
-    expect(saved.ecosystems).toEqual(legacyEcosystemsOf(['Pony']));
-    expect(saved.ecosystems.length).toBeGreaterThan(0);
-  });
-});
 
 describe('gate rule reads', () => {
   const callsFor = (fn: { mock: { calls: unknown[][] } }, key: string) =>
@@ -294,16 +305,7 @@ describe('the self-hosted toggle', () => {
       expect(selfHostedBaseModels).not.toContain(b);
   });
 
-  // A client of the release before base models reads the ecosystem copy, which may cover more.
-  // A rule or message saved with base models carries their ecosystem keys for a rollback; one
-  // that maps to none would reach the previous release with no target at all.
-  it('gives every base model an ecosystem key for a rollback', () => {
-    expect(
-      data.baseModel.filter((b) => !legacyEcosystemsOf([b.key]).length).map((b) => b.key)
-    ).toEqual([]);
-  });
-
-  it('sends both lists in the config', async () => {
+  it('sends the list in the config', async () => {
     await redisMock.sysRedis.hSet(
       REDIS_SYS_KEYS.SYSTEM.FEATURES,
       REDIS_SYS_KEYS.GENERATION.STATUS,
@@ -311,23 +313,5 @@ describe('the self-hosted toggle', () => {
     );
     const config = await getGenerationConfig({});
     expect(config.selfHostedDisabledBaseModels).toContain('SDXL 1.0');
-    expect(config.selfHostedDisabledEcosystems).toContain('SDXL');
-  });
-
-  // A server of the release before base models sends only the ecosystem keys.
-  it('reads the ecosystem list from an older server', () => {
-    // A split family's key reaches only its own base model.
-    expect(
-      selfHostedDisabledBaseModelsOf({ selfHostedDisabledEcosystems: ['Flux2Klein_9B'] })
-    ).toEqual(['Flux.2 Klein 9B']);
-    expect(selfHostedDisabledBaseModelsOf({ selfHostedDisabledEcosystems: ['SDXL'] })).toContain(
-      'SDXL 1.0'
-    );
-    expect(
-      selfHostedDisabledBaseModelsOf({
-        selfHostedDisabledBaseModels: [],
-        selfHostedDisabledEcosystems: ['SDXL'],
-      })
-    ).toEqual([]);
   });
 });

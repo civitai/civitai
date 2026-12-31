@@ -263,9 +263,48 @@ export function isProdOrchestratorEndpoint(endpoint: string | undefined): boolea
   );
 }
 
-export type SystemOrchestratorEnv = {
+export type ServiceClient = { clientId: string; clientSecret: string };
+
+type ServiceClientEnv = {
+  SERVICE_CLIENT_ID?: string;
+  SERVICE_CLIENT_SECRET?: string;
   ORCHESTRATOR_CLIENT_ID?: string;
   ORCHESTRATOR_CLIENT_SECRET?: string;
+  ORCHESTRATOR_RESOURCE?: string;
+  BUZZ_CLIENT_ID?: string;
+  BUZZ_CLIENT_SECRET?: string;
+};
+
+const clientPair = (id: string | undefined, secret: string | undefined): ServiceClient | null =>
+  id && secret ? { clientId: id, clientSecret: secret } : null;
+
+const legacyClient = (env: ServiceClientEnv, legacy: 'ORCHESTRATOR' | 'BUZZ') =>
+  clientPair(env[`${legacy}_CLIENT_ID`], env[`${legacy}_CLIENT_SECRET`]);
+
+/**
+ * The app's one hub service client: `SERVICE_CLIENT_ID` and `SERVICE_CLIENT_SECRET`, else the pair
+ * named for a single service (`<legacy>_CLIENT_ID` and `_SECRET`). Which services it is used for is
+ * each service's own setting, its `<SERVICE>_RESOURCE`.
+ */
+export const serviceClientFromEnv = (env: ServiceClientEnv, legacy: 'ORCHESTRATOR' | 'BUZZ') =>
+  clientPair(env.SERVICE_CLIENT_ID, env.SERVICE_CLIENT_SECRET) ?? legacyClient(env, legacy);
+
+/**
+ * The client and resource for orchestrator calls, or null. `ORCHESTRATOR_RESOURCE` switches the
+ * app's service client on for the orchestrator; `ORCHESTRATOR_CLIENT_ID` and `_SECRET` alone still do,
+ * for the prod resource.
+ */
+export function orchestratorServiceClient(
+  env: ServiceClientEnv
+): (ServiceClient & { resource: string }) | null {
+  const resource = env.ORCHESTRATOR_RESOURCE;
+  const client = resource
+    ? serviceClientFromEnv(env, 'ORCHESTRATOR')
+    : legacyClient(env, 'ORCHESTRATOR');
+  return client && { ...client, resource: resource ?? ORCHESTRATION_RESOURCE };
+}
+
+export type SystemOrchestratorEnv = ServiceClientEnv & {
   ORCHESTRATOR_ACCESS_TOKEN?: string;
   ORCHESTRATOR_MODE?: string;
   // So a whole env object (`process.env`, `$env/dynamic/private`) can be passed.
@@ -276,7 +315,17 @@ export type OrchestratorCredential = Pick<ServiceTokenSource, 'token' | 'invalid
   kind: 'service' | 'classic';
 };
 
-const orchestratorSources = new Map<string, ServiceTokenSource>();
+const sources = new Map<string, ServiceTokenSource>();
+
+function sharedSource(input: ServiceTokenSourceInput): ServiceTokenSource {
+  const key = `${input.clientId}\n${input.clientSecret}\n${input.resource}`;
+  let source = sources.get(key);
+  if (!source) {
+    source = createServiceTokenSource(input);
+    sources.set(key, source);
+  }
+  return source;
+}
 
 export type OrchestratorMisconfiguration = {
   endpointOrigin: string | null;
@@ -286,24 +335,29 @@ export type OrchestratorMisconfiguration = {
 const reportedMisconfigurations = new Set<string>();
 
 /**
- * An app's own orchestrator credential: a hub service token when `ORCHESTRATOR_CLIENT_ID` and
- * `ORCHESTRATOR_CLIENT_SECRET` are set, and only that; else the classical `ORCHESTRATOR_ACCESS_TOKEN`;
- * else null. `ORCHESTRATOR_MODE=dev` stays classical, since the service resource is the prod
- * orchestrator. With the client set but `ORCHESTRATOR_ENDPOINT` neither that resource nor its in-cluster address, it
- * is null, and `onMisconfigured` hears of it once. The main app's counterpart, `getSystemOrchestratorToken`, has
+ * An app's own orchestrator credential: a hub service token when `orchestratorServiceClient` finds a
+ * client, and only that; else the classical `ORCHESTRATOR_ACCESS_TOKEN`; else null.
+ * `ORCHESTRATOR_MODE=dev` stays classical. With the client set but `ORCHESTRATOR_ENDPOINT` not the
+ * resource it mints for (or, for the prod resource, its in-cluster address), it is null, and
+ * `onMisconfigured` hears of it once. The main app's counterpart, `getSystemOrchestratorToken`, has
  * neither the dev nor the origin rule, deliberately.
  */
 export function systemOrchestratorCredential(
   env: SystemOrchestratorEnv,
   { onMisconfigured }: { onMisconfigured?: (detail: OrchestratorMisconfiguration) => void } = {}
 ): OrchestratorCredential | null {
-  const { ORCHESTRATOR_CLIENT_ID: clientId, ORCHESTRATOR_CLIENT_SECRET: clientSecret } = env;
-  if (clientId && clientSecret && env.ORCHESTRATOR_MODE !== 'dev') {
-    // The token's audience is the prod orchestrator: never send it to any other host, and never
-    // fall back to the classical key when the client is configured.
-    if (!isProdOrchestratorEndpoint(env.ORCHESTRATOR_ENDPOINT)) {
-      const endpointOrigin = originOf(env.ORCHESTRATOR_ENDPOINT);
-      const resourceOrigin = new URL(ORCHESTRATION_RESOURCE).origin;
+  const client = orchestratorServiceClient(env);
+  if (client && env.ORCHESTRATOR_MODE !== 'dev') {
+    const { clientId, clientSecret, resource } = client;
+    const endpointOrigin = originOf(env.ORCHESTRATOR_ENDPOINT);
+    const resourceOrigin = originOf(resource) ?? resource;
+    // Never send the token to a host other than its audience, and never fall back to the classical
+    // key when the client is configured.
+    const served =
+      resource === ORCHESTRATION_RESOURCE
+        ? isProdOrchestratorEndpoint(env.ORCHESTRATOR_ENDPOINT)
+        : endpointOrigin !== null && endpointOrigin === resourceOrigin;
+    if (!served) {
       const reportKey = `${clientId}\n${endpointOrigin}`;
       if (!reportedMisconfigurations.has(reportKey)) {
         reportedMisconfigurations.add(reportKey);
@@ -311,19 +365,47 @@ export function systemOrchestratorCredential(
       }
       return null;
     }
-    const key = `${clientId}\n${clientSecret}`;
-    let source = orchestratorSources.get(key);
-    if (!source) {
-      source = createServiceTokenSource({
-        clientId,
-        clientSecret,
-        resource: ORCHESTRATION_RESOURCE,
-      });
-      orchestratorSources.set(key, source);
-    }
+    const source = sharedSource({ clientId, clientSecret, resource });
     return { kind: 'service', token: source.token, invalidate: source.invalidate };
   }
   const classic = env.ORCHESTRATOR_ACCESS_TOKEN;
   if (!classic) return null;
   return { kind: 'classic', token: async () => classic, invalidate: () => undefined };
+}
+
+export type SignalsEnv = ServiceClientEnv & {
+  SIGNALS_RESOURCE?: string;
+  [key: string]: string | undefined;
+};
+
+/**
+ * An app's token for the signals API, or null: `SIGNALS_RESOURCE` switches the app's service client
+ * on for it.
+ */
+export function signalsCredential(env: SignalsEnv): ServiceTokenSource | null {
+  const resource = env.SIGNALS_RESOURCE;
+  const client = resource
+    ? serviceClientFromEnv(env, 'BUZZ') ?? legacyClient(env, 'ORCHESTRATOR')
+    : null;
+  return client && resource ? sharedSource({ ...client, resource }) : null;
+}
+
+/** `fetch` for an app's own requests to the signals API: sends its token when it has one. */
+export const signalsFetch = (env: SignalsEnv) => serviceTokenFetch(() => signalsCredential(env));
+
+/**
+ * The url to hand another service to publish one user's signal on, such as a workflow callback:
+ * `url` signed by signals for that user and signal type. The plain `url` when the app has no signals
+ * token or signing fails; signals honours that only until it requires credentials.
+ */
+export async function signedSignalUrl(env: SignalsEnv, url: string): Promise<string> {
+  if (!signalsCredential(env)) return url;
+  try {
+    const res = await signalsFetch(env)(`${url}/signedUrl`, { signal: AbortSignal.timeout(3000) });
+    if (!res.ok) return url;
+    const { url: signed } = (await res.json()) as { url?: string };
+    return signed ?? url;
+  } catch {
+    return url;
+  }
 }

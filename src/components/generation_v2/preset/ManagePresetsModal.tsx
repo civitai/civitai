@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { getSurface } from '@civitai/shared/basemodel2';
+import { getSurface } from '@civitai/shared/basemodel';
 import { presetSurfaceOf } from '~/shared/form-graph/generation/base-model';
 import {
   ActionIcon,

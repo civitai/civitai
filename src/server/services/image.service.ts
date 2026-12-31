@@ -95,7 +95,7 @@ import {
   type FeedPrimaryRoute,
 } from '~/server/services/feed-primary.service';
 import { isFeedCursor } from '~/server/common/feed-cursor';
-import { CacheTTL } from '~/server/common/constants';
+import { CacheTTL, CAROUSEL_LIMIT } from '~/server/common/constants';
 import {
   FOLLOWED_TREE_TOP_UP_CALLS,
   feedFollowList,
@@ -3381,10 +3381,12 @@ const getAllImagesUncaptured = async (
       ? getCarouselShowcaseIds({
           modelVersionId,
           site: showcaseSiteForDomain(domain),
-          ownerImageIds: async () =>
-            (
-              await imagesForModelVersionsCache.fetch([modelVersionId])
-            )[modelVersionId]?.images.map((image) => image.id) ?? [],
+          ownerImageIds: async () => {
+            const images = types?.includes(MediaType.audio)
+              ? await getOwnerSongsForVersion(modelVersionId)
+              : (await imagesForModelVersionsCache.fetch([modelVersionId]))[modelVersionId]?.images;
+            return images?.map((image) => image.id) ?? [];
+          },
         })
       : null,
   ]);
@@ -3413,7 +3415,8 @@ const getAllImagesUncaptured = async (
   const prioritizeUser = !!prioritizedUserIds?.length;
   const carousel = carouselSource({
     prioritizeUser,
-    versionCacheFlag: !!prefetchedIsFlipt,
+    // That cache holds no song.
+    versionCacheFlag: !!prefetchedIsFlipt && !types?.includes(MediaType.audio),
     showcaseIds,
   });
   const useModelVersionCache = carousel !== 'none' && carousel !== 'live';
@@ -5748,6 +5751,7 @@ export function imagesForModelVersionStatement({
   ownerSeesHeld = false,
   asModerator = false,
   browsingLevel,
+  songs = false,
   kyselyOn,
 }: {
   modelVersionIds: number[];
@@ -5764,6 +5768,7 @@ export function imagesForModelVersionStatement({
   ownerSeesHeld?: boolean;
   asModerator?: boolean;
   browsingLevel?: number;
+  songs?: boolean;
   kyselyOn: boolean;
 }): Prisma.Sql | null {
   const modelVersionIds = kyselyOn ? int4Only(askedModelVersionIds) : askedModelVersionIds;
@@ -5834,9 +5839,10 @@ export function imagesForModelVersionStatement({
     imageWhere.push(...reviewedGalleryImageConditions(browsingLevel || allBrowsingLevelsFlag));
   }
   imageWhere.push(minorMatureImageVisibleSql({ userId, isModerator }));
-  // A read without a viewer fills the shared cache that model cards and the model search index
-  // read: it holds no song.
-  if (!user) imageWhere.push(Prisma.sql`i."type" != 'audio'`);
+  // The shared cache that model cards and the model search index read is filled without a viewer
+  // and holds no song; `songs` is the separate read of them.
+  if (songs) imageWhere.push(Prisma.sql`i."type" = 'audio'`);
+  else if (!user) imageWhere.push(Prisma.sql`i."type" != 'audio'`);
 
   const query = Prisma.sql`
      WITH targets AS (
@@ -5917,6 +5923,7 @@ export const getImagesForModelVersion = async ({
   ownerSeesHeld = false,
   asModerator = false,
   browsingLevel,
+  songs,
   db,
 }: {
   modelVersionIds: number | number[];
@@ -5936,6 +5943,8 @@ export const getImagesForModelVersion = async ({
   /** `actsAsModerator(ctx)`: a moderator's `pending` read keeps every hold but csam. */
   asModerator?: boolean;
   browsingLevel?: number;
+  /** Only the creator's songs, which a read without a viewer otherwise leaves out. */
+  songs?: boolean;
   // Optional db override. Cache lookupFn passes dbWrite during refresh() so the
   // cache always repopulates from primary; default reads still use the lagged
   // replica.
@@ -5960,6 +5969,7 @@ export const getImagesForModelVersion = async ({
     ownerSeesHeld,
     asModerator,
     browsingLevel,
+    songs,
     kyselyOn,
   });
   if (!query) return [] as ImagesForModelVersions[];
@@ -6022,6 +6032,16 @@ export const getImagesForModelVersion = async ({
 
   return images;
 };
+
+/** The creator's songs on a version, for its showcase: `imagesForModelVersionsCache` holds none. */
+export const getOwnerSongsForVersion = async (modelVersionId: number) =>
+  (
+    await getImagesForModelVersion({
+      modelVersionIds: modelVersionId,
+      imagesPerVersion: CAROUSEL_LIMIT,
+      songs: true,
+    })
+  ).filter(isShowcaseCacheImage);
 
 type CachedImagesForModelVersions = {
   modelVersionId: number;
@@ -8941,8 +8961,10 @@ export async function getImageGenerationData({ id, viewer }: { id: number; viewe
   // On-site generations: let the generation graph decide which meta keys are
   // real generator inputs (drops computed/derived nodes + unrelated legacy
   // junk). Off-site/foreign metadata has no graph mapping, so leave undefined
-  // and the client shows all keys.
-  let displayKeys: string[] | undefined;
+  // and the client shows all keys. On-site meta the graph cannot resolve is
+  // `null`, not undefined: the client also shows all keys, but `undefined` on an
+  // on-site generation means "not computed" and makes the client compute them.
+  let displayKeys: string[] | null | undefined;
   if (onSite && meta) {
     const graphResources = resources.map((r) => ({
       id: r.modelVersionId,
@@ -8950,8 +8972,7 @@ export async function getImageGenerationData({ id, viewer }: { id: number; viewe
       model: { type: r.modelType },
       strength: r.strength,
     }));
-    displayKeys =
-      getGenerationDisplayKeys(meta as Record<string, unknown>, graphResources) ?? undefined;
+    displayKeys = getGenerationDisplayKeys(meta as Record<string, unknown>, graphResources);
   }
 
   const songRefusesRemix =

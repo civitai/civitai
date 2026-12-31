@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { getSurfaceStates } from '~/shared/form-graph/generation/surface-gates';
@@ -176,7 +176,7 @@ describe('flux3.handler', () => {
         {
           availableTo: 'moderators',
           presentation: 'hidden',
-          ecosystems: [],
+          baseModels: [],
           workflows: [],
           modelVersionIds: [flux3VersionIds['3.1']],
         },
@@ -509,7 +509,7 @@ describe('seedream.handler', () => {
     {
       availableTo: 'moderators',
       presentation: 'hidden',
-      ecosystems: [],
+      baseModels: [],
       workflows: [],
       modelVersionIds: [v55],
     },
@@ -709,7 +709,7 @@ describe('minimax-h3-image.handler', () => {
     {
       availableTo: 'moderators',
       presentation: 'hidden',
-      ecosystems: ['MiniMaxH3Image'],
+      baseModels: ['MiniMax H3 Image'],
       workflows: [],
       modelVersionIds: [],
     },

@@ -1,11 +1,7 @@
 import { Prisma } from '@prisma/client';
 import dayjs from '~/shared/utils/dayjs';
 import { uniq } from 'lodash-es';
-import {
-  auctionTakesBaseModel,
-  getModelTypesForAuction,
-  miscAuctionName,
-} from '~/components/Auction/auction.utils';
+import { auctionTakesBaseModel, getModelTypesForAuction } from '~/components/Auction/auction.utils';
 import { NotificationCategory, SignalMessages, SignalTopic } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
@@ -68,7 +64,8 @@ export const isAuctionTransactionPrefix = (prefix: string) => {
 export const auctionBaseSelect = Prisma.validator<Prisma.AuctionBaseSelect>()({
   id: true,
   type: true,
-  ecosystem: true,
+  kind: true,
+  addonKey: true,
   name: true,
   slug: true,
   description: true,
@@ -117,23 +114,12 @@ export async function getAllAuctionsUncached() {
   const aData = await dbWrite.auction.findMany({
     where: { startAt: { lte: now }, endAt: { gt: now } },
     select: auctionSelect,
-    orderBy: { auctionBase: { ecosystem: { sort: 'asc', nulls: 'first' } } },
+    orderBy: { auctionBase: { addonKey: { sort: 'asc', nulls: 'first' } } },
   });
 
-  aData.sort((a, b) => {
-    if (
-      a.auctionBase.ecosystem === miscAuctionName &&
-      b.auctionBase.ecosystem !== miscAuctionName
-    ) {
-      return 1;
-    } else if (
-      a.auctionBase.ecosystem !== miscAuctionName &&
-      b.auctionBase.ecosystem === miscAuctionName
-    ) {
-      return -1;
-    }
-    return 0;
-  });
+  // Featured checkpoints first, the add-on auctions by key, Misc last.
+  const rank = { checkpoints: 0, addons: 1, misc: 2 } as const;
+  aData.sort((a, b) => rank[a.auctionBase.kind] - rank[b.auctionBase.kind]);
 
   return aData.map((ad) => {
     const bids = prepareBids(ad);
@@ -597,7 +583,7 @@ export const getMyRecurringBids = async ({ userId }: { userId: number }) => {
           ? candidateVersions.find(
               (v) =>
                 v.modelId === model.id &&
-                auctionTakesBaseModel(bid.auctionBase.ecosystem, {
+                auctionTakesBaseModel(bid.auctionBase, {
                   modelType: model.type,
                   baseModel: v.baseModel,
                 })
@@ -711,7 +697,7 @@ export const createBid = async ({
     if (!matchAllowed) throw throwBadRequestError('Invalid model type for this auction.');
 
     if (
-      !auctionTakesBaseModel(auctionData.auctionBase.ecosystem, {
+      !auctionTakesBaseModel(auctionData.auctionBase, {
         modelType: mv.model.type,
         baseModel: mv.baseModel,
       })
@@ -1243,7 +1229,7 @@ export const moveRecurringBidToLatest = async ({
     const matchAllowed = allowedTypeData.find((a) => a.type === mv.model.type);
     if (!matchAllowed) return false;
     if (
-      !auctionTakesBaseModel(bid.auctionBase.ecosystem, {
+      !auctionTakesBaseModel(bid.auctionBase, {
         modelType: mv.model.type,
         baseModel: mv.baseModel,
       })
@@ -1331,7 +1317,8 @@ export async function getAuctionBases({ page, limit }: GetAuctionBasesInput) {
       select: {
         id: true,
         type: true,
-        ecosystem: true,
+        kind: true,
+        addonKey: true,
         name: true,
         slug: true,
         quantity: true,
@@ -1396,7 +1383,8 @@ export async function updateAuctionBase({ id, ...data }: UpdateAuctionBaseInput)
     select: {
       id: true,
       type: true,
-      ecosystem: true,
+      kind: true,
+      addonKey: true,
       name: true,
       slug: true,
       quantity: true,

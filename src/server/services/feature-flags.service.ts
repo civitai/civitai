@@ -12,6 +12,7 @@ import { colorDomainNames, type ColorDomain } from '~/shared/constants/domain.co
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { KNIGHTS_APP_FLIPT_FLAG } from '~/shared/constants/knights.constants';
 import {
+  QUANT_STUDIO_EXCLUSIONS_FLIPT_FLAG,
   QUANT_STUDIO_FLIPT_FLAG,
   QUANT_STUDIO_SHARE_FLIPT_FLAG,
 } from '~/shared/constants/quant-studio.constants';
@@ -894,6 +895,8 @@ const featureFlags = createFeatureFlags({
   creatorsProgram: ['mod', 'granted'],
   // Article reading typography; see ArticleBody.module.scss.
   articleTypography: { availability: ['mod', 'granted'], fliptKey: 'article-typography' },
+  // Feed image cards show one reaction summary chip in place of the per-reaction counts.
+  imageCardReactionSummary: { availability: ['mod'], fliptKey: 'image-card-reaction-summary' },
   // The banking-change notice alert and modal on the Buzz dashboard. Dark until the Flipt flag is on.
   bankingChangeNotice: { availability: [], fliptKey: 'banking-change-notice' },
   buzzWithdrawalTransfer: ['granted'],
@@ -976,10 +979,10 @@ const featureFlags = createFeatureFlags({
   // gate rendering a gallery that already has entries, or an owner declining
   // what is already waiting on their work.
   remixGallery: { availability: ['mod'], fliptKey: 'remix-gallery' },
-  // Paid "Sponsored" slots on someone else's model page: a post in its gallery
-  // or a model in its Suggested Resources. Gates buying and serving; a host can
-  // still answer what is already waiting on them.
+  // Paid "Sponsored" posts in someone else's model gallery: buying, the review queue, accepting and serving.
   creatorPromotions: { availability: ['mod'], fliptKey: 'creator-promotions' },
+  // Paid "Sponsored" models in someone else's Suggested Resources: buying, the review queue, accepting and serving.
+  sponsoredModelSlots: { availability: ['mod'], fliptKey: 'sponsored-model-slots' },
   // The journey page, its entry points and the tier pointer in score refusals, plus tier badge grants
   // and their notifications (see creator-journey-flag.service.ts for the off-session evaluation).
   creatorJourney: { availability: ['mod'], fliptKey: 'creator-journey' },
@@ -1125,6 +1128,10 @@ const featureFlags = createFeatureFlags({
   // picker — and not the node: a blurb span already in a draft must keep parsing, or turning
   // this off would unwrap references the fan-out job still owns.
   textBlurbs: { availability: ['mod'], fliptKey: 'text-blurbs' },
+  // The article editor's extended toolbar, paste cleanup and Markdown export. The blocks it inserts stay
+  // registered and readable with the flag off, or an unflagged save would flatten them.
+  // Remove once the new editor is on for everyone.
+  articleEditorTools: { availability: ['mod'], fliptKey: 'article-editor-tools' },
   // Inserting cards only (paste and the Embed dialog). Stored cards and
   // content.getEmbedAvailability serve every reader, flag or not.
   articleCivitaiCards: ['public'],
@@ -1157,6 +1164,8 @@ const featureFlags = createFeatureFlags({
   quantStudio: { availability: ['mod'], fliptKey: QUANT_STUDIO_FLIPT_FLAG },
   // Whether the Studio offers Share.
   quantStudioShare: { availability: ['mod'], fliptKey: QUANT_STUDIO_SHARE_FLIPT_FLAG },
+  // Excludes selected base models from new quants (QUANT_EXCLUDED_BASE_MODELS). Off without Flipt.
+  quantStudioExclusions: { availability: [], fliptKey: QUANT_STUDIO_EXCLUSIONS_FLIPT_FLAG },
   newOrderReset: ['granted'],
   changelogEdit: ['granted'],
   bugsPage: ['public'],

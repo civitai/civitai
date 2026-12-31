@@ -21,7 +21,6 @@ vi.mock('$lib/server/axiom', () => ({ logToAxiom }));
 let kohyaAllowed = false;
 vi.mock('$lib/server/flipt', () => ({
   isKohyaAllowed: async () => kohyaAllowed,
-  isTrainingExperimental: async () => false,
   flagVariant: async () => null,
 }));
 vi.mock('$lib/server/train', async () => ({

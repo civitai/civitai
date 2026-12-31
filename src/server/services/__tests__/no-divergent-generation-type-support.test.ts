@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseModelKeys, filterCompatibleResources, isSupported } from '@civitai/shared/basemodel2';
+import { baseModelKeys, filterCompatibleResources, isSupported } from '@civitai/shared/basemodel';
 import { ModelType } from '~/shared/utils/prisma/enums';
 
 /**

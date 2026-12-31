@@ -136,7 +136,7 @@ async function correctFor(item: ApprenticeItem): Promise<string> {
 
 const wrongFor = async (item: ApprenticeItem) => {
   const right = await correctFor(item);
-  return item.kind === 'yesno' ? (right === 'yes' ? 'no' : 'yes') : right === '32' ? '1' : '32';
+  return item.kind === 'yesno' ? (right === 'yes' ? 'no' : 'yes') : right === '16' ? '1' : '16';
 };
 
 /** Answers whatever is next; `right` decides per position whether to answer correctly. */

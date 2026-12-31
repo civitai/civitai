@@ -42,7 +42,7 @@ import type { FileFromContextProps } from '~/components/Resource/FilesProvider';
 import { useFilesContext } from '~/components/Resource/FilesProvider';
 import type { ModelFileType, ZipModelFileType } from '~/server/common/constants';
 import { componentFileTypes, constants, zipModelFileTypes } from '~/server/common/constants';
-import { hasPrunedFiles } from '@civitai/shared/basemodel2';
+import { hasPrunedFiles } from '@civitai/shared/basemodel';
 import { useIsOverflown } from '~/hooks/useIsOverflown';
 import { useModelFileOptions } from '~/hooks/useModelFileOptions';
 import { useS3UploadStore } from '~/store/s3-upload.store';

@@ -45,6 +45,7 @@ function toDraft(state: BatchComposerState): ComposerDraft {
     imagesPerPost: state.imagesPerPost,
     shared: state.shared,
     hidePrompts: state.hidePrompts,
+    folderId: state.folderId,
     presetId: state.presetId,
     promotedNames: state.promotedNames,
     schedule: state.schedule,
@@ -59,6 +60,7 @@ function draftChanged(state: BatchComposerState, previous: BatchComposerState): 
     state.imagesPerPost !== previous.imagesPerPost ||
     state.shared !== previous.shared ||
     state.hidePrompts !== previous.hidePrompts ||
+    state.folderId !== previous.folderId ||
     state.presetId !== previous.presetId ||
     state.promotedNames !== previous.promotedNames ||
     state.schedule !== previous.schedule ||

@@ -113,7 +113,6 @@
     prices,
     ratingV2 = false,
     ratingPaused = false,
-    realPhotoBlobIds = [],
     images = $bindable([]),
     trigger = $bindable(''),
     labelMode = $bindable('tag'),
@@ -137,8 +136,6 @@
     ratingV2?: boolean;
     /** Rating is paused for now: images not rated yet stay on their upload rating. */
     ratingPaused?: boolean;
-    /** Files the orchestrator says will limit the run to PG-13: Review's "See which" shows them here. */
-    realPhotoBlobIds?: string[];
     images: Img[];
     trigger: string;
     /** The chosen dataset label format — owned by the flow. Fixed to the model's format for single-format
@@ -338,12 +335,8 @@
     if (editedInline.filter !== filter) editedInline = { filter, ids: [id] };
     else if (!editedInline.ids.includes(id)) editedInline.ids.push(id);
   }
-  const isRealPhoto = (i: Img) => !!i.blobId && realPhotoBlobIds.includes(i.blobId);
-  const realPhotoTotal = $derived(images.filter(isRealPhoto).length);
   const statusShownImages = $derived(
-    filter === 'real-photo'
-      ? images.filter(isRealPhoto)
-      : filter === 'labeled'
+    filter === 'labeled'
       ? images.filter((i) => isLabeled(i) || keptInView(i))
       : filter === 'unlabeled'
         ? images.filter((i) => !isLabeled(i) || keptInView(i))
@@ -1620,9 +1613,6 @@
                     ]
                   : []),
                 ...ratingFilters.map((r) => ({ value: `rating:${r.rating}`, label: `${r.label} ${r.count}` })),
-                ...(realPhotoBlobIds.length > 0 || filter === 'real-photo'
-                  ? [{ value: 'real-photo', label: `Real photos ${realPhotoTotal}` }]
-                  : []),
                 ...(failedTotal > 0 || filter === 'failed'
                   ? [{ value: 'failed', label: `Failed ${failedTotal}` }]
                   : []),
@@ -1748,9 +1738,7 @@
                 ? 'No unlabeled images — every image has a label.'
                 : filter === 'labeled'
                   ? 'No labeled images yet.'
-                  : filter === 'real-photo'
-                    ? 'No real photos left — the run is no longer limited by them.'
-                    : filter === 'mature'
+                  : filter === 'mature'
                     ? 'No images rated mature.'
                     : filter === 'failed'
                       ? 'No failed uploads.'

@@ -2,11 +2,15 @@ import { POST_PENDING_DELETE_REASON } from '@civitai/db-queries/content-deletion
 import { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { env } from '~/env/server';
-import { isHardBlockedImage } from '~/shared/utils/image-blocked';
+import {
+  isHardBlockedImage,
+  isOwnerExemptBlock,
+  OWNER_MEDIA_EXEMPT_BLOCKS,
+} from '~/shared/utils/image-blocked';
 import type { UnpublishReason } from '~/server/common/moderation-helpers';
 import { MODERATOR_TAKEDOWN_ACTIVITIES } from '~/server/common/moderator-takedown-activities';
 import { scanKeepsRowSql } from '~/server/common/image-visibility';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { uniq } from 'lodash-es';
 import {
@@ -36,7 +40,7 @@ import {
   RetractionNotDoneError,
   retractionShortfall,
 } from '~/server/services/image-cacher-retraction';
-import { registerCounterWithLabels } from '~/server/prom/client';
+import { registerCounterWithLabels, registerGauge } from '~/server/prom/client';
 import { purgeRetractedEdge } from '~/server/services/retracted-edge-purge';
 import { limitConcurrency, sleep } from '~/server/utils/concurrency-helpers';
 import type { MediaType } from '~/shared/utils/prisma/enums';
@@ -96,6 +100,9 @@ export type ImageAccessFacts = {
   held: boolean;
   /** `scanKeepsRowSql` holds for the row. */
   keptRow: boolean;
+  ownerBanned: boolean;
+  /** An owner-exempt block on a reported or flagged image: a deny on its url outlives an unban. */
+  keepsDeny: boolean;
   post: PostAccessFacts | null;
 };
 
@@ -144,6 +151,9 @@ export function desiredImageAccess(image: ImageAccessFacts): CdnAccess {
       !!image.lastTakedownActivityAt &&
       image.lastTakedownActivityAt.getTime() >= image.blockedAt.getTime();
     access = human ? 'retract' : 'deny';
+  } else if (image.ingestion === 'Blocked' && image.ownerBanned) {
+    // A block its owner could lift themselves: a banned owner no longer can.
+    access = 'deny';
   } else if (image.ingestion !== 'Scanned' && image.keptRow) {
     access = 'deny';
   }
@@ -278,7 +288,25 @@ const retractionGaveUpCounter = registerCounterWithLabels({
   labelNames: ['path', 'reason'] as const,
 });
 
-type RetractionPath = 'hard-delete' | 'takedown' | 'deleted-takedown';
+const RETRACTION_PATHS = ['hard-delete', 'takedown', 'deleted-takedown'] as const;
+type RetractionPath = (typeof RETRACTION_PATHS)[number];
+// Started at 0: a series that first appears at 1 shows no increase, so the first failure would be missed.
+for (const path of RETRACTION_PATHS)
+  for (const reason of ['shortfall', 'error']) retractionGaveUpCounter.inc({ path, reason }, 0);
+
+export const oldestWaitingGauge = registerGauge({
+  name: 'cdn_access_sync_oldest_waiting_since_seconds',
+  help: 'Unix time the oldest row left in the CDN access queue was queued, deletions aside; 0 if none',
+});
+export const lastSyncGauge = registerGauge({
+  name: 'cdn_access_sync_last_check_seconds',
+  help: 'Unix time this pod last finished a CDN access sync; any pod can run it, so read the newest',
+});
+
+function recordSync(oldestWaiting?: Date) {
+  oldestWaitingGauge.set(oldestWaiting ? oldestWaiting.getTime() / 1000 : 0);
+  lastSyncGauge.set(Date.now() / 1000);
+}
 
 function retractionGaveUp(path: RetractionPath, imageKey: string, error: unknown) {
   const shortfall = error instanceof RetractionShortfallError;
@@ -417,6 +445,7 @@ type FactsRow = {
   userId: number;
   csamReview: boolean;
   keptRow: boolean;
+  ownerBanned: boolean;
   postId: number | null;
   postOwnerId: number | null;
   postUnpublished: boolean | null;
@@ -534,6 +563,83 @@ export async function recordShopTakedownArtwork(shopItemId: number): Promise<Sho
   return result;
 }
 
+const ownerBannedSql = Prisma.sql`EXISTS (
+  SELECT 1 FROM "User" ob WHERE ob.id = i."userId" AND ob."bannedAt" IS NOT NULL
+)`;
+const ownerExemptBlockSql = Prisma.sql`i."blockedFor" = ANY(${[
+  ...OWNER_MEDIA_EXEMPT_BLOCKS,
+]}::text[])`;
+
+/**
+ * Queues the images whose access follows the owner's ban (`desiredImageAccess`) for the sync. Call it
+ * after `bannedAt` is committed, for a ban and an unban alike.
+ */
+export async function queueOwnerBanAccess(userId: number) {
+  await dbWrite.$executeRaw`
+    SELECT queue_cdn_access_sync(i.id, 'Image', NULL) FROM "Image" i
+    WHERE i."userId" = ${userId} AND i.ingestion = 'Blocked'::"ImageIngestionStatus"
+      AND ${ownerExemptBlockSql}
+  `;
+}
+
+/**
+ * Counts the blocked images that ask for a deny and have neither an "ImageCdnAccess" row nor a queued
+ * sync. Changes nothing. A deny set on the image server directly has no row here, so it counts too.
+ */
+export async function countMissingAccessRows() {
+  const [, [row]] = await dbRead.$transaction([
+    dbRead.$executeRaw`SET LOCAL statement_timeout = '60s'`,
+    dbRead.$queryRaw<{ blocked: number; ownerBanned: number; owners: number }[]>`
+    SELECT
+      count(*) FILTER (WHERE NOT m.exempt)::int AS "blocked",
+      count(*) FILTER (WHERE m.exempt)::int AS "ownerBanned",
+      count(DISTINCT m."userId")::int AS "owners"
+    FROM (
+      SELECT i."userId", COALESCE(${ownerExemptBlockSql}, false) AS exempt
+      FROM "Image" i
+      WHERE i.ingestion = 'Blocked'::"ImageIngestionStatus"
+        AND (${ownerExemptBlockSql} IS NOT TRUE OR ${ownerBannedSql})
+        AND NOT EXISTS (SELECT 1 FROM "ImageCdnAccess" a WHERE a.url = i.url)
+        AND NOT EXISTS (
+          SELECT 1 FROM "JobQueue" q
+          WHERE q.type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
+            AND q."entityType" = ${EntityType.Image}::"EntityType" AND q."entityId" = i.id
+        )
+    ) m
+  `,
+  ]);
+  return row;
+}
+
+/**
+ * Of these owner-exempt blocks, the images flagged for review, listed on a report or whose owner is
+ * named on one, sent and covered or not. A failed lookup keeps them all: that only leaves a deny in place.
+ */
+async function denyKept(images: { id: number; userId: number; csamReview: boolean }[]) {
+  if (!images.length) return new Set<number>();
+  try {
+    const rows = await dbWrite.$queryRaw<{ id: number }[]>`
+      SELECT x.id
+      FROM unnest(${images.map((x) => x.id)}::int[], ${images.map((x) => x.userId)}::int[])
+        AS x(id, "userId")
+      WHERE ${Prisma.raw(ownerReportedText('x."userId"'))}
+        OR EXISTS (SELECT 1 FROM "CsamReportListedImage" li WHERE li."imageIdNum" = x.id)
+    `;
+    return new Set([
+      ...rows.map((r) => r.id),
+      ...images.filter((x) => x.csamReview).map((x) => x.id),
+    ]);
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'cdn-access-deny-kept-lookup',
+      message: 'report lookup failed; keeping every deny in place',
+      error: safeError(error),
+    });
+    return new Set(images.map((x) => x.id));
+  }
+}
+
 /** Every image row and takedown on these urls, with what `desiredUrlAccess` needs. Reads the primary. */
 async function loadFacts(urls: string[]) {
   const byUrl = new Map<string, UrlAccessFacts>();
@@ -544,6 +650,7 @@ async function loadFacts(urls: string[]) {
         i.id, i.url, i."userId", i.ingestion::text AS ingestion, i."blockedFor",
         i."needsReview" IS NOT DISTINCT FROM 'csam' AS "csamReview",
         ${scanKeepsRowSql('i')} AS "keptRow",
+        ${ownerBannedSql} AS "ownerBanned",
         q."createdAt" AS "blockedAt",
         ma."lastActedAt" AS "lastTakedownActivityAt",
         p.id AS "postId",
@@ -581,7 +688,7 @@ async function loadFacts(urls: string[]) {
       SELECT url, "userId" FROM "ImageCdnShopTakedown" WHERE url = ANY(${urls})
     `,
   ]);
-  const [holds, coverage, sqlHeld] = await Promise.all([
+  const [holds, coverage, sqlHeld, keepsDeny] = await Promise.all([
     ownerHolds([
       ...rows.map((r) => r.userId),
       ...[...deleteRows, ...shopRows].flatMap((r) => (r.userId === null ? [] : [r.userId])),
@@ -593,6 +700,7 @@ async function loadFacts(urls: string[]) {
       ),
     ]),
     heldUrls(urls),
+    denyKept(rows.filter((r) => r.ingestion === 'Blocked' && isOwnerExemptBlock(r.blockedFor))),
   ]);
   const { covered } = coverage;
   const entry = (url: string) => {
@@ -608,6 +716,8 @@ async function loadFacts(urls: string[]) {
       blockedAt: row.blockedAt,
       lastTakedownActivityAt: row.lastTakedownActivityAt,
       keptRow: row.keptRow,
+      ownerBanned: row.ownerBanned,
+      keepsDeny: keepsDeny.has(row.id),
       held:
         row.csamReview ||
         holds.held(row.userId) ||
@@ -801,9 +911,10 @@ function callFor(
 ) {
   if (!cdnImageKey(url)) return null;
   if (!facts || (!facts.images.length && !facts.deletes.length)) return null;
-  return plannedCall(desiredUrlAccess(facts), current?.state, {
+  const call = plannedCall(desiredUrlAccess(facts), current?.state, {
     takedown: facts.deletes.length > 0 || deferred,
   });
+  return call === 'allow' && facts.images.some((x) => x.keepsDeny) ? null : call;
 }
 
 async function applyCall(url: string, call: CdnCall, gate: RetractionGate, claim: UrlClaim) {
@@ -1483,6 +1594,8 @@ type QueueRow = {
   entityId: number;
   createdAt: Date;
   deferred: boolean;
+  /** Queued for an image that was deleted, not one that still exists. */
+  deletion: boolean;
   data: {
     url?: string;
     moderatorDelete?: boolean;
@@ -1519,6 +1632,36 @@ const IS_DEFERRED = Prisma.raw(
   `COALESCE(data ? 'deferred' AND data->'deferred' IS NOT DISTINCT FROM data->'seq', false)`
 );
 
+const IS_DELETION = Prisma.raw(`COALESCE(data->>'moderatorDelete' = 'true', false)`);
+
+/**
+ * Takes `take` of `rows`: images that still exist first, deletions in what is left. Deletions always
+ * keep about a fifth, so neither group can hold up the other. Each group keeps its order.
+ */
+function splitTurns<T>(rows: T[], take: number, isDeletion: (row: T) => boolean) {
+  const deletions = rows.filter(isDeletion);
+  const existing = rows.filter((row) => !isDeletion(row));
+  const deletionTake = Math.min(
+    deletions.length,
+    Math.max(Math.ceil((take - 1) / 5), take - existing.length)
+  );
+  return [...existing.slice(0, take - deletionTake), ...deletions.slice(0, deletionTake)];
+}
+
+/** One of each owner's items in turn, so one large account cannot fill every slot. */
+function ownerTurns<T>(items: T[], ownerOf: (item: T) => number | null) {
+  const seen = new Map<number | null, number>();
+  return items
+    .map((item) => {
+      const owner = ownerOf(item);
+      const turn = seen.get(owner) ?? 0;
+      seen.set(owner, turn + 1);
+      return { item, turn };
+    })
+    .sort((a, b) => a.turn - b.turn)
+    .map(({ item }) => item);
+}
+
 /** Text keeps the microseconds a JS Date drops, so a marker and a read compare exactly. */
 async function dbClock() {
   const [row] = await dbWrite.$queryRaw<{ at: string }[]>`SELECT clock_timestamp()::text AS at`;
@@ -1543,20 +1686,29 @@ const pacedWith = (paced: [url: string, at: string][]) => Prisma.sql`
  */
 export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
   // New rows first, so a deferred backlog cannot hold up a first deny; a share of the batch stays
-  // with deferred rows so their retractions still advance under a full batch of new rows.
+  // with deferred rows so their retractions still advance under a full batch of new rows. In each of
+  // the two, deletions take turns by owner and share the batch as `splitTurns` says.
   const candidates = await dbWrite.$queryRaw<QueueRow[]>`
-    SELECT "entityType", "entityId", "createdAt", data, deferred
+    SELECT "entityType", "entityId", "createdAt", data, deferred, deletion
     FROM (
-      SELECT "entityType"::text AS "entityType", "entityId", "createdAt", data,
-        ${IS_DEFERRED} AS deferred,
+      SELECT t.*,
         row_number() OVER (
-          PARTITION BY ${IS_DEFERRED} ORDER BY "createdAt", "entityType", "entityId"
+          PARTITION BY deferred, deletion ORDER BY turn, "createdAt", "entityType", "entityId"
         ) AS rn
-      FROM "JobQueue"
-      WHERE type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
+      FROM (
+        SELECT "entityType"::text AS "entityType", "entityId", "createdAt", data,
+          ${IS_DEFERRED} AS deferred,
+          ${IS_DELETION} AS deletion,
+          CASE WHEN ${IS_DELETION} THEN row_number() OVER (
+            PARTITION BY ${IS_DEFERRED}, ${IS_DELETION}, data->>'userId'
+            ORDER BY "createdAt", "entityType", "entityId"
+          ) ELSE 0 END AS turn
+        FROM "JobQueue"
+        WHERE type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
+      ) t
     ) q
     WHERE rn <= ${limit}
-    ORDER BY deferred, "createdAt", "entityType", "entityId"
+    ORDER BY deferred, deletion, rn
   `;
   const newRows = candidates.filter((q) => !q.deferred);
   const waiting = candidates.filter((q) => q.deferred);
@@ -1564,8 +1716,15 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
     waiting.length,
     Math.max(Math.ceil(limit / 5), limit - newRows.length)
   );
-  const queue = [...newRows.slice(0, limit - waitingTake), ...waiting.slice(0, waitingTake)];
-  if (!queue.length) return { queued: 0, calls: 0, failed: 0 };
+  const isDeletionRow = (q: QueueRow) => q.deletion;
+  const queue = [
+    ...splitTurns(newRows, limit - waitingTake, isDeletionRow),
+    ...splitTurns(waiting, waitingTake, isDeletionRow),
+  ];
+  if (!queue.length) {
+    recordSync();
+    return { queued: 0, calls: 0, failed: 0 };
+  }
 
   const imageIds = queue.filter((q) => q.entityType === 'Image').map((q) => q.entityId);
   const postIds = queue.filter((q) => q.entityType === 'Post').map((q) => q.entityId);
@@ -1663,13 +1822,33 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
     const f = facts.get(url);
     if (!f || desiredUrlAccess(f) !== 'retract') unpaceAt.set(url, readAt);
   }
-  // The cap goes to the oldest deferral first, then to new rows in queue order; the rest are denied.
+  // The cap is shared as the batch is (`splitTurns`), by the same queue rows: takedowns first, a Creator
+  // Shop one included, with about a fifth kept for deletions. In each group owners take turns, counted
+  // apart so an owner's deletions never hold back their takedown, with an owner's deferrals ahead of
+  // their new rows. The others are denied.
   const wantsRetract = planned.filter((url) => plannedCall.get(url) === 'retract');
+  const takedownUrls = new Set(queue.flatMap((q, i) => (q.deletion ? [] : urlsByRow[i])));
+  const isDeletedUrl = (url: string) => !takedownUrls.has(url);
+  const ownerOfUrl = (url: string) => {
+    const f = facts.get(url);
+    return f?.images[0]?.ownerId ?? f?.deletes[0]?.ownerId ?? null;
+  };
+  const deferredFirst = [
+    ...wantsRetract.filter((url) => deferredUrls.has(url)),
+    ...wantsRetract.filter((url) => !deferredUrls.has(url)),
+  ];
   const mayRetract = new Set(
-    [
-      ...wantsRetract.filter((url) => deferredUrls.has(url)),
-      ...wantsRetract.filter((url) => !deferredUrls.has(url)),
-    ].slice(0, maxRetracts)
+    splitTurns(
+      [
+        ...ownerTurns(
+          deferredFirst.filter((url) => !isDeletedUrl(url)),
+          ownerOfUrl
+        ),
+        ...ownerTurns(deferredFirst.filter(isDeletedUrl), ownerOfUrl),
+      ],
+      maxRetracts,
+      isDeletedUrl
+    )
   );
   let denyFailed = 0;
   let liftFailed = 0;
@@ -1893,6 +2072,9 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
       denyFailed,
       liftFailed,
     });
+
+  // Deletions are left out: they wait on purpose. The batch holds the oldest of the other rows.
+  recordSync(earliest(queue.filter((q) => !q.deletion && !removed.has(q)).map(waitedSince)));
 
   // Counted once `applyCall` returns: the image server accepted the retraction.
   const retracts = retractSent.size;

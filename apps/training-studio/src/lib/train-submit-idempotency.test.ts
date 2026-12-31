@@ -117,14 +117,3 @@ describe('training submit after a lost response', () => {
     expect(workflows).toHaveLength(2);
   });
 });
-
-describe('the experimental cohort', () => {
-  it('sends a cohort run as experimental, and nobody else', async () => {
-    await submitTrainingBatch(client, [run()], { checkText, experimental: true });
-    await submitTrainingBatch(client, [run()], { checkText });
-    const sent = submitWorkflow.mock.calls.map(
-      ([{ body }]) => (body as { experimental?: boolean }).experimental
-    );
-    expect(sent).toEqual([true, undefined]);
-  });
-});

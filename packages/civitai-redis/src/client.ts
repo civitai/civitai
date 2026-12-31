@@ -3551,6 +3551,7 @@ const REDIS_KEYS_UNPREFIXED = {
     PAID_ACCESS_CAP_TIER: 'packed:caches:paid-access-cap-tier',
     // `<prefix>:<clientId>:<resource>`
     HUB_SERVICE_TOKEN: 'packed:caches:hub-service-token',
+    SIGNALS_SIGNED_URL: 'packed:caches:signals-signed-url',
     FEATURE_PAGES_VIEWER_HANDLE: 'packed:caches:feature-pages-viewer-handle',
     // `<prefix>:count:<subject>` and `<prefix>:list:<subject>:<limit>:<after>` (verified connector
     // answers), and `<prefix>:topic:<subject>` (whether civitai holds a topic for the subject).
@@ -3575,6 +3576,8 @@ const REDIS_KEYS_UNPREFIXED = {
     PROFILE_FOLDER_SUMMARIES: 'packed:caches:profile-folder-level-summaries',
     IMAGES_FOR_MODEL_VERSION: 'packed:caches:images-for-model-version-2',
     VERSION_SHOWCASE: 'packed:caches:version-showcase',
+    // `<prefix>:<versionId>:<site>:<sorted image ids>`: which of those a showcase may fill in.
+    VERSION_SHOWCASE_FILL: 'packed:caches:version-showcase-fill',
     EDGE_CACHED: 'packed:caches:edge-cache',
     TAGGED_CACHE: 'packed:caches:tagged-cache',
     DATA_FOR_MODEL: 'packed:caches:data-for-model-2',
@@ -3622,6 +3625,10 @@ const REDIS_KEYS_UNPREFIXED = {
     IMAGE_TAGS: 'packed:caches:image-tags',
     TENSOR_METADATA: 'packed:caches:tensor-metadata',
     TENSOR_METADATA_SUMMARY: 'packed:caches:tensor-metadata-summary',
+    // Per user: 'none' (listed no quants) or 'some' (started one, so never answer from here).
+    USER_QUANTS: 'caches:user-quants',
+    // Per user: their quant list just failed to load, so don't ask Quant Studio again yet.
+    USER_QUANTS_DOWN: 'caches:user-quants-down',
     IMAGE_RESOURCES: 'packed:caches:image-resources',
     USER_DOWNLOADS: 'packed:caches:user-downloads:v2',
     // Legacy annual-sub-payment and reward rows, per user and query window.

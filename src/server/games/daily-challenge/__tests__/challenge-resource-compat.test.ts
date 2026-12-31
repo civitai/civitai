@@ -4,7 +4,7 @@ import {
   isFeaturedResourceCompatible,
   type EntryResourceRow,
 } from '~/server/games/daily-challenge/challenge-resource-compat';
-import { allBaseModels, getAddonLevel, isSupported } from '@civitai/shared/basemodel2';
+import { allBaseModels, getAddonLevel, isSupported } from '@civitai/shared/basemodel';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 
 // A Daily Challenge entry qualifies only if the featured resource can run on the entry's checkpoint.

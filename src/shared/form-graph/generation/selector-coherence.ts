@@ -1,5 +1,5 @@
 import type { RuleMap } from 'form-graph';
-import { getBaseModelMediaType, resolveBaseModel } from '@civitai/shared/basemodel2';
+import { getBaseModelMediaType, resolveBaseModel } from '@civitai/shared/basemodel';
 import {
   isStandaloneWorkflow,
   isWorkflowAvailableFor,

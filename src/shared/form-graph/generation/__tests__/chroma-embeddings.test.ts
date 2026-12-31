@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isSupported } from '@civitai/shared/basemodel2';
+import { isSupported } from '@civitai/shared/basemodel';
 import { ModelType } from '~/shared/utils/prisma/enums';
 import { generationHub } from '../hub.graph';
 import { normalizeSelection } from '../base-model';

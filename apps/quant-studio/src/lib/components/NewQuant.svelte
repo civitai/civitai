@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { Ban, PackageX, SearchX } from '@lucide/svelte';
+  import { Ban, Boxes, PackageX, SearchX } from '@lucide/svelte';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { Input } from '@civitai/ui/components/ui/input/index.js';
   import { getHost, modelPageUrl } from '$lib/host';
@@ -28,9 +28,16 @@
   let pasted = $state('');
   let pasteError = $state<string | null>(null);
 
-  const sourcePromise = $derived(
-    modelVersionId ? host.backend.source(modelVersionId) : null
-  );
+  const sourcePromise = $derived(modelVersionId ? loadSource(modelVersionId) : null);
+
+  async function loadSource(id: number) {
+    const answer = await host.backend.source(id);
+    if (answer.ok && !answer.formats.includes(format)) {
+      const first = FORMATS.find((f) => answer.formats.includes(f.format));
+      if (first) format = first.format;
+    }
+    return answer;
+  }
 
   function pick(event: SubmitEvent) {
     event.preventDefault();
@@ -83,6 +90,11 @@
       title: "You can't download this model",
       message: 'Only people who can download a model can make a quant of it.',
     },
+    'no-format': {
+      icon: Boxes,
+      title: "This kind of model can't be converted yet",
+      message: 'No format is known to open in ComfyUI and Forge Neo for it yet.',
+    },
   } as const;
 </script>
 
@@ -129,7 +141,7 @@
               {source.modelName} <span class="text-dark-2">· {source.versionName}</span>
             </p>
             <p class="text-sm text-dark-2">
-              {source.precision} · safetensors · {formatSize(source.sizeKB)}
+              safetensors · {formatSize(source.sizeKB)}
               {#if source.baseModel}· {source.baseModel}{/if}
             </p>
           </div>
@@ -155,7 +167,7 @@
           <fieldset>
             <legend class="mb-2 text-sm font-semibold uppercase tracking-wide text-dark-2">Format</legend>
             <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {#each FORMATS as f (f.format)}
+            {#each FORMATS.filter((f) => answer.formats.includes(f.format)) as f (f.format)}
               <label
                 class="cursor-pointer rounded-lg border p-3 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-blue-400 {format ===
                 f.format

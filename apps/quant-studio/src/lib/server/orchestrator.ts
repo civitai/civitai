@@ -8,6 +8,7 @@ import {
   type BuzzClientAccount,
   type ModelQuantizationFormat,
 } from '@civitai/orchestration-client';
+import { signedSignalUrl } from '@civitai/auth/service-token';
 import { env } from '$env/dynamic/private';
 import {
   QUANT_TAG,
@@ -33,6 +34,14 @@ function client(token: string) {
     env: env.ORCHESTRATOR_MODE === 'dev' ? 'dev' : 'prod',
     auth: token,
   });
+}
+
+async function signedCallbacks(userId: number) {
+  const callbacks = signalCallbacks(env.SIGNALS_ENDPOINT, userId);
+  return (
+    callbacks &&
+    Promise.all(callbacks.map(async (c) => ({ ...c, url: await signedSignalUrl(env, c.url) })))
+  );
 }
 
 /** The orchestrator's refusal as one user-facing line. */
@@ -86,7 +95,7 @@ export async function submitQuant(
     body: {
       ...quantWorkflowBody(source, format),
       currencies: CURRENCIES,
-      callbacks: signalCallbacks(env.SIGNALS_ENDPOINT, userId),
+      callbacks: await signedCallbacks(userId),
     },
   });
   const row = data && workflowToQuant(data);

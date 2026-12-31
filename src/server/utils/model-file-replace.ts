@@ -3,7 +3,7 @@ import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { isDatasetEditable } from '~/shared/constants/training.constants';
 import type { TrainingStatus } from '~/shared/utils/prisma/enums';
 import { ModelStatus, ModelUploadType, ScanResultCode } from '~/shared/utils/prisma/enums';
-import { LOADABLE_FILE_TYPES } from '~/server/utils/loadable-weight-file';
+import { isWeightFileType } from '~/server/utils/loadable-weight-file';
 import { getModelFileFormat, unscannedFile } from '~/utils/file-helpers';
 import { getFileExtension } from '~/utils/string-helpers';
 
@@ -124,9 +124,7 @@ function resetsScan(file: ScanResetFile, change: FileChange) {
   if (NOT_CLEAN.includes(file.pickleScanResult) || NOT_CLEAN.includes(file.virusScanResult))
     return false;
   const becameLoadable =
-    !!nextType &&
-    LOADABLE_FILE_TYPES.includes(nextType) &&
-    !LOADABLE_FILE_TYPES.includes(file.type);
+    !!nextType && isWeightFileType({ type: nextType }) && !isWeightFileType(file);
   const renamed = !!change.name && extension(change.name) !== extension(file.name);
   const nextFormat =
     change.format === undefined ? undefined : change.format ?? nameFormat(change.name ?? file.name);

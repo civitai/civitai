@@ -14,20 +14,14 @@ import type { OrchestratorCredential } from '~/server/services/orchestrator/clie
 import { orchestratorClientFor } from '~/server/services/orchestrator/client';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import {
-  getGenerationFileChoices,
   modelVersionAirSelect,
-  modelVersionToAir,
+  modelVersionAirVariants,
   type ModelVersionAirInput,
 } from '~/server/utils/resource-air';
 import { modelFileScanAir, type ModelFileScanAirInput } from '~/shared/utils/model-file-scan-air';
 import { Prisma } from '@prisma/client';
-import {
-  gatingTargets,
-  isTargetedBy,
-  targetBaseModels,
-  type GateRule,
-} from '~/shared/generation/gates';
-import { allBaseModels } from '@civitai/shared/basemodel2';
+import { gatingTargets, isTargetedBy, type GateRule } from '~/shared/generation/gates';
+import { allBaseModels } from '@civitai/shared/basemodel';
 import type { LastKnownRead } from '~/server/services/generation/last-known-good';
 
 export async function getModelClient({
@@ -95,20 +89,7 @@ async function versionAirs(versionIds: number[]) {
     select: modelVersionAirSelect,
   })) as ModelVersionAirInput[];
 
-  // The orchestrator caches per AIR string, and a Checkpoint whose generation file is a diffusion
-  // model or UNet is reachable under both its file-kind AIR and the plain `checkpoint` one. Each file
-  // a user may pick instead of the default is cached under its own pinned AIR.
-  return [
-    ...new Set(
-      versions.flatMap((version) => [
-        modelVersionToAir(version),
-        modelVersionToAir({ ...version, files: undefined }),
-        ...getGenerationFileChoices(version.files ?? [], version.model.type).map((file) =>
-          modelVersionToAir(version, file.id)
-        ),
-      ])
-    ),
-  ];
+  return [...new Set(versions.flatMap(modelVersionAirVariants))];
 }
 
 /**
@@ -149,7 +130,7 @@ export async function gateChangeVersionIds(rules: (GateRule | undefined)[]): Pro
   const targets = { baseModels: new Set<string>(), versionIds: new Set<number>() };
   for (const rule of rules) {
     if (!rule) continue;
-    targetBaseModels(rule).forEach((b) => targets.baseModels.add(b));
+    rule.baseModels.forEach((b) => targets.baseModels.add(b));
     rule.modelVersionIds.forEach((id) => targets.versionIds.add(id));
   }
   if (!targets.baseModels.size && !targets.versionIds.size) return [];
@@ -251,9 +232,10 @@ async function clearOrchestratorForGateChange(rules: (GateRule | undefined)[]) {
 }
 
 /**
- * The versions' AIRs as derived now. Read them before a write that deletes a version or changes its
- * AIR kind, and pass them to `bustOrchestratorAirs` after the commit: a bust after the write derives
- * only the new AIRs, and one before it can be refilled while the write runs. Never throws.
+ * The versions' AIRs as derived now. Read them before a write that changes what an AIR derives from
+ * (a deleted version or file, a new base model, model id or model type) and pass them to `bustOrchestratorAirs`
+ * after the commit: a bust after the write derives only the new AIRs, and one before it can be
+ * refilled while the write runs. Never throws.
  */
 export async function getOrchestratorVersionAirs(versionIds: number[]): Promise<string[]> {
   if (!env.ORCHESTRATOR_ENDPOINT || !isSystemOrchestratorConfigured()) return [];
@@ -282,7 +264,10 @@ export async function bustOrchestratorAirs(airs: string[]) {
   }
 }
 
-/** Evicts the file-pinned AIR a scan resolves; the version busts above never reach it. Never throws. */
+/**
+ * Evicts the file-pinned AIR a scan resolves. The version busts reach it only for a weight file
+ * still on the version. Never throws.
+ */
 export async function bustOrchestratorScannedFileCache(file: ModelFileScanAirInput) {
   if (!env.ORCHESTRATOR_ENDPOINT || !isSystemOrchestratorConfigured()) return;
 

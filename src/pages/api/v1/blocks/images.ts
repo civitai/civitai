@@ -29,7 +29,7 @@ import { constants, IMAGE_IDS_BATCH_MAX } from '~/server/common/constants';
 import { ImageSort } from '~/server/common/enums';
 import { Flags } from '~/shared/utils/flags';
 import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
-import { baseModelKeys } from '@civitai/shared/basemodel2';
+import { baseModelKeys } from '@civitai/shared/basemodel';
 import { usernameSchema } from '~/shared/zod/username.schema';
 import {
   booleanString,

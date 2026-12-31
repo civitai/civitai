@@ -127,7 +127,7 @@ export function GenerateButton({
       ) : (
         <Group gap={8} wrap="nowrap">
           <IconBrush size={20} />
-          <Text inherit inline fw={600} className="hide-mobile">
+          <Text inherit inline fw={600}>
             Create
           </Text>
         </Group>

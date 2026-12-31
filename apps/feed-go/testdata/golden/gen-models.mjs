@@ -60,7 +60,7 @@ const { isGenerationEligible } = await repo(
 const { toPublicApiVersionFlags } = await repo(
   'packages/civitai-shared/src/model-version-flags.constants.ts'
 );
-const { isMatureRestricted } = await repo('packages/civitai-shared/src/basemodel2/index.ts');
+const { isMatureRestricted } = await repo('packages/civitai-shared/src/basemodel/index.ts');
 const levels = await repo('src/shared/constants/browsingLevel.constants.ts');
 const { resolveBrowsingSettingsAddons } = await repo(
   'src/shared/constants/browsing-settings-addons.ts'

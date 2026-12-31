@@ -1,7 +1,7 @@
 import { readFileSync } from 'fs';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
-import { BM, catalogue, getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { BM, catalogue, getSurfaceKeyFor } from '@civitai/shared/basemodel';
 
 const SQL = readFileSync(
   path.join(

@@ -1,4 +1,4 @@
-import { getBaseModelMediaType } from '@civitai/shared/basemodel2';
+import { getBaseModelMediaType } from '@civitai/shared/basemodel';
 import type { CapMediaType } from './licensing-fee';
 
 /**

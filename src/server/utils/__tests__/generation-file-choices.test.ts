@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { Air } from '@civitai/orchestration-client';
+import { installAirCodec } from '~/__tests__/mocks/air-codec';
 import {
   getGenerationFileChoices,
   modelVersionToAir,
@@ -12,19 +12,8 @@ import { ScanResultCode } from '~/shared/utils/prisma/enums';
  * (docs/features/paid-model-loading.md, "The user's pick").
  */
 
-/** The global `@civitai/orchestration-client` stub returns `''` from `Air.stringify`; the AIR is the assertion. */
 beforeEach(() => {
-  (Air as unknown as Record<string, unknown>).stringify = ({
-    ecosystem,
-    type,
-    source,
-    id,
-    version,
-    modelFileId,
-  }: Record<string, string>) =>
-    `urn:air:${ecosystem}:${type}:${source}:${id}@${version}${
-      modelFileId ? `+${modelFileId}` : ''
-    }`;
+  installAirCodec();
 });
 
 const weights = (id: number, fp: string, overrides: Record<string, unknown> = {}) => ({

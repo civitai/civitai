@@ -1,7 +1,8 @@
-import { Button, Modal, Progress, Text } from '@mantine/core';
+import { Alert, Button, Modal, Progress, Text } from '@mantine/core';
 import { IconCheck } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
+import { folderAddBatches } from '~/components/Profile/Folders/folder-rows';
 import { useCatchNavigation } from '~/store/catch-navigation.store';
 import { formatDate } from '~/utils/date-helpers';
 import dayjs from 'dayjs';
@@ -31,6 +32,7 @@ type Phase = 'running' | 'failed' | 'busy' | 'done';
 export function BatchProgressModal({
   posts,
   payload,
+  folder,
   viewScheduledHref,
   calendarHref,
   onCreated,
@@ -41,6 +43,8 @@ export function BatchProgressModal({
 }: {
   posts: PlannedPost[];
   payload: BatchSubmissionPayload;
+  /** The profile folder each created post is added to, as its chunk lands. */
+  folder: { id: number; name: string } | null;
   viewScheduledHref: string;
   /** The planner, when a host for it exists; the first scheduled day is appended as the anchor. */
   calendarHref: string | null;
@@ -70,6 +74,40 @@ export function BatchProgressModal({
   };
   const startedRef = useRef(false);
   const total = posts.length;
+
+  const utils = trpc.useUtils();
+  const addToFolder = trpc.collection.bulkSaveItems.useMutation();
+  // Posts that were created but did not make it into the folder. Adding skips what is already
+  // there, so a retry sends them all again.
+  const [folderMissed, setFolderMissed] = useState<number[]>([]);
+  const [folderError, setFolderError] = useState<string | null>(null);
+  const [folderRetrying, setFolderRetrying] = useState(false);
+  const fileInFolder = async (postIds: number[]) => {
+    if (!folder || !postIds.length) return true;
+    try {
+      for (const batch of folderAddBatches(
+        folder.id,
+        postIds.map((id) => ({ type: 'Post' as const, id }))
+      ))
+        await addToFolder.mutateAsync(batch);
+      return true;
+    } catch (error) {
+      setFolderMissed((current) => [...new Set([...current, ...postIds])]);
+      setFolderError(error instanceof Error ? error.message : String(error));
+      return false;
+    }
+  };
+  // The warning stays up until the add succeeds; a refused retry leaves it as it was.
+  const retryFolder = async () => {
+    const missed = folderMissed;
+    setFolderRetrying(true);
+    if (await fileInFolder(missed)) {
+      setFolderMissed((current) => current.filter((id) => !missed.includes(id)));
+      setFolderError(null);
+    }
+    setFolderRetrying(false);
+    void utils.profileFolders.invalidate();
+  };
 
   useCatchNavigation({
     name: 'batch-submission',
@@ -104,6 +142,7 @@ export function BatchProgressModal({
           })),
         });
         createdRef.current.push(...result.created);
+        await fileInFolder(result.created.map((entry) => entry.postId));
         const earlier = result.created.flatMap((entry, index) =>
           entry.alreadyCreated
             ? [{ key: chunk[index].key, title: chunk[index].title, publishedAt: entry.publishedAt }]
@@ -130,10 +169,12 @@ export function BatchProgressModal({
       }
     }
     setPhase('done');
+    if (folder) void utils.profileFolders.invalidate();
     onDone();
   };
 
   const fail = (failedPosts: PlannedPost[], reason: string) => {
+    if (folder && createdRef.current.length) void utils.profileFolders.invalidate();
     if (!createdRef.current.length) {
       onHardFailure(describeServerError(reason));
       return;
@@ -176,6 +217,36 @@ export function BatchProgressModal({
         ))}
       </div>
     </div>
+  );
+
+  const folderNote = folder && created.length > 0 && (
+    <>
+      {folderMissed.length > 0 ? (
+        <Alert color="yellow" variant="light" p="xs" data-testid="batch-folder-missed">
+          <div className="flex flex-col gap-2">
+            <Text size="sm">
+              {folderMissed.length} {folderMissed.length === 1 ? 'post was' : 'posts were'}{' '}
+              scheduled but not added to {folder.name}.{folderError ? ` ${folderError}` : ''}
+            </Text>
+            <Button
+              size="compact-sm"
+              variant="light"
+              className="self-start"
+              loading={folderRetrying}
+              onClick={() => void retryFolder()}
+            >
+              Add to folder again
+            </Button>
+          </div>
+        </Alert>
+      ) : (
+        phase !== 'running' && (
+          <Text size="xs" c="dimmed" data-testid="batch-folder-added">
+            Added to your folder {folder.name}.
+          </Text>
+        )
+      )}
+    </>
   );
 
   return (
@@ -226,6 +297,7 @@ export function BatchProgressModal({
             </Text>
           </div>
           {recognisedNote}
+          {folderNote}
           {calendarHref && first && (
             <Button
               component={Link}
@@ -253,6 +325,7 @@ export function BatchProgressModal({
             try again: any post it already made comes back as it is, not twice.
           </Text>
           {recognisedNote}
+          {folderNote}
           <Button onClick={() => void run(failed)}>Try again</Button>
           <Button variant="default" onClick={onKeepEditing}>
             Keep editing
@@ -267,6 +340,7 @@ export function BatchProgressModal({
             </Text>
           )}
           {recognisedNote}
+          {folderNote}
           <div className="max-h-[240px] overflow-auto rounded border border-gray-2 dark:border-dark-5">
             {failed.map((post) => (
               <div

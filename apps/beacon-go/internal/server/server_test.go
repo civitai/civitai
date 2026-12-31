@@ -399,8 +399,8 @@ beacon_go_tracker_queue_depth 7
 	if got := testutil.ToFloat64(TrackerQueueDepth(func() int { return depth })); got != 2 {
 		t.Fatalf("queue depth %v, want 2", got)
 	}
-	if n := testutil.CollectAndCount(m.TrackerSendSeconds); n != 6 {
-		t.Fatalf("%d send-duration series, want one per table (pageViews, views, search, actions, impressions, feedEvents)", n)
+	if n := testutil.CollectAndCount(m.TrackerSendSeconds); n != 7 {
+		t.Fatalf("%d send-duration series, want one per table (pageViews, views, modelViewSources, search, actions, impressions, feedEvents)", n)
 	}
 	counts := map[string]uint64{}
 	mfs, err := reg.Gather()
@@ -415,10 +415,10 @@ beacon_go_tracker_queue_depth 7
 			counts[s.GetLabel()[0].GetValue()] = s.GetHistogram().GetSampleCount()
 		}
 	}
-	if len(counts) != 6 || counts[beacon.TableViews] != 1 || counts[beacon.TablePageViews] != 0 ||
+	if len(counts) != 7 || counts[beacon.TableModelViewSources] != 0 || counts[beacon.TableViews] != 1 || counts[beacon.TablePageViews] != 0 ||
 		counts[beacon.TableSearch] != 0 || counts[beacon.TableActions] != 0 || counts[beacon.TableImpressions] != 0 ||
 		counts[beacon.TableFeedEvents] != 0 {
-		t.Fatalf("send-duration sample counts %v, want views 1 and pageViews, search, actions, impressions, feedEvents 0", counts)
+		t.Fatalf("send-duration sample counts %v, want views 1 and pageViews, modelViewSources, search, actions, impressions, feedEvents 0", counts)
 	}
 }
 
@@ -907,8 +907,8 @@ func TestTrackBatchRowsSeeded(t *testing.T) {
 			}
 		}
 	}
-	if n := testutil.CollectAndCount(m.TrackerWrites); n != 6*4 {
-		t.Fatalf("%d tracker writes series, want 6 tables × 4 results", n)
+	if n := testutil.CollectAndCount(m.TrackerWrites); n != 7*4 {
+		t.Fatalf("%d tracker writes series, want 7 tables × 4 results", n)
 	}
 	if n := testutil.CollectAndCount(m.TrackBatchInsertRows); n != 2*4 {
 		t.Fatalf("%d insert rows series, want 2 tables × 4 results", n)

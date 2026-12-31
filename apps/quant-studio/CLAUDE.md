@@ -4,8 +4,9 @@
 every SvelteKit app here.
 
 Quant Studio makes a quantized copy of a model (int8, fp8, nvfp4, int4 and more) with the orchestrator's
-`modelQuantization` step, for running the model locally. It runs standalone on its own subdomain and
-inside civitai.com as the `<civitai-quant-studio>` web component.
+`modelQuantization` step, for running the model locally. The product is the "Make a quantized copy" window on
+civitai.com's model page (`src/components/QuantStudio/`), which calls this app's `/api` routes. This app's own
+pages are closed: the server hook sends them to civitai.com.
 
 ## How it works
 
@@ -15,10 +16,13 @@ inside civitai.com as the `<civitai-quant-studio>` web component.
 - **The source is re-read on every call** from the main app's public `GET /api/v1/model-versions/<id>`,
   as the user. The browser sends only a version id and a format. Only a checkpoint whose primary file
   is a full-precision (fp32, fp16, bf16) safetensors file can be quantized; a version with no primary
-  file is refused. A 401/403 from the version read is an error, not "not found".
+  file is refused. Precision is the weights' own, from `GET /api/v1/model-files/<id>/tensor-metadata`, as the
+  model page's button reads it, not the editable `metadata.fp`. A 401/403 from the version read is an error, not "not found".
 - **Quantize check.** Before showing the flow and before a submit, the server asks the main app's
   `/api/v1/permissions/check` with `permission=Quantize`; a main app that doesn't answer `Quantize`
   yet is asked for `Download`. This is for a readable refusal.
+- **Formats per model family** come from `@civitai/shared/quant-formats`, which the main app's window reads
+  too. A price or an order for any other format answers 403.
 - **Price** is one orchestrator `whatif` for the selected format. Nothing is precomputed. Workflows
   pay in Yellow or Blue Buzz.
 - **Submit errors.** `POST /api/quants` answers 422 only when the orchestrator itself refused with a
@@ -39,7 +43,8 @@ inside civitai.com as the `<civitai-quant-studio>` web component.
   `quantStudioShare` flag is on. Quants are private to their owner: civitai.com
   lists only the viewer's own, so a shared quant is not shown anywhere.
 - **Flags** (`civitai-app` Flipt environment): `quantStudio` gates the app (absent: moderators only);
-  `quantStudioShare` shows Share (absent: off for everyone).
+  `quantStudioShare` shows Share (absent: off for everyone). `quantStudioExclusions` stops new quants of the
+  base models in the main app's `QUANT_EXCLUDED_BASE_MODELS` (absent: off); quants already made stay.
 
 ## The host seam and the web component
 
@@ -56,7 +61,7 @@ in `vite.element.config.ts`. Keep each in step with its original.
 
 ## Running it
 
-`pnpm dev:quant-studio` → http://localhost:5177 with the dev login (a stub moderator that skips the
+`pnpm dev:quant-studio` serves the `/api` routes on http://localhost:5177 with the dev login (a stub moderator that skips the
 Quantize check, token minting and the Share flag; set
 `ORCHESTRATOR_MODE=dev` and `ORCHESTRATOR_ACCESS_TOKEN` to your own API key so the orchestrator and
 main-app calls work). `QUANT_STUDIO_DEV_LOGIN=0` signs in through a local auth hub instead.

@@ -76,6 +76,19 @@ describe('articles search index', () => {
     expect(record?.metadata).toEqual({ theme: 'x' });
   });
 
+  it('does not reveal that a moderator set the category', async () => {
+    const [record] = await recordsOf({
+      articles: [
+        {
+          ...article({ coverImage: image(10, 1), bannerImage: null }),
+          lockedProperties: ['userNsfwLevel', 'systemCategoryId'],
+        } as Input['articles'][number],
+      ],
+      cosmetics: {},
+    });
+    expect(record?.lockedProperties).toEqual(['userNsfwLevel']);
+  });
+
   it('indexes a banner-only article with its banner as the card image', async () => {
     const [record] = await recordsOf({
       articles: [article({ coverImage: null, bannerImage: image(11, 1) })],

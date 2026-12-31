@@ -150,9 +150,10 @@ type UserModActivity = {
     | 'memorialPropose'
     | 'memorialConfirm'
     | 'memorialReverse'
-    // Written from /api/admin/reaction-abuse so the moderator app can show that an account was
-    // dropped from reaction metrics/ranking, and by whom. Named for WHAT happened, not who did it —
-    // `userId` carries the actor (the -1 sentinel for the scheduled poller, a real moderator id when
+    // Written by `metric-exclusion.service.ts` (from /api/admin/reaction-abuse and the signup burst
+    // rule) so the moderator app can show that an account was dropped from reaction
+    // metrics/ranking, and by whom. Named for WHAT happened, not who did it — `userId` carries the
+    // actor (the -1 sentinel for the scheduled poller and the burst rule, a real moderator id when
     // the caller asserts one), and the reversal is a human action often enough that folding "auto"
     // into the name would record it as a cron's. The WHY is not here — ModActivity has no free-text
     // column — it stays in ClickHouse `metricExcludedUsers.reason`, keyed by the same userId.

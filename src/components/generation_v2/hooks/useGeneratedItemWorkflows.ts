@@ -7,7 +7,7 @@
  */
 
 import { useMemo } from 'react';
-import { getSurfaceBaseModels, getSurfaces } from '@civitai/shared/basemodel2';
+import { getSurfaceBaseModels, getSurfaces } from '@civitai/shared/basemodel';
 import { baseModelForSurface } from '~/store/surface-base-model.store';
 import {
   getOutputTypeForWorkflow,

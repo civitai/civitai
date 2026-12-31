@@ -457,59 +457,6 @@ describe('applyGenerationData: MOSS Image sampling mode LoRA remix', () => {
     expect(meta.samplingMode).toMatchObject({ active: { id: 3418353 }, withoutSamplingMode: [] });
     expect(state(store)).toMatchObject({ steps: 8, cfgScale: 1 });
   });
-
-  // The previous release marks a turbo LoRA `turbo: true` only: its server mid-deploy, or a
-  // resource it saved in the browser.
-  it('a turbo LoRA from the previous release is read as the turbo sampling mode', () => {
-    const store = makeStore();
-    applyGenerationData(store, {
-      runType: 'remix',
-      params: { workflow: 'txt2img', ecosystem: 'MossImage', prompt: 'p' },
-      resources: [
-        res({ id: 3409867, model: { id: 2960000, type: 'Checkpoint' }, baseModel: 'MOSS Image' }),
-        res({
-          id: 3418353,
-          model: { id: 2994272, type: 'LORA' },
-          baseModel: 'MOSS Image',
-          turbo: true,
-        }),
-      ],
-    } satisfies Payload);
-    const meta = store.getField('resources')?.meta as {
-      samplingMode: { active?: { id: number }; activeMode?: string };
-    };
-    expect(meta.samplingMode).toMatchObject({ active: { id: 3418353 }, activeMode: 'turbo' });
-  });
-
-  it('a turbo LoRA in form state the previous release saved is read as the turbo sampling mode', () => {
-    let saved: Record<string, unknown> = {};
-    const first = generationHub.createStore({
-      ext: EXT,
-      storage: { load: () => undefined, save: (r) => void (saved = r) },
-    });
-    first.set({
-      workflow: 'txt2img',
-      baseModel: 'MOSS Image',
-      model: { id: 3409867, baseModel: 'MOSS Image', model: { id: 2960000, type: 'Checkpoint' } },
-      prompt: 'p',
-      resources: [
-        {
-          id: 3418353,
-          baseModel: 'MOSS Image',
-          model: { id: 2994272, type: 'LORA' },
-          samplingMode: 'turbo',
-        },
-      ],
-    });
-    const record = JSON.parse(
-      JSON.stringify(saved).replace('"samplingMode":"turbo"', '"turbo":true')
-    ) as Record<string, unknown>;
-    expect(JSON.stringify(record)).toContain('"turbo":true');
-    const meta = makeStore(record).getField('resources')?.meta as {
-      samplingMode: { active?: { id: number }; activeMode?: string };
-    };
-    expect(meta.samplingMode).toMatchObject({ active: { id: 3418353 }, activeMode: 'turbo' });
-  });
 });
 
 // `Heun` is no family's default, so a fall-back-to-default cannot satisfy this.

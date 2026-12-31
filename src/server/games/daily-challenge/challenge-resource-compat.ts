@@ -4,7 +4,7 @@ import {
   getBaseModelAir,
   getFitLevel,
   isCatchAllBaseModel,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 
 /**

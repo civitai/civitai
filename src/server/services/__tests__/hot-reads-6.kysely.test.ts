@@ -23,9 +23,9 @@ vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
   getDbWithoutLag,
   getKyselyWithoutLag,
 }));
-const { getArticles, getSponsoredModel, resolveCanGenerateForVersions } = vi.hoisted(() => ({
+const { getArticles, getSponsoredModels, resolveCanGenerateForVersions } = vi.hoisted(() => ({
   getArticles: vi.fn(),
-  getSponsoredModel: vi.fn(),
+  getSponsoredModels: vi.fn(),
   resolveCanGenerateForVersions: vi.fn(),
 }));
 vi.mock('~/server/services/article.service', async (importOriginal) => ({
@@ -34,7 +34,7 @@ vi.mock('~/server/services/article.service', async (importOriginal) => ({
 }));
 vi.mock('~/server/services/promotion.service', async (importOriginal) => ({
   ...(await importOriginal<typeof PromotionService>()),
-  getSponsoredModel,
+  getSponsoredModels,
 }));
 vi.mock('~/server/services/generation/generation.service', async (importOriginal) => ({
   ...(await importOriginal<typeof GenerationService>()),
@@ -64,7 +64,7 @@ beforeEach(() => {
   getDbWithoutLag.mockReset().mockResolvedValue(dbMock.dbRead);
   getKyselyWithoutLag.mockReset().mockResolvedValue(kyselyRead);
   getArticles.mockReset().mockResolvedValue({ items: [] });
-  getSponsoredModel.mockReset().mockResolvedValue(undefined);
+  getSponsoredModels.mockReset().mockResolvedValue([]);
   resolveCanGenerateForVersions.mockReset().mockResolvedValue({});
 });
 
