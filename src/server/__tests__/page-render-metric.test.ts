@@ -223,6 +223,7 @@ describe('anon_shell_reach_total beside page_render_total', () => {
           route: '/models/[id]/[[...slug]]',
           returning: 'false',
           automated: 'false',
+          agent: 'none',
           cookie_shell: 'false',
         },
       },

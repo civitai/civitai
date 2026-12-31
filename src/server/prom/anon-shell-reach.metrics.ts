@@ -12,7 +12,10 @@ import { requestPath } from '~/server/shell/shell-canonical';
 import type { ShellRoutePattern } from '~/server/shell/shell-mode';
 import { carriesShellSessionCookie, SHELL_ROUTES } from '~/server/shell/shell-mode';
 import { TRPC_POOL_COOKIE } from '~/server/trpc/trpc-pool-cookie';
-import { isAutomatedUserAgent } from '~/server/utils/bot-detection/automated-agent';
+import {
+  automatedAgentFamily,
+  isAutomatedUserAgent,
+} from '~/server/utils/bot-detection/automated-agent';
 import { parseVerifiedBotHeader, VERIFIED_BOT_HEADER } from '~/server/utils/bot-detection/header';
 import { isNextDataRequest } from '~/server/utils/next-data-request';
 import { NAV_BANNERS_DISMISSED_COOKIE } from '~/shared/constants/nav-banner.constants';
@@ -64,7 +67,7 @@ export const RETURNING_VISITOR_COOKIES: ReadonlySet<string> = new Set([
   ...Object.values(SHELL_ROUTES).map((route) => route.cookie),
 ]);
 
-type Labels = 'route' | 'returning' | 'automated' | 'cookie_shell';
+type Labels = 'route' | 'returning' | 'automated' | 'agent' | 'cookie_shell';
 
 function anonShellReachCounter(): Counter<Labels> {
   return registerInstrumentationMetric(
@@ -78,9 +81,11 @@ function anonShellReachCounter(): Counter<Labels> {
           'once per document. An upper bound on shell reach: the other per-request refusals in ' +
           'shellRefusal are not applied. returning ' +
           'is whether the request carries a first-party cookie only an earlier page load sets ' +
-          '(a lower bound); automated is the User-Agent test; cookie_shell is whether the ' +
+          '(a lower bound); automated is the User-Agent test; agent is the self-declared crawler ' +
+          'family when automated (a fixed list, else other; none when not automated); ' +
+          'cookie_shell is whether the ' +
           "route's shell cookie is present",
-        labelNames: ['route', 'returning', 'automated', 'cookie_shell'] as const,
+        labelNames: ['route', 'returning', 'automated', 'agent', 'cookie_shell'] as const,
         registers: [instrumentationRegistry],
       })
   );
@@ -112,6 +117,7 @@ export function anonShellReachLabels(
     route: pathname,
     returning: String(names.some((name) => RETURNING_VISITOR_COOKIES.has(name))),
     automated: String(isAutomatedUserAgent(req.headers['user-agent'])),
+    agent: automatedAgentFamily(req.headers['user-agent']),
     cookie_shell: String(cookies[route.cookie] !== undefined),
   };
 }

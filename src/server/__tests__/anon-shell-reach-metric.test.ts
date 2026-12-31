@@ -29,6 +29,7 @@ describe('anonShellReachLabels counts signed-out shell-route requests', () => {
       route: MODELS,
       returning: 'false',
       automated: 'false',
+      agent: 'none',
       cookie_shell: 'false',
     });
   });
@@ -38,6 +39,7 @@ describe('anonShellReachLabels counts signed-out shell-route requests', () => {
       route: IMAGES,
       returning: 'true',
       automated: 'false',
+      agent: 'none',
       cookie_shell: 'false',
     });
   });
@@ -45,7 +47,13 @@ describe('anonShellReachLabels counts signed-out shell-route requests', () => {
   it('a request carrying the consent cookie is returning=true', () => {
     expect(
       anonShellReachLabels(IMAGES, req('/images/123', { cookie: 'civitai-consent=accepted' }))
-    ).toEqual({ route: IMAGES, returning: 'true', automated: 'false', cookie_shell: 'false' });
+    ).toEqual({
+      route: IMAGES,
+      returning: 'true',
+      automated: 'false',
+      agent: 'none',
+      cookie_shell: 'false',
+    });
   });
 
   it('a cookie the app does not write leaves returning=false', () => {
@@ -53,6 +61,7 @@ describe('anonShellReachLabels counts signed-out shell-route requests', () => {
       route: IMAGES,
       returning: 'false',
       automated: 'false',
+      agent: 'none',
       cookie_shell: 'false',
     });
   });
@@ -60,7 +69,13 @@ describe('anonShellReachLabels counts signed-out shell-route requests', () => {
   it("cookie_shell=true when the route's shell cookie is present (and it reads as returning)", () => {
     expect(
       anonShellReachLabels(MODELS, req('/models/1/slug', { cookie: 'civ-shell-models=1' }))
-    ).toEqual({ route: MODELS, returning: 'true', automated: 'false', cookie_shell: 'true' });
+    ).toEqual({
+      route: MODELS,
+      returning: 'true',
+      automated: 'false',
+      agent: 'none',
+      cookie_shell: 'true',
+    });
   });
 
   it('an automated User-Agent is automated=true', () => {
@@ -68,6 +83,19 @@ describe('anonShellReachLabels counts signed-out shell-route requests', () => {
       route: IMAGES,
       returning: 'false',
       automated: 'true',
+      agent: 'googlebot',
+      cookie_shell: 'false',
+    });
+  });
+
+  it('an automated User-Agent outside the family list is agent=other', () => {
+    expect(
+      anonShellReachLabels(IMAGES, req('/images/123', { 'user-agent': 'some-crawler/1.0' }))
+    ).toEqual({
+      route: IMAGES,
+      returning: 'false',
+      automated: 'true',
+      agent: 'other',
       cookie_shell: 'false',
     });
   });
@@ -128,7 +156,13 @@ describe('recordAnonShellReach', () => {
     expect(await rows()).toEqual([
       {
         value: 1,
-        labels: { route: MODELS, returning: 'false', automated: 'false', cookie_shell: 'false' },
+        labels: {
+          route: MODELS,
+          returning: 'false',
+          automated: 'false',
+          agent: 'none',
+          cookie_shell: 'false',
+        },
       },
     ]);
   });
