@@ -21,7 +21,7 @@ import {
   useQuantQuotes,
   useIsSubmitHeld,
   useStartQuants,
-  WINDOW_FORMATS,
+  windowFormats,
 } from '~/components/QuantStudio/my-quants';
 import { hasUseLimits, quantLicense } from '~/components/QuantStudio/quant-license';
 import { QUANT_BUZZ_TYPES, quantFormatLabel } from '~/shared/constants/quant-studio.constants';
@@ -39,12 +39,16 @@ export default function QuantizeModal({
   const license = quantLicense(baseModel);
   const dialog = useDialogContext();
   const features = useFeatureFlags();
-  const quotes = useQuantQuotes(versionId);
+  const formats = windowFormats(baseModel);
+  const quotes = useQuantQuotes(
+    versionId,
+    formats.map((f) => f.format)
+  );
   const start = useStartQuants(versionId);
   const isSubmitHeld = useIsSubmitHeld();
-  const [picked, setPicked] = useState<string>(WINDOW_FORMATS[0].format);
+  const [picked, setPicked] = useState<string | undefined>(formats[0]?.format);
 
-  const priced = WINDOW_FORMATS.map((f, i) => ({ ...f, quote: quotes[i] }));
+  const priced = formats.map((f, i) => ({ ...f, quote: quotes[i] }));
   // A format whose quote failed, or whose last paid submit may still be landing, can't be bought.
   const chosen = priced.find(
     (f) => f.format === picked && !f.quote.isError && !isSubmitHeld(versionId, f.format)
@@ -80,6 +84,10 @@ export default function QuantizeModal({
         <Text size="sm" c="dimmed">
           A smaller copy of this version, made for you. Pick one format. This is general advice; the
           best fit depends on your GPU, VRAM and RAM.
+        </Text>
+        <Text size="sm" c="dimmed">
+          Opens in ComfyUI 0.31 or newer and Forge Neo 2.29 or newer. Regular Forge can&apos;t open
+          these files.
         </Text>
         {priced.map(({ format, advice, quote, ...rest }) => {
           const held = isSubmitHeld(versionId, format);

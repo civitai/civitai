@@ -111,7 +111,8 @@
     "./safe-fetch": "./src/safe-fetch.ts",
     "./ssrf-hostname": "./src/ssrf-hostname.ts",
     "./moderation-label": "./src/moderation-label.ts",
-    "./text-scan-thresholds": "./src/text-scan-thresholds.ts"
+    "./text-scan-thresholds": "./src/text-scan-thresholds.ts",
+    "./quant-formats": "./src/quant-formats.ts"
   },
   "scripts": {
     "test": "vitest run",

@@ -8,6 +8,7 @@ import { NextLink as Link } from '~/components/NextLink/NextLink';
 import type { MyQuant } from '~/components/QuantStudio/my-quants';
 import {
   downloadQuant,
+  isRefusal,
   quantExpiresAt,
   useMyQuants,
   useIsSubmitHeld,
@@ -95,6 +96,7 @@ function RetryButton({ quant, versionId }: { quant: MyQuant; versionId: number }
         for (const error of failed) showErrorNotification({ title: 'Quant not started', error });
       },
     });
+  if (quote?.error && isRefusal(quote.error)) return null;
   return (
     <BuzzTransactionButton
       size="compact-sm"

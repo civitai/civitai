@@ -1,3 +1,4 @@
+import { quantFormatsFor } from '@civitai/shared/quant-formats';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { create } from 'zustand';
@@ -27,8 +28,8 @@ export type MyQuant = {
   refunded: number | null;
 };
 
-/** The formats the window offers, in order. int8 is picked by default. */
-export const WINDOW_FORMATS = [
+/** Every format the window can offer, in order. The first one offered is picked by default. */
+const WINDOW_FORMATS = [
   {
     format: 'int8_convrot',
     badge: 'Most GPUs',
@@ -39,6 +40,11 @@ export const WINDOW_FORMATS = [
   { format: 'nvfp4', advice: 'For RTX 50 series. The smallest format these cards run quickly.' },
   { format: 'int4', advice: 'For low VRAM. Smallest file, with some quality loss.' },
 ] as const;
+
+export const windowFormats = (baseModel: string) => {
+  const offered = quantFormatsFor(baseModel);
+  return WINDOW_FORMATS.filter((f) => offered.includes(f.format));
+};
 
 /** Quant Studio lists a user's quants for this long (`RETENTION_DAYS` in its orchestrator.ts). */
 export const QUANT_KEEP_DAYS = 30;
@@ -107,10 +113,7 @@ export function useMyQuants() {
  * The orchestrator's live price per format (a whatif submit, nothing charged), fetched fresh on mount:
  * it is the amount the user confirms.
  */
-export function useQuantQuotes(
-  versionId: number,
-  formats: string[] = WINDOW_FORMATS.map((f) => f.format)
-) {
+export function useQuantQuotes(versionId: number, formats: string[]) {
   return useQueries({
     queries: formats.map((format) => ({
       queryKey: ['quant-studio', 'quote', versionId, format],

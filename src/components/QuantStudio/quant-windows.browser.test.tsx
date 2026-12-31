@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { Notifications, notifications } from '@mantine/notifications';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
@@ -38,10 +39,9 @@ const retry = () => page.getByRole('button', { name: 'Try loading prices again' 
 
 type Balance = { yellow: number; blue: number; green: number };
 
-function openQuantizeWindow({
-  site = 'red',
-  balance,
-}: { site?: 'green' | 'red'; balance?: Balance } = {}) {
+type Site = { site?: 'green' | 'red'; balance?: Balance };
+
+function renderOnSite(children: ReactNode, { site = 'red', balance }: Site = {}) {
   renderWithProviders(
     <ScriptedTrpcNetwork answer={(path) => (path === 'buzz.getBuzzAccount' ? balance : undefined)}>
       <AppProvider
@@ -64,16 +64,38 @@ function openQuantizeWindow({
         <SignalProvider>
           <Notifications />
           <DialogProvider />
+          {children}
         </SignalProvider>
       </AppProvider>
     </ScriptedTrpcNetwork>,
     { user: { id: 1 }, flags: { buzz: true, canBuyBuzz: true, isGreen: site === 'green' } }
   );
+}
+
+function openQuantizeWindow({
+  baseModel = 'SDXL 1.0',
+  ...site
+}: Site & { baseModel?: string } = {}) {
+  renderOnSite(null, site);
   openDialog(() => import('~/components/QuantStudio/QuantizeModal'), {
     versionId: 7,
-    baseModel: 'SDXL 1.0',
+    baseModel,
   });
 }
+
+test.each([
+  ['SDXL 1.0', ['INT8', 'FP8']],
+  ['Pony', ['INT8', 'FP8']],
+  ['SD 1.5', ['INT8', 'FP8', 'NVFP4']],
+  ['ZImageTurbo', ['INT8', 'FP8', 'NVFP4', 'INT4']],
+])('the window offers %s only the formats the apps open', async (baseModel, formats) => {
+  studioAnswers(() => json(200, { total: 35 }));
+  openQuantizeWindow({ baseModel });
+
+  await expect.element(page.getByText(/Opens in ComfyUI 0\.31 or newer/)).toBeVisible();
+  const offered = page.getByRole('radio').elements();
+  expect(offered.map((el) => el.getAttribute('aria-label'))).toEqual(formats);
+});
 
 describe('quantize window prices', () => {
   test('a price that failed to load can be asked for again without closing the window', async () => {
@@ -91,7 +113,7 @@ describe('quantize window prices', () => {
     await expect.element(retry()).not.toBeInTheDocument();
     // Waits: the button also goes away while the prices are loading.
     await vi.waitFor(() =>
-      expect(page.getByText('35').elements().length).toBeGreaterThanOrEqual(4)
+      expect(page.getByText('35').elements().length).toBeGreaterThanOrEqual(2)
     );
   });
 
@@ -239,6 +261,37 @@ test('a copy that never started says so, and one that broke does not', async () 
   await expect.element(page.getByText("Didn't start in time", { exact: true })).toBeVisible();
   await expect.element(page.getByText("Didn't start in time · ⚡ 7 refunded")).toBeVisible();
   await expect.element(page.getByText("Couldn't be made")).toBeVisible();
+});
+
+test('a failed copy in a format that is refused now offers no Retry', async () => {
+  let refused = false;
+  studioAnswers(() => (refused ? json(403, { message: 'No.' }) : json(200, { total: 7 })));
+  const quant = {
+    workflowId: 'wf-1',
+    createdAt: new Date().toISOString(),
+    state: 'failed',
+    format: 'int4',
+    progress: null,
+    modelVersionId: 7,
+    modelId: 1,
+    modelName: 'Some model',
+    versionName: 'v1',
+    charged: 7,
+    refunded: null,
+  } as MyQuant;
+  renderOnSite(
+    <>
+      <MyQuantRow quant={quant} />
+      <RefetchButton />
+    </>,
+    { balance: { yellow: 100, blue: 0, green: 0 } }
+  );
+  const retryCopy = page.getByRole('button', { name: /Retry/ });
+  await expect.element(retryCopy).toBeEnabled();
+
+  refused = true;
+  await userEvent.click(page.getByRole('button', { name: 'Refetch' }));
+  await expect.element(retryCopy).not.toBeInTheDocument();
 });
 
 function RefetchButton() {
