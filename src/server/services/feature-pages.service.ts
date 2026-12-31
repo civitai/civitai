@@ -344,6 +344,7 @@ export async function eraseFeaturePageVotes(
   if (status === 503 && signerErrorCode(reply) === PLATFORM_REWRITE_OWED)
     return { outcome: 'owed' };
   if (isRouteMissing(reply)) return { outcome: 'no-route' };
-  if ([401, 429, 502, 503].includes(status)) return { outcome: 'unavailable' };
+  if (status === 401 || status === 429 || status === 502 || status === 503)
+    return { outcome: 'unavailable' };
   return { outcome: 'refused' };
 }

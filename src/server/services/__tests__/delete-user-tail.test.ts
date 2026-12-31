@@ -1,13 +1,14 @@
 import { PGlite } from '@electric-sql/pglite';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { envMock } from '~/__tests__/mocks/env.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import type * as KyselyDb from '~/server/db/kyselyDb';
 import type * as SessionInvalidation from '~/server/auth/session-invalidation';
 import type * as HatSync from '~/server/events/points/sync';
-import type * as FeaturePagesService from '~/server/services/feature-pages.service';
 import type * as PaddleService from '~/server/services/paddle.service';
 import type * as StripeService from '~/server/services/stripe.service';
 import type * as UserRestrictionService from '~/server/services/user-restriction.service';
@@ -75,13 +76,6 @@ vi.mock('~/server/events/points/sync', async (importOriginal) => ({
   syncOwnerEventHats: hatSync.owner,
 }));
 
-const votes = vi.hoisted(() => ({ configured: true, erase: vi.fn() }));
-vi.mock('~/server/services/feature-pages.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeaturePagesService>()),
-  isFeaturePagesSignerConfigured: () => votes.configured,
-  eraseFeaturePageVotes: votes.erase,
-}));
-
 import * as UserService from '~/server/services/user.service';
 
 const USER_ID = 42;
@@ -97,7 +91,6 @@ const record = (step: string) => async () => void ran.push(step);
 
 const ALL_STEPS = [
   'session',
-  'votes',
   'runnerAuthorizations',
   'stripe',
   'follows',
@@ -139,8 +132,6 @@ beforeEach(async () => {
   dbMock.dbWrite.userEngagement.deleteMany.mockResolvedValue({ count: 0 });
   dbMock.dbWrite.userProfile.deleteMany.mockResolvedValue({ count: 0 });
   dbMock.dbWrite.userLink.deleteMany.mockResolvedValue({ count: 0 });
-  votes.configured = true;
-  votes.erase.mockImplementation(record('votes'));
   invalidateSession.mockImplementation(record('session'));
   cancelSubscription.mockImplementation(record('stripe'));
   cancelSubscriptionPlan.mockImplementation(record('paddle'));
@@ -190,38 +181,6 @@ describe('deleteUser — the post-commit tail is unskippable', () => {
     await expect(deleteUser()).resolves.toBeDefined();
 
     expect(ran).toEqual(ALL_STEPS);
-  });
-
-  it("asks the platform to erase the account's feature page votes", async () => {
-    await deleteUser();
-    expect(votes.erase).toHaveBeenCalledWith(USER_ID, { timeoutMs: 3000 });
-  });
-
-  it('a platform that never answers holds the subscription cancels for 3 seconds at most', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    try {
-      let timerSet = () => undefined as void;
-      const waiting = new Promise<void>((resolve) => (timerSet = resolve));
-      votes.erase.mockImplementation(() => {
-        ran.push('votes');
-        setImmediate(timerSet);
-        return new Promise(() => undefined);
-      });
-      const deletion = deleteUser();
-      await waiting;
-      expect(ran).not.toContain('stripe');
-      await vi.advanceTimersByTimeAsync(3000);
-      await expect(deletion).resolves.toBeDefined();
-      expect(ran).toEqual(ALL_STEPS);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('asks nothing where Feature Pages is not configured', async () => {
-    votes.configured = false;
-    await deleteUser();
-    expect(ran).toEqual(ALL_STEPS.filter((step) => step !== 'votes'));
   });
 
   // Delete is reversible (restoreUser); a restored account must not get them back.
@@ -318,5 +277,88 @@ describe('deleteUser -> live event hats', () => {
     expect(hatSync.owner.mock.invocationCallOrder[0]).toBeGreaterThan(
       dbMock.dbWrite.$transaction.mock.invocationCallOrder[0]
     );
+  });
+});
+
+describe("deleteUser — the account's feature page votes", () => {
+  const HUB = 'https://hub.test';
+  const SIGNER = 'http://signer.internal';
+  const json = (body: unknown) =>
+    new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+  /** The auth hub and the data platform, the only hosts a deletion may reach here. */
+  const platform = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+  const [session, ...otherSteps] = ALL_STEPS;
+
+  beforeEach(() => {
+    vi.stubEnv('AUTH_JWT_ISSUER', HUB);
+    // `@civitai/auth` keeps the first issuer it reads; deleteUser imports the service on demand.
+    vi.resetModules();
+    vi.stubGlobal('fetch', platform);
+    installFakeCacheRedis();
+    envMock.set({
+      FEATURE_PAGES_SIGNER_URL: SIGNER,
+      FEATURE_PAGES_CLIENT_ID: 'client-id',
+      FEATURE_PAGES_CLIENT_SECRET: 'client-secret',
+    });
+    platform.mockImplementation(async (url) => {
+      if (url === `${HUB}/api/auth/oauth/token`)
+        return json({ access_token: 'token', expires_in: 900 });
+      if (url !== `${SIGNER}/internal/votes/erase`) throw new Error(`unexpected fetch ${url}`);
+      ran.push('votes');
+      return json({ ok: true, removed: 0, records: 0 });
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    envMock.reset();
+    vi.resetModules();
+  });
+
+  it('asks the platform to erase them, once the session is ended', async () => {
+    await deleteUser();
+    expect(ran).toEqual([session, 'votes', ...otherSteps]);
+    const [, init] = platform.mock.calls.find(([url]) => url.startsWith(SIGNER)) ?? [];
+    expect(JSON.parse(String(init?.body))).toEqual({ uid: USER_ID });
+  });
+
+  // The call has its own timeout, but minting its token does not count towards it.
+  it('a token that never comes holds the subscription cancels for 3 seconds at most', async () => {
+    // Loaded first, so only the deletion itself runs on the fake timers.
+    await import('~/server/services/feature-pages.service');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const minting = new Promise<void>((resolve) => {
+        platform.mockImplementation(() => {
+          setImmediate(resolve);
+          return new Promise(() => undefined);
+        });
+      });
+      const deletion = deleteUser();
+      await minting;
+      expect(ran).toEqual([session]);
+      await vi.advanceTimersByTimeAsync(3000);
+      vi.useRealTimers();
+      await expect(deletion).resolves.toBeDefined();
+      expect(ran).toEqual(ALL_STEPS);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a platform that fails changes nothing else, and logs no user id', async () => {
+    platform.mockRejectedValue(new Error('down'));
+    await expect(deleteUser()).resolves.toBeDefined();
+    expect(ran).toEqual(ALL_STEPS);
+    const lines = loggingMock.logToAxiom.mock.calls.map(([line]: unknown[]) => line);
+    expect(lines).toContainEqual(expect.objectContaining({ message: 'signer call failed' }));
+    expect(lines).not.toContainEqual(expect.objectContaining({ name: 'erase-feature-page-votes' }));
+  });
+
+  it('asks nothing where Feature Pages is not configured', async () => {
+    envMock.reset();
+    await deleteUser();
+    expect(platform).not.toHaveBeenCalled();
+    expect(ran).toEqual(ALL_STEPS);
   });
 });

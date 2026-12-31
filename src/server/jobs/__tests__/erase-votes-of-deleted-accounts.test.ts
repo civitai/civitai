@@ -3,14 +3,10 @@ import path from 'path';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { envMock } from '~/__tests__/mocks/env.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type { FeaturePageVoteErasure } from '~/server/services/feature-pages.service';
-
-const service = vi.hoisted(() => ({ erase: vi.fn(), configured: vi.fn(() => true) }));
-vi.mock('~/server/services/feature-pages.service', () => ({
-  eraseFeaturePageVotes: service.erase,
-  isFeaturePagesSignerConfigured: service.configured,
-}));
 
 const kv = vi.hoisted(() => ({ rows: new Map<string, string>(), failNextSet: false }));
 vi.mock('~/server/db/db-helpers', () => ({
@@ -29,6 +25,10 @@ vi.mock('~/server/db/db-helpers', () => ({
   },
 }));
 
+// `@civitai/auth` keeps the first issuer it reads, and test files share a worker.
+const HUB = 'https://hub.test';
+vi.stubEnv('AUTH_JWT_ISSUER', HUB);
+vi.resetModules();
 const {
   checkVoteEraseHeartbeat,
   eraseVotesHeartbeatJob,
@@ -51,6 +51,30 @@ let votes: Map<number, number>;
 /** What the platform answers for an account, when it is not `done`. */
 let answers: Map<number, FeaturePageVoteErasure['outcome']>;
 let asked: number[];
+/** The platform's answer to one call. The job tests reach it over HTTP, through the real service. */
+const erase = vi.fn<(id: number) => Promise<FeaturePageVoteErasure>>();
+
+const SIGNER = 'http://signer.internal';
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+async function platform(url: string, init: RequestInit) {
+  if (url === `${HUB}/api/auth/oauth/token`)
+    return json(200, { access_token: 'token', expires_in: 900 });
+  if (url !== `${SIGNER}/internal/votes/erase`) throw new Error(`unexpected fetch ${url}`);
+  const answer = await erase(JSON.parse(String(init.body)).uid);
+  if (answer.outcome === 'done')
+    return json(200, { ok: true, removed: answer.removed, records: answer.records });
+  if (answer.outcome === 'owed') return json(503, { code: 'rewrite_owed' });
+  if (answer.outcome === 'no-route') return json(404, { code: 'not_found' });
+  if (answer.outcome === 'unavailable') return json(502, { code: 'unavailable' });
+  return json(400, { code: 'invalid' });
+}
+const configure = () =>
+  envMock.set({
+    FEATURE_PAGES_SIGNER_URL: SIGNER,
+    FEATURE_PAGES_CLIENT_ID: 'client-id',
+    FEATURE_PAGES_CLIENT_SECRET: 'client-secret',
+  });
 
 const done = (removed = 0): FeaturePageVoteErasure => ({
   outcome: 'done',
@@ -65,14 +89,14 @@ const setUser = (id: number, deletedAt: number | null) =>
     [id, deletedAt === null ? null : new Date(deletedAt).toISOString()]
   );
 
-const options = { clock: () => now, pause: async () => undefined };
+const options = { erase, clock: () => now, pause: async () => undefined };
 const hourly = (extra = {}) => eraseVotesOfDeletedAccounts({ ...options, ...extra });
 const since = (from: number, extra = {}) =>
   eraseVotesOfAccountsDeletedSince(new Date(from), { ...options, ...extra });
 /** 30 seconds a call, so 8 accounts fit in a run. */
 const slow = async (id: number) => {
   now += 30_000;
-  return service.erase(id);
+  return erase(id);
 };
 const linesNamed = (name: string) =>
   loggingMock.logToAxiom.mock.calls
@@ -85,10 +109,14 @@ beforeAll(async () => {
   await db.exec(`CREATE TABLE "User" (id int PRIMARY KEY, "deletedAt" timestamp(3))`);
 });
 afterAll(async () => {
+  vi.unstubAllEnvs();
+  vi.resetModules();
   await db.close();
 });
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  envMock.reset();
 });
 
 beforeEach(async () => {
@@ -101,9 +129,11 @@ beforeEach(async () => {
   votes = new Map();
   answers = new Map();
   asked = [];
-  service.configured.mockReturnValue(true);
-  service.erase.mockReset();
-  service.erase.mockImplementation(async (id: number) => {
+  vi.stubGlobal('fetch', vi.fn(platform));
+  installFakeCacheRedis();
+  configure();
+  erase.mockReset();
+  erase.mockImplementation(async (id: number) => {
     asked.push(id);
     const outcome = answers.get(id) ?? 'done';
     if (outcome === 'owed') {
@@ -175,7 +205,7 @@ describe('hourly run', () => {
     await setUser(1, NOW - 2 * HOUR);
     await setUser(2, NOW - HOUR);
     votes.set(2, 1);
-    service.erase.mockImplementationOnce(async () => {
+    erase.mockImplementationOnce(async () => {
       await setUser(2, null);
       return done();
     });
@@ -255,9 +285,9 @@ describe('hourly run', () => {
 
   it('asks an owed account again before it moves on', async () => {
     await setUser(1, NOW - HOUR);
-    service.erase.mockResolvedValueOnce({ outcome: 'owed' }).mockResolvedValueOnce(done());
+    erase.mockResolvedValueOnce({ outcome: 'owed' }).mockResolvedValueOnce(done());
     expect(await hourly()).toMatchObject({ done: true });
-    expect(service.erase).toHaveBeenCalledTimes(2);
+    expect(erase).toHaveBeenCalledTimes(2);
   });
 
   it('with a full retry list, still asks the list, so a stuck account cannot block it', async () => {
@@ -303,11 +333,14 @@ describe('hourly run', () => {
     await setUser(1, NOW - 2 * HOUR);
     await setUser(2, NOW - HOUR);
     const jobContext = { status: 'running' as 'running' | 'canceled' };
-    const erase = async (id: number) => {
+    const leaving = async (id: number) => {
       jobContext.status = 'canceled';
-      return service.erase(id);
+      return erase(id);
     };
-    expect(await hourly({ jobContext, erase })).toMatchObject({ stopped: 'canceled', done: false });
+    expect(await hourly({ jobContext, erase: leaving })).toMatchObject({
+      stopped: 'canceled',
+      done: false,
+    });
     asked = [];
     await hourly();
     expect(asked).toEqual([2]);
@@ -335,7 +368,10 @@ describe('late erase', () => {
     votes.set(4242, 1);
     await hourly();
     expect(lateLines()).toHaveLength(lines);
-    if (lines) expect(lateLines()[0]).toMatchObject({ removed: 1, owed: false, ageDays: days });
+    if (lines)
+      expect(lateLines()[0]).toMatchObject({
+        payload: { removed: 1, owed: false, ageDays: days },
+      });
   });
 
   it.each([
@@ -345,10 +381,10 @@ describe('late erase', () => {
     'owed, then done with 0, %i days after the deletion raises %i line(s)',
     async (days, lines) => {
       await setUser(4242, NOW - days * DAY);
-      service.erase.mockResolvedValueOnce({ outcome: 'owed' }).mockResolvedValueOnce(done(0));
+      erase.mockResolvedValueOnce({ outcome: 'owed' }).mockResolvedValueOnce(done(0));
       await hourly();
       expect(lateLines()).toHaveLength(lines);
-      if (lines) expect(lateLines()[0]).toMatchObject({ removed: 0, owed: true });
+      if (lines) expect(lateLines()[0]).toMatchObject({ payload: { removed: 0, owed: true } });
     }
   );
 
@@ -405,11 +441,33 @@ describe('run from a date', () => {
     await setUser(1, NOW - HOUR);
     await setUser(2, null);
     votes.set(2, 1);
-    service.erase.mockImplementationOnce(async () => {
+    erase.mockImplementationOnce(async () => {
       await setUser(2, NOW);
       return done();
     });
     expect(await since(NOW - DAY)).toMatchObject({ checked: 2, removed: 1, done: true });
+  });
+});
+
+describe('accounts deleted while the retries run', () => {
+  it('are asked before the run is done', async () => {
+    await setUser(1, NOW - 30 * HOUR);
+    // Moves the place on, so the next run asks for account 1 from its retry list only.
+    await setUser(3, NOW - HOUR);
+    answers.set(1, 'refused');
+    await hourly();
+    asked = [];
+    await setUser(2, null);
+    votes.set(2, 1);
+    const deletesDuringRetry = async (id: number) => {
+      if (id === 1) {
+        await setUser(2, NOW);
+        return done();
+      }
+      return erase(id);
+    };
+    expect(await hourly({ erase: deletesDuringRetry })).toMatchObject({ removed: 1, done: true });
+    expect(asked).toEqual([3, 2]);
   });
 });
 
@@ -457,7 +515,7 @@ describe('the job', () => {
 
   it('without the platform settings, asks nobody and beats no heartbeat', async () => {
     await setUser(1, NOW - HOUR);
-    service.configured.mockReturnValue(false);
+    envMock.reset();
     await expect(run()).resolves.toEqual({ skipped: 'not configured' });
     expect(asked).toEqual([]);
     expect(kv.rows.size).toBe(0);

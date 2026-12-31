@@ -46,7 +46,7 @@ const MAX_RETRIES = 500;
 const MAX_UNAVAILABLE = 3;
 const OWED_ATTEMPTS = 3;
 const OWED_PAUSE_MS = 1000;
-/** Votes must be gone within a month of the deletion; past this, someone should look. */
+/** Votes must be gone within a month of the deletion. Halfway there, someone should look. */
 const LATE_AFTER_MS = 14 * DAY_MS;
 const STALLED_AFTER_MS = 26 * HOUR_MS;
 
@@ -190,9 +190,7 @@ async function runFrom(
         type: 'error',
         name: 'feature-page-votes-late-erase',
         message: 'An account deleted more than 14 days ago may still have had feature page votes',
-        removed,
-        owed: wasOwed,
-        ageDays: Math.floor(age / DAY_MS),
+        payload: { removed, owed: wasOwed, ageDays: Math.floor(age / DAY_MS) },
       });
     }
   };
@@ -321,8 +319,7 @@ export const eraseVotesOfDeletedAccountsJob = createJob(
     logToAxiom({
       type: 'info',
       name: JOB_NAME,
-      mode: since ? 'since' : 'hourly',
-      ...result,
+      payload: { mode: since ? 'since' : 'hourly', ...result },
     });
     // Thrown so the job counts as failed; the state is already stored. Running out of time is not a
     // failure: the next run goes on, and a job that never catches up is seen by the heartbeat.
