@@ -45,6 +45,10 @@ const CALL_SITES: [file: string, expected: string][] = [
     "eventDecorationOn={{ entityType: 'Image', entityId: data.id }}",
   ],
   [
+    'src/components/CivitaiEmbed/CivitaiEmbedSong.tsx',
+    "eventDecorationOn={{ entityType: 'Image', entityId: data.id }}",
+  ],
+  [
     'src/components/Article/ArticleCoverHat.tsx',
     "wornOn={{ entityType: 'Article', entityId: articleId }}",
   ],
