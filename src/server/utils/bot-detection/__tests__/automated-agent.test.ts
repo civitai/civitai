@@ -83,6 +83,9 @@ describe('automatedAgentFamily', () => {
     ['CCBot/2.0 (https://commoncrawl.org/faq/)', 'ccbot'],
     ['Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)', 'discordbot'],
     ['Mozilla/5.0 HeadlessChrome/120.0', 'headlesschrome'],
+    // Two families named: the earlier list entry wins, so a crawler driving headless Chrome is
+    // labelled by its own name.
+    ['Mozilla/5.0 HeadlessChrome/120.0 (compatible; Googlebot/2.1)', 'googlebot'],
     // Automated, but not a listed family.
     ['Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)', 'other'],
     ['some-crawler/1.0', 'other'],
