@@ -14,7 +14,7 @@ import {
   useQuantQuotes,
   useStartQuants,
 } from '~/components/QuantStudio/my-quants';
-import { quantFormatLabel } from '~/shared/constants/quant-studio.constants';
+import { QUANT_BUZZ_TYPES, quantFormatLabel } from '~/shared/constants/quant-studio.constants';
 import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 
@@ -99,7 +99,7 @@ function RetryButton({ quant, versionId }: { quant: MyQuant; versionId: number }
     <BuzzTransactionButton
       size="compact-sm"
       buzzAmount={quote?.data ?? 0}
-      accountTypes={['yellow', 'blue']}
+      exactAccountTypes={QUANT_BUZZ_TYPES}
       label="Retry"
       onPerformTransaction={retry}
       loading={start.isPending}

@@ -1,3 +1,4 @@
+import { Notifications, notifications } from '@mantine/notifications';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
@@ -8,6 +9,7 @@ import { dialogStore } from '~/components/Dialog/dialogStore';
 import { openDialog } from '~/components/Dialog/openDialog';
 import type { MyQuant } from '~/components/QuantStudio/my-quants';
 import { DownloadQuantButton } from '~/components/QuantStudio/MyQuantRow';
+import { SignalProvider } from '~/components/Signals/SignalsProvider';
 import { AppProvider } from '~/providers/AppProvider';
 import type { UserContentSettings } from '~/server/schema/user.schema';
 import type { ServerDomains } from '~/shared/constants/domain.constants';
@@ -26,32 +28,44 @@ function studioAnswers(answer: () => Response) {
 
 afterEach(() => {
   dialogStore.closeAll();
+  notifications.clean();
   vi.unstubAllGlobals();
 });
 
 const retry = () => page.getByRole('button', { name: 'Try loading prices again' });
 
-function openQuantizeWindow() {
+type Balance = { yellow: number; blue: number; green: number };
+
+function openQuantizeWindow({
+  site = 'red',
+  balance,
+}: { site?: 'green' | 'red'; balance?: Balance } = {}) {
   renderWithProviders(
-    <ScriptedTrpcNetwork answer={() => undefined}>
+    <ScriptedTrpcNetwork answer={(path) => (path === 'buzz.getBuzzAccount' ? balance : undefined)}>
       <AppProvider
         seed={1}
         canIndex={false}
         settings={{} as UserContentSettings}
         liveNow={false}
-        domain="blue"
-        host="civitai.com"
+        domain={site}
+        host={`civitai.${site === 'green' ? 'com' : 'red'}`}
         serverDomains={
-          { blue: { primary: 'civitai.com', aliases: [] } } as unknown as ServerDomains
+          {
+            green: { primary: 'civitai.com', aliases: [] },
+            red: { primary: 'civitai.red', aliases: [] },
+          } as unknown as ServerDomains
         }
         availableOAuthProviders={[]}
         verifiedBot={null}
         isAuthed
       >
-        <DialogProvider />
+        <SignalProvider>
+          <Notifications />
+          <DialogProvider />
+        </SignalProvider>
       </AppProvider>
     </ScriptedTrpcNetwork>,
-    { user: { id: 1 } }
+    { user: { id: 1 }, flags: { buzz: true, canBuyBuzz: true, isGreen: site === 'green' } }
   );
   openDialog(() => import('~/components/QuantStudio/QuantizeModal'), {
     versionId: 7,
@@ -85,6 +99,69 @@ describe('quantize window prices', () => {
 
     await expect.element(page.getByText("This model can't be converted.").first()).toBeVisible();
     await expect.element(retry()).not.toBeInTheDocument();
+  });
+});
+
+// Quants are paid in Yellow or Blue on every domain, never Green: #12396, #13125.
+describe('quantize window payment', () => {
+  const PRICE = 35;
+  const makeCopy = () => page.getByRole('button', { name: /Make a copy/ });
+  const greenNote = () => page.getByText(/Green Buzz can't be used here/);
+
+  /** Prices every format and records the paid submits. */
+  function studioTakesOrders() {
+    const orders: string[] = [];
+    const realFetch = window.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.startsWith('/api/quant-studio/studio/')) return realFetch(input, init);
+      if (url.includes('quote')) return json(200, { total: PRICE });
+      if (init?.method === 'POST') orders.push(url);
+      return json(200, { workflowId: 'wf-1' });
+    });
+    return orders;
+  }
+
+  test.each([
+    ['Yellow', { yellow: PRICE, blue: 0, green: 0 }],
+    ['Blue', { yellow: 0, blue: PRICE, green: 0 }],
+  ])('on the green site, enough %s Buzz alone pays for a copy', async (_, balance) => {
+    const orders = studioTakesOrders();
+    openQuantizeWindow({ site: 'green', balance });
+
+    await expect.element(makeCopy()).toBeEnabled();
+    await userEvent.click(makeCopy());
+
+    await vi.waitFor(() => expect(orders).toHaveLength(1));
+    await expect.element(page.getByText('Buy Buzz')).not.toBeInTheDocument();
+  });
+
+  test('on the green site, Green Buzz alone is refused, and no Green Buzz is offered', async () => {
+    const orders = studioTakesOrders();
+    openQuantizeWindow({ site: 'green', balance: { yellow: 0, blue: 0, green: 1000 } });
+
+    await expect.element(greenNote()).toBeVisible();
+
+    await expect.element(makeCopy()).toBeEnabled();
+    await userEvent.click(makeCopy());
+
+    await expect
+      .element(page.getByText(`You need at least ${PRICE} Yellow or Blue Buzz`))
+      .toBeVisible();
+    await expect.element(page.getByText('Buy Buzz')).not.toBeInTheDocument();
+    expect(orders).toHaveLength(0);
+  });
+
+  test('on the red site, too little Buzz still opens the buy window', async () => {
+    const orders = studioTakesOrders();
+    openQuantizeWindow({ site: 'red', balance: { yellow: 0, blue: 0, green: 1000 } });
+
+    await expect.element(makeCopy()).toBeEnabled();
+    await expect.element(greenNote()).not.toBeInTheDocument();
+    await userEvent.click(makeCopy());
+
+    await expect.element(page.getByText('Buy Buzz', { exact: true })).toBeVisible();
+    expect(orders).toHaveLength(0);
   });
 });
 
