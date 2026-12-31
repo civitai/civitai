@@ -342,7 +342,7 @@ export const samplingModeSlider =
     const def = sliderDef({ ...opts, min, max, step, default: band.default });
     return {
       ...def,
-      meta: { ...def.meta, recommended: { min: band.min, max: band.max } },
+      meta: { ...def.meta, recommended: { min: band.min, max: band.max, default: band.default } },
       scope: [...(modelId != null ? [modelId] : []), mode, active.id],
     };
   };

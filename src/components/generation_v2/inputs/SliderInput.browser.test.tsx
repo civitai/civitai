@@ -39,6 +39,37 @@ describe('SliderInput', () => {
     expect(bandOf(slider.element())).toBeNull();
   });
 
+  test('a Recommended preset shows whatever the value, sets the default and replaces the preset with its value', async () => {
+    renderWithProviders(<RecommendedSteps />);
+    const recommended = page.getByRole('button', { name: 'Recommended' });
+    const input = page.getByRole('textbox', { name: 'Steps' });
+    await expect.element(input).toHaveValue('30');
+    await expect.element(recommended).not.toHaveClass('bg-blue-6');
+
+    await recommended.click();
+    await expect.element(input).toHaveValue('8');
+    await expect.element(recommended).toHaveClass('bg-blue-6');
+    await expect.element(page.getByRole('button', { name: 'Fast' })).not.toBeInTheDocument();
+    await expect.element(page.getByRole('button', { name: 'Quality' })).toBeInTheDocument();
+  });
+
+  test('shows no Recommended preset without a recommended default', async () => {
+    renderWithProviders(
+      <SliderInput
+        label="Steps"
+        value={25}
+        min={1}
+        max={50}
+        step={1}
+        recommended={{ min: 4, max: 12 }}
+        presets={[{ label: 'Quality', value: 40 }]}
+        onChange={vi.fn()}
+      />
+    );
+    await expect.element(page.getByRole('button', { name: 'Quality' })).toBeInTheDocument();
+    await expect.element(page.getByRole('button', { name: 'Recommended' })).not.toBeInTheDocument();
+  });
+
   test('commits a key press as one step', async () => {
     const onChange = vi.fn();
     renderWithProviders(
@@ -88,6 +119,25 @@ function ClampingSteps({ onChange }: { onChange: (value: number) => void }) {
         onChange(next);
         setValue(Math.min(50, Math.max(10, next)));
       }}
+    />
+  );
+}
+
+function RecommendedSteps() {
+  const [value, setValue] = useState(30);
+  return (
+    <SliderInput
+      label="Steps"
+      value={value}
+      min={1}
+      max={50}
+      step={1}
+      recommended={{ min: 4, max: 12, default: 8 }}
+      presets={[
+        { label: 'Fast', value: 8 },
+        { label: 'Quality', value: 40 },
+      ]}
+      onChange={setValue}
     />
   );
 }
