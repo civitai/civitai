@@ -17,6 +17,7 @@ import {
   useModelVersionPermission,
   useMutateModelVersion,
 } from '~/components/Model/ModelVersions/model-version.utils';
+import { offersTrialGeneration } from '~/components/Model/ModelVersions/trial-generation';
 import { GenerateButton } from '~/components/RunStrategy/GenerateButton';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { isNonCommercialBaseModel } from '@civitai/shared/basemodel';
@@ -134,7 +135,7 @@ export const ModelVersionEarlyAccessPurchase = ({
   const supportsDownloadPurchase = !!downloadPrice;
   const supportsGenerationPurchase = supportsGeneration && !!genPrice;
   const supportsTrialGeneration =
-    supportsGeneration && genTrialLimit > 0 && generationRequiresPurchase;
+    supportsGeneration && offersTrialGeneration(paidAccessTerms, generationRequiresPurchase);
 
   const userCanDoLabel = [
     supportsDownloadPurchase && 'download',

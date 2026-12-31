@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   getCreator: vi.fn(),
   user: null as null | Record<string, unknown>,
   access: [] as Record<string, unknown>[],
+  accessLoading: false,
 }));
 
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => mocks.user }));
@@ -72,7 +73,10 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
       },
       'resourceReview.getUserResourceReview': q([]),
       'common.getEntityAccess': {
-        useQuery: () => ({ data: mocks.access, isLoading: false, isSuccess: true }),
+        useQuery: () =>
+          mocks.accessLoading
+            ? { data: undefined, isLoading: true, isSuccess: false }
+            : { data: mocks.access, isLoading: false, isSuccess: true },
       },
       'image.getInfinite': {
         useInfiniteQuery: () => ({
@@ -174,6 +178,7 @@ const downloadButton = () =>
 beforeEach(() => {
   mocks.user = null;
   mocks.access = [];
+  mocks.accessLoading = false;
   mocks.flags = { imageGeneration: true };
 });
 
@@ -229,5 +234,65 @@ describe('ModelVersionDetails — non-commercial base hides price and fee', () =
     expect(text()).not.toContain(LABEL);
     expect(text()).toMatch(/20[,.]?000|20k|20K/);
     expect(text()).toMatch(/(?<!\d)5k/i);
+  });
+});
+
+describe('ModelVersionDetails — free trial label under Create', () => {
+  const gated = (generation: Record<string, unknown>, baseModel = 'SDXL 1.0') =>
+    paywalled({
+      baseModel,
+      canGenerate: true,
+      paidAccess: {
+        endsAt: null,
+        timeframeDays: null,
+        terms: { download: { price: EA_DOWNLOAD }, generation },
+        sale: null,
+      },
+    });
+  const label = () => document.querySelector('[data-testid="free-trial-label"]');
+  const settled = () =>
+    expect.element(page.getByText('Base Model', { exact: true })).toBeInTheDocument();
+
+  test.each([
+    ['a set number', { price: 5_000, trialLimit: 5 }],
+    ['the default number', { price: 5_000 }],
+  ])('shown to a non-buyer when tries are on with %s', async (_, generation) => {
+    mount(gated(generation));
+    await expect.element(page.getByTestId('free-trial-label')).toHaveTextContent('Free to try');
+  });
+
+  test('not shown when the creator has tries off', async () => {
+    mount(gated({ price: 5_000, trialLimit: 0 }));
+    await settled();
+    expect(text()).toMatch(/(?<!\d)5k/i);
+    expect(label()).toBeNull();
+  });
+
+  // Owners and moderators are granted access by the server, so they take this path too.
+  test('not shown once the viewer has access', async () => {
+    mocks.access = [
+      {
+        entityId: F.VERSION_IDS[0],
+        entityType: 'ModelVersion',
+        hasAccess: true,
+        permissions: 1 | 2 | 4 | 8,
+      },
+    ];
+    mount(gated({ price: 5_000, trialLimit: 5 }));
+    await settled();
+    expect(label()).toBeNull();
+  });
+
+  test('not shown while access is still loading', async () => {
+    mocks.accessLoading = true;
+    mount(gated({ price: 5_000, trialLimit: 5 }));
+    await settled();
+    expect(label()).toBeNull();
+  });
+
+  test('not shown on a non-commercial base model', async () => {
+    mount(gated({ price: 5_000, trialLimit: 5 }, KLEIN));
+    await settled();
+    expect(label()).toBeNull();
   });
 });

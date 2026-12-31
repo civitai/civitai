@@ -135,6 +135,7 @@ import { useQueryUserResourceReview } from '~/components/ResourceReview/resource
 import { useModelViewerStateReady } from '~/components/Model/ModelVersions/useModelViewerState';
 import { ResourceReviewThumbActions } from '~/components/ResourceReview/ResourceReviewThumbActions';
 import { GenerateButton } from '~/components/RunStrategy/GenerateButton';
+import { offersTrialGeneration } from '~/components/Model/ModelVersions/trial-generation';
 import { ShareButton } from '~/components/ShareButton/ShareButton';
 import { IconCivitai } from '~/components/SVG/IconCivitai';
 import { ThumbsDownIcon, ThumbsUpIcon } from '~/components/ThumbsIcon/ThumbsIcon';
@@ -409,6 +410,12 @@ function ModelVersionDetailsContent({
     // !shouldOmit &&
     (!isEarlyAccess || !!paidAccessTerms?.generation || hasGeneratePermissions);
   const canGenerate = couldGenerate && version.canGenerate;
+  const showFreeTrial =
+    canGenerate &&
+    !model.mode &&
+    !isNonCommercial &&
+    !isLoadingAccess &&
+    offersTrialGeneration(paidAccessTerms, generationRequiresPurchase);
   const publishVersionMutation = trpc.modelVersion.publish.useMutation();
   const publishModelMutation = trpc.model.publish.useMutation();
   const requestReviewMutation = trpc.model.requestReview.useMutation();
@@ -1160,6 +1167,19 @@ function ModelVersionDetailsContent({
                       />
                       {features.imageGeneration && (
                         <LoadedCornerBadge readiness={generatorReadiness(version)} />
+                      )}
+                      {/* Sits on the button's edge so the card gets no taller. */}
+                      {showFreeTrial && (
+                        <Badge
+                          className="pointer-events-none absolute -bottom-2 left-1/2 z-10 -translate-x-1/2 shadow-md"
+                          color="green.8"
+                          variant="filled"
+                          radius="xl"
+                          tt="none"
+                          data-testid="free-trial-label"
+                        >
+                          Free to try
+                        </Badge>
                       )}
                     </div>
                   ) : null}
