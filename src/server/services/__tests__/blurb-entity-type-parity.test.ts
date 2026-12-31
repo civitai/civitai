@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'fs';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 import { getSupportedBlurbEntityTypes } from '~/server/services/blurb-fanout.adapters';
+import { MODEL_DESCRIPTION_SANITIZE_OPTIONS } from '~/utils/html-sanitize-helpers';
 
 /**
  * The adapter registry keys and the `entityType` string each save path passes have to be the same
@@ -78,6 +79,11 @@ describe('blurb entityType parity', () => {
 describe('a blurb-enabled form does not re-sanitize its body without allowBlurbs', () => {
   const componentsDir = path.join(repoRoot, 'src/components');
 
+  // Shared options a form may pass by name; the scan cannot read the flag through the reference.
+  const sharedOptions = Object.entries(MODEL_DESCRIPTION_SANITIZE_OPTIONS)
+    .filter(([, options]) => 'allowBlurbs' in options && options.allowBlurbs)
+    .map(([field]) => `(MODEL_DESCRIPTION_SANITIZE_OPTIONS.${field})`);
+
   const walk = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
       const full = path.join(dir, e.name);
@@ -97,7 +103,9 @@ describe('a blurb-enabled form does not re-sanitize its body without allowBlurbs
       // Every local re-declaration must carry the flag. The import line has no call parens.
       const calls = source.match(/getSanitizedStringSchema\(([^)]*)\)/g) ?? [];
       for (const call of calls) {
-        if (!call.includes('allowBlurbs')) {
+        const keepsBlurbs =
+          call.includes('allowBlurbs') || sharedOptions.some((options) => call.endsWith(options));
+        if (!keepsBlurbs) {
           offenders.push(`${path.relative(repoRoot, file)} -> ${call}`);
         }
       }
