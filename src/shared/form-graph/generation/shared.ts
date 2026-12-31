@@ -5,7 +5,7 @@ import {
   getSurfaceGeneratingBaseModels,
   getSurfaceKeyFor,
   resolveBaseModel,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import { getSurfaceStates, resolveCompatibleBaseModel } from './surface-gates';
 import { ECOSYSTEM_UNAVAILABLE, gateRefusalText } from '~/shared/generation/gates';
 import { getDefaultBaseModelForWorkflow } from '~/shared/generation/config/workflow-availability';

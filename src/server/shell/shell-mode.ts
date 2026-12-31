@@ -9,7 +9,7 @@ import { getRegion, isRegionBlocked, isRegionRestricted } from '~/server/utils/r
 import { requestCarriesQueryToken } from '~/server/utils/request-query-token';
 import { isPreview, isProd } from '~/env/other';
 import { SHELL_BYPASS_PARAM, SHELL_BYPASS_VALUE } from '~/shared/constants/shell.constants';
-import { isSessionCookieName } from '~/shared/utils/session-cookie';
+import { hasSessionCookie } from '~/shared/utils/session-cookie';
 import { isNextDataRequest } from '~/server/prom/ssr-cpu.metrics';
 import {
   hasCanonicalShellPath,
@@ -110,6 +110,19 @@ function queryParam(url: string, name: string): string | null {
 }
 
 /**
+ * Whether a request's cookies carry a session cookie, as the shell decision reads it: presence
+ * only, never validity. A host-only site's shared-slot cookie is never its session
+ * (AUTH_SESSION_COOKIE_MODE_BY_SITE).
+ */
+export function carriesShellSessionCookie(
+  cookies: Partial<Record<string, string>> | undefined,
+  host: string | undefined
+): boolean {
+  // No fallback to the raw jar (unlike `_app`): a null site jar is no session here.
+  return hasSessionCookie(siteCookieJar(cookies, host));
+}
+
+/**
  * The URLs a request is judged on: its own, and — on the route's canonical path
  * (`~/server/shell/shell-canonical`) — the original URL the edge rewrote from, or `null` when that
  * request carries no valid one. Every URL-dependent refusal must hold for each of them.
@@ -160,9 +173,7 @@ export async function shellRefusal(
   }
 
   const cookies = getCookies({ req: req as never });
-  // A host-only site's shared-slot cookie is never its session (AUTH_SESSION_COOKIE_MODE_BY_SITE).
-  const names = Object.keys(siteCookieJar(cookies, req.headers.host) ?? {});
-  if (!names.some(isSessionCookieName)) return 'no-session-cookie';
+  if (!carriesShellSessionCookie(cookies, req.headers.host)) return 'no-session-cookie';
   if (cookies[route.cookie] !== '1') return 'no-route-cookie';
   // See `colorSchemeParam` (`~/server/shell/shell-canonical`).
   if (urls.length > 1 && hasCanonicalShellPath(route.name)) {

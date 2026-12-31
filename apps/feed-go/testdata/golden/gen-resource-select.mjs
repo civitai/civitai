@@ -60,7 +60,7 @@ const pricing = ({ hidePaid }) => (hidePaid ? or(eq('versions.pricing', 3), not(
 
 // buildFilter (resource-select.service.ts) for the tabs these fixtures use (no featured list).
 function buildFilter({ input, user, tabIds, excludeIds, coverageNext, member }) {
-  const { tab, selectSource, canGenerate, resources, filterTypes, filterBaseModels, filterLoaded, filterTurbo, filterSamplingMode, tagName, hidePaid } = input;
+  const { tab, selectSource, canGenerate, resources, filterTypes, filterBaseModels, filterLoaded, filterSamplingMode, tagName, hidePaid } = input;
   const skipBaseModel = (tab === 'mine' || tab === 'official') && selectSource === 'modelVersion';
   const typeClauses = resources.map(({ type, baseModels = [] }) => {
     const _type = filterTypes.length > 0 ? filterTypes.find((x) => x === type) : type;
@@ -80,8 +80,7 @@ function buildFilter({ input, user, tabIds, excludeIds, coverageNext, member }) 
     filterTypes.length > 0 && inArray('type', filterTypes),
     filterBaseModels.length > 0 && inArray('versions.baseModel', filterBaseModels),
     filterLoaded && eq('versions.generatorLoaded', true),
-    (filterTurbo || filterSamplingMode === 'turbo') && eq('versions.turbo', true),
-    filterSamplingMode && filterSamplingMode !== 'turbo' && eq('versions.samplingMode', filterSamplingMode),
+    filterSamplingMode && eq('versions.samplingMode', filterSamplingMode),
     tagName ? eq('tags.name', tagName) : null,
     pricing({ hidePaid }),
     tabIds && inArray('id', tabIds),
@@ -100,7 +99,6 @@ const withDefaults = (i) => ({
   filterTypes: [],
   filterBaseModels: [],
   filterLoaded: false,
-  filterTurbo: false,
   excludedVersionIds: [],
   ...i,
   resources: (i.resources ?? []).map((r) => ({ baseModels: [], ...r })),
@@ -153,7 +151,6 @@ const pinVersion = (id, baseModel, pricing) => ({
   epochs: undefined,
   clipSkip: 2,
   generationCoverage: { covered: true, coveredNext: true },
-  turbo: false,
   samplingMode: null,
   pricing,
   metrics: { downloadCount: 1234, thumbsUpCount: 56, thumbsDownCount: 0, generationCount: null },
@@ -299,7 +296,7 @@ const specs = [
       resources: [{ type: 'Checkpoint', baseModels: ['SDXL 1.0'] }, { type: 'VAE', baseModels: ['SDXL 1.0'] }],
       filterBaseModels: ['SDXL 1.0'],
       filterLoaded: true,
-      filterTurbo: true,
+      filterSamplingMode: 'turbo',
       canGenerate: false,
     },
     viewerId: 1002,
@@ -317,7 +314,6 @@ const specs = [
       filterTypes: ['LORA'],
       hidePaid: true,
       tagName: 'x',
-      filterTurbo: true,
       filterSamplingMode: 'lightning',
       lookup: { modelVersionId: 4010 },
     },
@@ -415,7 +411,7 @@ for (const spec of specs) {
   if (input.lookup) {
     const filter = and(
       buildFilter({
-        input: { ...input, tab: 'all', tagName: undefined, resources: [], filterTypes: [], filterBaseModels: [], filterLoaded: false, filterTurbo: false, filterSamplingMode: undefined, hidePaid: false },
+        input: { ...input, tab: 'all', tagName: undefined, resources: [], filterTypes: [], filterBaseModels: [], filterLoaded: false, filterSamplingMode: undefined, hidePaid: false },
         user,
         tabIds: null,
         ...audience,
@@ -426,7 +422,7 @@ for (const spec of specs) {
     request = { q: '', filter: filter ?? undefined, limit: 1 };
   } else {
     const query = input.query ?? '';
-    const pin = input.tab === 'all' && !query && input.filterTypes.length === 0 && input.filterBaseModels.length === 0 && !input.filterLoaded && !input.filterTurbo && !input.filterSamplingMode && !input.tagName;
+    const pin = input.tab === 'all' && !query && input.filterTypes.length === 0 && input.filterBaseModels.length === 0 && !input.filterLoaded && !input.filterSamplingMode && !input.tagName;
     const exclude = pin ? spec.official.filter((m) => input.resources.some((r) => r.type === m.type)).map((m) => m.id) : [];
     if (pin && !input.cursor && exclude.length && !spec.pin) throw new Error(`${spec.name}: a pinned first page needs its \`pin\` records`);
     const offset = input.cursor ?? 0;

@@ -93,6 +93,6 @@ describe('resolveImageMeta with no resources', () => {
     const { params } = await resolveImageMeta({
       input: { metadata: { prompt: 'a cat', baseModel: 'Flux.1 D', workflow: 'txt2img' } },
     });
-    expect(params).toMatchObject({ ecosystem: 'Flux1', workflow: 'txt2img' });
+    expect(params).toMatchObject({ baseModel: 'Flux.1 D', workflow: 'txt2img' });
   });
 });

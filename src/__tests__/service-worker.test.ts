@@ -317,6 +317,29 @@ describe('install and activate', () => {
   });
 });
 
+describe('opening a push notification', () => {
+  const click = async (url: string, open: string[] = []) => {
+    sandbox.self.clients.matchAll.mockResolvedValue(
+      open.map((href) => ({ url: href, focus: vi.fn() }))
+    );
+    const notification = { data: { url }, close: vi.fn() };
+    await fire('notificationclick', { notification }).then((o) => o.settle());
+    return sandbox.self.clients.openWindow.mock.calls.map(([href]: [string]) => href);
+  };
+
+  it('tags a model link so the view counts as coming from a notification', async () => {
+    expect(await click('/models/12?modelVersionId=4#c')).toEqual([
+      `${ORIGIN}/models/12?modelVersionId=4&viewSource=notification#c`,
+    ]);
+  });
+
+  it('leaves other links alone, and focuses a tab already on the untagged address', async () => {
+    expect(await click('/articles/3')).toEqual([`${ORIGIN}/articles/3`]);
+    sandbox.self.clients.openWindow.mockClear();
+    expect(await click('/models/12', [`${ORIGIN}/models/12`])).toEqual([]);
+  });
+});
+
 describe('offline.html', () => {
   it('is self-contained: no external requests and no app scripts', () => {
     // Offline there is nothing to load a second resource from: any of these would render broken.

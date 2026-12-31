@@ -1,6 +1,6 @@
 import type { GetServerSidePropsContext } from 'next';
 import { isPaidAccessActive } from '@civitai/buzz';
-import { getBaseModelMediaType } from '@civitai/shared/basemodel2';
+import { getBaseModelMediaType } from '@civitai/shared/basemodel';
 import { modelVersionAccessInput } from '~/components/Model/ModelVersions/model-version.utils';
 import { CAROUSEL_LIMIT } from '~/server/common/constants';
 import { ImageSort } from '~/server/common/enums';

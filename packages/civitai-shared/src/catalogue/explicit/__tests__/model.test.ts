@@ -5,7 +5,7 @@ import {
   withoutGenerationDefaults,
 } from '../model';
 import { data } from '../data';
-import { catalogue } from '../../../basemodel2';
+import { catalogue } from '../../../basemodel';
 
 const byName = (name: string) => data.baseModel.find((b) => b.key === name)!;
 

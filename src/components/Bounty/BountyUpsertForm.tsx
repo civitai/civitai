@@ -90,7 +90,7 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import classes from './BountyUpsertForm.module.scss';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { stringToDate } from '~/utils/zod-helpers';
-import { getSelectableBaseModels } from '@civitai/shared/basemodel2';
+import { getSelectableBaseModels } from '@civitai/shared/basemodel';
 import { useAvailableBuzz } from '../Buzz/useAvailableBuzz';
 
 const sortedBaseModels = getSelectableBaseModels()

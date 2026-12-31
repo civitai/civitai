@@ -7,7 +7,7 @@
  */
 
 import React from 'react';
-import { getSurfaceKeyFor, resolveBaseModel } from '@civitai/shared/basemodel2';
+import { getSurfaceKeyFor, resolveBaseModel } from '@civitai/shared/basemodel';
 import { Text } from '@mantine/core';
 import { Menu } from '~/components/MantineOverlays';
 import { useClipboard } from '@mantine/hooks';

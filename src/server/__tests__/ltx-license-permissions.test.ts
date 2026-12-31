@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseModelKeys, getBaseModelLicence } from '@civitai/shared/basemodel2';
+import { baseModelKeys, getBaseModelLicence } from '@civitai/shared/basemodel';
 import { requiresSameLicenseBaseModel, sameLicenseBaseModels } from '~/server/common/constants';
 
 // Lightricks licenses LTX releases under different agreements. The Jan 2026 text that

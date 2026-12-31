@@ -20,7 +20,7 @@ var Endpoints = []string{beacon.EndpointPing, beacon.EndpointPulse, beacon.Endpo
 // inserted directly (their beacon_go_tracker_writes_total counts inserts, not rows: one per
 // impression event, one per batch's feed rows; beacon_go_track_batch_insert_rows_total counts their
 // rows by result).
-var Tables = []string{beacon.TablePageViews, beacon.TableViews, beacon.TableSearch, beacon.TableActions, beacon.TableImpressions, beacon.TableFeedEvents}
+var Tables = []string{beacon.TablePageViews, beacon.TableViews, beacon.TableModelViewSources, beacon.TableSearch, beacon.TableActions, beacon.TableImpressions, beacon.TableFeedEvents}
 
 // TrackBatchTables are the tables a /api/track/batch batch writes: the `table` label of
 // beacon_go_track_batch_rows_total.
@@ -265,12 +265,13 @@ var diffFields = func() map[string]bool {
 		m["header:"+h] = true
 	}
 	rows := map[string][]string{
-		beacon.TablePageViews:   {"userId", "memberType", "ip", "pageId", "path", "host", "country", "ads", "duration", "windowWidth", "windowHeight"},
-		beacon.TableViews:       {"userId", "ip", "userAgent", "type", "entityType", "entityId", "ads", "nsfw", "details", "nsfwLevel", "browsingLevel"},
-		beacon.TableSearch:      {"userId", "ip", "userAgent", "query", "index", "filters"},
-		beacon.TableActions:     {"userId", "ip", "userAgent", "type", "reason", "details"},
-		beacon.TableImpressions: {"userId", "entityType", "entityId", "sessionKey", "surface"},
-		beacon.TableFeedEvents:  {"time", "event", "userId", "memberType", "sessionKey", "feed", "page", "sort", "pageIndex", "filters", "entityType", "entityId", "position", "seenIds", "personalHotLead"},
+		beacon.TablePageViews:        {"userId", "memberType", "ip", "pageId", "path", "host", "country", "ads", "duration", "windowWidth", "windowHeight"},
+		beacon.TableViews:            {"userId", "ip", "userAgent", "type", "entityType", "entityId", "ads", "nsfw", "details", "nsfwLevel", "browsingLevel"},
+		beacon.TableModelViewSources: {"modelId", "source"},
+		beacon.TableSearch:           {"userId", "ip", "userAgent", "query", "index", "filters"},
+		beacon.TableActions:          {"userId", "ip", "userAgent", "type", "reason", "details"},
+		beacon.TableImpressions:      {"userId", "entityType", "entityId", "sessionKey", "surface"},
+		beacon.TableFeedEvents:       {"time", "event", "userId", "memberType", "sessionKey", "feed", "page", "sort", "pageIndex", "filters", "entityType", "entityId", "position", "seenIds", "personalHotLead"},
 	}
 	for table, keys := range rows {
 		for _, k := range append(keys, "table", "order", "unparsed") {

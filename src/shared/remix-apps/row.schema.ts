@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import { resolveBaseModel } from '@civitai/shared/basemodel2';
+import { resolveBaseModel } from '@civitai/shared/basemodel';
 import type { GenerationAspectRatio } from '~/shared/constants/generation.constants';
 import { REMIX_ENGINES } from '~/shared/constants/remix.constants';
 import { REMIX_UPSCALE_SCALES } from '~/shared/remix-apps/define';

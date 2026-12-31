@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as ImageService from '~/server/services/image.service';
 import type * as BlockedBrowsingTags from '~/server/services/blocked-browsing-tags.service';
-import { baseModelKeys, isModelLocked } from '@civitai/shared/basemodel2';
+import { baseModelKeys, isModelLocked } from '@civitai/shared/basemodel';
 import { feedVersionCanGenerate } from '~/server/services/model.service';
 import { coverageAudience } from '~/server/services/generation/coverage-source';
 import { isFlipt } from '~/server/flipt/client';

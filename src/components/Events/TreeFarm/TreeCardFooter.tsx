@@ -1,10 +1,7 @@
 import { Button, Text } from '@mantine/core';
 import clsx from 'clsx';
 import cardClasses from '~/components/Cards/Cards.module.css';
-import {
-  getImagesCardFooterHeight,
-  isImagesCardFooterOneRow,
-} from '~/components/Image/Infinite/images-card-footer';
+import { useImagesCardFooter } from '~/components/Image/Infinite/use-images-card-footer';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import type { TreeCard } from '~/server/events/tree-farm/tree-card';
@@ -18,13 +15,13 @@ const stackEntry = '-ml-1.5 rounded-full ring-2 ring-[var(--mantine-color-body)]
  * The height is the reactions footer's, which the masonry reserved.
  */
 export function TreeCardFooter({ tree, width }: { tree: TreeCard; width?: number }) {
-  const oneRow = isImagesCardFooterOneRow(width);
+  const footer = useImagesCardFooter(width);
   const more = tree.people - tree.faces.length;
   return (
     <div
       // Not ImagesCard's actionsFooter: that hides itself without a button or Badge, and this holds a link.
       className={clsx(cardClasses.footer, 'box-border flex flex-col justify-center px-2 py-1.5')}
-      style={{ height: getImagesCardFooterHeight(width) }}
+      style={{ height: footer.height }}
       data-tree-footer
       onClick={(e) => {
         // As the reactions footer: the padding must not open the card's image link.
@@ -35,7 +32,7 @@ export function TreeCardFooter({ tree, width }: { tree: TreeCard; width?: number
       <div
         className={clsx(
           'flex gap-1 px-1',
-          oneRow ? 'flex-nowrap items-center justify-between' : 'flex-col items-start'
+          footer.oneRow ? 'flex-nowrap items-center justify-between' : 'flex-col items-start'
         )}
       >
         {tree.people > 0 && (

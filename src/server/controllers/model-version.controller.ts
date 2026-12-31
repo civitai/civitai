@@ -40,7 +40,7 @@ import {
   getBaseModelLicence,
   isBaseModelDisabled,
   isNonCommercialBaseModel,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import { constants, hasAdditionalLicensePermissions } from '~/server/common/constants';
 import type { Context, ProtectedContext } from '~/server/createContext';
 import { eventEngine } from '~/server/events';

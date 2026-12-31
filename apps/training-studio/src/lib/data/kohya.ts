@@ -1,5 +1,5 @@
 import type { KohyaTrainingInput, KohyaTrainingInputWritable } from '@civitai/orchestration-client';
-import { supportsClipSkip } from '@civitai/shared/basemodel2';
+import { supportsClipSkip } from '@civitai/shared/basemodel';
 import { KOHYA_SDXL_ECOSYSTEMS } from '@civitai/shared/training-kohya-replay';
 import {
   TARGET_STEPS,

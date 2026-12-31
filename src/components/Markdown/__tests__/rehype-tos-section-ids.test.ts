@@ -11,7 +11,7 @@ import {
   TOS_BRIA_FIBO_ID,
   TOS_PROHIBITED_CONTENT_ID,
 } from '~/components/Markdown/rehype-tos-section-ids';
-import { getBaseModelLicence } from '@civitai/shared/basemodel2';
+import { getBaseModelLicence } from '@civitai/shared/basemodel';
 
 /**
  * For 9.6 the plugin is the FALLBACK for the prohibited-content anchor — the ToS files carry the id

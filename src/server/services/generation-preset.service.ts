@@ -18,7 +18,7 @@ import {
   getLegacyEcosystemKey,
   getSurfaceKeyFor,
   resolveBaseModel,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import { normalizeSelection, presetSurfaceOf } from '~/shared/form-graph/generation/base-model';
 import { getAirSegment } from '~/shared/utils/air';
 import { RESOURCE_NODE_KEYS } from '~/shared/utils/resource.utils';

@@ -5,12 +5,10 @@
  */
 
 import { API_URL, createCli, isMain, trpcCall, whoami } from '../mod-actions/lib.mjs';
-import * as basemodel2Module from '../../../packages/civitai-shared/src/basemodel2/index.ts';
-import * as gatesModule from '../../../src/shared/generation/gates.ts';
+import * as basemodelModule from '../../../packages/civitai-shared/src/basemodel/index.ts';
 
 // Under tsx the repo's TypeScript loads as CommonJS, whose exports sit on `default`.
-const { baseModelsOfEcosystem, getBaseModel } = basemodel2Module.default ?? basemodel2Module;
-const { legacyEcosystemsOf, targetBaseModels } = gatesModule.default ?? gatesModule;
+const { baseModelsOfEcosystem, getBaseModel } = basemodelModule.default ?? basemodelModule;
 
 const OWNED_RULE_PREFIX = 'onboard-';
 export const isOwnedRule = (rule) => rule.id.startsWith(OWNED_RULE_PREFIX);
@@ -24,8 +22,7 @@ export async function readRules() {
 
 export function describeRule(rule) {
   const targets = [
-    rule.baseModels?.length && `base models: ${rule.baseModels.join(', ')}`,
-    rule.ecosystems.length && `ecosystems: ${rule.ecosystems.join(', ')}`,
+    rule.baseModels.length && `base models: ${rule.baseModels.join(', ')}`,
     rule.workflows.length && `workflows: ${rule.workflows.join(', ')}`,
     rule.modelVersionIds.length && `versions: ${rule.modelVersionIds.join(', ')}`,
   ].filter(Boolean);
@@ -37,13 +34,9 @@ export function describeRule(rule) {
 // The other presentation (`experimental`) annotates a usable item and gates nothing.
 const GATING_PRESENTATIONS = ['hidden', 'disabled'];
 
-const ruleBaseModels = (rule) =>
-  targetBaseModels({ baseModels: rule.baseModels, ecosystems: rule.ecosystems });
-
-/** A rule's targets with these base models taken out, the ecosystem copy rewritten to match. */
+/** A rule's targets with these base models taken out. */
 export function withoutBaseModels(rule, baseModels) {
-  const rest = ruleBaseModels(rule).filter((b) => !baseModels.includes(b));
-  return { ...rule, baseModels: rest, ecosystems: legacyEcosystemsOf(rest) };
+  return { ...rule, baseModels: rule.baseModels.filter((b) => !baseModels.includes(b)) };
 }
 
 /**
@@ -51,19 +44,12 @@ export function withoutBaseModels(rule, baseModels) {
  * `gate.mjs remove` target flags that would lift it.
  */
 export function gatingRulesFor(rules, resource) {
-  // A rule on ecosystems alone is lifted by the ecosystem key, which keeps it following the rest;
-  // naming one base model in it would freeze it to a fixed list (`withoutTarget`).
-  const ecosystem = resource.baseModel && legacyEcosystemsOf([resource.baseModel])[0];
-  const baseModelTarget = (rule) =>
-    !rule.baseModels?.length && rule.ecosystems.includes(ecosystem)
-      ? `--ecosystem ${ecosystem}`
-      : `--base-model "${resource.baseModel}"`;
   return rules
     .filter((r) => GATING_PRESENTATIONS.includes(r.presentation))
     .flatMap((rule) => {
       const targets = [
-        ...(resource.baseModel && ruleBaseModels(rule).includes(resource.baseModel)
-          ? [baseModelTarget(rule)]
+        ...(resource.baseModel && rule.baseModels.includes(resource.baseModel)
+          ? [`--base-model "${resource.baseModel}"`]
           : []),
         ...(rule.modelVersionIds.includes(resource.id) ? [`--version ${resource.id}`] : []),
       ];
@@ -85,9 +71,9 @@ export function gateTarget(flags) {
     return {
       kind: 'version',
       covers: (rule) => rule.modelVersionIds.includes(id),
-      targets: { baseModels: [], ecosystems: [], modelVersionIds: [id] },
+      targets: { baseModels: [], modelVersionIds: [id] },
       only: (rule) =>
-        ruleBaseModels(rule).length + rule.workflows.length + rule.modelVersionIds.length === 1,
+        rule.baseModels.length + rule.workflows.length + rule.modelVersionIds.length === 1,
       ruleId: `${OWNED_RULE_PREFIX}mv-${id}`,
       incidentKey: `mv-${id}`,
       label: `version ${id}`,
@@ -113,14 +99,12 @@ export function gateTarget(flags) {
   }
   return {
     kind: 'baseModels',
-    covers: (rule) => ruleBaseModels(rule).some((b) => baseModels.includes(b)),
-    // An ecosystem target is saved as the ecosystem, which the server expands with its own
-    // catalogue on every read, so a base model added to it later is gated too.
-    targets: flags.ecosystem
-      ? { baseModels: [], ecosystems: [flags.ecosystem], modelVersionIds: [] }
-      : { baseModels, ecosystems: legacyEcosystemsOf(baseModels), modelVersionIds: [] },
+    covers: (rule) => rule.baseModels.some((b) => baseModels.includes(b)),
+    // An ecosystem target is saved as its base models as the catalogue lists them now: one added
+    // to it later is not gated.
+    targets: { baseModels, modelVersionIds: [] },
     only: (rule) =>
-      ruleBaseModels(rule).every((b) => baseModels.includes(b)) &&
+      rule.baseModels.every((b) => baseModels.includes(b)) &&
       !rule.workflows.length &&
       !rule.modelVersionIds.length,
     ruleId: `${OWNED_RULE_PREFIX}${ruleKey}`,
@@ -132,27 +116,10 @@ export function gateTarget(flags) {
   };
 }
 
-/** Whether rules read from a server show it keeps base model targets: it gives each a list. */
-export const serverReadsBaseModels = (rules) => rules.some((r) => Array.isArray(r.baseModels));
-
-/** Whether a server dropped the base model targets of a rule it saved. */
-export const widenedOnSave = (rule, saved) =>
-  !!rule.baseModels?.length && !saved.baseModels?.length;
-
 /** The rule with this target taken out, as `remove --from-rule` saves it. */
-export function withoutTarget(rule, target, flags) {
+export function withoutTarget(rule, target) {
   if (target.kind === 'version')
     return { ...rule, modelVersionIds: rule.modelVersionIds.filter((v) => v !== target.value) };
-  // A rule that lists the ecosystem itself loses the key, so it keeps following the ecosystem.
-  if (!rule.baseModels?.length) {
-    if (flags.ecosystem && rule.ecosystems.includes(flags.ecosystem))
-      return { ...rule, ecosystems: rule.ecosystems.filter((k) => k !== flags.ecosystem) };
-    // Its ecosystems would be rewritten as a fixed list of base models, which stops the rule
-    // gating base models added to them later.
-    throw new Error(
-      `rule ${rule.id} targets ecosystems; remove one with --ecosystem, or edit it on /moderator/generation-config`
-    );
-  }
   return withoutBaseModels(rule, target.baseModels);
 }
 
@@ -167,34 +134,9 @@ if (isMain(import.meta.url)) {
     }
   };
 
-  // Decided before writing, from the rules already read: a server that reads base model targets
-  // gives every rule a `baseModels` list. With no rules the read can't tell, so that refuses too.
-  const refuseUnreadBaseModels = (target, rules) => {
-    if (target.kind !== 'baseModels' || flags.ecosystem) return;
-    if (!serverReadsBaseModels(rules))
-      fail(
-        'the live release does not read base model targets, so this rule would gate whole ecosystems. ' +
-          'Use --ecosystem or --version until a release that reads base models is live.'
-      );
-  };
-
   const readBack = async (rule) => {
     const saved = (await readRules()).find((r) => r.id === rule.id);
     if (!saved) fail(`saved ${rule.id} but it is not in the rules read back`);
-    return saved;
-  };
-  // A release that predates base model targets drops `baseModels` on save, so the rule would gate
-  // every base model in its ecosystems. Undo a new rule it widened.
-  const readBackUnwidened = async (rule, { isNew }) => {
-    const saved = await readBack(rule);
-    if (widenedOnSave(rule, saved)) {
-      if (isNew) await trpcCall('generation.deleteGateRule', { id: rule.id });
-      fail(
-        `the live release dropped the base model targets, so ${rule.id} would gate whole ecosystems` +
-          (isNew ? '; deleted it again' : '') +
-          '. Use --ecosystem or --version until a release that reads base models is live.'
-      );
-    }
     return saved;
   };
 
@@ -208,7 +150,6 @@ if (isMain(import.meta.url)) {
   const add = async () => {
     const target = readTarget();
     const rules = await readRules();
-    refuseUnreadBaseModels(target, rules);
 
     const others = rules.filter((r) => r.id !== target.ruleId && target.covers(r));
     for (const r of others)
@@ -232,7 +173,7 @@ if (isMain(import.meta.url)) {
 
     if (!writable) return dryRun('generation.saveGateRule', rule);
     await trpcCall('generation.saveGateRule', rule);
-    console.log(`Added rule:\n${describeRule(await readBackUnwidened(rule, { isNew: true }))}`);
+    console.log(`Added rule:\n${describeRule(await readBack(rule))}`);
   };
 
   const remove = async () => {
@@ -244,12 +185,7 @@ if (isMain(import.meta.url)) {
       const rule = rules.find((r) => r.id === fromRule);
       if (!rule) fail(`no rule with id ${fromRule}`);
       if (!target.covers(rule)) fail(`${target.label} is not in rule ${fromRule}`);
-      let updated;
-      try {
-        updated = withoutTarget(rule, target, flags);
-      } catch (e) {
-        fail(e.message);
-      }
+      const updated = withoutTarget(rule, target);
       if (!writable) return dryRun('generation.saveGateRule', updated);
       await trpcCall('generation.saveGateRule', updated);
       const saved = await readBack(updated);
@@ -283,7 +219,6 @@ if (isMain(import.meta.url)) {
       .toISOString()
       .slice(0, 10)}`;
     const rules = await readRules();
-    refuseUnreadBaseModels(target, rules);
 
     const open = rules.filter((r) => isIncidentRule(r) && r.id !== ruleId && target.covers(r));
     for (const r of open) console.log(`Note: ${target.label} is already disabled by ${r.id}.`);
@@ -299,9 +234,8 @@ if (isMain(import.meta.url)) {
     };
 
     if (!writable) return dryRun('generation.saveGateRule', rule);
-    const isNew = !rules.some((r) => r.id === ruleId);
     await trpcCall('generation.saveGateRule', rule);
-    console.log(`Disabled:\n${describeRule(await readBackUnwidened(rule, { isNew }))}`);
+    console.log(`Disabled:\n${describeRule(await readBack(rule))}`);
   };
 
   const enable = async () => {
@@ -327,7 +261,7 @@ if (isMain(import.meta.url)) {
 
   const HELP = `Usage: pnpm exec tsx .claude/skills/generation-gate-rules/gate.mjs <command> [flags]
 
-  Target: --base-model <key> | --ecosystem <key> (its base models) | --version <id>
+  Target: --base-model <key> | --ecosystem <key> (its base models as listed now) | --version <id>
 
   whoami
   list     [--json]

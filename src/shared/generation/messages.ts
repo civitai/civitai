@@ -8,7 +8,6 @@
  */
 
 import { z } from 'zod';
-import { targetBaseModels } from '~/shared/generation/gates';
 
 import { safeInternalPath } from '~/utils/url-helpers';
 
@@ -87,8 +86,6 @@ export const generatorMessageSchema = z.object({
   audiences: z.array(messageAudienceSchema).default([]),
   // Empty across all four targets = every generation, not "no generations".
   baseModels: z.array(z.string()).default([]),
-  /** The older target, read only when `baseModels` is empty (`targetBaseModels`). */
-  ecosystems: z.array(z.string()).default([]),
   workflows: z.array(z.string()).default([]),
   modelVersionIds: z.array(z.number().int().positive()).default([]),
   /** Epoch ms, set on first save; the only ordering messages have. */
@@ -135,15 +132,8 @@ export function messageMatchesSelection(
   message: GeneratorMessage,
   selection: MessageSelection
 ): boolean {
-  const { workflows, modelVersionIds } = message;
-  if (
-    !message.baseModels.length &&
-    !message.ecosystems.length &&
-    !workflows.length &&
-    !modelVersionIds.length
-  )
-    return true;
-  const baseModels = targetBaseModels(message);
+  const { baseModels, workflows, modelVersionIds } = message;
+  if (!baseModels.length && !workflows.length && !modelVersionIds.length) return true;
   if (selection.baseModel && baseModels.includes(selection.baseModel)) return true;
   if (selection.workflow && workflows.includes(selection.workflow)) return true;
   return (selection.versionIds ?? []).some((id) => modelVersionIds.includes(id));

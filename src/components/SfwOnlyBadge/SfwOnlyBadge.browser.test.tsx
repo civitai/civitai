@@ -42,7 +42,7 @@ const { SearchableMultiSelectRefinementList } = await import(
   '~/components/Search/CustomSearchComponents'
 );
 const { getBaseModelSelectData, getSurfaces, matureRestrictedBaseModels } = await import(
-  '@civitai/shared/basemodel2'
+  '@civitai/shared/basemodel'
 );
 const { getDefaultBaseModelForWorkflow, getWorkflowsFor } = await import(
   '~/shared/generation/config/workflow-availability'

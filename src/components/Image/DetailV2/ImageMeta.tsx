@@ -7,7 +7,7 @@ import { LineClamp } from '~/components/LineClamp/LineClamp';
 import { CopyButton } from '~/components/CopyButton/CopyButton';
 import { songPromptOf } from '~/components/Music/song-prompt';
 import { useMetadataCopy } from '~/hooks/useMetadataCopy';
-import { getSurface } from '@civitai/shared/basemodel2';
+import { getSurface } from '@civitai/shared/basemodel';
 import { surfaceOfParams } from '~/shared/form-graph/generation/base-model';
 import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGenerationData';
 import { useClientDisplayKeys } from '~/components/Image/DetailV2/useClientDisplayKeys';

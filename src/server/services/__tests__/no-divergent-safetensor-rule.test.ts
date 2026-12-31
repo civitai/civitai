@@ -66,7 +66,7 @@ function gatedSafetensorReads(sql: string) {
 }
 
 function serviceWeightTypes(text: string) {
-  const decl = /const LOADABLE_FILE_TYPES = \[([^\]]+)\]/.exec(text);
+  const decl = /const WEIGHT_FILE_TYPES = \[([^\]]+)\]/.exec(text);
   return decl ? [...decl[1].matchAll(/'([^']+)'/g)].map((m) => m[1]).sort() : null;
 }
 
@@ -88,6 +88,15 @@ describe('the SafeTensor rule has one meaning in SQL and TypeScript', () => {
       migration!.sql,
       `${migration!.name} must require '${declared}' on the checkpoint branch`
     ).toContain(`= '${declared}'`);
+  });
+
+  // The official-model-admin skill runs as plain Node and cannot import the list, so it keeps a copy.
+  it('the official-model-admin skill checks the same weight file types', () => {
+    const skill = readFileSync(
+      path.join(repoRoot, '.claude/skills/official-model-admin/model.mjs'),
+      'utf8'
+    );
+    expect(serviceWeightTypes(skill)).toEqual(serviceWeightTypes(typesSource));
   });
 
   it('both sides accept the same weight file types', () => {

@@ -1,5 +1,5 @@
 {
-  "name": "gate-ecosystem-disabled-keeps",
+  "name": "gate-base-model-testers-other-base-model",
   "request": {
     "input": "{\"json\":{\"fromId\":9001,\"type\":\"Suggested\",\"browsingLevel\":31}}",
     "viewer": {
@@ -68,8 +68,7 @@
     "gateRules": {
       "migrated": true,
       "entries": [
-        "{\"id\":\"e\",\"availableTo\":\"nobody\",\"presentation\":\"disabled\",\"ecosystems\":[\"SDXL\",\"Pony\"]}",
-        "{\"id\":\"x\",\"availableTo\":\"nobody\",\"presentation\":\"experimental\",\"ecosystems\":[\"SDXL\"]}"
+        "{\"id\":\"t\",\"availableTo\":\"testers\",\"presentation\":\"hidden\",\"baseModels\":[\"Flux.1 S\",\"Flux.1 D\"]}"
       ]
     },
     "wildcardSets": [

@@ -182,7 +182,6 @@ describe('gate rules — a disabled version is refused, not costed', () => {
     presentation: 'disabled',
     message: 'Back Monday.',
     baseModels: [],
-    ecosystems: [],
     workflows: [],
     modelVersionIds: [QWEN_DEFAULT],
   };
@@ -232,7 +231,6 @@ describe('gate rules — a base model/workflow refusal says why', () => {
     presentation: 'disabled',
     message: 'Back Monday.',
     baseModels: [],
-    ecosystems: [],
     workflows: [],
     modelVersionIds: [],
     ...overrides,
@@ -253,7 +251,7 @@ describe('gate rules — a base model/workflow refusal says why', () => {
 
   // An older rule, naming the ecosystem: it gates the base models the request resolves to.
   it('🔴 a disabled ecosystem is refused with the rule message after the stable text', async () => {
-    expect(await refusalOf([rule({ ecosystems: ['Qwen'] })])).toContain(
+    expect(await refusalOf([rule({ baseModels: ['Qwen'] })])).toContain(
       'Validation failed: baseModel: Ecosystem is currently unavailable. Back Monday.'
     );
   });
@@ -287,7 +285,6 @@ describe("gate rules — a gate on a checkpoint's own base model", () => {
     presentation: 'disabled',
     message: 'Anima is down.',
     baseModels: ['Anima'],
-    ecosystems: [],
     workflows: [],
     modelVersionIds: [],
   };
@@ -427,9 +424,9 @@ describe('generateFromGraph — reply + persistence (mutants G and H)', () => {
     ]);
   });
 
-  // The release before base models reads `ecosystem` from stored params: without it, a rollback
-  // holds never-rated videos and can remix onto the wrong family.
-  it('🔴 stores the base model with the ecosystem key the previous release reads', async () => {
+  // Readers of stored params (remix, the never-rated video check, the on-site song check) take
+  // the base model from it.
+  it('🔴 stores the base model in the params', async () => {
     submitWorkflow.mockClear();
     const { ecosystem: _sent, ...rest } = input(QWEN_DEFAULT);
     await generateFromGraph({
@@ -440,7 +437,8 @@ describe('generateFromGraph — reply + persistence (mutants G and H)', () => {
 
     const body = submitWorkflow.mock.calls[0][0].body as Record<string, unknown>;
     const params = (body.metadata as { params: Record<string, unknown> }).params;
-    expect(params).toMatchObject({ baseModel: 'Qwen', ecosystem: 'Qwen' });
+    expect(params).toMatchObject({ baseModel: 'Qwen' });
+    expect(params).not.toHaveProperty('ecosystem');
   });
 
   it('🔴 the persisted record survives the orchestrator round-trip into the formatted reply', async () => {

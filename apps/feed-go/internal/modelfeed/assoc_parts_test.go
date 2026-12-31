@@ -65,14 +65,14 @@ func reasonOf(err error) string { return fallback.Reason(err) }
 func TestParseGateRules(t *testing.T) {
 	rules, err := ParseGateRules(map[string]string{
 		"a": `{"id":"a","availableTo":"moderators","presentation":"hidden","modelVersionIds":[5,6],"extra":1}`,
-		"b": `{"id":"b","name":"x","availableTo":"nobody","presentation":"disabled","ecosystems":["SDXL"],"workflows":["w"],"message":null}`,
+		"b": `{"id":"b","name":"x","availableTo":"nobody","presentation":"disabled","baseModels":["SDXL 1.0"],"ecosystems":["SDXL"],"workflows":["w"],"message":null}`,
 		// Refused by gateRuleSchema, each for one field: dropped.
 		"c1": `{"availableTo":"nobody","presentation":"hidden","modelVersionIds":[1]}`,
 		"c2": `{"id":"c2","availableTo":"everyone","presentation":"hidden"}`,
 		"c3": `{"id":"c3","availableTo":"nobody","presentation":"gone"}`,
 		"c4": `{"id":"c4","availableTo":"nobody","presentation":"hidden","modelVersionIds":[0]}`,
 		"c5": `{"id":"c5","availableTo":"nobody","presentation":"hidden","modelVersionIds":[1.5]}`,
-		"c6": `{"id":"c6","availableTo":"nobody","presentation":"hidden","ecosystems":null}`,
+		"c6": `{"id":"c6","availableTo":"nobody","presentation":"hidden","baseModels":null}`,
 		"c7": `{"id":"c7","name":null,"availableTo":"nobody","presentation":"hidden"}`,
 		"c8": `{"id":"c8","availableTo":"nobody","presentation":"hidden","message":7}`,
 		"c9": `{"id":"12n","availableTo":"nobody","presentation":"hidden"}`,
@@ -86,7 +86,7 @@ func TestParseGateRules(t *testing.T) {
 	}
 	want := []GateRule{
 		{AvailableTo: "moderators", Presentation: "hidden", ModelVersionIDs: []int{5, 6}},
-		{AvailableTo: "nobody", Presentation: "disabled", Ecosystems: []string{"SDXL"}},
+		{AvailableTo: "nobody", Presentation: "disabled", BaseModels: []string{"SDXL 1.0"}},
 	}
 	if !reflect.DeepEqual(rules, want) {
 		t.Fatalf("rules %+v, want %+v", rules, want)
@@ -94,8 +94,7 @@ func TestParseGateRules(t *testing.T) {
 }
 
 func TestHiddenGateVersions(t *testing.T) {
-	// Candidates: version id to base model. SDXL 1.0 is in the SDXL ecosystem; Pony is its own
-	// ecosystem (whose parent is SDXL); the third name is no base model at all.
+	// Candidates: version id to base model; the third name is no base model at all.
 	cand := map[int]string{5: "SDXL 1.0", 9: "Pony", 11: "Not A Base Model"}
 	mod := &Viewer{ID: 1, IsModerator: true}
 	user := &Viewer{ID: 2}
@@ -114,18 +113,15 @@ func TestHiddenGateVersions(t *testing.T) {
 		{"testers, mod", GateRule{AvailableTo: "testers", Presentation: "hidden", ModelVersionIDs: []int{9}}, mod, map[int]bool{}, ""},
 		{"testers, user, other version", GateRule{AvailableTo: "testers", Presentation: "hidden", ModelVersionIDs: []int{7}}, user, map[int]bool{}, ""},
 		{"testers, user, candidate", GateRule{AvailableTo: "testers", Presentation: "hidden", ModelVersionIDs: []int{9}}, user, nil, "gate-rules-testers"},
-		{"testers, user, candidate's ecosystem", GateRule{AvailableTo: "testers", Presentation: "hidden", Ecosystems: []string{"Pony"}}, user, nil, "gate-rules-testers"},
-		{"testers, user, other ecosystem", GateRule{AvailableTo: "testers", Presentation: "hidden", Ecosystems: []string{"Flux1"}}, user, map[int]bool{}, ""},
-		{"testers, signed out, ecosystem", GateRule{AvailableTo: "testers", Presentation: "hidden", Ecosystems: []string{"Pony"}}, nil, map[int]bool{9: true}, ""},
-		// The ecosystem target (was the gate-rules-ecosystem fallback): only the base model's own
-		// ecosystem key reaches it, so SDXL does not reach the Pony version.
-		{"ecosystem applies", GateRule{AvailableTo: "nobody", Presentation: "hidden", Ecosystems: []string{"SDXL"}}, nil, map[int]bool{5: true}, ""},
-		{"ecosystem applies, child ecosystem", GateRule{AvailableTo: "nobody", Presentation: "hidden", Ecosystems: []string{"Pony"}}, mod, map[int]bool{9: true}, ""},
-		{"ecosystem and version", GateRule{AvailableTo: "moderators", Presentation: "hidden", Ecosystems: []string{"Pony"}, ModelVersionIDs: []int{5}}, user, map[int]bool{5: true, 9: true}, ""},
-		{"ecosystem names no candidate", GateRule{AvailableTo: "nobody", Presentation: "hidden", Ecosystems: []string{"Flux1", "X"}}, nil, map[int]bool{}, ""},
-		{"ecosystem, not applicable", GateRule{AvailableTo: "moderators", Presentation: "hidden", Ecosystems: []string{"SDXL"}}, mod, map[int]bool{}, ""},
-		{"ecosystem, disabled", GateRule{AvailableTo: "nobody", Presentation: "disabled", Ecosystems: []string{"SDXL"}}, nil, map[int]bool{}, ""},
-		{"experimental", GateRule{AvailableTo: "nobody", Presentation: "experimental", ModelVersionIDs: []int{5}, Ecosystems: []string{"SDXL"}}, nil, map[int]bool{}, ""},
+		{"testers, user, candidate's base model", GateRule{AvailableTo: "testers", Presentation: "hidden", BaseModels: []string{"Pony"}}, user, nil, "gate-rules-testers"},
+		{"testers, user, other base model", GateRule{AvailableTo: "testers", Presentation: "hidden", BaseModels: []string{"Flux.1 D"}}, user, map[int]bool{}, ""},
+		{"testers, signed out, base model", GateRule{AvailableTo: "testers", Presentation: "hidden", BaseModels: []string{"Pony"}}, nil, map[int]bool{9: true}, ""},
+		{"base model applies", GateRule{AvailableTo: "nobody", Presentation: "hidden", BaseModels: []string{"SDXL 1.0"}}, nil, map[int]bool{5: true}, ""},
+		{"base model and version", GateRule{AvailableTo: "moderators", Presentation: "hidden", BaseModels: []string{"Pony"}, ModelVersionIDs: []int{5}}, user, map[int]bool{5: true, 9: true}, ""},
+		{"base model names no candidate", GateRule{AvailableTo: "nobody", Presentation: "hidden", BaseModels: []string{"Flux.1 D", "X"}}, nil, map[int]bool{}, ""},
+		{"base model, not applicable", GateRule{AvailableTo: "moderators", Presentation: "hidden", BaseModels: []string{"SDXL 1.0"}}, mod, map[int]bool{}, ""},
+		{"base model, disabled", GateRule{AvailableTo: "nobody", Presentation: "disabled", BaseModels: []string{"SDXL 1.0"}}, nil, map[int]bool{}, ""},
+		{"experimental", GateRule{AvailableTo: "nobody", Presentation: "experimental", ModelVersionIDs: []int{5}, BaseModels: []string{"SDXL 1.0"}}, nil, map[int]bool{}, ""},
 		{"unknown audience", GateRule{AvailableTo: "?", Presentation: "hidden", ModelVersionIDs: []int{5}}, nil, map[int]bool{}, ""},
 	} {
 		got, err := hiddenGateVersions([]GateRule{c.rule}, c.viewer, cand)
@@ -141,33 +137,9 @@ func TestHiddenGateVersions(t *testing.T) {
 	}
 }
 
-// basemodels.json's gateEcosystems, read through ruleTargets: literal answers isTargetedBy gives
-// today (the drift test pins the same ones on the Node side), including a deprecated (disabled)
-// base model, which keeps its ecosystem.
-func TestRuleTargetsEcosystems(t *testing.T) {
-	for _, c := range []struct {
-		baseModel, key string
-		want           bool
-	}{
-		{"SDXL 1.0", "SDXL", true},
-		{"Pony", "Pony", true},
-		{"Pony", "SDXL", false},
-		{"SDXL 1.0", "Pony", false},
-		{"SD 3", "SD3", true},
-		{"SDXL", "SDXL", false},
-		{"", "SDXL", false},
-		{"Not A Base Model", "SDXL", false},
-	} {
-		if got := ruleTargets(GateRule{Ecosystems: []string{c.key}}, 1, c.baseModel); got != c.want {
-			t.Errorf("%q under %q: %v, want %v", c.baseModel, c.key, got, c.want)
-		}
-	}
-}
-
-// A rule with base models names exactly those: its ecosystems, kept for an earlier release that
-// gates the whole ecosystem, are ignored, so a sibling stays generatable as it does in Node.
+// A rule names exactly its base models, so a sibling stays generatable.
 func TestRuleTargetsBaseModels(t *testing.T) {
-	rule := GateRule{BaseModels: []string{"SDXL Turbo"}, Ecosystems: []string{"SDXL"}}
+	rule := GateRule{BaseModels: []string{"SDXL Turbo"}}
 	for _, c := range []struct {
 		baseModel string
 		want      bool

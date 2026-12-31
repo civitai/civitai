@@ -11,7 +11,7 @@ import {
   sdxlControlNetPreprocessors,
 } from '~/shared/constants/controlnets.constants';
 import { checkpointDef } from '../checkpoint';
-import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel';
 import { effectiveBaseModelOf } from '../reconcile';
 import {
   SEED,
@@ -73,6 +73,9 @@ const STEPS = sliderDef({
 });
 const CLIP_SKIP = sliderDef({ min: 1, max: 3, default: 2 });
 
+/** The orchestrator takes 12 LoRAs and embeddings per order, and Draft's own LoRA is one of them. */
+const DRAFT_MAX_RESOURCES = 11;
+
 // Draft's narrow ranges would clamp the stored values one-way, so draft keeps its own, per
 // surface since SD1's and SDXL's ranges differ too.
 const draftScope = (surface: string) => rootScope(DRAFT_WORKFLOW, surface);
@@ -122,9 +125,16 @@ export const sd = defineGraph<FamilyExt>({ scope: familyScope })
     'images',
     workflowScoped(({ _ext }) => (_ext.workflow.startsWith('img2img') ? imagesDef({}) : null))
   )
-  .field('resources', ({ effectiveBaseModel, _ext }) =>
-    resourcesDef({ baseModel: effectiveBaseModel, limit: _ext.limits.maxResources })
-  )
+  .field('resources', ({ effectiveBaseModel, _ext }) => {
+    const { maxResources } = _ext.limits;
+    if (_ext.workflow !== DRAFT_WORKFLOW || maxResources <= DRAFT_MAX_RESOURCES)
+      return resourcesDef({ baseModel: effectiveBaseModel, limit: maxResources });
+    return resourcesDef({
+      baseModel: effectiveBaseModel,
+      limit: DRAFT_MAX_RESOURCES,
+      limitMessage: `Draft mode adds a LoRA of its own, so you can use up to ${DRAFT_MAX_RESOURCES} additional resources`,
+    });
+  })
   .field('vae', ({ effectiveBaseModel }) => vaeDef({ baseModel: effectiveBaseModel }))
   .field('aspectRatio', ({ images, effectiveSurface }) =>
     hasImages(images)

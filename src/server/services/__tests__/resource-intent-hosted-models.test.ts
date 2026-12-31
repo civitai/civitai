@@ -4,7 +4,7 @@ import {
   HOSTED_MODELS_MAX,
   matchHostedModels,
 } from '~/server/services/resource-intent-hosted-models';
-import { getSurface } from '@civitai/shared/basemodel2';
+import { getSurface } from '@civitai/shared/basemodel';
 import {
   HOSTED_MODEL_CAPABILITIES,
   HOSTED_MODEL_CATALOG,

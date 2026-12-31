@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel';
 import { resolveCompatibleBaseModel } from '../surface-gates';
 import { generationHub } from '../hub.graph';
 import { normalizeSelection } from '../base-model';

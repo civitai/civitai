@@ -8,7 +8,7 @@ import {
 } from '~/server/schema/base.schema';
 import { imageInputSchema, imageReferenceInputSchema } from '~/server/schema/image.schema';
 import { tagSchema } from '~/server/schema/tag.schema';
-import { isKnownBaseModel } from '@civitai/shared/basemodel2';
+import { isKnownBaseModel } from '@civitai/shared/basemodel';
 import { SELECTABLE_REJECTION_REASONS } from '~/shared/constants/collection-rejection.constants';
 import {
   CollectionContributorPermission,

@@ -63,7 +63,7 @@ import { useResourceDataContext } from '~/components/generation_v2/inputs/Resour
 import { filterSnapshotForSubmit } from '~/components/generation_v2/utils';
 import { resolveRemixOfId, type RemixClaimFormState } from '~/utils/remix-claim';
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
-import { getBaseModelAttribution, getBaseModelLicence } from '@civitai/shared/basemodel2';
+import { getBaseModelAttribution, getBaseModelLicence } from '@civitai/shared/basemodel';
 import {
   VID_MAX_QUANTITY,
   VID_QUANTITY_BASE_MODELS,

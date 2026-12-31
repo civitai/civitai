@@ -23,7 +23,7 @@ covers a version through any of three arms:
 | ordinary | Published (or private/trained), `allowCommercialUse && RentCivit`, base model in `GenerationBaseModel`, plus file tests | **yes**           |
 
 Measured on the dev database (a copy): of the 73 ecosystem defaults (`allEcosystemDefaultVersionIds` at the time, now
-`allDefaultVersionIds` in `packages/civitai-shared/src/basemodel2/generation.ts`), 71 are in `EcosystemCheckpoints`.
+`allDefaultVersionIds` in `packages/civitai-shared/src/basemodel/generation.ts`), 71 are in `EcosystemCheckpoints`.
 The other two: 3002140 (MAI Image, `ExternalGeneration`, so `ext` covers it with no licence test)
 and 3432055 (Remacri, covered only by the ordinary arm). So Remacri is the one default a licence
 edit can take out. A prod replica read confirmed neither is in `EcosystemCheckpoints`.

@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 
-import { getCompatibleAddonBaseModels, makesMediaType } from '@civitai/shared/basemodel2';
+import { getCompatibleAddonBaseModels, makesMediaType } from '@civitai/shared/basemodel';
 import type { MediaType, ModelType } from '~/shared/utils/prisma/enums';
 import { TAG_SCORE_PARAMS, type TagIndex, type TagKind } from './score';
 

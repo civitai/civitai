@@ -895,6 +895,8 @@ const featureFlags = createFeatureFlags({
   creatorsProgram: ['mod', 'granted'],
   // Article reading typography; see ArticleBody.module.scss.
   articleTypography: { availability: ['mod', 'granted'], fliptKey: 'article-typography' },
+  // Feed image cards show one reaction summary chip in place of the per-reaction counts.
+  imageCardReactionSummary: { availability: ['mod'], fliptKey: 'image-card-reaction-summary' },
   // The banking-change notice alert and modal on the Buzz dashboard. Dark until the Flipt flag is on.
   bankingChangeNotice: { availability: [], fliptKey: 'banking-change-notice' },
   buzzWithdrawalTransfer: ['granted'],
@@ -977,10 +979,10 @@ const featureFlags = createFeatureFlags({
   // gate rendering a gallery that already has entries, or an owner declining
   // what is already waiting on their work.
   remixGallery: { availability: ['mod'], fliptKey: 'remix-gallery' },
-  // Paid "Sponsored" slots on someone else's model page: a post in its gallery
-  // or a model in its Suggested Resources. Gates buying and serving; a host can
-  // still answer what is already waiting on them.
+  // Paid "Sponsored" posts in someone else's model gallery: buying, the review queue, accepting and serving.
   creatorPromotions: { availability: ['mod'], fliptKey: 'creator-promotions' },
+  // Paid "Sponsored" models in someone else's Suggested Resources: buying, the review queue, accepting and serving.
+  sponsoredModelSlots: { availability: ['mod'], fliptKey: 'sponsored-model-slots' },
   // The journey page, its entry points and the tier pointer in score refusals, plus tier badge grants
   // and their notifications (see creator-journey-flag.service.ts for the off-session evaluation).
   creatorJourney: { availability: ['mod'], fliptKey: 'creator-journey' },

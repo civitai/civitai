@@ -5,7 +5,7 @@ import {
   getBaseModelAttribution,
   getBaseModelLicence,
   getSurfaceFor,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 
 const H3 = 'MiniMax H3';
 

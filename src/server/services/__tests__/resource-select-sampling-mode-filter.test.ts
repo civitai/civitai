@@ -11,7 +11,6 @@ const input = (overrides: Partial<GetResourceSelectInput> = {}): GetResourceSele
   filterTypes: [],
   filterBaseModels: [],
   filterLoaded: false,
-  filterTurbo: false,
   excludedVersionIds: [],
   ...overrides,
 });
@@ -26,29 +25,14 @@ const filterFor = (overrides?: Partial<GetResourceSelectInput>) =>
   }) ?? '';
 
 describe('the picker’s sampling mode filter', () => {
-  it('asks Meilisearch for versions of the mode', () => {
-    expect(filterFor({ filterSamplingMode: 'lightning' })).toContain(
-      'versions.samplingMode = "lightning"'
-    );
-  });
-
-  // A previous-release client sends only the boolean; documents indexed before
-  // `versions.samplingMode` carry only the turbo flag.
-  it.each([
-    ['the boolean', { filterTurbo: true }],
-    ['the turbo mode', { filterSamplingMode: 'turbo' as const }],
-    ['both', { filterTurbo: true, filterSamplingMode: 'turbo' as const }],
-  ])('reads %s as the indexed turbo flag', (_, over) => {
-    const filter = filterFor(over);
-    expect(filter.match(/versions\.turbo = true/g)).toHaveLength(1);
-    expect(filter).not.toContain('versions.samplingMode');
+  it.each(['lightning', 'turbo'] as const)('asks Meilisearch for versions of mode %s', (mode) => {
+    expect(filterFor({ filterSamplingMode: mode })).toContain(`versions.samplingMode = "${mode}"`);
   });
 
   // The pin prepends official models whatever their mode, so a mode filter must turn it off.
   it('turns the official pin off', () => {
     expect(isOfficialPinActive(input())).toBe(true);
     expect(isOfficialPinActive(input({ filterSamplingMode: 'turbo' }))).toBe(false);
-    expect(isOfficialPinActive(input({ filterTurbo: true }))).toBe(false);
   });
 
   // Off the filterable list, Meili rejects the whole search and the picker shows nothing at all.

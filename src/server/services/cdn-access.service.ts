@@ -40,7 +40,7 @@ import {
   RetractionNotDoneError,
   retractionShortfall,
 } from '~/server/services/image-cacher-retraction';
-import { registerCounterWithLabels } from '~/server/prom/client';
+import { registerCounterWithLabels, registerGauge } from '~/server/prom/client';
 import { purgeRetractedEdge } from '~/server/services/retracted-edge-purge';
 import { limitConcurrency, sleep } from '~/server/utils/concurrency-helpers';
 import type { MediaType } from '~/shared/utils/prisma/enums';
@@ -288,7 +288,25 @@ const retractionGaveUpCounter = registerCounterWithLabels({
   labelNames: ['path', 'reason'] as const,
 });
 
-type RetractionPath = 'hard-delete' | 'takedown' | 'deleted-takedown';
+const RETRACTION_PATHS = ['hard-delete', 'takedown', 'deleted-takedown'] as const;
+type RetractionPath = (typeof RETRACTION_PATHS)[number];
+// Started at 0: a series that first appears at 1 shows no increase, so the first failure would be missed.
+for (const path of RETRACTION_PATHS)
+  for (const reason of ['shortfall', 'error']) retractionGaveUpCounter.inc({ path, reason }, 0);
+
+export const oldestWaitingGauge = registerGauge({
+  name: 'cdn_access_sync_oldest_waiting_since_seconds',
+  help: 'Unix time the oldest row left in the CDN access queue was queued, deletions aside; 0 if none',
+});
+export const lastSyncGauge = registerGauge({
+  name: 'cdn_access_sync_last_check_seconds',
+  help: 'Unix time this pod last finished a CDN access sync; any pod can run it, so read the newest',
+});
+
+function recordSync(oldestWaiting?: Date) {
+  oldestWaitingGauge.set(oldestWaiting ? oldestWaiting.getTime() / 1000 : 0);
+  lastSyncGauge.set(Date.now() / 1000);
+}
 
 function retractionGaveUp(path: RetractionPath, imageKey: string, error: unknown) {
   const shortfall = error instanceof RetractionShortfallError;
@@ -1576,6 +1594,8 @@ type QueueRow = {
   entityId: number;
   createdAt: Date;
   deferred: boolean;
+  /** Queued for an image that was deleted, not one that still exists. */
+  deletion: boolean;
   data: {
     url?: string;
     moderatorDelete?: boolean;
@@ -1612,6 +1632,36 @@ const IS_DEFERRED = Prisma.raw(
   `COALESCE(data ? 'deferred' AND data->'deferred' IS NOT DISTINCT FROM data->'seq', false)`
 );
 
+const IS_DELETION = Prisma.raw(`COALESCE(data->>'moderatorDelete' = 'true', false)`);
+
+/**
+ * Takes `take` of `rows`: images that still exist first, deletions in what is left. Deletions always
+ * keep about a fifth, so neither group can hold up the other. Each group keeps its order.
+ */
+function splitTurns<T>(rows: T[], take: number, isDeletion: (row: T) => boolean) {
+  const deletions = rows.filter(isDeletion);
+  const existing = rows.filter((row) => !isDeletion(row));
+  const deletionTake = Math.min(
+    deletions.length,
+    Math.max(Math.ceil((take - 1) / 5), take - existing.length)
+  );
+  return [...existing.slice(0, take - deletionTake), ...deletions.slice(0, deletionTake)];
+}
+
+/** One of each owner's items in turn, so one large account cannot fill every slot. */
+function ownerTurns<T>(items: T[], ownerOf: (item: T) => number | null) {
+  const seen = new Map<number | null, number>();
+  return items
+    .map((item) => {
+      const owner = ownerOf(item);
+      const turn = seen.get(owner) ?? 0;
+      seen.set(owner, turn + 1);
+      return { item, turn };
+    })
+    .sort((a, b) => a.turn - b.turn)
+    .map(({ item }) => item);
+}
+
 /** Text keeps the microseconds a JS Date drops, so a marker and a read compare exactly. */
 async function dbClock() {
   const [row] = await dbWrite.$queryRaw<{ at: string }[]>`SELECT clock_timestamp()::text AS at`;
@@ -1636,20 +1686,29 @@ const pacedWith = (paced: [url: string, at: string][]) => Prisma.sql`
  */
 export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
   // New rows first, so a deferred backlog cannot hold up a first deny; a share of the batch stays
-  // with deferred rows so their retractions still advance under a full batch of new rows.
+  // with deferred rows so their retractions still advance under a full batch of new rows. In each of
+  // the two, deletions take turns by owner and share the batch as `splitTurns` says.
   const candidates = await dbWrite.$queryRaw<QueueRow[]>`
-    SELECT "entityType", "entityId", "createdAt", data, deferred
+    SELECT "entityType", "entityId", "createdAt", data, deferred, deletion
     FROM (
-      SELECT "entityType"::text AS "entityType", "entityId", "createdAt", data,
-        ${IS_DEFERRED} AS deferred,
+      SELECT t.*,
         row_number() OVER (
-          PARTITION BY ${IS_DEFERRED} ORDER BY "createdAt", "entityType", "entityId"
+          PARTITION BY deferred, deletion ORDER BY turn, "createdAt", "entityType", "entityId"
         ) AS rn
-      FROM "JobQueue"
-      WHERE type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
+      FROM (
+        SELECT "entityType"::text AS "entityType", "entityId", "createdAt", data,
+          ${IS_DEFERRED} AS deferred,
+          ${IS_DELETION} AS deletion,
+          CASE WHEN ${IS_DELETION} THEN row_number() OVER (
+            PARTITION BY ${IS_DEFERRED}, ${IS_DELETION}, data->>'userId'
+            ORDER BY "createdAt", "entityType", "entityId"
+          ) ELSE 0 END AS turn
+        FROM "JobQueue"
+        WHERE type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
+      ) t
     ) q
     WHERE rn <= ${limit}
-    ORDER BY deferred, "createdAt", "entityType", "entityId"
+    ORDER BY deferred, deletion, rn
   `;
   const newRows = candidates.filter((q) => !q.deferred);
   const waiting = candidates.filter((q) => q.deferred);
@@ -1657,8 +1716,15 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
     waiting.length,
     Math.max(Math.ceil(limit / 5), limit - newRows.length)
   );
-  const queue = [...newRows.slice(0, limit - waitingTake), ...waiting.slice(0, waitingTake)];
-  if (!queue.length) return { queued: 0, calls: 0, failed: 0 };
+  const isDeletionRow = (q: QueueRow) => q.deletion;
+  const queue = [
+    ...splitTurns(newRows, limit - waitingTake, isDeletionRow),
+    ...splitTurns(waiting, waitingTake, isDeletionRow),
+  ];
+  if (!queue.length) {
+    recordSync();
+    return { queued: 0, calls: 0, failed: 0 };
+  }
 
   const imageIds = queue.filter((q) => q.entityType === 'Image').map((q) => q.entityId);
   const postIds = queue.filter((q) => q.entityType === 'Post').map((q) => q.entityId);
@@ -1756,13 +1822,33 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
     const f = facts.get(url);
     if (!f || desiredUrlAccess(f) !== 'retract') unpaceAt.set(url, readAt);
   }
-  // The cap goes to the oldest deferral first, then to new rows in queue order; the rest are denied.
+  // The cap is shared as the batch is (`splitTurns`), by the same queue rows: takedowns first, a Creator
+  // Shop one included, with about a fifth kept for deletions. In each group owners take turns, counted
+  // apart so an owner's deletions never hold back their takedown, with an owner's deferrals ahead of
+  // their new rows. The others are denied.
   const wantsRetract = planned.filter((url) => plannedCall.get(url) === 'retract');
+  const takedownUrls = new Set(queue.flatMap((q, i) => (q.deletion ? [] : urlsByRow[i])));
+  const isDeletedUrl = (url: string) => !takedownUrls.has(url);
+  const ownerOfUrl = (url: string) => {
+    const f = facts.get(url);
+    return f?.images[0]?.ownerId ?? f?.deletes[0]?.ownerId ?? null;
+  };
+  const deferredFirst = [
+    ...wantsRetract.filter((url) => deferredUrls.has(url)),
+    ...wantsRetract.filter((url) => !deferredUrls.has(url)),
+  ];
   const mayRetract = new Set(
-    [
-      ...wantsRetract.filter((url) => deferredUrls.has(url)),
-      ...wantsRetract.filter((url) => !deferredUrls.has(url)),
-    ].slice(0, maxRetracts)
+    splitTurns(
+      [
+        ...ownerTurns(
+          deferredFirst.filter((url) => !isDeletedUrl(url)),
+          ownerOfUrl
+        ),
+        ...ownerTurns(deferredFirst.filter(isDeletedUrl), ownerOfUrl),
+      ],
+      maxRetracts,
+      isDeletedUrl
+    )
   );
   let denyFailed = 0;
   let liftFailed = 0;
@@ -1986,6 +2072,9 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
       denyFailed,
       liftFailed,
     });
+
+  // Deletions are left out: they wait on purpose. The batch holds the oldest of the other rows.
+  recordSync(earliest(queue.filter((q) => !q.deletion && !removed.has(q)).map(waitedSince)));
 
   // Counted once `applyCall` returns: the image server accepted the retraction.
   const retracts = retractSent.size;

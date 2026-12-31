@@ -176,7 +176,6 @@ describe('Seed Audio', () => {
     presentation,
     workflows: target === 'workflows' ? [key] : [],
     baseModels: target === 'baseModels' ? [key] : [],
-    ecosystems: [],
     modelVersionIds: [],
   });
   it.each([

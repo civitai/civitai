@@ -7,7 +7,7 @@ import {
   getGenerationSettings,
   getSelectableBaseModels,
   isSupported,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import { minimaxH3ImageVersionId } from '~/shared/form-graph/generation/image/minimax-h3-image.graph';
 
 describe('MiniMax H3 Image base model', () => {

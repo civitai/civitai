@@ -1,22 +1,6 @@
-import {
-  Badge,
-  getPrimaryShade,
-  Text,
-  useComputedColorScheme,
-  useMantineTheme,
-} from '@mantine/core';
-import { Tooltip } from '~/components/MantineOverlays';
+import { Badge, Text } from '@mantine/core';
 import { memo, useMemo } from 'react';
-import {
-  IconArchiveFilled,
-  IconBolt,
-  IconClockDollar,
-  IconLockDollar,
-  IconBookmark,
-  IconDownload,
-  IconLock,
-  IconMessageCircle2,
-} from '@tabler/icons-react';
+import { IconBolt, IconBookmark, IconDownload, IconMessageCircle2 } from '@tabler/icons-react';
 import clsx from 'clsx';
 import {
   InteractiveTipBuzzButton,
@@ -26,11 +10,7 @@ import cardClasses from '~/components/Cards/Cards.module.css';
 import HoverActionButton from '~/components/Cards/components/HoverActionButton';
 import { RemixButton } from '~/components/Cards/components/RemixButton';
 import { useModelCardContext, useModelSaleBadge } from '~/components/Cards/ModelCardContext';
-import {
-  SaleDiscountLabel,
-  saleDiscountText,
-} from '~/components/Model/ModelVersions/ModelVersionSaleBadge';
-import { NextLink } from '~/components/NextLink/NextLink';
+import { ModelCardChips } from '~/components/Cards/ModelCardChips';
 import { ModelCardContextMenu } from '~/components/Cards/ModelCardContextMenu';
 import { getCardBaseModels, getModelRecency } from '~/components/Cards/model-card.utils';
 import { AspectRatioImageCard } from '~/components/CardTemplates/AspectRatioImageCard';
@@ -40,7 +20,6 @@ import { AnimatedCount, Metrics } from '~/components/Metrics';
 import { HiddenMetricNotice } from '~/components/Model/HiddenMetricNotice';
 import type { UseQueryModelReturn } from '~/components/Model/model.utils';
 import type { HiddenModelMetrics } from '~/server/utils/model-metric-privacy';
-import { ModelTypeBadge } from '~/components/Model/ModelTypeBadge/ModelTypeBadge';
 import { ThumbsUpIcon } from '~/components/ThumbsIcon/ThumbsIcon';
 import { UserAvatarSimple } from '~/components/UserAvatar/UserAvatarSimple';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -48,27 +27,15 @@ import { useEngagedModelMembership } from '~/hooks/useEngagedModelMembership';
 import { Availability, ModelModifier } from '~/shared/utils/prisma/enums';
 import { getModelUrl } from '~/utils/string-helpers';
 import { useShowsSfwFace } from '~/hooks/useShowsSfwFace';
-import { isNonCommercialBaseModel } from '@civitai/shared/basemodel2';
-import { NOT_COMMERCIALLY_AVAILABLE_LABEL } from '~/server/common/constants';
+import { isNonCommercialBaseModel } from '@civitai/shared/basemodel';
 import { pickCoverImageId } from '~/shared/utils/model-sfw-face';
-
-function ModFlagBadge({ labels }: { labels: string[] }) {
-  return (
-    <Badge
-      className={clsx(cardClasses.infoChip, cardClasses.chip, cardClasses.forMod)}
-      variant="light"
-      radius="xl"
-    >
-      {labels.join(' | ')}
-    </Badge>
-  );
-}
 
 export const ModelCard = memo(function ModelCard({
   data,
   linkVersionId,
   compact,
   priority,
+  sponsored,
 }: Props) {
   return (
     <ModelCardContent
@@ -76,84 +43,12 @@ export const ModelCard = memo(function ModelCard({
       linkVersionId={linkVersionId}
       compact={compact}
       priority={priority}
+      sponsored={sponsored}
     />
   );
 });
 
-const accessChipStyles = { label: { display: 'flex', alignItems: 'center', gap: 4 } } as const;
-
-/**
- * A link, not a labelled `div`: the card header is `pointer-events: none` so its chips fall through
- * to the image link, and making this one hit-testable — which it must be, or the tooltip's trigger
- * is never reached — took that away. An anchor gives the click back.
- *
- * `pointer-events-auto` is load-bearing: the header is `pointer-events: none` and the `.chip` this
- * card uses never turns it back on, so without it the chip takes neither the hover nor the click.
- *
- * The name comes from ARIA because the content is an abstract glyph, and a merged discount has to
- * ride in the name too: `aria-label` overrides the subtree, so the drawn "20% off" reaches no
- * screen reader on its own.
- */
-function AccessChip({
-  label,
-  icon,
-  href,
-  sale,
-}: {
-  label: string;
-  icon: React.ReactNode;
-  href: string;
-  sale?: Parameters<typeof SaleDiscountLabel>[0]['sale'];
-}) {
-  const theme = useMantineTheme();
-  // `circle` sizes the width from the badge size while `.chip` pins height at 26px, so both axes
-  // are set here.
-  // Green rather than the `success` teal, which sits close enough to the recency chip's blue at
-  // chip size to read as one colour.
-  const style = {
-    backgroundColor: theme.colors.green[7],
-    ...(sale ? { paddingInline: 8 } : { width: 26, height: 26, padding: 0 }),
-  };
-
-  return (
-    <Tooltip
-      label={label}
-      position="right"
-      withinPortal
-      withArrow
-      openDelay={0}
-      zIndex={10000}
-      // No `touch`: the chip is a link, so a tap navigates before the label can be read. Hover and
-      // focus are the two that reach anyone.
-      events={{ hover: true, focus: true, touch: false }}
-    >
-      <Badge
-        component={NextLink}
-        href={href}
-        className={clsx(cardClasses.chip, 'pointer-events-auto')}
-        variant="filled"
-        radius="xl"
-        data-status-badge="access"
-        aria-label={sale ? `${label}, ${saleDiscountText(sale)}` : label}
-        {...(sale ? {} : { circle: true })}
-        styles={accessChipStyles}
-        style={style}
-      >
-        {icon}
-        {sale && (
-          <Text c="white" size="xs" tt="capitalize">
-            <SaleDiscountLabel sale={sale} />
-          </Text>
-        )}
-      </Badge>
-    </Tooltip>
-  );
-}
-
-function ModelCardContent({ data, linkVersionId, compact, priority }: Props) {
-  const theme = useMantineTheme();
-  const colorScheme = useComputedColorScheme('dark');
-
+function ModelCardContent({ data, linkVersionId, compact, priority, sponsored }: Props) {
   const currentUser = useCurrentUser();
 
   const { isNew, isUpdated } = getModelRecency(data);
@@ -176,11 +71,6 @@ function ModelCardContent({ data, linkVersionId, compact, priority }: Props) {
     if (isMinor) modFlagLabels.push('Minor');
     if (isNSFW) modFlagLabels.push('NSFW');
   }
-
-  const recencyBadgeStyle = useMemo(
-    () => ({ backgroundColor: theme.colors.blue[getPrimaryShade(theme, colorScheme)] }),
-    [theme, colorScheme]
-  );
 
   const { useModelVersionRedirect, activeBaseModels, salesByModelId, hasSaleProvider } =
     useModelCardContext();
@@ -267,70 +157,22 @@ function ModelCardContent({ data, linkVersionId, compact, priority }: Props) {
       priority={priority}
       header={
         <div className="flex w-full items-start justify-between">
-          <div className="flex flex-wrap gap-1">
-            {modFlagLabels.length > 0 && <ModFlagBadge labels={modFlagLabels} />}
-            {isPrivate && (
-              <Badge
-                className={clsx(cardClasses.infoChip, cardClasses.chip)}
-                variant="light"
-                radius="xl"
-              >
-                <IconLock size={16} />
-              </Badge>
-            )}
-            <ModelTypeBadge
-              className={clsx(cardClasses.infoChip, cardClasses.chip)}
-              type={data.type}
-              baseModel={data.version.baseModel}
-              baseModels={cardBaseModels}
-            />
-
-            {sale && !isPaidAccess && !isEarlyAccess && (
-              <Badge className={cardClasses.chip} variant="filled" radius="xl" color="green">
-                <Text c="white" size="xs" tt="capitalize">
-                  <SaleDiscountLabel sale={sale} />
-                </Text>
-              </Badge>
-            )}
-
-            {(isNew || isUpdated) && (
-              <Badge
-                className={cardClasses.chip}
-                variant="filled"
-                radius="xl"
-                data-status-badge="recency"
-                style={recencyBadgeStyle}
-              >
-                <Text c="white" size="xs" tt="capitalize">
-                  {isUpdated ? 'Updated' : 'New'}
-                </Text>
-              </Badge>
-            )}
-            {isEarlyAccess ? (
-              <AccessChip
-                label={isNonCommercial ? NOT_COMMERCIALLY_AVAILABLE_LABEL : 'Early Access'}
-                icon={<IconClockDollar size={16} color="white" />}
-                href={href}
-                sale={sale}
-              />
-            ) : isPaidAccess ? (
-              <AccessChip
-                label={isNonCommercial ? NOT_COMMERCIALLY_AVAILABLE_LABEL : 'Paid'}
-                icon={<IconLockDollar size={16} color="white" />}
-                href={href}
-                sale={sale}
-              />
-            ) : null}
-            {isArchived && (
-              <Badge
-                className={clsx(cardClasses.infoChip, cardClasses.chip)}
-                variant="light"
-                radius="xl"
-              >
-                <IconArchiveFilled size={16} />
-              </Badge>
-            )}
-          </div>
+          <ModelCardChips
+            sponsored={sponsored}
+            modFlagLabels={modFlagLabels}
+            isPrivate={isPrivate}
+            type={data.type}
+            baseModel={data.version.baseModel}
+            baseModels={cardBaseModels}
+            sale={sale}
+            isNew={isNew}
+            isUpdated={isUpdated}
+            isEarlyAccess={!!isEarlyAccess}
+            isPaidAccess={isPaidAccess}
+            isNonCommercial={isNonCommercial}
+            isArchived={isArchived}
+            href={href}
+          />
           <div className="flex flex-col items-center gap-2">
             <ModelCardContextMenu data={data} />
             <RemixButton id={data.version.id} canGenerate={data.canGenerate} />
@@ -501,4 +343,5 @@ type Props = {
   compact?: boolean;
   /** In the feed's first row; see `AspectRatioImageCard`. */
   priority?: boolean;
+  sponsored?: boolean;
 };

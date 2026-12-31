@@ -24,7 +24,7 @@ import { constants } from '~/server/common/constants';
 import { FilterButton } from '~/components/Buttons/FilterButton';
 import { FilterChip } from '~/components/Filters/FilterChip';
 import styles from './VaultItemsFiltersDropdown.module.scss';
-import { baseModelKeys } from '@civitai/shared/basemodel2';
+import { baseModelKeys } from '@civitai/shared/basemodel';
 
 type Filters = Omit<GetPaginatedVaultItemsSchema, 'limit'>;
 

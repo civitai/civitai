@@ -137,7 +137,7 @@ describe('the upscaler quick options, standalone and in Hi-res Fix (#12709)', ()
       availableTo: 'moderators',
       presentation: 'hidden',
       message: null,
-      ecosystems: [],
+      baseModels: [],
       workflows: [],
       modelVersionIds: [BRIA_VERSION],
     },

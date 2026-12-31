@@ -26,8 +26,9 @@ const (
 	EndpointPing  = "ping"
 	EndpointPulse = "pulse"
 
-	TablePageViews = "pageViews"
-	TableViews     = "views"
+	TablePageViews        = "pageViews"
+	TableViews            = "views"
+	TableModelViewSources = "modelViewSources"
 )
 
 // Write is one row. Through the tracker service (SinkTracker, the zero value) the Node Tracker POSTs
@@ -339,10 +340,32 @@ func (e *Engine) Pulse(ctx context.Context, r *Request) (Outcome, error) {
 		v, _ := values.Get(k)
 		row.Set(k, v)
 	}
-	return Outcome{
-		Response: end200(resp),
-		Writes:   []Write{{Table: TableViews, Body: jsvalue.Stringify(jsvalue.ObjectValue(row))}},
-	}, nil
+	writes := []Write{{Table: TableViews, Body: jsvalue.Stringify(jsvalue.ObjectValue(row))}}
+	if body, ok := modelViewSourceRow(values); ok {
+		writes = append(writes, Write{Table: TableModelViewSources, Body: body})
+	}
+	return Outcome{Response: end200(resp), Writes: writes}, nil
+}
+
+// modelViewSourceRow is the second row Tracker.view writes: a model view whose `details.source` is a
+// known source.
+func modelViewSourceRow(values *jsvalue.Object) ([]byte, bool) {
+	viewType, _ := values.Get("type")
+	entityType, _ := values.Get("entityType")
+	id, _ := values.Get("entityId")
+	details, ok := values.Get("details")
+	if !ok || viewType.S != "ModelView" || entityType.S != "Model" ||
+		id.N != math.Trunc(id.N) || id.N < 1 || id.N > math.MaxInt32 {
+		return nil, false
+	}
+	source, _ := details.O.Get("source")
+	if !isEnum(source, modelViewSources) {
+		return nil, false
+	}
+	row := jsvalue.NewObject()
+	row.Set("modelId", id)
+	row.Set("source", source)
+	return jsvalue.Stringify(jsvalue.ObjectValue(row)), true
 }
 
 // checkSameOrigin is the Origin / Referer guard /api/internal/pulse and /api/track/batch share:

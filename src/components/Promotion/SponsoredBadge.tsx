@@ -3,6 +3,7 @@ import { Popover } from '~/components/MantineOverlays';
 import type { MouseEvent } from 'react';
 import clsx from 'clsx';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { promotionSurfaceEnabled } from '~/shared/utils/promotion';
 
 /**
  * The label on every paid promotion. A tap target rather than a hover card, so
@@ -16,7 +17,8 @@ export function SponsoredBadge({
   kind: 'post' | 'model';
 }) {
   const features = useFeatureFlags();
-  if (!features.creatorPromotions) return null;
+  if (!promotionSurfaceEnabled(features, kind === 'model' ? 'modelPromotion' : 'galleryPromotion'))
+    return null;
 
   return (
     <Popover width={260} withArrow withinPortal position="bottom-start">

@@ -3,7 +3,7 @@ import {
   isEveryMatureRestricted,
   isMatureRestricted,
   resolveBaseModel,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
 
 const restrictsGeneration = (baseModel: string | undefined) =>

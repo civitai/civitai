@@ -33,7 +33,7 @@ import { ImagesProvider } from '~/components/Image/Providers/ImagesProvider';
 import { EndOfFeed } from '~/components/EndOfFeed/EndOfFeed';
 import { InViewLoader } from '~/components/InView/InViewLoader';
 import { ImagesCardMemoized } from '~/components/Image/Infinite/ImagesCard';
-import { adjustImagesCardHeight } from '~/components/Image/Infinite/images-card-footer';
+import { useAdjustImagesCardHeight } from '~/components/Image/Infinite/use-images-card-footer';
 import { useSearchEventDecorations } from '~/components/Decorations/useSearchEventDecorations';
 import { useInfiniteHitsTransformed, useSearchFeedHits } from '~/components/Search/search.utils2';
 import { useSimilarImage } from '~/components/Search/useSimilarImage';
@@ -95,6 +95,7 @@ function ImagesHitList() {
     ?.correctedQuery;
 
   const { hits, showMore, isLastPage } = useInfiniteHitsTransformed<'images'>();
+  const adjustCardHeight = useAdjustImagesCardHeight();
   useSearchFeedHits(IMAGES_SEARCH_INDEX, 'Image', hits);
 
   const { loadingPreferences, items, hiddenCount } = useApplyHiddenPreferences({
@@ -251,7 +252,7 @@ function ImagesHitList() {
               const height = data?.height ?? 450;
               return { width, height };
             }}
-            adjustHeight={(args) => adjustImagesCardHeight(args)}
+            adjustHeight={(args) => adjustCardHeight(args)}
             maxItemHeight={600}
             render={ImagesCardMemoized}
             itemId={(data) => data.id}

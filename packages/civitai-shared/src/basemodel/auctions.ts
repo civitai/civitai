@@ -10,7 +10,7 @@ export function canAuction(key?: string | null): boolean {
 }
 
 /**
- * The `AuctionBase.ecosystem` values an add-on of this base model bids under, best match first:
+ * The `AuctionBase.addonKey` values an add-on of this base model bids under, best match first:
  * an auction keyed by the base model itself (ZImageTurbo), then its surface's.
  */
 export function getAddonAuctionKeys(baseModelKey: string): string[] {

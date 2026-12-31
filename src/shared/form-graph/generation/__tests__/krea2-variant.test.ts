@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel';
 import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import {

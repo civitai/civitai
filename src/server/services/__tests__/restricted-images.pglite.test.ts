@@ -1,5 +1,5 @@
 import { PGlite, type Transaction } from '@electric-sql/pglite';
-import { matureRestrictedBaseModels } from '@civitai/shared/basemodel2';
+import { matureRestrictedBaseModels } from '@civitai/shared/basemodel';
 import type { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';

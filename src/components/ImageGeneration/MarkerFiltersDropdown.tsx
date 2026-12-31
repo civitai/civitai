@@ -16,7 +16,7 @@ import { overMobileSheetZIndex } from '~/shared/constants/app-layout.constants';
 import type { GenerationFilterSchema } from '~/providers/FiltersProvider';
 import { useFiltersContext } from '~/providers/FiltersProvider';
 import { GenerationReactType } from '~/server/common/enums';
-import { getBaseModelName, getSurfaces, isSupported } from '@civitai/shared/basemodel2';
+import { getBaseModelName, getSurfaces, isSupported } from '@civitai/shared/basemodel';
 import { workflowConfigsArray } from '~/shared/generation/config/workflows';
 import { WORKFLOW_TAGS } from '~/shared/constants/generation.constants';
 import { titleCase } from '~/utils/string-helpers';

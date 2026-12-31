@@ -21,7 +21,6 @@ import { useState } from 'react';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
-import { legacyEcosystemsOf, targetBaseModels } from '~/shared/generation/gates';
 import type { GeneratorMessage, MessageAudience, MessageKind } from '~/shared/generation/messages';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
@@ -93,7 +92,7 @@ const toForm = (message?: GeneratorMessage): MessageForm => ({
   linkUrl: message?.link?.url ?? '',
   linkLabel: message?.link?.label ?? '',
   audiences: message?.audiences ?? [],
-  baseModels: message ? targetBaseModels(message) : [],
+  baseModels: message?.baseModels ?? [],
   workflows: message?.workflows ?? [],
   modelVersionIds: message?.modelVersionIds.map(String) ?? [],
   createdAt: message?.createdAt,
@@ -157,7 +156,6 @@ function GeneratorMessageModal({ message }: { message?: GeneratorMessage }) {
       link: linkUrl ? { url: linkUrl, label: form.linkLabel.trim() || undefined } : undefined,
       audiences: form.audiences,
       baseModels: normalizeKeys(form.baseModels),
-      ecosystems: legacyEcosystemsOf(normalizeKeys(form.baseModels)),
       workflows: normalizeKeys(form.workflows),
       modelVersionIds: ids,
       createdAt: form.createdAt,
@@ -284,7 +282,7 @@ function GeneratorMessageRow({
       <Table.Td className="align-top">
         <TargetDetails
           {...message}
-          baseModels={targetBaseModels(message)}
+          baseModels={message.baseModels}
           versionDetails={versionDetails}
           emptyText="Every generation"
         />

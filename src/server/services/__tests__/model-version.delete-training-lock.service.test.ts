@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installAirCodec } from '~/__tests__/mocks/air-codec';
+import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 
 // Mock scaffold mirrors model-version.deregister.service.test.ts.
 
@@ -35,7 +37,6 @@ vi.mock('~/server/services/image.service', () => ({
   uploadImageFromUrl: vi.fn(),
 }));
 vi.mock('~/server/services/notification.service', () => ({ createNotification: vi.fn() }));
-vi.mock('~/server/services/orchestrator/models', () => ({ bustOrchestratorModelCache: vi.fn() }));
 vi.mock('~/server/services/post.service', () => ({ addPostImage: vi.fn(), createPost: vi.fn() }));
 vi.mock('~/server/services/model.service', () => ({
   updateModelLastVersionAt: vi.fn(),
@@ -53,6 +54,10 @@ vi.mock('~/server/services/paid-access.service', () => ({
 }));
 vi.mock('~/server/services/model-file.service', () => ({
   deleteFilesForModelVersionCache: vi.fn(),
+}));
+vi.mock('~/server/db/db-helpers', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getCurrentLSN: vi.fn(async () => '0/ABC'),
 }));
 vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -138,5 +143,57 @@ describe('deleteVersionById — training run lock', () => {
     await deleteVersionById({ id: VERSION_ID, isModerator: true });
 
     expect(versionDeleted()).toBe(true);
+  });
+});
+
+describe('deleteVersionById — orchestrator cache', () => {
+  let restoreAirCodec: (() => void) | undefined;
+  const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => ({
+    ok: true,
+    status: 204,
+    statusText: 'No Content',
+  }));
+  const bustedAirs = () =>
+    fetchMock.mock.calls
+      .filter(
+        ([url, init]) => init?.method === 'DELETE' && new URL(url).host === 'orchestrator.test'
+      )
+      .map(([url]) => decodeURIComponent(new URL(url).pathname.split('/').pop()!))
+      .sort();
+
+  beforeEach(() => {
+    restoreAirCodec = installAirCodec();
+    setEnv({
+      ORCHESTRATOR_ENDPOINT: 'https://orchestrator.test',
+      ORCHESTRATOR_ACCESS_TOKEN: 'tok',
+    });
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => {
+    restoreAirCodec?.();
+    resetEnv();
+    vi.unstubAllGlobals();
+  });
+
+  it('evicts the AIRs read before the delete, which a later bust can no longer derive', async () => {
+    stubVersion(null);
+    mockDbWrite.modelVersion.findMany.mockResolvedValue([
+      {
+        id: VERSION_ID,
+        baseModel: 'SDXL 1.0',
+        model: { id: 7, type: 'LORA' },
+        files: [{ id: 11, type: 'Model' }],
+      },
+    ] as never);
+
+    await deleteVersionById({ id: VERSION_ID, isModerator: false });
+
+    const [read] = vi.mocked(mockDbWrite.modelVersion.findMany).mock.invocationCallOrder;
+    const [write] = vi.mocked(mockDbWrite.$executeRaw).mock.invocationCallOrder;
+    expect(read).toBeLessThan(write);
+    expect(bustedAirs()).toEqual([
+      'urn:air:sdxl:lora:civitai:7@4242',
+      'urn:air:sdxl:lora:civitai:7@4242+11',
+    ]);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseModelKeys, getFamilyBaseModels } from '@civitai/shared/basemodel2';
+import { baseModelKeys, getFamilyBaseModels } from '@civitai/shared/basemodel';
 import {
   baseModelLineageByKey,
   baseModelLineages,

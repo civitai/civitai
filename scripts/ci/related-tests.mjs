@@ -61,7 +61,7 @@
 //
 // Node built-ins only, except `plan`, which loads vitest's node API from the installed tree.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   appendFileSync,
   existsSync,
@@ -71,7 +71,9 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
+import { totalmem } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { getHeapStatistics } from 'node:v8';
 
 /** Related unit files above which the run is deferred to the batch. */
 export const DEFAULT_CAP = 250;
@@ -345,6 +347,20 @@ function vitestEnv() {
   process.env.NODE_ENV ??= 'test';
 }
 
+// Selecting the tests outgrows Node's default heap.
+const SELECT_HEAP_MB = 8192;
+
+/**
+ * Start this script again with the larger heap, unless it already has one. A CLI flag and not
+ * `NODE_OPTIONS`: vitest does not pass it on, so the test workers keep the default.
+ */
+function relaunchWithHeap() {
+  if (getHeapStatistics().heap_size_limit >= SELECT_HEAP_MB * 1024 * 1024) return;
+  const args = [`--max-old-space-size=${SELECT_HEAP_MB}`, ...process.argv.slice(1)];
+  const { status } = spawnSync(process.execPath, args, { stdio: 'inherit' });
+  process.exit(status ?? 1);
+}
+
 async function shard(since, iRaw, nRaw, outDir) {
   const i = Number(iRaw);
   const n = Number(nRaw);
@@ -400,6 +416,7 @@ async function shard(since, iRaw, nRaw, outDir) {
     const p = planRun({ changes, smoke, related: () => sel, cap, setup });
     const mine = splitShards(p.files, n)[i - 1];
     const planMs = Date.now() - t0;
+    const peakMb = Math.round(process.resourceUsage().maxRSS / 1024);
     writeFileSync(join(outDir, 'files.txt'), `${p.files.join('\n')}\n`);
     writeFileSync(join(outDir, 'shard.txt'), `${mine.join('\n')}\n`);
     writeFileSync(
@@ -422,9 +439,9 @@ async function shard(since, iRaw, nRaw, outDir) {
     const lines = summaryLines(p, smoke.length);
     lines.push(
       '',
-      `Selection took ${Math.round(planMs / 1000)} s. This is shard ${i}/${n}: ${
-        mine.length
-      } file(s).`
+      `Selection took ${Math.round(planMs / 1000)} s, peak memory ${peakMb} of ${Math.round(
+        totalmem() / 1048576
+      )} MB. This is shard ${i}/${n}: ${mine.length} file(s).`
     );
     console.log(lines.join('\n'));
     console.log(`changed files (${changes.length}):`);
@@ -508,8 +525,10 @@ function assertRan(listFile, reportFile) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [cmd, a, b] = process.argv.slice(2);
   const [c, d] = process.argv.slice(5);
-  if (cmd === 'shard') await shard(a, b, c, d);
-  else if (cmd === 'ledger') ledger(a, b);
+  if (cmd === 'shard') {
+    relaunchWithHeap();
+    await shard(a, b, c, d);
+  } else if (cmd === 'ledger') ledger(a, b);
   else if (cmd === 'assert') assertRan(a, b);
   else {
     console.error(

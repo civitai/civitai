@@ -8,7 +8,7 @@ description: Add a new base model to the catalogue (packages/civitai-shared/src/
 The skill keeps its old name; the catalogue has no ecosystems. It is
 `packages/civitai-shared/src/catalogue/explicit/`: row shapes and the rules the rows are held to in
 `model.ts`, the rows in `data.ts`, authoring helpers in `authoring.ts`, read everywhere through
-`@civitai/shared/basemodel2`. `data.ts` is edited by hand; `__tests__/rules.test.ts` holds it to the
+`@civitai/shared/basemodel`. `data.ts` is edited by hand; `__tests__/rules.test.ts` holds it to the
 rules. Design: `docs/basemodel-catalogue-design.md`.
 
 What a base model needs, and who adds it:
@@ -179,10 +179,14 @@ All in `data.ts`, in one pass:
    ```
 6. **Description**: add a row to `docs/basemodel-descriptions.md`, the only copy until a reader of
    `baseModel.description` lands.
-7. **feed-go snapshots**: the Go model feed reads base model facts and AIRs from committed snapshots.
+7. **feed-go snapshots**: the Go model feed reads base model facts, AIRs and the base model keys its
+   input schemas accept from committed snapshots, and one of its golden files holds the 400 bodies
+   that list every key.
    ```bash
    pnpm exec tsx scripts/feed-go-basemodels.ts
    pnpm exec tsx scripts/feed-go-air.ts
+   pnpm exec tsx scripts/feed-go-input-schemas.ts
+   TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-v1-images-input.mjs
    ```
    The Go service picks them up only with a feed-go release (`pnpm run release:feed-go`, which needs
    the user's approval); until then it answers from the old snapshot.
@@ -194,8 +198,9 @@ few-step base model and a sampling mode row: see "Sampling modes and few-step bu
 ### 5. Tests and typecheck
 
 ```bash
-cd packages/civitai-shared && pnpm exec vitest run src/catalogue/explicit/__tests__ src/basemodel2/__tests__ && cd ../..
-pnpm exec vitest run --project 'unit*' scripts/__tests__/feed-go-basemodels.schema-drift.test.ts scripts/__tests__/feed-go-air.schema-drift.test.ts src/shared/utils/__tests__/catalogue-workflow-parity.test.ts
+cd packages/civitai-shared && pnpm exec vitest run src/catalogue/explicit/__tests__ src/basemodel/__tests__ && cd ../..
+pnpm exec vitest run --project 'unit*' scripts/__tests__/feed-go-basemodels.schema-drift.test.ts scripts/__tests__/feed-go-air.schema-drift.test.ts scripts/__tests__/feed-go-input-schemas.schema-drift.test.ts src/shared/utils/__tests__/catalogue-workflow-parity.test.ts
+(cd apps/feed-go && go test ./internal/feed/ -run TestV1InputGoldens)
 pnpm run typecheck
 ```
 

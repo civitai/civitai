@@ -33,8 +33,8 @@ usually restricts `generation` alone: users can still post mature content they m
 
 All readers go through these, never a copied list:
 
-- `isMatureRestricted(baseModel, surface)` (`@civitai/shared/basemodel2`): the key match is case-insensitive
-- `matureRestrictedBaseModels(surface)` (`@civitai/shared/basemodel2`)
+- `isMatureRestricted(baseModel, surface)` (`@civitai/shared/basemodel`): the key match is case-insensitive
+- `matureRestrictedBaseModels(surface)` (`@civitai/shared/basemodel`)
 - `MATURE_RESTRICTED_LEVELS` (`src/shared/constants/browsingLevel.constants.ts`): the levels a restriction covers (R, X, XXX)
 - For a flagged image: `imageNotRestrictedSql`, `imageRestrictedSql`, `imageNotRestrictedWhere`,
   `isImageNotRestricted`, and `withServableImage(row, key, viewerId)` (select `imageRestrictionSelect` for

@@ -6,7 +6,7 @@ vi.mock('~/server/db/db-helpers', async (importOriginal) => ({
   getCurrentLSN: vi.fn(async () => '0/ABC'),
 }));
 
-import { Air } from '@civitai/orchestration-client';
+import { installAirCodec } from '~/__tests__/mocks/air-codec';
 import { getCurrentLSN } from '~/server/db/db-helpers';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
@@ -20,15 +20,6 @@ import {
 } from '~/server/services/orchestrator/models';
 import type { GateRule } from '~/shared/generation/gates';
 import { modelVersionAirSelect } from '~/server/utils/resource-air';
-
-/** The global `@civitai/orchestration-client` stub returns `''` from `Air.stringify`; the AIR is the assertion. */
-function installAirCodec() {
-  const air = Air as unknown as Record<string, unknown>;
-  air.stringify = ({ ecosystem, type, source, id, version, modelFileId }: Record<string, string>) =>
-    `urn:air:${ecosystem}:${type}:${source}:${id}@${version}${
-      modelFileId ? `+${modelFileId}` : ''
-    }`;
-}
 
 const diffusionModelCheckpoint = {
   id: 2990235,
@@ -73,57 +64,33 @@ describe('bustOrchestratorModelCache', () => {
     );
   });
 
-  it('invalidates the diffusionmodel AIR a Diffusion Model-only checkpoint generates under', async () => {
-    dbMock.dbWrite.modelVersion.findMany.mockResolvedValue([diffusionModelCheckpoint]);
-
-    await bustOrchestratorModelCache(2990235);
-
-    expect(invalidatedAirs()).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(/:diffusionmodel:civitai:2438778@2990235$/),
-        expect.stringMatching(/:checkpoint:civitai:2438778@2990235$/),
-      ])
-    );
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it('sends one invalidation when the file kind does not change the AIR', async () => {
+  it('invalidates every AIR the site builds for each weight file, in any state', async () => {
     dbMock.dbWrite.modelVersion.findMany.mockResolvedValue([
       {
         ...diffusionModelCheckpoint,
-        files: [{ id: 1, type: 'Model', visibility: 'Public', metadata: { format: 'SafeTensor' } }],
+        files: [
+          { id: 11, type: 'Diffusion Model', visibility: 'Public', metadata: { fp: 'int8' } },
+          { id: 12, type: 'Model', visibility: 'Private', replacedAt: new Date(), metadata: {} },
+          { id: 13, type: 'Training Data', visibility: 'Public', metadata: {} },
+          { id: 14, type: 'UNet', visibility: 'Public', metadata: {} },
+        ],
       },
     ]);
 
     await bustOrchestratorModelCache(2990235);
 
-    expect(invalidatedAirs()).toEqual([
-      expect.stringMatching(/:checkpoint:civitai:2438778@2990235$/),
-    ]);
-  });
-
-  it('invalidates the pinned AIR of every file a user may pick instead of the default', async () => {
-    const weights = (id: number, fp: string) => ({
-      id,
-      type: 'Diffusion Model',
-      visibility: 'Public',
-      scannedAt: new Date(),
-      metadata: { format: 'SafeTensor', fp },
-    });
-    dbMock.dbWrite.modelVersion.findMany.mockResolvedValue([
-      { ...diffusionModelCheckpoint, files: [weights(11, 'bf16'), weights(12, 'int8')] },
-    ]);
-
-    await bustOrchestratorModelCache(2990235);
-
-    // int8 is the default under the serving order, so only the bf16 pick is pinned.
-    expect(invalidatedAirs()).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(/:diffusionmodel:civitai:2438778@2990235$/),
-        expect.stringMatching(/:diffusionmodel:civitai:2438778@2990235\+11$/),
-      ])
+    expect(invalidatedAirs()?.sort()).toEqual(
+      [
+        'urn:air:anima:checkpoint:civitai:2438778@2990235',
+        'urn:air:anima:diffusionmodel:civitai:2438778@2990235',
+        'urn:air:anima:checkpoint:civitai:2438778@2990235+11',
+        'urn:air:anima:diffusionmodel:civitai:2438778@2990235+11',
+        'urn:air:anima:checkpoint:civitai:2438778@2990235+12',
+        'urn:air:anima:unet:civitai:2438778@2990235',
+        'urn:air:anima:unet:civitai:2438778@2990235+14',
+        'urn:air:anima:checkpoint:civitai:2438778@2990235+14',
+      ].sort()
     );
-    expect(invalidatedAirs()).not.toContainEqual(expect.stringMatching(/\+12$/));
   });
 
   // Callers (save paths, auction cron jobs) await this unguarded.
@@ -195,7 +162,6 @@ const rule = (over: Partial<GateRule>): GateRule => ({
   presentation: 'hidden',
   message: null,
   baseModels: [],
-  ecosystems: [],
   workflows: [],
   modelVersionIds: [],
   ...over,
@@ -209,7 +175,7 @@ const gatedListPuts = () =>
 
 describe('gatedBaseModelNames', () => {
   it("lists the exact base model names of a gated ecosystem, and no other ecosystem's", () => {
-    const names = gatedBaseModelNames([rule({ ecosystems: ['Flux1'] })]);
+    const names = gatedBaseModelNames([rule({ baseModels: ['Flux.1 S', 'Flux.1 D'] })]);
     // The orchestrator matches these case-sensitively against mini's `baseModel`.
     expect(names).toEqual(expect.arrayContaining(['Flux.1 D', 'Flux.1 S']));
     expect(names).not.toContain('SDXL 1.0');
@@ -218,7 +184,7 @@ describe('gatedBaseModelNames', () => {
   it('leaves out experimental rules and rules that name only versions', () => {
     expect(
       gatedBaseModelNames([
-        rule({ presentation: 'experimental', ecosystems: ['Flux1'] }),
+        rule({ presentation: 'experimental', baseModels: ['Flux.1 S', 'Flux.1 D'] }),
         rule({ modelVersionIds: [11] }),
       ])
     ).toEqual([]);
@@ -228,8 +194,12 @@ describe('gatedBaseModelNames', () => {
 describe('pushGatedBaseModels', () => {
   it('replaces the whole list from a live read', async () => {
     const rules = [
-      rule({ ecosystems: ['Anima'] }),
-      rule({ availableTo: 'nobody', presentation: 'disabled', ecosystems: ['Flux1'] }),
+      rule({ baseModels: ['Anima', 'Anima Turbo'] }),
+      rule({
+        availableTo: 'nobody',
+        presentation: 'disabled',
+        baseModels: ['Flux.1 S', 'Flux.1 D'],
+      }),
     ];
     expect(await pushGatedBaseModels(live(rules))).toBe(true);
     const [put] = gatedListPuts();
@@ -259,9 +229,9 @@ describe('updateOrchestratorForGateChange', () => {
     baseModel,
     model: { ...diffusionModelCheckpoint.model, id: id + 1 },
   });
-  // A Diffusion Model checkpoint is cleared under two AIRs; the versions are the assertion.
+  // Each version is cleared under several AIRs; the versions are the assertion.
   const clearedVersions = () => [
-    ...new Set(invalidatedAirs().map((air) => Number(decodeURIComponent(air!).split('@')[1]))),
+    ...new Set(invalidatedAirs().map((air) => parseInt(decodeURIComponent(air!).split('@')[1]))),
   ];
 
   beforeEach(() => {
@@ -272,7 +242,7 @@ describe('updateOrchestratorForGateChange', () => {
   });
 
   it('clears what the rule named before and after the change, and pushes the list read after it', async () => {
-    const after = rule({ modelVersionIds: [12], ecosystems: ['Anima'] });
+    const after = rule({ modelVersionIds: [12], baseModels: ['Anima', 'Anima Turbo'] });
     const result = await updateOrchestratorForGateChange(
       [rule({ modelVersionIds: [11] }), after],
       live([after])
@@ -288,18 +258,17 @@ describe('updateOrchestratorForGateChange', () => {
       { id: 22, targetId: 99, targetBaseModel: 'Anima' },
       { id: 23, targetId: 98, targetBaseModel: 'SD 1.5' },
     ] as never);
-    const gate = rule({ modelVersionIds: [11], ecosystems: ['Anima'] });
+    const gate = rule({ modelVersionIds: [11], baseModels: ['Anima', 'Anima Turbo'] });
     await updateOrchestratorForGateChange([gate], live([gate]));
     expect(clearedVersions().sort()).toEqual([11, 21, 22]);
   });
 
-  // A rule saved with base models names those alone: its `ecosystems` copy is for a rollback.
   it('clears alias versions whose target is a base model the rule names, not its siblings', async () => {
     dbMock.dbRead.$queryRaw.mockResolvedValue([
       { id: 31, targetId: 97, targetBaseModel: 'SDXL Turbo' },
       { id: 32, targetId: 96, targetBaseModel: 'SDXL 1.0' },
     ] as never);
-    const gate = rule({ baseModels: ['SDXL Turbo'], ecosystems: ['SDXL'] });
+    const gate = rule({ baseModels: ['SDXL Turbo'] });
     await updateOrchestratorForGateChange([gate], live([gate]));
     expect(clearedVersions()).toEqual([31]);
   });
@@ -310,7 +279,7 @@ describe('updateOrchestratorForGateChange', () => {
         ? { ok: false, status: 500, statusText: 'Boom' }
         : { ok: true, status: 204, statusText: 'No Content' }
     );
-    const gate = rule({ modelVersionIds: [11], ecosystems: ['Anima'] });
+    const gate = rule({ modelVersionIds: [11], baseModels: ['Anima', 'Anima Turbo'] });
     expect(await updateOrchestratorForGateChange([gate], live([gate]))).toEqual({
       cleared: false,
       gatedListUpdated: true,

@@ -136,6 +136,16 @@ self.addEventListener('push', (event) => {
   );
 });
 
+// Marks a model link as opened from a notification, so the view is counted under that source. The page
+// reads the tag and removes it (src/components/TrackView/model-view-source.ts).
+function tagModelLink(href) {
+  const url = new URL(href);
+  if (url.origin !== self.location.origin || !/^\/models\/\d+(\/|$)/.test(url.pathname))
+    return href;
+  const [address, ...hash] = href.split('#');
+  return [`${address}${url.search ? '&' : '?'}viewSource=notification`, ...hash].join('#');
+}
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const url = event.notification.data?.url || '/user/notifications';
@@ -145,7 +155,7 @@ self.addEventListener('notificationclick', (event) => {
       for (const client of windowClients) {
         if (client.url === absolute && 'focus' in client) return client.focus();
       }
-      return self.clients.openWindow(absolute);
+      return self.clients.openWindow(tagModelLink(absolute));
     })
   );
 });

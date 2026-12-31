@@ -2,7 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { dbRead } from '~/server/db/client';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { BlockRegistry } from '~/server/services/block-registry.service';
-import { getSurfaceBaseModels, getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { getSurfaceBaseModels, getSurfaceKeyFor } from '@civitai/shared/basemodel';
 
 /**
  * The shape we want both the publisher install path and the viewer override

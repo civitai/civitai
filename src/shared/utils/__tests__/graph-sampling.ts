@@ -10,7 +10,7 @@ import {
   getGenerationSettings,
   getSurfaceFor,
   isSupported,
-} from '../../../../packages/civitai-shared/src/basemodel2';
+} from '../../../../packages/civitai-shared/src/basemodel';
 
 const EXT = {
   limits: { maxQuantity: 8, maxResources: 9, vidQuantity: 4 },

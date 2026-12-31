@@ -23,11 +23,12 @@ export type PlacementSurfaceTab = (typeof PLACEMENT_SURFACE_TABS)[number]['value
 
 export function visiblePlacementSurfaceTabs(flags: {
   creatorPromotions?: boolean;
+  sponsoredModelSlots?: boolean;
   storylines?: boolean;
 }) {
   return PLACEMENT_SURFACE_TABS.filter(
     (option) =>
-      (option.value !== 'promotion' || !!flags.creatorPromotions) &&
+      (option.value !== 'promotion' || !!flags.creatorPromotions || !!flags.sponsoredModelSlots) &&
       (option.value !== 'storyline' || !!flags.storylines)
   );
 }
@@ -57,6 +58,9 @@ export const REMIX_QUEUE_RECEIVED_URL = '/user/placements?type=remix&tab=receive
 
 /** The viewer's own outgoing remix submissions. */
 export const REMIX_QUEUE_SENT_URL = '/user/placements?type=remix&tab=sent';
+
+/** Promotions waiting on the viewer's own model pages. */
+export const PROMOTION_QUEUE_RECEIVED_URL = '/user/placements?type=promotion&tab=received';
 
 /** Continuations waiting on the viewer's storylines. */
 export const STORYLINE_QUEUE_RECEIVED_URL = '/user/placements?type=storyline&tab=received';

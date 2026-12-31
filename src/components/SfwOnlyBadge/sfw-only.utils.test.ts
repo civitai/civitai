@@ -6,7 +6,7 @@ import {
   SFW_ONLY_RESOURCE_TOOLTIP,
   SFW_ONLY_TOOLTIP,
 } from '~/components/SfwOnlyBadge/sfw-only.utils';
-import { getBaseModel, getSurfaceBaseModels } from '@civitai/shared/basemodel2';
+import { getBaseModel, getSurfaceBaseModels } from '@civitai/shared/basemodel';
 
 const illustrious = getBaseModel('Illustrious')!;
 afterEach(() => {
