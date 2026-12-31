@@ -5,7 +5,6 @@ import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { RegionInfo } from '~/server/utils/region-blocking';
 import type { NavBanner } from '~/shared/constants/nav-banner.constants';
 import type { AnnouncementsSeed } from '~/providers/announcements-seed';
-import type { BrowsingSettingsAddon } from '~/shared/constants/browsing-settings-addons';
 import type { SiteAlertsPayload } from '~/shared/constants/site-alert.constants';
 import type { EventSeed } from '~/server/services/event-seeds.service';
 import {
@@ -27,7 +26,6 @@ export type ShellPageData = {
   navBanners?: NavBanner[];
   siteAlerts?: SiteAlertsPayload;
   announcements?: AnnouncementsSeed;
-  browsingSettingsAddons?: BrowsingSettingsAddon[];
   eventSeeds?: EventSeed[];
   liveNow?: boolean;
   flags: FeatureAccess;

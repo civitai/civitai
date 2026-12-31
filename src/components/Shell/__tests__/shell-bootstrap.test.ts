@@ -244,6 +244,8 @@ function shellPageProps(over: Record<string, unknown> = {}) {
     cookies: parseCookies({}),
     hasAuthCookie: true,
     flags: { shellImages: true },
+    // Viewer-independent, so the shell render itself carries it (`_app`'s shell seeds).
+    browsingSettingsAddons: BROWSING_SETTINGS_ADDONS,
     liveNow: true,
     verifiedBot: null,
     ...over,
@@ -319,10 +321,16 @@ function ImageConsumer() {
  * (`HiddenPreferencesProvider`), the announcements and the bell's count. Mounted, like `AppLayout`
  * mounts them, whether or not the shell is ready.
  */
+/** `useQueryHiddenPreferences().isLoading` at every commit of the app-shell consumers. */
+const hiddenLoadingCommits: boolean[] = [];
+
 function AppShellConsumers() {
   useSiteAlerts();
   useEventPromos();
-  useQueryHiddenPreferences();
+  const { isLoading: hiddenLoading } = useQueryHiddenPreferences();
+  useEffect(() => {
+    hiddenLoadingCommits.push(hiddenLoading);
+  });
   useGetAnnouncements();
   useQueryNotificationsCount();
   return null;
@@ -788,6 +796,8 @@ const APP_SHELL_PROCEDURES = [
   'event.getNavBanners',
   'hiddenPreferences.getHidden',
   'announcement.getAnnouncements',
+  // Seeded by the shell render itself (global, viewer-independent): never asked for at the base
+  // either, kept so a change that stops seeding it shows here.
   'system.getBrowsingSettingAddons',
 ];
 
@@ -816,6 +826,24 @@ describe('the app-shell queries on a shell boot', () => {
 
     expect(last().shellReady).toBe(false);
     expect(trpcProcedures()).toEqual([]);
+  });
+
+  it('keeps the hidden preferences loading while they are held, and settles them on adoption', async () => {
+    answerTrpc();
+    hiddenLoadingCommits.length = 0;
+    const resolve = deferredShell();
+    await render(shellPageProps(), { withAppShell: true });
+
+    // Held, not settled: the hidden filters must not read as applied before the viewer's are in.
+    expect(last().shellReady).toBe(false);
+    expect(hiddenLoadingCommits.length).toBeGreaterThan(0);
+    expect(hiddenLoadingCommits.every((loading) => loading)).toBe(true);
+
+    resolve(json(payload()));
+    await settle();
+    expect(last().shellReady).toBe(true);
+    expect(hiddenLoadingCommits[hiddenLoadingCommits.length - 1]).toBe(false);
+    expect(trpcProcedures().filter((p) => APP_SHELL_PROCEDURES.includes(p))).toEqual([]);
   });
 
   it('asks the network for exactly what a full render of the same page asks for, and none of them', async () => {

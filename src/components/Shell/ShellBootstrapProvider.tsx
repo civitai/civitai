@@ -90,11 +90,6 @@ function seedShellCaches(queryClient: QueryClient, data: ShellPageData) {
       getQueryKey(trpc.chat.getUserSettings, undefined, 'query'),
       data.chatSettings
     );
-  if (data.browsingSettingsAddons !== undefined)
-    queryClient.setQueryData(
-      getQueryKey(trpc.system.getBrowsingSettingAddons, undefined, 'query'),
-      data.browsingSettingsAddons
-    );
   if (data.navBanners !== undefined)
     queryClient.setQueryData(
       getQueryKey(trpc.event.getNavBanners, undefined, 'query'),

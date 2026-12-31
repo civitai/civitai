@@ -2,7 +2,6 @@ import { createContext, useContext, useMemo } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { BROWSING_LEVEL_FALLBACK } from '~/components/BrowsingLevel/resolve-browsing-level';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useShellSeedsPending } from '~/providers/AppProvider';
 import type { BrowsingSettingsAddon } from '~/shared/constants/browsing-settings-addons';
 import {
   DEFAULT_BROWSING_SETTINGS_ADDONS,
@@ -46,17 +45,12 @@ export const BrowsingSettingsAddonsProvider = ({
   // provider needs it — nested mounts read the primed cache without refetching.
   initialData?: BrowsingSettingsAddon[];
 }) => {
-  // On a shell boot the page data seeds it (`seedShellCaches`), as the bootstrap seeds a full
-  // render's; held, it still reads as loading.
-  const held = useShellSeedsPending();
-  const { data = DEFAULT_BROWSING_SETTINGS_ADDONS, isLoading: fetching } =
+  const { data = DEFAULT_BROWSING_SETTINGS_ADDONS, isLoading } =
     trpc.system.getBrowsingSettingAddons.useQuery(undefined, {
       gcTime: Infinity,
       staleTime: Infinity,
       initialData,
-      enabled: !held,
     });
-  const isLoading = fetching || held;
   const currentUser = useCurrentUser();
   const browsingLevel = useBrowsingLevelDebounced();
 
