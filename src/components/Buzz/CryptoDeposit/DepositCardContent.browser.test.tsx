@@ -76,7 +76,7 @@ describe('DepositCardContent Solana network warning', () => {
 
   it('leaves the other chains alone', async () => {
     renderCard('btc', 'btc');
-    await expect.element(page.getByText(/Bitcoin network/)).toBeInTheDocument();
+    await expect.element(page.getByTestId('cbbtc-warning')).toBeInTheDocument();
     expect(document.body.textContent).toMatch(/Send BTC on the/);
     expect(document.body.textContent).not.toMatch(/Solana/);
   });
@@ -98,13 +98,19 @@ describe('DepositCardContent cbBTC notice', () => {
   it.each(['base', 'eth', 'BASE'])('is on the %s card', async (network) => {
     renderCard('evm', 'usdc', network);
     await expect.element(page.getByText(cbBtc)).toBeInTheDocument();
+    expect(document.body.textContent).toContain('Do not send cbBTC to this address');
+    // These panels take other coins.
+    expect(document.body.textContent).not.toMatch(/only BTC/i);
     expect(isAboveAddress()).toBe(true);
   });
 
-  it('is still on the Bitcoin card', async () => {
+  it('says to send BTC before warning about cbBTC on the Bitcoin card', async () => {
     renderCard('btc', 'btc');
-    await expect.element(page.getByText(/Bitcoin network/)).toBeInTheDocument();
-    expect(document.body.textContent).toMatch(cbBtc);
+    await expect.element(page.getByTestId('cbbtc-warning')).toBeInTheDocument();
+    const warning = page.getByTestId('cbbtc-warning').element().textContent;
+    expect(warning).toMatch(/^Send only BTC on the Bitcoin network.*cbBTC/);
+    expect(warning).toMatch(/Only NowPayments, our payment processor, can refund it\./);
+    expect(warning).not.toMatch(/Do not send/);
     expect(isAboveAddress()).toBe(true);
   });
 
