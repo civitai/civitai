@@ -14,7 +14,7 @@ import {
   useQuantQuotes,
   useStartQuants,
 } from '~/components/QuantStudio/my-quants';
-import { quantFormatLabel } from '~/shared/constants/quant-studio.constants';
+import { QUANT_BUZZ_TYPES, quantFormatLabel } from '~/shared/constants/quant-studio.constants';
 import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 
@@ -99,7 +99,7 @@ function RetryButton({ quant, versionId }: { quant: MyQuant; versionId: number }
     <BuzzTransactionButton
       size="compact-sm"
       buzzAmount={quote?.data ?? 0}
-      accountTypes={['yellow', 'blue']}
+      exactAccountTypes={QUANT_BUZZ_TYPES}
       label="Retry"
       onPerformTransaction={retry}
       loading={start.isPending}
@@ -150,7 +150,11 @@ export function MyQuantRow({ quant, showModel = false }: { quant: MyQuant; showM
           mt={4}
         />
         <Text size="xs" c="dimmed">
-          {percent === null ? 'Starting…' : percent >= 100 ? 'Finishing…' : `${percent}%`}
+          {percent === null
+            ? 'Starting…'
+            : percent >= 100
+            ? 'Saving your copy. This can take several minutes.'
+            : `${percent}%`}
         </Text>
       </>
     );
@@ -163,7 +167,12 @@ export function MyQuantRow({ quant, showModel = false }: { quant: MyQuant; showM
   else if (quant.state === 'failed')
     detail = (
       <Text size="xs" c="dimmed">
-        {quant.refunded ? `⚡ ${quant.refunded.toLocaleString()} refunded` : "Couldn't be made"}
+        {[
+          quant.timedOut ? "Didn't start in time" : null,
+          quant.refunded ? `⚡ ${quant.refunded.toLocaleString()} refunded` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ') || "Couldn't be made"}
       </Text>
     );
   else if (quant.state === 'blocked')

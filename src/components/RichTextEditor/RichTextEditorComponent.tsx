@@ -318,8 +318,8 @@ export function RichTextEditor({
     // Always register the timestamp node so pasting/typing `<t:...>` converts
     // anywhere; the toolbar insert button is gated by the `timestamp` control.
     arr.push(TimestampEditNode, WithheldMediaEditNode);
-    // Only editors whose save keeps stickers (comments and articles) pass the `sticker` control.
-    // Elsewhere, dropping a pasted sticker on parse beats rendering it and having it vanish on save.
+    // Only editors whose save keeps stickers pass the `sticker` control. Elsewhere, dropping a
+    // pasted sticker on parse beats rendering it and having it vanish on save.
     if (addStickers) arr.push(StickerEditNode);
     if (addBlurbs) arr.push(BlurbEditNode);
     if (addAlign) arr.push(TextAlignExtension);

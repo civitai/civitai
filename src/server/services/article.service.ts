@@ -1358,6 +1358,7 @@ export const upsertArticle = async ({
       userId: article?.userId ?? userId,
       content: data.content,
       previousContent: article?.content,
+      kind: 'article',
     });
 
     // TODO make coverImage required here and in db

@@ -13,6 +13,7 @@ import { getClientStripe } from '~/utils/get-client-stripe';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { QS } from '~/utils/qs';
 import { useSyncAccount } from '~/hooks/useSyncAccount';
+import { getAccountTypeLabel } from '~/utils/buzz';
 import { trpc } from '~/utils/trpc';
 import { useTrackEvent } from '../TrackView/track.utils';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
@@ -61,7 +62,10 @@ export const useBuzzTransaction = (opts?: {
 
   const onBuyBuzz = useBuyBuzz();
   const initialBuzzType = accounts[0]?.type;
-  const purchasableValue = accounts.find((x) => x.purchasable)?.type;
+  // The green site sells Green Buzz only: its buy window ignores a request for any other type.
+  const canPurchase = accounts.some(
+    (x) => x.purchasable && (!features.isGreen || x.type === 'green')
+  );
 
   const { trackAction } = useTrackEvent();
 
@@ -108,10 +112,11 @@ export const useBuzzTransaction = (opts?: {
         () => undefined
       );
 
-      if (!purchasableValue) {
+      if (!canPurchase) {
+        const types = accountTypes.map(getAccountTypeLabel).join(' or ');
         showErrorNotification({
           title: 'Not enough Buzz',
-          error: new Error(`You need at least ${buzzAmount} Buzz to perform this action.`),
+          error: new Error(`You need at least ${buzzAmount} ${types} Buzz to perform this action.`),
         });
 
         return;
@@ -142,6 +147,6 @@ export const useBuzzTransaction = (opts?: {
     conditionalPerformTransaction,
     tipUserMutation,
     isLoadingBalance: isLoading || refetchingBalance,
-    canPurchase: !purchasableValue,
+    canPurchase,
   };
 };

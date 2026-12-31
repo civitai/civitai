@@ -240,6 +240,49 @@ describe('toggleBan -> user search index', () => {
   });
 });
 
+describe('toggleBan -> image access', () => {
+  const executeRaw = dbMock.dbWrite.$executeRaw;
+  const accessCalls = () =>
+    executeRaw.mock.calls
+      .map(([strings], i) => ({
+        sql: (strings as unknown as string[]).join('?'),
+        order: executeRaw.mock.invocationCallOrder[i],
+      }))
+      .filter(({ sql }) => sql.includes('queue_cdn_access_sync'));
+  afterEach(() => executeRaw.mockReset());
+
+  it.each([
+    ['a ban', null],
+    ['an unban', ALREADY_BANNED_AT],
+  ])('%s queues the owner-dependent images once its own write is done', async (_, bannedAt) => {
+    userFindUnique.mockResolvedValue({ bannedAt, meta: {}, username: 'someone', email: null });
+
+    await call();
+
+    expect(accessCalls()).toHaveLength(1);
+    expect(accessCalls()[0].order).toBeGreaterThan(userUpdate.mock.invocationCallOrder[0]);
+  });
+
+  it('a failed enqueue does not stop the ban', async () => {
+    userFindUnique.mockResolvedValue({
+      bannedAt: null,
+      meta: {},
+      username: 'someone',
+      email: null,
+    });
+    executeRaw.mockImplementation((async (strings: readonly string[]) => {
+      if (strings.join('?').includes('queue_cdn_access_sync')) throw new Error('db down');
+      return 0;
+    }) as never);
+
+    await expect(call()).resolves.toMatchObject({ changed: true });
+    expect(mockRemoveContent).toHaveBeenCalledTimes(1);
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'toggle-ban-queue-cdn-access', userId: USER_ID })
+    );
+  });
+});
+
 /** A ban can flag the account's comments for ToS (`setUserCommentsV3Tos`), not hide them. */
 describe('toggleBan -> removeComments', () => {
   const ban = (removeComments?: boolean) =>

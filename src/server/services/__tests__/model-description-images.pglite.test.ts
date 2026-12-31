@@ -32,6 +32,7 @@ const { MODEL_DESCRIPTION_IMAGE_UNAVAILABLE_MESSAGE, MODEL_DESCRIPTION_OFF_SITE_
 const { linkContentImagesInTx } = await import('~/server/services/content-images.service');
 const { linkModelDescriptionImages, prepareModelDescriptionSave, servedModelDescriptions } =
   await import('~/server/services/model-description-images.service');
+const { modelUpsertSchema } = await import('~/server/schema/model.schema');
 const { ImageConnectionType } = await import('~/server/common/enums');
 const { allBrowsingLevelsFlag, publicBrowsingLevelsFlag, sfwBrowsingLevelsFlag } = await import(
   '~/shared/constants/browsingLevel.constants'
@@ -356,6 +357,76 @@ describe('the put-back of media the saver was not shown', () => {
 
     expect(written).not.toContain(PENDING);
     expect(await connectedIds()).toEqual([1]);
+  });
+});
+
+describe.each(['description', 'sfwDescription'] as const)('stickers in %s', (field) => {
+  const sticker = (id: number) =>
+    `<span data-id="${id}" data-label="wave" data-type="sticker"></span>`;
+  let held: { userId: number; cosmeticId: number }[] = [];
+
+  beforeEach(() => {
+    held = [];
+    dbMock.dbWrite.userCosmetic.findMany.mockImplementation((async ({
+      where,
+    }: {
+      where: { userId: number; cosmeticId: { in: number[] } };
+    }) =>
+      held
+        .filter((h) => h.userId === where.userId && where.cosmeticId.in.includes(h.cosmeticId))
+        .map(({ cosmeticId }) => ({ cosmeticId, cosmetic: { data: {} } }))) as never);
+    dbMock.dbRead.cosmetic.findMany.mockResolvedValue([{ name: 'Wave' }] as never);
+  });
+
+  const saveField = async (text: string, { stored = '', userId = OWNER } = {}) => {
+    const written = await prepareModelDescriptionSave({
+      modelId: MODEL,
+      ownerId: OWNER,
+      userId,
+      isModerator: userId === MODERATOR,
+      sent: { [field]: modelUpsertSchema.shape[field].parse(text) },
+      stored: { [field]: stored },
+    });
+    return written[field];
+  };
+
+  it('saves one the owner holds', async () => {
+    held = [{ userId: OWNER, cosmeticId: 2 }];
+    expect(await saveField(`<p>hi ${sticker(2)}</p>`)).toContain('data-type="sticker"');
+  });
+
+  it("refuses one the owner does not hold, even when it is the saving moderator's", async () => {
+    held = [{ userId: MODERATOR, cosmeticId: 2 }];
+    const refusal = "The model's author doesn't own these stickers: Wave";
+    await expect(saveField(`<p>${sticker(2)}</p>`)).rejects.toThrow(refusal);
+    await expect(saveField(`<p>${sticker(2)}</p>`, { userId: MODERATOR })).rejects.toThrow(refusal);
+  });
+
+  it('keeps one copied over from the other description', async () => {
+    const other = field === 'description' ? 'sfwDescription' : 'description';
+    const written = await prepareModelDescriptionSave({
+      modelId: MODEL,
+      ownerId: OWNER,
+      userId: OWNER,
+      sent: { [field]: modelUpsertSchema.shape[field].parse(`<p>${sticker(1)}</p>`) },
+      stored: { [other]: `<p>${sticker(1)}</p>` },
+    });
+    expect(written[field]).toContain('data-type="sticker"');
+  });
+
+  it('keeps one already stored, also when a withheld image is put back', async () => {
+    const entityType =
+      field === 'description' ? ImageConnectionType.Model : ImageConnectionType.ModelSfw;
+    await connect([1, 8], entityType);
+    const stored = `<p>${sticker(1)}</p>${img(OWN_ROW)}${img(LISTED)}`;
+
+    const written = await saveField(`<p>edited ${sticker(1)}</p>${img(OWN_ROW)}`, {
+      stored,
+      userId: MODERATOR,
+    });
+
+    expect(written).toContain(LISTED);
+    expect(written).toContain('data-type="sticker"');
   });
 });
 

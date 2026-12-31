@@ -139,6 +139,13 @@ describe('workflowToQuant', () => {
     expect(workflowToQuant(workflow({ status }))?.state).toBe('failed');
   });
 
+  it('marks only a step that ran out of waiting time as timed out', () => {
+    const timedOut = (status: string) => workflowToQuant(workflow({ status }))?.timedOut;
+    expect(timedOut('expired')).toBe(true);
+    expect(timedOut('failed')).toBe(false);
+    expect(timedOut('canceled')).toBe(false);
+  });
+
   it('reads the refund per Buzz account, never more than that account was charged', () => {
     const failed = (list: Array<{ type: string; amount: number; accountType: string }>) =>
       workflowToQuant({ ...workflow({ status: 'failed' }), transactions: { list } });

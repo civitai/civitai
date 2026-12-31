@@ -24,7 +24,8 @@ import {
   WINDOW_FORMATS,
 } from '~/components/QuantStudio/my-quants';
 import { hasUseLimits, quantLicense } from '~/components/QuantStudio/quant-license';
-import { quantFormatLabel } from '~/shared/constants/quant-studio.constants';
+import { QUANT_BUZZ_TYPES, quantFormatLabel } from '~/shared/constants/quant-studio.constants';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { Currency } from '~/shared/utils/prisma/enums';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 
@@ -37,6 +38,7 @@ export default function QuantizeModal({
 }) {
   const license = quantLicense(baseModel);
   const dialog = useDialogContext();
+  const features = useFeatureFlags();
   const quotes = useQuantQuotes(versionId);
   const start = useStartQuants(versionId);
   const isSubmitHeld = useIsSubmitHeld();
@@ -161,17 +163,23 @@ export default function QuantizeModal({
             and its use limits.
           </Text>
         )}
+        {features.isGreen && (
+          <Text size="xs" mt="xs">
+            Copies are paid with Yellow or Blue Buzz. Green Buzz can&apos;t be used here.
+          </Text>
+        )}
         <BuzzTransactionButton
           mt="xs"
           buzzAmount={chosen?.quote.data ?? 0}
-          accountTypes={['yellow', 'blue']}
+          exactAccountTypes={QUANT_BUZZ_TYPES}
           label={chosen ? 'Make a copy' : 'Choose a format'}
           onPerformTransaction={submit}
           loading={start.isPending}
           disabled={!chosen || !quoteReady}
         />
         <Text size="xs" c="dimmed">
-          A few minutes. You can leave this page: progress shows in the header. Available to
+          This can take a few minutes or more than an hour. If it doesn&apos;t start within 4 hours,
+          it&apos;s canceled. You can leave this page: progress shows in the header. Available to
           download for {QUANT_KEEP_DAYS} days.
         </Text>
       </Stack>
