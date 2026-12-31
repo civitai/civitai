@@ -2140,7 +2140,7 @@ function ModelVersionDetailsContent({
           {model.description ? (
             <div ref={descriptionRef}>
               <ContentClamp maxHeight={descriptionMaxHeight}>
-                <RenderHtml html={model.description} withMentions allowTables />
+                <RenderHtml html={model.description} withMentions allowTables allowStickers />
               </ContentClamp>
             </div>
           ) : null}

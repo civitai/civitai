@@ -12,6 +12,8 @@ import clsx from 'clsx';
 import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 import { useStickerCosmetics } from '~/components/Sticker/sticker.util';
 import {
+  countStickerPlacements,
+  parseStickerId,
   STICKER_JUMBO_LIMIT,
   stickerInlineStyle,
   stickerMaxWidth,
@@ -75,13 +77,7 @@ export function RenderHtml({
   // post-mount hydration the timestamps below use.
   const stickerIds = useMemo(() => {
     if (!allowStickers) return [];
-    const ids = [...html.matchAll(/data-type="sticker"[^>]*data-id="(\d{1,9})"/g)].map((m) =>
-      Number(m[1])
-    );
-    const reversed = [...html.matchAll(/data-id="(\d{1,9})"[^>]*data-type="sticker"/g)].map((m) =>
-      Number(m[1])
-    );
-    return [...new Set([...ids, ...reversed])];
+    return [...countStickerPlacements(html, 'span').keys()];
   }, [html, allowStickers]);
   const { sticker: stickerById } = useStickerCosmetics(stickerIds);
 
@@ -104,7 +100,8 @@ export function RenderHtml({
     });
 
     container.querySelectorAll<HTMLSpanElement>('span[data-type="sticker"]').forEach((node) => {
-      const resolved = stickerById.get(Number(node.getAttribute('data-id')));
+      const id = parseStickerId(node.getAttribute('data-id'));
+      const resolved = id === null ? undefined : stickerById.get(id);
       if (!resolved) return;
       const size =
         node.parentElement && jumboBlocks.has(node.parentElement)
@@ -172,9 +169,9 @@ type Props = Omit<TypographyStylesProviderProps, 'children'> & {
    */
   maskedHtml?: string | null;
   /**
-   * Opt in to drawing sticker cosmetics. Defaults off so a surface that stores
-   * unsanitized HTML can't render a paid sticker for free, and so any rich-text
-   * surface added later fails closed. Only the comment sites pass it.
+   * Opt in to drawing sticker cosmetics, only where the save checks them. Defaults off so a surface
+   * that stores unsanitized HTML can't render a paid sticker for free, and so any rich-text surface
+   * added later fails closed.
    */
   allowStickers?: boolean;
 };

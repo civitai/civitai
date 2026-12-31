@@ -10,6 +10,7 @@ import { StickerTopUp } from '~/components/Sticker/StickerTopUp';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { stickerSurfaceLabels, STICKER_SIZE } from '~/shared/utils/sticker-token';
+import { toStringList } from '~/utils/array-helpers';
 import { trpc } from '~/utils/trpc';
 
 const { charged, free } = stickerSurfaceLabels();
@@ -50,8 +51,8 @@ export function StickerInventoryCard({ flat }: { flat?: boolean } = {}) {
       <Stack>
         <Title order={flat ? 3 : 2}>Stickers</Title>
         <Text size="sm" c="dimmed">
-          Stickers you own. A use is spent each time you place one in {charged.join(', ')}; using
-          them in {free.join(', ')} is free.
+          Stickers you own. A use is spent each time you place one in {toStringList(charged)}; using
+          them in {toStringList(free)} is free.
         </Text>
 
         {isLoading ? (

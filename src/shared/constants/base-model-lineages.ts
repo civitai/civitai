@@ -1,4 +1,5 @@
 import {
+  allBaseModels,
   baseModelsOfEcosystem,
   getBaseModelName,
   getFamilyBaseModels,
@@ -53,6 +54,12 @@ function singleLineages(claimed: Set<string>): BaseModelLineage[] {
       if (!singles.has(key)) singles.set(key, { key, label, baseModels: [] });
       singles.get(key)!.baseModels.push(baseModel);
     }
+  }
+  // On no surface (not in the generator), so no ecosystem key to group it by.
+  for (const { key: baseModel, surfaceId } of allBaseModels) {
+    if (surfaceId !== null || claimed.has(baseModel)) continue;
+    const key = `eco:${baseModel}`;
+    singles.set(key, { key, label: getBaseModelName(baseModel), baseModels: [baseModel] });
   }
   return [...singles.values()];
 }

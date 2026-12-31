@@ -161,6 +161,12 @@ export function parseStickerIds(content: string) {
  */
 export type StickerContentForm = 'token' | 'span';
 
+/** A sticker span's `data-id`, read as strictly as `countStickerPlacements` does; else null. */
+export const parseStickerId = (raw: string | null | undefined) => {
+  const id = raw && /^\d{1,9}$/.test(raw) ? Number(raw) : 0;
+  return id > 0 ? id : null;
+};
+
 /**
  * Placements per sticker id. A *use* is one placement, not one message: three
  * stickers in a comment is three uses, and the same sticker twice is two.
@@ -210,7 +216,7 @@ export function netNewStickerPlacements(
   return delta;
 }
 
-export type StickerSurface = 'chat' | 'comment' | 'article';
+export type StickerSurface = 'chat' | 'comment' | 'article' | 'modelDescription';
 
 /**
  * Everything that varies per surface, in one table.
@@ -228,6 +234,7 @@ export const STICKER_SURFACES = {
   // Free for owners: `assertOwnsNewStickers` checks each save. No label, so the shop does not
   // promise articles while their sticker control is behind the article editor flag.
   article: { form: 'span', consumes: false, label: null },
+  modelDescription: { form: 'span', consumes: false, label: 'model descriptions' },
 } as const satisfies Record<
   StickerSurface,
   { form: StickerContentForm; consumes: boolean; label: string | null }

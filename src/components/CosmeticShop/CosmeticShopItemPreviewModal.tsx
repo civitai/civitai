@@ -49,9 +49,10 @@ import { canPurchaseShopCosmetic } from '~/components/CosmeticShop/shop-item-pur
 import { isOrnamentData } from '~/shared/utils/ornament';
 import { TreeFarmHangNotice } from '~/components/Events/TreeFarm/TreeFarmHangNotice';
 import { stickerSurfaceLabels } from '~/shared/utils/sticker-token';
+import { toStringList } from '~/utils/array-helpers';
 
 const { charged, free } = stickerSurfaceLabels();
-const stickerSurfaceCopy = [...charged, ...free].join(' and ');
+const stickerSurfaceCopy = toStringList([...charged, ...free]);
 
 type Props = { shopItem: CosmeticShopItemGetById; viaShopUserId?: number };
 

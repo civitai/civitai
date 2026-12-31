@@ -200,14 +200,18 @@ describe('the sliders with a sampling mode LoRA on', () => {
     const steps = slider(store, 'steps');
     expect(steps).toMatchObject({ min: animaTurbo.steps!.min, max: 50 });
     expect(steps.value).toBe(animaTurbo.steps!.default);
-    expect(steps.recommended).toEqual({ min: animaTurbo.steps!.min, max: animaTurbo.steps!.max });
+    expect(steps.recommended).toEqual({
+      min: animaTurbo.steps!.min,
+      max: animaTurbo.steps!.max,
+      default: animaTurbo.steps!.default,
+    });
   });
 
   it("recommend the LoRA's own band, clamped to the slider's range", () => {
     const store = animaStore();
     store.set({ resources: [wideTurboLora] });
     const steps = slider(store, 'steps');
-    expect(steps.recommended).toEqual({ min: animaTurbo.steps!.min, max: 40 });
+    expect(steps.recommended).toEqual({ min: animaTurbo.steps!.min, max: 40, default: 30 });
     expect(steps.value).toBe(30);
   });
 
@@ -217,7 +221,11 @@ describe('the sliders with a sampling mode LoRA on', () => {
     store.set({ resources: [mossTurboLora] });
     const cfg = slider(store, 'cfgScale');
     expect(cfg).toMatchObject({ min: 1, max: 10 });
-    expect(cfg.recommended).toEqual({ min: mossTurbo.cfgScale!.min, max: mossTurbo.cfgScale!.max });
+    expect(cfg.recommended).toEqual({
+      min: mossTurbo.cfgScale!.min,
+      max: mossTurbo.cfgScale!.max,
+      default: mossTurbo.cfgScale!.default,
+    });
   });
 
   // The mode's band uses a finer CFG step than Anima's own, which must win for the band to be reachable.
@@ -253,6 +261,7 @@ describe('the sliders with a sampling mode LoRA on', () => {
     expect(slider(store, 'steps').recommended).toEqual({
       min: mossTurbo.steps!.min,
       max: mossTurbo.steps!.max,
+      default: mossTurbo.steps!.default,
     });
     store.set({ resources: [] });
     expect(slider(store, 'steps')).toMatchObject({ min: 4, max: 60, value: 40 });
