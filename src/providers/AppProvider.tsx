@@ -126,11 +126,10 @@ export function useMaybeAppContext() {
 }
 
 /**
- * True on a shell boot until its page data is adopted; false on every other render. The queries a
- * full render answers from its seeds (the settings bootstrap, the page's `trpcState`) wait on it:
- * on a shell boot the same seeds arrive in the page data, and a fetch started before they land is
- * one the full render never makes. The one rule for all of them, so a seeded query cannot be held
- * on one path and not another.
+ * True on a shell boot until its page data is adopted; false on every other render. Seeded queries
+ * outside this provider (the settings bootstrap, the page's `trpcState`) wait on it: on a shell
+ * boot the same seeds arrive in the page data, and a fetch started before they land is one the
+ * full render never makes.
  */
 export function useShellSeedsPending() {
   return useMaybeAppContext()?.regionPending === true;
