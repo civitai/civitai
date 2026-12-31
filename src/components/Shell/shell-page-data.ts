@@ -26,6 +26,7 @@ export type ShellPageData = {
   navBanners?: NavBanner[];
   siteAlerts?: SiteAlertsPayload;
   announcements?: AnnouncementsSeed;
+  siteAnnouncementsOff?: boolean;
   eventSeeds?: EventSeed[];
   liveNow?: boolean;
   flags: FeatureAccess;
