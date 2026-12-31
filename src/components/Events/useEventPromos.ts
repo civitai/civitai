@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { eventPromosFrom } from '~/components/Events/event-promos';
-import { NAV_BANNERS_STALE_TIME, useShellSeedsPending } from '~/providers/AppProvider';
+import { useShellSeedsPending } from '~/components/Shell/shell-bootstrap-context';
+import { NAV_BANNERS_STALE_TIME } from '~/providers/AppProvider';
 import type { EventPromo } from '~/shared/constants/nav-banner.constants';
 import { trpc } from '~/utils/trpc';
 

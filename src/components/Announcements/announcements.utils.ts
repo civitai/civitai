@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo } from 'react';
 import { useDomainColor } from '~/hooks/useDomainColor';
 import { useIsClient } from '~/providers/IsClientProvider';
-import { useAppContext, useShellSeedsPending } from '~/providers/AppProvider';
+import { useAppContext } from '~/providers/AppProvider';
+import { useShellSeedsPending } from '~/components/Shell/shell-bootstrap-context';
 import type { AnnouncementType } from '~/server/schema/announcement.schema';
 import { trpc } from '~/utils/trpc';
 import {

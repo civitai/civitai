@@ -126,16 +126,6 @@ export function useMaybeAppContext() {
 }
 
 /**
- * True on a shell boot until its page data is adopted; false on every other render. Seeded queries
- * outside this provider (the settings bootstrap, the page's `trpcState`) wait on it: on a shell
- * boot the same seeds arrive in the page data, and a fetch started before they land is one the
- * full render never makes.
- */
-export function useShellSeedsPending() {
-  return useMaybeAppContext()?.regionPending === true;
-}
-
-/**
  * Returns the canonical (primary) host for each color. Use this for outbound
  * URL construction — never link to an alias host.
  */

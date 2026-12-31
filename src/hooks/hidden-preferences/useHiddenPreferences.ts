@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { expandHiddenPreferences } from '~/shared/hidden-preferences/compact';
-import { useShellSeedsPending } from '~/providers/AppProvider';
+import { useShellSeedsPending } from '~/components/Shell/shell-bootstrap-context';
 import { trpc } from '~/utils/trpc';
 
 export const useQueryHiddenPreferences = () => {
