@@ -140,7 +140,10 @@ describe('the recency badge is gated and rendered independently of the money bad
   // assertion that a new+paid card renders BOTH badges lives in ModelCard.browser.test.tsx, which is
   // the one that can actually see a render. This catches the cheaper regression: someone folding the
   // two chips back into one ternary.
-  const modelCard = readFileSync(path.join(repoRoot, 'src/components/Cards/ModelCard.tsx'), 'utf8');
+  const modelCard = readFileSync(
+    path.join(repoRoot, 'src/components/Cards/ModelCardChips.tsx'),
+    'utf8'
+  );
 
   it('renders two distinguishable status badges', () => {
     expect(modelCard).toContain('data-status-badge="recency"');

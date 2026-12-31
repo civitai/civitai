@@ -28,7 +28,7 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
  * Cache-Control; a signed-out call is handed back to the app.
  *
  * It also pins what feed-go hands back for getFreeStanding: a signed-out or banned viewer is refused
- * (401 / 403), and so are `storyline` and a promotion surface without `creatorPromotions`.
+ * (401 / 403), and so are `storyline` and a promotion surface without its own flag (`creatorPromotions` or `sponsoredModelSlots`).
  * internal/server/chromereads_golden_test.go holds the Go routes to the same fixtures. Faked: the process
  * boundaries only (the replica under kyselyRead, the cache cluster) and the clock.
  */

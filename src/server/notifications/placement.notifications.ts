@@ -2,6 +2,7 @@ import { NotificationCategory } from '~/server/common/enums';
 import { createNotificationProcessor } from '~/server/notifications/base.notifications';
 import {
   imageWithStickersUrl,
+  PROMOTION_QUEUE_RECEIVED_URL,
   REMIX_QUEUE_RECEIVED_URL,
   STICKER_QUEUE_RECEIVED_URL,
 } from '~/components/Placement/queue-routes';
@@ -337,6 +338,47 @@ export const placementNotifications = createNotificationProcessor({
         CONCAT('remix-gallery-pending:',"placementId") "key",
         "userId",
         'remix-gallery-pending' "type",
+        details
+      FROM data
+    `,
+  },
+
+  'model-promotion-pending': {
+    displayName: 'Sponsored slot awaiting your review',
+    category: NotificationCategory.Creator,
+    prepareMessage: ({ details }) => ({
+      message: `${details.placerUsername} wants to sponsor a slot on your model page "${details.modelName}" for ${details.amount} Buzz`,
+      url: PROMOTION_QUEUE_RECEIVED_URL,
+    }),
+    prepareQuery: async ({ lastSent }) => `
+      WITH data AS (
+        SELECT
+          p."ownerId" "userId",
+          p.id "placementId",
+          jsonb_build_object(
+            'placementId', p.id,
+            'modelId', p."targetId",
+            'modelName', m.name,
+            'placerId', p."placerId",
+            'placerUsername', u.username,
+            'amount', p.amount
+          ) as "details"
+        FROM "Placement" p
+        JOIN "User" u ON u.id = p."placerId"
+        JOIN "Model" m ON m.id = p."targetId"
+        WHERE p.surface = 'modelPromotion'
+          AND p."targetType" = 'model'
+          AND p.status = 'pending'
+          -- Stamped by holdPlacementEscrow just before it charges: null means the
+          -- escrow has not been attempted. Non-null does not prove it is held.
+          AND p."expiresAt" IS NOT NULL
+          AND p."createdAt" > '${lastSent}'
+          AND NOT EXISTS (SELECT 1 FROM "UserNotificationSettings" WHERE "userId" = p."ownerId" AND type = 'model-promotion-pending')
+      )
+      SELECT
+        CONCAT('model-promotion-pending:',"placementId") "key",
+        "userId",
+        'model-promotion-pending' "type",
         details
       FROM data
     `,

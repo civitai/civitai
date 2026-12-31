@@ -21,6 +21,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import * as z from 'zod';
+import { isModelViewSource } from '@civitai/shared';
+import type { AddViewSchema } from '~/server/schema/track.schema';
 import { getMatchingPathname } from '~/shared/constants/pathname.constants';
 import {
   addViewSchema,
@@ -284,10 +286,23 @@ class MirrorTracker {
     this.writes.push({ table: 'pageViews', body: JSON.stringify(row) });
     return true;
   }
-  async view(values: object) {
+  async view(values: AddViewSchema) {
     if (!this.enabled) return false;
     this.resolve();
     this.writes.push({ table: 'views', body: JSON.stringify({ ...this.actor, ...values }) });
+    const source = values.details?.source;
+    if (
+      values.type === 'ModelView' &&
+      values.entityType === 'Model' &&
+      Number.isInteger(values.entityId) &&
+      values.entityId >= 1 &&
+      values.entityId <= 2 ** 31 - 1 &&
+      isModelViewSource(source)
+    )
+      this.writes.push({
+        table: 'modelViewSources',
+        body: JSON.stringify({ modelId: values.entityId, source }),
+      });
     return true;
   }
   // track(): `{...actorMeta, ...custom}`, actorMeta `{ userId }` alone under skipActorMeta.
@@ -1078,6 +1093,19 @@ const fixtures: Fixture[] = [
     headers: { host: HOST, origin: `https://${HOST}`, 'cf-connecting-ip': IP4 },
     body: JSON.stringify({ type: 'ModelView', entityType: 'Model', entityId: 7 }),
   },
+  ...(
+    [
+      ['model-view-source', { entityId: 7, details: { source: 'search' } }],
+      ['model-view-source-unknown', { entityId: 7, details: { source: 'nowhere' } }],
+      ['model-view-source-bad-id', { entityId: 7.5, details: { source: 'search' } }],
+      ['model-view-source-big-id', { entityId: 2 ** 31, details: { source: 'search' } }],
+    ] as const
+  ).map(([name, values]) => ({
+    name,
+    endpoint: 'pulse' as const,
+    headers: basePulse,
+    body: JSON.stringify({ type: 'ModelView', entityType: 'Model', ...values }),
+  })),
   {
     name: 'text-invalid-json',
     endpoint: 'pulse',

@@ -85,6 +85,10 @@ const GATED: [string, (c: Callers) => Promise<unknown>][] = [
   ['promotion.getHostsForPost', ({ promotion }) => promotion.getHostsForPost({ postId: 2 })],
   ['promotion.getModelOffer', ({ promotion }) => promotion.getModelOffer({ modelId: 1 })],
   [
+    'promotion.getPromotableModels',
+    ({ promotion }) => promotion.getPromotableModels({ hostModelId: 1 }),
+  ],
+  [
     'promotion.getPending',
     ({ promotion }) => promotion.getPending({ surface: 'galleryPromotion' }),
   ],
@@ -160,8 +164,69 @@ describe('creator promotions are closed with the flag absent', () => {
   });
 });
 
-describe('the same calls with the flag on', () => {
-  const on = callersFor({ creatorPromotions: true });
+// The policy is `promotionSurfaceEnabled`: model slots open separately from sponsored gallery posts.
+describe('each flag opens its own surface only', () => {
+  const calls = (surface: 'galleryPromotion' | 'modelPromotion'): typeof GATED => [
+    surface === 'modelPromotion'
+      ? [
+          'buy',
+          ({ promotion }) => promotion.createModelPromotion({ ...purchase, promotedModelId: 2 }),
+        ]
+      : ['buy', ({ promotion }) => promotion.createGalleryPromotion({ ...purchase, postId: 2 })],
+    surface === 'modelPromotion'
+      ? ['offer', ({ promotion }) => promotion.getModelOffer({ modelId: 1 })]
+      : ['offer', ({ promotion }) => promotion.getHostsForPost({ postId: 2 })],
+    ...(surface === 'modelPromotion'
+      ? ([
+          ['own models', ({ promotion }) => promotion.getPromotableModels({ hostModelId: 1 })],
+        ] as typeof GATED)
+      : []),
+    ['received', ({ promotion }) => promotion.getPending({ surface })],
+    ['sent', ({ promotion }) => promotion.getMine({ surface })],
+    ['price range', ({ placement }) => placement.getPriceRange({ surface })],
+    [
+      'settings',
+      ({ placement }) =>
+        placement.setSpace({
+          surface,
+          entityType: 'user',
+          entityId: 41,
+          mode: 'review',
+          price: 100,
+        }),
+    ],
+  ];
+  const purchase = {
+    modelId: 1,
+    days: 1 as const,
+    expectedPrice: 100,
+    expectedDeclineFeePercent: 0,
+  };
+  const outcome = (call: Promise<unknown>) =>
+    call.then(
+      () => 'passed',
+      (error: Error) => (error.message.includes(OFF) ? 'refused' : 'passed')
+    );
+
+  it.each([
+    ['sponsoredModelSlots', 'modelPromotion', 'passed'],
+    ['sponsoredModelSlots', 'galleryPromotion', 'refused'],
+    ['creatorPromotions', 'galleryPromotion', 'passed'],
+    ['creatorPromotions', 'modelPromotion', 'refused'],
+  ] as const)('%s alone: %s is %s', async (flag, surface, expected) => {
+    const callers = callersFor({ [flag]: true });
+    for (const [name, call] of calls(surface))
+      expect([name, await outcome(call(callers))]).toEqual([name, expected]);
+  });
+
+  it.each(['sponsoredModelSlots', 'creatorPromotions'])('%s alone can answer', async (flag) => {
+    const { promotion } = callersFor({ [flag]: true });
+    expect(await outcome(promotion.act({ placementId: 1, action: 'approve' }))).toBe('passed');
+  });
+});
+
+describe('the same calls with the flags on', () => {
+  const on = callersFor({ creatorPromotions: true, sponsoredModelSlots: true });
 
   // They may still fail further in, against the empty mocked database; what they
   // must not do is fail at the gate. The flag-off row for the same call is what

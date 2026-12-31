@@ -2,8 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetExperimentExposuresForTests } from '~/components/Experiments/useExperimentExposure';
 import { studioMembershipOffer } from '~/components/Training/studio-membership-offer';
 import type { ExperimentAssignments } from '~/shared/constants/experiments.constants';
+import { PaymentProvider } from '~/shared/utils/prisma/enums';
 
-const plans = [{ price: { unitAmount: 1000 }, metadata: { tier: 'bronze', monthlyBuzz: 10000 } }];
+const plans = [
+  {
+    provider: PaymentProvider.Stripe,
+    price: { unitAmount: 1000 },
+    metadata: { tier: 'bronze', monthlyBuzz: 10000 },
+  },
+];
 const features = {
   disablePayments: false,
   prepaidMemberships: false,

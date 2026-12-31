@@ -8,6 +8,7 @@
 | Key                         | Description                                                                                           |
 | --------------------------- | ----------------------------------------------------------------------------------------------------- |
 | ACE Audio                   | ACE Audio music generation model                                                                      |
+| ACE Music v1 Flash          | TimeDomain's open-weight model that generates songs with vocals from text, lyrics and style tags      |
 | Anima                       | Image generation model from CircleStone Labs                                                          |
 | AuraFlow                    | Open-source text-to-image model from Fal.ai with strong prompt adherence                              |
 | Boogu                       | Boogu's unified multimodal image generation and editing model                                         |
@@ -74,6 +75,7 @@
 | Qwen 2                      | Next-generation Qwen image generation model                                                           |
 | Qwen 2.1                    | Qwen's 7B model for text-to-image generation and multi-reference image editing                        |
 | Qwen 3                      | Alibaba's Qwen 3 image generation model                                                               |
+| Qwen 3.5                    | Alibaba's Qwen Image 3.5 text-to-image and editing model, run by fal                                  |
 | Reve                        | Reve AI's controllable 4K text-to-image generation and editing model                                  |
 | SD 1.4                      | The original Stable Diffusion with broad community support                                            |
 | SD 1.5                      | The original Stable Diffusion with broad community support                                            |

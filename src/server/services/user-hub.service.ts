@@ -49,12 +49,14 @@ import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constant
 import { Flags } from '~/shared/utils/flags';
 import { intersectLevels } from '~/server/utils/held-level';
 import { getUserCollectionPermissionsByIds } from '~/server/services/collection.service';
+import { getOwnedModels } from '~/server/services/owned-models.service';
 import { getReplacedTagIds } from '~/server/services/system-cache';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import type { ProfileImage } from '~/server/selectors/image.selector';
 import type { CollectionMetadataSchema } from '~/server/schema/collection.schema';
 import { getAllServerHosts } from '~/server/utils/server-domain';
 import { parseCivitaiUrlSafe } from '~/utils/civitai-url';
+import { parseBareModelId } from '~/shared/utils/promotion';
 
 // Everything a hub carries EXCEPT its owner. `getUserHubs` is `where: { userId }`,
 // so the joined owner would always be the caller — a row the client already holds —
@@ -1104,28 +1106,6 @@ async function withFaces(items: { type: UserHubSourceType; targetId: number; ali
   }));
 }
 
-async function ownedModels({
-  userId,
-  term,
-  take,
-}: {
-  userId: number;
-  term?: string;
-  take: number;
-}) {
-  return dbRead.model.findMany({
-    where: {
-      userId,
-      status: ModelStatus.Published,
-      deletedAt: null,
-      ...(term ? { name: { contains: term, mode: 'insensitive' as const } } : {}),
-    },
-    select: modelRowSelect,
-    orderBy: { createdAt: 'desc' },
-    take,
-  });
-}
-
 /**
  * One tab's worth of the picker: what it holds, how much of it there is, and — when a
  * search inside it finds nothing — where the matches actually were.
@@ -1210,7 +1190,12 @@ async function readHubSourceScope({
 
   if (scope === 'my-models') {
     const [models, total] = await Promise.all([
-      ownedModels({ userId, term, take: SUGGESTIONS_LIMIT }),
+      getOwnedModels({
+        userId,
+        term,
+        id: parseBareModelId(term ?? '') ?? undefined,
+        take: SUGGESTIONS_LIMIT,
+      }),
       // Counted only at rest. The header shows "N matches" while searching and the
       // bulk button is hidden, so the count query would be work nobody reads —
       // measured at 21ms/105MB of buffers on the largest catalogue.

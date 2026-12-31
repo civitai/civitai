@@ -20,7 +20,7 @@
 //     the world's image rows), resolveCanGenerateForVersions and getResourceCanGenerate
 //     (src/server/services/generation/generation.service.ts) with its Wildcards branch
 //     (getVisibleSystemWildcardSetIdsByVersionId, version-generation-state.service.ts: its findMany
-//     filter evaluated over the world's WildcardSet rows), getSponsoredModel
+//     filter evaluated over the world's WildcardSet rows), getSponsoredModels
 //     (promotion.service.ts) and the hidden-user caches (user-preferences.service.ts).
 // The page query and the image query are external systems here: the fixture records the rows each
 // returned and the values Node bound for them (`binds`), which the Go harness requires feed-go to

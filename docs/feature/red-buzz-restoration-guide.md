@@ -106,7 +106,9 @@ Red Buzz has been temporarily disabled in production. All references have been u
 - Updated to use `yellowButton` instead of `redButton` prop
 - Changed text from "Red Membership" to "Yellow Membership"
 
-**To restore:** Revert to use `redButton` prop and "Red Membership" text.
+Later removed: the site no longer sells a yellow membership, so `/pricing` has no type to choose.
+
+**To restore:** Bring the file back from git history with `redButton` and "Red Membership" text.
 
 ## Configuration Constants
 

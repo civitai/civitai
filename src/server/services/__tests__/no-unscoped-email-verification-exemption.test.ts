@@ -114,7 +114,6 @@ const DERIVED_BASES: Record<string, string> = {
   experimentalProcedure: 'protectedProcedure',
   generationDisputeProcedure: 'protectedProcedure',
   giftProcedure: 'protectedProcedure',
-  guardedPromotionProcedure: 'guardedProcedure',
   // `image-search-upload.router.ts`: a private upload to search by, never shown or posted.
   imageSearchUploadProcedure: 'protectedProcedure',
   // `feature-pages.router.ts` `comments.list`: a read, signed in or out, behind two flags.

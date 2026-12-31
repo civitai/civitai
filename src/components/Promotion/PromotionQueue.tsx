@@ -20,10 +20,10 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { Currency } from '~/shared/utils/prisma/enums';
 import type { PromotionSurface } from '~/shared/utils/promotion';
 import {
+  enabledPromotionSurfaces,
   isPromotionLive,
   promotionRunLabel,
   PROMOTION_QUEUE_LIMIT,
-  PROMOTION_SURFACES,
 } from '~/shared/utils/promotion';
 import type { RouterOutput } from '~/types/router';
 import { formatDate } from '~/utils/date-helpers';
@@ -81,7 +81,9 @@ function QueueCapNote({ count }: { count: number }) {
 export function PromotionQueue() {
   const router = useRouter();
   const tab: TabValue = isTabValue(router.query.tab) ? router.query.tab : 'received';
-  const [surface, setSurface] = useState<PromotionSurface>('galleryPromotion');
+  const surfaces = enabledPromotionSurfaces(useFeatureFlags());
+  const [picked, setSurface] = useState<PromotionSurface>('modelPromotion');
+  const surface = surfaces.includes(picked) ? picked : surfaces[0] ?? picked;
 
   const setTab = (value: string | null) =>
     router.replace(
@@ -90,20 +92,21 @@ export function PromotionQueue() {
       { shallow: true }
     );
 
-  const features = useFeatureFlags();
-  const enabled = !!features.creatorPromotions;
+  const enabled = surfaces.length > 0;
   const received = trpc.promotion.getPending.useQuery({ surface }, { enabled });
   const sent = trpc.promotion.getMine.useQuery({ surface }, { enabled });
   const waiting = received.data?.length ?? 0;
 
   return (
     <Stack gap="md">
-      <SegmentedControl
-        value={surface}
-        onChange={(value) => setSurface(value as PromotionSurface)}
-        data={PROMOTION_SURFACES.map((value) => ({ value, label: SURFACE_LABEL[value] }))}
-        className="self-start"
-      />
+      {surfaces.length > 1 && (
+        <SegmentedControl
+          value={surface}
+          onChange={(value) => setSurface(value as PromotionSurface)}
+          data={surfaces.map((value) => ({ value, label: SURFACE_LABEL[value] }))}
+          className="self-start"
+        />
+      )}
       <Tabs value={tab} onChange={setTab} keepMounted={false}>
         <Tabs.List>
           <Tabs.Tab
