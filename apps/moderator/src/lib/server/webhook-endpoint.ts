@@ -85,6 +85,7 @@ export const ACCEPTED_CREDENTIALS = [
   'MOD_CASE_DETAIL_TOKEN',
   'MOD_CASE_ACT_TOKEN',
   'XGUARD_INBOUND_TOKEN',
+  'MOD_REQUESTS_TOKEN',
 ] as const;
 
 export type AcceptedCredential = (typeof ACCEPTED_CREDENTIALS)[number];
@@ -118,6 +119,10 @@ export const CREDENTIAL_SCOPE: Record<AcceptedCredential, Scope> = {
   MOD_CASE_DETAIL_TOKEN: { methods: ['POST'], paths: ['/api/cases/detail'] },
   MOD_CASE_ACT_TOKEN: { methods: ['POST'], paths: ['/api/cases/act'] },
   XGUARD_INBOUND_TOKEN: { paths: ['/api/scan-labels/quota'], prefixes: ['/api/xguard/'] },
+  MOD_REQUESTS_TOKEN: {
+    methods: ['GET', 'POST'],
+    paths: ['/api/mod-requests', '/api/mod-requests/withdraw'],
+  },
 };
 
 /** May `credential` make this request? The one scope decision, for the hook and every wrapper. */
@@ -161,6 +166,7 @@ function credentialValues(): (credential: AcceptedCredential) => string {
     MOD_CASE_DETAIL_TOKEN: env.MOD_CASE_DETAIL_TOKEN,
     MOD_CASE_ACT_TOKEN: env.MOD_CASE_ACT_TOKEN,
     XGUARD_INBOUND_TOKEN: env.XGUARD_INBOUND_TOKEN,
+    MOD_REQUESTS_TOKEN: env.MOD_REQUESTS_TOKEN,
   };
   return (credential) => (values[credential] ?? '').trim();
 }

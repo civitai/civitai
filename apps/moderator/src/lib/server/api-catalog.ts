@@ -47,7 +47,8 @@ function visibleTo(user: SessionUser, auth: EndpointAuth | null): boolean {
     auth.kind === 'webhook' ||
     auth.kind === 'cases-read' ||
     auth.kind === 'case-detail' ||
-    auth.kind === 'case-act'
+    auth.kind === 'case-act' ||
+    auth.kind === 'mod-requests'
   )
     return true;
   return canAccess(user, auth.page);
