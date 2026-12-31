@@ -161,6 +161,8 @@ const realFetch = globalThis.fetch;
 const s3Send = vi.spyOn(S3Client.prototype, 'send');
 
 const {
+  lastSyncGauge,
+  oldestWaitingGauge,
   syncCdnAccess,
   reconcileCdnAccess,
   retryTakedownPersists,
@@ -2721,6 +2723,144 @@ describe('retractions per run', () => {
     expect(callsFor(u(7))).toEqual([]);
     await syncCdnAccess({ limit: 4 });
     expect(callsFor(u(7))).toEqual(['deny']);
+  });
+
+  describe('with a long queue of deletions', () => {
+    const BULK = 3000;
+    const url = (n: number) => u(10_000 + n);
+    const queueDeletions = (from: number, count: number, userId: number) =>
+      sql`SELECT count(queue_cdn_access_sync(${10_000}::int + n, 'Image', jsonb_build_object(
+            'url', '00000000-0000-4000-8000-' || lpad((${10_000}::int + n)::text, 12, '0'),
+            'userId', ${userId}::int, 'moderatorDelete', true, 'csamReview', false)))
+          FROM generate_series(${from}::int, ${from + count - 1}::int) n`;
+    const age = (minutes: number) =>
+      sql`UPDATE "JobQueue" SET "createdAt" = now() - interval '1 minute' * ${minutes}::int
+          WHERE type = 'CdnAccessSync'`;
+    const retracted = () => calls.filter((c) => kind(c) === 'retract').length;
+
+    it("retracts a moderator's takedown on the next run", async () => {
+      await queueDeletions(1, BULK, OWNER);
+      await age(600);
+      await syncCdnAccess();
+      await image(1, { userId: OTHER_OWNER });
+      await moderatorBlock(1);
+
+      await syncCdnAccess();
+      expect(callsFor(u(1))).toEqual(['retract']);
+      // Two runs at the default cap of 15.
+      expect(retracted()).toBe(30);
+    });
+
+    it('retracts a takedown that already waits on the cap ahead of them', async () => {
+      setEnv({ CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: 1 });
+      await image(1);
+      await image(2);
+      await moderatorBlock(1);
+      await moderatorBlock(2);
+      await syncCdnAccess();
+      expect(await stateOf(u(2))).toBe('Denied');
+      await queueDeletions(1, BULK, OTHER_OWNER);
+      await sql`UPDATE "JobQueue" SET "createdAt" = now() - interval '1 day'
+                WHERE type = 'CdnAccessSync' AND "entityId" > 10000`;
+
+      await syncCdnAccess();
+      expect(await stateOf(u(2))).toBe('Retracted');
+    });
+
+    it("retracts another owner's deleted image on the next run", async () => {
+      await queueDeletions(1, BULK, OWNER);
+      await age(600);
+      await syncCdnAccess();
+      await queueDeletions(BULK + 1, 1, OTHER_OWNER);
+
+      await syncCdnAccess();
+      expect(callsFor(url(BULK + 1))).toEqual(['retract']);
+    });
+
+    it('keeps retracting deletions while takedowns keep coming', async () => {
+      await queueDeletions(1, 12, OWNER);
+      await age(600);
+      let next = 1;
+      for (let run = 0; run < 4; run++) {
+        // More than a run's cap, so only the reserved share leaves room for deletions.
+        for (let i = 0; i < 40; i++, next++) {
+          await image(next);
+          await moderatorBlock(next);
+        }
+        await syncCdnAccess();
+      }
+      for (let n = 1; n <= 12; n++) expect(await stateOf(url(n))).toBe('Retracted');
+    });
+
+    it("retracts one owner's takedown ahead of another owner's waiting ones", async () => {
+      for (let id = 1; id <= 80; id++) {
+        await image(id, { userId: OWNER });
+        await moderatorBlock(id);
+      }
+      await syncCdnAccess();
+      await image(81, { userId: OTHER_OWNER });
+      await moderatorBlock(81);
+
+      await syncCdnAccess();
+      expect(callsFor(u(81))).toEqual(['retract']);
+      // Two runs at the default cap of 15.
+      expect(retracted()).toBe(30);
+    });
+
+    it("does not count an owner's deletions against that owner's takedown", async () => {
+      await queueDeletions(1, 30, OWNER);
+      for (let id = 1; id <= 40; id++) {
+        await image(id, { userId: OTHER_OWNER });
+        await moderatorBlock(id);
+      }
+      await syncCdnAccess();
+      await image(41, { userId: OWNER });
+      await moderatorBlock(41);
+
+      await syncCdnAccess();
+      expect(callsFor(u(41))).toEqual(['retract']);
+    });
+
+    it('retracts a shop takedown as a takedown, not as a deletion', async () => {
+      const art = u(200);
+      await queueDeletions(1, BULK, OTHER_OWNER);
+      await age(600);
+      await syncCdnAccess();
+      await sql`INSERT INTO "ImageCdnShopTakedown" (url, "shopItemId", "userId")
+                VALUES (${art}, 1, ${OTHER_OWNER}::int)`;
+      await sql`SELECT queue_cdn_access_sync(-1, 'Image',
+            ${JSON.stringify({ shopTakedown: true, urls: [art] })}::jsonb)`;
+
+      await syncCdnAccess();
+      expect(callsFor(art)).toEqual(['retract']);
+    });
+
+    it('reports how long the oldest takedown has waited, leaving deletions out', async () => {
+      const waitingSince = () => vi.mocked(oldestWaitingGauge.set).mock.lastCall?.[0];
+      const lastCheck = () => vi.mocked(lastSyncGauge.set).mock.lastCall?.[0];
+      setEnv({ CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: 1 });
+      await queueDeletions(1, 20, OWNER);
+      await age(600);
+      const startedAt = Date.now() / 1000;
+      await syncCdnAccess();
+      expect(waitingSince()).toBe(0);
+      expect(lastCheck()).toBeGreaterThanOrEqual(startedAt);
+
+      await image(1, { userId: OTHER_OWNER });
+      await image(2, { userId: OTHER_OWNER });
+      await moderatorBlock(1);
+      await moderatorBlock(2);
+      const queuedAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      await sql`UPDATE "JobQueue" SET "createdAt" = ${queuedAt.toISOString()}::timestamptz,
+                  data = jsonb_set(data, '{seq}', to_jsonb(${queuedAt.toISOString()}::text))
+                WHERE type = 'CdnAccessSync' AND "entityId" IN (1, 2)`;
+      await syncCdnAccess();
+      expect(waitingSince()).toBeCloseTo(queuedAt.getTime() / 1000, 0);
+      setEnv({ CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN: 30 });
+      await syncCdnAccess();
+      expect(await stateOf(u(2))).toBe('Retracted');
+      expect(waitingSince()).toBe(0);
+    });
   });
 
   it('the reconciler leaves an upgrade the drain still has queued to the drain', async () => {
