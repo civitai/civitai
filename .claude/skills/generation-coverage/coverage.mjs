@@ -104,7 +104,7 @@ if (isMain(import.meta.url)) {
 
   const status = async () => {
     const id = requiredInt('version');
-    const { rows } = runSql(
+    const { rows, target } = runSql(
       `SELECT ec.name AS "ecosystemCheckpointsName", gc.covered, gc."coveredNext"
        FROM "ModelVersion" mv
        LEFT JOIN "EcosystemCheckpoints" ec ON ec.id = mv.id
@@ -112,6 +112,7 @@ if (isMain(import.meta.url)) {
        WHERE mv.id = ${id}`,
       { db }
     );
+    console.log(target);
     if (!rows.length) return console.log(`No model version ${id}.`);
     const [row] = rows;
     console.log(`EcosystemCheckpoints: ${row.ecosystemCheckpointsName ? `yes ("${row.ecosystemCheckpointsName}")` : 'no'}`);
