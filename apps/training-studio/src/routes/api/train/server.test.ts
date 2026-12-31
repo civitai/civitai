@@ -16,7 +16,6 @@ vi.mock('$lib/server/text-check', () => ({
 let kohyaAllowed = false;
 vi.mock('$lib/server/flipt', () => ({
   isKohyaAllowed: async () => kohyaAllowed,
-  isTrainingExperimental: async () => false,
   flagVariant: async () => null,
 }));
 vi.mock('$lib/server/train', () => ({
