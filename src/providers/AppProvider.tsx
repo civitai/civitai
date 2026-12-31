@@ -75,7 +75,8 @@ type AppProviderProps = {
   /**
    * Only for an app that booted on a static shell page: `null` until its page data arrives (the
    * viewer-dependent queries below stay off and `regionPending` is true), then the viewer's
-   * region, and the ToS and site-alert seeds the shell render did not carry, applied once.
+   * region, and the ToS, site-alert and announcement seeds the shell render did not carry, applied
+   * once.
    */
   shell?: AppShellUpgrade | null;
 };
@@ -84,6 +85,7 @@ export type AppShellUpgrade = {
   region?: RegionInfo;
   tosMeta?: TosMeta;
   siteAlerts?: SiteAlertsPayload;
+  announcements?: AnnouncementsSeed;
 };
 
 type AppContext = {
@@ -121,6 +123,17 @@ export function useAppContext() {
  */
 export function useMaybeAppContext() {
   return useContext(Context);
+}
+
+/**
+ * True on a shell boot until its page data is adopted; false on every other render. The queries a
+ * full render answers from its seeds (the settings bootstrap, the page's `trpcState`) wait on it:
+ * on a shell boot the same seeds arrive in the page data, and a fetch started before they land is
+ * one the full render never makes. The one rule for all of them, so a seeded query cannot be held
+ * on one path and not another.
+ */
+export function useShellSeedsPending() {
+  return useMaybeAppContext()?.regionPending === true;
 }
 
 /**
@@ -241,6 +254,7 @@ export function AppProvider({
             region: shell?.region,
             tosMeta: state.tosMeta ?? shell?.tosMeta,
             siteAlerts: state.siteAlerts ?? shell?.siteAlerts,
+            announcements: state.announcements ?? reviveAnnouncementsSeed(shell?.announcements),
             regionPending: shellPending,
           },
     [state, shell, shellPending]

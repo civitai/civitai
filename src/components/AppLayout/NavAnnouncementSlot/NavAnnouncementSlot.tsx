@@ -4,6 +4,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { RewardsBonusBanner } from '~/components/Buzz/RewardsBonusBanner';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { dismissHint } from '~/components/Events/event-promos';
+import { useNavBanners } from '~/components/Events/useEventPromos';
 import { TreeFarmReadyBadge } from '~/components/Events/TreeFarm/TreeFarmReadyBadge';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { SiteAlertStrips } from '~/components/SiteAlerts/SiteAlertStrips';
@@ -11,11 +12,9 @@ import {
   useNavBannersDismissed,
   visibleNavBanners,
 } from '~/components/AppLayout/NavAnnouncementSlot/nav-banners-dismissed';
-import { NAV_BANNERS_STALE_TIME } from '~/providers/AppProvider';
 import type { NavBanner } from '~/shared/constants/nav-banner.constants';
 import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
 import { showInfoNotification } from '~/utils/notifications';
-import { trpc } from '~/utils/trpc';
 
 const DEFAULT_BACKGROUND = '#1a1b1e';
 
@@ -35,9 +34,7 @@ export function NavAnnouncementSlot() {
 }
 
 export function EventNavBanners() {
-  const { data = [] } = trpc.event.getNavBanners.useQuery(undefined, {
-    staleTime: NAV_BANNERS_STALE_TIME,
-  });
+  const { data = [] } = useNavBanners();
   const { dismissed, dismiss } = useNavBannersDismissed();
 
   return (

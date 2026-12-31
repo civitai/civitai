@@ -90,6 +90,11 @@ function seedShellCaches(queryClient: QueryClient, data: ShellPageData) {
       getQueryKey(trpc.chat.getUserSettings, undefined, 'query'),
       data.chatSettings
     );
+  if (data.browsingSettingsAddons !== undefined)
+    queryClient.setQueryData(
+      getQueryKey(trpc.system.getBrowsingSettingAddons, undefined, 'query'),
+      data.browsingSettingsAddons
+    );
   if (data.navBanners !== undefined)
     queryClient.setQueryData(
       getQueryKey(trpc.event.getNavBanners, undefined, 'query'),
@@ -158,7 +163,14 @@ export function useShellBootstrap(active: boolean, page: ShellPageInputs): Shell
   const appShell = useMemo(
     () =>
       data && ready
-        ? { region: data.region, tosMeta: data.tosMeta, siteAlerts: data.siteAlerts }
+        ? {
+            region: data.region,
+            tosMeta: data.tosMeta,
+            siteAlerts: data.siteAlerts,
+            // Keyed by the domain colour only the consumer resolves, so it goes in as that
+            // query's `initialData`, as a full render's seed does.
+            announcements: data.announcements,
+          }
         : null,
     [data, ready]
   );

@@ -1,11 +1,18 @@
 import { useMemo } from 'react';
 import { expandHiddenPreferences } from '~/shared/hidden-preferences/compact';
+import { useShellSeedsPending } from '~/providers/AppProvider';
 import { trpc } from '~/utils/trpc';
 
 export const useQueryHiddenPreferences = () => {
-  const { data, ...rest } = trpc.hiddenPreferences.getHidden.useQuery(undefined, {
+  // On a shell boot the page data's `trpcState` carries them, as a full render's does.
+  const held = useShellSeedsPending();
+  const { data, ...query } = trpc.hiddenPreferences.getHidden.useQuery(undefined, {
     trpc: { context: { skipBatch: true } },
+    enabled: !held,
   });
+  // Held is still loading: a query that is off reports `isLoading` false, and the hidden filters
+  // must not read as settled before the viewer's preferences are in.
+  const rest = { ...query, isLoading: query.isLoading || held };
   // `getHidden` may return the COMPACT wire shape (id-only arrays, flag-gated by
   // `hiddenPrefsCompact`) or the legacy object shape. `expandHiddenPreferences`
   // normalizes BOTH — plus undefined and older-field-missing responses — into

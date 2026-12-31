@@ -3,7 +3,7 @@ import { useRouter } from 'next/router';
 import { useNavBannersDismissed } from '~/components/AppLayout/NavAnnouncementSlot/nav-banners-dismissed';
 import { useSiteAlertsVersionStore } from '~/components/SiteAlerts/site-alerts-version.store';
 import { useDomainColor } from '~/hooks/useDomainColor';
-import { useMaybeAppContext } from '~/providers/AppProvider';
+import { useMaybeAppContext, useShellSeedsPending } from '~/providers/AppProvider';
 import { SiteAlertStrip } from '~/components/SiteAlerts/SiteAlertStrip';
 import type { SiteAlert } from '~/shared/constants/site-alert.constants';
 import { visibleSiteAlerts } from '~/shared/utils/site-alert-match';
@@ -34,11 +34,13 @@ export function catchUpInterval(
 export function useSiteAlerts() {
   const seed = useMaybeAppContext()?.siteAlerts;
   const noted = useSiteAlertsVersionStore((s) => s.version);
+  const held = useShellSeedsPending();
   const v = Math.max(noted, seed?.version ?? 0);
   const { data } = trpc.siteAlerts.getActive.useQuery(
     { v },
     {
       initialData: seed && seed.version === v ? seed : undefined,
+      enabled: !held,
       placeholderData: keepPreviousData,
       refetchInterval: (query) => catchUpInterval(query.state, v),
     }
