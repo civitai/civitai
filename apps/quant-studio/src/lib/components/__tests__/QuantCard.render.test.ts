@@ -21,6 +21,7 @@ const card = (state: QuantState, running: Partial<Pick<QuantRow, 'queued' | 'pro
     state,
     format: 'fp8',
     queued: false,
+    timedOut: false,
     progress: null,
     ...running,
     modelVersionId: 100,

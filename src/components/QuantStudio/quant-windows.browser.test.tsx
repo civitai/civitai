@@ -8,7 +8,7 @@ import { DialogProvider } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { openDialog } from '~/components/Dialog/openDialog';
 import type { MyQuant } from '~/components/QuantStudio/my-quants';
-import { DownloadQuantButton } from '~/components/QuantStudio/MyQuantRow';
+import { DownloadQuantButton, MyQuantRow } from '~/components/QuantStudio/MyQuantRow';
 import { QuantTracker } from '~/components/QuantStudio/QuantTracker';
 import { SignalProvider } from '~/components/Signals/SignalsProvider';
 import { AppProvider } from '~/providers/AppProvider';
@@ -209,4 +209,33 @@ test('the header list counts a copy still waiting for a machine as queued, not r
   await userEvent.click(page.getByRole('button', { name: 'Quants' }));
 
   await expect.element(page.getByText('1 queued · 2 running')).toBeVisible();
+});
+
+test('a copy that never started says so, and one that broke does not', async () => {
+  studioAnswers(() => json(200, { total: 7 }));
+  const failed = (workflowId: string, over: Partial<MyQuant>): MyQuant => ({
+    workflowId,
+    createdAt: new Date().toISOString(),
+    state: 'failed',
+    format: 'fp8',
+    progress: null,
+    modelVersionId: null,
+    modelId: 1,
+    modelName: 'Some model',
+    versionName: 'v1',
+    charged: 7,
+    refunded: null,
+    ...over,
+  });
+  renderWithProviders(
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <MyQuantRow quant={failed('wf-1', { timedOut: true })} />
+      <MyQuantRow quant={failed('wf-2', { timedOut: true, refunded: 7 })} />
+      <MyQuantRow quant={failed('wf-3', {})} />
+    </ScriptedTrpcNetwork>,
+    { user: { id: 1 } }
+  );
+  await expect.element(page.getByText("Didn't start in time", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Didn't start in time · ⚡ 7 refunded")).toBeVisible();
+  await expect.element(page.getByText("Couldn't be made")).toBeVisible();
 });
