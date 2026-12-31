@@ -28,7 +28,7 @@ import {
   isStandaloneWorkflow,
   isWorkflowAvailableFor,
 } from '~/shared/generation/config/workflow-availability';
-import { getBaseModelName } from '@civitai/shared/basemodel2';
+import { getBaseModelName } from '@civitai/shared/basemodel';
 import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import {
   openCompatibilityConfirmModal,

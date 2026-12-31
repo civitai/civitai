@@ -14,7 +14,7 @@ import {
   pendingTrainingLicenseEcosystems,
 } from '~/server/services/generation-license.service';
 import { setUserSettingsInput } from '~/server/schema/user.schema';
-import { getLegacyEcosystemKey } from '@civitai/shared/basemodel2';
+import { getLegacyEcosystemKey } from '@civitai/shared/basemodel';
 import { getGenerationLicenseTerms } from '~/shared/constants/generation-license.constants';
 import { trainingModelInfo } from '~/utils/training';
 

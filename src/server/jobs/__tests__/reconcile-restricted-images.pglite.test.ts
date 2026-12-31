@@ -1,5 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
-import { matureRestrictedBaseModels } from '@civitai/shared/basemodel2';
+import { matureRestrictedBaseModels } from '@civitai/shared/basemodel';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { logToAxiom } from '~/server/logging/client';
 import { dbMock } from '~/__tests__/mocks/db.mock';

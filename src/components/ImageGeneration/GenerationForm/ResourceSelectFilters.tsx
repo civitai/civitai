@@ -33,7 +33,7 @@ import { FilterButton } from '~/components/Buttons/FilterButton';
 import { useIsMobile } from '~/hooks/useIsMobile';
 import { TURBO_VARIANT_MODEL_TYPES } from '~/server/schema/model-version.schema';
 import { mobileMenuSheetZIndex, remixMenuZIndex } from '~/shared/constants/app-layout.constants';
-import { getSelectableBaseModels } from '@civitai/shared/basemodel2';
+import { getSelectableBaseModels } from '@civitai/shared/basemodel';
 import { ModelType } from '~/shared/utils/prisma/enums';
 import { sortByModelTypes } from '~/utils/array-helpers';
 import { getDisplayName } from '~/utils/string-helpers';

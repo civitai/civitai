@@ -229,10 +229,17 @@ func TestReadMetaHandBacksAndNoMeta(t *testing.T) {
 	}
 }
 
-// Songs record no civitaiResources, so txt2music plus an audio ecosystem marks them on site (PR #11929).
+// Songs record no civitaiResources, so txt2music plus an audio base model (or, in older meta, its
+// ecosystem key) marks them on site (PR #11929).
 func TestReadMetaOnSiteSong(t *testing.T) {
+	onSite := make([]string, 0, 10)
 	for _, ecosystem := range []string{"Ace", "MiniMaxMusic3", "YuE2", "Sonilo", "SeedAudio"} {
-		meta := `{"seed": 1, "prompt": "a song", "workflow": "txt2music", "ecosystem": "` + ecosystem + `"}`
+		onSite = append(onSite, `{"seed": 1, "prompt": "a song", "workflow": "txt2music", "ecosystem": "`+ecosystem+`"}`)
+	}
+	for _, baseModel := range []string{"ACE Audio", "MiniMax Music 3", "YuE2", "Sonilo", "Seed Audio"} {
+		onSite = append(onSite, `{"seed": 1, "prompt": "a song", "workflow": "txt2music", "baseModel": "`+baseModel+`"}`)
+	}
+	for _, meta := range onSite {
 		if m, err := readMeta(&fields{meta: []byte(meta)}, false, false); err != nil || !m.onSite {
 			t.Errorf("%s: %+v, %v; want on site", meta, m, err)
 		}
@@ -241,6 +248,8 @@ func TestReadMetaOnSiteSong(t *testing.T) {
 		`{"prompt": "a cat", "steps": 20}`,
 		`{"prompt": "a song", "workflow": "txt2img", "ecosystem": "SeedAudio"}`,
 		`{"prompt": "a song", "workflow": "txt2music", "ecosystem": "SDXL"}`,
+		`{"prompt": "a song", "workflow": "txt2music", "baseModel": "SDXL 1.0"}`,
+		`{"prompt": "a song", "workflow": "txt2img", "baseModel": "Seed Audio"}`,
 		`{"prompt": "a song", "workflow": "txt2music"}`,
 		`{"prompt": "a song", "workflow": "txt2music", "ecosystem": "SeedAudio", "Version": "v1"}`,
 		`{"prompt": "a song", "workflow": "txt2music", "ecosystem": "SeedAudio", "Model": "sdxl"}`,

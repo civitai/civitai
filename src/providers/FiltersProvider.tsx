@@ -37,7 +37,7 @@ import {
   ToolType,
 } from '~/shared/utils/prisma/enums';
 import { removeEmpty } from '~/utils/object-helpers';
-import { baseModelKeys, resolveBaseModel } from '@civitai/shared/basemodel2';
+import { baseModelKeys, resolveBaseModel } from '@civitai/shared/basemodel';
 import { publishedDateSchema } from '~/shared/utils/published-range';
 import { CRUCIBLE_CONTENT_TYPES } from '~/shared/constants/crucible.constants';
 

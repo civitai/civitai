@@ -13,7 +13,7 @@ import {
   submitVoteSchema,
 } from '~/server/schema/crucible.schema';
 import { constants } from '~/server/common/constants';
-import { baseModelKeys } from '@civitai/shared/basemodel2';
+import { baseModelKeys } from '@civitai/shared/basemodel';
 import { CrucibleSort } from '~/server/common/enums';
 import { CrucibleStatus, MediaType } from '~/shared/utils/prisma/enums';
 import { dbMock, loggingMock, redisMock } from '~/__tests__/mocks';

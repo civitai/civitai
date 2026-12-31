@@ -29,7 +29,8 @@ dbMock.dbWrite.modelVersion.findMany.mockImplementation(async () => [] as unknow
 const auctionBase = {
   id: 10,
   type: 'Model',
-  ecosystem: null,
+  kind: 'checkpoints',
+  addonKey: null,
   name: 'Featured Checkpoints',
   slug: 'featured-checkpoints',
   description: null,
@@ -103,7 +104,9 @@ describe('moveRecurringBidToLatest', () => {
   it('skips a newer version that is not commercially available', async () => {
     // Misc takes any base model, so only the commercial gate skips.
     bidRecurringFindFirst
-      .mockResolvedValueOnce(recurringBid({ auctionBase: { ...auctionBase, ecosystem: 'Misc' } }))
+      .mockResolvedValueOnce(
+        recurringBid({ auctionBase: { ...auctionBase, kind: 'misc', addonKey: null } })
+      )
       .mockResolvedValueOnce(null);
     const controlnet = (overrides: Partial<Record<string, unknown>>) =>
       version({ ...overrides, model: { ...version().model, type: 'Controlnet' } });
@@ -246,7 +249,7 @@ describe('getMyRecurringBids moveToLatest hint', () => {
     expect(bid.moveToLatest).toBeNull();
   });
 
-  it('ignores newer versions outside the auction ecosystem', async () => {
+  it('ignores newer versions the auction does not take', async () => {
     arrange({
       candidateVersions: [
         { id: 9, name: 'v2', modelId: 50, baseModel: 'Other Base' },

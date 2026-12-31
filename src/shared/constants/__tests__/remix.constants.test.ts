@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getBaseModel, getGenerationSettings } from '@civitai/shared/basemodel2';
+import { getBaseModel, getGenerationSettings } from '@civitai/shared/basemodel';
 import { REMIX_ENGINES } from '~/shared/constants/remix.constants';
 import { isWorkflowAvailableFor } from '~/shared/generation/config/workflow-availability';
 import {

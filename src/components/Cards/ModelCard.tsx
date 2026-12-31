@@ -27,7 +27,7 @@ import { useEngagedModelMembership } from '~/hooks/useEngagedModelMembership';
 import { Availability, ModelModifier } from '~/shared/utils/prisma/enums';
 import { getModelUrl } from '~/utils/string-helpers';
 import { useShowsSfwFace } from '~/hooks/useShowsSfwFace';
-import { isNonCommercialBaseModel } from '@civitai/shared/basemodel2';
+import { isNonCommercialBaseModel } from '@civitai/shared/basemodel';
 import { pickCoverImageId } from '~/shared/utils/model-sfw-face';
 
 export const ModelCard = memo(function ModelCard({

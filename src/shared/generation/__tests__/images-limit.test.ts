@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseModelKeys, isSupported } from '@civitai/shared/basemodel2';
+import { baseModelKeys, isSupported } from '@civitai/shared/basemodel';
 import { getWorkflowsFor } from '~/shared/generation/config/workflow-availability';
 import { getImagesLimit } from '../images-limit';
 

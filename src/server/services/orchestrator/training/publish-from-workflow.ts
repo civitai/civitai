@@ -39,7 +39,7 @@ import {
   trainingModelInfo,
   type TrainingBaseModelType,
 } from '~/utils/training';
-import { canUseBaseModel } from '@civitai/shared/basemodel2';
+import { canUseBaseModel } from '@civitai/shared/basemodel';
 import { truncateModelName } from '~/shared/constants/model-name.constants';
 import {
   Availability,

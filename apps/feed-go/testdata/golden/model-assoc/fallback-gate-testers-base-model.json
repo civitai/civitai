@@ -1,5 +1,5 @@
 {
-  "name": "fallback-gate-testers-ecosystem",
+  "name": "fallback-gate-testers-base-model",
   "request": {
     "input": "{\"json\":{\"fromId\":9001,\"type\":\"Suggested\",\"browsingLevel\":31}}",
     "viewer": {
@@ -68,7 +68,7 @@
     "gateRules": {
       "migrated": true,
       "entries": [
-        "{\"id\":\"t\",\"availableTo\":\"testers\",\"presentation\":\"hidden\",\"ecosystems\":[\"SDXL\"]}"
+        "{\"id\":\"t\",\"availableTo\":\"testers\",\"presentation\":\"hidden\",\"baseModels\":[\"SDXL 1.0\"]}"
       ]
     },
     "wildcardSets": [

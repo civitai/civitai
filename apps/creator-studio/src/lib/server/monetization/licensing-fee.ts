@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isNonCommercialBaseModel } from '@civitai/shared/basemodel2';
+import { isNonCommercialBaseModel } from '@civitai/shared/basemodel';
 import { sql } from '@civitai/db/kysely';
 import { dbRead, dbWrite } from '$lib/server/db';
 import {

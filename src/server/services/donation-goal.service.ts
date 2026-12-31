@@ -20,7 +20,7 @@ import {
   assertSellableInDomainCurrency,
   bustMvCache,
 } from '~/server/services/model-version.service';
-import { isNonCommercialBaseModel } from '@civitai/shared/basemodel2';
+import { isNonCommercialBaseModel } from '@civitai/shared/basemodel';
 import { notCommerciallyAvailableMessage } from '~/server/common/constants';
 import { queueModelEarlyAccessReindex } from '~/server/services/model.service';
 import { logToAxiom } from '~/server/logging/client';

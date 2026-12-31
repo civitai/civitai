@@ -1,4 +1,4 @@
-import { getSurfaceKeyFor, resolveBaseModel } from '@civitai/shared/basemodel2';
+import { getSurfaceKeyFor, resolveBaseModel } from '@civitai/shared/basemodel';
 import {
   EXPERIMENTAL_MODE_SUPPORTED_SURFACES,
   SDCPP_SUPPORTED_BASE_MODELS,

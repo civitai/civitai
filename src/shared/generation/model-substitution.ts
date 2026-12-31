@@ -45,7 +45,7 @@
  * Injection keeps this module's import set free of the graph entirely — the server hands
  * the classifier in at collector-construction time.
  */
-import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel';
 
 /**
  * Why the graph substituted a different checkpoint version than the caller sent.

@@ -20,13 +20,8 @@ import {
 } from '~/server/utils/resource-air';
 import { modelFileScanAir, type ModelFileScanAirInput } from '~/shared/utils/model-file-scan-air';
 import { Prisma } from '@prisma/client';
-import {
-  gatingTargets,
-  isTargetedBy,
-  targetBaseModels,
-  type GateRule,
-} from '~/shared/generation/gates';
-import { allBaseModels } from '@civitai/shared/basemodel2';
+import { gatingTargets, isTargetedBy, type GateRule } from '~/shared/generation/gates';
+import { allBaseModels } from '@civitai/shared/basemodel';
 import type { LastKnownRead } from '~/server/services/generation/last-known-good';
 
 export async function getModelClient({
@@ -135,7 +130,7 @@ export async function gateChangeVersionIds(rules: (GateRule | undefined)[]): Pro
   const targets = { baseModels: new Set<string>(), versionIds: new Set<number>() };
   for (const rule of rules) {
     if (!rule) continue;
-    targetBaseModels(rule).forEach((b) => targets.baseModels.add(b));
+    rule.baseModels.forEach((b) => targets.baseModels.add(b));
     rule.modelVersionIds.forEach((id) => targets.versionIds.add(id));
   }
   if (!targets.baseModels.size && !targets.versionIds.size) return [];

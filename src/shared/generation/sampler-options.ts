@@ -23,7 +23,7 @@ import {
   getGeneratingBaseModels,
   getLegacyEcosystemKey,
   resolveBaseModel,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import { isWorkflowAvailableFor } from '~/shared/generation/config/workflow-availability';
 import { probeField, PROBE_CTX, type FieldProbe } from './field-probe';
 

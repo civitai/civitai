@@ -20,6 +20,5 @@ export function scopeRecommendedSettings(
       : undefined,
     samplingMode,
     sampling: samplingMode ? settings.sampling : undefined,
-    turbo: undefined,
   };
 }

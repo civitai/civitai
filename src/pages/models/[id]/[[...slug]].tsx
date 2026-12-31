@@ -188,7 +188,7 @@ import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon
 import { ModelDiscussion } from '~/components/Model/Discussion/ModelDiscussion';
 import { ModelVersionWrittenReviews } from '~/components/Model/ModelVersions/ModelVersionWrittenReviews';
 import { ModelGallery } from '~/components/Model/Gallery/ModelGallery';
-import { getBaseModelMediaType, getBaseModelSeoName } from '@civitai/shared/basemodel2';
+import { getBaseModelMediaType, getBaseModelSeoName } from '@civitai/shared/basemodel';
 import { SHOWCASE_VISUAL_TYPES } from '~/shared/constants/version-showcase.constants';
 import { AdBanner } from '~/components/Ads/AdPlacements';
 import { AdRail } from '~/components/Ads/AdRail';

@@ -12,13 +12,12 @@ const EXT: GenerationCtx = {
   gateRules: [],
 };
 
-const rule = (ecosystems: string[], presentation: GateRule['presentation']): GateRule => ({
-  id: `gate-${ecosystems.join('-')}`,
+const rule = (baseModels: string[], presentation: GateRule['presentation']): GateRule => ({
+  id: `gate-${baseModels.join('-')}`,
   name: '',
   availableTo: 'moderators',
   presentation,
-  baseModels: [],
-  ecosystems,
+  baseModels,
   workflows: [],
   modelVersionIds: [],
 });
@@ -54,7 +53,6 @@ describe('a model pick moves the selection', () => {
   });
 });
 
-// Rules gate base models; an older rule's ecosystem names every base model of it.
 describe('gate rules through the base model field', () => {
   const parse = (gateRules: GateRule[], raw: Record<string, unknown>) =>
     generationHub.parse({ workflow: 'txt2img', prompt: 'a cat', ...raw }, { ...EXT, gateRules });

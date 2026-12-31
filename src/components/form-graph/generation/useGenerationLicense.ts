@@ -7,7 +7,6 @@ import {
   hasAcceptedGenerationLicense,
   type GenerationLicenseTerms,
 } from '~/shared/constants/generation-license.constants';
-import { legacyEcosystemsOf } from '~/shared/generation/gates';
 import { trpcVanilla } from '~/utils/trpc';
 
 const settingsKey = ['generation-license', 'settings'] as const;
@@ -47,11 +46,9 @@ export function useGenerationLicenseFor(baseModel: string | undefined): Generati
     enabled: !!terms && signedIn,
   });
   const mutation = useMutation({
-    // Sent as its ecosystem key, which earlier releases' servers read.
+    // The request field is still named `ecosystem`; it takes a base model.
     mutationFn: (baseModel: string) =>
-      trpcVanilla.orchestrator.acceptGenerationLicense.mutate({
-        ecosystem: legacyEcosystemsOf([baseModel])[0] ?? baseModel,
-      }),
+      trpcVanilla.orchestrator.acceptGenerationLicense.mutate({ ecosystem: baseModel }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: settingsKey }),
   });
 

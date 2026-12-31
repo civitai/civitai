@@ -3,7 +3,7 @@ import {
   getSurfaceKeyFor,
   isSupported,
   resolveBaseModel,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import {
   parseRawAirResourceUrn,
   rawAirGenerationResource,

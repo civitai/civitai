@@ -16,7 +16,7 @@ vi.mock('@mantine/hooks', async (importOriginal) => ({
 
 import { BaseModelInput } from '~/components/generation_v2/inputs/BaseModelInput';
 import { trackRecentSurface, useRecentSurfacesStore } from '~/store/recent-surfaces.store';
-import { getSurfaces } from '@civitai/shared/basemodel2';
+import { getSurfaces } from '@civitai/shared/basemodel';
 import { useMediaQuery } from '@mantine/hooks';
 
 const useMediaQueryMock = vi.mocked(useMediaQuery);

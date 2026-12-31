@@ -1,4 +1,4 @@
-import { getSurface } from '@civitai/shared/basemodel2';
+import { getSurface } from '@civitai/shared/basemodel';
 import {
   HOSTED_MODEL_CATALOG,
   hostedModelUrl,

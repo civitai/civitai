@@ -44,7 +44,7 @@ const makeAuctionRows = () => [
     id: 1,
     minPrice: 100,
     quantity: 1,
-    auctionBase: { id: 10, ecosystem: 'sd1', name: 'SD1' },
+    auctionBase: { id: 10, kind: 'addons', addonKey: 'sd1', name: 'SD1' },
     bids: [
       { deleted: false, entityId: 5, amount: 150 },
       { deleted: false, entityId: 6, amount: 120 },
@@ -54,7 +54,7 @@ const makeAuctionRows = () => [
     id: 2,
     minPrice: 50,
     quantity: 2,
-    auctionBase: { id: 20, ecosystem: 'sdxl', name: 'SDXL' },
+    auctionBase: { id: 20, kind: 'addons', addonKey: 'sdxl', name: 'SDXL' },
     bids: [{ deleted: false, entityId: 7, amount: 30 }],
   },
 ];
@@ -101,8 +101,16 @@ describe('getAllAuctions — short-TTL read-through cache', () => {
     // Same array shape + values (id / auctionBase passthrough / computed lowestBidRequired).
     expect(cached).toEqual(uncached);
     expect(cached).toEqual([
-      { id: 1, auctionBase: { id: 10, ecosystem: 'sd1', name: 'SD1' }, lowestBidRequired: 151 },
-      { id: 2, auctionBase: { id: 20, ecosystem: 'sdxl', name: 'SDXL' }, lowestBidRequired: 50 },
+      {
+        id: 1,
+        auctionBase: { id: 10, kind: 'addons', addonKey: 'sd1', name: 'SD1' },
+        lowestBidRequired: 151,
+      },
+      {
+        id: 2,
+        auctionBase: { id: 20, kind: 'addons', addonKey: 'sdxl', name: 'SDXL' },
+        lowestBidRequired: 50,
+      },
     ]);
 
     // Prove byte-identity THROUGH the real msgpackr codec: unpack the actual stored Buffer
@@ -164,8 +172,39 @@ describe('getAllAuctions — short-TTL read-through cache', () => {
     // Degrades to a slow-but-correct origin fetch rather than throwing.
     expect(auctionFindMany).toHaveBeenCalledTimes(1);
     expect(result).toEqual([
-      { id: 1, auctionBase: { id: 10, ecosystem: 'sd1', name: 'SD1' }, lowestBidRequired: 151 },
-      { id: 2, auctionBase: { id: 20, ecosystem: 'sdxl', name: 'SDXL' }, lowestBidRequired: 50 },
+      {
+        id: 1,
+        auctionBase: { id: 10, kind: 'addons', addonKey: 'sd1', name: 'SD1' },
+        lowestBidRequired: 151,
+      },
+      {
+        id: 2,
+        auctionBase: { id: 20, kind: 'addons', addonKey: 'sdxl', name: 'SDXL' },
+        lowestBidRequired: 50,
+      },
     ]);
+  });
+});
+
+describe('the active auctions order', () => {
+  it('lists featured checkpoints first, then the add-on auctions in key order, then Misc', async () => {
+    const row = (id: number, kind: string, addonKey: string | null) => ({
+      id,
+      minPrice: 1,
+      quantity: 1,
+      auctionBase: { id, kind, addonKey, name: String(id) },
+      bids: [],
+    });
+    // In the order the query returns them: add-on keys ascending, keyless rows first.
+    auctionFindMany.mockImplementation(async () => [
+      row(3, 'misc', null),
+      row(1, 'checkpoints', null),
+      row(2, 'addons', 'Pony'),
+      row(4, 'addons', 'SDXL'),
+    ]);
+
+    const ids = (await getAllAuctionsUncached()).map((a) => a.id);
+
+    expect(ids).toEqual([1, 2, 4, 3]);
   });
 });

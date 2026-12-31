@@ -7,7 +7,7 @@
 > `generation:gate-rules:by-id`, one field per rule).
 > Each rule names **who keeps access** (`availableTo`) + **how it appears to
 > everyone else** (`presentation`) + any mix of base model / workflow /
-> modelVersion targets (an older rule's ecosystems read as their base models). The self-hosted toggle is kept as its own feature.
+> modelVersion targets. The self-hosted toggle is kept as its own feature.
 >
 > Supersedes the "descriptor-form" idea in
 > [generation-gating-consolidation.md](./generation-gating-consolidation.md).
@@ -151,7 +151,6 @@ type GateRule = {
   message?: string;
   // attach any number of targets:
   baseModels: string[];
-  ecosystems: string[]; // older target: read as its base models only when baseModels is empty
   workflows: string[];
   modelVersionIds: number[];
 };
@@ -335,10 +334,7 @@ confirms before calling `deleteGateRule`. The editor has:
   is one entry, not four, because it has no exempt tier to vary.
 - **Message** field — optional extra copy on top of the standard badge/alert
   (replaces the body copy for `experimental`).
-- Three target inputs — **base models**, **workflows**, **model version IDs**. An older rule's
-  ecosystems open as their base models. A save writes the base models, plus each one's
-  ecosystem key for a release that predates `baseModels` (there it gates the siblings too, so it
-  fails closed).
+- Three target inputs — **base models**, **workflows**, **model version IDs**.
 
 > Nine options today. Each gating presentation contributes one entry per tier and
 > `experimental` exactly one, so the list grows as gates × tiers.
@@ -358,10 +354,10 @@ and can be deleted.
 
 ## Folding in the self-hosted toggle (still deferred)
 
-The self-hosted toggle (`selfHostedMode` + `SELF_HOSTED_ECOSYSTEM_KEYS` +
-`getSelfHostedDisabledEcosystems` + `SelfHostedGenerationStatusCard`) is kept as
+The self-hosted toggle (`selfHostedMode` + `selfHostedBaseModels` +
+`getSelfHostedDisabledBaseModels` + `SelfHostedGenerationStatusCard`) is kept as
 its own feature. It's expressible as one rule
-(`{ availableTo: 'members', presentation: 'disabled', ecosystems: SELF_HOSTED_ECOSYSTEM_KEYS }`),
+(`{ availableTo: 'members', presentation: 'disabled', baseModels: selfHostedBaseModels }`),
 but the set is **code** knowledge (orchestrator engine routing), not a mod
 opinion — so folding it in cleanly wants a `@self-hosted` target-group reference
 that expands at resolve time, rather than a hand-maintained list. Out of scope

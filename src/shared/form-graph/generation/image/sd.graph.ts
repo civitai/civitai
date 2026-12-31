@@ -11,7 +11,7 @@ import {
   sdxlControlNetPreprocessors,
 } from '~/shared/constants/controlnets.constants';
 import { checkpointDef } from '../checkpoint';
-import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel';
 import { effectiveBaseModelOf } from '../reconcile';
 import {
   SEED,

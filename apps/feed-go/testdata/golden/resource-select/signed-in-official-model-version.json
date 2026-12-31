@@ -1,7 +1,7 @@
 {
   "name": "signed-in-official-model-version",
   "request": {
-    "input": "{\"json\":{\"tab\":\"official\",\"selectSource\":\"modelVersion\",\"sort\":\"popularity\",\"limit\":5,\"resources\":[{\"type\":\"Checkpoint\",\"baseModels\":[\"SDXL 1.0\"]},{\"type\":\"VAE\",\"baseModels\":[\"SDXL 1.0\"]}],\"filterBaseModels\":[\"SDXL 1.0\"],\"filterLoaded\":true,\"filterTurbo\":true,\"canGenerate\":false}}",
+    "input": "{\"json\":{\"tab\":\"official\",\"selectSource\":\"modelVersion\",\"sort\":\"popularity\",\"limit\":5,\"resources\":[{\"type\":\"Checkpoint\",\"baseModels\":[\"SDXL 1.0\"]},{\"type\":\"VAE\",\"baseModels\":[\"SDXL 1.0\"]}],\"filterBaseModels\":[\"SDXL 1.0\"],\"filterLoaded\":true,\"filterSamplingMode\":\"turbo\",\"canGenerate\":false}}",
     "viewerId": 1002
   },
   "official": [],
@@ -10,7 +10,7 @@
   "expect": {
     "search": {
       "q": "",
-      "filter": "((availability != \"Private\" OR user.id = 1002) AND canGenerateNext = false AND (type = \"Checkpoint\" OR type = \"VAE\") AND versions.baseModel IN [\"SDXL 1.0\"] AND versions.generatorLoaded = true AND versions.turbo = true AND user.id = 12042163 AND NOT tags.name = \"celebrity\")",
+      "filter": "((availability != \"Private\" OR user.id = 1002) AND canGenerateNext = false AND (type = \"Checkpoint\" OR type = \"VAE\") AND versions.baseModel IN [\"SDXL 1.0\"] AND versions.generatorLoaded = true AND versions.samplingMode = \"turbo\" AND user.id = 12042163 AND NOT tags.name = \"celebrity\")",
       "sort": [
         "metrics.thumbsUpCount:desc"
       ],

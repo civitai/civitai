@@ -201,7 +201,7 @@ const generationFilterSchema = z.object({
 Add new filter sections:
 
 > Written against `base-model.constants.ts`, which has since been removed, as has its successor
-> `basemodel.constants.ts` (replaced by the catalogue, `packages/civitai-shared/src/basemodel2/`).
+> `basemodel.constants.ts` (replaced by the catalogue, `packages/civitai-shared/src/basemodel/`).
 
 ```tsx
 import { WORKFLOW_TAGS } from '~/shared/constants/generation.constants';

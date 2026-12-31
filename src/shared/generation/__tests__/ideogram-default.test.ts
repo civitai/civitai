@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getGenerationSettings, resolveBaseModel } from '@civitai/shared/basemodel2';
+import { getGenerationSettings, resolveBaseModel } from '@civitai/shared/basemodel';
 import { ideogramVersionIds } from '~/shared/form-graph/generation/image/ideogram.graph';
 import { getWorkflowCapability } from '~/shared/generation/workflow-capability';
 

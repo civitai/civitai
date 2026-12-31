@@ -1,5 +1,5 @@
 {
-  "name": "gate-ecosystem-unknown-and-deprecated",
+  "name": "gate-base-model-hidden",
   "request": {
     "input": "{\"json\":{\"fromId\":9001,\"type\":\"Suggested\",\"browsingLevel\":31}}",
     "viewer": {
@@ -22,11 +22,27 @@
     },
     "associations": [
       [
-        5013,
+        5001,
         null
       ],
       [
-        5014,
+        5002,
+        null
+      ],
+      [
+        5004,
+        null
+      ],
+      [
+        5005,
+        null
+      ],
+      [
+        5009,
+        null
+      ],
+      [
+        5003,
         null
       ],
       [
@@ -52,7 +68,7 @@
     "gateRules": {
       "migrated": true,
       "entries": [
-        "{\"id\":\"e\",\"availableTo\":\"nobody\",\"presentation\":\"hidden\",\"ecosystems\":[\"SD3\",\"Other\"]}"
+        "{\"id\":\"e\",\"availableTo\":\"nobody\",\"presentation\":\"hidden\",\"baseModels\":[\"SDXL 1.0\"]}"
       ]
     },
     "wildcardSets": [
@@ -123,12 +139,43 @@
         "modelNsfwLevel": 1
       },
       {
-        "id": 5013,
-        "name": "Model 5013",
+        "id": 5002,
+        "name": "Model 5002",
         "sfwName": null,
         "coverImageId": null,
         "sfwCoverImageId": null,
-        "type": "Checkpoint",
+        "type": "LORA",
+        "minor": false,
+        "sfwOnly": false,
+        "poi": false,
+        "nsfw": false,
+        "nsfwLevel": 5,
+        "status": "Published",
+        "createdAt": "2026-06-01T10:00:00.000Z",
+        "lastVersionAt": "2026-06-02T10:00:00.000Z",
+        "publishedAt": "2026-06-02T10:00:00.000Z",
+        "locked": false,
+        "meta": null,
+        "mode": null,
+        "availability": "Public",
+        "userId": 1002,
+        "rank": {
+          "downloadCount": 10,
+          "thumbsUpCount": 20,
+          "thumbsDownCount": 1,
+          "commentCount": 2,
+          "collectedCount": 3,
+          "tippedAmountCount": 4
+        },
+        "modelNsfwLevel": 5
+      },
+      {
+        "id": 5003,
+        "name": "Model 5003",
+        "sfwName": null,
+        "coverImageId": null,
+        "sfwCoverImageId": null,
+        "type": "TextualInversion",
         "minor": false,
         "sfwOnly": false,
         "poi": false,
@@ -154,8 +201,8 @@
         "modelNsfwLevel": 1
       },
       {
-        "id": 5014,
-        "name": "Model 5014",
+        "id": 5009,
+        "name": "Model 5009",
         "sfwName": null,
         "coverImageId": null,
         "sfwCoverImageId": null,
@@ -163,17 +210,21 @@
         "minor": false,
         "sfwOnly": false,
         "poi": false,
-        "nsfw": false,
-        "nsfwLevel": 1,
+        "nsfw": true,
+        "nsfwLevel": 28,
         "status": "Published",
         "createdAt": "2026-06-01T10:00:00.000Z",
         "lastVersionAt": "2026-06-02T10:00:00.000Z",
         "publishedAt": "2026-06-02T10:00:00.000Z",
         "locked": false,
-        "meta": null,
+        "meta": {
+          "metricVisibility": {
+            "downloads": "hide"
+          }
+        },
         "mode": null,
         "availability": "Public",
-        "userId": 1002,
+        "userId": 1001,
         "rank": {
           "downloadCount": 10,
           "thumbsUpCount": 20,
@@ -182,7 +233,7 @@
           "collectedCount": 3,
           "tippedAmountCount": 4
         },
-        "modelNsfwLevel": 1
+        "modelNsfwLevel": 28
       }
     ],
     "modelData": {
@@ -378,40 +429,6 @@
           }
         ]
       },
-      "5013": {
-        "hashes": [],
-        "tagIds": [],
-        "versions": [
-          {
-            "id": 6013,
-            "name": "v6013",
-            "baseModel": "Not A Base Model",
-            "status": "Published",
-            "availability": "Public",
-            "nsfwLevel": 1,
-            "flags": 0,
-            "covered": true,
-            "coveredNext": true
-          }
-        ]
-      },
-      "5014": {
-        "hashes": [],
-        "tagIds": [],
-        "versions": [
-          {
-            "id": 6014,
-            "name": "v6014",
-            "baseModel": "SD 3",
-            "status": "Published",
-            "availability": "Public",
-            "nsfwLevel": 1,
-            "flags": 0,
-            "covered": true,
-            "coveredNext": true
-          }
-        ]
-      },
       "5015": {
         "hashes": [],
         "tagIds": [],
@@ -431,6 +448,26 @@
       }
     },
     "imageRows": [
+      [
+        8020,
+        1002,
+        null,
+        "00000000-0000-4000-8000-000000008020",
+        4,
+        512,
+        768,
+        "h8020",
+        "image",
+        "{\"width\":512,\"height\":768}",
+        false,
+        false,
+        6002,
+        "Public",
+        true,
+        true,
+        false,
+        null
+      ],
       [
         8001,
         1001,
@@ -452,19 +489,19 @@
         null
       ],
       [
-        8130,
+        8003,
         1001,
         null,
-        "00000000-0000-4000-8000-000000008130",
+        "00000000-0000-4000-8000-000000008003",
         1,
         512,
         768,
-        "h8130",
+        "h8003",
         "image",
         "{\"width\":512,\"height\":768}",
         false,
         false,
-        6013,
+        6003,
         "Public",
         true,
         true,
@@ -472,38 +509,42 @@
         null
       ],
       [
-        8140,
-        1002,
+        8009,
+        1001,
         null,
-        "00000000-0000-4000-8000-000000008140",
-        1,
+        "00000000-0000-4000-8000-000000008009",
+        8,
         512,
         768,
-        "h8140",
+        "h8009",
         "image",
         "{\"width\":512,\"height\":768}",
         false,
         false,
-        6014,
+        6009,
         "Public",
         true,
         true,
         false,
-        null
+        "31"
       ]
     ]
   },
   "binds": {
     "pageIds": [
-      5013,
-      5014,
-      5001
+      5001,
+      5002,
+      5004,
+      5005,
+      5009,
+      5003
     ],
     "pageLevel": 31,
     "imageVersionIds": [
       6001,
-      6013,
-      6014
+      6002,
+      6003,
+      6009
     ],
     "wildcardVersionIds": null,
     "wildcardSfwOnly": null
@@ -513,8 +554,8 @@
       "json": [
         {
           "resourceType": "model",
-          "id": 5013,
-          "name": "Model 5013",
+          "id": 5001,
+          "name": "Model 5001",
           "coverImageId": null,
           "sfwCoverImageId": null,
           "type": "Checkpoint",
@@ -535,7 +576,7 @@
           "hasActivePaidAccess": false,
           "hasSfwFace": false,
           "baseModels": [
-            "Not A Base Model"
+            "SDXL 1.0"
           ],
           "user": {
             "id": 1001,
@@ -547,31 +588,35 @@
           },
           "cosmetic": null,
           "eventDecoration": null,
-          "tags": [],
-          "hashes": [],
+          "tags": [
+            11
+          ],
+          "hashes": [
+            "abc123"
+          ],
           "hiddenMetrics": {
             "buzz": false,
             "downloads": false,
             "generations": false
           },
           "rank": {
-            "downloadCount": 10,
-            "thumbsUpCount": 20,
-            "thumbsDownCount": 1,
-            "commentCount": 2,
-            "collectedCount": 3,
-            "tippedAmountCount": 4
+            "downloadCount": 50,
+            "thumbsUpCount": 90,
+            "thumbsDownCount": 0,
+            "commentCount": 1,
+            "collectedCount": 7,
+            "tippedAmountCount": 0
           },
           "images": [
             {
-              "id": 8130,
+              "id": 8001,
               "userId": 1001,
               "name": null,
-              "url": "00000000-0000-4000-8000-000000008130",
+              "url": "00000000-0000-4000-8000-000000008001",
               "nsfwLevel": 1,
               "width": 512,
               "height": 768,
-              "hash": "h8130",
+              "hash": "h8001",
               "type": "image",
               "metadata": {
                 "width": 512,
@@ -579,7 +624,7 @@
               },
               "minor": false,
               "poi": false,
-              "modelVersionId": 6013,
+              "modelVersionId": 6001,
               "availability": "Public",
               "hasMeta": true,
               "hasPositivePrompt": true,
@@ -589,9 +634,9 @@
           ],
           "canGenerate": false,
           "version": {
-            "id": 6013,
-            "name": "v6013",
-            "baseModel": "Not A Base Model",
+            "id": 6001,
+            "name": "v6001",
+            "baseModel": "SDXL 1.0",
             "status": "Published",
             "availability": "Public",
             "nsfwLevel": 1,
@@ -603,16 +648,16 @@
         },
         {
           "resourceType": "model",
-          "id": 5014,
-          "name": "Model 5014",
+          "id": 5002,
+          "name": "Model 5002",
           "coverImageId": null,
           "sfwCoverImageId": null,
-          "type": "Checkpoint",
+          "type": "LORA",
           "minor": false,
           "sfwOnly": false,
           "poi": false,
           "nsfw": false,
-          "nsfwLevel": 1,
+          "nsfwLevel": 5,
           "status": "Published",
           "createdAt": "2026-06-01T10:00:00.000Z",
           "lastVersionAt": "2026-06-02T10:00:00.000Z",
@@ -625,7 +670,7 @@
           "hasActivePaidAccess": false,
           "hasSfwFace": false,
           "baseModels": [
-            "SD 3"
+            "Pony"
           ],
           "user": {
             "id": 1002,
@@ -654,14 +699,14 @@
           },
           "images": [
             {
-              "id": 8140,
+              "id": 8020,
               "userId": 1002,
               "name": null,
-              "url": "00000000-0000-4000-8000-000000008140",
-              "nsfwLevel": 1,
+              "url": "00000000-0000-4000-8000-000000008020",
+              "nsfwLevel": 4,
               "width": 512,
               "height": 768,
-              "hash": "h8140",
+              "hash": "h8020",
               "type": "image",
               "metadata": {
                 "width": 512,
@@ -669,7 +714,187 @@
               },
               "minor": false,
               "poi": false,
-              "modelVersionId": 6014,
+              "modelVersionId": 6002,
+              "availability": "Public",
+              "hasMeta": true,
+              "hasPositivePrompt": true,
+              "onSite": false,
+              "remixOfId": null
+            }
+          ],
+          "canGenerate": true,
+          "version": {
+            "id": 6002,
+            "name": "v6002",
+            "baseModel": "Pony",
+            "status": "Published",
+            "availability": "Public",
+            "nsfwLevel": 5,
+            "flags": 0,
+            "covered": true,
+            "coveredNext": true
+          },
+          "sponsored": false
+        },
+        {
+          "resourceType": "model",
+          "id": 5009,
+          "name": "Model 5009",
+          "coverImageId": null,
+          "sfwCoverImageId": null,
+          "type": "Checkpoint",
+          "minor": false,
+          "sfwOnly": false,
+          "poi": false,
+          "nsfw": true,
+          "nsfwLevel": 28,
+          "status": "Published",
+          "createdAt": "2026-06-01T10:00:00.000Z",
+          "lastVersionAt": "2026-06-02T10:00:00.000Z",
+          "publishedAt": "2026-06-02T10:00:00.000Z",
+          "locked": false,
+          "mode": null,
+          "availability": "Public",
+          "userId": 1001,
+          "earlyAccessDeadline": null,
+          "hasActivePaidAccess": false,
+          "hasSfwFace": false,
+          "baseModels": [
+            "Pony"
+          ],
+          "user": {
+            "id": 1001,
+            "username": "artist_one",
+            "deletedAt": null,
+            "image": "00000000-0000-4000-8000-000000000901",
+            "profilePicture": null,
+            "cosmetics": []
+          },
+          "cosmetic": null,
+          "eventDecoration": null,
+          "tags": [],
+          "hashes": [],
+          "hiddenMetrics": {
+            "buzz": false,
+            "downloads": true,
+            "generations": false
+          },
+          "rank": {
+            "downloadCount": null,
+            "thumbsUpCount": 20,
+            "thumbsDownCount": 1,
+            "commentCount": 2,
+            "collectedCount": 3,
+            "tippedAmountCount": 4
+          },
+          "images": [
+            {
+              "id": 8009,
+              "userId": 1001,
+              "name": null,
+              "url": "00000000-0000-4000-8000-000000008009",
+              "nsfwLevel": 8,
+              "width": 512,
+              "height": 768,
+              "hash": "h8009",
+              "type": "image",
+              "metadata": {
+                "width": 512,
+                "height": 768
+              },
+              "minor": false,
+              "poi": false,
+              "modelVersionId": 6009,
+              "availability": "Public",
+              "hasMeta": true,
+              "hasPositivePrompt": true,
+              "onSite": false,
+              "remixOfId": 31
+            }
+          ],
+          "canGenerate": false,
+          "version": {
+            "id": 6009,
+            "name": "v6009",
+            "baseModel": "Pony",
+            "status": "Published",
+            "availability": "Public",
+            "nsfwLevel": 28,
+            "flags": 0,
+            "covered": false,
+            "coveredNext": false
+          },
+          "sponsored": false
+        },
+        {
+          "resourceType": "model",
+          "id": 5003,
+          "name": "Model 5003",
+          "coverImageId": null,
+          "sfwCoverImageId": null,
+          "type": "TextualInversion",
+          "minor": false,
+          "sfwOnly": false,
+          "poi": false,
+          "nsfw": false,
+          "nsfwLevel": 1,
+          "status": "Published",
+          "createdAt": "2026-06-01T10:00:00.000Z",
+          "lastVersionAt": "2026-06-02T10:00:00.000Z",
+          "publishedAt": "2026-06-02T10:00:00.000Z",
+          "locked": false,
+          "mode": null,
+          "availability": "Public",
+          "userId": 1001,
+          "earlyAccessDeadline": null,
+          "hasActivePaidAccess": false,
+          "hasSfwFace": false,
+          "baseModels": [
+            "SDXL 1.0"
+          ],
+          "user": {
+            "id": 1001,
+            "username": "artist_one",
+            "deletedAt": null,
+            "image": "00000000-0000-4000-8000-000000000901",
+            "profilePicture": null,
+            "cosmetics": []
+          },
+          "cosmetic": null,
+          "eventDecoration": null,
+          "tags": [],
+          "hashes": [],
+          "hiddenMetrics": {
+            "buzz": false,
+            "downloads": false,
+            "generations": false
+          },
+          "rank": {
+            "downloadCount": 10,
+            "thumbsUpCount": 20,
+            "thumbsDownCount": 1,
+            "commentCount": 2,
+            "collectedCount": 3,
+            "tippedAmountCount": 4
+          },
+          "images": [
+            {
+              "id": 8003,
+              "userId": 1001,
+              "name": null,
+              "url": "00000000-0000-4000-8000-000000008003",
+              "nsfwLevel": 1,
+              "width": 512,
+              "height": 768,
+              "hash": "h8003",
+              "type": "image",
+              "metadata": {
+                "width": 512,
+                "height": 768
+              },
+              "minor": false,
+              "poi": false,
+              "modelVersionId": 6003,
               "availability": "Public",
               "hasMeta": true,
               "hasPositivePrompt": true,
@@ -679,11 +904,11 @@
           ],
           "canGenerate": false,
           "version": {
-            "id": 6014,
-            "name": "v6014",
-            "baseModel": "SD 3",
+            "id": 6003,
+            "name": "v6003",
+            "baseModel": "SDXL 1.0",
             "status": "Published",
-            "availability": "Public",
+            "availability": "Private",
             "nsfwLevel": 1,
             "flags": 0,
             "covered": true,
@@ -771,7 +996,7 @@
               "remixOfId": null
             }
           ],
-          "canGenerate": true,
+          "canGenerate": false,
           "version": {
             "id": 6001,
             "name": "v6001",
@@ -814,6 +1039,59 @@
           ],
           "2.publishedAt": [
             "Date"
+          ],
+          "3.createdAt": [
+            "Date"
+          ],
+          "3.lastVersionAt": [
+            "Date"
+          ],
+          "3.publishedAt": [
+            "Date"
+          ],
+          "4.createdAt": [
+            "Date"
+          ],
+          "4.lastVersionAt": [
+            "Date"
+          ],
+          "4.publishedAt": [
+            "Date"
+          ]
+        },
+        "referentialEqualities": {
+          "0.createdAt": [
+            "4.createdAt"
+          ],
+          "0.lastVersionAt": [
+            "4.lastVersionAt"
+          ],
+          "0.publishedAt": [
+            "4.publishedAt"
+          ],
+          "0.baseModels": [
+            "4.baseModels"
+          ],
+          "0.user": [
+            "4.user"
+          ],
+          "0.tags": [
+            "4.tags"
+          ],
+          "0.hashes": [
+            "4.hashes"
+          ],
+          "0.hiddenMetrics": [
+            "4.hiddenMetrics"
+          ],
+          "0.rank": [
+            "4.rank"
+          ],
+          "0.images": [
+            "4.images"
+          ],
+          "0.version": [
+            "4.version"
           ]
         },
         "v": 1

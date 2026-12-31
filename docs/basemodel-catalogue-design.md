@@ -4,7 +4,7 @@
 > lineage, groups), which reviews and three mock-ups replaced. The generator reads
 > it (see `docs/catalogue-integration-plan.md`); the rest of the site still reads the constants. The
 > catalogue is `packages/civitai-shared/src/catalogue/explicit/`; its readers are in
-> `packages/civitai-shared/src/basemodel2/`, one file per area.
+> `packages/civitai-shared/src/basemodel/`, one file per area.
 
 ## What the catalogue answers
 

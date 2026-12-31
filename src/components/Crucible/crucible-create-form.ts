@@ -34,7 +34,7 @@ import {
   isCustomPrizeDistribution,
   type CrucibleContentType,
 } from '~/shared/constants/crucible.constants';
-import { getBaseModelSelectData } from '@civitai/shared/basemodel2';
+import { getBaseModelSelectData } from '@civitai/shared/basemodel';
 import { Flags } from '~/shared/utils/flags';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import {

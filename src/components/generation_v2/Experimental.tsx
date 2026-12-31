@@ -32,7 +32,7 @@ import {
   type ExperimentalMatch,
   type ExperimentalTarget,
 } from '~/shared/generation/experimental';
-import { getBaseModelName, getSurface } from '@civitai/shared/basemodel2';
+import { getBaseModelName, getSurface } from '@civitai/shared/basemodel';
 import { setExperimentalRules, useExperimentalRulesStore } from '~/store/experimental-rules.store';
 
 // =============================================================================

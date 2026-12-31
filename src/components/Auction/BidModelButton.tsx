@@ -11,7 +11,7 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { ModelMeta } from '~/server/schema/model.schema';
 import type { GetAuctionBySlugReturn } from '~/server/services/auction.service';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
-import { canAuction } from '@civitai/shared/basemodel2';
+import { canAuction } from '@civitai/shared/basemodel';
 import { findModelAuction } from '~/components/Auction/auction.utils';
 import { AuctionType, Availability, ModelType } from '~/shared/utils/prisma/enums';
 import type { ModelById } from '~/types/router';

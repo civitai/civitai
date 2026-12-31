@@ -5,13 +5,13 @@ import type { ShowcaseOpensOn } from '~/shared/constants/version-showcase.consta
 import { MAX_LICENSING_FEE, maxLicensingFeeCeiling } from '@civitai/buzz';
 import * as z from 'zod';
 // The catalogue-free path: the barrel builds the whole catalogue, and client bundles import this schema.
-import { samplingModes } from '@civitai/shared/basemodel2/model';
+import { samplingModes } from '@civitai/shared/basemodel/model';
 import { MAX_DONATION_GOAL, MIN_DONATION_GOAL } from '~/shared/constants/donation-goal.constants';
 import {
   LORA_STRENGTH_BOUNDS,
   TURBO_VARIANT_MODEL_TYPES,
 } from '~/shared/constants/generation.constants';
-import { isKnownBaseModel } from '@civitai/shared/basemodel2';
+import { isKnownBaseModel } from '@civitai/shared/basemodel';
 import { constants } from '~/server/common/constants';
 import { imageInputSchema } from '~/server/schema/image.schema';
 import { modelFileSchema } from '~/server/schema/model-file.schema';
@@ -358,15 +358,6 @@ export const recommendedRangeSchema = z
     path: ['default'],
   });
 
-/**
- * A turbo LoRA's band as the release before sampling modes reads it. A save of a turbo LoRA
- * rewrites it beside `samplingMode` (`writeSamplingModeSettings`).
- */
-export const turboSettingsSchema = z.object({
-  steps: recommendedRangeSchema,
-  cfgScale: recommendedRangeSchema,
-});
-
 const isBlankRange = (value: unknown) =>
   !!value &&
   typeof value === 'object' &&
@@ -394,11 +385,6 @@ export const recommendedSettingsSchema = z.object({
   /** The sampling mode this LoRA switches its checkpoint to; refused where the base model has none. */
   samplingMode: z.enum(samplingModes).nullish(),
   sampling: loraSamplingSchema.nullish(),
-  turbo: turboSettingsSchema.nullish(),
-  /**
-   * A checkpoint's Turbo LoRA, which only the release before sampling modes reads. Accepted so a
-   * save keeps it for a rollback.
-   */
   generation: z
     .object({
       turboLora: z

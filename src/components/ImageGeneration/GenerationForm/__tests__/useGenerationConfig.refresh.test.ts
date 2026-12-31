@@ -42,7 +42,7 @@ import { useGenerationConfig } from '~/components/ImageGeneration/GenerationForm
 const wanGate = {
   availableTo: 'moderators' as const,
   presentation: 'hidden' as const,
-  ecosystems: ['WanVideo22'],
+  baseModels: ['Wan Video 2.2 T2V-A14B'],
   workflows: [],
   modelVersionIds: [],
 };

@@ -168,7 +168,7 @@ import {
   isMatureRestricted,
   isNonCommercialBaseModel,
   getBaseModelMediaType,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import { SfwOnlyBadge } from '~/components/SfwOnlyBadge/SfwOnlyBadge';
 import { getEcosystemSeoPageForKey } from '~/shared/constants/ecosystem-seo.constants';
 import { ReportEntity } from '~/shared/utils/report-helpers';

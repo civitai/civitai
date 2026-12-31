@@ -9171,10 +9171,20 @@ enum AuctionType {
   Article
 }
 
+/// What an auction takes: the add-ons of one key, the misc model types, or checkpoints.
+enum AuctionBaseKind {
+  addons
+  misc
+  checkpoints
+}
+
 model AuctionBase {
   id           Int         @id @default(autoincrement())
   type         AuctionType
-  ecosystem    String? // like Pony, SDXL, etc
+  kind         AuctionBaseKind
+  /// An add-on auction's key: a surface key, else a base model key (`getAddonAuctionKeys`). Null for
+  /// the other kinds.
+  addonKey     String?
   name         String
   slug         String
   quantity     Int // propagates to individual item
@@ -9188,7 +9198,7 @@ model AuctionBase {
   auctions      Auction[]
   recurringBids BidRecurring[]
 
-  @@unique([type, ecosystem])
+  @@unique([type, kind, addonKey])
   @@unique([name])
   @@unique([slug])
 }

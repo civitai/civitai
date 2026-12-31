@@ -85,13 +85,8 @@ func TestBuildFilterText(t *testing.T) {
 			`(availability != "Private" AND canGenerateNext = true AND tags.name = "a\"b\\c" AND NOT tags.name = "celebrity")`},
 		{Input{Tab: "mine", SelectSource: "generation", Resources: []Resource{{Type: "LORA"}, {Type: "VAE", BaseModels: []string{"x"}}}}, 9,
 			`((availability != "Private" OR user.id = 9) AND (type = "LORA" OR (type = "VAE" AND versions.baseModel IN ["x"])) AND user.id = 9 AND NOT tags.name = "celebrity")`},
-		// Documents indexed before versions.samplingMode carry only versions.turbo.
-		{Input{Tab: "all", SelectSource: "auction", FilterTurbo: true, FilterSamplingMode: "turbo"}, 7,
-			`(availability != "Private" AND NOT cannotPromote = true AND versions.turbo = true AND NOT tags.name = "celebrity")`},
-		{Input{Tab: "all", SelectSource: "auction", FilterTurbo: true}, 7,
-			`(availability != "Private" AND NOT cannotPromote = true AND versions.turbo = true AND NOT tags.name = "celebrity")`},
 		{Input{Tab: "all", SelectSource: "auction", FilterSamplingMode: "turbo"}, 7,
-			`(availability != "Private" AND NOT cannotPromote = true AND versions.turbo = true AND NOT tags.name = "celebrity")`},
+			`(availability != "Private" AND NOT cannotPromote = true AND versions.samplingMode = "turbo" AND NOT tags.name = "celebrity")`},
 		{Input{Tab: "all", SelectSource: "auction", FilterSamplingMode: "lightning"}, 7,
 			`(availability != "Private" AND NOT cannotPromote = true AND versions.samplingMode = "lightning" AND NOT tags.name = "celebrity")`},
 	}

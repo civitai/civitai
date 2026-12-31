@@ -2,7 +2,7 @@ import { Group, Text } from '@mantine/core';
 import { IconLicense } from '@tabler/icons-react';
 import type { ReactNode } from 'react';
 import type { DisplayedBaseModelLicense, LicenseLine } from '~/server/common/constants';
-import type { LicenceTextPart } from '@civitai/shared/basemodel2';
+import type { LicenceTextPart } from '@civitai/shared/basemodel';
 
 export function LicenseUsageTerms({ parts, ta }: { parts: LicenceTextPart[]; ta?: 'center' }) {
   return (

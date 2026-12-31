@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getSurfaceBaseModels } from '@civitai/shared/basemodel2';
+import { getSurfaceBaseModels } from '@civitai/shared/basemodel';
 import { flux2KleinModeOf } from '~/shared/form-graph/generation/image/flux2-klein.graph';
 import { zImageModeOf } from '~/shared/form-graph/generation/image/zimage.graph';
 

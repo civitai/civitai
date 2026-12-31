@@ -35,13 +35,6 @@ describe('assertRecommendedSettingsForType', () => {
     ).not.toThrow();
   });
 
-  // A client that predates `samplingMode` still sends the block during the deploy.
-  it('reads a turbo block as the turbo sampling mode', () => {
-    expect(() =>
-      assertRecommendedSettingsForType({ turbo }, { modelType: 'LORA', baseModel: 'HiDream' })
-    ).toThrow(/Turbo LoRAs are not supported for HiDream/);
-  });
-
   it('refuses a sampling mode on a checkpoint', () => {
     expect(() =>
       assertRecommendedSettingsForType(
@@ -101,7 +94,6 @@ describe('withPairedStrength', () => {
   );
 });
 
-// The previous release serves a checkpoint's stored Turbo LoRA to every viewer.
 describe('fitsAsTurboLora', () => {
   const mossTurbo = {
     baseModel: 'MOSS Image',
@@ -111,7 +103,6 @@ describe('fitsAsTurboLora', () => {
 
   it('keeps a Turbo LoRA that loads on the checkpoint', () => {
     expect(fitsAsTurboLora('MOSS Image', mossTurbo)).toBe(true);
-    expect(fitsAsTurboLora('MOSS Image', { ...mossTurbo, settings: { turbo } })).toBe(true);
   });
 
   it('drops a LoRA that is not a Turbo LoRA', () => {

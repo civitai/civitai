@@ -94,7 +94,7 @@ function AuctionsPage() {
           <Table.Tr>
             <Table.Th>Name</Table.Th>
             <Table.Th>Type</Table.Th>
-            <Table.Th>Ecosystem</Table.Th>
+            <Table.Th>Takes</Table.Th>
             <Table.Th>Slots</Table.Th>
             <Table.Th>Min Price</Table.Th>
             <Table.Th>Active</Table.Th>
@@ -109,7 +109,7 @@ function AuctionsPage() {
             <Table.Tr key={item.id}>
               <Table.Td>{item.name}</Table.Td>
               <Table.Td>{item.type}</Table.Td>
-              <Table.Td>{item.ecosystem ?? '-'}</Table.Td>
+              <Table.Td>{item.addonKey ?? item.kind}</Table.Td>
               <Table.Td>
                 {item.quantity}
                 {item.currentAuction && item.currentAuction.quantity !== item.quantity && (

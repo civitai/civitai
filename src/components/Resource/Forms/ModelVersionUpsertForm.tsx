@@ -78,12 +78,8 @@ import {
   matureRestrictedBaseModels,
   supportsClipSkip,
   isNonCommercialBaseModel,
-} from '@civitai/shared/basemodel2';
-import {
-  samplingModeLoraLabel,
-  readSamplingModeSettings,
-  writeSamplingModeSettings,
-} from '~/shared/utils/lora-sampling-mode';
+} from '@civitai/shared/basemodel';
+import { samplingModeLoraLabel } from '~/shared/utils/lora-sampling-mode';
 import {
   BASE_MODEL_ATTESTATION_STATEMENT,
   hasBaseModelAttestation,
@@ -331,7 +327,7 @@ export function ModelVersionUpsertForm({
     licensingSourceVersionId: version?.licensingSourceVersionId ?? null,
     requireAuth: version?.requireAuth ?? true,
     recommendedResources: version?.recommendedResources ?? [],
-    settings: readSamplingModeSettings(version?.settings),
+    settings: version?.settings,
     // Being extra safe here and ensuring this value exists.
     usageControl: !!version?.usageControl
       ? version?.usageControl ?? ModelUsageControl.Download
@@ -365,8 +361,6 @@ export function ModelVersionUpsertForm({
   const showSamplingModeSection = samplingModes.length > 0;
   const setLoraSamplingMode = (mode: SamplingMode | null) =>
     form.setValue('settings.samplingMode', mode, { shouldDirty: true, shouldValidate: true });
-  // The turbo block a save keeps for the previous release fills its empty bands from this.
-  const turboPreset = samplingModes.find((m) => m.mode === 'turbo')?.sampling ?? undefined;
   const showTurboLoraPicker =
     isCheckpointVersion && getSamplingModes(baseModel).some((m) => m.mode === 'turbo');
   // The form keeps the id and strength; the card needs the resource, picked here or fetched for a stored id.
@@ -715,13 +709,10 @@ export function ModelVersionUpsertForm({
     ...data
   }: Schema) => {
     const schemaResult = querySchema.safeParse(router.query);
-    const settings = writeSamplingModeSettings(
-      scopeRecommendedSettings(data.settings, {
-        samplingModeSection: showSamplingModeSection,
-        turboLoraPicker: showTurboLoraPicker,
-      }),
-      turboPreset
-    );
+    const settings = scopeRecommendedSettings(data.settings, {
+      samplingModeSection: showSamplingModeSection,
+      turboLoraPicker: showTurboLoraPicker,
+    });
     const decision = decideModelVersionSubmit(
       { ...data, settings, recommendedResources: rawRecommendedResources },
       {

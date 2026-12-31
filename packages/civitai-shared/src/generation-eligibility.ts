@@ -1,4 +1,4 @@
-import { isModelLocked, isSupported } from './basemodel2';
+import { isModelLocked, isSupported } from './basemodel';
 import { isGenerationDisabled } from './model-version-flags.constants';
 import type { ModelType } from '@civitai/db-schema/enums';
 

@@ -185,10 +185,7 @@ func buildFilter(f filterInput) clause {
 		when(len(in.FilterTypes) > 0, inArray("type", in.FilterTypes)),
 		when(len(in.FilterBaseModels) > 0, inArray("versions.baseModel", in.FilterBaseModels)),
 		when(in.FilterLoaded, eq("versions.generatorLoaded", true)),
-		// Documents indexed before versions.samplingMode carry only versions.turbo.
-		when(in.FilterTurbo || in.FilterSamplingMode == "turbo", eq("versions.turbo", true)),
-		when(in.FilterSamplingMode != "" && in.FilterSamplingMode != "turbo",
-			eq("versions.samplingMode", in.FilterSamplingMode)),
+		when(in.FilterSamplingMode != "", eq("versions.samplingMode", in.FilterSamplingMode)),
 		tag,
 		pricingClause(in.HidePaid),
 		tabIDs,

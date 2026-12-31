@@ -21,7 +21,6 @@ import { Tooltip } from '~/components/MantineOverlays';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
-import { legacyEcosystemsOf, targetBaseModels } from '~/shared/generation/gates';
 import type { GateAvailableTo, GatePresentation, GateRule } from '~/shared/generation/gates';
 import {
   showErrorNotification,
@@ -132,7 +131,7 @@ const toForm = (rule?: GateRule): RuleForm => ({
   availableTo: rule?.availableTo ?? 'members',
   presentation: rule?.presentation ?? 'disabled',
   message: rule?.message ?? '',
-  baseModels: rule ? targetBaseModels(rule) : [],
+  baseModels: rule?.baseModels ?? [],
   workflows: rule?.workflows ?? [],
   modelVersionIds: rule?.modelVersionIds.map(String) ?? [],
 });
@@ -188,7 +187,6 @@ function GateRuleModal({ rule }: { rule?: GateRule }) {
       presentation: form.presentation,
       message: form.message.trim() || undefined,
       baseModels: normalizeKeys(form.baseModels),
-      ecosystems: legacyEcosystemsOf(normalizeKeys(form.baseModels)),
       workflows: normalizeKeys(form.workflows),
       modelVersionIds: ids,
     });
@@ -316,7 +314,7 @@ function GateRuleRow({
       <Table.Td className="align-top">
         <TargetDetails
           {...rule}
-          baseModels={targetBaseModels(rule)}
+          baseModels={rule.baseModels}
           versionDetails={versionDetails}
           emptyText="No targets — this rule does nothing"
         />
@@ -379,11 +377,7 @@ export function GateRulesSection() {
     .filter(
       (rule) =>
         !query ||
-        [
-          rule.name,
-          rule.message,
-          targetSearchText({ ...rule, baseModels: targetBaseModels(rule) }, versionDetails),
-        ]
+        [rule.name, rule.message, targetSearchText(rule, versionDetails)]
           .join(' ')
           .toLowerCase()
           .includes(query)

@@ -162,7 +162,6 @@ const rule = (over: Partial<GateRule>): GateRule => ({
   presentation: 'hidden',
   message: null,
   baseModels: [],
-  ecosystems: [],
   workflows: [],
   modelVersionIds: [],
   ...over,
@@ -176,7 +175,7 @@ const gatedListPuts = () =>
 
 describe('gatedBaseModelNames', () => {
   it("lists the exact base model names of a gated ecosystem, and no other ecosystem's", () => {
-    const names = gatedBaseModelNames([rule({ ecosystems: ['Flux1'] })]);
+    const names = gatedBaseModelNames([rule({ baseModels: ['Flux.1 S', 'Flux.1 D'] })]);
     // The orchestrator matches these case-sensitively against mini's `baseModel`.
     expect(names).toEqual(expect.arrayContaining(['Flux.1 D', 'Flux.1 S']));
     expect(names).not.toContain('SDXL 1.0');
@@ -185,7 +184,7 @@ describe('gatedBaseModelNames', () => {
   it('leaves out experimental rules and rules that name only versions', () => {
     expect(
       gatedBaseModelNames([
-        rule({ presentation: 'experimental', ecosystems: ['Flux1'] }),
+        rule({ presentation: 'experimental', baseModels: ['Flux.1 S', 'Flux.1 D'] }),
         rule({ modelVersionIds: [11] }),
       ])
     ).toEqual([]);
@@ -195,8 +194,12 @@ describe('gatedBaseModelNames', () => {
 describe('pushGatedBaseModels', () => {
   it('replaces the whole list from a live read', async () => {
     const rules = [
-      rule({ ecosystems: ['Anima'] }),
-      rule({ availableTo: 'nobody', presentation: 'disabled', ecosystems: ['Flux1'] }),
+      rule({ baseModels: ['Anima', 'Anima Turbo'] }),
+      rule({
+        availableTo: 'nobody',
+        presentation: 'disabled',
+        baseModels: ['Flux.1 S', 'Flux.1 D'],
+      }),
     ];
     expect(await pushGatedBaseModels(live(rules))).toBe(true);
     const [put] = gatedListPuts();
@@ -239,7 +242,7 @@ describe('updateOrchestratorForGateChange', () => {
   });
 
   it('clears what the rule named before and after the change, and pushes the list read after it', async () => {
-    const after = rule({ modelVersionIds: [12], ecosystems: ['Anima'] });
+    const after = rule({ modelVersionIds: [12], baseModels: ['Anima', 'Anima Turbo'] });
     const result = await updateOrchestratorForGateChange(
       [rule({ modelVersionIds: [11] }), after],
       live([after])
@@ -255,18 +258,17 @@ describe('updateOrchestratorForGateChange', () => {
       { id: 22, targetId: 99, targetBaseModel: 'Anima' },
       { id: 23, targetId: 98, targetBaseModel: 'SD 1.5' },
     ] as never);
-    const gate = rule({ modelVersionIds: [11], ecosystems: ['Anima'] });
+    const gate = rule({ modelVersionIds: [11], baseModels: ['Anima', 'Anima Turbo'] });
     await updateOrchestratorForGateChange([gate], live([gate]));
     expect(clearedVersions().sort()).toEqual([11, 21, 22]);
   });
 
-  // A rule saved with base models names those alone: its `ecosystems` copy is for a rollback.
   it('clears alias versions whose target is a base model the rule names, not its siblings', async () => {
     dbMock.dbRead.$queryRaw.mockResolvedValue([
       { id: 31, targetId: 97, targetBaseModel: 'SDXL Turbo' },
       { id: 32, targetId: 96, targetBaseModel: 'SDXL 1.0' },
     ] as never);
-    const gate = rule({ baseModels: ['SDXL Turbo'], ecosystems: ['SDXL'] });
+    const gate = rule({ baseModels: ['SDXL Turbo'] });
     await updateOrchestratorForGateChange([gate], live([gate]));
     expect(clearedVersions()).toEqual([31]);
   });
@@ -277,7 +279,7 @@ describe('updateOrchestratorForGateChange', () => {
         ? { ok: false, status: 500, statusText: 'Boom' }
         : { ok: true, status: 204, statusText: 'No Content' }
     );
-    const gate = rule({ modelVersionIds: [11], ecosystems: ['Anima'] });
+    const gate = rule({ modelVersionIds: [11], baseModels: ['Anima', 'Anima Turbo'] });
     expect(await updateOrchestratorForGateChange([gate], live([gate]))).toEqual({
       cleared: false,
       gatedListUpdated: true,

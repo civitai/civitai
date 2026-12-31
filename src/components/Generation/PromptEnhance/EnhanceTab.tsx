@@ -25,7 +25,7 @@ import {
   GenerationFooter,
   useHasGenerationSlots,
 } from '~/components/generation_v2/GenerationLayout';
-import { getGeneratingBaseModels } from '@civitai/shared/basemodel2';
+import { getGeneratingBaseModels } from '@civitai/shared/basemodel';
 import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { buzzSpendTypes } from '~/shared/constants/buzz.constants';
 import type { SnippetReferenceValue } from '~/shared/generation/schemas/snippet-schema';

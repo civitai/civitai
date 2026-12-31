@@ -98,7 +98,6 @@ const hiddenRule = {
   name: 'pre-launch',
   availableTo: 'moderators',
   presentation: 'hidden',
-  ecosystems: [],
   workflows: [],
   modelVersionIds: [123],
 };

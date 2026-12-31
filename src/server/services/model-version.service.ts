@@ -243,12 +243,8 @@ import {
   isMatureRestricted,
   matureRestrictedBaseModels,
   isNonCommercialBaseModel,
-} from '@civitai/shared/basemodel2';
-import {
-  samplingModeLoraLabel,
-  getLoraSamplingMode,
-  writeSamplingModeSettings,
-} from '~/shared/utils/lora-sampling-mode';
+} from '@civitai/shared/basemodel';
+import { samplingModeLoraLabel, getLoraSamplingMode } from '~/shared/utils/lora-sampling-mode';
 import type { ImageMetadata } from '~/server/schema/media.schema';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { flagImagesOnRestrictedVersions } from '~/server/services/restricted-images.service';
@@ -751,8 +747,8 @@ export function fitsAsTurboLora(checkpointBaseModel: string, lora: TurboLoraCand
 }
 
 /**
- * The previous release serves a checkpoint's stored Turbo LoRA to every viewer as its toggle's
- * default, so an unfit one is dropped, not refused: the editor has no control to clear it.
+ * A checkpoint's stored Turbo LoRA is every viewer's toggle default, so one that no longer fits is
+ * dropped rather than refused.
  */
 export async function withCheckedTurboLora<T extends ModelVersionUpsertInput['settings']>(
   settings: T,
@@ -915,10 +911,6 @@ export const upsertModelVersion = async ({
     where: { id: data.modelId },
     select: { nsfw: true, meta: true, userId: true, poi: true, availability: true, type: true },
   });
-  settings = writeSamplingModeSettings(
-    settings,
-    getSamplingModes(data.baseModel ?? '').find((m) => m.mode === 'turbo')?.sampling ?? undefined
-  );
   assertRecommendedSettingsForType(settings, { modelType: model.type, baseModel: data.baseModel });
   settings = await withCheckedTurboLora(settings, {
     modelType: model.type,

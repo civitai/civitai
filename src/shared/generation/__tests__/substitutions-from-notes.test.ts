@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseModelKeys, getSurfaceKeyFor, isSupported } from '@civitai/shared/basemodel2';
+import { baseModelKeys, getSurfaceKeyFor, isSupported } from '@civitai/shared/basemodel';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { getWorkflowCapability } from '../workflow-capability';

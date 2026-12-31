@@ -19,7 +19,6 @@ const filterFor = (resources: GetResourceSelectInput['resources']) =>
       filterTypes: [],
       filterBaseModels: [],
       filterLoaded: false,
-      filterTurbo: false,
       excludedVersionIds: [],
     },
     user: { id: 1, isModerator: false },

@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { getBaseModel, matureRestrictedBaseModels } from '@civitai/shared/basemodel2';
+import { getBaseModel, matureRestrictedBaseModels } from '@civitai/shared/basemodel';
 import { logToAxiom } from '~/server/logging/client';
 
 const queryRaw = dbMock.dbWrite.$queryRaw;

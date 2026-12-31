@@ -8,7 +8,7 @@ import {
   crucibleOwnerRemovalReasonKeys,
 } from '~/utils/crucible-helpers';
 import { eventTagSchema, eventTagsSchema } from '~/server/schema/event-tag.schema';
-import { getBaseModel } from '@civitai/shared/basemodel2';
+import { getBaseModel } from '@civitai/shared/basemodel';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import {
   CRUCIBLE_CONTENT_TYPES,

@@ -3,7 +3,7 @@ import {
   allBaseModels,
   getBaseModelLicence,
   isNonCommercialBaseModel,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import { nonCommercialBaseModels } from '~/server/common/constants';
 
 // Catch-alls with no single licence of their own.
