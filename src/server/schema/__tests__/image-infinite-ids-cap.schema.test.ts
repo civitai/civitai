@@ -56,6 +56,7 @@ describe('getInfiniteImagesSchema int4 ids', () => {
       ['one past the int4 maximum', 2147483648],
       ['one past the int4 minimum', -2147483649],
       ['a 64-bit-sized id', 954968417486564700],
+      ['a fraction', 1.5],
     ])('refuses %s', (_, value) => {
       const result = withValue(field, value);
       expect(result.success).toBe(false);
