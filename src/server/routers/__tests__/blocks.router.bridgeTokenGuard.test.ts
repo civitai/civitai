@@ -111,8 +111,12 @@ vi.mock('~/server/services/orchestrator/promptAuditing', () => ({
 vi.mock('~/server/services/user.service', () => ({
   getUserById: (...a: unknown[]) => mockGetUserById(...a),
 }));
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: (...a: unknown[]) => mockGetSessionUser(...a) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...a: unknown[]) =>
+      mockGetSessionUser(...a)
+    ),
+  },
 }));
 vi.mock('~/server/rewards/active/dailyBoost.reward', () => ({
   dailyBoostReward: { apply: vi.fn(), getUserRewardDetails: vi.fn() },

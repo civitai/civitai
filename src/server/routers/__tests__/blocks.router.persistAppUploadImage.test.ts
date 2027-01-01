@@ -48,8 +48,12 @@ vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksAuthorEnabled: vi.fn(),
   isAppBlocksPostCreationEnabled: (...a: unknown[]) => mockIsAppBlocksPostCreationEnabled(...a),
 }));
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: (...a: unknown[]) => mockGetSessionUser(...a) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...a: unknown[]) =>
+      mockGetSessionUser(...a)
+    ),
+  },
 }));
 vi.mock('~/server/utils/block-catalog-rate-limit', () => ({
   checkBlockCatalogRateLimit: (...a: unknown[]) => mockCheckCatalogRate(...a),

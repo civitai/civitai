@@ -106,7 +106,11 @@ vi.mock('~/server/services/app-blocks-flag', async (importOriginal) => ({
 }));
 vi.mock('~/server/auth/session-client', async (importOriginal) => ({
   ...(await importOriginal<typeof SessionClientModule>()),
-  sessionClient: { getSessionUserById: vi.fn(async (id: number) => h.users.get(id) ?? null) },
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads(
+      vi.fn(async (id: number) => h.users.get(id) ?? null)
+    ),
+  },
 }));
 vi.mock('~/server/services/blocks/app-sub-listing.service', async (importOriginal) => ({
   ...(await importOriginal<typeof SubListingService>()),

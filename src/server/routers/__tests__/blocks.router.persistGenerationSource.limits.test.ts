@@ -37,8 +37,12 @@ vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksAuthorEnabled: vi.fn(),
   isAppBlocksPostCreationEnabled: vi.fn(),
 }));
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: (...a: unknown[]) => mockGetSessionUser(...a) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...a: unknown[]) =>
+      mockGetSessionUser(...a)
+    ),
+  },
 }));
 vi.mock('~/server/services/blocks/block-generation-source.service', () => ({
   persistBlockGenerationSource: (...a: unknown[]) => mockPersistSource(...a),

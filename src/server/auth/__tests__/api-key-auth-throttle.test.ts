@@ -353,6 +353,14 @@ describe('authenticateRequestBearer', () => {
     expect(await refusal(CLIENT)).toBeNull();
   });
 
+  it('does not count a live key whose user could not be read', async () => {
+    dbMock.dbWrite.apiKey.findFirst.mockResolvedValue({ ...liveRow, userId: KEY_HOLDER.id + 1 });
+    for (let i = 0; i < IP_THRESHOLD; i++)
+      expect(await authenticateRequestBearer(withKey(CLIENT, KEY), KEY)).toBeNull();
+    await new Promise((r) => setImmediate(r));
+    expect(await refusal(CLIENT)).toBeNull();
+  });
+
   it('enforce: a VALID key from a throttled source gets no session and is not looked up', async () => {
     await fail(CLIENT, IP_THRESHOLD);
     dbMock.dbWrite.apiKey.findFirst.mockResolvedValue(liveRow);

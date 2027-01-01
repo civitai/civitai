@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { sessionClient } from '~/server/auth/session-client';
 import type { BlockTokenClaims } from '~/server/middleware/block-scope.middleware';
 
 /**
@@ -78,6 +79,11 @@ function createMocks({
   return { req, res };
 }
 
+// The package reads its env once, at the first ask. It only changes the answer for a user who could not be read.
+vi.hoisted(() => {
+  process.env.AUTH_SESSION_OUTAGE_503 = 'true';
+});
+
 const { mockGetSessionUser, mockIsAppBlocksEnabled, mockCheckRateLimit } = vi.hoisted(() => ({
   mockGetSessionUser: vi.fn(),
   mockIsAppBlocksEnabled: vi.fn(),
@@ -113,8 +119,12 @@ vi.mock('@civitai/next-axiom', () => ({ withAxiom: (handler: any) => handler }))
 // The two dependencies of the SHARED App-Blocks kill-switch
 // (`assertAppBlocksEnabledForTokenUser`, `~/server/services/blocks/block-token-access.service`),
 // mocked by module specifier so the REAL gate runs against them.
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: (...a: unknown[]) => mockGetSessionUser(...a) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...a: unknown[]) =>
+      mockGetSessionUser(...a)
+    ),
+  },
 }));
 vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksEnabled: (...a: unknown[]) => mockIsAppBlocksEnabled(...a),
@@ -236,6 +246,16 @@ describe('GET /api/v1/blocks/me', () => {
     expect((res._getJSONData() as { error: string }).error).toBe('Apps are not enabled');
     // Refused BEFORE the primary read.
     expect(mockFindUnique).not.toHaveBeenCalled();
+  });
+
+  it('a subject who could not be read is a server fault, not the 401 refusal', async () => {
+    vi.spyOn(sessionClient, 'resolveSessionUserById').mockResolvedValueOnce({
+      user: null,
+      reason: 'unavailable',
+    });
+    const { req, res } = createMocks();
+    await expect(handler(req as never, res as never)).rejects.toThrow('Please retry');
+    expect(res._getJSONData()).toBeUndefined();
   });
 
   it('401 when the token subject no longer hydrates (fail-closed, before the flag)', async () => {

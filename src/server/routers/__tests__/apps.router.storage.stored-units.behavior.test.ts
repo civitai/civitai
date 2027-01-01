@@ -115,8 +115,13 @@ vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksEnabled: async () => true,
   isAppBlocksAuthorEnabled: async () => true,
 }));
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: async (id: number) => ({ id, isModerator: true }) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads(async (id: number) => ({
+      id,
+      isModerator: true,
+    })),
+  },
 }));
 vi.mock('~/server/services/user.service', () => ({
   getUserById: async (id: number) => ({ id, isModerator: true }),

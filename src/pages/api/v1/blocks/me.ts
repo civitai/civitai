@@ -171,22 +171,12 @@ const baseHandler = withAxiom(async function handler(req: NextApiRequest, res: N
   //   What differs here is the DISPOSITION: the siblings fall back to 500 and serialise
   //   the message, this one rethrows a non-TRPC error (matching `withBlockScope`'s own
   //   `catch`) and never serialises. 🔴 The catch is WIDER than `TRPCError` by
-  //   construction — anything with a string `.code` thrown inside the gate (a hub/Redis
+  //   construction — anything with a string `.code` thrown inside the gate (a Redis
   //   `ECONNREFUSED`, a Prisma `P2xxx`) renders as this refusal. That is fail-closed
   //   (`getHTTPStatusCodeFromError` maps an unknown code to 500, never to a 2xx) but it
-  //   is NOT observable here: a session-hub outage makes `getSessionUserById` return
-  //   null, which is byte-identical on the wire to a policy refusal. The signal that
-  //   separates them is out-of-band — the `identity-by-id` leg of `observeSessionLeg` in
-  //   the session client — so look there, not in this route's logs. 🔴 LOOK AT THE WHOLE
-  //   LEG, NOT AT ONE OUTCOME: a hub failure is only `error`/`timeout` when the hub is
-  //   UNREACHABLE. When it ANSWERS non-ok — a 5xx, or a 401 from a wrong or rotated
-  //   `AUTH_INTERNAL_TOKEN` — the leg records `miss`, which is also what a legitimately
-  //   vanished user produces, and nothing on the series separates those two. An earlier
-  //   revision named only `error`/`timeout` here, which would have cleared the hub during
-  //   exactly the outage shapes an operator is most likely to hit. And one sub-case emits
-  //   NOTHING: an UNSET `AUTH_INTERNAL_TOKEN` returns before the leg is instrumented at
-  //   all, so it is invisible on the metric AND byte-identical on the wire — check the
-  //   env, not the dashboard, for that one.
+  //   is NOT observable here. Nor is a user who could not be read, who is refused like one
+  //   who does not exist, unless AUTH_SESSION_OUTAGE_503 is on: the gate then throws
+  //   `SessionUnconfirmedError`, which has no `code`, so it is rethrown as a server fault.
   try {
     await assertAppBlocksEnabledForTokenUser(userId);
   } catch (err) {

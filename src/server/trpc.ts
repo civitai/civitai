@@ -61,6 +61,7 @@ import {
 import { errorFormatter } from '~/server/trpc/error-formatter';
 import { runCallerRateLimit } from '~/server/trpc/caller-rate-limit';
 import { toDbUnavailableError } from '~/server/utils/errorHandling';
+import { toSessionUnconfirmedTrpcError } from '~/server/auth/session-unconfirmed';
 import type { Context } from './createContext';
 import { appBlocksAuthorAccount } from '~/server/auth/full-user-credential';
 import { isAppDeveloper } from '~/shared/utils/app-blocks-access';
@@ -419,6 +420,17 @@ const mapDbUnavailable = t.middleware(async ({ path, next }) => {
   return result;
 });
 
+// A gate that could not confirm its user answers a retryable 503. Here and not in the gate, whose other callers
+// read a TRPCError as a refusal.
+const mapSessionUnconfirmed = t.middleware(async ({ next }) => {
+  const result = await next();
+  if (!result.ok) {
+    const mapped = toSessionUnconfirmedTrpcError(result.error);
+    if (mapped) throw mapped;
+  }
+  return result;
+});
+
 // The per-key / per-session / per-account request ceiling (caller-rate-limit.ts). Last, so a call
 // refused by origin or token scope is not counted, and inside recordProcedureDuration, so a refusal
 // is timed and counted as the 429 the client gets. Once per call, so each call in a batch counts.
@@ -429,6 +441,7 @@ const callerRateLimit = t.middleware(({ ctx, path, next }) =>
 export const publicProcedure = t.procedure
   .use(recordProcedureDuration)
   .use(mapDbUnavailable)
+  .use(mapSessionUnconfirmed)
   .use(isAcceptableOrigin)
   .use(enforceClientVersion)
   .use(applyDomainFeature)

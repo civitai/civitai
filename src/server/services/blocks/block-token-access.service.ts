@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { sessionClient } from '~/server/auth/session-client';
+import { throwIfUnconfirmed } from '~/server/auth/session-unconfirmed';
 import { isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
 import type { SessionUser } from '~/types/session';
 
@@ -97,7 +98,7 @@ import type { SessionUser } from '~/types/session';
  * per-(user, app) consent budget, reserveBlockBuzzSpend, getOrchestratorToken,
  * forced-SFW) is unchanged — this gate only decides which identity the FLAG sees.
  *
- * Resolves the FULL server-side SessionUser via `sessionClient.getSessionUserById`
+ * Resolves the FULL server-side SessionUser via `sessionClient.resolveSessionUserById`
  * (the hub-backed resolver; never a client-supplied value) so the segment match
  * can't be spoofed AND every property `buildFliptContext` consumes is real.
  *
@@ -119,12 +120,15 @@ import type { SessionUser } from '~/types/session';
 export async function assertAppBlocksEnabledForTokenUser(userId: number): Promise<void> {
   // Full, authoritative SessionUser (cached; tier derived from active
   // subscriptions) so buildFliptContext sees the user's REAL tier/isMember, not
-  // type-defaults. getSessionUserById returns the package SessionUser (loosely
-  // typed at this boundary — cast as bearer-token.ts does) or null for a vanished
-  // user. This is the LAST identity-shaped belt on most runtime procs now that the
+  // type-defaults. resolveSessionUserById returns the package SessionUser (loosely
+  // typed at this boundary — cast as bearer-token.ts does), or no user and why. This is the LAST identity-shaped belt on most runtime procs now that the
   // author gate is off them, so its fail-closed posture is not backed up by a
   // second one — do not weaken it.
-  const user = (await sessionClient.getSessionUserById(userId)) as SessionUser | null;
+  const resolved = await sessionClient.resolveSessionUserById(userId);
+  // Not a TRPCError: `data-read-grant.ts` and `doc-store-access.ts` read a TRPCError from this gate as a
+  // refusal. The tRPC boundary turns this into a 503.
+  throwIfUnconfirmed(resolved);
+  const user = resolved.user as SessionUser | null;
   // 🔴 REFUSE AN UNHYDRATABLE SUBJECT OUTRIGHT, before the flag is consulted.
   // This used to pass `{ user: user ?? undefined }`, and the comment derived the
   // denial from "global eval → flag false → blocked". The premise holds (a no-user

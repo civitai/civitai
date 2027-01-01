@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionUser, SessionUserByIdResolution } from '@civitai/auth';
 
 /**
  * The held-media sheet's sign-in (`auth/start`, `auth/exchange`) and the hook branch that lets its
@@ -76,9 +77,14 @@ vi.mock('$lib/server/auth', () => ({
   isRevoked,
   admitsModerator: (u: { isModerator?: boolean }) => u.isModerator === true,
 }));
+const resolveSessionUserById = vi.hoisted(() => vi.fn());
+const resolveFromRead = async (id: number): Promise<SessionUserByIdResolution> => {
+  const user = (await getSessionUserById(id)) as SessionUser | null;
+  return user ? { user } : { user: null, reason: 'none' };
+};
 vi.mock('@civitai/auth', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@civitai/auth')>()),
-  createSessionClient: () => ({ getSessionUserById }),
+  createSessionClient: () => ({ resolveSessionUserById }),
   createAuthVerifier: () => ({ verifyToken }),
 }));
 vi.mock('$lib/server/page-access', () => ({ loadPageAccessGrants }));
@@ -168,6 +174,7 @@ beforeEach(() => {
   process.env.HELD_SHEET_CALLBACK_URL = CALLBACK;
   store.clear();
   vi.clearAllMocks();
+  resolveSessionUserById.mockImplementation(resolveFromRead);
   verifyToken.mockResolvedValue(CLAIMS);
   getSessionUserById.mockResolvedValue({ ...MOD });
   isRevoked.mockResolvedValue(false);
@@ -633,6 +640,27 @@ describe('hook: the sheet cookie', () => {
     expect(resolve).not.toHaveBeenCalled();
     isRevoked.confirmElevated.mockResolvedValue('ok');
     expect((await run('/api/held-media/7', `__Secure-held_sheet=${token}`)).res.status).toBe(299);
+  });
+
+  it.each(['unavailable', 'unconfirmed'] as const)(
+    'answers 503 and keeps the sheet cookie when the user read is %s',
+    async (reason) => {
+      const token = await signIn();
+      resolveSessionUserById.mockResolvedValueOnce({ user: null, reason });
+      const { res, resolve } = await run('/api/held-media/7', `__Secure-held_sheet=${token}`);
+      expect(res.status).toBe(503);
+      expect(res.headers.get('set-cookie')).toBeNull();
+      expect(resolve).not.toHaveBeenCalled();
+      expect((await run('/api/held-media/7', `__Secure-held_sheet=${token}`)).res.status).toBe(299);
+    }
+  );
+
+  it('answers 401 and clears the sheet cookie when the user no longer exists', async () => {
+    const token = await signIn();
+    getSessionUserById.mockResolvedValueOnce(null);
+    const { res } = await run('/api/held-media/7', `__Secure-held_sheet=${token}`);
+    expect(res.status).toBe(401);
+    expect(res.headers.get('set-cookie')).toContain('__Secure-held_sheet=;');
   });
 
   it('expires after 15 idle minutes, and each fetch restarts the clock', async () => {

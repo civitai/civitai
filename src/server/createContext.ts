@@ -10,6 +10,7 @@ import { isAllowedOriginRequest } from '~/server/utils/origin-helpers';
 import { getRequestCredential } from '~/server/auth/request-credential';
 import { withTrpcModeratorView } from '~/server/auth/full-user-credential';
 import { trpcViewer } from '~/server/auth/api-auth-session';
+import { rethrowSessionUnconfirmed } from '~/server/auth/session-unconfirmed';
 import {
   API_KEY_AUTH_THROTTLED_MESSAGE,
   requestApiKeyAuthRefusal,
@@ -38,7 +39,9 @@ export const createContext = async ({
   const throttled = await requestApiKeyAuthRefusal(req);
   if (throttled)
     throwRateLimited(rateLimitMetaFor(throttled.retryAfterSeconds), API_KEY_AUTH_THROTTLED_MESSAGE);
-  const session = await getServerAuthSession({ req, res, scope: 'defer' });
+  const session = await getServerAuthSession({ req, res, scope: 'defer' }).catch(
+    rethrowSessionUnconfirmed
+  );
   // ATTRIBUTION surface. `ctx.ip` labels a caller for tracking, audit trails and
   // actor hashing; it is not an input to an allow/deny decision, so it takes the
   // derivation that always yields a label rather than the fail-closed one that

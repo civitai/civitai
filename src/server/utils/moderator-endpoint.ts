@@ -6,6 +6,7 @@ import * as z from 'zod';
 import { isAccessTokenJwt } from '@civitai/auth';
 import { authenticateRequestBearer } from '~/server/auth/api-key-auth-throttle';
 import { getBearerTokenUser } from '~/server/auth/bearer-token';
+import { toSessionUnconfirmedTrpcError } from '~/server/auth/session-unconfirmed';
 import { refuseModerationAccountSession } from '~/server/auth/moderation-account';
 import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import { isFullScopeUserKey, type BearerCredential } from '~/server/auth/full-user-credential';
@@ -226,7 +227,11 @@ export async function authorizeModerator(
   | { actor: SessionUser; apiKeyId: number | null; exchangeJti?: string; exchangeImageId?: number }
   | { status: number; error: string }
 > {
-  const resolved = await resolveActor(req, res, opts);
+  const resolved = await resolveActor(req, res, opts).catch((err): ActorResult => {
+    const unconfirmed = toSessionUnconfirmedTrpcError(err);
+    if (!unconfirmed) throw err;
+    return { status: 503, error: unconfirmed.message };
+  });
   if ('error' in resolved) return resolved;
   const { actor, fullCredential, apiKeyId, exchangeJti, exchangeImageId } = resolved;
   if (

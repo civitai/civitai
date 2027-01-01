@@ -76,14 +76,16 @@ vi.mock('~/server/services/app-blocks-flag', async (importOriginal) => ({
 vi.mock('~/server/auth/session-client', async (importOriginal) => ({
   ...(await importOriginal<typeof SessionClientModule>()),
   sessionClient: {
-    getSessionUserById: vi.fn(async (id: number) => {
-      const hook = h.onSessionLookup;
-      if (hook) {
-        h.onSessionLookup = null;
-        await hook();
-      }
-      return h.users.get(id) ?? null;
-    }),
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads(
+      vi.fn(async (id: number) => {
+        const hook = h.onSessionLookup;
+        if (hook) {
+          h.onSessionLookup = null;
+          await hook();
+        }
+        return h.users.get(id) ?? null;
+      })
+    ),
   },
 }));
 vi.mock('~/server/services/apps/doc-store.instance', () => ({ getDocStore: () => h.store }));

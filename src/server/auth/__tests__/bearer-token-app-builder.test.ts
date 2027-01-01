@@ -16,8 +16,12 @@ vi.mock('~/server/utils/key-generator', async (importOriginal) => ({
   ...(await importOriginal<typeof KeyGenerator>()),
   generateSecretHash: (key: string) => key,
 }));
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: vi.fn(async () => hubUser.current) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads(
+      vi.fn(async () => hubUser.current)
+    ),
+  },
 }));
 
 const { getSessionFromBearerToken } = await import('~/server/auth/bearer-token');

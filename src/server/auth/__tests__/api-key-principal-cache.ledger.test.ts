@@ -45,10 +45,14 @@ vi.mock('~/server/utils/key-generator', async (importOriginal) => ({
   generateSecretHash,
 }));
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (fn: unknown) => fn }));
-vi.mock('~/server/auth/session-client', () => ({
+vi.mock('~/server/auth/session-client', async () => ({
   getHubSession: vi.fn(async () => hubSession.current),
   maybeRollHubCookie: vi.fn(async () => undefined),
-  sessionClient: { getSessionUserById: vi.fn(async (id: number) => ({ id, bannedAt: null })) },
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads(
+      vi.fn(async (id: number) => ({ id, bannedAt: null }))
+    ),
+  },
 }));
 vi.mock('~/server/http/orchestrator/api-key-spend', async (importOriginal) => ({
   ...(await importOriginal<typeof ApiKeySpend>()),

@@ -69,8 +69,12 @@ vi.mock('~/server/services/user.service', () => ({
   getUserById: (...a: unknown[]) => mockGetUserById(...a),
 }));
 // The NEW dependency under test: the gate now resolves the full SessionUser via the hub-backed sessionClient.
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: (...a: unknown[]) => mockGetSessionUser(...a) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...a: unknown[]) =>
+      mockGetSessionUser(...a)
+    ),
+  },
 }));
 // REAL app-blocks-flag + REAL buildFliptContext run; only the Flipt edge is
 // stubbed so we can CAPTURE the context the gate built.

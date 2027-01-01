@@ -32,8 +32,8 @@ vi.mock('~/server/auth/preview-session-cookie', () => ({
   previewCookieSignInEnabled: () => true,
   decodePreviewSessionCookie: h.decodePreviewSessionCookie,
 }));
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: h.getSessionUserById },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: (await import('~/__tests__/mocks/session-client')).byIdReads(h.getSessionUserById),
   getHubSession: async () => null,
   maybeRollHubCookie: async () => undefined,
 }));

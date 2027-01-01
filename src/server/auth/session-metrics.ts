@@ -10,7 +10,12 @@
 // /api/metrics), same as trpc_procedure_duration etc. Cardinality-safe: only bounded `leg` / `outcome` labels,
 // NEVER per-user. The package emits the raw timings via injected callbacks (it stays infra-dep-free); this
 // module owns the prom-client wiring.
-import type { CookieSlot, RefreshFailure, RevocationDegradedVerdict } from '@civitai/auth';
+import type {
+  CookieSlot,
+  RefreshFailure,
+  RevocationDegradedVerdict,
+  SessionIdMismatch,
+} from '@civitai/auth';
 import { registerCounterWithLabels, registerHistogram } from '~/server/prom/client';
 import { isHostForColor } from '~/server/utils/server-domain';
 
@@ -72,6 +77,26 @@ for (const verdict of ['deny_cached', 'allow_unknown'] as const)
 
 export function observeRevocationDegraded(verdict: RevocationDegradedVerdict): void {
   revocationDegradedCounter.inc({ verdict });
+}
+
+const idMismatchCounter = registerCounterWithLabels({
+  name: 'session_id_mismatch_total',
+  help:
+    'Records stored for another id than the one requested, by source (cache|hub: a session-user record; ' +
+    'api_key: a cached API-key row) and whether the record is a moderator (unknown for api_key).',
+  labelNames: ['source', 'moderator'] as const,
+});
+for (const source of ['cache', 'hub'] as const)
+  for (const moderator of ['true', 'false'] as const)
+    idMismatchCounter.inc({ source, moderator }, 0);
+idMismatchCounter.inc({ source: 'api_key', moderator: 'unknown' }, 0);
+
+export function observeSessionIdMismatch({ source, moderator }: SessionIdMismatch): void {
+  idMismatchCounter.inc({ source, moderator: moderator ? 'true' : 'false' });
+}
+
+export function observeApiKeyHashMismatch(): void {
+  idMismatchCounter.inc({ source: 'api_key', moderator: 'unknown' });
 }
 
 // --- Session-state fan-out (refreshSession / invalidateSession) -------------------------------------------
