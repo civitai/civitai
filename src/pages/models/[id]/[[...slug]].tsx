@@ -319,7 +319,7 @@ export function ModelDetailsV2({
     [isOwner, model?.modelVersions]
   );
   // The querystring is the source of truth for which version is shown (derived, never mirrored
-  // into state). Shared with the static shell's page data, which names this version's main image.
+  // into state).
   const selectedVersion = selectModelPageVersion(publishedVersions, modelVersionId);
   const selectedEcosystemName = getBaseModelSeoName(selectedVersion?.baseModel);
   const tippedAmount = useBuzzTippingStore({ entityType: 'Model', entityId: model?.id ?? -1 });

@@ -9,16 +9,9 @@ import { retractedMediaUrl } from '~/components/RetractedMedia/retracted-media';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 
 /**
- * The model page's carousel slides, outside React: the `edgeImageProps` `ModelCarousel` gives each
- * slide's `ImagePreview`, and the request the first slide's `<img>` makes.
- *
- * It exists for the static shell of `/models/[id]/[[...slug]]`, whose page data
- * (`GET /api/page-data/models/[id]/[[...slug]]`) names that request in response headers so the
- * shell's inline head script can start the download before the app has loaded. A preload is only
- * worth anything when it asks for the exact bytes the `<img>` will — any other URL is a second
- * download — so every piece here is the one the carousel itself uses: `ModelCarousel` spreads
- * `modelCarouselEdgeImageProps`, and `ImagePreview` → `EdgeMedia2` → `EdgeMedia` → `EdgeImage`
- * build their request with the functions called below. Pure: a server module imports it.
+ * The carousel's slide props and first-slide request, outside React, for the model page's shell
+ * preload. Keep every piece on the functions `ModelCarousel`/`ImagePreview` use: a preload naming
+ * any other URL is a second download. Pure: a server module imports it.
  */
 
 /** The width every carousel slide asks the image CDN for, on every layout (phone, tablet, desktop). */

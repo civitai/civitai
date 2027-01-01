@@ -131,9 +131,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     // Refreshes the route cookie for a signed-in viewer, from this private response.
     syncShellRouteCookie(req, res, 'models', !!session?.user, { refresh: true });
-    // Headers out now, whether or not the seeds have answered, so the shell can start the image
-    // before the body is done. From here the status is a fixed 200; a later failure ends it with no
-    // body, which the shell does not adopt (`failShellPageData`).
+    // Flush before the seeds are awaited, so the shell can start the image while the body is computed.
     flushShellPageDataHeaders(res, mainImage.outcome === 'sent' ? mainImage.request : undefined);
     // Why there is no header, when there is none: `read_failed` versus the deliberate reasons.
     recordShellMainImage(MODEL_PAGE_ROUTE, mainImage.outcome);

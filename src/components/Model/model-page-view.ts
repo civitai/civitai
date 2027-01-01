@@ -20,9 +20,13 @@ export function isModelPageDeleted(model: Pick<PageModel, 'deletedAt' | 'status'
 }
 
 /**
- * Whether the page shows the model, or instead says its owner removed it (`removed`), or is a
- * NotFound (`notFound`: deleted, unpublished or versionless to anyone but its owner, or by a creator
- * in a block with the viewer — all but the first overridden for a moderator).
+ * Whether the page shows the model (`shown`), says its owner removed it (`removed`), or is a
+ * NotFound (`notFound`), for the viewer:
+ *
+ *  - a moderator: always `shown`;
+ *  - its creator: `notFound` when it is deleted, else `shown` (unpublished or versionless too);
+ *  - anyone else: `removed` when it is deleted; `notFound` when it is unpublished, has no versions,
+ *    or its creator is in a block with the viewer; else `shown`.
  */
 export function modelPageAccess({
   model,

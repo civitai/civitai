@@ -305,8 +305,6 @@ function ModelCarouselContent({
                               >
                                 <ImagePreview
                                   image={image}
-                                  // Shared with the static shell's page data, which names the
-                                  // first slide's request for the shell to preload.
                                   edgeImageProps={modelCarouselEdgeImageProps(
                                     image,
                                     index,
