@@ -36,4 +36,17 @@ describe('the redis metrics bridge this app publishes on globalThis', () => {
       `civitai_app_redis_command_duration_seconds_count{client="${probe}"} 1`
     );
   });
+
+  it('the published client-error counter writes to the scraped registry', async () => {
+    const bridge = await loadBridge();
+    const counter = bridge.redisClientErrorCounter as {
+      inc: (labels: { client: string; node: string; kind: string }) => void;
+    };
+
+    counter.inc({ client: 'cluster', node: 'bridge-seam-probe:6379', kind: 'decode' });
+
+    expect(await client.register.metrics()).toContain(
+      'civitai_app_redis_client_error_total{client="cluster",node="bridge-seam-probe:6379",kind="decode"} 1'
+    );
+  });
 });
