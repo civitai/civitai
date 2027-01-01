@@ -280,7 +280,8 @@ describe('creditDeposit', () => {
     });
   });
 
-  // Exclusion stops the automatic paths; a moderator is how an excluded payment gets paid.
+  // Agreed for civitai/civitai#13154: exclusion stops the automatic paths, and a moderator is how an
+  // excluded payment gets paid.
   it('credits a payment on the late-deposit exclusion list', async () => {
     livePayment({ created_at: new Date('2026-06-01T08:00:00Z') });
     dbMock.dbWrite.keyValue.findUnique.mockImplementation(async ({ where }: any) =>

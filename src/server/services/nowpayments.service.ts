@@ -850,22 +850,11 @@ export const reconcileDeposits = async ({
   const openPayments = allPayments.filter(
     (p) => OPEN_DEPOSIT_STATUSES.includes(p.payment_status) && Number(p.actually_paid) > 0
   );
-  // A moderator naming payment ids has chosen them; a sweep leaves another member's address alone
-  // once the late-deposit record exists, because only then does the digest list what it refused. An
-  // unreadable record counts as existing.
-  const refuseOtherMembers =
-    !paymentIds?.length &&
-    (await readLateDepositRecord().then(
-      (record) => !!record.since,
-      async (e) => {
-        await log({
-          message: "Late-deposit record unreadable; payments to another member's address refused",
-          error: e instanceof Error ? e.message : String(e),
-        });
-        return true;
-      }
-    ));
-  const owners = refuseOtherMembers
+  // A moderator naming payment ids has chosen them. A date range follows the late-deposit rules, and
+  // leaves another member's address alone once they are in force, because only then does the digest
+  // list what it refused.
+  const policy = paymentIds?.length ? null : await readLateCreditPolicy();
+  const owners = policy?.inForce
     ? await getDepositAddressOwners([...completedPayments, ...openPayments])
     : new Map<string, number>();
   const isOtherMembersAddress = (p: NOWPayments.CreatePaymentResponse) => {
@@ -878,7 +867,8 @@ export const reconcileDeposits = async ({
   const details = await mapWithConcurrency(
     completedPayments,
     RECONCILE_PROCESS_CONCURRENCY,
-    (payment) => reconcileSinglePayment(payment, isOtherMembersAddress(payment))
+    (payment) =>
+      reconcileSinglePayment(payment, isOtherMembersAddress(payment), policy?.forPayment(payment))
   );
 
   const recordedOpen = (
@@ -979,7 +969,8 @@ async function fetchPaymentsByDateRange(
 /** Process a single payment: check idempotency, validate, grant buzz. */
 async function reconcileSinglePayment(
   payment: NOWPayments.CreatePaymentResponse,
-  otherMembersAddress: boolean
+  otherMembersAddress: boolean,
+  { skip, holdWhenUnsure } = { skip: false, holdWhenUnsure: false }
 ): Promise<ReconcileDetail> {
   const paymentId = payment.payment_id;
   const externalId = `np-deposit-${paymentId}`;
@@ -1040,6 +1031,14 @@ async function reconcileSinglePayment(
     };
   }
 
+  if (skip)
+    return {
+      paymentId,
+      status: payment.payment_status,
+      action: 'skipped',
+      error: 'Late deposit left alone: excluded, dismissed, or the late-deposit record is unreadable',
+    };
+
   // Process the deposit
   try {
     const event = eventFromPayment(payment);
@@ -1047,7 +1046,9 @@ async function reconcileSinglePayment(
     const depositResult = await processDeposit(
       typeof paymentId === 'string' ? parseInt(paymentId, 10) : paymentId,
       payment.payment_status,
-      event
+      event,
+      undefined,
+      { holdWhenUnsure }
     );
 
     return {
@@ -1121,7 +1122,7 @@ export const creditLateDeposits = async ({
     try {
       const verdict = await assessLateDeposit(payment, rules);
       if (verdict !== 'credit') return verdict;
-      // Only an entry from the open list gets here: what was just listed is filtered below.
+      // Only an entry from the open list can fail this: what was just listed is filtered below.
       if (payment.updated_at < startNow) return 'before_start';
       const { transactionId, held } = await processDeposit(
         paymentId,
@@ -1219,11 +1220,11 @@ export const creditLateDeposits = async ({
 };
 
 /**
- * How an automatic path treats one payment. `skip`: a late one a person has to review, or any late
- * one while the record cannot be read. `holdWhenUnsure`: late, so hand grants may already cover it.
+ * How an automatic path treats one payment. `skip`: a late one left to a person or dismissed by one,
+ * or any late one while the record cannot be read. `holdWhenUnsure`: late, so hand grants may already cover it.
  * While no record exists both stay false: the paths then work as they did before late deposits.
  */
-const readLateCreditPolicy = async () => {
+export const readLateCreditPolicy = async () => {
   const record = await readLateDepositRecord().catch(async (e) => {
     await log({
       message: 'Late-deposit record unreadable; late deposits skipped',
@@ -1234,6 +1235,8 @@ const readLateCreditPolicy = async () => {
   const leaveAlone = record && new Set([...record.excluded, ...record.dismissed]);
   return {
     leaveAlone,
+    /** The record exists, or cannot be read and so counts as existing. */
+    inForce: !record || !!record.since,
     forPayment: (payment: NOWPayments.CreatePaymentResponse) => {
       const late = isLateDeposit(payment.created_at);
       return {

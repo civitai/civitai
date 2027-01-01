@@ -1462,10 +1462,25 @@ describe('late deposits, paid long after their address was created', () => {
 
   it('credits it once when two runs overlap', async () => {
     listed = [latePayment(801)];
+    const held = new Set<string>();
+    mockWithDistributedLock.mockImplementation(async ({ key }: any, fn: any) => {
+      if (held.has(key)) return null;
+      held.add(key);
+      try {
+        return await fn();
+      } finally {
+        held.delete(key);
+      }
+    });
 
-    await Promise.all([run(), run()]);
+    try {
+      await Promise.all([run(), run()]);
+      await run();
+    } finally {
+      mockWithDistributedLock.mockImplementation(async (_o: any, fn: any) => fn());
+    }
 
-    expect(new Set(grantedKeys())).toEqual(new Set(['np-deposit-801']));
+    expect(grantedKeys()).toEqual(['np-deposit-801']);
     expect(openReasons()).toEqual({});
   });
 
@@ -1821,7 +1836,26 @@ describe('late deposits, paid long after their address was created', () => {
         return reconcileUserDeposits(42);
       },
     ],
+    ["a moderator's date range", (payment) => overDateRange(payment)],
   ];
+  const overDateRange = (payment: NOWPayments.CreatePaymentResponse) => {
+    mockNowpaymentsCaller.getListPayments.mockImplementation(async ({ page }: any) => ({
+      data: page ? [] : [payment],
+    }));
+    return reconcileDeposits({ dateFrom: '2026-01-01', dateTo: '2026-12-31' });
+  };
+
+  it('tells a moderator why a date range skipped a payment, and credits it when named', async () => {
+    rules({ excluded: [801] });
+    expect(await overDateRange(latePayment(801))).toMatchObject({
+      skipped: 1,
+      details: [{ action: 'skipped', error: expect.stringContaining('excluded') }],
+    });
+
+    mockNowpaymentsCaller.getPaymentStatus.mockResolvedValue(latePayment(801));
+    await reconcileDeposits({ paymentIds: [801] });
+    expect(grantedKeys()).toEqual(['np-deposit-801']);
+  });
 
   describe.each(paths)('%s', (_name, creditVia) => {
     it('credits a late payment nobody objects to', async () => {
@@ -2223,7 +2257,7 @@ describe('reconcileDeposits with in-flight payments', () => {
         data: [
           makePayment({ payment_id: 711, pay_address: '0xOther' }),
           makePayment({ payment_id: 712, pay_address: '0xOther', payment_status: 'confirming' }),
-          makePayment({ payment_id: 713 }),
+          makePayment({ payment_id: 713, created_at: new Date(Date.now() - 60 * 60 * 1000) }),
           makePayment({ payment_id: 714, order_id: 'user:' }),
         ],
       });

@@ -29,6 +29,10 @@ vi.mock('~/server/services/nowpayments.service', () => ({
   processDeposit,
   isDepositCredited: async () => false,
   recordUnverifiedDeposit: async () => undefined,
+  readLateCreditPolicy: async () => ({
+    leaveAlone: new Set(),
+    forPayment: () => ({ skip: false }),
+  }),
 }));
 
 const handler = (await import('~/pages/api/webhooks/nowpayments')).default;

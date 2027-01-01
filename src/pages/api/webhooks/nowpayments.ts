@@ -9,6 +9,7 @@ import { logToAxiom } from '~/server/logging/client';
 import {
   isDepositCredited,
   processDeposit,
+  readLateCreditPolicy,
   recordUnverifiedDeposit,
 } from '~/server/services/nowpayments.service';
 
@@ -97,7 +98,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // NOWPayments' own record of it. partially_paid is credited like finished; failed records the
     // status and credits nothing.
     // A credited deposit has nothing left to learn; a replay must not spend a lookup.
-    if (ACTIONABLE_STATUSES.includes(paymentStatus) && !(await isDepositCredited(event.payment_id))) {
+    if (
+      ACTIONABLE_STATUSES.includes(paymentStatus) &&
+      !(await isDepositCredited(event.payment_id))
+    ) {
       const { payment, status: lookupStatus } = await client
         .lookupPayment(event.payment_id)
         .catch((e) => {
@@ -141,6 +145,21 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       }
 
       const status = payment.payment_status;
+      if (isDepositComplete(status)) {
+        const policy = await readLateCreditPolicy();
+        if (policy.forPayment(payment).skip) {
+          // The late job lists an excluded one for a person; nothing here is left to retry.
+          if (policy.leaveAlone) {
+            log({ type: 'info', stage: 'late-deposit-left-alone', paymentId: event.payment_id });
+            return res.status(200).json({ received: true });
+          }
+          // Whether it is excluded is unknown: keep it for the retry sweep, and ask for redelivery.
+          await recordUnverifiedDeposit(verified);
+          throw new Error(
+            `Payment ${event.payment_id} not credited: late-deposit record unreadable`
+          );
+        }
+      }
       if (ACTIONABLE_STATUSES.includes(status)) {
         await processDeposit(event.payment_id, status, verified);
       }

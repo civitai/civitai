@@ -79,6 +79,7 @@ vi.mock('~/server/services/notification.service', () => ({ createNotification })
 vi.mock('~/utils/signal-client', () => ({ signalClient: { send: signalSend } }));
 
 const handler = (await import('~/pages/api/webhooks/nowpayments')).default;
+const { LATE_DEPOSITS_KEY } = await import('~/server/services/nowpayments-late-deposits');
 const { retryFailedDeposits, getDepositHistory, reconcileDeposits, watchOpenDeposits } =
   await import('~/server/services/nowpayments.service');
 const { notifyStuckCryptoDepositsJob } = await import('~/server/jobs/notify-stuck-crypto-deposits');
@@ -593,6 +594,120 @@ describe('nowpayments webhook: a paid IPN NOWPayments cannot confirm yet', () =>
     expect(signalSend).not.toHaveBeenCalled();
     expect(deposits.get(ROW)).toMatchObject({ status: 'unverified_exhausted', userId: 99 });
   });
+});
+
+// Agreed for civitai/civitai#13154: the webhook follows the same exclusions as the other paths.
+describe('nowpayments webhook: a payment on an address older than 72 hours', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const ago = (ms: number) => new Date(Date.now() - ms);
+  let readRecord: () => Promise<unknown>;
+  const record = (value: unknown) => {
+    readRecord = async () => (value === null ? null : { key: LATE_DEPOSITS_KEY, value });
+  };
+  const excluding = (...excluded: number[]) => record({ since: ago(DAY).toISOString(), excluded });
+  const unreadable = () => {
+    readRecord = async () => {
+      throw new Error('db down');
+    };
+  };
+
+  beforeEach(() => {
+    record(null);
+    const findKey = async ({ where }: { where: { key: string } }) =>
+      where.key === LATE_DEPOSITS_KEY ? readRecord() : null;
+    dbMock.dbRead.keyValue.findUnique.mockImplementation(findKey);
+    dbMock.dbWrite.keyValue.findUnique.mockImplementation(findKey);
+    caller.getPaymentStatus.mockResolvedValue(apiPayment({ created_at: ago(90 * DAY) }));
+  });
+
+  it.each(['excluded', 'dismissed'])(
+    'leaves an %s one uncredited, logs it, and asks for no redelivery',
+    async (list) => {
+      record({ since: ago(DAY).toISOString(), excluded: [], [list]: [PAYMENT_ID] });
+
+      expect((await deliver(ipn()))._status()).toBe(200);
+      expect(grantBuzzPurchase).not.toHaveBeenCalled();
+      expect(deposits.get(ROW)).toBeUndefined();
+      expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+        expect.objectContaining({ stage: 'late-deposit-left-alone', paymentId: PAYMENT_ID })
+      );
+    }
+  );
+
+  it.each(['confirming', 'failed'])('still records an excluded one as %s', async (status) => {
+    excluding(PAYMENT_ID);
+    caller.getPaymentStatus.mockResolvedValue(
+      apiPayment({ created_at: ago(90 * DAY), payment_status: status })
+    );
+
+    await deliver(ipn({ payment_status: status }));
+    expect(deposits.get(ROW)).toMatchObject({ status });
+  });
+
+  it('credits one that is not excluded, or while no record exists', async () => {
+    await deliver(ipn());
+    expect(grantedIds).toEqual(new Set([`np-deposit-${PAYMENT_ID}`]));
+
+    deposits.clear();
+    grantedIds.clear();
+    excluding(PAYMENT_ID + 1);
+    await deliver(ipn());
+    expect(grantedIds).toEqual(new Set([`np-deposit-${PAYMENT_ID}`]));
+  });
+
+  it('credits an excluded id whose payment is newer, as the creation-date job does', async () => {
+    excluding(PAYMENT_ID);
+    caller.getPaymentStatus.mockResolvedValue(apiPayment({ created_at: ago(DAY) }));
+
+    await deliver(ipn());
+    expect(grantedIds).toEqual(new Set([`np-deposit-${PAYMENT_ID}`]));
+  });
+
+  it.each([
+    ['no row yet', null, 'unverified'],
+    ['an open row', 'confirming', 'buzz_failed'],
+  ])(
+    'keeps one with %s for the retry sweep while the record cannot be read, then credits it once',
+    async (_name, before, kept) => {
+      if (before) seed({ paymentId: ROW, userId: 42, status: before, payCurrency: 'btc' });
+      unreadable();
+
+      expect((await deliver(ipn()))._status()).toBe(400);
+      await retryFailedDeposits();
+      await retryFailedDeposits();
+      expect(grantBuzzPurchase).not.toHaveBeenCalled();
+      expect(deposits.get(ROW)).toMatchObject({ status: kept, retryCount: 0 });
+
+      excluding(PAYMENT_ID + 1);
+      await retryFailedDeposits();
+      expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+    }
+  );
+
+  it.each(['failed', 'expired'])(
+    'leaves a row already %s to the daily check while the record cannot be read',
+    async (status) => {
+      seed({
+        paymentId: ROW,
+        userId: 42,
+        status,
+        payCurrency: 'btc',
+        createdAt: ago(5 * DAY),
+      });
+      unreadable();
+
+      expect((await deliver(ipn()))._status()).toBe(400);
+      await watchOpenDeposits();
+      expect(grantBuzzPurchase).not.toHaveBeenCalled();
+      expect(deposits.get(ROW)).toMatchObject({ status });
+
+      excluding(PAYMENT_ID + 1);
+      await watchOpenDeposits();
+      expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+    }
+  );
 });
 
 describe('nowpayments webhook: telling the user', () => {
