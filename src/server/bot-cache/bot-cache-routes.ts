@@ -55,11 +55,9 @@ export function botCacheUrl(url: string | undefined) {
  */
 
 /*
- * The values a SELF-DECLARED crawler's query may carry (`botCacheRefusal`: `query-value`). Its UA
- * is spoofable, so without this one caller could mint an entry per free-text value. Each value
- * must be a short id (1-12 digits) or one enum-like word (a letter, then up to 23 letters or
- * digits: `Newest`, `AllTime`, `true`), and none of the free-text params below may appear at all.
- * What is left (ids and words) is still unbounded in number; the cluster-wide store budget in
+ * The values a SELF-DECLARED crawler's query may carry (`botCacheRefusal`: `query-value`): bounded
+ * tokens only, and none of the free-text params below, so a spoofable UA cannot mint unbounded
+ * keys from free text. What is left is still unbounded in number; the cluster-wide store budget in
  * `bot-cache-origin` bounds it.
  */
 export const SELF_DECLARED_QUERY_VALUE = /^(?:[0-9]{1,12}|[A-Za-z][A-Za-z0-9]{0,23})$/;

@@ -122,9 +122,7 @@ type OriginCacheEvent = 'hit' | 'miss' | 'store' | 'skip_too_large' | 'skip_rate
 type OriginCachePhase = 'lookup' | 'store';
 
 // On the shared registry: lookups are counted from the proxy's module graph, stores from the
-// page's, and `/api/metrics` scrapes this one for both. `source` (`botCacheSource`) is on every
-// event of both phases: the lookup reads it from the proxy's request, the store from the render's,
-// which carries the same headers.
+// page's, and `/api/metrics` scrapes this one for both.
 function originCacheCounter(): Counter<'event' | 'phase' | 'source'> {
   return registerInstrumentationMetric(
     BOT_CACHE_ORIGIN_METRIC,
