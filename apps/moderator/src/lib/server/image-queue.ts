@@ -2,7 +2,9 @@ import { fail, type Actions, type RequestEvent } from '@sveltejs/kit';
 import { agentReportFilterOf, agentReportWhere } from '$lib/server/agent-reporters';
 import { FEEDBACK_CAPTURE_OWNER_REFUSAL } from '@civitai/shared/feedback-capture';
 import { z } from 'zod';
-import { int4Id, parseForm, parseIdList, parseQuery } from '$lib/server/query';
+import { openLinkedAppeal } from '$lib/server/appeal-link.service';
+import { appealLinkId, int4Id, parseForm, parseIdList, parseQuery } from '$lib/server/query';
+import { IMAGE_APPEALS_PATH } from '$lib/tickets/appeals';
 import { holdsCsamReview } from '$lib/server/held-media';
 import { mapLimit } from '$lib/server/bounded';
 import {
@@ -17,6 +19,7 @@ import {
   getImageReviewQueue,
   getReportedImageQueue,
   getAppealImageQueue,
+  reportLostItsImage,
   getModelName,
   getModerationRuleDefinitions,
   getReviewQueueByModel,
@@ -62,6 +65,7 @@ import { violationInputSchema } from '$lib/violations';
 import { parseImageFlagValue } from '$lib/image-flags';
 import { setImageFlag } from '$lib/server/user-actions.service';
 import { rateImages } from '$lib/server/image-rate';
+import { secondReviewBulkRefusal, secondReviewMarks } from '$lib/server/second-review';
 import { checkedResolutionReason, resolutionReasonFields } from '$lib/server/resolution-reason';
 import type { ResolutionVerdict } from '@civitai/shared/resolution-reasons';
 import { allBrowsingLevelsWithBlockedFlag } from '@civitai/shared';
@@ -81,6 +85,7 @@ const querySchema = z.object({
     .transform(() => true)
     .optional()
     .catch(undefined),
+  second: z.literal('1').optional().catch(undefined),
 });
 
 const parseIds = (v: unknown): number[] => parseIdList(String(v ?? ''));
@@ -145,6 +150,9 @@ async function withheldCards<T extends { id: number }>(items: T[], user?: App.Lo
   });
 }
 
+const withMarks = <T extends { id: number }>(items: T[], marks: Set<number> | null) =>
+  items.map((item) => ({ ...item, secondReview: marks?.has(item.id) ?? false }));
+
 /**
  * One image queue's cards, for `view`. Shared by `/images/[slug]` (the review queues) and
  * `/reports/image` (the reported-image queue, which moved there from `/images/reported`).
@@ -157,6 +165,7 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
     userId,
     modelId: modelParam,
     captures,
+    second,
   } = parseQuery(url, querySchema);
   const capturesOnly = captures ?? false;
   const tagIds = parseIds(url.searchParams.get('tags'));
@@ -169,6 +178,10 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
     tagIds,
     excludedTagIds,
     tagOptions: [] as { id: number; name: string }[],
+    /** The page is the minor queue's "Second reviewer only" view. */
+    secondOnly: view === 'minor' && second === '1',
+    /** The marks could not be read, so the page can't say which images carry one. */
+    marksUnread: false,
   };
 
   if (view === 'reported') {
@@ -183,27 +196,49 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
       reportId,
       agents: reportId ? undefined : agentReportWhere(agentFilter),
     });
+    const marks = await secondReviewMarks(
+      dbRead,
+      items.map((i) => i.id)
+    );
     return {
       ...base,
+      marksUnread: !marks,
       view,
       kind: 'reported' as const,
-      items: await withheldCards(await withModel3d(items, user), user),
+      items: withMarks(await withheldCards(await withModel3d(items, user), user), marks),
       nextCursor: reportId ? undefined : nextCursor,
       singleReport: reportId ?? null,
+      reportImageDeleted:
+        reportId != null && !items.length ? await reportLostItsImage(reportId) : false,
       // `null` hides the control: no agent accounts configured, or a `?report=` view, which runs unfiltered.
       agentFilter: reportId ? null : agentFilter,
     };
   }
 
   if (view === 'appeals') {
-    const { items, withheldCount, nextCursor } = await getAppealImageQueue({
-      browsingLevel: level,
-      cursor,
-      limit,
-      csamReview: holdsCsamReview(user),
-      // Audio review's Appeals tab decides these.
-      songs: 'exclude',
-    });
+    const read = (imageId?: number) =>
+      getAppealImageQueue({
+        browsingLevel: level,
+        cursor: imageId ? undefined : cursor,
+        limit,
+        csamReview: holdsCsamReview(user),
+        // Audio review's Appeals tab decides these.
+        songs: 'exclude',
+        imageId,
+      });
+    // `?appeal=<id>`: the one appeal a link names.
+    const linked = appealLinkId(url);
+    const { row, notice: appealNotice } = linked
+      ? await openLinkedAppeal(linked, IMAGE_APPEALS_PATH, user, async ({ entityId }) => {
+          const one = await read(entityId);
+          return one.items.length ? one : null;
+        })
+      : { row: await read(), notice: null };
+    const { items, withheldCount, nextCursor } = row ?? {
+      items: [],
+      withheldCount: 0,
+      nextCursor: undefined,
+    };
     // model3d would draw a withheld image's media, and a song link would name it; drop both.
     const cards = (await withModel3d(items, user)).map((item) =>
       item.restricted
@@ -215,37 +250,55 @@ export async function loadImageQueue(view: ImageViewSlug, url: URL, user?: App.L
           }
         : item
     );
-    return { ...base, view, kind: 'appeal' as const, items: cards, withheldCount, nextCursor };
+    return {
+      ...base,
+      view,
+      kind: 'appeal' as const,
+      items: cards,
+      withheldCount,
+      nextCursor: linked ? undefined : nextCursor,
+      singleAppeal: linked,
+      appealNotice,
+    };
   }
 
   if (view === 'minor' || view === 'remixSource') {
-    const { items, nextCursor } = await getImageReviewQueue({
-      needsReview: view,
-      browsingLevel: level,
-      tagIds,
-      excludedTagIds,
-      capturesOnly,
-      cursor,
-      limit,
-    });
+    // Read first: the queue's own query throws on an unreadable row, which would fail the page
+    // instead of showing the alert.
+    const marksUnread = view === 'minor' && !(await secondReviewMarks(dbRead, []));
+    const { items, nextCursor } = marksUnread
+      ? { items: [], nextCursor: undefined }
+      : await getImageReviewQueue({
+          needsReview: view,
+          secondReview: view === 'minor' ? (base.secondOnly ? 'only' : 'none') : undefined,
+          browsingLevel: level,
+          tagIds,
+          excludedTagIds,
+          capturesOnly,
+          cursor,
+          limit,
+        });
     const categories = reviewHighlightCategories(view);
     return {
       ...base,
       view,
       kind: 'review-highlight' as const,
+      marksUnread,
       tagOptions: await getReviewQueueTags(view),
-      items: await withheldCards(
-        await withModel3d(
-          items.map(({ prompt, negativePrompt, ...item }) => ({
-            ...item,
-            promptHighlight: getPromptHighlightSegments(prompt, negativePrompt, {
-              categories,
-            }),
-          })),
+      items: (
+        await withheldCards(
+          await withModel3d(
+            items.map(({ prompt, negativePrompt, ...item }) => ({
+              ...item,
+              promptHighlight: getPromptHighlightSegments(prompt, negativePrompt, {
+                categories,
+              }),
+            })),
+            user
+          ),
           user
-        ),
-        user
-      ),
+        )
+      ).map((item) => ({ ...item, secondReview: base.secondOnly })),
       nextCursor,
       capturesOnly,
     };
@@ -847,7 +900,13 @@ export const imageQueueActions = {
 
   // Rating and flag are corrections, not verdicts: neither clears `needsReview`, so the image stays in
   // the queue and still has to be accepted or removed.
-  setRating: async ({ request, locals }) => rateImages(await request.formData(), locals),
+  setRating: async ({ request, locals }) => {
+    const form = await request.formData();
+    const imageIds = parseIds(form.get('imageIds'));
+    const marked = imageIds.length > 1 && (await secondReviewBulkRefusal(dbWrite, imageIds));
+    if (marked) return fail(409, { error: marked });
+    return rateImages(form, locals);
+  },
 
   setFlag: async ({ request, locals }) => {
     const form = await request.formData();
@@ -857,6 +916,8 @@ export const imageQueueActions = {
     if (!flagValue) return fail(400, { error: 'Unknown flag.' });
     const withheldFlag = await withheldRefusal(locals.user, imageIds);
     if (withheldFlag) return fail(403, { error: withheldFlag });
+    const marked = imageIds.length > 1 && (await secondReviewBulkRefusal(dbWrite, imageIds));
+    if (marked) return fail(409, { error: marked });
 
     const result = await setImageFlag({
       ...flagValue,
@@ -877,10 +938,19 @@ export const imageQueueActions = {
   },
 
   // reportIds couples the report status (accept → Unactioned, block → Actioned).
-  bulkAccept: async ({ request, locals, params }) =>
-    acceptImagesWithReports(await request.formData(), locals, params),
+  bulkAccept: async ({ request, locals, params }) => {
+    const form = await request.formData();
+    const marked = await secondReviewBulkRefusal(dbWrite, parseIds(form.get('imageIds')));
+    if (marked) return fail(409, { error: marked });
+    return acceptImagesWithReports(form, locals, params);
+  },
 
-  bulkBlock: async (event) => removeImagesWithReports(await event.request.formData(), event),
+  bulkBlock: async (event) => {
+    const form = await event.request.formData();
+    const marked = await secondReviewBulkRefusal(dbWrite, parseIds(form.get('imageIds')));
+    if (marked) return fail(409, { error: marked });
+    return removeImagesWithReports(form, event);
+  },
 
   bulkResolveAppeal: async ({ request, locals }) => {
     const form = await request.formData();

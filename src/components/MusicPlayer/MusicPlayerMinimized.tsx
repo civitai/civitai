@@ -13,7 +13,8 @@ import { useRef, useState } from 'react';
 import { pixelsToPosition, positionToPixels } from '~/components/MusicPlayer/minimized-position';
 import { MUSIC_PLAYER_Z_INDEX, PlayerTooltip } from '~/components/MusicPlayer/MusicPlayerLayers';
 import { ACCENT_FILL, musicAccentVars } from '~/components/MusicPlayer/music-accent';
-import { accentAt, SongArt } from '~/components/MusicPlayer/MusicPlayerParts';
+import { accentAt } from '~/components/MusicPlayer/MusicPlayerParts';
+import { GuardedSongArt } from '~/components/Music/GuardedSongArt';
 import { useMusicPlayerCover } from '~/components/MusicPlayer/useMusicPlayerCover';
 import type { MusicTrack } from '~/store/music-player.store';
 import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
@@ -142,7 +143,12 @@ function Minimized({ track }: { track: MusicTrack }) {
         className="absolute left-1.5 top-1.5 rounded-full"
         style={{ boxShadow: `0 4px 20px ${accentAt(50)}` }}
       >
-        <SongArt url={cover?.url} width={68} iconSize={30} className="size-[68px] rounded-full" />
+        <GuardedSongArt
+          cover={cover ?? undefined}
+          width={68}
+          iconSize={30}
+          className="size-[68px] rounded-full"
+        />
       </div>
       <div
         className={clsx(

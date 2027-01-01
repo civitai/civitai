@@ -15,6 +15,9 @@ import { EVENT_POINT_POPS } from '~/shared/constants/event-point-pops.constants'
  */
 export const APPS_RAIL_COOKIE = 'apps-rail';
 
+/** The last hub a browser viewed (`~/components/Hubs/hub.utils` documents it); here so server code reads it without the hub module's client imports. */
+export const LAST_HUB_COOKIE = 'hub-last-viewed';
+
 const cookiesSchema = z.object({
   // showNsfw: booleanString().optional(),
   // blurNsfw: booleanString().optional(),

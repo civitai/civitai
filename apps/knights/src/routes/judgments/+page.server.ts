@@ -27,6 +27,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     status,
     judgments: judgments.map((j) => ({
       ...j,
+      // A skill check's id is negative, and a report on one must not give it away.
+      itemId: j.status === 'reported' ? null : j.itemId,
       imageHref: j.imageKey && j.imageId !== null ? imagePageUrl(j.imageId) : null,
       src: j.imageKey ? imageUrl(j.imageKey, THUMBNAIL_WIDTH) : null,
       at: j.at.toISOString(),

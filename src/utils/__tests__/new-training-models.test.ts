@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseModelKeys, BM, catalogue, isSupported } from '@civitai/shared/basemodel2';
+import { baseModelKeys, BM, catalogue, isSupported } from '@civitai/shared/basemodel';
 import { ModelType } from '~/shared/utils/prisma/enums';
 import { getFeatureFliptKey, type FeatureFlagKey } from '~/server/services/feature-flags.service';
 import {

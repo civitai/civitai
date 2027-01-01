@@ -469,7 +469,7 @@ const BankBuzzCard = () => {
   const {
     data: { accounts },
     isLoading: buzzAccountsLoading,
-  } = useQueryBuzz(buzzBankTypes);
+  } = useQueryBuzz(buzzBankTypes, { spend: true });
   const { requirements, isLoading: isLoadingRequirements } = useCreatorProgramRequirements();
 
   const buzzAccount = accounts.find((b) => b.type === selectedBuzzType) ?? {

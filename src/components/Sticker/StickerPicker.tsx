@@ -53,11 +53,15 @@ export function StickerPicker({
   // The sticker the author just tried to place with nothing left. Offering the
   // top-up here is the whole point — a link to the shop loses the composer.
   const [topUp, setTopUp] = useState<ResolvedSticker | null>(null);
-  const { sticker, isLoading } = useOwnedSticker();
+  // Latched on first open: nothing fetched is drawn while closed. Data another surface already
+  // cached is still read while this is false.
+  const [everOpened, setEverOpened] = useState(false);
+  if (opened && !everOpened) setEverOpened(true);
+  const { sticker, isLoading } = useOwnedSticker({ enabled: everOpened });
   // DMs are free, so a "3 left" badge there would be actively misleading.
   const showBalances = STICKER_SURFACES[surface].consumes;
   const { data: balanceRows } = trpc.cosmetic.getStickerBalances.useQuery(undefined, {
-    enabled: !!features.stickers && showBalances,
+    enabled: everOpened && !!features.stickers && showBalances,
   });
   // Distinguishes "unlimited" (row present, remaining null) from "not loaded
   // yet" (no row) — they render differently and used to look identical.

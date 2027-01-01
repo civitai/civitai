@@ -1,0 +1,241 @@
+@use './image-layout' as layout;
+
+// The article's block styles, boxes, checklists and columns (src/shared/tiptap/article-blocks.ts).
+// Shared by the rendered article and the editor, so both draw a block alike.
+@mixin heading-4 {
+  font-size: 0.95em;
+  line-height: 1.4;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--mantine-color-dimmed);
+}
+
+@mixin quote {
+  font-size: 1em;
+  background: none;
+  border-radius: 0;
+  padding: 0.1em 0 0.1em 1.1em;
+  border-left: 3px solid light-dark(var(--mantine-color-gray-4), var(--mantine-color-dark-3));
+  color: light-dark(var(--mantine-color-gray-7), var(--mantine-color-dark-1));
+
+  p:last-child {
+    margin-bottom: 0;
+  }
+}
+
+@mixin table-header {
+  background-color: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-6));
+}
+
+@mixin bullet-levels {
+  // On the li: globals.css puts a disc on every ul, and being unlayered it beats any module's ul rule.
+  :is(ul, ol) ul > li {
+    list-style-type: circle;
+  }
+
+  :is(ul, ol) :is(ul, ol) ul > li {
+    list-style-type: square;
+  }
+}
+
+@mixin article-blocks {
+  h4 {
+    @include heading-4;
+  }
+
+  p[data-variant='lead'] {
+    font-size: 1.2em;
+    line-height: 1.5;
+  }
+
+  p[data-variant='small'] {
+    font-size: 0.8em;
+    color: var(--mantine-color-dimmed);
+  }
+
+  p[data-variant='caption'] {
+    margin-block: 6px 1.2em;
+    font-size: 0.8em;
+    text-align: center;
+    color: var(--mantine-color-dimmed);
+  }
+
+  p[data-line-spacing='tight'] {
+    line-height: 1.3;
+  }
+
+  p[data-line-spacing='relaxed'] {
+    line-height: 1.9;
+  }
+
+  p[data-line-spacing='double'] {
+    line-height: 2.2;
+  }
+
+  @for $i from 1 through 4 {
+    p[data-indent='#{$i}'] {
+      margin-inline-start: $i * 2em;
+
+      @include layout.phone {
+        margin-inline-start: $i * 1em;
+      }
+    }
+  }
+
+  // The attribute twice: light-dark() compiles to a more specific rule on the plain blockquote.
+  blockquote[data-variant='pull'][data-variant] {
+    border: 0;
+    background: none;
+    padding: 10px 8%;
+    text-align: center;
+    font-family: Georgia, serif;
+    font-size: 1.4em;
+    line-height: 1.35;
+  }
+
+  // One inside another keeps its size, or each level would multiply it.
+  blockquote[data-variant='pull'] blockquote[data-variant='pull'][data-variant] {
+    font-size: 1em;
+  }
+
+  div[data-type='callout'] {
+    --callout-color: var(--mantine-color-blue-5);
+    display: flow-root;
+    margin-block: var(--mantine-spacing-md);
+    border: 1px solid color-mix(in srgb, var(--callout-color) 45%, transparent);
+    border-radius: var(--mantine-radius-md);
+    padding: 12px 14px;
+    background-color: color-mix(in srgb, var(--callout-color) 9%, transparent);
+
+    &[data-kind='tip'] {
+      --callout-color: var(--mantine-color-teal-5);
+    }
+
+    &[data-kind='warning'] {
+      --callout-color: var(--mantine-color-yellow-5);
+    }
+
+    > :last-child {
+      margin-bottom: 0;
+    }
+  }
+
+  @include bullet-levels;
+
+  ul[data-type='taskList'] {
+    margin-block: 0 1.2em;
+    padding-inline-start: 0;
+    list-style: none;
+
+    > li {
+      display: flex;
+      align-items: baseline;
+      gap: 0.6em;
+      margin-bottom: 0.3em;
+      list-style: none;
+
+      // Our reader draws the box itself; the editor's node view puts it in a label.
+      > label,
+      > input {
+        flex: none;
+      }
+
+      > div {
+        flex: 1;
+        min-width: 0;
+      }
+
+      p {
+        margin: 0;
+      }
+
+      // Drawn here: a reader's box is disabled, and browsers gray those out.
+      input[type='checkbox'] {
+        appearance: none;
+        display: block;
+        position: relative;
+        top: 0.15em;
+        width: 16px;
+        height: 16px;
+        border: 1.5px solid var(--mantine-color-dimmed);
+        border-radius: 4px;
+        background: none;
+        opacity: 1;
+
+        &:checked {
+          border-color: var(--mantine-color-blue-5);
+          background-color: var(--mantine-color-blue-5);
+        }
+
+        &:checked::after {
+          content: '';
+          position: absolute;
+          left: 4px;
+          top: 0;
+          width: 5px;
+          height: 10px;
+          border: solid white;
+          border-width: 0 2px 2px 0;
+          transform: rotate(45deg);
+        }
+      }
+    }
+
+    ul[data-type='taskList'] {
+      margin-block: 0.3em 0;
+    }
+  }
+
+  div[data-type='columns'] {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    align-items: start;
+    gap: 22px;
+    margin-block: var(--mantine-spacing-md);
+
+    @include layout.phone {
+      grid-auto-flow: row;
+      grid-auto-columns: auto;
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  div[data-type='columns'][data-layout='images'] {
+    gap: 12px;
+
+    @include layout.phone {
+      grid-auto-flow: column;
+      grid-auto-columns: 62%;
+      grid-template-columns: none;
+      overflow-x: auto;
+      scroll-snap-type: x mandatory;
+      padding-bottom: 6px;
+
+      > div[data-type='column'] {
+        scroll-snap-align: start;
+      }
+    }
+  }
+
+  div[data-type='column'] {
+    display: flow-root;
+    min-width: 0;
+
+    // The parser leaves an empty paragraph before an image it lifts out of one; here it would push
+    // the image below its neighbours.
+    > p:empty:first-child {
+      display: none;
+    }
+
+    > :last-child {
+      margin-bottom: 0;
+    }
+
+    img,
+    video {
+      margin-block: 0;
+    }
+  }
+}

@@ -1,3 +1,15 @@
+// The phone layout. Also inside the editor's phone preview, a narrow frame on a wide screen, where a
+// width query would still see the whole window.
+@mixin phone {
+  @media (max-width: 640px) {
+    @content;
+  }
+
+  [data-phone-preview] & {
+    @content;
+  }
+}
+
 // Article image size (data-width, % of the column) and placement (data-align). Shared by the
 // rendered article (GuardedBodyMedia, plain html) and the editor, so both lay an image out alike.
 @mixin image-layout {
@@ -49,7 +61,7 @@
 
   // 640px: no theme breakpoint matches. Small sizes are too small on a phone, and text squeezed
   // beside a float is unreadable, so floats stack as a full-width block.
-  @media (max-width: 640px) {
+  @include phone {
     @for $i from 2 through 11 {
       &[data-width='#{$i * 5}'] {
         max-width: 60%;
@@ -80,7 +92,8 @@
 
   h1,
   h2,
-  h3 {
+  h3,
+  h4 {
     clear: both;
   }
 }

@@ -30,6 +30,7 @@ import {
   isBountyEntryFileCheckOn,
 } from '~/server/services/bounty-entry-file-check.service';
 import { BOUNTY_EMAIL_CRON, bountyEmailWindow } from '~/server/services/bounty-schedule';
+import { pickExpiredBountyWinner } from '~/server/services/bounty-winner';
 import { isTextScanPoiHidden } from '~/server/services/text-scan/flag-snapshot';
 
 const log = createLogger('prepare-bounties', 'blue');
@@ -270,35 +271,12 @@ async function settleExpiredBounty({
     if (fileStates?.unchecked) return { kind: 'postponed' as const };
     const blockedEntryIds = fileStates?.blockedEntryIds ?? [];
 
-    const [winnerEntry] = await tx.$queryRaw<{ id: number; userId: number }[]>`SELECT
-            be.id,
-            be."userId",
-            COALESCE(SUM(bb."unitAmount"), 0) AS "awardedUnitAmount",
-            bes."reactionCountAllTime" AS "reactionCountAllTime"
-        FROM "BountyEntry" be
-        LEFT JOIN "BountyEntryStat" bes on bes."bountyEntryId" = be.id
-        LEFT JOIN "BountyBenefactor" bb ON bb."awardedToId" = be.id AND bb.currency = ${currency}::"Currency"
-        WHERE be."bountyId" = ${id} AND be."userId" IS NOT NULL
-          AND NOT EXISTS (
-            SELECT 1 FROM "BountyBenefactor" own
-            WHERE own."bountyId" = ${id}
-              AND own."userId" = be."userId"
-              AND own.currency = ${currency}::"Currency"
-              AND own."awardedToId" IS NULL
-          )
-          AND be."userId" IS DISTINCT FROM ${userId}
-          AND NOT (be.id = ANY(${blockedEntryIds}::int[]))
-          AND NOT EXISTS (
-            SELECT 1 FROM "UserEngagement" ue
-            WHERE ue.type = 'Block'
-              AND (
-                (ue."userId" = be."userId" AND ue."targetUserId" = ${userId})
-                OR (ue."userId" = ${userId} AND ue."targetUserId" = be."userId")
-              )
-          )
-        GROUP BY be.id, be."userId", bes."reactionCountAllTime"
-        ORDER BY "awardedUnitAmount" DESC, "reactionCountAllTime" DESC, be.id ASC LIMIT 1
-      `;
+    const winnerEntry = await pickExpiredBountyWinner(tx, {
+      bountyId: id,
+      creatorId: userId,
+      currency,
+      blockedEntryIds,
+    });
 
     if (!winnerEntry) {
       await tx.$executeRawUnsafe(`

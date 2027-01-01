@@ -135,7 +135,6 @@ const BASELINE: Counts = {
   'src/pages/challenges/[id]/[[...slug]].tsx': 4,
   'src/pages/comics/create.tsx': 1,
   'src/pages/hubs/[id]/[[...slug]].tsx': 2,
-  'src/pages/models/[id]/[[...slug]].tsx': 1,
   'src/pages/moderator/announcements.tsx': 1,
   'src/pages/moderator/buzz-withdrawal-requests.tsx': 1,
   'src/pages/moderator/code-gifts.tsx': 1,

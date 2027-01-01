@@ -1,6 +1,6 @@
 import type { InstantSearchProps } from 'react-instantsearch';
 import { IMAGES_SEARCH_INDEX } from '~/server/common/constants';
-import { baseModelKeys } from '@civitai/shared/basemodel2';
+import { baseModelKeys } from '@civitai/shared/basemodel';
 import { Flags } from '~/shared/utils/flags';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { trpcVanilla } from '~/utils/trpc';

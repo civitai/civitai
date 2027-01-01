@@ -1,9 +1,13 @@
+import { getSurfaceGeneratingBaseModels } from '@civitai/shared/basemodel';
 import { describe, expect, it } from 'vitest';
 import { generationHub, workflowOutput } from '~/shared/form-graph/generation/hub.graph';
 import { reconcileSelectors } from '~/shared/form-graph/generation/reconcile';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { baseModelDef } from '~/shared/form-graph/generation/shared';
 import { applicableRulesFor, rulesToStates, type GateRule } from '~/shared/generation/gates';
+
+/** The SDXL surface's generating base models: a rule naming them all gates the surface. */
+const SDXL = getSurfaceGeneratingBaseModels('SDXL');
 
 /**
  * A gated base model/workflow is refused by its node's OUTPUT schema, and that
@@ -38,7 +42,6 @@ const rule = (overrides: Partial<GateRule>): GateRule => ({
   presentation: 'disabled',
   message: USER_COPY,
   baseModels: [],
-  ecosystems: [],
   workflows: [],
   modelVersionIds: [],
   ...overrides,
@@ -68,19 +71,37 @@ describe('gate refusals carry a shown rule’s message', () => {
     expect(errorOf(result, 'workflow')).toBeUndefined();
   });
 
-  it('disabled ecosystem: stable text, then the rule message', () => {
-    const result = parse(ext([rule({ ecosystems: ['SDXL'] })]));
+  it('disabled base model: stable text, then the rule message', () => {
+    const result = parse(
+      ext([
+        rule({
+          baseModels: SDXL,
+        }),
+      ])
+    );
     expect(errorOf(result, 'baseModel')).toBe(`${ECOSYSTEM_UNAVAILABLE}. ${USER_COPY}`);
   });
 
-  it('members-only ecosystem (non-member): stable text, then the rule message', () => {
-    const result = parse(ext([rule({ availableTo: 'members', ecosystems: ['SDXL'] })]));
+  it('members-only base model (non-member): stable text, then the rule message', () => {
+    const result = parse(
+      ext([
+        rule({
+          availableTo: 'members',
+          baseModels: SDXL,
+        }),
+      ])
+    );
     expect(errorOf(result, 'baseModel')).toBe(`${ECOSYSTEM_UNAVAILABLE}. ${USER_COPY}`);
   });
 
   // A moderators-only rule gates ordinary users, so it stays applicable to them and keeps its message.
   it('a moderators-only rule reaches an ordinary user with its message', () => {
-    const stored = [rule({ availableTo: 'moderators', ecosystems: ['SDXL'] })];
+    const stored = [
+      rule({
+        availableTo: 'moderators',
+        baseModels: SDXL,
+      }),
+    ];
     const forUser = applicableRulesFor(stored, {
       isModerator: false,
       isMember: false,
@@ -99,7 +120,14 @@ describe('gate refusals carry a shown rule’s message', () => {
   });
 
   it('a disabled rule with no message keeps the bare stable text', () => {
-    const result = parse(ext([rule({ message: null, ecosystems: ['SDXL'] })]));
+    const result = parse(
+      ext([
+        rule({
+          message: null,
+          baseModels: SDXL,
+        }),
+      ])
+    );
     expect(errorOf(result, 'baseModel')).toBe(ECOSYSTEM_UNAVAILABLE);
   });
 

@@ -1,6 +1,7 @@
 import { Container } from '@mantine/core';
 
 import { ArticleUpsertForm } from '~/components/Article/ArticleUpsertForm';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { getLoginLink } from '~/utils/login-helpers';
 
@@ -21,8 +22,10 @@ export const getServerSideProps = createServerSideProps({
 });
 
 export default function ArticleCreate() {
+  const { articleEditorTools } = useFeatureFlags();
+
   return (
-    <Container size="lg" py="xl">
+    <Container size={articleEditorTools ? 1240 : 'lg'} py="xl">
       <ArticleUpsertForm />
     </Container>
   );

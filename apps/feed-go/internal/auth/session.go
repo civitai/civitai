@@ -73,6 +73,29 @@ func (u *SessionUser) FliptTarget() (t fliptuser.Target, doubt string) {
 	return fliptuser.TargetFromSession(u.ID, u.raw)
 }
 
+// WithoutModerator is u as applySessionScope hands it on when it withholds a moderator's rights
+// (src/server/auth/session-scope.ts: `{ ...user, isModerator: false }`): a copy whose IsModerator is
+// false and whose session entry reads `isModerator: false` too, so every later reader of it (the
+// feed's viewer, FliptTarget's targeting context) sees a plain user. u itself, which the session
+// cache and other requests may share, is never changed. nil and a user who is no moderator are
+// returned as they are.
+func (u *SessionUser) WithoutModerator() *SessionUser {
+	if u == nil || !u.IsModerator {
+		return u
+	}
+	out := *u
+	out.IsModerator = false
+	if u.raw != nil {
+		raw := make(map[string]any, len(u.raw))
+		for k, v := range u.raw {
+			raw[k] = v
+		}
+		raw["isModerator"] = false
+		out.raw = raw
+	}
+	return &out
+}
+
 // Deleted is JS truthiness of the cached session user's `deletedAt`, which protectedProcedure's
 // requireSignedIn reads (a deleted user is UNAUTHORIZED there). known is false for a value whose
 // truthiness this package does not read as JS does; absent is (false, true).

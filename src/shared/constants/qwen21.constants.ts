@@ -1,4 +1,4 @@
-import { getGenerationSettings } from '@civitai/shared/basemodel2';
+import { getGenerationSettings } from '@civitai/shared/basemodel';
 
 /** Qwen 2.1 create dimensions must be multiples of 32 and at most 2048 per side. */
 export const qwen21ResolutionOptions = ['1K', '2K'] as const;

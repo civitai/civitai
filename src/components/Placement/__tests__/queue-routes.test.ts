@@ -12,5 +12,6 @@ describe('visiblePlacementSurfaceTabs', () => {
   test('each flag opens its own tab and no other', () => {
     expect(values({ storylines: true })).toEqual(['sticker', 'remix', 'storyline']);
     expect(values({ creatorPromotions: true })).toEqual(['sticker', 'remix', 'promotion']);
+    expect(values({ sponsoredModelSlots: true })).toEqual(['sticker', 'remix', 'promotion']);
   });
 });

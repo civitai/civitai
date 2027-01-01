@@ -3,7 +3,10 @@ import { paginationSchema } from '~/server/schema/base.schema';
 import { DomainColor } from '~/shared/utils/prisma/enums';
 import { imageReferenceInputSchema } from '~/server/schema/image.schema';
 import { isHttpUrl } from '~/utils/url-helpers';
-import { MAX_ANNOUNCEMENT_DISMISSALS_PER_REQUEST } from '~/shared/constants/announcement.constants';
+import {
+  ANNOUNCEMENT_CLICK_LINK_TEXT_MAX,
+  MAX_ANNOUNCEMENT_DISMISSALS_PER_REQUEST,
+} from '~/shared/constants/announcement.constants';
 
 export const domainColorEnum = z.enum(DomainColor);
 
@@ -133,7 +136,7 @@ export const creatorAnnouncementActionSchema = z.object({
     .refine((value) => /^\/(?!\/)/.test(value) || isHttpUrl(value), {
       message: 'Enter a full https:// link or a path beginning with /',
     }),
-  linkText: z.string().trim().min(1).max(40),
+  linkText: z.string().trim().min(1).max(ANNOUNCEMENT_CLICK_LINK_TEXT_MAX),
 });
 
 /** Link buttons on one creator announcement. More than one is a member feature (`assertActionCount`). */

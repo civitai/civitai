@@ -13,6 +13,7 @@ const features = {
   imageCardInfoButton: false,
   imageGeneration: false,
   hatTurfFeedCard: true,
+  imageCardReactionSummary: false,
 };
 const stickerBadge = { renders: false };
 
@@ -27,6 +28,7 @@ const h = vi.hoisted(() => ({
   invalidate: vi.fn(async () => undefined),
   user: { id: 1 } as { id: number } | null,
   trackAction: vi.fn<(data: unknown) => Promise<void>>(async () => undefined),
+  react: vi.fn(),
 }));
 vi.mock('~/components/TrackView/track.utils', async (importOriginal) => ({
   ...(await importOriginal<typeof TrackUtilsModule>()),
@@ -56,6 +58,16 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
           }),
         },
         'hatTurf.place': { useMutation: () => ({ isPending: false, mutate: h.mutate }) },
+        // Settles at once, so the button takes the next click; the toggle stays the optimistic one.
+        'reaction.toggleWithPoints': {
+          useMutation: (opts?: { onSettled?: () => void }) => ({
+            isPending: false,
+            mutate: (input: unknown) => {
+              h.react(input);
+              opts?.onSettled?.();
+            },
+          }),
+        },
         'hatTurf.setOptIn': { useMutation: () => ({ isPending: false, mutate: h.optIn }) },
       },
       {
@@ -157,6 +169,8 @@ import { cleanup } from 'vitest-browser-react';
 import { CollectionMode, MediaType } from '~/shared/utils/prisma/enums';
 import { collectionHidesHatTurf } from '~/components/HatTurf/hat-turf.utils';
 import { useHatTurfStore } from '~/components/HatTurf/hat-turf.store';
+import { ReactionSettingsProvider } from '~/components/Reaction/ReactionSettingsProvider';
+import { ReactionSummary } from '~/components/Reaction/Reactions';
 
 const image = {
   id: 77,
@@ -228,6 +242,7 @@ afterEach(() => {
   stickerBadge.renders = false;
   rating.renders = false;
   features.stickerPlacement = false;
+  features.imageCardReactionSummary = false;
 });
 
 describe('Hat Turf on the /images feed card', () => {
@@ -499,7 +514,7 @@ describe('the /images card footer fits the height the masonry gives it', () => {
       300 + IMAGES_CARD_FOOTER_ONE_ROW_HEIGHT
     );
     // A custom card draws no such footer.
-    expect(adjustImagesCardHeight({ height: 300, width: 288 }, true)).toBe(
+    expect(adjustImagesCardHeight({ height: 300, width: 288 }, { customCard: true })).toBe(
       300 + IMAGES_CARD_FOOTER_ONE_ROW_HEIGHT
     );
   });
@@ -562,5 +577,140 @@ describe('the /images card footer fits the height the masonry gives it', () => {
     await renderCrowded(288, PICTURE + IMAGES_CARD_FOOTER_ONE_ROW_HEIGHT);
     await vi.waitFor(() => expect(footerHeight()).toBe(getImagesCardFooterHeight(288)));
     expect(pictureHeight()).toBeLessThan(PICTURE - BORDER);
+  });
+
+  test.each([320, IMAGES_CARD_ONE_ROW_MIN_WIDTH - 1])(
+    'with the reaction summary, a crowded %ipx card fits one row at the reserved height',
+    async (width) => {
+      features.imageCardReactionSummary = true;
+      await renderCrowded(width, getImagesCardHeight(PICTURE, width, true));
+      await vi.waitFor(() => expect(footerHeight()).toBe(IMAGES_CARD_FOOTER_ONE_ROW_HEIGHT));
+      expect(pictureHeight()).toBe(PICTURE - BORDER);
+
+      const footer = document.body
+        .querySelector('[class*="actionsFooter"]')!
+        .getBoundingClientRect();
+      const controls = [
+        document.body.querySelector<HTMLElement>('[aria-label^="287 reactions"]')!,
+        document.body.querySelector<HTMLElement>('[class*="tipRow"] [class*="Badge-root"]')!,
+        document.body.querySelector<HTMLElement>('[aria-label*="sticker" i]')!,
+        q('hat-turf-gear')!.closest('button')!,
+      ];
+      for (const el of controls) {
+        const r = el.getBoundingClientRect();
+        expect(r.left).toBeGreaterThanOrEqual(footer.left - 0.5);
+        expect(r.right).toBeLessThanOrEqual(footer.right + 0.5);
+        expect(r.top).toBeGreaterThanOrEqual(footer.top - 0.5);
+        expect(r.bottom).toBeLessThanOrEqual(footer.bottom + 0.5);
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        expect(el.contains(hit)).toBe(true);
+      }
+    }
+  );
+
+  test('the reaction summary opens every reaction with its count', async () => {
+    features.imageCardReactionSummary = true;
+    await renderCrowded(320);
+    expect(document.body.querySelectorAll('[aria-label$=" reaction"]')).toHaveLength(0);
+
+    document.body.querySelector<HTMLElement>('[aria-label^="287 reactions"]')!.click();
+    await vi.waitFor(() =>
+      expect(document.body.querySelectorAll('[aria-label$=" reaction"]')).toHaveLength(4)
+    );
+    expect(
+      [...document.body.querySelectorAll('[aria-label$=" reaction"]')].map((el) =>
+        el.getAttribute('aria-label')
+      )
+    ).toEqual(['Like reaction', 'Heart reaction', 'Laugh reaction', 'Cry reaction']);
+    expect(
+      document.body.querySelector('[aria-label^="287 reactions"]')!.getAttribute('aria-label')
+    ).toBe('287 reactions: 179 Like, 72 Heart, 24 Laugh, 12 Cry');
+  });
+
+  const chip = (prefix: string) =>
+    document.body.querySelector<HTMLElement>(`[aria-label^="${prefix}"]`);
+
+  test('reacting in the summary popover updates the chip, and taking it back restores it', async () => {
+    features.imageCardReactionSummary = true;
+    await renderCrowded(320);
+    chip('287 reactions')!.click();
+    await vi.waitFor(() =>
+      expect(document.body.querySelector('[aria-label="Like reaction"]')).not.toBeNull()
+    );
+
+    document.body.querySelector<HTMLElement>('[aria-label="Like reaction"]')!.click();
+    await vi.waitFor(() => expect(chip('288 reactions')).not.toBeNull());
+    expect(chip('288 reactions')!.getAttribute('data-variant')).toBe('light');
+    expect(h.react).toHaveBeenCalledWith(
+      expect.objectContaining({ entityId: 77, reaction: 'Like' })
+    );
+
+    document.body.querySelector<HTMLElement>('[aria-label="Like reaction"]')!.click();
+    await vi.waitFor(() => expect(chip('287 reactions')).not.toBeNull());
+  });
+
+  // On a readonly card the footer does not stop clicks, so the chip and its popover must.
+  test('clicks on a readonly summary chip and its popover do not reach the card link', async () => {
+    const outer = vi.fn();
+    renderWithProviders(
+      <div onClick={outer}>
+        <ReactionSummary
+          entityType="image"
+          entityId={78}
+          reactions={[]}
+          metrics={{ likeCount: 3 }}
+          readonly
+        />
+      </div>
+    );
+    let prevented: boolean | undefined;
+    const capture = (e: MouseEvent) => queueMicrotask(() => (prevented = e.defaultPrevented));
+    document.addEventListener('click', capture, true);
+    try {
+      await vi.waitFor(() => expect(chip('3 reactions')).not.toBeNull());
+      chip('3 reactions')!.click();
+      await vi.waitFor(() => expect(prevented).toBe(true));
+      prevented = undefined;
+      await vi.waitFor(() =>
+        expect(document.body.querySelector('[aria-label="Like reaction"]')).not.toBeNull()
+      );
+      // The reaction buttons are disabled here, so the click lands on the popover around them.
+      document.body.querySelector<HTMLElement>('.mantine-Popover-dropdown')!.click();
+      await vi.waitFor(() => expect(prevented).toBe(true));
+      expect(outer).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('click', capture, true);
+    }
+  });
+
+  test('with reaction counts hidden, the summary shows which reactions but no numbers', async () => {
+    features.imageCardReactionSummary = true;
+    features.stickerPlacement = true;
+    stickerBadge.renders = true;
+    renderWithProviders(
+      <ReactionSettingsProvider settings={{ hideReactionCount: true }}>
+        <TurfSummaryContext.Provider value={turf()}>
+          <IntersectionObserverProvider>
+            <div style={{ width: 320 }}>
+              <ImagesCard data={crowded} height={400} width={320} />
+            </div>
+          </IntersectionObserverProvider>
+        </TurfSummaryContext.Provider>
+      </ReactionSettingsProvider>
+    );
+    await vi.waitFor(() => expect(chip('Reactions: ')).not.toBeNull());
+    expect(chip('Reactions: ')!.getAttribute('aria-label')).toBe(
+      'Reactions: Like, Heart, Laugh, Cry'
+    );
+    expect(chip('Reactions: ')!.textContent).not.toMatch(/\d/);
+  });
+
+  test.each([
+    [{ likeCountAllTime: 1 }, '1 reaction: 1 Like'],
+    [{}, 'Add reaction'],
+  ])('the summary chip for stats %j reads %s', async (stats, label) => {
+    features.imageCardReactionSummary = true;
+    renderCard(null, { ...image, stats }, 320);
+    await vi.waitFor(() => expect(chip(label)?.getAttribute('aria-label')).toBe(label));
   });
 });

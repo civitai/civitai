@@ -7,7 +7,7 @@ import * as z from 'zod';
 // value the day the vendor's limit moves.
 import { JEV_MAX_CHOICE_OPTIONS, type JevQuestionSpec } from '~/server/services/ai/jev';
 import { CHECKPOINT_ARMS } from '~/server/services/resource-intent-checkpoint';
-import { isKnownBaseModel } from '@civitai/shared/basemodel2';
+import { isKnownBaseModel } from '@civitai/shared/basemodel';
 import { HOSTED_MODEL_CAPABILITIES } from '~/shared/constants/hosted-model-catalog.constants';
 import { ModelType } from '~/shared/utils/prisma/enums';
 

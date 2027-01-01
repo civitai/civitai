@@ -3,7 +3,7 @@ import {
   baseModelKeys,
   getBaseModelLicence,
   getBaseModelPoweredBy,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import {
   getEffectiveCommercialUse,
   nonCommercialBaseModels,

@@ -10,6 +10,10 @@ export const lookupQuerySchema = z.object({ q: z.string().trim().catch('') });
 /** A Postgres `integer` id from the client; see `userIdSchema` for why the bound matters. */
 export const int4Id = z.coerce.number().int().positive().max(MAX_INT4);
 
+/** The appeal a queue's `?appeal=<id>` link names. */
+export const appealLinkId = (url: URL): number | null =>
+  int4Id.safeParse(url.searchParams.get('appeal')).data ?? null;
+
 /** `User.id` and friends are Postgres `integer`: a larger value ERRORS the comparison rather than
  *  missing, so an unbounded id 500s the action. The two hand-written copies of this had already
  *  drifted — one bounded, one not. */

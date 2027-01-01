@@ -1,6 +1,6 @@
 /**
  * Qwen family handler for the form-graph lane — three engines by ecosystem:
- * Qwen (comfy 20b, versioned), Qwen2 (fal), Qwen3 (DashScope qwen api).
+ * Qwen (comfy 20b, versioned), Qwen2 (fal), Qwen3 (v3.0 on the DashScope qwen api, v3.5 on fal).
  */
 
 import type {
@@ -8,6 +8,8 @@ import type {
   Qwen2EditFalImageGenInput,
   QwenApiCreateImageGenInput,
   QwenApiEditImageGenInput,
+  QwenImage35CreateFalImageGenInput,
+  QwenImage35EditFalImageGenInput,
 } from '@civitai/orchestration-client';
 import type {
   ImageGenStepTemplateWritable,
@@ -18,6 +20,7 @@ import type {
   ComfyQwen20bCreateImageGenInput,
   ComfyQwen20bEditImageGenInput,
 } from '@civitai/orchestration-client';
+import { isQwen35 } from '~/shared/form-graph/generation/image/qwen.graph';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
@@ -115,6 +118,36 @@ export const createQwenInput = defineHandler<
       images,
     } satisfies ComfyQwen21EditImageGenInputWritable;
     return [{ $type: 'imageGen', input: removeEmpty(input) }];
+  }
+
+  if (data.surface === 'Qwen3' && isQwen35(data.model?.id)) {
+    if (!data.aspectRatio) throw new Error('Aspect ratio is required');
+    const input = {
+      engine: 'fal' as const,
+      model: 'qwenImage35' as const,
+      prompt: data.prompt,
+      width: data.aspectRatio.width,
+      height: data.aspectRatio.height,
+      enhancePrompt: 'enablePromptExpansion' in data ? data.enablePromptExpansion : undefined,
+      background: 'transparent' in data && data.transparent ? ('transparent' as const) : undefined,
+      outputFormat: data.outputFormat,
+      quantity,
+      seed: data.seed,
+    };
+    return [
+      {
+        $type: 'imageGen',
+        input: removeEmpty(
+          isTxt2Img
+            ? ({ ...input, operation: 'createImage' } satisfies QwenImage35CreateFalImageGenInput)
+            : ({
+                ...input,
+                operation: 'editImage',
+                images: data.images?.map((x) => x.url) ?? [],
+              } satisfies QwenImage35EditFalImageGenInput)
+        ),
+      },
+    ];
   }
 
   if (data.surface === 'Qwen3') {

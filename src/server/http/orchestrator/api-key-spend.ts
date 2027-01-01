@@ -19,10 +19,7 @@
  *     404 → no spend / limit data for this subject (treat as zero)
  *
  *   DELETE /v1/manager/users/:userId/auth/:type/:id/limits
- *     →   204 — invalidates the orchestrator's cache for this subject
- *
- *   DELETE /v1/manager/users/:userId/auth/:type/:id
- *     →   204 — removes the subject record entirely
+ *     →   204 — clears the subject's cached rules and recorded spend
  *
  * Subject `type` is sent lowercase (`apiKey` / `oauth`); orchestrator echoes
  * back PascalCase in response bodies (`ApiKey` / `Oauth`). We normalize back
@@ -37,14 +34,10 @@ import {
 import type { Subject, SubjectType } from '~/server/schema/api-key.schema';
 export type { Subject, SubjectType };
 
-function subjectPath(userId: number, subject: Subject) {
+function limitsPath(userId: number, subject: Subject) {
   return `/v1/manager/users/${userId}/auth/${subject.type}/${encodeURIComponent(
     String(subject.id)
-  )}`;
-}
-
-function limitsPath(userId: number, subject: Subject) {
-  return `${subjectPath(userId, subject)}/limits`;
+  )}/limits`;
 }
 
 async function orchestratorFetch(path: string, init?: { method?: string }) {
@@ -182,19 +175,14 @@ export async function getBuzzSpendForSubjects(
 /**
  * Delete the orchestrator's stored record for a subject — called when the
  * user deletes the underlying API key (so the subject is gone) or revokes a
- * connected app (so the OAuth consent is gone). Best-effort: 404 means
- * already absent, anything else is logged but doesn't fail the user
- * mutation.
- *
- * Endpoint (Koen, 2026-05-07):
- *   DELETE /v1/manager/users/:userId/auth/:type/:id
- *     →   204 — subject removed (or never existed)
+ * connected app (so the OAuth consent is gone). The orchestrator answers 204
+ * even when it holds nothing for the subject, so a 404 is a failure too.
  */
 export async function deleteAuthSubject(args: { userId: number; subject: Subject }): Promise<void> {
-  const response = await orchestratorFetch(subjectPath(args.userId, args.subject), {
+  const response = await orchestratorFetch(limitsPath(args.userId, args.subject), {
     method: 'DELETE',
   });
-  if (!response.ok && response.status !== 404) {
+  if (!response.ok) {
     throw new Error(
       `Orchestrator DELETE auth subject failed: ${response.status} ${response.statusText}`
     );

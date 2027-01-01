@@ -1,5 +1,6 @@
 import { NotificationCategory } from '~/server/common/enums';
 import { createNotificationProcessor } from '~/server/notifications/base.notifications';
+import { SITE_ANNOUNCEMENT_TYPE } from '~/server/notifications/site-announcement.constants';
 
 /** What a `tos-violation` notice says was removed. A song and its cover are removed apart, so each
  *  names itself; `modelName` is then the song's title, empty when it has none. */
@@ -39,6 +40,15 @@ export const systemNotifications = createNotificationProcessor({
     displayName: 'System Announcement',
     category: NotificationCategory.System,
     toggleable: false,
+    prepareMessage: ({ details }) => ({
+      message: details.message,
+      url: details.url,
+    }),
+  },
+  [SITE_ANNOUNCEMENT_TYPE]: {
+    displayName: 'Site announcements',
+    category: NotificationCategory.System,
+    pushable: false,
     prepareMessage: ({ details }) => ({
       message: details.message,
       url: details.url,

@@ -109,7 +109,7 @@ the bound → the bound: 4294967295 for `duration`, 32767 for the window sizes).
 `x-real-ip`, `x-cluster-client-ip`, `x-forwarded`, `forwarded-for`, `forwarded`,
 `x-appengine-user-ip`, then the socket), else `'unknown'`.
 
-### 1.3 `/api/internal/pulse` → table `views`
+### 1.3 `/api/internal/pulse` → tables `views`, `modelViewSources`
 
 1. `source = req.headers.origin ?? req.headers.referer` (an Origin that was sent, even empty, wins);
    no source, a `new URL` throw, or `url.host !== req.headers.host` → `400 invalid request`.
@@ -133,6 +133,9 @@ Row: `{...actor, ...values}`:
 ```
 
 `userAgent` is `req.headers['user-agent'] ?? 'unknown'`.
+
+A `ModelView` of a `Model` with an Int32 `entityId` above 0 and a `details.source` in
+`MODEL_VIEW_SOURCES` writes a second row, with no actor: `{"modelId":7,"source":"search"}`.
 
 ### 1.4 `/api/track/batch` → tables `search`, `actions`, `impressions`, `feedEvents`
 

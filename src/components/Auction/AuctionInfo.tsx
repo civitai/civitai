@@ -64,7 +64,7 @@ import { SignalTopic } from '~/server/common/enums';
 import type { GetAuctionBySlugReturn } from '~/server/services/auction.service';
 import type { GenerationResource, GenerationResourceValue } from '~/shared/types/generation.types';
 import { buzzConstants } from '~/shared/constants/buzz.constants';
-import { allBaseModels, isSupported } from '@civitai/shared/basemodel2';
+import { allBaseModels, isSupported } from '@civitai/shared/basemodel';
 import { AuctionType, Currency, ModelType } from '~/shared/utils/prisma/enums';
 import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification } from '~/utils/notifications';

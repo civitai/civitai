@@ -172,6 +172,7 @@ type CustomAppProps = {
   tosMeta?: TosMeta;
   announcements?: AnnouncementsSeed;
   announcementsDismissed?: DismissedByType;
+  siteAnnouncementsOff?: boolean;
   navBanners?: NavBanner[];
   navBannersDismissed?: string[];
   siteAlerts?: SiteAlertsPayload;
@@ -216,6 +217,7 @@ function MyApp(props: CustomAppProps) {
       tosMeta,
       announcements,
       announcementsDismissed,
+      siteAnnouncementsOff,
       navBanners,
       navBannersDismissed,
       siteAlerts,
@@ -311,6 +313,7 @@ function MyApp(props: CustomAppProps) {
       tosMeta={tosMeta}
       announcements={announcements}
       announcementsDismissed={announcementsDismissed}
+      siteAnnouncementsOff={siteAnnouncementsOff}
       navBanners={navBanners}
       navBannersDismissed={navBannersDismissed}
       siteAlerts={siteAlerts}
@@ -712,6 +715,7 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     settings: UserContentSettings;
     tosMeta?: TosMeta;
     announcements?: AnnouncementsSeed;
+    siteAnnouncementsOff?: boolean;
     following?: number[];
     // Absent on the degraded path. `browsingSettingsAddons` must stay possibly-
     // undefined all the way to the provider — see the endpoint for why `[]` is
@@ -774,6 +778,7 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
       settings: undefined as unknown as UserContentSettings,
       tosMeta: undefined,
       announcements: undefined,
+      siteAnnouncementsOff: undefined,
       following: undefined,
       browsingSettingsAddons: undefined,
       liveNow: undefined,
@@ -788,6 +793,7 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     session,
     tosMeta,
     announcements,
+    siteAnnouncementsOff,
     following,
     browsingSettingsAddons,
     // Fail closed to "not live". `getLiveNow` reads the main redis with no internal
@@ -812,8 +818,9 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     }
   }
 
-  // Bot HTML cache (`~/server/bot-cache/bot-cache`): a verified crawler's render that the cache
-  // may store and serve to other crawlers, so nothing below may vary it per request.
+  // Bot HTML cache (`~/server/bot-cache/bot-cache`): a crawler's render (edge-verified or
+  // self-declared alike) that the cache may store and serve to other crawlers, so nothing below may
+  // vary it per request.
   let botCache: { route: BotCacheRouteName; seed: number } | undefined;
   if (typeof window === 'undefined') {
     const { resolveBotCacheRoute, botCacheSeed } = await import('~/server/bot-cache/bot-cache');
@@ -1021,6 +1028,7 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
       tosMeta,
       announcements,
       announcementsDismissed,
+      siteAnnouncementsOff,
       navBanners,
       navBannersDismissed,
       siteAlerts,

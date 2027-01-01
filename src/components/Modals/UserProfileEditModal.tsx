@@ -1403,7 +1403,7 @@ function PageCustomizationFields() {
       <InputSimpleImageUpload
         name="backgroundImage"
         label="Page background"
-        description="Shown behind your profile. A new upload appears once it has been scanned."
+        description={`Fills the screen behind your profile and is cropped to fit, so phones show less of the sides than wide screens; a taller image scrolls with the page. Suggested resolution: ${constants.profile.pageBackgroundWidth}x${constants.profile.pageBackgroundHeight}px, with the subject in the middle. A new upload appears once it has been scanned.`}
         aspectRatio={previewRatio(background)}
         previewWidth={constants.profile.coverImageWidth}
       />

@@ -128,7 +128,7 @@ const hiddenRule = {
   name: 'pre-launch',
   availableTo: 'moderators',
   presentation: 'hidden',
-  ecosystems: ['Ideogram'],
+  baseModels: ['Ideogram 4.0', 'Ideogram 4.5', 'Ideogram 4.6'],
   workflows: [],
   modelVersionIds: [123],
 };

@@ -264,7 +264,7 @@ export async function submitResourceLoad({
     token,
     body: {
       steps: [prepareResourceStep(state.air)],
-      callbacks: getResourceLoadCallbacks(userId),
+      callbacks: await getResourceLoadCallbacks(userId),
       tags: ['resource-load'],
       // @ts-ignore - BuzzSpendType is properly supported
       currencies: BuzzTypes.toOrchestratorType(currencies),

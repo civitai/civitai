@@ -1,6 +1,6 @@
 import type { ModelVersionTerms } from '@civitai/buzz';
-import type { SamplingMode } from '@civitai/shared/basemodel2/model';
-import type { Range } from '@civitai/shared/basemodel2';
+import type { SamplingMode } from '@civitai/shared/basemodel/model';
+import type { Range } from '@civitai/shared/basemodel';
 import type { Availability, MediaType, ModelType } from '~/shared/utils/prisma/enums';
 
 export type ResourceSettings = {
@@ -53,8 +53,6 @@ export type GenerationResourceBase = {
   settings: ResourceSettings;
   /** A sampling mode LoRA's mode; its own band, where it has one, is in `recommendedSettings`. */
   samplingMode?: SamplingMode;
-  /** A turbo sampling mode, as the release before sampling modes reads it (`withLegacyTurbo`). */
-  turbo?: true;
   recommendedSettings?: RecommendedSettings;
   /** Whether the current user owns the model this resource belongs to (computed by server) */
   isOwnedByUser?: boolean;

@@ -4,7 +4,7 @@ import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.const
 import { publicApiContext2 } from '~/server/public-api-context';
 import { publicAvatarUrl } from '~/server/utils/public-avatar';
 import { handleEndpointError, PublicEndpoint } from '~/server/utils/endpoint-helpers';
-import { getPaginationLinks } from '~/server/utils/pagination-helpers';
+import { getNextPage, getPaginationLinks } from '~/server/utils/pagination-helpers';
 
 type CreatorItem = {
   username: string | null;
@@ -36,14 +36,16 @@ export default PublicEndpoint(async function handler(req: NextApiRequest, res: N
   const apiCaller = await publicApiContext2(req, res);
   try {
     const { items, ...metadata } = await apiCaller.user.getCreators(req.query);
-    const { nextPage, prevPage, baseUrl } = getPaginationLinks({ ...metadata, req });
+    const { baseUrl, ...links } =
+      'totalPages' in metadata
+        ? getPaginationLinks({ ...metadata, req })
+        : getNextPage({ req, nextCursor: metadata.nextCursor });
 
     return res.status(200).json({
       items: items.map((item) => mapCreatorItem(item, baseUrl.origin)),
       metadata: {
         ...metadata,
-        nextPage,
-        prevPage,
+        ...links,
       },
     });
   } catch (error) {

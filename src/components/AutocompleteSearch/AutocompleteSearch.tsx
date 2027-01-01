@@ -45,6 +45,7 @@ import { useIsMobile } from '~/hooks/useIsMobile';
 import { CollectionsSearchItem } from '~/components/AutocompleteSearch/renderItems/collections';
 import { BountiesSearchItem } from '~/components/AutocompleteSearch/renderItems/bounties';
 import { useTrackEvent } from '../TrackView/track.utils';
+import { markModelViewSource } from '~/components/TrackView/model-view-source';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import type { SearchIndexDataMap } from '~/components/Search/search.utils2';
 import { useHitsTransformed } from '~/components/Search/search.utils2';
@@ -96,6 +97,7 @@ import { PageSearchBar } from '~/components/AutocompleteSearch/PageSearchBar';
 import { useDomainColor } from '~/hooks/useDomainColor';
 import { useCheckProfanity } from '~/hooks/useCheckProfanity';
 import { useBenignPhrases } from '~/hooks/useBenignPhrases';
+import { wantsBenignPhrases } from '~/shared/utils/benign-phrases';
 import { useShowsSfwFace } from '~/hooks/useShowsSfwFace';
 import { searchHitName } from '~/shared/utils/model-sfw-face';
 import { imageIdFromDrop, mayCarryImage } from '~/components/AutocompleteSearch/image-drop';
@@ -341,7 +343,13 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
   });
 
   // Check for illegal search first
-  const benignPhrases = useBenignPhrases();
+  // This box is in the header of every page, and most visits never touch it: the lists are
+  // requested once it is focused (well before the 300ms debounce produces anything to judge) or
+  // already holds text.
+  const [engaged, setEngaged] = useState(false);
+  const benignPhrases = useBenignPhrases({
+    enabled: wantsBenignPhrases({ text: search, engaged }),
+  });
   // Detection reads the whitelisted copy; the query sent to Meili stays the raw text.
   const auditedSearch = useMemo(
     () => benignPhrases.strip(debouncedSearch),
@@ -636,7 +644,9 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
 
     if (item.hit) {
       // when an item is clicked
-      router.push(processHitUrl(item.hit));
+      const url = processHitUrl(item.hit);
+      markModelViewSource(url, 'search');
+      router.push(url);
       trackSearch({ query: search, index: searchIndexMap[indexName] }).catch(() => null);
     } else {
       // when view more is clicked
@@ -662,6 +672,7 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
     const air = checkAIR(indexName, debouncedSearch);
     if (air) {
       // If it is, redirect to the appropriate page
+      markModelViewSource(air, 'search');
       router.push(air);
       return;
     }
@@ -839,6 +850,10 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
         clearable={query.length > 0}
         maxDropdownHeight={isMobile ? 'calc(90vh - var(--header-height))' : 500}
         {...autocompleteProps}
+        onFocus={(event) => {
+          setEngaged(true);
+          autocompleteProps.onFocus?.(event);
+        }}
       />
       <LegacyActionIcon
         className={classes.searchButton}

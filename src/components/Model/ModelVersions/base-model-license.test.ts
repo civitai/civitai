@@ -6,7 +6,7 @@ import {
   BaseModelLicense,
   LicenseUsageTerms,
 } from '~/components/Model/ModelVersions/BaseModelLicense';
-import { getBaseModelLicence } from '@civitai/shared/basemodel2';
+import { getBaseModelLicence } from '@civitai/shared/basemodel';
 import { getDisplayedBaseModelLicense } from '~/server/common/constants';
 
 const H3_PUBLIC = 'MiniMax H3 Community License Agreement';

@@ -40,6 +40,7 @@ vi.mock('~/server/redis/caches', async (importOriginal) => {
   };
 });
 
+import { unpublishArticleHandler } from '~/server/controllers/article.controller';
 import { upsertArticle } from '~/server/services/article.service';
 
 const ARTICLE_ID = 21;
@@ -153,6 +154,71 @@ describe('upsertArticle — moderator', () => {
     const data = updateData();
     expect(data.userNsfwLevel).toBe(8);
     expect(data.lockedProperties).toEqual(['userNsfwLevel', 'nsfw']);
+  });
+
+  // The lock is set in the moderator app; an edit form opened before that sends locks without it.
+  it('keeps a category lock the form does not know about', async () => {
+    mockStored({ lockedProperties: ['systemCategoryId'] });
+
+    await upsert({ userId: MODERATOR_ID, isModerator: true, lockedProperties: ['userNsfwLevel'] });
+
+    expect(updateData().lockedProperties).toEqual(['userNsfwLevel', 'systemCategoryId']);
+  });
+
+  it('keeps a category lock committed while it waited for the row', async () => {
+    mockDbWrite.$queryRaw.mockImplementation((async (sql: TemplateStringsArray) => {
+      if (sql.join?.('').includes('"Article" WHERE id =  FOR UPDATE'))
+        mockStored({ lockedProperties: ['systemCategoryId'] });
+      return [];
+    }) as never);
+
+    await upsert({ userId: MODERATOR_ID, isModerator: true, lockedProperties: ['userNsfwLevel'] });
+    mockDbWrite.$queryRaw.mockReset();
+
+    expect(updateData().lockedProperties).toEqual(['userNsfwLevel', 'systemCategoryId']);
+  });
+
+  it('does not bring back a category lock that was lifted since the form opened', async () => {
+    await upsert({
+      userId: MODERATOR_ID,
+      isModerator: true,
+      lockedProperties: ['userNsfwLevel', 'systemCategoryId'],
+    });
+
+    expect(updateData().lockedProperties).toEqual(['userNsfwLevel']);
+  });
+});
+
+describe('what a write answers about the category lock', () => {
+  const LOCKS = ['userNsfwLevel', 'systemCategoryId'];
+  const cases = [
+    ['the author', { userId: OWNER_ID, isModerator: false }, ['userNsfwLevel']],
+    ['a moderator', { userId: MODERATOR_ID, isModerator: true }, LOCKS],
+  ] as const;
+
+  beforeEach(() => {
+    mockStored({ lockedProperties: LOCKS, status: 'Published' });
+    mockDbWrite.article.update.mockResolvedValue({
+      id: ARTICLE_ID,
+      userId: OWNER_ID,
+      tags: [],
+      lockedProperties: LOCKS,
+    });
+  });
+
+  it.each(cases)('a save by %s', async (_, saver, locks) => {
+    expect((await upsert(saver)).lockedProperties).toEqual(locks);
+  });
+
+  it.each(cases)('an unpublish by %s', async (_, { userId, isModerator }, locks) => {
+    mockDbWrite.$queryRaw.mockResolvedValueOnce([
+      { userId: OWNER_ID, publishedAt: new Date(), status: 'Published' },
+    ]);
+    const answer = await unpublishArticleHandler({
+      input: { id: ARTICLE_ID, reason: 'spam' },
+      ctx: { user: { id: userId, isModerator }, track: { article: vi.fn() } } as never,
+    });
+    expect(answer.lockedProperties).toEqual(locks);
   });
 });
 

@@ -125,7 +125,7 @@ describe('useGenerationLicenseFor', () => {
       await new Promise((r) => setTimeout(r, 0));
     });
 
-    expect(mocks.accept).toHaveBeenCalledWith({ ecosystem: 'MiniMaxH3Image' });
+    expect(mocks.accept).toHaveBeenCalledWith({ ecosystem: 'MiniMax H3 Image' });
     expect(latest.blocked).toBe(false);
   });
 

@@ -4,7 +4,6 @@
  * Shared utility functions for the generation form.
  */
 
-import { withLegacyEcosystem } from '~/shared/form-graph/generation/base-model';
 import type { GenerationResource } from '~/shared/types/generation.types';
 
 // =============================================================================
@@ -44,7 +43,6 @@ function stripResourceRequestBloat<T>(resource: T): T {
  * Filter a graph snapshot before submission or whatIf query.
  * - Removes computed nodes (derived values)
  * - Removes resources where canGenerate is false (user can't use them)
- * - Adds the legacy `ecosystem` key (`withLegacyEcosystem`)
  *
  * @param snapshot - The graph snapshot data
  * @param options - Filter options
@@ -75,5 +73,5 @@ export function filterSnapshotForSubmit<T extends Record<string, unknown>>(
     filtered.vae = stripResourceRequestBloat(filtered.vae as GenerationResource);
   }
 
-  return withLegacyEcosystem(filtered) as T;
+  return filtered as T;
 }

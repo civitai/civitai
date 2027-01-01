@@ -40,12 +40,11 @@ import {
 } from '~/server/schema/creator-shop.schema';
 import { CosmeticShopItemStatus, CosmeticType } from '~/shared/utils/prisma/enums';
 import { CREATOR_GRANT_USES_MULTIPLIER, stickerSurfaceLabels } from '~/shared/utils/sticker-token';
+import { toStringList } from '~/utils/array-helpers';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 
 const stickerSurfaces = stickerSurfaceLabels();
-const joinLabels = (labels: string[]) =>
-  labels.length > 1 ? `${labels.slice(0, -1).join(', ')} and ${labels.at(-1)}` : labels[0];
 
 export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem }) {
   const dialog = useDialogContext();
@@ -310,8 +309,8 @@ export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem 
                   <InfoPopover size="xs" withArrow iconProps={{ size: 14 }}>
                     <Text size="xs">
                       A use is spent when a buyer places your sticker in{' '}
-                      {joinLabels(stickerSurfaces.charged)}. Using it in{' '}
-                      {joinLabels(stickerSurfaces.free)} is free and unlimited. Once a buyer runs
+                      {toStringList(stickerSurfaces.charged)}. Using it in{' '}
+                      {toStringList(stickerSurfaces.free)} is free and unlimited. Once a buyer runs
                       out they can top up at the price you set below.
                     </Text>
                   </InfoPopover>

@@ -122,6 +122,49 @@ describe('buildRumExperimentAttributes', () => {
     expect(dismissed.exp_feed_go_transport_dismissed_announcements).toBe('true');
   });
 
+  it('carries the free-standing and search-hydration transport cohorts under their exact Loki field names', () => {
+    // Wire strings: each procedure's Go-vs-Node RUM comparison splits on its own
+    // `session_attr_exp_feed_go_transport_<name>`. Each flag is independent of the other.
+    const free = buildRumExperimentAttributes({ feedGoTransportFreeStanding: true });
+    expect(free.exp_feed_go_transport_free_standing).toBe('true');
+    expect(free.exp_feed_go_transport_search_hydration).toBe('false');
+    const hyd = buildRumExperimentAttributes({ feedGoTransportSearchHydration: true });
+    expect(hyd.exp_feed_go_transport_free_standing).toBe('false');
+    expect(hyd.exp_feed_go_transport_search_hydration).toBe('true');
+  });
+
+  it('carries the entity-collaborators and auctions transport cohorts under their exact Loki field names', () => {
+    // Wire strings: each procedure's Go-vs-Node RUM comparison splits on its own
+    // `session_attr_exp_feed_go_transport_<name>`. Each flag is independent of the other.
+    const collab = buildRumExperimentAttributes({ feedGoTransportEntityCollaborators: true });
+    expect(collab.exp_feed_go_transport_entity_collaborators).toBe('true');
+    expect(collab.exp_feed_go_transport_auctions).toBe('false');
+    const auctions = buildRumExperimentAttributes({ feedGoTransportAuctions: true });
+    expect(auctions.exp_feed_go_transport_entity_collaborators).toBe('false');
+    expect(auctions.exp_feed_go_transport_auctions).toBe('true');
+  });
+
+  it('carries the followed-announcements and contest-details transport cohorts under their exact Loki field names', () => {
+    // Wire strings: each procedure's Go-vs-Node RUM comparison splits on its own
+    // `session_attr_exp_feed_go_transport_<name>`. Each flag is independent of the other.
+    const followed = buildRumExperimentAttributes({ feedGoTransportFollowedAnnouncements: true });
+    expect(followed.exp_feed_go_transport_followed_announcements).toBe('true');
+    expect(followed.exp_feed_go_transport_contest_details).toBe('false');
+    const contest = buildRumExperimentAttributes({ feedGoTransportContestDetails: true });
+    expect(contest.exp_feed_go_transport_followed_announcements).toBe('false');
+    expect(contest.exp_feed_go_transport_contest_details).toBe('true');
+  });
+
+  it('carries the Suggested Resources transport cohort under its exact Loki field name', () => {
+    // A wire string: model.getAssociatedResourcesCardData's Go-vs-Node RUM comparison splits on
+    // `session_attr_exp_feed_go_transport_model_associated`. Its own flag, independent of the others.
+    const on = buildRumExperimentAttributes({ feedGoTransportModelAssociated: true });
+    expect(on.exp_feed_go_transport_model_associated).toBe('true');
+    expect(on.exp_feed_go_transport_model_get_all).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransportModelGetAll: true });
+    expect(off.exp_feed_go_transport_model_associated).toBe('false');
+  });
+
   it('carries the generation-data transport cohort under its exact Loki field name', () => {
     // A wire string: the generation data's Go-vs-Node RUM comparison splits on
     // `session_attr_exp_feed_go_transport_generation_data`. Its own flag, independent of the others.

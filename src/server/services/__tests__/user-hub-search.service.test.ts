@@ -110,6 +110,35 @@ describe('getHubSourceScope', () => {
     expect(result.elsewhere).toContainEqual({ scope: 'tags', count: 1 });
   });
 
+  it.each(['my-models', 'all'] as const)(
+    'finds your own model by its bare id, and survives one too large (%s)',
+    async (scope) => {
+      const own = () =>
+        findModels.mock.calls.map(([args]) => args.where).filter((where) => where.userId === 5);
+      findModels.mockResolvedValue([]);
+      findTags.mockResolvedValue([]);
+      findUser.mockResolvedValue(null);
+
+      await getHubSourceScope({ scope, query: '4201', userId: 5 });
+      expect(own().map((where) => where.id)).toContain(4201);
+
+      findModels.mockClear();
+      await getHubSourceScope({ scope, query: '99999999999', userId: 5 });
+      expect(own().length).toBeGreaterThan(0);
+      expect(own().every((where) => where.id === undefined)).toBe(true);
+    }
+  );
+
+  it('counts your own model, found by id, when another tab is empty', async () => {
+    findTags.mockResolvedValue([]);
+    findModels.mockImplementation(
+      async ({ where }: { where: { id?: unknown; userId?: unknown } }) =>
+        where.id === 4201 && where.userId === 5 ? [{ id: 4201, name: 'Mine', metrics: [] }] : []
+    );
+    const result = await getHubSourceScope({ scope: 'tags', query: '4201', userId: 5 });
+    expect(result.elsewhere).toContainEqual({ scope: 'my-models', count: 1 });
+  });
+
   // The keep-out box has no tabs, so 'all' is 100% of its traffic — and it is the only
   // way anything reaches that list.
   describe("the keep-out box's scope", () => {

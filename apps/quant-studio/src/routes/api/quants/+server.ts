@@ -23,7 +23,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   const modelVersionId = parseVersionId(body?.modelVersionId);
   const format = parseFormat(body?.format);
   const token = await requireToken(locals);
-  const source = await requireSource(token, locals, modelVersionId);
+  const source = await requireSource(token, locals, modelVersionId, format);
   try {
     return json(await submitQuant(token, locals.user.id, source, format));
   } catch (err) {

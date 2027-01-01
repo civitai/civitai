@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { uniqBy } from 'lodash-es';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { tagIdsForImagesCache } from '~/server/redis/caches';
@@ -14,6 +15,7 @@ import {
 } from '~/server/services/placement-escrow.service';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { assertCanPlace } from '~/server/services/placement-moderation.service';
+import { getOwnedModels } from '~/server/services/owned-models.service';
 import { resolvePlacementSpaceFor } from '~/server/services/placement-space.service';
 import {
   throwAuthorizationError,
@@ -37,19 +39,23 @@ import type {
   PromotionAcceptance,
   PromotionRunDays,
   PromotionSurface,
+  PromotionFeatures,
 } from '~/shared/utils/promotion';
 import {
   galleryPromotionRefusal,
   isPromotionLive,
   isPromotionRunDays,
   isPromotionSurface,
+  parseBareModelId,
   parseGalleryPromotionData,
+  parseModelLink,
   parseModelPromotionData,
   promotionAmount,
   promotionRunEndsAt,
   PROMOTION_QUEUE_LIMIT,
   PROMOTION_RUN_DAYS,
   PROMOTION_TARGET_TYPE,
+  promotionSurfaceEnabled,
 } from '~/shared/utils/promotion';
 
 const LIVE_STATUSES = ['pending', 'approved'] as const;
@@ -122,18 +128,15 @@ export function hostPromotionLevel(
  * What a running promotion may be shown at on its page now. The host's own cap
  * is the one frozen at accept, so lowering it cannot hide a paid run; the
  * platform lock is read as it stands today, because it is a safety rule and not
- * the host's choice. `undefined` when the page is gone.
+ * the host's choice.
  */
-async function promotionServingLevel(modelId: number, acceptedLevel: number | undefined) {
-  const model = await dbRead.model.findUnique({
-    where: { id: modelId },
-    select: { minor: true, sfwOnly: true, gallerySettings: true },
-  });
-  if (!model) return undefined;
-  return acceptedLevel
+const promotionServingLevel = (
+  model: Pick<HostModel, 'minor' | 'sfwOnly' | 'gallerySettings'>,
+  acceptedLevel: number | undefined
+) =>
+  acceptedLevel
     ? Flags.intersection(acceptedLevel, platformPromotionLevel(model))
     : hostPromotionLevel(model);
-}
 
 async function loadGalleryHostSettings(model: HostModel): Promise<GalleryHostSettings> {
   const settings = (model.gallerySettings ?? {}) as ModelGallerySettingsSchema;
@@ -261,6 +264,27 @@ async function assertGalleryPromotable({
   return { modelVersionIds, imageIds: images.map((image) => image.id) };
 }
 
+type ModelPromotionRefusal = 'notPromotable' | 'unrated' | 'aboveMaxLevel';
+
+const MODEL_REFUSAL_MESSAGE: Record<ModelPromotionRefusal, string> = {
+  notPromotable: 'promotion: that model cannot be promoted',
+  unrated: 'promotion: that model is still being rated',
+  aboveMaxLevel: "promotion: that model is rated above what this model's page shows",
+};
+
+/** Why one model can't be promoted on a page. Decides the purchase, the host's accept and the buyer's picker. */
+function modelPromotionRefusal(
+  promoted: Pick<
+    HostModel,
+    'status' | 'deletedAt' | 'poi' | 'availability' | 'mode' | 'minor' | 'nsfwLevel'
+  >,
+  host: Pick<HostModel, 'minor' | 'sfwOnly' | 'gallerySettings'>
+): ModelPromotionRefusal | null {
+  if (!isShowableModel(promoted) || promoted.minor) return 'notPromotable';
+  if (!promoted.nsfwLevel) return 'unrated';
+  return Flags.hasFlag(hostPromotionLevel(host), promoted.nsfwLevel) ? null : 'aboveMaxLevel';
+}
+
 async function assertModelPromotable({
   placerId,
   promotedModelId,
@@ -278,10 +302,8 @@ async function assertModelPromotable({
   const promoted = await loadModel(promotedModelId);
   if (promoted.userId !== placerId)
     throw throwAuthorizationError('promotion: you can only promote your own models');
-  if (!isShowableModel(promoted) || promoted.minor)
-    throw throwBadRequestError('promotion: that model cannot be promoted');
-  if (!promoted.nsfwLevel || !Flags.hasFlag(hostPromotionLevel(host), promoted.nsfwLevel))
-    throw throwBadRequestError("promotion: that model is rated above what this model's page shows");
+  const refusal = modelPromotionRefusal(promoted, host);
+  if (refusal) throw throwBadRequestError(MODEL_REFUSAL_MESSAGE[refusal]);
 }
 
 type CreatePromotionBase = {
@@ -362,10 +384,24 @@ async function assertUnderPendingCap({
     );
 }
 
+/** Whether a pending or approved row still holds its page against a second copy. */
+function isBlockingPromotion(
+  surface: PromotionSurface,
+  row: { status: string; resolvedAt: Date | null; data: unknown }
+) {
+  if (row.status === 'pending') return true;
+  const data =
+    surface === 'galleryPromotion'
+      ? parseGalleryPromotionData(row.data)
+      : parseModelPromotionData(row.data);
+  // Serving refuses the same unreadable row, so it holds no slot.
+  return !!data && !!row.resolvedAt && isPromotionLive({ acceptedAt: row.resolvedAt, ...data });
+}
+
 /**
  * One promoted thing per page at a time, pending or live. A second copy would
- * only buy a second slot of the same rotation, or hand the host a second fee for
- * the same decision.
+ * buy no second model card (a model shows once), and the host could collect a
+ * second fee for the same decision.
  */
 async function assertNotAlreadyPromoted({
   surface,
@@ -388,16 +424,8 @@ async function assertNotAlreadyPromoted({
     },
     select: { status: true, resolvedAt: true, data: true },
   });
-  const parse =
-    surface === 'galleryPromotion' ? parseGalleryPromotionData : parseModelPromotionData;
-  const blocking = rows.some((row) => {
-    if (row.status === 'pending') return true;
-    const data = parse(row.data);
-    // Serving refuses the same unreadable row, so it holds no slot.
-    if (!data) return false;
-    return !!row.resolvedAt && isPromotionLive({ acceptedAt: row.resolvedAt, ...data });
-  });
-  if (blocking) throw throwBadRequestError('promotion: that is already promoted on this page');
+  if (rows.some((row) => isBlockingPromotion(surface, row)))
+    throw throwBadRequestError('promotion: that is already promoted on this page');
 }
 
 /**
@@ -532,10 +560,12 @@ export async function actOnPromotion({
   placementId,
   action,
   userId,
+  features,
 }: {
   placementId: number;
   action: 'approve' | 'decline';
   userId: number;
+  features: PromotionFeatures;
 }) {
   const placement = await dbWrite.placement.findUnique({
     where: { id: placementId },
@@ -558,6 +588,10 @@ export async function actOnPromotion({
     throw throwBadRequestError(`promotion: that promotion is already ${placement.status}`);
 
   if (action === 'approve') {
+    // Only accepting needs the surface open: a decline starts no run and refunds the buyer, less any
+    // decline fee the host set.
+    if (!promotionSurfaceEnabled(features, placement.surface))
+      throw throwAuthorizationError('promotion: this is not available yet');
     // The row is committed before its escrow is taken, so a host can see it while
     // the hold is still in flight. Accepting then would pay out of nothing.
     if (!(await isPlacementEscrowFunded({ placementId, amount: placement.amount })))
@@ -625,31 +659,38 @@ async function liveApprovedPromotions({
   return rows;
 }
 
-const pickOne = <T>(items: T[]) =>
-  items.length ? items[Math.floor(Math.random() * items.length)] : undefined;
-
-/** The sponsored model card for a model page's Suggested Resources, if any is running. */
-export async function getSponsoredModel({
+/** The running sponsored model cards for a model page's Suggested Resources, one per model, first accepted first. */
+export async function getSponsoredModels({
   modelId,
   features,
 }: {
   modelId: number;
-  features: Pick<FeatureAccess, 'creatorPromotions'>;
+  features: Pick<FeatureAccess, 'sponsoredModelSlots'>;
 }) {
-  if (!features.creatorPromotions) return undefined;
+  if (!features.sponsoredModelSlots) return [];
   const rows = await liveApprovedPromotions({ surface: 'modelPromotion', modelId });
-  const live = rows.flatMap((row) => {
-    const data = parseModelPromotionData(row.data);
-    if (!data || !row.resolvedAt) return [];
-    if (!isPromotionLive({ acceptedAt: row.resolvedAt, ...data })) return [];
-    return [{ placementId: row.id, ...data }];
-  });
-  const picked = pickOne(live);
-  if (!picked) return undefined;
+  const live = rows
+    .flatMap((row) => {
+      const data = parseModelPromotionData(row.data);
+      if (!data || !row.resolvedAt) return [];
+      if (!isPromotionLive({ acceptedAt: row.resolvedAt, ...data })) return [];
+      return [{ placementId: row.id, acceptedAt: row.resolvedAt.getTime(), ...data }];
+    })
+    .sort((a, b) => a.acceptedAt - b.acceptedAt || a.placementId - b.placementId);
+  if (!live.length) return [];
 
-  const servingLevel = await promotionServingLevel(modelId, picked.acceptedLevel);
-  if (!servingLevel) return undefined;
-  return { placementId: picked.placementId, modelId: picked.modelId, servingLevel };
+  const host = await dbRead.model.findUnique({
+    where: { id: modelId },
+    select: { minor: true, sfwOnly: true, gallerySettings: true },
+  });
+  if (!host) return [];
+  // The purchase refuses a second run of the same model, but two at once can both pass.
+  return uniqBy(live, 'modelId').flatMap((run) => {
+    const servingLevel = promotionServingLevel(host, run.acceptedLevel);
+    return servingLevel
+      ? [{ placementId: run.placementId, modelId: run.modelId, servingLevel }]
+      : [];
+  });
 }
 
 /**
@@ -778,6 +819,76 @@ export async function getModelPromotionOffer({
   const quote = await promotionQuote({ surface: 'modelPromotion', modelId });
   if (!quote) return { open: false, reason: 'This creator is not taking model promotions.' };
   return { open: true, modelId: host.id, name: host.name, ...quote };
+}
+
+const PROMOTABLE_MODELS_LIMIT = 25;
+
+const MODEL_REFUSAL_REASON: Record<ModelPromotionRefusal | 'alreadyHere', string> = {
+  notPromotable: "Can't be sponsored",
+  unrated: 'Still being rated',
+  aboveMaxLevel: "This page doesn't show its rating",
+  alreadyHere: 'Already on this page',
+};
+
+/**
+ * The buyer's own published models for a host page, each with why that model can't go there. No reason
+ * is not a yes: refusals about the page or the buyer are not here, and the purchase re-decides all of it.
+ */
+export async function getPromotableModels({
+  hostModelId,
+  query,
+  placerId,
+}: {
+  hostModelId: number;
+  query?: string;
+  placerId: number;
+}) {
+  const term = query?.trim() || undefined;
+  const linkedId = term ? parseModelLink(term) : null;
+  // Only a model page link is read. As a name search, any other link would only miss.
+  if (term && linkedId == null && /^https?:/i.test(term)) return [];
+
+  const [host, models, placements] = await Promise.all([
+    dbRead.model.findUnique({
+      where: { id: hostModelId },
+      select: { minor: true, sfwOnly: true, gallerySettings: true },
+    }),
+    getOwnedModels({
+      userId: placerId,
+      term: linkedId == null ? term : undefined,
+      id: linkedId ?? parseBareModelId(term ?? '') ?? undefined,
+      take: PROMOTABLE_MODELS_LIMIT,
+    }),
+    dbRead.placement.findMany({
+      where: {
+        surface: 'modelPromotion',
+        targetType: PROMOTION_TARGET_TYPE,
+        targetId: hostModelId,
+        OR: [
+          { status: 'pending' },
+          { status: 'approved', resolvedAt: { gt: new Date(Date.now() - MAX_RUN_MS) } },
+        ],
+      },
+      select: { status: true, resolvedAt: true, data: true },
+    }),
+  ]);
+  if (!host) throw throwNotFoundError('promotion: that model no longer exists');
+
+  const alreadyHere = new Set(
+    placements
+      .filter((row) => isBlockingPromotion('modelPromotion', row))
+      .map((row) => parseModelPromotionData(row.data)?.modelId)
+  );
+  return models.map((model) => {
+    const refusal =
+      modelPromotionRefusal(model, host) ?? (alreadyHere.has(model.id) ? 'alreadyHere' : null);
+    return {
+      id: model.id,
+      name: model.name,
+      type: model.type,
+      reason: refusal && MODEL_REFUSAL_REASON[refusal],
+    };
+  });
 }
 
 /** What a queue row needs to be read: the page it is on, what it promotes and for how long. */

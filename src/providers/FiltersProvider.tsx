@@ -37,7 +37,7 @@ import {
   ToolType,
 } from '~/shared/utils/prisma/enums';
 import { removeEmpty } from '~/utils/object-helpers';
-import { baseModelKeys, resolveBaseModel } from '@civitai/shared/basemodel2';
+import { baseModelKeys, resolveBaseModel } from '@civitai/shared/basemodel';
 import { publishedDateSchema } from '~/shared/utils/published-range';
 import { CRUCIBLE_CONTENT_TYPES } from '~/shared/constants/crucible.constants';
 
@@ -130,6 +130,13 @@ const modelImageFilterSchema = imageFilterSchema.extend({
   sort: z.enum(ImageSort).default(ImageSort.MostReactions),
   period: z.enum(MetricTimeframe).default(MetricTimeframe.AllTime), //Default period for model details should be all time
   types: z.array(z.enum(MediaType)).default([]),
+});
+
+// An audio model's gallery opens on its songs. Saved apart from the other model galleries, so neither
+// the default nor a choice made here reaches them.
+type AudioModelImageFilterSchema = z.infer<typeof audioModelImageFilterSchema>;
+const audioModelImageFilterSchema = modelImageFilterSchema.extend({
+  types: z.array(z.enum(MediaType)).default([MediaType.audio]),
 });
 
 type PostFilterSchema = z.infer<typeof postFilterSchema>;
@@ -249,6 +256,7 @@ type StorageState = {
   models: ModelFilterSchema;
   images: ImageFilterSchema;
   modelImages: ModelImageFilterSchema;
+  audioModelImages: AudioModelImageFilterSchema;
   posts: PostFilterSchema;
   articles: ArticleFilterSchema;
   collections: CollectionFilterSchema;
@@ -287,6 +295,7 @@ type StoreState = FilterState & {
   setModelFilters: (filters: Partial<ModelFilterSchema>) => void;
   setImageFilters: (filters: Partial<ImageFilterSchema>) => void;
   setModelImageFilters: (filters: Partial<ModelImageFilterSchema>) => void;
+  setAudioModelImageFilters: (filters: Partial<AudioModelImageFilterSchema>) => void;
   setPostFilters: (filters: Partial<PostFilterSchema>) => void;
   setArticleFilters: (filters: Partial<ArticleFilterSchema>) => void;
   setCollectionFilters: (filters: Partial<CollectionFilterSchema>) => void;
@@ -312,6 +321,7 @@ const localStorageSchemas: LocalStorageSchema = {
   models: { key: 'model-filters', schema: modelFilterSchema },
   images: { key: 'image-filters', schema: imageFilterSchema },
   modelImages: { key: 'model-image-filters', schema: modelImageFilterSchema },
+  audioModelImages: { key: 'audio-model-image-filters', schema: audioModelImageFilterSchema },
   posts: { key: 'post-filters', schema: postFilterSchema },
   articles: { key: 'article-filters', schema: articleFilterSchema },
   collections: { key: 'collections-filters', schema: collectionFilterSchema },
@@ -475,7 +485,10 @@ function handleLocalStorageChange<TKey extends keyof StorageState>({
   data: Record<string, unknown>;
   state: StoreState;
 }) {
-  const values = removeEmpty({ ...state[key], ...data });
+  const merged: Record<string, unknown> = { ...state[key], ...data };
+  const values = removeEmpty(merged);
+  // Dropped, an audio gallery cleared to every media type would open on Audio again after a reload.
+  if (key === 'audioModelImages') values.types = merged.types ?? [];
   localStorage.setItem(localStorageSchemas[key].key, serializeJSON(values));
   return { [key]: values } as StoreState | Partial<StoreState>;
 }
@@ -497,6 +510,8 @@ const createFilterStore = ({ isRed }: { isRed: boolean }) =>
         set((state) => handleLocalStorageChange({ key: 'images', data, state })),
       setModelImageFilters: (data) =>
         set((state) => handleLocalStorageChange({ key: 'modelImages', data, state })),
+      setAudioModelImageFilters: (data) =>
+        set((state) => handleLocalStorageChange({ key: 'audioModelImages', data, state })),
       setPostFilters: (data) =>
         set((state) => handleLocalStorageChange({ key: 'posts', data, state })),
       setArticleFilters: (data) =>
@@ -578,6 +593,7 @@ export function useSetFilters(type: FilterSubTypes | CollectionFeedKey) {
           posts: state.setPostFilters,
           images: state.setImageFilters,
           modelImages: state.setModelImageFilters,
+          audioModelImages: state.setAudioModelImageFilters,
           articles: state.setArticleFilters,
           collections: state.setCollectionFilters,
           collectionModels: state.setCollectionModelFilters,

@@ -61,7 +61,6 @@ const REFUSAL_REASONS = [
   'unavailable',
   'not-eligible',
   'bad-answer',
-  'bad-block-reason',
   'already-voted',
   'own-image',
   'no-weight',

@@ -443,17 +443,39 @@ describe('a new upload creates a new file record', () => {
     await updateFile({ id: 1, type: 'Config', userId: 7 });
     expect(mockResourceDataBust).toHaveBeenCalledWith([10]);
     expect(mockBustFileAirs).toHaveBeenCalledWith(10, expect.objectContaining({ modelId: 5 }));
-    // Once before the write, while the old type still derives the old AIR, and once after.
+    // The old type's AIRs are read before the write, while it still derives them, and evicted after.
     const write = dbMock.dbWrite.modelFile.updateMany.mock.invocationCallOrder[0];
-    expect(mockBustOrchestrator.mock.invocationCallOrder.map((order) => order < write)).toEqual([
-      true,
-      false,
-    ]);
+    expect(mockVersionAirs.mock.invocationCallOrder[0]).toBeLessThan(write);
+    expect(mockBustAirs).toHaveBeenCalledWith(['urn:air:old-kind']);
+    expect(mockBustAirs.mock.invocationCallOrder[0]).toBeGreaterThan(write);
+    expect(mockBustOrchestrator).toHaveBeenCalledWith(10);
 
     vi.clearAllMocks();
     // The editor re-sends the stored type with every save.
     await updateFile({ id: 1, type: 'Pruned Model', overrideName: 'renamed', userId: 7 });
     expect(mockResourceDataBust).not.toHaveBeenCalled();
+    expect(mockBustOrchestrator).not.toHaveBeenCalled();
+    expect(mockBustFileAirs).not.toHaveBeenCalled();
+  });
+
+  it("busts the version's AIRs when an edit changes the file's visibility or metadata", async () => {
+    await updateFile({ id: 1, visibility: 'Public', userId: 7 } as never);
+    expect(mockBustOrchestrator).toHaveBeenCalledWith(10);
+    expect(mockBustFileAirs).toHaveBeenCalledWith(10, expect.objectContaining({ modelId: 5 }));
+
+    vi.clearAllMocks();
+    await updateFile({ id: 1, metadata: { fp: 'bf16' }, userId: 7 } as never);
+    expect(mockBustOrchestrator).toHaveBeenCalledWith(10);
+
+    vi.clearAllMocks();
+    // The editor re-sends the stored values with every save.
+    await updateFile({
+      id: 1,
+      visibility: 'Private',
+      metadata: { fp: 'fp16' },
+      overrideName: 'renamed',
+      userId: 7,
+    } as never);
     expect(mockBustOrchestrator).not.toHaveBeenCalled();
     expect(mockBustFileAirs).not.toHaveBeenCalled();
   });

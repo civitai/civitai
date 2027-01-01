@@ -148,6 +148,8 @@ export const BM = {
   BooguTurbo: 130,
   LensTurbo: 131,
   MageFlowTurbo: 132,
+  Qwen35: 133,
+  AceMusicV1Flash: 134,
 } as const;
 
 export const data: Tables = {
@@ -1217,6 +1219,17 @@ export const data: Tables = {
       hidden: false,
       disabled: false,
     },
+    {
+      id: BM.Qwen35,
+      key: 'Qwen 3.5',
+      air: 'qwen3',
+      mediaTypes: ['image'],
+      licenceId: 27,
+      surfaceId: 41,
+      settings: {},
+      hidden: true,
+      disabled: false,
+    },
     // ---- Stable Cascade ----
     {
       id: BM.StableCascade,
@@ -2005,6 +2018,18 @@ export const data: Tables = {
       hidden: false,
       disabled: false,
     },
+    // ---- ACE Music v1 Flash ----
+    {
+      id: BM.AceMusicV1Flash,
+      key: 'ACE Music v1 Flash',
+      air: 'acemusic',
+      mediaTypes: ['audio'],
+      licenceId: 58,
+      surfaceId: null,
+      settings: {},
+      hidden: false,
+      disabled: false,
+    },
     // ---- MiniMax Music 3 ----
     {
       id: BM.MiniMaxMusic3,
@@ -2656,6 +2681,16 @@ export const data: Tables = {
       usageTerms: null,
       nonCommercial: false,
       requiresSameLicense: false,
+    },
+    {
+      id: 58,
+      name: 'ACE Music v1 Flash Community License Agreement',
+      url: 'https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/24af681c6be59f85cca8213a898de2e0b854ea04/LICENSE',
+      notice:
+        'ACE Music v1 Flash is licensed under the ACE Music v1 Flash Community License Agreement, Copyright © 2026 TimeDomain, Inc. All Rights Reserved.',
+      usageTerms: null,
+      nonCommercial: false,
+      requiresSameLicense: true,
     },
   ],
 
@@ -3481,6 +3516,13 @@ export const data: Tables = {
       enabled: true,
       modelTypes: ['Checkpoint'],
       settings: { defaultVersionId: 3207633, apiOnly: true },
+    },
+    {
+      baseModelId: BM.Qwen35,
+      support: 'generation',
+      enabled: true,
+      modelTypes: ['Checkpoint'],
+      settings: { defaultVersionId: 3540462, apiOnly: true },
     },
     // ---- Stable Cascade ----
     {

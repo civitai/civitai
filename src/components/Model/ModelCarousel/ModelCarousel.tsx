@@ -1,9 +1,13 @@
 import { imageStatsToReactionMetrics } from '~/components/Reaction/image-reaction-metrics';
 import { useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
-import { useCallback } from 'react';
-import { Card, Center, Indicator, Loader, Stack } from '@mantine/core';
+import { useCallback, useState } from 'react';
+import type { ReactNode } from 'react';
+import { Card, Center, Indicator, Loader, SegmentedControl, Stack } from '@mantine/core';
 import { IconBrush, IconInfoCircle } from '@tabler/icons-react';
-import { BrowsingLevelProvider } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import {
+  BrowsingLevelProvider,
+  useBrowsingLevelDebounced,
+} from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { forcedMinorModelBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
@@ -22,12 +26,22 @@ import { Reactions } from '~/components/Reaction/Reactions';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useTourContext } from '~/components/Tours/ToursProvider';
 import { ImageSort } from '~/server/common/enums';
+import {
+  SHOWCASE_VISUAL_TYPES,
+  type ShowcaseOpensOn,
+} from '~/shared/constants/version-showcase.constants';
 import { RemixMenu, isRemixMenuVisible } from '~/components/Image/Remix/RemixMenu';
 import { tourClickThroughZIndex } from '~/shared/constants/app-layout.constants';
 import { BrowsingSettingsAddonsProvider } from '~/providers/BrowsingSettingsAddonsProvider';
 import { Embla } from '~/components/EmblaCarousel/EmblaCarousel';
 import { useContainerSmallerThan } from '~/components/ContainerProvider/useContainerSmallerThan';
 import classes from './ModelCarousel.module.css';
+import { modelCarouselEdgeImageProps } from '~/components/Model/ModelCarousel/model-carousel-main-media';
+import {
+  TrackShowcase,
+  TrackShowcaseSkeleton,
+} from '~/components/Model/TrackShowcase/TrackShowcase';
+import { useTrackShowcase } from '~/components/Model/TrackShowcase/useTrackShowcase';
 import { VersionShowcaseEditButton } from '~/components/Model/VersionShowcase/VersionShowcaseEditButton';
 import { EventDecorationOverlay } from '~/components/Cosmetics/EventDecoration/EventDecorationOverlay';
 import {
@@ -42,23 +56,105 @@ export function ModelCarousel(props: Props) {
   const currentUser = useCurrentUser();
   const forceMinorLevel = props.minor && !currentUser?.isModerator;
   const minorBrowsingLevel = forcedMinorModelBrowsingLevel(!!currentUser);
+  const { audio, ...carouselProps } = props;
+  const editButton = (
+    <VersionShowcaseEditButton
+      modelVersionId={props.modelVersionId}
+      modelUserId={props.modelUserId}
+    />
+  );
+  const content = audio ? (
+    <AudioVersionShowcase
+      key={props.modelVersionId}
+      {...carouselProps}
+      {...audio}
+      editButton={editButton}
+    />
+  ) : (
+    <ModelCarouselContent {...carouselProps} />
+  );
 
   return (
     <BrowsingLevelProvider forcedBrowsingLevel={forceMinorLevel ? minorBrowsingLevel : undefined}>
       <BrowsingSettingsAddonsProvider>
-        <VersionShowcaseEditButton
-          modelVersionId={props.modelVersionId}
-          modelUserId={props.modelUserId}
-        />
+        {!audio && editButton}
         {forceMinorLevel ? (
-          <HiddenPreferencesProvider>
-            <ModelCarouselContent {...props} />
-          </HiddenPreferencesProvider>
+          <HiddenPreferencesProvider>{content}</HiddenPreferencesProvider>
         ) : (
-          <ModelCarouselContent {...props} />
+          content
         )}
       </BrowsingSettingsAddonsProvider>
     </BrowsingLevelProvider>
+  );
+}
+
+function useCarouselImages({
+  modelVersionId,
+  modelUserId,
+  limit,
+  types,
+}: Pick<Props, 'modelVersionId' | 'modelUserId' | 'limit'> & {
+  types?: typeof SHOWCASE_VISUAL_TYPES;
+}) {
+  return useQueryImages({
+    modelVersionId,
+    prioritizedUserIds: [modelUserId],
+    period: 'AllTime',
+    sort: ImageSort.MostReactions,
+    limit,
+    pending: true,
+    include: [],
+    withMeta: false,
+    ...(types && { types }),
+  });
+}
+
+/** An audio version's songs, with a switch to its image carousel when it has both. */
+function AudioVersionShowcase({
+  modelName,
+  versionName,
+  opensOn,
+  isOfficial,
+  editButton,
+  limit = 10,
+  ...props
+}: Omit<Props, 'audio'> & NonNullable<Props['audio']> & { editButton: ReactNode }) {
+  const [picked, setPicked] = useState<ShowcaseOpensOn>();
+  const browsingLevel = useBrowsingLevelDebounced();
+  const tracks = useTrackShowcase({ ...props, browsingLevel });
+  const visuals = useCarouselImages({ ...props, limit, types: SHOWCASE_VISUAL_TYPES });
+
+  const hasSongs = tracks.songs.length > 0;
+  const hasVisuals = visuals.images.length > 0;
+  const wanted = picked ?? opensOn ?? (isOfficial || tracks.hasCreatorSongs ? 'audio' : 'visuals');
+  const view = hasSongs && (wanted === 'audio' || !hasVisuals) ? 'audio' : 'visuals';
+  const loading = tracks.isLoading || visuals.isLoading;
+
+  return (
+    <>
+      <div className="flex items-center justify-between gap-2 empty:hidden">
+        {!loading && hasSongs && hasVisuals && (
+          <SegmentedControl
+            size="xs"
+            aria-label="Showcase"
+            value={view}
+            onChange={(value) => setPicked(value as ShowcaseOpensOn)}
+            data={[
+              { value: 'audio', label: 'Audio' },
+              { value: 'visuals', label: 'Images & videos' },
+            ]}
+          />
+        )}
+        <div className="ml-auto flex empty:hidden">{editButton}</div>
+      </div>
+      {loading ? (
+        <TrackShowcaseSkeleton />
+      ) : view === 'audio' ? (
+        <TrackShowcase songs={tracks.songs} modelName={modelName} versionName={versionName} />
+      ) : (
+        <ModelCarouselContent {...props} limit={limit} types={SHOWCASE_VISUAL_TYPES} />
+      )}
+    </>
   );
 }
 
@@ -68,7 +164,8 @@ function ModelCarouselContent({
   modelUserId,
   limit = 10,
   initialMobile,
-}: Props) {
+  types,
+}: Omit<Props, 'audio'> & { types?: typeof SHOWCASE_VISUAL_TYPES }) {
   const features = useFeatureFlags();
   const showEventCosmetics = useShowEventCosmetics();
   const { running, helpers } = useTourContext();
@@ -77,15 +174,11 @@ function ModelCarouselContent({
   const advanceTour = useCallback(() => {
     if (running) helpers?.next();
   }, [running, helpers]);
-  const { images, flatData, isLoading } = useQueryImages({
-    modelVersionId: modelVersionId,
-    prioritizedUserIds: [modelUserId],
-    period: 'AllTime',
-    sort: ImageSort.MostReactions,
+  const { images, flatData, isLoading } = useCarouselImages({
+    modelVersionId,
+    modelUserId,
     limit,
-    pending: true,
-    include: [],
-    withMeta: false,
+    types,
   });
 
   const hiddenExplained = useExplainHiddenImages(flatData);
@@ -212,16 +305,11 @@ function ModelCarouselContent({
                               >
                                 <ImagePreview
                                   image={image}
-                                  edgeImageProps={{
-                                    width: 800,
-                                    hiDpi: features.hiDpiPreviews,
-                                    sourceWidth: image.width,
-                                    // The first slide is on screen at first paint and is the
-                                    // model page's most common LCP element: fetch it eagerly
-                                    // and ahead of the page's other images. Only the first —
-                                    // every priority image competes for the same bandwidth.
-                                    priority: index === 0,
-                                  }}
+                                  edgeImageProps={modelCarouselEdgeImageProps(
+                                    image,
+                                    index,
+                                    features.hiDpiPreviews
+                                  )}
                                   aspectRatio={(image.width ?? 1) / (image.height ?? 1)}
                                   // radius="md"
                                   style={{ width: '100%' }}
@@ -284,4 +372,11 @@ type Props = {
   limit?: number;
   minor?: boolean;
   initialMobile?: boolean;
+  /** Set for a version that makes audio: its songs take the carousel's place. */
+  audio?: {
+    modelName: string;
+    versionName: string;
+    opensOn?: ShowcaseOpensOn | null;
+    isOfficial: boolean;
+  };
 };

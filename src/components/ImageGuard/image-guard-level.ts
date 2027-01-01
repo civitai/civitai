@@ -12,3 +12,8 @@ import { Flags } from '~/shared/utils/flags';
 export function isImageGuardNsfw(nsfwLevel: number) {
   return Flags.hasFlag(nsfwBrowsingLevelsFlag, nsfwLevel);
 }
+
+/** Whether a viewer who blurs `blurLevels` has a rating blurred. */
+export function isBlurredLevel(nsfwLevel: number, blurLevels: number) {
+  return isImageGuardNsfw(nsfwLevel) && Flags.hasFlag(blurLevels, nsfwLevel);
+}

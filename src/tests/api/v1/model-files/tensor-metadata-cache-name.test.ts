@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as TensorMetadataService from '~/server/services/tensor-metadata.service';
+import type * as ModelTensorMetadata from '~/utils/model-tensor-metadata';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 /**
@@ -59,7 +60,8 @@ vi.mock('~/server/services/file.service', () => ({
 }));
 
 // The real parser issues an upstream byte-range HTTP fetch; this file is about cache options.
-vi.mock('~/utils/model-tensor-metadata', () => ({
+vi.mock('~/utils/model-tensor-metadata', async (importOriginal) => ({
+  ...(await importOriginal<typeof ModelTensorMetadata>()),
   inferTensorMetadataFormat: () => 'SafeTensor',
   supportsTensorVramEstimate: () => false,
   parseModelTensorMetadata: (...args: any[]) => mockParseModelTensorMetadata(...args),

@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { DismissibleAlert } from '~/components/DismissibleAlert/DismissibleAlert';
 import { BaseModelWarningPoints } from '~/components/Model/BaseModelWarningAlert/BaseModelWarningAlert';
-import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel';
 import {
   surfaceWarnings,
   getBaseModelWarning,

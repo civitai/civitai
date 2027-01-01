@@ -18,6 +18,8 @@ export type ModelGalleryProps = {
   showPOIWarning?: boolean;
   canReview?: boolean;
   username?: string;
+  /** Set for a version that makes audio. */
+  audio?: boolean;
 };
 
 export function ModelGallery(props: ModelGalleryProps) {

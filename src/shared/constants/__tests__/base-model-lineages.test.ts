@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseModelKeys, getFamilyBaseModels } from '@civitai/shared/basemodel2';
+import { baseModelKeys, getFamilyBaseModels } from '@civitai/shared/basemodel';
 import {
   baseModelLineageByKey,
   baseModelLineages,
@@ -33,6 +33,10 @@ describe('base-model lineages', () => {
 
   it('an ecosystem no lineage claims is offered on its own', () => {
     expect(names('eco:Chroma')).toEqual(['Chroma']);
+  });
+
+  it('a base model on no surface is offered on its own', () => {
+    expect(names('eco:ACE Music v1 Flash')).toEqual(['ACE Music v1 Flash']);
   });
 
   // Users have saved these keys; a rename would silently drop their preference.

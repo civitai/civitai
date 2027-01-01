@@ -32,7 +32,13 @@ const json = (res: ServerResponse, status: number, value: unknown) => {
 
 const serviceClient = { clientId: 'client', clientSecret: 'secret', resource: 'https://buzz.test' };
 const tx = { fromAccountId: 1, toAccountId: 2, amount: 5, externalTransactionId: 'k-1' };
-const CLIENT_ENV = ['BUZZ_CLIENT_ID', 'BUZZ_CLIENT_SECRET', 'BUZZ_RESOURCE'] as const;
+const CLIENT_ENV = [
+  'SERVICE_CLIENT_ID',
+  'SERVICE_CLIENT_SECRET',
+  'BUZZ_CLIENT_ID',
+  'BUZZ_CLIENT_SECRET',
+  'BUZZ_RESOURCE',
+] as const;
 
 /** A buzz service that accepts only `accepted` (none: every request is refused), recording each request. */
 async function buzz(accepted?: string) {
@@ -168,7 +174,7 @@ describe('the service client env', () => {
     const { mod } = await withHub();
     for (const [name, value] of Object.entries(set)) vi.stubEnv(name, value);
 
-    expect(() => mod.loadBuzzEnv()).toThrow(/set together or not at all/);
+    expect(() => mod.loadBuzzEnv()).toThrow(/BUZZ_RESOURCE/);
   });
 
   it('sends the token when all three are set, and none when none are', async () => {
@@ -183,5 +189,21 @@ describe('the service client env', () => {
 
     const unset = await withHub();
     expect(unset.mod.loadBuzzEnv().serviceClient).toBeNull();
+  });
+
+  it("sends the app's shared client's token once BUZZ_RESOURCE is set, and none before", async () => {
+    const before = await withHub();
+    vi.stubEnv('SERVICE_CLIENT_ID', 'client');
+    vi.stubEnv('SERVICE_CLIENT_SECRET', 'secret');
+    expect(before.mod.loadBuzzEnv().serviceClient).toBeNull();
+
+    const { mod } = await withHub();
+    vi.stubEnv('SERVICE_CLIENT_ID', 'client');
+    vi.stubEnv('SERVICE_CLIENT_SECRET', 'secret');
+    vi.stubEnv('BUZZ_RESOURCE', 'https://buzz.test');
+    const service = await buzz('token-1');
+
+    const client = mod.createBuzzClient({ endpoint: service.endpoint, retries: 0 });
+    await expect(client.getAccount(42)).resolves.toMatchObject({ balance: 7 });
   });
 });

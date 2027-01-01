@@ -107,6 +107,7 @@ import type {
   AppealCategory,
   TrackLyricsSource,
   AuctionType,
+  AuctionBaseKind,
   ModerationRuleAction,
   ChangelogType,
   NewOrderRankType,
@@ -1195,7 +1196,12 @@ export type Auction = {
 export type AuctionBase = {
   id: Generated<number>;
   type: AuctionType;
-  ecosystem: string | null;
+  kind: AuctionBaseKind;
+  /**
+   * An add-on auction's key: a surface key, else a base model key (`getAddonAuctionKeys`). Null for
+   * the other kinds.
+   */
+  addonKey: string | null;
   name: string;
   slug: string;
   quantity: number;

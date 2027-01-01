@@ -1,6 +1,6 @@
 import { Air } from '@civitai/orchestration-client';
 import { DEFAULT_STRENGTH_RANGE } from '~/shared/constants/generation.constants';
-import { getBaseModelAir, resolveBaseModel } from '@civitai/shared/basemodel2';
+import { getBaseModelAir, resolveBaseModel } from '@civitai/shared/basemodel';
 import type { GenerationResource, GenerationResourceValue } from '~/shared/types/generation.types';
 import { ModelType } from '~/shared/utils/prisma/enums';
 

@@ -108,11 +108,12 @@ export function useTreeFarmOnScreen() {
   );
 }
 
-export function linePollMs({ onScreen, live, signedIn }: PollState) {
+export function linePollMs({ onScreen, live }: Pick<PollState, 'onScreen' | 'live'>) {
   if (!onScreen) return false;
   // Live, only a backstop: pushes are fire-and-forget, and pulling a tree for moderation sends none.
   if (live) return 60_000;
-  return signedIn ? 15_000 : 30_000;
+  // Signed in or out alike: the line moves a tree a few times a minute at most.
+  return 30_000;
 }
 export function goalPollMs({ onScreen, live }: PollState) {
   if (!onScreen) return false;
@@ -125,13 +126,16 @@ type PollState = { onScreen: boolean; live: boolean; signedIn: boolean };
 
 /**
  * A profile card's tree. Pushes reach only a signed-in viewer (a signals token needs a user), so off a
- * live connection it polls like the line. Live, only a full tree changes without a hang: it ships, and
- * the push's re-read can hit a lagging replica. No tree (none, or shipped), no poll.
+ * live connection it polls: every 15 s signed in, 30 s signed out. This is the line's old cadence,
+ * kept when the line itself moved to 30 s for everyone. Live, only a full tree changes without a
+ * hang: it ships, and the push's re-read can hit a lagging replica. No tree (none, or shipped), no
+ * poll.
  */
 export function profileTreePollMs(status: 'line' | 'full' | undefined, poll: PollState) {
   if (!status) return false;
-  if (status === 'full') return linePollMs({ ...poll, onScreen: true, live: false });
-  return poll.live ? false : linePollMs(poll);
+  const ms = poll.signedIn ? 15_000 : 30_000;
+  if (status === 'full') return ms;
+  return poll.live || !poll.onScreen ? false : ms;
 }
 
 /** Re-reads once when a surface comes back on screen, since its polls were paused. */

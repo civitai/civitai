@@ -180,8 +180,11 @@ describe('getResourceSelectModels — the official pin stays off under the turbo
     getModelSearchIndexRecords.mockResolvedValue([]);
   });
 
-  it('never looks the official ids up when filterTurbo is set', async () => {
-    await getResourceSelectModels({ ...baseInput, filterTurbo: true }, { user: undefined });
+  it('never looks the official ids up when a sampling mode filter is set', async () => {
+    await getResourceSelectModels(
+      { ...baseInput, filterSamplingMode: 'turbo' },
+      { user: undefined }
+    );
     expect(fetchThroughCache).not.toHaveBeenCalled();
     expect(getModelSearchIndexRecords).not.toHaveBeenCalled();
   });

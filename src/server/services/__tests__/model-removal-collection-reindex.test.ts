@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
+import type * as DbHelpers from '~/server/db/db-helpers';
 
 /**
  * Coverage for the two model removal paths, which want OPPOSITE things.
@@ -53,6 +54,10 @@ vi.mock('~/server/db/db-lag-helpers', () => ({
   preventReplicationLag: vi.fn(),
   getDbWithoutLag: vi.fn(async () => mockDbRead),
   preventModelVersionLagBatch: vi.fn(),
+}));
+vi.mock('~/server/db/db-helpers', async (importOriginal) => ({
+  ...(await importOriginal<typeof DbHelpers>()),
+  getCurrentLSN: vi.fn(async () => '0/ABC'),
 }));
 vi.mock('~/server/db/pgDb', () => ({ pgDbRead: {}, pgDbWrite: {}, pgDbReadLong: {} }));
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: null, Tracker: class {} }));
@@ -144,6 +149,8 @@ vi.mock('~/utils/storage-resolver', () => ({ deregisterFileLocationsBatch: vi.fn
 import { deleteModelById, permaDeleteModelById } from '~/server/services/model.service';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installAirCodec } from '~/__tests__/mocks/air-codec';
+import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { userModelCountCache } from '~/server/redis/caches';
 const mockDbRead = dbMock.dbRead;
@@ -389,6 +396,54 @@ describe('permaDeleteModelById — permanent delete', () => {
       modelVersions: [{ id: VERSION_ID }],
     });
     mockDbWrite.post.findMany.mockResolvedValue([{ id: 7012 }]);
+  });
+
+  describe('and the orchestrator cache', () => {
+    let restoreAirStub: (() => void) | undefined;
+    afterEach(() => {
+      restoreAirStub?.();
+      vi.unstubAllGlobals();
+      resetEnv();
+      mockDbWrite.modelVersion.findMany.mockResolvedValue([]);
+    });
+
+    it('evicts the AIRs of its versions, read before the delete', async () => {
+      restoreAirStub = installAirCodec();
+      setEnv({
+        ORCHESTRATOR_ENDPOINT: 'https://orchestrator.test',
+        ORCHESTRATOR_ACCESS_TOKEN: 'tok',
+      });
+      const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => ({
+        ok: true,
+        status: 204,
+        statusText: 'No Content',
+      }));
+      vi.stubGlobal('fetch', fetchMock);
+      let modelGone = false;
+      mockDbWrite.$queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+        if (!isModelDelete(Array.from(strings).join('?'))) return [];
+        modelGone = true;
+        return [DELETED_MODEL];
+      });
+      mockDbWrite.modelVersion.findMany.mockImplementation((async () =>
+        modelGone
+          ? []
+          : [
+              {
+                id: VERSION_ID,
+                baseModel: 'SDXL 1.0',
+                model: { id: MODEL_ID, type: 'LORA' },
+                files: [],
+              },
+            ]) as never);
+
+      await permaDeleteModelById({ id: MODEL_ID, userId: OWNER_ID } as any);
+
+      const deleted = fetchMock.mock.calls
+        .filter(([, init]) => (init as RequestInit | undefined)?.method === 'DELETE')
+        .map(([url]) => decodeURIComponent(new URL(url as string).pathname.split('/').pop()!));
+      expect(deleted).toEqual([`urn:air:sdxl:lora:civitai:${MODEL_ID}@${VERSION_ID}`]);
+    });
   });
 
   it('queues an Update for every collection that contained the model or its images', async () => {

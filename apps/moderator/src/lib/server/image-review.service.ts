@@ -2,6 +2,7 @@ import { sql } from '@civitai/db/kysely';
 import { isAgentReporter, type AgentReportWhere } from './agent-reporters';
 import { dbRead } from './db';
 import { listWithheldIds, withheldRow } from './retracted-media';
+import { secondReviewIdsSql } from './second-review';
 import { getClickhouse } from './clickhouse';
 import { takePage } from './keyset-page';
 import { getFlagClearHolds, type FlagClearHoldLeg } from './csam-flag-clear';
@@ -23,6 +24,7 @@ import type { MediaType } from '$lib/media/edge-url';
 import { FLAG_KEPT_THROUGH_BLOCK, type ImageReviewType } from '$lib/image-review';
 import { DEFAULT_REPORT_REASONS } from '$lib/reports';
 import { onHeldTabText, songAppealImages } from './audio-review-count';
+import { REPORT_ENTITIES } from './report-entities';
 import {
   FEEDBACK_CAPTURE_METADATA_KEY,
   FEEDBACK_CAPTURE_OWNER_ID,
@@ -93,6 +95,7 @@ export async function getImageReviewQueue({
   userId,
   modelId,
   capturesOnly,
+  secondReview,
   cursor,
   limit,
 }: {
@@ -106,6 +109,8 @@ export async function getImageReviewQueue({
   modelId?: number | 'none';
   /** Feedback page captures only. */
   capturesOnly?: boolean;
+  /** Only the images marked for a second reviewer, or none of them; left out, both. */
+  secondReview?: 'only' | 'none';
   cursor?: number;
   limit: number;
 }): Promise<{ items: ImageReviewItem[]; nextCursor?: number }> {
@@ -194,6 +199,13 @@ export async function getImageReviewQueue({
       qb.where(modelId === 'none' ? NO_MODEL_RESOURCE : madeWithModel(modelId!))
     )
     .$if(!!capturesOnly, (qb) => qb.where('i.userId', '=', FEEDBACK_CAPTURE_OWNER_ID))
+    .$if(!!secondReview, (qb) =>
+      qb.where(
+        secondReview === 'only'
+          ? sql<boolean>`i.id IN ${secondReviewIdsSql}`
+          : sql<boolean>`i.id NOT IN ${secondReviewIdsSql}`
+      )
+    )
     .$if(setAside != null, (qb) => qb.where(sql<boolean>`not ${setAsideCounts('i', setAside!)}`))
     .$if(cursor != null, (qb) => qb.where('i.id', '<', cursor!))
     .orderBy('i.id', 'desc')
@@ -514,7 +526,8 @@ export async function getImageReviewCounts(): Promise<Record<string, number>> {
     )
     .where('needsReview', 'is not', null)
     .where('needsReview', '!=', 'appeal')
-    // Counted as their queues list them: songs and own covers are Audio review's Held tab's.
+    // Songs and own covers are left out: they are Audio review's Held tab's. The minor count includes
+    // images marked "Second reviewer only", which that queue's default view leaves out.
     .where(
       sql<boolean>`("needsReview" = ${FLAG_KEPT_THROUGH_BLOCK} OR NOT ${sql.raw(
         onHeldTabText('"Image"')
@@ -691,6 +704,26 @@ export async function getReportedImageQueue({
   return { items, nextCursor };
 }
 
+/**
+ * Whether report `reportId` is there and its image is not. Deleting an image deletes its
+ * `ImageReport` row, so what is left is a report no entity's table links.
+ */
+export async function reportLostItsImage(reportId: number): Promise<boolean> {
+  const linked = sql.join(
+    REPORT_ENTITIES.map(
+      (e) => sql`EXISTS (SELECT 1 FROM ${sql.table(e.reportTable)} x WHERE x."reportId" = r.id)`
+    ),
+    sql` OR `
+  );
+  const row = await dbRead
+    .selectFrom('Report as r')
+    .select('r.id')
+    .where('r.id', '=', reportId)
+    .where(sql<boolean>`NOT (${linked})`)
+    .executeTakeFirst();
+  return !!row;
+}
+
 export type AppealReportRow = {
   id: number;
   reason: string;
@@ -732,8 +765,11 @@ export async function getAppealImageQueue({
   limit,
   csamReview,
   songs,
+  imageId,
 }: {
   browsingLevel: number;
+  /** Only this image's appeal, whatever its rating. */
+  imageId?: number;
   cursor?: number;
   limit: number;
   csamReview: boolean;
@@ -804,7 +840,10 @@ export async function getAppealImageQueue({
       'mu.username as moderatorUsername',
       'review.createdAt as removedAt',
     ])
-    .where(sql<boolean>`(i."nsfwLevel" = 0 OR (i."nsfwLevel" & ${browsingLevel}) != 0)`)
+    .$if(imageId != null, (qb) => qb.where('i.id', '=', imageId!))
+    .$if(imageId == null, (qb) =>
+      qb.where(sql<boolean>`(i."nsfwLevel" = 0 OR (i."nsfwLevel" & ${browsingLevel}) != 0)`)
+    )
     .where('i.needsReview', '=', 'appeal')
     .$if(songs === 'exclude', (qb) => qb.where('i.id', 'not in', songAppealImages().select('i.id')))
     .$if(songs === 'only', (qb) => qb.where('i.id', 'in', songAppealImages().select('i.id')))

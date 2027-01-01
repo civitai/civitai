@@ -12,6 +12,7 @@ import { colorDomainNames, type ColorDomain } from '~/shared/constants/domain.co
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { KNIGHTS_APP_FLIPT_FLAG } from '~/shared/constants/knights.constants';
 import {
+  QUANT_STUDIO_EXCLUSIONS_FLIPT_FLAG,
   QUANT_STUDIO_FLIPT_FLAG,
   QUANT_STUDIO_SHARE_FLIPT_FLAG,
 } from '~/shared/constants/quant-studio.constants';
@@ -123,6 +124,10 @@ const featureFlags = createFeatureFlags({
   // Off: the minor-flag review button stays hidden past the free daily requests. `[]` = DARK, fails
   // CLOSED when absent or Flipt is down.
   paidMinorReviewRequests: { availability: [], fliptKey: 'paid-minor-review-requests' },
+  // A new page load or tab reuses the viewer's last Buzz balance (localStorage, keyed by user id) for
+  // up to 2 minutes instead of calling `buzz.getBuzzAccount`; signal reconnects and spends still
+  // refetch (`~/components/Buzz/buzz-balance-reuse`). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  buzzBalanceReuse: { availability: [], fliptKey: 'buzz-balance-reuse' },
   // Sends `homeBlock.getHomeBlock` (signed in) to `/api/trpc-go`, as `feedGoTransport` does for the
   // gallery feed; its own flag, so it can be turned on or killed alone. Enable only once the edge
   // routes `/api/trpc-go/homeBlock.getHomeBlock`. `[]` = DARK, fails CLOSED when absent or Flipt is down.
@@ -213,6 +218,59 @@ const featureFlags = createFeatureFlags({
   feedGoTransportDismissedAnnouncements: {
     availability: [],
     fliptKey: 'feed-go-transport-dismissed-announcements',
+  },
+  // `placement.getFreeStanding` (the sticker bar's free-placement allowance, signed in) and
+  // `user.getSearchHydration` (the search pages' current avatars) to `/api/trpc-go`, each behind its
+  // own flag. Enable one only once the edge routes its exact `/api/trpc-go/<procedure>` path to the Go
+  // feed service and it serves the procedure (FEED_GO_SERVE_FREE_STANDING /
+  // FEED_GO_SERVE_SEARCH_HYDRATION). `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportFreeStanding: {
+    availability: [],
+    fliptKey: 'feed-go-transport-free-standing',
+  },
+  feedGoTransportSearchHydration: {
+    availability: [],
+    fliptKey: 'feed-go-transport-search-hydration',
+  },
+  // `entityCollaborator.get` (a post's collaborators, signed in) and `auction.getAll` (the active
+  // auctions, signed in) to `/api/trpc-go`, each behind its own flag. Enable one only once the edge
+  // routes its exact `/api/trpc-go/<procedure>` path to the Go feed service and it serves the procedure
+  // (FEED_GO_SERVE_ENTITY_COLLABORATORS / FEED_GO_SERVE_AUCTIONS). `[]` = DARK, fails CLOSED when absent
+  // or Flipt is down.
+  feedGoTransportEntityCollaborators: {
+    availability: [],
+    fliptKey: 'feed-go-transport-entity-collaborators',
+  },
+  feedGoTransportAuctions: {
+    availability: [],
+    fliptKey: 'feed-go-transport-auctions',
+  },
+  // `announcement.getFollowedAnnouncements` (the bell's creator feed, signed in) and
+  // `image.getContestCollectionDetails` (an image's contest entries, signed in) to `/api/trpc-go`, each
+  // behind its own flag; the Go service answers only their empty case and hands the rest back. Enable
+  // one only once the edge routes its exact `/api/trpc-go/<procedure>` path to the Go feed service and it
+  // serves the procedure (FEED_GO_SERVE_FOLLOWED_ANNOUNCEMENTS / FEED_GO_SERVE_CONTEST_DETAILS). `[]` =
+  // DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportFollowedAnnouncements: {
+    availability: [],
+    fliptKey: 'feed-go-transport-followed-announcements',
+  },
+  feedGoTransportContestDetails: {
+    availability: [],
+    fliptKey: 'feed-go-transport-contest-details',
+  },
+  // Sends `model.getAssociatedResourcesCardData` (a model page's Suggested Resources, signed in) to
+  // `/api/trpc-go`, as the flags above do; its own flag. Enable only once (1) the edge routes
+  // `/api/trpc-go/model.getAssociatedResourcesCardData` to the Go feed service, (2) the edge's batch
+  // route lists the procedure too (the client batches it with the page's other Go calls; a batch the
+  // edge does not recognise goes whole to this app, siblings included), (3) a Go feed service release
+  // that serves it inside a batch is live, and (4) it serves the procedure for a session
+  // (FEED_GO_SERVE_ASSOCIATED and FEED_GO_SERVE_ASSOCIATED_SIGNED_IN; with the first alone every call it
+  // moves, and every batch containing one, is handed back to this app). `[]` = DARK, fails CLOSED when
+  // absent or Flipt is down.
+  feedGoTransportModelAssociated: {
+    availability: [],
+    fliptKey: 'feed-go-transport-model-associated',
   },
   // Sends `storyline.getForPosts` (signed in) to `/api/trpc-go`, as the flags above do; its own flag.
   // Enable only once the edge routes `/api/trpc-go/storyline.getForPosts` to the Go feed service and it
@@ -837,6 +895,8 @@ const featureFlags = createFeatureFlags({
   creatorsProgram: ['mod', 'granted'],
   // Article reading typography; see ArticleBody.module.scss.
   articleTypography: { availability: ['mod', 'granted'], fliptKey: 'article-typography' },
+  // Feed image cards show one reaction summary chip in place of the per-reaction counts.
+  imageCardReactionSummary: { availability: ['mod'], fliptKey: 'image-card-reaction-summary' },
   // The banking-change notice alert and modal on the Buzz dashboard. Dark until the Flipt flag is on.
   bankingChangeNotice: { availability: [], fliptKey: 'banking-change-notice' },
   buzzWithdrawalTransfer: ['granted'],
@@ -919,10 +979,10 @@ const featureFlags = createFeatureFlags({
   // gate rendering a gallery that already has entries, or an owner declining
   // what is already waiting on their work.
   remixGallery: { availability: ['mod'], fliptKey: 'remix-gallery' },
-  // Paid "Sponsored" slots on someone else's model page: a post in its gallery
-  // or a model in its Suggested Resources. Gates buying and serving; a host can
-  // still answer what is already waiting on them.
+  // Paid "Sponsored" posts in someone else's model gallery: buying, the review queue, accepting and serving.
   creatorPromotions: { availability: ['mod'], fliptKey: 'creator-promotions' },
+  // Paid "Sponsored" models in someone else's Suggested Resources: buying, the review queue, accepting and serving.
+  sponsoredModelSlots: { availability: ['mod'], fliptKey: 'sponsored-model-slots' },
   // The journey page, its entry points and the tier pointer in score refusals, plus tier badge grants
   // and their notifications (see creator-journey-flag.service.ts for the off-session evaluation).
   creatorJourney: { availability: ['mod'], fliptKey: 'creator-journey' },
@@ -1068,6 +1128,10 @@ const featureFlags = createFeatureFlags({
   // picker — and not the node: a blurb span already in a draft must keep parsing, or turning
   // this off would unwrap references the fan-out job still owns.
   textBlurbs: { availability: ['mod'], fliptKey: 'text-blurbs' },
+  // The article editor's extended toolbar, paste cleanup and Markdown export. The blocks it inserts stay
+  // registered and readable with the flag off, or an unflagged save would flatten them.
+  // Remove once the new editor is on for everyone.
+  articleEditorTools: { availability: ['mod'], fliptKey: 'article-editor-tools' },
   // Inserting cards only (paste and the Embed dialog). Stored cards and
   // content.getEmbedAvailability serve every reader, flag or not.
   articleCivitaiCards: ['public'],
@@ -1100,6 +1164,8 @@ const featureFlags = createFeatureFlags({
   quantStudio: { availability: ['mod'], fliptKey: QUANT_STUDIO_FLIPT_FLAG },
   // Whether the Studio offers Share.
   quantStudioShare: { availability: ['mod'], fliptKey: QUANT_STUDIO_SHARE_FLIPT_FLAG },
+  // Excludes selected base models from new quants (QUANT_EXCLUDED_BASE_MODELS). Off without Flipt.
+  quantStudioExclusions: { availability: [], fliptKey: QUANT_STUDIO_EXCLUSIONS_FLIPT_FLAG },
   newOrderReset: ['granted'],
   changelogEdit: ['granted'],
   bugsPage: ['public'],

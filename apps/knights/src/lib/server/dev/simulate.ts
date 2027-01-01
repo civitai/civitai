@@ -1,5 +1,6 @@
 import { sql, type Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
+import { offeredAnswers } from '../../block-reasons';
 import { applyPendingResolutions, castVote, type QueueDeps } from '../queue/queue.service';
 import { settleFinalItems } from '../progression/progression';
 import { isFinalItem } from '../queue/item-state';
@@ -29,7 +30,7 @@ export async function listSimulatableItems(
     .selectFrom('KnightsQueueItem as i')
     .innerJoin('KnightsQuestion as q', 'q.key', 'i.questionKey')
     .innerJoin('Image as img', 'img.id', 'i.imageId')
-    .select(['i.id', 'i.minRank', 'q.prompt', 'q.options', 'img.url as imageKey'])
+    .select(['i.id', 'i.questionKey', 'i.minRank', 'q.prompt', 'q.options', 'img.url as imageKey'])
     .select((eb) => [
       eb
         .selectFrom('KnightsVote as v')
@@ -54,7 +55,7 @@ export async function listSimulatableItems(
     id: r.id,
     imageKey: r.imageKey,
     prompt: r.prompt,
-    options: r.options as SimulatableItem['options'],
+    options: offeredAnswers(r.questionKey, r.options as SimulatableItem['options']),
     stage: r.minRank,
     votes: Number(r.votes),
     votedByMe: r.myLastVote !== null,

@@ -2,7 +2,7 @@ import { mergeAttributes } from '@tiptap/react';
 import { Heading } from '@tiptap/extension-heading';
 import slugify from 'slugify';
 
-export const CustomHeading = Heading.configure({ levels: [1, 2, 3] }).extend({
+export const CustomHeading = Heading.configure({ levels: [1, 2, 3, 4] }).extend({
   addAttributes() {
     return {
       ...(this as any).parent?.(),

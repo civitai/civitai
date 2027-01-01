@@ -1,5 +1,5 @@
 import type { GenerationAspectRatio } from '~/shared/constants/generation.constants';
-import { getLegacyEcosystemKey } from '@civitai/shared/basemodel2';
+import { getLegacyEcosystemKey } from '@civitai/shared/basemodel';
 import { REMIX_ENGINES, type RemixTier } from '~/shared/constants/remix.constants';
 
 /** Stored on remix app rows, which the previous release also reads, so `ecosystem` keeps the old key. */

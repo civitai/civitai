@@ -2,7 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import path from 'path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UnseenNotifications, UnseenNotificationsInput } from '@civitai/notifications';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
@@ -15,8 +15,25 @@ import type * as SilenceAges from '~/server/notifications/silence-check-ages';
 import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as ClickhouseClient from '~/server/clickhouse/client';
+import type * as HotReads5 from '@civitai/db-queries/hot-reads-5';
+import { setEnv } from '~/__tests__/mocks/env.mock';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+// Read when `server-domain` loads. Production's shape: civitai.red is the blue and the red host.
+vi.hoisted(() => {
+  process.env.SERVER_DOMAIN_GREEN = 'civitai.com';
+  process.env.SERVER_DOMAIN_BLUE = 'civitai.red';
+  process.env.SERVER_DOMAIN_RED = 'civitai.red';
+});
+
+// Replaced before anything is imported: the announcement list's memo keeps the `Date.now` it loads with.
+const dateNow = vi.hoisted(() => {
+  const real = Date.now;
+  const control = { at: null as number | null };
+  Date.now = () => control.at ?? real();
+  return control;
+});
 
 const h = vi.hoisted(() => ({
   pg: null as unknown as PGlite,
@@ -64,6 +81,17 @@ vi.mock('~/server/clickhouse/client', async (importOriginal) => ({
   ...(await importOriginal<typeof ClickhouseClient>()),
   clickhouse: { insert: h.insert },
 }));
+// The real query, on this file's database.
+vi.mock('@civitai/db-queries/hot-reads-5', async (importOriginal) => {
+  const actual = await importOriginal<typeof HotReads5>();
+  return {
+    ...actual,
+    listDismissedAnnouncementIds: (
+      _: unknown,
+      input: Parameters<typeof actual.listDismissedAnnouncementIds>[1]
+    ) => actual.listDismissedAnnouncementIds(db, input),
+  };
+});
 vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof EndpointHelpers>()),
   PublicEndpoint: (handler: unknown) => handler,
@@ -71,6 +99,7 @@ vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
 
 const { DIGEST_CURSOR_KEY, DIGEST_EXCLUDED_TYPES, DIGEST_ITEM_LIMIT, runMissedNotificationDigest } =
   await import('~/server/services/notification-digest.service');
+const { getCurrentAnnouncements } = await import('~/server/services/announcement.service');
 const { getEmailUnsubscribeUrl, optOutOfNotificationEmail } = await import(
   '~/server/services/notification-email.service'
 );
@@ -153,6 +182,11 @@ beforeAll(async () => {
       "createdAt" timestamp(3) NOT NULL DEFAULT '2026-12-05 09:30:00');
     CREATE TABLE "UserNotificationSettings" ("id" serial PRIMARY KEY, "userId" integer NOT NULL,
       "type" text NOT NULL, "disabledAt" timestamp(3) NOT NULL DEFAULT now());
+    CREATE TYPE "DomainColor" AS ENUM ('red', 'green', 'blue', 'all');
+    CREATE TABLE "Announcement" ("id" integer PRIMARY KEY, "domain" "DomainColor"[] NOT NULL,
+      "disabled" boolean NOT NULL DEFAULT false, "userId" integer, "profileOnly" boolean DEFAULT false,
+      "startsAt" timestamp(3), "endsAt" timestamp(3));
+    CREATE TABLE "AnnouncementDismissal" ("announcementId" integer, "userId" integer);
   `);
   await h.pg.exec(migration('20261203120000_user_email_notification_opt_out'));
   const raw = pgliteRaw(h.pg);
@@ -164,13 +198,15 @@ afterAll(async () => {
   await h.pg.close();
 });
 
-async function seed({ withDigestTable = true } = {}) {
+async function seed({ withDigestTable = true, withAnnouncementIds = true } = {}) {
   await h.pg.exec(`
     DROP TABLE IF EXISTS "UserNotificationDigest";
     TRUNCATE "UserEmailNotificationOptOut", "UserNotificationSettings";
     DELETE FROM "User";
   `);
   if (withDigestTable) await h.pg.exec(migration('20271117150000_user_notification_digest'));
+  if (withDigestTable && withAnnouncementIds)
+    await h.pg.exec(migration('20280202120000_digest_announcement_ids'));
   for (const [id, email, verified, deleted, moderator] of USERS)
     await h.pg.query(
       `INSERT INTO "User" (id, email, "emailVerified", "deletedAt", "isModerator") VALUES ($1, $2, $3, $4, $5)`,
@@ -910,6 +946,47 @@ describe('on for whom: older accounts opt in, newer accounts opt out', () => {
     expect(result.skipped['opted-out']).toBe(2);
   });
 
+  it('with every older account reached, everyone who opted out is still off', async () => {
+    h.isFlipt.mockResolvedValue(true);
+    await h.pg.query(`UPDATE "User" SET "createdAt" = $1`, [BEFORE]);
+    const result = await run();
+    expect(mailedTo()).toEqual(['nine@example.com', 'one@example.com']);
+    expect(result.skipped['opted-out']).toBe(1);
+    expect(h.isFlipt.mock.calls.map(([, id]) => id)).not.toContain('3');
+  });
+
+  describe('once the older-accounts rollout reaches the account', () => {
+    beforeEach(async () => {
+      await createdAt(BEFORE);
+      h.isFlipt.mockImplementation(
+        async (flag: string, entityId: string) =>
+          flag === 'missed-notification-digest-older-accounts' && entityId === '1'
+      );
+    });
+
+    it('it is on without a row: emailed, and the switch shows on', async () => {
+      expect(await emailsOne()).toBe(true);
+      expect(await switchOn()).toBe(true);
+    });
+
+    it('an opt-out from before or after stays off, and the one-click unsubscribe still works', async () => {
+      await addRow(OPT_OUT);
+      expect(await emailsOne()).toBe(false);
+      expect(await switchOn()).toBe(false);
+      await h.pg.exec(`DELETE FROM "UserEmailNotificationOptOut" WHERE "userId" = 1`);
+      await unsubscribeOne();
+      expect(await rowsOf1()).toEqual([OPT_OUT]);
+      expect(await emailsOne()).toBe(false);
+    });
+
+    it('its first pass sends nothing', async () => {
+      await h.pg.exec(`DELETE FROM "UserNotificationDigest" WHERE "userId" = 1`);
+      await run();
+      expect(mailedTo()).toEqual(['nine@example.com']);
+      expect(await lastSentAt(1)).toBe('2026-11-16 12:00:00');
+    });
+  });
+
   it('an older account with an opt-in row is on', async () => {
     await createdAt(BEFORE);
     await addRow(OPT_IN);
@@ -1305,5 +1382,224 @@ describe('the digest click endpoint', () => {
     h.insert.mockRejectedValueOnce(new Error('table missing'));
     const result = await call(queryOf(getDigestClickUrl(click)));
     expect(result).toMatchObject({ status: 302, location: '/images/7?tab=comments#c9' });
+  });
+});
+
+describe('homepage announcements in the digest', () => {
+  type Row = {
+    id: number;
+    title: string;
+    domain: string[];
+    startsAt: Date;
+    createdAt: Date;
+    endsAt: Date | null;
+    metadata: Record<string, unknown>;
+    targets: number[];
+  };
+  let rows: Row[] = [];
+  let minute = 0;
+
+  async function announce(id: number, over: Partial<Row> = {}) {
+    const startsAt = over.startsAt ?? daysAgo(1);
+    const row: Row = {
+      id,
+      title: `Announcement ${id}`,
+      domain: ['all'],
+      createdAt: startsAt,
+      endsAt: null,
+      metadata: { actions: [{ type: 'button', link: `/events/${id}`, linkText: 'Go' }] },
+      targets: [],
+      ...over,
+      startsAt,
+    };
+    rows.push(row);
+    await h.pg.query(
+      `INSERT INTO "Announcement" (id, domain, "startsAt", "endsAt") VALUES ($1, $2::"DomainColor"[], $3, $4)`,
+      [id, `{${row.domain.join(',')}}`, row.startsAt.toISOString(), row.endsAt?.toISOString()]
+    );
+  }
+  const close = (id: number, userId: number) =>
+    h.pg.query(`INSERT INTO "AnnouncementDismissal" VALUES ($1, $2)`, [id, userId]);
+
+  /** The announcement ids in the digest sent to `to`, in the order they appear; null when none was sent. */
+  function announcedTo(to: string) {
+    const mail = vi.mocked(sendEmail).mock.calls.find(([m]) => m.to === to)?.[0];
+    if (!mail) return null;
+    return [...String(mail.html).matchAll(/>Announcement (\d+)</g)].map((m) => Number(m[1]));
+  }
+  const nextPass = async (days = 7) => {
+    clock = new Date(clock.getTime() + days * DAY);
+    vi.mocked(sendEmail).mockReset();
+    tick();
+  };
+  // The site keeps the announcement list in memory for 30 seconds.
+  const tick = () => {
+    dateNow.at = clock.getTime() + ++minute * 60_000;
+  };
+
+  /** Refills the site's in-memory list with an entry that has already expired, so no test sees another's. */
+  async function expireSiteList() {
+    dateNow.at = 8.64e15;
+    dbMock.dbWrite.announcement.findMany.mockImplementation((async () => {
+      dateNow.at = 0;
+      return [];
+    }) as never);
+    await getCurrentAnnouncements({ domain: 'green' });
+    expect(dateNow.at).toBe(0);
+  }
+
+  beforeEach(async () => {
+    await expireSiteList();
+    tick();
+    setEnv({ NEXTAUTH_URL: 'https://civitai.com' });
+    rows = [];
+    await h.pg.exec(`TRUNCATE "Announcement", "AnnouncementDismissal"`);
+    dbMock.dbWrite.announcement.findMany.mockImplementation((async ({
+      where,
+    }: {
+      where: { domain: { hasSome: string[] } };
+    }) =>
+      rows
+        .filter((r) => r.domain.some((d) => where.domain.hasSome.includes(d)))
+        .map(({ targets, ...r }) => ({
+          ...r,
+          targetUsers: targets.slice(0, 1).map((userId) => ({ userId })),
+        }))) as never);
+    dbMock.dbRead.announcementUser.findMany.mockImplementation((async ({
+      where,
+    }: {
+      where: { userId: number; announcementId: { in: number[] } };
+    }) =>
+      rows
+        .filter((r) => where.announcementId.in.includes(r.id) && r.targets.includes(where.userId))
+        .map((r) => ({ announcementId: r.id }))) as never);
+  });
+  afterEach(() => {
+    dateNow.at = null;
+  });
+
+  it('lists a new one last, linked, without counting it', async () => {
+    await announce(1);
+    await run();
+    const mail = vi.mocked(sendEmail).mock.calls.find(([m]) => m.to === 'one@example.com')![0];
+    const html = String(mail.html);
+    expect(announcedTo('one@example.com')).toEqual([1]);
+    expect(html.indexOf('Announcement 1')).toBeGreaterThan(html.indexOf('Reply #9'));
+    expect(html.indexOf('and 4 more')).toBeGreaterThan(html.indexOf('Announcement 1'));
+    expect(mail.subject).toBe("You have 14 notifications you haven't seen");
+    const link = decodeHtml(html.match(/href="([^"]*n=site-announcement[^"]*)"/)![1]!);
+    expect(verifyDigestClick(Object.fromEntries(new URL(link).searchParams))).toMatchObject({
+      userId: 1,
+      position: 11,
+      to: '/events/1',
+    });
+  });
+
+  it('leaves out one the member closed, and only for that member', async () => {
+    await announce(1);
+    await announce(2);
+    await close(1, 1);
+    await run();
+    expect(announcedTo('one@example.com')).toEqual([2]);
+    expect(announcedTo('nine@example.com')).toEqual([1, 2]);
+  });
+
+  it('follows the site: audience, targeted members, domain, dates and placement', async () => {
+    await announce(1);
+    await announce(2, { metadata: { targetAudience: 'unauthenticated' } });
+    await announce(3, { metadata: { targetAudience: 'authenticated' } });
+    await announce(4, { targets: [9] });
+    await announce(5, { domain: ['red'] });
+    await announce(6, { domain: ['blue'] });
+    await announce(7, { domain: ['green'] });
+    await announce(8, { endsAt: daysAgo(0.5) });
+    await announce(9, { startsAt: daysAgo(-1) });
+    await announce(10, { metadata: { type: 'generator' } });
+    await run();
+    expect(announcedTo('one@example.com')).toEqual([1, 3, 7]);
+    expect(announcedTo('nine@example.com')).toEqual([1, 3, 4, 7]);
+  });
+
+  it('with "Site announcements" switched off the digest still goes out, without them', async () => {
+    await announce(1);
+    await h.pg.exec(
+      `INSERT INTO "UserNotificationSettings" ("userId", type) VALUES (1, 'site-announcement')`
+    );
+    await run();
+    expect(announcedTo('one@example.com')).toEqual([]);
+    expect(announcedTo('nine@example.com')).toEqual([1]);
+  });
+
+  it('sends no email for an announcement alone', async () => {
+    await announce(1);
+    await run();
+    // User 1 shows the announcement was there to list; user 2 has nothing else unseen.
+    expect(announcedTo('one@example.com')).toEqual([1]);
+    expect(announcedTo('two@example.com')).toBeNull();
+  });
+
+  it('lists only those that went live since the last digest', async () => {
+    await announce(1, { startsAt: daysAgo(9) });
+    await announce(2, { startsAt: daysAgo(7.5) });
+    await announce(3, { startsAt: daysAgo(9), createdAt: daysAgo(2) });
+    await run();
+    expect(announcedTo('one@example.com')).toEqual([2, 3]);
+  });
+
+  it('a run repeated from a lost cursor sends nothing again, and the next pass does not repeat it', async () => {
+    await announce(1);
+    await run();
+    expect(announcedTo('one@example.com')).toEqual([1]);
+    vi.mocked(sendEmail).mockReset();
+    h.kv.clear();
+    await run();
+    expect(mailedTo()).toEqual([]);
+    await nextPass();
+    await run();
+    expect(announcedTo('one@example.com')).toEqual([]);
+  });
+
+  it('one already sent stays out after a moderator moves its start date', async () => {
+    await announce(1);
+    await run();
+    await nextPass();
+    rows[0]!.startsAt = new Date(clock.getTime() - DAY);
+    await announce(2, { startsAt: new Date(clock.getTime() - DAY) });
+    await run();
+    expect(announcedTo('one@example.com')).toEqual([2]);
+  });
+
+  it('one that goes live while the page is being sent waits for the next digest', async () => {
+    await announce(1, { startsAt: new Date(NOW.getTime() + 1000) });
+    await run();
+    expect(announcedTo('one@example.com')).toEqual([]);
+    await nextPass();
+    await run();
+    expect(announcedTo('one@example.com')).toEqual([1]);
+  });
+
+  it('a failed send gives the announcement back for the next try', async () => {
+    await announce(1);
+    vi.mocked(sendEmail).mockRejectedValue(new Error('refused'));
+    expect((await run()).failed).toBe(2);
+    await nextPass();
+    await run();
+    expect(announcedTo('one@example.com')).toEqual([1]);
+  });
+
+  it('when the announcements cannot be read the digest still goes out, without them', async () => {
+    await announce(1);
+    dbMock.dbWrite.announcement.findMany.mockRejectedValue(new Error('unavailable'));
+    expect((await run()).cycleDone).toBe(true);
+    expect(mailedTo()).toEqual(['nine@example.com', 'one@example.com']);
+    expect(announcedTo('one@example.com')).toEqual([]);
+  });
+
+  it('before the migration the digest still goes out, without announcements', async () => {
+    await seed({ withAnnouncementIds: false });
+    await announce(1);
+    await run();
+    expect(mailedTo()).toEqual(['nine@example.com', 'one@example.com']);
+    expect(announcedTo('one@example.com')).toEqual([]);
   });
 });

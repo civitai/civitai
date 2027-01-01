@@ -1,4 +1,4 @@
-import { resolveBaseModel } from '@civitai/shared/basemodel2';
+import { resolveBaseModel } from '@civitai/shared/basemodel';
 import {
   getBaseModelLicenseTerms,
   type GenerationLicenseTerms,

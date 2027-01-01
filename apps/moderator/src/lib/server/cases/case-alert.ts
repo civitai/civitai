@@ -28,3 +28,9 @@ export const caseLabel = (c: { minor: boolean; publicRef: string; processKey: st
 /** A new filing's alert, first attempt or retry: Legal is copied. */
 export const filingAlert = (subject: string, text: string) =>
   caseAlert(subject, text, 'caseIntakeAlert', { cc: env.CASE_MINOR_ALERT_CC });
+
+/** What a party sent to a case: Legal is copied for the forms the caller names. */
+export const infoAlert = (subject: string, text: string, { copyLegal }: { copyLegal: boolean }) =>
+  caseAlert(subject, text, 'caseInfoAlert', {
+    cc: copyLegal ? env.CASE_MINOR_ALERT_CC : undefined,
+  });

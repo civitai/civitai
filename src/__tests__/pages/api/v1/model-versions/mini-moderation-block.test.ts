@@ -15,7 +15,6 @@ const gate = (availableTo: GateRule['availableTo']): GateRule => ({
   presentation: 'hidden',
   message: null,
   baseModels: [],
-  ecosystems: [],
   workflows: [],
   modelVersionIds: [555],
 });
@@ -449,7 +448,11 @@ describe('mini/[id] moderation caller counter', () => {
     [
       'the orchestrator service token',
       `Bearer ${SERVICE_TOKEN}`,
-      { resolved_as: 'orchestrator', principal: 'orchestrator-token', moderation_included: 'false' },
+      {
+        resolved_as: 'orchestrator',
+        principal: 'orchestrator-token',
+        moderation_included: 'false',
+      },
     ],
     [
       "the owner's key",

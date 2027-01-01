@@ -1,5 +1,5 @@
 import { MultiSelect } from '@mantine/core';
-import { getBaseModelSelectData } from '@civitai/shared/basemodel2';
+import { getBaseModelSelectData } from '@civitai/shared/basemodel';
 import { renderBaseModelOption } from '~/components/SfwOnlyBadge/SfwOnlyBadge';
 import { isMobileDevice } from '~/hooks/useIsMobile';
 import { useMemo } from 'react';

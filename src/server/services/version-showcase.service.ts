@@ -402,7 +402,8 @@ export async function withCuratedShowcases<E extends { images: ImagesForModelVer
         showcases[id]
           ? communityFor(showcases[id], site).flatMap((image) => {
               const nsfwLevel = live.get(image.id);
-              if (nsfwLevel === undefined) return [];
+              // The owner's list these join holds no song either.
+              if (nsfwLevel === undefined || image.type === 'audio') return [];
               if (site === 'com' && !isComSafeLevel(nsfwLevel)) return [];
               // Served in the creator's image shape: the showcase's own fields stay internal.
               const { site: _site, authorUsername: _authorUsername, ...row } = image;

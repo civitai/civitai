@@ -16,7 +16,7 @@ import { FeedWrapper } from '~/components/Feed/FeedWrapper';
 import type { ImagesQueryParamSchema } from '~/components/Image/image.utils';
 import { useImageFilters, useQueryImages } from '~/components/Image/image.utils';
 import { ImagesCardMemoized } from '~/components/Image/Infinite/ImagesCard';
-import { adjustImagesCardHeight } from '~/components/Image/Infinite/images-card-footer';
+import { useAdjustImagesCardHeight } from '~/components/Image/Infinite/use-images-card-footer';
 import type { ImagesContextState } from '~/components/Image/Providers/ImagesProvider';
 import { ImagesProvider } from '~/components/Image/Providers/ImagesProvider';
 import { InViewLoader } from '~/components/InView/InViewLoader';
@@ -197,6 +197,7 @@ function ImagesFeed({
   const features = useFeatureFlags();
   const showGalleryCreators = useShowGalleryCreators();
   const showCreator = creatorAttribution && showGalleryCreators && !MasonryItem && !listItem;
+  const adjustCardHeight = useAdjustImagesCardHeight();
   const isSongCard = (data: ImageGetInfinite[number]) =>
     !MasonryItem && data.type === MediaType.audio;
   const imageFilters = useImageFilters(filterType);
@@ -488,9 +489,7 @@ function ImagesFeed({
         return { width, height };
       }}
       adjustHeight={(args, data) =>
-        isSongCard(data)
-          ? songCardHeight(args, feedWidth)
-          : adjustImagesCardHeight(args, !!MasonryItem)
+        isSongCard(data) ? songCardHeight(args, feedWidth) : adjustCardHeight(args, !!MasonryItem)
       }
       maxItemHeight={600}
       render={MasonryItem ?? ImagesCardMemoized}

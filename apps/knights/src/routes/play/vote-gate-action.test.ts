@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { limitsFromConfig } from '$lib/server/vote-limits/config';
 import { fakeRedis } from '$lib/server/vote-limits/fake-redis';
+import type { Pause } from '$lib/server/queue/vote-rate';
 
 const NOW = new Date('2026-12-15T12:00:00Z');
 const redis = vi.hoisted(() => ({ current: null as unknown }));
@@ -42,14 +43,16 @@ vi.mock('$lib/server/yesno/runtime', () => ({ yesNoConfig: () => ({ share: 0, st
 vi.mock('$lib/server/vote-limits/runtime', async () => {
   const { createVoteGate } = await import('$lib/server/vote-limits/gate');
   const { limitsFromConfig } = await import('$lib/server/vote-limits/config');
+  const { votePause } = await import('$lib/server/vote-limits/lockout');
+  const voteGate = createVoteGate({
+    client: () => redis.current as never,
+    limits: async () => limitsFromConfig(live.config),
+    timeoutMs: 2000,
+  });
   return {
-    pauseFor: vi.fn(),
-    trippedPauseFor: async (_db: unknown, _userId: number, _now: Date, tripped: unknown) => tripped,
-    voteGate: createVoteGate({
-      client: () => redis.current as never,
-      limits: async () => limitsFromConfig(live.config),
-      timeoutMs: 2000,
-    }),
+    pauseFor: (userId: number, now: Date, refused?: Pause) =>
+      votePause(userId, now, voteGate, refused),
+    voteGate,
   };
 });
 
@@ -124,6 +127,17 @@ describe('vote action Redis limits', () => {
     };
     expect(await submit()).toMatchObject(tripped);
     expect(await submit()).toMatchObject(tripped);
+  });
+
+  it('starts the pause when only the ledger refuses, so the next vote stops at the gate', async () => {
+    castVote.mockImplementation(async (_db, _input, deps: { now: () => Date }) => ({
+      status: 'limited',
+      until: new Date(deps.now().getTime() + 600_000),
+      windowSeconds: 60,
+    }));
+    expect(await submit()).toMatchObject({ status: 429, data: { lockoutSeconds: 600 } });
+    expect(await submit()).toMatchObject({ status: 429, data: { lockoutSeconds: 600 } });
+    expect(castVote).toHaveBeenCalledOnce();
   });
 
   it('counts only real vote attempts: a malformed form never uses up the limits', async () => {

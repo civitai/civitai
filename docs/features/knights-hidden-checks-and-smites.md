@@ -94,7 +94,7 @@ promoted) or `inquisitor` (two agreeing moderators).
   within the current career, as every apprenticeship item is. The draw reads
   the `hiddenCheck` and `skillCheck` pools together.
 - An exact match is correct. A rating one level from the known answer, on either side (`isCloseAnswer`, `levelDistance` = 1;
-  Blocked is not a level, so Blocked against the top level is a miss) is **close**: graded `inconclusive` for the player (no
+  Blocked is not a level, so a past Blocked answer against the top level is a miss) is **close**: graded `inconclusive` for the player (no
   payout, no warning, no smite, not in accuracy, not an earlier failure for the warning rule) and marked `consequence = 'close'`,
   so the notice ("≈ A near judgment") and `/judgments` say it was close and name the known answer. Two or more levels off is failed as
   before, except two or more levels **above** an agreement check's answer (`isSevereOverRating`): **high**, graded

@@ -104,7 +104,6 @@ describe('vote gate windows', () => {
     expect(tripped).toEqual({
       status: 'limited',
       until: new Date(10 * MINUTE),
-      tripped: true,
       windowSeconds: 60,
     });
 
@@ -147,7 +146,6 @@ describe('vote gate windows', () => {
     const hour = setup(limitsOf(1000, 2, 3000));
     for (let i = 0; i < 2; i++) await hour.gate.guard(7, hour.at(), async () => 'ok');
     expect(await hour.gate.guard(7, hour.at(), async () => 'ok')).toMatchObject({
-      tripped: true,
       windowSeconds: 3600,
     });
     hour.clock.now += 30 * MINUTE;
@@ -194,7 +192,7 @@ describe('vote gate counts recorded votes only', () => {
       );
     }
     for (let i = 0; i < 3; i++) expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
-    expect(await gate.guard(7, at(), async () => 'ok')).toMatchObject({ tripped: true });
+    expect(await gate.guard(7, at(), async () => 'ok')).toMatchObject({ status: 'limited' });
   });
 
   it('leaves a window counter that expired before an unrecorded vote released alone', async () => {
@@ -241,7 +239,6 @@ describe('vote gate day window follows the UTC day', () => {
     expect(await gate.guard(7, at(), async () => 'ok')).toEqual({
       status: 'limited',
       until: nextMidnight,
-      tripped: true,
       windowSeconds: 86400,
     });
     clock.now = 24 * HOUR - 1;
@@ -257,7 +254,7 @@ describe('vote gate day window follows the UTC day', () => {
 
     clock.now = 24 * HOUR + 30_000;
     for (let i = 0; i < 2; i++) expect(await gate.guard(7, at(), async () => 'ok')).toBe('ok');
-    expect(await gate.guard(7, at(), async () => 'ok')).toMatchObject({ tripped: true });
+    expect(await gate.guard(7, at(), async () => 'ok')).toMatchObject({ status: 'limited' });
   });
 
   it("does not refuse a vote at 00:00:30 on yesterday's trip or a day counter left from before", async () => {

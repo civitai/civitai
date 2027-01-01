@@ -47,7 +47,7 @@ export async function submitTrainingBatch(
       ? (count, airs) =>
           logSubmitMatureCount(userId, count, { datasetRef: datasetLogRef(airs), rating })
       : undefined,
-    callbacks: workflowSignalCallbacks(userId),
+    callbacks: await workflowSignalCallbacks(userId),
     traceMode: TRACE_MODE,
     onRunError: (err, runIndex) =>
       void logToAxiom({
@@ -79,7 +79,7 @@ export async function continueTraining(
     kohyaAllowed,
     datasetRating,
     checkText: requestTextCheck(cookie, userId),
-    callbacks: workflowSignalCallbacks(userId),
+    callbacks: await workflowSignalCallbacks(userId),
     traceMode: TRACE_MODE,
   });
 }

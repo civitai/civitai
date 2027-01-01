@@ -1,0 +1,90 @@
+{
+  "name": "three-hits",
+  "procedure": "user.getSearchHydration",
+  "input": {
+    "ids": [
+      30,
+      7,
+      12,
+      7
+    ]
+  },
+  "redis": {
+    "packed:caches:profile-pictures:v5:7": {
+      "value": {
+        "id": 9007,
+        "name": "avatar-7.png",
+        "url": "avatar-7-uuid",
+        "nsfwLevel": 1,
+        "hash": "U5Gb~*00-;~q",
+        "userId": 7,
+        "ingestion": "Scanned",
+        "type": "image",
+        "width": 512,
+        "height": 512,
+        "metadata": {
+          "hash": "U5Gb~*00-;~q",
+          "size": 40211,
+          "width": 512,
+          "height": 512
+        },
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAMomlkzSMvpG5hbWWsYXZhdGFyLTcucG5no3VybK1hdmF0YXItNy11dWlkqW5zZndMZXZlbAGkaGFzaKxVNUdifiowMC07fnGmdXNlcklkB6lpbmdlc3Rpb26nU2Nhbm5lZKR0eXBlpWltYWdlpXdpZHRozQIApmhlaWdodM0CAKhtZXRhZGF0Yd4ABKRoYXNorFU1R2J+KjAwLTt+caRzaXplzZ0TpXdpZHRozQIApmhlaWdodM0CAKhjYWNoZWRBdNb/ayvT4A=="
+    },
+    "packed:caches:profile-pictures:v5:12": {
+      "value": {
+        "id": 9012,
+        "name": "avatar-12.png",
+        "url": "avatar-12-uuid",
+        "nsfwLevel": 1,
+        "hash": "U5Gb~*00-;~q",
+        "userId": 12,
+        "ingestion": "Scanned",
+        "type": "image",
+        "width": 512,
+        "height": 512,
+        "metadata": {
+          "hash": "U5Gb~*00-;~q",
+          "size": 40211,
+          "width": 512,
+          "height": 512
+        },
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAMomlkzSM0pG5hbWWtYXZhdGFyLTEyLnBuZ6N1cmyuYXZhdGFyLTEyLXV1aWSpbnNmd0xldmVsAaRoYXNorFU1R2J+KjAwLTt+caZ1c2VySWQMqWluZ2VzdGlvbqdTY2FubmVkpHR5cGWlaW1hZ2Wld2lkdGjNAgCmaGVpZ2h0zQIAqG1ldGFkYXRh3gAEpGhhc2isVTVHYn4qMDAtO35xpHNpemXNnROld2lkdGjNAgCmaGVpZ2h0zQIAqGNhY2hlZEF01v9rK9Pg"
+    },
+    "packed:caches:profile-pictures:v5:30": {
+      "value": {
+        "id": 9030,
+        "name": "avatar-30.png",
+        "url": "avatar-30-uuid",
+        "nsfwLevel": 1,
+        "hash": "U5Gb~*00-;~q",
+        "userId": 30,
+        "ingestion": "Scanned",
+        "type": "image",
+        "width": 512,
+        "height": 512,
+        "metadata": {
+          "hash": "U5Gb~*00-;~q",
+          "size": 40211,
+          "width": 512,
+          "height": 512
+        },
+        "cachedAt": {
+          "$date": "2026-12-23T14:00:00.000Z"
+        }
+      },
+      "packed": "3gAMomlkzSNGpG5hbWWtYXZhdGFyLTMwLnBuZ6N1cmyuYXZhdGFyLTMwLXV1aWSpbnNmd0xldmVsAaRoYXNorFU1R2J+KjAwLTt+caZ1c2VySWQeqWluZ2VzdGlvbqdTY2FubmVkpHR5cGWlaW1hZ2Wld2lkdGjNAgCmaGVpZ2h0zQIAqG1ldGFkYXRh3gAEpGhhc2isVTVHYn4qMDAtO35xpHNpemXNnROld2lkdGjNAgCmaGVpZ2h0zQIAqGNhY2hlZEF01v9rK9Pg"
+    }
+  },
+  "expect": {
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"profilePictures\":{\"7\":{\"id\":9007,\"name\":\"avatar-7.png\",\"url\":\"avatar-7-uuid\",\"nsfwLevel\":1,\"hash\":\"U5Gb~*00-;~q\",\"userId\":7,\"ingestion\":\"Scanned\",\"type\":\"image\",\"width\":512,\"height\":512,\"metadata\":{\"hash\":\"U5Gb~*00-;~q\",\"size\":40211,\"width\":512,\"height\":512}},\"12\":{\"id\":9012,\"name\":\"avatar-12.png\",\"url\":\"avatar-12-uuid\",\"nsfwLevel\":1,\"hash\":\"U5Gb~*00-;~q\",\"userId\":12,\"ingestion\":\"Scanned\",\"type\":\"image\",\"width\":512,\"height\":512,\"metadata\":{\"hash\":\"U5Gb~*00-;~q\",\"size\":40211,\"width\":512,\"height\":512}},\"30\":{\"id\":9030,\"name\":\"avatar-30.png\",\"url\":\"avatar-30-uuid\",\"nsfwLevel\":1,\"hash\":\"U5Gb~*00-;~q\",\"userId\":30,\"ingestion\":\"Scanned\",\"type\":\"image\",\"width\":512,\"height\":512,\"metadata\":{\"hash\":\"U5Gb~*00-;~q\",\"size\":40211,\"width\":512,\"height\":512}}}}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"profilePictures\\\":1},{\\\"7\\\":2,\\\"12\\\":14,\\\"30\\\":20},{\\\"id\\\":3,\\\"name\\\":4,\\\"url\\\":5,\\\"nsfwLevel\\\":6,\\\"hash\\\":7,\\\"userId\\\":8,\\\"ingestion\\\":9,\\\"type\\\":10,\\\"width\\\":11,\\\"height\\\":11,\\\"metadata\\\":12},9007,\\\"avatar-7.png\\\",\\\"avatar-7-uuid\\\",1,\\\"U5Gb~*00-;~q\\\",7,\\\"Scanned\\\",\\\"image\\\",512,{\\\"hash\\\":7,\\\"size\\\":13,\\\"width\\\":11,\\\"height\\\":11},40211,{\\\"id\\\":15,\\\"name\\\":16,\\\"url\\\":17,\\\"nsfwLevel\\\":6,\\\"hash\\\":7,\\\"userId\\\":18,\\\"ingestion\\\":9,\\\"type\\\":10,\\\"width\\\":11,\\\"height\\\":11,\\\"metadata\\\":19},9012,\\\"avatar-12.png\\\",\\\"avatar-12-uuid\\\",12,{\\\"hash\\\":7,\\\"size\\\":13,\\\"width\\\":11,\\\"height\\\":11},{\\\"id\\\":21,\\\"name\\\":22,\\\"url\\\":23,\\\"nsfwLevel\\\":6,\\\"hash\\\":7,\\\"userId\\\":24,\\\"ingestion\\\":9,\\\"type\\\":10,\\\"width\\\":11,\\\"height\\\":11,\\\"metadata\\\":25},9030,\\\"avatar-30.png\\\",\\\"avatar-30-uuid\\\",30,{\\\"hash\\\":7,\\\"size\\\":13,\\\"width\\\":11,\\\"height\\\":11}]\"}}"
+  }
+}

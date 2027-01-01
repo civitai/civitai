@@ -188,6 +188,21 @@ describe('archive-csam-reports batch isolation', () => {
     );
   });
 
+  it.each([
+    [true, true],
+    [false, false],
+    [null, false],
+  ])(
+    'lets the check send a report back only while the in-app archive is known to be on: %s',
+    async (flag, rebuild) => {
+      sw.flag = flag;
+
+      await archiveJob!.run({}).result;
+
+      expect(evidence.checkCsamArchiveEvidence).toHaveBeenCalledWith({ rebuild });
+    }
+  );
+
   it('finishes the job when the evidence check fails', async () => {
     evidence.checkCsamArchiveEvidence.mockRejectedValueOnce(new Error('synthetic check failure'));
 

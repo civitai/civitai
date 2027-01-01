@@ -299,7 +299,7 @@ Notes for whoever runs it:
 
 ## `covered` is not `canGenerate`
 
-The database view and the base model catalogue (`@civitai/shared/basemodel2`) answer different
+The database view and the base model catalogue (`@civitai/shared/basemodel`) answer different
 questions, and both are needed. Only the database knows licence, scan state, status and POI. Only
 the catalogue knows which **model types** a base model generates with — the view's type branch is one flat list
 (`LORA, TextualInversion, VAE, LoCon, DoRA`) applied to every base model.

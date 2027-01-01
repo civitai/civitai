@@ -17,7 +17,8 @@ Core auction configuration that defines auction types and settings:
 AuctionBase {
   id           Int           -- Primary key
   type         AuctionType   -- Type of content being auctioned (Model, Image, etc.)
-  ecosystem    String?       -- Model ecosystem (e.g., "Pony", "SDXL", "Misc")
+  kind         AuctionBaseKind -- addons | misc | checkpoints: what the auction takes
+  addonKey     String?       -- add-on auctions only: a surface key ("Pony", "SDXL") or a base model key
   name         String        -- Display name
   slug         String        -- URL-friendly identifier
   quantity     Int           -- Number of winner slots available
@@ -87,7 +88,7 @@ BidRecurring {
 - `getAllAuctions()`: Returns all active auctions with minimum bid requirements
   - Fetches current auctions (where now is between startAt and endAt)
   - Calculates winning positions and minimum bid needed
-  - Sorts by ecosystem with "Misc" auctions last
+  - Lists featured checkpoints first, then the add-on auctions by `addonKey`, then Misc
 
 - `getAuctionBySlug()`: Retrieves detailed auction data by slug
   - Includes all bids and current rankings
@@ -221,11 +222,11 @@ Features:
 - Total amount determines ranking
 - Bid count used as tiebreaker
 
-### Ecosystem Filtering
-Auctions can be limited to specific model ecosystems:
-- **Null**: Checkpoint models only
-- **"Misc"**: Various model types (LoRA, Embedding, etc.)
-- **Specific** (e.g., "SDXL", "Pony"): Models compatible with that base
+### Auction kinds
+`AuctionBase.kind` says what an auction takes:
+- **`checkpoints`**: checkpoint models whose base model can be auctioned (Featured Checkpoints)
+- **`misc`**: the misc model types (ControlNet, Upscaler, Poses, …), any base model
+- **`addons`**: add-ons fitting the base models behind `addonKey` (a surface key such as "SDXL", or one base model's key)
 
 ### Recurring Bids
 - Automatically place bids daily

@@ -6,7 +6,7 @@ import {
   generationStatusSchema,
 } from '~/server/schema/generation.schema';
 import type { GenerationStatusMode } from '~/server/schema/generation.schema';
-import { selfHostedDisabledBaseModelsOf, type GateRuleView } from '~/shared/generation/gates';
+import type { GateRuleView } from '~/shared/generation/gates';
 import type { GeneratorMessage } from '~/shared/generation/messages';
 import type { CivitaiResource, ImageMetaProps } from '~/server/schema/image.schema';
 import type { NormalizedWorkflowMetadata } from '~/server/services/orchestrator';
@@ -93,14 +93,7 @@ export const useGenerationConfig = () => {
   // Merge defaults so every field is always present (also guards stale caches
   // from before a field existed). Callers read `useGenerationConfig().<field>`
   // directly — no per-field hooks needed.
-  return useMemo(
-    () => ({
-      ...DEFAULT_GENERATION_CONFIG,
-      ...data,
-      selfHostedDisabledBaseModels: selfHostedDisabledBaseModelsOf(data ?? {}),
-    }),
-    [data]
-  );
+  return useMemo(() => ({ ...DEFAULT_GENERATION_CONFIG, ...data }), [data]);
 };
 
 // TODO - move these somewhere that makes more sense

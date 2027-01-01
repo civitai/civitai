@@ -29,7 +29,7 @@ func TestDownloadDisabledParse(t *testing.T) {
 }
 
 const (
-	downloadDisabledHead   = `EXISTS (SELECT 1 FROM "ModelVersion" ddmv WHERE ddmv."modelId" = m.id AND ddmv.status = 'Published'::"ModelStatus" AND ddmv."usageControl" != 'Download'::"ModelUsageControl"`
+	downloadDisabledHead   = `(SELECT bool_and(ddmv."usageControl" != 'Download'::"ModelUsageControl") FROM "ModelVersion" ddmv WHERE ddmv."modelId" = m.id AND ddmv.status = 'Published'::"ModelStatus"`
 	downloadDisabledPublic = downloadDisabledHead + ` AND ddmv.availability = 'Public'::"Availability")`
 	downloadDisabledPlain  = downloadDisabledHead + `)`
 )

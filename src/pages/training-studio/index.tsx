@@ -27,7 +27,7 @@ import {
   paidMemberHostFlag,
 } from '~/utils/training';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import { getBaseModelsByAir, getBaseModelsByTrainingAir } from '@civitai/shared/basemodel2';
+import { getBaseModelsByAir, getBaseModelsByTrainingAir } from '@civitai/shared/basemodel';
 import { stringifyAIR } from '~/shared/utils/air';
 import { ModelType } from '~/shared/utils/prisma/enums';
 import { generationGraphPanel } from '~/store/generation-graph.store';

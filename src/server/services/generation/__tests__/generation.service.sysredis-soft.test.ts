@@ -213,8 +213,7 @@ const rule = (id: string): GateRule => ({
   availableTo: 'moderators',
   presentation: 'hidden',
   message: undefined,
-  baseModels: [],
-  ecosystems: ['Ideogram'],
+  baseModels: ['Ideogram 4.0', 'Ideogram 4.5', 'Ideogram 4.6'],
   workflows: [],
   modelVersionIds: [],
 });
@@ -226,8 +225,7 @@ const message = {
   message: 'Prices change on the 15th.',
   dismissible: true,
   audiences: [],
-  baseModels: [],
-  ecosystems: ['MiniMaxH3'],
+  baseModels: ['MiniMax H3'],
   workflows: [],
   modelVersionIds: [],
 };

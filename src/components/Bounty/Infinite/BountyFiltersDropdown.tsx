@@ -7,7 +7,7 @@ import { getDisplayName } from '~/utils/string-helpers';
 import { useFiltersContext } from '~/providers/FiltersProvider';
 import { useCallback } from 'react';
 import { BountyStatus } from '~/server/common/enums';
-import { getSelectableBaseModels } from '@civitai/shared/basemodel2';
+import { getSelectableBaseModels } from '@civitai/shared/basemodel';
 import { useIsMobile } from '~/hooks/useIsMobile';
 import { PeriodFilter } from '~/components/Filters';
 import { fitDropdownStyle, fitPopoverMiddlewares } from '~/components/Filters/fitPopover';

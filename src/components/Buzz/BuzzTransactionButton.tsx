@@ -66,22 +66,18 @@ export function BuzzTransactionButton({
     data: { accounts },
   } = useQueryBuzz(allowedAccountTypes);
   const baseType = accounts[0]?.type;
-  const { conditionalPerformTransaction, hasRequiredAmount, isLoadingBalance } = useBuzzTransaction(
-    {
+  const { conditionalPerformTransaction, hasRequiredAmount, isLoadingBalance, canPurchase } =
+    useBuzzTransaction({
       message,
       purchaseSuccessMessage,
       performTransactionOnPurchase,
       accountTypes: allowedAccountTypes,
-    }
-  );
+    });
 
   const buzzTypeDistribution = getBuzzTypeDistribution({
     accounts,
     buzzAmount,
   });
-
-  // Blue can't be bought, so a blue-only button must not promise a purchase flow that won't open.
-  const canBuyMore = accounts.some((account) => account.purchasable);
 
   const mainBuzzColor = Object.entries(buzzTypeDistribution.amt).reduce(
     (max, [key, amount]) =>
@@ -148,7 +144,7 @@ export function BuzzTransactionButton({
         >
           {!hasRequiredAmount(buzzAmount) && (
             <Tooltip
-              label={canBuyMore ? 'Insufficient Buzz. Click to buy more' : 'Insufficient Buzz'}
+              label={canPurchase ? 'Insufficient Buzz. Click to buy more' : 'Insufficient Buzz'}
               style={{ textTransform: 'capitalize' }}
               maw={250}
               multiline

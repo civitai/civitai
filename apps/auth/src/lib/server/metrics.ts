@@ -55,11 +55,32 @@ export const blockedEmailDomainSignupsTotal = new Counter({
 });
 
 /**
- * Turnstile captcha verification outcomes, by result and by which widget produced the token.
- * Not counted when captcha is disabled.
+ * The email sign-up confirm step, by funnel step:
+ *   sent_to_confirm — a magic link for an address with no account was sent on to the confirm page
+ *   created         — the confirm page created the account (after its captcha, when one is required)
+ * `created` below `sent_to_confirm` is people who did not finish the confirm step; its captcha
+ * outcomes are `hub_captcha_verifications_total{flow="confirm"}`.
+ */
+export const EMAIL_SIGNUP_CONFIRM_STEPS = ['sent_to_confirm', 'created'] as const;
+export type EmailSignupConfirmStep = (typeof EMAIL_SIGNUP_CONFIRM_STEPS)[number];
+export const emailSignupConfirmTotal = new Counter({
+  name: 'hub_email_signup_confirm_total',
+  help: 'Email sign-ups through the confirm step, labeled by funnel step (sent_to_confirm|created).',
+  labelNames: ['step'] as const,
+  registers: [register],
+});
+for (const step of EMAIL_SIGNUP_CONFIRM_STEPS) emailSignupConfirmTotal.inc({ step }, 0);
+
+/** Which page asked for a captcha verification: the login page, or the email sign-up confirm step. */
+export type CaptchaFlow = 'login' | 'confirm';
+
+/**
+ * Turnstile captcha verification outcomes, by result, by which widget produced the token, and by
+ * which page asked (`flow`). Not counted when captcha is disabled.
  *
- * `mode` must be supplied on EVERY inc, `success` included: prom-client silently emits a series with
- * the label absent rather than throwing, so an omission is invisible until the query returns nothing.
+ * `mode` and `flow` must be supplied on EVERY inc, `success` included: prom-client silently emits a
+ * series with the label absent rather than throwing, so an omission is invisible until the query
+ * returns nothing.
  *
  * Read `mode` as CORROBORATED only on `success` — there it required a token that verified against
  * that widget's secret. On a reject it is the client's own claim about which widget it was using, so
@@ -67,8 +88,8 @@ export const blockedEmailDomainSignupsTotal = new Counter({
  */
 export const captchaVerificationsTotal = new Counter({
   name: 'hub_captcha_verifications_total',
-  help: 'Turnstile captcha verifications by result (success / reject reason) and widget mode.',
-  labelNames: ['result', 'mode'] as const,
+  help: 'Turnstile captcha verifications by result (success / reject reason), widget mode and flow.',
+  labelNames: ['result', 'mode', 'flow'] as const,
   registers: [register],
 });
 

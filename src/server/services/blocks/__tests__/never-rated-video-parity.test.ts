@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { legacyEcosystemKeys } from '@civitai/shared/basemodel2';
+import { legacyEcosystemKeys } from '@civitai/shared/basemodel';
 import { isNeverRatedVideoStep } from '~/shared/orchestrator/workflow-data';
 import { isBlockNeverRatedVideoStep } from '~/server/services/blocks/workflow.service';
 

@@ -145,7 +145,6 @@ export function buildFilter({
     filterTypes,
     filterBaseModels,
     filterLoaded,
-    filterTurbo,
     filterSamplingMode,
     tagName,
     hidePaid,
@@ -204,11 +203,7 @@ export function buildFilter({
     filterBaseModels.length > 0 && inArray('versions.baseModel', filterBaseModels),
     // Any version resident, not the one the card happens to show — Meili matches a nested array.
     filterLoaded && eq('versions.generatorLoaded', true),
-    // Documents indexed before `versions.samplingMode` carry only `versions.turbo`.
-    (filterTurbo || filterSamplingMode === 'turbo') && eq('versions.turbo', true),
-    filterSamplingMode &&
-      filterSamplingMode !== 'turbo' &&
-      eq('versions.samplingMode', filterSamplingMode),
+    filterSamplingMode && eq('versions.samplingMode', filterSamplingMode),
     tagName ? eq('tags.name', tagName) : null,
     modelPricingFilterClause({ hidePaid }),
     tabIds && inArray('id', tabIds),
@@ -353,7 +348,6 @@ async function lookupResourceSelectModel(
         filterTypes: [],
         filterBaseModels: [],
         filterLoaded: false,
-        filterTurbo: false,
         filterSamplingMode: undefined,
         hidePaid: false,
       },
@@ -380,7 +374,6 @@ export const isOfficialPinActive = (input: GetResourceSelectInput) =>
   input.filterTypes.length === 0 &&
   input.filterBaseModels.length === 0 &&
   !input.filterLoaded &&
-  !input.filterTurbo &&
   !input.filterSamplingMode &&
   !input.tagName;
 

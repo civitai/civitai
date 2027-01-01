@@ -108,7 +108,8 @@ describe('getResourceData: the resource data shape', () => {
           minStrength: 0.2,
           maxStrength: 1.4,
           strength: 0.9,
-          turbo: band,
+          samplingMode: 'turbo',
+          sampling: band,
         },
       })
     );
@@ -136,36 +137,13 @@ describe('getResourceData: the resource data shape', () => {
     expect(withoutBand.recommendedSettings).toBeUndefined();
     const lightning = await fetchOne(dbRow({ settings: { samplingMode: 'lightning' } }));
     expect(lightning.samplingMode).toBe('lightning');
-    // A previous-release client reads a turbo LoRA from `turbo: true` alone.
-    expect(withBand.turbo).toBe(true);
-    expect(lightning).not.toHaveProperty('turbo');
   });
 
-  // Versions saved before `samplingMode` hold only a turbo block.
-  it('reads a turbo LoRA from a turbo block alone', async () => {
-    const settings = { turbo: { steps: { min: 4, max: 8, default: 6 } } };
-    const resource = await fetchOne(dbRow({ settings }));
-    expect(resource.samplingMode).toBe('turbo');
-    expect(resource.turbo).toBe(true);
-  });
-
-  // The previous release starts a checkpoint's Turbo toggle on its stored LoRA.
   it("serves a checkpoint's stored Turbo LoRA", async () => {
     const resource = await fetchOne(
       dbRow({ settings: { generation: { turboLora: { id: 7, strength: 0.8 } } } })
     );
     expect(resource.settings).toMatchObject({ turboLora: { id: 7, strength: 0.8 } });
-  });
-
-  // Every turbo save keeps a block for the previous release; switched off, the key decides.
-  it('does not flag a LoRA whose sampling mode was switched off beside a turbo block', async () => {
-    const band = {
-      steps: { min: 4, max: 8, default: 6 },
-      cfgScale: { min: 1, max: 2, default: 1 },
-    };
-    const resource = await fetchOne(dbRow({ settings: { samplingMode: null, turbo: band } }));
-    expect(resource).not.toHaveProperty('samplingMode');
-    expect(resource).not.toHaveProperty('recommendedSettings');
   });
 
   it('a version with no settings gets the default range and no flag, band or companions', async () => {

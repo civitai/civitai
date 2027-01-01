@@ -85,6 +85,7 @@ CREATE TABLE "ModelVersionShowcaseItem" (
 CREATE TABLE "ScannerContentSnapshot" ("contentHash" TEXT, scanner TEXT, content JSONB);
 CREATE TABLE "Track" ("imageId" INTEGER PRIMARY KEY, "coverImageId" INTEGER UNIQUE, genre TEXT);
 CREATE TABLE "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
+CREATE TABLE "KeyValue" (key TEXT PRIMARY KEY, value JSONB NOT NULL);
 `;
 
 let db: PGlite;

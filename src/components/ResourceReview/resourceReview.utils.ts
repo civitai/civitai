@@ -266,17 +266,17 @@ export const useQueryResourceReview = (
   return { data, resourceReviews, ...rest };
 };
 
-export const useQueryUserResourceReview = ({
-  modelId,
-  modelVersionId,
-}: Partial<GetUserResourceReviewInput>) => {
+export const useQueryUserResourceReview = (
+  { modelId, modelVersionId }: Partial<GetUserResourceReviewInput>,
+  options?: { enabled?: boolean }
+) => {
   const currentUser = useCurrentUser();
 
   if (!modelId) return { currentUserReview: undefined, loading: false };
 
   const { data, isLoading, isRefetching } = trpc.resourceReview.getUserResourceReview.useQuery(
     { modelId },
-    { enabled: !!currentUser && !currentUser.muted }
+    { enabled: !!currentUser && !currentUser.muted && options?.enabled !== false }
   );
 
   let currentUserReviews = data;

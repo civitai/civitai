@@ -41,7 +41,7 @@ import { stepFailureReason, workflowFailure } from './workflow-failure';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { dbRead } from '~/server/db/client';
 import { nsfwLevelFromContentRating } from '~/shared/constants/browsingLevel.constants';
-import { getBaseModel, getBaseModelAir } from '@civitai/shared/basemodel2';
+import { getBaseModel, getBaseModelAir } from '@civitai/shared/basemodel';
 import { isWorkflowAvailableFor } from '~/shared/generation/config/workflow-availability';
 import { resolveVersionWorkflowScope } from '~/shared/generation/workflow-capability';
 import {

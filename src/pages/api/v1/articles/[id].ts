@@ -104,7 +104,8 @@ async function handler(
 
     // moderatorNsfwLevel is a moderator-only override the service includes for the
     // edit form; strip it so it never leaks through the public REST payload.
-    const { moderatorNsfwLevel, ...publicArticle } = article;
+    // `systemCategory` is not part of the documented response.
+    const { moderatorNsfwLevel, systemCategory, ...publicArticle } = article;
 
     // Clamp the cover image to the region-narrowed public ceiling: drop a cover
     // whose nsfwLevel is above the ceiling (mirroring the service's own

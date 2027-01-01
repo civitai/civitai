@@ -9,7 +9,6 @@ const hide = (baseModels: string[]): GateRule => ({
   availableTo: 'moderators',
   presentation: 'hidden',
   baseModels,
-  ecosystems: [],
   workflows: [],
   modelVersionIds: [],
 });

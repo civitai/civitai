@@ -8,7 +8,6 @@
 
 import { isEqual } from 'lodash-es';
 import { create } from 'zustand';
-import { withLegacyEcosystem } from '~/shared/form-graph/generation/base-model';
 
 /**
  * Keys that are never stored in a preset.
@@ -39,7 +38,7 @@ export function filterPresetValues(
     if (isComputed?.(key)) continue;
     out[key] = snapshot[key];
   }
-  return withLegacyEcosystem(out);
+  return out;
 }
 
 type ActivePreset = { id: number; name: string; userId: number; values: PresetValues };

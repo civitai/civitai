@@ -1,9 +1,18 @@
+import { arrayMove } from '@dnd-kit/sortable';
 import type { RouterOutput } from '~/types/router';
-import type { VersionShowcaseSite } from '~/shared/constants/version-showcase.constants';
+import { UNTITLED_SONG } from '~/components/Music/song-card.constants';
+import { songTitle } from '~/server/services/audio-scan/song-title';
+import {
+  SHOWCASE_SONGS,
+  type VersionShowcaseSite,
+} from '~/shared/constants/version-showcase.constants';
+import { MediaType } from '~/shared/utils/prisma/enums';
 import { isComSafeLevel } from '~/shared/utils/model-sfw-face';
 import { parseCivitaiImageId } from '~/utils/civitai-url';
 
-type EditorData = RouterOutput['versionShowcase']['getEditor'];
+export type EditorData = RouterOutput['versionShowcase']['getEditor'];
+
+export type ShowcaseKind = 'audio' | 'visuals';
 
 export type Item = {
   imageId: number;
@@ -12,6 +21,7 @@ export type Item = {
   url?: string;
   type?: string;
   metadata?: unknown;
+  hash?: string | null;
   nsfwLevel?: number;
   author?: string | null;
 };
@@ -31,12 +41,8 @@ export function inheritedSite(
   return !curated(site) && curated(other) ? other : null;
 }
 
-/**
- * Whether "Make cover" is offered: an image showing on the latest published version, rated for the
- * site, and, if featured, saved in this site's own showcase (the server accepts no other).
- */
 export function canBeCover(
-  data: Pick<EditorData, 'rows' | 'isLatestPublished'>,
+  data: Pick<EditorData, 'isLatestPublished'>,
   site: VersionShowcaseSite,
   item: Item
 ) {
@@ -44,9 +50,55 @@ export function canBeCover(
     data.isLatestPublished &&
     !item.excluded &&
     !!item.url &&
-    !(item.source === 'Community' && inheritedSite(data, site)) &&
+    !isSong(item) &&
     (site !== 'com' || item.nsfwLevel === undefined || isComSafeLevel(item.nsfwLevel))
   );
+}
+
+export const isSong = (item: Item) => item.type === MediaType.audio;
+
+export const itemName = (item: Item) =>
+  isSong(item)
+    ? songTitle(item.metadata) ?? UNTITLED_SONG
+    : `${item.type ?? 'image'} ${item.imageId}`;
+
+/** An image from a feed or a pasted link. The save decides whose it is from the database. */
+export const feedItem = (image: {
+  id: number;
+  url: string | null;
+  type: string;
+  metadata: unknown;
+  hash: string | null;
+  nsfwLevel: number;
+  user: { username?: string | null };
+}): Item => ({
+  imageId: image.id,
+  source: 'Community',
+  excluded: false,
+  url: image.url ?? undefined,
+  type: image.type,
+  metadata: image.metadata,
+  hash: image.hash,
+  nsfwLevel: image.nsfwLevel,
+  author: image.user.username,
+});
+
+/**
+ * The order an audio version's showcase saves in. The site serves only the first `CAROUSEL_LIMIT`
+ * of one mixed list, and some readers take its first item as the picture: so an image leads, and
+ * the songs the page lists come before the other images. Items taken out are served nowhere: last.
+ */
+export function mixedShowcaseOrder(items: Item[]): Item[] {
+  const shown = items.filter((item) => !item.excluded);
+  const songs = shown.filter(isSong);
+  const visuals = shown.filter((item) => !isSong(item));
+  return [
+    ...visuals.slice(0, 1),
+    ...songs.slice(0, SHOWCASE_SONGS),
+    ...visuals.slice(1),
+    ...songs.slice(SHOWCASE_SONGS),
+    ...items.filter((item) => item.excluded),
+  ];
 }
 
 /** The site's list as the carousel orders it: positioned items, then the rest in today's order. */
@@ -61,7 +113,9 @@ export function buildShowcaseItems(data: EditorData, site: VersionShowcaseSite):
     url: image.url,
     type: image.type,
     metadata: image.metadata,
+    hash: image.hash,
     nsfwLevel: image.nsfwLevel,
+    author: data.modelUsername,
   }));
   const community: Item[] = data.community
     .filter((image) => image.site === source && (site !== 'com' || isComSafeLevel(image.nsfwLevel)))
@@ -82,6 +136,65 @@ export function buildShowcaseItems(data: EditorData, site: VersionShowcaseSite):
     .sort((a, b) => (position(a) as number) - (position(b) as number));
   return [...positioned, ...all.filter((item) => position(item) === null)];
 }
+
+export type Draft = { items: Item[]; cover: number | null };
+
+/** The cover shows first whatever its position, so the list keeps it there. */
+const coverFirst = ({ items, cover }: Draft): Draft => ({
+  items: [
+    ...items.filter((item) => item.imageId === cover),
+    ...items.filter((item) => item.imageId !== cover),
+  ],
+  cover,
+});
+
+/** A site's showcase before any edit. Only the latest version's showcase holds the model's cover. */
+export const savedDraft = (data: EditorData, site: VersionShowcaseSite): Draft =>
+  coverFirst({
+    items: buildShowcaseItems(data, site),
+    cover: data.isLatestPublished ? data.covers[site] : null,
+  });
+
+export const isPicked = (draft: Draft, imageId: number) =>
+  draft.items.some((item) => item.imageId === imageId && !item.excluded);
+
+/** Adds an item at the end, or brings back one of the creator's own that was taken out. */
+export const addPick = (draft: Draft, item: Item): Draft =>
+  isPicked(draft, item.imageId)
+    ? draft
+    : {
+        ...draft,
+        items: [
+          ...draft.items.filter((row) => row.imageId !== item.imageId),
+          {
+            ...(draft.items.find((row) => row.imageId === item.imageId) ?? item),
+            excluded: false,
+          },
+        ],
+      };
+
+/** The creator's own items stay in the list as excluded: the site lists any it has no row for. */
+export const removePick = (draft: Draft, imageId: number): Draft => ({
+  items: draft.items.flatMap((item) =>
+    item.imageId !== imageId ? [item] : item.source === 'Owner' ? [{ ...item, excluded: true }] : []
+  ),
+  cover: draft.cover === imageId ? null : draft.cover,
+});
+
+export const movePick = (draft: Draft, activeId: number, overId: number): Draft => {
+  const index = (id: number) => draft.items.findIndex((item) => item.imageId === id);
+  return coverFirst({ ...draft, items: arrayMove(draft.items, index(activeId), index(overId)) });
+};
+
+export const setCover = (draft: Draft, cover: number | null): Draft =>
+  coverFirst({ ...draft, cover });
+
+export const draftRows = (draft: Draft, makesAudio: boolean) =>
+  (makesAudio ? mixedShowcaseOrder(draft.items) : draft.items).map((item, position) => ({
+    imageId: item.imageId,
+    position,
+    excluded: item.excluded,
+  }));
 
 /** The image id in a pasted link to an image on the site, or a bare number. */
 export function parseImageId(value: string) {

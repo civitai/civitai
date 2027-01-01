@@ -4,15 +4,19 @@ import { setEnv } from '~/__tests__/mocks/env.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import type * as FliptClient from '~/server/flipt/client';
-import { QUANTS_SUBMIT_BUCKET } from '~/shared/constants/quant-studio.constants';
+import {
+  QUANT_EXCLUDED_BASE_MODELS,
+  QUANTS_SUBMIT_BUCKET,
+} from '~/shared/constants/quant-studio.constants';
 
 // claimRateLimitAttempt admits everything under isTest; the cap below needs it to count.
 vi.mock('~/env/other', () => ({ isDev: false, isProd: true, isTest: false, isPreview: false }));
 vi.mock('~/server/redis/fail-open-log', () => ({ logSysRedisFailOpen: vi.fn() }));
 
-const { getSessionUserById, flagOn, downloadVersions } = vi.hoisted(() => ({
+const { getSessionUserById, flagOn, exclusions, downloadVersions } = vi.hoisted(() => ({
   getSessionUserById: vi.fn(),
   flagOn: vi.fn<(userId: string) => boolean | undefined>(),
+  exclusions: { on: undefined as boolean | undefined },
   downloadVersions: new Map<number, Record<string, unknown>>(),
 }));
 
@@ -21,7 +25,11 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   ensureFliptInitialized: async () => undefined,
   isFliptSync: (flag: string, entityId: string) =>
-    flag === 'quantStudio' ? flagOn(entityId) : undefined,
+    flag === 'quantStudio'
+      ? flagOn(entityId)
+      : flag === 'quantStudioExclusions'
+      ? exclusions.on
+      : undefined,
 }));
 // The auth hub answers who a user id is.
 vi.mock('@civitai/auth', async (importOriginal) => ({
@@ -53,6 +61,8 @@ const PUBLIC = 100;
 const GENERATION_ONLY = 101;
 const FLAGGED = 7;
 const UNFLAGGED = 8;
+// Its own user: flag answers are remembered per user, so FLAGGED would keep an earlier test's.
+const EXCLUSIONS_USER = 9;
 const DAILY_CAP = 10; // quants.daily base for a free account with no Creator Score
 
 const versionRow = (id: number, usageControl: string) => ({
@@ -152,7 +162,8 @@ beforeEach(() => {
     tier: 'free',
     createdAt: new Date(2020, 0, 1),
   }));
-  flagOn.mockImplementation((id) => id === String(FLAGGED));
+  flagOn.mockImplementation((id) => [FLAGGED, EXCLUSIONS_USER].map(String).includes(id));
+  exclusions.on = undefined;
   dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null as never);
   dbMock.dbWrite.entityAccess.findUnique.mockResolvedValue(null as never);
   dbMock.dbWrite.apiKey.findFirst.mockResolvedValue(null as never);
@@ -184,6 +195,38 @@ describe('GET /api/v1/permissions/check?permission=Quantize', () => {
 
   it('answers no for a user the Quant Studio flag is off for', async () => {
     expect(await ask({ userId: UNFLAGGED })).toEqual({ [PUBLIC]: false });
+  });
+
+  // Off by default, new quants only, downloads untouched: civitai/civitai#13085.
+  describe('base-model exclusions', () => {
+    const baseModel = (name: string) =>
+      dbMock.dbRead.modelVersion.findUnique.mockResolvedValue({ baseModel: name } as never);
+
+    it('excludes nothing while the flag has no answer', async () => {
+      baseModel(QUANT_EXCLUDED_BASE_MODELS[0]);
+      expect(await ask()).toEqual({ [PUBLIC]: true });
+    });
+
+    it('answers no for an excluded base model once on, and still grants its download', async () => {
+      exclusions.on = true;
+      baseModel(QUANT_EXCLUDED_BASE_MODELS[0]);
+      expect(await ask({ userId: EXCLUSIONS_USER })).toEqual({ [PUBLIC]: false });
+      expect(await ask({ userId: EXCLUSIONS_USER, permission: 'Download' })).toEqual({
+        [PUBLIC]: true,
+      });
+    });
+
+    it('answers no once on when the version cannot be read', async () => {
+      exclusions.on = true;
+      dbMock.dbRead.modelVersion.findUnique.mockResolvedValue(null as never);
+      expect(await ask({ userId: EXCLUSIONS_USER })).toEqual({ [PUBLIC]: false });
+    });
+
+    it('leaves other base models alone once on', async () => {
+      exclusions.on = true;
+      baseModel('SDXL 1.0');
+      expect(await ask({ userId: EXCLUSIONS_USER })).toEqual({ [PUBLIC]: true });
+    });
   });
 
   it('answers no to a caller not allowed to ask about the user', async () => {

@@ -47,7 +47,7 @@ import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
 import { useForm } from '~/libs/form/hooks/useForm';
 import type { UpsertCollectionInput } from '~/server/schema/collection.schema';
 import { upsertCollectionInput } from '~/server/schema/collection.schema';
-import { baseModelKeys } from '@civitai/shared/basemodel2';
+import { baseModelKeys } from '@civitai/shared/basemodel';
 import {
   CollectionMode,
   CollectionType,

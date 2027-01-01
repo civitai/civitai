@@ -18,6 +18,7 @@ export function PromotionCheckout({
   quote,
   days,
   onDaysChange,
+  buyLabel = 'Promote',
   disabled,
   loading,
   onBuy,
@@ -29,6 +30,7 @@ export function PromotionCheckout({
   } | null;
   days: PromotionRunDays;
   onDaysChange: (days: PromotionRunDays) => void;
+  buyLabel?: string;
   disabled?: boolean;
   loading?: boolean;
   onBuy: (expected: { expectedPrice: number; expectedDeclineFeePercent: number }) => void;
@@ -74,7 +76,7 @@ export function PromotionCheckout({
         <BuzzTransactionButton
           buzzAmount={total}
           accountTypes={spendTypes}
-          label="Promote"
+          label={buyLabel}
           disabled={disabled || !quote}
           loading={loading}
           // The terms this render showed travel with the purchase, so the server

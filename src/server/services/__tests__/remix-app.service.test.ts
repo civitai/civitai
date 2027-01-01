@@ -106,7 +106,7 @@ import {
   TEAM_REMIX_SLUG,
   type RemixAppDefinition,
 } from '~/shared/constants/remix-apps.constants';
-import { getLegacyEcosystemKey } from '@civitai/shared/basemodel2';
+import { getLegacyEcosystemKey } from '@civitai/shared/basemodel';
 import { REMIX_ENGINES } from '~/shared/constants/remix.constants';
 import { startRemixRun } from '~/server/services/remix-app-run.service';
 import {

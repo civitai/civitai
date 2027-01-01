@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseModelKeys, getBaseModelLicence } from '@civitai/shared/basemodel2';
+import { baseModelKeys, getBaseModelLicence } from '@civitai/shared/basemodel';
 import { requiresSameLicenseBaseModel, sameLicenseBaseModels } from '~/server/common/constants';
 
 // Lightricks licenses LTX releases under different agreements. The Jan 2026 text that
@@ -27,6 +27,7 @@ const OTHER_SAME = [
   'Fibo 2.0 Turbo',
   'Krea 2',
   'Krea 2 Turbo',
+  'ACE Music v1 Flash',
 ];
 
 // Exact permalinks. The LTX list is derived from the catalogue's base models and matched

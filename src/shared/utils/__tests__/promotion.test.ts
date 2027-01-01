@@ -6,7 +6,8 @@ import {
   galleryPromotionRefusal,
   isPromotionLive,
   parseGalleryPromotionData,
-  parseHostModelId,
+  parseBareModelId,
+  parseModelLink,
   sponsoredSlotIndex,
   parseModelPromotionData,
   promotionDeclineTerms,
@@ -158,23 +159,30 @@ describe('promotion surfaces', () => {
   });
 });
 
-describe('parseHostModelId', () => {
-  it('refuses a download link, whose number is a version, and another site', () => {
-    expect(parseHostModelId('https://civitai.com/api/download/models/123')).toBeNull();
-    expect(parseHostModelId('https://example.com/models/5')).toBeNull();
-  });
-
-  it('reads a model page link or a bare id', () => {
-    expect(parseHostModelId('https://civitai.com/models/4201/some-model?modelVersionId=9')).toBe(
+describe('naming one model', () => {
+  it('reads a link to a model page', () => {
+    expect(parseModelLink('https://civitai.com/models/4201/some-model?modelVersionId=9')).toBe(
       4201
     );
-    expect(parseHostModelId(' 4201 ')).toBe(4201);
   });
 
-  it('refuses anything that does not name one model', () => {
-    expect(parseHostModelId('https://civitai.com/posts/4201')).toBeNull();
-    expect(parseHostModelId('0')).toBeNull();
-    expect(parseHostModelId('')).toBeNull();
+  it('refuses a download link, whose number is a version, another site, and other pages', () => {
+    expect(parseModelLink('https://civitai.com/api/download/models/123')).toBeNull();
+    expect(parseModelLink('https://example.com/models/5')).toBeNull();
+    expect(parseModelLink('https://civitai.com/posts/4201')).toBeNull();
+    expect(parseModelLink('4201')).toBeNull();
+  });
+
+  it('reads a bare id, and nothing that is not one', () => {
+    expect(parseBareModelId(' 4201 ')).toBe(4201);
+    for (const value of ['0', '', '42a', '4.2']) expect(parseBareModelId(value)).toBeNull();
+  });
+
+  // The id column is int4: one past it makes the query throw instead of finding nothing.
+  it('refuses an id the column cannot hold', () => {
+    expect(parseBareModelId('2147483647')).toBe(2147483647);
+    expect(parseBareModelId('2147483648')).toBeNull();
+    expect(parseModelLink('https://civitai.com/models/2147483648')).toBeNull();
   });
 });
 

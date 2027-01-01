@@ -15,7 +15,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ModelType } from '@civitai/db-schema/enums';
-import { baseModelKeys, legacyEcosystemKeys } from '@civitai/shared/basemodel2';
+import { baseModelKeys, legacyEcosystemKeys } from '@civitai/shared/basemodel';
 import { constants } from '~/server/common/constants';
 import { stringifyAIR } from '~/shared/utils/air';
 

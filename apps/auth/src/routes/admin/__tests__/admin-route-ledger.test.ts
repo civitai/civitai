@@ -52,6 +52,7 @@ const PUBLIC_ACTION_ROUTES = [
   '/choose',
   '/invite',
   '/login',
+  '/login/email/confirm',
   '/login/oauth/authorize',
   '/login/oauth/device',
 ];

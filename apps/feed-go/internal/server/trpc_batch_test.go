@@ -733,7 +733,8 @@ func TestTRPCBatchRoutesAreTheirOwnRoutes(t *testing.T) {
 		ProcedureCommentSection, ProcedureUserCreator, ProcedureActiveSales, ProcedureStorylinePosts,
 		ProcedureStickerPlacements, ProcedureVotableTags, ProcedureEngagedModels, ProcedureDonationGoal,
 		ProcedurePlacementSpace, ProcedureCheckNotifications, ProcedureLiveNow, ProcedureSiteStatus, ProcedureBugLatest, ProcedureStickerCosmetics,
-		ProcedureChatUnreadCount, ProcedureDismissedAnnouncements}
+		ProcedureChatUnreadCount, ProcedureDismissedAnnouncements, ProcedureFreeStanding, ProcedureSearchHydration,
+		ProcedureEntityCollaborators, ProcedureAuctions, ProcedureFollowedAnnouncements, ProcedureContestDetails, ProcedureAssociated}
 	if len(batchRoutes) != len(want) {
 		t.Fatalf("%d batch routes, want %d", len(batchRoutes), len(want))
 	}

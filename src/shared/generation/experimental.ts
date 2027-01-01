@@ -12,7 +12,7 @@
  *   - base-model `experimental` flags, for base models and surfaces (no message)
  */
 
-import { getGenerationSettings, resolveBaseModel } from '@civitai/shared/basemodel2';
+import { getGenerationSettings, resolveBaseModel } from '@civitai/shared/basemodel';
 import type { ExperimentalTargets } from './gates';
 
 export type ExperimentalTarget =

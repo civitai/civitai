@@ -32,6 +32,8 @@ type AppProviderProps = {
   // client paint compute `dismissed` from the SAME value — the hydration-match
   // guarantee behind the SSR-exact feed-CLS fix. Absent → treated as empty.
   announcementsDismissed?: DismissedByType;
+  // Whether the signed-in viewer switched "Site announcements" off. Absent: unknown, not false.
+  siteAnnouncementsOff?: boolean;
   // SSR-computed `event.getNavBanners` (anon + authed) and the dismissed-strip cookie, so the nav
   // announcement slot is in the server HTML and never shifts the page when it arrives.
   navBanners?: NavBanner[];
@@ -75,7 +77,8 @@ type AppProviderProps = {
   /**
    * Only for an app that booted on a static shell page: `null` until its page data arrives (the
    * viewer-dependent queries below stay off and `regionPending` is true), then the viewer's
-   * region, and the ToS and site-alert seeds the shell render did not carry, applied once.
+   * region, and the ToS, site-alert and announcement seeds the shell render did not carry, applied
+   * once.
    */
   shell?: AppShellUpgrade | null;
 };
@@ -84,6 +87,8 @@ export type AppShellUpgrade = {
   region?: RegionInfo;
   tosMeta?: TosMeta;
   siteAlerts?: SiteAlertsPayload;
+  announcements?: AnnouncementsSeed;
+  siteAnnouncementsOff?: boolean;
 };
 
 type AppContext = {
@@ -100,6 +105,7 @@ type AppContext = {
   verifiedBot: VerifiedBot | null;
   announcements?: AnnouncementsSeed;
   announcementsDismissed?: DismissedByType;
+  siteAnnouncementsOff?: boolean;
   navBannersDismissed?: string[];
   siteAlerts?: SiteAlertsPayload;
   tosMeta?: TosMeta;
@@ -141,6 +147,7 @@ export function AppProvider({
   tosMeta,
   announcements,
   announcementsDismissed,
+  siteAnnouncementsOff,
   navBanners,
   navBannersDismissed,
   siteAlerts,
@@ -225,6 +232,7 @@ export function AppProvider({
     verifiedBot,
     announcements: reviveAnnouncementsSeed(announcements),
     announcementsDismissed,
+    siteAnnouncementsOff,
     navBannersDismissed,
     siteAlerts,
     // All-string payload (current hash + baseline + field keys) — survives the
@@ -241,6 +249,8 @@ export function AppProvider({
             region: shell?.region,
             tosMeta: state.tosMeta ?? shell?.tosMeta,
             siteAlerts: state.siteAlerts ?? shell?.siteAlerts,
+            announcements: state.announcements ?? reviveAnnouncementsSeed(shell?.announcements),
+            siteAnnouncementsOff: state.siteAnnouncementsOff ?? shell?.siteAnnouncementsOff,
             regionPending: shellPending,
           },
     [state, shell, shellPending]

@@ -1,6 +1,6 @@
 import { Checkbox, SegmentedControl, Stack, Text } from '@mantine/core';
 import { useState } from 'react';
-import type { SamplingMode } from '@civitai/shared/basemodel2/model';
+import type { SamplingMode } from '@civitai/shared/basemodel/model';
 import { openResourceSelectModal } from '~/components/Dialog/triggers/resource-select';
 import { useResourceData } from '~/components/generation_v2/inputs/ResourceDataProvider';
 import { ResourceSelectInput } from '~/components/generation_v2/inputs/ResourceSelectInput';

@@ -176,14 +176,14 @@ function assertRemixGalleryEnabled(ctx: Context) {
 function assertSurfaceEnabled(ctx: Context, surface: PlacementSurface) {
   assertSurfaceRouted(surface);
   if (surface === 'remixGallery') return assertRemixGalleryEnabled(ctx);
-  if (isPromotionSurface(surface)) return assertPromotionsEnabled(ctx);
+  if (isPromotionSurface(surface)) return assertPromotionsEnabled(ctx, surface);
   return assertPlacementEnabled(ctx);
 }
 
 /** Reads of a space are open for stickers and remixes; a promotion space is not. */
 function assertPromotionSurfaceReadable(ctx: Context, surface: PlacementSurface) {
   assertSurfaceRouted(surface);
-  if (isPromotionSurface(surface)) assertPromotionsEnabled(ctx);
+  if (isPromotionSurface(surface)) assertPromotionsEnabled(ctx, surface);
 }
 
 /**

@@ -1,4 +1,4 @@
-import { baseModelKeys } from '@civitai/shared/basemodel2';
+import { baseModelKeys } from '@civitai/shared/basemodel';
 import { SEARCH_FACET_LIMIT } from '~/shared/constants/search.constants';
 import { describe, expect, it } from 'vitest';
 

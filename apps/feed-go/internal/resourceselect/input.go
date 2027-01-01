@@ -20,7 +20,7 @@ type Input struct {
 	// Resources are `resources`: a model type and its base models (default []).
 	Resources                     []Resource
 	FilterTypes, FilterBaseModels []string
-	FilterLoaded, FilterTurbo     bool
+	FilterLoaded                  bool
 	FilterSamplingMode            string
 	TagName                       string
 	// CanGenerate and HidePaid are optional booleans (nil: absent).
@@ -60,7 +60,7 @@ var (
 	inputKeys = map[string]bool{
 		"tab": true, "selectSource": true, "query": true, "sort": true, "cursor": true, "limit": true,
 		"resources": true, "filterTypes": true, "filterBaseModels": true, "filterLoaded": true,
-		"filterTurbo": true, "filterSamplingMode": true, "tagName": true, "canGenerate": true, "hidePaid": true,
+		"filterSamplingMode": true, "tagName": true, "canGenerate": true, "hidePaid": true,
 		"excludedVersionIds": true, "restrictToIds": true, "lookup": true,
 	}
 	// transportKeys are the keys the tRPC client adds to every infinite query's input (`direction`) and
@@ -132,9 +132,6 @@ func Parse(raw map[string]any) (Input, error) {
 		return Input{}, err
 	}
 	if in.FilterLoaded, err = boolDefault(raw, "filterLoaded"); err != nil {
-		return Input{}, err
-	}
-	if in.FilterTurbo, err = boolDefault(raw, "filterTurbo"); err != nil {
 		return Input{}, err
 	}
 	if v, has := raw["filterSamplingMode"]; has {

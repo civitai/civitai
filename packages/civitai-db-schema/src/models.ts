@@ -204,6 +204,8 @@ export type TrackLyricsSource = "generator" | "user" | "aligned" | "transcribed"
 
 export type AuctionType = "Model" | "Image" | "Collection" | "Article";
 
+export type AuctionBaseKind = "addons" | "misc" | "checkpoints";
+
 export type ModerationRuleAction = "Approve" | "Block" | "Hold";
 
 export type ChangelogType = "Feature" | "Bugfix" | "Policy" | "Update" | "Incident";
@@ -5319,7 +5321,8 @@ export interface ScanLabelQuota {
 export interface AuctionBase {
   id: number;
   type: AuctionType;
-  ecosystem: string | null;
+  kind: AuctionBaseKind;
+  addonKey: string | null;
   name: string;
   slug: string;
   quantity: number;

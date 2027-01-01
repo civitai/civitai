@@ -12,7 +12,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { matureRestrictedBaseModels } from '@civitai/shared/basemodel2';
+import { matureRestrictedBaseModels } from '@civitai/shared/basemodel';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 
 const GO_CONSTANTS = join(process.cwd(), 'apps/feed-go/internal/v1models/constants.go');

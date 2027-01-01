@@ -11,7 +11,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { VID_QUANTITY_BY_TIER } from '~/shared/constants/generation.constants';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
-import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { getWorkflowModesFor } from '~/shared/generation/config/workflow-availability';
 import {
@@ -30,6 +30,7 @@ import { PresetControl } from '~/components/generation_v2/preset/PresetControl';
 import { WorkflowRow } from './WorkflowRow';
 import { BaseModelInput } from '~/components/generation_v2/inputs/BaseModelInput';
 import { ExperimentalRulesSync } from '~/components/generation_v2/Experimental';
+import { ResidencyCollectorProvider } from '~/components/ResourceLoad/ResourceResidency';
 import { MetadataExtractionPanel } from '~/components/generation_v2/inputs/MetadataExtractionPanel';
 import { MetadataExtractionFooter } from '~/components/Generation/footer-parts';
 import { PromptEnhancePanel } from '~/components/Generation/PromptEnhance/PromptEnhancePanel';
@@ -295,15 +296,18 @@ function GenerationFormBody({ store, isMember }: { store: GenerationStore; isMem
         <>
           <GrokSurfaceAlert surface={surface} />
           <SeedanceImg2VidAlert surface={surface} workflow={workflow} />
-          {output === 'image' ? (
-            <ImageGenerationForm store={store} />
-          ) : output === 'video' ? (
-            <VideoGenerationForm store={store} />
-          ) : output === 'audio' ? (
-            <AudioGenerationForm store={store} />
-          ) : (
-            <Model3dGenerationForm store={store} />
-          )}
+          {/* One residency request for the model card, the resource lists and file picks together. */}
+          <ResidencyCollectorProvider>
+            {output === 'image' ? (
+              <ImageGenerationForm store={store} />
+            ) : output === 'video' ? (
+              <VideoGenerationForm store={store} />
+            ) : output === 'audio' ? (
+              <AudioGenerationForm store={store} />
+            ) : (
+              <Model3dGenerationForm store={store} />
+            )}
+          </ResidencyCollectorProvider>
           <GenerationFooter>
             <FormFooter
               store={store}

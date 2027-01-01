@@ -189,7 +189,7 @@ Both save and dirty-check use the same `PRESET_EXCLUDED_KEYS` constant to keep t
 
 Presets are saved against a single `ecosystem`, but a preset can still be **applied** in a different ecosystem when its resources are cross-compatible (e.g., an SDXL LoRA can run inside Pony/Illustrious/NoobAI), or when it's a settings-only preset shared within the same family. The generation form should surface all such presets to the user.
 
-### Helpers in `@civitai/shared/basemodel2`
+### Helpers in `@civitai/shared/basemodel`
 
 The catalogue answers both questions:
 

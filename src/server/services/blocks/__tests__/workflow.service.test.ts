@@ -68,7 +68,7 @@ import { nsfwLevelFromContentRating } from '~/shared/constants/browsingLevel.con
 // them for real in the integration-style test below.
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { reconcileSelectors } from '~/shared/form-graph/generation/reconcile';
-import { allBaseModels } from '@civitai/shared/basemodel2';
+import { allBaseModels } from '@civitai/shared/basemodel';
 import { isWorkflowAvailableFor } from '~/shared/generation/config/workflow-availability';
 import { getImagesLimit } from '~/shared/generation/images-limit';
 import { toStepMetadata } from '~/shared/utils/resource.utils';

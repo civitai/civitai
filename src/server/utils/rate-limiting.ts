@@ -92,7 +92,7 @@ export function createLimiter({
       const countStr = results[0] as unknown as string | null;
       const ttl = Number(results[1] ?? -1);
       if (!countStr) return fetchOnUnknown ? await populateCount(userKey) : undefined;
-      // Handle missing TTL
+      // A count with no TTL would never lapse: re-seed it with one.
       if (ttl < 0) return await populateCount(userKey);
       return Number(countStr);
     } catch (error) {

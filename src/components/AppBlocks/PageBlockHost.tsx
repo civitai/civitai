@@ -258,7 +258,7 @@ import { openDialog } from '~/components/Dialog/openDialog';
 import { hideNotification, showNotification } from '@mantine/notifications';
 import { openLoginPopup } from '~/utils/auth-helpers';
 import { openResourceSelectModal } from '~/components/Dialog/triggers/resource-select';
-import { getSurfaceBaseModels, getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { getSurfaceBaseModels, getSurfaceKeyFor } from '@civitai/shared/basemodel';
 import { deriveScopeFromInstanceId } from '~/server/schema/blocks/attribution.schema';
 import { COARSE_POINTER_QUERY } from '~/utils/phone-layout';
 import { trpc } from '~/utils/trpc';

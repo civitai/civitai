@@ -108,7 +108,8 @@ export function MediaFiltersDropdown({
   // toggle would be a no-op for them. Only logged-in users actually have
   // PG-13 access to opt in/out of.
   const showPG13Toggle = isGreen && !!currentUser;
-  const showChallengeToggle = filterType !== 'modelImages';
+  const isModelGallery = filterType === 'modelImages' || filterType === 'audioModelImages';
+  const showChallengeToggle = !isModelGallery;
   const showJumpTo = jumpToSort !== undefined;
   const turfPlayer = useHatTurfFeedPlayer();
   const teamColor = useTeamColor();
@@ -144,7 +145,7 @@ export function MediaFiltersDropdown({
         return !!isFeed && !!currentUser;
       case 'hideManualResources':
       case 'hideAutoResources':
-        return filterType === 'modelImages';
+        return isModelGallery;
       case 'hideChallenges':
         return showChallengeToggle;
       default:
@@ -163,6 +164,8 @@ export function MediaFiltersDropdown({
         ? state.setVideoFilters
         : filterType === 'music'
         ? state.setMusicFilters
+        : filterType === 'audioModelImages'
+        ? state.setAudioModelImageFilters
         : state.setModelImageFilters,
   }));
 
@@ -613,7 +616,7 @@ export function MediaFiltersDropdown({
           </>
         )}
 
-        {filterType === 'modelImages' && showResources && (
+        {isModelGallery && showResources && (
           <>
             <Divider label="Resources" className="text-sm font-bold" mb={4} />
             <div className="flex gap-2">
@@ -834,7 +837,7 @@ type Props = Omit<ButtonProps, 'onClick' | 'children' | 'rightIcon'> & {
   onChange?: (params: Partial<GetInfiniteImagesOutput>) => void;
   isFeed?: boolean;
   isSameUser?: boolean;
-  filterType?: 'images' | 'videos' | 'music' | 'modelImages';
+  filterType?: 'images' | 'videos' | 'music' | 'modelImages' | 'audioModelImages';
   hideBaseModels?: boolean;
   hideMediaTypes?: boolean;
   hideTools?: boolean;

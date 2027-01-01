@@ -510,6 +510,54 @@ feed-go's routes to the same fixtures.
 TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-viewer-chrome.mjs   # from the repo root
 ```
 
+## free-standing and search-hydration
+
+`free-standing/*.json` hold `placement.getFreeStanding` and `search-hydration/*.json`
+`user.getSearchHydration` (DESIGN.md §42), written by `gen-chrome-reads.mjs`: per free-standing fixture
+the viewer, the instant, the input and each count Node sends (exact text and arguments) with the row the
+replica answers; per search-hydration fixture the input and the profile-pictures cache entries
+(msgpackr-packed); and Node's answer as superjson and devalue. The compiled statements, countFreeTier's
+sequence, the day start, imageForViewer's strip and the key order are transcriptions;
+`src/server/services/__tests__/chrome-reads.feed-go-golden.test.ts` runs the real router and handler over
+the same rows and entries and requires the same statements and bytes.
+`internal/server/chromereads_golden_test.go` holds feed-go's routes to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-chrome-reads.mjs   # from the repo root
+```
+
+## entity-collaborators and auctions
+
+`entity-collaborators/*.json` hold `entityCollaborator.get` and `auctions/*.json` `auction.getAll`
+(DESIGN.md §43), written by `gen-signed-in-reads.mjs`: per entity-collaborators fixture the viewer, the
+input and the statement Node sends (exact text and arguments) with the rows the replica answers; per
+auctions fixture the instant and the fetchThroughCache entry (msgpackr-packed); and Node's answer as
+superjson and devalue, or, for a fixture marked `handBack`, the reason feed-go hands it back with.
+`src/server/services/__tests__/signed-in-reads.feed-go-golden.test.ts` runs the real routers over the same
+rows and entries and requires the same statements and bytes (and the hand-back path for a `handBack`
+fixture). `internal/server/signedinreads_golden_test.go` holds feed-go's routes to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-signed-in-reads.mjs   # from the repo root
+```
+
+## followed-announcements and contest-details
+
+`followed-announcements/*.json` hold `announcement.getFollowedAnnouncements` and `contest-details/*.json`
+`image.getContestCollectionDetails` (DESIGN.md §44), written by `gen-empty-reads.mjs`: per fixture the
+viewer, the input (and for the feed the host, its color and the instant), the one statement feed-go sends
+(exact text and arguments) with the rows the replica answers, and Node's empty answer as superjson and
+devalue, or, for a fixture marked `handBack`, the reason feed-go hands it back with. The contest statement
+is Node's own; the feed statement is feed-go's (Node never sends it).
+`src/server/services/__tests__/empty-reads.feed-go-golden.test.ts` runs the real routers and requires the
+same bytes, the same contest statement, the feed query's `where` feed-go's statement was written against,
+and the hand-back path for a `handBack` fixture. `internal/server/emptyreads_golden_test.go` holds
+feed-go's routes to the same fixtures.
+
+```bash
+TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-empty-reads.mjs   # from the repo root
+```
+
 ## sticker-cosmetics
 
 `sticker-cosmetics/*.json` hold `cosmetic.getSticker` (DESIGN.md §40), written by

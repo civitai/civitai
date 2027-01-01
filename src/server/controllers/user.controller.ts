@@ -65,6 +65,7 @@ import type {
   UserOnboardingSchema,
   UserUpdateInput,
   GetUserSearchHydrationInput,
+  GetCreatorsInput,
 } from '~/server/schema/user.schema';
 import { usersSearchIndex } from '~/server/search-index';
 import { queueOwnedContentUpdate } from '~/server/search-index/user-content-reindex';
@@ -107,6 +108,7 @@ import {
   deleteUserProfilePictureCache,
   equipCosmetic,
   getCreators,
+  getCreatorsByCursor,
   getUserBookmarkCollections,
   getBanContentPreview,
   getUserById,
@@ -197,7 +199,7 @@ import {
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import { queueScamScan } from '~/server/services/text-scan/scam-scan-queue';
 import { stripBlockProvenanceMetadata } from '~/shared/utils/block-provenance-metadata';
-import { avatarAtLevel } from '~/server/utils/public-avatar';
+import { avatarAtLevel, withPublicAvatar } from '~/server/utils/public-avatar';
 import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 
 export const getAllUsersHandler = async ({
@@ -1010,8 +1012,21 @@ export const getUserEngagedModelVersionsHandler = async ({
   }
 };
 
-export const getCreatorsHandler = async ({ input }: { input: Partial<GetAllSchema> }) => {
-  const { limit = DEFAULT_PAGE_SIZE, page, query } = input;
+export const getCreatorsHandler = async ({ input }: { input: GetCreatorsInput }) => {
+  const { limit = DEFAULT_PAGE_SIZE, page, query, cursor } = input;
+
+  if (cursor !== undefined) {
+    try {
+      const { items, nextCursor } = await getCreatorsByCursor({ cursor, limit, query });
+      return {
+        items: items.map((item) => withPublicAvatar(item, publicBrowsingLevelsFlag)),
+        nextCursor,
+      };
+    } catch (error) {
+      throw throwDbError(error);
+    }
+  }
+
   const { take, skip } = getPagination(limit, page);
   assertPaginationDepth({ take, skip, page });
 

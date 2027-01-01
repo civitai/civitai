@@ -4,7 +4,7 @@ import { stillMediaTypeSchema } from '~/server/utils/image-columns';
 import { EVENT_POINT_POPS } from '~/shared/constants/event-point-pops.constants';
 import { banReasonDetails } from '~/server/common/constants';
 import { BanReasonCode, OnboardingSteps } from '~/server/common/enums';
-import { getAllQuerySchema, paginationSchema } from '~/server/schema/base.schema';
+import { getAllQuerySchema, idCursorSchema, paginationSchema } from '~/server/schema/base.schema';
 import { userSettingsChat } from '~/server/schema/chat.schema';
 import type { ModelGallerySettingsSchema } from '~/server/schema/model.schema';
 // import { modelGallerySettingsSchema } from '~/server/schema/model.schema';
@@ -94,6 +94,15 @@ export const getAllUsersInput = getAllQuerySchema
   })
   .partial();
 export type GetAllUsersInput = z.infer<typeof getAllUsersInput>;
+
+export type GetCreatorsInput = z.infer<typeof getCreatorsSchema>;
+export const getCreatorsSchema = getAllQuerySchema
+  .extend({
+    limit: paginationSchema.shape.limit.refine(Number.isInteger, 'Expected an integer'),
+    /** Lists by user id, and overrides `page`. */
+    cursor: idCursorSchema,
+  })
+  .partial();
 
 export const profilePictureSchema = z.object({
   id: z.number().optional(),

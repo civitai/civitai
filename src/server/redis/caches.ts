@@ -89,7 +89,7 @@ import {
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import dayjs from '~/shared/utils/dayjs';
-import type { Availability, CosmeticSource } from '~/shared/utils/prisma/enums';
+import type { Availability, CosmeticSource, RewardsEligibility } from '~/shared/utils/prisma/enums';
 import {
   CosmeticEntity,
   CosmeticType,
@@ -635,6 +635,41 @@ export const userMultipliersCache = createCachedObject<CachedUserMultiplier>({
     `;
 
     return foldUserMultipliers(rows);
+  },
+});
+
+export type RewardAccount = {
+  userId: number;
+  /** Epoch ms. */
+  createdAt: number;
+  rewardsEligibility: RewardsEligibility;
+};
+/** What `new-account-guard` decides on. `setRewardsEligibility` refreshes it. */
+export const rewardAccountCache = createCachedObject<RewardAccount>({
+  key: REDIS_KEYS.CACHES.REWARD_ACCOUNT,
+  idKey: 'userId',
+  ttl: CacheTTL.day,
+  // Every id asked for is a signed-in user, so an empty answer is replica lag on a brand-new
+  // account, the one this cache exists to see. A not-found marker would hide it for the whole ttl.
+  cacheNotFound: false,
+  lookupFn: async (ids, fromWrite) => {
+    const goodIds = ids.filter(isDefined);
+    if (!goodIds.length) return {};
+    const db = fromWrite ? dbWrite : dbRead;
+    const users = await db.user.findMany({
+      where: { id: { in: goodIds } },
+      select: { id: true, createdAt: true, rewardsEligibility: true },
+    });
+    return Object.fromEntries(
+      users.map((user) => [
+        user.id,
+        {
+          userId: user.id,
+          createdAt: user.createdAt.getTime(),
+          rewardsEligibility: user.rewardsEligibility,
+        },
+      ])
+    );
   },
 });
 
@@ -1379,9 +1414,9 @@ export const userCollectionCountCache = {
   },
 };
 
-// Folders are collections, but the Collections tab lists none, so they get their own count. Keep
-// this in step with what getProfileFolders (profile-folders.service.ts) lists for a visitor: Public
-// and not hidden in a row. No cap needed: createFolder refuses past profileFolderLimits.folders.
+// Folders are collections, but the Collections tab lists none, so they get their own count: what
+// getProfileFolders (profile-folders.service.ts) lists for a visitor, Public and not hidden in a row.
+// Keep the two in step. The owner and moderators get a live count instead (getUserContentOverview).
 type UserFolderCount = { id: number; folderCount: number };
 export const userFolderCountCache = createUserContentCountCache<UserFolderCount>(
   'folderCount',

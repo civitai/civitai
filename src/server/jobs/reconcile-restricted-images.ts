@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { chunk } from 'lodash-es';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
-import { matureRestrictedBaseModels } from '@civitai/shared/basemodel2';
+import { matureRestrictedBaseModels } from '@civitai/shared/basemodel';
 import { bustCachesForPosts } from '~/server/services/post.service';
 import { queueRestrictedReviewForKnights } from '~/server/services/knights/sources';
 import {

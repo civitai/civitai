@@ -33,7 +33,8 @@
  *   exclude       - {userIds: number[], reason, actorUserId?}
  *                   Add users to metricExcludedUsers (active=1). Idempotent.
  *                   Also writes a `ModActivity` row per user so the action is visible to a
- *                   moderator — see `recordModAction`. Response carries `auditRecorded`.
+ *                   moderator — see `excludeUsersFromMetrics` in
+ *                   `services/metric-exclusion.service.ts`. Response carries `auditRecorded`.
  *   unexclude     - {userIds: number[], actorUserId?}
  *                   Reverse an exclusion (insert active=0; latest row wins). Audited the same way.
  *                   Pass `actorUserId` when a HUMAN runs this — it is the reversal of a false
@@ -49,115 +50,14 @@
  * Excluding is reversible and ranking-only (never a ban).
  */
 
-import type { CustomClickHouseClient } from '@civitai/clickhouse/client';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
 import { clickhouse } from '~/server/clickhouse/client';
-import { logToAxiom } from '~/server/logging/client';
 import {
-  getMetricsSecondaryWriter,
-  insertMetricsSecondary,
-} from '~/server/services/metrics-secondary-dual-write';
-import { trackModActivity } from '~/server/services/moderator.service';
+  excludeUsersFromMetrics,
+  unexcludeUsersFromMetrics,
+} from '~/server/services/metric-exclusion.service';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
-
-/**
- * `ModActivity.userId` when the caller asserts no acting moderator — the same sentinel
- * `autoMuteScam` uses (`~/server/services/scam-auto-mute.service.ts`). The moderator app's board filters
- * `userId > 0`, so a sentinel row can never be mistaken for a person working a queue.
- */
-const SYSTEM_ACTOR_ID = -1;
-
-/**
- * How long the audit write may take before it is abandoned as failed.
- *
- * 🔴 Bounding a REJECTION is not bounding a HANG, and the hang is the case that reaches the outcome
- * the design below is built to avoid. The scheduled caller wraps this endpoint in a 30s timeout with
- * retries; a wedged `dbWrite` with no bound here would burn that budget, turn a SUCCESSFUL exclusion
- * into a client-side timeout, and have each retry re-insert into ClickHouse and write another audit
- * row. Well under the caller's own timeout so this fails first, visibly, and the response still lands.
- *
- * Because the slow write is abandoned rather than cancelled, `auditRecorded: false` means "not
- * confirmed within the bound", NOT "no row" — a write landing at 6s produces both a row and a
- * failure log. Reporting a row that exists is the safe direction of that trade.
- */
-const AUDIT_WRITE_TIMEOUT_MS = 5_000;
-
-type ExcludedUserRow = { userId: number; reason: string; active: 0 | 1 };
-
-/**
- * Writes `rows` to `metricExcludedUsers` and returns the rows as written. Throws only if the
- * primary insert does.
- *
- * With dual write on, one `updatedAt` is stamped on every row so the primary and secondary copies
- * are identical: the secondary is synced by comparing (userId, reason, active, updatedAt), so two
- * server-side now() values would never converge. Epoch seconds, not a string: ClickHouse reads a
- * DateTime string in the server's own time zone.
- */
-async function writeExcludedUsers(
-  primary: Pick<CustomClickHouseClient, 'insert'>,
-  rows: ExcludedUserRow[],
-  source: 'exclude' | 'unexclude'
-): Promise<Array<ExcludedUserRow & { updatedAt?: number }>> {
-  const secondary = await getMetricsSecondaryWriter();
-  const updatedAt = secondary ? Math.floor(Date.now() / 1000) : undefined;
-  const values = updatedAt === undefined ? rows : rows.map((r) => ({ ...r, updatedAt }));
-  await primary.insert({ table: 'metricExcludedUsers', values, format: 'JSONEachRow' });
-  if (secondary)
-    await insertMetricsSecondary(secondary, {
-      table: 'metricExcludedUsers',
-      values,
-      source: `reaction-abuse ${source}`,
-    });
-  return values;
-}
-
-/**
- * The moderator-visible record of an action this endpoint just committed.
- *
- * The activity says WHAT happened; `actorUserId` says WHO. They are deliberately not welded
- * together: `exclude` has only ever had an automated caller, but `unexclude` is a human reversing a
- * false positive, and naming the activity `auto…` would have recorded that human action as a cron's.
- *
- * 🔴 The ClickHouse write is what actually excludes; this is only its record. So a failure here is
- * REPORTED, never thrown: throwing would 500 a request whose exclusion had already applied, telling
- * the caller nothing happened when it did, and inviting a retry that re-inserts. Swallowing it
- * silently is the opposite failure and is the very gap this trail exists to close — so it goes to
- * Axiom (matching the sibling automated path) AND rides back as `auditRecorded`.
- */
-async function recordModAction(
-  activity: 'reactionAbuseExclude' | 'reactionAbuseUnexclude',
-  userIds: number[],
-  actorUserId: number | undefined
-): Promise<boolean> {
-  try {
-    await Promise.race([
-      // One row per user: `trackModActivity` UNNESTs the array. Production sends a single id per
-      // request (the poller loops, ~25-35/day), so this is one round-trip in practice — the array
-      // path exists because the schema permits a batch, not because anything sends one today.
-      trackModActivity(actorUserId ?? SYSTEM_ACTOR_ID, {
-        entityType: 'user',
-        entityId: userIds,
-        activity,
-      }),
-      new Promise<never>((_, reject) =>
-        setTimeout(
-          () => reject(new Error(`audit write exceeded ${AUDIT_WRITE_TIMEOUT_MS}ms`)),
-          AUDIT_WRITE_TIMEOUT_MS
-        ).unref?.()
-      ),
-    ]);
-    return true;
-  } catch (e) {
-    logToAxiom({
-      type: 'error',
-      name: 'reaction-abuse audit write failed',
-      message: (e as Error).message,
-      details: { activity, userIds, actorUserId: actorUserId ?? SYSTEM_ACTOR_ID },
-    });
-    return false;
-  }
-}
 
 const actionSchema = z.enum(['candidates', 'inspect-owner', 'exclude', 'unexclude', 'list']);
 
@@ -319,36 +219,20 @@ export default WebhookEndpoint(async function handler(req: NextApiRequest, res: 
       }
 
       case 'exclude': {
-        // updatedAt is the ReplacingMergeTree version, so the latest write wins.
-        const values = await writeExcludedUsers(
-          clickhouse,
-          input.userIds!.map((userId) => ({ userId, reason: input.reason!, active: 1 })),
-          'exclude'
-        );
-        const auditRecorded = await recordModAction(
-          'reactionAbuseExclude',
-          input.userIds!,
-          input.actorUserId
-        );
-        return res
-          .status(200)
-          .json({ excluded: values.length, userIds: input.userIds, auditRecorded });
+        const { count, auditRecorded } = await excludeUsersFromMetrics({
+          userIds: input.userIds!,
+          reason: input.reason!,
+          actorUserId: input.actorUserId,
+        });
+        return res.status(200).json({ excluded: count, userIds: input.userIds, auditRecorded });
       }
 
       case 'unexclude': {
-        const values = await writeExcludedUsers(
-          clickhouse,
-          input.userIds!.map((userId) => ({ userId, reason: 'unexclude', active: 0 })),
-          'unexclude'
-        );
-        const auditRecorded = await recordModAction(
-          'reactionAbuseUnexclude',
-          input.userIds!,
-          input.actorUserId
-        );
-        return res
-          .status(200)
-          .json({ unexcluded: values.length, userIds: input.userIds, auditRecorded });
+        const { count, auditRecorded } = await unexcludeUsersFromMetrics({
+          userIds: input.userIds!,
+          actorUserId: input.actorUserId,
+        });
+        return res.status(200).json({ unexcluded: count, userIds: input.userIds, auditRecorded });
       }
 
       case 'list': {

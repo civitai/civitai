@@ -1,6 +1,8 @@
+import { quantFormatsFor } from '@civitai/shared/quant-formats';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { create } from 'zustand';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { onWorkflowSignal } from '~/components/Orchestrator/workflowHooks';
 import { registerSignalGroup } from '~/components/Signals/signals-registry.store';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -14,6 +16,8 @@ export type MyQuant = {
   format: string;
   /** Running but not yet picked up by a worker. Optional: absent from a Studio deployed before it. */
   queued?: boolean;
+  /** Failed because no worker started it in time. Optional: absent from a Studio deployed before it. */
+  timedOut?: boolean;
   /** 0..1 while processing, when the orchestrator has an estimate. */
   progress: number | null;
   modelVersionId: number | null;
@@ -24,8 +28,8 @@ export type MyQuant = {
   refunded: number | null;
 };
 
-/** The formats the window offers, in order. int8 is picked by default. */
-export const WINDOW_FORMATS = [
+/** Every format the window can offer, in order. The first one offered is picked by default. */
+const WINDOW_FORMATS = [
   {
     format: 'int8_convrot',
     badge: 'Most GPUs',
@@ -36,6 +40,11 @@ export const WINDOW_FORMATS = [
   { format: 'nvfp4', advice: 'For RTX 50 series. The smallest format these cards run quickly.' },
   { format: 'int4', advice: 'For low VRAM. Smallest file, with some quality loss.' },
 ] as const;
+
+export const windowFormats = (baseModel: string) => {
+  const offered = quantFormatsFor(baseModel);
+  return WINDOW_FORMATS.filter((f) => offered.includes(f.format));
+};
 
 /** Quant Studio lists a user's quants for this long (`RETENTION_DAYS` in its orchestrator.ts). */
 export const QUANT_KEEP_DAYS = 30;
@@ -78,7 +87,9 @@ export function useMyQuants() {
     queryKey: MY_QUANTS_KEY,
     queryFn: () => studio<MyQuant[]>('quants'),
     enabled,
-    staleTime: 30_000,
+    staleTime: 5 * 60_000,
+    // Mounted in the header on every page: retries would multiply the load of an outage.
+    retry: false,
     refetchInterval: (query) =>
       query.state.data?.some((q) => q.state === 'running') ? RUNNING_REFETCH_MS : false,
   });
@@ -102,10 +113,7 @@ export function useMyQuants() {
  * The orchestrator's live price per format (a whatif submit, nothing charged), fetched fresh on mount:
  * it is the amount the user confirms.
  */
-export function useQuantQuotes(
-  versionId: number,
-  formats: string[] = WINDOW_FORMATS.map((f) => f.format)
-) {
+export function useQuantQuotes(versionId: number, formats: string[]) {
   return useQueries({
     queries: formats.map((format) => ({
       queryKey: ['quant-studio', 'quote', versionId, format],
@@ -118,6 +126,13 @@ export function useQuantQuotes(
     })),
   });
 }
+
+/**
+ * Whether a failed quote is an answer about this user or model, which asking again won't change. Not
+ * every 4xx: the Studio answers 424 when it couldn't read the model and 422 for any orchestrator error.
+ */
+export const isRefusal = (e: Error & { status?: number }) =>
+  [400, 401, 403, 404].includes(e.status ?? 0);
 
 /** Paid submits in flight or with no clear answer, by version and format. Module scope: survives the window closing, not a reload. */
 const useSubmitHolds = create<{ holds: Record<string, number> }>(() => ({ holds: {} }));
@@ -179,9 +194,12 @@ export function useStartQuants(versionId: number) {
 }
 
 export async function downloadQuant(workflowId: string) {
-  const { url } = await studio<{ url: string }>(
+  const { url, baseModel } = await studio<{ url: string; baseModel?: string | null }>(
     `quants/${encodeURIComponent(workflowId)}/download`,
     { method: 'POST', body: {} }
   );
   window.location.assign(url);
+  openDialog(() => import('~/components/QuantStudio/QuantLicenseModal'), {
+    baseModel: baseModel ?? null,
+  });
 }

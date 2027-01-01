@@ -93,7 +93,6 @@ import {
   gateRuleSchema,
   gatingTargets,
   isTargetedBy,
-  legacyEcosystemsOf,
   type CanGenerateBlockedTargets,
   type GateRule,
   type GateRuleView,
@@ -127,7 +126,7 @@ import {
   isGenerationSwitchedOff,
   isSupported,
   selfHostedBaseModels,
-} from '@civitai/shared/basemodel2';
+} from '@civitai/shared/basemodel';
 import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { getVisibleSystemWildcardSetIdsByVersionId } from '~/server/services/generation/version-generation-state.service';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
@@ -479,8 +478,8 @@ function resolveGraphParamsFromImageMeta({
       ? (metaRecord.type as string)
       : (metaRecord.process as string | undefined);
 
-  // Meta written since the base model selection names its base model (and the previous release's
-  // ecosystem key beside it); the resources' answer wins, but an image with none keeps the meta's.
+  // Meta written since the base model selection names its base model; the resources' answer wins,
+  // but an image with none keeps the meta's.
   const selected =
     baseModel ?? (typeof metaRecord.baseModel === 'string' ? metaRecord.baseModel : undefined);
   const selectedKey = normalizeSelection({ baseModel: selected, ecosystem: metaRecord.ecosystem })
@@ -967,7 +966,7 @@ const generatorMessageStore = perEntryStore<GeneratorMessage>({
   schema: generatorMessageSchema,
 });
 
-// Gate rules hide or disable models and ecosystems — a moderation control, like the kill switch.
+// Gate rules hide or disable models and base models — a moderation control, like the kill switch.
 const gateRulesRead = lastKnownGood<GateRule[]>();
 
 /**
@@ -997,13 +996,8 @@ export function __resetGenerationConfigLastKnownForTests() {
   gateRulesRead.reset();
 }
 
-/** A rolled-back release reads only `ecosystems`, so a rule saved with base models carries both. */
-const withRollbackEcosystems = <T extends { baseModels?: string[]; ecosystems: string[] }>(
-  r: T
-): T => (r.baseModels?.length ? { ...r, ecosystems: legacyEcosystemsOf(r.baseModels) } : r);
-
 export async function saveGateRule(rule: GateRule): Promise<GateRule> {
-  const parsed = withRollbackEcosystems(gateRuleSchema.parse(rule));
+  const parsed = gateRuleSchema.parse(rule);
   await gateRuleStore.save(parsed);
   return parsed;
 }
@@ -1020,7 +1014,7 @@ export async function getGeneratorMessages(): Promise<GeneratorMessage[]> {
 }
 
 export async function saveGeneratorMessage(message: GeneratorMessage) {
-  const parsed = withRollbackEcosystems(generatorMessageSchema.parse(message));
+  const parsed = generatorMessageSchema.parse(message);
   const record = { ...parsed, createdAt: parsed.createdAt ?? Date.now() };
   await generatorMessageStore.save(record);
   return record;
@@ -1035,8 +1029,6 @@ export type GenerationConfig = {
    * Empty when the toggle is on for them.
    */
   selfHostedDisabledBaseModels: string[];
-  /** The same entries as ecosystem keys, for clients that predate base models. */
-  selfHostedDisabledEcosystems: string[];
   /**
    * The raw self-hosted toggle state, surfaced so the client can pick the
    * right badge/alert copy ('memberOnly' → upsell, 'disabled' → unavailable).
@@ -1107,7 +1099,6 @@ export async function getGenerationConfig(
     unstableResources,
     selfHostedMode,
     selfHostedDisabledBaseModels,
-    selfHostedDisabledEcosystems: legacyEcosystemsOf(selfHostedDisabledBaseModels),
     gateRules: toGateRuleViews(
       applicableRulesFor(gateRules, {
         isModerator: !!user.isModerator,
@@ -1115,10 +1106,11 @@ export async function getGenerationConfig(
         hasTestingAccess,
       })
     ),
+    // Each message's `ecosystems` is always []; an open tab of the previous release still reads it.
     generatorMessages: applicableMessagesFor(generatorMessages, {
       isMember,
       tier: user.tier ?? 'free',
-    }),
+    }).map((m) => ({ ...m, ecosystems: [] })),
   };
 }
 
@@ -1674,7 +1666,6 @@ export async function getResourceData(
           default: settings?.strength ?? 1,
         },
         ...(clipSkip != null && { clipSkip }),
-        // The previous release starts its Turbo toggle on this.
         ...(settings?.generation?.turboLora && {
           turboLora: {
             id: settings.generation.turboLora.id,
@@ -1684,7 +1675,6 @@ export async function getResourceData(
       },
       ...(samplingMode && {
         samplingMode: samplingMode.mode,
-        ...(samplingMode.mode === 'turbo' && { turbo: true as const }),
         recommendedSettings: samplingMode.sampling,
       }),
       hasAccess,

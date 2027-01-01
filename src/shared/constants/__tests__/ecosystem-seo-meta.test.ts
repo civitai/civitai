@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getBaseModel } from '@civitai/shared/basemodel2';
+import { getBaseModel } from '@civitai/shared/basemodel';
 
 import type { EcosystemSeoConfig } from '~/shared/constants/ecosystem-seo.constants';
 import {

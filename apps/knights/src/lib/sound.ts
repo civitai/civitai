@@ -11,7 +11,6 @@ export const SOUND_NAMES = [
   'press-r',
   'press-x',
   'press-xxx',
-  'press-blocked',
   'skip',
   'trial-correct',
   'trial-wrong',
@@ -33,7 +32,6 @@ export const SOUND_GROUP: Record<SoundName, SoundGroup> = {
   'press-r': 'ratings',
   'press-x': 'ratings',
   'press-xxx': 'ratings',
-  'press-blocked': 'ratings',
   skip: 'ratings',
   'trial-correct': 'trials',
   'trial-wrong': 'trials',
@@ -61,7 +59,6 @@ export const SOUND_LEVELS: Record<SoundName, number> = {
   'press-r': 0.36,
   'press-x': 0.36,
   'press-xxx': 0.36,
-  'press-blocked': 0.36,
   skip: 0.36,
   'trial-correct': 0.8,
   'trial-wrong': 0.8,
@@ -79,7 +76,6 @@ const RATING_PRESS: Record<string, SoundName> = {
   '4': 'press-r',
   '8': 'press-x',
   '16': 'press-xxx',
-  '32': 'press-blocked',
 };
 
 /**

@@ -9,7 +9,6 @@ import {
   Text,
   TextInput,
   useComputedColorScheme,
-  useMantineTheme,
 } from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
 import { getHotkeyHandler, useClickOutside, useDebouncedValue, usePrevious } from '@mantine/hooks';
@@ -73,8 +72,6 @@ export function EditPostTags({
 
 function PostTag({ tag, canRemove }: { tag: TagProps; canRemove?: boolean }) {
   const { postId, tags, setTags } = useEditPostTagsContext();
-  const theme = useMantineTheme();
-  const colorScheme = useComputedColorScheme('dark');
 
   const previousTags = usePrevious(tags);
   const { mutate, isPending: isLoading } = trpc.post.removeTag.useMutation({
@@ -95,23 +92,47 @@ function PostTag({ tag, canRemove }: { tag: TagProps; canRemove?: boolean }) {
   };
 
   return (
+    <TagChip
+      name={tag.name}
+      onRemove={tag.id && canRemove ? () => handleRemoveTag(tag) : undefined}
+      disabled={isLoading}
+      tight={!!tag.id}
+    />
+  );
+}
+
+export function TagChip({
+  name,
+  onRemove,
+  disabled,
+  tight = !!onRemove,
+}: {
+  name: string;
+  onRemove?: () => void;
+  disabled?: boolean;
+  /** Less padding on the side the remove button sits. */
+  tight?: boolean;
+}) {
+  const colorScheme = useComputedColorScheme('dark');
+  return (
     <Alert
       radius="xl"
       color="gray"
       variant={colorScheme === 'dark' ? 'filled' : 'light'}
       py={4}
-      pr={tag.id ? 'xs' : undefined}
+      pr={tight ? 'xs' : undefined}
       style={{ minHeight: 32, display: 'flex', alignItems: 'center' }}
     >
       <Group gap="xs">
-        <Text>{tag.name}</Text>
-        {tag.id && canRemove && (
+        <Text>{name}</Text>
+        {onRemove && (
           <LegacyActionIcon
             size="xs"
             variant="outline"
             radius="xl"
-            onClick={() => handleRemoveTag(tag)}
-            disabled={isLoading}
+            aria-label={`Remove tag ${name}`}
+            onClick={onRemove}
+            disabled={disabled}
           >
             <IconX size={14} />
           </LegacyActionIcon>
@@ -171,7 +192,7 @@ export function TagPicker({ tags, onAdd: handleAddTag, autosuggest }: TagPickerP
   const browsingLevel = useBrowsingLevelDebounced();
   const { data, isFetching } = trpc.post.getTags.useQuery(
     { query: debounced, nsfwLevel: browsingLevel },
-    { placeholderData: keepPreviousData }
+    { placeholderData: keepPreviousData, enabled: !!autosuggest }
   );
 
   useEffect(() => {
@@ -245,42 +266,57 @@ export function TagPicker({ tags, onAdd: handleAddTag, autosuggest }: TagPickerP
         style={{ minHeight: 32, display: 'flex', alignItems: 'center', cursor: 'pointer' }}
       >
         {!editing ? (
-          <Group gap={4} data-tour="post:tag">
+          // On the group: Alert always sets its own role.
+          <Group
+            gap={4}
+            data-tour="post:tag"
+            role="button"
+            tabIndex={0}
+            aria-label="Add tag"
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' && e.key !== ' ') return;
+              e.preventDefault();
+              setEditing(true);
+            }}
+          >
             <IconPlus size={16} />
             <Text>Tag</Text>
           </Group>
         ) : (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleEnter();
+          <TextInput
+            ref={setControl}
+            aria-label="Tag name"
+            // Without it, Android shows "Next" in a form: that blurs the input and sends no Enter.
+            enterKeyHint="done"
+            variant="unstyled"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onBlur={handleClose}
+            styles={{
+              input: {
+                fontSize: 16,
+                padding: 0,
+                lineHeight: 1,
+                height: 'auto',
+                minHeight: 0,
+                minWidth: 42,
+                width: !query.length ? '1ch' : `${query.length}ch`,
+              },
             }}
-          >
-            <TextInput
-              ref={setControl}
-              variant="unstyled"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onBlur={handleClose}
-              styles={{
-                input: {
-                  fontSize: 16,
-                  padding: 0,
-                  lineHeight: 1,
-                  height: 'auto',
-                  minHeight: 0,
-                  minWidth: 42,
-                  width: !query.length ? '1ch' : `${query.length}ch`,
-                },
-              }}
-              onKeyDown={getHotkeyHandler([
-                ['Enter', handleEnter],
-                ['ArrowUp', handleUp],
-                ['ArrowDown', handleDown],
-              ])}
-              autoFocus
-            />
-          </form>
+            onKeyDown={(e) => {
+              // With any modifier: inside a form, an Enter left alone submits it.
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleEnter();
+              } else
+                getHotkeyHandler([
+                  ['ArrowUp', handleUp],
+                  ['ArrowDown', handleDown],
+                  ['Escape', handleClose],
+                ])(e);
+            }}
+            autoFocus
+          />
         )}
       </Alert>
     ),

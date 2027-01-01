@@ -3,8 +3,8 @@
 import type { QuantRow, QuantSource } from './quant-core';
 
 export type SourceAnswer =
-  | { ok: true; source: QuantSource }
-  | { ok: false; reason: 'not-found' | 'not-quantizable' | 'not-allowed' };
+  | { ok: true; source: QuantSource; formats: readonly string[] }
+  | { ok: false; reason: 'not-found' | 'not-quantizable' | 'not-allowed' | 'no-format' };
 
 export type StudioFetch = (path: string, init?: RequestInit) => Promise<Response>;
 

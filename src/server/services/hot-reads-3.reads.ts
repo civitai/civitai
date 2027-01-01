@@ -92,11 +92,11 @@ export type ModelPagePostsInput = {
   publishedOnly?: boolean;
 };
 
-/** The owner's posts on the versions, in id order. */
+/** The owner's posts on the versions, in id order, each with whether it has any image. */
 export function readModelPagePostsViaKysely(
   db: Kysely<DB>,
   input: ModelPagePostsInput
-): Promise<{ id: number; modelVersionId: number | null }[]> {
+): Promise<{ id: number; modelVersionId: number | null; hasImages: boolean }[]> {
   return listModelPagePosts(db, input);
 }
 

@@ -25,7 +25,6 @@ const v2Hidden: GenerationCtx = {
       availableTo: 'moderators',
       presentation: 'hidden',
       baseModels: [],
-      ecosystems: [],
       workflows: [],
       modelVersionIds: [grokVersionIds['v2.0']],
     },

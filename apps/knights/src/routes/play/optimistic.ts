@@ -360,9 +360,14 @@ export type PostVoteDeps = {
   retryDelays?: readonly number[];
 };
 
+/** The server recorded neither the report nor a skip, so the item can still be judged. */
+export const reportRefused = (result: Outcome | null): boolean =>
+  result?.type === 'failure' && result.data?.reportRefused === true;
+
 /**
  * Posts one background vote in its turn, resends it while the server is busy, and settles it. A vote the server may not
- * have recorded (never reached it, timed out, or still busy after the last resend) frees its item to be answered again.
+ * have recorded (never reached it, timed out, or still busy after the last resend) frees its item to be answered again, as
+ * does a refused report.
  */
 export async function postVote(key: string, deps: PostVoteDeps): Promise<void> {
   const { queue, tracker, send, wait, onFailure, onSettled } = deps;
@@ -378,7 +383,7 @@ export async function postVote(key: string, deps: PostVoteDeps): Promise<void> {
   });
   const outcome = describeOutcome(result);
   tracker.settle(key);
-  if (!reached || isBusy(result)) tracker.release(key);
+  if (!reached || isBusy(result) || reportRefused(result)) tracker.release(key);
   // A throwing handler must not skip the settle: it lands the vote and reads the page again.
   try {
     if (!outcome.ok) onFailure(outcome);

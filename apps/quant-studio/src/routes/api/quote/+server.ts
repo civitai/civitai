@@ -8,7 +8,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
   const modelVersionId = parseVersionId(url.searchParams.get('modelVersionId'));
   const format = parseFormat(url.searchParams.get('format'));
   const token = await requireToken(locals);
-  const source = await requireSource(token, locals, modelVersionId);
+  const source = await requireSource(token, locals, modelVersionId, format);
   try {
     return json({ total: await quoteQuant(token, source, format) });
   } catch (err) {

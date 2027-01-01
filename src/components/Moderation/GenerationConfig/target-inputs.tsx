@@ -11,7 +11,7 @@ import {
   Text,
 } from '@mantine/core';
 import { useMemo } from 'react';
-import { getBaseModelName, getBaseModelSelectData } from '@civitai/shared/basemodel2';
+import { getBaseModelName, getBaseModelSelectData } from '@civitai/shared/basemodel';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
 import { chunkIds } from '~/utils/array-helpers';

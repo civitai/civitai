@@ -22,7 +22,7 @@ The full coverage rules are in [docs/features/generator-model-onboarding.md](../
 
 | Command | What it does |
 | --- | --- |
-| `status --version <id>` | Whether the version has an `EcosystemCheckpoints` row, and what `GenerationCoverage` reports for **both** `covered` and `coveredNext`. |
+| `status --version <id>` | Which database it read, whether the version has an `EcosystemCheckpoints` row, and what `GenerationCoverage` reports for **both** `covered` and `coveredNext`. |
 | `add --version <id> --name <label> [--writable]` | Inserts the row, then busts the cache. Idempotent. |
 | `remove --version <id> [--writable]` | Deletes the row, then busts the cache. |
 | `bust --version <id> [--writable]` | Only the cache bust (`modelVersion.bustCache`). |

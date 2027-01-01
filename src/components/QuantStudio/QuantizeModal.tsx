@@ -1,33 +1,59 @@
-import { Group, Modal, Radio, Skeleton, Stack, Text, UnstyledButton } from '@mantine/core';
+import {
+  Anchor,
+  Button,
+  Group,
+  Modal,
+  Radio,
+  Skeleton,
+  Stack,
+  Text,
+  UnstyledButton,
+} from '@mantine/core';
 import clsx from 'clsx';
 import { useState } from 'react';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import {
+  isRefusal,
   mayHaveCharged,
   QUANT_KEEP_DAYS,
   useQuantQuotes,
   useIsSubmitHeld,
   useStartQuants,
-  WINDOW_FORMATS,
+  windowFormats,
 } from '~/components/QuantStudio/my-quants';
-import { quantFormatLabel } from '~/shared/constants/quant-studio.constants';
+import { hasUseLimits, quantLicense } from '~/components/QuantStudio/quant-license';
+import { QUANT_BUZZ_TYPES, quantFormatLabel } from '~/shared/constants/quant-studio.constants';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { Currency } from '~/shared/utils/prisma/enums';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 
-export default function QuantizeModal({ versionId }: { versionId: number }) {
+export default function QuantizeModal({
+  versionId,
+  baseModel,
+}: {
+  versionId: number;
+  baseModel: string;
+}) {
+  const license = quantLicense(baseModel);
   const dialog = useDialogContext();
-  const quotes = useQuantQuotes(versionId);
+  const features = useFeatureFlags();
+  const formats = windowFormats(baseModel);
+  const quotes = useQuantQuotes(
+    versionId,
+    formats.map((f) => f.format)
+  );
   const start = useStartQuants(versionId);
   const isSubmitHeld = useIsSubmitHeld();
-  const [picked, setPicked] = useState<string>(WINDOW_FORMATS[0].format);
+  const [picked, setPicked] = useState<string | undefined>(formats[0]?.format);
 
-  const priced = WINDOW_FORMATS.map((f, i) => ({ ...f, quote: quotes[i] }));
+  const priced = formats.map((f, i) => ({ ...f, quote: quotes[i] }));
   // A format whose quote failed, or whose last paid submit may still be landing, can't be bought.
   const chosen = priced.find(
     (f) => f.format === picked && !f.quote.isError && !isSubmitHeld(versionId, f.format)
   );
+  const retryable = quotes.filter((q) => q.isError && !isRefusal(q.error));
   const quoteReady = typeof chosen?.quote.data === 'number' && !chosen.quote.isFetching;
 
   const submit = () => {
@@ -58,6 +84,10 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
         <Text size="sm" c="dimmed">
           A smaller copy of this version, made for you. Pick one format. This is general advice; the
           best fit depends on your GPU, VRAM and RAM.
+        </Text>
+        <Text size="sm" c="dimmed">
+          Opens in ComfyUI 0.31 or newer and Forge Neo 2.29 or newer. Regular Forge can&apos;t open
+          these files.
         </Text>
         {priced.map(({ format, advice, quote, ...rest }) => {
           const held = isSubmitHeld(versionId, format);
@@ -117,17 +147,47 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
             </UnstyledButton>
           );
         })}
+        {retryable.length > 0 && (
+          <Button
+            variant="light"
+            size="xs"
+            onClick={() => retryable.forEach((q) => void q.refetch())}
+          >
+            Try loading prices again
+          </Button>
+        )}
+        {license && hasUseLimits(baseModel) && (
+          <Text size="xs" c="dimmed" mt="xs">
+            By converting, you accept{' '}
+            <Anchor
+              href={license.url}
+              target="_blank"
+              rel="nofollow noreferrer"
+              td="underline"
+              inherit
+            >
+              this model&apos;s license
+            </Anchor>{' '}
+            and its use limits.
+          </Text>
+        )}
+        {features.isGreen && (
+          <Text size="xs" mt="xs">
+            Copies are paid with Yellow or Blue Buzz. Green Buzz can&apos;t be used here.
+          </Text>
+        )}
         <BuzzTransactionButton
           mt="xs"
           buzzAmount={chosen?.quote.data ?? 0}
-          accountTypes={['yellow', 'blue']}
+          exactAccountTypes={QUANT_BUZZ_TYPES}
           label={chosen ? 'Make a copy' : 'Choose a format'}
           onPerformTransaction={submit}
           loading={start.isPending}
           disabled={!chosen || !quoteReady}
         />
         <Text size="xs" c="dimmed">
-          A few minutes. You can leave this page: progress shows in the header. Available to
+          This can take a few minutes or more than an hour. If it doesn&apos;t start within 4 hours,
+          it&apos;s canceled. You can leave this page: progress shows in the header. Available to
           download for {QUANT_KEEP_DAYS} days.
         </Text>
       </Stack>

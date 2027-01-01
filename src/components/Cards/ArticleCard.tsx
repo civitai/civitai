@@ -16,6 +16,7 @@ import { useElementInView } from '~/components/IntersectionObserver/ElementInVie
 import { AnimatedCount, Metrics } from '~/components/Metrics';
 import { UserAvatarSimple } from '~/components/UserAvatar/UserAvatarSimple';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { shownArticleCategory } from '~/shared/utils/article-category';
 import { ArticleStatus } from '~/shared/utils/prisma/enums';
 import clsx from 'clsx';
 
@@ -37,7 +38,7 @@ export const ArticleCard = memo(function ArticleCard({
 });
 
 function ArticleCardContent({ data, aspectRatio, label, priority }: Props) {
-  const { id, title, coverImage, publishedAt, user, tags, status, nsfwLevel, isOfficial } = data;
+  const { id, title, coverImage, publishedAt, user, status, nsfwLevel, isOfficial } = data;
   // Show the article's aggregate nsfwLevel on the card (badge + blur), not just
   // the cover image's own level. Content images or a moderator/user override can
   // raise the article above the cover's rating; lifting here keeps every feed
@@ -45,7 +46,7 @@ function ArticleCardContent({ data, aspectRatio, label, priority }: Props) {
   const image = coverImage
     ? { ...coverImage, nsfwLevel: Math.max(nsfwLevel ?? 0, coverImage.nsfwLevel ?? 0) }
     : undefined;
-  const category = tags?.find((tag) => tag.isCategory);
+  const category = shownArticleCategory(data);
   const currentUser = useCurrentUser();
   const canSeeStatus = !!currentUser && (currentUser.id === user.id || currentUser.isModerator);
   const statusBadge = canSeeStatus && status ? articleStatusBadge[status] : null;

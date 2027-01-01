@@ -32,13 +32,19 @@ import { bustFeaturedModelsCache, getTopWeeklyEarners } from '~/server/services/
 import { createNotification } from '~/server/services/notification.service';
 import { bustOrchestratorModelCache } from '~/server/services/orchestrator/models';
 import { withRetries } from '~/server/utils/errorHandling';
-import { AuctionType, BuzzAccountType, ModelStatus, ModelType } from '~/shared/utils/prisma/enums';
+import {
+  AuctionBaseKind,
+  AuctionType,
+  BuzzAccountType,
+  ModelStatus,
+  ModelType,
+} from '~/shared/utils/prisma/enums';
 import { stopsCreatorEarnings } from '~/server/common/constants';
 import { createLogger } from '~/utils/logging';
 import { isDefined } from '~/utils/type-guards';
 import { commaDelimitedStringArray } from '~/utils/zod-helpers';
-import { canAuction } from '@civitai/shared/basemodel2';
-import { auctionTakesBaseModel } from '~/components/Auction/auction.utils';
+import { canAuction } from '@civitai/shared/basemodel';
+import { auctionTakesBaseModel, type AuctionScope } from '~/components/Auction/auction.utils';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 
 const jobName = 'handle-auctions';
@@ -162,10 +168,7 @@ const cleanOldCollectionItems = async (now: Dayjs) => {
 
 // A version can't win once it's unpublished, or once it's on a base model that can't be promoted for
 // Buzz or that the auction no longer takes; each can change after the bid was placed.
-export const _ineligibleModelVersionIds = async (
-  entityIds: number[],
-  auctionKey: string | null
-) => {
+export const _ineligibleModelVersionIds = async (entityIds: number[], auction: AuctionScope) => {
   const ineligible = new Set<number>();
   if (!entityIds.length) return ineligible;
   const versions = await dbWrite.modelVersion.findMany({
@@ -176,7 +179,7 @@ export const _ineligibleModelVersionIds = async (
     if (
       mv.status !== ModelStatus.Published ||
       stopsCreatorEarnings(mv.baseModel) ||
-      !auctionTakesBaseModel(auctionKey, { modelType: mv.model.type, baseModel: mv.baseModel })
+      !auctionTakesBaseModel(auction, { modelType: mv.model.type, baseModel: mv.baseModel })
     )
       ineligible.add(mv.id);
   }
@@ -203,7 +206,7 @@ const handlePreviousAuctions = async (now: Dayjs, runWinners = true, runLosers =
         auctionRow.auctionBase.type === AuctionType.Model
           ? await _ineligibleModelVersionIds(
               [...new Set(sortedBids.map((b) => b.entityId))],
-              auctionRow.auctionBase.ecosystem
+              auctionRow.auctionBase
             )
           : new Set<number>();
       if (ineligibleEntityIds.size) {
@@ -378,7 +381,7 @@ export const _handleWinnersForAuction = async (auctionRow: AuctionRow, winners: 
     // Busted below, outside the try: a Redis fault must not report the coverage write as failed.
     let coverageDropouts: { model_id: number; version_id: number }[] = [];
 
-    if (!auctionRow.auctionBase.ecosystem) {
+    if (auctionRow.auctionBase.kind === AuctionBaseKind.checkpoints) {
       // update checkpoint coverage
       const checkpoints = winners
         .map((w) => {
@@ -615,7 +618,8 @@ export const _createRecurringBids = async (now: Dayjs) => {
         select: {
           id: true,
           type: true,
-          ecosystem: true,
+          kind: true,
+          addonKey: true,
         },
       },
     },
@@ -686,7 +690,7 @@ export const _createRecurringBids = async (now: Dayjs) => {
           }
           if (
             mv &&
-            !auctionTakesBaseModel(recurringBid.auctionBase.ecosystem, {
+            !auctionTakesBaseModel(recurringBid.auctionBase, {
               modelType: mv.model.type,
               baseModel: mv.baseModel,
             })

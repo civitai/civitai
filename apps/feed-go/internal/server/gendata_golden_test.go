@@ -270,8 +270,10 @@ func TestV1MetaGoldenSwitchesOffHandBack(t *testing.T) {
 
 // The per-viewer evaluation is the one getFeatureFlags({ user, req }) makes: entity the user's id,
 // buildFliptContext(user, host) (the session's targeting properties, `domain` for a colored host).
-// Handed back (`generation-data-viewer`): a failed read, and a moderator on a credential short of the
-// full scope (applySessionScope may withhold isModerator). A flag Flipt does not have is off.
+// A failed read is decided on the per-color answer (TestV1MetaViewerUnreadAnsweredOnTheColorAnswer);
+// the table below sets every color answer off (gateWith(t, nil)), so its "read failed" row is the off arm: uncounted. A moderator on a credential short of the full
+// scope is evaluated as a plain user (`isModerator` false), as applySessionScope withholds the flag from
+// the session Node evaluates. A flag Flipt does not have is off.
 func TestV1MetaViewerEvaluation(t *testing.T) {
 	ctx := context.Background()
 	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/images?withMeta=true", nil)
@@ -308,13 +310,30 @@ func TestV1MetaViewerEvaluation(t *testing.T) {
 	}{
 		{"off", &fakeViewerFlag{}, user, true, false, ""},
 		{"not in flipt", &fakeViewerFlag{err: flipt.ErrFlagNotFound}, user, true, false, ""},
-		{"read failed", &fakeViewerFlag{err: errors.New("flipt down")}, user, true, false, "generation-data-viewer"},
-		{"moderator, scoped key", &fakeViewerFlag{on: true}, &auth.SessionUser{ID: 9, IsModerator: true, APIKey: true}, false, false, "generation-data-viewer"},
+		{"read failed: served uncounted", &fakeViewerFlag{err: errors.New("flipt down")}, user, true, false, ""},
+		{"moderator, scoped key: evaluated as a plain user", &fakeViewerFlag{on: true}, &auth.SessionUser{ID: 9, IsModerator: true, APIKey: true}, false, true, ""},
 		{"moderator, full", &fakeViewerFlag{on: true}, &auth.SessionUser{ID: 9, IsModerator: true}, true, true, ""},
 	} {
 		mark, err := newServer(c.f).v1MetaDecision(ctx, r, c.user, c.full)
 		if mark != c.mark || fallback.Reason(err) != c.reason {
 			t.Errorf("%s: mark=%v err=%v, want %v %q", c.name, mark, err, c.mark, c.reason)
+		}
+	}
+	// The scoped moderator's evaluation context reads isModerator false; a full credential's, true.
+	for _, c := range []struct {
+		full bool
+		want string
+	}{{false, "false"}, {true, "true"}} {
+		mf := &fakeViewerFlag{on: true}
+		mod := &auth.SessionUser{ID: 9, IsModerator: true, APIKey: true}
+		if _, err := newServer(mf).v1MetaDecision(ctx, r, mod, c.full); err != nil {
+			t.Fatalf("moderator, full %v: %v", c.full, err)
+		}
+		if len(mf.calls) != 1 || mf.calls[0].ctx["isModerator"] != c.want {
+			t.Fatalf("moderator, full %v: evaluations %+v, want isModerator %s", c.full, mf.calls, c.want)
+		}
+		if !mod.IsModerator {
+			t.Fatal("the caller's user was changed: it may be a cache's, shared")
 		}
 	}
 	// A banned session is signed out on this route: decided by the anonymous evaluation, never per viewer.

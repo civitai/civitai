@@ -4,8 +4,10 @@ import { describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
+import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 import type * as RenderHtmlModule from '~/components/RenderHtml/RenderHtml';
 import { tiptapExtensions } from '~/shared/tiptap/extensions';
+import { STICKER_SIZE } from '~/shared/utils/sticker-token';
 
 // The fallback path is what's under test, not RenderHtml's own rendering — the real
 // component resolves sticker artwork over tRPC and reads browsing settings, neither of
@@ -30,7 +32,7 @@ const paragraph = (text: string) => ({
 
 // Node types outside the component's `extensions` throw while the doc is built, before
 // `nodeMapping` is consulted — so no mapping entry can absorb them.
-const unknownNode = { type: 'doc', content: [{ type: 'sticker', attrs: { id: '1' } }] };
+const unknownNode = { type: 'doc', content: [{ type: 'notInTheSchema' }] };
 
 describe('RenderRichText', () => {
   // The fallback renders the raw HTML without `imageGuard`, so a stored body must never reach it.
@@ -68,6 +70,41 @@ describe('RenderRichText', () => {
     await expect.element(page.getByText('@alice')).toBeInTheDocument();
     expect(container.querySelectorAll('a a')).toHaveLength(0);
     expect(container.querySelectorAll('a')).toHaveLength(1);
+  });
+
+  test('draws stickers in one request, large when alone on their line', async () => {
+    const sticker = (id: number) =>
+      `<span data-type="sticker" data-id="${id}" data-label="s${id}"></span>`;
+    const asked: string[] = [];
+    renderWithProviders(
+      <ScriptedTrpcNetwork
+        answer={(path) => {
+          asked.push(path);
+          return [1, 2].map((id) => ({
+            id,
+            name: `s${id}`,
+            slug: `s${id}`,
+            url: '4f1c1f0e-1111-4222-8333-444455556666',
+          }));
+        }}
+      >
+        <RenderRichText
+          content={generateJSON(`<p>hi ${sticker(1)}</p><p>${sticker(2)}</p>`, tiptapExtensions)}
+        />
+      </ScriptedTrpcNetwork>
+    );
+
+    const height = (slug: string) =>
+      (page.getByAltText(`:${slug}:`).element() as HTMLElement).style.height;
+    await expect.element(page.getByAltText(':s1:')).toBeInTheDocument();
+    expect(height('s1')).toBe(`${STICKER_SIZE.inline}px`);
+    expect(height('s2')).toBe(`${STICKER_SIZE.jumbo}px`);
+    expect(asked).toEqual(['cosmetic.getSticker']);
+    // Copied from the page, it pastes as the same sticker.
+    expect(page.getByAltText(':s1:').element().closest('[data-type="sticker"]')).toHaveAttribute(
+      'data-id',
+      '1'
+    );
   });
 
   test('renders a valid document', async () => {

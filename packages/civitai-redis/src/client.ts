@@ -3328,6 +3328,8 @@ const REDIS_KEYS_UNPREFIXED = {
     SWITCH_FOLLOW: 'session:switch-follow',
   },
   BUZZ_EVENTS: 'buzz-events',
+  // `<prefix>:<userId>` — images reacted to in the signup burst window (new-account-guard.ts).
+  SIGNUP_REACTED_IMAGES: 'buzz-events:signup-reacted-images',
   GENERATION: {
     RESOURCE_DATA: 'packed:generation:resource-data-5',
     /** @deprecated Bare-token orchestrator bearers. Superseded by TOKENS_OWNED; drains by TTL (~1h). */
@@ -3543,11 +3545,13 @@ const REDIS_KEYS_UNPREFIXED = {
     IS_THIS_AI_CHECK_REF: 'packed:caches:is-this-ai-check-ref',
     FILES_FOR_MODEL_VERSION: 'packed:caches:files-for-model-version-2',
     MULTIPLIERS_FOR_USER: 'packed:caches:multipliers-for-user',
+    REWARD_ACCOUNT: 'packed:caches:reward-account',
     TAG_IDS_FOR_IMAGES: 'packed:caches:tag-ids-for-images',
     PAID_ACCESS: 'packed:caches:paid-access',
     PAID_ACCESS_CAP_TIER: 'packed:caches:paid-access-cap-tier',
     // `<prefix>:<clientId>:<resource>`
     HUB_SERVICE_TOKEN: 'packed:caches:hub-service-token',
+    SIGNALS_SIGNED_URL: 'packed:caches:signals-signed-url',
     FEATURE_PAGES_VIEWER_HANDLE: 'packed:caches:feature-pages-viewer-handle',
     // `<prefix>:count:<subject>` and `<prefix>:list:<subject>:<limit>:<after>` (verified connector
     // answers), and `<prefix>:topic:<subject>` (whether civitai holds a topic for the subject).
@@ -3572,6 +3576,8 @@ const REDIS_KEYS_UNPREFIXED = {
     PROFILE_FOLDER_SUMMARIES: 'packed:caches:profile-folder-level-summaries',
     IMAGES_FOR_MODEL_VERSION: 'packed:caches:images-for-model-version-2',
     VERSION_SHOWCASE: 'packed:caches:version-showcase',
+    // `<prefix>:<versionId>:<site>:<sorted image ids>`: which of those a showcase may fill in.
+    VERSION_SHOWCASE_FILL: 'packed:caches:version-showcase-fill',
     EDGE_CACHED: 'packed:caches:edge-cache',
     TAGGED_CACHE: 'packed:caches:tagged-cache',
     DATA_FOR_MODEL: 'packed:caches:data-for-model-2',
@@ -3619,6 +3625,10 @@ const REDIS_KEYS_UNPREFIXED = {
     IMAGE_TAGS: 'packed:caches:image-tags',
     TENSOR_METADATA: 'packed:caches:tensor-metadata',
     TENSOR_METADATA_SUMMARY: 'packed:caches:tensor-metadata-summary',
+    // Per user: 'none' (listed no quants) or 'some' (started one, so never answer from here).
+    USER_QUANTS: 'caches:user-quants',
+    // Per user: their quant list just failed to load, so don't ask Quant Studio again yet.
+    USER_QUANTS_DOWN: 'caches:user-quants-down',
     IMAGE_RESOURCES: 'packed:caches:image-resources',
     USER_DOWNLOADS: 'packed:caches:user-downloads:v2',
     // Legacy annual-sub-payment and reward rows, per user and query window.
@@ -4001,11 +4011,22 @@ const REDIS_KEYS_UNPREFIXED = {
   },
   BOT_CACHE: {
     /*
-      Use: a verified crawler's page HTML, so a repeat request for the URL is not rendered again.
+      Use: a crawler's page HTML (edge-verified or self-declared by User-Agent), so a repeat
+      request for the URL is not rendered again.
       Structure: packed { pattern, headers, body (brotli HTML) }, key =
-      `botcache:v1:${buildId}:${host}:${path}?${sortedQuery}`, TTL 300s.
+      `botcache:v1:${buildId}:${device}:${host}:${path}?${sortedQuery}` (device m/t/d, query
+      limited to the route's allowlisted params for a self-declared crawler), TTL
+      `BOT_CACHE_ORIGIN_TTL_S` (default 300s).
      */
     HTML: 'botcache:v1',
+    /*
+      Use: the stores from self-declared crawlers in one fixed window, counted across every server,
+      for the bot cache's shared store budget (src/server/bot-cache/bot-cache-origin.ts). Losing it
+      only restarts the window's count.
+      Structure: integer, one key, SET NX EX + INCR through the shared fixed-window helper
+      (takeClusterWindowCount).
+     */
+    SELF_DECLARED_STORES: 'botcache:self-declared-stores',
   },
   SEMANTIC_SEARCH: {
     /*

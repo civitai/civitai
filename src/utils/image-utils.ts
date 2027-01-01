@@ -3,7 +3,7 @@ import type { ImageMetaProps } from '~/server/schema/image.schema';
 import type { TagType } from '~/shared/utils/prisma/enums';
 
 import { maxUpscaleSize } from '~/server/common/constants';
-import { isMatureRestricted } from '@civitai/shared/basemodel2';
+import { isMatureRestricted } from '@civitai/shared/basemodel';
 import { MATURE_RESTRICTED_LEVELS } from '~/shared/constants/browsingLevel.constants';
 import type { ImageResourceHelper } from '~/shared/utils/prisma/models';
 

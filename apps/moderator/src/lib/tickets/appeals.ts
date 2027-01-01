@@ -21,7 +21,6 @@ export const IMAGE_APPEALS_PATH = '/images/appeals';
 export const REMOVED_APPEALS_PATH = '/images/removed-appeals';
 /** Appeals of a song or a song's own cover are decided on Audio review's Appeals tab. */
 export const AUDIO_REVIEW_PATH = '/audio-review';
-export const songAppealsHref = (imageId: number) => `${AUDIO_REVIEW_PATH}?tab=appeals&q=${imageId}`;
 /** Account appeals are decided in the ticket's Account card, which lifts the ban or mute with the ruling. */
 export const ACCOUNT_APPEALS_PATH = siteAppealQueuePath('account');
 
@@ -53,6 +52,27 @@ export function appealQueuePath(kind: AppealKind, category: string | null): stri
   const queue = SITE_APPEAL_QUEUES.find((q) => q.category === category);
   return queue ? siteAppealQueuePath(queue.slug) : null;
 }
+
+/** The route that sends an appeal's id to the queue deciding it. */
+export const APPEAL_LINK_PATH = '/appeal';
+/** The link to one appeal, for whoever knows only its id. */
+export const appealHref = (appealId: number) => `${APPEAL_LINK_PATH}/${appealId}`;
+
+/** One appeal opened in the queue that decides it, whatever page of the queue it is on. */
+export function appealInQueueHref(
+  kind: AppealKind,
+  category: string | null,
+  appealId: number
+): string | null {
+  const path = appealQueuePath(kind, category);
+  if (!path) return null;
+  return kind === 'song' ? `${path}?tab=appeals&appeal=${appealId}` : `${path}?appeal=${appealId}`;
+}
+
+/** What a queue says about the appeal its link names when it cannot open it. */
+export type AppealLinkNotice =
+  | { id: number; state: 'unavailable' }
+  | { id: number; state: 'decided'; status: string; at: Date | null };
 
 export const APPEAL_QUEUE_PATHS: readonly string[] = [
   IMAGE_APPEALS_PATH,

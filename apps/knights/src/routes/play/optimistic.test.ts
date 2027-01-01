@@ -656,6 +656,21 @@ describe('postVote', () => {
     expect(onSettled).toHaveBeenCalledOnce();
   });
 
+  it.each([409, 500])(
+    'frees the item of a report refused with %s, and no other refused judgment',
+    async (status) => {
+      const refusal = (data: Record<string, unknown>) => async () => ({
+        reached: true,
+        result: { type: 'failure', status, data },
+      });
+      const { tracker, post } = setup(refusal({ message: 'no', reportRefused: true }));
+      await post('a');
+      await post('b', refusal({ message: 'no' }));
+      expect(tracker.has('a')).toBe(false);
+      expect(tracker.has('b')).toBe(true);
+    }
+  );
+
   it('gives up on a hung post, frees its item, and lets the votes queued behind it go out', async () => {
     const sends = [hangs, async () => ({ reached: true, result: ok })];
     const { tracker, failures, post } = setup(async (signal) => sends.shift()!(signal));

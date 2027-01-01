@@ -124,7 +124,7 @@ export const TrainingFormSubmit = ({ model }: { model: NonNullable<TrainingModel
   const {
     data: { accounts: buzzAccounts },
     isLoading: isBuzzLoading,
-  } = useQueryBuzz(availableTypes);
+  } = useQueryBuzz(availableTypes, { spend: true });
   const { color: buzzColor } = useBuzzCurrencyConfig(selectedType);
   const features = useFeatureFlags();
   const redHref = useRedHref();

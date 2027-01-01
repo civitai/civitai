@@ -320,6 +320,16 @@ export const siteUsageLimitDefs = [
     ...listed('model:draftSfwFace'),
   },
   {
+    // An audio version's page asks once per view, and its editor once per list of songs.
+    id: 'models.showcase-fill-reads',
+    area: 'models',
+    kind: 'abuse',
+    label: 'Model showcase song reads per minute',
+    window: rolling(60),
+    base: 120,
+    ...listed('versionShowcase:getFillIds'),
+  },
+  {
     id: 'landing.spotlight-cards',
     area: 'models',
     kind: 'abuse',

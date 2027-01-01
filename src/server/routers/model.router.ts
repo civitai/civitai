@@ -106,6 +106,7 @@ import {
   getAllModelsInputSchema,
   modelsLandingShelfSchema,
   recentModelsShelfSchema,
+  getModelViewerStateSchema,
 } from '~/server/schema/model.schema';
 import {
   addCreatorGalleryHiddenUser,
@@ -131,6 +132,7 @@ import {
   toggleLockComments,
 } from '~/server/services/model.service';
 import { getResourceSelectModels } from '~/server/services/resource-select.service';
+import { getModelViewerStateHandler } from '~/server/controllers/model-viewer-state.controller';
 import { rescanModel } from '~/server/services/model-file-scan.service';
 import { getCoverCandidates } from '~/server/services/model-cover.service';
 import { checkSfwFace, draftSfwFace } from '~/server/services/model-sfw-face.service';
@@ -394,6 +396,12 @@ export const modelRouter = router({
     .input(getModelVersionsSchema)
     .use(modelByIdVisible)
     .query(getModelVersionsHandler),
+  // The model page's two viewer reads in one call (`getUserResourceReview` + `getEngagedModelVersions`);
+  // it needs both of their scopes.
+  getViewerState: protectedProcedure
+    .meta({ requiredScope: TokenScope.UserRead | TokenScope.MediaRead })
+    .input(getModelViewerStateSchema)
+    .query(getModelViewerStateHandler),
   getMyDraftModels: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getAllQuerySchema)

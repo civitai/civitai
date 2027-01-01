@@ -14,7 +14,7 @@
     true,
   ];
 
-  // The Knights' own list, as a Knight's Blocked vote picks from it.
+  // The Knights' own list, as a player's report picks from it.
   const BLOCK_REASONS: ResolutionReason[] = KNIGHTS_BLOCK_REASONS.map((r) => ({
     value: r.value,
     label: r.label,

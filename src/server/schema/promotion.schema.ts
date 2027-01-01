@@ -42,6 +42,11 @@ export const getPromotionHostsForPostSchema = z.object({ postId: id });
 
 export const getModelPromotionOfferSchema = z.object({ modelId: id });
 
+export const getPromotableModelsSchema = z.object({
+  hostModelId: id,
+  query: z.string().max(100).optional(),
+});
+
 export const getPromotionQueueSchema = z.object({
   surface: z.enum(['galleryPromotion', 'modelPromotion']),
 });

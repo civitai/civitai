@@ -9,24 +9,33 @@ export const IMAGES_CARD_FOOTER_TWO_ROW_HEIGHT = 59;
  */
 export const IMAGES_CARD_ONE_ROW_MIN_WIDTH = 400;
 
-/** Whether a card of this width lays its footer out on one row. An unknown width is wide. */
-export function isImagesCardFooterOneRow(width?: number) {
-  return width === undefined || width >= IMAGES_CARD_ONE_ROW_MIN_WIDTH;
+/**
+ * Whether a card of this width lays its footer out on one row. An unknown width is wide, and the
+ * reaction summary chip fits one row at any width.
+ */
+export function isImagesCardFooterOneRow(width?: number, reactionSummary?: boolean) {
+  return !!reactionSummary || width === undefined || width >= IMAGES_CARD_ONE_ROW_MIN_WIDTH;
 }
 
 /**
  * The footer height a card of this width takes. The masonry reserves exactly this and the card
  * draws exactly this, so both read it from here: when they disagree the picture loses its bottom.
  */
-export function getImagesCardFooterHeight(width?: number) {
-  return isImagesCardFooterOneRow(width)
+export function getImagesCardFooterHeight(width?: number, reactionSummary?: boolean) {
+  return isImagesCardFooterOneRow(width, reactionSummary)
     ? IMAGES_CARD_FOOTER_ONE_ROW_HEIGHT
     : IMAGES_CARD_FOOTER_TWO_ROW_HEIGHT;
 }
 
 /** What the masonry reserves for a card: the picture, clamped, plus the footer for this width. */
-export function getImagesCardHeight(pictureHeight: number, width?: number) {
-  return Math.max(Math.min(pictureHeight, 600), 150) + getImagesCardFooterHeight(width);
+export function getImagesCardHeight(
+  pictureHeight: number,
+  width?: number,
+  reactionSummary?: boolean
+) {
+  return (
+    Math.max(Math.min(pictureHeight, 600), 150) + getImagesCardFooterHeight(width, reactionSummary)
+  );
 }
 
 /**
@@ -35,7 +44,7 @@ export function getImagesCardHeight(pictureHeight: number, width?: number) {
  */
 export function adjustImagesCardHeight(
   { height, width }: { height: number; width: number },
-  customCard?: boolean
+  { customCard, reactionSummary }: { customCard?: boolean; reactionSummary?: boolean } = {}
 ) {
-  return getImagesCardHeight(height, customCard ? undefined : width);
+  return getImagesCardHeight(height, customCard ? undefined : width, reactionSummary);
 }

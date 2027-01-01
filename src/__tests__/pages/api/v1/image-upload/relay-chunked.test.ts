@@ -91,6 +91,7 @@ import {
   __resetImageUploadRelayMetricsForTest,
 } from '~/server/prom/image-upload-relay.metrics';
 import { IMAGE_UPLOAD_RELAY_PRODUCER_HEADER } from '~/utils/image-upload-relay-producer';
+import { parseRateLimitMeta } from '~/shared/utils/rate-limit-meta';
 import { logToAxiom } from '~/server/logging/client';
 import { UPLOAD_KEY_UNRECORDED_MESSAGE } from '~/server/services/image-url-ownership';
 
@@ -482,6 +483,9 @@ describe('chunked image-upload relay', () => {
 
       const res = await sendPart(session, 1, CHUNKED_RELAY_PIECE_BYTES);
       expect(res.statusCode).toBe(429);
+      const meta = parseRateLimitMeta((res.body as { rateLimit?: unknown }).rateLimit);
+      expect(meta).toBeDefined();
+      expect(meta?.retryAfterSeconds).toBe(Number(res.headers['Retry-After']));
       expect(mockUploadPart).not.toHaveBeenCalled();
       // The shed request did not leak a slot of its own.
       expect(__getInFlightForTest()).toBe(MAX_CONCURRENT_RELAYS);

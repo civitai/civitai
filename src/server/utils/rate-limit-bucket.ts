@@ -147,6 +147,8 @@ export const RATE_LIMIT_FALLBACK_SCOPES: readonly string[] = [
   // setRosterOptIn: the caller's own roster setting; nothing charges or pays Buzz.
   'treeFarm',
   'user',
+  // getFillIds: a public read; nothing charges or pays Buzz.
+  'versionShowcase',
 ];
 
 const failClosedScopes = new Set(FAIL_CLOSED_RATE_LIMIT_SCOPES);

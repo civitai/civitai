@@ -226,7 +226,12 @@ import { imageRemovalMode, PRIOR_INGESTION_KEY } from '~/server/utils/image-remo
 import { csamBlockedSql, withoutGraceMarkersSql } from '~/server/common/image-visibility';
 import { strangerCoverPicker } from '~/server/services/collection-cover-visibility';
 import { generateKey, generateSecretHash } from '~/server/utils/key-generator';
-import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
+import {
+  DEFAULT_PAGE_SIZE,
+  getPagination,
+  getPagingData,
+  takeIdCursorPage,
+} from '~/server/utils/pagination-helpers';
 import { invalidateSession, refreshSession } from '~/server/auth/session-invalidation';
 import { revokeUserTokens } from '~/server/services/user-token-revocation.service';
 import { forgetGenerationToken } from '~/server/services/api-key.service';
@@ -277,6 +282,7 @@ import {
 import { asJsonbObject, asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { postHoldsHeldTextSql } from '~/server/services/post-text-hold';
 import { folderRowsWithoutNames } from '~/server/schema/profile-folders.schema';
+import { withVersionAirBust } from '~/server/services/orchestrator/version-air-bust';
 
 export const getUsersByIds = async (userIds: number[]) => {
   const users = await dbRead.user.findMany({
@@ -1052,6 +1058,59 @@ export const getUserEngagedModelByModelId = ({
   modelId: number;
 }) => {
   return dbRead.modelEngagement.findUnique({ where: { userId_modelId: { userId, modelId } } });
+};
+
+/**
+ * Creators with an id above `cursor`, in id order. Paging the model owners first keeps every page a
+ * short `Model_userId` range scan; ordering `User` by id instead walks every user who owns no model.
+ */
+export const getCreatorsByCursor = async ({
+  cursor,
+  limit,
+  query,
+}: {
+  cursor: number;
+  limit: number;
+  query?: string;
+}) => {
+  const owners = await dbRead.model.groupBy({
+    by: ['userId'],
+    where: {
+      userId: { gt: cursor },
+      user: { deletedAt: null, username: query ? { contains: query } : undefined },
+    },
+    orderBy: { userId: 'asc' },
+    take: limit + 1,
+  });
+  const { items: page, nextCursor } = takeIdCursorPage(
+    owners.map(({ userId }) => ({ id: userId })),
+    limit
+  );
+  const ids = page.map(({ id }) => id);
+
+  const [users, modelCounts] = await Promise.all([
+    dbRead.user.findMany({
+      where: { id: { in: ids } },
+      orderBy: { id: 'asc' },
+      select: {
+        id: true,
+        username: true,
+        profilePicture: { select: { url: true, nsfwLevel: true, type: true } },
+      },
+    }),
+    // Not a relation `_count`: Prisma groups every published model on the site to answer it.
+    dbRead.model.groupBy({
+      by: ['userId'],
+      where: { userId: { in: ids }, status: 'Published' },
+      _count: { _all: true },
+    }),
+  ]);
+  const modelCountById = new Map(modelCounts.map((x) => [x.userId, x._count._all]));
+
+  return {
+    items: users.map((user) => ({ ...user, _count: { models: modelCountById.get(user.id) ?? 0 } })),
+    nextCursor,
+  };
 };
 
 export const getCreators = async <TSelect extends Prisma.UserSelect>({
@@ -2294,8 +2353,16 @@ export const removeAllContent = async ({
       Prisma.sql`"userId" = ${id} AND NOT ${postHoldsHeldTextSql(Prisma.raw('"Post".id'))}`
     ),
   });
+  // primary: the versions the delete below removes, one the replica lacks included
+  const versions = await dbWrite.modelVersion.findMany({
+    where: { model: { userId: id } },
+    select: { id: true },
+  });
   // Locked models included: the weights lock never blocks a moderator's removal.
-  await dbWrite.$executeRaw`DELETE FROM "Model" WHERE "userId" = ${id}`;
+  await withVersionAirBust(
+    versions.map((version) => version.id),
+    () => dbWrite.$executeRaw`DELETE FROM "Model" WHERE "userId" = ${id}`
+  );
   await dbWrite.$executeRaw`DELETE FROM "ChatMessage" WHERE "userId" = ${id}`;
   await dbWrite.$executeRaw`DELETE FROM "ChatMember" WHERE "userId" = ${id}`;
   // Rows, storage objects and caches; then any image uploaded since the list was read.
@@ -3276,6 +3343,16 @@ export const toggleBan = async ({
     return tx.user.findUniqueOrThrow({ where: { id }, omit: { subscriptionId: true } });
   });
   if (!onlyBan) userUpdateCounter?.inc({ location: 'user.service:updateUserById:toggleBan' });
+  await import('~/server/services/cdn-access.service')
+    .then(({ queueOwnerBanAccess }) => queueOwnerBanAccess(id))
+    .catch((error: Error) =>
+      logToAxiom({
+        type: 'error',
+        name: 'toggle-ban-queue-cdn-access',
+        userId: id,
+        message: error.message,
+      })
+    );
   void syncOwnerEventHats(id);
   void syncEventRosterMember(id);
   void (bannedAt ? onStorySparkPostsRestored : onStorySparkPostsHidden)({ authorId: id });

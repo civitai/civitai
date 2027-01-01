@@ -39,7 +39,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
   if (!(await consented(userId))) return NOTHING();
 
   const now = queueDeps.now();
-  if (!locals.user.isModerator && (await pauseFor(db, userId, now))) return NOTHING();
+  if (!locals.user.isModerator && (await pauseFor(userId, now))) return NOTHING();
 
   const secret = feedSecret();
   const named = url.searchParams
@@ -63,7 +63,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 
   // Read once for the whole refill, not once per item.
   const { playerDefault } = await yesNoConfig();
-  const yesNoOn = (await playerPrefs(db, userId, playerDefault)).yesNo;
+  const prefs = await playerPrefs(db, userId, playerDefault);
 
   const items: PickedItem[] = [];
   const taken = [...named];
@@ -85,7 +85,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
       digest.readUInt32BE(0),
       [...ahead, ...picked],
       [...handedOut, ...taken.slice(named.length)],
-      yesNoOn
+      prefs
     );
     const ref = next && openItem(secret, userId, next.item.id);
     if (!next || !ref || taken.some((t) => t.kind === ref.kind && t.id === ref.id)) break;

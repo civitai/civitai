@@ -12,6 +12,7 @@ import {
 import { isProd } from './other';
 import { isClusterLocalServiceUrl } from './cluster-local-url';
 import { isPlainHttpsUrl } from './plain-https-url';
+import { parseBotCacheOriginTtl } from './bot-cache-origin-ttl';
 
 // Strict integer env values: digits only, so '', ' 3', '2.5' and '-1' are rejected instead of being
 // coerced (z.coerce turns '' into 0). Mirrors packages/civitai-db/src/env.ts — both schemas are
@@ -535,6 +536,9 @@ export const serverSchema = z
     // The value the edge puts in `x-civ-cf-verified-bot` on a verified crawler's request. Unset or
     // empty: no request is treated as one (`~/server/bot-cache/bot-cache`).
     CF_VERIFIED_BOT_HEADER_SECRET: z.string().optional(),
+    // Seconds the bot HTML origin cache keeps a stored render; range and fallback in
+    // bot-cache-origin-ttl.ts.
+    BOT_CACHE_ORIGIN_TTL_S: z.preprocess(parseBotCacheOriginTtl, z.number().int()),
     JOB_TOKEN: z.string(),
     WEBHOOK_URL: z.url().optional(),
     WEBHOOK_TOKEN: z.string(),
@@ -733,7 +737,13 @@ export const serverSchema = z
     ORCHESTRATOR_ENDPOINT: isProd ? z.url() : z.url().optional(),
     ORCHESTRATOR_MODE: z.string().default('dev'),
     ORCHESTRATOR_ACCESS_TOKEN: z.string().default(''),
-    // The site's auth-hub service client for orchestrator calls; when set, replaces ORCHESTRATOR_ACCESS_TOKEN.
+    // The site's one auth-hub service client. A service takes its token once that service's
+    // resource is set: ORCHESTRATOR_RESOURCE (replaces ORCHESTRATOR_ACCESS_TOKEN), BUZZ_RESOURCE,
+    // SIGNALS_RESOURCE.
+    SERVICE_CLIENT_ID: z.string().optional(),
+    SERVICE_CLIENT_SECRET: z.string().optional(),
+    ORCHESTRATOR_RESOURCE: z.url().optional(),
+    // The client's earlier names; set, they also switch the orchestrator on.
     ORCHESTRATOR_CLIENT_ID: z.string().optional(),
     ORCHESTRATOR_CLIENT_SECRET: z.string().optional(),
     // The orchestrator's own credential for the mini model-version endpoint's epoch arm. Unset: inert.
@@ -924,6 +934,8 @@ export const serverSchema = z
     NEWSLETTER_KEY: z.string().optional(),
     BUZZ_ENDPOINT: isProd ? z.url() : z.url().optional(),
     SIGNALS_ENDPOINT: isProd ? z.url() : z.url().optional(),
+    // The signals API's resource at the hub; without it signals calls carry no token.
+    SIGNALS_RESOURCE: z.url().optional(),
     // The in-repo notifications app (apps/notifications) — the monolith creates/reads/marks notifications
     // through it via @civitai/notifications rather than touching the notification DB directly.
     NOTIFICATIONS_ENDPOINT: isProd

@@ -25,7 +25,6 @@ import {
   IconDotsVertical,
   IconDownload,
   IconEdit,
-  IconSpeakerphone,
   IconExclamationMark,
   IconFlag,
   IconLock,
@@ -49,6 +48,14 @@ import { notifyIfPublishHeld } from '~/utils/model-publish-toast';
 import { OwnerRatingControls } from '~/components/RatingReview/OwnerRatingControls';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { NotFound } from '~/components/AppLayout/NotFound';
+import {
+  isModelPageDeleted,
+  modelPageAccess,
+  modelPageGate,
+  modelPageVersionId,
+  modelPageVersions,
+  selectModelPageVersion,
+} from '~/components/Model/model-page-view';
 import { AssociatedModels } from '~/components/AssociatedModels/AssociatedModels';
 import {
   InteractiveTipBuzzButton,
@@ -65,7 +72,6 @@ import { openUnpublishModal } from '~/components/Dialog/triggers/unpublish';
 import { HelpButton } from '~/components/HelpButton/HelpButton';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { openDialog } from '~/components/Dialog/openDialog';
-import { ModelPromotionModal } from '~/components/Promotion/ModelPromotionModal';
 
 import { HideModelButton } from '~/components/HideModelButton/HideModelButton';
 import { BlockUserButton } from '~/components/HideUserButton/BlockUserButton';
@@ -136,7 +142,8 @@ import { useToggleFavoriteMutation } from '~/components/ResourceReview/resourceR
 import { GenerateButton } from '~/components/RunStrategy/GenerateButton';
 import { ThumbsUpIcon } from '~/components/ThumbsIcon/ThumbsIcon';
 import { useTourContext } from '~/components/Tours/ToursProvider';
-import { TrackView } from '~/components/TrackView/TrackView';
+import { TrackModelView } from '~/components/TrackView/TrackModelView';
+import { withoutSourceTag } from '~/components/TrackView/model-view-source';
 import { env } from '~/env/client';
 import { moderatorModelLookupPath } from '~/shared/constants/moderator-app';
 import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
@@ -189,7 +196,8 @@ import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon
 import { ModelDiscussion } from '~/components/Model/Discussion/ModelDiscussion';
 import { ModelVersionWrittenReviews } from '~/components/Model/ModelVersions/ModelVersionWrittenReviews';
 import { ModelGallery } from '~/components/Model/Gallery/ModelGallery';
-import { getBaseModelSeoName } from '@civitai/shared/basemodel2';
+import { getBaseModelMediaType, getBaseModelSeoName } from '@civitai/shared/basemodel';
+import { SHOWCASE_VISUAL_TYPES } from '~/shared/constants/version-showcase.constants';
 import { AdBanner } from '~/components/Ads/AdPlacements';
 import { AdRail } from '~/components/Ads/AdRail';
 import { Meta } from '~/components/Meta/Meta';
@@ -295,9 +303,7 @@ export function ModelDetailsV2({
   const browsingSettingsAddons = useBrowsingSettingsAddons();
 
   const rawVersionId = router.query.modelVersionId;
-  const modelVersionId = Number(
-    (Array.isArray(rawVersionId) ? rawVersionId[0] : rawVersionId) ?? model?.modelVersions[0]?.id
-  );
+  const modelVersionId = modelPageVersionId(rawVersionId, model?.modelVersions);
 
   // PR2: per-visible-set membership for just this model (was the unbounded getEngagedModels).
   const { isEngaged: isModelEngaged, isKnown: isFavoriteKnown } = useEngagedModelMembership(
@@ -308,18 +314,13 @@ export function ModelDetailsV2({
   const isModerator = currentUser?.isModerator ?? false;
   const isCreator = model?.user.id === currentUser?.id;
   const isOwner = isCreator || isModerator;
-  const publishedVersions = useMemo(() => {
-    return !isOwner
-      ? model?.modelVersions.filter((v) => v.status === ModelStatus.Published) ?? []
-      : model?.modelVersions ?? [];
-  }, [isOwner, model?.modelVersions]);
-  // The querystring is the source of truth for which version is shown. Deriving it
-  // (rather than mirroring it into state) is what keeps an in-page link to a sibling
-  // version from being snapped back by a sync effect.
-  const selectedVersion =
-    publishedVersions.find((version) => version.id === modelVersionId) ??
-    publishedVersions[0] ??
-    null;
+  const publishedVersions = useMemo(
+    () => modelPageVersions(model?.modelVersions, { isOwner }),
+    [isOwner, model?.modelVersions]
+  );
+  // The querystring is the source of truth for which version is shown (derived, never mirrored
+  // into state).
+  const selectedVersion = selectModelPageVersion(publishedVersions, modelVersionId);
   const selectedEcosystemName = getBaseModelSeoName(selectedVersion?.baseModel);
   const tippedAmount = useBuzzTippingStore({ entityType: 'Model', entityId: model?.id ?? -1 });
   const buzzEarned =
@@ -352,6 +353,10 @@ export function ModelDetailsV2({
       include: [],
       withMeta: false,
       browsingLevel: comCardBrowsingLevel,
+      ...(selectedVersion &&
+        getBaseModelMediaType(selectedVersion.baseModel) === 'audio' && {
+          types: SHOWCASE_VISUAL_TYPES,
+        }),
     },
     { enabled: !!selectedVersion }
   );
@@ -629,7 +634,13 @@ export function ModelDetailsV2({
   // One-way (state never drives this back): the url already decides the selection.
   useEffect(() => {
     if (loadingModel || !selectedVersion) return;
-    if (selectedVersion.id === modelVersionId && !missingSlug) return;
+    if (selectedVersion.id === modelVersionId && !missingSlug) {
+      // The replace below drops the whole query; here only the notification tag has to go, so a
+      // copied link does not carry it.
+      const untagged = withoutSourceTag(router.asPath);
+      if (untagged) router.replace(untagged, undefined, { shallow: true });
+      return;
+    }
     router.replace(
       getModelUrl({
         modelId: id,
@@ -652,18 +663,16 @@ export function ModelDetailsV2({
   if (loadingModel) return <PageLoader />;
 
   // Handle missing and deleted models
-  const modelDoesntExist = !model;
-  const modelDeleted = !!model && !!model.deletedAt && model.status === ModelStatus.Deleted;
-  const modelNotVisible =
-    model &&
-    !isOwner &&
-    !isModerator &&
-    // Check if published or has any model versions
-    (model.status !== ModelStatus.Published || !model.modelVersions.length);
+  if (!model) return <NotFound />;
+  const modelDeleted = isModelPageDeleted(model);
+  const access = modelPageAccess({
+    model,
+    isOwner,
+    isModerator,
+    blockedUserIds: blockedUsers.map((u) => u.id),
+  });
 
-  const isBlocked = blockedUsers.find((u) => u.id === model?.user.id);
-
-  if (modelDeleted && !isOwner && !isModerator)
+  if (access === 'removed')
     return (
       <>
         <Meta title="This resource has been removed by its owner" deIndex />
@@ -675,9 +684,7 @@ export function ModelDetailsV2({
       </>
     );
 
-  if (modelDoesntExist || ((modelDeleted || modelNotVisible || isBlocked) && !isModerator)) {
-    return <NotFound />;
-  }
+  if (access === 'notFound') return <NotFound />;
 
   if (
     model.poi &&
@@ -755,9 +762,7 @@ export function ModelDetailsV2({
 
   // One `<Gated>` (ad gating, rating gate and `<head>`) for the full page and for the shell.
   const gatedProps = {
-    contentNsfwLevel: model.nsfwLevel,
-    nsfw: model.nsfw && !model.hasSfwFace,
-    bypassRating: isOwner,
+    ...modelPageGate(model, { isOwner }),
     suppressAds: !published,
     meta: {
       title: buildModelPageTitle({
@@ -830,7 +835,7 @@ export function ModelDetailsV2({
   return (
     <Gated {...gatedProps}>
       <ComCardPreviewScope previewing={previewingComCard}>
-        <TrackView entityId={model.id} entityType="Model" type="ModelView" />
+        <TrackModelView modelId={model.id} />
         <TrackRecentModel modelId={model.id} />
         <AdRail show={showRail} className={classes.mainRegion}>
           <Container size="xl" px={0} className={classes.contentCol} data-tour="model:start">
@@ -1059,19 +1064,6 @@ export function ModelDetailsV2({
                                 Edit Model
                               </Menu.Item>
                             </>
-                          )}
-                          {isCreator && published && features.creatorPromotions && (
-                            <Menu.Item
-                              leftSection={<IconSpeakerphone size={14} stroke={1.5} />}
-                              onClick={() =>
-                                dialogStore.trigger({
-                                  component: ModelPromotionModal,
-                                  props: { modelId: model.id },
-                                })
-                              }
-                            >
-                              Promote this model
-                            </Menu.Item>
                           )}
                           {features.collections && (
                             <AddToCollectionMenuItem
@@ -1528,7 +1520,7 @@ export function ModelDetailsV2({
         {canLoadBelowTheFold && (
           <div className="flex flex-col gap-8">
             {/* A sponsored card can run on a page with no suggestions of its own. */}
-            {(isOwner || model.hasSuggestedResources || features.creatorPromotions) && (
+            {(isOwner || model.hasSuggestedResources || features.sponsoredModelSlots) && (
               <>
                 {model.hasSuggestedResources && <AdUnitTopSection />}
                 {selectedVersion && (
@@ -1583,6 +1575,10 @@ export function ModelDetailsV2({
                   modelVersions={model.modelVersions}
                   showModerationOptions={isOwner}
                   showPOIWarning={model.poi}
+                  audio={
+                    !!selectedVersion &&
+                    getBaseModelMediaType(selectedVersion.baseModel) === 'audio'
+                  }
                   canReview={
                     !versionIsEarlyAccess || currentUser?.isMember || currentUser?.isModerator
                   }

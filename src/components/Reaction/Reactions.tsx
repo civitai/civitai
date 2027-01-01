@@ -1,6 +1,6 @@
 import type { ButtonProps, GroupProps } from '@mantine/core';
 import { Badge, Button, Group, Text, useMantineTheme } from '@mantine/core';
-import { Tooltip } from '~/components/MantineOverlays';
+import { Popover, Tooltip } from '~/components/MantineOverlays';
 import { useSessionStorage } from '@mantine/hooks';
 import type { ReviewReactions } from '~/shared/utils/prisma/enums';
 import {
@@ -24,8 +24,8 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { constants } from '~/server/common/constants';
 import type { ReactionEntityType, ToggleReactionInput } from '~/server/schema/reaction.schema';
 import { AnimatedCount } from '~/components/Metrics';
-import { ReactionButton, useReactionsStore } from './ReactionButton';
-import React from 'react';
+import { optimisticReactionCount, ReactionButton, useReactionsStore } from './ReactionButton';
+import React, { useState } from 'react';
 import clsx from 'clsx';
 import classes from './Reactions.module.css';
 
@@ -478,5 +478,129 @@ function BuzzTippingBadge({
     >
       {badge}
     </InteractiveTipBuzzButton>
+  );
+}
+
+/**
+ * One chip for every reaction: the emoji of each the entity has, and their total. It opens the full
+ * reaction row, which is where the viewer reacts.
+ */
+export function ReactionSummary({
+  entityType,
+  entityId,
+  reactions,
+  metrics = {},
+  metricsUnknown: metricsUnknownFromServer,
+  readonly,
+  targetUserId,
+  className,
+}: ReactionsProps & { targetUserId?: number; className?: string }) {
+  const currentUser = useCurrentUser();
+  const storedReactions = useReactionsStore({ entityType, entityId });
+  const { hideReactions, hideReactionCount } = useReactionSettingsContext();
+  const features = useFeatureFlags();
+  const [opened, setOpened] = useState(false);
+  const metricsUnknown = !!metricsUnknownFromServer && !!features.reactionCountsUnknown;
+
+  const available = availableReactions[entityType];
+  const counts = keys
+    .filter((reaction) => (available ? available.includes(reaction) : true))
+    .map((reaction) => {
+      const hasReactedInitial = reactions.some(
+        (x) => x.userId === currentUser?.id && x.reaction === reaction
+      );
+      const hasReacted = storedReactions[reaction] ?? hasReactedInitial;
+      const count = optimisticReactionCount(
+        getReactionCount(reaction, metrics),
+        hasReactedInitial,
+        hasReacted
+      );
+      return { reaction, count, hasReacted };
+    });
+  const shown = counts.filter((x) => x.count > 0);
+  const total = shown.reduce((sum, x) => sum + x.count, 0);
+  const hasReacted = counts.some((x) => x.hasReacted);
+
+  if (hideReactions) return null;
+  if (metricsUnknown) return <UnknownCountsBadge />;
+  if (readonly && !total) return null;
+
+  const label = !total
+    ? 'Add reaction'
+    : hideReactionCount
+    ? `Reactions: ${shown.map((x) => x.reaction).join(', ')}`
+    : `${total} ${total === 1 ? 'reaction' : 'reactions'}: ${shown
+        .map((x) => `${x.count} ${x.reaction}`)
+        .join(', ')}`;
+
+  return (
+    <Popover opened={opened} onChange={setOpened} position="top-start" shadow="md" withinPortal>
+      <Popover.Target>
+        <Button
+          radius="xs"
+          variant={hasReacted ? 'light' : 'subtle'}
+          color={hasReacted ? 'blue' : 'gray'}
+          size="compact-xs"
+          pl={2}
+          pr={3}
+          className={clsx(
+            classes.reactionBadge,
+            'overflow-visible',
+            hasReacted && classes.hasReacted,
+            className
+          )}
+          classNames={{ label: 'flex gap-1 overflow-visible' }}
+          aria-label={label}
+          aria-expanded={opened}
+          onClick={(e: React.MouseEvent) => {
+            // A card is a link, and this sits inside it.
+            e.preventDefault();
+            e.stopPropagation();
+            setOpened((o) => !o);
+          }}
+        >
+          {total ? (
+            <>
+              <span className={classes.summaryStack}>
+                {shown.map((x) => (
+                  <span key={x.reaction}>{constants.availableReactions[x.reaction]}</span>
+                ))}
+              </span>
+              {!hideReactionCount && (
+                <Text inherit lh={1}>
+                  <AnimatedCount value={total} abbreviate resetKey={entityId} />
+                </Text>
+              )}
+            </>
+          ) : (
+            <span className="flex gap-0.5">
+              <IconPlus size={16} stroke={2.5} />
+              <IconMoodSmile size={18} stroke={2.5} />
+            </span>
+          )}
+        </Button>
+      </Popover.Target>
+      <Popover.Dropdown
+        p={4}
+        onClick={(e: React.MouseEvent) => {
+          // Portalled, but React still bubbles the click to the card's link.
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+      >
+        <Reactions
+          entityType={entityType}
+          entityId={entityId}
+          reactions={reactions}
+          metrics={metrics}
+          metricsUnknown={metricsUnknownFromServer}
+          readonly={readonly}
+          targetUserId={targetUserId}
+          showAll
+          disableBuzzTip
+          abbreviate
+        />
+      </Popover.Dropdown>
+    </Popover>
   );
 }

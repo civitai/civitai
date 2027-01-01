@@ -53,6 +53,13 @@ const OTHER_TRANSPORT_FLAGS = {
   feedGoTransportLiveNow: 'feed-go-transport-live-now',
   feedGoTransportSiteStatus: 'feed-go-transport-site-status',
   feedGoTransportBugLatest: 'feed-go-transport-bug-latest',
+  feedGoTransportFreeStanding: 'feed-go-transport-free-standing',
+  feedGoTransportSearchHydration: 'feed-go-transport-search-hydration',
+  feedGoTransportEntityCollaborators: 'feed-go-transport-entity-collaborators',
+  feedGoTransportAuctions: 'feed-go-transport-auctions',
+  feedGoTransportFollowedAnnouncements: 'feed-go-transport-followed-announcements',
+  feedGoTransportContestDetails: 'feed-go-transport-contest-details',
+  feedGoTransportModelAssociated: 'feed-go-transport-model-associated',
 } as const;
 
 type FlagName = keyof typeof CHROME | keyof typeof OTHER_TRANSPORT_FLAGS;

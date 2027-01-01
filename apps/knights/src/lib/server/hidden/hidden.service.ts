@@ -21,7 +21,7 @@ import {
   type QuestionOption,
   type QueueDeps,
 } from '../queue/queue.service';
-import { BLOCKED_ANSWER } from '../../block-reasons';
+import { BLOCKED_ANSWER, offeredAnswers } from '../../block-reasons';
 import { creditVote, insertVote } from '../queue/vote-record';
 import { judgedImage } from '../judged-image';
 import { isRank } from '../ranks';
@@ -292,7 +292,7 @@ async function drawHiddenCheck(
       key: row.key,
       kind: row.kind,
       prompt: row.prompt,
-      options: row.options as QuestionOption[],
+      options: offeredAnswers(row.key, row.options as QuestionOption[]),
     },
     imageKey: row.url,
     width: row.width,
@@ -339,7 +339,6 @@ export async function answerHiddenCheck(
     userId: number;
     referenceId: number;
     answer: string;
-    blockReason?: string | null;
     isModerator?: boolean;
     /** When the item was served. A repeat must have been due by then, so a kept token cannot be sent again later. */
     servedAt?: Date | null;
@@ -359,8 +358,8 @@ export async function answerHiddenCheck(
   let ungraded = false;
   const limits = await paceLimits(input, deps);
   const result = await db.transaction().execute(async (trx): Promise<HiddenCheckResult> => {
-    const until = await pacingGate(trx, input.userId, now, limits);
-    if (until) return { status: 'limited', until };
+    const pause = await pacingGate(trx, input.userId, now, limits);
+    if (pause) return { status: 'limited', ...pause };
 
     const ref = await readWithoutJit(trx, async (trx) => {
       const findRef = (pools: Pool[]) =>
@@ -401,7 +400,6 @@ export async function answerHiddenCheck(
       {
         userId: input.userId,
         answer: input.answer,
-        blockReason: input.blockReason,
         now,
         lockPlayer: true,
       },

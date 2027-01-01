@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getSamplingModes, samplingModes } from '@civitai/shared/basemodel2';
+import { getSamplingModes, samplingModes } from '@civitai/shared/basemodel';
 import {
   additionalResources,
   samplingModeLoraToAdd,
@@ -113,30 +113,6 @@ describe('the sampling mode row', () => {
     expect(meta.withoutSamplingMode.map((r) => r.id)).toEqual([otherLora.id]);
   });
 
-  // A previous-release server marks it `turbo: true` only; older saved form state holds the band.
-  it.each([
-    ['turbo: true', true],
-    ['a band in turbo', { steps: { min: 4, max: 8, default: 6 } }],
-  ])('a previous-release turbo LoRA (%s) is the row on, and replaced by the next', (_, turbo) => {
-    const store = mossStore();
-    const legacy = { ...lora(9000011, 'MOSS Image'), turbo };
-    store.set({ resources: [otherLora, legacy] });
-    expect(samplingModeMeta(store)).toMatchObject({
-      active: { id: legacy.id },
-      activeMode: 'turbo',
-    });
-    store.set({ resources: [otherLora, legacy, mossTurboLora] });
-    expect(resourceIds(store)).toEqual([otherLora.id, mossTurboLora.id]);
-  });
-
-  it('a stored sampling mode wins over a legacy turbo flag beside it', () => {
-    const store = mossStore();
-    store.set({
-      resources: [lora(9000013, 'MOSS Image', { samplingMode: 'lightning', turbo: true })],
-    });
-    expect(samplingModeMeta(store).activeMode).toBeUndefined();
-  });
-
   it('a second sampling mode LoRA replaces the first', () => {
     const store = mossStore();
     const second = lora(9000007, 'MOSS Image', { samplingMode: 'turbo' });
@@ -168,28 +144,6 @@ describe('the sampling mode row', () => {
       ? (parsed.data as { resources?: { id: number }[] }).resources
       : undefined;
     expect(resources?.map((r) => r.id)).toEqual([otherLora.id, 9000007]);
-  });
-
-  // A previous-release client mid-deploy marks a turbo LoRA `turbo: true` only.
-  it('the server reads a previous-release turbo LoRA as the turbo mode', () => {
-    const parsed = generationHub.parse(
-      normalizeSelection({
-        workflow: 'txt2img',
-        ecosystem: 'MossImage',
-        model: {
-          id: mossImageVersionIds.sft,
-          baseModel: 'MOSS Image',
-          model: { type: 'Checkpoint' },
-        },
-        prompt: 'x',
-        resources: [otherLora, { ...lora(9000009, 'MOSS Image'), turbo: true }],
-      }),
-      EXT
-    );
-    const resources = parsed.success
-      ? (parsed.data as { resources?: { id: number; samplingMode?: string }[] }).resources
-      : undefined;
-    expect(resources?.find((r) => r.id === 9000009)?.samplingMode).toBe('turbo');
   });
 
   it('cannot be switched on when every resource slot is taken', () => {
@@ -246,14 +200,18 @@ describe('the sliders with a sampling mode LoRA on', () => {
     const steps = slider(store, 'steps');
     expect(steps).toMatchObject({ min: animaTurbo.steps!.min, max: 50 });
     expect(steps.value).toBe(animaTurbo.steps!.default);
-    expect(steps.recommended).toEqual({ min: animaTurbo.steps!.min, max: animaTurbo.steps!.max });
+    expect(steps.recommended).toEqual({
+      min: animaTurbo.steps!.min,
+      max: animaTurbo.steps!.max,
+      default: animaTurbo.steps!.default,
+    });
   });
 
   it("recommend the LoRA's own band, clamped to the slider's range", () => {
     const store = animaStore();
     store.set({ resources: [wideTurboLora] });
     const steps = slider(store, 'steps');
-    expect(steps.recommended).toEqual({ min: animaTurbo.steps!.min, max: 40 });
+    expect(steps.recommended).toEqual({ min: animaTurbo.steps!.min, max: 40, default: 30 });
     expect(steps.value).toBe(30);
   });
 
@@ -263,7 +221,11 @@ describe('the sliders with a sampling mode LoRA on', () => {
     store.set({ resources: [mossTurboLora] });
     const cfg = slider(store, 'cfgScale');
     expect(cfg).toMatchObject({ min: 1, max: 10 });
-    expect(cfg.recommended).toEqual({ min: mossTurbo.cfgScale!.min, max: mossTurbo.cfgScale!.max });
+    expect(cfg.recommended).toEqual({
+      min: mossTurbo.cfgScale!.min,
+      max: mossTurbo.cfgScale!.max,
+      default: mossTurbo.cfgScale!.default,
+    });
   });
 
   // The mode's band uses a finer CFG step than Anima's own, which must win for the band to be reachable.
@@ -299,6 +261,7 @@ describe('the sliders with a sampling mode LoRA on', () => {
     expect(slider(store, 'steps').recommended).toEqual({
       min: mossTurbo.steps!.min,
       max: mossTurbo.steps!.max,
+      default: mossTurbo.steps!.default,
     });
     store.set({ resources: [] });
     expect(slider(store, 'steps')).toMatchObject({ min: 4, max: 60, value: 40 });

@@ -2,10 +2,13 @@
 
 **Status:** in progress. The generator steps (1–3, 5, 7 and 9) shipped in v5.1.682. The step 6
 cutover (`feat/catalogue-cutover`) moved every caller to the catalogue and deleted
-`basemodel.constants.ts`, and step 4's relabel ran on prod on 2026-12-23. Left: step 4's per-version
-sampling, the `AuctionBase` re-key and gate-rule target
-migration (closing condition 4), step 8a's decision, step 8 (the catalogue moves to Postgres),
-then the cleanup PR and the `basemodel/` rename.
+`basemodel.constants.ts`, and step 4's relabel ran on prod on 2026-12-23. The cleanup PR
+(`feat/catalogue-cleanup`) removed the turbo block and the generator's rollback copies, moved gate rules and
+generator messages to base models only, re-keyed `AuctionBase` by `kind` and `addonKey`, and renamed
+`basemodel2/` to `basemodel/`; its release steps (SQL before and after the deploy, the gate rule
+rewrite, a feed-go release) are under "Release order", item 4. Left: step 4's
+per-version sampling (waits on step 10), step 8a's decision, and step 8 (the catalogue moves to
+Postgres, the main database, decided 2026-12-30).
 
 > 2026-10-22, updated 2026-12-21. How the explicit catalogue in
 > `packages/civitai-shared/src/catalogue/explicit/` (tables and readers in `model.ts`, rows in
@@ -32,7 +35,7 @@ resource list's picker hides every one (one brought in by a remix stays), includ
 
 ## Release order (decided 2026-11-06)
 
-Several PRs, not one release:
+Several PRs, not one release (except the cleanup PR, item 4, which ships as one, decided 2026-12-30):
 
 1. **The generator first:** steps 1–3, 5, 7 and 9, which own every ecosystem question (routing,
    the picker, gates, presets saved under ecosystem keys). Steps 7 and 9 land as one pass
@@ -73,14 +76,11 @@ Several PRs, not one release:
       2026-12-03): `settings.generation.turboLora` is Turbo's default again (2026-12-15), so it
       stays.
 
-   4. **After the cutover:** the cleanup PR. It stops writing the turbo block, and
-      deletes `readSamplingModeSettings`, `writeSamplingModeSettings`, the old-block branch of
-      `getLoraSamplingMode`, and `turboSettingsSchema`. The generator step's compatibility goes with it: the resource
-      search's `filterTurbo` and `versions.turbo` in the index, in Node and in feed-go's port. Before
-      `versions.turbo` goes, the turbo branch of `filterSamplingMode` moves to
-      `versions.samplingMode = 'turbo'` and the picker's version check drops its `turbo`
-      fallback: today the server filter reads only `versions.turbo` for turbo. Apply the backfill once more before merging
-      it, since a rollback or an open tab of the old editor may have saved a block alone.
+   4. **Built in the cleanup PR:** nothing writes or reads the turbo block, and the resource search
+      filters every mode on `versions.samplingMode`, in Node and in feed-go's port (`filterTurbo`
+      and `versions.turbo` are gone). Apply the backfill once more just before that deploy: after it, a
+      version whose settings hold only a turbo block loses its mode, since no save or read
+      converts one any more. Release feed-go with it.
    5. **Once the cleanup PR is deployed:** drop the `turbo` keys. This includes the `turbo: null`
       ones, which nothing reads by then:
 
@@ -110,7 +110,7 @@ Several PRs, not one release:
    - **What each export answers from.** The old exports were in `basemodel.constants.ts`, except
      `getAirEcosystem` (`src/shared/utils/air.ts`) and the workflow ones
      (`src/shared/generation/config/workflows.ts`). The new functions are in
-     `packages/civitai-shared/src/basemodel2/<file>.ts`, except `workflow-availability`
+     `packages/civitai-shared/src/basemodel/<file>.ts`, except `workflow-availability`
      (`src/shared/generation/config/workflow-availability.ts`):
 
      | Old export                                                                                     | Catalogue function               | File                  |
@@ -149,7 +149,30 @@ Several PRs, not one release:
      | `getWorkflowModes`                                                                             | `getWorkflowModesFor`            | workflow-availability |
 
 3. **Then step 4's relabel,** which needs the few-step labels in the lookups (the cutover puts them
-   there), and then the catalogue moves to Postgres (step 8).
+   there), and then the catalogue moves to Postgres (step 8). The relabel ran on 2026-12-23.
+4. **The cleanup PR** ships in one release (decided 2026-12-30: no rollback to the release before
+   the catalogue is needed):
+   1. **Before the deploy:** apply `20280210120000_auction_base_kind`; rewrite every gate rule
+      and generator message that has `ecosystems` and no `baseModels` (whatever else it targets)
+      as its base models (`baseModelsOfEcosystem`): `onboard-eco-*` rules (the six on prod were
+      rewritten on 2026-12-30, but `gate.mjs` on main still saves new ones by ecosystem),
+      `incident-*` rules an older `disable --ecosystem` wrote, and any set by hand. After the deploy `ecosystems` are
+      ignored, so such a rule gates nothing and such a message shows on every generation. Apply
+      the settings backfill (`20261227120000_lora_sampling_mode_settings`) once more. Confirm no
+      models-index document has `versions.turbo = true` without `versions.samplingMode` (none on
+      2026-12-30): one that does drops out of the turbo picker.
+   2. **Deploy, then release feed-go straight away** (`pnpm run release:feed-go`). Until it
+      ships, the running feed-go filters turbo on `versions.turbo`, which the new indexer no
+      longer writes, and reads a song as on-site only by the `ecosystem` new meta no longer
+      records.
+   3. **After the rollout:** apply `20280210130000_auction_base_drop_ecosystem`, drop the
+      `turbo` keys (the SQL under the release checklist's item 5), and save each gate rule and
+      generator message once, so none keeps an `ecosystems` copy.
+   4. **Once no tab of the release before it can be open:** drop the always-empty `ecosystems`
+      that gate rule views and generator messages still send (`toGateRuleViews`,
+      `getGenerationConfig`); a tab of that release reads it. Until it reloads, such a tab also
+      gets no `auctionBase.ecosystem` (bids are still checked on the server), no `turbo: true`
+      on resources, and no `filterTurbo` filter.
 
 ## Steps
 
@@ -175,32 +198,14 @@ settings.sampling?: Partial<Sampling> // optional; the LoRA's own band over the 
 (on 2026-10-22, 42 and 25 with 9 and 7 distinct bands, so uploaders' bands differ and must be
 kept), and 173 more carry `turbo: null`.
 
-**Backwards compatible until the release settles.** The previous release's editor, server and
-generator read only the turbo block, mid-deploy and after a rollback (its search indexer also
-reads `samplingMode` and `accelerator`). So:
-
-- `getLoraSamplingMode` (`src/shared/utils/lora-sampling-mode.ts`) reads `samplingMode` where
-  the key exists, and otherwise reads a turbo block as the turbo mode.
-- A save of settings that hold a mode or a turbo block writes the mode as `samplingMode` (even
-  null). A save of a turbo LoRA,
-  from the editor and on the server (`writeSamplingModeSettings`), also writes a full turbo block:
-  the LoRA's own band over the mode's catalogue band. For MOSS Image that equals the ecosystem preset the previous release filled in; for
-  Anima and Fibo 2.0 it does not (Anima Turbo's band, steps 1–15 and CFG 1–2, differs from it; Fibo 2.0 Turbo's runs steps 1–12
-  with a default of 4), so a previous-release pod applies the catalogue band to an Anima or Fibo 2.0
-  turbo LoRA saved with blank bands. A previous-release server strips the new keys and keeps
-  that block; a previous-release client's block is read as the turbo mode.
-- **Backfill** (`20261227120000_lora_sampling_mode_settings`, applied by hand, safe at any time):
-  each version with no `samplingMode` and either an `accelerator` key or a turbo block gains one:
-  its `accelerator` value where it has that key (even null), else `'turbo'`, and `sampling` from the
-  block where it has none; it **keeps the block** and drops the `accelerator` key from every
-  version, since this release no longer reads it. Until the release, the live site's saves
-  replace a version's settings with only the keys it knows. So an edit there drops
-  `samplingMode`/`sampling` (the version then reads from its block), and a new turbo LoRA arrives
-  with only a block. When to apply it and when the cleanup follows: the generator release's
-  checklist under "Release order".
+**Compatibility, now removed.** Until the cleanup PR, a save also wrote a full turbo block and
+`getLoraSamplingMode` read a block alone as mode turbo, for the release before sampling modes. The
+backfill (`20261227120000_lora_sampling_mode_settings`, applied by hand, safe at any time) gives each
+version with a block and no `samplingMode` one, with `sampling` from the block; it is applied once
+more before the cleanup PR deploys, and the `turbo` keys are dropped after it (Release order, item 4).
 
 **Built (2026-11-06):** schema, editor, server check, and the readers (the search index's
-`versions.turbo`, the generator resource's mode and band) on `getLoraSamplingMode`. The default
+`versions.samplingMode`, the generator resource's mode and band) on `getLoraSamplingMode`. The default
 turbo LoRA check went with step 3, and the generator reads the target's band from the
 catalogue; the ecosystem turbo presets are no longer read.
 
@@ -213,13 +218,9 @@ mode (decided 2026-11-06).
 ### 3. Generator
 
 - **The picker filters by mode.** The server's resource search takes a mode
-  (`filterSamplingMode`) and keeps `filterTurbo`, which previous-release clients send; Node and
-  feed-go's port read either for turbo as `versions.turbo = true` and any other mode as
-  `versions.samplingMode = mode`. The client sends both for turbo until the cleanup. The
-  client-side version check and the generator resource data carry the mode (`samplingMode`;
-  decided 2026-11-10), and the resource also carries `turbo: true` for a previous-release
-  client, which the client reads back from one, including from form state the previous release saved
-  in the browser (`turbo: true`, or the band in older state); a block alone still reads as mode turbo.
+  (`filterSamplingMode`) and filters on `versions.samplingMode = mode`, in Node and in feed-go's
+  port. The client-side version check and the generator resource data carry the mode
+  (`samplingMode`; decided 2026-11-10).
 - One option per mode the checkpoint's base model offers, listing the
   LoRAs of that mode the fit rows say load on it, labelled with the mode. A Lightning LoRA filed
   under SDXL 1.0 is offered on Pony through Pony's own Lightning row. On Anima and MOSS that is
@@ -301,7 +302,7 @@ is not a surface key.
   `surface` column, filled from `ecosystem` by the migration
   (`20261228120000_generation_preset_surface`); `ecosystem` keeps its value. A save writes both:
   the surface, and the ecosystem key earlier releases file by (an older client's own, else the
-  base model's, `legacyEcosystemsOf`). Reads follow `ecosystem` (`presetSurfaceOf`): every release
+  base model's, `getLegacyEcosystemKey`). Reads follow `ecosystem` (`presetSurfaceOf`): every release
   writes it, while one without the column can move a preset and leave its `surface` stale;
   `surface` answers only for a key the catalogue no longer resolves. Unique on (userId, ecosystem,
   name) as today, so no preset is renamed.
@@ -387,8 +388,8 @@ decided 2026-11-04); until then onboarding keeps writing them:
 - `EcosystemCheckpoints`: per-version coverage overrides. A new base model's `defaultVersionId`
   generates only once covered, which the catalogue does not check (design doc, decision 2a).
 
-**The readers: `packages/civitai-shared/src/basemodel2/`** (exported as
-`@civitai/shared/basemodel2`, renamed `basemodel/` at the end), one file per area: `base-models.ts`
+**The readers: `packages/civitai-shared/src/basemodel/`** (exported as
+`@civitai/shared/basemodel`), one file per area: `base-models.ts`
 (lookups and per-base-model facts), `generation.ts` (support, defaults, compatibility, add-on
 options, sampling modes), `training.ts` (the training AIR lookups), `auctions.ts`, `surfaces.ts`.
 Functions are written by intent, keyed by base model key, not as copies of the old exports: a
@@ -437,7 +438,7 @@ be fixed in today's constants first:
 - **Each few-step build the graphs give their own version ids** (`FEW_STEP_BUILDS`, built from the
   graphs' version constants) **names its first version as its default checkpoint**, so it is
   prefetched with the others.
-- **Nothing takes an ecosystem key**, except a value written for the previous release
+- **Nothing takes an ecosystem key**, except the preset row's `ecosystem` column
   (`getLegacyEcosystemKey`) or a stored or received old value being read (`resolveBaseModel`,
   `baseModelsOfEcosystem`, `baseModelsOfSpelling`). Groups become surfaces, so a split family's
   group widens to its surface. An unknown key is refused rather than given a fallback.
@@ -489,7 +490,7 @@ be fixed in today's constants first:
   display names and ids are not branched on. Once the handlers branch on a key that is data, a
   fallback for an unknown key is reachable, so an unknown base model throws (`stable-diffusion.handler.ts`,
   and the ZImage and Flux.2 Klein graphs and handlers through `zImageModeOf` / `flux2KleinModeOf`).
-- **Two functions named `getBaseModelFromResources`:** the catalogue's (`basemodel2/generation.ts`:
+- **Two functions named `getBaseModelFromResources`:** the catalogue's (`basemodel/generation.ts`:
   a resource set's base model key, used by `generation.service.ts` and `legacy-metadata-mapper.ts`)
   and `src/server/redis/caches.ts`'s (a checkpoint's raw `baseModel`, used by `image.service.ts`).
   `blocks.router.ts` relied on an unknown key answering `'Other'` to refuse App Block LoRA and
@@ -598,25 +599,21 @@ server).
   picker's aliases and labels, and the compatibility modal follow it.
 - Old ecosystem keys are read only where stored data comes in: `normalizeSelection` for raw
   payloads (`reconcileSelectors` before every parse, and the server's `normalizeInput`),
-  `resolveBaseModel` for a key written into `baseModel`, `baseModelsOfEcosystem` for gate
-  rules and generator messages with no `baseModels` (saved before them, or a skill rule on an ecosystem) and for the self-hosted list a server of the previous release
-  sends (`selfHostedDisabledBaseModelsOf`), and `presetSurfaceOf` for every preset row
-  (its `ecosystem` first), and the preset service's `rootOf` (`getRootEcosystem`) for settings-only
-  preset visibility. They are also written, for the previous release, whose submit graph, presets
-  and never-rated video check read only `ecosystem`: by `withLegacyEcosystem` (submits, price
-  checks, stored params and preset values) and by `legacyEcosystemsOf` (the preset row's
-  `ecosystem` column, gate rules' and generator messages' `ecosystems` copies, the config's
-  `selfHostedDisabledEcosystems`, the licence accept). Drop them with the cleanup PR.
+  `resolveBaseModel` for a key written into `baseModel`, `presetSurfaceOf` for every preset row
+  (its `ecosystem` first), the preset service's `rootOf` (`getRootEcosystem`) for settings-only
+  preset visibility, and the on-site song check (`isOnSiteSongMeta`, and feed-go's `onSiteSong`)
+  for older image meta. Still written: the preset row's `ecosystem` column
+  (`getLegacyEcosystemKey`), which its readers and its unique key use, and a new remix app's
+  `engine.ecosystem` (`DEFAULT_ENGINE`). The cleanup PR removed the copies the generator wrote for
+  the release before base models (`withLegacyEcosystem`, `legacyEcosystemsOf`).
 - Gate rules target base models (`GateRule.baseModels`; decided 2026-11-10, base models rather
-  than surfaces, so a rule on one Flux.2 Klein build leaves the others open). An older rule's
-  `ecosystems` are read as every base model of each, so no rewrite is needed; the moderator
-  editor opens them as base models and saves them that way, with their ecosystem keys alongside
-  for a rollback (below). A surface is gated when every base
+  than surfaces, so a rule on one Flux.2 Klein build leaves the others open). A rule's
+  `ecosystems` target was removed in the cleanup PR, after the rules holding one were rewritten as
+  base models (its release steps). A surface is gated when every base
   model it offers is; the field, `refuseGatedSelection` and `canGenerate` read the base model's
   own state. `rulesToStates` is cached on the rules list. Generator messages target base models
-  the same way, with the same rollback copy. The self-hosted toggle switches off the base models
-  whose generation row is not `apiOnly` (`selfHostedBaseModels`), and the config sends their
-  ecosystems beside them for a client of the previous release.
+  the same way. The self-hosted toggle switches off the base models whose generation row is not
+  `apiOnly` (`selfHostedBaseModels`).
 - Removed: the workflow preference store (no writer since the data-graph lane was retired, so it
   only returned stale values) and the group preference store (a surface pick sets its default).
 - Not built: the single selection resolver proposed for the gate phase. The four mechanisms
@@ -657,25 +654,18 @@ hand) and `workflow-availability.ts` in `src/shared/generation/config/`; `catalo
 checks that every base model that generates offers a workflow and every listed id generates (a
 base model switched off, such as Ideogram 4.0, offers none, where its old ecosystem list still did).
 
-**Gate rules** target `baseModels` (built, above). **Generator messages** target
-`baseModels` the same way (`targetBaseModels`); their `ecosystems` are read only when
-`baseModels` is empty, and the editor saves them beside the base models for a rollback.
-The `generation-gate-rules` skill writes base models for `--base-model` and the ecosystem key
-for `--ecosystem` (read as its base models, so a later one is gated too), and runs under `tsx`
-to check both against the catalogue.
-The moderator editor saves base models plus each one's ecosystem key: a rule's base models win
-over its ecosystems, which are there for a rollback (a release without `baseModels` gates each
-ecosystem whole, so the rule fails closed; a Turbo build only the catalogue knows takes its
-surface's key). The skill's `remove --ecosystem --from-rule` refuses a rule with base models. A
-gate on one base model also refuses a checkpoint of that base model run under a sibling
-(`validateAndEnrichResources`).
+**Gate rules** and **generator messages** target `baseModels` (built, above). The
+`generation-gate-rules` skill writes base models for `--base-model`, and for `--ecosystem` the
+key's base models as the catalogue lists them when the rule is written; it runs under `tsx` to
+check both against the catalogue. A gate on one base model also refuses a checkpoint of that base
+model run under a sibling (`validateAndEnrichResources`).
 `base_model.hidden` is not a gate: MOSS Image Turbo is hidden and generates.
 
-**Auctions.** `AuctionBase` gains `kind` (`addons`, `misc`, `checkpoints`) and `surface`, set only
-for `addons`; `ecosystem` is dropped once its readers move. That is a migration and a backfill:
-an enum `kind` deploys the regenerated client first, and the unique key `(type, ecosystem)`
-becomes `(type, kind, surface)`. The three kinds today, all keyed by
-`ecosystem`:
+**Auctions.** `AuctionBase` has `kind` (`addons`, `misc`, `checkpoints`) and `addonKey`, set only
+for `addons` (built in the cleanup PR; named for what it holds, since `ZImageTurbo` is a base model
+key, not a surface). The migration `20280210120000_auction_base_kind` adds and backfills them
+before the deploy, and `20280210130000_auction_base_drop_ecosystem` drops `ecosystem` after it;
+the unique key is `(type, kind, addonKey)`. The three kinds, as the `ecosystem` column held them:
 
 | `ecosystem`      | Auction                    | Accepts                                                               | Special handling                                                               |
 | ---------------- | -------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
@@ -692,7 +682,7 @@ Turbo, Boogu Turbo, SDXL Turbo). It also drops add-on types a surface's base mod
 generate: on Ideogram the union is empty (4.0 does not generate, 4.5 takes no LoRAs), and an empty
 list leaves the auction's picker unfiltered while the server refuses every bid (`Invalid model
 type for this auction.`). The cutover moved add-on auctions onto surfaces, so an add-on
-`AuctionBase` keyed by such a surface would behave this way; none of the active ones on prod is
+`AuctionBase` whose `addonKey` is such a surface would behave this way; none of the active ones on prod is
 (checked 2026-12-21: Anima, Boogu, Flux1, Illustrious, Krea2, Misc, MossImage, NoobAI, Pony, SD1,
 SDXL, ZImageTurbo; SD3 and SD3_5M are inactive). Give such a surface an explicit answer before
 activating an auction for it. The bid button sends a resource to the auction keyed by its base model, else by its
@@ -824,14 +814,12 @@ Done when all of these hold, and the catalogue's data rules (`rules.test.ts`) pa
 
 1. `packages/civitai-shared/src/basemodel.constants.ts` and its shim
    `src/shared/constants/basemodel.constants.ts` are deleted (done in the cutover), and
-   `basemodel2/` is renamed `basemodel/`.
+   `basemodel2/` is renamed `basemodel/` (done in the cleanup PR).
 2. `git grep -nE "FEW_STEP_BUILDS|withLegacyEcosystem|legacyEcosystemsOf|settings\.turbo|getEcosystemTurboSettings|versions\.turbo|baseModelLicenses|baseLicenses|civitaiLicenseAgreements|getEcosystemByAirSegment|ecosystemGroups"`
-   over `src apps packages .claude/skills` finds nothing. `withLegacyEcosystem` and
-   `legacyEcosystemsOf` write old keys for a rollback to the pre-catalogue release, and go with
-   the cleanup PR once that rollback is off the table. `FEW_STEP_BUILDS` goes once those graphs read
-   their sliders from the catalogue (step 4), and `versions.turbo` (search-index
-   documents indexed before `samplingMode`) goes once the index is rebuilt. `getLegacyEcosystemKey` and the rows' `legacyEcosystemKey` stay: stored data, the
-   `eco:<key>` lineage preferences and the sampler API (8a) still read old keys.
+   over `src apps packages .claude/skills` finds nothing. The cleanup PR left only
+   `FEW_STEP_BUILDS`, which goes once those graphs read their sliders from the catalogue (step 4).
+   `getLegacyEcosystemKey` and the rows' `legacyEcosystemKey` stay: stored data, the `eco:<key>`
+   lineage preferences and the sampler API (8a) still read old keys.
 3. The step 1 and 4 SQL has run: on prod no `ModelVersion.settings` has a `turbo` key. Step 5's
    migration has run, and no `GenerationPreset` has a null `surface`.
 4. No stored gate rule has an `ecosystems` target, and `AuctionBase.ecosystem` is dropped.
