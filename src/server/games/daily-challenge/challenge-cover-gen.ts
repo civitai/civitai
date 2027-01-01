@@ -25,6 +25,7 @@ import { internalOrchestratorClient } from '~/server/services/orchestrator/clien
 import type { SurfaceData } from '~/server/services/orchestrator/form-graph/types';
 import { createNanoBananaInput } from '~/server/services/orchestrator/form-graph/nano-banana.handler';
 import type { GenerationHandlerCtx } from '~/server/services/orchestrator/orchestration-new.service';
+import { normalizeStepOutput } from '~/server/services/orchestrator/step-output';
 import { outputImages } from '~/server/services/remix-app-run.service';
 import { takeClusterWindowCount } from '~/server/utils/cluster-window-count';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
@@ -93,11 +94,14 @@ export async function coverGenForNewDaily(coverImageId: number, visibleAt: Date)
 
 type OutputImage = ReturnType<typeof outputImages>[number];
 
+/** How many images came back, and why the others could not be staged. */
+type OutputCounts = { returned: number; blocked: string[]; unavailable: number; abovePg: number };
+
 export type GeneratingOutcome =
   | { kind: 'wait' }
   | { kind: 'infra'; reason: string }
-  | { kind: 'content'; reason: string }
-  | { kind: 'stage'; images: OutputImage[] };
+  | { kind: 'content'; reason: string; counts: OutputCounts }
+  | { kind: 'stage'; images: OutputImage[]; counts: OutputCounts };
 
 /** What a generating row does next, from its workflow (undefined: unreadable). */
 export function generatingOutcome(
@@ -113,11 +117,20 @@ export function generatingOutcome(
   }
   if (status !== 'succeeded') return { kind: 'infra', reason: `workflow ${status}` };
   // Blocked blobs are already dropped; one the orchestrator rated above PG is never uploaded.
-  const images = outputImages(workflow as Workflow)
-    .filter((image) => !exceedsNsfwLevel(image.nsfwLevel, NsfwLevel.PG))
-    .slice(0, COVER_IMAGES);
-  if (!images.length) return { kind: 'content', reason: 'no output rated PG' };
-  return { kind: 'stage', images };
+  const usable = outputImages(workflow as Workflow);
+  const pg = usable.filter((image) => !exceedsNsfwLevel(image.nsfwLevel, NsfwLevel.PG));
+  const returned = (workflow?.steps ?? []).flatMap((step) =>
+    normalizeStepOutput(step as Parameters<typeof normalizeStepOutput>[0])
+  );
+  const blocked = returned.flatMap((blob) => blob.blockedReason || []);
+  const counts = {
+    returned: returned.length,
+    blocked,
+    unavailable: returned.length - usable.length - blocked.length,
+    abovePg: usable.length - pg.length,
+  };
+  if (!pg.length) return { kind: 'content', reason: 'no output rated PG', counts };
+  return { kind: 'stage', images: pg.slice(0, COVER_IMAGES), counts };
 }
 
 export type CandidateRow = { id: number; ingestion: string; passes: boolean };
@@ -544,9 +557,13 @@ const productionDeps: CoverTickDeps = {
   pickCover: (input) => pickCoverCandidate(input),
 };
 
+function logOutputs(row: Row, counts: OutputCounts) {
+  log('outputs', { challengeId: row.id, workflowId: row.gen.workflowId, ...counts });
+}
+
 async function stage(
   row: Row,
-  images: OutputImage[],
+  { images, counts }: Extract<GeneratingOutcome, { kind: 'stage' }>,
   budget: Budget,
   now: Date,
   deps: CoverTickDeps
@@ -555,6 +572,7 @@ async function stage(
   const from = { status: 'generating' as const, workflowId: row.gen.workflowId };
   if (!(await moveCoverGen(row.id, from, { status: 'staging' }, now))) return;
   budget.stagings++;
+  logOutputs(row, counts);
 
   const candidateIds: number[] = [];
   for (const output of images) {
@@ -664,8 +682,11 @@ async function advance(row: Row, budget: Budget, now: Date, deps: CoverTickDeps)
       const outcome = generatingOutcome(gen, workflow, now);
       if (outcome.kind === 'wait') return;
       if (outcome.kind === 'infra') return onInfraFailure(row, outcome.reason, now);
-      if (outcome.kind === 'content') return toFallback(row, outcome.reason, now);
-      return stage(row, outcome.images, budget, now, deps);
+      if (outcome.kind === 'content') {
+        logOutputs(row, outcome.counts);
+        return toFallback(row, outcome.reason, now);
+      }
+      return stage(row, outcome, budget, now, deps);
     }
     case 'scanning':
       return settleScan(row, now, deps);
