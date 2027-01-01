@@ -674,7 +674,10 @@ describe('nowpayments webhook: a payment on an address older than 72 hours', () 
 
       expect((await deliver(ipn()))._status()).toBe(400);
       await retryFailedDeposits();
+      const answer = caller.getPaymentStatus.getMockImplementation()!;
+      caller.getPaymentStatus.mockResolvedValue(null);
       await retryFailedDeposits();
+      caller.getPaymentStatus.mockImplementation(answer);
       expect(grantBuzzPurchase).not.toHaveBeenCalled();
       expect(deposits.get(ROW)).toMatchObject({ status: kept, retryCount: 0 });
 

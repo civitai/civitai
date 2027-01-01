@@ -970,7 +970,10 @@ async function fetchPaymentsByDateRange(
 async function reconcileSinglePayment(
   payment: NOWPayments.CreatePaymentResponse,
   otherMembersAddress: boolean,
-  { skip, holdWhenUnsure } = { skip: false, holdWhenUnsure: false }
+  { skip, holdWhenUnsure }: { skip: string | null; holdWhenUnsure: boolean } = {
+    skip: null,
+    holdWhenUnsure: false,
+  }
 ): Promise<ReconcileDetail> {
   const paymentId = payment.payment_id;
   const externalId = `np-deposit-${paymentId}`;
@@ -1036,7 +1039,7 @@ async function reconcileSinglePayment(
       paymentId,
       status: payment.payment_status,
       action: 'skipped',
-      error: 'Late deposit left alone: excluded, dismissed, or the late-deposit record is unreadable',
+      error: `Late deposit left alone: ${skip}`,
     };
 
   // Process the deposit
@@ -1220,9 +1223,10 @@ export const creditLateDeposits = async ({
 };
 
 /**
- * How an automatic path treats one payment. `skip`: a late one left to a person or dismissed by one,
- * or any late one while the record cannot be read. `holdWhenUnsure`: late, so hand grants may already cover it.
- * While no record exists both stay false: the paths then work as they did before late deposits.
+ * How an automatic path treats one payment. `skip`, the reason or null: a late one left to a person
+ * or dismissed by one, or any late one while the record cannot be read. `holdWhenUnsure`: late, so
+ * hand grants may already cover it. While no record exists neither applies: the paths then work as
+ * they did before late deposits.
  */
 export const readLateCreditPolicy = async () => {
   const record = await readLateDepositRecord().catch(async (e) => {
@@ -1235,12 +1239,18 @@ export const readLateCreditPolicy = async () => {
   const leaveAlone = record && new Set([...record.excluded, ...record.dismissed]);
   return {
     leaveAlone,
-    /** The record exists, or cannot be read and so counts as existing. */
+    /** The record has a start time, or cannot be read and so counts as having one. */
     inForce: !record || !!record.since,
     forPayment: (payment: NOWPayments.CreatePaymentResponse) => {
       const late = isLateDeposit(payment.created_at);
       return {
-        skip: late && (!leaveAlone || leaveAlone.has(Number(payment.payment_id))),
+        skip: !late
+          ? null
+          : !leaveAlone
+          ? 'the late-deposit record cannot be read'
+          : leaveAlone.has(Number(payment.payment_id))
+          ? 'excluded or dismissed'
+          : null,
         holdWhenUnsure: late && !!record?.since,
       };
     },
@@ -1288,6 +1298,11 @@ export const retryFailedDeposits = async () => {
     deposit: { paymentId: bigint; retryCount: number; status: string },
     error?: string
   ) => {
+    // With the record unreadable a late deposit cannot be credited, so no attempt is used up.
+    if (!policy.leaveAlone) {
+      failed++;
+      return;
+    }
     const where = { paymentId: deposit.paymentId, status: deposit.status };
     const newCount = deposit.retryCount + 1;
     if (newCount < MAX_BUZZ_RETRIES) {

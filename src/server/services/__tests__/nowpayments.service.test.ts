@@ -1849,8 +1849,16 @@ describe('late deposits, paid long after their address was created', () => {
     rules({ excluded: [801] });
     expect(await overDateRange(latePayment(801))).toMatchObject({
       skipped: 1,
-      details: [{ action: 'skipped', error: expect.stringContaining('excluded') }],
+      details: [{ action: 'skipped', error: 'Late deposit left alone: excluded or dismissed' }],
     });
+
+    const readKv = mockKvGet.getMockImplementation()!;
+    mockKvGet.mockRejectedValue(new Error('db down'));
+    expect(await overDateRange(latePayment(801))).toMatchObject({
+      skipped: 1,
+      details: [{ action: 'skipped', error: expect.stringContaining('cannot be read') }],
+    });
+    mockKvGet.mockImplementation(readKv);
 
     mockNowpaymentsCaller.getPaymentStatus.mockResolvedValue(latePayment(801));
     await reconcileDeposits({ paymentIds: [801] });

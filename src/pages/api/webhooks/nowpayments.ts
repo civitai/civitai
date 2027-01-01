@@ -148,7 +148,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       if (isDepositComplete(status)) {
         const policy = await readLateCreditPolicy();
         if (policy.forPayment(payment).skip) {
-          // The late job lists an excluded one for a person; nothing here is left to retry.
+          // Left to a person, so nothing is left to retry. The late job lists an excluded one that
+          // changed after the record's start time.
           if (policy.leaveAlone) {
             log({ type: 'info', stage: 'late-deposit-left-alone', paymentId: event.payment_id });
             return res.status(200).json({ received: true });
