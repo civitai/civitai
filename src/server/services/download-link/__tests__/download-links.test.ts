@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -1398,6 +1398,15 @@ function moveLinkToSys(linkId: string) {
 }
 
 describe('links minted before the move to the cache cluster', () => {
+  // The fallback these links need closes on a real date.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(DOWNLOAD_LINK_SYS_FALLBACK_UNTIL.getTime() - 24 * 3600_000);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('pins the end of the system Redis fallback past the longest link life', () => {
     expect(DOWNLOAD_LINK_SYS_FALLBACK_UNTIL.toISOString()).toBe('2027-01-15T00:00:00.000Z');
   });
