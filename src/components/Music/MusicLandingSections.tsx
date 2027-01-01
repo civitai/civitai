@@ -150,7 +150,7 @@ export function risingTilePlacement(count: number): string[] {
   });
 }
 
-/** The songs with the most plays this week. */
+/** The most played songs over today and the 6 days before, most first (`getRisingSongIds`). */
 export function RisingSection() {
   const { data: rising = [] } = trpc.image.getRisingSongs.useQuery();
   const ids = useMemo(() => rising.slice(0, RISING_READ), [rising]);
