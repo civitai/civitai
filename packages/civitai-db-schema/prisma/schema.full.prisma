@@ -664,6 +664,7 @@ model User {
   pricingSlots                       PricingSlot[]
   crucibles                          Crucible[]
   crucibleEntries                    CrucibleEntry[]
+  crucibleEntryHides                 CrucibleEntryHide[]
   crucibleEngagements                CrucibleEngagement[]
   prizes                             Prize[]
   serviceOfferings                   ServiceOffering[]
@@ -13252,9 +13253,23 @@ model CrucibleEntry {
   referenceCheckedAt DateTime?
   referenceDetail    Json?
 
+  judgeHides         CrucibleEntryHide[]
+
   @@index([crucibleId], type: Hash)
   @@index([userId], type: Hash)
   @@index([crucibleId, score(sort: Desc)])
+}
+
+// The judge's private preference, scoped to the entry's own crucible.
+model CrucibleEntryHide {
+  judgeId   Int
+  entryId   Int
+  createdAt DateTime @default(now())
+  judge     User          @relation(fields: [judgeId], references: [id], onDelete: Cascade)
+  entry     CrucibleEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+
+  @@id([judgeId, entryId])
+  @@index([entryId])
 }
 
 // A crucible entry removed from the check review queue (removing deletes the entry row, so this is

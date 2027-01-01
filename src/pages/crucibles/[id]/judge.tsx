@@ -309,31 +309,54 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
   const dismissPairMutation = trpc.crucible.dismissJudgingPair.useMutation({
     onError: (error) => showErrorNotification({ error: new Error(error.message) }),
   });
-  const isDismissing = dismissPairMutation.isPending;
+  const restoreEntryMutation = trpc.crucible.restoreJudgingEntry.useMutation({
+    onError: (error) => showErrorNotification({ error: new Error(error.message) }),
+  });
+  const isDismissing = dismissPairMutation.isPending || restoreEntryMutation.isPending;
   // A ref, like votingRef: a second click lands before `isDismissing` re-renders.
   const dismissingRef = useRef(false);
   // The skip list doesn't change, so the query input doesn't either: the next pair is refetched.
-  const handleDismiss = useCallback(async () => {
-    if (votingRef.current || dismissingRef.current || isPairPending || !pair) return;
+  const handleDismiss = useCallback(
+    async (hiddenEntryId?: number) => {
+      if (votingRef.current || dismissingRef.current || isPairPending || !pair) return;
+      dismissingRef.current = true;
+      try {
+        await dismissPairMutation.mutateAsync({
+          crucibleId: id,
+          entryIds: [pair.left.id, pair.right.id],
+          ...(hiddenEntryId === undefined ? {} : { hiddenEntryId }),
+        });
+        refetchProgress();
+        const result = await refetchPair();
+        // Only an explicit null means no pairs are left; a failed refetch leaves `data` undefined.
+        if (result.data === null) {
+          await refetchProgress();
+          setAllPairsJudged(true);
+        }
+      } catch {
+        // A failed hide can have claimed the pair before saving the preference.
+        if (hiddenEntryId !== undefined) await refetchPair();
+      } finally {
+        dismissingRef.current = false;
+      }
+    },
+    [isPairPending, pair, dismissPairMutation, id, refetchProgress, refetchPair]
+  );
+
+  const handleRestore = useCallback(async () => {
+    const entryId = progress?.lastHiddenEntryId;
+    if (entryId === undefined || votingRef.current || dismissingRef.current) return;
     dismissingRef.current = true;
     try {
-      await dismissPairMutation.mutateAsync({
-        crucibleId: id,
-        entryIds: [pair.left.id, pair.right.id],
-      });
-      refetchProgress();
-      const result = await refetchPair();
-      // Only an explicit null means no pairs are left; a failed refetch leaves `data` undefined.
-      if (result.data === null) {
-        await refetchProgress();
-        setAllPairsJudged(true);
-      }
+      await restoreEntryMutation.mutateAsync({ crucibleId: id, entryId });
+      const [result] = await Promise.all([refetchPair(), refetchProgress()]);
+      if (result.data !== undefined) setAllPairsJudged(result.data === null);
     } catch {
       // Reported by the mutation's onError.
     } finally {
       dismissingRef.current = false;
     }
-  }, [isPairPending, pair, dismissPairMutation, id, refetchProgress, refetchPair]);
+  }, [progress?.lastHiddenEntryId, id, restoreEntryMutation, refetchPair, refetchProgress]);
 
   // Changing the excluded ids changes the query input, which fetches the next pair on its own.
   // Awaiting a `refetch()` here instead resolved with the NEW input's still-empty result, which
@@ -486,6 +509,18 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
 
   const onlyOwnEntries = judgeableEntryCount < 2;
   const showDoneState = allPairsJudged || onlyOwnEntries;
+  const undoHideButton = progress?.lastHiddenEntryId !== undefined && (
+    <Button
+      variant="subtle"
+      size="compact-sm"
+      loading={restoreEntryMutation.isPending}
+      disabled={isVoting || dismissPairMutation.isPending}
+      onClick={handleRestore}
+      data-judge-chrome
+    >
+      Undo last hide
+    </Button>
+  );
   const theme = crucible.description
     ? crucibleDescriptionToPlainText(removeTags(crucible.description))
     : '';
@@ -595,6 +630,7 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
 
           {showDoneState ? (
             <div className="overflow-y-auto">
+              {undoHideButton && <div className="text-center">{undoHideButton}</div>}
               <CrucibleJudgingDoneState
                 crucibleId={id}
                 crucibleName={crucible.name}
@@ -640,7 +676,8 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
                   watchMemoryKey={watchMemoryKey(currentUser.id, id)}
                   onVote={handleVote}
                   onSkip={handleSkip}
-                  onDismiss={handleDismiss}
+                  onDismiss={() => handleDismiss()}
+                  onHideEntry={handleDismiss}
                   footerStart={
                     <JudgingSessionStats
                       sessionVotes={sessionVotes}
@@ -660,6 +697,7 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
                         </span>
                       )}
                       <CrucibleJudgeStreak streak={currentStreak} resetAt={streakResetAt} />
+                      {undoHideButton}
                     </div>
                   }
                 />

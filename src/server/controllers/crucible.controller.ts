@@ -3,6 +3,7 @@ import { deriveDomainCurrency } from '~/server/games/daily-challenge/challenge-c
 import type {
   CheckCrucibleEntryEligibilitySchema,
   DismissJudgingPairSchema,
+  RestoreJudgingEntrySchema,
   CreateEntryPostSchema,
   GetCrucibleEntriesSchema,
   CancelCrucibleSchema,
@@ -53,6 +54,7 @@ import {
   checkCrucibleEntryEligibility,
   createCrucibleEntryPost,
   dismissJudgingPair,
+  restoreJudgingEntry,
   cancelCrucible,
   removeCrucibleEntry,
   removeCrucibleEntryAsOwner,
@@ -397,6 +399,17 @@ export const dismissJudgingPairHandler = async ({
 }) => {
   await assertCanJudgeCrucible({ userId: ctx.user.id, isModerator: actsAsModerator(ctx) });
   return dismissJudgingPair({ ...input, userId: ctx.user.id });
+};
+
+export const restoreJudgingEntryHandler = async ({
+  input,
+  ctx,
+}: {
+  input: RestoreJudgingEntrySchema;
+  ctx: ProtectedContext;
+}) => {
+  await assertCanJudgeCrucible({ userId: ctx.user.id, isModerator: actsAsModerator(ctx) });
+  return restoreJudgingEntry({ ...input, userId: ctx.user.id });
 };
 
 export const cancelCrucibleHandler = async ({

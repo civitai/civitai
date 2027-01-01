@@ -13,6 +13,9 @@ const mocks = vi.hoisted(() => ({
     dismissed: true,
   })),
   refetchPair: vi.fn(async () => ({ data: undefined as unknown })),
+  lastHiddenEntryId: undefined as number | undefined,
+  restore: vi.fn(async (_input: unknown) => ({ restored: true })),
+  refetchProgress: vi.fn(async () => ({ data: undefined })),
 }));
 
 // Crucible 1 has nothing left for this judge; crucible 2 has a pair.
@@ -62,6 +65,15 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
           refetch: mocks.refetchPair,
         }),
       },
+      'crucible.getJudgingProgress': {
+        useQuery: () => ({
+          data: { lastHiddenEntryId: mocks.lastHiddenEntryId },
+          refetch: mocks.refetchProgress,
+        }),
+      },
+      'crucible.restoreJudgingEntry': {
+        useMutation: () => ({ mutateAsync: mocks.restore, isPending: false }),
+      },
       'crucible.dismissJudgingPair': {
         useMutation: () => ({ mutateAsync: mocks.dismiss, isPending: false }),
       },
@@ -102,15 +114,22 @@ vi.mock('~/components/Crucible/CrucibleJudgingUI', () => ({
   CrucibleJudgingUI: ({
     pair,
     onDismiss,
+    onHideEntry,
   }: {
     pair: { left: { id: number } } | null;
     onDismiss?: () => void;
+    onHideEntry?: (id: number) => void;
   }) => (
     <div data-testid="arena">
       pair {pair?.left.id}
       <button type="button" data-testid="stub-dismiss" onClick={onDismiss}>
         dismiss
       </button>
+      {pair && (
+        <button type="button" data-testid="stub-hide" onClick={() => onHideEntry?.(pair.left.id)}>
+          hide
+        </button>
+      )}
     </div>
   ),
 }));
@@ -162,6 +181,41 @@ describe('crucible judge page', () => {
       page.getByTestId('done-state').query(),
       'done state with a next pair to load'
     ).toBeNull();
+  });
+
+  test('hiding an entry refreshes the queue and progress for the selected contest', async () => {
+    mocks.dismiss.mockClear();
+    mocks.refetchPair.mockClear();
+    mocks.refetchProgress.mockClear();
+    await renderWithProviders(<CrucibleJudgePage id={2} />, { user: { id: 1, username: 'judge' } });
+    await expect.element(page.getByTestId('arena')).toHaveTextContent('pair 10');
+    document.querySelector<HTMLButtonElement>('[data-testid="stub-hide"]')!.click();
+    await expect
+      .poll(() => mocks.dismiss.mock.calls)
+      .toEqual([[{ crucibleId: 2, entryIds: [10, 11], hiddenEntryId: 10 }]]);
+    await expect.poll(() => mocks.refetchPair.mock.calls.length).toBe(1);
+    expect(mocks.refetchProgress).toHaveBeenCalled();
+  });
+
+  test('Undo last hide is offered on the finished screen using the saved entry', async () => {
+    mocks.lastHiddenEntryId = 9;
+    mocks.restore.mockClear();
+    mocks.refetchPair.mockClear();
+    mocks.refetchProgress.mockClear();
+    try {
+      await renderWithProviders(<CrucibleJudgePage id={EMPTY_CRUCIBLE_ID} />, {
+        user: { id: 1, username: 'judge' },
+      });
+      await expect.element(page.getByTestId('done-state')).toBeVisible();
+      await page.getByRole('button', { name: 'Undo last hide' }).click();
+      await expect
+        .poll(() => mocks.restore.mock.calls)
+        .toEqual([[{ crucibleId: EMPTY_CRUCIBLE_ID, entryId: 9 }]]);
+      expect(mocks.refetchPair).toHaveBeenCalled();
+      expect(mocks.refetchProgress).toHaveBeenCalled();
+    } finally {
+      mocks.lastHiddenEntryId = undefined;
+    }
   });
 
   test("Don't show again on the last pair shows the done state", async () => {
