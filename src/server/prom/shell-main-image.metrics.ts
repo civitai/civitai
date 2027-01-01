@@ -11,9 +11,8 @@ import {
  * not, why: counted once per 200 answer, by route and `outcome` (`sent`, or the reason there is
  * none, from the route's fixed set — for the model page `ModelDetailMainImageOutcome`).
  *
- * It tells the conservative "none" outcomes (an NSFW, animated or hidden-setting-dependent first
- * image, a gated page…) from `read_failed`, where the data the choice is made from could not be
- * read back — which would otherwise look the same from outside: no header.
+ * It tells the deliberate "none" outcomes from `read_failed`, where the data the choice is made from
+ * could not be read back; both look the same from outside: no header.
  */
 export const SHELL_MAIN_IMAGE_METRIC = PROM_PREFIX + 'shell_main_image_total';
 

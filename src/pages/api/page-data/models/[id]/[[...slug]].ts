@@ -129,11 +129,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // A failure already known is still a 500: nothing is flushed yet.
     if (bootstrapFailed) await bootstrapSeeds;
 
-    // Refreshes the route cookie for a signed-in viewer, from this private response.
     syncShellRouteCookie(req, res, 'models', !!session?.user, { refresh: true });
     // Flush before the seeds are awaited, so the shell can start the image while the body is computed.
     flushShellPageDataHeaders(res, mainImage.outcome === 'sent' ? mainImage.request : undefined);
-    // Why there is no header, when there is none: `read_failed` versus the deliberate reasons.
     recordShellMainImage(MODEL_PAGE_ROUTE, mainImage.outcome);
 
     const bootstrap = jsonRoundTrip(await bootstrapSeeds);

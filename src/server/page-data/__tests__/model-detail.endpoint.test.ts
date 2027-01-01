@@ -575,10 +575,8 @@ describe('page-data flushes its headers before the body', () => {
 
 /**
  * Every 200 counts whether the main image was named and, if not, why — so a read-back that broke
- * (`read_failed`) is told apart from the conservative "none" outcomes.
+ * (`read_failed`) is told apart from the conservative "none" outcomes; its outcome set is pinned.
  */
-// In production this counter is how a broken read-back (read_failed) is told apart from a
-// deliberate no-header outcome, so its outcome set is pinned.
 describe('page-data main image outcome metric', () => {
   type Row = { value: number; labels: Record<string, string> };
   const counter = () =>
