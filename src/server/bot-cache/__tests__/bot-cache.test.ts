@@ -3,6 +3,7 @@ import type * as FliptClient from '~/server/flipt/client';
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 import {
   BOT_CACHE_PREFETCH_FAILED_REQ_KEY as FAILED,
+  BOT_CACHE_REFUSAL_REQ_KEY as VERDICT_MARK,
   BOT_CACHE_REQ_KEY as ROUTE_MARK,
 } from '~/shared/constants/bot-cache.constants';
 
@@ -42,7 +43,7 @@ import {
   botCacheSeed,
   botCacheSource,
   resetBotCacheFlagGateForTests,
-  resolveBotCacheRoute,
+  resolveBotCacheRender,
 } from '~/server/bot-cache/bot-cache';
 
 const SECRET = 'bot-cache-unit-secret-7f3a';
@@ -98,7 +99,7 @@ beforeEach(() => {
 describe('botCacheRefusal', () => {
   it('allows a verified crawler on civitai.com when every condition holds', () => {
     expect(refusal(eligible())).toBeNull();
-    expect(resolveBotCacheRoute(eligible() as never, MODEL_ROUTE, { degraded: false })).toBe(
+    expect(resolveBotCacheRender(eligible() as never, MODEL_ROUTE, { degraded: false }).route).toBe(
       'models'
     );
   });
@@ -114,7 +115,9 @@ describe('botCacheRefusal', () => {
     ['/user/[username]/[list]', 'user'],
     ['/user/[username]/models', 'user'],
   ])('allows the route %s as %s', (pathname, name) => {
-    expect(resolveBotCacheRoute(eligible() as never, pathname, { degraded: false })).toBe(name);
+    expect(resolveBotCacheRender(eligible() as never, pathname, { degraded: false }).route).toBe(
+      name
+    );
   });
 
   it('allows a green alias', () => {
@@ -162,7 +165,8 @@ describe('botCacheRefusal', () => {
   ])('refuses with %s', (reason, req, pathname, degraded) => {
     expect(refusal(req, pathname ?? MODEL_ROUTE, degraded ?? false)).toBe(reason);
     expect(
-      resolveBotCacheRoute(req as never, pathname ?? MODEL_ROUTE, { degraded: degraded ?? false })
+      resolveBotCacheRender(req as never, pathname ?? MODEL_ROUTE, { degraded: degraded ?? false })
+        .route
     ).toBeNull();
   });
 
@@ -198,7 +202,9 @@ describe('botCacheRefusal: a self-declared crawler (User-Agent only, no edge hea
     const req = selfDeclared();
     expect(req.headers, 'precondition: no edge header').not.toHaveProperty('x-civ-cf-verified-bot');
     expect(refusal(req)).toBeNull();
-    expect(resolveBotCacheRoute(req as never, MODEL_ROUTE, { degraded: false })).toBe('models');
+    expect(resolveBotCacheRender(req as never, MODEL_ROUTE, { degraded: false }).route).toBe(
+      'models'
+    );
     expect(botCacheSource(req as never)).toBe('self_declared');
   });
 
@@ -360,6 +366,32 @@ describe('botCacheRefusal: query values of a self-declared crawler (SELF_DECLARE
     const url = '/images/1?query=cats';
     expect(refusal(eligible({ url }, { 'user-agent': GPTBOT_UA }), '/images/[imageId]')).toBeNull();
     expect(refusal(selfDeclared({ url }), '/images/[imageId]')).toBe('query-value');
+  });
+});
+
+describe('resolveBotCacheRender notes its first verdict on the request', () => {
+  it('first write wins: a re-render keeps the original pattern and verdict', () => {
+    const req = selfDeclared({}, { cookie: 'a=1' });
+    expect(resolveBotCacheRender(req as never, MODEL_ROUTE, { degraded: false })).toEqual({
+      route: null,
+      refusal: 'cookie',
+    });
+    resolveBotCacheRender(req as never, '/_error', { degraded: false });
+    expect((req as unknown as Record<string, unknown>)[VERDICT_MARK]).toEqual({
+      pattern: MODEL_ROUTE,
+      refusal: 'cookie',
+    });
+  });
+
+  it('an allowed request is noted with a null refusal', () => {
+    const req = eligible();
+    expect(resolveBotCacheRender(req as never, MODEL_ROUTE, { degraded: false }).route).toBe(
+      'models'
+    );
+    expect((req as unknown as Record<string, unknown>)[VERDICT_MARK]).toEqual({
+      pattern: MODEL_ROUTE,
+      refusal: null,
+    });
   });
 });
 

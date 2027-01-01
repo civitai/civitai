@@ -13,10 +13,7 @@ import { applyShellEdgeHeaders } from '~/server/shell/shell-response';
 import { SHELL_RENDERED_REQ_KEY, SHELL_REQ_KEY } from '~/shared/constants/shell.constants';
 import type { BotCacheRoutePattern } from '~/server/bot-cache/bot-cache';
 import { applyBotCachePrivateHeaders, botCacheResponseRefusal } from '~/server/bot-cache/bot-cache';
-import {
-  captureBotCacheRender,
-  recordBotCacheResponseRefusal,
-} from '~/server/bot-cache/bot-cache-origin';
+import { captureBotCacheRender, recordBotCacheRefusal } from '~/server/bot-cache/bot-cache-origin';
 
 export default class _Document extends Document {
   // Next runs this once per HTML response, after getServerSideProps: a notFound arrives here as
@@ -43,7 +40,7 @@ export default class _Document extends Document {
       applyShellEdgeHeaders(ctx.res, shellRoute, ctx.req?.url);
     } else if (ctx.res && ctx.req) {
       const refusal = botCacheResponseRefusal(ctx.req, ctx.res, ctx.pathname);
-      recordBotCacheResponseRefusal(ctx.req, refusal);
+      recordBotCacheRefusal(ctx.req, refusal);
       if (refusal === null) {
         applyBotCachePrivateHeaders(ctx.res);
         captureBotCacheRender(ctx.req, ctx.res, ctx.pathname as BotCacheRoutePattern);

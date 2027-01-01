@@ -6,10 +6,9 @@
 export const BOT_CACHE_REQ_KEY = 'civBotCacheRoute';
 
 /**
- * Set on a crawler's page request by the refusal counter (`recordBotCacheRequestRefusal` in
- * `~/server/bot-cache/bot-cache-origin`) the first time `_app` decides it: the pattern it was
- * allowed for, or `counted` once a refusal was counted. A `/404` or `/_error` re-render of the same
- * request is not decided again, so each document request is counted at most once.
+ * Set on the page request by `_app.getInitialProps` (`resolveBotCacheRender`) to the first
+ * bot-cache verdict it reached, and read by `_document` to count a crawler's refusal once
+ * (`recordBotCacheRefusal`). First write wins, so a `/404` or `/_error` re-render keeps it.
  */
 export const BOT_CACHE_REFUSAL_REQ_KEY = 'civBotCacheRefusal';
 

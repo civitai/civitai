@@ -823,16 +823,10 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
   let botCache: { route: BotCacheRouteName; seed: number } | undefined;
   if (typeof window === 'undefined') {
     const { resolveBotCacheRender, botCacheSeed } = await import('~/server/bot-cache/bot-cache');
-    const { route, refusal } = resolveBotCacheRender(request, appContext.ctx.pathname, {
+    // Also notes the verdict on the request, for `_document` to count (`recordBotCacheRefusal`).
+    const { route } = resolveBotCacheRender(request, appContext.ctx.pathname, {
       degraded: settingsDegraded,
     });
-    // Counted only, for crawlers only; never changes the render or fails the request.
-    try {
-      const { recordBotCacheRequestRefusal } = await import('~/server/bot-cache/bot-cache-origin');
-      recordBotCacheRequestRefusal(request, appContext.ctx.pathname, refusal);
-    } catch {
-      // Telemetry only.
-    }
     if (route) botCache = { route, seed: botCacheSeed(request.url) };
   }
   renderRequest[BOT_CACHE_REQ_KEY] = botCache?.route;

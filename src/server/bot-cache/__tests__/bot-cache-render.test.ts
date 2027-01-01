@@ -37,6 +37,7 @@ const h = vi.hoisted(() => {
     flagOn: true,
     failPrefetch: false,
     throwInPage: false,
+    notFound: false,
     bootstrap: vi.fn(),
   };
 });
@@ -120,6 +121,7 @@ vi.mock('~/server/page-data/image-detail', async (importOriginal) => ({
       ctx: { params?: { imageId?: string } };
     }) => {
       const id = Number(ctx.params?.imageId);
+      if (h.notFound) return { notFound: true };
       await ssg?.queryClient.prefetchQuery({
         queryKey: ['bot-cache-image', id],
         queryFn: async () => ({ id, title: `image ${id}` }),
@@ -140,6 +142,7 @@ vi.mock('~/server/page-data/image-detail', async (importOriginal) => ({
 }));
 
 import * as ImagePage from '~/pages/images/[imageId]';
+import NotFoundPage from '~/pages/404';
 import { resetBotCacheFlagGateForTests } from '~/server/bot-cache/bot-cache';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { botCacheMiddleware } from '~/server/middleware/bot-cache.middleware';
@@ -170,6 +173,12 @@ const IMAGE_PAGE: RoutePage = {
   params: (path) => ({ imageId: path.split('/').pop()! }),
 };
 const render = (variant: Variant = {}) => renderRoute(IMAGE_PAGE, '/images/1', variant);
+const NOT_FOUND_PAGE: RoutePage = {
+  route: '/404',
+  Component: NotFoundPage as never,
+  getServerSideProps: undefined,
+  params: () => ({}),
+};
 
 function setFlag(on: boolean) {
   h.flagOn = on;
@@ -194,6 +203,7 @@ beforeEach(() => {
   setFlag(true);
   h.failPrefetch = false;
   h.throwInPage = false;
+  h.notFound = false;
   h.bootstrap.mockReset();
   h.bootstrap.mockImplementation(async () => ({ session: null, liveNow: false }));
 });
@@ -441,6 +451,22 @@ describe('refusals are counted through the real _app and _document, once per req
       await renderPage(IMAGE_PAGE, req, res, thrown as Error);
     });
     expect(added).toEqual({ 'not-eligible|verified|images': 1 });
+  });
+
+  it('allowed by _app, the page returns notFound, then `/404`: not-eligible once, under images', async () => {
+    const req = makeReq('/images/1', SELF_DECLARED_CRAWLER);
+    const res = makeRes();
+    const marks = req as unknown as Record<string, unknown>;
+    const added = await delta(async () => {
+      h.notFound = true;
+      await renderPage(IMAGE_PAGE, req, res);
+      h.notFound = false;
+      expect(marks[BOT_CACHE_REQ_KEY], 'precondition: _app allowed the page').toBe('images');
+      // What Next's base server does next with the same request and response: a 404 of `/404`.
+      res.statusCode = 404;
+      await renderPage(NOT_FOUND_PAGE, req, res);
+    });
+    expect(added).toEqual({ 'not-eligible|self_declared|images': 1 });
   });
 
   it('INVARIANT GUARD: a cacheable render is not counted', async () => {

@@ -58,17 +58,16 @@ vi.mock('zlib', async (importOriginal) => {
 });
 
 import {
-  botCacheRefusal,
   botCacheResponseRefusal,
   resetBotCacheFlagGateForTests,
+  resolveBotCacheRender,
 } from '~/server/bot-cache/bot-cache';
 import type { BotCacheEntry } from '~/server/bot-cache/bot-cache-origin';
 import {
   BOT_CACHE_ORIGIN_METRIC,
   BOT_CACHE_REFUSED_METRIC,
   botCacheKey,
-  recordBotCacheRequestRefusal,
-  recordBotCacheResponseRefusal,
+  recordBotCacheRefusal,
   SELF_DECLARED_STORE_WINDOW_S,
   SELF_DECLARED_STORES_PER_WINDOW,
   captureBotCacheRender,
@@ -590,7 +589,11 @@ describe('refused crawler renders are counted by reason, source and route', () =
   const MODEL_ROUTE = '/models/[id]/[[...slug]]';
   const refusedCount = (labels: Record<string, string>) =>
     originCount(labels, BOT_CACHE_REFUSED_METRIC);
-  /** The render's request (`IncomingMessage` shape), fresh each call: it carries the once-mark. */
+  async function refusedTotal() {
+    const metric = instrumentationRegistry.getSingleMetric(BOT_CACHE_REFUSED_METRIC);
+    return metric ? (await metric.get()).values.reduce((sum, v) => sum + v.value, 0) : 0;
+  }
+  /** The render's request (`IncomingMessage` shape), fresh each call: it carries the marks. */
   const renderReq = (url: string, headers: Record<string, string>) => ({
     method: 'GET',
     url,
@@ -604,24 +607,33 @@ describe('refused crawler renders are counted by reason, source and route', () =
     });
   const selfDeclaredReq = (url: string, headers: Record<string, string> = {}) =>
     renderReq(url, { 'user-agent': GPTBOT_UA, ...headers });
-  /** What `_app` does: decide, then count. */
-  const decide = (req: ReturnType<typeof renderReq>, pathname: string) => {
-    const refusal = botCacheRefusal(req as never, pathname, { degraded: false });
-    recordBotCacheRequestRefusal(req as never, pathname, refusal);
+  /** What `_app` does: decide, which notes the verdict on the request. */
+  const decide = (req: ReturnType<typeof renderReq>, pathname: string) =>
+    resolveBotCacheRender(req as never, pathname, { degraded: false }).refusal;
+  /** What `_app` then `_document` do for one render. */
+  const renderOnce = (
+    req: ReturnType<typeof renderReq>,
+    pathname: string,
+    responseRefusal: 'not-eligible' | 'prefetch-failed' | 'status' | null = null
+  ) => {
+    const refusal = decide(req, pathname);
+    recordBotCacheRefusal(req as never, responseRefusal);
     return refusal;
   };
 
   it('a self-declared crawler with a cookie: reason cookie, source self_declared', async () => {
     const labels = { reason: 'cookie', source: 'self_declared', route: 'images' };
     const before = await refusedCount(labels);
-    expect(decide(selfDeclaredReq('/images/1', { cookie: 'a=1' }), IMAGE_ROUTE)).toBe('cookie');
+    expect(renderOnce(selfDeclaredReq('/images/1', { cookie: 'a=1' }), IMAGE_ROUTE)).toBe('cookie');
     expect(await refusedCount(labels)).toBe(before + 1);
   });
 
   it('a self-declared crawler with a param the page does not read: query-param', async () => {
     const labels = { reason: 'query-param', source: 'self_declared', route: 'models' };
     const before = await refusedCount(labels);
-    expect(decide(selfDeclaredReq('/models/4201?utm_source=x'), MODEL_ROUTE)).toBe('query-param');
+    expect(renderOnce(selfDeclaredReq('/models/4201?utm_source=x'), MODEL_ROUTE)).toBe(
+      'query-param'
+    );
     expect(await refusedCount(labels)).toBe(before + 1);
   });
 
@@ -629,9 +641,12 @@ describe('refused crawler renders are counted by reason, source and route', () =
     const labels = { reason: 'authorization', source: 'verified', route: 'models' };
     const before = await refusedCount(labels);
     // The same junk param a self-declared crawler is refused for does not refuse it.
-    expect(decide(verifiedReq('/models/4201?utm_source=x'), MODEL_ROUTE)).toBeNull();
+    expect(renderOnce(verifiedReq('/models/4201?utm_source=x'), MODEL_ROUTE)).toBeNull();
     expect(
-      decide(verifiedReq('/models/4201?utm_source=x', { authorization: 'Bearer x' }), MODEL_ROUTE)
+      renderOnce(
+        verifiedReq('/models/4201?utm_source=x', { authorization: 'Bearer x' }),
+        MODEL_ROUTE
+      )
     ).toBe('authorization');
     expect(await refusedCount(labels)).toBe(before + 1);
   });
@@ -639,39 +654,35 @@ describe('refused crawler renders are counted by reason, source and route', () =
   it('a non-cache route is labelled other', async () => {
     const labels = { reason: 'route', source: 'self_declared', route: 'other' };
     const before = await refusedCount(labels);
-    expect(decide(selfDeclaredReq('/search/models'), '/search/models')).toBe('route');
+    expect(renderOnce(selfDeclaredReq('/search/models'), '/search/models')).toBe('route');
     expect(await refusedCount(labels)).toBe(before + 1);
   });
 
   it('an ordinary browser refused is not counted at all', async () => {
-    const metric = instrumentationRegistry.getSingleMetric(BOT_CACHE_REFUSED_METRIC);
-    const total = async () =>
-      metric ? (await metric.get()).values.reduce((sum, v) => sum + v.value, 0) : 0;
-    const before = await total();
-    const browserReq = renderReq('/images/1', { 'user-agent': BROWSER_UA, cookie: 'a=1' });
-    expect(decide(browserReq, IMAGE_ROUTE)).toBe('cookie');
-    expect(decide(renderReq('/images/1', { 'user-agent': BROWSER_UA }), IMAGE_ROUTE)).toBe(
-      'no-bot-header'
-    );
-    recordBotCacheResponseRefusal(browserReq as never, 'status');
-    expect(await total()).toBe(before);
+    const before = await refusedTotal();
+    const browserCookie = renderReq('/images/1', { 'user-agent': BROWSER_UA, cookie: 'a=1' });
+    expect(renderOnce(browserCookie, IMAGE_ROUTE, 'status')).toBe('cookie');
+    const bare = renderReq('/images/1', { 'user-agent': BROWSER_UA });
+    expect(renderOnce(bare, IMAGE_ROUTE, 'not-eligible')).toBe('no-bot-header');
+    expect(await refusedTotal()).toBe(before);
   });
 
-  it('once per document request: a re-render of the same request is not counted again', async () => {
+  it('once per document request: the request verdict wins and is counted once', async () => {
     const labels = { reason: 'cookie', source: 'self_declared', route: 'images' };
     const other = { reason: 'route', source: 'self_declared', route: 'other' };
     const before = [await refusedCount(labels), await refusedCount(other)];
     const req = selfDeclaredReq('/images/1', { cookie: 'a=1' });
     decide(req, IMAGE_ROUTE);
     decide(req, '/_error');
-    recordBotCacheResponseRefusal(req as never, 'not-eligible');
+    recordBotCacheRefusal(req as never, 'not-eligible');
+    recordBotCacheRefusal(req as never, 'not-eligible');
     expect([await refusedCount(labels), await refusedCount(other)]).toEqual([
       before[0] + 1,
       before[1],
     ]);
   });
 
-  it('an allowed request is counted once when its response is refused, under its own route', async () => {
+  it('an allowed request whose response is refused: counted once, under its own route', async () => {
     const notEligible = { reason: 'not-eligible', source: 'verified', route: 'images' };
     const routeOther = { reason: 'route', source: 'verified', route: 'other' };
     const before = [await refusedCount(notEligible), await refusedCount(routeOther)];
@@ -681,28 +692,23 @@ describe('refused crawler renders are counted by reason, source and route', () =
     expect(decide(req, '/404')).toBe('route');
     const refusal = botCacheResponseRefusal(req as never, { statusCode: 404 } as never, '/404');
     expect(refusal).toBe('not-eligible');
-    recordBotCacheResponseRefusal(req as never, refusal);
-    recordBotCacheResponseRefusal(req as never, refusal);
+    recordBotCacheRefusal(req as never, refusal);
+    recordBotCacheRefusal(req as never, refusal);
     expect([await refusedCount(notEligible), await refusedCount(routeOther)]).toEqual([
       before[0] + 1,
       before[1],
     ]);
   });
 
-  it('an allowed response is not counted', async () => {
-    const metric = () => instrumentationRegistry.getSingleMetric(BOT_CACHE_REFUSED_METRIC);
-    const total = async () =>
-      metric() ? (await metric()!.get()).values.reduce((sum, v) => sum + v.value, 0) : 0;
-    const before = await total();
-    const req = selfDeclaredReq('/images/1');
-    expect(decide(req, IMAGE_ROUTE)).toBeNull();
-    recordBotCacheResponseRefusal(req as never, null);
-    expect(await total()).toBe(before);
+  it('an allowed response, or a request _app never decided, is not counted', async () => {
+    const before = await refusedTotal();
+    expect(renderOnce(selfDeclaredReq('/images/1'), IMAGE_ROUTE, null)).toBeNull();
+    recordBotCacheRefusal(selfDeclaredReq('/images/1', { cookie: 'a=1' }) as never, 'status');
+    expect(await refusedTotal()).toBe(before);
   });
 
   it('never throws into the request', () => {
-    expect(() => recordBotCacheRequestRefusal(null as never, IMAGE_ROUTE, 'cookie')).not.toThrow();
-    expect(() => recordBotCacheResponseRefusal(null as never, 'status')).not.toThrow();
+    expect(() => recordBotCacheRefusal(null as never, 'status')).not.toThrow();
   });
 });
 

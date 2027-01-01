@@ -9,15 +9,11 @@ import {
   registerInstrumentationMetric,
 } from '@civitai/telemetry/client';
 import type {
-  BotCacheRefusal,
   BotCacheResponseRefusal,
   BotCacheSource,
+  BotCacheVerdictMark,
 } from '~/server/bot-cache/bot-cache';
-import {
-  botCacheCrawlerSource,
-  botCacheRefusalLabels,
-  botCacheSource,
-} from '~/server/bot-cache/bot-cache';
+import { botCacheRefusalLabels, botCacheSource } from '~/server/bot-cache/bot-cache';
 import type { BotCacheRoutePattern } from '~/server/bot-cache/bot-cache-routes';
 import { botCacheUrl } from '~/server/bot-cache/bot-cache-routes';
 import { env } from '~/env/server';
@@ -170,67 +166,34 @@ function refusedCounter(): Counter<'reason' | 'source' | 'route'> {
         help:
           'Bot HTML origin cache: crawler page renders (verified, self_declared) refused a ' +
           'cacheable render, by the first refusal reason and bot-cache route (or other); at most ' +
-          'once per document request',
+          'once per document request. Request-side reasons explain missing lookups; degraded, ' +
+          'prefetch-failed, status and not-eligible can be counted on requests that did a ' +
+          'lookup. Static-shell renders, getServerSideProps redirects and loop-guard re-entries ' +
+          'are not counted',
         labelNames: ['reason', 'source', 'route'] as const,
         registers: [instrumentationRegistry],
       })
   );
 }
 
-type BotCacheRequestLike = Parameters<typeof botCacheRefusalLabels>[0];
-type RefusalMarkedRequest = BotCacheRequestLike & {
-  /** `counted`, or the page pattern `_app` allowed the crawler request for. */
-  [BOT_CACHE_REFUSAL_REQ_KEY]?: { counted: true } | { allowed: string };
-};
-
-function countRefusal(
-  req: RefusalMarkedRequest,
-  pathname: string,
-  reason: BotCacheRefusal | BotCacheResponseRefusal
-) {
-  const labels = botCacheRefusalLabels(req, pathname, reason);
-  if (!labels) return;
-  req[BOT_CACHE_REFUSAL_REQ_KEY] = { counted: true };
-  refusedCounter().inc(labels);
-}
-
 /**
- * `_app`'s verdict on a page request (`resolveBotCacheRender`): a crawler's refusal is counted. Only
- * the first verdict on a request counts, so a `/404` or `/_error` re-render is not decided again;
- * an allowed request is left to `recordBotCacheResponseRefusal`. Never throws.
+ * Counts a crawler page request refused a cacheable render, from `_document`: the verdict `_app`
+ * noted on the request (`resolveBotCacheRender`) when it refused, else `responseRefusal`
+ * (`botCacheResponseRefusal`) for a request it allowed, under the pattern `_app` decided. At most
+ * once per request; nothing without `_app`'s verdict. Never throws.
  */
-export function recordBotCacheRequestRefusal(
-  req: BotCacheRequestLike,
-  pathname: string,
-  refusal: BotCacheRefusal | null
+export function recordBotCacheRefusal(
+  req: IncomingMessage,
+  responseRefusal: BotCacheResponseRefusal | null
 ) {
   try {
-    const marked = req as RefusalMarkedRequest;
-    if (marked[BOT_CACHE_REFUSAL_REQ_KEY]) return;
-    if (refusal === null) {
-      if (botCacheCrawlerSource(req)) marked[BOT_CACHE_REFUSAL_REQ_KEY] = { allowed: pathname };
-      return;
-    }
-    countRefusal(marked, pathname, refusal);
-  } catch {
-    // Telemetry never fails the request.
-  }
-}
-
-/**
- * `_document`'s verdict on the rendered response (`botCacheResponseRefusal`): counted only for a
- * crawler request `_app` allowed and nothing has counted yet, so no request is counted twice. The
- * route is the one `_app` allowed, not a `/404` or `/_error` re-render's. Never throws.
- */
-export function recordBotCacheResponseRefusal(
-  req: BotCacheRequestLike,
-  refusal: BotCacheResponseRefusal | null
-) {
-  try {
-    const marked = req as RefusalMarkedRequest;
-    const mark = marked[BOT_CACHE_REFUSAL_REQ_KEY];
-    if (refusal === null || !mark || !('allowed' in mark)) return;
-    countRefusal(marked, mark.allowed, refusal);
+    const marks = req as { [BOT_CACHE_REFUSAL_REQ_KEY]?: BotCacheVerdictMark };
+    const mark = marks[BOT_CACHE_REFUSAL_REQ_KEY];
+    if (!mark || mark.counted) return;
+    const labels = botCacheRefusalLabels(req, mark.pattern, mark.refusal ?? responseRefusal);
+    if (!labels) return;
+    mark.counted = true;
+    refusedCounter().inc(labels);
   } catch {
     // Telemetry never fails the request.
   }

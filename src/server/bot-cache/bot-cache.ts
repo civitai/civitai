@@ -11,6 +11,7 @@ import { isHostForColor } from '~/server/utils/server-domain';
 import { timingSafeEqualStrings } from '~/server/utils/timing-safe-equal';
 import {
   BOT_CACHE_PREFETCH_FAILED_REQ_KEY,
+  BOT_CACHE_REFUSAL_REQ_KEY,
   BOT_CACHE_REQ_KEY,
 } from '~/shared/constants/bot-cache.constants';
 import type { BotCacheRouteName, BotCacheRoutePattern } from '~/server/bot-cache/bot-cache-routes';
@@ -190,8 +191,20 @@ export function botCacheSource(req: BotCacheRequest): BotCacheSource {
 }
 
 /**
+ * The first verdict `_app` reached on a page request, kept on the request for `_document` to count
+ * (`recordBotCacheRefusal` in `~/server/bot-cache/bot-cache-origin`). First write wins: a `/404`
+ * or `/_error` re-render of the same request keeps the original page's pattern and verdict.
+ */
+export type BotCacheVerdictMark = {
+  pattern: string;
+  refusal: BotCacheRefusal | null;
+  counted?: true;
+};
+
+/**
  * `botCacheRefusal`'s verdict and the bot-cache route `req` is rendered as (`null` for an
- * ordinary render). `_app` reads both: the route decides the render, the refusal is only counted.
+ * ordinary render). The route decides the render; the verdict is also noted on the request
+ * (`BOT_CACHE_REFUSAL_REQ_KEY`, first write wins), only to be counted.
  */
 export function resolveBotCacheRender(
   req: BotCacheRequest,
@@ -200,6 +213,8 @@ export function resolveBotCacheRender(
 ): { route: BotCacheRouteName | null; refusal: BotCacheRefusal | null } {
   const refusal = botCacheRefusal(req, pathname, render);
   const route = refusal === null ? BOT_CACHE_ROUTES[pathname as BotCacheRoutePattern] : null;
+  const marks = req as { [BOT_CACHE_REFUSAL_REQ_KEY]?: BotCacheVerdictMark };
+  marks[BOT_CACHE_REFUSAL_REQ_KEY] ??= { pattern: pathname, refusal };
   return { route, refusal };
 }
 
@@ -207,18 +222,9 @@ export function resolveBotCacheRender(
  * The crawler `req` is (edge-verified, or self-declared by its User-Agent), or `null` for any other
  * request. Unlike `botCacheSource`, meaningful on a refused request too.
  */
-export function botCacheCrawlerSource(req: BotCacheRequest): BotCacheSource | null {
+function botCacheCrawlerSource(req: BotCacheRequest): BotCacheSource | null {
   const source = crawlerSource(req);
   return source === 'verified' || source === 'self_declared' ? source : null;
-}
-
-/** The bot-cache route `req` is rendered as, or `null` for an ordinary render. */
-export function resolveBotCacheRoute(
-  req: BotCacheRequest,
-  pathname: string,
-  render: { degraded: boolean }
-): BotCacheRouteName | null {
-  return resolveBotCacheRender(req, pathname, render).route;
 }
 
 /** The labels of a counted refusal: `route` is the page's bot-cache route name, or `other`. */
