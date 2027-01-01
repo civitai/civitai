@@ -1469,6 +1469,24 @@ describe('late deposits, paid long after their address was created', () => {
     expect(openReasons()).toEqual({});
   });
 
+  // The ledger alone must be enough: no row, and not the `creditedBy` a moderator's credit carries.
+  it('skips one another path has credited, whether just listed or on the open list', async () => {
+    mockGetTransactionByExternalId.mockImplementation(async (id: string) =>
+      ['np-deposit-801', 'np-deposit-802'].includes(id)
+        ? { externalTransactionId: id, amount: 5000, details: { type: 'crypto-deposit' } }
+        : null
+    );
+    listed = [latePayment(801), latePayment(802), latePayment(803)];
+    store(LATE_PROGRESS_KEY, {
+      readTo: ago(HOUR),
+      unread: null,
+      open: [{ paymentId: 802, status: 'finished', reason: 'failed', checkedAt: ago(HOUR) }],
+    });
+
+    expect(await run()).toMatchObject({ credited: 1, open: 0 });
+    expect(grantedKeys()).toEqual(['np-deposit-803']);
+  });
+
   it('does nothing until the record is set', async () => {
     rules({ sinceHours: null, watched: ['801'] });
     listed = [latePayment(801)];
