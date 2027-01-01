@@ -7,7 +7,7 @@ import {
 } from '~/components/Model/Landing/models-landing-seed';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { applyDomainBrowsingLevels } from '~/server/utils/browsing-level';
-import { isViewerRegionRestricted } from '~/server/utils/region-blocking';
+import { isViewerRegionRestricted, type RegionInfo } from '~/server/utils/region-blocking';
 import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
 import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
@@ -30,7 +30,7 @@ type SeedRequest = {
   features: FeatureAccess;
   /** `_app`'s domain, region and verified crawler: what it hands the client's providers. */
   domain: ColorDomain | undefined;
-  region: Parameters<typeof isRegionRestricted>[0] | undefined;
+  region: RegionInfo | undefined;
   verifiedBot: boolean;
 };
 
