@@ -43,11 +43,11 @@ const BROTLI_QUALITY = 6;
 /*
  * Stores from a SELF-DECLARED crawler (a spoofable UA) draw on ONE budget shared by every server:
  * at most `SELF_DECLARED_STORES_PER_WINDOW` per `SELF_DECLARED_STORE_WINDOW_S` fixed window,
- * counted on the cache cluster (`takeClusterWindowCount`). Lookups, hits and a verified crawler's
- * stores never draw on it. Self-declared entries live at once are bounded by
- * (ceil(TTL / WINDOW_S) + 1) × PER_WINDOW × `BOT_CACHE_ORIGIN_MAX_STORED_BYTES`, whatever the
- * number of servers. A store over the budget is skipped (the render is still sent) and counted as
- * `skip_rate_limited`. FAILS CLOSED: if the budget cannot be counted, the store is skipped.
+ * counted on the cache cluster (`takeClusterWindowCount`). The self-declared entries alive at once
+ * are bounded by (ceil(TTL / WINDOW_S) + 1) × PER_WINDOW × `BOT_CACHE_ORIGIN_MAX_STORED_BYTES`,
+ * whatever the number of servers. A store over the budget is skipped (the render is still sent)
+ * and counted as `skip_rate_limited`. FAILS CLOSED: if the budget cannot be counted, the store is
+ * skipped.
  */
 export const SELF_DECLARED_STORE_WINDOW_S = 60;
 export const SELF_DECLARED_STORES_PER_WINDOW = 600;

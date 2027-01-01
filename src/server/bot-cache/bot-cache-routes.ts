@@ -51,7 +51,8 @@ export function botCacheUrl(url: string | undefined) {
  * Fail-safe in one direction only: a param missing here costs a cached render for URLs that carry
  * it, never a wrong page. A param listed here that the render does not read costs cache memory.
  * Literal lists, not the schemas themselves: this module is read by the proxy on every request and
- * imports nothing. Where each list comes from is noted beside it.
+ * imports nothing. Where each list comes from is noted beside it; the feed-filter lists are
+ * held equal to their schemas by `bot-cache-routes-params.test.ts`.
  */
 
 /*
@@ -80,7 +81,7 @@ const COMMENT_PARAMS = ['highlight', 'commentParentType', 'commentParentId'] as 
 const PROFILE_PARAMS = ['milestone'] as const;
 
 /** `imagesQueryParamSchema` (`~/components/Image/image-query-params`): the image feed filters. */
-const IMAGE_FEED_PARAMS = [
+export const IMAGE_FEED_PARAMS = [
   'baseModels',
   'collectionId',
   'collectionTagId',
@@ -130,7 +131,7 @@ const IMAGE_FEED_PARAMS = [
 ] as const;
 
 /** `modelQueryParamSchema` (`~/components/Model/model.utils`, `useModelQueryParams`). */
-const MODEL_FEED_PARAMS = [
+export const MODEL_FEED_PARAMS = [
   'period',
   'periodMode',
   'publishedFrom',
@@ -176,7 +177,7 @@ const MODEL_FEED_PARAMS = [
 ] as const;
 
 /** `postQueryParamSchema` (`~/components/Post/post.utils`, `usePostQueryParams`). */
-const POST_FEED_PARAMS = [
+export const POST_FEED_PARAMS = [
   'tags',
   'modelId',
   'modelVersionId',
@@ -192,7 +193,7 @@ const POST_FEED_PARAMS = [
 ] as const;
 
 /** `articleQueryParamSchema` (`~/components/Article/article.utils`, `useArticleQueryParams`). */
-const ARTICLE_FEED_PARAMS = [
+export const ARTICLE_FEED_PARAMS = [
   'tags',
   'view',
   'period',
