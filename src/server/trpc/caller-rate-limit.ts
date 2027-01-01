@@ -188,13 +188,14 @@ const ATTACHMENT_CACHE_MAX = 64;
  *   { "limits": { "<general|image_detail>": { "<caller|account>": [{ "max": n, "windowSeconds": s }] } } }
  *
  * Each group and scope it names replaces that group and scope of CALLER_RATE_LIMITS whole; the
- * others keep theirs. No attachment (null, '') answers CALLER_RATE_LIMITS. So does one that is
- * malformed in ANY part (not JSON, an unknown key, an empty or over-long window list, a `max` or
- * `windowSeconds` that is not a positive integer, a window over an hour, two windows of one
- * length): it is logged once per process and ignored whole. Never throws.
+ * others keep theirs. No attachment (null, '', or the text 'null', which is what Flipt sends for a
+ * variant that has none) answers CALLER_RATE_LIMITS, silently. One that is malformed in ANY part
+ * (not JSON, an unknown key, an empty or over-long window list, a `max` or `windowSeconds` that
+ * is not a positive integer, a window over an hour, two windows of one length) answers
+ * CALLER_RATE_LIMITS too, but is logged once per process and ignored whole. Never throws.
  */
 export function callerRateLimitsFromAttachment(raw: string | null | undefined): CallerRateLimits {
-  if (!raw) return CALLER_RATE_LIMITS;
+  if (!raw || raw === 'null') return CALLER_RATE_LIMITS;
   const cached = attachmentLimitsCache.get(raw);
   if (cached) return cached;
   let limits: CallerRateLimits | null = null;
